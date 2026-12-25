@@ -124,6 +124,12 @@ trait WvletCliCommands extends LogSupport:
     startREPL(opt)
   }
 
+  @command(description = "Create a small project in a new folder, ready for `wvlet build`")
+  def init(
+      @argument(description = "The new folder of the project")
+      folder: Option[String] = None
+  ): Unit = handleCommand(println(WvletInitCommand.init(folder.getOrElse(""))))
+
   @command(description = "Build materialized models in dependency order")
   def build(opt: WvletBuildOption, udf: WvletUdfOption = WvletUdfOption()): Unit = handleCommand {
     udf.configure()

@@ -27,3 +27,18 @@
 - `./sbt "langJVM/testOnly *DbtYamlTest *DbtJinjaTest *DbtImporterTest"`, also on `langJS`.
 - `./sbt "cli/testOnly *WvletImportDbtTest"` converts [`spec/dbt/jaffle_shop`](../spec/dbt/jaffle_shop) and compares each model's rows with `spec/dbt/jaffle_shop/expected/*.csv`, the tables dbt-duckdb built from the same project. When the sample project changes, run [`spec/dbt/regen-expected.sh`](../spec/dbt/regen-expected.sh) (needs `uv`) and commit the CSV files.
 - `./sbt "cliCoreJVM/testOnly *DbtShopParityTest" "cli/testOnly *WvletDbtShopParityTest"` applies three days of inserts, updates, and deletes to the raw tables of [`spec/dbt/shop`](../spec/dbt/shop) and compares every model with `dbt build` after each day: the native models in `spec/dbt/shop/wvlet` with both builders, and the converted ones, whose TODO models come from the native project. The native test also requires the models it lists to refresh incrementally on the later days, and its data tests to warn about as many rows as dbt's in `expected/tests.csv`. A difference is a bug to fix or a finding to file. Never change `expected/` or add a workaround to a model for it. After changing the dbt project or the days, run [`spec/dbt/regen-shop-expected.sh`](../spec/dbt/regen-shop-expected.sh), which also checks that dbt's incremental build equals its full build.
+
+## Five modeling tasks
+
+[`spec/dbt/five_tasks.py`](../spec/dbt/five_tasks.py) compares how five tasks go in Wvlet and dbt on the shop project: start, add a model, rename a column, find the rows behind a failed test, and backfill. It is a measurement to find where Wvlet loses, not a gate, and doesn't run in CI. It needs `uv`:
+
+```bash
+uv run --script spec/dbt/five_tasks.py --wvlet <pack>/bin/wvlet --rounds 5
+```
+
+- Each task is a list of edits and commands. The script counts them, times the commands, and fails when a command or the final rows aren't as expected. A second table shows what a user meets after an easy mistake.
+- Write both sides as an experienced user of that tool would, and give dbt its shortest correct way. When Wvlet gets a better command, change its steps, not the task.
+- Measure a package with the Java runtime of a release, made by [`add-jlink-runtime.sh`](../.github/scripts/add-jlink-runtime.sh): without its AOT cache, `wvlet` starts slower than users see.
+- The tables hold a few rows, so the times are those of starting, planning, and testing, not of queries.
+- The raw tables are where Wvlet looks without a profile (`target/lstore/raw`). Elsewhere it needs a profile, as dbt does. dbt is v1, as in `regen-shop-expected.sh`; the numbers say nothing about dbt v2.
+- The numbers are internal, not for public claims.
