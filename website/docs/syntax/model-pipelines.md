@@ -423,6 +423,8 @@ The import renders the Jinja that dbt models commonly use: `ref()`, `source()` (
 Anything else, such as `adapter`, `run_query()`, `env_var()`, or macros of packages like `dbt_utils`, is not guessed. The model stays in its file as a commented-out `TODO(dbt)` with the original code, the model definition to write, and the models it reads, and the report lists it. Models that read a TODO model fail to compile until you rewrite it in Wvlet. An AI agent can do the rewrite: `wvlet skill show dbt-migration` prints the guide it follows, with dbt-to-Wvlet mappings for macros and `dbt_utils`.
 :::
 
+SQL's `a || b` isn't converted either, because it differs from Wvlet's `+`: `||` returns NULL when either side is NULL, and [`+` counts NULL as an empty string](expressions.md#concatenate-strings). Write `a + b`, or `if b is null then null else a + b` where `b` can be NULL and the result must be too.
+
 After fixing the TODOs, build and test the project:
 
 ```bash
@@ -500,7 +502,7 @@ Unknown keys print a warning, so older `wvlet` releases can read manifests that 
 |-----|-------|
 | Models and `ref()` | `model` definitions referenced by name, type-checked at compile time |
 | Materializations: view, table, ephemeral | `with { materialized: ... }` |
-| Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, inner and left join, aggregation, `distinct`, and partitioned window queries, with no `is_incremental()` filters to write. Right and full joins are rebuilt for now. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
+| Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, inner and left join, aggregation, `distinct`, and partitioned window queries, with no `is_incremental()` filters to write. Rows deleted from a source leave the model too, which dbt needs a hook or `--full-refresh` for. Right and full joins are rebuilt for now. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
 | `dbt build --select` | `wvlet build -s` |
 | Sources | [`table` declarations](types.md#declaring-table-schemas) bound to `catalog.schema`. Freshness checks are planned |
 | Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |

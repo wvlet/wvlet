@@ -1,0 +1,13 @@
+---
+One row per customer, with a cleaned email address
+---
+model stg_customers with { materialized: 'view' } = {
+  from raw.customers
+  select
+    id as customer_id,
+    email.trim.lower as email,
+    if last_name is null then null else first_name + ' ' + last_name as full_name,
+    country as country_code,
+    created_at,
+    updated_at
+}
