@@ -329,6 +329,26 @@ Set a place for the history before you rely on it: `wvlet build` warns when it g
 
 Snapshots work on the wvlet engine and DuckDB. On Trino, Snowflake, and other engines, a snapshot model fails with an error that says so. As with every model, `wvlet run` and the REPL inline a snapshot instead of reading its table, so there it returns only the current rows of the source. To query the history, read the table by its qualified name, such as `from main.customer_history`, with the profile you build with.
 
+## Check that sources are fresh {#source-freshness}
+
+A build succeeds even when the job that loads a source has stopped, and then your tables quietly show old data. To catch this, compare the newest load time in the source with the current time in a [test](test-syntax.md), for example in `freshness/orders.wv`:
+
+```wvlet
+-- Orders arrive every hour
+from raw.orders
+agg updated_at.max as last_loaded_at
+select last_loaded_at > now() - '6 hours':duration as is_fresh
+test _.rows should be [[true]]
+```
+
+Run it before the build, so that a stale source stops the job:
+
+```bash
+wvlet run -f freshness/orders.wv && wvlet build
+```
+
+The test also fails when the source is empty. `now()` is in UTC, so compare it with a column in UTC. To run the check on a schedule, or to send an alert when it fails, call both commands from your scheduler.
+
 ## Projects and `wvlet.json` {#projects}
 
 A `wvlet.json` file marks the root of a project and sets where its models and flows write, like dbt's target schema. It is JSONC: comments and trailing commas are allowed.
@@ -576,7 +596,7 @@ Unknown keys print a warning, so older `wvlet` releases can read manifests that 
 | Materializations: view, table, ephemeral | `with { materialized: ... }` |
 | Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, inner and left join, aggregation, `distinct`, and partitioned window queries, with no `is_incremental()` filters to write. Rows deleted from a source leave the model too, which dbt needs a hook or `--full-refresh` for. Right and full joins, and models with a `with` clause, are rebuilt for now: make each CTE a model of its own to refresh them incrementally. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
 | `dbt build --select` | `wvlet build -s` |
-| Sources | [`table` declarations](types.md#declaring-table-schemas) bound to `catalog.schema`. Freshness checks are planned |
+| Sources | [`table` declarations](types.md#declaring-table-schemas) bound to `catalog.schema`. [Check freshness](#source-freshness) with a test over the newest load time, in place of `freshness:` and `loaded_at_field` |
 | Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |
 | Snapshots (SCD2) | [`materialized: 'snapshot'`](#snapshots) on a model with a key: `updated_at:` is the timestamp strategy, `compare:` the check strategy, and `deleted_rows:` is `hard_deletes`, with `invalidate` as the default. On the wvlet engine and DuckDB |
 | Singular data tests | [`test` assertions](test-syntax.md) |
