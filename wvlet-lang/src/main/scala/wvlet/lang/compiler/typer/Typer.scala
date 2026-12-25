@@ -476,7 +476,7 @@ object Typer extends Phase("typer") with LogSupport:
         val castExpr = typedValDef
           .expr
           .transformUpExpression {
-            case TypedExpression(l: LongLiteral, t, _) if l.dataType == t =>
+            case TypedExpression(l: LongLiteral, t, _, _) if l.dataType == t =>
               l
             case t: TypedExpression =>
               FunctionInliner.declaredReturnCast(t).getOrElse(t)
@@ -742,10 +742,8 @@ object Typer extends Phase("typer") with LogSupport:
         // unknown schema (e.g. a table missing from the catalog), the identifier may be a column
         var expandBareDefs = true
         // f(x) over (...): the declared type of f applies to the windowed value
-        def hoistDeclaredType(w: WindowApply, t: TypedExpression): Expression = TypedExpression(
-          w.copy(base = t.child),
-          t.targetType,
-          t.span
+        def hoistDeclaredType(w: WindowApply, t: TypedExpression): Expression = t.copy(child =
+          w.copy(base = t.child)
         )
         // The defs that the visited expression was inlined from in the earlier rounds
         var inlinePath: List[Symbol] = Nil
