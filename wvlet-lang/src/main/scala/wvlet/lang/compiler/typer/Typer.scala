@@ -19,6 +19,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.pipeline.ModelBuildSpec
 import wvlet.lang.compiler.pipeline.ModelKeys
+import wvlet.lang.compiler.pipeline.SnapshotModel
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.CatalogSite
 import wvlet.lang.compiler.Context
@@ -597,7 +598,7 @@ object Typer extends Phase("typer") with LogSupport:
     */
   def typeModelDef(m: ModelDef)(using ctx: Context): ModelDef =
     // Reject invalid `with { materialized: ... }` configs at compile time
-    ModelBuildSpec.of(m)
+    val spec     = ModelBuildSpec.of(m)
     val modelCtx = ctx.newContext(m.symbol)
     // Register parameters in input type
     val paramTypes = m.params.map(p => NamedType(p.name, p.dataType))
@@ -612,8 +613,13 @@ object Typer extends Phase("typer") with LogSupport:
       .connector
       .flatMap(c => ctx.connectorCatalog(c.fullName))
       .filter(_.site == CatalogSite.Connector)
-    val bodyCtx       = pinned.foldLeft(modelCtx.withInputType(inputType))(_.withPinnedCatalog(_))
-    val typedChild    = typePlan(m.child)(using bodyCtx)
+    val bodyCtx = pinned.foldLeft(modelCtx.withInputType(inputType))(_.withPinnedCatalog(_))
+    val body    =
+      if spec.isSnapshot then
+        SnapshotModel.withValidity(m.child, spec.snapshot)
+      else
+        m.child
+    val typedChild    = typePlan(body)(using bodyCtx)
     val typedModelDef =
       typedChild match
         case q: Query =>
@@ -626,6 +632,8 @@ object Typer extends Phase("typer") with LogSupport:
           m
     if m.parents.nonEmpty then
       ModelKeys.check(m, typedChild.relationType)
+    if spec.isSnapshot then
+      SnapshotModel.check(typedModelDef, spec.snapshot)
     TyperRules.typeStatement(typedModelDef)
     typedModelDef
 
