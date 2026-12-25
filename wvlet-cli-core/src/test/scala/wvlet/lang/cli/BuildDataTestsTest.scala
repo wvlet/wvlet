@@ -193,6 +193,11 @@ class BuildDataTestsTest extends UniTest:
           |  from dt_view
           |}
           |
+          |-- No model reads it
+          |model dt_unread extends view_row with { materialized: 'view' } = {
+          |  from [[1]] as t(id)
+          |}
+          |
           |val expected = 2
           |
           |model dt_other with { materialized: 'table' } = {
@@ -204,6 +209,8 @@ class BuildDataTestsTest extends UniTest:
     val states = statesOf(build(dir))
     states("dt_view: id not null") shouldContain "failed"
     states("dt_mart") shouldBe "skipped"
+    states("dt_unread: id not null") shouldBe "success"
+    statesOf(build(dir, List("dt_other"))).keys.exists(_.startsWith("dt_unread")) shouldBe false
     states("dt_other") shouldBe "success"
     states.filter(_._1.startsWith("dt_other: models.wv:")).values.toList match
       case List(message) =>

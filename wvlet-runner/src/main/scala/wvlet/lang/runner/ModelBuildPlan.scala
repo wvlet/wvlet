@@ -413,35 +413,47 @@ object ModelBuildPlan:
         throw compileResult.failureException
     val planned = of(compileResult, selectors, typesFiles)
     if runsTests then
-      planned.copy(tests = testsOf(planned, workFolder))
+      planned.copy(tests = testsOf(planned, workFolder, selectsAll = selectors.isEmpty))
     else
       planned
 
   end plan
 
-  /** The data tests to run with the selected models of a plan */
-  private def testsOf(plan: ModelBuildPlan, workFolder: String): List[ModelTest] =
+  /**
+    * The data tests to run with a plan: those naming a selected model, or one inlined there.
+    * Without selectors, also those of the ephemeral models and views that no built model reads
+    */
+  private def testsOf(
+      plan: ModelBuildPlan,
+      workFolder: String,
+      selectsAll: Boolean
+  ): List[ModelTest] =
     given Context                                         = plan.context
     val graph                                             = plan.graph
     def place(unit: CompilationUnit)(r: Relation): String =
       val file = unit.sourceFile.relativeFilePath.stripPrefix(s"${workFolder}/").stripPrefix("./")
       s"${file}:${unit.sourceFile.offsetToLine(r.span.start) + 1}"
-    val queries = ModelTests.select(
-      plan
-        .compileResult
-        .units
-        .filterNot(_.isPreset)
-        .flatMap(u => ModelTests.of(u, graph)(place(u))),
-      graph,
-      plan.selected
-    )
+    val units  = plan.compileResult.units.filterNot(_.isPreset)
+    val read   = plan.selected.map(_.model).flatMap(m => m :: graph.inlinedInto(m))
+    val unread =
+      if selectsAll then
+        units.flatMap { u =>
+          val models = List.newBuilder[ModelDef]
+          u.resolvedPlan
+            .traverse { case m: ModelDef =>
+              models += m
+            }
+          models.result()
+        }
+      else
+        Nil
+    val models  = (read ++ unread).filter(_.params.isEmpty).distinctBy(_.name.name)
+    val names   = models.map(_.name.name).toSet
+    val queries = units
+      .flatMap(u => ModelTests.of(u, graph)(place(u)))
+      .filter(_.models.exists(names.contains))
     queries.foreach(t => checkColumns(t.unit, t.statement.span, s"test ${t.name}"))
-    val constraints = plan
-      .selected
-      .map(_.model)
-      .flatMap(m => m :: graph.inlinedInto(m))
-      .distinctBy(_.name.name)
-      .flatMap(ModelTests.constraintsOf)
+    val constraints     = models.flatMap(ModelTests.constraintsOf)
     val constraintTests =
       if constraints.isEmpty then
         Nil

@@ -211,15 +211,6 @@ object ModelTests:
       case _ =>
         t.copy(child = rows)
 
-  /** The tests to run when `selected` are built: those naming one of them, or one inlined there */
-  def select(
-      tests: List[ModelTest],
-      graph: ModelGraph,
-      selected: List[BuildModel]
-  ): List[ModelTest] =
-    val built = selected.flatMap(m => m.name :: graph.inlinedInto(m.model).map(_.name.name)).toSet
-    tests.filter(_.models.exists(built.contains))
-
   /**
     * The tests that each selected model waits for: those of which every model is upstream of it, so
     * that a failure stops the models built on the tested rows. A test never waits for a model that
