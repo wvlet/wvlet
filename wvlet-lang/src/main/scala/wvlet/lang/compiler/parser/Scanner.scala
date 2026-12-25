@@ -263,7 +263,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
     val c     = ch
     putChar(c)
     nextChar()
-    if !tokenTypeInfo.keywordsAndSymbols.contains(c.toString) then
+    if !tokenTypeInfo.keywordsAndSymbols.contains(tokenBuffer.chars, 0, 1) then
       if !Character.isLetter(c) then
         val codePoint =
           if Character.isSurrogatePair(c, ch) then

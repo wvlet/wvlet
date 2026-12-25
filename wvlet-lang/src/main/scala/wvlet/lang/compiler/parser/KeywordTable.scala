@@ -52,7 +52,8 @@ class KeywordTable[Token](tokens: Iterable[(String, Token)]):
         index = slots(slot)
       index
 
-  def contains(s: String): Boolean = indexOf(s.toCharArray, 0, s.length) >= 0
+  def contains(chars: Array[Char], start: Int, length: Int): Boolean =
+    indexOf(chars, start, length) >= 0
 
   def tokenAt(index: Int): Token = values(index)
   def textAt(index: Int): String = keys(index)

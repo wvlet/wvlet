@@ -539,4 +539,6 @@ object SqlToken:
     override def whiteSpace: SqlToken           = SqlToken.WHITESPACE
     override def backQuotedIdentifier: SqlToken = SqlToken.BACK_QUOTED_IDENTIFIER
 
+  end tokenTypeInfo
+
 end SqlToken

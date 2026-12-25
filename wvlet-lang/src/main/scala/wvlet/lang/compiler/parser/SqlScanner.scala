@@ -58,7 +58,7 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
       loop(0)
 
   override protected def getNextToken(lastToken: SqlToken): Unit =
-    if next.token == SqlToken.EMPTY then
+    if next.token eq SqlToken.EMPTY then
       current.lastOffset = lastCharOffset
       fetchToken()
     else

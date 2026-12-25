@@ -2049,8 +2049,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     * and `at branch <name>` after a table reference (`branches`). `at` alone stays a name
     */
   private def tablePin(branches: Boolean = false): Option[TablePin] =
-    // peekAhead starts at the pending lookahead token, so read one first
-    scanner.lookAhead()
+    if scanner.lookAhead().str != "at" then
+      return None
     val next                                    = scanner.peekAhead(2)
     def isWord(i: Int, words: String*): Boolean = next
       .lift(i)
