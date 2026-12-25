@@ -13,6 +13,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.runner.ModelBuildPreview
+import wvlet.lang.runner.ModelBuildReport
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
@@ -135,6 +136,7 @@ trait WvletCliCommands extends LogSupport:
 
   @command(description = "Build materialized models in dependency order")
   def build(opt: WvletBuildOption, udf: WvletUdfOption = WvletUdfOption()): Unit = handleCommand {
+    val startedAt = System.currentTimeMillis()
     udf.configure()
     checkBuildOptions(opt)
     if opt.showSQL && !opt.dryRun then
@@ -165,7 +167,14 @@ trait WvletCliCommands extends LogSupport:
       previewBuild(opt, plan, profile, workEnv)
     else
       val result = executeBuild(opt, plan, profile, workEnv)
-      println(result.toPrettyBox())
+      val report = ModelBuildReport(
+        plan,
+        result,
+        profile,
+        elapsedMillis = System.currentTimeMillis() - startedAt,
+        options = opt.sharedArgs ++ udf.args
+      )
+      println(report.toText)
       if result.hasError then
         val (tests, models) = result
           .stageResults

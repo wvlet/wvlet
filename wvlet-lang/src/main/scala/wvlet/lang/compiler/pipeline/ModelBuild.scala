@@ -86,6 +86,7 @@ case class ModelBuildSpec(
   def isIncremental: Boolean = materialization == Materialization.Incremental
 
   def isSnapshot: Boolean = materialization == Materialization.Snapshot
+  def isView: Boolean     = materialization == Materialization.View
 
   /** The relation name the model is persisted to */
   def targetName(modelName: String): String =

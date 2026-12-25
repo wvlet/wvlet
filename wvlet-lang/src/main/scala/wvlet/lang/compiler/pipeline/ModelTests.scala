@@ -16,6 +16,7 @@ package wvlet.lang.compiler.pipeline
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.SourceFile
+import wvlet.lang.compiler.parser.WvletToken
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.model.plan.*
 
@@ -34,6 +35,9 @@ import wvlet.lang.model.plan.*
   *   Whether a failure is only a warning
   * @param engines
   *   The connectors that hold all it reads, the default engine (None) first
+  * @param rowsQuery
+  *   The query without its last `test` expressions, on one line when it can be. None when it needs
+  *   the other statements of its file, such as a `val`
   */
 case class ModelTest(
     name: String,
@@ -42,7 +46,8 @@ case class ModelTest(
     unit: CompilationUnit,
     statement: Relation,
     warnOnly: Boolean,
-    engines: List[Option[String]] = List(None)
+    engines: List[Option[String]] = List(None),
+    rowsQuery: Option[String] = None
 ):
   /** The connector the test runs on, or None for the default engine */
   def engine: Option[String] = engines.headOption.flatten
@@ -107,7 +112,12 @@ object ModelTests:
       using Context
   ): List[ModelTest] = constraints
     .zip(statementsOf(unit))
-    .map((c, q) => testOf(c.name, List(c.model.name.name), unit, q, graph))
+    .map((c, q) =>
+      testOf(c.name, List(c.model.name.name), unit, q, graph).copy(rowsQuery =
+        // Plain names need no quotes, which a shell reads
+        Some(QuotedName.replaceAllIn(rowsQueryOf(unit, q), m => unquoted(m.group(1))))
+      )
+    )
 
   /**
     * The test queries of a unit that name a model, and the tests that end the bodies of its models.
@@ -116,9 +126,14 @@ object ModelTests:
   def of(unit: CompilationUnit, graph: ModelGraph)(place: Relation => String)(using
       Context
   ): List[ModelTest] =
-    val queries = statementsOf(unit)
+    val standsAlone = !needsOtherStatements(unit)
+    val queries     = statementsOf(unit)
       .filter(q => hasTest(q) && !writes(q))
-      .map(q => testOf(place(q), namedModels(q, graph), unit, q, graph))
+      .map(q =>
+        testOf(place(q), namedModels(q, graph), unit, q, graph).copy(rowsQuery =
+          Option.when(standsAlone)(rowsQueryOf(unit, q))
+        )
+      )
       .filter(_.models.nonEmpty)
     val bodies = List.newBuilder[ModelTest]
     unit
@@ -130,7 +145,10 @@ object ModelTests:
             // The tests read the rows of the model, not another run of its query
             val rows = graph.get(name).map(ModelBuildPlanner.persistedScan(_, m.span))
             val q    = rows.map(replaceTested(t, _)).getOrElse(m.child)
-            bodies += testOf(s"${name}: ${place(t)}", List(name), unit, q, graph)
+            bodies +=
+              testOf(s"${name}: ${place(t)}", List(name), unit, q, graph).copy(rowsQuery =
+                Some(s"from ${unquoted(name)}")
+              )
           }
       }
     queries ++ bodies.result()
@@ -194,6 +212,80 @@ object ModelTests:
           found = Some(m.child)
       }
     found
+
+  private val QuotedName = "`([^`]*)`".r
+
+  private lazy val keywords: Set[String] = WvletToken.keywords.map(_.str).toSet
+
+  private def unquoted(name: String): String =
+    if name.matches("[a-zA-Z][a-zA-Z0-9_]*") && !keywords.contains(name.toLowerCase) then
+      name
+    else
+      s"`${name}`"
+
+  /** Whether the statements of a file work only together: imports, `use`, and `val` */
+  private def needsOtherStatements(unit: CompilationUnit): Boolean =
+    unit.unresolvedPlan match
+      case p: PackageDef =>
+        p.statements
+          .exists {
+            case _: Relation | _: ModelDef | _: TypeDef | _: TopLevelFunctionDef =>
+              false
+            case _ =>
+              true
+          }
+      case _ =>
+        false
+
+  /** The text of a query without the `test` expressions at its end */
+  private def rowsQueryOf(unit: CompilationUnit, statement: Relation): String =
+    def spanStarts(q: Relation): List[Int] =
+      val starts = List.newBuilder[Int]
+      q.traverse {
+        case p: LogicalPlan if p.span.nonEmpty =>
+          starts += p.span.start
+      }
+      starts.result()
+    def firstEndTest(q: Relation, end: Int): Int =
+      q match
+        case t: TestRelation =>
+          firstEndTest(t.child, t.span.start)
+        case Query(body, _) =>
+          firstEndTest(body, end)
+        case _ =>
+          end
+    val text  = unit.sourceFile.getContentAsString
+    val start = spanStarts(statement).min
+    val lines =
+      text.substring(start, firstEndTest(statement, statement.span.end)).linesIterator.toList
+    // A triple-quoted string keeps its lines
+    if lines.exists(_.contains("\"\"\"")) then
+      lines.mkString("\n").trim
+    else
+      lines.map(withoutComment(_).trim).filter(_.nonEmpty).mkString(" ")
+
+  end rowsQueryOf
+
+  /** A line up to its `--` comment, if it has one outside a quoted text */
+  private def withoutComment(line: String): String =
+    var quote: Option[Char] = None
+    var i                   = 0
+    var end                 = line.length
+    while i < end do
+      val c = line.charAt(i)
+      quote match
+        case Some(q) =>
+          if c == '\\' then
+            i += 1
+          else if c == q then
+            quote = None
+        case None =>
+          if c == '\'' || c == '"' || c == '`' then
+            quote = Some(c)
+          else if line.startsWith("--", i) then
+            end = i
+      i += 1
+    line.substring(0, end)
 
   private def testOf(
       name: String,

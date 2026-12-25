@@ -235,6 +235,7 @@ class FlowExecutor(
     commandRunner: Option[CommandRunner] = None,
     // The stages that check rows and write none, by name
     stageTests: Map[String, StageTest] = Map.empty,
+    forBuild: Boolean = false,
     rerunsOnSameUpstream: Boolean = false
 ) extends LogSupport:
 
@@ -665,22 +666,20 @@ class FlowExecutor(
     // Items of the activity stages that ran, whose tables hold one row per item. Written by workers
     val activityItems = ConcurrentHashMap[String, Long]()
 
-    // The rows of a stage's materialized table, when its engine can tell them cheaply. Stages
-    // saving to their own target (`save to`) and test stage runners have no stage table to count
+    // The rows of a stage's materialized table, when its engine can tell them cheaply. Test stage
+    // runners have no table to count, and stages saving to their own target count only in a build
     def rowsOf(ls: FlowLowering.LoweredStage): Option[Long] =
-      val savesElsewhere = ls
-        .body
-        .exists {
-          case _: Save =>
-            true
+      val table =
+        ls.body match
+          case Some(s: Save) =>
+            Option.when(forBuild && s.isForTable && !s.isInstanceOf[CreateView])(s.targetName)
           case _ =>
-            false
-        }
-      if stageRunner.isDefined || savesElsewhere || stageTests.contains(ls.name) then
+            Some(tableFor(ls.name))
+      if stageRunner.isDefined || stageTests.contains(ls.name) then
         None
       else
         try
-          engineFor(ls).rowCount(tableFor(ls.name))
+          table.flatMap(engineFor(ls).rowCount)
         catch
           case NonFatal(e) =>
             debug(s"Failed to count the rows of stage ${ls.name}: ${e.getMessage}")
@@ -1483,9 +1482,13 @@ class FlowExecutor(
                         states(name) = StageState.Cancelled
                       // attempt_failed: decide between retrying and failed
                       else if nonRetryable || attempt >= maxAttempts then
-                        workEnv.error(
+                        val message =
                           s"Stage ${name} failed after ${attempt} attempts: ${e.getMessage}"
-                        )
+                        // A build reports its failures at the end
+                        if forBuild then
+                          workEnv.info(message)
+                        else
+                          workEnv.error(message)
                         states(name) = StageState.Failed
                       else
                         val delay = stageConfig.retryDelayFor(attempt)
@@ -1536,6 +1539,13 @@ class FlowExecutor(
           Some(tableFor(name))
         else
           None
+        ,
+        rows = stageRows.get(name),
+        elapsedMillis =
+          for
+            start <- stageStartedAt.get(name)
+            end   <- stageFinishedAt.get(name)
+          yield end - start
       )
     }
     val result = FlowExecutionResult(flow.name.name, runId, stageResults)

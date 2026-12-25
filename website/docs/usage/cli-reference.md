@@ -416,6 +416,8 @@ wvlet build
 wvlet build -s stg_orders+
 ```
 
+When it ends, it prints the table, rows, and time of each model, and a total. Under each [failed data test](../syntax/model-pipelines.md#data-tests) is a command that shows all its failing rows.
+
 ### `wvlet deploy`
 
 Upload the project (its `wvlet.json` and `.wv` and `.sql` files) to a wvlet server as a new revision, and make it active. See [Deploy a project to a server](../syntax/model-pipelines.md#deploy).

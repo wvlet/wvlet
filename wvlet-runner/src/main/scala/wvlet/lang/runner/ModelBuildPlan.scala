@@ -168,7 +168,8 @@ case class ModelBuildPlan(
             r.copy(
               isTest = true,
               table = None,
-              action = run.warningOf(r.name).map(m => s"warning: ${m}")
+              action = run.warningOf(r.name).map(m => s"warning: ${m}"),
+              rows = run.rowsOf(r.name)
             )
           case r =>
             r

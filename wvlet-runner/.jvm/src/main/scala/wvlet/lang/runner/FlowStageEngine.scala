@@ -265,7 +265,9 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
     db.dbType match
       // These engines answer count(*) of a table from its metadata
       case DBType.DuckDB | DBType.Snowflake =>
-        db.queryJsonRows(s"""select count(*) as "n" from ${quoted(table)}""")
+        db.queryJsonRows(
+            s"""select count(*) as "n" from ${table.split("\\.").map(quoted).mkString(".")}"""
+          )
           .headOption
           .flatMap { row =>
             JSON.parse(row) match

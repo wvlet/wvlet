@@ -61,6 +61,7 @@ import wvlet.lang.engine.catalog.hosted.HostedCompileCatalog
 import wvlet.lang.engine.catalog.hosted.HostedTableWriter
 import wvlet.lang.engine.catalog.hosted.HostedTarget
 import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
+import wvlet.lang.engine.catalog.lstore.DeletedLogTable
 import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.catalog.TableSource
@@ -4048,6 +4049,8 @@ class WvletEngineSession private (
   def rowCount(name: String): Option[Long] = engine
     .catalog
     .find(tableKey(name))
+    // Its metadata counts the rows that delete files hide
+    .filterNot(_.isInstanceOf[DeletedLogTable])
     .flatMap { t =>
       t.estimatedRows
         .orElse {

@@ -19,6 +19,7 @@ import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.pipeline.BuildModel
@@ -136,6 +137,31 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
             connector.execute(sql)
           }
 
+  /** The rows of a model's table, when its engine knows them without a scan */
+  private def rowsOf(m: BuildModel)(using ctx: Context): Option[Long] =
+    val config = engineOf(m)
+    try
+      engineSessionOf(config) match
+        case _ if m.spec.isView =>
+          None
+        case Some(session) =>
+          session.rowCount(m.targetName)
+        case None if config.dbType == DBType.DuckDB || config.dbType == DBType.Snowflake =>
+          given QueryProgressMonitor = ctx.queryProgressMonitor
+          val sql                    = s"select count(*) as n from ${m.targetName}"
+          TableRows
+            .fromCrossPlatformResult(connectorProvider.getConnector(config).execute(sql), 1)
+            .rows
+            .headOption
+            .flatMap(_.values.headOption)
+            .flatMap(_.toString.toLongOption)
+        case None =>
+          None
+    catch
+      case NonFatal(e) =>
+        debug(s"Failed to count the rows of ${m.name}: ${e.getMessage}")
+        None
+
   /** Run a data test on the engine of its models */
   private def runTest(test: ModelTest, run: ModelTestRun): StageResult =
     val config = test
@@ -166,13 +192,24 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
     val config = StageExecutionConfig.fromConfigItems(m.spec.stageConfig)
     if config.timeoutMillis.isDefined then
       warn(s"timeout of model ${m.name} is not enforced by this wvlet CLI; use the JVM CLI for it")
+    val startedAt                   = System.currentTimeMillis()
     var attempt                     = 0
     var result: Option[StageResult] = None
     while result.isEmpty do
       attempt += 1
       try
         buildModel(m, plan)
-        result = Some(StageResult(m.name, StageState.Success, attempt, table = Some(m.targetName)))
+        val elapsed = System.currentTimeMillis() - startedAt
+        result = Some(
+          StageResult(
+            m.name,
+            StageState.Success,
+            attempt,
+            table = Some(m.targetName),
+            rows = rowsOf(m)(using plan.context),
+            elapsedMillis = Some(elapsed)
+          )
+        )
       catch
         case NonFatal(e) =>
           if attempt <= config.retries then
@@ -185,6 +222,8 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
           else
             result = Some(StageResult(m.name, StageState.Failed, attempt, error = Some(e)))
     result.get
+
+  end buildWithRetries
 
   /**
     * Build the selected models of the plan in build order. Fails before building anything when an
