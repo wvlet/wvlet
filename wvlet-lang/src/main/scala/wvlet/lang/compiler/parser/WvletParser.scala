@@ -665,9 +665,11 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         // references found in the parsed body
         val body      = stageWrite(querySingle())
         val inputRefs = ListBuffer.empty[NameExpr]
-        body.traverse { case tr: TableRef =>
-          inputRefs += tr.name
-        }
+        FlowFork
+          .removeFrom(body)
+          .traverse { case tr: TableRef =>
+            inputRefs += tr.name
+          }
         (inputRefs.toList, Some(body))
       case WvletToken.MERGE =>
         consume(WvletToken.MERGE)

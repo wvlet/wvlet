@@ -21,7 +21,6 @@ import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.CompileResult
@@ -32,7 +31,6 @@ import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.pipeline.IncrementalBuild
 import wvlet.lang.compiler.pipeline.RefreshAction
-import wvlet.lang.compiler.transform.FlowCheck
 import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.model.plan.FlowDef
@@ -169,30 +167,13 @@ object FlowRunLauncher extends LogSupport:
       )
     }
     val compileResult = compiler.compile()
-    profile.foreach(checkActivationTargets(compileResult, _))
-    val flows = compileResult
+    val flows         = compileResult
       .units
       .filterNot(_.isFailed)
       .flatMap(unit => flowsOf(unit).map(unit -> _))
     LoadedFlows(flows, compileResult, typesFiles = engine.isDefined)
 
   end loadFlows
-
-  /** Only the profile that runs the flows knows the targets, so the compiler can't check them */
-  private def checkActivationTargets(compileResult: CompileResult, profile: Profile): Unit =
-    val targets =
-      (FlowExecutor.defaultActivationSinks.map(_.name) ++ profile.connectors.map(_.name)).toSet
-    compileResult
-      .units
-      .filterNot(_.isFailed)
-      .foreach { unit =>
-        given Context = compileResult.context.withCompilationUnit(unit)
-        try
-          flowsOf(unit).foreach(FlowCheck.checkActivationTargets(_, targets))
-        catch
-          case e: WvletLangException =>
-            unit.setFailed(e)
-      }
 
   private def flowsOf(unit: CompilationUnit): List[FlowDef] = flowsIn(unit.resolvedPlan)
 

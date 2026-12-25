@@ -508,7 +508,7 @@ class FlowExecutor(
 
     // Likewise for a misspelled activation target, whose delivery would never arrive
     val activationTargets = activationSinks.map(_.name).toSet
-    (definition :: jumpTargetFlows.values.toList).foreach { f =>
+    (flow :: jumpTargetFlows.values.toList).foreach { f =>
       val definingUnit =
         f.symbol.symbolInfo match
           case i: FlowSymbolInfo =>
@@ -1088,15 +1088,6 @@ class FlowExecutor(
         case TriggerOr(left, right, _) =>
           evalTrigger(left) || evalTrigger(right)
 
-    def triggerRefsOf(t: StageTrigger): List[String] =
-      t match
-        case StatePredicate(stageName, _, _) =>
-          List(stageName.fullName)
-        case TriggerAnd(left, right, _) =>
-          triggerRefsOf(left) ::: triggerRefsOf(right)
-        case TriggerOr(left, right, _) =>
-          triggerRefsOf(left) ::: triggerRefsOf(right)
-
     // Upstream stages referenced from this stage via from/merge/depends on. Names that do not
     // match a stage (e.g. real tables or models) impose no state dependency
     def upstreamStagesOf(ls: FlowLowering.LoweredStage): List[String] = ls
@@ -1111,7 +1102,7 @@ class FlowExecutor(
       ls.stage.trigger match
         case Some(t) =>
           // An explicit trigger overrides the implicit success dependency
-          triggerRefsOf(t).distinct.filter(stageNames.contains)
+          t.stageRefs.map(_.fullName).distinct.filter(stageNames.contains)
         case None =>
           upstreamStagesOf(ls)
 

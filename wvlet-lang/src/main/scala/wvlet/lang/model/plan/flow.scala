@@ -162,9 +162,11 @@ case class StageDef(
   def upstreamRefs: List[NameExpr] =
     val merged = List.newBuilder[NameExpr]
     body.foreach {
-      _.traverse { case m: FlowMerge =>
-        merged ++= m.sources
-      }
+      FlowFork
+        .removeFrom(_)
+        .traverse { case m: FlowMerge =>
+          merged ++= m.sources
+        }
     }
     inputRefs ++ dependsOn ++ merged.result()
 
@@ -261,6 +263,12 @@ case class FlowRouteCase(
   * }}}
   */
 case class FlowFork(child: Relation, stages: List[StageDef], span: Span) extends UnaryFlowOp
+
+object FlowFork:
+  /** The body without its forks, whose stages have inputs of their own */
+  def removeFrom(body: LogicalPlan): LogicalPlan = body.transformUp { case f: FlowFork =>
+    f.child
+  }
 
 /**
   * FlowMerge represents fan-in from multiple stages.

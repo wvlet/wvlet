@@ -153,6 +153,18 @@ class WvletFlowCommandTest extends UniTest:
     FlowRunRegistry.forWorkEnv(WorkEnv(dir.toString)).list() shouldBe Nil
   }
 
+  test("run a flow beside one whose activation target the profile doesn't have") {
+    val dir = Files.createTempDirectory("wvlet-flow-other-target")
+    Files.writeString(
+      dir.resolve("p.wv"),
+      """flow etl = { stage a = from [[1]] as t(x) }
+        |flow notify = { stage a = from [[1]] as t(x) | activate('slack') }
+        |""".stripMargin
+    )
+    WvletMain.main(s"flow run etl -w ${dir}")
+    FlowRunRegistry.forWorkEnv(WorkEnv(dir.toString)).list().map(_.flowName) shouldBe List("etl")
+  }
+
   test("list the flows that compile, and fail with the errors of the others") {
     val dir = brokenFlowDir
     val out = java.io.ByteArrayOutputStream()

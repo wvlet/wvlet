@@ -790,6 +790,28 @@ class FlowExecutorTest extends UniTest:
     registry.list() shouldBe Nil
   }
 
+  test("activate a target given as a flow argument") {
+    val registry  = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+    var delivered = 0
+    val sink      =
+      new ActivationSink:
+        override def name: String                               = "slack"
+        override def activate(request: ActivationRequest): Unit = delivered += 1
+    val (flow, ctx) = compileFlow("""flow TargetParamFlow(ch: string) = {
+        |  stage send = from [[1]] as t(id) | activate(ch)
+        |}""".stripMargin)
+    def run(target: String): FlowExecutionResult =
+      val literal = SingleQuoteString(target, Span.NoSpan)
+      val arg     = FunctionArg(None, literal, false, Nil, Span.NoSpan)
+      FlowExecutor(connector, workEnv, activationSinks = List(sink), registry = Some(registry))
+        .execute(flow, args = List(arg))(using ctx)
+    run("slack").isSuccess shouldBe true
+    delivered shouldBe 1
+    val e = intercept[WvletLangException](run("slakc"))
+    e.getMessage shouldContain "No activation target is named 'slakc'"
+    registry.list().size shouldBe 1
+  }
+
   test("activate materializes its input") {
     val out    = java.nio.file.Files.createTempDirectory("wv-activate").resolve("out.csv")
     val result = runFlow(s"""flow ActivateFlow = {

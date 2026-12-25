@@ -207,4 +207,29 @@ class FlowCheckTest extends UniTest:
     check(flows(2))
   }
 
+  test("leave an activation target that is a parameter to the run") {
+    val (flows, ctx) = compile("""flow F(ch: string) = {
+        |  stage a = from [[1]] as t(id) | activate(ch)
+        |}""".stripMargin)
+    FlowCheck.checkActivationTargets(flows.head, Set("file"))(using ctx)
+  }
+
+  test("report a schedule with arguments that the scheduler doesn't read") {
+    error(withFlowSetting("schedule: cron('0 2 * * *', 'Asia/Tokyo')"), at = (1, 15))
+      .getMessage shouldContain "schedule must be a cron schedule"
+  }
+
+  test("keep the inputs of a fork's stages out of the stage with the fork") {
+    val (flows, _) = compile("""flow F = {
+        |  stage a = from [[1]] as t(id)
+        |  stage b = from [[2]] as t(id)
+        |  stage p = from a | fork {
+        |    stage m = merge a, b
+        |    stage x = from p
+        |  }
+        |}""".stripMargin)
+    val p = flows.head.stages.find(_.name.name == "p").get
+    p.upstreamRefs.map(_.fullName) shouldBe List("a")
+  }
+
 end FlowCheckTest

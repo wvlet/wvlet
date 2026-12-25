@@ -65,7 +65,12 @@ object FlowCheck:
     "schedule" ->
       Setting(
         "a cron schedule, such as cron('0 2 * * *')",
-        e => e.isInstanceOf[StringLiteral] || isCallOf("cron")(e)
+        {
+          case f: FunctionApply =>
+            f.args.size == 1 && isCallOf("cron")(f)
+          case e =>
+            e.isInstanceOf[StringLiteral]
+        }
       ),
     "timezone" -> Setting("the name of a time zone, such as 'UTC'", _.isInstanceOf[StringLiteral]),
     "concurrency" -> integerFrom(1),
@@ -117,13 +122,15 @@ object FlowCheck:
 
   /**
     * Fails if the flow delivers to a target that is not one of `targets`: the activation sinks and
-    * the connectors of the profile that runs it
+    * the connectors of the profile that runs it. A target that is a parameter of the flow is known
+    * only once the run binds it
     */
   def checkActivationTargets(flow: FlowDef, targets: Set[String])(using ctx: Context): Unit =
     def check(target: Expression): Unit =
       target match
-        case s: StringLiteral if targets.contains(s.unquotedValue) =>
-        case other                                                 =>
+        case s: StringLiteral if targets.contains(s.unquotedValue)               =>
+        case i: Identifier if flow.params.exists(_.name.name == i.unquotedValue) =>
+        case other                                                               =>
           val name =
             other match
               case s: StringLiteral =>
