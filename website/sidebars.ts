@@ -8,6 +8,13 @@ import type {SidebarsConfig} from '@docusaurus/plugin-content-docs';
  * this list. When a page moves, add a redirect from its old URL in docusaurus.config.ts.
  */
 const sidebars: SidebarsConfig = {
+  // The Wvlet Book teaches the language in chapter order. It is separate from the reference docs.
+  bookSidebar: [
+    'book/index',
+    'book/getting-started',
+    'book/first-question',
+    'book/each-line-returns-a-table',
+  ],
   tutorialSidebar: [
     {
       type: 'category',
