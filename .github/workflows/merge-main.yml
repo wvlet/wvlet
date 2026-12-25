@@ -10,8 +10,6 @@ on:
 
 permissions:
   contents: read
-  # Starts develop.yml on the merge commit
-  actions: write
   checks: read
 
 concurrency:
@@ -23,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      # A push with GITHUB_TOKEN would start no CI on develop
+      # A push with GITHUB_TOKEN would start neither the check of the merge nor CI on develop
       - name: Generate token
         uses: actions/create-github-app-token@v3
         id: app-token
