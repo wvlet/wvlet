@@ -249,4 +249,66 @@ class BuildSourceTypesTest extends UniTest with IncrementalBuildSupport:
     missingColumn(buildOnDuckDB(dir, profile)) shouldContain "emial"
   }
 
+  private val misspelledReceivers = List(
+    "select id, emial.lower as e",
+    "select id, emial.lower() as e",
+    "select id, emial.trim.lower as e",
+    "select id, lower(emial.trim) as e",
+    "select id, emial.substring(1, 2) as e",
+    "where emial.lower = 'x'",
+    "add emial.lower as e",
+    "group by emial.lower as e",
+    "agg emial.lower.max as e",
+    "order by emial.lower"
+  )
+
+  /** A model of the operator, which is inlined into the one that is built */
+  private def misspelledModels(op: String): String =
+    s"""model inlined = {
+       |  from raw_customers
+       |  ${op}
+       |}
+       |
+       |model built with { materialized: 'table' } = {
+       |  from inlined
+       |}
+       |""".stripMargin
+
+  private def checkMisspelled(op: String, body: => Any): Unit =
+    val expected = "model inlined: Column not found: emial (available: id, email, country)"
+    val message  =
+      try
+        body
+        "no error"
+      catch
+        case e: WvletLangException =>
+          e.getMessage
+    (op, message.contains(expected), message) shouldBe (op, true, message)
+
+  test("fail before building when a model calls a method on a misspelled column") {
+    // The database is in the folder only when it has a source file
+    val dir = withRawTables("models.wv" -> "")
+    misspelledReceivers.foreach { op =>
+      IO.writeString(IO.path(dir, "models.wv"), misspelledModels(op))
+      checkMisspelled(op, runCli("build", "--dry-run", "-w", dir))
+    }
+    missingColumn(build(dir)) shouldContain "emial"
+    runOn(dir, "show tables in d") shouldNotContain "built"
+  }
+
+  test("fail before building on DuckDB when a model calls a method on a misspelled column") {
+    if !DuckDB.canExecute then
+      ignore("DuckDB is not available")
+    val dir     = folder()
+    val profile = duckDBProfile(dir)
+    onDuckDB(
+      profile,
+      "create table raw_customers as select 1 as id, 'A@X.COM' as email, 'JP' as country"
+    )
+    misspelledReceivers.foreach { op =>
+      IO.writeString(IO.path(dir, "models.wv"), misspelledModels(op))
+      checkMisspelled(op, ModelBuildPlan.planOn(profile, dir, WorkEnv(dir), Nil))
+    }
+  }
+
 end BuildSourceTypesTest

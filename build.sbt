@@ -1079,7 +1079,10 @@ lazy val cliCore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .in(file("wvlet-cli-core"))
   .settings(buildSettings, noPublish, name := "wvlet-cli-core")
   // REPL hooks shared by the JVM and Native, which both have threads
-  .jvmSettings(jvmNativeSharedSources)
+  .jvmSettings(
+    jvmNativeSharedSources,
+    libraryDependencies += "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test
+  )
   .nativeSettings(jvmNativeSharedSources)
   .jsSettings(
     libraryDependencies += scalajsJavaSecureRandom,
