@@ -101,7 +101,7 @@ A stage body can end with `save to <table>` or `append to <table>`. The stage th
 flow daily_events(cutoff: int) = {
   stage batch = from landing | where arrival_min <= cutoff
   stage known = from events | join batch on events.event_id = batch.event_id | select events.event_id
-  stage fresh = from batch | left join known on batch.event_id = known.event_id | where known.event_id is null
+  stage fresh = from batch | left join known on batch.event_id = known.event_id | where known.event_id is null | select batch.event_id, batch.arrival_min
   stage publish = from fresh
     append to events
     depends on known
@@ -220,7 +220,7 @@ flow data_pipeline = {
     timeout: 5m
     retry_delay: 1s
     backoff: 'exponential'
-  } = from api_source apply fetch_data()
+  } = from api_source
 
   stage load with {
     retries: 5
@@ -249,10 +249,12 @@ Use `if <stage>.done` to define stages that run regardless of success or failure
 
 ```wvlet
 flow pipeline_with_cleanup = {
-  stage process = from source | transform()
-  stage cleanup if process.done = from process apply archive()
+  stage process = from source | where name is not null
+  stage cleanup if process.done = from logs save to archived_logs
 }
 ```
+
+A query stage that failed has no rows to read, so a stage that runs after its failure must read something else, as `cleanup` does here. A stage of [shell commands](#shell-commands-with-sh) keeps its rows when it fails.
 
 Combine trigger conditions with `and` (higher precedence) and `or` (lower precedence). Use parentheses for explicit grouping:
 
@@ -263,10 +265,10 @@ flow complex_triggers = {
   stage c = from source
 
   -- Runs if either a or b fails
-  stage alert if a.failed or b.failed = from source | select 'alert'
+  stage alert if a.failed or b.failed = from source | select 'alert' as message
 
   -- Runs when both a and b are done
-  stage summary if a.done and b.done = from source | select 'complete'
+  stage summary if a.done and b.done = from source | select 'complete' as message
 
   -- Parentheses for explicit grouping
   stage d if a.failed or (b.done and c.done) = from source | select *
@@ -281,8 +283,8 @@ Use `depends on` to create cross-flow dependencies. The dependent flow runs only
 
 ```wvlet
 flow reporting depends on daily_etl = {
-  stage generate = from warehouse apply create_report()
-  stage publish = from generate apply upload_to_dashboard()
+  stage generate = from warehouse | agg _.count as customers
+  stage publish = from generate save to report
 }
 ```
 
@@ -291,13 +293,13 @@ Use `if <flow_name>.failed` or `if <flow_name>.done` for error handling and clea
 ```wvlet
 -- Recovery flow: runs when daily_etl fails
 flow recovery if daily_etl.failed = {
-  stage alert = from source | select 'error'
-  stage log = from source apply log_failure()
+  stage alert = from [['daily_etl failed']] as t(message)
+  stage log = from alert append to failures
 }
 
 -- Cleanup flow: runs when daily_etl finishes (any state)
 flow cleanup if daily_etl.done = {
-  stage archive = from logs apply compress()
+  stage archive = from logs save to archived_logs
 }
 ```
 
@@ -371,7 +373,7 @@ Cross-flow dependencies (`depends on`, `if X.failed`) still decide whether a tri
 flow analytics depends on ingestion with {
   schedule: cron('0 3 * * *')
 } = {
-  stage analyze = from data apply run_analytics()
+  stage analyze = from data | agg _.count as total
 }
 ```
 
@@ -400,7 +402,9 @@ Run records and their run-scoped `__wv_flow_*` tables accumulate until cleaned. 
 flow hourly_metrics with {
   schedule: cron('0 * * * *')
   keep_runs: 24
-} = { ... }
+} = {
+  stage metrics = from events | agg _.count as total
+}
 ```
 
 The sweep first marks crashed runs (running records whose [liveness lease](#run-liveness-leases) expired) as failed, then deletes finished runs beyond the policy together with their tables. The most recent finished run of each flow is always kept, because cross-flow dependencies (`depends on X`, `if X.failed`) are evaluated against it.
@@ -684,7 +688,7 @@ flow daily_etl with {
   concurrency: 1
 } = {
   stage extract = from source | select *
-  stage transform = from extract apply clean()
+  stage transform = from extract | where name is not null
   stage load = from transform save to warehouse
 }
 ```
@@ -781,6 +785,8 @@ Triggers evaluate based on terminal states:
 | `skipped` | Skipped | Skipped | -- | Runs |
 | `cancelled` | Skipped | Skipped | -- | Runs |
 
+The `cancelled` row is for flows. Cancelling a run cancels all of its unfinished stages, so no stage runs after a cancelled one.
+
 ### Run stores
 
 Every flow run is recorded in a run store, updated live as stages change state. Four store backends are available and can be selected with `--run-store <type>` (or the `WVLET_FLOW_STORE` environment variable):
@@ -851,21 +857,21 @@ flow daily_etl with {
 
   -- Error handling
   stage alert if refresh_customers.failed or refresh_orders.failed =
-    from source | select 'ETL stage failed'
+    from source | select 'ETL stage failed' as message
 
   -- Cleanup runs regardless of outcome
   stage cleanup if refresh_customers.done and refresh_orders.done =
-    from source | select 'cleanup complete'
+    from source | select 'cleanup complete' as message
 }
 
 -- Downstream reporting depends on ETL success
 flow daily_reporting depends on daily_etl = {
-  stage report = from warehouse apply create_report()
+  stage report = from warehouse.orders | agg _.count as orders
 }
 
 -- Recovery flow handles ETL failure
 flow etl_recovery if daily_etl.failed = {
-  stage notify = from source | select 'ETL failed, manual intervention needed'
+  stage notify = from source | select 'ETL failed, manual intervention needed' as message
 }
 ```
 
@@ -877,15 +883,15 @@ flow resilient_pipeline = {
   stage primary with {
     retries: 3
     timeout: 5m
-  } = from primary_api apply fetch_data()
+  } = from primary_api
 
   -- Fallback: runs only if primary fails
-  stage fallback if primary.failed = from backup_api apply fetch_data()
+  stage fallback if primary.failed = from backup_api
 
   -- Transform: runs when primary succeeds
-  stage transform = from primary apply normalize()
+  stage transform = from primary | where name is not null
 
   -- Notify on completion
-  stage notify if primary.done = from primary | select 'pipeline complete'
+  stage notify if primary.done = from [['pipeline complete']] as t(message)
 }
 ```
