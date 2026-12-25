@@ -1172,9 +1172,14 @@ object FunctionInliner extends ContextLogSupport:
           isInteger(t.targetType)
         case _ =>
           false
+    // A function that the body calls may be a sql"..." template, whose result can differ from its
+    // declared type: round on a decimal is declared to return a double, and returns a decimal
+    def callsTemplate: Boolean =
+      !t.child.isInstanceOf[InterpolatedString] && bodyType.isNumeric &&
+        t.child.collectSubExpressions.exists(_.isInstanceOf[InterpolatedString])
     Option.when(
-      bodyType != t.targetType && !literalFits && isCastableScalar(bodyType) &&
-        isCastableScalar(t.targetType)
+      !literalFits && isCastableScalar(bodyType) && isCastableScalar(t.targetType) &&
+        (bodyType != t.targetType || callsTemplate)
     )(Cast(t.child, t.targetType, span = t.span))
 
   private def isInteger(dt: DataType): Boolean =

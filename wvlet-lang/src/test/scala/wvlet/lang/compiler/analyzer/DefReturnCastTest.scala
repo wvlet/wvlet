@@ -103,6 +103,17 @@ class DefReturnCastTest extends UniTest:
     generateSQL(query) shouldNotContain "/ 2 as int)"
   }
 
+  test("cast a body that calls a function, whose declared type may not be the real one") {
+    // round is declared to return a double, but returns a decimal for a decimal
+    val query =
+      """def tax_rc(price: int): double = (price * 1.1).round(1)
+        |from [[7]] as t_rc(x)
+        |select tax_rc(x) as r
+        |""".stripMargin
+    for dbType <- List(DBType.DuckDB, DBType.Trino) do
+      generateSQL(query, dbType) shouldContain "select cast(round((x * 1.1),1) as double) as r"
+  }
+
   test("cast the body of the engine variant only where it differs") {
     val query =
       """def half_ev(a: int): int = a / 2
