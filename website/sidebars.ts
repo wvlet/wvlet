@@ -161,6 +161,29 @@ const sidebars: SidebarsConfig = {
         'book/other-engines/queries-across-databases',
       ],
     },
+    {
+      type: 'category',
+      label: '17. Advanced Features',
+      link: {type: 'doc', id: 'book/advanced-features/index'},
+      items: [
+        'book/advanced-features/text-and-vector-search',
+        'book/advanced-features/intervals',
+        'book/advanced-features/graphs',
+        'book/advanced-features/user-defined-functions',
+      ],
+    },
+    {
+      type: 'category',
+      label: '18. Final Project: A Daily Report',
+      link: {type: 'doc', id: 'book/final-project/index'},
+      items: [
+        'book/final-project/raw-files',
+        'book/final-project/order-lines',
+        'book/final-project/daily-report',
+        'book/final-project/building-tables',
+        'book/final-project/nightly-flow',
+      ],
+    },
   ],
   tutorialSidebar: [
     {
