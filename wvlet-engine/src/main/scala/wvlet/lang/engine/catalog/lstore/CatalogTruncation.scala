@@ -17,6 +17,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogOp.SetHorizon
 import wvlet.lang.lstore.LogBranch
 import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.LogRootCodec
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTruncationMarks
 import wvlet.lang.lstore.RowVersion
@@ -185,10 +186,14 @@ object CatalogTruncation extends LogSupport:
       .load(b.storage, b.database, Long.MaxValue, intact = p => checks.exists(_.isIntact(p)))
       .map(_._1)
       .filter(_.seq >= seq)
-    val root = found.orElse {
-      b.compact()
-      found
-    }
+    // The latest root is read only when it may do: checking one reads every index it names
+    val root = Option
+      .when(LogRootCodec.hint(b.storage).forall(_ >= seq))(())
+      .flatMap(_ => found)
+      .orElse {
+        b.compact()
+        found
+      }
     root.foreach(r => checks.foreach(_.rootPassed(r)))
     root
 

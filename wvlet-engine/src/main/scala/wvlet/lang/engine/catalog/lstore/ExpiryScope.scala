@@ -49,7 +49,8 @@ private[lstore] object ExpiryBranch:
   *
   * A partition set a root absorbed may also name files a root under a horizon left out. They were
   * deleted before the horizon passed them, unless an Iceberg export held them: with `readAbsorbed`,
-  * such sets are read to find them
+  * such sets are read to find them. The same holds for the sets of a table the root forgot, which
+  * only name files that were deleted before (`forgotten_unread`)
   */
 private[lstore] class ExpiryScope(
     branches: IndexedSeq[ExpiryBranch],
@@ -79,10 +80,15 @@ private[lstore] class ExpiryScope(
     a.zip(b).forall(_ eq _) && a.isDefined == b.isDefined
 
   private def round(pinned: Set[String]): (Map[String, Ref], Set[String]) =
+    val done = settledSets
     // The sets left unread. A root before format 3 holds only statistics: read all then
     var unread =
       if branches.forall(_.catalog.relations.root.forall(_.columnar)) then
-        val (kept, others) = branches.indices.flatMap(listedSets).partition(_._2)
+        val (kept, others) = branches
+          .indices
+          .flatMap(listedSets)
+          .filterNot(s => done.contains(s._1.path))
+          .partition(_._2)
         // Branches share the sets they inherit, and a set one keeps may be expired in another
         val needed = others.map(_._1.path).toSet
         kept.map(_._1).filterNot(s => needed.contains(s.path))
@@ -90,7 +96,7 @@ private[lstore] class ExpiryScope(
         IndexedSeq.empty[ListedSet]
     var result = Option.empty[(Map[String, Ref], Set[String])]
     while result.isEmpty do
-      val skipped = unread.map(_.path).toSet
+      val skipped = unread.map(_.path).toSet ++ done
       val source  = pass.without(skipped)
       val refs    = branches
         .map(b => CatalogExpiry.referenced(b.catalog, b.head, pass, skipped))
@@ -123,6 +129,25 @@ private[lstore] class ExpiryScope(
     result.get
 
   end round
+
+  // The root partition sets of tables that every branch listing them forgot. A root forgets a table
+  // once the horizon passes its drop, which a pass commits after it deleted the table's files
+  private def settledSets: Set[String] =
+    if readAbsorbed then
+      Set.empty
+    else
+      val (forgotten, known) = branches
+        .flatMap { b =>
+          val relations = b.catalog.relations
+          relations
+            .root
+            .filter(_.columnar)
+            .toSeq
+            .flatMap(_.tables)
+            .map((t, tr) => (relations.tables.versions(t).isEmpty, tr.sets.map(_.set.path)))
+        }
+        .partition(_._1)
+      forgotten.flatMap(_._2).toSet -- known.flatMap(_._2)
 
   // The sets branch `i` lists, and whether a retained version of the set's own table surely reads
   // every file in it

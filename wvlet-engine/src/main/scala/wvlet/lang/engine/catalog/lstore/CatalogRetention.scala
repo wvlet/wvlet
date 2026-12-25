@@ -956,7 +956,10 @@ object CatalogExpiry extends LogSupport:
     val held_ =
       IcebergExport.exportedPaths(storage, current.map(b => IcebergExport.scopeOf(b.catalog))) ++
         reusedPaths(current, reused.getOrElse(Nil), sets)
-    val scope = ExpiryScope(current, sets, readAbsorbed = last.forall(!_.held.subsetOf(held_)))
+    // Files that only an export or a dropped branch still named when the last pass ended
+    val ids              = current.map(_.catalog.branchId).toSet
+    val isSettled        = last.exists(r => r.held.subsetOf(held_) && r.branches.subsetOf(ids))
+    val scope            = ExpiryScope(current, sets, readAbsorbed = !isSettled)
     val (unread, pinned) =
       if reused.isDefined then
         scope.gone(held_)
