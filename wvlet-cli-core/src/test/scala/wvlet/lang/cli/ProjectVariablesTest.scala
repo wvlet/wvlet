@@ -19,8 +19,13 @@ import wvlet.lang.compiler.ProjectVariables
 import wvlet.lang.compiler.VariableValue
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.WvletProject
+import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.runner.ModelBuilder
+import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.runner.PlanScriptRunner
+import wvlet.lang.runner.QueryResultList
+import wvlet.lang.runner.TableRows
 import wvlet.uni.io.IO
 import wvlet.uni.test.UniTest
 
@@ -110,6 +115,9 @@ class ProjectVariablesTest extends UniTest:
     sql shouldContain "orders_us"
     // A schema can still be called var
     WvletCliCompiler(option(dir, "from var.orders")).generateSQL shouldContain "var.orders"
+    intercept[WvletLangException](rows(dir, "show columns in var.orders"))
+      .getMessage
+      .contains("Unknown variable") shouldBe false
   }
 
   test("reject unknown variables and values of another type") {
@@ -131,6 +139,46 @@ class ProjectVariablesTest extends UniTest:
     errorOf(one, "active") shouldContain "--var needs name=value"
     // Values may contain =, and the last one wins
     ProjectVariables.parseOverrides(List("a=1", "a=b=c")) shouldBe Map("a" -> "b=c")
+  }
+
+  test("sort and group by the value of a variable, not by a position") {
+    val dir = project("wvlet.json" -> """{"vars": {"n": 2, "rate": 0.5}}""")
+    val t   = "from [[1, 9], [2, 8]] as t(a, b)"
+    WvletCliCompiler(option(dir, s"${t} order by var.n")).generateSQL shouldContain
+      "order by cast((2) as"
+    rows(dir, s"${t} group by var.n agg _.count as c").map(_.last) shouldBe List(2L)
+    rows(dir, s"${t} select -var.rate as r limit 1", "rate=-0.5") shouldBe List(List(0.5))
+  }
+
+  test("read the edited defaults in statements and models of a running compiler") {
+    val dir = project(
+      "wvlet.json" -> """{"vars": {"n": 1}}""",
+      "m.wv"       -> "model small = {\n  from [[1], [2], [3]] as t(id)\n  where id <= var.n\n}\n"
+    )
+    given QueryProgressMonitor = QueryProgressMonitor.noOp
+    val runner                 = PlanScriptRunner(
+      WorkEnv(dir),
+      option(dir, "").resolveProfile(???),
+      interactive = false
+    )
+    def count: Int =
+      runner.runStatement(QueryRequest("from small")) match
+        case t: TableRows =>
+          t.rows.size
+        case l: QueryResultList =>
+          l.list
+            .collect { case t: TableRows =>
+              t.rows.size
+            }
+            .last
+        case other =>
+          fail(s"unexpected result: ${other}")
+    try
+      count shouldBe 1
+      IO.writeString(IO.path(s"${dir}/wvlet.json"), """{"vars": {"n": 3}}""")
+      count shouldBe 3
+    finally
+      runner.close()
   }
 
   test("var is a plain name in a project without variables") {

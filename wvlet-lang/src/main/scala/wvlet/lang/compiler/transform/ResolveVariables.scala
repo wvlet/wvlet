@@ -18,11 +18,12 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Phase
 import wvlet.lang.compiler.ProjectVariables
-import wvlet.lang.compiler.WvletProject
 import wvlet.lang.model.expr.DotRef
 import wvlet.lang.model.expr.Identifier
+import wvlet.lang.model.expr.ParenthesizedExpression
+import wvlet.lang.model.expr.SortItem
+import wvlet.lang.model.expr.UnresolvedGroupingKey
 import wvlet.lang.model.plan.*
-import wvlet.uni.io.IO
 
 /**
   * Replaces `var.<name>` with the value of the project's variable, before typing, so that it types
@@ -30,40 +31,19 @@ import wvlet.uni.io.IO
   */
 class ResolveVariables extends Phase("resolve-variables"):
 
-  // The variables with the manifest text they are of, since a compiler can outlive an edit
-  private var loaded: Option[(String, ProjectVariables)] = None
-
   override protected def init(units: List[CompilationUnit], context: Context): Unit =
     // Report a wrong --var even when no model reads it
     if context.global.compilerOptions.variableValues.nonEmpty then
-      variablesOf(context)
+      context.global.projectVariables
 
   override def run(unit: CompilationUnit, context: Context): CompilationUnit =
     if !unit.isPreset && unit.sourceFile.getContentAsString.contains(ResolveVariables.Qualifier)
     then
-      val variables = variablesOf(context)
+      val variables = context.global.projectVariables
+      unit.compiledVariables = Some(variables)
       if !variables.isEmpty then
         unit.unresolvedPlan = resolve(unit.unresolvedPlan, variables)(using context)
     unit
-
-  private def variablesOf(context: Context): ProjectVariables =
-    val options  = context.global.compilerOptions
-    val manifest = options
-      .projectFolder
-      .orElse(options.sourceFolders.headOption)
-      .filter(WvletProject.isRoot)
-      .map(WvletProject.manifestPathOf)
-    val text = manifest.map(IO.readString(_)).getOrElse("")
-    loaded match
-      case Some((t, variables)) if t == text =>
-        variables
-      case _ =>
-        val declared = manifest
-          .map(WvletProject.parseManifest(text, _).variables)
-          .getOrElse(ProjectVariables.empty)
-        val variables = declared.withOverrides(options.variableValues)
-        loaded = Some((text, variables))
-        variables
 
   private def resolve(plan: LogicalPlan, variables: ProjectVariables)(using
       ctx: Context
@@ -75,27 +55,37 @@ class ResolveVariables extends Phase("resolve-variables"):
         case d: DotRef =>
           tables += d
           tableNames(d.qualifier)
-        case Some(x) =>
-          tableNames(x)
         case _ =>
-    plan.traverse { case p @ (_: TableRef | _: TableFunctionCall | _: Update | _: DDL) =>
-      p.productIterator.foreach(tableNames)
+    // A bare integer as a key is a position, but the value of a variable is not
+    val keys = List.newBuilder[DotRef]
+    plan.traverse {
+      case p @ (_: TableRef | _: TableFunctionCall | _: Show | _: Update | _: DDL | _: Command) =>
+        p.productIterator.foreach(tableNames)
     }
-    val names = tables.result()
+    plan.traverseExpressions {
+      case SortItem(d: DotRef, _, _, _) =>
+        keys += d
+      case UnresolvedGroupingKey(_, d: DotRef, _) =>
+        keys += d
+    }
+    val names                                        = tables.result()
+    val keyRefs                                      = keys.result()
+    def isIn(refs: List[DotRef], d: DotRef): Boolean = refs.exists(_ eq d)
     plan.transformUpExpressions {
       case d @ DotRef(q: Identifier, name: Identifier, _, _)
-          if q.fullName == ResolveVariables.Qualifier && !names.exists(_ eq d) =>
-        variables
-          .get(name.leafName)
-          .map(_.toLiteral(d.span))
-          .getOrElse(
+          if q.fullName == ResolveVariables.Qualifier && !isIn(names, d) =>
+        variables.get(name.leafName).map(_.toLiteral(d.span)) match
+          case Some(value) if isIn(keyRefs, d) =>
+            ParenthesizedExpression(value, d.span)
+          case Some(value) =>
+            value
+          case None =>
             throw StatusCode
               .INVALID_ARGUMENT
               .newException(
                 s"Unknown variable: var.${name.leafName}. ${variables.describe}",
                 ctx.sourceLocationAt(d.span)
               )
-          )
     }
 
   end resolve

@@ -329,7 +329,9 @@ class Compiler(
 
     // reload if necessary
     var refinedUnits = units.map { unit =>
-      if unit.needsRecompile || unit.isTypedWithRemoteFiles then
+      if unit.needsRecompile || unit.isTypedWithRemoteFiles ||
+        unit.compiledVariables.exists(_ != globalContext.projectVariables)
+      then
         trace(s"Reloading ${unit.sourceFile.fileName} for recompilation")
         unit.reload()
       else

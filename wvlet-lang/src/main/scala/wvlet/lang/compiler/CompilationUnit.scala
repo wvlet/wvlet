@@ -172,6 +172,9 @@ case class CompilationUnit(
     */
   private[compiler] var isTypedWithRemoteFiles: Boolean = false
 
+  /** The project's variables that this unit was compiled with, if it may read one */
+  private[compiler] var compiledVariables: Option[ProjectVariables] = None
+
   // Columns of the tables this unit's earlier statements save, set by the typer
   var savedTableTypes: Map[String, wvlet.lang.model.DataType.SchemaType] = Map.empty
 
@@ -225,6 +228,7 @@ case class CompilationUnit(
     cachedDefinitions = None
     cachedNames = None
     isTypedWithRemoteFiles = false
+    compiledVariables = None
     this
 
   def text(span: Span): String =

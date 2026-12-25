@@ -111,6 +111,13 @@ object WvletProject extends LogSupport:
     else
       WvletProject(folder)
 
+  /** The root of the project that [[discover]] finds, without reading its `wvlet.json` */
+  def rootOf(workFolder: String): Option[String] =
+    if workFolder == "." then
+      findManifestFolder(IO.currentDirectory.normalize).map(_.path)
+    else
+      Option.when(isRoot(workFolder))(workFolder)
+
   private def findManifestFolder(start: IOPath): Option[IOPath] = Iterator
     .iterate(Option(start))(_.flatMap(_.parent))
     .takeWhile(_.isDefined)
