@@ -869,7 +869,9 @@ final class ObjVec(
     initValues: Array[AnyRef],
     val nulls: Array[Boolean],
     rows: Int = -1,
-    initBytes: ObjVec.BinaryBytes = null
+    initBytes: ObjVec.BinaryBytes = null,
+    // Whether a holder that has reserved the values keeps them ([[held]])
+    val isHeld: Boolean = false
 ) extends Vec:
   // The rows' bytes until the Blobs are built, then null. Written after `built`, so a reader that
   // sees null here also sees `built`
@@ -925,7 +927,20 @@ final class ObjVec(
               v
       i += 1
     val outNulls = Vec.nullsWithPadding(nulls, idx, n)
-    ObjVec(ptype, out, outNulls)
+    ObjVec(ptype, out, outNulls, isHeld = isHeld)
+
+  /**
+    * These values for a holder that has reserved them and outlives those it gives them to, such as
+    * a join build: vectors gathered from this one count references to them
+    */
+  def held: ObjVec =
+    val bytes = heldBytes
+    if isHeld then
+      this
+    else if bytes != null then
+      ObjVec(ptype, null, nulls, size, bytes, isHeld = true)
+    else
+      ObjVec(ptype, values, nulls, isHeld = true)
 
 end ObjVec
 

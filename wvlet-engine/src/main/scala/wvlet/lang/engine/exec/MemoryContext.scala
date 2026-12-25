@@ -622,6 +622,8 @@ object MemoryContext:
 
   private[exec] def mb(bytes: Long): String = f"${bytes.toDouble / (1024 * 1024)}%.1f MB"
 
+  // Values sampled per vector, and elements per list or map, to estimate their sizes
+  private val ValueSamples = 16
   // Strings sampled per vector to estimate their sizes
   private val StringSamples = 16
   // Bytes of a JVM String around its characters: object header, fields, and array header
@@ -687,12 +689,93 @@ object MemoryContext:
           else
             n * (8L + sampledStringBytes(s))
         case o: ObjVec =>
-          n * 64L
+          objectBytes(o)
         case _ =>
           n * width(v.ptype)
     values + nulls
 
   end estimatedBytes
+
+  private def objectBytes(o: ObjVec): Long =
+    val n     = o.size
+    val bytes = o.binaryBytes
+    if n == 0 then
+      0L
+    else if bytes != null then
+      bytes.offsets(n).toLong - bytes.offsets(0) + 4L * n
+    else if o.isHeld then
+      // References to values another holder counts, and those of a few rows that took copies
+      val copies =
+        sampledBytes(n)(i =>
+          o.values(i) match
+            case f: FlatDoubles if f.length == f.heldLength =>
+              heapBytes(f)
+            case _ =>
+              0L
+        )
+      8L * n + copies
+    else
+      // A constant, or a row that a join repeats, is one object in consecutive rows
+      val vs   = o.values
+      var runs = 1
+      var i    = 1
+      while i < n do
+        if vs(i) ne vs(i - 1) then
+          runs += 1
+        i += 1
+      8L * n + (sampledBytes(n)(i => heapBytes(vs(i))).toDouble * runs / n).toLong
+
+  // The sum over `n` values of `bytesOf`, from a sample of them
+  private def sampledBytes(n: Int)(bytesOf: Int => Long): Long =
+    if n == 0 then
+      0L
+    else
+      val count = math.min(n, ValueSamples)
+      var sum   = 0L
+      var i     = 0
+      while i < count do
+        sum += bytesOf((i.toLong * n / count).toInt)
+        i += 1
+      (sum.toDouble / count * n).toLong
+
+  /**
+    * The estimated bytes of one value beside its reference. A list that shares the array of its row
+    * group counts its own part, so the lists of all rows count the array once
+    */
+  private def heapBytes(v: Any): Long =
+    v match
+      case null =>
+        0L
+      case f: FlatFloatList =>
+        32L + 4L * f.length
+      case f: FlatDoubleList =>
+        32L + 8L * f.length
+      case s: String =>
+        StringOverhead + s.length.toLong
+      case b: Blob =>
+        32L + b.length
+      case _: Range | _: collection.immutable.NumericRange[?] =>
+        // Its elements are computed (`range`)
+        64L
+      case xs: collection.IndexedSeq[?] =>
+        32L + 8L * xs.size + sampledBytes(xs.size)(i => heapBytes(xs(i)))
+      case m: collection.Map[?, ?] =>
+        // An entry's node, and its key and value
+        val entries = m.iterator.take(ValueSamples).toIndexedSeq
+        32L + 40L * m.size +
+          sampledBytes(entries.size)(i => heapBytes(entries(i)._1) + heapBytes(entries(i)._2)) *
+          m.size / math.max(1, entries.size)
+      case xs: Iterable[?] =>
+        val head = xs.iterator.take(ValueSamples).map(heapBytes(_) + 24L).toIndexedSeq
+        32L + head.sum * xs.size / math.max(1, head.size)
+      case _: Boolean =>
+        0L
+      case _: java.math.BigDecimal =>
+        56L
+      case _: java.lang.Number =>
+        16L
+      case _ =>
+        56L
 
   private def width(t: PType): Long =
     t match
