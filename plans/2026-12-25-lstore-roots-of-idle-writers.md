@@ -12,8 +12,8 @@
 ## Design
 
 - Lane: Express. A bug fix with no change in the stored format.
-- When the adopted root's batch, or the start of the compaction, is 1.5 days old or older, the writer first adopts the latest root, then looks up every file its new root names, and writes no root when one is gone.
-- A put that itself took that long is checked again, and the root is deleted when a file is gone.
+- When the adopted root's batch is 1.5 days old or older, the writer first adopts the latest root, then looks up every file its new root names, and writes no root when it can't adopt or a file is gone.
+- A compaction that took 1.5 days or longer writes no root, whether its files are still there or not, since a garbage collection pass may be about to delete them. If that shows only after the put, the root is deleted.
 - Compactions within 1.5 days of the last root send no more requests than before, and none lists a folder.
 
 ## Alternatives and Why Not?

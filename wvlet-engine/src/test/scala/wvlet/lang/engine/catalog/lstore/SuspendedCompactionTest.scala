@@ -202,6 +202,34 @@ class SuspendedCompactionTest extends UniTest:
         n > 8 shouldBe true
     }
 
+  test("should drop a root whose compaction took days, though every file is still there") {
+    for calls <- 1 to 3 do
+      val s = database()
+      val c = LogCatalog.open(s)
+      addFile(s, c, "a1")
+      val before  = (c.root.map(_.seq), s.list("roots/"))
+      var n       = 0
+      def clock() =
+        n += 1
+        System.currentTimeMillis() + (
+          if n >= calls && calls > 1 then
+            fiveDays
+          else
+            0L
+        )
+      val compacted = c.compact(clock = () => clock()).map(_.seq)
+      n shouldBe (
+        if calls == 2 then
+          2
+        else
+          3
+      )
+      if calls == 1 then
+        compacted shouldBe Some(c.head)
+      else
+        (compacted, s.list("roots/")) shouldBe before
+  }
+
   test("should compact as before when nothing was removed while it was idle") {
     val s = database()
     val c = LogCatalog.open(s)
