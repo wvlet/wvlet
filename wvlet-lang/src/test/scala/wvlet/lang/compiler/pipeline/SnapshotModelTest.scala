@@ -93,6 +93,34 @@ class SnapshotModelTest extends UniTest:
       e.getMessage shouldContain message
   }
 
+  test("find the key columns behind select *") {
+    val source = "model c = { from [[1, 'a']] as t(id, name) select * }\n"
+    for kind <- List("table", "incremental", "snapshot") do
+      saveSQL(
+        s"${source}model h extends user_key with { materialized: '${kind}' } = { from c select * }"
+      )
+      val e = error(
+        s"${source}model h extends user_key with { materialized: '${kind}' } = { from c select name | select * }"
+      )
+      e.getMessage shouldContain "no column id"
+    error(
+      s"${source}model h extends user_key with { materialized: 'snapshot', updated_at: at } = { from c select * }"
+    ).getMessage shouldContain "no column at (columns: id, name)"
+    // Only the columns that the query really gives
+    val old = "model o = { from [[1, 2]] as t(id, valid_from) select * }\n"
+    for query <- List(
+        "from c join o on c.id = o.id select c.*",
+        "from o select * | exclude valid_from",
+        "from o select * | rename valid_from as since"
+      )
+    do
+      saveSQL(
+        s"${source}${old}model h extends user_key with { materialized: 'snapshot' } = { ${query} }"
+      )
+    error(s"${old}model h extends user_key with { materialized: 'snapshot' } = { from o select * }")
+      .getMessage shouldContain "Rename it"
+  }
+
   test("name the engines that keep snapshots on another engine") {
     for dbType <- List(DBType.Trino, DBType.Snowflake) do
       val e = error(
