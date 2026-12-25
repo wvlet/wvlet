@@ -439,7 +439,7 @@ class TextIndexesTest extends UniTest:
             else
               "common"
           )
-        // Some keys are the same or null, which a lookup of rows by key has to tell apart
+        // Some keys are the same or null
         val key = Option.when(random.nextInt(40) > 0)(random.nextInt(3000).toLong)
         Seq(
           key.map(Long.box).orNull,
@@ -480,6 +480,53 @@ class TextIndexesTest extends UniTest:
         true
     // Not these columns, or not this tokenizer
     search(w.table("t"), Seq("title"), "rare", TextAnalyzer.of("trigrams")) shouldBe None
+  }
+
+  test("should read rows of several row groups and pages without an integer column") {
+    val s = Schema(
+      IndexedSeq(
+        Field("name", PType.Str),
+        Field("body", PType.Str),
+        Field("price", PType.Float64),
+        Field("tags", PType.ListT(PType.Str))
+      )
+    )
+    val random                          = Random(11)
+    def orNull(n: Int)(value: Any): Any =
+      if random.nextInt(n) == 0 then
+        null
+      else
+        value
+    def rows(from: Int, n: Int) = batch(
+      s,
+      (from until from + n).map { i =>
+        val body =
+          if i % 1009 == 0 then
+            s"odd ${words(i % 30)}"
+          else
+            s"${words(random.nextInt(30))} ${words(random.nextInt(30))}"
+        Seq(s"n${i}", orNull(7)(body), orNull(3)(i * 0.5), orNull(5)(Seq(s"t${i}", null)))
+      }
+    )
+    val w = newWarehouse(25000)
+    w.replace("t", s, rows(0, 60000))
+    w.refresh()
+    rowGroupsOf(w, "t").forall(_ > 1) shouldBe true
+    w.createTextIndex("t", Seq("body"), TextAnalyzer.default)
+    w.refresh()
+    def searches(): Unit =
+      for
+        q   <- Seq("odd", "w1 w2", "w3", "w*")
+        top <- Seq(None, Some(1L), Some(10L))
+      do
+        search(w.table("t"), Seq("body"), q, TextAnalyzer.default, top).isDefined shouldBe true
+    searches()
+    // Replaces rows of every row group, some of which match
+    val changed = rows(0, 60000).map(b => b.gather(Array.range(0, 60000, 1009), 60))
+    w.upsertByKey("t", s, Seq("name"), changed.map(_.select(Array(0))), changed)
+    w.refresh()
+    w.table("t").isInstanceOf[DeletedLogTable] shouldBe true
+    searches()
   }
 
   test("should scan a file whose segment is damaged or gone") {

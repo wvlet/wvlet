@@ -15,6 +15,8 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.*
@@ -160,8 +162,19 @@ object TableIndexHistory extends Assertions:
       case None =>
         0 until 16
 
-  def newWarehouse(): LogWarehouse = LogWarehouse(
+  private def newRoot(): String =
     s"target/engine-lstore-index/${System.nanoTime()}-${Random.nextInt(1000000)}"
+
+  def newWarehouse(): LogWarehouse = LogWarehouse(newRoot())
+
+  /** A database whose files have row groups of about `rows` rows */
+  def newWarehouse(rows: Int): LogWarehouse =
+    val root = newRoot()
+    new LogWarehouse(root, LogWarehouse.openOrCreate(root), rowGroupRows = Some(rows))
+
+  /** The number of row groups of each live data file of a table */
+  def rowGroupsOf(w: LogWarehouse, table: String): Seq[Int] = liveFiles(w, table).map(f =>
+    ParquetSource("f", s"${w.root}/${f}").selectedRowGroups(ScanSpec()).size
   )
 
   def batch(schema: Schema, rows: Seq[Seq[Any]]): Seq[Batch] = Seq(

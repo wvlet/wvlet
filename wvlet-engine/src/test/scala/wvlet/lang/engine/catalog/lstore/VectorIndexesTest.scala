@@ -321,6 +321,59 @@ class VectorIndexesTest extends UniTest:
     searches()
   }
 
+  test("should read the candidates of several row groups") {
+    val s = Schema(
+      IndexedSeq(Field("id", PType.Int64), Field("name", PType.Str), Field("v", vectors))
+    )
+    val random                       = scala.util.Random(5)
+    def rows(ids: Range): Seq[Batch] = batch(
+      s,
+      ids.map(i =>
+        Seq(
+          i.toLong,
+          if i % 5 == 0 then
+            null
+          else
+            s"n${i}"
+          ,
+          if i % 11 == 0 then
+            null
+          else
+            Seq.fill(dimension)(random.nextGaussian())
+        )
+      )
+    )
+    val w = newWarehouse(1000)
+    w.replace("t", s, rows(0 until 3500))
+    w.refresh()
+    rowGroupsOf(w, "t").forall(_ > 1) shouldBe true
+    w.createVectorIndex("t", "v", VectorMetric.Euclidean)
+    w.refresh()
+    def searches(): Unit =
+      val id = ColRef(0, PType.Int64, "id")
+      for
+        cond   <- Seq(None, Some(Compare(CmpOp.Lt, id, Const(1700L, PType.Int64))))
+        effort <- Seq(NearestEffort.All, NearestEffort(0.2, 10, 10, 10))
+      do
+        val query = Seq.fill(dimension)(random.nextGaussian())
+        search(
+          w.table("t"),
+          "v",
+          query,
+          VectorMetric.Euclidean,
+          10,
+          cond,
+          effort,
+          "row groups"
+        ) shouldBe true
+    searches()
+    val changed = rows(0 until 3500 by 7)
+    w.upsertByKey("t", s, Seq("id"), changed.map(_.select(Array(0))), changed)
+    w.refresh()
+    w.table("t").isInstanceOf[DeletedLogTable] shouldBe true
+    searches()
+  }
+
   private def rowsOf(n: Int, from: Int = 0): Seq[Batch] = batch(
     schema,
     (from until from + n).map(i => Seq(i.toLong, Seq(1.0, i.toDouble, 0.5), null))
