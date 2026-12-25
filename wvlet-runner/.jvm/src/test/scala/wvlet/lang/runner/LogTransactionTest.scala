@@ -24,6 +24,7 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.embedded.WvletEmbed
+import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.model.DataType
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -225,6 +226,24 @@ class LogTransactionTest extends UniTest:
     attempts shouldBe 1 + WvletEngineSession.TransactionRetries
     // The table shows the other session's last commit
     s.rowCount("t") shouldBe Some(1L)
+  }
+
+  test("read the tables of a build at the version its writes are checked against") {
+    val path         = newWarehouse()
+    val (s, ctx)     = session(path)
+    val (other, oct) = session(path)
+    given Context    = ctx
+    s.replaceTableWithRows("t", idColumn, Seq(Seq(1L)))
+    s.rowCount("t") shouldBe Some(1L)
+    other.replaceTableWithRows("t", idColumn, Seq(Seq(1L), Seq(2L)))(using oct)
+    other.replaceTableWithRows("u", idColumn, Seq(Seq(1L)))(using oct)
+    s.beginBuild()
+    try
+      val seen = s.engine.catalog.find("t").get.scan(ScanSpec())
+      seen.map(_.size).sum shouldBe 2
+      s.engine.catalog.find("u").isDefined shouldBe true
+    finally
+      s.finishBuild(publish = false)
   }
 
   test("discard a rolled-back block") {

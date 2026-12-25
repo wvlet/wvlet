@@ -18,6 +18,7 @@ import wvlet.lang.engine.catalog.ColumnPartRange
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.ScanSplits
 import wvlet.lang.engine.catalog.SourceDescriptor
+import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.WarehousePart
 import wvlet.lang.engine.catalog.WarehouseTable
@@ -42,6 +43,7 @@ case class LogColumn(id: Int, name: String, dataType: String):
   * `columns` (after a metadata-only `alter`). `tableFiles` counts the version's files when `all`
   * doesn't hold them ([[LogTableFiles]]). `parallelOpen` opens the files in parallel. `written`
   * gives the columns, as they were when it was added, of each file whose columns are found by name.
+  * `read` is the version for a write to check for later changes ([[WarehouseTable.read]]).
   */
 case class LogTableVersion(
     name: String,
@@ -57,8 +59,23 @@ case class LogTableVersion(
     olderFiles: Set[String] = Set.empty,
     tableFiles: Option[Int] = None,
     parallelOpen: Boolean = false,
-    written: Map[String, Seq[LogColumn]] = Map.empty
+    written: Map[String, Seq[LogColumn]] = Map.empty,
+    read: Option[TableRead] = None
 )
+
+/**
+  * Version `seq` of table `table` of branch `branch` of the database with id `database`, where it
+  * had the name `name` (`<schema>.<table>`, or `<table>` in `main`) and the columns of
+  * `schemaVersion`
+  */
+case class LogTableRead(
+    database: String,
+    branch: String,
+    table: LogId,
+    name: String,
+    seq: Long,
+    schemaVersion: Int
+) extends TableRead
 
 /**
   * A table of a [[LogWarehouse]] with data files: the fixed file list of one catalog version, each
@@ -80,6 +97,7 @@ trait LogTable extends WarehouseTable:
   def columns: Seq[LogColumn]                  = version.columns
   override def properties: Map[String, String] = version.properties
   def catalogStats: Boolean                    = version.catalogStats
+  override def read: Option[TableRead]         = version.read
   override def hasNoFiles: Boolean             = false
 
   /** Whether some file holds other columns than the table's, so files are read by column id */
