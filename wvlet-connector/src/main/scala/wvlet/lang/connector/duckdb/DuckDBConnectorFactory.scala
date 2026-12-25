@@ -47,7 +47,8 @@ object DuckDBConnectorFactory extends ConnectorFactory:
       prepareTPCH = booleanProperty("prepareTPCH"),
       prepareTPCDS = booleanProperty("prepareTPCDS"),
       tpchScaleFactor = scaleFactorProperty("tpchScaleFactor"),
-      tpcdsScaleFactor = scaleFactorProperty("tpcdsScaleFactor")
+      tpcdsScaleFactor = scaleFactorProperty("tpcdsScaleFactor"),
+      path = config.properties.get("path").map(_.toString)
     ).withName(config.name)
 
 end DuckDBConnectorFactory

@@ -18,6 +18,7 @@ import wvlet.lang.connector.duckdb.DuckDBConnector
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Name
+import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.QueryState
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.model.DataType
@@ -124,5 +125,11 @@ class DuckDBConnectorTest extends WvletDITest:
     h.cancel()
     h.await().rows.head.values.head shouldBe Some("1")
     h.close()
+
+  test("name the database file that can't be opened"):
+    val file = "/no/such/folder/shop.duckdb"
+    withResource(DuckDBConnector(WorkEnv("."), path = Some(file))): duckdb =>
+      intercept[WvletLangException](duckdb.queryJsonRows("select 1")).getMessage shouldContain
+        s"Failed to initialize DuckDB at ${file}: "
 
 end DuckDBConnectorTest

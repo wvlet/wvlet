@@ -58,7 +58,7 @@ To use DuckDB without typing `-t duckdb`, or next to other engines, add it to `~
 wvlet repl -p duck
 ```
 
-The session starts in DuckDB's in-memory database (catalog `memory`, schema `main`), so its tables are gone when the session ends. To keep tables, open a database file.
+The session starts in DuckDB's in-memory database (catalog `memory`, schema `main`), so its tables are gone when the session ends. To keep tables, for example those of `wvlet build`, set the database file of the profile with `"properties": { "path": "/data/shop.duckdb" }`, or open a database file in a query.
 
 ## Open a .duckdb file
 
