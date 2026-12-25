@@ -239,6 +239,11 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
 
   protected def failUnclosed(what: String, start: Int): Nothing = fail(s"Unclosed ${what}", start)
 
+  /** A comment being typed still is a comment */
+  private def failUnclosedComment(what: String, start: Int): Unit =
+    if !config.reportErrorToken then
+      failUnclosed(what, start)
+
   /**
     * Read a character that starts no other token: a symbol, or a single letter outside of ASCII,
     * which is a name
@@ -550,7 +555,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
         else
           readToTripleHyphen()
       else if ch == SU && isAtEnd then
-        failUnclosed("doc comment", start)
+        failUnclosedComment("doc comment", start)
       else
         readToTripleHyphen()
 
@@ -663,9 +668,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
     @tailrec
     def readToCommentEnd(afterStar: Boolean): Unit =
       if ch == SU && isAtEnd then
-        // A comment being typed still is one
-        if !config.reportErrorToken then
-          failUnclosed("comment", start)
+        failUnclosedComment("comment", start)
       else
         val c = ch
         putChar(c)

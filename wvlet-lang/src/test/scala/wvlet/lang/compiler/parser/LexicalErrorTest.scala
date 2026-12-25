@@ -77,7 +77,7 @@ class LexicalErrorTest extends UniTest:
       tokens shouldContain eof
     val config               = ScannerConfig(reportErrorToken = true)
     def clean(t: String)     = SourceFile.fromWvletString(t.replace("^", ""))
-    def isComment(m: String) = m == "Unclosed comment"
+    def isComment(m: String) = m.endsWith("comment")
     for
       (text, message) <- both ++ wvletOnly
       if !isComment(message)
