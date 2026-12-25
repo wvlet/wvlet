@@ -539,9 +539,21 @@ class DbtImporterTest extends UniTest:
           |          - name: id
           |            data_tests: [not_null, not_null]
           |""".stripMargin,
-      "tests/m.sql" -> "select * from {{ source('raw', 'events') }} where id < 0"
+      "models/broken.sql" -> "select {{ dbt_utils.star(ref('m')) }} from {{ ref('m') }}",
+      // A ref in a comment isn't a read
+      "tests/m.sql" ->
+        "-- depends on {{ ref('m') }}\nselect * from {{ source('raw', 'events') }} where id < 0",
+      "tests/broken.sql" ->
+        "{{ config(severity='warn') }}\nselect * from {{ ref('m') }} where name = 'a\nb'",
+      "tests/sub.sql" ->
+        "select * from {{ source('raw', 'events') }} where id not in (select id from {{ ref('m') }})"
     )
-    r.todos shouldBe Nil
+    r.todos.map(_.file) shouldBe List("models/broken.wv")
+    r.files("tests/sub.wv") shouldNotContain "model "
+    // The name of a TODO model stays free, and a string keeps its lines
+    val warn = r.files("tests/broken.wv")
+    warn shouldContain "model broken_2 with { test_severity: 'warn' } = {"
+    warn.contains("'a\nb'") || warn.contains("'a\\nb'") shouldBe true
     val events = r.files("tests/raw_events.wv")
     events shouldContain
       "model raw_events_id_not_null = {\n  from raw.events\n  where id is null\n  test _.size should be 0\n}"

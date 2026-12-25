@@ -7,6 +7,7 @@ import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.pipeline.SnapshotModel
 import wvlet.lang.model.expr.NameExpr
+import wvlet.lang.model.plan.TableRef
 import wvlet.uni.log.LogSupport
 
 import scala.collection.immutable.ListMap
@@ -196,6 +197,13 @@ object DbtImporter extends LogSupport:
         s"-- ${l}"
     )
     .mkString("\n")
+
+  // Lines inside a string literal must stay as they are
+  private def indentCode(text: String): String =
+    if text.linesIterator.exists(_.count(_ == '\'') % 2 == 1) then
+      text
+    else
+      indent(text)
 
   private def indent(text: String): String = text
     .split("\n", -1)
@@ -853,7 +861,7 @@ object DbtImporter extends LogSupport:
         for
           d    <- definition
           body <- rendered.flatMap(withValidityColumns(_, refs)).flatMap(convertSql)
-          text = s"${header("snapshot", s.path)}\n${d} = {\n${indent(body)}\n}\n"
+          text = s"${header("snapshot", s.path)}\n${d} = {\n${indentCode(body)}\n}\n"
           _ <- parses(text)
         yield text
       text match
@@ -1105,7 +1113,7 @@ object DbtImporter extends LogSupport:
           val text =
             s"""${header("model", m.path)}
                |${keyType.map(t => s"${t}\n\n").getOrElse("")}${definition} = {
-               |${indent(body)}
+               |${indentCode(body)}
                |}
                |""".stripMargin
           parses(text) match
@@ -1365,13 +1373,13 @@ object DbtImporter extends LogSupport:
       else
         val base  = name.replaceAll("[^A-Za-z0-9_]+", "_").stripSuffix("_")
         val names = Iterator(base) ++ Iterator.from(2).map(i => s"${base}_${i}")
-        val model = names.map(ident).find(n => !defined.contains(n) && testModels.add(n)).get
+        val model = names.map(ident).find(n => !projectNames(n) && testModels.add(n)).get
         val attrs =
           if warns then
             " with { test_severity: 'warn' }"
           else
             ""
-        s"model ${model}${attrs} = {\n${indent(test)}\n}"
+        s"model ${model}${attrs} = {\n${indentCode(test)}\n}"
 
     /** Note the configs of a converted test that its Wvlet query doesn't have */
     private def noteTestConfig(
@@ -1515,6 +1523,18 @@ object DbtImporter extends LogSupport:
 
     private var testCount  = 0
     private val testModels = mutable.Set.empty[String]
+    // The names of all models, also of those that are disabled or left as a TODO
+    private lazy val projectNames = (modelNames ++ seedNames ++ snapshotNames).map(ident)
+
+    private def readsModel(query: String): Boolean =
+      var found = false
+      ParserPhase
+        .parseOnly(CompilationUnit.fromWvletString(query))
+        .traverse {
+          case t: TableRef if projectNames(ident(t.name.fullName)) =>
+            found = true
+        }
+      found
 
     /** The arguments and configs of a test, as a comment */
     private def original(ct: ColumnTest): String =
@@ -1557,7 +1577,7 @@ object DbtImporter extends LogSupport:
                     q,
                     (label :: column.toList ::: List(name)).mkString("_"),
                     testConfig(ct.test),
-                    readsModel = !sourceRelations.contains(ct.relation)
+                    readsModel(q)
                   )
                   b ++= s"\n-- dbt test: ${title}\n${test}\n"
                   testCount += 1
@@ -1600,7 +1620,7 @@ object DbtImporter extends LogSupport:
             val text =
               s"""${header("test", path)}
                  |-- The query returns the rows that fail the test
-                 |${dataTest(query, name, config, readsModel = renderedRefs.nonEmpty)}
+                 |${dataTest(query, name, config, readsModel(query))}
                  |""".stripMargin
             parses(text) match
               case Right(_) =>
