@@ -87,6 +87,76 @@ class EngineFlowExecutorTest extends UniTest:
     stageRows(result, "all").size shouldBe 3
   }
 
+  test("route the rows of every case that names the same target to it") {
+    val (flow, ctx) = compileFlow("""flow SameTargetRouteFlow = {
+        |  stage src = from [[1, 'us'], [2, 'ca'], [3, 'jp'], [4, 'mx'], [5, 'de']] as t(id, c)
+        |  stage gate = from src | route {
+        |    case _.c = 'us' -> na
+        |    case _.c = 'jp' -> other
+        |    case _.c = 'ca' -> na
+        |    case _.c = 'mx' -> na
+        |    else -> other
+        |  }
+        |  stage na = from gate | select id
+        |  stage other = from gate | select id
+        |}""".stripMargin)
+    given Context = ctx
+    val result    = FlowExecutor(engine, workEnv).execute(flow)
+    result.isSuccess shouldBe true
+    stageRows(result, "na").map(_("id")).toSet shouldBe Set[Any](1L, 2L, 4L)
+    stageRows(result, "na").size shouldBe 3
+    stageRows(result, "other").map(_("id")).toSet shouldBe Set[Any](3L, 5L)
+    stageRows(result, "other").size shouldBe 2
+  }
+
+  test("route a row whose condition is null to the next matching case or else") {
+    val (flow, ctx) = compileFlow("""flow NullRouteFlow = {
+        |  stage src = from [[1, 25, 'a'], [2, 15, 'b'], [3, null, 'c'], [4, null, 'd']] as t(id, age, c)
+        |  stage gate = from src | route {
+        |    case _.age >= 18 -> adult
+        |    case _.c = 'd' -> special
+        |    else -> minor
+        |  }
+        |  stage adult = from gate | select id
+        |  stage special = from gate | select id
+        |  stage minor = from gate | select id
+        |}""".stripMargin)
+    given Context = ctx
+    val result    = FlowExecutor(engine, workEnv).execute(flow)
+    result.isSuccess shouldBe true
+    stageRows(result, "adult").map(_("id")).toSet shouldBe Set[Any](1L)
+    stageRows(result, "adult").size shouldBe 1
+    stageRows(result, "special").map(_("id")).toSet shouldBe Set[Any](4L)
+    stageRows(result, "special").size shouldBe 1
+    stageRows(result, "minor").map(_("id")).toSet shouldBe Set[Any](2L, 3L)
+    stageRows(result, "minor").size shouldBe 2
+  }
+
+  test("route each row once when percentages, conditions, and null keys mix") {
+    val (flow, ctx) = compileFlow("""flow MixedRouteFlow = {
+        |  stage src = from [[1, 5], [2, 60], [3, 75], [4, null], [5, 7], [6, 95]] as t(id, k)
+        |  stage gate = from src | route by k {
+        |    case _.id = 5 -> pinned
+        |    case 50 -> a
+        |    case 20 -> b
+        |    case 10 -> a
+        |    case 20 -> b
+        |  }
+        |  stage pinned = from gate | select id
+        |  stage a = from gate | select id
+        |  stage b = from gate | select id
+        |}""".stripMargin)
+    given Context = ctx
+    val result    = FlowExecutor(engine, workEnv).execute(flow)
+    result.isSuccess shouldBe true
+    stageRows(result, "pinned").map(_("id")).toSet shouldBe Set[Any](5L)
+    stageRows(result, "pinned").size shouldBe 1
+    stageRows(result, "a").map(_("id")).toSet shouldBe Set[Any](1L, 3L)
+    stageRows(result, "a").size shouldBe 2
+    stageRows(result, "b").map(_("id")).toSet shouldBe Set[Any](2L, 4L, 6L)
+    stageRows(result, "b").size shouldBe 3
+  }
+
   test("record stage row counts and timings on the engine") {
     val registry    = FlowRunRegistry(Files.createTempDirectory("wv-engine-flow-rows"))
     val (flow, ctx) = compileFlow("""flow EngineRowsFlow = {

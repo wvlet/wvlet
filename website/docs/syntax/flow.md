@@ -72,7 +72,7 @@ Stages that don't depend on each other run in parallel. Each successful stage is
 
 ### Merging stages
 
-`merge` fans in multiple stages with union-all semantics. The merged stage runs after all of its sources succeed, and is skipped when any source fails:
+`merge` fans in multiple stages with union-all semantics. It takes no `on` condition: to join stages, use `from a | join b on a.id = b.id`. The merged stage runs after all of its sources succeed, and is skipped when any source fails:
 
 ```wvlet
 flow my_pipeline = {
@@ -411,7 +411,7 @@ Stage bodies can use flow operators in addition to regular query operators. They
 
 ### Conditional routing with route
 
-`route` sends rows to different target stages based on conditions. Each target stage reads the routing stage and receives only its matching rows. Cases follow first-match semantics like a `case`/`when` expression: a row is routed to the first case whose condition holds, and `else` receives the rows matching no case, so overlapping conditions never send a row to more than one target. Targets may reference stages defined later in the flow:
+`route` sends rows to different target stages based on conditions. Each target stage reads the routing stage and receives only its matching rows. Cases follow first-match semantics like a `case`/`when` expression: a row is routed to the first case whose condition holds, and `else` receives the rows matching no case, so overlapping conditions never send a row to more than one target. A condition that is `null` for a row doesn't match it. Several cases can name the same target, which then receives the rows of all of them. Without an `else`, no target receives the rows matching no case. Targets may reference stages defined later in the flow:
 
 ```wvlet
 flow conditional_flow = {
@@ -424,7 +424,7 @@ flow conditional_flow = {
 }
 ```
 
-A percentage-based form, `route by hash(user_id) { case 50 -> variant_a ... }`, splits rows deterministically for A/B testing.
+A percentage-based form, `route by hash(user_id) { case 50 -> variant_a ... }`, splits rows deterministically for A/B testing. A row with a `null` key goes to `else`, or, without an `else`, to the last percentage case when the percentages add up to 100.
 
 ### Parallel branches with fork
 

@@ -104,6 +104,19 @@ class FlowExecutorTest extends UniTest:
       .getOrElse(fail(s"Stage ${stage} has no materialized table"))
   )
 
+  /** The sorted ids of the run-scoped materialization of the given stage */
+  private def stageIds(result: FlowExecutionResult, stage: String): List[Long] =
+    val table = result
+      .stageResult(stage)
+      .flatMap(_.table)
+      .getOrElse(fail(s"Stage ${stage} has no materialized table"))
+    connector.runQuery(s"""select id from "${table}" order by id""") { rs =>
+      val ids = List.newBuilder[Long]
+      while rs.next() do
+        ids += rs.getLong(1)
+      ids.result()
+    }
+
   test("run all stages of a successful flow in order") {
     val result = runFlow("""flow SimpleFlow = {
         |  stage src = from [[1, 'a'], [2, 'b'], [3, 'a']] as t(id, name)
@@ -747,6 +760,62 @@ class FlowExecutorTest extends UniTest:
     val result2 = runFlow(flowWv)
     countStageRows(result2, "variant_a") shouldBe a1
     countStageRows(result2, "variant_b") shouldBe b1
+  }
+
+  test("route the rows of every case that names the same target to it") {
+    val result = runFlow("""flow SameTargetRouteFlow = {
+        |  stage src = from [[1, 'us'], [2, 'ca'], [3, 'jp'], [4, 'mx'], [5, 'de']] as t(id, c)
+        |  stage gate = from src | route {
+        |    case _.c = 'us' -> na
+        |    case _.c = 'jp' -> other
+        |    case _.c = 'ca' -> na
+        |    case _.c = 'mx' -> na
+        |    else -> other
+        |  }
+        |  stage na = from gate | select id
+        |  stage other = from gate | select id
+        |}""".stripMargin)
+    result.isSuccess shouldBe true
+    stageIds(result, "na") shouldBe List(1L, 2L, 4L)
+    stageIds(result, "other") shouldBe List(3L, 5L)
+  }
+
+  test("route a row whose condition is null to the next matching case or else") {
+    val result = runFlow("""flow NullRouteFlow = {
+        |  stage src = from [[1, 25, 'a'], [2, 15, 'b'], [3, null, 'c'], [4, null, 'd']] as t(id, age, c)
+        |  stage gate = from src | route {
+        |    case _.age >= 18 -> adult
+        |    case _.c = 'd' -> special
+        |    else -> minor
+        |  }
+        |  stage adult = from gate | select id
+        |  stage special = from gate | select id
+        |  stage minor = from gate | select id
+        |}""".stripMargin)
+    result.isSuccess shouldBe true
+    stageIds(result, "adult") shouldBe List(1L)
+    stageIds(result, "special") shouldBe List(4L)
+    stageIds(result, "minor") shouldBe List(2L, 3L)
+  }
+
+  test("route each row once when percentages, conditions, and null keys mix") {
+    val result = runFlow("""flow MixedRouteFlow = {
+        |  stage src = from [[1, 5], [2, 60], [3, 75], [4, null], [5, 7], [6, 95]] as t(id, k)
+        |  stage gate = from src | route by k {
+        |    case _.id = 5 -> pinned
+        |    case 50 -> a
+        |    case 20 -> b
+        |    case 10 -> a
+        |    case 20 -> b
+        |  }
+        |  stage pinned = from gate | select id
+        |  stage a = from gate | select id
+        |  stage b = from gate | select id
+        |}""".stripMargin)
+    result.isSuccess shouldBe true
+    stageIds(result, "pinned") shouldBe List(5L)
+    stageIds(result, "a") shouldBe List(1L, 3L)
+    stageIds(result, "b") shouldBe List(2L, 4L, 6L)
   }
 
   test("flatten fork stages and run them against the shared input") {

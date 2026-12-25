@@ -1069,6 +1069,17 @@ object Typer extends Phase("typer") with LogSupport:
             _.traverse {
               case m: FlowMerge =>
                 m.sources.foreach(ref => requireStage(ref, "merge sources", s.name))
+                m.joinCondition
+                  .foreach { cond =>
+                    throw StatusCode
+                      .NOT_IMPLEMENTED
+                      .newException(
+                        s"merge doesn't support an on condition (stage '${s.name.name}'). merge " +
+                          "returns the rows of all of its sources. To join stages, use: " +
+                          "from a | join b on a.id = b.id",
+                        cond.sourceLocation
+                      )
+                  }
               case r: FlowRoute =>
                 r.cases.foreach(c => requireRouteTarget(c.target, s.name))
                 r.elseTarget.foreach(t => requireRouteTarget(t, s.name))

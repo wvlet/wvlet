@@ -205,7 +205,7 @@ flowCondition: 'depends' 'on' identifier
 stageDef     : 'stage' identifier ('if' stageTrigger)? configBlock? ('in' identifier)? '=' stageInput
                ('depends' 'on' identifier (',' identifier)*)?
 stageInput   : querySingle update?              # starts with 'from'; update is save to or append to
-             | 'merge' identifier (',' identifier)* ('on' expression)? queryBlock*
+             | 'merge' identifier (',' identifier)* queryBlock*
              | relation
              | /* empty, when followed by 'depends' */
 stageTrigger : stageTrigger 'or' stageTrigger

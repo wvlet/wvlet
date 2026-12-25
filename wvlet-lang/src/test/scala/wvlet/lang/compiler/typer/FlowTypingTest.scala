@@ -92,6 +92,19 @@ class FlowTypingTest extends UniTest:
     e.getMessage shouldContain "missing_stage"
   }
 
+  test("report an error for a merge with an on condition, instead of ignoring it") {
+    val e = intercept[WvletLangException] {
+      compileFlow(s"""${userType}
+          |flow MergeOnFlow = {
+          |  stage a = from users
+          |  stage b = from users
+          |  stage merged = merge a, b on a.name = b.name
+          |}""".stripMargin)
+    }
+    e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    e.getMessage shouldContain "from a | join b on"
+  }
+
   test("allow route targets to reference stages defined later") {
     val f = compileFlow(s"""${userType}
         |flow ForwardRoute = {
