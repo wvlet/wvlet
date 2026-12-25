@@ -243,6 +243,7 @@ class OptimizerOptionsTest extends UniTest:
         "column_major_fused_sums",
         "packed_agg_routing",
         "byte_min_max",
+        "patient_partial_aggs",
         "window_top_n",
         "window_top_n_stream",
         "running_window_kernels",
