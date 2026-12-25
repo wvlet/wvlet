@@ -39,6 +39,7 @@ import wvlet.lang.model.plan
 import wvlet.uni.log.LogSupport
 
 import scala.collection.immutable.ListMap
+import scala.collection.mutable
 import scala.collection.mutable.ListBuffer
 import scala.util.Try
 
@@ -93,9 +94,12 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   given src: SourceFile                  = unit.sourceFile
   given compilationUnit: CompilationUnit = unit
 
-  private val scanner = WvletScanner(
+  private var scanner = newScanner(0)
+
+  private def newScanner(startFrom: Int): WvletScanner = WvletScanner(
     unit.sourceFile,
     ScannerConfig(
+      startFrom = startFrom,
       skipComments = true,
       // enable debug only for the context unit
       debugScanner = isContextUnit
@@ -145,17 +149,99 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     token.isPartialQueryOperator || token.isQueryDelimiter ||
       WvletToken.queryBlockKeywords.contains(token) || WvletToken.statementHeads.contains(token)
 
-  def parse(): LogicalPlan =
-    val t    = scanner.lookAhead()
-    val plan =
-      t.token match
-        case WvletToken.PACKAGE =>
-          packageDef()
-        case _ =>
-          val stmts = statements()
-          PackageDef(EmptyName, stmts, unit.sourceFile, spanFrom(t))
-    CommentAttachment.attach(plan, scanner.getCommentTokens())
-    plan
+  /** Read the whole text, or fail with its syntax errors */
+  def parse(): LogicalPlan = parse(ParsedText.maxErrorsInMessage).planOrThrow
+
+  /**
+    * PackageDef := ('package' qualifiedId)? statement*
+    *
+    * Statements with an error are left out of the plan
+    */
+  def parse(maxErrors: Int): ParsedText =
+    var start: TokenData[WvletToken] = null
+    var packageName: QualifiedName   = EmptyName
+    val stmts                        = List.newBuilder[LogicalPlan]
+    val errors                       =
+      readStatements(maxErrors, lastOffset) {
+        if start == null then
+          start = scanner.lookAhead()
+          if start.token == WvletToken.PACKAGE then
+            consume(WvletToken.PACKAGE)
+            packageName = reading("the package name")(qualifiedId())
+        readStatement(stmts)
+      }
+    val span =
+      if start == null then
+        Span.at(0)
+      else
+        spanFrom(start)
+    val plan = PackageDef(packageName, stmts.result(), unit.sourceFile, span)
+    CommentAttachment.attach(plan, scanner.getCommentTokens() ::: skippedComments)
+    ParsedText(plan, errors)
+
+  end parse
+
+  private def lastOffset: Int =
+    if lastToken == null then
+      -1
+    else
+      lastToken.offset
+
+  // A semicolon, or a keyword that starts a statement, on a line that is not indented more than the
+  // first line of the text. Other lines may belong to the statement with the error
+  override protected def startsStatement(t: TokenData[WvletToken]): Boolean =
+    t.token == WvletToken.SEMICOLON || {
+      val startsOne =
+        if t.token.isIdentifier then
+          WvletParser.statementHeadSoftKeywords.contains(t.str)
+        else
+          WvletToken.statementStarts.contains(t.token)
+      startsOne && {
+        val indent = src.offsetToColumn(t.offset) - 1
+        indent <= textIndent &&
+        src.getContent.slice(t.offset - indent, t.offset).forall(_.isWhitespace)
+      }
+    }
+
+  // An unclosed quote takes the rest of the text. The lines after it are probably not in quotes
+  override protected def tokensToResumeAt: IndexedSeq[TokenData[WvletToken]] =
+    val text                                                    = src.getContent
+    def tokensFrom(start: Int): Iterator[TokenData[WvletToken]] =
+      val s = WvletScanner(
+        src,
+        ScannerConfig(startFrom = start, skipComments = true, reportErrorToken = true)
+      )
+      Iterator
+        .continually(s.nextToken())
+        .takeWhile(_.token != WvletToken.EOF)
+        .flatMap { t =>
+          val isOpenQuote =
+            t.token == WvletToken.ERROR && text.lift(t.offset).exists("'\"`".contains(_)) &&
+              !text.startsWith("\"\"\"", t.offset)
+          val nextLine = text.indexOf('\n', t.offset) + 1
+          if isOpenQuote && nextLine > 0 && nextLine < t.span.end then
+            Iterator(t) ++ tokensFrom(nextLine)
+          else
+            Iterator(t)
+        }
+    tokensFrom(0).toIndexedSeq
+
+  private lazy val textIndent: Int = tokensBefore(Int.MaxValue)
+    .headOption
+    .map(t => src.offsetToColumn(t.offset) - 1)
+    .getOrElse(0)
+
+  override protected def resumeAt(t: TokenData[WvletToken]): Unit =
+    skippedComments = scanner.getCommentTokens() ::: skippedComments
+    scanner = newScanner(t.offset)
+    pendingStatement = None
+    statementBlockDepth = 0
+    stageCommands = None
+    inTransactionBlock = false
+    rowBagAllowed = false
+
+  // The comments before the text that `scanner` reads, last one first
+  private var skippedComments: List[TokenData[WvletToken]] = Nil
 
   private var lastToken: TokenData[WvletToken] = null
   private var lastNode: SyntaxTreeNode         = null
@@ -258,23 +344,6 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   }
 
   /**
-    * PackageDef := 'package' qualifiedId (statement)*
-    */
-  def packageDef(): PackageDef = node {
-    val t                          = consumeToken()
-    val packageName: QualifiedName =
-      t.token match
-        case WvletToken.PACKAGE =>
-          val packageName = qualifiedId()
-          packageName
-        case _ =>
-          EmptyName
-
-    val stmts = statements()
-    PackageDef(packageName, stmts, unit.sourceFile, spanFrom(t))
-  }
-
-  /**
     * statements := statement+
     * @return
     */
@@ -287,20 +356,27 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   private var statementBlockDepth: Int = 0
 
   def statements(): List[LogicalPlan] =
-    val t = scanner.lookAhead()
-    t.token match
+    val stmts = List.newBuilder[LogicalPlan]
+    while readStatement(stmts) do
+      (
+    )
+    stmts.result()
+
+  /** Read the next statement or semicolon, or return false at the end of the list */
+  private def readStatement(stmts: mutable.Builder[LogicalPlan, List[LogicalPlan]]): Boolean =
+    scanner.lookAhead().token match
       case WvletToken.EOF =>
-        List.empty
+        false
       case WvletToken.R_BRACE if statementBlockDepth > 0 =>
-        List.empty
+        false
       case WvletToken.SEMICOLON =>
         consume(WvletToken.SEMICOLON)
-        statements()
+        true
       case _ =>
-        val stmt: LogicalPlan = statement()
-        val pending           = pendingStatement.toList
+        stmts += statement()
+        stmts ++= pendingStatement
         pendingStatement = None
-        (stmt :: pending) ::: statements()
+        true
 
   /**
     * Parse a def statement, which can be either a regular function def or a partial query def. If

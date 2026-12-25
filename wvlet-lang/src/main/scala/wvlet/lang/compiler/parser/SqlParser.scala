@@ -1,5 +1,6 @@
 package wvlet.lang.compiler.parser
 
+import scala.collection.mutable
 import scala.annotation.tailrec
 import scala.collection.mutable.ListBuffer
 import wvlet.uni.util.SourceCode
@@ -46,9 +47,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   given src: SourceFile                  = unit.sourceFile
   given compilationUnit: CompilationUnit = unit
 
-  private val scanner = SqlScanner(
+  private var scanner = newScanner(0)
+
+  private def newScanner(startFrom: Int): SqlScanner = SqlScanner(
     unit.sourceFile,
     ScannerConfig(
+      startFrom = startFrom,
       skipComments = true,
       // enable debug only for the context unit
       debugScanner = isContextUnit
@@ -103,23 +107,60 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   private var lastToken: TokenData[SqlToken]            = null
   private var lastNode: wvlet.lang.model.SyntaxTreeNode = null
 
-  def parse(): LogicalPlan =
-    val t     = scanner.lookAhead()
-    val stmts =
-      try
-        statementList()
-      catch
-        case _: StackOverflowError =>
-          // The thread's stack can run out before maxExpressionDepth
-          throw StatusCode
-            .SYNTAX_ERROR
-            .newException(
-              "Max expression depth limit exceeded: the expression is nested too deeply to parse",
-              unit.sourceFile.sourceLocationAt(t.offset)
-            )
-    val plan = PackageDef(EmptyName, stmts, unit.sourceFile, spanFrom(t))
-    CommentAttachment.attach(plan, scanner.getCommentTokens())
-    plan
+  /** Read the whole text, or fail with its syntax errors */
+  def parse(): LogicalPlan = parse(ParsedText.maxErrorsInMessage).planOrThrow
+
+  /** Statements with an error are left out of the plan */
+  def parse(maxErrors: Int): ParsedText =
+    var start: TokenData[SqlToken] = null
+    val stmts                      = List.newBuilder[LogicalPlan]
+    val errors                     =
+      readStatements(maxErrors, lastOffset) {
+        val t = scanner.lookAhead()
+        if start == null then
+          start = t
+        try
+          readStatement(stmts)
+        catch
+          case _: StackOverflowError =>
+            // The thread's stack can run out before maxExpressionDepth
+            throw StatusCode
+              .SYNTAX_ERROR
+              .newException(
+                "Max expression depth limit exceeded: the expression is nested too deeply to parse",
+                unit.sourceFile.sourceLocationAt(t.offset)
+              )
+      }
+    val span =
+      if start == null then
+        Span.at(0)
+      else
+        spanFrom(start)
+    val plan = PackageDef(EmptyName, stmts.result(), unit.sourceFile, span)
+    CommentAttachment.attach(plan, scanner.getCommentTokens() ::: skippedComments)
+    ParsedText(plan, errors)
+
+  end parse
+
+  private def lastOffset: Int =
+    if lastToken == null then
+      -1
+    else
+      lastToken.offset
+
+  override protected def startsStatement(t: TokenData[SqlToken]): Boolean =
+    t.token == SqlToken.SEMICOLON
+
+  // After the semicolon, which ends the statement with the error
+  override protected def resumeAt(t: TokenData[SqlToken]): Unit =
+    skippedComments = scanner.getCommentTokens() ::: skippedComments
+    scanner = newScanner(t.offset + 1)
+    windowReferences = None
+    queryArgumentAllowed = false
+    expressionDepth = 0
+
+  // The comments before the text that `scanner` reads, last one first
+  private var skippedComments: List[TokenData[SqlToken]] = Nil
 
   /**
     * Consume the expected token if it exists and return true, otherwise return false
@@ -192,26 +233,30 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case _ =>
         false
 
-  def statementList(): List[LogicalPlan] =
+  /** Read the next statement and its semicolon, or return false at the end */
+  private def readStatement(stmts: mutable.Builder[LogicalPlan, List[LogicalPlan]]): Boolean =
     val t = scanner.lookAhead()
     t.token match
       case SqlToken.EOF =>
-        Nil
+        false
       case _ =>
         val stmt =
           if isWord(t, "begin") then
             transactionBlock()
           else
             statement()
-        scanner.lookAhead().token match
+        val end = scanner.lookAhead()
+        end.token match
           case SqlToken.SEMICOLON =>
+            stmts += stmt
             consume(SqlToken.SEMICOLON)
-            stmt :: statementList()
+            true
           case SqlToken.EOF =>
-            List(stmt)
+            stmts += stmt
+            false
           case _ =>
             // Ignoring the rest would run a different query, e.g., without a misspelled WHERE
-            unexpected(scanner.lookAhead())
+            unexpected(end)
 
   private def isWord(t: TokenData[SqlToken], word: String): Boolean =
     t.token.isIdentifier && t.str.equalsIgnoreCase(word)

@@ -8,6 +8,8 @@ import wvlet.lang.compiler.SourceFile
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.SourceCode
 
+import scala.util.control.NonFatal
+
 /**
   * What a parser is reading, and the errors that say so in the words of the query's author. The
   * success path only pushes and pops the names of constructs. Everything else, such as which
@@ -196,5 +198,59 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
           s"${expectation}${after}, but found ${quoted(t.span)}"
       syntaxError(msg, t.span, innermost)
   end failAt
+
+  /** Whether reading can go on at `t` after an error in a statement before it */
+  protected def startsStatement(t: TokenData[Token]): Boolean
+
+  /** Read on from `t`, forgetting the statement that failed */
+  protected def resumeAt(t: TokenData[Token]): Unit
+
+  /** The tokens to look for the start of a statement in */
+  protected def tokensToResumeAt: IndexedSeq[TokenData[Token]] = tokensBefore(Int.MaxValue)
+
+  // Where a statement may start. Found once, after the first error
+  private lazy val safePoints: IndexedSeq[TokenData[Token]] = tokensToResumeAt.filter(
+    startsStatement
+  )
+
+  /**
+    * Read statements with `readNext` until it returns false. After an error, go on at the next safe
+    * point behind the text read so far
+    *
+    * @param maxErrors
+    *   stop after this many errors
+    * @param lastOffset
+    *   the offset of the last token read
+    * @return
+    *   the errors in the order of the text
+    */
+  protected def readStatements(maxErrors: Int, lastOffset: => Int)(
+      readNext: => Boolean
+  ): List[Throwable] =
+    val errors    = List.newBuilder[Throwable]
+    var numErrors = 0
+    var resumed   = -1
+    var continues = true
+    while continues do
+      continues =
+        try
+          readNext
+        catch
+          case NonFatal(e) =>
+            errors += e
+            numErrors += 1
+            // Never go on at the same place, or a statement that fails at its first token would be
+            // read forever
+            val from = lastOffset.max(resumed)
+            safePoints.find(_.offset > from).filter(_ => numErrors < maxErrors) match
+              case Some(t) =>
+                resumed = t.offset
+                depth = 0
+                resumeAt(t)
+                true
+              case None =>
+                false
+    errors.result()
+  end readStatements
 
 end SyntaxErrorReporter
