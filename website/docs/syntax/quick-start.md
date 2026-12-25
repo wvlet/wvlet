@@ -196,7 +196,7 @@ select c_custkey, c_name, c_nationkey
 
 ## Reuse queries
 
-In Wvlet, you can name a query using the `select as` operator, and refer to the named query result in the subsequent queries:
+In Wvlet, you can name a query using the `select as` operator, and read it by that name in the subsequent queries:
 
 ```wvlet
 from tpch.tiny.customer
@@ -205,7 +205,7 @@ where c_nationkey = 1
 select as domestic_customer
 ```
 
-You can refer to the named query result in the subsequent queries:
+The named query runs each time a subsequent query reads it:
 
 ```wvlet run
 from tpch.tiny.customer
