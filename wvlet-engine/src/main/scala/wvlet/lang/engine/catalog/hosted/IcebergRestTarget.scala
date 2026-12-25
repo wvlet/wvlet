@@ -194,11 +194,12 @@ private[hosted] class IcebergRestTarget(
   )
 
   // `rejected` is the error when the table can't take the columns. With `replaced`, a replace
-  // removes only those files
+  // removes only those files. One of the whole table expects `snapshot`
   private def open(
       schema: Schema,
       rejected: ParquetException => Exception = identity,
-      replaced: Option[Seq[String]] = None
+      replaced: Option[Seq[String]] = None,
+      snapshot: Option[Option[Long]] = None
   ): IcebergFileCommit =
     def commitWith(options: ParquetDatasetWriteOptions): IcebergFileCommit = client.newFileCommit(
       id,
@@ -213,7 +214,7 @@ private[hosted] class IcebergRestTarget(
           else if ifNotExists then
             commitWith(IcebergWriter.optionsOf(ParquetWriteMode.ErrorIfExists))
           else
-            IcebergWriter.openReplace(replaced)(commitWith)
+            IcebergWriter.openReplace(replaced, snapshot)(commitWith)
         catch
           case e: ParquetException =>
             throw rejected(e)
@@ -274,7 +275,8 @@ private[hosted] class IcebergRestTarget(
       val now = open(
         p.schema,
         e => conflict(s"doesn't take the rows anymore (${e.getMessage})"),
-        own.replacedFiles(p.schema)
+        own.replacedFiles(p.schema),
+        own.snapshot
       )
       if now.schema != p.commit.schema || now.root != p.commit.root then
         now.close()

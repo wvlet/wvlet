@@ -209,6 +209,47 @@ class IcebergConcurrentCommandsTest extends UniTest:
 
   end for
 
+  // Such a replace removes every file, so its commit expects the snapshot that it read
+  for
+    onWorkers <- Seq(false, true)
+    before    <- Seq(Seq(1L -> 10L), Nil)
+  do
+    test(
+      s"should conflict with a row appended just before the commit of a replace that changes the columns, with ${before
+          .size} rows read${
+          if onWorkers then
+            ", by workers"
+          else
+            ""
+        }"
+    ) {
+      val root = newRoot()
+      IcebergWarehouse(root).replace("t", schema, batches(before*))
+      val w        = AfterCheck(root)
+      val reads    = w.table("t").read.toSeq
+      val keys     = Schema(schema.fields.take(1))
+      val keyBatch = Batch(Array(Vec.fromValues(PType.Int64, Seq(3L))), 1)
+      if onWorkers then
+        val id     = "01TESTREADS"
+        val target = w.writeTarget("t", id, false, Map.empty, false, () => reads)
+        target.prepare()
+        val files = target.sink(keys, IndexedSeq(0)).write(s"${id}-0-0-", keys, Iterator(keyBatch))
+        target.publish(target.version(), files) match
+          case PublishResult.Refused(e) =>
+            e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+          case r =>
+            fail(s"Unexpected ${r}")
+        target.close()
+      else
+        val e = intercept[WvletLangException] {
+          w.replace("t", keys, Seq(keyBatch), Map.empty, reads)
+        }
+        e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      contentOf(root) shouldBe (before :+ (2L -> 20L)).map((k, v) => Seq(k, v))
+    }
+
+  end for
+
   for (change, other) <- others do
     test(s"should refuse the files of workers after ${change} of the table that they read") {
       val root = newRoot()

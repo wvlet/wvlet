@@ -226,7 +226,7 @@ private[hosted] class IcebergRestWriter(
       )
       val writer =
         if mode == ParquetWriteMode.Overwrite then
-          IcebergWriter.openReplace(own.replacedFiles(columns))(writerOf)
+          IcebergWriter.openReplace(own.replacedFiles(columns), own.snapshot)(writerOf)
         else
           writerOf(IcebergWriter.optionsOf(mode))
       // The writer creates a missing table, in a folder that nobody checked. It looked the table
