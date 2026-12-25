@@ -123,7 +123,7 @@ Other sections build on the language:
 
 - [Managing Tables and Schemas](./table-management.md): create, write, change, and drop tables and views.
 - [Model Pipelines](./model-pipelines.md): build a folder of models in dependency order, like a dbt project, including incremental models.
-- [Flows](./flow.md): run stages in dependency order, with retries, timeouts, and schedules (experimental).
+- [Flows](./flow.md): run stages in dependency order, with retries, timeouts, and schedules.
 
 If you are new to Wvlet, the [Quick Start](./quick-start.md) is a hands-on tour. If you know SQL, [Coming from SQL](./coming-from-sql.md) maps each SQL clause to its operator.
 
