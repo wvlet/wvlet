@@ -410,8 +410,8 @@ class WvletEngine(
   def withOptimizer(o: OptimizerOptions): WvletEngine = copy(optimizer = o)
 
   /**
-    * An engine that calls `f` with each catalog table a query reads, as its plan is made: after its
-    * views and models are in place, and from any thread
+    * An engine that calls `f` with each catalog table and file source a query reads, as its plan is
+    * made: after its views and models are in place, and from any thread
     */
   private[engine] def withTableListener(f: TableSource => Unit): WvletEngine = copy(tableListener =
     f

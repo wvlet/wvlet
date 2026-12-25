@@ -50,9 +50,28 @@ object IcebergWriter:
     * existing table, it commits a snapshot that replaces every row, as `save to t` does for a
     * warehouse table: the schema follows the result, and the table keeps its partition spec unless
     * `partition_by` is given or the result drops a partition column. Older snapshots and their
-    * files stay. A non-empty folder that isn't an Iceberg table is an error
+    * files stay. A non-empty folder that isn't an Iceberg table is an error. `reads` are the table
+    * versions that the rows were made from: it fails if they are of this table and it changed since
     */
-  def create(path: String, schema: Schema, batches: Seq[Batch], opts: Map[String, Any]): Unit =
+  def create(
+      path: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      opts: Map[String, Any],
+      reads: Seq[TableRead] = Nil
+  ): Unit =
+    val own = IcebergRead.of(path, reads)
+    IcebergRead.writeAfter(IcebergRead.checkUnchanged(path, path, own))(
+      createFrom(path, schema, batches, opts, own)
+    )
+
+  private def createFrom(
+      path: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      opts: Map[String, Any],
+      reads: Seq[IcebergRead]
+  ): Unit =
     opts
       .keys
       .filterNot(supportedOptions.contains)
@@ -80,40 +99,46 @@ object IcebergWriter:
           .COLUMN_NOT_FOUND
           .newException(s"Partition column ${c} is not found in the result to save")
     }
-    write(
-      path,
-      schema,
-      batches,
-      if exists then
-        ParquetWriteMode.Overwrite
-      else
-        ParquetWriteMode.ErrorIfExists
-      ,
-      partitionBy,
-      DataFileWriter.writeOptionsOf(opts),
-      // A replaced warehouse table's declared defaults and constraints no longer apply, as with
-      // `save to t`
-      properties =
-        if exists then
-          Map(TableWriter.SpecProperty -> "")
+    val writeOptions = DataFileWriter.writeOptionsOf(opts)
+    if exists then
+      val replaced =
+        if reads.isEmpty || partitionBy.nonEmpty then
+          None
         else
-          Map.empty
-    )
+          val ds = ParquetSource.openDataset(path)
+          try IcebergRead.replacedFiles(ds, schema)
+          finally ds.close()
+      replace(
+        path,
+        schema,
+        batches,
+        replaced,
+        // A replaced warehouse table's declared defaults and constraints no longer apply, as with
+        // `save to t`
+        Map(TableWriter.SpecProperty -> ""),
+        beforeCommit = () => IcebergRead.checkUnchanged(path, path, reads),
+        partitionBy,
+        writeOptions
+      )
+    else
+      write(path, schema, batches, ParquetWriteMode.ErrorIfExists, partitionBy, writeOptions)
 
-  end create
+  end createFrom
 
   /**
     * `append to '<dir>'`: commit `batches` as a new snapshot of the Iceberg table at `path`.
-    * `schema` must be the table's schema (names and types); uni keeps the table's partition spec
+    * `schema` must be the table's schema (names and types); uni keeps the table's partition spec.
+    * It fails if the table changed since `reads`, those of its rows that `batches` were checked
+    * against
     */
-  def append(path: String, schema: Schema, batches: Seq[Batch]): Unit =
+  def append(path: String, schema: Schema, batches: Seq[Batch], reads: Seq[TableRead] = Nil): Unit =
+    val own = IcebergRead.of(path, reads)
     write(
       path,
       schema,
       batches,
       ParquetWriteMode.Append,
-      Nil,
-      DataFileWriter.writeOptionsOf(Map.empty)
+      beforeCommit = () => IcebergRead.checkUnchanged(path, path, own)
     )
     ParquetSource.folderAppends.incrementAndGet()
 
@@ -199,7 +224,9 @@ object IcebergWriter:
       batches: Seq[Batch],
       replaced: Option[Seq[String]],
       properties: Map[String, String],
-      beforeCommit: () => Unit
+      beforeCommit: () => Unit,
+      partitionBy: Seq[String] = Nil,
+      writeOptions: ParquetWriteOptions = DataFileWriter.writeOptionsOf(Map.empty)
   ): Unit =
     val pschema = DataFileWriter.parquetSchemaOf(schema)
     try
@@ -208,7 +235,11 @@ object IcebergWriter:
           Parquet.newDatasetBatchWriter(
             path,
             pschema,
-            options.withTableFormat(ParquetTableFormat.Iceberg).withTableProperties(properties)
+            options
+              .withTableFormat(ParquetTableFormat.Iceberg)
+              .withPartitionBy(partitionBy*)
+              .withWriteOptions(writeOptions)
+              .withTableProperties(properties)
           )
         )
       commit(writer, pschema, schema, batches, beforeCommit)

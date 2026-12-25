@@ -13,7 +13,10 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.SourceIO
+import wvlet.lang.engine.catalog.lstore.RealPath
 import wvlet.lang.engine.vector.Schema
 import wvlet.uni.cloud.parquet.ParquetDataset
 import wvlet.uni.cloud.parquet.ParquetField
@@ -84,6 +87,48 @@ private[engine] object IcebergRead:
       }
 
   end stateOf
+
+  /** The read of the Iceberg table in the local folder `path`, or None if there is none */
+  def ofFolder(path: String): Option[IcebergRead] = stateOf(path).map(state =>
+    IcebergRead(RealPath.of(path), Some(state))
+  )
+
+  /** Whether two local paths name one folder */
+  def isSameFolder(a: String, b: String): Boolean = RealPath.of(a) == RealPath.of(b)
+
+  /** The reads among `reads` of the table in the folder `path`, whatever names it */
+  def of(path: String, reads: Seq[TableRead]): Seq[IcebergRead] =
+    val target = RealPath.of(path)
+    reads.collect {
+      case r: IcebergRead if RealPath.of(r.path) == target =>
+        r
+    }
+
+  /** Fail unless the table at `path`, shown as `name`, is still as `reads` found it */
+  def checkUnchanged(name: String, path: String, reads: Seq[IcebergRead]): Unit =
+    if reads.nonEmpty then
+      val now = stateOf(path)
+      if reads.exists(_.state != now) then
+        throw changedMeanwhile(name)
+
+  def changedMeanwhile(name: String): WvletLangException = StatusCode
+    .COMMIT_CONFLICT
+    .newException(
+      s"Another command changed table ${name} after this one read it: run this one again"
+    )
+
+  /**
+    * Runs a write of rows made from reads that `check` checks. An error that comes from a change of
+    * the table is a conflict, unless the change may be this commit
+    */
+  def writeAfter[A](check: => Unit)(write: => A): A =
+    check
+    try
+      write
+    catch
+      case NonFatal(e) if !IcebergWriter.mayHaveLanded(e) =>
+        check
+        throw e
 
   /**
     * The files that a write of rows of `schema`, made from the table `ds`, replaces. None when the

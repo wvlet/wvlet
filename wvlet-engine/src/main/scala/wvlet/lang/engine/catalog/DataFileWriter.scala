@@ -98,7 +98,8 @@ object DataFileWriter extends LogSupport:
       path: String,
       schema: Schema,
       batches: IterableOnce[Batch],
-      options: Map[String, Any] = Map.empty
+      options: Map[String, Any] = Map.empty,
+      reads: Seq[TableRead] = Nil
   ): Unit =
     if path.contains("://") then
       throw StatusCode
@@ -121,7 +122,7 @@ object DataFileWriter extends LogSupport:
               s
             case other =>
               other.iterator.toIndexedSeq
-        IcebergWriter.create(path, schema, all, opts)
+        IcebergWriter.create(path, schema, all, opts, reads)
       case text =>
         IO.writeString(path, "")
         textChunks(text, schema, batches, opts, withHeader = true).foreach(IO.appendString(path, _))

@@ -264,40 +264,24 @@ class IcebergWarehouse(
           readsOf(key, reads())
     )
 
-  /** The reads of table `key` among `reads` */
+  /** The reads of table `key` among `reads`, also of its folder */
   private[catalog] def readsOf(key: String, reads: Seq[TableRead]): Seq[IcebergRead] =
     val path = pathOf(key)
-    reads.collect {
+    // The table may have been made again under the name in another case
+    val named = reads.collect {
       case r: IcebergRead if r.path.equalsIgnoreCase(path) =>
         r
     }
+    (named ++ IcebergRead.of(path, reads)).distinct
 
   /** Fail unless table `key` is still as `reads`, its [[readsOf]], found it */
-  private[catalog] def checkUnchanged(key: String, reads: Seq[IcebergRead]): Unit =
-    if reads.nonEmpty then
-      val now = IcebergRead.stateOf(pathOf(key))
-      if reads.exists(_.state != now) then
-        throw changedMeanwhile(key)
+  private[catalog] def checkUnchanged(key: String, reads: Seq[IcebergRead]): Unit = IcebergRead
+    .checkUnchanged(key, pathOf(key), reads)
 
-  private def changedMeanwhile(key: String): WvletLangException = StatusCode
-    .COMMIT_CONFLICT
-    .newException(
-      s"Another command changed table ${key} after this one read it: run this one again"
-    )
+  private def changedMeanwhile(key: String): WvletLangException = IcebergRead.changedMeanwhile(key)
 
-  /**
-    * Runs a write of rows made from `reads` of table `key`, which checks them right before its
-    * commit. An error that comes from a change of the table is a conflict, unless the change may be
-    * this commit
-    */
   private def writeAfter[A](key: String, reads: Seq[IcebergRead])(write: => A): A =
-    checkUnchanged(key, reads)
-    try
-      write
-    catch
-      case NonFatal(e) if !IcebergWriter.mayHaveLanded(e) =>
-        checkUnchanged(key, reads)
-        throw e
+    IcebergRead.writeAfter(checkUnchanged(key, reads))(write)
 
   /** The files that a replace of table `key`, made from its rows, removes */
   private[catalog] def replacedFiles(key: String, schema: Schema): Option[Seq[String]] =
