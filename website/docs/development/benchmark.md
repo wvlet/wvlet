@@ -115,21 +115,25 @@ engine-bench upserts --sf 10 --percents 10 --db s3://bench/upserts --s3-endpoint
 
 ## Parquet files against MPC1 files
 
-`engine-bench formats` writes the same rows of TPC-H `lineitem` as Parquet files and as [MPC1](https://wvlet.org/uni/cloud/plazma) files with Uni's writers, and compares their size, write time, and read time. It measures Uni's readers and writers on one thread, not queries:
+`engine-bench formats` writes the same rows of TPC-H `lineitem` as Parquet files and as [MPC1](https://wvlet.org/uni/cloud/plazma) files with Uni's writers, and compares their size, write time, and read time. It measures Uni's readers and writers, not queries:
 
 ```bash
 engine-bench formats
 # larger files only, more rounds
 engine-bench formats --rows 6000000 --rows-per-file 1000000 --runs 10
+# row group sizes, read on 1 and 8 threads
+engine-bench formats --formats parquet-snappy-4mb,parquet-snappy-32mb,parquet-snappy --ops 'read all,range' --threads 1,8
 ```
 
-- MPC1 compresses with gzip and Parquet with Snappy by default, so `--formats` also has Parquet with gzip and both formats without compression: compare those pairs to see the format's own effect. `parquet-snappy-small` has row groups of `--row-group-mb` (default 4).
+- MPC1 compresses with gzip and Parquet with Snappy by default, so `--formats` also has Parquet with gzip and both formats without compression: compare those pairs to see the format's own effect. A Parquet format with `-<n>mb`, such as `parquet-snappy-4mb`, has row groups of `n` MB of encoded data instead of Uni's default of 128 MB.
 - MPC1 has no decimal or date type. Both formats store decimals as doubles and dates as 64-bit days.
 - Before the timed rounds, the files of every format must return the source's values, and every timed read must return the same checksum, or the command fails.
 - The range reads select `--select` of the rows (default 0.01) by a range of `l_orderkey`, which the rows are sorted by: reading the columns whole, skipping row groups by their statistics, and with the filter in the Parquet reader. MPC1 has no statistics, so it has only the first.
-- Reads take files that are in the OS page cache, and writes go to a stream that only counts bytes, so disks and object stores are not measured.
+- Reads take files that are in the OS page cache, or with `--s3-path s3://<bucket>/<folder>` files on S3, which the command uploads there first and deletes at the end. `--s3-endpoint` names another S3 server, and credentials come from the AWS environment. Writes always go to a stream that only counts bytes.
+- `--threads` lists the numbers of threads that reads use (default 1). The tasks are the row groups of a Parquet file and the columns of an MPC1 file, which has no smaller parts. `read all 16 columns with a task per column` splits the row groups of Parquet files by column too. The range reads an MPC1 file as one task. Writes use one thread.
+- `--ops` times only the operations it names, or those whose names contain one of its words. Without `write from rows`, Parquet files with millions of rows need much less memory. MPC1 files are always written from rows.
 
-The reports are `formats.tsv` (min, quartiles, and max per operation), `formats.runs.tsv`, `formats.sizes.tsv` (bytes per column), and `formats.env.txt` in `--out-dir`.
+The reports are `formats.tsv` (min, quartiles, and max per operation and number of threads, with the CPU time and allocated bytes of the threads that read or write; on S3, those of the HTTP client's own threads are missing), `formats.runs.tsv`, `formats.sizes.tsv` (bytes per column, and the number of row groups), and `formats.env.txt` in `--out-dir`.
 
 ## Distributed engine on several hosts
 
