@@ -334,9 +334,10 @@ class WvletEngineSession private (
         openCatalogs(w.catalog.id) = w.catalog
         Some(w)
       case ("lstoreSchemas", root) :: Nil
-          if readsSchemasOnly && !schemaFolder(schemaName).exists(f =>
-            LogWarehouse.exists(s"${root}/${f}", s3 = s3Settings)
-          ) =>
+          if readsSchemasOnly &&
+            !schemaFolder(schemaName).exists(f =>
+              LogWarehouse.exists(s"${root}/${f}", s3 = s3Settings)
+            ) =>
         None
       case ("lstoreSchemas", root) :: Nil =>
         val w = LogWarehouse(
@@ -356,6 +357,7 @@ class WvletEngineSession private (
             s"Connector '${config.name}' sets both ${storages.map(_._1).mkString(" and ")}; keep " +
               "only one of them"
           )
+    end match
 
   end openWarehouse
 
@@ -849,6 +851,11 @@ class WvletEngineSession private (
     queryEngine.explainWithEstimates(pinReads(r))
   )
 
+  /** The columns of a query, from its plan: no row is read */
+  def schemaOf(r: Relation)(using ctx: Context): DataType.SchemaType = guarded(
+    EngineTableRows.schemaOf(queryEngine.schemaOf(pinReads(r)))
+  )
+
   /** Run a query, and return its physical plan with the rows and the time of each operator */
   def explainAnalyze(r: Relation)(using ctx: Context): String = guarded(
     queryEngine.explainAnalyze(pinReads(r))
@@ -1231,7 +1238,8 @@ class WvletEngineSession private (
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(
-          s"${what} would change ${w.root}, which holds the tables of wvlet build and is only read " +
+          s"${what} would change ${w
+              .root}, which holds the tables of wvlet build and is only read " +
             s"here. To change it, import it with import database '${w.root}' as <alias>"
         )
 
@@ -3967,6 +3975,18 @@ class WvletEngineSession private (
     val key = tableKey(name)
     logOf(key).flatMap(_.tableState(key)).map(_.properties).getOrElse(Map.empty)
 
+  /**
+    * What the last incremental build of table `name` recorded, None when something else has written
+    * the table since, or when it isn't an L-Store table
+    */
+  def recordedState(name: String): Option[IncrementalState] =
+    val key = tableKey(name)
+    for
+      t <- logOf(key).flatMap(_.tableState(key))
+      r <- IncrementalState.fromProperties(t.properties)
+      if r.table == tableVersionOf(t)
+    yield r
+
   /** The columns of a registered table */
   def tableSchema(name: String): Option[SchemaType] = engine
     .catalog
@@ -3982,12 +4002,12 @@ class WvletEngineSession private (
     val key = tableKey(name)
     for
       case _: WarehouseTable <- engine.catalog.find(key)
-      w                      <- logOf(key)
-      at                     <- w.rowsReplacedAt(key)
-      schema                 <- tableSchema(name)
+      w      <- logOf(key)
+      at     <- w.rowsReplacedAt(key)
+      schema <- tableSchema(name)
     yield
-      val state = IncrementalState.fromProperties(tableProperties(name))
-      BuiltTable(schema, Some(state.map(_.refreshedAtMillis).getOrElse(at)), state.map(_.fingerprint))
+      val recorded = recordedState(name)
+      BuiltTable(schema, Some(recorded.map(_.refreshedAtMillis).getOrElse(at)), recorded)
 
   /** Whether a table of this name is registered (in memory, in the warehouse, or from files) */
   def hasTable(name: String): Boolean = engine.catalog.find(tableKey(name)).isDefined

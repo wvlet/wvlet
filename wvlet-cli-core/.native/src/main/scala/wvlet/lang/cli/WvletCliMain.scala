@@ -16,7 +16,7 @@ object WvletCliMain:
         GitRemoteHelper.main(args.tail)
         return
       WvletCli.rejectJvmOnlyCommand(args)
-      launcher.execute(WvletCliCommands.withDefaultCommand(args))
+      WvletCli.execute(launcher, WvletCliCommands.withDefaultCommand(args))
     catch
       case e: Throwable if WvletCliCommands.isSuccessfulExit(e) =>
       // --version: the version is already printed

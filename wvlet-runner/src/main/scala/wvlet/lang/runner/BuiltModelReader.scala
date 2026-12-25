@@ -34,8 +34,8 @@ import scala.util.control.NonFatal
 
 /**
   * Reads the tables that `wvlet build` wrote in place of the queries of their models, while one
-  * statement runs. A model that isn't built, or whose definition changed since, runs from its query,
-  * over the built tables of the models it reads
+  * statement runs. A model that isn't built, or whose definition changed since, runs from its
+  * query, over the built tables of the models it reads
   *
   * @param engine
   *   The connector that the statement runs on, where the tables are
@@ -148,12 +148,7 @@ private[runner] class BuiltModelReader(
         m,
         table,
         definedAt(m, g),
-        try
-          Some(ModelBuildPlan.fingerprintOf(m, g)(using planContext))
-        catch
-          case NonFatal(e) =>
-            debug(s"No fingerprint of ${m.name}: ${e.getMessage}")
-            None
+        ModelBuildPlan.fingerprintOf(m, g)(using planContext)
       )
       Known(m, table, state)
     }
@@ -174,7 +169,8 @@ private[runner] class BuiltModelReader(
         g <- graph
         m <- g.get(name)
         // A model that the statement's own text defines isn't the one that was built
-        if isOnEngine(m) && unitOf.get(name).exists(_.sourceFile eq symbol.compilationUnit.sourceFile)
+        if isOnEngine(m) &&
+          unitOf.get(name).exists(_.sourceFile eq symbol.compilationUnit.sourceFile)
         relation <- relationFor(m, g, scan)
       yield relation
     finally
@@ -186,7 +182,7 @@ private[runner] class BuiltModelReader(
       case Some(t) if !k.state.isChanged =>
         read += m.name
         val tpe =
-          if m.model.relationType.isResolved then
+          if m.model.relationType.isResolved && !m.spec.isSnapshot then
             m.model.relationType
           else
             t.schema
@@ -199,13 +195,13 @@ private[runner] class BuiltModelReader(
   // The models upstream of a table that were edited after its build
   private def editedUpstreams(name: String, g: ModelGraph): List[String] =
     val seen                   = mutable.LinkedHashSet.empty[String]
-    def visit(n: String): Unit = g
-      .upstreams
-      .getOrElse(n, Nil)
-      .filter(seen.add)
-      .foreach(visit)
+    def visit(n: String): Unit = g.upstreams.getOrElse(n, Nil).filter(seen.add).foreach(visit)
     visit(name)
-    seen.toList.flatMap(g.get).filter(m => isOnEngine(m) && stateOf(m, g).state.isChanged).map(_.name)
+    seen
+      .toList
+      .flatMap(g.get)
+      .filter(m => isOnEngine(m) && stateOf(m, g).state.isChanged)
+      .map(_.name)
 
   /** One line on the built tables that the statement read, None when it involved none */
   def notice(nowMillis: Long): Option[String] =
@@ -230,15 +226,21 @@ private[runner] class BuiltModelReader(
             s", before ${edited.mkString(", ")} changed"
         s"${name} (${ageOf(name)}${stale})"
       }
-    val parts = List(
-      Option.when(tables.nonEmpty)(
-        s"Read built ${plural(tables.size, "table")} ${tables.mkString(", ")}"
-      ),
-      Option.when(ran.nonEmpty)(
-        s"Ran ${ran.mkString(", ")} from the ${plural(ran.size, "definition")} changed since the build"
-      )
-    ).flatten
+    val parts =
+      List(
+        Option.when(tables.nonEmpty)(
+          s"Read built ${plural(tables.size, "table")} ${tables.mkString(", ")}"
+        ),
+        Option.when(ran.nonEmpty)(
+          s"Ran ${ran.mkString(", ")} from the ${plural(
+              ran.size,
+              "definition"
+            )} changed since the build"
+        )
+      ).flatten
     Option.when(parts.nonEmpty)(parts.mkString(". "))
+
+  end notice
 
 end BuiltModelReader
 

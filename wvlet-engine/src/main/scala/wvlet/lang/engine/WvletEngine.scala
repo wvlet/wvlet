@@ -298,6 +298,15 @@ class WvletEngine(
     ViewSource(name, schema.mapFields(_.noQualifier), body)
   }
 
+  /** The columns of a query, from its plan: no row is read */
+  def schemaOf(r: Relation)(using ctx: Context): Schema = asQuery {
+    withPlanningMemory {
+      val op = physicalPlan(expanded(r))
+      try op.schema
+      finally op.close()
+    }
+  }
+
   /** Build the physical plan of a relation (model references must already be expanded) */
   def physicalPlan(r: Relation)(using ctx: Context): Operator = newPlanner.plan(lowerShow(r))
 

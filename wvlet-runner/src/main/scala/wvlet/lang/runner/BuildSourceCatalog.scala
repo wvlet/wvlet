@@ -93,7 +93,7 @@ private[runner] object BuildSourceCatalog extends LogSupport:
 
   // Opening a session creates its storage folders, which planning must not do. A folder that isn't
   // there holds no source
-  private def withExistingStorage(engine: ConnectorConfig, workFolder: String): ConnectorConfig =
+  def withExistingStorage(engine: ConnectorConfig, workFolder: String): ConnectorConfig =
     def isMissing(folder: String): Boolean =
       !RemoteAccess.isRemote(folder) && {
         val path =
@@ -107,6 +107,11 @@ private[runner] object BuildSourceCatalog extends LogSupport:
       engine.properties.get(key).exists(dir => isMissing(dir.toString))
     )
     engine.copy(properties = engine.properties -- missing)
+
+  /** Whether `engine` is a DuckDB database that isn't there before the build creates it */
+  def hasNoTables(engine: ConnectorConfig): Boolean =
+    engine.dbType == DBType.DuckDB &&
+      !engine.properties.get("path").exists(p => SourceIO.existsFile(p.toString))
 
   private def tolerant[A](what: String)(default: => A)(body: => A): A =
     try
@@ -126,12 +131,7 @@ private[runner] object BuildSourceCatalog extends LogSupport:
     private val isDuckDB = engine.dbType == DBType.DuckDB
     // An in-memory database has no table before the build, but those that `prepareTPCH` generates,
     // which stay untyped
-    private var isReachable = !isDuckDB || hasDuckDBFile
-
-    private def hasDuckDBFile: Boolean = engine
-      .properties
-      .get("path")
-      .exists(p => SourceIO.existsFile(p.toString))
+    private var isReachable = !hasNoTables(engine)
 
     override def findTable(schemaName: String, tableName: String): Option[Catalog.TableDef] =
       findTable(TableName(None, Some(schemaName), tableName), schemaName)

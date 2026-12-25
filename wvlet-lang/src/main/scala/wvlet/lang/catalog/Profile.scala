@@ -289,8 +289,8 @@ case class Profile(name: String, connectors: Seq[ConnectorConfig]):
     * in one L-Store database per schema there. Connectors with their own storage keep it. With
     * `readOnly`, statements read the tables there, and save theirs in memory
     */
-  def withDefaultLStore(lstoreSchemas: String, readOnly: Boolean = false): Profile = copy(connectors =
-    connectors.map { c =>
+  def withDefaultLStore(lstoreSchemas: String, readOnly: Boolean = false): Profile = copy(
+    connectors = connectors.map { c =>
       if c.`type`.equalsIgnoreCase("wvlet") && c.host.isEmpty &&
         !Seq("lstore", "lstoreSchemas", "warehouse").exists(c.properties.contains)
       then

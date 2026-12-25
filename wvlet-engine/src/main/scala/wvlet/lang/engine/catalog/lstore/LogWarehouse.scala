@@ -2032,6 +2032,19 @@ class LogWarehouse(
   ): Seq[DataFile] = writeChunks(tx, t, schema, batches.iterator, maxDataFileBytes)
 
   /**
+    * [[writeFiles]] of all the table's columns, which `schema` may have in another order than the
+    * table. The files get the table's order, as reads without column maps need
+    */
+  private def writeInTableOrder(
+      tx: StagedChanges,
+      t: LogId,
+      schema: Schema,
+      batches: Seq[Batch]
+  ): Seq[DataFile] =
+    val order = LogWarehouse.tableOrder(columnIds(tx.overlay.schema(tx.overlayId(t)), schema))
+    writeFiles(tx, t, Schema(order.map(schema.fields)), batches.map(_.select(order.toArray)))
+
+  /**
     * [[writeFiles]] of the rows `chunks` yields, starting another file once one has `fileBytes`.
     * Each chunk is encoded as it comes, so only one chunk, the encoder's buffers, and on an object
     * store the file being written are in memory
@@ -3583,7 +3596,7 @@ class LogWarehouse(
     committed(key) { (tx, view) =>
       val since = readAt(view, key, reads)
       val s     = stageTable(tx, view, key, schema, properties, mustBeNew, reserved)
-      stageRows(tx, s, writeFiles(tx, s.table, schema, batches), since)
+      stageRows(tx, s, writeInTableOrder(tx, s.table, schema, batches), since)
     }
 
   // A table as a write stages it before its files: `created`, or else to be replaced
@@ -4079,7 +4092,7 @@ class LogWarehouse(
         val untyped = cols.exists(c => !LogWarehouse.isTyped(c.dataType))
         if rewriteFiles || newTyped || untyped || view.files(id).isEmpty then
           val schema = Schema(cols.map(c => Field(c.name, LogWarehouse.ptypeOf(c.dataType))))
-          val files  = writeFiles(tx, t, schema, rows())
+          val files  = writeInTableOrder(tx, t, schema, rows())
           tx.replace(
             t,
             filesOp(tx, t, row.schemaVersion + 1, files),
@@ -4175,6 +4188,11 @@ class LogWarehouse(
 end LogWarehouse
 
 object LogWarehouse:
+  /** The positions of columns with the ids `ids`, in the order the table has them */
+  private[lstore] def tableOrder(ids: IndexedSeq[Option[Int]]): IndexedSeq[Int] = ids
+    .indices
+    .sortBy(i => ids(i).getOrElse(Int.MaxValue))
+
   /** How many of a table's newest files a write asks at a time whether they have a segment */
   val IndexLookback: Int = 32
 

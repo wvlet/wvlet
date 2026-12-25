@@ -12,6 +12,7 @@ import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.ModelBuildPlan
+import wvlet.lang.runner.ModelBuildPreview
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
@@ -126,10 +127,18 @@ trait WvletCliCommands extends LogSupport:
     startREPL(opt)
   }
 
+  @command(description = "Create a small project in a new folder, ready for `wvlet build`")
+  def init(
+      @argument(description = "The new folder of the project")
+      folder: Option[String] = None
+  ): Unit = handleCommand(println(WvletInitCommand.init(folder.getOrElse(""))))
+
   @command(description = "Build materialized models in dependency order")
   def build(opt: WvletBuildOption, udf: WvletUdfOption = WvletUdfOption()): Unit = handleCommand {
     udf.configure()
     checkBuildOptions(opt)
+    if opt.showSQL && !opt.dryRun then
+      throw StatusCode.INVALID_ARGUMENT.newException("--sql needs --dry-run")
     val workEnv = WorkEnv(opt.root, logLevel = buildLogLevel)
     val profile = opt.resolveProfile
     val plan    = ModelBuildPlan.planOn(
@@ -138,7 +147,9 @@ trait WvletCliCommands extends LogSupport:
       workEnv,
       opt.selectors,
       runsTests = !opt.skipTests,
-      variables = opt.variableValues
+      variables = opt.variableValues,
+      // A preview shows every model and test that a missing column breaks
+      keepsColumnErrors = opt.dryRun
     )
     if plan.graph.inlinedViews.nonEmpty then
       println(
@@ -149,18 +160,7 @@ trait WvletCliCommands extends LogSupport:
       )
     plan.snapshotStorageWarning(profile, workEnv).foreach(w => warn(w))
     if opt.dryRun then
-      val actions = plan.dryRunActions(profile, workEnv, opt.fullRefresh)
-      plan
-        .sqlStatements
-        .foreach { (m, statements) =>
-          val action = actions.get(m.name).map(a => s": ${a.describe}").getOrElse("")
-          println(
-            s"-- ${m.name} (${m.spec.materialization.configName} -> ${m.targetName})${action}"
-          )
-          statements.foreach(stmt => println(s"${stmt};"))
-          println()
-        }
-      plan.tests.foreach(t => println(s"-- test ${t.name}"))
+      previewBuild(opt, plan, profile, workEnv)
     else
       val result = executeBuild(opt, plan, profile, workEnv)
       println(result.toPrettyBox())
@@ -180,6 +180,36 @@ trait WvletCliCommands extends LogSupport:
           )
     end if
   }
+
+  private def previewBuild(
+      opt: WvletBuildOption,
+      plan: ModelBuildPlan,
+      profile: Profile,
+      workEnv: WorkEnv
+  ): Unit =
+    val actions = plan.dryRunActions(profile, workEnv, opt.fullRefresh)
+    val preview = ModelBuildPreview.of(plan, profile, workEnv, actions)
+    println(preview.toText)
+    // The build of the selection would fail
+    val selected = plan.selected.map(_.name).toSet
+    plan.columnErrors.find(e => e.isTest || selected.contains(e.name)).foreach(e => throw e.error)
+    preview
+      .models
+      .find(m => m.selected && m.errors.nonEmpty)
+      .foreach(m =>
+        throw StatusCode
+          .INVALID_MODEL_CONFIG
+          .newException(s"model ${m.name}: ${m.errors.mkString("; ")}")
+      )
+    if opt.showSQL then
+      plan
+        .sqlStatements
+        .foreach { (m, statements) =>
+          println(s"\n-- ${m.name} (${m.spec.materialization.configName} -> ${m.targetName})")
+          statements.foreach(stmt => println(s"${stmt};"))
+        }
+    if plan.tests.nonEmpty then
+      println(s"\nTests to run: ${plan.tests.map(_.name).mkString(", ")}")
 
   @command(description =
     "Upload the project (wvlet.json and its .wv/.sql files) to a wvlet server as a new revision"

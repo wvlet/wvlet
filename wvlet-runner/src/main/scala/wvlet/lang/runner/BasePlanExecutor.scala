@@ -421,7 +421,8 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
               reader.relationFor(scan, symbol)
             else
               None
-        try body
+        try
+          body
         finally
           global.builtModelOf = (_, _) => None
           reader.notice(System.currentTimeMillis()).foreach(Console.err.println)

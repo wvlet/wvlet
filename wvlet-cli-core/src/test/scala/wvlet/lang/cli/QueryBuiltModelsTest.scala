@@ -34,7 +34,9 @@ class QueryBuiltModelsTest extends UniTest:
       while
         write(name, text)
         IO.info(IO.path(path)).lastModified.forall(_.toEpochMilli <= builtAt)
-      do ()
+      do
+        (
+      )
 
     def build(args: String*): Output = cli("build" +: args*)
 
@@ -145,7 +147,10 @@ class QueryBuiltModelsTest extends UniTest:
 
   test("read built tables in joins, subqueries, and views") {
     val p = shop()
-    p.write("big.wv", "model big with { materialized: 'view' } = {\n  from totals\n  where total > 2\n}\n")
+    p.write(
+      "big.wv",
+      "model big with { materialized: 'view' } = {\n  from totals\n  where total > 2\n}\n"
+    )
     p.build()
     p.write("orders.csv", "customer,amount\nc,9\n")
     p.run("from big").rows shouldBe List("a,3", "b,3")
@@ -158,8 +163,8 @@ class QueryBuiltModelsTest extends UniTest:
 
   test("read a model's table in the schema and by the alias it was built with") {
     val p = Project(
-      "wvlet.json" -> """{"target": {"schema": "dev"}}""",
-      "orders.csv" -> "customer,amount\na,1\n",
+      "wvlet.json"       -> """{"target": {"schema": "dev"}}""",
+      "orders.csv"       -> "customer,amount\na,1\n",
       "models/orders.wv" -> orders().replace("'table'", "'table', schema: 'marts', alias: 'fct'"),
       "models/totals.wv" -> totals
     )
@@ -186,8 +191,7 @@ class QueryBuiltModelsTest extends UniTest:
   test("read the history of a snapshot") {
     val p = Project(
       "orders.csv" -> "id,amount\n1,5\n",
-      "history.wv" ->
-        """type order_key = { id: long primary key }
+      "history.wv" -> """type order_key = { id: long primary key }
           |model history extends order_key with { materialized: 'snapshot' } = {
           |  from 'orders.csv'
           |}
@@ -212,7 +216,8 @@ class QueryBuiltModelsTest extends UniTest:
   test("run the models from their definitions with other variables") {
     val p = Project(
       "wvlet.json" -> """{"vars": {"n": 1}}""",
-      "m.wv" -> "model m with { materialized: 'table' } = {\n  from [[1], [2]] as t(id)\n  where id = var.n\n}\n"
+      "m.wv"       ->
+        "model m with { materialized: 'table' } = {\n  from [[1], [2]] as t(id)\n  where id = var.n\n}\n"
     )
     p.build()
     p.run("from m").err shouldContain "Read built table m"
@@ -244,8 +249,7 @@ class QueryBuiltModelsTest extends UniTest:
         run("model totals = {\n  from [['mine']] as t(owner)\n}")
         run("from totals") shouldContain "mine"
       }
-    finally
-      runner.close()
+    finally runner.close()
   }
 
   test("read the tables of a DuckDB file") {
@@ -269,16 +273,17 @@ class QueryBuiltModelsTest extends UniTest:
       )
     val csv = s"${p.dir}/orders.csv"
     p.write("orders.wv", orders().replace("'orders.csv'", s"'${csv}'"))
-    val env                         = WorkEnv(p.dir)
+    val env                                      = WorkEnv(p.dir)
     def query(inline: Boolean): (String, String) =
       val err = java.io.ByteArrayOutputStream()
-      val r   = Console.withErr(err)(
-        WvletCli(WvletCliGlobalOption()).runOn(
-          WvletCliCompileOption(workFolder = p.dir).withQuery("from totals"),
-          profile,
-          inline
+      val r   =
+        Console.withErr(err)(
+          WvletCli(WvletCliGlobalOption()).runOn(
+            WvletCliCompileOption(workFolder = p.dir).withQuery("from totals"),
+            profile,
+            inline
+          )
         )
-      )
       (r.toPrettyBox(), err.toString)
     try
       val builder = ModelBuilder(profile, env)

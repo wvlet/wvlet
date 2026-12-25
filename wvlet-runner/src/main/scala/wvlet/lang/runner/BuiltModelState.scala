@@ -14,71 +14,97 @@
 package wvlet.lang.runner
 
 import wvlet.lang.compiler.pipeline.BuildModel
+import wvlet.lang.compiler.pipeline.IncrementalModel
+import wvlet.lang.compiler.pipeline.IncrementalState
 import wvlet.lang.model.DataType.SchemaType
+import wvlet.lang.model.RelationType
+import wvlet.lang.runner.engine.WvletEngineSession
 
-/** What is known about a model's definition since the build of its table */
+/** What is known of a model's definition compared with the one that its last build used */
 enum BuiltModelState:
-  /** No build has written the model's table yet */
+  /** The model has no table or view */
   case NotBuilt
 
-  /** The table was built from the current definition */
+  /** The table records the same definition */
   case Unchanged
 
-  /** The definition changed since the table was built */
+  /**
+    * The table records another definition. The record includes the line of the model in its file
+    * and the wvlet version, so a model that only moved, or an upgrade, gives this too
+    */
   case DefinitionChanged
 
-  /** The definition returns other columns than the table has */
+  /** The definition isn't recorded, but its columns aren't those of the table */
   case ColumnsChanged
 
-  /** Nothing tells whether the definition changed */
+  /** The definition isn't recorded, and nothing shows a change */
   case Unknown
 
-  /** Whether the table differs from what a build of the current definition would write */
+  /** Whether the definition is known to differ from the one that the table was built from */
   def isChanged: Boolean = this == DefinitionChanged || this == ColumnsChanged
 
 object BuiltModelState:
+  /**
+    * The state of an incremental model from what the build that last wrote its table recorded, or
+    * None without that record ([[WvletEngineSession.recordedState]])
+    */
+  def ofRecorded(
+      model: IncrementalModel,
+      recorded: Option[IncrementalState]
+  ): Option[BuiltModelState] = ofRecorded(model.fingerprint, recorded)
+
+  private def ofRecorded(
+      fingerprint: => String,
+      recorded: Option[IncrementalState]
+  ): Option[BuiltModelState] = recorded
+    .filter(_.rules == IncrementalState.RulesVersion)
+    .map(r =>
+      if r.fingerprint == fingerprint then
+        Unchanged
+      else
+        DefinitionChanged
+    )
 
   /**
-    * The state of `model`, whose table is `table`
+    * The state of `model`, whose table is `table`. What the table recorded decides. Without a
+    * record, its columns and the time of the model's files do
     *
     * @param definedAtMillis
     *   When the files that define the model were last saved
     * @param fingerprint
-    *   The fingerprint of the current definition, which tells more than the time does: a checkout
-    *   saves files without changing them
+    *   The fingerprint of the current definition
     */
   def of(
       model: BuildModel,
       table: Option[BuiltTable],
-      definedAtMillis: Long,
-      fingerprint: => Option[String]
+      definedAtMillis: => Long,
+      fingerprint: => String
   ): BuiltModelState =
     table match
       case None =>
         NotBuilt
-      case Some(t) if hasOtherColumns(model, t) =>
-        ColumnsChanged
-      // A history has rows that no definition can give again
       case Some(_) if model.spec.isSnapshot =>
-        Unchanged
-      case Some(t) if t.fingerprint.exists(f => fingerprint.contains(f)) =>
+        // A history has rows that no definition can give again
         Unchanged
       case Some(t) =>
-        t.builtAtMillis.orElse(t.builtBeforeMillis) match
-          case Some(at) if definedAtMillis > at =>
+        ofRecorded(fingerprint, t.recorded).getOrElse {
+          if hasOtherColumns(model, t) then
+            ColumnsChanged
+          else if t.builtAtMillis.orElse(t.builtBeforeMillis).exists(definedAtMillis > _) then
             DefinitionChanged
-          case _ if t.builtAtMillis.isDefined =>
+          else if t.builtAtMillis.isDefined then
             Unchanged
-          case _ =>
+          else
             Unknown
+        }
 
-  // An untyped model, over tables that were unknown when it was compiled, has no columns to compare
+  // The engine lists new columns last, so the order tells nothing. A model over tables that were
+  // unknown when it was compiled has no columns to compare
   private def hasOtherColumns(model: BuildModel, table: BuiltTable): Boolean =
-    val tpe                             = model.model.relationType
-    def names(ns: Seq[String])          = ns.map(_.toLowerCase)
-    val defined                         = tpe.fields.map(_.name.name)
-    tpe.isResolved && defined.nonEmpty && !defined.contains("*") &&
-    names(defined) != names(table.schema.fields.map(_.name.name))
+    val tpe                                   = model.model.relationType
+    def namesOf(t: RelationType): Set[String] = t.fields.map(_.name.name.toLowerCase).toSet
+    val defined                               = namesOf(tpe)
+    tpe.isResolved && defined.nonEmpty && !defined.contains("*") && defined != namesOf(table.schema)
 
 end BuiltModelState
 
@@ -87,14 +113,14 @@ end BuiltModelState
   *
   * @param builtAtMillis
   *   When a build wrote it, where its storage tells
-  * @param fingerprint
-  *   The fingerprint of the definition it was built from, which `incremental` models record
+  * @param recorded
+  *   What the build of an `incremental` model recorded
   * @param builtBeforeMillis
   *   A time that no build is later than, for a storage that doesn't tell `builtAtMillis`
   */
 case class BuiltTable(
     schema: SchemaType,
     builtAtMillis: Option[Long] = None,
-    fingerprint: Option[String] = None,
+    recorded: Option[IncrementalState] = None,
     builtBeforeMillis: Option[Long] = None
 )

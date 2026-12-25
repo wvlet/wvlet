@@ -222,7 +222,8 @@ case class WvletCliRunOption(
     clientTag: Option[String] = None,
     @option(
       prefix = "--inline",
-      description = "Run every model from its definition instead of reading the tables of wvlet build"
+      description =
+        "Run every model from its definition instead of reading the tables of wvlet build"
     )
     inlinesModels: Boolean = false
 ):
@@ -301,7 +302,8 @@ case class WvletREPLOption(
     timeout: Option[String] = None,
     @option(
       prefix = "--inline",
-      description = "Run every model from its definition instead of reading the tables of wvlet build"
+      description =
+        "Run every model from its definition instead of reading the tables of wvlet build"
     )
     inlinesModels: Boolean = false
 ):
@@ -373,9 +375,12 @@ case class WvletBuildOption(
     select: Option[String] = None,
     @option(
       prefix = "--dry-run",
-      description = "Print the build order, SQL, and incremental model actions without running"
+      description =
+        "Build nothing, and print which models change from the last build, how their columns differ, and what breaks"
     )
     dryRun: Boolean = false,
+    @option(prefix = "--sql", description = "With --dry-run, also print the SQL of each model")
+    showSQL: Boolean = false,
     @option(
       prefix = "--full-refresh",
       description = "Rebuild incremental models fully, even when their sources are unchanged"
@@ -410,6 +415,7 @@ case class WvletBuildOption(
   def withSelect(select: String): WvletBuildOption             = copy(select = Some(select))
   def noSelect(): WvletBuildOption                             = copy(select = None)
   def withDryRun(dryRun: Boolean): WvletBuildOption            = copy(dryRun = dryRun)
+  def withShowSQL(show: Boolean): WvletBuildOption             = copy(showSQL = show)
   def withFullRefresh(fullRefresh: Boolean): WvletBuildOption  = copy(fullRefresh = fullRefresh)
   def withSkipTests(skip: Boolean): WvletBuildOption           = copy(skipTests = skip)
   def withProfile(profile: String): WvletBuildOption           = copy(profile = Some(profile))

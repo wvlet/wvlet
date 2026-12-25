@@ -1803,7 +1803,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(
-            s"Cannot ${op} table ${m.name}: it is stored in ${m.path}, which this session only reads"
+            s"Cannot ${op} table ${m.name}: it is stored in ${m
+                .path}, which this session only reads"
           )
       case other =>
         throw StatusCode
