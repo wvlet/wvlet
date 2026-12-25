@@ -46,9 +46,18 @@ class SourceFoldersTest extends UniTest:
     val files = List("models/marts/m.wv", "models/staging/web/s.wv", "models/staging/web/t.sql")
     val dir   = folderOf(
       files ++
-        List("node_modules/pkg/n.wv", ".git/g.wv", "target/t.wv", "models/spec/s.wv", "wvlet.json")*
+        List(
+          "node_modules/pkg/n.wv",
+          ".git/g.wv",
+          "target/t.wv",
+          "models/spec/s.wv",
+          "sub/wvlet.json",
+          "sub/x.wv",
+          "wvlet.json"
+        )*
     )
     workFiles(dir) shouldBe files
+    SourceIO.listSourceFilesRecursively(dir).size shouldBe files.size
     WorkEnv(dir).targetFolder shouldBe s"${dir}/target"
   }
 
@@ -57,9 +66,25 @@ class SourceFoldersTest extends UniTest:
     workFiles(nested) shouldBe Nil
     WorkEnv(nested).targetFolder shouldNotBe s"${nested}/target"
 
+    val dbt = folderOf("dbt_project.yml", "models/orders.sql")
+    workFiles(dbt) shouldBe Nil
+    WorkEnv(dbt).targetFolder shouldNotBe s"${dbt}/target"
+
     val withModels = folderOf("data/deep/a.wv", "models/n.wv", "models/staging/s.wv")
     workFiles(withModels) shouldBe List("models/n.wv", "models/staging/s.wv")
     WorkEnv(withModels).targetFolder shouldBe s"${withModels}/target"
+  }
+
+  test("should list a file of the catalog folder once") {
+    // The scans of a relative root and of its catalog folder must spell a path in the same way
+    val name = s"target/source-folders-test-${System.nanoTime()}"
+    IO.createDirectoryIfNotExists(IOPath.parse(s"${name}/catalog/db"))
+    List("m.wv", "catalog/db/main.wv", "wvlet.json").foreach(f =>
+      IO.writeString(IOPath.parse(s"${name}/${f}"), "")
+    )
+    for root <- List(name, s"./${name}", s"${name}/.") do
+      val units = CompilationUnitCache().unitsIn(List(root))(_ => ())
+      units.map(_.sourceFile.fileName).sorted shouldBe List("main.wv", "m.wv").sorted
   }
 
 end SourceFoldersTest

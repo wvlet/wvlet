@@ -34,15 +34,17 @@ class SourceFolders:
   /**
     * The source files of a work folder: every one of a project, whose root holds `wvlet.json`. A
     * folder without it may be large and hold no project, so there only a folder with a source file
-    * is searched, starting from the work folder or its `models/`
+    * is searched, starting from the work folder or its `models/`. The `models/` of a dbt project
+    * holds SQL templates, which are no Wvlet sources, so that folder needs a `.wv` file
     */
   def listWorkFolder(path: String): Seq[VirtualFile] =
     if WvletProject.isRoot(path) then
       listSourceFilesRecursively(path)
     else
-      val files = listSourceFiles(path)
-      if files.isEmpty then
-        listSourceFiles(s"${path}/${SourceIO.modelsFolder}")
+      val files  = listSourceFiles(path)
+      val models = s"${path}/${SourceIO.modelsFolder}"
+      if files.isEmpty && SourceIO.holdsWvletFile(models) then
+        listSourceFiles(models)
       else
         files
 
@@ -55,7 +57,7 @@ class SourceFolders:
         !(descendAlways && level > 0 && SourceIO.isToolFolder(name))
       then
         val e = entriesOf(folder)
-        if descendAlways || e.hasSourceName then
+        if descendAlways && !(level > 0 && e.isProject) || !descendAlways && e.hasSourceName then
           files ++= e.files
           e.folders.foreach(visit(_, level + 1))
 
@@ -82,7 +84,8 @@ class SourceFolders:
         time.getOrElse(0L),
         files.filter(_.isSourceFile),
         folders.map(_.path),
-        children.exists(_.isSourceFile)
+        children.exists(_.isSourceFile),
+        children.exists(_.name == WvletProject.ManifestFileName)
       )
       // A link to nothing may become a folder without a change in this one
       if time.exists(now - _ >= SettledMillis) && files.forall(_.exists) then
@@ -104,5 +107,6 @@ object SourceFolders:
       time: Long,
       files: List[VirtualFile],
       folders: List[String],
-      hasSourceName: Boolean
+      hasSourceName: Boolean,
+      isProject: Boolean
   )

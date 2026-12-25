@@ -19,10 +19,8 @@ case class WorkEnv(path: String = ".", logLevel: LogLevel = Logger.getDefaultLog
     * `BrowserFileSystem`) this is naturally `false` because the in-memory FS is empty.
     */
   lazy val hasWvletFiles: Boolean =
-    def holdsWvletFile(folder: String): Boolean =
-      SourceIO.isDirectory(folder) && SourceIO.listFiles(folder).exists(_.endsWith(".wv"))
-    WvletProject.isRoot(path) || holdsWvletFile(path) ||
-    holdsWvletFile(s"${path}/${SourceIO.modelsFolder}")
+    WvletProject.isRoot(path) || SourceIO.holdsWvletFile(path) ||
+      SourceIO.holdsWvletFile(s"${path}/${SourceIO.modelsFolder}")
 
   def targetFolder: String =
     if hasWvletFiles then

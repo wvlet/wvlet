@@ -390,17 +390,19 @@ object ModelBuildPlan:
             models += unit -> m
           }
       }
-    val allModels = models.result()
+    val allModels  = models.result()
+    val nestedHint =
+      if allModels.exists(!_._1.isPreset) || options.sourceFolders.exists(WvletProject.isRoot) then
+        ""
+      else
+        s" Models in nested folders such as models/staging are found when the project's root folder has a ${WvletProject
+            .ManifestFileName} (its content can be {})."
     if allModels.isEmpty then
-      val hint =
-        if options.sourceFolders.exists(WvletProject.isRoot) then
-          ""
-        else
-          s". Models in nested folders such as models/staging are found when the project's root folder has a ${WvletProject
-              .ManifestFileName} (its content can be {})"
       throw StatusCode
         .MODEL_NOT_FOUND
-        .newException(s"No model is defined in ${options.sourceFolders.mkString(", ")}${hint}")
+        .newException(
+          s"No model is defined in ${options.sourceFolders.mkString(", ")}.${nestedHint}"
+        )
     val unit           = allModels.head._1
     given ctx: Context = compileResult.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
     // The wvlet engine has no views, so its builds inline view models into their readers
@@ -418,7 +420,7 @@ object ModelBuildPlan:
       throw StatusCode
         .MODEL_NOT_FOUND
         .newException(
-          s"No materialized model is found. Add a config like `model m with { materialized: 'table' } = { ... }`.${views}"
+          s"No materialized model is found. Add a config like `model m with { materialized: 'table' } = { ... }`.${views}${nestedHint}"
         )
     ModelOrder
       .parseSelectors(selectors)
