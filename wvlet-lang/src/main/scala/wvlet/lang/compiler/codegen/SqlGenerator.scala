@@ -4613,8 +4613,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         def formatTypeForDB(t: DataType): String =
           val generic = t.sqlExpr
           dbType match
+            // The generic form drops the time zone. DuckDB takes no precision with one
+            case _ if isZonedTimestamp(t) && duckTypes =>
+              "timestamp with time zone"
             case _ if isZonedTimestamp(t) =>
-              // The generic form drops the time zone
               t.toString
             // DuckDB's list and array types, nested ones too: INT[], VARCHAR[3], INT[][]
             case _ if duckTypes && t.isInstanceOf[DataType.ArrayType] =>

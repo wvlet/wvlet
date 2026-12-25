@@ -48,7 +48,7 @@ object ValTableTypes:
   def convert(rows: ArrayConstructor, schema: SchemaType)(
       onMismatch: Mismatch => Unit
   ): ArrayConstructor =
-    val columns = schema.columnTypes
+    val columns = schema.columnTypes.map(c => c.copy(dataType = builtIn(c.dataType)))
     if !columns.exists(c => isConverted(c.dataType)) then
       rows
     else
@@ -80,6 +80,16 @@ object ValTableTypes:
         rows.copy(values = converted)
 
   end convert
+
+  // The parser of table shapes reads timestamp[3] as a type of the user
+  private def builtIn(t: DataType): DataType =
+    t match
+      case g: DataType.GenericType if g.typeParams.nonEmpty =>
+        Try(DataType.parse(g.sqlExpr)).getOrElse(g)
+      case DataType.ArrayType(e) =>
+        DataType.ArrayType(builtIn(e))
+      case _ =>
+        t
 
   private def isInteger(t: DataType): Boolean = integerRange(t).isDefined
 

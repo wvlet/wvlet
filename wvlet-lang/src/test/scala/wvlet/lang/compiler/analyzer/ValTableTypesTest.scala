@@ -97,6 +97,7 @@ class ValTableTypesTest extends UniTest:
         "Cannot convert '2024-02-29 10:00:00.1234567'"
       ),
       ("timestamptz", "'2024-02-29 10:00:5'", "Cannot convert '2024-02-29 10:00:5' to timestamp"),
+      ("timestamp[3]", "'2024-02-29 10:00:00.1234'", "to timestamp(3) in column x"),
       ("float", "1e300", "Cannot convert 1e300 to float"),
       ("array[int]", "[1, 'a']", "Cannot convert 'a' to array(int) in column x")
     ).foreach { (tpe, value, message) =>
