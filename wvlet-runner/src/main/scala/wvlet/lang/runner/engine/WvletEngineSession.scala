@@ -98,6 +98,8 @@ import wvlet.lang.compiler.pipeline.IncrementalModel
 import wvlet.lang.compiler.pipeline.IncrementalSources
 import wvlet.lang.compiler.pipeline.IncrementalState
 import wvlet.lang.compiler.pipeline.RefreshAction
+import wvlet.lang.compiler.pipeline.SnapshotModel
+import wvlet.lang.compiler.pipeline.SnapshotSQL
 import wvlet.lang.compiler.pipeline.SourceState
 import wvlet.lang.engine.catalog.lstore.RewriteOptions
 import wvlet.lang.engine.vector.Batch
@@ -114,6 +116,7 @@ import wvlet.lang.runner.StreamedRows
 import wvlet.lang.runner.TableRows
 import wvlet.uni.json.JSON
 import wvlet.uni.log.LogSupport
+import wvlet.uni.util.ULID
 
 import scala.collection.immutable.ListMap
 import scala.util.control.NonFatal
@@ -2939,6 +2942,8 @@ class WvletEngineSession private (
     save match
       case s: SaveTo if building && synchronized(incrementalBuild).modelOf(s.targetName).nonEmpty =>
         saveIncremental(s, synchronized(incrementalBuild))
+      case s: SaveSnapshot =>
+        saveSnapshot(GenSQL.bindSaveTarget(s).asInstanceOf[SaveSnapshot])
       case s: SaveTo if building =>
         saveStatement(save)
         synchronized(buildChanges(tableKey(s.targetName).toLowerCase) =
@@ -3067,6 +3072,73 @@ class WvletEngineSession private (
     }
 
   end saveStatement
+
+  // Adds a build of a snapshot model to its history, by a keyed append of the versions the build
+  // ends and starts. The first build creates the table
+  private def saveSnapshot(s: SaveSnapshot)(using ctx: Context): Unit =
+    def invalid(msg: String) = StatusCode
+      .INVALID_MODEL_CONFIG
+      .newException(s"model ${s.model}: ${msg}")
+    hostedOf(s.targetName).foreach((h, _, _) =>
+      throw HostedCompileCatalog.notSupported(h, "A snapshot model")
+    )
+    val micros = contextMicros(synchronized(incrementalBuild))
+    val key    = tableKey(s.targetName)
+    // The rows are read once, so the checks and the history see the same ones
+    val rows    = QueryClock.at(micros)(run(s.child))
+    val schema  = rows.schema.mapFields(_.noQualifier)
+    val columns = schema.names.toList
+    SnapshotModel.checkColumns(s.model, columns, s.key, s.config).foreach(e => throw invalid(e))
+    val now = s"cast('${ValueOps.formatTimestamp(micros)}' as timestamp)"
+    val sql = SnapshotSQL.engine(columns, s.key, s.config, now)
+    // Rows of an SQL query, whose text doubles the quotes in a table's name as in a column's
+    def query(text: String): Relation = RawSQL(SingleQuoteString(text, s.span), s.span)
+    def quoted(name: String): String  = s"\"${name.replace("\"", "\"\"")}\""
+    val name                          = s"__wv_snapshot_${ULID.newULIDString.toLowerCase}"
+    registerTemporary(MemTable(name, schema, rows.batches))
+    try
+      ZSet
+        .rowsOf(run(query(sql.invalidRows(quoted(name)))).batches)
+        .toSeq
+        .headOption
+        .foreach(row => throw invalid(s"${row(0)} (key: ${row(1)})"))
+      guarded {
+        engine.catalog.find(key) match
+          case None =>
+            registerSchema(writer.saveTo(key, query(sql.firstVersions(quoted(name)))))
+            synchronized {
+              if building then
+                buildChanges(key.toLowerCase) = WvletEngineSession.BuildChange.Rebuilt
+            }
+          case Some(table) =>
+            val stored = table.schema.mapFields(_.noQualifier)
+            SnapshotSQL
+              .columnMismatch(s.targetName, columns, stored.names)
+              .foreach(e => throw invalid(e))
+            // A cast to the stored type could differ from the source's value at every build
+            schema
+              .fields
+              .foreach { f =>
+                val t = stored.fields.find(_.name.equalsIgnoreCase(f.name)).get.ptype
+                if t != f.ptype then
+                  throw invalid(
+                    s"column ${f.name} is now ${f
+                        .ptype}, but the history has ${t}. Cast it in the model"
+                  )
+              }
+            registerSchema(
+              writer.appendTo(
+                key,
+                query(sql.changes(quoted(name), quoted(key))),
+                keys = s.key :+ SnapshotModel.ValidFrom
+              )
+            )
+      }
+    finally
+      dropTemporary(name)
+    end try
+
+  end saveSnapshot
 
   // Builds an incremental model: skips it when its sources are unchanged, applies its change when
   // its query has a delta rule, otherwise rebuilds it, and stages its refresh state in the build's

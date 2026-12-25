@@ -1,5 +1,5 @@
 ---
-description: "Build Wvlet models like a dbt project: mark models as view, table, or incremental, and wvlet build persists them in dependency order, refreshes incremental models with only the changed rows, and deploys projects to a server."
+description: "Build Wvlet models like a dbt project: mark models as view, table, incremental, or snapshot, and wvlet build persists them in dependency order, refreshes incremental models with only the changed rows, and deploys projects to a server."
 sidebar_label: Model Pipelines
 title: Model Pipelines
 ---
@@ -45,8 +45,9 @@ Add a `with { }` config to a [model](data-models.md) to choose how `wvlet build`
 | `view` | `create or replace view` (like `save as view`) | Reads the view during a build |
 | `table` | `create or replace table ... as` (like `save to`) | Reads the table during a build |
 | `incremental` | A table, rebuilt only when its sources changed (see [Incremental models](#incremental-models)) | Reads the table during a build |
+| `snapshot` | A table with the history of the model's rows, which builds add to and never replace (see [Snapshots](#snapshots)) | Reads the history during a build |
 
-Use `table` for results that are expensive to compute or that other tools read, `view` for thin layers that should always reflect their sources, and `incremental` for large tables whose sources mostly grow. Leave helper models `ephemeral`. The default wvlet engine has no views, so it inlines `view` models into the models that read them and prints `-- View models inlined into the models that read them`; build with `-t duckdb` to create views (see [Storage](#storage)).
+Use `table` for results that are expensive to compute or that other tools read, `view` for thin layers that should always reflect their sources, `incremental` for large tables whose sources mostly grow, and `snapshot` to keep what a source overwrites. Leave helper models `ephemeral`. The default wvlet engine has no views, so it inlines `view` models into the models that read them and prints `-- View models inlined into the models that read them`; build with `-t duckdb` to create views (see [Storage](#storage)).
 
 `schema:` and `alias:` choose where the model is written, and `engine:` the connector it is built on; see [Config keys](#config-keys). Configs are checked at compile time, so a typo in a key or a materialization is an error before anything runs.
 
@@ -94,7 +95,7 @@ Builds run on the in-process [wvlet engine](../engines/wvlet-engine.md) by defau
 The built tables are read by later builds. To query them with `wvlet run` or the REPL, use a profile whose `wvlet` connector sets `lstoreSchemas` to the build's folder. To build on another engine, pass `-t duckdb` or a profile; see [Storage](#storage) for the other storage settings.
 
 :::warning
-`target/` is disposable. Models whose history can't be rebuilt, such as `append to` models, need explicit storage: set `lstore` or `lstoreSchemas` on the profile's `wvlet` connector. `-t duckdb` builds into an in-memory database that is gone when the command ends, so persist DuckDB builds with a profile that sets a database `path`.
+`target/` is disposable. Models whose history can't be rebuilt, such as [snapshots](#snapshots) and `append to` models, need explicit storage: set `lstore` or `lstoreSchemas` on the profile's `wvlet` connector. `-t duckdb` builds into an in-memory database that is gone when the command ends, so persist DuckDB builds with a profile that sets a database `path`.
 :::
 
 ### When a build fails
@@ -248,6 +249,74 @@ Some models are rebuilt on every build, with the reason shown:
 - Models calling a function whose result changes between builds, such as `random()` or `uuid()`, and models using `current_date`, `current_timestamp`, or `now()` anywhere other than in one filter (see [time windows](#time-windows)).
 
 `wvlet build --full-refresh` rebuilds every selected incremental model anyway. `wvlet build --dry-run` prints each incremental model's action next to its SQL. A failed build commits nothing, so every model keeps its previous data and state, and running `wvlet build` again is always safe.
+
+## Snapshots
+
+A `snapshot` model keeps the history of a source whose rows are updated or deleted in place, like a dbt snapshot. Each build compares the model's rows with the last ones it saw, and records what changed:
+
+```wvlet
+type customer_key = {
+  id: int primary key
+}
+
+model customer_history extends customer_key with {
+  materialized: 'snapshot',
+  updated_at: updated_at
+} = {
+  from raw_customers
+  select id, name, country, updated_at
+}
+```
+
+The table has the model's columns and two more. `valid_from` is when a version of a row started, and `valid_to` when it ended, or NULL for the current version. After customer 1 moved from the US to Canada:
+
+| id | name | country | updated_at | valid_from | valid_to |
+|----|------|---------|------------|------------|----------|
+| 1 | Ann | US | 2026-01-01 00:00:00 | 2026-01-01 00:00:00 | 2026-02-05 08:30:00 |
+| 1 | Ann | CA | 2026-02-05 08:30:00 | 2026-02-05 08:30:00 | |
+
+Other models of the build read it by name:
+
+```wvlet
+-- The customers as they are now
+model current_customers with { materialized: 'table' } = {
+  from customer_history
+  where valid_to is null
+}
+
+-- Each order with the country its customer had at the time
+model orders_by_country with { materialized: 'table' } = {
+  from orders
+  join customer_history
+    on customer_id = id
+    and ordered_at >= valid_from
+    and (ordered_at < valid_to or valid_to is null)
+  group by country
+  agg _.count as orders
+}
+```
+
+A snapshot needs a key to follow each row: `extends` a declaration with `primary key` columns, as [keyed models](#keyed-models) do. Choose how a build finds the changed rows:
+
+- With `updated_at: <column>`, a row has changed when that column is later than the `valid_from` of its current version. The new version starts at that time. Use it when the source updates the column with every change.
+- Without `updated_at`, a build compares the columns, and a new version starts at the time of the build. `compare: [name, country]` compares only those columns. By default, all columns outside the key are compared.
+
+A row that is gone from the source gets the time of the build as its `valid_to`. If it returns later, a new version starts, and the time between stays a gap. With `deleted_rows: 'ignore'`, missing rows stay current. Use that when the query returns only a part of the source, such as the last few days.
+
+What to expect from builds:
+
+- A build sees only the state of the source at that time, so a row that changes twice between two builds gets one new version.
+- A build that finds no change writes nothing, and a failed build adds nothing, so running `wvlet build` again is always safe.
+- `--full-refresh` doesn't rebuild a snapshot, because its history exists nowhere else. To start over, drop the table.
+- A build fails without changing the history when two rows have the same key, a key is NULL, or the `updated_at` column of a row is NULL.
+- A build also fails when the model's columns or their types differ from those of the history. Keep the same columns, or change the table with `alter table` first.
+- `valid_from` and `valid_to` are timestamps without a time zone, in UTC. An `updated_at` with a time zone is converted.
+
+:::warning
+Set a place for the history before you rely on it: `wvlet build` warns when it goes to the default `target/lstore`, which is disposable, or to an in-memory DuckDB database. Set `lstore` or `lstoreSchemas` on the profile's `wvlet` connector, or a database `path` on a `duckdb` connector.
+:::
+
+Snapshots work on the wvlet engine and DuckDB. On Trino, Snowflake, and other engines, a snapshot model fails with an error that says so. As with every model, `wvlet run` and the REPL inline a snapshot instead of reading its table, so there it returns only the current rows of the source. To query the history, read the table by its qualified name, such as `from main.customer_history`, with the profile you build with.
 
 ## Projects and `wvlet.json` {#projects}
 
@@ -425,10 +494,13 @@ Wvlet doesn't add a text-template layer like Jinja. Templates would lose compile
 
 | Key | Description |
 |-----|-------------|
-| `materialized` | `ephemeral` (default), `view`, `table`, or `incremental`; see [Mark the models to persist](#materializing-models) |
+| `materialized` | `ephemeral` (default), `view`, `table`, `incremental`, or `snapshot`; see [Mark the models to persist](#materializing-models) |
 | `schema` | Target schema. Defaults to the profile's current schema |
 | `alias` | Target relation name. Defaults to the model name |
 | `engine` | Profile connector to build the model on. Defaults to the default engine |
+| `updated_at` | [Snapshots](#snapshots): the column with the time a row was last updated. By default, columns are compared |
+| `compare` | [Snapshots](#snapshots): the columns to compare, as a name or a list of names. Defaults to all columns outside the key |
+| `deleted_rows` | [Snapshots](#snapshots): `'close'` (default) ends the current version of a row that is gone from the source, and `'ignore'` keeps it |
 | `retries`, `timeout`, `retry_delay`, `backoff`, `max_retry_delay` | Retry and timeout settings for the model's build step, with the same meaning as [stage configuration](flow.md#stage-configuration) |
 
 - Configs are checked at compile time. An unknown key or materialization is an error.
@@ -488,7 +560,7 @@ Unknown keys print a warning, so older `wvlet` releases can read manifests that 
 | `dbt build --select` | `wvlet build -s` |
 | Sources | [`table` declarations](types.md#declaring-table-schemas) bound to `catalog.schema`. Freshness checks are planned |
 | Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |
-| Snapshots (SCD2) | Planned |
+| Snapshots (SCD2) | [`materialized: 'snapshot'`](#snapshots) on a model with a key: `updated_at:` is the timestamp strategy, `compare:` the check strategy, and `deleted_rows:` is `hard_deletes`, with `invalidate` as the default. On the wvlet engine and DuckDB |
 | Singular data tests | [`test` assertions](test-syntax.md) |
 | Generic tests (unique, not_null, relationships) | Column constraints on `table` declarations. Running them as data tests is planned |
 | Jinja macros | Type-checked building blocks: reusable query fragments (`def is_adult = where age >= 18`) and scalar functions (`def double(x: int): int = x * 2`), parameterized models, [`for` loops](statements.md#for-loops), interpolated table names (``s`name_${x}` ``), and `import` |

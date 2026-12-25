@@ -94,9 +94,11 @@ case class ModelBuildPlan(
       .flatMap(graph.get)
 
   /** The SQL statements of each selected model, in build order */
-  def sqlStatements: List[(BuildModel, List[String])] =
+  def sqlStatements: List[(BuildModel, List[String])] = sqlStatementsOf(selected)
+
+  private def sqlStatementsOf(models: List[BuildModel]): List[(BuildModel, List[String])] =
     given ctx: Context = context
-    selected.map { m =>
+    models.map { m =>
       m -> GenSQL.generateSaveSQL(ModelBuildPlanner.saveStatement(m, graph), ctx)
     }
 
@@ -106,8 +108,8 @@ case class ModelBuildPlan(
     */
   def incrementalBuild(fullRefresh: Boolean): IncrementalBuild =
     given Context = context
-    val models    = sqlStatements.collect {
-      case (m, statements) if m.spec.isIncremental =>
+    val models    = sqlStatementsOf(selected.filter(_.spec.isIncremental)).map {
+      case (m, statements) =>
         val key = ModelKeys.keyOf(m.model)
         // A changed key changes how the table is applied: rebuild it
         val fingerprint = IncrementalState.fingerprintOf(
@@ -161,7 +163,11 @@ case class ModelBuildPlan(
             if !action.contains(RefreshAction.NoData) then
               session.foreach(s =>
                 upstream(s.tableKey(m.targetName).toLowerCase) = action.getOrElse(
-                  RefreshAction.Full("rebuilt")
+                  // A snapshot's table is changed, not replaced, once it exists
+                  if m.spec.isSnapshot && s.hasTable(m.targetName) then
+                    RefreshAction.Incremental(None)
+                  else
+                    RefreshAction.Full("rebuilt")
                 )
               )
             action.map(m.name -> _)
@@ -198,6 +204,34 @@ case class ModelBuildPlan(
             case None =>
               r
         }
+    )
+
+  /**
+    * A warning when selected snapshot models are kept where their history gets lost: the disposable
+    * `target` folder of the build's default storage, or an in-memory DuckDB database
+    */
+  def snapshotStorageWarning(profile: Profile, workEnv: WorkEnv): Option[String] =
+    val default                                    = SourceIO.absolutePath(workEnv.lstoreFolder)
+    def atRisk(c: ConnectorConfig): Option[String] =
+      c.`type`.toLowerCase match
+        case "wvlet" if c.properties.get("lstoreSchemas").contains(default) =>
+          Some(s"in ${default}, a folder that is safe to delete for every other model")
+        case "duckdb" if !c.properties.contains("path") =>
+          Some("in an in-memory database, which is gone when this command ends")
+        case _ =>
+          None
+    val risks = selected
+      .filter(_.spec.isSnapshot)
+      .flatMap(m => atRisk(ModelBuildPlan.engineOf(profile, m)).map(_ -> m.name))
+    Option.when(risks.nonEmpty)(
+      risks
+        .groupMap(_._1)(_._2)
+        .map((where, models) =>
+          s"The history of ${models.mkString(
+              ", "
+            )} is kept ${where}. A lost history can't be rebuilt"
+        )
+        .mkString("", ". ", ". Set lstore, lstoreSchemas, or a DuckDB path in a profile to keep it")
     )
 
   /**

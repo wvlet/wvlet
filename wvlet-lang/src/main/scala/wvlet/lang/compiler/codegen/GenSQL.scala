@@ -23,6 +23,8 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.planner.ExecutionPlanner
+import wvlet.lang.compiler.pipeline.SnapshotModel
+import wvlet.lang.compiler.pipeline.SnapshotSQL
 import wvlet.lang.compiler.analyzer.TableBindings
 import wvlet.lang.compiler.typer.Typer
 import wvlet.lang.compiler.transform.ExpressionEvaluator
@@ -44,6 +46,8 @@ import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.lang.compiler.transform.MergePlan
 import wvlet.lang.model.plan.JoinType.*
+
+import scala.util.control.NonFatal
 
 case class GeneratedSQL(sql: String, plan: Relation)
 
@@ -618,6 +622,57 @@ object GenSQL extends Phase("generate-sql"):
       case _ =>
         name.fullName
 
+  /**
+    * Records a build of a snapshot model: creates its table when missing, then merges the versions
+    * the build ends and starts. Without `describe` (a dry run), a query whose columns aren't known
+    * gives only its rows
+    */
+  private def snapshotSQL(s: SaveSnapshot, describe: Option[DescribeQuery])(using
+      context: Context
+  ): List[String] =
+    if context.dbType != DBType.DuckDB && context.dbType != DBType.Wvlet then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"model ${s.model}: materialized: 'snapshot' is not supported on ${context
+              .dbType} yet. Build it on the wvlet engine or DuckDB"
+        )
+    def invalid(msg: String) = StatusCode
+      .INVALID_MODEL_CONFIG
+      .newException(s"model ${s.model}: ${msg}")
+    val query = generateSQLFromRelation(s.child, addHeader = false).sql
+    outputColumnNamesOf(s.child).orElse(describe.map(_(query))) match
+      case None =>
+        List(s"-- The build compares these rows with the history in ${s.targetName}\n${query}")
+      case Some(columns) =>
+        SnapshotModel.checkColumns(s.model, columns, s.key, s.config).foreach(e => throw invalid(e))
+        val stored = describe.flatMap { d =>
+          // Reading a missing table fails
+          try
+            Some(d(s"select * from ${s.targetName}"))
+          catch
+            case NonFatal(e) =>
+              debug(s"${s.targetName} is not readable: ${e.getMessage}")
+              None
+        }
+        stored
+          .flatMap(SnapshotSQL.columnMismatch(s.targetName, columns, _))
+          .foreach(e => throw invalid(e))
+        val sql =
+          if context.dbType == DBType.DuckDB then
+            SnapshotSQL.duckdb(columns, s.key, s.config)
+          else
+            SnapshotSQL.engine(columns, s.key, s.config, "cast(now() as timestamp)")
+        val source = s"(\n${query}\n) as q"
+        val create =
+          Option.when(stored.isEmpty)(
+            s"create table if not exists ${s.targetName} as\n${sql.firstVersions(source)}\nlimit 0"
+          )
+        create.toList :+ sql.merge(source, s.targetName)
+    end match
+
+  end snapshotSQL
+
   private def appendToNewTableSQL(
       a: AppendTo,
       fullTableName: String,
@@ -749,6 +804,8 @@ object GenSQL extends Phase("generate-sql"):
           s.copy(target = bind(s.target))
         case a: AppendTo =>
           a.copy(target = bind(a.target))
+        case s: SaveSnapshot =>
+          s.copy(target = bind(s.target))
         case other =>
           other
     bound.copyMetadataFrom(save)
@@ -888,6 +945,8 @@ object GenSQL extends Phase("generate-sql"):
           statements += withHeader(dropSQL, s.sourceLocation)
 
         statements += ctasSQL
+      case s: SaveSnapshot =>
+        statements ++= snapshotSQL(s, describe).map(withHeader(_, s.sourceLocation))
       case s: SaveTo if s.isForFile && context.dbType.supportSaveAsFile =>
         val baseSQL    = GenSQL.generateSQLFromRelation(save.inputRelation, addHeader = false)
         val targetPath = context.dataFilePath(s.targetName)

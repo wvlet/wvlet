@@ -41,6 +41,12 @@ enum Materialization(val configName: String):
     */
   case Incremental extends Materialization("incremental")
 
+  /**
+    * Persisted as the history of the model's rows, one row per version ([[SnapshotModel]]). A build
+    * adds to it and never replaces it
+    */
+  case Snapshot extends Materialization("snapshot")
+
 object Materialization:
   def fromName(name: String): Option[Materialization] = values.find(_.configName == name)
 
@@ -58,17 +64,22 @@ object Materialization:
   *   the default engine
   * @param stageConfig
   *   Flow stage keys (retries, timeout, ...) passed through to the model's build stage
+  * @param snapshot
+  *   How a `snapshot` model finds changed rows
   */
 case class ModelBuildSpec(
     materialization: Materialization,
     schema: Option[String],
     alias: Option[String],
     engine: Option[String],
-    stageConfig: List[ConfigItem]
+    stageConfig: List[ConfigItem],
+    snapshot: SnapshotConfig = SnapshotConfig()
 ):
   def isMaterialized: Boolean = materialization != Materialization.Ephemeral
 
   def isIncremental: Boolean = materialization == Materialization.Incremental
+
+  def isSnapshot: Boolean = materialization == Materialization.Snapshot
 
   /** The relation name the model is persisted to */
   def targetName(modelName: String): String =
@@ -84,7 +95,7 @@ object ModelBuildSpec:
     */
   private val stageKeys = Set("retries", "timeout", "retry_delay", "backoff", "max_retry_delay")
 
-  val allowedKeys: Set[String] = materializationKeys ++ stageKeys
+  val allowedKeys: Set[String] = materializationKeys ++ stageKeys ++ SnapshotConfig.keys
 
   private def invalid(msg: String, m: ModelDef, span: Span)(using ctx: Context) = StatusCode
     .INVALID_MODEL_CONFIG
@@ -104,7 +115,15 @@ object ModelBuildSpec:
         case other =>
           throw invalid(s"${item.key.unquotedValue} must be a name or a string", m, other.span)
 
+    def nameValues(item: ConfigItem): List[String] =
+      item.value match
+        case a: ArrayConstructor =>
+          a.values.map(v => nameValue(item.copy(value = v)))
+        case _ =>
+          List(nameValue(item))
+
     var materialization: Materialization = Materialization.Ephemeral
+    var snapshot                         = SnapshotConfig()
     var schema: Option[String]           = None
     var alias: Option[String]            = None
     var engine: Option[String]           = None
@@ -132,6 +151,24 @@ object ModelBuildSpec:
             alias = Some(nameValue(item))
           case "engine" =>
             engine = Some(nameValue(item))
+          case SnapshotConfig.UpdatedAt =>
+            snapshot = snapshot.copy(updatedAt = Some(nameValue(item)))
+          case SnapshotConfig.Compare =>
+            snapshot = snapshot.copy(compare = nameValues(item))
+          case SnapshotConfig.DeletedRows =>
+            snapshot = snapshot.copy(closeDeleted =
+              nameValue(item) match
+                case "close" =>
+                  true
+                case "ignore" =>
+                  false
+                case other =>
+                  throw invalid(
+                    s"unknown deleted_rows '${other}'. Use 'close' or 'ignore'",
+                    m,
+                    item.span
+                  )
+            )
           case k if stageKeys.contains(k) =>
             stageConfig += item
           case k =>
@@ -154,8 +191,16 @@ object ModelBuildSpec:
       schema,
       alias,
       engine.orElse(pinned),
-      stageConfig.result()
+      stageConfig.result(),
+      snapshot
     )
+    m.config
+      .find(i => !spec.isSnapshot && SnapshotConfig.keys.contains(i.key.unquotedValue))
+      .foreach(i =>
+        throw invalid(s"${i.key.unquotedValue} applies only to materialized: 'snapshot'", m, i.span)
+      )
+    if snapshot.updatedAt.nonEmpty && snapshot.compare.nonEmpty then
+      throw invalid("updated_at and compare are two ways to find changes. Keep one", m, m.span)
     if spec.isMaterialized && m.params.nonEmpty then
       throw invalid(
         s"a model with parameters cannot be materialized as ${materialization.configName}",
@@ -164,7 +209,7 @@ object ModelBuildSpec:
       )
     if !spec.isMaterialized && (schema.nonEmpty || alias.nonEmpty || engine.nonEmpty) then
       throw invalid(
-        "schema, alias, and engine apply only to materialized models. Add materialized: 'table', 'incremental', or 'view'",
+        "schema, alias, and engine apply only to materialized models. Add materialized: 'table', 'incremental', 'snapshot', or 'view'",
         m,
         m.span
       )
@@ -401,13 +446,25 @@ object ModelBuildPlanner:
     val name = spec.targetName(m.name.name)
     TableBindings.declarationFor(name).flatMap(_.boundName).map(_.fullName).getOrElse(name)
 
-  /** The statement persisting a model: `save to <target>` or `save as view <target>` */
-  def saveStatement(m: BuildModel, graph: ModelGraph): Save =
+  /**
+    * The statement persisting a model: `save to <target>`, `save as view <target>`, or for a
+    * snapshot, the update of its history
+    */
+  def saveStatement(m: BuildModel, graph: ModelGraph)(using Context): Save =
     val body   = readPersisted(m.model.child, graph)
     val target = targetExpr(m.targetName)
     m.spec.materialization match
       case Materialization.View =>
         CreateView(target, replace = true, body, m.model.span)
+      case Materialization.Snapshot =>
+        SaveSnapshot(
+          SnapshotModel.sourceOf(body),
+          target,
+          m.name,
+          ModelKeys.keyOf(m.model),
+          m.spec.snapshot,
+          m.model.span
+        )
       case _ =>
         SaveTo(body, target, Nil, m.model.span)
 
