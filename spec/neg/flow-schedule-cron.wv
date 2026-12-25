@@ -1,0 +1,5 @@
+-- error: INVALID_ARGUMENT Invalid cron expression 'nope'
+-- The scheduler could not tell when to run this flow
+flow BadCronFlow with { schedule: cron('nope') } = {
+  stage src = from [[1]] as t(id)
+}

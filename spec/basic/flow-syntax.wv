@@ -102,6 +102,11 @@ flow MainFlow = {
 }
 ;
 
+flow RetentionFlow = {
+  stage keep = from [[1, 'a']] as t(id, name)
+}
+;
+
 -- Flow with data dependencies (stages reference other stages via 'from')
 -- Note: Control dependencies via 'depends on' syntax are not yet fully implemented
 flow DataDependencyFlow = {

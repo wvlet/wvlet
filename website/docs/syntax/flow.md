@@ -355,6 +355,8 @@ wvlet flow scheduler -w <dir>
 
 The daemon evaluates the five-field cron expression of every scheduled flow in the working folder (in the flow's `timezone:`, defaulting to the system zone) and triggers due flows through the regular flow executor. Each run binds its fire time as [`run_time` and `run_date`](#run-time-run_time-and-run_date).
 
+A cron expression that can't be read or that never fires, such as `cron('0 0 30 2 *')`, and an unknown `timezone:` are compile errors. If a file has compile errors when the daemon starts, the daemon logs a warning and schedules only the flows of the other files.
+
 The daemon polls the `.wv` files of the working folder (every 5 seconds by default, configurable with `--reload-interval <seconds>`, `0` disables it) and reloads the schedules when they change, so flows can be added, removed, or rescheduled without restarting. Flows whose schedule is unchanged keep their pending fire time across reloads; a compile error keeps the previously loaded schedules.
 
 Two flags cover scripting and missed windows:
@@ -560,7 +562,7 @@ flow bench(commit: string) = {
 
 ### Continuing in another flow with -> {#continuing-in-another-flow-with--}
 
-`-> AnotherFlow` transfers control to another flow: when the jumping stage succeeds, the target flow starts as a new run after the current flow completes. Jump chains stop at a depth limit, so mutually referencing flows cannot loop forever:
+`-> AnotherFlow` transfers control to another flow: when the jumping stage succeeds, the target flow starts as a new run after the current flow completes. Jump chains stop at a depth limit, so mutually referencing flows cannot loop forever. A jump to a flow that isn't defined is a compile error:
 
 ```wvlet
 flow main_flow = {
@@ -570,6 +572,10 @@ flow main_flow = {
   }
   stage active_path = from check | activate('welcome')
   stage inactive_path = from check | -> RetentionFlow
+}
+
+flow RetentionFlow = {
+  stage inactive = from users | where not active
 }
 ```
 
@@ -696,7 +702,7 @@ flow daily_etl with {
 | Property | Type | Description |
 |----------|------|-------------|
 | `schedule` | Schedule | Cron schedule: `cron('0 2 * * *')` or `'0 2 * * *'` |
-| `timezone` | String | Timezone for schedule evaluation |
+| `timezone` | String | Time zone of the schedule, such as `'UTC'` or `'America/Los_Angeles'` |
 | `concurrency` | Int | Max concurrent flow executions |
 | `timeout` | Duration | Total flow timeout |
 | `on_failure` | Activation | Notification hook fired when a run fails |
