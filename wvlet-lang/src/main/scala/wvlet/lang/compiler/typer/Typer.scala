@@ -408,7 +408,7 @@ object Typer extends Phase("typer") with LogSupport:
         typeModelDef(m)
       // Handle FlowDef - resolve stage bodies with previously-defined stages in scope
       case f: FlowDef =>
-        resolveFlowDef(f)
+        resolveFlowDef(f)(using ctx.newContext(f.symbol))
       // Handle Relation - propagate input type through relational operators
       case r: Relation =>
         val resolved = resolveRelation(r)
@@ -1007,6 +1007,39 @@ object Typer extends Phase("typer") with LogSupport:
             o
 
   /**
+    * Resolve the conditions of route cases as a `where` over the route's input does. A route case
+    * is neither an expression nor a plan, so [[resolveRelation]] doesn't reach them
+    */
+  private def resolveRouteCases(body: Relation, stageScope: Map[String, RelationType])(using
+      ctx: Context
+  ): Relation =
+    var hasCondition = false
+    body.traverse { case r: FlowRoute =>
+      hasCondition ||= r.cases.exists(_.condition.isDefined)
+    }
+    if !hasCondition then
+      body
+    else
+      body
+        .transformUp { case r: FlowRoute =>
+          val input = UnquotedIdentifier("__route_input", r.span)
+          val scope = stageScope + (input.fullName -> r.child.relationType)
+          def resolve(cond: Expression): Expression =
+            resolveRelation(Filter(TableRef(input, r.span), cond, cond.span), scope) match
+              case f: Filter =>
+                f.filterExpr
+              case _ =>
+                cond
+          val routed = r.copy(cases =
+            r.cases.map(c => c.copy(condition = c.condition.map(resolve)))
+          )
+          routed.copyMetadataFrom(r)
+          routed.tpe = r.tpe
+          routed
+        }
+        .asInstanceOf[Relation]
+
+  /**
     * Resolve and type the body of each flow stage, making previously-defined stage names resolvable
     * from subsequent stages (e.g. `stage output = from entry | ...`)
     */
@@ -1068,7 +1101,7 @@ object Typer extends Phase("typer") with LogSupport:
           }
         // Stage bodies go through the same full resolution path as top-level queries (function
         // inlining, aggregation shorthands like `agg _.count`), with prior stage names in scope
-        val newBody = s.body.map(b => resolveRelation(b, stageScope))
+        val newBody = s.body.map(b => resolveRouteCases(resolveRelation(b, stageScope), stageScope))
         newBody.foreach(MissingColumnCheck.report(_, f.params.map(_.name.name).toSet))
         (s.body, newBody) match
           case (Some(_: FlowShell), Some(command: FlowShell)) =>

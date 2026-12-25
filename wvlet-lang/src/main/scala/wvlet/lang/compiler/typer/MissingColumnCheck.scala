@@ -525,7 +525,7 @@ private[lang] object MissingColumnCheck:
             case _ =>
               true
           }
-      TyperRules.modelParameterType(i.toTermName).isDefined ||
+      TyperRules.enclosingParameterType(i.toTermName).isDefined ||
       (ctx.findSymbolByName(i.toTermName).toList ++ ctx.findAllSymbolsByName(i.toTermName)).exists(
         isValue
       )

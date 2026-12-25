@@ -643,7 +643,7 @@ object FunctionInliner extends ContextLogSupport:
   ): Option[Expression] =
     val symbolInfos = context
       .findAllSymbolsByName(id.toTermName)
-      .filter(_ => TyperRules.modelParameterType(id.toTermName).isEmpty)
+      .filter(_ => TyperRules.enclosingParameterType(id.toTermName).isEmpty)
       // A symbol whose lazy completion is in progress cannot be expanded yet
       .filterNot(_.isCompleting)
       .map(_.symbolInfo)

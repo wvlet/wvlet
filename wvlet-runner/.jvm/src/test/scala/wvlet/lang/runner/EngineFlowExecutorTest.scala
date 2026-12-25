@@ -157,6 +157,36 @@ class EngineFlowExecutorTest extends UniTest:
     stageRows(result, "b").size shouldBe 3
   }
 
+  test("call methods on the input columns in a sensor condition") {
+    val (flow, ctx) = compileFlow("""flow EngineSensorMethodFlow = {
+        |  stage src = from [[1, 'ab'], [2, 'cd']] as t(id, s)
+        |  stage gate with { poll_interval: 20ms, timeout: 20s } = from src | wait until _.s.upper = 'AB'
+        |  stage bare with { poll_interval: 20ms, timeout: 20s } = from src | wait until s.upper.length = 2
+        |}""".stripMargin)
+    given Context = ctx
+    val result    = FlowExecutor(engine, workEnv).execute(flow)
+    result.getAllErrors.map(_.getMessage) shouldBe Nil
+    stageRows(result, "gate").size shouldBe 2
+    stageRows(result, "bare").size shouldBe 2
+  }
+
+  test("call methods on the input columns in route cases") {
+    val (flow, ctx) = compileFlow("""flow EngineRouteMethodFlow = {
+        |  stage src = from [[1, 'ab'], [2, 'cd']] as t(id, s)
+        |  stage gate = from src | route {
+        |    case _.s.upper = 'AB' -> hit
+        |    else -> miss
+        |  }
+        |  stage hit = from gate | select id
+        |  stage miss = from gate | select id
+        |}""".stripMargin)
+    given Context = ctx
+    val result    = FlowExecutor(engine, workEnv).execute(flow)
+    result.getAllErrors.map(_.getMessage) shouldBe Nil
+    stageRows(result, "hit").map(_("id")) shouldBe Seq(1L)
+    stageRows(result, "miss").map(_("id")) shouldBe Seq(2L)
+  }
+
   test("record stage row counts and timings on the engine") {
     val registry    = FlowRunRegistry(Files.createTempDirectory("wv-engine-flow-rows"))
     val (flow, ctx) = compileFlow("""flow EngineRowsFlow = {
