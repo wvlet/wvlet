@@ -235,6 +235,20 @@ class QueryBuiltModelsTest extends UniTest:
     r.err shouldContain "before totals changed"
   }
 
+  test("tell that the definition of a table is unknown when something else wrote it") {
+    val p = shop()
+    p.build()
+    p.run("from totals").err.contains("unknown") shouldBe false
+    p.run(
+      "import 'target/lstore/main' as b; from [['z', 1]] as t(customer, total) append to b.totals"
+    )
+    val r = p.run("from totals")
+    r.rows shouldContain "z,1"
+    r.err shouldContain ", definition unknown)"
+    p.build()
+    p.run("from totals").err.contains("unknown") shouldBe false
+  }
+
   test("read the history of a snapshot") {
     val p = Project(
       "orders.csv" -> "id,amount\n1,5\n",
@@ -300,7 +314,7 @@ class QueryBuiltModelsTest extends UniTest:
     p.run("import 'target/lstore/main' as b; call b.compact_catalog()")
     val r = p.run("from totals")
     r.rows shouldBe List("a,3", "b,3")
-    r.err shouldContain "Read built table totals (build time unknown)"
+    r.err shouldContain "Read built table totals (build time unknown, definition unknown)"
   }
 
   test("run the models from their definitions with other variables") {
@@ -388,7 +402,7 @@ class QueryBuiltModelsTest extends UniTest:
     p.write("orders.csv", "customer,amount\nc,9\n")
     val (built, notice) = query(inline = false)
     built shouldContain "a"
-    notice shouldContain "Read built table totals (build time unknown)"
+    notice shouldContain "Read built table totals (build time unknown, definition unknown)"
     query(inline = true)._1 shouldContain "c"
 
     p.edit("totals.wv", largest.replace("amount.max", "(amount * 10).max"))
