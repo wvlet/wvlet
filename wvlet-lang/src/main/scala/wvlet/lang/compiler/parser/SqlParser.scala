@@ -39,7 +39,8 @@ import wvlet.lang.model.plan.Unnest
 import wvlet.lang.model.plan.Values
 import wvlet.uni.log.LogSupport
 
-class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends LogSupport:
+class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
+    extends SyntaxErrorReporter[SqlToken]:
   import SqlParser.*
 
   given src: SourceFile                  = unit.sourceFile
@@ -53,6 +54,51 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       debugScanner = isContextUnit
     )
   )
+
+  override protected def sourceFile: SourceFile = unit.sourceFile
+
+  override protected def isEndOfFile(token: SqlToken): Boolean = token == SqlToken.EOF
+
+  override protected def tokensBefore(offset: Int): IndexedSeq[TokenData[SqlToken]] =
+    val s = SqlScanner(unit.sourceFile, ScannerConfig(skipComments = true, reportErrorToken = true))
+    Iterator
+      .continually(s.nextToken())
+      .takeWhile(t => t.token != SqlToken.EOF && t.offset < offset)
+      .toIndexedSeq
+
+  override protected def bracketOf(token: SqlToken): Option[Char] =
+    token match
+      case SqlToken.L_PAREN | SqlToken.R_PAREN | SqlToken.L_BRACKET | SqlToken.R_BRACKET | SqlToken
+            .L_BRACE | SqlToken.R_BRACE =>
+        Some(token.str.head)
+      case _ =>
+        None
+
+  override protected def describe(token: SqlToken): String =
+    token match
+      case SqlToken.EOF =>
+        "the end of the query"
+      case SqlToken.IDENTIFIER | SqlToken.BACK_QUOTED_IDENTIFIER | SqlToken.DOUBLE_QUOTE_STRING =>
+        "a name"
+      case SqlToken.INTEGER_LITERAL =>
+        "an integer"
+      case SqlToken.SINGLE_QUOTE_STRING =>
+        "text in single quotes"
+      case t =>
+        s"'${t.str.toUpperCase}'"
+
+  override protected def endsValue(token: SqlToken): Boolean =
+    token.isIdentifier || token.tokenType == TokenType.Literal ||
+      Set(SqlToken.R_PAREN, SqlToken.R_BRACKET, SqlToken.R_BRACE).contains(token)
+
+  override protected def startsClause(token: SqlToken): Boolean =
+    token match
+      case SqlToken.SELECT | SqlToken.FROM | SqlToken.WHERE | SqlToken.GROUP | SqlToken.HAVING |
+          SqlToken.ORDER | SqlToken.LIMIT | SqlToken.UNION | SqlToken.INTERSECT | SqlToken.EXCEPT |
+          SqlToken.JOIN | SqlToken.SEMICOLON | SqlToken.EOF =>
+        true
+      case _ =>
+        false
 
   private var lastToken: TokenData[SqlToken]            = null
   private var lastNode: wvlet.lang.model.SyntaxTreeNode = null
@@ -94,12 +140,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       lastToken = t
       t
     else
-      throw StatusCode
-        .SYNTAX_ERROR
-        .newException(
-          s"Expected ${expected}, but found ${t.token} (context: ${code.fileName}:${code.line})",
-          t.sourceLocation(using compilationUnit)
-        )
+      expectedToken(expected, t)
 
   def consumeToken(): TokenData[SqlToken] =
     val t = scanner.nextToken()
@@ -120,32 +161,18 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
   private def spanFrom(startSpan: Span): Span = startSpan.extendTo(lastToken.span)
 
-  private def unexpected(t: TokenData[SqlToken])(using code: SourceCode): Nothing = unexpected(
-    t,
-    ""
+  private def unexpected(t: TokenData[SqlToken])(using SourceCode): Nothing = unexpectedToken(t)
+
+  private def unexpected(t: TokenData[SqlToken], message: String)(using SourceCode): Nothing =
+    syntaxError(message, placeOf(t))
+
+  private def unexpected(expr: Expression)(using SourceCode): Nothing = unexpected(
+    expr,
+    s"Unexpected ${quoted(expr.span)}"
   )
 
-  private def unexpected(t: TokenData[SqlToken], message: String)(using code: SourceCode): Nothing =
-    val errorMessage =
-      if message == null || message.isEmpty then
-        s"Unexpected token: <${t.token}> '${t.str}' (context: SqlParser.scala:${code.line})"
-      else
-        s"${message} (context: SqlParser.scala:${code.line})"
-    throw StatusCode
-      .SYNTAX_ERROR
-      .newException(errorMessage, t.sourceLocation(using compilationUnit))
-
-  private def unexpected(expr: Expression)(using code: SourceCode): Nothing = unexpected(expr, "")
-
-  private def unexpected(expr: Expression, message: String)(using code: SourceCode): Nothing =
-    val errorMessage =
-      if message == null || message.isEmpty then
-        s"Unexpected expression: ${expr} (context: SqlParser.scala:${code.line})"
-      else
-        s"${message} (context: SqlParser.scala:${code.line})"
-    throw StatusCode
-      .SYNTAX_ERROR
-      .newException(errorMessage, expr.sourceLocationOfCompilationUnit(using compilationUnit))
+  private def unexpected(expr: Expression, message: String)(using SourceCode): Nothing =
+    syntaxError(message, expr.span)
 
   private def canStartExpression(token: SqlToken): Boolean =
     token match
@@ -225,7 +252,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           body += statement()
           val end = scanner.lookAhead()
           if end.token != SqlToken.SEMICOLON then
-            unexpected(end)
+            expected("';'", end)
           loop()
     val rollback = loop()
     TransactionBlock(body.result(), rollback, spanFrom(t))
@@ -264,7 +291,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case _ if isWord(t, "grant") || isWord(t, "revoke") =>
         privilegeStatement()
       case _ =>
-        unexpected(t)
+        if lastToken == null then
+          expected("a statement, such as 'SELECT'", t)
+        else
+          unexpected(t)
 
     end match
 
@@ -413,7 +443,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.EXECUTE =>
         alterTableExecute(tableName, ifExists, span)
       case _ =>
-        unexpected(nextToken)
+        expected("'ADD', 'ALTER', 'DROP', 'RENAME', or 'SET'", nextToken)
 
   end alterTable
 
@@ -593,7 +623,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           span
         )
       case _ =>
-        unexpected(scanner.lookAhead())
+        expected("'SET', 'DROP', or 'TYPE'", scanner.lookAhead())
 
     end match
 
@@ -858,8 +888,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case _ =>
         unexpected(
           lookaheadTokenData,
-          s"Unsupported DESCRIBE target: ${lookaheadTokenData
-              .token}. Only DESCRIBE INPUT and DESCRIBE OUTPUT are currently supported."
+          s"DESCRIBE takes INPUT or OUTPUT, but found ${quoted(lookaheadTokenData.span)}"
         )
 
   end describe
@@ -1730,9 +1759,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                 .contains(next)
           if !isColumn then
             consume(SqlToken.ALL)
-        val items = selectItems()
+        val items = reading("the select list")(selectItems())
         if items.isEmpty then
-          unexpected(scanner.lookAhead(), "SELECT clause without selection list")
+          expected("a column or '*'", scanner.lookAhead())
         var r = fromClause()
         r = whereClause(r)
         val g = groupBy(r)
@@ -1763,7 +1792,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 //              Project(r, items, spanFrom(t))
         r
       case other =>
-        unexpected(t)
+        expected("'SELECT', 'VALUES', or '('", t)
     end match
 
   end selectBody
@@ -1777,7 +1806,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
   private def windowName(): NameExpr =
     val t = scanner.lookAhead()
     if !t.token.isIdentifier && t.token != SqlToken.DOUBLE_QUOTE_STRING then
-      unexpected(t)
+      expected("a window name", t)
     identifier()
 
   private def windowReference(): NameExpr =
@@ -1804,7 +1833,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       consume(SqlToken.AS)
       val start = scanner.lookAhead()
       if start.token != SqlToken.L_PAREN then
-        unexpected(start)
+        expected("'('", start)
       val saved = windowReferences
       windowReferences = Some(Nil)
       val spec = windowSpec(start, isDefinition = true)
@@ -1915,17 +1944,17 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             consumeToken()
             t.str
           case _ =>
-            unexpected(t)
+            expected("a sampling method", t)
       try
         SamplingMethod.valueOf(methodName.toLowerCase) match
           case SamplingMethod.rendezvous =>
             // Rendezvous sampling needs sampling keys, which SQL TABLESAMPLE has no place for
-            unexpected(t)
+            unexpected(t, "RENDEZVOUS sampling is not supported in SQL")
           case m =>
             m
       catch
         case e: IllegalArgumentException =>
-          unexpected(t)
+          unexpected(t, s"Unknown sampling method '${methodName}'")
 
     scanner.lookAhead().token match
       case SqlToken.TABLESAMPLE =>
@@ -2070,9 +2099,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     t.token match
       case SqlToken.FROM =>
         consume(SqlToken.FROM)
-        var r = relation()
-        r = relationRest(r)
-        r
+        reading("'FROM'")(relationRest(relation()))
       case d if d.isQueryDelimiter =>
         EmptyRelation(spanFrom(t))
       case SqlToken.WHERE | SqlToken.GROUP | SqlToken.HAVING | SqlToken.WINDOW | SqlToken.QUALIFY |
@@ -2091,7 +2118,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     t.token match
       case SqlToken.WHERE =>
         consume(SqlToken.WHERE)
-        val cond = booleanExpression()
+        val cond = reading("'WHERE'")(booleanExpression())
         Filter(input, cond, spanFrom(t))
       case _ =>
         input
@@ -2103,7 +2130,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         consume(SqlToken.GROUP)
         consume(SqlToken.BY)
         val distinct = consumeIfExist(SqlToken.DISTINCT)
-        val items    = groupByItemList()
+        val items    = reading("'GROUP BY'")(groupByItemList())
         val hasSets  = items.exists {
           case _: GroupingSets | _: Cube | _: Rollup =>
             true
@@ -2224,7 +2251,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     t.token match
       case SqlToken.HAVING =>
         consume(SqlToken.HAVING)
-        val cond    = booleanExpression()
+        val cond    = reading("'HAVING'")(booleanExpression())
         val grouped =
           input match
             case g: GroupBy =>
@@ -2301,7 +2328,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.ORDER =>
         consume(SqlToken.ORDER)
         consume(SqlToken.BY)
-        val items = sortItems()
+        val items = reading("'ORDER BY'")(sortItems())
         items.foreach(i => rejectLiteralSortKey(i, positional = true))
         outputColumns(input).foreach { n =>
           items
@@ -2712,7 +2739,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                   consume(SqlToken.UNKNOWN)
                   valueExpressionRest(IsNotNull(expr, spanFrom(t)))
                 case _ =>
-                  unexpected(scanner.lookAhead())
+                  expected(
+                    "'NULL', 'TRUE', 'FALSE', 'UNKNOWN', or 'DISTINCT FROM'",
+                    scanner.lookAhead()
+                  )
             case SqlToken.NULL =>
               consume(SqlToken.NULL)
               valueExpressionRest(IsNull(expr, spanFrom(t)))
@@ -2728,7 +2758,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               consume(SqlToken.UNKNOWN)
               valueExpressionRest(IsNull(expr, spanFrom(t)))
             case _ =>
-              unexpected(scanner.lookAhead())
+              expected(
+                "'NULL', 'NOT', 'TRUE', 'FALSE', 'UNKNOWN', or 'DISTINCT FROM'",
+                scanner.lookAhead()
+              )
           end match
         case SqlToken.LT =>
           consume(SqlToken.LT)
@@ -2783,7 +2816,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               val end = additiveExpression()
               valueExpressionRest(NotBetween(expr, start, end, spanFrom(t)), Chained.Between)
             case _ =>
-              unexpected(t2)
+              expected("'LIKE', 'IN', or 'BETWEEN'", t2)
         case SqlToken.BETWEEN =>
           consume(SqlToken.BETWEEN)
           val start = additiveExpression()
@@ -2947,7 +2980,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               consumeIfExist(SqlToken.COMMA)
               parseParams(JsonParam(key, value, spanFrom(key.span)) :: acc)
             case other =>
-              unexpected(t2)
+              expected("','", t2)
 
     val t = scanner.lookAhead()
     t.token match
@@ -3446,7 +3479,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             case n: NameExpr =>
               functionApply(n)
             case _ =>
-              unexpected(expr)
+              unexpected(expr, s"${quoted(expr.span)} is not the name of a function")
         case SqlToken.L_BRACKET =>
           consume(SqlToken.L_BRACKET)
           val index = expression()
@@ -3790,7 +3823,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         case SqlToken.UNDERSCORE =>
           identifier()
         case _ =>
-          unexpected(t)
+          expected("a value", t)
 
     primaryExpressionRest(expr)
 
@@ -3846,7 +3879,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             // Named parameter for prepared statements (e.g., $name_param)
             NamedParameter(nameToken.str, spanFrom(t))
           case _ =>
-            unexpected(nextToken)
+            expected("a parameter name or number", nextToken)
       case _ =>
         unexpected(t)
 
@@ -4060,7 +4093,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.TRIPLE_QUOTE_STRING =>
         TripleQuoteString(t.str, spanFrom(t))
       case _ =>
-        unexpected(t)
+        expected("a literal value", t)
 
   end literal
 
@@ -4481,12 +4514,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               consume(SqlToken.FOR)
               val v = scanner.lookAhead()
               if !(v.token.isIdentifier && v.str.equalsIgnoreCase("version")) then
-                unexpected(v)
+                expected("'VERSION'", v)
               consume(v.token)
               consume(SqlToken.AS)
               val of = scanner.lookAhead()
               if !(of.token.isIdentifier && of.str.equalsIgnoreCase("of")) then
-                unexpected(of)
+                expected("'OF'", of)
               consume(of.token)
               val n = scanner.lookAhead()
               n.token match
@@ -4498,7 +4531,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                     Some(TablePin.AtVersion(n.str.stripSuffix("L").stripSuffix("l").toLong))
                   )
                 case _ =>
-                  unexpected(n)
+                  expected("an integer", n)
             case _ =>
               TableRef(name, spanFrom(t))
           end match
@@ -4561,7 +4594,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         case q if q.isQueryStart =>
           query()
         case _ =>
-          unexpected(t)
+          expected("a table, a function, or a subquery", t)
       end match
     end r
 
@@ -4632,7 +4665,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     t.token match
       case SqlToken.ON =>
         consume(SqlToken.ON)
-        val cond = booleanExpression()
+        val cond = reading("the join condition")(booleanExpression())
         cond match
           case i: Identifier =>
             val joinKeys = List.newBuilder[NameExpr]
@@ -4747,11 +4780,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             case SqlToken.LEFT | SqlToken.RIGHT | SqlToken.INNER | SqlToken.FULL =>
               joinType()
             case _ =>
-              unexpected(scanner.lookAhead())
+              expected("'JOIN'", scanner.lookAhead())
         val right = relation()
         Join(joinTpe, r, right, NaturalJoin(spanFrom(t)), asof = false, spanFrom(t))
       case _ =>
-        unexpected(t)
+        expected("'JOIN'", t)
     end match
 
   end join
@@ -4992,7 +5025,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           unexpected(scanner.lookAhead(), "Trailing comma in type parameter list")
       else if scanner.lookAhead().token != SqlToken.GT then
         // Expected comma or closing bracket
-        unexpected(scanner.lookAhead())
+        expectedToken(SqlToken.GT, scanner.lookAhead())
 
     consume(SqlToken.GT)
     params.result()
@@ -5115,7 +5148,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case token if token.isKeyword =>
         UnquotedIdentifier(t.str, spanFrom(t))
       case _ =>
-        unexpected(t)
+        expected("a name", t)
 
   private def parseNullTreatment(): Option[NullTreatment] =
     scanner.lookAhead().token match

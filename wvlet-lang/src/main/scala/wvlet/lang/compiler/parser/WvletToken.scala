@@ -382,6 +382,20 @@ object WvletToken:
     WvletToken.TEST
   )
 
+  /** Keywords that start a statement and nothing else */
+  val statementHeads: Set[WvletToken] = Set(
+    WvletToken.MODEL,
+    WvletToken.TYPE,
+    WvletToken.DEF,
+    WvletToken.VAL,
+    WvletToken.IMPORT,
+    WvletToken.SHOW,
+    WvletToken.USE,
+    WvletToken.EXECUTE,
+    WvletToken.SAVE,
+    WvletToken.APPEND
+  )
+
   val queryDelimiters = Set(
     WvletToken.EOF,
     // WvletToken.END,
