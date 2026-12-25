@@ -280,3 +280,5 @@ You turned two files into a tested report:
 - You saved the result to a file, and the models stay ready for new data.
 
 [Naming and Reusing Queries](../syntax/data-models.md) and [Test Syntax](../syntax/test-syntax.md) have the details of the statements in this project.
+
+You ran each file of this project yourself. In [Chapter 14](./builds-save-models.md), one command saves all the models of a project in the right order.

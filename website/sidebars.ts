@@ -24,6 +24,10 @@ const sidebars: SidebarsConfig = {
     'book/where-tables-live',
     'book/tests-check-one-line',
     'book/sales-report-project',
+    'book/builds-save-models',
+    'book/flows-handle-time-and-failure',
+    'book/engines-run-queries',
+    'book/final-project',
   ],
   tutorialSidebar: [
     {

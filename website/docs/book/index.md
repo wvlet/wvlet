@@ -33,8 +33,12 @@ A *concept chapter* teaches one model and uses it to explain several operators. 
 - In [Chapter 11](./where-tables-live.md), you learn how long a saved table lasts, and how to keep one in a database.
 - In [Chapter 12](./tests-check-one-line.md), you learn how to test a query and its data.
 - In [Chapter 13](./sales-report-project.md), a project, you turn two files into a tested report.
+- In [Chapter 14](./builds-save-models.md), you learn how a build saves models as tables, and how it processes only the changes.
+- In [Chapter 15](./flows-handle-time-and-failure.md), you learn how a flow runs steps on a schedule, and what it does when a step fails.
+- In [Chapter 16](./engines-run-queries.md), you learn how to run the same query on another engine.
+- In [Chapter 17](./final-project.md), the final project, you use the whole book to build a daily report from raw files.
 
-The later chapters are not written yet. The [Syntax](../syntax/index.md) page lists every operator and links to the page that explains it.
+The [Syntax](../syntax/index.md) page lists every operator and links to the page that explains it.
 
 This book covers the common uses of each operator. For the other options, see the [documentation](../index.md).
 
