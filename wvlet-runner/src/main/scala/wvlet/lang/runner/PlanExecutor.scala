@@ -21,9 +21,7 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.analyzer.EngineFunctionValidator
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.compiler.typer.Typer
 import wvlet.lang.compiler.connector.SqlConnector
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.model.plan.*
@@ -152,11 +150,9 @@ class PlanExecutor(
   private def executeQuery(plan: LogicalPlan, limit: Int)(using context: Context): QueryResult =
     (plan, engineSessionOf(activeConfig)) match
       case (q: Relation, Some(session)) =>
-        withOpenedTables(session, q) { q =>
-          workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
-          sending(TestedError.Sent.Engine) {
-            session.execute(session.runProcedures(q), limit, exactTotal = needsExactTotal)
-          }
+        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        sending(TestedError.Sent.Engine) {
+          session.execute(session.runProcedures(q), limit, exactTotal = needsExactTotal)
         }
       case (q: Relation, None) =>
         val generatedSQL = GenSQL.generateSQLFromRelation(q)
@@ -169,41 +165,10 @@ class PlanExecutor(
       case _ =>
         QueryResult.empty
 
-  /**
-    * Runs `body` with `plan` typed by the tables that `session` has now. A script compiles before
-    * it opens a database, so its statements may read tables that were unknown then
-    */
-  private def withOpenedTables[P <: LogicalPlan, A](session: WvletEngineSession, plan: P)(
-      body: P => A
-  )(using context: Context): A =
-    val readsUnknown = EngineFunctionValidator.readsUnknownTable(plan)
-    var readsModel   = false
-    // The body of a model is typed when it is expanded
-    plan.traverse { case _: ModelScan =>
-      readsModel = true
-    }
-    if !readsUnknown && !readsModel then
-      body(plan)
-    else
-      val global  = context.global
-      val default = global.defaultCatalog
-      global.defaultCatalog = session.catalog
-      try
-        if readsUnknown then
-          val typed = Typer.retype(plan).asInstanceOf[P]
-          if !EngineFunctionValidator.readsUnknownTable(typed) then
-            EngineFunctionValidator.validateAtRun(typed)
-          body(typed)
-        else
-          body(plan)
-      finally global.defaultCatalog = default
-
-  end withOpenedTables
-
   override protected def executeSave(save: Save)(using context: Context): QueryResult =
     engineSessionOf(activeConfig) match
       case Some(session) =>
-        withOpenedTables(session, save)(session.save)
+        session.save(save)
         QueryResult.empty
       case None =>
         super.executeSave(save)

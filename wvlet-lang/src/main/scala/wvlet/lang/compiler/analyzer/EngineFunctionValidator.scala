@@ -59,6 +59,8 @@ object EngineFunctionValidator extends Phase("engine-function-validator"):
       // A reference to a definition of `with` has a type
       case t: TableRef if t.pin.isEmpty && !t.relationType.isResolved =>
         found = true
+      case m: ModelScan if !m.schema.isResolved =>
+        found = true
     }
     found
 
@@ -138,23 +140,27 @@ object EngineFunctionValidator extends Phase("engine-function-validator"):
 
   // The lower-case names of the methods that the stdlib defines on some type
   private lazy val stdlibMethods: Set[String] =
-    CompilationUnit
-      .stdLib
-      .flatMap { unit =>
-        ParserPhase.parseOnly(unit) match
-          case p: PackageDef =>
-            p.statements
-              .collect { case t: TypeDef =>
-                t.elems
-                  .collect { case fd: FunctionDef =>
-                    fd.name.name.toLowerCase
-                  }
-              }
-              .flatten
-          case _ =>
-            Nil
+    stdlibStatements
+      .collect { case t: TypeDef =>
+        t.elems
+          .collect { case fd: FunctionDef =>
+            fd.name.name.toLowerCase
+          }
       }
+      .flatten
       .toSet
+
+  // The statements of the hand-written stdlib sources
+  private lazy val stdlibStatements: List[LogicalPlan] = CompilationUnit
+    .stdLib
+    .filterNot(_.sourceFile.getContentAsString.contains(StaticCatalogExporter.generatedFileHeader))
+    .flatMap { unit =>
+      ParserPhase.parseOnly(unit) match
+        case p: PackageDef =>
+          p.statements
+        case _ =>
+          Nil
+    }
 
   /** The stdlib function that another engine's variant expands to the given name, if any */
   private[analyzer] def stdlibAlternative(name: String): Option[String] = stdlibAlternatives.get(
@@ -188,29 +194,18 @@ object EngineFunctionValidator extends Phase("engine-function-validator"):
               case _ =>
             end match
           case _ =>
-    CompilationUnit
-      .stdLib
-      .filterNot(
-        _.sourceFile.getContentAsString.contains(StaticCatalogExporter.generatedFileHeader)
-      )
-      .foreach { unit =>
-        ParserPhase.parseOnly(unit) match
-          case p: PackageDef =>
-            p.statements
-              .foreach {
-                case t: TypeDef =>
-                  t.elems
-                    .foreach {
-                      case fd: FunctionDef =>
-                        visit(Some(t.name.name), t.defContexts, fd)
-                      case _ =>
-                    }
-                case t: TopLevelFunctionDef =>
-                  visit(None, Nil, t.functionDef)
-                case _ =>
-              }
-          case _ =>
-      }
+    stdlibStatements.foreach {
+      case t: TypeDef =>
+        t.elems
+          .foreach {
+            case fd: FunctionDef =>
+              visit(Some(t.name.name), t.defContexts, fd)
+            case _ =>
+          }
+      case t: TopLevelFunctionDef =>
+        visit(None, Nil, t.functionDef)
+      case _ =>
+    }
     // When several stdlib functions expand to the same name, name the alphabetically first one so
     // that the message is stable
     m.result().groupBy(_._1).map((k, vs) => k -> vs.map(_._2).min)
