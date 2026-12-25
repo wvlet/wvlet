@@ -261,7 +261,7 @@ object IcebergWriter:
         openReplace(replaced, snapshot, checked)(options =>
           Parquet.newDatasetBatchWriter(path, pschema, withAll(options))
         )
-      commit(writer, pschema, schema, batches, () => replace.check())
+      commit(writer, pschema, schema, batches, () => replace.checkReads())
     try
       replaced.filter(_.nonEmpty) match
         case None =>

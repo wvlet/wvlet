@@ -44,7 +44,8 @@ private[hosted] class IcebergRestReads(
   private val replace = IcebergReplace(
     () => IcebergRead.changedMeanwhile(name),
     () => load(),
-    now => own.forall(r => now.exists(_.file == r.metadata))
+    now => own.forall(r => now.exists(_.file == r.metadata)),
+    hasReads = own.nonEmpty
   )
 
   private def load(): Option[IcebergRead.Metadata] =
@@ -59,9 +60,7 @@ private[hosted] class IcebergRestReads(
     * Fail if the table has another metadata file than the one that the query read. During
     * [[commit]], after a race, only a change that the write may undo fails
     */
-  def check(): Unit =
-    if own.nonEmpty then
-      replace.check()
+  def check(): Unit = replace.checkReads()
 
   /**
     * Commits the write with `run`, given the snapshot that a replace of [[replacedFiles]] must

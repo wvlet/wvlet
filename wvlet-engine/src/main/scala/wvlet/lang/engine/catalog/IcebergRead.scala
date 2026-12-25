@@ -225,6 +225,7 @@ private[engine] object IcebergRead:
     () => changedMeanwhile(name),
     () => load,
     now => reads.forall(_.state == now.map(_.state)),
+    hasReads = reads.nonEmpty,
     listings
   )
 

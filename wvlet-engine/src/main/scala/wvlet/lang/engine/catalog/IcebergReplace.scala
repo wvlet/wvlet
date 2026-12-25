@@ -26,6 +26,8 @@ import wvlet.uni.cloud.iceberg.IcebergSnapshotConflict
   *   the table's metadata now, or None when there is no table
   * @param isUnchanged
   *   whether the table is still as the write read it, before the first try
+  * @param hasReads
+  *   whether the rows were made from the table's
   * @param listings
   *   the states that the replaced files were listed at
   */
@@ -33,6 +35,7 @@ private[catalog] class IcebergReplace(
     conflict: () => WvletLangException,
     load: () => Option[IcebergRead.Metadata],
     isUnchanged: Option[IcebergRead.Metadata] => Boolean,
+    hasReads: Boolean,
     listings: Seq[IcebergListing] = Nil
 ):
   private var last  = Option.empty[IcebergRead.Metadata]
@@ -53,6 +56,11 @@ private[catalog] class IcebergReplace(
       throw conflict()
     last = now
     now.flatMap(_.state.currentSnapshot)
+
+  /** [[check]], unless the write is made from no rows of the table, so that any change is fine */
+  def checkReads(): Unit =
+    if hasReads then
+      check()
 
   /**
     * Runs `run`, whose commit expects the given snapshot, up to `tries` times. uni throws an

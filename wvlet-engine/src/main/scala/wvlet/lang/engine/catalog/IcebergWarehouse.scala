@@ -279,9 +279,11 @@ class IcebergWarehouse(
     .metadataOf(pathOf(key))
 
   /** Fail unless table `key` is still as `reads`, its [[readsOf]], found it */
-  private[catalog] def checkUnchanged(key: String, reads: Seq[IcebergRead]): Unit =
-    if reads.nonEmpty then
-      replaceOf(key, reads, Nil).check()
+  private[catalog] def checkUnchanged(key: String, reads: Seq[IcebergRead]): Unit = replaceOf(
+    key,
+    reads,
+    Nil
+  ).checkReads()
 
   /** The replace of files of table `key`, listed at `listings`, by rows made at `reads` */
   private[catalog] def replaceOf(
