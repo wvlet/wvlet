@@ -1160,14 +1160,25 @@ object FunctionInliner extends ContextLogSupport:
     end match
   end inlineFunctionApply
 
+  /** Functions that return an array of what their last argument, a lambda, returns */
+  private val mappingFunctions = Set(
+    "transform",
+    "list_transform",
+    "array_transform",
+    "list_apply",
+    "array_apply",
+    "apply",
+    "zip_with"
+  )
+
   /**
-    * The type of a call declared to return `array[any]` that takes a lambda, such as
-    * `xs.transform(x -> x.upper)`: an array of what the lambda returns, once that is known
+    * The type of a call. `xs.transform(x -> x.upper)` is declared to return `array[any]`, but it is
+    * an array of what the lambda returns, once that is known
     */
   def lambdaResultType(declared: DataType, f: FunctionApply): DataType =
-    (declared, f.args.lastOption.map(_.value)) match
-      case (DataType.ArrayType(DataType.AnyType), Some(l: LambdaExpr))
-          if l.body.dataType.isResolved =>
+    (declared, f.base, f.args.lastOption.map(_.value)) match
+      case (DataType.ArrayType(DataType.AnyType), n: NameExpr, Some(l: LambdaExpr))
+          if mappingFunctions(n.leafName) && l.body.dataType.isResolved =>
         DataType.ArrayType(l.body.dataType)
       case _ =>
         declared

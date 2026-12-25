@@ -2843,7 +2843,7 @@ Remove duplicate elements
 
 <StdlibFn id={"array-flatten"}>
 
-`flatten: array[A]`
+`flatten: array[any]`
 
 Flatten an array of arrays into a single array
 

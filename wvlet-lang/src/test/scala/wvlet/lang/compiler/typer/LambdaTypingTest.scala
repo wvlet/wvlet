@@ -79,6 +79,21 @@ class LambdaTypingTest extends UniTest:
       sql shouldContain "trim(z)"
   }
 
+  test("not take the type of a predicate, or of the inner arrays, for the elements") {
+    for xs <- List("list_filter([1, 2], x -> x > 1)", "[[1, 2], [3]].flatten") do
+      val y = compileLambdas(s"select ${xs}.transform(y -> y + 1) as a").last
+      y.args.head.dataType match
+        case DataType.BooleanType | _: DataType.ArrayType =>
+          fail(s"${xs}: ${y.args.head.dataType}")
+        case _ =>
+  }
+
+  test("type the elements of zip_with with the lambda's result") {
+    val l =
+      compileLambdas("select [1, 2].zip_with([3, 4], (a, b) -> a > b).filter(z -> z) as a").last
+    l.args.head.dataType shouldBe DataType.BooleanType
+  }
+
   test("type both parameters of reduce with the element type") {
     val List(l) = compileLambdas("select ['a', 'b'].reduce((acc, s) -> acc + s) as a"): @unchecked
     l.args.map(_.dataType) shouldBe List(DataType.StringType, DataType.StringType)

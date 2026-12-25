@@ -16,3 +16,6 @@ from chain_baskets
 where id = 1
 select items.filter(x -> x > 'b').sort.transform(x -> x.length)[1] + 1 as a
 test _.rows should be [[4]]
+
+select [[1, 2], [3]].flatten.transform(x -> x + 1)[3] as a
+test _.rows should be [[4]]
