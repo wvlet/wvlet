@@ -329,7 +329,7 @@ The cluster is measured as scaling, from one host to two, on data one host can't
 - `main` at 9102c5029: one host 728 s, two hosts 392 s (1.86x, page caches dropped once per configuration; `main4one.tsv`, `main4h1.tsv`, `main4h2.tsv`). On one and two hosts, every query returns the same rows (`digest` column) as the local engine. Per-query times are in the [comparison table](#comparison-with-trino-and-spark).
 - With the page caches of both hosts dropped before every query, as Trino's and Spark's runs do (`--before-query`), two hosts take 433 s (424 and 443 s in two runs; 9102c5029, same rows). The 41 s over 392 s are about 30 s of tables that had stayed cached from the previous query, plus one slow q10 run (59 s against 35 s).
 - Per query, 2-host speedup: q15 2.13, q20 2.05, q17 2.04, q14 2.01, q3 2.00, q13 1.96, q21 1.96, q18 1.95, q19 1.94, q7 1.90, q2 1.88, q10 1.86, q8 1.83, q1 1.78, q12 1.73, q5 1.72, q11 1.67, q9 1.66, q6 1.66, q4 1.60, q16 1.54, q22 1.52. The lowest, q16 and q22, take under 10 s on one host, mostly fixed planning and stage start.
-- Known next steps: the queries where Trino leads (see [Comparison with Trino and Spark](#comparison-with-trino-and-spark)). Reusing a source's listing across queries needs the coordinator to pin the files it planned with. Runs on cloud workers remain. Check that Wvlet's q19 lineitem scan gets the filters Spark derives from its `or` branches.
+- Known next steps: the queries where Trino leads (see [Comparison with Trino and Spark](#comparison-with-trino-and-spark)). Reusing a source's listing across queries needs the coordinator to pin the files it planned with. Check that Wvlet's q19 lineitem scan gets the filters Spark derives from its `or` branches.
 
 ### TPC-DS SF1000
 
@@ -389,6 +389,166 @@ All 99 queries on the same two hosts, measured on 2026-12-22: one host 1,786.4 s
 | q32 | 0.3 | 0.3 | q65 | 18.6 | 11.9 | q98 | 5.3 | 3.2 |
 | q33 | 6.1 | 4.0 | q66 | 4.4 | 2.2 | q99 | 3.1 | 1.6 |
 | Total | 1,786.4 | 998.2 | | | | | | |
+
+### SF1000 on S3 with cloud workers
+
+All 22 TPC-H and 99 TPC-DS queries on 2 and on 4 AWS workers that read the files from S3, and on 2 of them from local NVMe, measured on 2026-12-24.
+
+- Build: `develop` at 89a920110, with the benchmark's `run_ms` column added.
+- Workers: r8gd.8xlarge (32 Graviton4 vCPUs, 256 GB, 15 Gbps network, local NVMe), 16 slots and a 200 GB heap each, in one availability zone of the bucket's region. The coordinator runs no tasks. It was an r8g.2xlarge for S3, and a third r8gd.8xlarge for the local files.
+- Data: the files of the two-host runs above, 7,517 files and 662 GiB (710 GB; the sizes per host above are in GiB), with 500 files per large table.
+- Runs: `engine-bench dist --skip-local --runs 1`, so each query runs twice in a row. Cold is the first run and warm the second. Workers don't keep S3 data between runs, so the warm run reads it again, and only the footers of smaller tables and compiled code carry over. "NVMe uncached" is one run per query with page caches dropped before it. "NVMe cached" is a second run without dropping, which still read part of its data from disk. `distributed_mode_selection` and `distributed_race_local` are off.
+- Rows: every query matches DuckDB's rows in every configuration. In TPC-H q11 and TPC-DS q18, q44, q65, q71, and q73, only tied rows are in another order. No query failed, no worker was lost, and the logs show no retry or S3 throttling.
+
+| Suite | Configuration | Cold or uncached (s) | Warm or cached (s) |
+| --- | --- | ---: | ---: |
+| TPC-H | S3, 2 workers | 1,048.7 | 936.1 |
+| TPC-H | S3, 4 workers | 680.9 (1.54x) | 589.9 (1.59x) |
+| TPC-H | NVMe, 2 workers | 361.3 | 212.5 |
+| TPC-DS | S3, 2 workers | 2,409.7 | 2,177.1 |
+| TPC-DS | S3, 4 workers | 1,811.1 (1.33x) | 1,673.4 (1.30x) |
+| TPC-DS | NVMe, 2 workers | 790.5 | 516.0 |
+
+What limits it, from one-second samples of each host:
+
+- S3 reads are bound by the network and by waiting, not by CPU. On 2 workers, S3 takes 2.9 to 3.0 times as long as uncached NVMe. CPU averaged about 20% on 2 workers and 14 to 18% on 4, against 28% from uncached NVMe and 54% from cached files.
+- With 4 workers, the time at a full network halves or better. The time when the workers received more than 1.6 GB/s on average, of the card's 1.9 GB/s, fell from 443 s to 206 s on TPC-H and from 916 s to 367 s on TPC-DS (warm runs).
+- The time when every worker is idle doesn't shrink as much: 161 s to 104 s on TPC-H, and 501 s to 398 s on TPC-DS. That is why the speedup is 1.3x to 1.6x, and why TPC-DS, with many short queries, gains less.
+- Most of the idle time is the coordinator reading Parquet footers: 99 s and 62 s on TPC-H (11% of the warm runs), and 354 s and 304 s on TPC-DS (16% and 18%). It is counted as the time when workers are idle while the coordinator receives data. With local files it is 1 s. This build kept the footers of at most 256 remote files, so a query on a 500-file table read all its footers again: 90 MB for lineitem and 61 MB for store_sales. `remote_footer_cache_chunks` (#3793), which came after this build, keeps them across queries. It isn't measured at this size yet.
+- TPC-H q16 and nine TPC-DS queries are slower on 4 workers by 0.3 to 1.4 s (warm): q01, q15, q20, q21, q22, q32, q83, q84, and q91. Each takes under 10 s on 2 workers.
+
+TPC-H, in seconds:
+
+| Query | 2 workers, S3 cold | 2 workers, S3 warm | 4 workers, S3 cold | 4 workers, S3 warm | 2 workers, NVMe uncached | 2 workers, NVMe cached |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| q1 | 42.8 | 21.7 | 33.1 | 12.0 | 9.8 | 4.9 |
+| q2 | 46.7 | 9.6 | 33.5 | 8.8 | 4.3 | 1.6 |
+| q3 | 80.7 | 56.8 | 58.8 | 33.8 | 21.4 | 12.1 |
+| q4 | 40.1 | 39.9 | 22.3 | 20.1 | 9.3 | 7.4 |
+| q5 | 65.1 | 63.1 | 37.9 | 41.1 | 25.0 | 13.9 |
+| q6 | 20.4 | 19.7 | 13.8 | 12.7 | 6.9 | 2.4 |
+| q7 | 61.7 | 61.7 | 38.0 | 36.3 | 25.3 | 12.7 |
+| q8 | 66.6 | 63.9 | 43.8 | 46.1 | 23.1 | 12.0 |
+| q9 | 81.8 | 80.0 | 55.7 | 55.9 | 33.3 | 24.9 |
+| q10 | 58.3 | 59.0 | 37.1 | 35.8 | 26.6 | 22.4 |
+| q11 | 13.6 | 11.7 | 12.5 | 9.2 | 6.6 | 6.3 |
+| q12 | 38.7 | 36.5 | 24.2 | 21.2 | 11.2 | 7.1 |
+| q13 | 28.7 | 24.8 | 16.8 | 17.7 | 13.3 | 12.1 |
+| q14 | 43.5 | 44.4 | 27.4 | 24.1 | 16.8 | 7.1 |
+| q15 | 30.9 | 32.0 | 19.4 | 18.4 | 12.5 | 3.9 |
+| q16 | 16.0 | 9.5 | 15.8 | 10.9 | 4.3 | 3.9 |
+| q17 | 36.5 | 37.6 | 24.6 | 24.0 | 14.3 | 3.9 |
+| q18 | 49.6 | 47.2 | 28.2 | 28.2 | 15.6 | 13.6 |
+| q19 | 50.5 | 49.8 | 33.3 | 31.0 | 19.2 | 5.6 |
+| q20 | 54.2 | 50.3 | 32.6 | 30.6 | 18.8 | 5.9 |
+| q21 | 104.6 | 105.0 | 61.6 | 62.2 | 39.5 | 25.3 |
+| q22 | 17.5 | 11.9 | 10.5 | 9.9 | 4.3 | 3.6 |
+| Total | 1,048.7 | 936.1 | 680.9 | 589.9 | 361.3 | 212.5 |
+
+TPC-DS, in seconds:
+
+| Query | 2 workers, S3 cold | 2 workers, S3 warm | 4 workers, S3 cold | 4 workers, S3 warm | 2 workers, NVMe uncached | 2 workers, NVMe cached |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| q01 | 37.2 | 7.1 | 22.9 | 7.7 | 6.4 | 2.5 |
+| q02 | 53.3 | 11.6 | 24.7 | 9.3 | 3.1 | 1.6 |
+| q03 | 31.7 | 12.2 | 18.3 | 8.7 | 4.6 | 2.7 |
+| q04 | 47.4 | 47.4 | 38.0 | 37.7 | 23.2 | 17.0 |
+| q05 | 74.5 | 42.2 | 54.3 | 32.7 | 13.8 | 7.5 |
+| q06 | 22.5 | 15.1 | 15.8 | 13.0 | 3.3 | 2.0 |
+| q07 | 28.8 | 24.0 | 18.9 | 15.9 | 8.4 | 2.8 |
+| q08 | 20.3 | 19.2 | 15.1 | 15.0 | 5.3 | 2.2 |
+| q09 | 15.9 | 16.4 | 11.1 | 10.9 | 8.3 | 7.3 |
+| q10 | 25.8 | 23.2 | 22.1 | 20.5 | 4.5 | 2.5 |
+| q11 | 35.9 | 34.9 | 26.8 | 27.2 | 16.1 | 9.6 |
+| q12 | 5.0 | 5.1 | 5.0 | 4.4 | 1.3 | 0.7 |
+| q13 | 34.5 | 33.9 | 23.9 | 22.6 | 12.5 | 5.2 |
+| q14 | 86.1 | 82.7 | 61.3 | 59.8 | 20.5 | 16.8 |
+| q15 | 8.5 | 8.8 | 9.4 | 9.1 | 1.1 | 1.0 |
+| q16 | 17.9 | 15.7 | 15.9 | 14.7 | 6.3 | 5.6 |
+| q17 | 26.5 | 24.9 | 23.9 | 22.4 | 8.5 | 5.8 |
+| q18 | 28.0 | 27.1 | 21.5 | 20.7 | 8.8 | 4.9 |
+| q19 | 18.7 | 18.2 | 14.3 | 13.9 | 5.3 | 2.0 |
+| q20 | 4.6 | 4.4 | 4.9 | 5.1 | 0.6 | 0.5 |
+| q21 | 16.1 | 2.6 | 14.6 | 3.0 | 0.7 | 0.3 |
+| q22 | 3.5 | 3.4 | 3.9 | 4.4 | 1.0 | 0.9 |
+| q23 | 77.0 | 77.4 | 56.9 | 55.1 | 49.0 | 48.1 |
+| q24 | 47.1 | 42.7 | 35.1 | 34.0 | 14.3 | 10.7 |
+| q25 | 28.9 | 29.7 | 25.0 | 23.9 | 10.1 | 5.5 |
+| q26 | 9.6 | 9.3 | 8.4 | 8.3 | 1.3 | 0.9 |
+| q27 | 23.1 | 23.0 | 19.0 | 17.1 | 7.9 | 2.4 |
+| q28 | 40.4 | 39.4 | 23.2 | 21.7 | 9.7 | 7.0 |
+| q29 | 36.0 | 36.3 | 29.7 | 29.0 | 17.4 | 10.5 |
+| q30 | 11.7 | 7.7 | 12.2 | 7.6 | 1.9 | 1.2 |
+| q31 | 23.3 | 21.8 | 16.1 | 16.1 | 6.0 | 2.8 |
+| q32 | 4.7 | 4.6 | 4.8 | 5.0 | 0.4 | 0.4 |
+| q33 | 26.4 | 26.0 | 20.8 | 20.5 | 6.8 | 3.1 |
+| q34 | 15.9 | 15.7 | 11.8 | 11.7 | 4.0 | 1.5 |
+| q35 | 26.3 | 24.7 | 20.5 | 20.4 | 4.6 | 3.5 |
+| q36 | 18.6 | 19.0 | 12.8 | 12.5 | 7.2 | 2.0 |
+| q37 | 14.0 | 11.3 | 12.0 | 10.0 | 3.0 | 2.6 |
+| q38 | 23.5 | 23.4 | 18.8 | 18.9 | 6.7 | 6.0 |
+| q39 | 3.0 | 2.8 | 2.9 | 2.7 | 1.1 | 0.8 |
+| q40 | 10.6 | 7.7 | 9.9 | 7.6 | 1.4 | 1.3 |
+| q41 | 0.8 | 0.8 | 0.9 | 0.8 | 0.2 | 0.2 |
+| q42 | 12.6 | 12.5 | 8.6 | 8.6 | 3.8 | 1.3 |
+| q43 | 20.3 | 20.3 | 12.9 | 13.9 | 6.6 | 1.8 |
+| q44 | 27.0 | 27.8 | 19.4 | 20.0 | 7.0 | 2.7 |
+| q45 | 9.7 | 9.1 | 8.6 | 8.3 | 2.0 | 1.4 |
+| q46 | 27.6 | 28.7 | 20.6 | 20.3 | 9.2 | 2.4 |
+| q47 | 24.3 | 24.9 | 15.7 | 15.8 | 8.8 | 6.2 |
+| q48 | 27.7 | 27.2 | 19.3 | 20.0 | 10.0 | 4.7 |
+| q49 | 48.6 | 44.7 | 37.1 | 30.6 | 12.2 | 3.5 |
+| q50 | 19.3 | 18.3 | 14.5 | 17.3 | 6.0 | 4.9 |
+| q51 | 21.8 | 20.7 | 16.1 | 16.0 | 10.0 | 7.3 |
+| q52 | 12.3 | 12.5 | 9.0 | 8.4 | 3.8 | 1.3 |
+| q53 | 19.4 | 19.5 | 12.5 | 12.6 | 6.5 | 1.5 |
+| q54 | 27.6 | 26.9 | 22.4 | 22.6 | 6.5 | 3.4 |
+| q55 | 12.7 | 12.3 | 9.1 | 9.2 | 3.7 | 1.3 |
+| q56 | 24.6 | 24.4 | 20.2 | 21.3 | 6.7 | 3.3 |
+| q57 | 6.9 | 6.6 | 6.8 | 6.5 | 1.9 | 2.0 |
+| q58 | 27.7 | 26.8 | 18.6 | 19.2 | 7.8 | 4.7 |
+| q59 | 19.3 | 19.0 | 13.4 | 14.3 | 7.1 | 3.8 |
+| q60 | 27.0 | 25.9 | 21.8 | 20.3 | 7.1 | 3.2 |
+| q61 | 31.5 | 30.6 | 21.0 | 20.5 | 9.7 | 3.9 |
+| q62 | 5.0 | 3.9 | 3.6 | 3.5 | 1.0 | 1.0 |
+| q63 | 19.9 | 19.9 | 12.5 | 13.4 | 6.5 | 1.5 |
+| q64 | 59.5 | 50.4 | 41.5 | 38.9 | 21.4 | 13.8 |
+| q65 | 23.9 | 23.8 | 16.3 | 16.4 | 10.5 | 6.5 |
+| q66 | 13.0 | 11.4 | 10.0 | 9.2 | 2.2 | 1.2 |
+| q67 | 75.9 | 71.2 | 63.6 | 56.4 | 60.7 | 55.2 |
+| q68 | 30.1 | 30.0 | 21.5 | 20.2 | 10.7 | 8.6 |
+| q69 | 24.0 | 23.4 | 22.9 | 22.9 | 4.9 | 3.5 |
+| q70 | 15.1 | 15.5 | 10.4 | 10.1 | 4.7 | 1.7 |
+| q71 | 21.9 | 21.3 | 16.5 | 16.0 | 5.4 | 2.6 |
+| q72 | 23.6 | 19.3 | 22.6 | 18.4 | 9.1 | 8.6 |
+| q73 | 16.4 | 16.3 | 11.6 | 11.8 | 4.1 | 1.5 |
+| q74 | 25.1 | 25.3 | 18.7 | 19.0 | 11.2 | 8.3 |
+| q75 | 65.4 | 58.5 | 44.5 | 40.8 | 26.6 | 17.8 |
+| q76 | 31.9 | 32.4 | 22.9 | 22.7 | 11.0 | 4.0 |
+| q77 | 43.8 | 37.4 | 32.0 | 27.2 | 9.3 | 2.8 |
+| q78 | 66.5 | 68.8 | 53.0 | 51.2 | 40.7 | 36.6 |
+| q79 | 27.4 | 26.4 | 17.6 | 17.3 | 9.2 | 3.0 |
+| q80 | 44.5 | 44.3 | 30.9 | 30.7 | 13.1 | 6.4 |
+| q81 | 8.1 | 8.6 | 8.0 | 7.9 | 1.7 | 1.6 |
+| q82 | 16.3 | 14.6 | 12.7 | 13.7 | 6.3 | 5.9 |
+| q83 | 10.5 | 8.5 | 13.0 | 9.5 | 1.7 | 1.5 |
+| q84 | 8.5 | 8.5 | 9.1 | 9.4 | 1.0 | 1.0 |
+| q85 | 16.1 | 16.3 | 13.5 | 13.2 | 3.5 | 2.2 |
+| q86 | 5.1 | 5.1 | 4.1 | 4.0 | 1.2 | 0.9 |
+| q87 | 23.3 | 23.7 | 19.3 | 19.5 | 7.0 | 6.4 |
+| q88 | 11.6 | 11.6 | 8.2 | 8.8 | 2.9 | 1.3 |
+| q89 | 21.2 | 19.6 | 13.2 | 12.9 | 6.5 | 2.2 |
+| q90 | 4.4 | 3.6 | 3.8 | 3.3 | 0.7 | 0.5 |
+| q91 | 9.0 | 8.1 | 8.9 | 8.5 | 0.9 | 0.8 |
+| q92 | 4.8 | 4.7 | 4.0 | 4.7 | 1.1 | 0.6 |
+| q93 | 22.8 | 22.8 | 16.9 | 17.6 | 7.8 | 4.6 |
+| q94 | 14.0 | 12.4 | 11.6 | 11.3 | 4.5 | 3.4 |
+| q95 | 17.4 | 16.4 | 16.3 | 15.9 | 9.7 | 9.2 |
+| q96 | 11.4 | 11.2 | 8.1 | 8.8 | 2.9 | 1.0 |
+| q97 | 21.8 | 21.4 | 16.9 | 16.6 | 10.7 | 8.9 |
+| q98 | 12.7 | 12.5 | 9.8 | 9.5 | 4.0 | 1.6 |
+| q99 | 6.2 | 5.9 | 6.1 | 5.4 | 1.2 | 1.1 |
+| Total | 2,409.7 | 2,177.1 | 1,811.1 | 1,673.4 | 790.5 | 516.0 |
 
 ### Writes
 
