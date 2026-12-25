@@ -345,6 +345,13 @@ case class EngineBenchOption(
     )
     rowGroupRows: Int = 0,
     @option(
+      prefix = "--lstore-files",
+      description =
+        "Files per table when --lstore loads tables, of at least 10,000 rows (default 0: files " +
+          "of 3 million rows)"
+    )
+    lstoreFiles: Int = 0,
+    @option(
       prefix = "--s3-endpoint",
       description = "The endpoint of the S3 server of an s3:// --lstore-dir"
     )
@@ -487,6 +494,7 @@ case class EngineBenchOption(
       lstore = LStoreBaseline.parse(lstore),
       lstoreDir = lstoreDir,
       rowGroupRows = rowGroupRows,
+      lstoreFiles = lstoreFiles,
       s3Endpoint = s3Endpoint,
       outDir = outDir,
       environment = environment

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.catalog.FooterLru
 import wvlet.lang.engine.catalog.ObjectDatabases
@@ -28,6 +29,7 @@ import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.log.LogSupport
 
+import java.util.concurrent.atomic.AtomicBoolean
 import scala.util.control.NonFatal
 
 /**
@@ -42,7 +44,7 @@ object LogDataFiles extends LogSupport:
   // `open` gives a new file each time unless `index` has its footer, so that the footers read from
   // files are kept only in the cache of RemoteFiles, which bounds them
   private case class Known(
-      bytes: Long,
+      entry: DataFile,
       open: () => RemoteFile,
       index: Option[FooterIndex],
       chunks: Long
@@ -54,28 +56,42 @@ object LogDataFiles extends LogSupport:
   private lazy val chunks = ParquetFooterCache.MaxChunks
 
   // The bytes of small files, by path
-  private val contents        = FooterLru[String, Array[Byte]](_.length.toLong)
-  private val MaxContentBytes = 64L << 20
+  private val contents             = FooterLru[String, Array[Byte]](_.length.toLong)
+  private lazy val maxContentBytes = (Runtime.getRuntime.maxMemory() / 32).min(256L << 20)
 
   // Indexes that a database lacks, so that each table of older files asks once
   private val missing    = FooterLru[String, Unit](_ => 0)
   private val MaxMissing = 65536
 
-  private lazy val enabled = OptimizerOptions
+  /** Whether `log_footer_index_reads` is on in this process */
+  private[catalog] lazy val enabled: Boolean = OptimizerOptions
     .fromSystem()
     .isEnabled(Optimization.LogFooterIndexReads)
 
   /** The file at `path`, if it is known here */
   private[catalog] def find(path: String): Option[RemoteFile] = files.get(path).map(_.open())
 
+  /** A read of the file at `path` failed: its next open compares its size with its entry's again */
   private[catalog] def forget(path: String): Unit =
-    files.remove(path)
     contents.remove(path)
+    files
+      .get(path)
+      .foreach { k =>
+        def verified(): RemoteFile =
+          LogFiles.sizeMismatch(path, k.entry).foreach(why => throw LogFiles.corrupted(why))
+          val file = k.open()
+          files.put(path, k, MaxFiles, chunks)
+          file
+        files.put(path, k.copy(open = () => verified()), MaxFiles, chunks)
+      }
 
   private[catalog] def clear(): Unit =
     files.clear()
     contents.clear()
     missing.clear()
+
+  /** The index `name` was put, which a read of a transaction's own files may have missed before */
+  private[lstore] def indexed(name: String): Unit = missing.remove(name)
 
   /**
     * Learn how to open the data files `entries` (absolute paths) of a table, with one or a few
@@ -87,39 +103,39 @@ object LogDataFiles extends LogSupport:
     else
       // Without its size in the entry, a file needs a HEAD
       val (sized, unsized) = entries.partition(_.bytes > 0)
-      val unknown          = sized.filterNot(f => files.get(f.path).exists(_.bytes == f.bytes))
-      val (small, large)   = unknown.partition(_.bytes < FooterIndex.MinFileBytes)
-      val smallLeft        = small.filterNot(f =>
-        ObjectDatabases
-          .storeOf(f.path)
-          .map((store, uri) => keep(f, Known(f.bytes, () => wholeFile(f, store, uri), None, 1)))
-          .isDefined
+      val (small, large)   = sized.filterNot(isKnown).partition(_.bytes < FooterIndex.MinFileBytes)
+      // Files that don't fit together would be read again for their columns
+      val readsWhole = small.iterator.map(_.bytes).sum <= maxContentBytes
+      small.foreach { f =>
+        val wasRead = AtomicBoolean(!readsWhole)
+        keep(Known(f, () => smallFile(f, wasRead), None, 1))
+      }
+      unsized ++ knowIndexed(large)
+
+  private def isKnown(f: DataFile): Boolean = files
+    .get(f.path)
+    .exists(k =>
+      k.entry.bytes == f.bytes && (
+        f.bytes < FooterIndex.MinFileBytes || k.index.isDefined ||
+          indexOf(f).forall((root, path) => missing.contains(s"${root}/${path}"))
       )
-      unsized ++ smallLeft ++ knowIndexed(large)
+    )
+
+  // The database of `f` and the path of the index that has its footer
+  private def indexOf(f: DataFile): Option[(String, String)] = ObjectDatabases
+    .databaseOf(f.path)
+    .flatMap(d => FooterIndex.pathOf(f.path.stripPrefix(s"${d.root}/")).map(d.root -> _))
 
   /** The size of the files `entries` was checked: they open with no further HEAD */
   private[lstore] def knowSizes(entries: Seq[DataFile]): Unit =
     if enabled then
-      for
-        f <- entries
-        if f.bytes > 0
-        (store, uri) <- ObjectDatabases.storeOf(f.path)
-      do
-        keep(f, Known(f.bytes, () => rangesOf(f, store, uri), None, 1))
+      entries.filter(_.bytes > 0).foreach(f => keep(Known(f, () => rangesOf(f), None, 1)))
 
-  private def keep(f: DataFile, k: Known): Unit = files.put(f.path, k, MaxFiles, chunks)
+  private def keep(k: Known): Unit = files.put(k.entry.path, k, MaxFiles, chunks)
 
   // The files of `entries` without a footer in an index
   private def knowIndexed(entries: Seq[DataFile]): Seq[DataFile] =
-    // By database and index
-    val groups =
-      entries
-        .groupBy(f =>
-          ObjectDatabases
-            .databaseOf(f.path)
-            .flatMap(d => FooterIndex.pathOf(f.path.stripPrefix(s"${d.root}/")).map(d.root -> _))
-        )
-        .toIndexedSeq
+    val groups = entries.groupBy(indexOf).toIndexedSeq
     LogCatalog
       .parallelCalls(groups.size) { i =>
         groups(i) match
@@ -138,13 +154,11 @@ object LogDataFiles extends LogSupport:
       None
     else
       try
-        val index = ObjectDatabases
-          .storeOf(name)
-          .flatMap((store, _) =>
-            FooterIndex.read(
-              new ObjectLogStorage(store, ObjectUri.parse(root), LogCatalog.parallelCalls),
-              path
-            )
+        // The store of each request is the one that the database is open with then
+        val index =
+          FooterIndex.open(name)((offset, length) =>
+            val (store, _) = storeOf(name)
+            ObjectLogStorage(store, root).readRange(path, offset, length)
           )
         if index.isEmpty then
           missing.put(name, (), MaxMissing, Long.MaxValue)
@@ -156,57 +170,65 @@ object LogDataFiles extends LogSupport:
 
   // Whether `index` has the footer of `f`
   private def knowFrom(index: FooterIndex, root: String, f: DataFile): Boolean =
-    val found =
-      for
-        (store, uri) <- ObjectDatabases.storeOf(f.path)
-        file = rangesOf(f, store, uri)
-        metadata <- index.footer(
-          f.path.stripPrefix(s"${root}/"),
-          f.bytes,
-          Some { () =>
-            val own = file.open(cached = true).file
-            try own.metadata
-            finally own.close()
-          }
-        )
-      yield
-        val opened = file.withMetadata(metadata)
-        Known(
-          f.bytes,
-          () => opened,
-          Some(index),
-          metadata.rowGroups.iterator.map(_.columns.size.toLong).sum
-        )
-    found.foreach(keep(f, _))
-    found.isDefined
+    val file     = rangesOf(f)
+    val metadata = index.footer(
+      f.path.stripPrefix(s"${root}/"),
+      f.bytes,
+      Some { () =>
+        val own = file.open(cached = true).file
+        try own.metadata
+        finally own.close()
+      }
+    )
+    metadata.foreach { m =>
+      val opened = file.withMetadata(m)
+      keep(Known(f, () => opened, Some(index), m.rowGroups.iterator.map(_.columns.size.toLong).sum))
+    }
+    metadata.isDefined
 
-  private def versionOf(f: DataFile) = ObjectVersion(f.bytes, None, None)
-
-  // Reads ranges of `f`
-  private def rangesOf(f: DataFile, store: ObjectStore, uri: ObjectUri): RemoteFile =
-    remoteFile(f)((offset, length) =>
-      checked(f, length)(store.getRange(uri, offset, length.toLong))
+  private def storeOf(path: String): (ObjectStore, ObjectUri) = ObjectDatabases
+    .storeOf(path)
+    .getOrElse(
+      throw StatusCode.UNEXPECTED_STATE.newException(s"The database of ${path} isn't open")
     )
 
-  // Reads all of `f` at its first read
-  private def wholeFile(f: DataFile, store: ObjectStore, uri: ObjectUri): RemoteFile =
-    val lock = Object()
-    remoteFile(f) { (offset, length) =>
-      val bytes = lock.synchronized {
+  // Reads ranges of `f`
+  private def rangesOf(f: DataFile): RemoteFile =
+    remoteFile(f)((offset, length) =>
+      checked(f, length) {
+        val (store, uri) = storeOf(f.path)
+        store.getRange(uri, offset, length.toLong)
+      }
+    )
+
+  // Reads all of `f` at its first read, and ranges once `wasRead` and its bytes aren't kept
+  private def smallFile(f: DataFile, wasRead: AtomicBoolean): RemoteFile =
+    remoteFile(f)((offset, length) =>
+      val bytes = wasRead.synchronized {
         contents
           .get(f.path)
-          .getOrElse {
-            val b = checked(f, f.bytes)(store.get(uri))
-            contents.put(f.path, b, Int.MaxValue, MaxContentBytes)
-            b
-          }
+          .orElse(
+            Option.when(!wasRead.getAndSet(true)) {
+              val (store, uri) = storeOf(f.path)
+              val all          = checked(f, f.bytes)(store.get(uri))
+              contents.put(f.path, all, Int.MaxValue, maxContentBytes)
+              all
+            }
+          )
       }
-      java.util.Arrays.copyOfRange(bytes, offset.toInt, offset.toInt + length)
-    }
+      bytes match
+        case Some(b) =>
+          java.util.Arrays.copyOfRange(b, offset.toInt, offset.toInt + length)
+        case None =>
+          checked(f, length) {
+            val (store, uri) = storeOf(f.path)
+            store.getRange(uri, offset, length.toLong)
+          }
+    )
 
   private def remoteFile(f: DataFile)(read: (Long, Int) => Array[Byte]): RemoteFile = RemoteFile(
     RemoteLocation.parse(f.path),
-    versionOf(f),
+    ObjectVersion(f.bytes, None, None),
     RemoteFile.Key(f.path, None),
     read,
     immutable = true

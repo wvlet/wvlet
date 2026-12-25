@@ -100,7 +100,7 @@ At scale factors other than 1, q11's `HAVING` fraction is scaled to 0.0001 / SF 
 
 ## L-Store tables against Parquet files
 
-`--lstore files` loads the suite's tables into an [L-Store](../usage/databases.md) database once (`--lstore-dir`, by default `target/lstore-<suite>-sf<sf>`), and compares each query on them (on) with the same query on the tables' own data files, read as a plain folder of Parquet files (off). `--lstore source` compares with the files the tables were loaded from instead. Neither side is told unique keys. The log gives the total of every round, and `<suite>-sf<sf>-ab.runs.tsv` has every run. A failed query or a different row count fails the benchmark.
+`--lstore files` loads the suite's tables into an [L-Store](../usage/databases.md) database once (`--lstore-dir`, by default `target/lstore-<suite>-sf<sf>`), and compares each query on them (on) with the same query on the tables' own data files, read as a plain folder of Parquet files (off). `--lstore source` compares with the files the tables were loaded from instead. `--lstore-files <n>` loads each table in about `n` files, of at least 10,000 rows. Neither side is told unique keys. The log gives the total of every round, and `<suite>-sf<sf>-ab.runs.tsv` has every run. A failed query or a different row count fails the benchmark.
 
 `engine-bench upserts` measures reads of a table whose rows were upserted by key. It upserts a percentage of TPC-H `lineitem`, then runs seven queries on that table and on a copy compacted after the same upserts, and fails when their rows differ:
 

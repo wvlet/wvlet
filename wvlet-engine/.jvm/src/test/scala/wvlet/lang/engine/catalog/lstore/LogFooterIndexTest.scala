@@ -326,4 +326,58 @@ class LogFooterIndexTest extends UniTest:
     gone.getMessage shouldContain "is missing"
   }
 
+  test("should fail the same way each time a query of a process reads a damaged file") {
+    val large = newWideTable()
+    val small = newWarehouse(footerBytes = None)
+    small.replace("t", wide, Seq(wideRow(1L)))
+    Seq(large, small).foreach { w =>
+      val db    = w.catalog.database
+      val path  = dataFiles(w).last
+      val bytes = db.read(path).get
+      RemoteFiles.clear()
+      val table       = new LogWarehouse(w.root, LogWarehouse.open(w.root)).table("t")
+      def scan(): Int = table.scan(ScanSpec(footerCache = true)).map(_.size).sum
+      def failsWith(message: String): Unit = (1 to 3).foreach { _ =>
+        val e = intercept[WvletLangException](scan())
+        e.statusCode shouldBe StatusCode.CORRUPTED_DATA_FILE
+        e.getMessage shouldContain message
+      }
+      db.put(path, bytes.take(100))
+      failsWith("is 100 bytes")
+      db.delete(path)
+      failsWith("is missing")
+      // The table reads again once the file is back
+      db.put(path, bytes)
+      scan() > 0 shouldBe true
+    }
+  }
+
+  test("should use the index of a transaction whose files were read before its commit") {
+    val w = newWarehouse(footerBytes = None)
+    w.beginTransaction()
+    val rows = Seq.fill(3)(Vec.fromValues(PType.Int64, Seq.fill(Rows)(Random.nextLong())))
+    val ids  = Vec.fromValues(PType.Int64, (0 until Rows).map(_.toLong))
+    w.replace("t", wide, Seq(Batch((ids +: rows).toArray, Rows)))
+    w.table("t").scan(ScanSpec(footerCache = true)).map(_.size).sum shouldBe Rows
+    w.endTransaction(publish = true)
+    val table = w.table("t")
+    requests.clear()
+    table.scan(ScanSpec(columns = Some(Seq("c0")), footerCache = true)).map(_.size).sum shouldBe
+      Rows
+    requests.asScala.count(_.contains(" indexes/")) shouldBe 1
+    requests.asScala.count(_.contains(" data/")) shouldBe 1
+  }
+
+  test("should ask for a lost index once") {
+    val w = newWideTable()
+    RemoteFiles.clear()
+    val table = new LogWarehouse(w.root, LogWarehouse.open(w.root)).table("t")
+    val spec  = ScanSpec(columns = Some(Seq("c0")), footerCache = true)
+    table.scan(spec).map(_.size).sum shouldBe 3 * Rows
+    w.catalog.database.delete(indexes(w).head)
+    requests.clear()
+    table.scan(ScanSpec(footerCache = true)).map(_.size).sum shouldBe 3 * Rows
+    requests.asScala.count(_.contains(" indexes/")) <= 1 shouldBe true
+  }
+
 end LogFooterIndexTest

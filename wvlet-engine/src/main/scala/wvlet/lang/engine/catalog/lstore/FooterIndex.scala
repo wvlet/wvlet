@@ -18,6 +18,7 @@ import wvlet.lang.engine.catalog.ParquetFooterReader
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.ObjectLogStorage
 import wvlet.lang.lstore.index.IndexFiles
 import wvlet.uni.log.LogSupport
 import wvlet.uni.cloud.parquet.ByteSource
@@ -116,11 +117,24 @@ class FooterIndex private (
           .filter(groups(g).columns.indices.contains)
           .map(firstBlock(g) + 1 + _)
       )
-    fetch(groups.indices.map(firstBlock) ++ columns)
+    if !isLost then
+      try
+        fetch(groups.indices.map(firstBlock) ++ columns)
+      catch
+        case NonFatal(e) =>
+          isLost = true
+          throw e
 
   /** The bytes of the index that were read */
   private[lstore] def bytesRead: Long = synchronized(fetchedBytes)
   private var fetchedBytes            = 0L
+
+  // Whether a part of the index couldn't be read, so that the footers in the files are used instead
+  // of what isn't loaded
+  @volatile
+  private var isLost = false
+
+  private def isLoaded(i: Int): Boolean = synchronized(loaded(i) != null)
 
   // The column chunks of row group `r` of a schema group: a list whose elements are read when asked
   private class Chunks(g: Int, r: Int, own: Option[Int => ColumnChunkMeta])
@@ -130,13 +144,18 @@ class FooterIndex private (
     override def apply(i: Int): ColumnChunkMeta =
       if i < 0 || i >= length then
         throw IndexOutOfBoundsException(s"column ${i} of ${length}")
+      val at    = firstBlock(g) + 1 + i
       val table =
         try
-          Some(block(firstBlock(g) + 1 + i)(ChunkTable.decode(_, groups(g).rowGroups)))
+          if isLost && own.isDefined && !isLoaded(at) then
+            None
+          else
+            Some(block(at)(ChunkTable.decode(_, groups(g).rowGroups)))
         catch
           case NonFatal(e) if own.isDefined =>
             // An older build's garbage collection may delete an index that is in use
             debug(s"Reading the footers of data files: ${e.getMessage}")
+            isLost = true
             None
       table.fold(own.get(i))(_.chunk(r))
 
@@ -311,6 +330,10 @@ object FooterIndex extends LogSupport:
       LogCatalog.parallelCalls(indexes.size)(i =>
         storage.putIfAbsent(indexes(i)._1, encode(indexes(i)._2))
       )
+      storage match
+        case o: ObjectLogStorage =>
+          indexes.foreach((path, _) => LogDataFiles.indexed(s"${o.rootUri}/${path}"))
+        case _ =>
     catch
       case NonFatal(e) =>
         warn(s"Couldn't keep the footers of new data files: ${e.getMessage}")

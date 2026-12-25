@@ -20,6 +20,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
+import wvlet.lang.engine.catalog.lstore.LogDataFiles
 import wvlet.lang.engine.exec.OperatorStats
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.RemoteCall
@@ -2311,7 +2312,7 @@ object ParquetSource:
     def open(o: ParquetDatasetOptions) =
       store.fold(Parquet.dataset(files, o))(Parquet.dataset(_, files, o))
     val options =
-      if store.isDefined then
+      if store.isDefined && LogDataFiles.enabled then
         ParquetDatasetOptions.default.withFooterReader(f => RemoteFiles.databaseFooter(f.path))
       else
         ParquetDatasetOptions.default

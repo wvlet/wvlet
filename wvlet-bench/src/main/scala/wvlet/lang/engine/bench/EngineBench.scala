@@ -84,6 +84,8 @@ object EngineBench extends LogSupport:
       lstoreDir: String = "",
       // The rows of a row group of the L-Store tables' files, 0 for the engine's default
       rowGroupRows: Int = 0,
+      // 0: files of LStoreBench.FileRows
+      lstoreFiles: Int = 0,
       // The endpoint of the S3 server of `lstoreDir`
       s3Endpoint: Option[String] = None,
       outDir: String = "target/engine-bench",
@@ -231,7 +233,7 @@ object EngineBench extends LogSupport:
         )
         tables.foreach { t =>
           val path = folder(t).getOrElse(s"${dataDir}/${t}.parquet")
-          LStoreBench.loadOnce(w, t, catalog.ParquetSource(t, path), opts.sf)
+          LStoreBench.loadOnce(w, t, catalog.ParquetSource(t, path), opts.sf, opts.lstoreFiles)
         }
         w
       def newEngine(): WvletEngine =

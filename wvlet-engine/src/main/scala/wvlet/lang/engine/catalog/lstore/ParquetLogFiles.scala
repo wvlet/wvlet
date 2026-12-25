@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.FolderFiles
 import wvlet.lang.engine.catalog.FolderListing
@@ -24,6 +25,7 @@ import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.ScanSplits
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.ParquetDataset
+import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.cloud.parquet.ParquetFile
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.cloud.parquet.ParquetSchema
@@ -105,7 +107,24 @@ private class ParquetLogTable(val version: LogTableVersion)
       parallelFooters = version.parallelOpen
     )
     with LogTable:
-  override private[catalog] def mustReadAsFiles: Boolean = mapsColumns
+  // A file that its first read finds damaged must fail, not be read in another way
+  override private[catalog] def mustReadAsFiles: Boolean =
+    mapsColumns || LogDataFiles.enabled && ObjectDatabases.contains(version.location)
+
+  override private[catalog] def folder: Option[FolderFiles] =
+    try
+      super.folder
+    catch
+      case e: ParquetException =>
+        // uni wraps what a read of a footer throws
+        throw Iterator
+          .iterate[Throwable](e)(_.getCause)
+          .takeWhile(_ != null)
+          .take(10)
+          .collectFirst { case w: WvletLangException =>
+            w
+          }
+          .getOrElse(e)
 
   override protected def checkFiles(): Unit = checkSizes()
 
