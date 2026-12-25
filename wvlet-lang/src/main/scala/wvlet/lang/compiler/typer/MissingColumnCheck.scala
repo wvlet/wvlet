@@ -176,18 +176,6 @@ private[lang] object MissingColumnCheck:
       */
     def columnsOf(t: RelationType): Option[List[String]] = memoized(columns, t)(computeColumnsOf(t))
 
-    /** The number of columns of the rows, or None unless it is certain */
-    def countOf(t: RelationType): Option[Int] =
-      t match
-        case a: AliasedType =>
-          countOf(a.baseType)
-        case _: AggregationType | _: RelationTypeList =>
-          None
-        case _ =>
-          Option.when(
-            !isOpen(t) && t.fields.nonEmpty && !t.fields.exists(_.name.name.endsWith("*"))
-          )(t.fields.size)
-
     private def computeColumnsOf(t: RelationType): Option[List[String]] =
       def all(inputs: List[RelationType]): Option[List[String]] =
         val names = inputs.map(columnsOf)
@@ -333,7 +321,7 @@ private[lang] object MissingColumnCheck:
             case a: Agg =>
               recordAliases(a.child, a.aggExprs)
             case s: SetOperation =>
-              s.children.map(c => known.countOf(c.relationType)) match
+              s.children.map(CertainColumnCount.of) match
                 case List(Some(l), Some(r)) if l != r =>
                   mismatches += CountMismatch(s, l, r)
                 case _ =>

@@ -74,6 +74,22 @@ class MissingColumnCheckTest extends UniTest:
         s"${op} needs the same number of columns on both sides, but got 2 and 1"
   }
 
+  test("count the columns of select, agg, and nested set operations") {
+    val one = "from [[2]] as u(a)"
+    List(
+      s"${values}select *, id + 1 as c\nwhere id > 0\norder by id\nconcat { ${one} }",
+      s"${values}group by id\nagg _.count as c, name.max as m\nconcat { ${one} }",
+      s"${values}concat { ${values} }\nconcat { ${one} }"
+    ).foreach { wv =>
+      try
+        compile(wv, strict = false)
+        fail(s"Compiled without an error: ${wv}")
+      catch
+        case e: WvletLangException =>
+          e.statusCode shouldBe StatusCode.TYPE_ERROR
+    }
+  }
+
   test("accept set operations of equal or unknown numbers of columns") {
     List(
       s"${values}concat { from [[2, 'y']] as u(a, b) }",
@@ -82,7 +98,13 @@ class MissingColumnCheckTest extends UniTest:
       s"${values}select * concat { from [[2, 'y']] as u(a, b) select *, 1 as c | exclude c }",
       s"${values}group by id | agg _.count as c\nconcat { from [[2, 3]] as u(a, b) }",
       s"${values}group by id\nconcat { from [[2, 'y']] as u(id, name) | group by id }",
-      s"${values}join { from [[1, 2]] as u(id, v) } on id\nconcat { from [[1, 'x', 3]] as w(a, b, c) }"
+      s"${values}join { from [[1, 2]] as u(id, v) } on id\nconcat { from [[1, 'x', 3]] as w(a, b, c) }",
+      s"from { ${values}select * } as u(a, b)\nconcat { from [[2, 'y']] as v(a, b) }",
+      s"${values}select columns('.*')\nconcat { from [[2, 'y']] as v(a, b) }",
+      s"${values}select sql\"id, name\"\nconcat { from [[2, 'y']] as v(a, b) }",
+      "from unnest([1, 2], ['a', 'b']) as t(n, s)\nconcat { from [[2, 'y']] as v(a, b) }",
+      "from [[1, 10, 20]] as t(id, Jan, Feb)\nunpivot v for m in (jan, feb)\n" +
+        "concat { from [[2, 'Jan', 5]] as u(id, m, v) }"
     ).foreach(wv => compile(wv, strict = false))
   }
 
