@@ -58,3 +58,22 @@ where n in (
 )
 select x
 test _.rows should be [['bee']]
+;
+
+-- A name in a subquery is the column of the query around it, not the function of that name
+from [['a', 2], ['b', 9]] as t(id, now)
+where id in (from [['a', 2], ['b', 3]] as u(k, m) where m = now select k)
+select id
+test _.rows should be [['a']]
+;
+
+from [['a', 2], ['b', 9]] as t(id, rank)
+where exists { from [['a', 2], ['b', 3]] as u(k, m) where m = rank and k.like('a%') }
+select id
+test _.rows should be [['a']]
+;
+
+from [['a', 2], ['b', 9]] as t(id, x)
+where id in (from [['a', 2], ['b', 3]] as u(k, m) where k = 'a' and current_date > '2020-01-01'::date select k)
+select id
+test _.rows should be [['a']]

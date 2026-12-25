@@ -756,6 +756,8 @@ object Typer extends Phase("typer") with LogSupport:
         // A bare zero-argument def expands only where the input columns are all known: with an
         // unknown schema (e.g. a table missing from the catalog), the identifier may be a column
         var expandBareDefs = true
+        // The same holds in a subquery for the columns of the queries around it
+        val outerColumns = outerColumnReferences(current)
         // f(x) over (...): the declared type of f applies to the windowed value
         def hoistDeclaredType(w: WindowApply, t: TypedExpression): Expression = t.copy(child =
           w.copy(base = t.child)
@@ -869,7 +871,9 @@ object Typer extends Phase("typer") with LogSupport:
                     try other.mapChildExpressions(inlineExpr)
                     finally expandBareDefs = true
               mapped match
-                case id: Identifier if id.unresolved && id.nonEmpty && !hasResolvedType(id) =>
+                case id: Identifier
+                    if id.unresolved && id.nonEmpty && !hasResolvedType(id) &&
+                      !outerColumns.containsKey(id) =>
                   // Replace references to native (compile-time evaluated) functions, and expand
                   // bare zero-argument defs such as `current_date`
                   FunctionInliner
@@ -1578,18 +1582,53 @@ object Typer extends Phase("typer") with LogSupport:
         needs = true
       case id: Identifier if id.unresolved && id.nonEmpty && !hasResolvedType(id) =>
         needs = true
-    r.traverseExpressions(findCalls)
-    if !needs then
-      // Of a query inside an expression, the traversal above visits only the last operator
-      r.traverse {
-        case p if !needs =>
-          p match
-            case a: AggSelect if a.selectItems.exists(_.nameExpr.isGroupingKeyIndex) =>
-              needs = true
-            case _ =>
-              p.childExpressions.foreach(_.traverseExpressions(findCalls))
-      }
+    // Unlike traverseExpressions, this visits every operator of a query inside an expression
+    r.traverse {
+      case p if !needs =>
+        p match
+          case a: AggSelect if a.selectItems.exists(_.nameExpr.isGroupingKeyIndex) =>
+            needs = true
+          case _ =>
+            p.childExpressions.foreach(_.traverseExpressions(findCalls))
+    }
     needs
+
+  /**
+    * The identifiers in the subqueries of `r` that name, or with an unknown schema may name, a
+    * column of a query around their own
+    */
+  private def outerColumnReferences(r: Relation): java.util.IdentityHashMap[Identifier, Unit] =
+    val found = java.util.IdentityHashMap[Identifier, Unit]()
+    // `outer` holds the columns of the queries around `p`, None when they aren't all known
+    def visit(p: LogicalPlan, isNested: Boolean, outer: Option[Set[String]]): Unit =
+      val children =
+        p match
+          case w: WithQuery =>
+            w.queryDefs :+ w.queryBody
+          case _ =>
+            p.children
+      children.foreach(visit(_, isNested, outer))
+      p.childExpressions
+        .foreach { e =>
+          if isNested then
+            e.traverseExpressions {
+              case id: Identifier if outer.forall(_.contains(id.leafName.toLowerCase)) =>
+                found.put(id, ())
+            }
+          e.traversePlanOnce { case nested: LogicalPlan =>
+            val input   = p.inputRelationType
+            val columns =
+              if input.isResolved then
+                outer.map(_ ++ input.fields.map(_.name.name.toLowerCase))
+              else
+                None
+            visit(nested, isNested = true, columns)
+          }
+        }
+    visit(r, isNested = false, Some(Set.empty))
+    found
+
+  end outerColumnReferences
 
   /**
     * Import a query from another .wv or .sql file by compiling the referenced unit with this phase
