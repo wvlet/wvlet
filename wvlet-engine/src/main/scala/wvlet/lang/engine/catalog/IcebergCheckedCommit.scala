@@ -33,7 +33,8 @@ import wvlet.uni.cloud.iceberg.IcebergSnapshotConflict
   * @param newKeys
   *   the declared unique keys of the added rows
   * @param onlyAdds
-  *   whether the write replaces no files, so that rows which others delete don't matter
+  *   whether the write replaces no files and its rows weren't made from the table's, so that rows
+  *   which others delete don't matter
   */
 private[catalog] class IcebergCheckedCommit(
     conflict: () => WvletLangException,

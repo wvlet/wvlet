@@ -144,12 +144,7 @@ object IcebergWriter:
   def append(path: String, schema: Schema, batches: Seq[Batch], reads: Seq[TableRead] = Nil): Unit =
     IcebergRead.of(path, reads).flatMap(_.state).headOption match
       case Some(state) =>
-        val keys   = IcebergNewKeys(path, schema, batches, Nil, state)
-        val commit =
-          IcebergRead.checkedCommitOf(path, Nil, Nil, Some(keys), onlyAdds = true)(
-            IcebergRead.metadataOf(path)
-          )
-        IcebergRead.writeAfter(commit.check())(appendChecked(path, schema, batches, commit))
+        appendNew(path, path, schema, batches, Nil, state)(IcebergRead.metadataOf(path))
       case None =>
         write(path, schema, batches, ParquetWriteMode.Append)
     ParquetSource.folderAppends.incrementAndGet()
@@ -290,13 +285,24 @@ object IcebergWriter:
       replace: IcebergCheckedCommit
   ): Unit = commitChecked(path, schema, batches, replacing(files), replace)
 
-  /** Adds `batches` to the table at `path`, whose columns are `schema`, as `append` allows */
-  private[catalog] def appendChecked(
+  /**
+    * Adds `batches`, whose declared unique keys aren't in the table at `since`, to the one at
+    * `path`, shown as `name`. They were made from its rows at `reads`. `load` gives its metadata
+    */
+  private[catalog] def appendNew(
       path: String,
+      name: String,
       schema: Schema,
       batches: Seq[Batch],
-      append: IcebergCheckedCommit
-  ): Unit = commitChecked(path, schema, batches, optionsOf(ParquetWriteMode.Append), append)
+      reads: Seq[IcebergRead],
+      since: IcebergState
+  )(load: => Option[IcebergRead.Metadata]): Unit =
+    val keys  = IcebergNewKeys(path, schema, batches, Nil, since)
+    val check =
+      IcebergRead.checkedCommitOf(name, reads, Nil, Some(keys), onlyAdds = reads.isEmpty)(load)
+    IcebergRead.writeAfter(check.check())(
+      commitChecked(path, schema, batches, optionsOf(ParquetWriteMode.Append), check)
+    )
 
   private def commitChecked(
       path: String,

@@ -56,13 +56,16 @@ private[catalog] class IcebergNewKeys(
   def areNewIn(now: Option[IcebergRead.Metadata]): Boolean = now.exists { m =>
     val snapshot = m.state.currentSnapshot
     val keys     = declaredKeys(m, schema)
-    keys.isEmpty || snapshot == compared && m.state.hasColumnsOf(since) ||
-    m.state.hasColumnsOf(since) && {
+    if !m.state.hasColumnsOf(since) then
+      // A replace of a table without keys checks the state of its files itself
+      keys.isEmpty && replaced.nonEmpty
+    else if keys.isEmpty || snapshot == compared then
+      true
+    else
       val isNew = snapshot.forall(hasNoneOf(keys, _))
       if isNew then
         compared = snapshot
       isNew
-    }
   }
 
   private def hasNoneOf(keys: Seq[Seq[String]], snapshot: Long): Boolean =
@@ -96,11 +99,10 @@ private[catalog] object IcebergNewKeys:
   def declaredKeys(m: IcebergRead.Metadata, schema: Schema): Seq[Seq[String]] = m
     .property(TableWriter.SpecProperty)
     .filter(_.nonEmpty)
-    .map(TableWriter.specFromJson(_, schema))
-    // As the constraints of a table whose columns another engine changed are ignored
-    .filter(_.columns.size == schema.size)
     .toSeq
-    .flatMap(_.uniqueKeys)
+    .flatMap(TableWriter.specFromJson(_, schema).uniqueKeys)
+    // Another engine may have renamed or dropped a key's column
+    .filter(_.forall(k => schema.names.exists(_.equalsIgnoreCase(k))))
 
   // None when the table hasn't that snapshot anymore
   private def withSnapshot[A](path: String, snapshot: Long)(body: ParquetDataset => A): Option[A] =

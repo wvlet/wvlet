@@ -290,10 +290,9 @@ class IcebergWarehouse(
       key: String,
       reads: Seq[IcebergRead],
       listings: Seq[IcebergListing],
-      newKeys: Option[IcebergNewKeys] = None,
-      onlyAdds: Boolean = false
+      newKeys: Option[IcebergNewKeys] = None
   ): IcebergCheckedCommit =
-    IcebergRead.checkedCommitOf(key, reads, listings, newKeys, onlyAdds)(metadataOf(key))
+    IcebergRead.checkedCommitOf(key, reads, listings, newKeys)(metadataOf(key))
 
   private def changedMeanwhile(key: String): WvletLangException = IcebergRead.changedMeanwhile(key)
 
@@ -403,10 +402,15 @@ class IcebergWarehouse(
       filter: Option[ParquetFilter],
       reads: Seq[TableRead]
   ): ManagedTable =
-    val own = readsOf(key, reads)
-    listingsOf(key, reads).headOption.filter(_ => hasDeclaredKeys(key, schema)) match
-      case Some(l) =>
-        appendNew(key, schema, batches, own, l.state)
+    val own   = readsOf(key, reads)
+    val since = listingsOf(key, reads)
+      .headOption
+      .map(_.state)
+      .filter(_ => own.nonEmpty || hasDeclaredKeys(key, schema))
+      .orElse(own.flatMap(_.state).headOption)
+    since match
+      case Some(state) =>
+        appendNew(key, schema, batches, own, state)
       case None =>
         writeAfter(key, own) {
           IcebergWriter.write(
@@ -443,12 +447,7 @@ class IcebergWarehouse(
       own: Seq[IcebergRead],
       since: IcebergState
   ): ManagedTable =
-    val path   = pathOf(key)
-    val keys   = IcebergNewKeys(path, schema, batches, Nil, since)
-    val commit = checkedCommitOf(key, own, Nil, Some(keys), onlyAdds = true)
-    IcebergRead.writeAfter(commit.check())(
-      IcebergWriter.appendChecked(path, schema, batches, commit)
-    )
+    IcebergWriter.appendNew(pathOf(key), key, schema, batches, own, since)(metadataOf(key))
     committed(key)
 
   private def hasDeclaredKeys(key: String, schema: Schema): Boolean = IcebergRead

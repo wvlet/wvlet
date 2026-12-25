@@ -127,6 +127,25 @@ class IcebergSerialWritesTest extends UniTest:
     NoSpan
   )
 
+  // The rows of the table with keys that it doesn't have
+  private def shifted: Relation = Project(
+    scan("t"),
+    List(
+      SingleColumn(
+        UnquotedIdentifier("k", NoSpan),
+        ArithmeticBinaryExpr(
+          BinaryExprType.Add,
+          UnquotedIdentifier("k", NoSpan),
+          LongLiteral(100, "100", NoSpan),
+          NoSpan
+        ),
+        NoSpan
+      ),
+      SingleColumn(NameExpr.EmptyName, UnquotedIdentifier("v", NoSpan), NoSpan)
+    ),
+    NoSpan
+  )
+
   private def folder(path: String): Relation = FileRef(SingleQuoteString(path, NoSpan), NoSpan)
 
   private def merge(kinds: (MergeKind, MergeAction)*): TableWriter => Any =
@@ -160,10 +179,17 @@ class IcebergSerialWritesTest extends UniTest:
   private def pathOf(w: IcebergWarehouse): String = w.pathOf("t")
 
   private val writes: Seq[(String, Write)] = Seq(
-    "append to"               -> ((_, tw) => tw.appendTo("t", scan("added"))),
-    "append to its folder"    -> ((w, tw) => tw.appendToFile(pathOf(w), scan("added"))),
-    "keyed append"            -> ((_, tw) => tw.appendTo("t", scan("both"), keys = Seq("k"))),
-    "keyed append of a key"   -> ((_, tw) => tw.appendTo("t", scan("added"), keys = Seq("k"))),
+    "append to"                        -> ((_, tw) => tw.appendTo("t", scan("added"))),
+    "append to its folder"             -> ((w, tw) => tw.appendToFile(pathOf(w), scan("added"))),
+    "append of new keys to its folder" -> { (w, _) =>
+      val path  = pathOf(w)
+      val state = IcebergRead.metadataOf(path).get.state
+      IcebergWriter.appendNew(path, path, schema, batches(5L -> 50L), Nil, state)(w.metadataOf("t"))
+    },
+    "keyed append"          -> ((_, tw) => tw.appendTo("t", scan("both"), keys = Seq("k"))),
+    "keyed append of a key" -> ((_, tw) => tw.appendTo("t", scan("added"), keys = Seq("k"))),
+    "keyed append of new keys made from its rows" ->
+      ((_, tw) => tw.appendTo("t", shifted, keys = Seq("k"))),
     "merge that only updates" ->
       ((_, tw) => merge(MergeKind.Matched -> MergeAction.Update(Nil))(tw)),
     "merge that inserts" -> (
@@ -232,7 +258,13 @@ class IcebergSerialWritesTest extends UniTest:
     "an update of another row"      -> (updateByFile(_, 2)),
     "a copy-on-write delete" -> (w => writerOf(w).delete("t", Filter(scan("t"), keyIs(2), NoSpan))),
     "a replace"              -> (_.replace("t", schema, batches(1L -> 12L, 7L -> 70L))),
-    "a new column"           ->
+    "a replace with another column" -> { w =>
+      val s = Schema(schema.fields :+ Field("c", PType.Int64))
+      val c = Vec.fromValues(PType.Int64, Seq(0L))
+      val b = batches(1L -> 12L).head
+      w.replace("t", s, Seq(Batch(b.columns :+ c, 1)))
+    },
+    "a new column" ->
       (_.alter("t", Seq(TableAlteration.AddColumn(Field("c", PType.Int64))), () => Nil, false, Nil))
   )
 
@@ -263,6 +295,8 @@ class IcebergSerialWritesTest extends UniTest:
     (write, run)    <- writes
     (change, other) <- others
   do
+    // Tables without a declared key keep both rows of one key that two keyed writes insert
+    val mayRepeatKey = !declared && change == "an insert of the same key"
     test(
       s"${write} beside ${change}${
           if declared then
@@ -306,12 +340,13 @@ class IcebergSerialWritesTest extends UniTest:
         val isRight =
           failure match
             case None =>
-              orders.contains(content)
+              orders.contains(content) ||
+              mayRepeatKey && Seq("5,50", "5,51").forall(content._2.contains)
             case Some(StatusCode.COMMIT_CONFLICT) =>
               after.contains(content)
             case e =>
               e == failsAfter && after.contains(content)
-        if !isRight then
+        if more && !isRight then
           bad +=
             s"step ${at}: ${failure.getOrElse("committed")} ${content}, not ${orders.mkString(
                 " or "
@@ -321,5 +356,24 @@ class IcebergSerialWritesTest extends UniTest:
       bad.result() shouldBe Nil
     }
   end for
+
+  test("delete beside an append after another engine renamed the column of a declared key") {
+    val root = newTable(declared = true)
+    IcebergWarehouse(root).alter(
+      "t",
+      Seq(TableAlteration.RenameColumn("k", "id")),
+      () => Nil,
+      false,
+      Nil
+    )
+    val renamed = Schema(IndexedSeq(Field("id", PType.Int64), Field("v", PType.Int64)))
+    val w = Steps(root, 5, () => IcebergWarehouse(root).append("t", renamed, batches(9L -> 90L)))
+    val types = renamed.fields.map(f => NamedType(Name.termName(f.name), f.ptype.toDataType)).toList
+    val t = TableScan(TableName("t"), SchemaType(None, Name.typeName("t"), types), types, NoSpan)
+    val isOne = Eq(UnquotedIdentifier("id", NoSpan), LongLiteral(1, "1", NoSpan), NoSpan)
+    writerOf(w).delete("t", Filter(t, isOne, NoSpan))
+    w.steps >= 5 shouldBe true
+    contentOf(root)._2 shouldBe Seq("2,20", "3,30", "9,90")
+  }
 
 end IcebergSerialWritesTest
