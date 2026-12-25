@@ -958,10 +958,12 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           Option.when(n.metric != NearestMetric.Cosine)(
             text(s"${Nearest.metricArg} = '${n.metric.name}'")
           )
+        val effort = n.effort.map(e => text(s"${Nearest.effortArg} = ${e}"))
+        val exact  = Option.when(n.exact)(text(s"${Nearest.exactArg} = true"))
         relation(n.child) /
           code(n) {
             applyHead(n.child) + ws + text(Nearest.name) +
-              paren(cl(List(expr(n.column), expr(n.query), expr(n.k)) ++ metric))
+              paren(cl(List(expr(n.column), expr(n.query), expr(n.k)) ++ metric ++ effort ++ exact))
           }
       case c: ConnectedComponents =>
         relation(c.child) /

@@ -811,7 +811,11 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.SearchTopK      ->
       "Changes what search returns to a sort; no TPC-H or TPC-DS query has one",
     // NearestQueryTest checks the rows with and without it
-    Optimization.ParallelNearest -> "Changes how nearest computes; no TPC-H or TPC-DS query has one"
+    Optimization.ParallelNearest ->
+      "Changes how nearest computes; no TPC-H or TPC-DS query has one",
+    // VectorIndexesTest checks the rows with and without it
+    Optimization.NearestVectorIndex ->
+      "Changes how nearest computes; no TPC-H or TPC-DS query has one"
   )
 
   /**

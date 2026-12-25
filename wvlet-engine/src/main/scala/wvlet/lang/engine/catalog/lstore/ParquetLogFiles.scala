@@ -161,10 +161,10 @@ private object ParquetLogPart:
   private val MaxKeyColumns = 3
 
   /**
-    * The rows `at` of a row group with `size` rows, without decoding the pages, strings, and lists
-    * of the others: the Parquet reader takes no row numbers, but a filter on an integer column.
-    * This reads such a column first, filters by the values it has in the rows, and picks these rows
-    * from the others with one of the values. None when that wouldn't save much, or no column fits
+    * The rows `at` of a row group with `size` rows, without decoding the pages and strings of the
+    * others: the Parquet reader takes no row numbers, but a filter on an integer column. This reads
+    * such a column first, filters by the values it has in the rows, and picks these rows from the
+    * others with one of the values. None when that wouldn't save much, or no column fits
     */
   private def fewRows(
       p: ParquetSource,
@@ -177,19 +177,11 @@ private object ParquetLogPart:
     val maxRows = size / 20
     val read    = spec.columns.get
     // What costs much to decode, and can be read for some rows only
-    val isCostly = p
+    val hasStrings = p
       .schema
       .fields
-      .exists(c =>
-        read.contains(c.name) && (
-          c.ptype match
-            case PType.Str | PType.BinaryT | _: PType.ListT =>
-              true
-            case _ =>
-              false
-        )
-      )
-    if at.length > maxRows || !isCostly then
+      .exists(c => read.contains(c.name) && (c.ptype == PType.Str || c.ptype == PType.BinaryT))
+    if at.length > maxRows || !hasStrings then
       None
     else
       // The wider its range, the fewer rows may share a value. With no more values than this, the

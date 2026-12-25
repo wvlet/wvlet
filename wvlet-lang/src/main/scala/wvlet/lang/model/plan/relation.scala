@@ -1608,6 +1608,10 @@ object TextSearch:
   *   the query vector, a constant list of numbers
   * @param k
   *   the number of rows, a constant
+  * @param effort
+  *   the part of a vector index to search at least, in (0, 1]
+  * @param exact
+  *   whether to compare all rows even if the table has a vector index
   */
 case class Nearest(
     child: Relation,
@@ -1615,6 +1619,8 @@ case class Nearest(
     query: Expression,
     k: Expression,
     metric: NearestMetric,
+    effort: Option[Double],
+    exact: Boolean,
     span: Span
 ) extends UnaryRelation:
   override def toString = s"Nearest(${column}, ${query}, ${k}, ${metric.name}, ${child})"
@@ -1631,6 +1637,8 @@ object Nearest:
   val name: String           = "nearest"
   val distanceColumn: String = "distance"
   val metricArg: String      = "metric"
+  val effortArg: String      = "effort"
+  val exactArg: String       = "exact"
 
 /** What `nearest` measures; a smaller distance is nearer */
 enum NearestMetric(val name: String):

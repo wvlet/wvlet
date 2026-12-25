@@ -157,17 +157,20 @@ class FragmentCodecTest extends UniTest:
       query  <- Seq(FlatDoubleList(Array(0.5, -1.0, Double.NaN), 0, 3), null)
       metric <- NearestMetric.values
     do
-      val spec   = NearestSpec(query, metric, 10)
+      val spec   = NearestSpec(query, metric, 10, Some(0.25))
       val search = RuntimePlan.Nearest(
         values,
         spec,
         BExpr(CastExpr(n, PType.ListT(PType.Float64))),
         col(20, "distance", PType.Float64),
+        true,
         true
       )
       val bytes   = FragmentCodec.encode(search)
       val decoded = FragmentCodec.decode(bytes)
       decoded shouldMatch { case s: RuntimePlan.Nearest =>
+        s.spec.effort shouldBe Some(0.25)
+        s.index shouldBe true
         s.spec.metric shouldBe metric
         s.spec.k shouldBe 10L
         s.parallel shouldBe true

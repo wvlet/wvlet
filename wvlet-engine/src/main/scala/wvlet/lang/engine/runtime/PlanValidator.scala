@@ -121,7 +121,7 @@ object PlanValidator:
           if texts.size != spec.fields.size || score.ptype != PType.Float64 then
             b += s"Search has ${texts.size} texts for ${spec.fields.size} fields"
           checkExprs(b, "Search", texts, child.output)
-        case Nearest(child, _, vector, distance, _) =>
+        case Nearest(child, _, vector, distance, _, _) =>
           if distance.ptype != PType.Float64 then
             b += s"Nearest has a distance of ${distance.ptype}"
           checkExprs(b, "Nearest", Seq(vector), child.output)

@@ -81,6 +81,7 @@ class OptimizerOptionsTest extends UniTest:
         "search_top_k",
         "search_text_index",
         "parallel_nearest",
+        "nearest_vector_index",
         "factor_or",
         "push_down_filters",
         "join_key_filters",

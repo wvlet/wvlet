@@ -1461,9 +1461,13 @@ object FunctionInliner extends ContextLogSupport:
     def error(msg: String) = StatusCode
       .INVALID_ARGUMENT
       .newException(msg, SourceLocator.locationOf(p))
-    val usage  = s"${Nearest.name}(column, [0.1, 0.2, ...], k [, ${Nearest.metricArg} = 'cosine'])"
-    var metric = NearestMetric.Cosine
-    val positional = p
+    val usage =
+      s"${Nearest.name}(column, [0.1, 0.2, ...], k [, ${Nearest.metricArg} = 'cosine'] " +
+        s"[, ${Nearest.effortArg} = 0.2] [, ${Nearest.exactArg} = true])"
+    var metric                 = NearestMetric.Cosine
+    var effort: Option[Double] = None
+    var exact                  = false
+    val positional             = p
       .args
       .map {
         // No argument can be a comparison, so `x = v` names one
@@ -1489,6 +1493,35 @@ object FunctionInliner extends ContextLogSupport:
               case _ =>
                 throw error(s"${Nearest.metricArg} must be one of ${names}: ${usage}")
           None
+        case a: FunctionArg if a.name.exists(_.name == Nearest.effortArg) =>
+          val share =
+            a.value match
+              case d: DoubleLiteral =>
+                d.value
+              case d: DecimalLiteral =>
+                d.value.toDouble
+              case l: LongLiteral =>
+                l.value.toDouble
+              case _ =>
+                Double.NaN
+          if !(share > 0 && share <= 1) then
+            throw error(
+              s"${Nearest
+                  .effortArg} must be a number above 0 and up to 1, the part of the vector " +
+                s"index to search: ${usage}"
+            )
+          effort = Some(share)
+          None
+        case a: FunctionArg if a.name.exists(_.name == Nearest.exactArg) =>
+          exact =
+            a.value match
+              case _: TrueLiteral =>
+                true
+              case _: FalseLiteral =>
+                false
+              case _ =>
+                throw error(s"${Nearest.exactArg} must be true or false: ${usage}")
+          None
         case a: FunctionArg if a.name.isDefined =>
           throw error(s"${Nearest.name} has no argument ${a.name.get.name}: ${usage}")
         case a: FunctionArg =>
@@ -1502,7 +1535,7 @@ object FunctionInliner extends ContextLogSupport:
           case l: LongLiteral if l.value <= 0 =>
             throw error(s"${Nearest.name} returns at least one row, not ${l.value}: ${usage}")
           case _ =>
-            Nearest(p.child, column, query, k, metric, p.span)
+            Nearest(p.child, column, query, k, metric, effort, exact, p.span)
       case _ =>
         throw error(
           s"${Nearest.name} takes a vector column, a query vector, and the number of rows: ${usage}"
