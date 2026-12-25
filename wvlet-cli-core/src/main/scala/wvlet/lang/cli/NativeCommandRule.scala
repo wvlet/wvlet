@@ -15,6 +15,8 @@ package wvlet.lang.cli
 
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.VariableValue
+import wvlet.lang.compiler.WvletProject
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.model.expr.Expression
@@ -42,7 +44,7 @@ import scala.util.control.NonFatal
   * design/platforms.md
   */
 object NativeCommandRule:
-  /** The commands that can run natively. The launcher in build.sbt lists them too */
+  /** The commands that can run natively. `Launchers.scala` of the sbt build lists them too */
   val commands: Set[String] = Set("build", "run", "init")
 
   /**
@@ -105,6 +107,7 @@ object NativeCommandRule:
   private[cli] def reasonOfSources(
       folder: String,
       profile: Profile,
+      variables: Map[String, String] = Map.empty,
       query: Option[CompilationUnit] = None
   ): Option[String] =
     val units = CompilationUnit.fromWorkFolder(folder)
@@ -116,14 +119,28 @@ object NativeCommandRule:
           .flatMap(u => reasonOf(u, isQuery = false).map(r => s"${u.sourceFile.fileName}: ${r}"))
           .nextOption()
       )
+      .orElse(reasonOfVariables(folder, variables))
       .orElse {
         val files = (units ++ query).flatMap(filesOf(_, folder)).distinct
-        val sizes = tableBytes(profile) ++ files.iterator.flatMap(bytesUnder)
+        val sizes = tableBytes(profile) ++ files.iterator.flatMap(bytesUnder(_, _))
         // Stops at the limit
         Option.when(sizes.scanLeft(0L)(_ + _).exists(_ > MaxDataBytes))(
           s"the tables and files are larger than ${MaxDataBytes >> 20} MB"
         )
       }
+
+  // A variable's value replaces its name when the query is compiled
+  private def reasonOfVariables(folder: String, overrides: Map[String, String]): Option[String] =
+    val project = WvletProject
+      .rootOf(folder)
+      .map(WvletProject.manifestPathOf)
+      .filter(IO.isFile(_))
+      .map(path => WvletProject.parseManifest(IO.readString(path), path).variables.values.map(_._2))
+      .getOrElse(Nil)
+    val texts = project.collect { case VariableValue.Text(v) =>
+      v
+    }
+    (texts ++ overrides.values).iterator.flatMap(reasonOfText).nextOption()
 
   /** Why a file needs the JVM: `isQuery` when `wvlet run` runs its statements */
   private[cli] def reasonOf(unit: CompilationUnit, isQuery: Boolean): Option[String] =
@@ -187,6 +204,9 @@ object NativeCommandRule:
     e match
       case n: NativeExpression if n.isUserFunction =>
         Some("a script function runs on the JVM")
+      // Their tables are generated at any scale, so their size isn't known here
+      case n: NameExpr if generatedCatalogs.contains(n.leafName.toLowerCase) =>
+        Some(s"${n.leafName} tables can be too large")
       case n: NameExpr if jvmFunctions.contains(n.leafName.toLowerCase) =>
         Some(s"the native engine doesn't support every use of ${n.leafName}")
       case s: StringLiteral =>
@@ -196,17 +216,31 @@ object NativeCommandRule:
       case _ =>
         None
 
-  private def reasonOfText(text: String): Option[String] =
+  private[cli] def reasonOfText(text: String): Option[String] =
     if isRemote(text) then
       Some("a remote file or address runs on the JVM")
     else if jvmRegex.findFirstIn(text).isDefined then
-      Some("the native engine has no lookaround or back references in regular expressions")
+      Some("the native engine doesn't support this regular expression")
     else
       None
 
-  // Lookaround, back references, and possessive quantifiers. The text may not be an expression at
-  // all: then the JVM runs a command that the native CLI could
-  private val jvmRegex = """\(\?(?:[=!>]|<[=!])|\\[1-9]|[*+?}]\+""".r
+  // What the regular expressions of java.util.regex have and RE2's don't: lookaround, atomic groups,
+  // possessive quantifiers, back references, some classes and flags, class intersections, and more
+  // than 1000 repeats. The text may not be an expression at all: then the JVM runs a command that
+  // the native CLI could
+  private val jvmRegex =
+    List(
+      """\(\?(?:[=!>]|<[=!])""",
+      """[*+?}]\+""",
+      """\\[1-9khHvVRGZXN]""",
+      """\\[pP]\{(?:Is|In|java)""",
+      """\(\?[a-zA-Z-]*[xduU]""",
+      "&&",
+      """\{\d{4,}""",
+      """,\d{4,}\}"""
+    ).mkString("|").r
+
+  private val generatedCatalogs = Set("tpch", "tpcds")
 
   /** Functions that need the JVM's Unicode library */
   private val jvmFunctions = Set("normalize", "nfc_normalize")
@@ -230,8 +264,11 @@ object NativeCommandRule:
       view.tables.map((id, _) => view.fileEstimate(id)._2)
     }
 
-  /** The files and folders that a source file reads: of a pattern, the folder it searches */
-  private def filesOf(unit: CompilationUnit, folder: String): Seq[String] =
+  /**
+    * The files and folders that a source file reads, and whether it reads the folders below them:
+    * of a pattern, the folder it searches
+    */
+  private def filesOf(unit: CompilationUnit, folder: String): Seq[(String, Boolean)] =
     val paths = List.newBuilder[String]
     visit(ParserPhase.parseOnly(unit)) {
       case f: FileRef =>
@@ -249,16 +286,20 @@ object NativeCommandRule:
             p
           else
             literal.take(literal.lastIndexOf('/') + 1)
-        if fixed.startsWith("/") then
-          fixed
-        else
-          s"${folder}/${fixed}"
+        val path =
+          if fixed.startsWith("/") then
+            fixed
+          else
+            s"${folder}/${fixed}"
+        // `*.csv` at the root of a project doesn't read the folders of the project
+        val pattern = p.drop(fixed.length)
+        (path, literal == p || pattern.contains("/") || pattern.contains("**"))
       }
 
-  private def bytesUnder(path: String): Iterator[Long] =
+  private def bytesUnder(path: String, recursive: Boolean): Iterator[Long] =
     if FileSystem.isDirectory(path) then
       FileSystem
-        .list(path, ListOptions.default.withRecursive(true))
+        .list(path, ListOptions.default.withRecursive(recursive))
         .iterator
         .filter(FileSystem.isFile(_))
         .map(FileSystem.info(_).size)
@@ -300,7 +341,8 @@ class NativeCommandCheck(opts: WvletCliGlobalOption):
           .orElse(
             NativeCommandRule.reasonOfSources(
               opt.root,
-              ModelBuildPlan.withBuildStorage(profile, opt.root)
+              ModelBuildPlan.withBuildStorage(profile, opt.root),
+              opt.variableValues
             )
           )
       }
@@ -321,8 +363,8 @@ class NativeCommandCheck(opts: WvletCliGlobalOption):
       .orElse {
         // Reading a pipe here would leave nothing to run. The descriptors of /dev share their position
         opt
-          .file
-          .filter(f => f.startsWith("/dev/") || !FileSystem.isFile(s"${opt.workFolder}/${f}"))
+          .filePath
+          .filter(f => f.startsWith("/dev/") || !FileSystem.isFile(f))
           .map(f => s"${f} is not a regular file")
       }
       .orElse {
@@ -333,6 +375,7 @@ class NativeCommandCheck(opts: WvletCliGlobalOption):
             NativeCommandRule.reasonOfSources(
               opt.workFolder,
               ModelBuildPlan.withBuiltTables(profile, opt.workFolder, opt.catalog, opt.schema),
+              opt.variableValues,
               Some(opt.inputUnit())
             )
           )

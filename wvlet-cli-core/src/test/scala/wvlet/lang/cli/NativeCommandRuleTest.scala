@@ -63,6 +63,8 @@ class NativeCommandRuleTest extends UniTest:
         "from a where x > 1 test _.size should be 0"
       ) shouldBe None
       reason("run", "-w", dir, "-f", "a.wv") shouldBe None
+      // The work folder is `.`, and the path is absolute
+      reason("run", "-f", s"${dir}/a.wv") shouldBe None
     }
     // What a build does with a view or an incremental model is the same on both
     buildReason("model v = { from [[1]] as t(x) }") shouldBe None
@@ -121,6 +123,10 @@ class NativeCommandRuleTest extends UniTest:
       "from sql\"select 1\"",
       """select regexp_replace('ab', 'a(?=b)', '')""",
       """select regexp_like('aa', '(a)\1')""",
+      """select regexp_like('aa', '(?<q>a)\k<q>')""",
+      """select regexp_like('aa', '[a-z&&[^b]]')""",
+      """select regexp_like('aa', '\p{IsAlphabetic}')""",
+      "from tpch.sf100.lineitem",
       "select 'x'.normalize"
     ).foreach { q =>
       if runReason(q).isEmpty then
@@ -138,6 +144,31 @@ class NativeCommandRuleTest extends UniTest:
     buildReason("model a = { from 's3://bucket/a.parquet' }").getOrElse("") shouldContain "a.wv"
     // A build doesn't run the flows of the project
     buildReason(s"${table}\nflow f = { stage s = { from a } }") shouldBe None
+  }
+
+  test("should check the values of variables, which replace their names later") {
+    withProject(
+      "wvlet.json" -> """{"name": "rule", "vars": {"pattern": "a(?=b)"}}""",
+      "a.wv"       -> table
+    ) { dir =>
+      reason("run", "-w", dir, "select regexp_like('ab', var.pattern)").isDefined shouldBe true
+      reason("build", "-w", dir).isDefined shouldBe true
+    }
+    withProject("a.wv" -> table) { dir =>
+      reason("build", "-w", dir, "--var", "pattern=a(?=b)").isDefined shouldBe true
+      reason("build", "-w", dir, "--var", "pattern=ab") shouldBe None
+    }
+  }
+
+  test("should size only the files that a pattern can match") {
+    withProject("a.wv" -> table, "b.csv" -> "x\n1\n") { dir =>
+      FileSystem.createDirectory(IOPath.parse(s"${dir}/other"))
+      val big  = IOPath.parse(s"${dir}/other/big.bin")
+      val line = "1" * (1 << 20)
+      (1 to 257).foreach(_ => FileSystem.appendString(big, line))
+      reason("run", "-w", dir, "from '*.csv'") shouldBe None
+      reason("run", "-w", dir, "from '**/*.csv'").getOrElse("") shouldContain "larger than"
+    }
   }
 
   test("should leave large files to the JVM, also behind a pattern") {
