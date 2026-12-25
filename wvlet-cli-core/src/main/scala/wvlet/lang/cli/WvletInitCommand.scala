@@ -122,7 +122,7 @@ object WvletInitCommand:
          |wvlet build                      # build the models and test their rows
          |wvlet run "from daily_revenue"   # show the rows of a model
          |wvlet build -s stg_orders+       # build a model and the models that read it
-         |wvlet build --dry-run            # print the plan without running it
+         |wvlet build --dry-run            # show what an edit changes, without building
          |```
          |
          |`wvlet build` writes the tables to `target/`. To add a model, write a `.wv` file in `models/`.
