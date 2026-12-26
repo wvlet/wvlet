@@ -31,6 +31,17 @@ final class ClusterProgress:
 
   private[distributed] def follow(query: () => ClusterQuery): Unit = read = () => Some(query())
 
+  @volatile
+  private var durable: String => Unit = _ => ()
+
+  /**
+    * Call `f` with the id of each durable run of the query that a restarted coordinator can resume,
+    * once its plan is in the journal and before its tasks start
+    */
+  def onDurableStart(f: String => Unit): Unit = durable = f
+
+  private[distributed] def startedDurable(query: String): Unit = durable(query)
+
   private[distributed] def end(query: ClusterQuery): Unit =
     val last = Some(query)
     read = () => last

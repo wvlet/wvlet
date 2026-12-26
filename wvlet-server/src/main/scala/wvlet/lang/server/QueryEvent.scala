@@ -21,11 +21,16 @@ import scala.util.control.NonFatal
 enum QueryEventType:
   case CREATED
   case STARTED
+
+  /** A query that ran when the server stopped goes on after its restart */
+  case RESUMED
+
   case COMPLETED
 
 /**
   * A query lifecycle event. Every query gets one CREATED and one COMPLETED event; STARTED is
-  * skipped for a query cancelled while queued.
+  * skipped for a query cancelled while queued. A query that goes on after a server restart gets a
+  * RESUMED event each time.
   *
   * @param user
   *   The user the query ran as

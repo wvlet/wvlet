@@ -176,6 +176,63 @@ class LocalClusterDurableTest extends UniTest:
     resume("", off, on)
   }
 
+  test("should leave a query to the coordinator that took it over") {
+    val store = MemoryObjectStore()
+    val e     = engine()
+    val first = LocalCluster(e, options(store))
+    val query = AtomicReference[String]()
+    val seen  = java.util.concurrent.atomic.AtomicInteger()
+    first.setOnAttemptStart { (a, _) =>
+      if seen.incrementAndGet() == 6 && query.compareAndSet(null, a.query) then
+        QueryJournal(store, root, a.query).claimEpoch() shouldBe Some(1)
+    }
+    try
+      val failed = intercept[Exception](rows(e.withAccelerator(ClusterAccelerator(first)), "q3"))
+      failed.getMessage shouldContain "Another server goes on"
+      first.stats.queryRetries.get() shouldBe 0L
+    finally
+      first.close()
+    val second = LocalCluster(engine(), options(store))
+    try
+      second.coordinator.resume(query.get).map(_.size).sum > 0 shouldBe true
+      second.stats.restoredTasks.get() > 0 shouldBe true
+      objects(store) shouldBe Nil
+    finally
+      second.close()
+  }
+
+  test("should delete what a query wrote when it isn't resumed") {
+    val store = MemoryObjectStore()
+    val e     = engine()
+    val first = LocalCluster(e, options(store))
+    val query = AtomicReference[String]()
+    first.setOnAttemptStart { (a, _) =>
+      if query.compareAndSet(null, a.query) then
+        first.crash()
+    }
+    intercept[Exception](rows(e.withAccelerator(ClusterAccelerator(first)), "q3"))
+    eventuallyStable(store)
+    objects(store).nonEmpty shouldBe true
+    val second = LocalCluster(engine(), options(store))
+    try
+      second.coordinator.discard(query.get)
+      objects(store) shouldBe Nil
+      intercept[Exception](second.coordinator.resume(query.get)).getMessage shouldContain
+        "no journaled plan"
+    finally
+      second.close()
+  }
+
+  // Tasks past their last check when the workers stopped may still commit
+  private def eventuallyStable(store: MemoryObjectStore): Unit =
+    var listed = objects(store).size
+    var stable = false
+    while !stable do
+      Thread.sleep(100)
+      val n = objects(store).size
+      stable = n == listed
+      listed = n
+
   // Crash the coordinator of `run`'s query at the start of its `crashAt`th attempt, and resume it on another, which reads back the
   // `decision` the first one recorded
   private def resumes(
@@ -199,14 +256,7 @@ class LocalClusterDurableTest extends UniTest:
     }
     if query.get == null then
       throw failed
-    // Tasks past their last check when the workers stopped may still commit
-    var listed = objects(store).size
-    var stable = false
-    while !stable do
-      Thread.sleep(100)
-      val n = objects(store).size
-      stable = n == listed
-      listed = n
+    eventuallyStable(store)
     val committed =
       objects(store)
         .map(_.key)

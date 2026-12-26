@@ -77,6 +77,9 @@ final case class ExchangeStore(
       )
 
   /** The journal of `query`, also what deletes its objects once it ends */
+  /** What the servers of this store keep to take up their durable queries after a restart */
+  def serverRecords: ServerRecords = ServerRecords(store, root)
+
   def journal(query: String): QueryJournal = QueryJournal(io, root, query)
 
   /**

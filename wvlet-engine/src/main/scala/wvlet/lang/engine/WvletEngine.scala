@@ -513,34 +513,43 @@ class WvletEngine(
     */
   def executeHead(r: Relation, keep: Int, countUpTo: Option[Long])(using
       ctx: Context
+  ): EngineResult = runQuery(r)(headOf(keep, countUpTo))
+
+  /** The rows of `plan`, a plan made without a query text, as [[executeHead]] returns them */
+  def executeHeadOf(plan: => Operator, keep: Int, countUpTo: Option[Long])(using
+      ctx: Context
+  ): EngineResult = runPlan(plan, null)(headOf(keep, countUpTo))
+
+  private def headOf(keep: Int, countUpTo: Option[Long])(op: Operator, memory: MemoryContext)(using
+      ctx: Context
   ): EngineResult =
-    runQuery(r) { (op, memory) =>
-      lazy val planText = op.explain()
-      debug(s"[physical plan]\n${planText}")
-      ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
-      val cap   = countUpTo.map(math.max(_, keep.toLong)).getOrElse(Long.MaxValue)
-      val head  = Seq.newBuilder[Batch]
-      var kept  = 0
-      var count = 0L
-      var b     = op.next()
-      while b != null do
-        memory.checkKilled()
-        QueryToken.check()
-        if kept < keep then
-          val n = math.min(keep - kept, b.size)
-          // A copy of these rows only, so that the batch's arrays can be collected
-          val c = b.gather(Array.tabulate(n)(identity), n)
-          memory.reserve(c)
-          head += c
-          kept += n
-        count += b.size
-        b =
-          if count > cap then
-            null
-          else
-            op.next()
-      EngineResult(op.schema, head.result(), Some(math.min(count, cap)), hasMoreRows = count > cap)
-    }
+    lazy val planText = op.explain()
+    debug(s"[physical plan]\n${planText}")
+    ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
+    val cap   = countUpTo.map(math.max(_, keep.toLong)).getOrElse(Long.MaxValue)
+    val head  = Seq.newBuilder[Batch]
+    var kept  = 0
+    var count = 0L
+    var b     = op.next()
+    while b != null do
+      memory.checkKilled()
+      QueryToken.check()
+      if kept < keep then
+        val n = math.min(keep - kept, b.size)
+        // A copy of these rows only, so that the batch's arrays can be collected
+        val c = b.gather(Array.tabulate(n)(identity), n)
+        memory.reserve(c)
+        head += c
+        kept += n
+      count += b.size
+      b =
+        if count > cap then
+          null
+        else
+          op.next()
+    EngineResult(op.schema, head.result(), Some(math.min(count, cap)), hasMoreRows = count > cap)
+
+  end headOf
 
   /**
     * Run a query relation for a reader that reads its rows after the query ends (the embedded
@@ -581,15 +590,22 @@ class WvletEngine(
     * query ends when `consume` returns. Used by readers that encode results while the query runs
     * (the server's native protocol)
     */
-  def executeInto(
-      r: Relation
-  )(consume: (Schema, () => Batch | Null) => Unit)(using ctx: Context): Unit =
-    runQuery(r) { (op, memory) =>
-      lazy val planText = op.explain()
-      debug(s"[physical plan]\n${planText}")
-      ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
-      consume(op.schema, () => op.next())
-    }
+  def executeInto(r: Relation)(consume: (Schema, () => Batch | Null) => Unit)(using
+      ctx: Context
+  ): Unit = runQuery(r)(into(consume))
+
+  /** Hand the rows of `plan`, a plan made without a query text, to `consume` as [[executeInto]] */
+  def executeIntoOf(plan: => Operator)(consume: (Schema, () => Batch | Null) => Unit)(using
+      ctx: Context
+  ): Unit = runPlan(plan, null)(into(consume))
+
+  private def into(
+      consume: (Schema, () => Batch | Null) => Unit
+  )(op: Operator, memory: MemoryContext)(using ctx: Context): Unit =
+    lazy val planText = op.explain()
+    debug(s"[physical plan]\n${planText}")
+    ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
+    consume(op.schema, () => op.next())
 
   /**
     * Plan and start a query relation for a reader that pulls its batches one at a time (the
@@ -643,7 +659,11 @@ class WvletEngine(
     runQuery(r, null)(run)
 
   // Runs a query as above, counting what its operators do in `profile` (null: not counted)
-  private def runQuery[A](r: Relation, profile: QueryProfile)(
+  private def runQuery[A](r: Relation, profile: QueryProfile)(run: (Operator, MemoryContext) => A)(
+      using ctx: Context
+  ): A = runPlan(queryPlan(expanded(r)), profile)(run)
+
+  private def runPlan[A](plan: => Operator, profile: QueryProfile)(
       run: (Operator, MemoryContext) => A
   )(using ctx: Context): A = asQuery {
     QueryToken.asQuery { token =>
@@ -659,7 +679,7 @@ class WvletEngine(
           MemoryContext.withCurrent(memory) {
             val op =
               try
-                queryPlan(expanded(r))
+                plan
               catch
                 case e: Throwable =>
                   token.abandon()

@@ -150,11 +150,13 @@ def treeJson (t : Tree) : String :=
 
 /-- The writes tried on a record of attempt 0: by that attempt and by a stale one. -/
 def writes : List Write :=
-  [0, 1].flatMap fun a => .start a :: .requeue a :: (JobState.all.filter (·.isFinished)).map (.finish a)
+  [0, 1].flatMap fun a => .start a :: .requeue a :: .resume a ::
+    (JobState.all.filter (·.isFinished)).map (.finish a)
 
 def writeJson : Write → List (String × String)
   | .start a => [("write", jstr "start"), ("attempt", toString a)]
   | .requeue a => [("write", jstr "requeue"), ("attempt", toString a)]
+  | .resume a => [("write", jstr "resume"), ("attempt", toString a)]
   | .finish a st => [("write", jstr "finish"), ("attempt", toString a), ("to", jstr st.name)]
 
 /-- Every pair of writes on a queued job, then a restart: which applied, and the state after. -/

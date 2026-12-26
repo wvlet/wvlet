@@ -41,6 +41,19 @@ trait QueryProgressMonitor extends AutoCloseable:
     */
   def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = {}
 
+  /**
+    * The query that starts next is the last thing its script does, and the script's result is its
+    * first `rowLimit` rows, or all of them when None
+    */
+  def lastQueryStarted(rowLimit: Option[Int]): Unit = {}
+
+  /**
+    * The whole of the query reported last runs on a cluster as the durable query `id`, which goes
+    * on after a restart of this process if it is resumed there. Called before its tasks start, and
+    * again when the query has to start over under another id
+    */
+  def durableQueryStarted(id: String): Unit = {}
+
   def close(): Unit = {}
 
 end QueryProgressMonitor

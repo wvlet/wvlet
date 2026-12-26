@@ -540,6 +540,28 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       case _ =>
         None
 
+  // The query of `e` when it is the last thing `e` does and no earlier query returns rows
+  private def closingQuery(e: ExecutionPlan): Option[ExecuteQuery] =
+    def returnsNothing(e: ExecutionPlan): Boolean =
+      e match
+        case ExecuteTasks(tasks) =>
+          tasks.forall(returnsNothing)
+        case ExecuteNothing | _: ExecuteValDef | _: ExecuteCommand | _: ExecuteDDL =>
+          true
+        case _ =>
+          false
+    e match
+      case q: ExecuteQuery =>
+        Some(q)
+      case ExecuteTasks(tasks) =>
+        tasks.filterNot(_ == ExecuteNothing) match
+          case before :+ last if before.forall(returnsNothing) =>
+            closingQuery(last)
+          case _ =>
+            None
+      case _ =>
+        None
+
   /** The rows of a query result that are displayed and returned */
   protected def displayRowLimit: Int
 
@@ -662,6 +684,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     var failedTests = 0
     val tested      = testedQueries(executionPlan)
     val failing     = expectedToFail(executionPlan)
+    val closing     = closingQuery(executionPlan)
 
     // TODO: Use an external reporting object to collect the results
     def report(r: QueryResult): QueryResult =
@@ -699,7 +722,11 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     def processQuery(q: ExecuteQuery)(using Context): QueryResult =
       withOpenedTables(q.plan)(runQuery(q, _))
 
-    def runQuery(q: ExecuteQuery, plan: LogicalPlan)(using Context): QueryResult =
+    def runQuery(q: ExecuteQuery, plan: LogicalPlan)(using ctx: Context): QueryResult =
+      if closing.exists(_ eq q) then
+        ctx
+          .queryProgressMonitor
+          .lastQueryStarted(Option.when(!finalQuery.exists(_ eq q))(displayRowLimit))
       if finalQuery.exists(_ eq q) then
         report(executeFinalQuery(plan))
       else if tested.exists(_ eq q) then

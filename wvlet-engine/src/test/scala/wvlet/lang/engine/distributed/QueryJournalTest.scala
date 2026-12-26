@@ -46,8 +46,8 @@ class QueryJournalTest extends UniTest:
   test("should number attempts of later epochs above every attempt of earlier ones") {
     val store = MemoryObjectStore()
     val j     = QueryJournal(store, root, "q1")
-    j.claimEpoch() shouldBe 0
-    j.claimEpoch() shouldBe 1
+    j.claimEpoch() shouldBe Some(0)
+    j.claimEpoch() shouldBe Some(1)
     j.epochs shouldBe 2
     j.attempt(0, 5) shouldBe 5
     (j.attempt(1, 0) > j.attempt(0, QueryJournal.AttemptsPerEpoch - 1)) shouldBe true
@@ -80,8 +80,48 @@ class QueryJournalTest extends UniTest:
     j.record("plan", bytes("p"))
     put(store, ProducerTask("q1", 0, 0), 1)
     put(store, ProducerTask("q10", 0, 0), 1)
-    j.purge() shouldBe 3
-    store.keys.size shouldBe 1
+    j.purge() shouldBe 2
+    // The epochs, so that no coordinator starts on it again
+    j.objects().size shouldBe 1
+    store.keys.size shouldBe 2
+  }
+
+  test("should let only the last coordinator end a query, and none start on it afterwards") {
+    val store = MemoryObjectStore()
+    val j1    = QueryJournal(store, root, "q1")
+    val j2    = QueryJournal(store, root, "q1")
+    j1.claimEpoch() shouldBe Some(0)
+    j1.isReplaced(0) shouldBe false
+    j2.claimEpoch() shouldBe Some(1)
+    j1.isReplaced(0) shouldBe true
+    j1.claimEnd(0) shouldBe false
+    j2.isEnded shouldBe false
+    j2.claimEnd(1) shouldBe true
+    j2.claimEnd(1) shouldBe false
+    j1.isEnded shouldBe true
+    j1.claimEpoch() shouldBe None
+    j2.purge()
+    j1.claimEpoch() shouldBe None
+  }
+
+  test("should end a query whose claim landed without an answer") {
+    val store =
+      new MemoryObjectStore():
+        override def putIfAbsent(
+            uri: ObjectUri,
+            data: Array[Byte],
+            contentType: String
+        ): Option[String] =
+          val v = super.putIfAbsent(uri, data, contentType)
+          if data.isEmpty then
+            v
+          else
+            None
+    val j1 = QueryJournal(store, root, "q1")
+    val j2 = QueryJournal(store, root, "q1")
+    j1.claimEpoch() shouldBe Some(0)
+    j1.claimEnd(0) shouldBe true
+    j2.claimEnd(0) shouldBe false
   }
 
   test("should reject ids that aren't one path segment") {

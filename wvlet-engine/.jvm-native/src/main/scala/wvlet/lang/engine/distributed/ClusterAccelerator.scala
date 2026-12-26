@@ -79,6 +79,11 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
         val progress = c.progress
         monitor.clusterQueryPlanned(() => progress.current)
       }
+      op match
+        // Its rows are the query's
+        case c: ClusterOp =>
+          c.progress.onDurableStart(monitor.durableQueryStarted)
+        case _ =>
       op
     finally
       if outer == null then
@@ -173,29 +178,12 @@ end ClusterAccelerator
   * row once
   */
 class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Schema)
-    extends WritingOperator:
-  private var rows: Iterator[Batch] = null
-  private var result: SpooledResult = null
-
-  /** The stages of this query while and after it runs */
-  val progress: ClusterProgress = ClusterProgress()
+    extends ClusterRowsOp
+    with WritingOperator:
 
   override def name: String = s"Distributed[${plan.stages.stages.size} stages]"
 
-  override protected def extraInputs(indent: Int): Seq[String] = Seq(
-    plan.explain.linesIterator.map(l => s"${"  " * indent}${l}").mkString("\n")
-  )
-
-  protected def nextBatch(): Batch =
-    if rows == null then
-      result = execute()
-      rows = result.batches
-    if rows.hasNext then
-      rows.next()
-    else
-      null
-
-  private def execute(): SpooledResult = cancellable(cluster.run(plan, _))
+  protected def execute(cancel: ClusterCancel): SpooledResult = cluster.run(plan, cancel)
 
   override def writePlacement: Option[String] =
     Option.when(plan.durability.contains(ExchangeDurability.Durable))(
@@ -206,8 +194,47 @@ class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Sc
     cluster.write(plan, ClusterWrite(sink, commit), _)
   )
 
+end ClusterOp
+
+/** The rows of the durable query `query`, which a coordinator that stopped left unfinished */
+class ResumedOp(coordinator: ClusterCoordinator, query: String) extends ClusterRowsOp:
+  val plan: ClusterPlan = coordinator.journaledPlan(query)
+  val schema: Schema    = plan.stages.root.plan.schema
+
+  override def name: String = s"Resumed[${plan.stages.stages.size} stages]"
+
+  protected def execute(cancel: ClusterCancel): SpooledResult = coordinator.resume(
+    query,
+    plan,
+    cancel
+  )
+
+/** The result of a distributed query, read whole before the first batch is returned */
+trait ClusterRowsOp extends Operator:
+  def plan: ClusterPlan
+  protected def execute(cancel: ClusterCancel): SpooledResult
+
+  private var rows: Iterator[Batch] = null
+  private var result: SpooledResult = null
+
+  /** The stages of this query while and after it runs */
+  val progress: ClusterProgress = ClusterProgress()
+
+  override protected def extraInputs(indent: Int): Seq[String] = Seq(
+    plan.explain.linesIterator.map(l => s"${"  " * indent}${l}").mkString("\n")
+  )
+
+  protected def nextBatch(): Batch =
+    if rows == null then
+      result = cancellable(execute)
+      rows = result.batches
+    if rows.hasNext then
+      rows.next()
+    else
+      null
+
   // Cancelling the enclosing query stops the cluster's tasks
-  private def cancellable[A](f: ClusterCancel => A): A =
+  protected def cancellable[A](f: ClusterCancel => A): A =
     val cancel = ClusterCancel(progress)
     val hook   = Option(QueryToken.current).map(_.onCancel(() => cancel.cancel()))
     try f(cancel)
@@ -218,4 +245,4 @@ class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Sc
     if result != null then
       result.close()
 
-end ClusterOp
+end ClusterRowsOp

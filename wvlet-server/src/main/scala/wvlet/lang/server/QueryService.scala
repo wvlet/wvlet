@@ -37,6 +37,7 @@ import wvlet.lang.runner.TableRows
 import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.server.job.CpuMonitor
 import wvlet.lang.server.job.JobAdmission
+import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.server.job.JobEngine
 import wvlet.lang.server.job.JobResource
 import wvlet.lang.server.job.JobOrigin
@@ -99,7 +100,9 @@ class QueryService(
     audit: Option[AccessAuditLog] = None,
     val queueConfig: QueueConfig = QueueConfig.default,
     // What the workers of the server's cluster lack, each with the reason to show for it
-    clusterShortage: () => Map[JobResource, String] = () => Map.empty
+    clusterShortage: () => Map[JobResource, String] = () => Map.empty,
+    // With a location for the exchanges of the cluster: keeps queries that outlive the server
+    durable: Option[DurableQueries] = None
 ) extends LogSupport
     with AutoCloseable:
 
@@ -127,8 +130,14 @@ class QueryService(
       createdAt: Instant,
       recorder: QueryRecorder,
       // The result of a query submitted over the native protocol
-      native: Option[NativeResult]
+      native: Option[NativeResult],
+      // What an earlier run of the server left of it
+      left: Option[LeftQuery] = None
   ):
+    // Whether it goes on after a restart of the server
+    @volatile
+    var isKept: Boolean = left.exists(_.refusal.isEmpty)
+
     // For the list's case-insensitive text filter, computed once per query
     lazy val lowerQuery: String = shownQuery.toLowerCase(Locale.ROOT)
 
@@ -269,8 +278,14 @@ class QueryService(
   // Results of an earlier run of the server have no query to serve them for
   FileSystem.deleteRecursively(resultFolder)
 
+  @volatile
+  private var closing = false
+
   override def close(): Unit =
+    closing = true
     admission.close()
+    // Before the workers are interrupted, which cancels their queries
+    durable.foreach(_.stopping())
     killerTimer.foreach(_.shutdownNow())
     resourceTimer.foreach(_.shutdownNow())
     idleSweeper.shutdownNow()
@@ -379,7 +394,10 @@ class QueryService(
             queue,
             Option.when(engine == JobEngine.Cluster)(QueryPlacement.Cluster.label),
             now,
-            QueryRecorder(placement.map(p => s"the target of queue '${queue}' is ${p.label}")),
+            QueryRecorder(
+              placement.map(p => s"the target of queue '${queue}' is ${p.label}"),
+              keepDurable(queryId, _, _)
+            ),
             Option.when(native)(
               NativeResult(
                 NativeResult.newSlug(),
@@ -416,6 +434,120 @@ class QueryService(
         (QueryResponse(queryId = s.queryId, requestId = request.requestId), s.native)
 
   end admit
+
+  // On the thread of the query, before its tasks start
+  private def keepDurable(queryId: String, clusterQuery: String, rowLimit: Option[Int]): Unit =
+    for
+      d       <- durable
+      s       <- Option(submittedMap.get(queryId))
+      allowed <- s.left.map(_.query.allowed).orElse(d.allowedSoFar)
+    do
+      val info = queryMap.get(queryId)
+      val p    = s.principal
+      s.isKept = d.keep(
+        DurableQuery(
+          DurableQuery.Build,
+          queryId,
+          s.request,
+          p.user,
+          p.groups.toSeq.sorted,
+          p.org,
+          adminPrincipal = p.isAdmin,
+          admin = access.isAdmin(p),
+          allowed,
+          rowLimit,
+          s.native.map(_.slug),
+          s.queue.toString,
+          s.target,
+          s.createdAt,
+          info.startedAt.getOrElse(Instant.now())
+        ),
+        clusterQuery
+      )
+
+  /** The queries among `jobs`, which a stopped server left, that were kept, oldest first */
+  def leftOf(jobs: Seq[JobInfo]): Seq[LeftQuery] =
+    for
+      d   <- durable.toSeq
+      job <- jobs.sortBy(_.createdAt)
+      q   <- d.left(job)
+    yield q
+
+  /**
+    * Go on with a query that ran when the server stopped, under its id and for its user. It ends
+    * with an error if it can't
+    */
+  def resume(left: LeftQuery): Unit =
+    val q      = left.query
+    val id     = q.queryId
+    val native = q
+      .slug
+      .map(NativeResult(_, resultFolder / id, config.resultMemoryPerQuery, memoryPool))
+    val running = QueryInfo(
+      queryId = id,
+      pageToken = "1",
+      status = QueryStatus.RUNNING,
+      statusCode = StatusCode.OK,
+      createdAt = q.createdAt,
+      startedAt = Some(q.startedAt)
+    )
+    val engine =
+      if q.target.contains(QueryPlacement.Cluster.label) then
+        JobEngine.Cluster
+      else
+        JobEngine.Local
+    val (s, refusal) = lock.synchronized {
+      val s = Submitted(
+        id,
+        nextSeq,
+        q.request,
+        q.principal,
+        QueuePath.parse(q.queue),
+        q.target,
+        q.createdAt,
+        QueryRecorder(durable = keepDurable(id, _, _)),
+        native,
+        Some(left)
+      )
+      nextSeq += 1
+      submittedMap.put(id, s)
+      queryMap.put(id, running)
+      val requestKey = (s.principal, q.request.requestId)
+      requestIndex += requestKey -> id
+      requestOf += id            -> requestKey
+      val full =
+        if left.refusal.isDefined then
+          None
+        else
+          admission.submit(id, s.queue, sessionKeyOf(q.request, s.principal), engine = engine)(() =>
+            start(id)
+          )
+      (s, left.refusal.orElse(full.map(f => s"queue '${f.queue}' is full")))
+    }
+    emit(event(QueryEventType.RESUMED, s, running))
+    refusal match
+      case Some(why) =>
+        warn(s"Query ${id} can't go on after the restart: ${why}")
+        durable.foreach(_.discard(left))
+        failQuery(id, Seq(DurableQueries.notResumed(why)))
+        completed(s, Instant.now())
+      case None =>
+        info(s"Query ${id} goes on after the restart")
+        lock.synchronized {
+          waiting += id
+          admission.ready(id)
+        }
+
+  end resume
+
+  // The last step of a query. One that goes on after a restart of the server hasn't ended when it
+  // fails because the server stops
+  private def completed(s: Submitted, now: Instant): Unit =
+    if !(closing && s.isKept && queryMap.get(s.queryId).status == QueryStatus.FAILED) then
+      emit(event(QueryEventType.COMPLETED, s, queryMap.get(s.queryId)))
+      if s.isKept || s.left.isDefined then
+        durable.foreach(_.forget(s.queryId))
+    lock.synchronized(markFinished(s.queryId, now))
 
   /**
     * The native-protocol result of a query `viewer` may see, when `slug` is its slug. Anything else
@@ -508,8 +640,8 @@ class QueryService(
     dropped match
       case Some(s) =>
         // Never dispatched, so no worker reports its completion
-        emit(event(QueryEventType.COMPLETED, s, canceled))
-        lock.synchronized(markFinished(queryId, now))
+        s.left.foreach(left => durable.foreach(_.discard(left)))
+        completed(s, now)
       case None =>
         // Interrupt the worker only once it runs the query: a dispatched query not yet picked up
         // sees CANCELED when it starts, and its worker still releases the slot
@@ -757,7 +889,11 @@ class QueryService(
   private def runAndRelease(s: Submitted): Unit =
     lock.synchronized(running(s.queryId) = Some(Thread.currentThread()))
     try
-      runQuery(s)
+      s.left match
+        case Some(left) =>
+          runLeft(s, left)
+        case None =>
+          runQuery(s)
     catch
       case NonFatal(e) =>
         val msg = s"Query ${s.queryId} failed unexpectedly: ${UrlRedaction.redact(e.getMessage)}"
@@ -768,15 +904,14 @@ class QueryService(
         failQuery(s.queryId, Seq(e))
     finally
       val now = Instant.now()
-      emit(event(QueryEventType.COMPLETED, s, queryMap.get(s.queryId)))
+      // An interrupt from a cancel that landed after the statement returned must not leak
       lock.synchronized {
         running -= s.queryId
-        // An interrupt from a cancel that landed after the statement returned must not leak
         Thread.interrupted()
-        // Dropping an old result may fail; the slot must be freed all the same
-        try markFinished(s.queryId, now)
-        finally admission.finish(s.queryId)
       }
+      // Dropping an old result may fail; the slot must be freed all the same
+      try completed(s, now)
+      finally admission.finish(s.queryId)
 
   /** The caller holds `lock` */
   private def markFinished(queryId: String, now: Instant): Unit =
@@ -806,6 +941,15 @@ class QueryService(
     queryMap.remove(queryId)
     submittedMap.remove(queryId)
     requestOf.remove(queryId).foreach(requestIndex.remove)
+
+  // The rest of a query that an earlier run of the server left
+  private def runLeft(s: Submitted, left: LeftQuery): Unit =
+    if queryMap.get(s.queryId).status != QueryStatus.RUNNING then
+      durable.foreach(_.discard(left))
+    else
+      durable.foreach { d =>
+        finishQuery(s, d.run(left, s.native.map(_.sink(config.resultBatchBytes)), s.recorder))
+      }
 
   private def runQuery(s: Submitted): Unit =
     val queryId = s.queryId
@@ -847,6 +991,12 @@ class QueryService(
             run()
       }
     }
+    finishQuery(s, queryResult)
+
+  end runQuery
+
+  private def finishQuery(s: Submitted, queryResult: QueryResult): Unit =
+    val queryId = s.queryId
     s.native match
       case Some(n) if queryResult.isSuccess =>
         finishNative(queryId, n, queryResult)
@@ -854,8 +1004,6 @@ class QueryService(
         finishRows(queryId, queryResult)
       case _ =>
         failQuery(queryId, queryResult.getAllErrors)
-
-  end runQuery
 
   private def finishRows(queryId: String, queryResult: QueryResult): Unit =
     val preview = queryResult.toPrettyBox()

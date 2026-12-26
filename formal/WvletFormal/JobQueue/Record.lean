@@ -4,7 +4,8 @@ Licensed under the Apache License, Version 2.0.
 Model of a job's record in the job store (`JobStore.write` and `JobStore.recover`): state changes are
 fenced by the job's attempt, and a restart ends what the previous process left, except for the flow
 runs and machine tasks that hadn't started: they wait again, under a new attempt. A machine task that
-runs goes on, since it runs outside the server.
+runs goes on, since it runs outside the server, and so does a query that the cluster's exchange store
+keeps, under a new attempt.
 -/
 
 namespace Wvlet.JobQueue
@@ -37,11 +38,12 @@ structure Record where
   attempt : Nat
   deriving DecidableEq, Repr
 
-/-- `JobWrite.Start`, `JobWrite.Finish`, and `JobWrite.Requeue`, each naming the attempt it is about. -/
+/-- `JobWrite.Start`, `Finish`, `Requeue`, and `Resume`, each naming the attempt it is about. -/
 inductive Write where
   | start (attempt : Nat)
   | finish (attempt : Nat) (state : JobState)
   | requeue (attempt : Nat)
+  | resume (attempt : Nat)
   deriving Repr
 
 /-- Whether the write applies, and the row after it. -/
@@ -54,6 +56,11 @@ def Write.apply : Write → Record → Bool × Record
     else (false, r)
   | .requeue a, r =>
     if r.attempt = a ∧ r.state = .queued then (true, { r with attempt := a + 1 }) else (false, r)
+  -- Of a queued one, the start didn't reach the store
+  | .resume a, r =>
+    if r.attempt = a ∧ r.state.isFinished = false then
+      (true, { state := .running, attempt := a + 1 })
+    else (false, r)
 
 /-- A server restart: a query of the previous process ends as failed. -/
 def restart (r : Record) : Record :=
@@ -66,16 +73,31 @@ theorem finished_final (w : Write) (r : Record) (h : r.state.isFinished = true) 
   | start a => cases hs : r.state <;> simp_all [Write.apply, JobState.isFinished]
   | finish a st => simp [Write.apply, h]
   | requeue a => cases hs : r.state <;> simp_all [Write.apply, JobState.isFinished]
+  | resume a => simp [Write.apply, h]
 
 /-- A report of another attempt changes nothing. -/
 theorem stale_rejected (a : Nat) (r : Record) (h : r.attempt ≠ a) (st : JobState) :
     (Write.start a).apply r = (false, r) ∧ (Write.finish a st).apply r = (false, r) ∧
-      (Write.requeue a).apply r = (false, r) := by
+      (Write.requeue a).apply r = (false, r) ∧ (Write.resume a).apply r = (false, r) := by
   simp [Write.apply, h]
 
 /-- A runner that lost its job before starting it can't start it any more. -/
 theorem requeue_fences (r r' : Record) (h : (Write.requeue r.attempt).apply r = (true, r')) :
     (Write.start r.attempt).apply r' = (false, r') := by
+  simp only [Write.apply] at h
+  split at h
+  next => injection h with _ h; subst h; simp [Write.apply]
+  next => simp at h
+
+/--
+A query that goes on after a restart runs, and no report of the process that ran it before, late or
+repeated, starts, ends, or resumes it.
+-/
+theorem resume_fences (r r' : Record) (st : JobState)
+    (h : (Write.resume r.attempt).apply r = (true, r')) :
+    r'.state = .running ∧ (Write.start r.attempt).apply r' = (false, r') ∧
+      (Write.finish r.attempt st).apply r' = (false, r') ∧
+      (Write.resume r.attempt).apply r' = (false, r') := by
   simp only [Write.apply] at h
   split at h
   next => injection h with _ h; subst h; simp [Write.apply]
@@ -88,7 +110,7 @@ def starts : List Write → Record → Nat
     let n := starts ws (w.apply r).2
     match w with
     | .start _ => if (w.apply r).1 then n + 1 else n
-    | .finish _ _ | .requeue _ => n
+    | .finish _ _ | .requeue _ | .resume _ => n
 
 theorem starts_not_queued (ws : List Write) : ∀ r : Record, r.state ≠ .queued → starts ws r = 0 := by
   induction ws with
@@ -103,6 +125,11 @@ theorem starts_not_queued (ws : List Write) : ∀ r : Record, r.state ≠ .queue
       next hc => apply ih; intro hq; simp only at hq; rw [hq] at hc; simp [JobState.isFinished] at hc
       next => exact ih r h
     | requeue a => simp [starts, Write.apply, h, ih r h]
+    | resume a =>
+      simp only [starts, Write.apply]
+      split
+      next => apply ih; simp
+      next => exact ih r h
 
 /-- Whatever reports arrive, repeated or late, a job starts at most once. -/
 theorem starts_le_one (ws : List Write) : ∀ r : Record, starts ws r ≤ 1 := by
@@ -118,6 +145,7 @@ theorem starts_le_one (ws : List Write) : ∀ r : Record, starts ws r ≤ 1 := b
       next => simpa using ih r
     | finish a st => simpa [starts] using ih _
     | requeue a => simpa [starts] using ih _
+    | resume a => simpa [starts] using ih _
 
 /-- After a restart no report of the previous process starts or changes the job. -/
 theorem restart_final (r : Record) (w : Write) : w.apply (restart r) = (false, restart r) := by

@@ -36,9 +36,9 @@ import scala.util.Using
   * from formal/WvletFormal/Exchange/Recovery.lean) against a [[QueryJournal]] on an object store:
   * epochs, the recorded decision, attempt numbers, commits with `putIfAbsent` markers, attempt
   * output as `ObjectStoreSpool` pages with their index, sweeps, and the final read of committed
-  * outputs. The test plays the coordinator's memory (epoch, attempt counter, planned decision) and
-  * the workers; everything that survives a crash comes from the store, and must equal the model's
-  * state after every event.
+  * outputs. The test plays the coordinators' memory (attempt counter, planned decision) and the
+  * workers; everything that survives a crash comes from the store, and must equal the model's state
+  * after every event.
   */
 class RecoveryConformanceTest extends UniTest:
 
@@ -120,16 +120,17 @@ class RecoveryConformanceTest extends UniTest:
       out: Option[List[Int]]
   )
 
+  private case class Coord(up: Boolean, counter: Int, known: Option[Int])
+
   private case class State(
-      epochs: Int,
+      coords: List[Coord],
+      ended: Boolean,
+      // A purge leaves nothing but the epochs
+      purged: Boolean,
       decision: Option[Int],
       markers: Map[Int, (Int, Int)],
-      up: Boolean,
-      epoch: Int,
-      counter: Int,
-      known: Option[Int],
       runs: List[Run],
-      result: Option[List[Int]]
+      results: List[List[Int]]
   )
 
   /** One durable query: a journal on an object store, a coordinator that crashes, and workers */
@@ -137,11 +138,9 @@ class RecoveryConformanceTest extends UniTest:
     private val store   = MemoryObjectStore()
     private val journal = QueryJournal(store, root, query)
 
-    // The coordinator's memory, lost in a crash
-    private var up      = false
-    private var epoch   = 0
-    private var counter = 0
-    private var known   = Option.empty[Int]
+    // The memory of each coordinator, lost in a crash. The index is the epoch it claimed
+    private val coords = ArrayBuffer.empty[Coord]
+    private var purged = false
 
     // Workers' attempts: (task, epoch, n), decision, alive, wrote
     private case class Attempt(task: Int, id: (Int, Int), decision: Int):
@@ -153,7 +152,7 @@ class RecoveryConformanceTest extends UniTest:
       def output: Option[List[Int]] = read(producer, number)
 
     private val attempts = ArrayBuffer.empty[Attempt]
-    private var result   = Option.empty[List[Int]]
+    private val results  = ArrayBuffer.empty[List[Int]]
 
     private def reads(d: Int, t: Int): List[Int] =
       if d == 0 then
@@ -196,38 +195,39 @@ class RecoveryConformanceTest extends UniTest:
 
     def apply(event: Map[String, JSONValue]): Boolean =
       def at(key: String): Int = num(event(key))
+      // Whether the event's coordinator runs and `f` accepts it
+      def running(f: PartialFunction[(Int, Coord), Boolean]): Boolean =
+        val k = at("coord")
+        coords.lift(k).filter(_.up).map(k -> _).exists(f.applyOrElse(_, _ => false))
       str(event("event")) match
         case "boot" =>
-          if up then
-            false
-          else
-            epoch = journal.claimEpoch()
-            up = true
-            counter = 0
-            known = recordedDecision
-            true
+          journal.claimEpoch() match
+            case Some(epoch) =>
+              epoch shouldBe coords.size
+              coords += Coord(true, 0, recordedDecision)
+              true
+            case None =>
+              false
         case "crash" =>
-          if up then
-            up = false
-            known = None
+          running { (k, c) =>
+            coords(k) = c.copy(up = false, known = None)
             true
-          else
-            false
+          }
         case "decide" =>
-          if up && known.isEmpty then
-            known = Some(decisionOf(journal.record("decision/0", decisionRecord(at("decision")))))
-            true
-          else
-            false
+          running {
+            case (k, c) if c.known.isEmpty =>
+              val d = decisionOf(journal.record("decision/0", decisionRecord(at("decision"))))
+              coords(k) = c.copy(known = Some(d))
+              true
+          }
         case "start" =>
           val t = at("task")
-          (up, known) match
-            case (true, Some(d)) if t < tasks && marker(t).isEmpty =>
-              attempts += Attempt(t, (epoch, counter), d)
-              counter += 1
+          running {
+            case (k, c @ Coord(_, n, Some(d))) if t < tasks && marker(t).isEmpty =>
+              attempts += Attempt(t, (k, n), d)
+              coords(k) = c.copy(counter = n + 1)
               true
-            case _ =>
-              false
+          }
         case "write" =>
           attempts.lift(at("run")) match
             case Some(a) if a.alive && !a.wrote =>
@@ -264,21 +264,30 @@ class RecoveryConformanceTest extends UniTest:
             case None =>
               false
         case "sweep" =>
-          if up then
+          running { (_, _) =>
             journal.sweep()
             true
-          else
-            false
+          }
         case "finish" =>
-          if up && result.isEmpty && (0 until tasks).forall(marker(_).isDefined) then
-            result = Some(
-              (0 until tasks)
+          running {
+            case (k, _) if (0 until tasks).forall(marker(_).isDefined) =>
+              // As a coordinator does: read the rows, and deliver them only if it ended the query
+              val rows = (0 until tasks)
                 .toList
                 .flatMap(t => read(ProducerTask(query, stage, t), marker(t).get).getOrElse(Nil))
-            )
-            true
-          else
-            false
+              val ended = journal.claimEnd(k)
+              if ended then
+                results += rows
+              ended
+          }
+        case "abandon" =>
+          running((k, _) => journal.claimEnd(k))
+        case "purge" =>
+          val purges = journal.isEnded && !purged
+          if purges then
+            journal.purge()
+            purged = true
+          purges
         case other =>
           fail(s"Unknown event ${other}")
       end match
@@ -288,15 +297,13 @@ class RecoveryConformanceTest extends UniTest:
     def state: State =
       val byNumber = attempts.map(a => a.number -> a.id).toMap
       State(
-        journal.epochs,
+        coords.toList,
+        journal.isEnded,
+        purged,
         recordedDecision,
         (0 until tasks).flatMap(t => marker(t).map(a => t -> byNumber(a))).toMap,
-        up,
-        epoch,
-        counter,
-        known,
         attempts.toList.map(a => Run(a.task, a.id, a.decision, a.alive, a.wrote, a.output)),
-        result
+        results.toList
       )
 
   end Cluster
@@ -316,19 +323,19 @@ class RecoveryConformanceTest extends UniTest:
         )
       }
     State(
-      num(s("epochs")),
+      arr(s("coords"))
+        .map(obj)
+        .map(c => Coord(bool(c("up")), num(c("counter")), optNum(c("known")))),
+      bool(s("ended")),
+      bool(s("purged")),
       optNum(s("decision")),
       arr(s("markers")).map(nums).map(m => m(0) -> (m(1), m(2))).toMap,
-      bool(s("up")),
-      num(s("epoch")),
-      num(s("counter")),
-      optNum(s("known")),
       runs,
-      optNums(s("result"))
+      arr(s("results")).map(nums)
     )
 
   test("should replay every recovery trace of the model on the journal") {
-    recoveries.size shouldBe 64
+    recoveries.size shouldBe 66
     var finished = 0
     recoveries.foreach { trace =>
       val name    = str(trace("name"))
@@ -346,7 +353,7 @@ class RecoveryConformanceTest extends UniTest:
           if got != want then
             fail(s"${name} step ${i} ${event}:\n  model ${want}\n  code  ${got}")
         }
-      if cluster.state.result.isDefined then
+      if cluster.state.results.nonEmpty then
         finished += 1
     }
     // Walks that reach the final read, beyond the scripted ones

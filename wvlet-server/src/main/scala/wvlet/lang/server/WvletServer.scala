@@ -913,7 +913,11 @@ object WvletServer extends LogSupport:
     // Durable server state: a restart marks the queries it interrupted as failed
     .bindProvider[WvletServerConfig, JobStore] { (conf: WvletServerConfig) =>
       val store = JobStore.open(conf.jobStoreConfig)
-      store.recover(java.time.Instant.now())
+      // The cluster may go on with queries, once it runs ([[recoverQueries]])
+      store.recover(
+        java.time.Instant.now(),
+        keep = conf.clusterExchange.isDefined && DurableQueries.isQuery(_)
+      )
       store.start()
       store
     }
@@ -963,7 +967,8 @@ object WvletServer extends LogSupport:
           IOPath.of(resolvedConf.workEnv.targetFolder, "results"),
           Some(audit),
           cluster.checked(resolvedConf.loadQueueConfig()),
-          () => cluster.shortage
+          () => cluster.shortage,
+          Option.when(cluster.hasExchange)(ClusterDurableQueries(cluster, access, Some(audit)))
         )
     }
 
@@ -1030,8 +1035,15 @@ object WvletServer extends LogSupport:
     .bindProvider(MonitorApiImpl.of)
     .onShutdown(_.close())
 
+  // Go on with the durable queries that the last run of the server left, and end the others
+  private def recoverQueries(jobs: JobStore, queries: QueryService): Unit =
+    val left = queries.leftOf(jobs.active().filter(DurableQueries.isQuery))
+    jobs.recover(java.time.Instant.now(), keep = j => left.exists(_.query.queryId == j.jobId))
+    left.foreach(queries.resume)
+
   // Before schedules and requests bring new jobs, the ones that waited take their places
   private def recoverJobs(session: Session): Unit =
+    recoverQueries(session.build[JobStore], session.build[QueryService])
     session.build[MachineTasks].start()
     session.build[QueueLimitStore].load()
     val projectRuns    = session.build[ProjectFlowRuns]

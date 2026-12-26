@@ -605,7 +605,7 @@ wvlet server [options]
 | `--cluster-host <address>` | Address the cluster port listens on, e.g. `0.0.0.0` for workers on other hosts (default: `127.0.0.1`) |
 | `--cluster-mode <mode>` | Where wvlet-engine queries run: `auto` (large ones on the cluster), `local`, or `cluster` (default: `auto`) |
 | `--cluster-max-query-memory <size>` | Memory one query may hold on all workers together, e.g. `64GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit) |
-| `--cluster-exchange <uri>` | Keep what the tasks of long cluster queries exchange in this private object store folder, e.g. `s3://bucket/wvlet-exchange`, so that they [go on after a worker is lost](../engines/wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost) (default: none) |
+| `--cluster-exchange <uri>` | Keep what the tasks of long cluster queries exchange in this private object store folder, e.g. `s3://bucket/wvlet-exchange`, so that they [go on after a worker is lost](../engines/wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost) or the server restarts (default: none) |
 | `--cluster-durable-after <duration>` | Expected run time from which a query uses `--cluster-exchange`, e.g. `30m` (default: `10m`) |
 
 **Examples:**

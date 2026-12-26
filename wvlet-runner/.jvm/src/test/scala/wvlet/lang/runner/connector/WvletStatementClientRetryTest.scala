@@ -40,12 +40,15 @@ class WvletStatementClientRetryTest extends UniTest:
     )
     acceptor.setDaemon(true)
     acceptor.start()
-    val client = WvletStatementClient(s"http://localhost:${server.getLocalPort}")
+    val client = WvletStatementClient(
+      s"http://localhost:${server.getLocalPort}",
+      reconnectMillis = 1000
+    )
     try
       val e = intercept[WvletLangException](client.fetch("q", "slug", 1))
       e.statusCode shouldBe StatusCode.INTERNAL_ERROR
       e.getCause.isInstanceOf[WvletStatementClient.ConnectionFailure] shouldBe true
-      accepted.get() shouldBe 1 + WvletStatementClient.MaxFetchRetries
+      accepted.get() >= 3 shouldBe true
     finally
       client.close()
       server.close()

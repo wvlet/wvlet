@@ -196,14 +196,16 @@ open Recovery
 
 def eventJson : Recovery.Event → String
   | .boot => jobj [("event", jstr "boot")]
-  | .crash => jobj [("event", jstr "crash")]
-  | .decide d => jobj [("event", jstr "decide"), ("decision", jnat d)]
-  | .start t => jobj [("event", jstr "start"), ("task", jnat t)]
+  | .crash k => jobj [("event", jstr "crash"), ("coord", jnat k)]
+  | .decide k d => jobj [("event", jstr "decide"), ("coord", jnat k), ("decision", jnat d)]
+  | .start k t => jobj [("event", jstr "start"), ("coord", jnat k), ("task", jnat t)]
   | .write r => jobj [("event", jstr "write"), ("run", jnat r)]
   | .commit r => jobj [("event", jstr "commit"), ("run", jnat r)]
   | .lose r => jobj [("event", jstr "lose"), ("run", jnat r)]
-  | .sweep => jobj [("event", jstr "sweep")]
-  | .finish => jobj [("event", jstr "finish")]
+  | .sweep k => jobj [("event", jstr "sweep"), ("coord", jnat k)]
+  | .finish k => jobj [("event", jstr "finish"), ("coord", jnat k)]
+  | .abandon k => jobj [("event", jstr "abandon"), ("coord", jnat k)]
+  | .purge => jobj [("event", jstr "purge")]
 
 def optNats : Option (List Nat) → String
   | some l => jnats l
@@ -217,11 +219,14 @@ def runJson (r : Recovery.Run) : String :=
   jobj [("task", jnat r.task), ("id", jnats [r.id.1, r.id.2]), ("decision", jnat r.decision),
     ("alive", jbool r.alive), ("wrote", jbool r.wrote), ("out", optNats r.out)]
 
+def coordJson (x : Recovery.Coord) : String :=
+  jobj [("up", jbool x.up), ("counter", jnat x.counter), ("known", optNat x.known)]
+
 def sysJson (s : Recovery.Sys) : String :=
-  jobj [("epochs", jnat s.epochs), ("decision", optNat s.decision),
+  jobj [("coords", jarr (s.coords.map coordJson)), ("ended", jbool s.ended),
+    ("purged", jbool s.purged), ("decision", optNat s.decision),
     ("markers", jarr (s.markers.map fun (t, i) => jnats [t, i.1, i.2])),
-    ("up", jbool s.up), ("epoch", jnat s.epoch), ("counter", jnat s.counter),
-    ("known", optNat s.known), ("runs", jarr (s.runs.map runJson)), ("result", optNats s.result)]
+    ("runs", jarr (s.runs.map runJson)), ("results", jarr (s.results.map jnats))]
 
 def recTraceJson (name : String) (c : Recovery.Config) (events : List Recovery.Event) : String :=
   let (_, steps) := events.foldl (init := (Recovery.Sys.init, ([] : List String))) fun (s, acc) e =>
@@ -238,17 +243,25 @@ def pick (c : Recovery.Config) (s : Recovery.Sys) (r : Nat) : Recovery.Event :=
     if (r / 1024) % 3 = 0 then k else (s.runs.findIdx? p).getD k
   let w := idx fun x => x.alive && !x.wrote
   let m := idx fun x => x.alive && x.wrote && (s.marker x.task).isNone
-  if !s.up then (if r % 4 = 0 then .commit m else if r % 4 = 1 then .write w else .boot)
+  let last := s.coords.length - 1
+  -- Mostly the newest coordinator, sometimes one that it replaced
+  let q := if (r / 4096) % 4 = 0 then (r / 32) % (last + 1) else last
+  if s.ended then (if r % 4 = 0 then .commit m else if r % 4 = 1 then .write w
+    else if r % 4 = 2 then .finish q else .purge)
+  else if (s.running last).isNone then
+    (if r % 4 = 0 then .commit m else if r % 4 = 1 then .write w else .boot)
   else
-    match r % 20 with
-    | 0 => .crash
-    | 1 | 2 => .decide ((r / 32) % 2)
-    | 3 | 4 | 5 | 6 => .start ((r / 32) % c.tasks)
+    match r % 24 with
+    | 0 => .crash q
+    | 1 | 2 => .decide q ((r / 32) % 2)
+    | 3 | 4 | 5 | 6 => .start q ((r / 32) % c.tasks)
     | 7 | 8 | 9 | 10 => .write w
     | 11 | 12 | 13 => .commit m
     | 14 => .lose k
-    | 15 | 16 => .sweep
-    | _ => .finish
+    | 15 | 16 => .sweep q
+    | 17 => if (r / 32) % 3 = 0 then .boot else .start q ((r / 32) % c.tasks)
+    | 18 => if (r / 32) % 8 = 0 then .abandon q else .abandon (q - 1)
+    | _ => .finish q
 
 def walk (c : Recovery.Config) (seed len : Nat) : List Recovery.Event :=
   let rec go : Nat → Nat → Recovery.Sys → List Recovery.Event
@@ -262,7 +275,7 @@ def walk (c : Recovery.Config) (seed len : Nat) : List Recovery.Event :=
 def walks : List String :=
   (List.range 60).map fun i =>
     let c : Recovery.Config := { tasks := 2 + i % 2 }
-    recTraceJson s!"recovery-walk-{i}" c (walk c (i * 6007 + 11) 44)
+    recTraceJson s!"recovery-walk-{i}" c (walk c (i * 6007 + 11) 60)
 
 def scripted : List String :=
   let c := Recovery.Necessity.shipping
@@ -270,8 +283,11 @@ def scripted : List String :=
     recTraceJson "recovery-zombie" c Recovery.Necessity.zombieRun,
     recTraceJson "recovery-sweep" c Recovery.Necessity.sweepRun,
     recTraceJson "recovery-finish-sweep" c
-      [.boot, .decide 1, .start 0, .start 0, .write 0, .write 1, .commit 1, .commit 0, .start 1,
-        .write 2, .crash, .commit 2, .boot, .start 1, .write 3, .sweep, .finish, .sweep] ]
+      [.boot, .decide 0 1, .start 0 0, .start 0 0, .write 0, .write 1, .commit 1, .commit 0,
+        .start 0 1, .write 2, .crash 0, .commit 2, .boot, .start 1 1, .write 3, .sweep 1, .finish 1,
+        .sweep 1, .purge],
+    recTraceJson "recovery-takeover" c Recovery.Necessity.takeoverRun,
+    recTraceJson "recovery-replaced-purge" c Recovery.Necessity.replacedPurgeRun ]
 
 end Rec
 

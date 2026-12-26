@@ -170,6 +170,9 @@ class ServerCluster(config: Option[ServerClusterConfig]) extends AutoCloseable w
   /** The running cluster */
   def cluster: Option[HttpCluster] = running.map(_._1)
 
+  /** Whether queries of this server may be durable */
+  def hasExchange: Boolean = config.exists(_.exchange.isDefined)
+
   /** The workers and tasks of the running cluster */
   def status: Option[WorkerCluster] = cluster.map(
     _.coordinator.status(config.flatMap(_.mode).fold("auto")(ServerClusterConfig.modeName))

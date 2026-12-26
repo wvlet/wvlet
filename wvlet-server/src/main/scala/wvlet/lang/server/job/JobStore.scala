@@ -110,6 +110,12 @@ enum JobWrite:
       exitCode: Option[Int] = None
   )
 
+  /**
+    * Lets a query that ran when the server stopped go on under a new attempt, so that no report of
+    * the old one applies
+    */
+  case Resume(jobId: String, attemptId: String, newAttemptId: String, at: Instant)
+
   /** Records that a running task is to stop, once, for its current attempt only */
   case RequestCancel(jobId: String, attemptId: String, at: Instant)
 
@@ -249,6 +255,16 @@ class JobStore private (
               state = JobState.RUNNING,
               startedAt = Some(at),
               target = target.getOrElse(j.target)
+            )
+          )
+        }
+      case JobWrite.Resume(jobId, attemptId, newAttemptId, at) =>
+        update(tx, jobId, attemptId, Some(at -> "Resumed after the server restarted")) { j =>
+          Option.when(!j.state.isFinished)(
+            j.copy(
+              attemptId = newAttemptId,
+              state = JobState.RUNNING,
+              startedAt = j.startedAt.orElse(Some(at))
             )
           )
         }
@@ -476,31 +492,33 @@ class JobStore private (
   /**
     * Ends the jobs a previous server process left, except for queued flow runs, which can still
     * run, and tasks, whose runners go on without the server ([[MachineTasks]] takes them up).
-    * Queries and statements depend on its in-memory sessions and results, so they are FAILED, and a
-    * flow run that had started is LOST: it can be resumed, but never goes on by itself. Returns how
-    * many were ended
+    * Queries and statements depend on its in-memory sessions and results, so they are FAILED,
+    * unless `keep` says that the cluster goes on with them, and a flow run that had started is
+    * LOST: it can be resumed, but never goes on by itself. Returns how many were ended
     */
-  def recover(at: Instant): Int =
-    val ends = active().flatMap { j =>
-      val end =
-        (j.kind, j.state) match
-          case (JobKind.FLOW_RUN, JobState.QUEUED) | (JobKind.TASK, _) =>
-            None
-          case (JobKind.FLOW_RUN, _) =>
-            Some(JobState.LOST -> "The server stopped while the run was in progress")
-          case _ =>
-            Some(JobState.FAILED -> "The server restarted before the job finished")
-      end.map((state, message) =>
-        JobWrite.Finish(
-          j.jobId,
-          j.attemptId,
-          state,
-          at,
-          Some(StatusCode.SERVER_RESTARTED.name),
-          Some(message)
+  def recover(at: Instant, keep: JobInfo => Boolean = _ => false): Int =
+    val ends = active()
+      .filterNot(keep)
+      .flatMap { j =>
+        val end =
+          (j.kind, j.state) match
+            case (JobKind.FLOW_RUN, JobState.QUEUED) | (JobKind.TASK, _) =>
+              None
+            case (JobKind.FLOW_RUN, _) =>
+              Some(JobState.LOST -> "The server stopped while the run was in progress")
+            case _ =>
+              Some(JobState.FAILED -> "The server restarted before the job finished")
+        end.map((state, message) =>
+          JobWrite.Finish(
+            j.jobId,
+            j.attemptId,
+            state,
+            at,
+            Some(StatusCode.SERVER_RESTARTED.name),
+            Some(message)
+          )
         )
-      )
-    }
+      }
     if ends.nonEmpty then
       write(ends)
       info(s"Ended ${ends.size} jobs that the previous server process left")

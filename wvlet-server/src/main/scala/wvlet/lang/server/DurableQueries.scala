@@ -1,0 +1,270 @@
+package wvlet.lang.server
+
+import wvlet.lang.BuildInfo
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.Principal
+import wvlet.lang.access.Privilege
+import wvlet.lang.access.SecurableObject
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.v1.job.JobInfo
+import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.compiler.Context
+import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.distributed.ClusterCoordinator
+import wvlet.lang.engine.distributed.ClusterWire
+import wvlet.lang.engine.distributed.ResumedOp
+import wvlet.lang.engine.distributed.ServerRecord
+import wvlet.lang.engine.distributed.ServerRecords
+import wvlet.lang.engine.vector.Schema
+import wvlet.lang.runner.ConsumedRows
+import wvlet.lang.runner.ErrorResult
+import wvlet.lang.runner.QueryResult
+import wvlet.lang.runner.ResultSink
+import wvlet.lang.runner.engine.EngineTableRows
+import wvlet.lang.runner.engine.WvletEngineSession
+import wvlet.uni.log.LogSupport
+import wvlet.uni.weaver.Weaver
+
+import java.nio.charset.StandardCharsets.UTF_8
+import java.time.Instant
+import scala.util.control.NonFatal
+
+/** A privilege on an object that a query was allowed when it was compiled */
+case class AllowedAccess(kind: String, name: List[String], privilege: String)
+
+/**
+  * What a server keeps, next to the exchanges of a durable query, to go on with it after a restart:
+  * who asked for it and how, and what the rows need besides the cluster's plan.
+  *
+  * @param build
+  *   the build whose plan is in the query's journal
+  * @param admin
+  *   whether the user passed the access checks as a server admin
+  * @param allowed
+  *   what the access policy allowed the query; None if the server had no policy
+  * @param rowLimit
+  *   the rows the query returns; None for all
+  * @param slug
+  *   of the result of a query of the native protocol
+  */
+case class DurableQuery(
+    build: String,
+    queryId: String,
+    request: QueryRequest,
+    user: String,
+    groups: Seq[String],
+    org: Option[String],
+    adminPrincipal: Boolean,
+    admin: Boolean,
+    allowed: Option[Seq[AllowedAccess]],
+    rowLimit: Option[Int],
+    slug: Option[String],
+    queue: String,
+    target: Option[String],
+    createdAt: Instant,
+    startedAt: Instant
+):
+  def principal: Principal = Principal(user, groups.toSet, org, adminPrincipal)
+
+object DurableQuery:
+  /** The build of this server: another one may read a journaled plan differently */
+  val Build: String = s"${BuildInfo.version}/${ClusterWire.Version}"
+
+/** A durable query that a stopped server left; `refusal` says why it can't go on, if so */
+case class LeftQuery(query: DurableQuery, clusterQuery: String, refusal: Option[String])
+
+/** Keeps the durable queries of a server, and goes on with them after a restart */
+trait DurableQueries:
+  /**
+    * What the access policy allowed the query of this thread so far, as [[DurableQuery.allowed]]
+    * keeps it. None if that isn't known
+    */
+  def allowedSoFar: Option[Option[Seq[AllowedAccess]]]
+
+  /**
+    * Keep `query`, which runs as `clusterQuery`. False if it can't be kept, which doesn't fail it
+    */
+  def keep(query: DurableQuery, clusterQuery: String): Boolean
+
+  /** Drop what was kept of a query that ended, unless another server goes on with it */
+  def forget(queryId: String): Unit
+
+  /** The query of `job`, which a stopped server left, if it was kept */
+  def left(job: JobInfo): Option[LeftQuery]
+
+  /** Run what is left of `left`: its rows go to `sink`, or are returned up to its row limit */
+  def run(left: LeftQuery, sink: Option[ResultSink], recorder: QueryRecorder): QueryResult
+
+  /** End a query that doesn't go on, and delete its exchanges */
+  def discard(left: LeftQuery): Unit
+
+  /** The server stops: its durable queries stop here, and go on when it starts again */
+  def stopping(): Unit
+
+end DurableQueries
+
+/**
+  * Keeps the queries in the exchange location of the server's cluster. The job store says which
+  * queries the server left, so servers may share the location
+  */
+class ClusterDurableQueries(
+    cluster: ServerCluster,
+    access: AccessControl,
+    audit: Option[AccessAuditLog]
+) extends DurableQueries
+    with LogSupport:
+  private val weaver = Weaver.of[DurableQuery]
+
+  private def coordinator: Option[ClusterCoordinator] = cluster.cluster.map(_.coordinator)
+
+  private def records: Option[ServerRecords] = coordinator
+    .flatMap(_.options.exchangeStore)
+    .map(_.serverRecords)
+
+  override def allowedSoFar: Option[Option[Seq[AllowedAccess]]] =
+    if access.isAllowAll then
+      Some(None)
+    else
+      audit
+        .flatMap(_.allowedSoFar)
+        .map(all => Some(all.toSeq.map((o, p) => AllowedAccess(o.kind, o.nameParts, p.toString))))
+
+  override def keep(query: DurableQuery, clusterQuery: String): Boolean =
+    try
+      records.foreach(
+        _.put(ServerRecord(query.queryId, clusterQuery), weaver.toJson(query).getBytes(UTF_8))
+      )
+      records.isDefined
+    catch
+      case NonFatal(e) =>
+        warn(s"Query ${query.queryId} won't go on after a server restart: ${e.getMessage}")
+        false
+
+  override def forget(queryId: String): Unit =
+    try
+      for
+        store <- coordinator.flatMap(_.options.exchangeStore)
+        r     <- store.serverRecords.of(queryId)
+      do
+        val journal = store.journal(r.query)
+        if journal.epochs == 0 || journal.isEnded then
+          store.serverRecords.delete(r)
+    catch
+      case NonFatal(e) =>
+        warn(s"Failed to delete the record of query ${queryId}: ${e.getMessage}")
+
+  override def left(job: JobInfo): Option[LeftQuery] =
+    try
+      records.flatMap { rs =>
+        // The run that started last, if the server died while it replaced the record
+        rs.of(job.jobId)
+          .sortBy(r => r.query.split('-').last.toLongOption.getOrElse(0L))
+          .lastOption
+          .map { r =>
+            val q = weaver.fromJson(String(rs.get(r), UTF_8))
+            coordinator.foreach(_.keep(r.query))
+            LeftQuery(q, r.query, refusalOf(q, job))
+          }
+      }
+    catch
+      case NonFatal(e) =>
+        warn(s"Can't go on with query ${job.jobId}: ${e.getMessage}")
+        None
+
+  private def refusalOf(q: DurableQuery, job: JobInfo): Option[String] =
+    if q.queryId != job.jobId || q.user != job.ownerUser || q.org != job.ownerOrg then
+      Some("its record is of another query")
+    else if q.build != DurableQuery.Build then
+      Some(s"it started on another build of Wvlet (${q.build}, now ${DurableQuery.Build})")
+    else
+      def recheck: Boolean = mayStillRun(q)
+      val allowed          = audit.fold(recheck)(_.withQuery(q.queryId)(recheck))
+      Option.when(!allowed)(s"${q.principal} may no longer read all that it reads")
+
+  // Checks again what the compiler checked, with the policy of now
+  private def mayStillRun(q: DurableQuery): Boolean =
+    access.refresh()
+    val p = q.principal
+    if access.isAllowAll || access.isAdmin(p) then
+      true
+    else if q.admin then
+      // Its checks may have passed only because of that
+      false
+    else
+      access.canRunJobs(p) &&
+      q.allowed
+        .exists(
+          _.forall { a =>
+            val obj       = SecurableObject.fromParts(a.kind, a.name)
+            val privilege = Privilege.parse(a.privilege)
+            obj.exists { o =>
+              val allowed = access.isVisible(p, o) && access.check(p, o, privilege)
+              audit.foreach(_.decided(p, o, privilege, allowed))
+              allowed
+            }
+          }
+        )
+
+  end mayStillRun
+
+  override def run(
+      left: LeftQuery,
+      sink: Option[ResultSink],
+      recorder: QueryRecorder
+  ): QueryResult =
+    val c = coordinator.getOrElse(
+      throw StatusCode.SERVER_RESTARTED.newException("The server's cluster isn't running")
+    )
+    val op =
+      try
+        ResumedOp(c, left.clusterQuery)
+      catch
+        case NonFatal(e) =>
+          discard(left)
+          return ErrorResult(DurableQueries.notResumed(e.getMessage))
+    given ctx: Context = Context.NoContext.withQueryProgressMonitor(recorder)
+    recorder.engineQueryPlaced("the cluster: it goes on after a server restart")
+    recorder.clusterQueryPlanned(() => op.progress.current)
+    recorder.lastQueryStarted(left.query.rowLimit)
+    op.progress.onDurableStart(recorder.durableQueryStarted)
+    val engine = WvletEngine()
+    try
+      sink match
+        case Some(s) =>
+          var schema: Schema = op.schema
+          engine.executeIntoOf(op) { (columns, next) =>
+            schema = columns
+            s.consume(columns, next)
+          }
+          ConsumedRows(EngineTableRows.schemaOf(schema))
+        case None =>
+          val limit = left.query.rowLimit.getOrElse(Int.MaxValue)
+          EngineTableRows.of(
+            engine.executeHeadOf(op, limit, Some(WvletEngineSession.MaxCountedRows)),
+            limit
+          )
+    catch
+      case NonFatal(e) =>
+        ErrorResult(e)
+
+  end run
+
+  override def discard(left: LeftQuery): Unit =
+    try
+      coordinator.foreach(_.discard(left.clusterQuery))
+    catch
+      case NonFatal(e) =>
+        warn(s"Failed to delete the exchanges of query ${left.query.queryId}: ${e.getMessage}")
+
+  override def stopping(): Unit = cluster.close()
+
+end ClusterDurableQueries
+
+object DurableQueries:
+  /** The error of a query that didn't go on after a restart */
+  def notResumed(why: String): Throwable = StatusCode
+    .SERVER_RESTARTED
+    .newException(s"The server restarted before the query finished, and it can't go on: ${why}")
+
+  def isQuery(job: JobInfo): Boolean = job.kind == JobKind.QUERY || job.kind == JobKind.STATEMENT

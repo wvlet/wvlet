@@ -163,7 +163,7 @@ The server returns a query's rows after its last task ends. It keeps up to 64 MB
 
 ## Keep long queries going when a worker is lost
 
-By default, a query may start over when a worker is lost, which hurts most for a query that ran for an hour. Give the server a folder on S3, Google Cloud Storage, or Azure Blob Storage, and long queries keep the output of their finished tasks there. After a worker is lost, only the tasks it was running start again.
+By default, a query may start over when a worker is lost, which hurts most for a query that ran for an hour. Give the server a folder on S3, Google Cloud Storage, or Azure Blob Storage, and long queries keep the output of their finished tasks there. After a worker is lost, only the tasks it was running start again. The queries also [go on after a restart of the server](#restart-the-server).
 
 ```bash
 wvlet server --cluster-port 9091 --cluster-host 0.0.0.0 --cluster-exchange s3://my-private-bucket/wvlet-exchange
@@ -183,7 +183,20 @@ A query's **Engine plan** says `durability durable` if it uses the folder.
 - **Add** a worker at any time. The next query uses it.
 - **Remove** a worker with Ctrl-C or `SIGTERM` (`kill <pid>`), which systemd and Kubernetes send too. It takes no new tasks, finishes the running ones, and exits once no query needs their output, so no query fails or starts over. Stop it a second time to exit at once.
 - **Restart workers one at a time**, for example to upgrade the host: start the new worker, then stop the old one. If you set `--id`, give the new one another id. The last worker of a cluster also finishes the queries that are already running.
-- **Restart the server**, and the workers join again by themselves. Its running queries fail.
+- **Restart the server**, and the workers join again by themselves. Its running queries fail with `SERVER_RESTARTED`, except those [described below](#restart-the-server).
+
+### Restart the server
+
+A query whose **Engine plan** says `durability durable` goes on after the server is restarted, or crashes and starts again. It keeps its query id, runs only the tasks that hadn't finished, and returns its rows to the client that waits for them. The `wvlet` CLI asks for them again for up to a minute while the server is away. After that, look for the query in the web UI: its result is kept for whoever could see the query before.
+
+Start the server with the same `--cluster-exchange`, `--jobs-dir`, and `--cluster-port`. A query fails with `SERVER_RESTARTED`, and the error says why, when:
+
+- its user may no longer read all of its tables, as the [access policy](../usage/remote-server.md#access-control) is checked again
+- the server runs another version of Wvlet: let long queries finish before you upgrade
+- a file it reads changed in the meantime
+- its script has other queries, or writes something
+
+Queries that wait in a queue, or run without the folder, fail as before. If a query had just finished, its result may be lost with the server's memory.
 
 Workers take these options:
 

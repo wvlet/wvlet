@@ -202,7 +202,8 @@ class WvletServerClusterTest extends UniTest:
         eventually("no live worker")(coordinator.liveWorkers == 0)
       }
       coordinator.stats.queryRetries.get() shouldBe 0L
-      eventually("the exchange objects to go")(s3.store.keys.isEmpty)
+      // The epochs stay until late writes are over
+      eventually("the exchange objects to go")(s3.store.keys.forall(_.contains("/_epochs/")))
     }
   }
 
