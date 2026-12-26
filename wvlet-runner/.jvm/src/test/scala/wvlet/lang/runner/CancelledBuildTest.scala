@@ -5,11 +5,14 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicReference
 
 /** A cancel request during a build, on the flow executor and on [[ModelBuilder]] */
 class CancelledBuildTest extends UniTest:
@@ -127,6 +130,100 @@ class CancelledBuildTest extends UniTest:
     val result = ModelBuildLauncher.execute(p.plan, p.profile, p.workEnv, store)
     result.hasError shouldBe false
     p.plan.selected.map(m => p.rowCount(m.targetName)) shouldBe List(Some(2L), Some(1L), Some(1L))
+  }
+
+  /**
+    * Holds the first attempt of a model before its write until the build has ended. It swallows the
+    * interrupt that stops the attempt, as if that came after the write's last check for one
+    */
+  private class HeldAttempt:
+    val started         = CountDownLatch(1)
+    private val release = CountDownLatch(1)
+    private val worker  = AtomicReference[Thread]()
+
+    val typeStage: StageTyping =
+      (_, _) =>
+        if worker.compareAndSet(null, Thread.currentThread()) then
+          started.countDown()
+          var held = true
+          while held do
+            try
+              release.await()
+              held = false
+            catch
+              case _: InterruptedException =>
+        None
+
+    /** Lets the attempt go on, and waits until its worker ended */
+    def finish(): Unit =
+      release.countDown()
+      Option(worker.get()).foreach { w =>
+        w.join(60000)
+        w.isAlive shouldBe false
+      }
+
+  end HeldAttempt
+
+  private def held(config: String): String =
+    s"model held with { materialized: 'table'${config} } = { from [[1], [2]] as t(id) }\n"
+
+  private def runHeld(p: Project, store: FlowRunStore, attempt: HeldAttempt): FlowExecutionResult =
+    FlowRunLauncher
+      .runFlowDef(
+        p.plan.flow,
+        p.plan.unit,
+        p.plan.compileResult,
+        p.profile,
+        p.workEnv,
+        store,
+        oneTransaction = true,
+        incremental = p.plan.incrementalBuild(fullRefresh = false),
+        typeStage = attempt.typeStage
+      )
+      ._1
+
+  private def versionOf(p: Project): Long = LogWarehouse.open(p.dir.resolve("db").toString).head
+
+  test("publish nothing from a worker that outlives a cancelled build") {
+    val p         = Project(held(""))
+    val store     = FlowRunRegistry(Files.createTempDirectory("runs"))
+    val attempt   = HeldAttempt()
+    val canceller = Thread { () =>
+      attempt.started.await()
+      store.list().foreach(r => store.requestCancel(r.runId))
+    }
+    canceller.setDaemon(true)
+    canceller.start()
+    val result =
+      try runHeld(p, store, attempt)
+      finally attempt.finish()
+    result.stageResults.map(_.state.stateName) shouldBe List("cancelled")
+    p.rowCount("held") shouldBe None
+  }
+
+  test("publish nothing from a worker that outlives a timed-out build") {
+    val p       = Project(held(", timeout: 1s"))
+    val store   = FlowRunRegistry(Files.createTempDirectory("runs"))
+    val attempt = HeldAttempt()
+    val result  =
+      try runHeld(p, store, attempt)
+      finally attempt.finish()
+    result.stageResults.map(_.state.stateName) shouldBe List("failed")
+    p.rowCount("held") shouldBe None
+  }
+
+  test("commit nothing from a timed-out attempt after its retry was published") {
+    val p       = Project(held(", timeout: 5s, retries: 1"))
+    val store   = FlowRunRegistry(Files.createTempDirectory("runs"))
+    val attempt = HeldAttempt()
+    var version = -1L
+    try
+      runHeld(p, store, attempt).hasError shouldBe false
+      version = versionOf(p)
+    finally
+      attempt.finish()
+    versionOf(p) shouldBe version
+    p.rowCount("held") shouldBe Some(2L)
   }
 
 end CancelledBuildTest

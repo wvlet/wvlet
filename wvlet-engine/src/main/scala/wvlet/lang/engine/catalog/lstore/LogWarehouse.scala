@@ -2168,6 +2168,7 @@ class LogWarehouse(
         body(tx, tx.overlay)
         tx.overlay
       case None =>
+        LogWarehouse.checkMayCommitAlone(key)
         val tx = catalog.begin()
         try
           body(tx, catalog.at(tx.base))
@@ -4220,6 +4221,26 @@ class LogWarehouse(
 end LogWarehouse
 
 object LogWarehouse:
+  private val stagesOnly =
+    new ThreadLocal[Boolean]:
+      override def initialValue(): Boolean = false
+
+  /**
+    * Runs `body`, whose writes on this thread only stage in open transactions: a write that finds
+    * none, as its transaction has ended meanwhile, fails instead of committing by itself
+    */
+  def stagingOnly[A](body: => A): A =
+    val before = stagesOnly.get()
+    stagesOnly.set(true)
+    try body
+    finally stagesOnly.set(before)
+
+  private def checkMayCommitAlone(key: String): Unit =
+    if stagesOnly.get() then
+      throw StatusCode
+        .QUERY_CANCELLED
+        .newException(s"Cannot change table ${key}: the build that this write belongs to has ended")
+
   /** The positions of columns with the ids `ids`, in the order the table has them */
   private[lstore] def tableOrder(ids: IndexedSeq[Option[Int]]): IndexedSeq[Int] = ids
     .indices
