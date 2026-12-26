@@ -197,6 +197,13 @@ class WvletEngineSession private (
   private val catalogName = config.catalog.getOrElse(WvletEngineSession.connectorType)
   private val schemaName  = config.schema.getOrElse("main")
 
+  // As in the compiler, a connector's name is case-sensitive, and an imported database hides it
+  private def isConnectorName(name: String): Boolean =
+    name == config.name && !isAttached(name) && !hosted.contains(name.toLowerCase)
+
+  private def isOwnCatalog(name: String): Boolean =
+    name.equalsIgnoreCase(catalogName) || isConnectorName(name)
+
   // L-Store databases attached by alias (`use '<path>' as x`, `create database '<path>' as x`),
   // whose tables are keyed `<alias>.main.<table>`
   private val attached = mutable.LinkedHashMap.empty[String, LogWarehouse]
@@ -1307,7 +1314,7 @@ class WvletEngineSession private (
       }
       .getOrElse("")
     def ours(c: String): Boolean =
-      c.equalsIgnoreCase(catalogName) || isAttached(c) || hosted.contains(c.toLowerCase)
+      isOwnCatalog(c) || isAttached(c) || hosted.contains(c.toLowerCase)
     // The catalog and schema whose tables `show tables [in ...]` lists
     def tablesIn(parts: List[String]): Option[(String, String)] =
       parts match
@@ -1320,6 +1327,8 @@ class WvletEngineSession private (
         // A nested namespace has dots
         case c :: sc if sc.nonEmpty && hosted.contains(c.toLowerCase) =>
           Some((c, sc.mkString(".")))
+        case c :: Nil if isConnectorName(c) =>
+          Some((catalogName, schemaName))
         case sc :: Nil
             if currentDb.exists(db =>
               sc.equalsIgnoreCase("main") || attached.get(db).exists(_.hasSchema(sc))
@@ -1358,7 +1367,14 @@ class WvletEngineSession private (
           Some(("log", tableKey(parts.mkString(".")), ""))
         case _ =>
           None
-    target.map((kind, c, sc) => s"${ShowKeyPrefix}${kind}/${c}/${sc}/${like}")
+    target.map { (kind, c, sc) =>
+      val shown =
+        if isConnectorName(c) then
+          catalogName
+        else
+          c
+      s"${ShowKeyPrefix}${kind}/${shown}/${sc}/${like}"
+    }
 
   end showKey
 
@@ -4165,7 +4181,7 @@ class WvletEngineSession private (
         // unless a database is attached under that alias
         case c :: s :: rest
             if rest.nonEmpty && (
-              c.equalsIgnoreCase(catalogName) || (
+              isOwnCatalog(c) || (
                 c.equalsIgnoreCase(EngineCatalog.CatalogName) &&
                   !isAttached(EngineCatalog.CatalogName)
               )
@@ -4174,6 +4190,9 @@ class WvletEngineSession private (
         case other =>
           other
     (relative, currentDb) match
+      // The access check also takes the connector before a schema of that name
+      case (c :: t :: Nil, _) if parts.size == 2 && isConnectorName(c) =>
+        t
       // Names without a catalog part resolve in the current database (`use <alias>`)
       case (t :: Nil, Some(db)) if parts.size == 1 && !synchronized(temporaries(t.toLowerCase)) =>
         s"${db}.main.${t}"
@@ -4201,7 +4220,7 @@ class WvletEngineSession private (
   // A schema name relative to this session's catalog: `wvlet.s` and `s` are the same schema
   private def schemaKey(name: String): String =
     name.split("\\.").toList match
-      case c :: s :: Nil if c.equalsIgnoreCase(catalogName) =>
+      case c :: s :: Nil if isOwnCatalog(c) =>
         s
       case other =>
         other.mkString(".")
@@ -4498,8 +4517,7 @@ class WvletEngineSession private (
       r.renameTo.nameParts match
         case t :: Nil =>
           t
-        case a :: t :: Nil if s"${a
-                .toLowerCase}." == prefix || prefix.isEmpty && a.equalsIgnoreCase(catalogName) =>
+        case a :: t :: Nil if s"${a.toLowerCase}." == prefix || prefix.isEmpty && isOwnCatalog(a) =>
           t
         case _ =>
           throw StatusCode

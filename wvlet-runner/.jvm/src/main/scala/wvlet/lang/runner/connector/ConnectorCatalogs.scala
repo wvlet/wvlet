@@ -76,11 +76,12 @@ object ConnectorCatalogs extends LogSupport:
   end register
 
   /**
-    * The catalog that holds a connector's tables. A DuckDB connector needs no `catalog`: DuckDB
-    * names the one in memory `memory`, and that of a file after the file
+    * The catalog that holds a connector's tables: `wvlet` for the in-process engine, whatever the
+    * profile calls its connector, so that a grant covers a table by every name. A DuckDB connector
+    * needs no `catalog`: DuckDB names the one in memory `memory`, and that of a file after the file
     */
-  private[runner] def catalogNameOf(conn: ConnectorConfig): String = conn
-    .catalog
+  private[runner] def catalogNameOf(conn: ConnectorConfig): String = WvletEngineSession
+    .defaultCatalogName(conn)
     .getOrElse {
       if !conn.`type`.equalsIgnoreCase("duckdb") then
         conn.name
