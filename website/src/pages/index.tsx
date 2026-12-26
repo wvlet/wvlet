@@ -223,11 +223,11 @@ function HomepageHero(): React.ReactNode {
           <Link className={clsx(styles.btn, styles.btnSolid)} to="pathname:///playground/">
             Try the playground →
           </Link>
-          <Link className={clsx(styles.btn, styles.btnGhost)} to="/docs/book/">
-            Read the book
-          </Link>
           <Link className={clsx(styles.btn, styles.btnGhost)} to="/docs/">
             Read the docs
+          </Link>
+          <Link className={clsx(styles.btn, styles.btnGhost)} to="/docs/book/">
+            Read the book
           </Link>
           <span className={styles.star}>
             <GitHubButton
