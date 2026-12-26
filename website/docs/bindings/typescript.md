@@ -190,17 +190,18 @@ const sql = compiler.compile(`
 
 ## Browser Usage
 
-The SDK works directly in browsers that support ES modules:
+Bundle the SDK with your application, for example with Vite, webpack, or esbuild:
 
-```html
-<script type="module">
-  import { WvletCompiler } from 'https://unpkg.com/@wvlet/wvlet/dist/index.js';
-  
-  const compiler = new WvletCompiler();
-  const sql = compiler.compile('from users select *');
-  console.log(sql);
-</script>
+```typescript
+import { WvletCompiler } from '@wvlet/wvlet';
+
+const compiler = new WvletCompiler();
+document.body.textContent = compiler.compile('from users select *');
 ```
+
+The package replaces the Node.js modules it refers to (`fs`, `os`, `path`, and `zlib`) with empty ones in a browser bundle, so no configuration is needed. A browser can't load the package without a bundler.
+
+With Vite 8, set `build.minify` to `'esbuild'`: its default minifier breaks the compiler's date handling.
 
 ## Performance Considerations
 
