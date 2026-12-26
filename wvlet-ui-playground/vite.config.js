@@ -14,11 +14,7 @@
 
 import { defineConfig } from "vite";
 import fs from 'fs'
-import path from 'path';
-import { fileURLToPath } from 'url';
 import replace from '@rollup/plugin-replace';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function isDev() {
   return process.env.NODE_ENV !== "production";
