@@ -15,7 +15,7 @@ A `flow` runs `stage` steps in dependency order, with retries, timeouts, schedul
 
 Flows run on the Wvlet engine, DuckDB, and Trino. Two kinds of stages are still experimental: [activities](#invoking-activities-with-for-each) and [shell commands](#shell-commands-with-sh).
 
-Running flows needs the [Homebrew or release-package `wvlet`](../usage/install.md#homebrew-recommended). The npm `wvlet` doesn't run them yet.
+Every `wvlet` runs flows. The npm `wvlet` runs one stage at a time and leaves out some features; see [Flows on the npm wvlet](#npm-and-native).
 
 ```wvlet
 flow my_pipeline = {
@@ -634,6 +634,18 @@ Flows run on the in-process [wvlet engine](../engines/wvlet-engine.md) by defaul
 - The engine keeps views only in memory, so `materialized: 'view'` models in a stored database need a SQL engine such as `-t duckdb`, and its statements can't be stopped mid-run (a timeout still fails the stage).
 - Stage materialization adapts to the engine automatically (e.g. Trino catalogs without `create or replace table` get an explicit drop-and-create), and stage timeouts and cancellation stop the running query server-side on both engines.
 - Run-scoped `__wv_flow_*` tables are created in the `catalog`/`schema` of the profile's default engine connector, which must exist and be writable (for example a `memory` catalog schema on Trino).
+
+### Flows on the npm wvlet {#npm-and-native}
+
+The npm `wvlet` (and the Native build of the CLI) has `wvlet flow run`, `list`, `show`, `session list`, and `session show`. Stages end in the same states, with the same rows, and runs are recorded in the same files as with the [Homebrew or release-package `wvlet`](../usage/install.md#homebrew-recommended). The differences are:
+
+- Stages run one at a time. While a stage waits (`wait`, `wait until`, or before a retry), other stages run.
+- Stages run on the wvlet engine, DuckDB, and Trino.
+- Activities, `sh` stages, other connectors, and tables of another connector are an error before the first stage. So are `activate` targets other than `file` and `webhook`.
+- On npm, a `timeout:` can't stop a DuckDB or Trino query midway. The stage fails when the query ends. The time that a stage waits for its turn doesn't count toward its timeout.
+- A canceled run stops before its next stage.
+- Runs are recorded in files only: other [run stores](#run-stores) are an error.
+- The scheduler, backfill, and the `session` subcommands `cancel`, `resume`, and `clean` need the Homebrew or release-package `wvlet`. They work on runs that the npm `wvlet` recorded in the same project.
 
 ### Per-stage engines
 

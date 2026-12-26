@@ -8,7 +8,7 @@ title: "Running Flows"
 
 What happens to a report when the data file is late, or when nobody is there to run the command? The query is right, but the result is missing. *A flow is a list of steps with rules about when each one runs. The rules cover the order, the time, and what to do after a failure.*
 
-The npm package doesn't have the command `wvlet flow`. If you installed Wvlet with npm, install one of the other packages for this chapter, as [Installation](../../usage/install.md) describes.
+If you installed Wvlet with npm, you can run the flows of this chapter, but not schedule, resume, or cancel them. For those commands, install one of the other packages, as [Installation](../../usage/install.md) describes.
 
 Open a terminal, create an empty folder, and create a folder `data` inside it. Don't put a file in `data` yet.
 

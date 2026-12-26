@@ -10,7 +10,7 @@ Install `wvlet` to run queries from a terminal. Choose an option:
 
 - **Homebrew**, on Apple silicon Macs and Linux: the recommended install.
 - **A release package**, for example on Windows or Intel Macs.
-- **npm**, on machines that have Node.js but no Homebrew. It runs the Wvlet engine, but not flows, `wvlet server`, or the JDBC connectors.
+- **npm**, on machines that have Node.js but no Homebrew. It runs the Wvlet engine, but not `wvlet server`, the flow scheduler, or the JDBC connectors.
 
 To try Wvlet without installing anything, use the [playground](playground.md) in your browser.
 
@@ -44,7 +44,7 @@ Without Homebrew, for example on Windows, download a package from the [release p
 npm install -g @wvlet/cli
 ```
 
-It runs the same command lines on the in-process [Wvlet engine](../engines/wvlet-engine.md): the [REPL](repl.md), `run`, `compile`, and `build` (one model at a time). `flow`, `catalog`, `server`, and the JDBC connectors need the Homebrew or release-package `wvlet`. It runs on macOS, Linux, and Windows on x64 and arm64; `pnpm add -g` and `bun add -g` work too.
+It runs the same command lines on the in-process [Wvlet engine](../engines/wvlet-engine.md): the [REPL](repl.md), `run`, `compile`, and `build` and `flow run` (one model or stage at a time; see [Flows on the npm wvlet](../syntax/flow.md#npm-and-native)). The flow scheduler, `catalog import`, `server`, and the JDBC connectors need the Homebrew or release-package `wvlet`. It runs on macOS, Linux, and Windows on x64 and arm64; `pnpm add -g` and `bun add -g` work too.
 
 - **Updates**: once a day it checks for a new release in the background and prints a one-line notice; `wvlet upgrade` reinstalls with the package manager you used. Set `WVLET_NO_UPDATE_CHECK=1` to turn the check off.
 - **DuckDB**: the npm `wvlet` bundles no DuckDB. For `-t duckdb`, install DuckDB's shared library (`brew install duckdb`, or `libduckdb` from a [DuckDB release](https://github.com/duckdb/duckdb/releases)), or set `WVLET_LIBDUCKDB` to the absolute path of `libduckdb.dylib`, `libduckdb.so`, or `duckdb.dll`. Without it, a DuckDB query fails with these steps.

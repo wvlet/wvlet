@@ -438,7 +438,7 @@ When it ends, it prints the table, rows, and time of each model, and a total. Un
 
 ### `wvlet flow`
 
-*JVM CLI.* Run and manage the [flows](../syntax/flow.md) defined in the working folder.
+Run and manage the [flows](../syntax/flow.md) defined in the working folder.
 
 ```bash
 wvlet flow <subcommand> [options]
@@ -449,11 +449,11 @@ wvlet flow <subcommand> [options]
 | `run <flow>` | Run a flow and print the state of each stage. Pass arguments as in `"my_flow(segment = 'a')"` |
 | `list`, `show <flow>` | List the flows, or show the plan of one |
 | `session list`, `session show <run_id>` | List past and current runs, or show the stages of one |
-| `session cancel`, `resume`, `clean` | [Stop, resume, or delete runs](../syntax/flow.md#watch-and-manage-runs) |
-| `scheduler` | Run flows on their [cron schedules](../syntax/flow.md#flow-scheduling) |
-| `backfill <flow> --from <date>` | Run a scheduled flow for [each past window](../syntax/flow.md#backfill) |
+| `session cancel`, `resume`, `clean` | *JVM CLI.* [Stop, resume, or delete runs](../syntax/flow.md#watch-and-manage-runs) |
+| `scheduler` | *JVM CLI.* Run flows on their [cron schedules](../syntax/flow.md#flow-scheduling) |
+| `backfill <flow> --from <date>` | *JVM CLI.* Run a scheduled flow for [each past window](../syntax/flow.md#backfill) |
 
-See [Run a flow](../syntax/flow.md#wvlet-flow-cli) for examples.
+See [Run a flow](../syntax/flow.md#wvlet-flow-cli) for examples, and [Flows on the npm wvlet](../syntax/flow.md#npm-and-native) for what the npm `wvlet` does differently.
 
 ### `wvlet deploy`
 

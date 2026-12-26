@@ -4,6 +4,8 @@ Where a flow run's record lives: the `FlowRunStore` backends and the layout of t
 
 ## Contract
 
+The npm and Native CLIs have only the file store, `FileFlowRunStore`, whose files the JVM's `FlowRunRegistry` shares; `FlowRunFiles` owns their format. A lease must stay valid during a stage on every platform; see [platforms](platforms.md).
+
 `FlowRunStoreSuite` (`wvlet-runner`, JVM tests) is the contract of every backend; see [testing](testing.md#flow-state-stores).
 
 - Each execution of a run (a start or a resume) has an id, the record's `owner`. `start` and `claimRunSlot` take a run: the caller passes the record it saw, and they apply only if that record is still the stored one, lease aside, and no execution is alive on it. `save` and `refreshLease` apply only for the current owner, and never recreate a deleted run. All refuse otherwise. A refused `claimRunSlot` says whether the run is lost or only waits for a slot. `FlowRunStore.mayStart` and `maySave` are the whole rule; the [Lean model](formal-verification.md) comes first when they change.
