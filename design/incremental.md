@@ -11,6 +11,7 @@
   - `full (<reason>)`: the model is rebuilt and its new state staged. When other incremental models read it (`IncrementalModel.hasReaders`), its table is as its recorded build left it, and it has at most `IncrementalBuild.rebuildDiffMaxBytes` (32 MiB), the build runs its full query, applies only the rows that differ from the table (`rebuild_diff_correct`), and passes them on as the model's change, so its readers refresh incrementally. The comparison holds both in memory, hence the cap; a query returning over 4 times the table's rows (and over a million), or other column types, replaces the table instead.
 - A failed build commits nothing, the state included, so the previous data and state stay consistent.
 - A model stopped by a cancel or a timeout may still run when its build ends, since the flow executor doesn't wait for it. Its writes only stage (`LogWarehouse.stagingOnly`): once the build's transaction has ended, they fail instead of committing by themselves.
+- A timed-out attempt may also still run beside its retry. On the wvlet engine, each attempt saves its model under the session's lock, from its query to its last staged change, so the two never mix. An attempt that was stopped before it got the lock fails there (`FlowExecutor.checkMayWrite`): the models downstream may have read the retry's rows already. Gate: `LateAttemptTest`.
 
 ## Delta rules
 
