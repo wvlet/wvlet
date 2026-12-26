@@ -90,6 +90,20 @@ class FlowStageEngineTest extends UniTest:
     try f(WvletStageEngine(session))
     finally session.close()
 
+  test("wvlet: should read and write tables by the connector's name") {
+    val session = WvletEngineSession(ConnectorConfig(name = "local", `type` = "wvlet"), ".")
+    try
+      val engine = WvletStageEngine(session)
+      runStages(
+        engine,
+        """  stage a = from [[1], [2]] as t(x) save to local.main.src
+          |  stage b = from local.main.src save to local.copied""".stripMargin
+      )
+      engine.savedRowCount("copied") shouldBe Some(2L)
+    finally
+      session.close()
+  }
+
   private def withDuckDB[A](f: FlowStageEngine => A): A =
     if !DuckDB.canExecute then
       ignore("DuckDB execution is not available on this platform")

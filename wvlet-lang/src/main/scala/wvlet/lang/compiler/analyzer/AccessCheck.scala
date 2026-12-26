@@ -265,7 +265,7 @@ object AccessCheck extends Phase("access-check"):
   private def schemaOf(q: NameExpr)(using ctx: Context): SecurableObject =
     q.fullName.split("\\.").toList match
       case c :: s :: Nil =>
-        SecurableObject.schema(c, s)
+        SecurableObject.schema(ctx.connectorCatalog(c).map(_.catalog.catalogName).getOrElse(c), s)
       case _ =>
         SecurableObject.schema(ctx.catalog.catalogName, q.fullName)
 
