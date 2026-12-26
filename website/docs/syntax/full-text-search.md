@@ -125,6 +125,7 @@ call create_text_index('articles', columns: 'title, body')
 
 - The search doesn't change: `search` uses the index when all its columns are indexed with its tokenizer, and gives the same rows and scores.
 - Put filters after `search`. With a `where` before it, the index isn't used, so do that only when the filter leaves few rows.
+- A query that runs on a [cluster](../engines/wvlet-engine-cluster.md) gives the right rows but doesn't use the index. To search through it, [run the query on the server](../engines/wvlet-engine-cluster.md#choose-where-queries-run) with `use device local`.
 
 See [Index text columns](../engines/wvlet-engine-lstore.md#text-index) for the tokenizer, rebuilding, and dropping an index.
 
