@@ -1086,7 +1086,7 @@ lazy val server = project
       ),
     uniRestart / baseDirectory := (ThisBuild / baseDirectory).value
   )
-  .dependsOn(api.jvm, client.jvm, runner.jvm, oltp.jvm, httpServer, testUtil % Test, jdbc % Test, engine.jvm % "test->test")
+  .dependsOn(api.jvm, client.jvm, runner.jvm, oltp.jvm, httpServer, testUtil % Test, jdbc % Test)
 
 // JDBC driver of the embedded engine: jdbc:wvlet:<folder>. `jdbc/allInOneJar` builds the single jar
 // that DBeaver, DataGrip, and other tools load as a driver

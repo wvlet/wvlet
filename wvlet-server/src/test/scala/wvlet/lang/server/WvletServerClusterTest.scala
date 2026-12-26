@@ -26,7 +26,6 @@ import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.catalog.Profile
-import wvlet.lang.engine.FakeS3Server
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.StoreAccess
