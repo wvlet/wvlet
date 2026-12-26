@@ -13,6 +13,8 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.Principal
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.engine.runtime.PlanAccelerator
 import wvlet.lang.runner.activity.CommandRunner
@@ -22,6 +24,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.CompileResult
+import wvlet.lang.compiler.CompileWith
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
@@ -30,6 +33,7 @@ import wvlet.lang.compiler.pipeline.RefreshAction
 import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.connector.Connector
+import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -47,8 +51,28 @@ import scala.collection.mutable
 object FlowRunLauncher extends LogSupport:
 
   export FlowLoader.LoadedFlows
-  export FlowLoader.loadFlows
   export FlowLoader.parseFlowCall
+
+  /**
+    * [[FlowLoader.loadFlows]], with the tables of the connectors of `connectors`, by default the
+    * `profile` that runs the flows. A connector opens when a flow names one of its tables, and
+    * closes after compiling, so the loaded flows hold no database
+    */
+  def loadFlows(
+      workFolder: String,
+      workEnv: WorkEnv,
+      profile: Option[Profile] = None,
+      principal: Principal = Principal.admin,
+      accessControl: AccessControl = AccessControl.allowAll,
+      connectors: Option[Profile] = None
+  ): LoadedFlows = FlowLoader.loadFlows(
+    workFolder,
+    workEnv,
+    profile,
+    principal,
+    accessControl,
+    connectors.orElse(profile).fold(CompileWith.default)(ConnectorCatalogs.compileWith(_, workEnv))
+  )
 
   /**
     * Execute (or resume) a compiled flow. Connectors are resolved through the profile, and run

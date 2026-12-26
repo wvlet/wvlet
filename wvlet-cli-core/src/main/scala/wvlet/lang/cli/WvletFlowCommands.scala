@@ -136,12 +136,19 @@ trait WvletFlowCommands:
       toRun: Boolean = false
   ): (LoadedFlows, WorkEnv) =
     val workEnv = WorkEnv(flowOption.root, flowLogLevel)
-    val loaded  = FlowLoader.loadFlows(
+    val loaded  = compileFlows(
       flowOption.root,
       workEnv,
       // Listing and showing flows needs no valid profile
       Option.when(toRun)(flowOption.resolveProfile)
     )
     (loaded, workEnv)
+
+  /** Compile the flows of a folder, to run them with the profile if given */
+  protected def compileFlows(
+      workFolder: String,
+      workEnv: WorkEnv,
+      profile: Option[Profile]
+  ): LoadedFlows = FlowLoader.loadFlows(workFolder, workEnv, profile)
 
 end WvletFlowCommands

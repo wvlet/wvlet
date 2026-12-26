@@ -18,14 +18,17 @@ import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.LazyCatalog
 import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.CompileWith
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.connector.Connector
 import wvlet.lang.connector.ConnectorCatalogAdapter
 import wvlet.lang.connector.DBConnector
 import wvlet.lang.engine.catalog.hosted.HostedCatalog
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
+import wvlet.uni.control.Control
 
 object ConnectorCatalogs:
 
@@ -45,7 +48,7 @@ object ConnectorCatalogs:
       .filterNot(_.isHostedCatalog)
       .foreach { conn =>
         val connSchema                               = conn.schema.getOrElse("main")
-        val catalogName                              = conn.catalog.getOrElse(conn.name)
+        val catalogName                              = catalogNameOf(conn)
         def lazyCatalogOf(name: String): LazyCatalog = LazyCatalog(
           name,
           conn.dbType,
@@ -66,6 +69,38 @@ object ConnectorCatalogs:
       }
 
   end register
+
+  /**
+    * The catalog that holds a connector's tables. A DuckDB connector needs no `catalog`: DuckDB
+    * names the one in memory `memory`, and that of a file after the file
+    */
+  private[runner] def catalogNameOf(conn: ConnectorConfig): String = conn
+    .catalog
+    .getOrElse {
+      if !conn.`type`.equalsIgnoreCase("duckdb") then
+        conn.name
+      else
+        conn.properties.get("path").map(_.toString).filter(_.nonEmpty) match
+          case None =>
+            "memory"
+          case Some(path) =>
+            val name = path.split("[/\\\\]").last.split('.').find(_.nonEmpty).getOrElse(path)
+            // Names that DuckDB keeps for itself
+            if Set("main", "temp", "system").contains(name.toLowerCase) then
+              s"${name}_db"
+            else
+              name
+    }
+
+  /** Compiles with the tables of the profile's connectors, open only while compiling */
+  def compileWith(profile: Profile, workEnv: WorkEnv): CompileWith =
+    (compiler, compile) =>
+      Control.withResource(ConnectorProvider(workEnv)) { provider =>
+        // A non-admin finds nothing in a catalog that its connection doesn't serve
+        compiler.setServedCatalogs(profile.servedCatalogs)
+        register(compiler, profile, provider.getConnector, c => provider.isEngineType(c.`type`))
+        compile()
+      }
 
   // The tables of hosted catalogs are read by the profile's in-process engine, so they carry no
   // connector name, like those of an imported database
