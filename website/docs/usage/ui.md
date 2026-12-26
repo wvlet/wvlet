@@ -55,7 +55,7 @@ You see your own jobs, those of your org as its admin, and all jobs as a server 
 
 ## Machines
 
-**Machines** shows how busy your test machines are, what runs there, what waits and why, and what GitHub Actions does. It is there on a server with a monitor: an [`oltp` connector](../connectors/oltp.md) named `monitor` that has the tables of [`scripts/monitor`](https://github.com/wvlet/wvlet/tree/main/scripts/monitor), whose collector fills them.
+**Machines** shows how busy your test machines are, what runs there, what waits and why, and what GitHub Actions does. To set it up, see [Monitor Machines and CI](./machine-monitor.md).
 
 - **Each machine is a track over time.** The height is the CPU in use. A frame is a task that held the machine: a solid one held it alone, a dashed one shared it. An empty frame is a machine that is held but idle. Under the track, a dotted line is a task that waits.
 - **GitHub Actions** has a row for each change, with a bar for each job. Failed jobs are red, and a thin amber line is the wait for a runner.

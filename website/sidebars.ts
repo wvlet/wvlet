@@ -254,6 +254,7 @@ const sidebars: SidebarsConfig = {
           items: [
             'usage/server-setup',
             'usage/ui',
+            'usage/machine-monitor',
             'engines/wvlet-engine-cluster',
             'engines/wvlet-engine-cluster-deploy',
           ],

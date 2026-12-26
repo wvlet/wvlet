@@ -11,6 +11,8 @@
 
 ## Run it
 
+[Monitor Machines and CI](../website/docs/usage/machine-monitor.md) is the guide for users, step by step.
+
 Only one process can open the store, so the server owns it and everything else goes through the server. Give the server a profile with these connectors, and start it with `wvlet server --profile monitor -w <folder>`:
 
 ```json

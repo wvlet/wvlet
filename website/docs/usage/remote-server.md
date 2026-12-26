@@ -197,7 +197,7 @@ A server started on another host with the same `--job-log` has the whole job his
 
 ## Commands on machines
 
-The server can also queue shell commands, such as test runs and benchmarks, for machines you name. A command says how many CPUs and how much memory it needs, waits until a machine has them, and is a [job](#job-history) of the kind `task`. This is off by default.
+The server can also queue shell commands, such as test runs and benchmarks, for machines you name. A command says how many CPUs and how much memory it needs, waits until a machine has them, and is a [job](#job-history) of the kind `task`. This is off by default. [Monitor Machines and CI](machine-monitor.md) sets it up with a script, together with a page that shows the machines.
 
 List the machines and what their tasks may use together in a file, and pass it with `--machines`:
 
