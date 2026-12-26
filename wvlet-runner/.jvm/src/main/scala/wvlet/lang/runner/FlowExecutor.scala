@@ -19,14 +19,12 @@ import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.compiler.query.QueryAudit
-import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.FlowSymbolInfo
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.transform.FlowCheck
 import wvlet.lang.compiler.transform.FlowParams
 import wvlet.lang.compiler.transform.ShellStage
@@ -100,17 +98,8 @@ case class FlowExecutorConfig(
 
   def withLeaseTimeoutMillis(millis: Long): FlowExecutorConfig = copy(leaseTimeoutMillis = millis)
 
-/**
-  * Compiles a flow, as loaded, again for one of its stages, with the types that the remote files it
-  * reads have now, and gives the context to run it in. None when there are none to read
-  */
-type StageTyping = (FlowDef, String) => Option[(FlowDef, Context)]
-
 /** The check that a stage runs with the queries it is given, failing the stage by an error */
 type StageTest = ModelTestRun.TestQuery => Unit
-
-object StageTyping:
-  val none: StageTyping = (_, _) => None
 
 /**
   * Runs the body of a single stage and materializes the result into the given target table.
@@ -1315,7 +1304,13 @@ class FlowExecutor(
 
     // Fire the flow-level notification hooks now that the terminal snapshot is persisted.
     // A notification failure is logged and never changes the run result
-    notifyRunResult(flow, result, finishedRecord)
+    val zone = scheduleConfig.zoneId
+    FlowNotifier(defaultEngine, activationSinks, workEnv).notify(
+      flow,
+      result,
+      finishedRecord,
+      FlowExecutor.timestampOf(_, zone)
+    )
 
     // Trigger the control-only jumps recorded by successful stages, each as a new run of the
     // target flow. Jump chains are bounded by maxJumpDepth to terminate cycles (A -> B -> A).
@@ -1358,101 +1353,6 @@ class FlowExecutor(
     result
 
   end runInternal
-
-  /**
-    * Fire the flow-level notification hooks (`on_failure:` / `on_success:` / `on_finish:`) of a
-    * terminal run. The run summary, one row per stage with the values of the run repeated, is
-    * materialized as a short-lived table so that the regular activation sinks (file, webhook,
-    * ServiceLoader) can deliver it like a stage output; any failure here is logged and never
-    * changes the run result
-    */
-  private def notifyRunResult(flow: FlowDef, result: FlowExecutionResult, run: FlowRunRecord)(using
-      Context
-  ): Unit =
-    val hooks = FlowNotifyConfig.fromFlow(flow).hooksFor(result.hasError)
-    if hooks.nonEmpty then
-      val summaryTable = s"${AccessCheck.FlowTablePrefix}notify_${result.runId.toLowerCase}"
-      AccessCheck.allowOwnTable(summaryTable)
-      val zone                              = FlowScheduleConfig.fromFlow(flow).zoneId
-      def timeOf(millis: Option[Long]): Any = millis.map(FlowExecutor.timestampOf(_, zone)).orNull
-      val timestamp                         = DataType.TimestampType(
-        DataType.TimestampField.TIMESTAMP,
-        withTimeZone = false
-      )
-      try
-        val source = defaultEngine.activationSource
-        defaultEngine.replaceTableWithRows(
-          summaryTable,
-          List(
-            "flow"            -> DataType.StringType,
-            "run_id"          -> DataType.StringType,
-            "stage"           -> DataType.StringType,
-            "state"           -> DataType.StringType,
-            "attempts"        -> DataType.LongType,
-            "error"           -> DataType.StringType,
-            "run_state"       -> DataType.StringType,
-            "run_time"        -> timestamp,
-            "run_started_at"  -> timestamp,
-            "run_finished_at" -> timestamp
-          ),
-          result
-            .stageResults
-            .map { s =>
-              // Exceptions like NullPointerException may carry a null message
-              List(
-                result.flowName,
-                result.runId,
-                s.name,
-                s.state.stateName,
-                s.attempts.toLong,
-                s.error.flatMap(e => Option(e.getMessage)).orNull,
-                run.state,
-                timeOf(run.runTimeMillis),
-                timeOf(Some(run.startedAtMillis)),
-                timeOf(run.finishedAtMillis)
-              )
-            }
-            .toList
-        )
-        hooks.foreach { spec =>
-          try
-            AccessCheck.checkSink(spec.target, spec.params, flow.span)
-            activationSinks.find(_.name == spec.target) match
-              case Some(sink) =>
-                workEnv.info(
-                  s"[notify] flow ${result.flowName} (run: ${result
-                      .runId}): delivering the run summary to '${spec.target}'"
-                )
-                sink.activate(
-                  ActivationRequest(spec.target, spec.params, result.flowName, summaryTable, source)
-                )
-              case None =>
-                workEnv.warn(
-                  s"[notify] flow ${result.flowName}: no activation sink named '${spec
-                      .target}' is registered"
-                )
-          catch
-            case NonFatal(e) =>
-              workEnv.warn(
-                s"[notify] flow ${result.flowName}: notification to '${spec.target}' failed: ${e
-                    .getMessage}"
-              )
-        }
-      catch
-        case NonFatal(e) =>
-          workEnv.warn(
-            s"[notify] flow ${result.flowName}: failed to prepare the run summary: ${e.getMessage}"
-          )
-      finally
-        try
-          defaultEngine.dropTable(summaryTable)
-        catch
-          case NonFatal(_) =>
-        end try
-      end try
-    end if
-
-  end notifyRunResult
 
   /**
     * Execute the lowered stage body and materialize the result as a run-scoped table. References to
@@ -2015,71 +1915,16 @@ object FlowExecutor:
     .atZone(zone)
     .format(runTimeFormat)
 
-  private val runDateFormat = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd")
-
   /**
-    * The implicit parameter bindings derived from the logical run time: `run_time` as a timestamp
-    * literal and `run_date` as a `'yyyy-MM-dd'` string, both rendered in the zone of the given time
+    * The implicit parameter bindings of the logical run time ([[FlowBindings.runTimeBindings]]),
+    * rendered in the zone of the given time
     */
-  def runTimeBindings(runTime: ZonedDateTime): Map[String, Expression] = Map(
-    "run_time" ->
-      GenericLiteral(
-        DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = false),
-        SingleQuoteString(runTime.format(runTimeFormat), Span.NoSpan),
-        Span.NoSpan
-      ),
-    "run_date" -> SingleQuoteString(runTime.format(runDateFormat), Span.NoSpan)
-  )
+  def runTimeBindings(runTime: ZonedDateTime): Map[String, Expression] = FlowBindings
+    .runTimeBindings(runTime.format(runTimeFormat))
 
-  /**
-    * Render resolved parameter bindings as wvlet literals for persistence on the run record (e.g.
-    * `segment -> 'a'`), so that `session show` can display the flow call form and resume can
-    * re-bind the original values
-    */
-  def renderBindings(bindings: Map[String, Expression]): Map[String, String] = bindings.map(
-    (name, value) => name -> value.pp
-  )
-
-  /**
-    * Reconstruct the flow arguments persisted on a run record as named arguments, parsed with the
-    * regular flow-call grammar, so that resuming a parameterized run re-binds exactly the values
-    * its original invocation resolved. Recorded parameters that the flow no longer declares are
-    * dropped; parameters added since the run follow the regular default/missing-argument rules
-    */
-  def recordedArgsOf(flow: FlowDef, record: FlowRunRecord): List[FunctionArg] = argsOf(
-    flow,
-    record.args,
-    record.runId
-  )
-
-  /** The flow arguments that [[renderBindings]] rendered for run `runId` */
-  def argsOf(flow: FlowDef, rendered: Map[String, String], runId: String): List[FunctionArg] =
-    val recorded = flow
-      .params
-      .flatMap(p => rendered.get(p.name.name).map(v => s"${p.name.name} = ${v}"))
-    if recorded.isEmpty then
-      Nil
-    else
-      val call = s"${flow.name.name}(${recorded.mkString(", ")})"
-      try
-        val unit                    = CompilationUnit.fromWvletString(s"run flow ${call}")
-        val plan                    = ParserPhase.parseOnly(unit)
-        var args: List[FunctionArg] = Nil
-        plan.traverse { case q: Query =>
-          q.child match
-            case r: RunFlow =>
-              args = r.args
-            case _ =>
-        }
-        args
-      catch
-        case NonFatal(e) =>
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              s"Cannot re-bind the recorded arguments of run ${runId} (${call}): ${e.getMessage}",
-              e
-            )
+  export FlowBindings.argsOf
+  export FlowBindings.recordedArgsOf
+  export FlowBindings.renderBindings
 
   /** The run-scoped table name holding the materialized result of a stage */
   def stageTableName(runId: String, stageName: String): String = FlowRunPlan.stageTableName(

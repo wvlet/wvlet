@@ -38,6 +38,21 @@ private[runner] class FlowRunFiles(folder: String):
 
   def readFile(file: String): FlowRunRecord = weaver.fromJson(FileSystem.readString(file))
 
+  /** The paths of all records */
+  def list: List[String] =
+    if FileSystem.isDirectory(dir) then
+      FileSystem.list(dir).map(_.path).filter(_.endsWith(".json")).toList
+    else
+      Nil
+
+  def delete(runId: String): Unit =
+    FileSystem.deleteIfExists(fileOf(runId))
+    clearCancelRequest(runId)
+
+  def requestCancel(runId: String): Unit =
+    FileSystem.createDirectoryIfNotExists(dir)
+    FileSystem.writeString(cancelMarkerOf(runId), "")
+
   def isCancelRequested(runId: String): Boolean = FileSystem.exists(cancelMarkerOf(runId))
 
   def clearCancelRequest(runId: String): Unit = FileSystem.deleteIfExists(cancelMarkerOf(runId))
