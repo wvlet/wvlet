@@ -506,6 +506,17 @@ class FlowExecutor(
 
     def beat(key: (String, Int)): Unit = lastBeats.put(key, System.currentTimeMillis())
 
+    // Attempts that were told to stop, which may still run beside their retry
+    val stoppedAttempts = ConcurrentHashMap.newKeySet[(String, Int)]()
+
+    // Fails when an attempt of a build's model was stopped, so that it can't replace the rows of its
+    // retry. An in-process engine calls this in the lock that a retry's write waits for
+    def checkMayWrite(key: (String, Int)): Unit =
+      if forBuild && stoppedAttempts.contains(key) then
+        throw StatusCode
+          .QUERY_CANCELLED
+          .newException(s"Attempt ${key._2} of ${key._1} was stopped before it wrote its rows")
+
     val slotWaits = ConcurrentHashMap[(String, Int), StageSlots.Wait]()
 
     def withStageSlot[A](key: (String, Int), stage: FlowLowering.LoweredStage)(body: => A): A =
@@ -523,6 +534,7 @@ class FlowExecutor(
     // Stop an in-flight attempt: cancel its SQL statement server-side (best-effort) and
     // interrupt its worker thread so that the worker slot is freed immediately
     def cancelAttempt(key: (String, Int)): Unit =
+      stoppedAttempts.add(key)
       Option(activeStatements.remove(key)).foreach { stmt =>
         try
           stmt.cancel()
@@ -676,6 +688,7 @@ class FlowExecutor(
                   routeFilters,
                   registerStatement =
                     stmt =>
+                      checkMayWrite(attemptKey)
                       beat(attemptKey)
                       activeStatements.put(attemptKey, stmt)
                   ,
