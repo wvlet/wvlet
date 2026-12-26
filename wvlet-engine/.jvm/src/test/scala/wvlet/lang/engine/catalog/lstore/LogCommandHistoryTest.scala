@@ -200,9 +200,11 @@ object LogCommandHistoryTest:
 
   private val Kinds = Seq(
     "save",
+    "save own",
     "append",
     "add files",
     "upsert",
+    "upsert own",
     "merge-on-read",
     "delete",
     "delete all",
@@ -242,6 +244,7 @@ object LogCommandHistoryTest:
     // MPC1 files, which nothing the histories do may delete
     // Draws of their own, so that the seeds keep the histories they had
     private val files         = Random(seed)
+    private val own           = Random(seed)
     private val external      = s"s3://lstore-history-external-${seed}/${System.nanoTime()}"
     private val externalStore = MemoryObjectStore()
     private val externalFiles = mutable.ArrayBuffer.empty[String]
@@ -437,38 +440,94 @@ object LogCommandHistoryTest:
           Vector(K, V)
       val rows = rowsOf(cols, rnd.nextInt(5))
       val uid  = nextId()
+      if old.isDefined && own.nextInt(3) == 0 then
+        saveOwn(s, n, old.get)
+      else
+        saveRows(s, n, old, cols, rows, uid)
+
+    // Saves some rows of table `n` to itself
+    private def saveOwn(s: Session, n: String, t: Table): Command =
+      val below = own.nextInt(ks + 1)
+      val cond  = LessThan(
+        UnquotedIdentifier("k", NoSpan),
+        LongLiteral(below, below.toString, NoSpan),
+        NoSpan
+      )
       Command(
-        "save",
-        s"save to ${n} ${rows.size} rows",
-        () => s.writer.saveTo(n, query(s, cols, rows)),
-        (_, st) =>
-          old.flatMap(o => st.tables.find(_._2.uid == o.uid)) match
-            // Renamed before this command read its base, so it made a table of the name again
-            case Some((m, _)) if m != n && !st.tables.contains(n) && namesNow(n) =>
-              st.put(n, Table(uid, cols, rows))
-            case Some((m, t)) =>
-              st.put(m, Table(t.uid, cols, rows))
-            case None =>
-              st.put(n, Table(st.tables.get(n).fold(uid)(_.uid), cols, rows))
-        ,
-        // Without a change of the columns it read, it keeps a concurrent one
-        other = old
-          .filter(_.cols == cols)
-          .map(o =>
-            (_, st) =>
-              st.tables
-                .find(_._2.uid == o.uid)
-                .fold(st)((m, t) => st.put(m, Table(t.uid, t.cols, rows)))
-          ),
-        renamed = Some((_, st) =>
-          st.tables
-            .get(n)
-            .filterNot(now => old.exists(_.uid == now.uid))
-            .fold(st)(now => st.put(n, Table(now.uid, cols, rows)))
-        )
+        "save own",
+        s"from ${n} where ${cond} save to ${n}",
+        () => s.writer.saveTo(n, Filter(scan(n, t.cols), cond, NoSpan)),
+        (_, st) => st.rows(n, t)(_.filter(r => r(K.id) < below))
       )
 
-    end save
+    // Adds 1 to `v` of every row of table `n`, whose keys are distinct, by a keyed append of itself
+    private def upsertOwn(s: Session, n: String, t: Table): Command =
+      val keys              = t.rows.map(_(K.id)).toSet
+      def next(r: Row): Row = r + (V.id -> (r(V.id) + 1))
+      val v                 = UnquotedIdentifier("v", NoSpan)
+      val one               = LongLiteral(1, "1", NoSpan)
+      val items             =
+        t.cols
+          .map { c =>
+            val x = UnquotedIdentifier(c.name, NoSpan)
+            if c == V then
+              SingleColumn(x, ArithmeticBinaryExpr(BinaryExprType.Add, v, one, NoSpan), NoSpan)
+            else
+              SingleColumn(x, x, NoSpan)
+          }
+          .toList
+      Command(
+        "upsert own",
+        s"from ${n} add v: v + 1 append to ${n} on k",
+        () => s.writer.appendTo(n, Project(scan(n, t.cols), items, NoSpan), keys = Seq("k")),
+        (_, st) =>
+          st.rows(n, t) { now =>
+            val (read, others) = now.partition(r => keys(r(K.id)))
+            if read.toSet != t.rows.toSet || read.size != t.rows.size then
+              throw AssertionError(s"${n} was updated from ${t.rows}, but had ${read}")
+            read.map(next) ++ others
+          }
+      )
+
+    private def saveRows(
+        s: Session,
+        n: String,
+        old: Option[Table],
+        cols: Vector[Col],
+        rows: Vector[Row],
+        uid: Int
+    ): Command = Command(
+      "save",
+      s"save to ${n} ${rows.size} rows",
+      () => s.writer.saveTo(n, query(s, cols, rows)),
+      (_, st) =>
+        old.flatMap(o => st.tables.find(_._2.uid == o.uid)) match
+          // Renamed before this command read its base, so it made a table of the name again
+          case Some((m, _)) if m != n && !st.tables.contains(n) && namesNow(n) =>
+            st.put(n, Table(uid, cols, rows))
+          case Some((m, t)) =>
+            st.put(m, Table(t.uid, cols, rows))
+          case None =>
+            st.put(n, Table(st.tables.get(n).fold(uid)(_.uid), cols, rows))
+      ,
+      // Without a change of the columns it read, it keeps a concurrent one
+      other = old
+        .filter(_.cols == cols)
+        .map(o =>
+          (_, st) =>
+            st.tables
+              .find(_._2.uid == o.uid)
+              .fold(st)((m, t) => st.put(m, Table(t.uid, t.cols, rows)))
+        ),
+      renamed = Some((_, st) =>
+        st.tables
+          .get(n)
+          .filterNot(now => old.exists(_.uid == now.uid))
+          .fold(st)(now => st.put(n, Table(now.uid, cols, rows)))
+      )
+    )
+
+    end saveRows
 
     // Adds an MPC1 file of `rows` to table `n`, without some column, which then reads as NULL
     private def addFile(s: Session, n: String, t: Table, rows: Vector[Row]): Command =
@@ -507,16 +566,21 @@ object LogCommandHistoryTest:
         case 3 | 4 =>
           val rows = rowsOf(cols, 1 + rnd.nextInt(3), distinctKeys = true)
           val byK  = rows.map(r => r(K.id) -> r).toMap
-          Command(
-            "upsert",
-            s"append ${rows.size} rows to ${n} on k",
-            () => s.writer.appendTo(n, query(s, cols, rows), keys = Seq("k")),
-            (_, st) =>
-              st.rows(n, t) { old =>
-                val found = old.map(_(K.id)).toSet
-                old.map(r => byK.getOrElse(r(K.id), r)) ++ rows.filterNot(r => found(r(K.id)))
-              }
-          )
+          if own.nextBoolean() && t.rows.nonEmpty &&
+            t.rows.map(_(K.id)).distinct == t.rows.map(_(K.id))
+          then
+            upsertOwn(s, n, t)
+          else
+            Command(
+              "upsert",
+              s"append ${rows.size} rows to ${n} on k",
+              () => s.writer.appendTo(n, query(s, cols, rows), keys = Seq("k")),
+              (_, st) =>
+                st.rows(n, t) { old =>
+                  val found = old.map(_(K.id)).toSet
+                  old.map(r => byK.getOrElse(r(K.id), r)) ++ rows.filterNot(r => found(r(K.id)))
+                }
+            )
         case 5 | 6 =>
           val keys = rnd.shuffle((0 until ks).toList).take(1 + rnd.nextInt(2)).map(_.toLong)
           val rows = rowsOf(cols, 3)

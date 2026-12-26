@@ -183,31 +183,38 @@ object WvletJS:
   @JSExport
   def analyzeDiagnostics(content: String): String =
     val diagnostics = ListBuffer.empty[LspDiagnostic]
-    val inputUnit   = CompilationUnit.fromWvletString(content)
+    val inputUnit   = CompilationUnit.ofEditor(content)
+
+    def report(e: WvletLangException): Unit =
+      val loc = e.sourceLocation
+      // Use the reported position only when it points into this document: an error can
+      // carry a location in another workspace file (e.g. raised while lazily typing a
+      // model defined elsewhere)
+      if loc != SourceLocation.NoSourceLocation && loc.fileName == inputUnit.sourceFile.fileName
+      then
+        diagnostics +=
+          makeDiagnostic(
+            loc.position.line,
+            loc.position.column,
+            loc.position.line,
+            // Editors show the text and mark the range themselves
+            loc.position.column + e.syntaxError.map(_.length).getOrElse(0),
+            e.syntaxError.map(_.summary).getOrElse(e.getMessage),
+            e.statusCode.toString
+          )
+      else
+        diagnostics += makeDiagnostic(1, 1, 1, 1, e.getMessage, e.statusCode.toString)
+
     try
       // compileSingleUnit throws only for errors of the context unit itself: with workspace
       // sources loaded, a broken file elsewhere must not surface as a diagnostic of the
       // current document
       lspCompiler.compileSingleUnit(inputUnit)
     catch
-      case e: WvletLangException =>
-        val loc = e.sourceLocation
-        // Use the reported position only when it points into this document: an error can
-        // carry a location in another workspace file (e.g. raised while lazily typing a
-        // model defined elsewhere)
-        if loc != SourceLocation.NoSourceLocation && loc.fileName == inputUnit.sourceFile.fileName
-        then
-          diagnostics +=
-            makeDiagnostic(
-              loc.position.line,
-              loc.position.column,
-              loc.position.line,
-              loc.position.column,
-              e.getMessage,
-              e.statusCode.toString
-            )
-        else
-          diagnostics += makeDiagnostic(1, 1, 1, 1, e.getMessage, e.statusCode.toString)
+      // Next to a syntax error, a name may be unknown only because its definition is broken
+      case _: Throwable if inputUnit.syntaxErrors.nonEmpty =>
+      case e: WvletLangException                           =>
+        report(e)
       case e: Throwable =>
         diagnostics +=
           makeDiagnostic(
@@ -228,9 +235,10 @@ object WvletJS:
     // releaseUnit): duplicate-definition warnings and type errors (e.g. TypeMismatch), each
     // with its own severity
     val sourceFile = inputUnit.sourceFile
+    inputUnit.syntaxErrors.foreach(report)
     inputUnit
       .typerErrors
-      .filter(_.span.exists)
+      .filter(_.span.exists && inputUnit.syntaxErrors.isEmpty)
       .foreach { err =>
         val severity =
           err.severity match
@@ -267,10 +275,10 @@ object WvletJS:
     val symbols   = ListBuffer.empty[LspSymbol]
     val inputUnit = CompilationUnit.fromWvletString(content)
     try
-      inputUnit.unresolvedPlan = ParserPhase.parseOnly(inputUnit)
+      inputUnit.unresolvedPlan = ParserPhase.parseIntact(inputUnit).plan
     catch
       case _: Throwable =>
-      // Ignore parse errors — extract whatever symbols we can
+      // The outline is empty then
 
     val sourceFile = inputUnit.sourceFile
     sourceFile.ensureLoaded

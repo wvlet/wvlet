@@ -42,8 +42,9 @@ To skip `create database` and `use` in every script, set `lstore` to the folder 
   "profiles": [
     {
       "name": "local",
-      "type": "wvlet",
-      "properties": { "lstore": "data/mydb" }
+      "connectors": [
+        { "name": "wvlet", "type": "wvlet", "properties": { "lstore": "data/mydb" } }
+      ]
     }
   ]
 }
@@ -647,7 +648,7 @@ A statement whose data files would take more than 64 KB of catalog rows lists th
 
 ### Compact the catalog {#compaction}
 
-A database compacts its catalog by itself after a write once the statistics written since the last root take more than 4 MB of the log. Each compaction writes a root, which later opens of the database start from. To compact now, for example after a bulk load or before handing a database to readers, call `compact_catalog` on the database:
+A database compacts its catalog by itself after a write once the statistics written since the last root take more than 4 MB of the log, or once more than 512 log entries (one for a commit, or for several that were committed together) follow that root. Each compaction writes a root, which later opens of the database start from. To compact now, for example after a bulk load or before handing a database to readers, call `compact_catalog` on the database:
 
 ```wvlet
 call compact_catalog()          -- the current database (after use prod)
@@ -730,18 +731,22 @@ call drop_text_index('articles')                             -- the table has no
 
 ### Index a vector column {#vector-index}
 
-A vector index speeds up [`nearest`](../syntax/vector-search.md) over a large table, by making its result [approximate](../syntax/vector-search.md#search-a-large-table-through-an-index). It covers one column of arrays of numbers and one metric:
+A vector index speeds up [`nearest`](../syntax/vector-search.md) over a large table, by making its result [approximate](../syntax/vector-search.md#search-a-large-table-through-an-index). Each index covers one column of arrays of numbers and one metric, and a table can have several:
 
 ```wvlet
 call create_vector_index('docs', column: 'embedding')                        -- by cosine distance
-call create_vector_index('docs', column: 'embedding', metric: 'euclidean')   -- or 'inner_product'
-call build_vector_index('docs')                                              -- build it for the files that lack it
+call create_vector_index('docs', column: 'embedding', metric: 'euclidean')   -- add another, by 'euclidean' or 'inner_product'
+call build_vector_index('docs')                                              -- build them for the files that lack them
+call drop_vector_index('docs', column: 'embedding', metric: 'euclidean')     -- drop this one
 call drop_vector_index('docs')                                               -- the table has no vector index any more
 ```
 
-- It is built, kept, checked, and deleted as a [text index](#text-index) is: writes and `rewrite_files` build it for their new files, `build_vector_index` for files left out, and with `rebuild: true` for all. A table can have one of each.
+- It is built, kept, checked, and deleted as a [text index](#text-index) is: writes and `rewrite_files` build it for their new files, `build_vector_index` for files left out, and with `rebuild: true` for all. A table can have a text index and vector indexes.
+- Declaring an index keeps the others. To change the metric of a column, drop the old index too, or writes keep building both.
+- `drop_vector_index` takes `column`, `metric`, or both, and drops the indexes that match.
+- For a table that mirrors an [OLTP table](../connectors/oltp.md), whoever runs the mirror names the columns and the metrics in its configuration (`MirrorTable.withVectorIndexes` in Scala), as for a text index. `create_vector_index` and `drop_vector_index` can't change the indexes of such a table. The mirror adds and drops them with the next changes it copies.
 - Files without an index are scanned, so a search never misses new rows.
-- The index takes about one byte per number of each vector: about 850 MB for a million vectors of 768 numbers.
+- An index takes about one byte per number of each vector: about 850 MB for a million vectors of 768 numbers.
 - A search reads the vectors of its best candidates from the table. That is fastest when the table also has an integer column with many different values, such as an id.
 
 ### Retention and expiry
@@ -764,7 +769,7 @@ call expire()                                           -- expire now (call prod
 call remove_orphans()                                   -- remove only the garbage (see below)
 ```
 
-`call expire()` returns one row whose `content` gives the oldest version still readable and, per table, the versions expired and the files and bytes deleted, then the garbage removed, such as `{"floor":120,"tables":[{"table":"orders","versions":3,"files":3,"bytes":5120}],"partition_sets":0,"orphan_files":2,"orphan_bytes":4096,"staging":1,"branches":0,"log_batches_deleted":40}`. A table's own policy counts that table's versions and is stored as table properties (`retention.days`, `retention.versions`). `days: 'inf'` is for one table or workspace, not the database: it keeps every version since the table or workspace was created, and its dropped copies show no `restorable_until`. `days: 0` keeps only the last versions. From the shell, `wvlet catalog expire <database path>` does the same and prints a table of what it deleted.
+`call expire()` returns one row whose `content` gives the oldest version still readable and, per table, the versions expired and the files and bytes deleted, then the garbage removed, such as `{"floor":120,"tables":[{"table":"orders","versions":3,"files":3,"bytes":5120}],"partition_sets":0,"orphan_files":2,"orphan_bytes":4096,"staging":1,"branches":0,"log_batches_deleted":40}`. A table's own policy counts that table's versions and is stored as table properties (`retention.days`, `retention.versions`). `days: 'inf'` is for one table or workspace, not the database: it keeps every version since the table or workspace was created, and its dropped copies show no `restorable_until`. `days: 0` keeps only the last versions. From the shell, `wvlet catalog expire <database path>` does the same and prints a table of what it deleted. When a `create branch` stopped halfway and the version it started from has expired, or the branch it started from was dropped, the output also names the branch in `unusable_branches`: remove it with `drop branch <name>`.
 
 Expiry can't be undone. Reading an expired version, with `at version` or `create table … clone … at version`, fails with `VERSION_EXPIRED` and names the oldest readable version. A long-running reader that holds a version past the window can lose its files, so keep the window longer than your longest query or job, or create a snapshot for a version you need later.
 

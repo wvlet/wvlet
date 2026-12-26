@@ -140,7 +140,22 @@ class VectorIndexesTest extends UniTest:
       VectorMetric.values(random.nextInt(VectorMetric.values.length))
     )
 
-    /** Searches a table by the metric of its index, and returns how many searches used the index */
+    // Now and then one of several
+    override protected def drop(table: String): Unit =
+      val v        = w.catalog.latest
+      val id       = v.tableId(table).get
+      val names    = v.schema(id).toMap
+      val settings = VectorIndexes.of(v.table(id).get.properties, v.schema(id))
+      if settings.size < 2 || random.nextInt(3) == 0 then
+        super.drop(table)
+      else
+        val gone = settings(random.nextInt(settings.size))
+        w.dropVectorIndex(table, Some(names(gone.columnId).name), Some(gone.metric)) shouldBe true
+
+    /**
+      * Searches a table by the metric of each of its indexes, and returns how many searches used
+      * one
+      */
     def searches(at: String): Int =
       val table = tables.toSeq.sorted.apply(random.nextInt(tables.size))
       val v     = w.catalog.latest
@@ -176,7 +191,7 @@ class VectorIndexesTest extends UniTest:
             )
           }
         }
-        .getOrElse(0)
+        .sum
 
     end searches
 
@@ -321,6 +336,59 @@ class VectorIndexesTest extends UniTest:
     searches()
   }
 
+  test("should read the candidates of several row groups") {
+    val s = Schema(
+      IndexedSeq(Field("id", PType.Int64), Field("name", PType.Str), Field("v", vectors))
+    )
+    val random                       = scala.util.Random(5)
+    def rows(ids: Range): Seq[Batch] = batch(
+      s,
+      ids.map(i =>
+        Seq(
+          i.toLong,
+          if i % 5 == 0 then
+            null
+          else
+            filler(random)
+          ,
+          if i % 11 == 0 then
+            null
+          else
+            Seq.fill(dimension)(random.nextGaussian())
+        )
+      )
+    )
+    val w = newWarehouseOfSmallRowGroups()
+    w.replace("t", s, rows(0 until 30000))
+    w.refresh()
+    rowGroupsOf(w, "t").forall(_ > 1) shouldBe true
+    w.createVectorIndex("t", "v", VectorMetric.Euclidean)
+    w.refresh()
+    def searches(): Unit =
+      val id = ColRef(0, PType.Int64, "id")
+      for
+        cond   <- Seq(None, Some(Compare(CmpOp.Lt, id, Const(20000L, PType.Int64))))
+        effort <- Seq(NearestEffort.All, NearestEffort(0.2, 10, 10, 10))
+      do
+        val query = Seq.fill(dimension)(random.nextGaussian())
+        search(
+          w.table("t"),
+          "v",
+          query,
+          VectorMetric.Euclidean,
+          10,
+          cond,
+          effort,
+          "row groups"
+        ) shouldBe true
+    searches()
+    val changed = rows(0 until 30000 by 97)
+    w.upsertByKey("t", s, Seq("id"), changed.map(_.select(Array(0))), changed)
+    w.refresh()
+    w.table("t").isInstanceOf[DeletedLogTable] shouldBe true
+    searches()
+  }
+
   private def rowsOf(n: Int, from: Int = 0): Seq[Batch] = batch(
     schema,
     (from until from + n).map(i => Seq(i.toLong, Seq(1.0, i.toDouble, 0.5), null))
@@ -340,7 +408,7 @@ class VectorIndexesTest extends UniTest:
     w.alter("t", Seq(TableAlteration.RenameColumn("v", "embedding")), () => Nil, false)
     w.refresh()
     val again = w.buildIndex(VectorIndexes, "t")
-    (again.columns, again.files, again.built) shouldBe (Seq("embedding"), 1, 0)
+    (again.indexes.flatMap(_.columns), again.files, again.built) shouldBe (Seq("embedding"), 1, 0)
     w.append("t", w.table("t").schema, rowsOf(1, 20))
     w.buildNewIndex(VectorIndexes, "t") shouldBe 1
     w.buildNewIndex(VectorIndexes, "t") shouldBe 0
@@ -351,6 +419,108 @@ class VectorIndexesTest extends UniTest:
     val e = intercept[WvletLangException](w.buildIndex(VectorIndexes, "t"))
     e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
     e.getMessage shouldContain "create_vector_index"
+  }
+
+  test("should declare several indexes, and drop them one by one") {
+    val w = newWarehouse()
+    val s = Schema(schema.fields.take(2) :+ Field("u", vectors))
+    w.replace(
+      "t",
+      s,
+      batch(s, (0 until 9).map(i => Seq(i.toLong, Seq(1.0, i.toDouble), Seq(i - 4.0))))
+    )
+    w.refresh()
+    def property = w.catalog.latest.tableNamed("t").get._2.properties("index.vector")
+    def isUsed(column: String, metric: VectorMetric): Boolean =
+      w.refresh()
+      VectorIndexLookup.filesOf(w.table("t"), column, metric).isDefined
+    w.createVectorIndex("t", "v", VectorMetric.Cosine).built shouldBe 1
+    val one = property
+    one shouldBe """{"columns":[1],"metric":"cosine"}"""
+    val second = w.createVectorIndex("t", "u", VectorMetric.Euclidean)
+    // The result is about the new index only
+    (second.indexes.map(_.columns), second.built) shouldBe (Seq(Seq("u")), 1)
+    w.createVectorIndex("t", "v", VectorMetric.InnerProduct)
+    property shouldBe
+      s"""[${one},{"columns":[2],"metric":"euclidean"},{"columns":[1],"metric":"inner_product"}]"""
+    val three = property
+    w.createVectorIndex("t", "U", VectorMetric.Euclidean).built shouldBe 0
+    property shouldBe three
+    isUsed("v", VectorMetric.Cosine) shouldBe true
+    isUsed("v", VectorMetric.InnerProduct) shouldBe true
+    isUsed("u", VectorMetric.Euclidean) shouldBe true
+    isUsed("u", VectorMetric.Cosine) shouldBe false
+
+    w.append("t", s, batch(s, Seq(Seq(9L, Seq(1.0, 1.0), Seq(2.0)))))
+    w.buildIndexesOfNewFiles("t", OptimizerOptions())
+    indexFiles(w).size shouldBe 6
+    val all = w.buildIndex(VectorIndexes, "t", rebuild = true)
+    (all.indexes.size, all.files, all.built) shouldBe (3, 2, 6)
+    all.toJSON shouldContain
+      "\"indexes\":[{\"columns\":[\"v\"],\"metric\":\"cosine\",\"files_built\":2"
+
+    // A dropped column takes no other index with it
+    w.dropVectorIndex("t", Some("u"), Some(VectorMetric.Cosine)) shouldBe false
+    w.dropVectorIndex("t", None, Some(VectorMetric.InnerProduct)) shouldBe true
+    w.dropVectorIndex("t", Some("v"), None) shouldBe true
+    property shouldBe """{"columns":[2],"metric":"euclidean"}"""
+    isUsed("v", VectorMetric.Cosine) shouldBe false
+    isUsed("u", VectorMetric.Euclidean) shouldBe true
+    intercept[WvletLangException](w.dropVectorIndex("t", Some("nope"), None)).statusCode shouldBe
+      StatusCode.COLUMN_NOT_FOUND
+    w.dropVectorIndex("t", Some("u"), None) shouldBe true
+    property shouldBe ""
+    w.dropVectorIndex("t", None, None) shouldBe false
+  }
+
+  test("should not lose an index that another writer declares at the same time") {
+    val w = newWarehouse()
+    w.replace("t", schema, rowsOf(2))
+    val other                               = LogWarehouse(w.root)
+    def columnsOf: Seq[(Int, VectorMetric)] = VectorIndexes
+      .declared(w.catalog.latest.tableNamed("t").get._2.properties)
+      .map(s => s.columnId -> s.metric)
+    def race(first: => Unit, second: => Unit): Unit =
+      w.beginTransaction()
+      first
+      second
+      intercept[WvletLangException](w.endTransaction(publish = true)).statusCode shouldBe
+        StatusCode.COMMIT_CONFLICT
+    race(
+      w.declareVectorIndex("t", "v", VectorMetric.Cosine),
+      other.declareVectorIndex("t", "u", VectorMetric.Cosine)
+    )
+    columnsOf.size shouldBe 1
+    w.refresh()
+    w.declareVectorIndex("t", "v", VectorMetric.Cosine)
+    columnsOf.size shouldBe 2
+    // A commit to the table that leaves the declaration alone is no conflict
+    w.beginTransaction()
+    w.declareVectorIndex("t", "v", VectorMetric.Euclidean)
+    other.append("t", schema, rowsOf(1, 5))
+    w.endTransaction(publish = true)
+    columnsOf.size shouldBe 3
+  }
+
+  test("should build one index when the files that another lacks fail") {
+    val w = newWarehouse()
+    w.replace("t", schema, rowsOf(2))
+    (1 until LogWarehouse.MaxIndexBuildFailures).foreach(i =>
+      w.append("t", schema, rowsOf(1, i + 1))
+    )
+    w.refresh()
+    w.createVectorIndex("t", "u", VectorMetric.Cosine)
+    w.declareVectorIndexes("t", Seq("v" -> VectorMetric.Cosine, "u" -> VectorMetric.Cosine))
+    val storage = w.catalog.database
+    val broken  = liveFiles(w, "t").map(p => p -> storage.read(p).get)
+    broken.foreach((p, _) => storage.put(p, Array[Byte](1)))
+    w.append("t", schema, rowsOf(1, 9))
+    val before = indexFiles(w).size
+    intercept[Exception](w.buildNewIndex(VectorIndexes, "t"))
+    indexFiles(w).size shouldBe before + 1
+    broken.foreach(storage.put(_, _))
+    w.buildNewIndex(VectorIndexes, "t") shouldBe broken.size + 1
+    w.buildIndex(VectorIndexes, "t").built shouldBe 0
   }
 
   test("should build after a write only with log_vector_index_build") {
@@ -442,16 +612,27 @@ class VectorIndexesTest extends UniTest:
     val known = VectorIndexes.encode(VectorIndexSettings(2, VectorMetric.Euclidean))
     known shouldBe """{"columns":[2],"metric":"euclidean"}"""
     def declared(v: String) = VectorIndexes.declared(Map("index.vector" -> v))
-    declared(known) shouldBe Some(VectorIndexSettings(2, VectorMetric.Euclidean))
+    declared(known) shouldBe Seq(VectorIndexSettings(2, VectorMetric.Euclidean))
     Seq(
       "",
       "x",
       """{"columns":[2],"metric":"hamming"}""",
       """{"columns":[2,3],"metric":"cosine"}"""
     ).foreach { v =>
-      declared(v) shouldBe None
+      declared(v) shouldBe Nil
       VectorIndexes.isUnknown(Map("index.vector" -> v)) shouldBe v.nonEmpty
     }
+    // One in a list leaves the others usable, and stays when they change
+    val newer = """{"columns":[3],"metric":"hamming","bits":1}"""
+    val mixed = Map("index.vector" -> s"[${known},${newer}]")
+    VectorIndexes.declared(mixed) shouldBe declared(known)
+    VectorIndexes.isUnknown(mixed) shouldBe true
+    VectorIndexes.undeclare(mixed)(_ => true) shouldBe newer
+    val cosine = VectorIndexSettings(4, VectorMetric.Cosine)
+    VectorIndexes.declare(mixed, cosine) shouldBe
+      s"[${known},${newer},${VectorIndexes.encode(cosine)}]"
+    VectorIndexes.declare(Map("index.vector" -> newer), cosine) shouldBe
+      s"[${newer},${VectorIndexes.encode(cosine)}]"
   }
 
 end VectorIndexesTest

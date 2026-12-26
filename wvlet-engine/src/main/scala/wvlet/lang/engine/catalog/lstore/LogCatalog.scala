@@ -32,9 +32,12 @@ import wvlet.lang.lstore.LogState
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTransaction
 import wvlet.lang.lstore.ParallelCalls
+import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 
+import java.util.concurrent.atomic.AtomicReference
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
   * A catalog stored in an L-Store log: tables, their schemas and data files, snapshots, and
@@ -66,7 +69,7 @@ class LogCatalog private (
     rootHint: Option[CatalogRoots.RootHint] = None,
     // Branches the opener already read, so their `branch.json` isn't read again
     known: Seq[LogBranch] = Seq.empty
-):
+) extends LogSupport:
   // This branch and its parents, each read once
   private val lookup: String => Option[LogBranch] =
     val read = mutable.Map.from(known.map(b => b.name -> Option(b)))
@@ -116,7 +119,7 @@ class LogCatalog private (
   private val committer = Committer(
     storage,
     follower,
-    CatalogRules(relations, writable, isMain = branch == LogBranches.Main),
+    CatalogRules(relations, writable, guarded, isMain = branch == LogBranches.Main),
     committerId,
     maxBatch = maxBatch,
     backoff = backoff
@@ -236,6 +239,30 @@ class LogCatalog private (
       author: String = "wvlet"
   ): CommitResult = commitAll(Seq(transaction(ops, conditions, author))).head
 
+  // What the writers of open commits check, by the submitted transaction itself: attempts of one
+  // request share its id. Not in the log, as it is up to the writer whether its commit still makes
+  // sense
+  private val guards = AtomicReference(
+    List.empty[(LogTransaction, CatalogReader => Option[String])]
+  )
+
+  private def guarded(tx: LogTransaction, state: CatalogReader): Option[String] = guards
+    .get
+    .find(_._1 eq tx)
+    .flatMap((_, guard) => guard(state))
+
+  /**
+    * Commits `tx` unless `guard` returns a reason not to, given the state right before the version
+    * that it commits at
+    */
+  private[lstore] def commitGuarded(tx: LogTransaction)(
+      guard: CatalogReader => Option[String]
+  ): CommitResult =
+    val submitted = prepare(tx).copy()
+    guards.updateAndGet((submitted, guard) :: _)
+    try committer.submitAll(Seq(submitted)).head
+    finally guards.updateAndGet(_.filterNot(_._1 eq submitted))
+
   /** Submits several transactions together, so they can share a batch; results are in order */
   def commitAll(txs: Seq[LogTransaction]): Seq[CommitResult] = committer.submitAll(txs.map(prepare))
 
@@ -350,14 +377,32 @@ class LogCatalog private (
   def inlineBytes: Long = relations.inlineBytes
 
   /**
+    * The log batches of this branch applied since the root, each of which opening the branch reads
+    * with one request. On a branch without a root of its own, the batches after its fork
+    */
+  def tailBatches: Long =
+    (appliedSeq - relations.root.fold(0L)(_.seq).max(branchInfo.fold(0L)(_.forkSeq))).max(0L)
+
+  /**
     * Writes a root at the latest version, moving the statistics of files added since the last root
     * into root partition sets, and adopts it. Not a commit: no read changes. Another process's root
     * at the same version is adopted instead. Returns the adopted root. With `stateHash`, the root
     * records the [[CatalogStateHash]] at its version, which reads every file entry of the catalog,
-    * so automatic compaction after writes leaves it out
+    * so automatic compaction after writes leaves it out. After a process was idle or suspended for
+    * long, garbage collection may have deleted files the root would name: then it writes none, and
+    * the adopted root stays
     */
-  def compact(stateHash: Boolean = false): Option[CatalogRoot] = compactLock.synchronized:
-    val started                                                    = System.currentTimeMillis()
+  def compact(
+      stateHash: Boolean = false,
+      clock: () => Long = () => System.currentTimeMillis()
+  ): Option[CatalogRoot] = compactLock.synchronized:
+    val started = clock()
+    if maxRootSeq < Long.MaxValue || !relations.root.exists(isOld(_, started)) || movesOn() then
+      writeRoot(started, stateHash, clock)
+    relations.root
+
+  // Writes and adopts a root at the latest version, when it is after the adopted one
+  private def writeRoot(started: Long, stateHash: Boolean, clock: () => Long): Unit =
     val (seq, covered, time, revision, retiredBytes, retiredFiles) = state.exclusive(
       (
         head,
@@ -368,9 +413,7 @@ class LogCatalog private (
         relations.retiredFiles
       )
     )
-    if seq == 0 || seq > maxRootSeq || relations.root.exists(_.seq >= seq) then
-      relations.root
-    else
+    if seq > 0 && seq <= maxRootSeq && relations.root.forall(_.seq < seq) then
       // The hash reads the previous root, if any, which gives the same reads as the new one
       val hash    = Option.when(stateHash)(CatalogStateHash.of(CatalogView(relations, seq)))
       val pruning = RootPruning.of(relations, seq)
@@ -402,18 +445,71 @@ class LogCatalog private (
       if pruning.horizon > 0 then
         requireColumnarRoots()
       val root =
-        if storage.putOwnIfAbsent(LogStorage.rootPath(seq), CatalogRoots.encode(built)) then
-          // Only soon after reading the log up to `seq`: a hint that lands later could point
-          // readers at a root whose next batches truncation already deleted
-          if System.currentTimeMillis() - started < LogStorage.GraceMillis / 2 then
+        if relations.root.exists(isOld(_, started)) && namesMissing(built) then
+          None
+        else if tookLong(started, clock()) then
+          None
+        else if storage.putOwnIfAbsent(LogStorage.rootPath(seq), CatalogRoots.encode(built)) then
+          if tookLong(started, clock()) then
+            storage.delete(LogStorage.rootPath(seq))
+            None
+          else
+            // Only soon after reading the log up to `seq`: a hint that lands later could point
+            // readers at a root whose next batches truncation already deleted
             LogRootCodec.putHint(storage, seq)
-          Some(built)
+            Some(built)
         else
           // An older build's root would bring the rows of its files back into memory
           CatalogRoots.read(storage, database, seq).filter(r => r.seq == seq && r.columnar)
       root.foreach(r => state.exclusive(relations.adopt(r, covered)))
-      relations.root
     end if
+
+  end writeRoot
+
+  // Moves on from a root that others may have replaced long ago to the latest one. False when it
+  // can't: a root built on the adopted one could name files that garbage collection is deleting
+  private def movesOn(): Boolean =
+    try
+      head
+      adoptHinted()
+      true
+    catch
+      case NonFatal(e) =>
+        warn(
+          s"Not compacting branch ${branch}, as its latest root can't be adopted. If this goes " +
+            s"on, open the database again: ${e.getMessage}"
+        )
+        false
+
+  // Whether a compaction took so long, as in a suspended process, that garbage collection may be
+  // deleting the files it wrote
+  private def tookLong(started: Long, now: Long): Boolean =
+    val long = isLong(started, now)
+    if long then
+      warn(s"Dropping a root of branch ${branch}: its compaction took ${(now - started) / 1000} s")
+    long
+
+  // Long enough that files no root names any more may be deleted soon
+  private def isLong(from: Long, to: Long): Boolean = to - from >= LogStorage.GraceMillis / 2
+
+  // Whether a later root may have replaced `r` for long, which only this process still uses then
+  private def isOld(r: CatalogRoot, now: Long): Boolean = isLong(r.state.timeMillis, now)
+
+  // Whether storage lacks a file that root `r` names
+  private def namesMissing(r: CatalogRoot): Boolean =
+    val paths   = r.filePaths.toIndexedSeq
+    val missing = paths
+      .zip(LogCatalog.parallelCalls(paths.size)(i => database.info(paths(i)).isEmpty))
+      .collectFirst { case (p, true) =>
+        p
+      }
+    missing.foreach(p =>
+      warn(
+        s"Not writing a root at version ${r.seq} of branch ${branch}: ${p} was removed. If this " +
+          "goes on, open the database again"
+      )
+    )
+    missing.isDefined
 
   // When this catalog last looked for a newer root, and its inline bytes then
   @volatile
@@ -441,30 +537,45 @@ class LogCatalog private (
     compactLock.synchronized {
       isDue && {
         rootLookup = (now, inlineBytes)
-        LogRootCodec
-          .hint(storage)
-          .filter(seq => seq > 0 && seq <= appliedSeq && relations.root.forall(_.seq < seq))
-          .flatMap(CatalogRoots.readOnly(storage, database, _))
-          .filter(_.columnar)
-          .exists { r =>
-            // Read before appliers are excluded, since there may be many
-            val chunks = relations.chunksNotIn(r)
-            LogCatalog.parallelCalls(chunks.size)(i => chunks(i).load())
-            state.exclusive {
-              val covered =
-                if r.seq == appliedSeq then
-                  inlineBytes
-                else
-                  relations.inlineBytesUpTo(r.seq)
-              relations.adopt(r, covered)
-            }
-            rootLookup = (now, inlineBytes)
-            true
-          }
+        val adopted = adoptHinted()
+        if adopted then
+          rootLookup = (now, inlineBytes)
+        adopted
       }
     }
 
   end followRootIfDue
+
+  /** Adopts the latest root when another process wrote it after the one adopted here */
+  private[lstore] def followRoot(): Unit =
+    if maxRootSeq == Long.MaxValue then
+      compactLock.synchronized {
+        // The root may be at a version that this catalog hasn't applied yet
+        head
+        adoptHinted()
+      }
+
+  // Adopts the root `roots/latest` names when it is newer than the adopted one. Call under
+  // `compactLock`
+  private def adoptHinted(): Boolean = LogRootCodec
+    .hint(storage)
+    .filter(seq => seq > 0 && seq <= appliedSeq && relations.root.forall(_.seq < seq))
+    .flatMap(CatalogRoots.readOnly(storage, database, _))
+    .filter(_.columnar)
+    .exists { r =>
+      // Read before appliers are excluded, since there may be many
+      val chunks = relations.chunksNotIn(r)
+      LogCatalog.parallelCalls(chunks.size)(i => chunks(i).load())
+      state.exclusive {
+        val covered =
+          if r.seq == appliedSeq then
+            inlineBytes
+          else
+            relations.inlineBytesUpTo(r.seq)
+        relations.adopt(r, covered)
+      }
+      true
+    }
 
   // ---- Retention ----
 
@@ -544,21 +655,32 @@ class LogCatalog private (
         throw e
     // The branch starts with this branch's floors, so its reads of expired versions fail too, but
     // for the fork, which a snapshot may retain below them
-    // Recorded even at 0, which tells passes that the creation is done
+    // Before the floors, so that a crash from here on leaves a branch that passes can leave out
+    checkNotOrphan(created)
+    // Recorded even at 0, which tells passes that the fork was checked
     RetentionRecord.update(database)(_.copy(branches = Map(created.id -> f.atMost(at))))
+    checkNotOrphan(created)
     created
+
+  // Fails, removing `created`, when a branch it starts from is gone: a drop that listed its children
+  // before `created` was there may delete it at any time
+  private def checkNotOrphan(created: LogBranch): Unit =
+    if isOrphan(created) then
+      LogBranches.discard(database, created)
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Branch ${created
+              .name} can't be created: branch ${branch}, or one it starts from, was " +
+            "dropped meanwhile"
+        )
 
   // A branch replays the log up to its fork, so unlike a clone it can't start at a version that a
   // snapshot retains after the log before the horizon is gone, nor before the root that stands in
   // for that log, which a truncation may have written above the horizon
   private def checkForkable(floor: BranchFloor, at: Long): Unit =
     CatalogExpiry.checkAllRetained(this, floor, at)
-    val horizon = logStart(at)
-    val start   =
-      if at < horizon || horizon <= 1 then
-        horizon
-      else
-        LogRootCodec.seqs(storage).filter(_ >= horizon - 1).minOption.getOrElse(horizon)
+    val start = forkStart(at)
     if at < start then
       throw StatusCode
         .VERSION_EXPIRED
@@ -567,9 +689,39 @@ class LogCatalog private (
             s"${start} has expired"
         )
 
-  // The horizon of the log that a replay up to version `at` reads, of this branch and its parents
+  /** The oldest version a branch may start at, where a replay up to version `at` reads the log */
+  private[lstore] def forkStart(at: Long): Long =
+    val horizon = logStart(at)
+    if at < horizon || horizon <= 1 then
+      horizon
+    else
+      LogRootCodec.seqs(storage).filter(_ >= horizon - 1).minOption.getOrElse(horizon)
+
+  /**
+    * Whether branch `b`, which can't be opened, is left from a creation that never finished: a
+    * branch it starts from was dropped, or the log was truncated past its fork, before its creator
+    * checked that, and nothing was written to it
+    */
+  private[lstore] def isLeftover(b: LogBranch): Boolean =
+    !retention.branches.contains(b.id) &&
+      database.list(LogBranches.folder(b.name, b.id), limit = 1).isEmpty &&
+      (isOrphan(b) || b.forkSeq < onBranch(b.parent).forkStart(b.forkSeq))
+
+  // Whether a branch that `b` starts from, directly or not, was dropped
+  private def isOrphan(b: LogBranch): Boolean =
+    b.parent != LogBranches.Main &&
+      LogBranches.read(database, b.parent).filter(_.id == b.parentId).forall(isOrphan)
+
+  /** The latest version of branch `b`; None when its creation never finished */
+  def headOf(b: LogBranch): Option[Long] = CatalogExpiry
+    .openBranches(this, Seq(b))
+    ._1
+    .find(_.branch == b.name)
+    .map(_.head)
+
+  // The latest horizon of the logs that a replay up to version `at` reads: this branch's and its
+  // parents', also when `at` is after this branch's fork
   private def logStart(at: Long): Long = branchInfo
-    .filter(at <= _.forkSeq)
     .map(b => onBranch(b.parent).logStart(at))
     .getOrElse(0L)
     .max(latest.horizon)

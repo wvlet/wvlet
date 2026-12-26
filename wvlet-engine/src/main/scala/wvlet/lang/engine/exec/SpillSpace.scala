@@ -87,6 +87,9 @@ trait SpillCompat:
   /** Whether queries can spill to files on this platform */
   def isSupported: Boolean
 
+  /** The max heap, or Long.MaxValue without a cap and on Scala.js, which can't tell it */
+  def maxHeapBytes: Long
+
   /**
     * The spill threshold of an engine that sets none: half the max heap on the JVM, none (never
     * spill) on Native, whose heap has no cap by default, and on Scala.js

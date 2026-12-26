@@ -41,7 +41,7 @@ case class ActivationSpec(target: String, params: Map[String, String] = Map.empt
 object ActivationSpec:
   /**
     * Extract an activation spec from an `activate('target', name: value, ...)` expression used as a
-    * flow config value (e.g. `on_failure: activate('webhook', url: '...')`)
+    * flow config value (e.g. `on_failure: activate('webhook', url = '...')`)
     */
   def fromExpression(e: Expression): Option[ActivationSpec] =
     e match
@@ -201,20 +201,7 @@ object FlowLowering:
     def stageNames: Set[String] = stages.map(_.name).toSet
 
   def lower(flow: FlowDef): LoweredFlow =
-    // Flatten fork-nested stages right after their declaring stage
-    val flatStages: List[StageDef] = flow
-      .stages
-      .flatMap { s =>
-        val nested = List.newBuilder[StageDef]
-        s.body
-          .foreach {
-            _.traverse { case f: FlowFork =>
-              nested ++= f.stages
-            }
-          }
-        s :: nested.result()
-      }
-
+    val flatStages   = flow.allStages
     val routeFilters = Map.newBuilder[(String, String), Expression]
 
     val lowered = flatStages.map { s =>
@@ -295,87 +282,92 @@ object FlowLowering:
 
   end lower
 
-  /** Compute the per-target routing predicates of a route operator */
+  /**
+    * Compute the per-target routing predicates of a route operator. Each predicate is one
+    * `case when` over all the cases that is true where the row's branch names the target. As every
+    * target evaluates the same branches, a row reaches exactly one target, also when a condition is
+    * NULL for it or when several cases name the same target
+    */
   private def routePredicatesOf(r: FlowRoute): List[(String, Expression)] =
-    val conditionCases  = r.cases.filter(_.condition.isDefined)
-    val percentageCases = r.cases.filter(_.percentage.isDefined)
-
-    // Condition cases follow first-match semantics like a case/when expression: a row is
-    // routed to the first case whose condition holds, so each case predicate excludes the
-    // conditions of all preceding cases
-    val fromConditions: List[(String, Expression)] =
-      var matchedSoFar: Option[Expression] = None
-      conditionCases.flatMap { c =>
-        c.condition
-          .map { rawCond =>
-            val cond = resolveContextRefs(rawCond)
-            val pred = matchedSoFar.map(p => And(Not(p, NoSpan), cond, NoSpan)).getOrElse(cond)
-            matchedSoFar = Some(matchedSoFar.map(p => Or(p, cond, NoSpan)).getOrElse(cond))
-            c.target.fullName -> pred
-          }
+    var cumulative                           = 0L
+    val branches: List[(Expression, String)] = r
+      .cases
+      .map { c =>
+        val cond =
+          c.percentage match
+            case Some(percentage) =>
+              val start = cumulative
+              cumulative += percentage
+              bucketRange(routeBucketOf(r), start, cumulative)
+            case None =>
+              resolveContextRefs(c.condition.get)
+        cond -> c.target.fullName
       }
 
-    val fromPercentages: List[(String, Expression)] =
-      if percentageCases.isEmpty then
-        Nil
-      else
-        val byExpr = r
-          .byExpr
-          .getOrElse(
-            throw StatusCode
-              .NOT_IMPLEMENTED
-              .newException(
-                "Percentage-based route requires a deterministic partitioning key: route by <expr> { ... }"
-              )
-          )
-        // bucket = ((byExpr % 100) + 100) % 100, robust against negative values
-        def lit100 = LongLiteral(100L, "100", NoSpan)
-        val bucket = ArithmeticBinaryExpr(
-          BinaryExprType.Modulus,
-          ArithmeticBinaryExpr(
-            BinaryExprType.Add,
-            ArithmeticBinaryExpr(BinaryExprType.Modulus, byExpr, lit100, NoSpan),
-            lit100,
-            NoSpan
-          ),
-          lit100,
-          NoSpan
-        )
-        var cumulative = 0L
-        percentageCases.map { c =>
-          val start = cumulative
-          val end   = cumulative + c.percentage.get
-          cumulative = end
-          val pred =
-            if start == 0 then
-              LessThan(bucket, LongLiteral(end, end.toString, NoSpan), NoSpan)
-            else
-              And(
-                GreaterThanOrEq(bucket, LongLiteral(start, start.toString, NoSpan), NoSpan),
-                LessThan(bucket, LongLiteral(end, end.toString, NoSpan), NoSpan),
-                NoSpan
-              )
-          c.target.fullName -> pred
-        }
+    // A NULL key is in no bucket. Percentages that add up to 100 promise a target to every row, so
+    // without an else target such a row goes to the last percentage case
+    val fallback: Option[String] = r
+      .elseTarget
+      .map(_.fullName)
+      .orElse(
+        r.cases
+          .filter(_.percentage.isDefined)
+          .lastOption
+          .filter(_ => cumulative >= 100)
+          .map(_.target.fullName)
+      )
 
-    val explicit = fromConditions ++ fromPercentages
-
-    // The else target receives everything not matched by any explicit case
-    val fromElse: List[(String, Expression)] =
-      r.elseTarget
-        .map { t =>
-          val negated: Expression = explicit
-            .map(_._2)
-            .reduceLeftOption[Expression]((l, rr) => Or(l, rr, NoSpan))
-            .map(all => Not(all, NoSpan))
-            .getOrElse(TrueLiteral(NoSpan))
-          t.fullName -> negated
-        }
-        .toList
-
-    explicit ++ fromElse
+    (branches.map(_._2) ++ fallback)
+      .distinct
+      .map { target =>
+        def isTarget(t: String): Expression =
+          if t == target then
+            TrueLiteral(NoSpan)
+          else
+            FalseLiteral(NoSpan)
+        val otherwise = isTarget(fallback.getOrElse(""))
+        val pred      =
+          if branches.isEmpty then
+            otherwise
+          else
+            CaseExpr(
+              None,
+              branches.map((cond, t) => WhenClause(cond, isTarget(t), NoSpan)),
+              Some(otherwise),
+              NoSpan
+            )
+        target -> pred
+      }
 
   end routePredicatesOf
+
+  private def longLiteral(v: Long): LongLiteral = LongLiteral(v, v.toString, NoSpan)
+
+  /** The bucket of a row in [0, 100): ((by % 100) + 100) % 100, robust against negative values */
+  private def routeBucketOf(r: FlowRoute): Expression =
+    val byExpr = r
+      .byExpr
+      .getOrElse(
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            "Percentage-based route requires a deterministic partitioning key: route by <expr> { ... }"
+          )
+      )
+    def mod100(e: Expression): Expression = ArithmeticBinaryExpr(
+      BinaryExprType.Modulus,
+      e,
+      longLiteral(100),
+      NoSpan
+    )
+    mod100(ArithmeticBinaryExpr(BinaryExprType.Add, mod100(byExpr), longLiteral(100), NoSpan))
+
+  private def bucketRange(bucket: Expression, start: Long, end: Long): Expression =
+    val upper = LessThan(bucket, longLiteral(end), NoSpan)
+    if start == 0 then
+      upper
+    else
+      And(GreaterThanOrEq(bucket, longLiteral(start), NoSpan), upper, NoSpan)
 
   /**
     * Route case predicates reference the input row as `_.column`. When the predicate is applied as

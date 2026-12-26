@@ -3,13 +3,22 @@ package wvlet.lang.dbt
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.SourceIO
+import wvlet.lang.compiler.WvletProject
 import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.lang.compiler.parser.ParserPhase
-import wvlet.lang.compiler.parser.WvletToken
+import wvlet.lang.compiler.VariableValue
+import wvlet.lang.compiler.pipeline.SnapshotModel
+import wvlet.lang.compiler.transform.ResolveVariables
+import wvlet.lang.model.expr.NameExpr
+import wvlet.lang.model.expr.StringLiteral
+import wvlet.lang.model.plan.LogicalPlan
+import wvlet.lang.model.plan.TableRef
+import wvlet.uni.json.JSON
 import wvlet.uni.log.LogSupport
 
 import scala.collection.immutable.ListMap
 import scala.collection.mutable
+import scala.util.matching.Regex
 
 /**
   * Something the import couldn't convert (`todo`), or a change of meaning the user should know
@@ -32,16 +41,22 @@ case class DbtImportResult(
     issues: List[DbtImportIssue],
     models: Int,
     seeds: Int,
-    tests: Int
+    tests: Int,
+    snapshots: Int = 0
 ):
   def todos: List[DbtImportIssue] = issues.filter(_.todo)
   def notes: List[DbtImportIssue] = issues.filterNot(_.todo)
 
   /** A short summary for the terminal */
   def summary(outDir: String): String =
-    val b = StringBuilder()
+    val b       = StringBuilder()
+    val history =
+      if snapshots == 0 then
+        ""
+      else
+        s"${snapshots} snapshots, "
     b ++=
-      s"Converted dbt project ${projectName} to ${outDir}: ${models} models, ${seeds} seeds, ${tests} data tests\n"
+      s"Converted dbt project ${projectName} to ${outDir}: ${models} models, ${seeds} seeds, ${history}${tests} data tests\n"
     if todos.nonEmpty then
       b ++= s"${todos.size} TODO(s) need a manual fix:\n"
       todos.foreach(t => b ++= s"  ${t.file} (${t.source}): ${t.message}\n")
@@ -49,7 +64,7 @@ case class DbtImportResult(
         s"Guide for rewriting them in Wvlet (for you or an AI agent): wvlet skill show ${DbtImporter
             .skillGuide}\n"
     if notes.nonEmpty then
-      b ++= s"${notes.size} note(s) on changes of meaning\n"
+      b ++= s"${notes.size} note(s) on changes of meaning and on what was left out\n"
     b ++= s"See ${outDir}/${DbtImporter.reportFile}"
     b.result()
 
@@ -87,6 +102,9 @@ object DbtImporter extends LogSupport:
     val roots      = resourceKinds.flatMap((key, default) => projectPaths(conf, key, default))
     val files      = mutable.ListBuffer[(String, String)]()
     files += "dbt_project.yml" -> projectYml
+    packageFiles
+      .filter(f => SourceIO.existsFile(s"${dir}/${f}"))
+      .foreach(f => files += f -> SourceIO.readAsString(s"${dir}/${f}"))
     def walk(rel: String, depth: Int): Unit =
       val full = s"${dir}/${rel}"
       if depth < 32 && SourceIO.isDirectory(full) then
@@ -104,11 +122,15 @@ object DbtImporter extends LogSupport:
     ListMap.from(files)
 
   private val resourceKinds = List(
-    "model-paths" -> "models",
-    "seed-paths"  -> "seeds",
-    "test-paths"  -> "tests",
-    "macro-paths" -> "macros"
+    "model-paths"    -> "models",
+    "seed-paths"     -> "seeds",
+    "test-paths"     -> "tests",
+    "macro-paths"    -> "macros",
+    "snapshot-paths" -> "snapshots",
+    "analysis-paths" -> "analyses"
   )
+
+  private val packageFiles = List("packages.yml", "dependencies.yml")
 
   private def projectPaths(conf: ListMap[String, Any], key: String, default: String): List[String] =
     conf.get(key) match
@@ -133,7 +155,36 @@ object DbtImporter extends LogSupport:
         .newException(
           s"${dir} is not empty: choose a new folder, or add --force to overwrite its files"
         )
-    result.files.foreach((path, content) => SourceIO.writeString(s"${dir}/${path}", content))
+    result
+      .files
+      .foreach { (path, content) =>
+        val file = s"${dir}/${path}"
+        if path == WvletProject.ManifestFileName && SourceIO.existsFile(file) then
+          addVariables(file, content)
+        else
+          SourceIO.writeString(file, content)
+      }
+
+  /**
+    * Add the variables of a new `wvlet.json` to the project's own, whose settings and values stay
+    */
+  private def addVariables(file: String, content: String): Unit =
+    def fields(v: JSON.JSONValue): Seq[(String, JSON.JSONValue)] =
+      v match
+        case JSON.JSONObject(pairs) =>
+          pairs
+        case _ =>
+          Nil
+    def varsOf(pairs: Seq[(String, JSON.JSONValue)]) = pairs
+      .find(_._1 == "vars")
+      .toSeq
+      .flatMap(p => fields(p._2))
+    val current = fields(JSON.parse(SourceIO.readAsString(file)))
+    val own     = varsOf(current)
+    val added   = varsOf(fields(JSON.parse(content))).filterNot(v => own.exists(_._1 == v._1))
+    if added.nonEmpty then
+      val merged = current.filterNot(_._1 == "vars") :+ ("vars" -> JSON.JSONObject(own ++ added))
+      SourceIO.writeString(file, JSON.format(JSON.JSONObject(merged)))
 
   /** Convert the files of a dbt project (paths relative to the project folder) */
   def convert(files: ListMap[String, String]): DbtImportResult = Conversion(files).run()
@@ -163,9 +214,7 @@ object DbtImporter extends LogSupport:
 
   /** A column or relation name as Wvlet writes it, backquoted unless it is a plain name */
   private[dbt] def ident(name: String): String =
-    if name.matches(identifier) &&
-      !WvletToken.keywords.exists(k => k.isReservedKeyword && k.str == name.toLowerCase)
-    then
+    if name.matches(identifier) && !NameExpr.isWvletReserved(name) then
       name
     else
       s"`${name.replace("`", "``")}`"
@@ -184,6 +233,26 @@ object DbtImporter extends LogSupport:
     )
     .mkString("\n")
 
+  /** A query, the project variables it reads, and the dbt variables whose values it has */
+  private case class ConvertedQuery(text: String, variables: Set[String], values: List[String])
+
+  // A dbt variable in rendered SQL: its name and its value
+  private val varMark = "\u0001([^\u0002]*)\u0002([^\u0003]*)\u0003".r
+
+  // One with the quotes around it
+  private val varValue = "('?)\u0001([^\u0002]*)\u0002[^\u0003]*\u0003('?)".r
+
+  // The code before a value. After others, such as `limit` or `date`, only a literal can follow
+  private val beforeValue =
+    "(?i)([=<>(,+*/-]|\\b(?:and|or|not|then|else|when|between|like|select|where))\\s*$".r
+
+  // Lines inside a string literal must stay as they are
+  private def indentCode(text: String): String =
+    if text.linesIterator.exists(_.count(_ == '\'') % 2 == 1) then
+      text
+    else
+      indent(text)
+
   private def indent(text: String): String = text
     .split("\n", -1)
     .map(l =>
@@ -194,15 +263,87 @@ object DbtImporter extends LogSupport:
     )
     .mkString("\n")
 
-  /** Model configs `wvlet import dbt` translates; other configs become notes */
-  private val translatedConfigs = Set("materialized", "schema", "alias", "enabled", "column_types")
+  // What the import reads from a dbt project. It reports every other key it finds, so that a dbt
+  // feature it doesn't know is never dropped silently
+  private val modelConfigs    = Set("materialized", "schema", "alias", "enabled")
+  private val snapshotConfigs = Set(
+    "schema",
+    "target_schema",
+    "alias",
+    "enabled",
+    "unique_key",
+    "strategy",
+    "updated_at",
+    "check_cols",
+    "hard_deletes",
+    "invalidate_hard_deletes"
+  )
 
-  /** Configs with no effect on the result, which the import drops without a note */
-  private val ignoredConfigs = Set("tags", "docs", "meta", "persist_docs", "description", "group")
+  private val seedConfigs   = Set("schema", "alias", "enabled", "column_types")
+  private val testConfigs   = Set("enabled", "severity", "where")
+  private val testKeys      = Set("data_tests", "tests")
+  private val resourceKeys  = Set("name", "config", "columns") ++ testKeys
+  private val sourceKeys    = Set("name", "schema", "database", "tables")
+  private val tableKeys     = Set("name", "identifier", "columns") ++ testKeys
+  private val propertyKinds = Set("version", "models", "seeds", "sources", "snapshots")
+
+  /** Keys of dbt_project.yml that are read, or that only configure dbt itself */
+  private val projectKeys =
+    resourceKinds.map(_._1).toSet ++
+      Set(
+        "name",
+        "version",
+        "config-version",
+        "require-dbt-version",
+        "profile",
+        "vars",
+        "models",
+        "seeds",
+        "snapshots",
+        "docs-paths",
+        "asset-paths",
+        "target-path",
+        "log-path",
+        "packages-install-path",
+        "clean-targets",
+        "flags"
+      )
+
+  /** Test configs that dbt also accepts next to the arguments of a test */
+  private val testConfigKeys = Set(
+    "enabled",
+    "severity",
+    "where",
+    "limit",
+    "tags",
+    "store_failures",
+    "store_failures_as",
+    "error_if",
+    "warn_if",
+    "fail_calc"
+  )
+
+  /** The arguments of a generic test that its Wvlet query uses */
+  private val testArguments = Set("column_name", "values", "quote", "to", "field")
+
+  private def isEmptyValue(v: Any): Boolean =
+    v match
+      case null | "" | Nil =>
+        true
+      case m: ListMap[?, ?] =>
+        m.isEmpty
+      case _ =>
+        false
 
   private case class Source(name: String, table: String, relation: String)
 
   private case class ModelSpec(name: String, path: String, sql: String)
+
+  /**
+    * A snapshot of a `{% snapshot %}` block or a YAML file, with its dbt code and its query. A file
+    * without a block has no query
+    */
+  private case class SnapshotSpec(name: String, path: String, code: String, sql: Option[String])
 
   private case class ColumnTest(
       relation: String,
@@ -241,6 +382,9 @@ object DbtImporter extends LogSupport:
     private val testPaths  = paths("test-paths", "tests")
     private val macroPaths = paths("macro-paths", "macros")
 
+    private val snapshotPaths = paths("snapshot-paths", "snapshots")
+    private val analysisPaths = paths("analysis-paths", "analyses")
+
     private def under(roots: List[String], path: String): Option[String] = roots.find(r =>
       path.startsWith(s"${r}/")
     )
@@ -255,7 +399,8 @@ object DbtImporter extends LogSupport:
       all.filterNot(_._1 == projectName) ++ asMap(all.getOrElse(projectName, null))
 
     private val propertyFiles: List[(String, ListMap[String, Any])] = filesUnder(
-      modelPaths ++ seedPaths,
+      (modelPaths ++ seedPaths ++ testPaths ++ macroPaths ++ snapshotPaths ++ analysisPaths)
+        .distinct,
       ".yml",
       ".yaml"
     ).flatMap { (path, text) =>
@@ -292,6 +437,130 @@ object DbtImporter extends LogSupport:
 
     private val modelNames = models.map(_.name).toSet
     private val seedNames  = seedFiles.map((p, _) => baseName(p)).toSet
+
+    private val snapshotBlock =
+      """\{%-?\s*snapshot\s+(\w+)\s*-?%\}([\s\S]*?)\{%-?\s*endsnapshot\s*-?%\}""".r
+
+    private val jinjaComment = """\{#[\s\S]*?#\}""".r
+
+    private val disabledConfig = """config\([^)]*\benabled\s*=\s*[Ff]alse\b""".r
+
+    private val snapshots: List[SnapshotSpec] =
+      val blocks = filesUnder(snapshotPaths, ".sql").flatMap { (path, sql) =>
+        snapshotBlock.findAllMatchIn(jinjaComment.replaceAllIn(sql, "")).toList match
+          case Nil =>
+            List(SnapshotSpec(baseName(path), path, sql, None))
+          case List(m) =>
+            List(SnapshotSpec(m.group(1), path, sql, Some(m.group(2))))
+          case ms =>
+            ms.map(m => SnapshotSpec(m.group(1), path, m.matched, Some(m.group(2))))
+      }
+      val blockNames = blocks.map(_.name).toSet
+      // dbt 1.9+ defines snapshots in YAML, with the relation they read
+      val inYaml = properties("snapshots").collect {
+        case (path, s) if s.contains("relation") && !blockNames(s.getOrElse("name", "").toString) =>
+          val query = s"select * from {{ ${s("relation")} }}"
+          SnapshotSpec(s.getOrElse("name", "").toString, path, yamlOf(s), Some(query))
+      }
+      blocks ++ inYaml
+
+    private val snapshotNames      = snapshots.map(_.name).toSet
+    private val convertedSnapshots = mutable.Set[String]()
+    // The names that `ref()` read in the last call of render
+    private val renderedRefs = mutable.Set[String]()
+    // How many times the last rendering read each dbt variable
+    private val renderedVars = mutable.LinkedHashMap[String, Int]()
+    // The dbt variables that the output reads as var.<name>
+    private val projectVars = mutable.Set[String]()
+    // With variables in a project, `var.x` can't be a column of a table named var
+    private lazy val varIsRelation = input.exists((p, text) =>
+      p.toLowerCase.endsWith(".sql") && """(?i)\bvar\s*\.""".r.findFirstIn(text).isDefined
+    )
+
+    private val refPattern = """ref\(\s*(?:['"][^'"]+['"]\s*,\s*)?['"]([^'"]+)['"]\s*\)""".r
+
+    private def refsOf(code: String): List[String] =
+      refPattern.findAllMatchIn(code).map(_.group(1)).toList
+
+    /** The snapshots, and the models that read one, directly, by macros, or through other models */
+    private lazy val historyReaders: Set[String] =
+      val refs = models.map { m =>
+        render(m.sql, mutable.Map.empty, _ => ())
+        m.name -> (renderedRefs.toSet ++ refsOf(m.sql))
+      }
+      def closure(found: Set[String]): Set[String] =
+        val next =
+          found ++
+            refs.collect {
+              case (name, read) if read.exists(found) =>
+                name
+            }
+        if next.size == found.size then
+          found
+        else
+          closure(next)
+      closure(snapshotNames)
+
+    // The columns that dbt adds to a snapshot, or a string or comment, whose text stays
+    private val historyColumns =
+      """(?i)'(?:[^']|'')*'|--[^\n]*|/\*[\s\S]*?\*/|\bdbt_(valid_from|valid_to|scd_id|updated_at|is_deleted)\b"""
+        .r
+
+    private val quotedOrComment = """'(?:[^']|'')*'|--[^\n]*|/\*[\s\S]*?\*/""".r
+    private val selectsStar     = """(?i)(?:\bselect|\bdistinct|,|\.)\s*\*""".r
+    private val validityColumn  = """(?i)\bvalid_(?:from|to)\b""".r
+
+    /**
+      * The SQL that [[render]] gave last, or a column of a relation it read, with dbt's names of
+      * the validity columns replaced by Wvlet's
+      */
+    private def withValidityColumns(sql: String, reads: Iterable[String]): Either[String, String] =
+      def code = quotedOrComment.replaceAllIn(sql, " ")
+      if !reads.exists(historyReaders) then
+        Right(sql)
+      else
+        historyColumns
+          .findAllMatchIn(sql)
+          .flatMap(m => Option(m.group(1)))
+          .map(_.toLowerCase)
+          .find(c => c != SnapshotModel.ValidFrom && c != SnapshotModel.ValidTo) match
+          case Some(c) =>
+            Left(s"a Wvlet snapshot has no column dbt_${c}")
+          // The star gives columns of these names too
+          case None
+              if selectsStar.findFirstIn(code).isDefined &&
+                validityColumn.findFirstIn(code).isDefined =>
+            Left(
+              "the query has a column valid_from or valid_to, which the snapshot it reads now has. List the columns instead of *"
+            )
+          case None =>
+            Right(
+              historyColumns.replaceAllIn(
+                sql,
+                m =>
+                  Regex.quoteReplacement(Option(m.group(1)).map(_.toLowerCase).getOrElse(m.matched))
+              )
+            )
+
+    /** The keys of a YAML map, with nested maps indented, to show in a TODO */
+    private def yamlOf(m: ListMap[String, Any]): String = m
+      .map {
+        case (k, v: ListMap[?, ?]) =>
+          s"${k}:\n${indent(yamlOf(asMap(v)))}"
+        case (k, v: List[?]) if v.exists(_.isInstanceOf[ListMap[?, ?]]) =>
+          val items = v.map {
+            case m: ListMap[?, ?] =>
+              s"- ${indent(yamlOf(asMap(m))).trim}"
+            case x =>
+              s"- ${x}"
+          }
+          s"${k}:\n${indent(items.mkString("\n"))}"
+        case (k, v: List[?]) =>
+          s"${k}: ${v.mkString("[", ", ", "]")}"
+        case (k, v) =>
+          s"${k}: ${v}"
+      }
+      .mkString("\n")
 
     // Relations a test or model may read in the output: filled as models and seeds convert
     private val defined  = mutable.Set[String]()
@@ -356,9 +625,15 @@ object DbtImporter extends LogSupport:
                 s"`ref('${name}', ${kwargs.keys.mkString(", ")}=...)`",
                 line
               )
-            if !modelNames.contains(name) && !seedNames.contains(name) then
+            renderedRefs += name
+            if snapshotNames.contains(name) && !convertedSnapshots(name) then
               throw DbtUnsupportedException(
-                s"`ref('${name}')`: no model or seed named ${name}",
+                s"`ref('${name}')` of a snapshot that isn't converted",
+                line
+              )
+            if !modelNames.contains(name) && !seedNames.contains(name) && !snapshotNames(name) then
+              throw DbtUnsupportedException(
+                s"`ref('${name}')`: no model, seed, or snapshot named ${name}",
                 line
               )
             DbtRelation(ident(name))
@@ -389,6 +664,7 @@ object DbtImporter extends LogSupport:
           "var",
           (args, _, line) =>
             val name = args.headOption.map(_.toString).getOrElse("")
+            renderedVars(name) = renderedVars.getOrElse(name, 0) + 1
             vars.get(name) match
               case Some(v) =>
                 v
@@ -473,21 +749,435 @@ object DbtImporter extends LogSupport:
          |${commentOut(original.stripTrailing())}
          |""".stripMargin
 
-    private val refPattern    = """ref\(\s*['"]([^'"]+)['"]\s*\)""".r
     private val sourcePattern = """source\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*\)""".r
 
     /** The Wvlet names of the models, seeds, and sources a dbt file references */
     private def readsOf(code: String): List[String] =
-      val refs = refPattern
-        .findAllMatchIn(code)
-        .map(_.group(1))
-        .filter(n => modelNames.contains(n) || seedNames.contains(n))
+      val refs = refsOf(code)
+        .filter(n => modelNames.contains(n) || seedNames.contains(n) || snapshotNames.contains(n))
         .map(ident)
       val sourceNames = sourcePattern
         .findAllMatchIn(code)
         .flatMap(m => sources.find(x => x.name == m.group(1) && x.table == m.group(2)))
         .map(src => qualified(src.relation))
-      (refs ++ sourceNames).toList.distinct
+      (refs ++ sourceNames).distinct
+
+    /** The keys of a dbt property that aren't converted, ignoring the ones without a value */
+    private def droppedKeys(props: ListMap[String, Any], converted: Set[String]): List[String] =
+      props
+        .collect {
+          case (k, v) if !converted(k) && !isEmptyValue(v) =>
+            k
+        }
+        .toList
+
+    /** Note the properties of a model, seed, or source table that aren't converted */
+    private def noteDroppedProperties(
+        file: String,
+        path: String,
+        label: String,
+        props: ListMap[String, Any],
+        converted: Set[String]
+    ): Unit =
+      val ofColumns =
+        for
+          c   <- asList(props.getOrElse("columns", null)).map(asMap)
+          key <- droppedKeys(c, testKeys + "name")
+        yield key -> c.getOrElse("name", "").toString
+      val dropped =
+        droppedKeys(props, converted) ++
+          ofColumns
+            .map(_._1)
+            .distinct
+            .map(k => s"${k} of ${ofColumns.filter(_._1 == k).map(_._2).mkString(", ")}")
+      if dropped.nonEmpty then
+        note(file, path, s"${label}: properties not converted: ${dropped.mkString("; ")}")
+
+    /** Note what the property files say about a model or seed that isn't converted */
+    private def noteDroppedPropertiesOf(
+        kind: String,
+        name: String,
+        file: String,
+        converted: Set[String] = resourceKeys
+    ): Unit = properties(kind)
+      .filter(_._2.getOrElse("name", null) == name)
+      .foreach((path, p) => noteDroppedProperties(file, path, name, p, converted))
+
+    private def noteDroppedSourceProperties(): Unit = properties("sources").foreach { (path, s) =>
+      val name = s.getOrElse("name", "").toString
+      noteDroppedProperties(path, path, s"source ${name}", s, sourceKeys)
+      asList(s.getOrElse("tables", null)).foreach { t =>
+        val table = asMap(t)
+        noteDroppedProperties(
+          path,
+          path,
+          s"source ${name}.${table.getOrElse("name", "")}",
+          table,
+          tableKeys
+        )
+      }
+    }
+
+    /** Note the parts of the project that have no Wvlet counterpart in the output */
+    private def noteDroppedResources(): Unit =
+      val ymlFile = "dbt_project.yml"
+      droppedKeys(project, projectKeys).foreach(k => note(ymlFile, ymlFile, s"not converted: ${k}"))
+      propertyFiles.foreach { (path, props) =>
+        droppedKeys(props, propertyKinds).foreach { kind =>
+          val names = asList(props(kind)).flatMap(x => asMap(x).get("name")).map(_.toString)
+          val list  =
+            if names.isEmpty then
+              ""
+            else
+              s" (${names.mkString(", ")})"
+          note(path, path, s"not converted: ${kind}${list}")
+        }
+      }
+      // Configs under models: and seeds: apply to this project or, by its name, to a package
+      List("models", "seeds", "snapshots").foreach { kind =>
+        asMap(project.getOrElse(kind, null))
+          .keys
+          .filterNot(k => k.startsWith("+") || k == projectName)
+          .foreach(k => note(ymlFile, ymlFile, s"not converted: ${k} of ${kind}"))
+      }
+      // Such as the entry of a versioned model, whose files have other names
+      List("models" -> modelNames, "seeds" -> seedNames, "snapshots" -> snapshotNames).foreach {
+        (kind, defined) =>
+          properties(kind).foreach { (path, p) =>
+            val name = p.getOrElse("name", "").toString
+            if !defined(name) then
+              note(path, path, s"not converted: ${name} of ${kind}, which no file defines")
+          }
+      }
+      packageFiles.foreach { path =>
+        input
+          .get(path)
+          .foreach { text =>
+            val packages =
+              try
+                asList(asMap(DbtYaml.parse(text, path)).getOrElse("packages", null)).flatMap(p =>
+                  asMap(p).values.headOption.map(_.toString)
+                )
+              catch
+                case scala.util.control.NonFatal(_) =>
+                  Nil
+            note(
+              path,
+              path,
+              s"packages are not converted${
+                  if packages.isEmpty then
+                    ""
+                  else
+                    s": ${packages.mkString(", ")}"
+                }"
+            )
+          }
+      }
+      filesUnder(analysisPaths, ".sql").foreach((path, _) =>
+        note(path, path, "analyses are not converted")
+      )
+
+    end noteDroppedResources
+
+    /** Snapshots after those they read, so that `ref()` finds them converted */
+    private def snapshotsInOrder: List[SnapshotSpec] =
+      def order(rest: List[SnapshotSpec], done: List[SnapshotSpec]): List[SnapshotSpec] =
+        val waiting       = rest.map(_.name).toSet
+        val (next, later) = rest.partition(s =>
+          !refsOf(s.code).exists(n => n != s.name && waiting(n))
+        )
+        if next.isEmpty then
+          done ++ rest
+        else
+          order(later, done ++ next)
+      order(snapshots, Nil)
+
+    private def convertSnapshot(s: SnapshotSpec): Unit =
+      val file     = outputPath("snapshots", s.name)
+      val configs  = mutable.LinkedHashMap[String, Any]()
+      val rendered = s
+        .sql
+        .toRight("the file has no {% snapshot %} block")
+        .flatMap(render(_, configs, _ => ()))
+      val refs  = renderedRefs.toSet
+      val reads = renderedVars.toList
+      // A key without a value is not set
+      def isSet(c: (String, Any)) = c._2 != null
+      val inProject = projectConfig("snapshots", folderPath(snapshotPaths, s.path, s.name)).filter(
+        isSet
+      )
+      val inProperties = propertyConfig("snapshots", s.name).filter(isSet)
+      val config       = inProject ++ inProperties ++ configs.filter(isSet)
+      if config.get("enabled").contains(false) ||
+        rendered.isLeft && disabledConfig.findFirstIn(s.code).isDefined
+      then
+        note(file, s.path, "the snapshot is disabled (enabled: false), so it isn't converted")
+        disabled += ident(s.name)
+        return
+      val definition = snapshotDefinition(s.name, config)
+      val text       =
+        for
+          d    <- definition
+          body <- rendered.flatMap(
+            convertVars(_, reads)(withValidityColumns(_, refs).flatMap(convertSql))
+          )
+          text = s"${header("snapshot", s.path)}\n${d} = {\n${indentCode(body.text)}\n}\n"
+          _ <- parses(text)
+        yield (text, body)
+      text match
+        case Left(reason) =>
+          todo(file, s.path, reason)
+          out(file) = todoFile("snapshot", s.path, s.code, reason, definition.toOption)
+          // The code of a snapshot defined in YAML shows its own configs
+          val outside =
+            if s.path.endsWith(".sql") then
+              inProject ++ inProperties
+            else
+              inProject
+          if outside.nonEmpty then
+            note(
+              file,
+              s.path,
+              s"configs from other files: ${yamlOf(outside).linesIterator.mkString(", ")}"
+            )
+        case Right((t, query)) =>
+          out(file) = t
+          acceptVars(query, file, s.path)
+          defined += ident(s.name)
+          convertedSnapshots += s.name
+          val dropped = config.keys.filterNot(snapshotConfigs)
+          if dropped.nonEmpty then
+            note(file, s.path, s"configs not converted: ${dropped.mkString(", ")}")
+          if config.get("strategy").contains("check") && config.contains("updated_at") then
+            note(file, s.path, "updated_at is not used: versions start at the time of the build")
+          config
+            .get("schema")
+            .filterNot(_ => config.contains("target_schema"))
+            .foreach(x => note(file, s.path, schemaNote(x)))
+      end match
+      // The code of a snapshot defined in YAML already shows its properties
+      if s.path.endsWith(".sql") || text.isRight then
+        noteDroppedPropertiesOf("snapshots", s.name, file, resourceKeys + "relation")
+
+    end convertSnapshot
+
+    /** The key type and the `model ... with { ... }` line of a snapshot, or why it has none */
+    private def snapshotDefinition(
+        name: String,
+        config: collection.Map[String, Any]
+    ): Either[String, String] =
+      def isTrue(key: String)  = config.get(key).exists(_.toString.equalsIgnoreCase("true"))
+      def isColumn(c: String)  = c.matches(identifier)
+      def columns(key: String) = config.get(key).toList.flatMap(asList).map(_.toString.trim)
+      def column(c: String)    =
+        if ident(c) == c then
+          c
+        else
+          stringLiteral(c)
+      // Configs that change the rows or the columns of the history
+      val unsupported = List("dbt_valid_to_current", "snapshot_meta_column_names").find(k =>
+        config.get(k).exists(!isEmptyValue(_))
+      )
+      val key     = columns("unique_key")
+      val inJinja = config.collectFirst {
+        case (k, v) if snapshotConfigs(k) && asList(v).exists(_.toString.contains("{{")) =>
+          k
+      }
+      val changes =
+        config.get("strategy").map(_.toString) match
+          case Some("timestamp") =>
+            columns("updated_at") match
+              case List(c) if isColumn(c) =>
+                Right(List(s"updated_at: ${column(c)}"))
+              case _ =>
+                Left("the timestamp strategy needs a column name in updated_at")
+          case Some("check") =>
+            columns("check_cols") match
+              case List("all") =>
+                Right(Nil)
+              case cs if cs.nonEmpty && cs.forall(isColumn) =>
+                Right(List(s"compare: ${cs.map(column).mkString("[", ", ", "]")}"))
+              case _ =>
+                Left("the check strategy needs column names, or 'all', in check_cols")
+          case other =>
+            Left(
+              s"the snapshot strategy ${other.getOrElse("")} is not supported".replace("  ", " ")
+            )
+      val deleted =
+        config.get("hard_deletes").map(_.toString) match
+          case Some("invalidate") =>
+            Right(Nil)
+          case None if isTrue("invalidate_hard_deletes") =>
+            Right(Nil)
+          case None | Some("ignore") =>
+            Right(List("deleted_rows: 'ignore'"))
+          case Some(other) =>
+            Left(s"hard_deletes: ${other} is not supported")
+      if unsupported.nonEmpty then
+        Left(s"the snapshot config ${unsupported.get} is not supported")
+      else if inJinja.nonEmpty then
+        Left(s"Jinja in the config ${inJinja.get} of a YAML file is not supported")
+      else if key.isEmpty || !key.forall(isColumn) then
+        Left("the snapshot needs column names in unique_key")
+      else
+        for
+          c <- changes
+          d <- deleted
+        yield
+          val target =
+            config
+              .get("target_schema")
+              .orElse(config.get("schema"))
+              .map(x => s"schema: ${stringLiteral(x.toString)}")
+              .toList ++ config.get("alias").map(x => s"alias: ${stringLiteral(x.toString)}")
+          val configText = ("materialized: 'snapshot'" :: target ++ c ++ d).mkString(", ")
+          s"""${keyDeclaration(name, key)}
+             |
+             |model ${ident(name)} extends ${ident(s"${name}_key")} with { ${configText} }"""
+            .stripMargin
+      end if
+
+    end snapshotDefinition
+
+    private def schemaNote(schema: Any): String =
+      s"schema '${schema}' is used as given; dbt's default generate_schema_name prefixes it with the target schema"
+
+    private def keyDeclaration(name: String, columns: List[String]): String =
+      val fields = columns.map(c => s"  ${ident(c)}: any primary key").mkString("\n")
+      s"type ${ident(s"${name}_key")} = {\n${fields}\n}"
+
+    /** The text of an output, with the value of a variable marked for [[convertVars]] */
+    private def markVars(e: DbtJinja.Expr, value: Any): String =
+      val text = DbtJinja.str(value)
+      (e, value) match
+        case (
+              DbtJinja.Call(DbtJinja.Name("var"), DbtJinja.Lit(n: String) :: _, _),
+              _: String | _: Long | _: Boolean
+            ) if vars.contains(n) && n.matches("[A-Za-z_][A-Za-z0-9_]*") && !varIsRelation =>
+          // dbt writes True and False, which Wvlet reads as names
+          val written =
+            if value.isInstanceOf[Boolean] then
+              text.toLowerCase
+            else
+              text
+          s"\u0001${n}\u0002${written}\u0003"
+        case _ =>
+          text
+
+    private def withVarValues(rendered: String): String = varMark.replaceAllIn(
+      rendered,
+      m => Regex.quoteReplacement(m.group(2))
+    )
+
+    /**
+      * Convert a rendered query, which made the `reads` of variables, with each variable that is a
+      * whole value of it, such as `limit` in `amount > {{ var('limit') }}`, as `var.<name>`. The
+      * query must be the same when their values are put back. Otherwise the values are written
+      */
+    private def convertVars(rendered: String, reads: List[(String, Int)])(
+        convert: String => Either[String, String]
+    ): Either[String, ConvertedQuery] =
+      val mapped = mutable.Map[String, Int]()
+      val query  = varValue.replaceAllIn(
+        rendered,
+        m =>
+          val name     = m.group(2)
+          val isString = vars(name).isInstanceOf[String]
+          val next     = rendered.substring(m.end).headOption
+          if m.group(1).nonEmpty == isString && m.group(3).nonEmpty == isString &&
+            !next.exists(c => c.isLetterOrDigit || "_'\"`.(".contains(c)) &&
+            beforeValue.findFirstIn(rendered.substring(0, m.start)).isDefined
+          then
+            mapped(name) = mapped.getOrElse(name, 0) + 1
+            s"var.${name}"
+          else
+            Regex.quoteReplacement(m.matched)
+      )
+      convert(withVarValues(rendered)).map { values =>
+        val withVars =
+          if mapped.isEmpty then
+            None
+          else
+            convert(withVarValues(query)).toOption.filter(sameWithValues(_, values))
+        val written = reads.collect {
+          case (name, n) if withVars.isEmpty || mapped.getOrElse(name, 0) < n =>
+            name
+        }
+        ConvertedQuery(
+          withVars.getOrElse(values),
+          withVars.map(_ => mapped.keySet.toSet).getOrElse(Set.empty),
+          written
+        )
+      }
+
+    end convertVars
+
+    /** Whether `query`, with the values of its variables, is the query `values` */
+    private def sameWithValues(query: String, values: String): Boolean =
+      def parse(q: String) = ParserPhase.parseOnly(CompilationUnit.fromWvletString(q))
+      // Strings are the same in single and double quotes
+      def normalized(p: LogicalPlan) = WvletGenerator().print(
+        p.transformUpExpressions { case l: StringLiteral =>
+          StringLiteral.fromString(l.unquotedValue, l.span)
+        }
+      )
+      try
+        val replaced =
+          ResolveVariables.replace(parse(query)) { (name, span) =>
+            val value =
+              vars(name) match
+                case v: Long =>
+                  VariableValue.Integer(v)
+                case v: Boolean =>
+                  VariableValue.Bool(v)
+                case v =>
+                  VariableValue.Text(v.toString)
+            value.toLiteral(span)
+          }
+        normalized(replaced) == normalized(parse(values))
+      catch
+        case scala.util.control.NonFatal(_) =>
+          false
+
+    /** Declare the variables of a query that was written to `file`, and note the values in it */
+    private def acceptVars(q: ConvertedQuery, file: String, path: String): Unit =
+      projectVars ++= q.variables
+      if q.values.nonEmpty then
+        note(
+          file,
+          path,
+          s"the value of var() is written into the query, so `--var` doesn't change it there: ${q
+              .values
+              .mkString(", ")}"
+        )
+
+    /** The SQL of dbt code, with the arguments of its `config()` calls added to `configs` */
+    private def render(
+        code: String,
+        configs: mutable.Map[String, Any],
+        onIncremental: Int => Unit
+    ): Either[String, String] =
+      renderedRefs.clear()
+      renderedVars.clear()
+      val env = rootEnv.child
+      env.set(
+        "config",
+        DbtFunction(
+          "config",
+          (args, kwargs, line) =>
+            if args.nonEmpty then
+              throw DbtUnsupportedException("`config()` with positional arguments", line)
+            configs ++= kwargs
+            ""
+        )
+      )
+      try
+        Right(DbtJinja.render(DbtJinja.parse(code), env, onIncremental, markVars))
+      catch
+        case e: DbtUnsupportedException =>
+          Left(s"line ${e.line}: ${e.construct} is not supported")
+        case scala.util.control.NonFatal(e) =>
+          Left(s"rendering failed: ${e}")
 
     /**
       * The `model <name> [extends <key>] with { ... }` line of a model, and the key declaration a
@@ -517,8 +1207,7 @@ object DbtImporter extends LogSupport:
         .get("schema")
         .foreach { s =>
           withConfig += s"schema: ${stringLiteral(s.toString)}"
-          modelNote +=
-            s"schema '${s}' is used as given; dbt's default generate_schema_name prefixes it with the target schema"
+          modelNote += schemaNote(s)
         }
       config.get("alias").foreach(a => withConfig += s"alias: ${stringLiteral(a.toString)}")
       val keyColumns =
@@ -529,17 +1218,14 @@ object DbtImporter extends LogSupport:
             Nil
       val keyType =
         Option.when(keyColumns.nonEmpty && keyColumns.forall(_.matches(identifier))) {
-          val columns = keyColumns.map(c => s"  ${ident(c)}: any primary key").mkString("\n")
-          s"type ${ident(s"${name}_key")} = {\n${columns}\n}"
+          keyDeclaration(name, keyColumns)
         }
       if keyColumns.nonEmpty && keyType.isEmpty then
         modelNote +=
           s"unique_key ${keyColumns.mkString(", ")} is not a list of columns, so it isn't converted"
       val dropped = config
         .keys
-        .filterNot(k =>
-          translatedConfigs(k) || ignoredConfigs(k) || (k == "unique_key" && keyType.isDefined)
-        )
+        .filterNot(k => modelConfigs(k) || (k == "unique_key" && keyType.isDefined))
       if dropped.nonEmpty then
         val hint =
           if dropped.exists(k => k == "unique_key" || k == "incremental_strategy") then
@@ -559,41 +1245,23 @@ object DbtImporter extends LogSupport:
     end modelDefinition
 
     private def convertModel(m: ModelSpec): Unit =
-      val file = outputPath("models", m.name)
-      if m.path.endsWith(".py") then
-        todo(file, m.path, "Python models are not supported")
-        out(file) = todoFile("model", m.path, m.sql, "Python models are not supported")
-        return
-      val configs   = mutable.LinkedHashMap[String, Any]()
-      val modelNote = mutable.ListBuffer[String]()
-      val env       = rootEnv.child
-      env.set(
-        "config",
-        DbtFunction(
-          "config",
-          (args, kwargs, line) =>
-            if args.nonEmpty then
-              throw DbtUnsupportedException("`config()` with positional arguments", line)
-            configs ++= kwargs
-            ""
-        )
-      )
-      val rendered =
-        try
-          Right(
-            DbtJinja.render(
-              DbtJinja.parse(m.sql),
-              env,
-              line =>
-                modelNote +=
-                  s"rendered the `{% if %}` at line ${line} with `is_incremental()` false: Wvlet incremental models need no filter"
-            )
+      val file        = outputPath("models", m.name)
+      val configs     = mutable.LinkedHashMap[String, Any]()
+      val configNotes = mutable.ListBuffer[String]()
+      val filterNotes = mutable.ListBuffer[String]()
+      val rendered    =
+        if m.path.endsWith(".py") then
+          Left("Python models are not supported")
+        else
+          render(
+            m.sql,
+            configs,
+            line =>
+              filterNotes +=
+                s"rendered the `{% if %}` at line ${line} with `is_incremental()` false: Wvlet incremental models need no filter"
           )
-        catch
-          case e: DbtUnsupportedException =>
-            Left(s"line ${e.line}: ${e.construct} is not supported")
-          case scala.util.control.NonFatal(e) =>
-            Left(s"rendering failed: ${e}")
+      val refs   = renderedRefs.toSet
+      val reads  = renderedVars.toList
       val config =
         projectConfig("models", folderPath(modelPaths, m.path, m.name)) ++
           propertyConfig("models", m.name) ++ configs
@@ -601,9 +1269,15 @@ object DbtImporter extends LogSupport:
         note(file, m.path, "the model is disabled (enabled: false), so it isn't converted")
         disabled += ident(m.name)
         return
-      val (keyType, definition) = modelDefinition(m.name, config, modelNote)
+      val (keyType, definition) = modelDefinition(m.name, config, configNotes)
       val target                = keyType.fold(definition)(t => s"${t}\n\n${definition}")
-      rendered.flatMap(convertSql) match
+      val plain                 = rendered.map(withVarValues)
+      val renamed               = plain.flatMap(withValidityColumns(_, refs))
+      if renamed.isRight && renamed != plain then
+        filterNotes += "dbt_valid_from and dbt_valid_to are now valid_from and valid_to"
+      rendered.flatMap(
+        convertVars(_, reads)(withValidityColumns(_, refs).flatMap(convertSql))
+      ) match
         case Left(reason) =>
           todo(file, m.path, reason)
           out(file) = todoFile("model", m.path, m.sql, reason, Some(target))
@@ -611,7 +1285,7 @@ object DbtImporter extends LogSupport:
           val text =
             s"""${header("model", m.path)}
                |${keyType.map(t => s"${t}\n\n").getOrElse("")}${definition} = {
-               |${indent(body)}
+               |${indentCode(body.text)}
                |}
                |""".stripMargin
           parses(text) match
@@ -621,8 +1295,11 @@ object DbtImporter extends LogSupport:
             case Right(_) =>
               out(file) = text
               defined += ident(m.name)
-              modelNote.foreach(n => note(file, m.path, n))
+              acceptVars(body, file, m.path)
+              filterNotes.foreach(n => note(file, m.path, n))
       end match
+      configNotes.foreach(n => note(file, m.path, n))
+      noteDroppedPropertiesOf("models", m.name, file)
 
     end convertModel
 
@@ -715,7 +1392,12 @@ object DbtImporter extends LogSupport:
         case "timestamp" =>
           Some("timestamp")
         case _ if t.matches("(decimal|numeric)\\s*\\(\\s*[0-9]+\\s*,\\s*[0-9]+\\s*\\)") =>
-          Some(t.replace("numeric", "decimal").replaceAll("\\s", ""))
+          Some(
+            t.replace("numeric", "decimal")
+              .replaceAll("\\s", "")
+              .replace('(', '[')
+              .replace(')', ']')
+          )
         case _ =>
           None
 
@@ -726,7 +1408,12 @@ object DbtImporter extends LogSupport:
         projectConfig("seeds", folderPath(seedPaths, path, name)) ++ propertyConfig("seeds", name)
       if config.get("enabled").contains(false) then
         note(file, path, "the seed is disabled (enabled: false), so it isn't converted")
+        disabled += ident(name)
         return
+      val dropped = config.keys.filterNot(seedConfigs)
+      if dropped.nonEmpty then
+        note(file, path, s"configs not converted: ${dropped.mkString(", ")}")
+      noteDroppedPropertiesOf("seeds", name, file)
       val rows = parseCsv(text)
       rows match
         case Nil | List(_) =>
@@ -793,13 +1480,19 @@ object DbtImporter extends LogSupport:
               s"""  from [
                  |    ${values}
                  |  ] as ${ident(name)}(${columns.map(ident).mkString(", ")})""".stripMargin
-          out(file) =
+          val seed =
             s"""${header("seed", path)}
                |${modelHead}
                |${body}
                |}
                |""".stripMargin
-          defined += ident(name)
+          parses(seed) match
+            case Left(reason) =>
+              todo(file, path, reason)
+              out(file) = todoFile("seed", path, text, reason)
+            case Right(_) =>
+              out(file) = seed
+              defined += ident(name)
       end match
 
     end convertSeed
@@ -815,21 +1508,62 @@ object DbtImporter extends LogSupport:
         case other =>
           String.valueOf(other)
 
-    private def testArgs(t: Any): ListMap[String, Any] =
+    /** The keys under the name of a test, or next to its `test_name` */
+    private def testKeysOf(t: Any): ListMap[String, Any] =
       t match
         case m: ListMap[?, ?] if m.size == 1 =>
-          val args = asMap(m.head._2)
-          // dbt 1.10+ nests arguments under `arguments:`
-          args.removed("arguments").removed("config") ++ asMap(args.getOrElse("arguments", null))
+          asMap(m.head._2)
+        case m: ListMap[?, ?] =>
+          asMap(m).removed("test_name")
         case _ =>
           ListMap.empty
 
+    private def testArgs(t: Any): ListMap[String, Any] =
+      val keys = testKeysOf(t)
+      // dbt 1.10+ nests arguments under `arguments:`
+      keys.removed("arguments").removed("config").filterNot((k, _) => testConfigKeys(k)) ++
+        asMap(keys.getOrElse("arguments", null))
+
     private def testConfig(t: Any): ListMap[String, Any] =
-      t match
-        case m: ListMap[?, ?] if m.size == 1 =>
-          asMap(asMap(m.head._2).getOrElse("config", null))
-        case _ =>
-          ListMap.empty
+      val keys = testKeysOf(t)
+      keys.filter((k, _) => testConfigKeys(k)) ++ asMap(keys.getOrElse("config", null))
+
+    /**
+      * A test that `query` returns no rows. A query on a model is a data test by itself. One that
+      * only warns, or reads no model, is written as a model of its own, since a build finds the
+      * severity and the tests of source tables there
+      */
+    private def dataTest(
+        query: String,
+        name: String,
+        config: collection.Map[String, Any],
+        readsModel: Boolean
+    ): String =
+      val warns = config.get("severity").exists(_.toString.equalsIgnoreCase("warn"))
+      val test  = s"${query}\ntest _.size should be 0"
+      if readsModel && !warns then
+        test
+      else
+        val base  = name.replaceAll("[^A-Za-z0-9_]+", "_").stripSuffix("_")
+        val names = Iterator(base) ++ Iterator.from(2).map(i => s"${base}_${i}")
+        val model = names.map(ident).find(n => !projectNames(n) && testModels.add(n)).get
+        val attrs =
+          if warns then
+            " with { test_severity: 'warn' }"
+          else
+            ""
+        s"model ${model}${attrs} = {\n${indentCode(test)}\n}"
+
+    /** Note the configs of a converted test that its Wvlet query doesn't have */
+    private def noteTestConfig(
+        file: String,
+        path: String,
+        test: String,
+        config: collection.Map[String, Any]
+    ): Unit =
+      val dropped = config.keys.filterNot(testConfigs)
+      if dropped.nonEmpty then
+        note(file, path, s"${test}: configs not converted: ${dropped.mkString(", ")}")
 
     /**
       * A Wvlet query returning a generic test's failing rows, or the reason it can't be converted
@@ -837,10 +1571,16 @@ object DbtImporter extends LogSupport:
     private def testQuery(ct: ColumnTest): Either[String, String] =
       val name   = testName(ct.test)
       val args   = testArgs(ct.test)
-      val column = args.get("column_name").map(_.toString).orElse(ct.column)
-      val rel    = ct.relation
-      def col    = column.map(ident)
-      if testConfig(ct.test).contains("where") then
+      val column = args
+        .get("column_name")
+        .map(_.toString)
+        .orElse(ct.column)
+        .map(withValidityColumns(_, List(ct.relationLabel)))
+      val rel = ct.relation
+      def col = column.flatMap(_.toOption).map(ident)
+      if column.exists(_.isLeft) then
+        column.get
+      else if testConfig(ct.test).contains("where") then
         Left(s"${name}: the `where` config is not supported")
       else
         name match
@@ -891,12 +1631,13 @@ object DbtImporter extends LogSupport:
                   then
                     Left(s"relationships: ${parentName} wasn't converted")
                   else
-                    Right(
+                    withValidityColumns(f, refsOf(toExpr)).map { parentColumn =>
+                      val key = ident(parentColumn)
                       s"""from ${rel} as child
-                         |left join ${parentName} as parent on child.${col.get} = parent.${ident(f)}
-                         |where child.${col.get} is not null and parent.${ident(f)} is null"""
+                         |left join ${parentName} as parent on child.${col.get} = parent.${key}
+                         |where child.${col.get} is not null and parent.${key} is null"""
                         .stripMargin
-                    )
+                    }
                 catch
                   case e: DbtUnsupportedException =>
                     Left(s"relationships to ${toExpr}: ${e.construct} is not supported")
@@ -912,7 +1653,8 @@ object DbtImporter extends LogSupport:
     private def collectTests(): List[ColumnTest] =
       def testsOf(m: ListMap[String, Any]): List[Any] =
         asList(m.getOrElse("data_tests", null)) ++ asList(m.getOrElse("tests", null))
-      val modelTests = properties("models").flatMap { (path, m) =>
+      val relations  = List("models", "seeds", "snapshots").flatMap(properties)
+      val modelTests = relations.flatMap { (path, m) =>
         val name = m.getOrElse("name", "").toString
         val rel  = ident(name)
         testsOf(m).map(t => ColumnTest(rel, name, None, t, path)) ++
@@ -952,7 +1694,28 @@ object DbtImporter extends LogSupport:
 
     end collectTests
 
-    private var testCount = 0
+    private var testCount  = 0
+    private val testModels = mutable.Set.empty[String]
+    // The names of all models, also of those that are disabled or left as a TODO
+    private lazy val projectNames = (modelNames ++ seedNames ++ snapshotNames).map(ident)
+
+    private def readsModel(query: String): Boolean =
+      var found = false
+      ParserPhase
+        .parseOnly(CompilationUnit.fromWvletString(query))
+        .traverse {
+          case t: TableRef if projectNames(ident(t.name.fullName)) =>
+            found = true
+        }
+      found
+
+    /** The arguments and configs of a test, as a comment */
+    private def original(ct: ColumnTest): String =
+      ct.test match
+        case m: ListMap[?, ?] if testKeysOf(m).nonEmpty =>
+          s"${commentOut(yamlOf(asMap(m)))}\n"
+        case _ =>
+          ""
 
     private def convertGenericTests(): Unit =
       val sourceRelations = sources.map(s => qualified(s.relation)).toSet
@@ -977,26 +1740,32 @@ object DbtImporter extends LogSupport:
                 s"${label}: the ${title} test is disabled, so it isn't converted"
               )
             else if !defined.contains(ct.relation) && !sourceRelations.contains(ct.relation) then
-              b ++= s"\n-- TODO(dbt): ${title} on ${label}: the model wasn't converted\n"
+              b ++=
+                s"\n-- TODO(dbt): ${title} on ${label}: the model wasn't converted\n${original(ct)}"
               todo(file, ct.source, s"${title} on ${label}: the model wasn't converted")
             else
               testQuery(ct) match
                 case Right(q) =>
-                  b ++= s"\n-- dbt test: ${title}\n${q}\ntest _.size should be 0\n"
+                  val test = dataTest(
+                    q,
+                    (label :: column.toList ::: List(name)).mkString("_"),
+                    testConfig(ct.test),
+                    readsModel(q)
+                  )
+                  b ++= s"\n-- dbt test: ${title}\n${test}\n"
                   testCount += 1
-                  testConfig(ct.test)
-                    .get("severity")
-                    .foreach { s =>
-                      if s.toString.toLowerCase == "warn" then
-                        note(
-                          file,
-                          ct.source,
-                          s"${label}: ${title} has severity warn, but a failing Wvlet test fails the run"
-                        )
-                    }
+                  noteTestConfig(file, ct.source, s"${label}: ${title}", testConfig(ct.test))
+                  val dropped = droppedKeys(testArgs(ct.test), testArguments)
+                  if dropped.nonEmpty then
+                    note(
+                      file,
+                      ct.source,
+                      s"${label}: ${title}: not converted: ${dropped.mkString(", ")}"
+                    )
                 case Left(reason) =>
-                  b ++= s"\n-- TODO(dbt): ${title} on ${label}: ${reason}\n"
+                  b ++= s"\n-- TODO(dbt): ${title} on ${label}: ${reason}\n${original(ct)}"
                   todo(file, ct.source, s"${title} on ${label}: ${reason}")
+            end if
           }
           out(file) = b.result()
         }
@@ -1011,29 +1780,31 @@ object DbtImporter extends LogSupport:
             outputPath("tests", s"${name}_singular")
           else
             outputPath("tests", name)
-        val rendered =
-          try
-            val env = rootEnv.child
-            // Test configs such as severity don't change the query
-            env.set("config", DbtFunction("config", (_, _, _) => ""))
-            Right(DbtJinja.render(DbtJinja.parse(sql), env))
-          catch
-            case e: DbtUnsupportedException =>
-              Left(s"line ${e.line}: ${e.construct} is not supported")
-            case scala.util.control.NonFatal(e) =>
-              Left(s"rendering failed: ${e}")
-        rendered.flatMap(convertSql) match
+        val config   = mutable.LinkedHashMap[String, Any]()
+        val rendered = render(sql, config, _ => ())
+        val refs     = renderedRefs.toSet
+        val reads    = renderedVars.toList
+        rendered.flatMap(
+          convertVars(_, reads)(withValidityColumns(_, refs).flatMap(convertSql))
+        ) match
+          case _ if config.get("enabled").contains(false) =>
+            note(file, path, "the test is disabled (enabled: false), so it isn't converted")
+          case Right(_) if config.contains("where") =>
+            val reason = "the `where` config is not supported"
+            todo(file, path, reason)
+            out(file) = todoFile("test", path, sql, reason)
           case Right(query) =>
             val text =
               s"""${header("test", path)}
                  |-- The query returns the rows that fail the test
-                 |${query}
-                 |test _.size should be 0
+                 |${dataTest(query.text, name, config, readsModel(query.text))}
                  |""".stripMargin
             parses(text) match
               case Right(_) =>
                 out(file) = text
                 testCount += 1
+                noteTestConfig(file, path, name, config)
+                acceptVars(query, file, path)
               case Left(reason) =>
                 todo(file, path, reason)
                 out(file) = todoFile("test", path, sql, reason)
@@ -1041,6 +1812,29 @@ object DbtImporter extends LogSupport:
             todo(file, path, reason)
             out(file) = todoFile("test", path, sql, reason)
     }
+
+    /** The `wvlet.json` with the defaults of the variables that the output reads */
+    private def manifest: String =
+      val lines = vars
+        .toList
+        .filter((name, _) => projectVars(name))
+        .sortBy(_._1)
+        .map { (name, value) =>
+          val json =
+            value match
+              case s: String =>
+                JSON.JSONString(s).toJSON
+              case v =>
+                v.toString
+          s"    \"${name}\": ${json}"
+        }
+      s"{\n  \"vars\": {\n${lines.mkString(",\n")}\n  }\n}\n"
+
+    private def place(i: DbtImportIssue): String =
+      if i.file == i.source then
+        s"`${i.file}`"
+      else
+        s"`${i.file}` (`${i.source}`)"
 
     private def report(models: Int, seeds: Int): String =
       val b = StringBuilder()
@@ -1050,19 +1844,18 @@ object DbtImporter extends LogSupport:
       def count(prefix: String) = issues.count(i => i.todo && i.file.startsWith(prefix))
       b ++= s"| Models | ${models} | ${count("models/")} |\n"
       b ++= s"| Seeds | ${seeds} | ${count("seeds/")} |\n"
-      b ++= s"| Data tests | ${testCount} | ${count("tests/")} |\n\n"
+      b ++= s"| Data tests | ${testCount} | ${count("tests/")} |\n"
+      b ++= s"| Snapshots | ${convertedSnapshots.size} | ${count("snapshots/")} |\n\n"
       b ++= "## TODO\n\n"
       if issues.exists(_.todo) then
         b ++=
           "Each item is kept as a `TODO(dbt)` comment in its file. A model left as a TODO isn't defined, so models that read it fail to compile until it is rewritten.\n\n"
-        issues.filter(_.todo).foreach(i => b ++= s"- `${i.file}` (`${i.source}`): ${i.message}\n")
+        issues.filter(_.todo).foreach(i => b ++= s"- ${place(i)}: ${i.message}\n")
       else
-        b ++= "Nothing: every model, seed, and data test was converted.\n"
+        b ++= "Nothing: every model, seed, snapshot, and data test was converted.\n"
       b ++= "\n## Notes\n\n"
       if issues.exists(!_.todo) then
-        issues
-          .filterNot(_.todo)
-          .foreach(i => b ++= s"- `${i.file}` (`${i.source}`): ${i.message}\n")
+        issues.filterNot(_.todo).foreach(i => b ++= s"- ${place(i)}: ${i.message}\n")
       else
         b ++= "None.\n"
       b ++= "\n## Next steps\n\n"
@@ -1071,8 +1864,11 @@ object DbtImporter extends LogSupport:
           s"- Resolve the TODOs, for example with an AI agent: `wvlet skill show ${skillGuide}` prints the guide for rewriting each TODO in Wvlet and checking the result. Each TODO file names the model definition to write and the relations it reads.\n"
       b ++=
         "- Build the models: `wvlet build -w <this folder>`. The wvlet engine has no views, so it inlines `view` models into the models that read them; `-t duckdb` creates real views.\n"
+      if convertedSnapshots.nonEmpty then
+        b ++=
+          "- Snapshots start with an empty history. To keep the one dbt recorded, copy its tables before the first build, and set a storage folder that isn't disposable: https://wvlet.org/docs/syntax/model-pipelines#dbt-snapshot-history\n"
       b ++=
-        "- Run the data tests of a model: `wvlet run -w <this folder> -f tests/<model>.wv`. Like any `wvlet run`, the tests read models from their sources, not the built tables.\n"
+        "- The build runs the data tests in tests/ on the built rows, and fails when one does. `wvlet build --skip-tests` builds without them.\n"
       b.result()
 
     end report
@@ -1082,15 +1878,21 @@ object DbtImporter extends LogSupport:
         throw StatusCode.INVALID_ARGUMENT.newException("dbt_project.yml is missing")
       out("dbt_project.wv") =
         s"""-- The ${projectName} dbt project, converted by wvlet import dbt.
-           |-- Models are in models/, seeds in seeds/, and data tests in tests/.
+           |-- Models are in models/, seeds in seeds/, snapshots in snapshots/, and data tests in tests/.
            |-- See ${reportFile} for what needs a manual fix.
            |""".stripMargin
       seedFiles.foreach((p, t) => convertSeed(p, t))
       val seedCount = defined.size
+      // First, so that models know which snapshots they can read
+      snapshotsInOrder.foreach(convertSnapshot)
       models.foreach(convertModel)
-      val modelCount = defined.size - seedCount
+      val modelCount = defined.size - seedCount - convertedSnapshots.size
       convertGenericTests()
       convertSingularTests()
+      noteDroppedSourceProperties()
+      noteDroppedResources()
+      if projectVars.nonEmpty then
+        out(WvletProject.ManifestFileName) = manifest
       out(reportFile) = report(modelCount, seedCount)
       DbtImportResult(
         projectName,
@@ -1098,8 +1900,11 @@ object DbtImporter extends LogSupport:
         issues.toList,
         modelCount,
         seedCount,
-        testCount
+        testCount,
+        convertedSnapshots.size
       )
+
+    end run
 
   end Conversion
 

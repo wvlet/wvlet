@@ -21,7 +21,7 @@ The coordinator ships each task a serialized `RuntimePlan` fragment, never SQL t
   - A source gives its values as `TableSource.descriptor` (`catalog/SourceDescriptor.scala`), and `SourceDescriptor.open` re-opens a source over the same data, with absolute paths, so a worker may run in another directory: a local Parquet file, folder, glob, Iceberg table, or fixed file list with the `ParquetSource` flags that decide how it is read; a local JSON or CSV file; a `tpch` / `tpcds` table at a scale factor. A source has none when a path doesn't identify its data: in-memory tables (`MemTable`, information_schema), downloaded or held files, remote files whose version isn't pinned, warehouse tables (`ManagedTable`), and the single-file parts a copy-on-write statement reads (`LogPart`, `MappedLogPart`). A fragment that scans one runs where the source is.
   - An L-Store table is described by the files of the version the query planned with (`SourceDescriptor.LStore`, `catalog/lstore/LogTableFiles.scala`; `distributed_lstore_tables`, on; codec version 6): each data file's catalog entry (size, rows, null counts, and integer and date bounds), whether it is read by column id, and the delete files that apply to it with their key columns. An MPC1 file outside the database also carries the columns it was added with, and every worker must reach its path. A table without files, or whose files the catalog prunes away, is `EmptyLStore`.
     - Workers never open the catalog, so a commit, compaction, or `alter table` after planning changes nothing they read, and a transaction block's staged files are read like committed ones. The coordinator has already pruned the files and chosen each file's delete files.
-    - Each worker checks the size of every file it was given before its first read, once per query. A file that is missing (expired) or has another size fails the query with `CORRUPTED_DATA_FILE`, without a retry. A replacement of the same size isn't detected; L-Store never reuses a data file's path.
+    - Each worker checks the size of every file it was given before its first read, once per query; on an object store, the reads of the file do (`log_footer_index_reads`, [engine](engine.md)). A file that is missing (expired) or has another size fails the query with `CORRUPTED_DATA_FILE`, without a retry. A replacement of the same size isn't detected, nor on an object store a longer one; L-Store never reuses a data file's path.
     - For a database on an object store, the descriptor also says its root and how to reach it (`ObjectDatabase`): the region and endpoint the server resolved, path-style or anonymous access, and the AWS profile's name, or the service URL for GCS and Azure. It never holds credentials: a worker signs with its own AWS environment and profiles, or the GCS or Azure default chain, and its own `RemoteAccess` policy applies.
     - Not described: `changes(...)` tables, and the net-change tables of incremental builds that show rows a delete file toggled.
     - `InputSize` sizes a `LogTable` from its catalog's row counts, so choosing a mode opens no footer. A table with delete files counts the rows they hide too, an upper bound; with `lstore_delete_file_scans` or `log_catalog_pruning` off, `auto` sizes it from its footers or counts it as unsized.
@@ -61,8 +61,13 @@ Coordinator and workers run the same build: a fragment carries the codec version
 - A join whose output is per left row (inner, left, semi, anti, cross) may broadcast its right input instead and keep its left input in its stage. With `distributed_broadcast_left` (on by default), a join on keys whose output is per right row (inner, right, right semi, right anti) and that builds on its left input (`Join.buildLeft`) may broadcast that input and keep its right input in its stage (TPC-H q21's supplier ⋈ lineitem); with `distributed_verified_broadcast`, past `broadcastRows` only through the coordinator's check (`distributed_verified_broadcast_left`, below). A join never broadcasts the input whose unmatched rows it emits (a FULL join neither): every task would emit them. The input to broadcast is small when its estimated rows are at most `broadcastRows`; with `distributed_filtered_broadcast`, the estimate is after its filters and joins (`Stats.buildRows`, not the source's rows), and an input also broadcasts when its estimated bytes times the consumer's task count (each task reads it whole) are at most `broadcastBytes` (1 GiB). Broadcast candidates for D4's switch use the same estimate.
 - Sorts, limits, samples, windows without a common partition key, keyless aggregations, graph operators, and other joins gather their input into one task.
 - A stage whose rows can be in any task runs `tasks` tasks; one that must run in one task (a keyless aggregation, which emits a row over no input) runs one. A leaf's slice: a scan's parts (row groups) whose index modulo the task count is the task (`SlicedSource`), VALUES and gathered inputs in task 0 only. Only operators that emit nothing over no input may sit above a task-0 leaf in a stage of several tasks.
+- `nearest` runs in the tasks of its scan, and one task ranks what they return (`distributed_partial_limits`). With `distributed_nearest_vector_index`, when the L-Store table declares an index for the search (`IndexedNearest.hasIndex`), `TaskBinder` gives each task whole files of about as many rows (`SegmentLookup.filesOfTask`), since a segment numbers the rows of a file, and the task's engine searches their segments.
+  - The cut reads only the declaration, which the fragment carries (`LogTableFiles.indexes`), so that all tasks divide the files alike. Each task looks for the segments itself and scans the files that lack one.
+  - Segments can appear or go between two attempts of a task, so such a stage must not be replayable.
+  - A file is never split between tasks then, so a table of few files uses few workers, also when its segments aren't built yet.
+  - `VectorSegments.lean` (`searchTasks_mem`, `searchTasks_length`, `searchTasks_all_eq_scan`) carries the rules of the local search over to the tasks. `VectorIndexClusterTest` checks them over random histories.
 - A stage is replayable when it is only scans, VALUES, filters, projections, unnests, and unions without volatile functions. Aggregations and joins are not, until their output order is shown to be deterministic.
-- Optional choices are toggles: `distributed_broadcast_joins` (below an estimated row count), `distributed_filtered_broadcast` (the estimate and byte limit above), `distributed_partial_aggregation` (count, sum, min, max, bool_and/or, any_value, and avg as a sum and a count, also run in the producer tasks; an avg of integers sums doubles, as locally, since their sum may overflow), `distributed_partial_limits` (LIMIT and top-N also run in the producer tasks), `distributed_distinct_aggs` (an aggregation without keys whose DISTINCT calls share their arguments groups by those arguments first, with partial aggregation, and aggregates the groups, as `DistinctAggSplit` does locally; when another call has no partial form, one task still reads every row), `distributed_shared_stages` (below), and `distributed_exchange_column_pruning` (after shared CTEs are inlined, the plan is pruned again with union inputs and join outputs narrowed to the columns read above them, so an exchange carries only what its consumer reads; the local engine prunes CTE bodies and unions only when lowering).
+- Optional choices are toggles: `distributed_broadcast_joins` (below an estimated row count), `distributed_filtered_broadcast` (the estimate and byte limit above), `distributed_partial_aggregation` (count, sum, min, max, bool_and/or, any_value, and avg as a sum and a count, also run in the producer tasks; an avg of integers sums doubles, as locally, since their sum may overflow), `distributed_partial_limits` (LIMIT and top-N also run in the producer tasks), `distributed_nearest_vector_index` (above), `distributed_distinct_aggs` (an aggregation without keys whose DISTINCT calls share their arguments groups by those arguments first, with partial aggregation, and aggregates the groups, as `DistinctAggSplit` does locally; when another call has no partial form, one task still reads every row), `distributed_shared_stages` (below), and `distributed_exchange_column_pruning` (after shared CTEs are inlined, the plan is pruned again with union inputs and join outputs narrowed to the columns read above them, so an exchange carries only what its consumer reads; the local engine prunes CTE bodies and unions only when lowering).
 - A shared CTE (grouping-set partials are one too) that is read more than once, and whose body does more than read scans, is one stage that every reader reads (`distributed_shared_stages`); otherwise each reader inlines the body. The stage's body is planned for its readers as the local engine plans a shared CTE (`distributed_cte_reader_filters`): it keeps the rows that all readers' filters agree on, and only distinct rows where no reader counts duplicates. A shared stage whose rows are spread over tasks is hashed by all its columns until a reader hashes it by others: the first such reader fixes its keys and reads it directly, as do broadcast and gather readers (a gather reads every bucket into task 0). Any other reader reads its buckets as spread rows and exchanges them again. A stage reads each producer once: a second read in the same stage reads a copy stage written the same way, so a consumer task's id names one read.
 - Merge joins (`ClusterOptions.mergeJoins`, off by default, and `distributed_merge_join`): a partitioned join that the local engine would merge (both inputs sorted sources on an integer or date key pair, and a build estimated at least `OptimizerOptions.mergeJoinMinBuildRows` rows; `MergeJoins.key`) hashes both inputs as usual, with each `ExchangeInput` marked with its merge key. A producer task emits its rows in key order, so each (producer task, bucket) stream is sorted, and a consumer task's `ExchangeSource` reads all its streams at once, merged by the key (`SortSpill.Merge`, one `ExchangeReader` per stream with a share of the fetch bytes, a producer task's final acknowledgement sent after its last stream ends). `TableSource.mergeOrdered` tells the consumer's `MergeJoins.key` to merge at any size. With `distributed_sort_merge_join`, a partitioned join on column keys whose build is estimated at least `ClusterOptions.sortMergeRows` rows merges over unsorted inputs too: the producer fragment ends in a `Sort` on the key (spilling sorted runs). `sortMergeRows` is infinite by default: at TPC-H SF100 on 2 workers x 10 slots, sorting the exchanges of builds from 100M rows made q21 2.1x and q4 1.6x the hash joins' time, and won nowhere. Pages, sequence numbers and the pull protocol are unchanged; only the order of rows within a stream and the consumer's read order differ, so a sorted-source producer stays replayable (parallel scans emit their parts in order), and a sorting one is not, like any stage with a sort. A merged input is never a broadcast candidate. Off by default: on TPC-H SF100 with lineitem and orders sorted by order key (2 workers x 10 slots, 64 buckets), merging made q12 2.05x, q4 1.2x and q3 1.08x the hash joins' time and q9, q10, q18 and q21 even; a consumer merges about 60 streams per input row by row, where a hash join reads them in turn. Gates: `LocalClusterMergeJoinTest`, and the `tpch-merge` (2 tasks) and `tpcds-merge` (4 tasks) suites of `LocalClusterConformanceTest`, which merge every partitioned join on column keys.
 - Bucket joins (`distributed_bucket_join`, on by default): a join whose two inputs read a join key pair of the same type from tables with Iceberg `bucket[N]` partitions of those columns with the same N (`TableSource.bucketCount`, from uni's `ParquetDataset.bucketCounts`) has no exchange. `StageCutter` wraps both scans in a `BucketedSource`, whose scan parts carry their file's bucket (`ScanSplits.buckets`, from each Iceberg data file's partition record), and `SlicedSource` gives task j the parts whose bucket modulo the task count is j, and the parts of NULL keys (bucket -1) to task 0, never cutting them into chunks. Both inputs of a key's rows are then read by one task, for every join kind. A key is traced to its scan through filters and projections that keep it and, with `distributed_bucket_join_chains` (on by default), through joins whose other input is a bucket join's or broadcast (to the left input of a join per left row, or the right input of one per right row): such a fragment holds each row in the task of its key's bucket, so a chain of joins on one bucket key (lineitem ⋈ orders, then semi and anti joins with lineitem, the shape of TPC-H q21) is one stage. A scan already read by bucket joins again only by the same column and N; one under a hashed or gathered input never does. A chain stops at a partitioned join with a table that isn't bucketed alike: at TPC-H SF100, q3 and q10 join orders to customer through a hash exchange first. `ClusterStats.bucketJoins` counts the joins with a bucketed scan in both inputs, and `engine-bench dist` reports them per query. Gates: `LocalClusterBucketJoinTest` (2, 3 and 8 tasks over 8 buckets, inner and outer joins, both Iceberg read paths, different bucket counts exchanging as before, and chains through broadcast, semi/anti and outer joins), and the `tpch-bucketed-c2`/`-c4` suites of `LocalClusterConformanceTest` (lineitem and orders bucketed on the order key, part and partsupp on the part key). On TPC-H SF100 with lineitem and orders in 64 buckets of the order key (spark1, 2 workers x 10 slots, mean of 2 alternating rounds), bucket joins take 0.69x the hash joins' time on q4 and 0.92x on q12, where the lineitem-orders join reads both scans.
@@ -175,7 +180,7 @@ The contract for `save to`, CTAS, and `append to` whose result is written by clu
 - The last stage of a write writes data files into the target's storage. A file is named `<write id>-<task>-<attempt>-<part>`, and `WriteCommit.start` never gives an attempt number twice in a write, also when the query runs again. So a late attempt can't overwrite a file that another attempt wrote.
 - An attempt reports its files when it finishes, with its [task commit](#task-commit), and the first attempt of a task wins. The coordinator keeps the list, so a committed write task doesn't run again when its worker is lost. Two attempts may cut the same rows into different files, so the files of two attempts are never mixed.
 - Once every task committed, the coordinator reads the target's version (`begin`) and publishes the committed attempts' files in one commit. It never lists the storage to find what to publish.
-- Conflicts are checked from `begin`, not from the start of the query, as for a result that the coordinator writes: an append lands after any other commit, and a replace fails with `COMMIT_CONFLICT` when another commit changed the target since.
+- Conflicts are checked from `begin`, not from the start of the query, as for a result that the coordinator writes: an append lands after any other commit, and a replace fails with `COMMIT_CONFLICT` when another commit changed the target since. A replace of an L-Store or Iceberg table whose query read that table is checked from the version the query read.
 - A failure or a cancel ends the write until `begin`. After it, only the target decides the outcome.
 - A commit whose answer was lost may be in the target. The commit records the write id, so the coordinator asks the target for it before sending the commit again, and deletes no file of the current run until it knows. A `WriteTarget` answers `Refused` only when the target itself said no; any other error counts as a lost answer. By the time `landed` answers, an earlier request must have landed or never land.
 - `cleanup` deletes the files that the commit doesn't name and can't come to name. A late attempt may write one more file after it. No reader sees that file, and the target's own orphan cleanup removes it. That cleanup must spare the files of a running write, which no commit names yet, by their age.
@@ -208,7 +213,7 @@ The contract for `save to`, CTAS, and `append to` whose result is written by clu
 
 - Tasks put their files into the table's folder, `data/<table>/<tx id>-<task>-<attempt>-<part>.parquet`. The lease names the database as a scan of its tables does: the region, endpoint, and AWS profile, never credentials.
 - Files carry column ids, and the folder of a new table is named by its transaction. So the coordinator first stages the table's changes in a trial (`StagedChanges.trial`), which stores nothing, to learn the folder and the ids.
-- To publish, it stages the same changes on the version that `begin` read, with `AddFiles` or a partition set of the committed files, and also `RetireAll` for a `save to`. When the table was replaced or created meanwhile, or a written column changed, the folder or an id differs and the write fails with `COMMIT_CONFLICT`. The coordinator's own write of a new table replaces one that was created meanwhile; this one doesn't.
+- To publish, it stages the same changes on the version that `begin` read, with `AddFiles` or a partition set of the committed files, and also `RetireAll` for a `save to`. When the table was replaced or created meanwhile, or a written column changed, the folder or an id differs and the write fails with `COMMIT_CONFLICT`. The coordinator's own `save to` a new table replaces one that was created meanwhile; this one doesn't. An `append to` or `save to ... if not exists` never replaces it, wherever it runs.
 - The transaction is sent once. Its committer already retries, and a second request could add the files again if the first landed late. After a lost answer, the coordinator only looks for the transaction in the log.
 - A task collects the statistics and the checksum of its files as it writes them. It starts another file at 128 MiB (`DatabaseSink.fileBytes`). A file for an object store is held in memory until it is put: its bytes count in the task's memory, and it ends early when that runs short.
 - `call remove_orphans()` deletes the files that a dead coordinator or a late attempt left. It spares those younger than its grace period of three days, which a write must not outlast.
@@ -221,6 +226,7 @@ The contract for `save to`, CTAS, and `append to` whose result is written by clu
 
 - Files carry the table's field ids, those of the fields inside lists, structs, and maps included, so the coordinator opens a commit before the query runs, which plans the ids, and writes nothing. A second run of the query keeps that plan.
 - To publish, it opens a second commit on the table as it is then. An append lands after other appends. When the table was dropped, or its columns or their ids changed, the write fails with `COMMIT_CONFLICT`. A new table is committed with the first plan, which fails if another writer created the table meanwhile. As in the coordinator's own write, a lost race inside uni's commit is `NOT_IMPLEMENTED` with uni's message.
+- A replace whose query read the table follows the [rules for reads of the target](engine.md#iceberg-writes-that-read-their-target), checked when it publishes.
 - After a lost answer, uni looks for the snapshot in the table before it sends the commit again.
 - A task sends each file's column metrics and split offsets with its name, so the coordinator writes the manifest without reading the files. It starts another file at 512 MiB (`IcebergSink.fileBytes`).
 - Files go to `data/`. Those of a new table go to `data/_<write id>/`: uni refuses to create a table in a folder with Parquet files, unless a name in their path starts with `_`, so the files of a dead coordinator would block every later create.
@@ -414,7 +420,7 @@ What limits it, from one-second samples of each host:
 - S3 reads are bound by the network and by waiting, not by CPU. On 2 workers, S3 takes 2.9 to 3.0 times as long as uncached NVMe. CPU averaged about 20% on 2 workers and 14 to 18% on 4, against 28% from uncached NVMe and 54% from cached files.
 - With 4 workers, the time at a full network halves or better. The time when the workers received more than 1.6 GB/s on average, of the card's 1.9 GB/s, fell from 443 s to 206 s on TPC-H and from 916 s to 367 s on TPC-DS (warm runs).
 - The time when every worker is idle doesn't shrink as much: 161 s to 104 s on TPC-H, and 501 s to 398 s on TPC-DS. That is why the speedup is 1.3x to 1.6x, and why TPC-DS, with many short queries, gains less.
-- Most of the idle time is the coordinator reading Parquet footers: 99 s and 62 s on TPC-H (11% of the warm runs), and 354 s and 304 s on TPC-DS (16% and 18%). It is counted as the time when workers are idle while the coordinator receives data. With local files it is 1 s. This build kept the footers of at most 256 remote files, so a query on a 500-file table read all its footers again: 90 MB for lineitem and 61 MB for store_sales. `remote_footer_cache_chunks` (#3793), which came after this build, keeps them across queries. It isn't measured at this size yet.
+- Most of the idle time is the coordinator reading Parquet footers: 99 s and 62 s on TPC-H (11% of the warm runs), and 354 s and 304 s on TPC-DS (16% and 18%). It is counted as the time when workers are idle while the coordinator receives data. With local files it is 1 s. This build kept the footers of at most 256 remote files, so a query on a 500-file table read all its footers again: 90 MB for lineitem and 61 MB for store_sales. `remote_footer_cache_chunks` (#3793), which came after this build, keeps them across queries. Its effect is in [SF1000 on S3 with the footer cache](#sf1000-on-s3-with-the-footer-cache).
 - TPC-H q16 and nine TPC-DS queries are slower on 4 workers by 0.3 to 1.4 s (warm): q01, q15, q20, q21, q22, q32, q83, q84, and q91. Each takes under 10 s on 2 workers.
 
 TPC-H, in seconds:
@@ -550,6 +556,156 @@ TPC-DS, in seconds:
 | q99 | 6.2 | 5.9 | 6.1 | 5.4 | 1.2 | 1.1 |
 | Total | 2,409.7 | 2,177.1 | 1,811.1 | 1,673.4 | 790.5 | 516.0 |
 
+### SF1000 on S3 with the footer cache
+
+The 2-worker runs of [SF1000 on S3 with cloud workers](#sf1000-on-s3-with-cloud-workers), repeated a few hours later on the same instance types, files, and settings with a build that keeps the footers of large S3 tables across queries (#3793, `remote_footer_cache_chunks`).
+
+| Suite, 2 workers | Before (89a920110) | After (ac359ab78) | Change |
+| --- | ---: | ---: | ---: |
+| TPC-H, cold | 1,048.7 s | 810.0 s | -23% |
+| TPC-H, warm | 936.1 s | 724.8 s | -23% |
+| TPC-DS, cold | 2,409.7 s | 1,618.1 s | -33% |
+| TPC-DS, warm | 2,177.1 s | 1,489.6 s | -32% |
+
+- 120 of the 121 queries are clearly faster warm; q41 stays at 0.8 s. All rows match DuckDB's again, with the same queries' tied rows in another order, and no retry or S3 throttling is logged.
+- The footer cache explains the gain where it was tested. 14 short TPC-DS queries (q03, q07, q15, q20, q32, q37, q42, q52, q55, q82, q84, q91, q92, q98) ran once more on the new build with only `remote_footer_cache_chunks` off: 154.9 s warm, against 151.0 s before and 86.7 s with it on. The other queries weren't run with it off.
+- The coordinator's wait for footers is nearly gone from warm runs. The time when every worker is idle fell from 161 s to 21 s on TPC-H and from 501 s to 16 s on TPC-DS, and the part of it in which the coordinator receives data from 99 s to 4 s and from 354 s to 8 s. The totals fell by more than that, 211 s and 688 s. Workers read footers too, while other workers are busy, which this measure doesn't count; that is a likely reason, not a measured one.
+- Against Trino's cold runs on 2 workers ([Trino at SF1000 on S3](#trino-at-sf1000-on-s3)), Wvlet now takes 0.59x the time on TPC-H and 0.33x on TPC-DS, and Trino is ahead on 2 of 22 and 7 of 99 queries, down from 9 and 22.
+- Not measured: 4 workers with the footer cache.
+
+TPC-H, in seconds:
+
+| Query | Before, cold | After, cold | Before, warm | After, warm |
+| --- | ---: | ---: | ---: | ---: |
+| q1 | 42.8 | 36.1 | 21.7 | 16.0 |
+| q2 | 46.7 | 34.9 | 9.6 | 5.4 |
+| q3 | 80.7 | 68.2 | 56.8 | 38.6 |
+| q4 | 40.1 | 27.2 | 39.9 | 26.2 |
+| q5 | 65.1 | 47.3 | 63.1 | 48.6 |
+| q6 | 20.4 | 15.3 | 19.7 | 15.3 |
+| q7 | 61.7 | 48.9 | 61.7 | 48.9 |
+| q8 | 66.6 | 46.9 | 63.9 | 47.4 |
+| q9 | 81.8 | 60.2 | 80.0 | 57.8 |
+| q10 | 58.3 | 44.0 | 59.0 | 45.7 |
+| q11 | 13.6 | 8.9 | 11.7 | 8.3 |
+| q12 | 38.7 | 27.7 | 36.5 | 26.5 |
+| q13 | 28.7 | 21.0 | 24.8 | 21.1 |
+| q14 | 43.5 | 34.9 | 44.4 | 36.1 |
+| q15 | 30.9 | 27.7 | 32.0 | 26.2 |
+| q16 | 16.0 | 8.0 | 9.5 | 5.8 |
+| q17 | 36.5 | 30.6 | 37.6 | 30.7 |
+| q18 | 49.6 | 34.7 | 47.2 | 35.4 |
+| q19 | 50.5 | 44.6 | 49.8 | 43.6 |
+| q20 | 54.2 | 40.8 | 50.3 | 39.8 |
+| q21 | 104.6 | 93.2 | 105.0 | 94.6 |
+| q22 | 17.5 | 8.7 | 11.9 | 6.6 |
+| Total | 1,048.7 | 810.0 | 936.1 | 724.8 |
+
+TPC-DS, in seconds:
+
+| Query | Before, cold | After, cold | Before, warm | After, warm |
+| --- | ---: | ---: | ---: | ---: |
+| q01 | 37.2 | 19.9 | 7.1 | 3.8 |
+| q02 | 53.3 | 28.1 | 11.6 | 6.0 |
+| q03 | 31.7 | 22.4 | 12.2 | 8.6 |
+| q04 | 47.4 | 37.4 | 47.4 | 37.1 |
+| q05 | 74.5 | 54.5 | 42.2 | 25.5 |
+| q06 | 22.5 | 11.6 | 15.1 | 6.9 |
+| q07 | 28.8 | 21.8 | 24.0 | 18.0 |
+| q08 | 20.3 | 12.6 | 19.2 | 12.7 |
+| q09 | 15.9 | 13.6 | 16.4 | 12.8 |
+| q10 | 25.8 | 10.3 | 23.2 | 9.7 |
+| q11 | 35.9 | 28.6 | 34.9 | 28.5 |
+| q12 | 5.0 | 3.4 | 5.1 | 3.1 |
+| q13 | 34.5 | 27.6 | 33.9 | 26.8 |
+| q14 | 86.1 | 61.1 | 82.7 | 57.5 |
+| q15 | 8.5 | 1.6 | 8.8 | 1.6 |
+| q16 | 17.9 | 9.6 | 15.7 | 9.3 |
+| q17 | 26.5 | 15.8 | 24.9 | 16.2 |
+| q18 | 28.0 | 18.4 | 27.1 | 18.4 |
+| q19 | 18.7 | 11.7 | 18.2 | 11.8 |
+| q20 | 4.6 | 1.1 | 4.4 | 1.0 |
+| q21 | 16.1 | 13.3 | 2.6 | 0.9 |
+| q22 | 3.5 | 1.7 | 3.4 | 1.7 |
+| q23 | 77.0 | 71.3 | 77.4 | 70.6 |
+| q24 | 47.1 | 30.5 | 42.7 | 29.5 |
+| q25 | 28.9 | 19.4 | 29.7 | 19.5 |
+| q26 | 9.6 | 4.1 | 9.3 | 4.2 |
+| q27 | 23.1 | 18.0 | 23.0 | 17.6 |
+| q28 | 40.4 | 37.2 | 39.4 | 36.4 |
+| q29 | 36.0 | 26.2 | 36.3 | 26.5 |
+| q30 | 11.7 | 3.6 | 7.7 | 2.8 |
+| q31 | 23.3 | 14.9 | 21.8 | 14.0 |
+| q32 | 4.7 | 1.4 | 4.6 | 1.0 |
+| q33 | 26.4 | 15.2 | 26.0 | 15.6 |
+| q34 | 15.9 | 10.6 | 15.7 | 11.2 |
+| q35 | 26.3 | 10.1 | 24.7 | 10.2 |
+| q36 | 18.6 | 15.3 | 19.0 | 15.6 |
+| q37 | 14.0 | 6.5 | 11.3 | 5.2 |
+| q38 | 23.5 | 12.5 | 23.4 | 12.8 |
+| q39 | 3.0 | 1.0 | 2.8 | 0.9 |
+| q40 | 10.6 | 2.4 | 7.7 | 2.1 |
+| q41 | 0.8 | 0.8 | 0.8 | 0.8 |
+| q42 | 12.6 | 8.8 | 12.5 | 8.5 |
+| q43 | 20.3 | 16.3 | 20.3 | 15.5 |
+| q44 | 27.0 | 19.9 | 27.8 | 19.7 |
+| q45 | 9.7 | 4.1 | 9.1 | 4.3 |
+| q46 | 27.6 | 21.0 | 28.7 | 21.7 |
+| q47 | 24.3 | 17.8 | 24.9 | 17.4 |
+| q48 | 27.7 | 20.8 | 27.2 | 20.5 |
+| q49 | 48.6 | 27.3 | 44.7 | 26.4 |
+| q50 | 19.3 | 12.7 | 18.3 | 12.6 |
+| q51 | 21.8 | 15.6 | 20.7 | 15.0 |
+| q52 | 12.3 | 8.4 | 12.5 | 8.9 |
+| q53 | 19.4 | 16.5 | 19.5 | 15.2 |
+| q54 | 27.6 | 13.3 | 26.9 | 13.4 |
+| q55 | 12.7 | 8.9 | 12.3 | 8.4 |
+| q56 | 24.6 | 15.4 | 24.4 | 15.0 |
+| q57 | 6.9 | 3.4 | 6.6 | 2.9 |
+| q58 | 27.7 | 18.2 | 26.8 | 17.5 |
+| q59 | 19.3 | 15.6 | 19.0 | 15.4 |
+| q60 | 27.0 | 15.1 | 25.9 | 15.3 |
+| q61 | 31.5 | 24.0 | 30.6 | 24.9 |
+| q62 | 5.0 | 2.7 | 3.9 | 1.7 |
+| q63 | 19.9 | 15.4 | 19.9 | 15.2 |
+| q64 | 59.5 | 32.8 | 50.4 | 33.4 |
+| q65 | 23.9 | 21.5 | 23.8 | 20.1 |
+| q66 | 13.0 | 7.0 | 11.4 | 5.8 |
+| q67 | 75.9 | 70.4 | 71.2 | 66.9 |
+| q68 | 30.1 | 24.3 | 30.0 | 23.3 |
+| q69 | 24.0 | 10.9 | 23.4 | 10.9 |
+| q70 | 15.1 | 11.3 | 15.5 | 11.8 |
+| q71 | 21.9 | 11.4 | 21.3 | 11.1 |
+| q72 | 23.6 | 11.2 | 19.3 | 10.9 |
+| q73 | 16.4 | 10.2 | 16.3 | 10.2 |
+| q74 | 25.1 | 17.4 | 25.3 | 17.7 |
+| q75 | 65.4 | 42.8 | 58.5 | 42.8 |
+| q76 | 31.9 | 23.3 | 32.4 | 24.0 |
+| q77 | 43.8 | 22.3 | 37.4 | 21.0 |
+| q78 | 66.5 | 53.9 | 68.8 | 54.3 |
+| q79 | 27.4 | 21.3 | 26.4 | 20.7 |
+| q80 | 44.5 | 27.9 | 44.3 | 26.9 |
+| q81 | 8.1 | 2.9 | 8.6 | 2.6 |
+| q82 | 16.3 | 9.1 | 14.6 | 9.2 |
+| q83 | 10.5 | 4.0 | 8.5 | 3.6 |
+| q84 | 8.5 | 2.0 | 8.5 | 2.2 |
+| q85 | 16.1 | 9.8 | 16.3 | 9.8 |
+| q86 | 5.1 | 3.3 | 5.1 | 3.9 |
+| q87 | 23.3 | 12.8 | 23.7 | 12.7 |
+| q88 | 11.6 | 7.5 | 11.6 | 7.7 |
+| q89 | 21.2 | 17.8 | 19.6 | 16.5 |
+| q90 | 4.4 | 2.7 | 3.6 | 1.8 |
+| q91 | 9.0 | 2.0 | 8.1 | 1.7 |
+| q92 | 4.8 | 3.1 | 4.7 | 3.2 |
+| q93 | 22.8 | 18.6 | 22.8 | 19.3 |
+| q94 | 14.0 | 7.7 | 12.4 | 7.2 |
+| q95 | 17.4 | 12.4 | 16.4 | 12.3 |
+| q96 | 11.4 | 7.5 | 11.2 | 7.9 |
+| q97 | 21.8 | 14.8 | 21.4 | 15.0 |
+| q98 | 12.7 | 9.6 | 12.5 | 9.1 |
+| q99 | 6.2 | 2.2 | 5.9 | 2.2 |
+| Total | 2,409.7 | 1,618.1 | 2,177.1 | 1,489.6 |
+
 ### Writes
 
 `save to` of TPC-H `lineitem`, all 16 columns, with `engine-bench dist --write-to` at 10 slots per host and 40 GB heaps. After each write, the table's rows are checked against the source by count and by each column's count, extremes, and sum. Times are medians of 2 or 3 runs after a warm-up. The two hosts are spark1 and spark2, with their own copies of the source file.
@@ -601,6 +757,160 @@ The same TPC-H SF1000 Parquet files on the same two hosts, as the [Scaling](#sca
 - Where Spark's warm runs win (task metrics from its event log):
   - q6, 6.4 s warm against 7.4 s: the whole scan costs Spark 184 CPU seconds, under 5 s over its 40 cores, and it lists the files once per session.
   - q19, 13.5 s warm against 16.0 s: Spark derives the conjuncts every `or` branch shares (`l_shipinstruct`, `l_shipmode`, the `l_quantity` ranges) as scan filters, so 3.2 GB of lineitem reaches its sort-merge join with part.
+
+### Trino at SF1000 on S3
+
+Trino 484 on the same instance types, S3 files, and day (2026-12-24) as [SF1000 on S3 with cloud workers](#sf1000-on-s3-with-cloud-workers).
+
+- Setup: a coordinator that runs no tasks (r8g.2xlarge, 48 GB heap) and r8gd.8xlarge workers with 192 GB heaps, `query.max-memory-per-node=120GB`, and spilling on (almost nothing was written to disk). The Hive connector with Trino's native S3 file system and a file metastore, external tables over the Parquet folders, and otherwise default settings. `ANALYZE` on every table took 241 s on 2 workers and isn't in the times.
+- Runs: each TPC-H query twice in a row, cold and then warm, and each TPC-DS query once. Times are Trino's own elapsed times. One Trino cluster ran everything, so its code was compiled before TPC-DS began, while Wvlet's workers started anew for each suite. Wvlet's build is from before #3793, which keeps the footers of large S3 tables across queries. [With it](#sf1000-on-s3-with-the-footer-cache), Wvlet's 2-worker runs are faster than in this table.
+- Texts: ten TPC-DS queries needed Trino's dialect: `DATE` literals (q16, q32, q58, q83, q92, q94, q95), an interval for `d_date + 5` (q72), and `lochierarchy` instead of repeated `grouping(...)` in ORDER BY (q70, q86).
+- Rows: no query failed. All 22 TPC-H and 95 TPC-DS results match DuckDB's, some with decimals rounded to the type's scale. q06, q44, q49, and q58 differ, because Trino rounds decimal averages and ratios before it compares, ranks, or multiplies them. For q06 a separate check confirms that the rounded average lets three fewer items pass the filter; for the other three the cause is read from their differences.
+
+| Suite | Workers | Wvlet cold (s) | Trino cold (s) | Wvlet warm (s) | Trino warm (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TPC-H | 2 | 1,048.7 | 1,381.1 | 936.1 | 1,353.1 |
+| TPC-H | 4 | 680.9 | 715.6 | 589.9 | 723.4 |
+| TPC-DS | 2 | 2,409.7 | 4,968.7 | 2,177.1 | not run |
+| TPC-DS | 4 | 1,811.1 | 2,526.7 | 1,673.4 | not run |
+
+- Wvlet is faster in total in every case measured, but its lead shrinks with more workers. From 2 to 4 workers, Trino's TPC-H gets 1.93x (cold) and 1.87x (warm) as fast and its TPC-DS 1.97x, against Wvlet's 1.54x, 1.59x, and 1.33x. On 4 workers, the cold TPC-H totals differ by about 5%.
+- Trino is ahead on many queries. Cold, on 2 and 4 workers: 9 and 12 of the 22 TPC-H queries, and 22 and 46 of the 99 TPC-DS queries. Warm TPC-H: 5 and 8 queries. Part of it is that Wvlet's cold runs start with uncompiled code and Trino's don't: q01 and q21 take 37 s and 16 s cold but 7 s and 3 s warm on 2 workers. Others, such as q15 and q84, are as slow warm; there Wvlet's fixed waits, such as reading footers, likely count most.
+- Three queries make 35% of the TPC-DS difference on 2 workers and 57% on 4. On 2 and 4 workers, q09 takes 318 s and 157 s in Trino against 16 s and 11 s, q23 457 s and 207 s against 77 s and 57 s, and q88 237 s and 119 s against 12 s and 8 s. Without them, the totals are 2,305 s against 3,956 s on 2 workers, and 1,735 s against 2,044 s on 4.
+- By ratio, Trino's largest gaps on TPC-H are q6 (3.3x Wvlet's cold time on 2 workers), q15, q12, and q19, which mostly scan lineitem. In seconds, they are q9 and q21. With its default settings, Trino's workers received 0.63 to 0.96 GB/s on average, of the card's 1.9 GB/s, at 22 to 26% CPU, so it had room for more S3 reads at once. No setting was tried to change that.
+
+TPC-H, in seconds:
+
+| Query | Wvlet 2 workers, cold | Wvlet 2 workers, warm | Trino 2 workers, cold | Trino 2 workers, warm | Wvlet 4 workers, cold | Wvlet 4 workers, warm | Trino 4 workers, cold | Trino 4 workers, warm |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| q1 | 42.8 | 21.7 | 35.2 | 32.5 | 33.1 | 12.0 | 18.7 | 15.0 |
+| q2 | 46.7 | 9.6 | 12.2 | 11.5 | 33.5 | 8.8 | 7.9 | 14.0 |
+| q3 | 80.7 | 56.8 | 78.9 | 77.4 | 58.8 | 33.8 | 44.5 | 42.0 |
+| q4 | 40.1 | 39.9 | 53.8 | 50.0 | 22.3 | 20.1 | 27.2 | 27.7 |
+| q5 | 65.1 | 63.1 | 66.8 | 65.9 | 37.9 | 41.1 | 37.3 | 34.5 |
+| q6 | 20.4 | 19.7 | 67.9 | 66.4 | 13.8 | 12.7 | 33.8 | 31.7 |
+| q7 | 61.7 | 61.7 | 59.9 | 60.4 | 38.0 | 36.3 | 31.8 | 30.2 |
+| q8 | 66.6 | 63.9 | 56.1 | 53.4 | 43.8 | 46.1 | 26.8 | 26.9 |
+| q9 | 81.8 | 80.0 | 147.2 | 148.6 | 55.7 | 55.9 | 65.5 | 66.9 |
+| q10 | 58.3 | 59.0 | 88.4 | 92.6 | 37.1 | 35.8 | 44.7 | 48.3 |
+| q11 | 13.6 | 11.7 | 11.4 | 10.9 | 12.5 | 9.2 | 8.0 | 6.7 |
+| q12 | 38.7 | 36.5 | 80.9 | 79.9 | 24.2 | 21.2 | 40.7 | 42.2 |
+| q13 | 28.7 | 24.8 | 29.8 | 30.5 | 16.8 | 17.7 | 15.5 | 15.3 |
+| q14 | 43.5 | 44.4 | 47.1 | 47.0 | 27.4 | 24.1 | 22.2 | 22.2 |
+| q15 | 30.9 | 32.0 | 70.8 | 70.0 | 19.4 | 18.4 | 37.5 | 38.3 |
+| q16 | 16.0 | 9.5 | 13.2 | 11.9 | 15.8 | 10.9 | 7.1 | 5.8 |
+| q17 | 36.5 | 37.6 | 57.2 | 57.5 | 24.6 | 24.0 | 31.5 | 30.4 |
+| q18 | 49.6 | 47.2 | 79.5 | 76.9 | 28.2 | 28.2 | 38.1 | 36.5 |
+| q19 | 50.5 | 49.8 | 99.4 | 94.7 | 33.3 | 31.0 | 51.9 | 52.1 |
+| q20 | 54.2 | 50.3 | 50.1 | 49.8 | 32.6 | 30.6 | 27.6 | 42.2 |
+| q21 | 104.6 | 105.0 | 160.7 | 153.7 | 61.6 | 62.2 | 89.7 | 88.6 |
+| q22 | 17.5 | 11.9 | 14.7 | 11.7 | 10.5 | 9.9 | 7.6 | 5.7 |
+| Total | 1,048.7 | 936.1 | 1,381.1 | 1,353.1 | 680.9 | 589.9 | 715.6 | 723.4 |
+
+TPC-DS, one run per query, in seconds (Wvlet: its cold runs):
+
+| Query | Wvlet 2 workers | Trino 2 workers | Wvlet 4 workers | Trino 4 workers |
+| --- | ---: | ---: | ---: | ---: |
+| q01 | 37.2 | 10.3 | 22.9 | 5.6 |
+| q02 | 53.3 | 29.4 | 24.7 | 14.7 |
+| q03 | 31.7 | 21.1 | 18.3 | 11.2 |
+| q04 | 47.4 | 102.2 | 38.0 | 52.7 |
+| q05 | 74.5 | 59.2 | 54.3 | 29.3 |
+| q06 | 22.5 | 23.3 | 15.8 | 12.1 |
+| q07 | 28.8 | 39.4 | 18.9 | 22.2 |
+| q08 | 20.3 | 28.7 | 15.1 | 13.6 |
+| q09 | 15.9 | 318.4 | 11.1 | 156.9 |
+| q10 | 25.8 | 31.4 | 22.1 | 17.1 |
+| q11 | 35.9 | 83.6 | 26.8 | 44.9 |
+| q12 | 5.0 | 8.8 | 5.0 | 4.9 |
+| q13 | 34.5 | 44.3 | 23.9 | 21.5 |
+| q14 | 86.1 | 192.1 | 61.3 | 100.0 |
+| q15 | 8.5 | 3.2 | 9.4 | 2.6 |
+| q16 | 17.9 | 9.4 | 15.9 | 6.3 |
+| q17 | 26.5 | 38.3 | 23.9 | 21.4 |
+| q18 | 28.0 | 6.9 | 21.5 | 5.4 |
+| q19 | 18.7 | 34.7 | 14.3 | 19.0 |
+| q20 | 4.6 | 3.5 | 4.9 | 3.0 |
+| q21 | 16.1 | 1.9 | 14.6 | 1.9 |
+| q22 | 3.5 | 6.0 | 3.9 | 2.4 |
+| q23 | 77.0 | 457.2 | 56.9 | 207.0 |
+| q24 | 47.1 | 71.9 | 35.1 | 36.1 |
+| q25 | 28.9 | 35.3 | 25.0 | 19.0 |
+| q26 | 9.6 | 7.2 | 8.4 | 4.1 |
+| q27 | 23.1 | 131.1 | 19.0 | 67.3 |
+| q28 | 40.4 | 149.7 | 23.2 | 74.5 |
+| q29 | 36.0 | 40.9 | 29.7 | 21.3 |
+| q30 | 11.7 | 3.7 | 12.2 | 2.4 |
+| q31 | 23.3 | 102.6 | 16.1 | 51.8 |
+| q32 | 4.7 | 4.3 | 4.8 | 3.2 |
+| q33 | 26.4 | 40.9 | 20.8 | 20.4 |
+| q34 | 15.9 | 41.4 | 11.8 | 18.7 |
+| q35 | 26.3 | 30.8 | 20.5 | 15.4 |
+| q36 | 18.6 | 119.6 | 12.8 | 60.8 |
+| q37 | 14.0 | 8.8 | 12.0 | 5.6 |
+| q38 | 23.5 | 37.4 | 18.8 | 17.0 |
+| q39 | 3.0 | 2.9 | 2.9 | 2.9 |
+| q40 | 10.6 | 10.9 | 9.9 | 10.5 |
+| q41 | 0.8 | 1.2 | 0.9 | 1.1 |
+| q42 | 12.6 | 25.1 | 8.6 | 12.6 |
+| q43 | 20.3 | 35.7 | 12.9 | 17.4 |
+| q44 | 27.0 | 104.0 | 19.4 | 46.9 |
+| q45 | 9.7 | 8.9 | 8.6 | 4.5 |
+| q46 | 27.6 | 42.8 | 20.6 | 22.6 |
+| q47 | 24.3 | 109.7 | 15.7 | 59.7 |
+| q48 | 27.7 | 35.3 | 19.3 | 18.8 |
+| q49 | 48.6 | 45.3 | 37.1 | 23.2 |
+| q50 | 19.3 | 68.0 | 14.5 | 27.4 |
+| q51 | 21.8 | 43.5 | 16.1 | 24.8 |
+| q52 | 12.3 | 25.2 | 9.0 | 12.9 |
+| q53 | 19.4 | 30.8 | 12.5 | 17.2 |
+| q54 | 27.6 | 34.9 | 22.4 | 20.4 |
+| q55 | 12.7 | 28.1 | 9.1 | 15.6 |
+| q56 | 24.6 | 40.2 | 20.2 | 20.6 |
+| q57 | 6.9 | 28.4 | 6.8 | 15.8 |
+| q58 | 27.7 | 35.0 | 18.6 | 18.5 |
+| q59 | 19.3 | 43.1 | 13.4 | 24.9 |
+| q60 | 27.0 | 41.1 | 21.8 | 21.0 |
+| q61 | 31.5 | 93.8 | 21.0 | 46.9 |
+| q62 | 5.0 | 19.5 | 3.6 | 9.5 |
+| q63 | 19.9 | 29.7 | 12.5 | 17.5 |
+| q64 | 59.5 | 132.9 | 41.5 | 60.2 |
+| q65 | 23.9 | 59.4 | 16.3 | 31.9 |
+| q66 | 13.0 | 28.1 | 10.0 | 16.1 |
+| q67 | 75.9 | 100.3 | 63.6 | 42.5 |
+| q68 | 30.1 | 49.0 | 21.5 | 27.0 |
+| q69 | 24.0 | 28.5 | 22.9 | 14.7 |
+| q70 | 15.1 | 55.2 | 10.4 | 27.5 |
+| q71 | 21.9 | 40.6 | 16.5 | 20.9 |
+| q72 | 23.6 | 20.7 | 22.6 | 12.1 |
+| q73 | 16.4 | 40.8 | 11.6 | 20.5 |
+| q74 | 25.1 | 73.4 | 18.7 | 33.9 |
+| q75 | 65.4 | 96.9 | 44.5 | 55.1 |
+| q76 | 31.9 | 43.2 | 22.9 | 20.9 |
+| q77 | 43.8 | 47.7 | 32.0 | 26.4 |
+| q78 | 66.5 | 78.3 | 53.0 | 36.9 |
+| q79 | 27.4 | 43.1 | 17.6 | 21.2 |
+| q80 | 44.5 | 58.1 | 30.9 | 29.8 |
+| q81 | 8.1 | 4.2 | 8.0 | 2.1 |
+| q82 | 16.3 | 8.4 | 12.7 | 4.6 |
+| q83 | 10.5 | 5.9 | 13.0 | 3.3 |
+| q84 | 8.5 | 1.7 | 9.1 | 1.2 |
+| q85 | 16.1 | 18.0 | 13.5 | 12.5 |
+| q86 | 5.1 | 7.8 | 4.1 | 4.1 |
+| q87 | 23.3 | 33.8 | 19.3 | 15.4 |
+| q88 | 11.6 | 236.9 | 8.2 | 119.0 |
+| q89 | 21.2 | 26.9 | 13.2 | 13.4 |
+| q90 | 4.4 | 22.8 | 3.8 | 11.7 |
+| q91 | 9.0 | 2.3 | 8.9 | 2.2 |
+| q92 | 4.8 | 12.8 | 4.0 | 7.9 |
+| q93 | 22.8 | 55.7 | 16.9 | 26.1 |
+| q94 | 14.0 | 19.1 | 11.6 | 17.3 |
+| q95 | 17.4 | 28.6 | 16.3 | 15.3 |
+| q96 | 11.4 | 42.0 | 8.1 | 20.0 |
+| q97 | 21.8 | 43.3 | 16.9 | 22.8 |
+| q98 | 12.7 | 27.2 | 9.8 | 15.5 |
+| q99 | 6.2 | 13.5 | 6.1 | 8.3 |
+| Total | 2,409.7 | 4,968.7 | 1,811.1 | 2,526.7 |
 
 ## Coordinator recovery
 

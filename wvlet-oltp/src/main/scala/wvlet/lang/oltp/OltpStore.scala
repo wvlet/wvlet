@@ -73,6 +73,12 @@ class OltpStore(
   @volatile
   private var horizon: Long = 0L
 
+  // The marks of the versions up to `applied`, and of a commit that isn't applied yet
+  @volatile
+  private var marks: HistoryMarks = HistoryMarks.empty
+
+  private val marker = HistoryMarker(HistoryMarks.random)
+
   private val snapshots = SnapshotTracker()
   private val listeners = java.util.concurrent.CopyOnWriteArrayList[IndexedSeq[TxnRecord] => Unit]()
   private val publishLock = Object()
@@ -176,6 +182,7 @@ class OltpStore(
       }
     // Runs may have been compacted before the restart, and a checkpoint holds one version
     horizon = base
+    marks = HistoryMarks.read(lsm.scan(HistoryMarks.keys.from, HistoryMarks.keys.until, applied))
     if log.lastVersion > applied then
       throw StatusCode
         .CORRUPTED_LOG_RECORD
@@ -194,6 +201,19 @@ class OltpStore(
 
   /** The newest committed version, which new transactions read at */
   def currentVersion: Long = applied
+
+  /**
+    * The mark of this store's history at `version`: another store with the same mark there has the
+    * same commits up to it. 0 for a version from before stores had marks, which tells nothing, and
+    * None for a version this store doesn't have yet
+    */
+  def markAt(version: Long): Option[Long] = Option.when(version <= applied)(marks.at(version))
+
+  /**
+    * The last version that this store shares with the ones that went on under `mark`, or None when
+    * it doesn't have the mark or goes on under it too
+    */
+  def lastVersionOf(mark: Long): Option[Long] = marks.lastVersionOf(mark).filter(_ < applied)
 
   /** The newest version given to a commit, which may not be durable yet */
   private[oltp] def checkedVersion: Long = checked
@@ -233,7 +253,7 @@ class OltpStore(
               .newException(s"The log no longer holds version ${from + 1}", e)
       if records.headOption.forall(_.version != from + 1) || records.size != to - from then
         throw expired
-      records
+      records.map(HistoryMarks.hide)
 
   /**
     * Pins `version` under `name`: the log keeps every record after it until the pin moves or is
@@ -297,12 +317,15 @@ class OltpStore(
   /** The value of `key` at version `v`, which must be committed */
   override def get(key: Bytes, v: Long): Option[Bytes] =
     checkReadable(v)
-    lsm.get(key, v)
+    if HistoryMarks.isMark(key) then
+      None
+    else
+      lsm.get(key, v)
 
   /** The live entries in `range` at version `v`, in key order */
   override def scan(range: KeyRange, v: Long): SnapshotScan =
     checkReadable(v)
-    lsm.scan(range.from, range.until, v)
+    HistoryMarks.hide(range, lsm.scan(range.from, range.until, v))
 
   private def checkReadable(v: Long): Unit =
     if v < horizon then
@@ -423,6 +446,7 @@ class OltpStore(
     failure.foreach(e => throw StatusCode.INTERNAL_ERROR.newException("The store failed", e))
     if !running.get() then
       throw StatusCode.UNEXPECTED_STATE.newException("The store is closed")
+    HistoryMarks.checkWrites(req.writes)
     val p = Pending(req, CompletableFuture[Long]())
     queue.put(p)
     // The sequencer may have stopped between the check above and the put
@@ -501,7 +525,13 @@ class OltpStore(
           case None =>
             unacknowledged += p
             checked += 1
-            logWriter.add(TxnRecord(checked, p.req.writes))
+            val writes =
+              marker(checked, p.req.writes) { mark =>
+                // Before the log has it, so that no older build opens a store with a mark
+                lsm.requireMarks()
+                marks = marks.added(checked, mark)
+              }
+            logWriter.add(TxnRecord(checked, writes))
           case Some(reason) =>
             abortCount.incrementAndGet()
             // Answered once the versions it was checked against are readable: a retry before that

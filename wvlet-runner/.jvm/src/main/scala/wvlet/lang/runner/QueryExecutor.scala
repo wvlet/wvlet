@@ -33,6 +33,7 @@ import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
+import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.model.DataType.UnresolvedType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -203,6 +204,23 @@ class QueryExecutor(
 
   // The active connector: a SQL engine, or the in-process wvlet engine
   private def activeConnector: Connector = connectorOf(activeEngine)
+
+  override protected def activeDefaultEngine: Option[ConnectorConfig] = Some(activeEngine).filter(
+    _ == defaultProfile.defaultEngine
+  )
+
+  override protected def columnsOf(table: TableName)(using context: Context): Option[SchemaType] =
+    given QueryProgressMonitor = context.queryProgressMonitor
+    val db                     = activeDBConnector
+    val database               = table
+      .catalog
+      .getOrElse(
+        db.runQuery("select current_database()") { rs =>
+          rs.next()
+          rs.getString(1)
+        }
+      )
+    db.getTableDef(database, table.schema.getOrElse("main"), table.name).map(_.schemaType)
 
   // The in-process engine session when the active connector is a `wvlet` engine, which runs
   // typed plans directly instead of SQL
@@ -2522,57 +2540,9 @@ class QueryExecutor(
           given monitor: QueryProgressMonitor = context.queryProgressMonitor
           val connector                       = activeDBConnector
 
-          val result =
-            connector.sqlConnector match
-              case Some(sc) =>
-                // Engines that execute over HTTP instead of JDBC (Trino) return rows as
-                // `Seq[Option[String]]` per column — no JDBC ResultSet, no `JDBCCodec`. DuckDB
-                // deliberately stays on the JDBC branch below even though it has a stateful
-                // `asSqlConnector` view: the cross-platform rows are varchar-coerced, and the
-                // JDBC path preserves typed values for `test _.rows` assertions and the web UI.
-                TableRows.fromCrossPlatformResult(sc.execute(generatedSQL.sql), config.rowLimit)
-              case None =>
-                sending(TestedError.Sent.Database) {
-                  connector.runQuery(generatedSQL.sql) { rs =>
-                    val metadata = rs.getMetaData
-                    val fields   =
-                      for i <- 1 to metadata.getColumnCount
-                      yield NamedType(
-                        Name.termName(metadata.getColumnName(i)),
-                        Try(DataTypeParser.parseResultType(metadata.getColumnTypeName(i)))
-                          .getOrElse {
-                            UnresolvedType(metadata.getColumnTypeName(i))
-                          }
-                      )
-                    val outputType = SchemaType(None, Name.NoTypeName, fields.toList)
-                    trace(outputType)
-
-                    val codec    = JDBCCodec(rs)
-                    val rowCodec = summon[Weaver[Seq[Any]]]
-                    var rowCount = 0
-                    val it       = codec.mapMsgPackArrayRows { msgpack =>
-                      if rowCount <= config.rowLimit then
-                        rowCodec.unweave(msgpack)
-                      else
-                        null
-                    }
-
-                    val rows = Seq.newBuilder[IndexedSeq[Any]]
-                    while it.hasNext do
-                      val row = it.next()
-                      rowCount += 1
-                      if row != null && rowCount <= config.rowLimit then
-                        rows += row.toIndexedSeq
-
-                    TableRows.ofPositional(
-                      outputType,
-                      rows.result(),
-                      rowCount,
-                      valueSource = ValueSource.Jdbc
-                    )
-                  }
-                }
-          result
+          sending(TestedError.Sent.Database) {
+            SqlTableRows.query(connector, generatedSQL.sql, config.rowLimit)
+          }
         catch
           case e: SQLException =>
             // Preserve existing error shape including the SQL text

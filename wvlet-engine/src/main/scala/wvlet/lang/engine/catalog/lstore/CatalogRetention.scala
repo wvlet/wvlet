@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.lstore.LogBranch
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogStorage
@@ -25,6 +26,7 @@ import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
+import wvlet.uni.log.LogSupport
 
 import java.nio.charset.StandardCharsets
 import scala.util.chaining.*
@@ -412,14 +414,16 @@ case class TableExpiry(table: String, versions: Int, files: Int, bytes: Long)
 
 /**
   * The outcome of an expiry pass: the new floor of the branch, per-table results, deleted sets, and
-  * the garbage removed after them
+  * the garbage removed after them. `unusableBranches` were left by a creation that never finished
+  * after their fork had expired
   */
 case class Expiry(
     floor: Long,
     tables: Seq[TableExpiry],
     partitionSets: Int,
     orphans: Orphans = Orphans(),
-    logBatches: Int = 0
+    logBatches: Int = 0,
+    unusableBranches: Seq[String] = Nil
 ):
   def files: Int  = tables.map(_.files).sum
   def bytes: Long = tables.map(_.bytes).sum
@@ -449,7 +453,10 @@ case class Expiry(
           ),
         "partition_sets"      -> JSONLong(partitionSets),
         "log_batches_deleted" -> JSONLong(logBatches)
-      ) ++ orphans.fields
+      ) ++
+        Option.when(unusableBranches.nonEmpty)(
+          "unusable_branches" -> JSONArray(unusableBranches.map(JSONString(_)).toIndexedSeq)
+        ) ++ orphans.fields
     ).toJSON
 
 end Expiry
@@ -461,7 +468,7 @@ end Expiry
   * `export_keeps`), and a partition set when a retained version holds its pointer live. Expiry is
   * not a commit and changes no read at a retained version.
   */
-object CatalogExpiry:
+object CatalogExpiry extends LogSupport:
 
   /** A file or partition set some version of the log references */
   private[lstore] case class Ref(path: String, table: LogId, bytes: Long, isSet: Boolean)
@@ -811,10 +818,37 @@ object CatalogExpiry:
   /** The branches of the database of `c`, `main` first, each caught up */
   private[lstore] def branchesOf(c: LogCatalog): Seq[LogCatalog] = branchesOf(c, c.branches)
 
-  /** The catalogs of `main` and of the branches in `listed`, a listing of the database's */
+  /**
+    * The catalogs of `main` and of the branches in `listed`, a listing of the database's, but for
+    * those left by a creation that never finished
+    */
   private[lstore] def branchesOf(c: LogCatalog, listed: Seq[LogBranch]): Seq[LogCatalog] =
-    val main = c.onBranch(LogBranches.Main)
-    main +: listed.map(b => main.onBranch(b.name, listed))
+    openBranches(c, listed)._1
+
+  /**
+    * [[branchesOf]] for the branches of `listed` that `which` takes, and those it leaves out
+    * ([[LogCatalog.isLeftover]])
+    */
+  private[lstore] def openBranches(
+      c: LogCatalog,
+      listed: Seq[LogBranch],
+      which: LogBranch => Boolean = _ => true
+  ): (Seq[LogCatalog], Seq[LogBranch]) =
+    val main               = c.onBranch(LogBranches.Main)
+    val (leftover, opened) = listed
+      .filter(which)
+      .partitionMap { b =>
+        try
+          Right(main.onBranch(b.name, listed))
+        catch
+          case e: WvletLangException
+              if (
+                e.statusCode == StatusCode.CORRUPTED_LOG_RECORD ||
+                  e.statusCode == StatusCode.UNEXPECTED_STATE
+              ) && main.isLeftover(b) =>
+            Left(b)
+      }
+    (main +: opened, leftover)
 
   /** Runs `a` and `b`, independent storage reads, at the same time */
   private[lstore] def both[A, B](a: => A, b: => B): (A, B) =
@@ -847,11 +881,11 @@ object CatalogExpiry:
         // The versions an unreadable changeset names aren't known, so nothing expires until the
         // changeset commits or is discarded here, after the grace period
         e.copy(orphans = CatalogOrphans.remove(c, now, CatalogOrphans.DefaultGraceMillis))
-      case Some(held) =>
+      case Some((held, read)) =>
         // Before the log is truncated, which may leave only this record of them
         last
-          .filter(_.held != held)
-          .foreach(r => PassRecord.write(c.database, r.withHeld(r.held ++ held)))
+          .filter(r => r.held != held || !read.subsetOf(r.branches))
+          .foreach(r => PassRecord.write(c.database, r.withHeld(r.held ++ held).withBranches(read)))
         val checks          = SetChecks(c.database, last.fold(Map.empty)(_.sets), sets)
         val batches         = CatalogTruncation.truncate(c, record, now, checks = Some(checks))
         val (orphans, done) = CatalogOrphans.removeSince(
@@ -863,7 +897,11 @@ object CatalogExpiry:
         )
         PassRecord.write(
           c.database,
-          done.withFullMillis(last.fold(now)(_.fullMillis)).withSets(checks.result).withHeld(held)
+          done
+            .withFullMillis(last.fold(now)(_.fullMillis))
+            .withSets(checks.result)
+            .withHeld(held)
+            .withBranches(read)
         )
         e.copy(logBatches = batches, orphans = orphans)
 
@@ -875,15 +913,20 @@ object CatalogExpiry:
       now: Long,
       sets: PassPartitionSets,
       last: Option[PassRecord]
-  ): (Expiry, RetentionRecord, Option[Set[String]]) =
+  ): (Expiry, RetentionRecord, Option[(Set[String], Set[String])]) =
     val storage          = c.database
     val (listed, latest) = both(
       LogBranches.list(storage, LogCatalog.parallelCalls),
       RetentionRecord.latest(storage)
     )
     // Each branch's version this pass covers; later commits keep all their files
-    val branches = branchesOf(c, listed).map(b => b -> b.head)
-    val before   = latest._2
+    val (opened, leftover) = openBranches(c, listed)
+    val branches           = opened.map(b => b -> b.head)
+    val before             = latest._2
+    // Their floors aren't recorded, which tells them from branches whose creation finished
+    val unfinished = opened
+      .filter(b => b.branchInfo.exists(i => !before.branches.contains(i.id)))
+      .filter(ExpiredSets(_).isLeftover)
     // Record the floors before deleting, so no read starts below them. The subscriptions are read
     // after the latest record and before the next one is put: a subscription created after this
     // read puts that record first (LogSubscriptions.create), so the put fails and reads them again
@@ -907,7 +950,7 @@ object CatalogExpiry:
             (b, h) =>
               pins(b, h) ++ mergeBases.getOrElse(b.branchId, Nil) ++
                 merges.getOrElse(b.branchId, Nil)
-          )
+          ) -- unfinished.map(_.branchId)
         )
       }
     markStale(branches, subscriptions, now)
@@ -920,7 +963,10 @@ object CatalogExpiry:
     val held_ =
       IcebergExport.exportedPaths(storage, current.map(b => IcebergExport.scopeOf(b.catalog))) ++
         reusedPaths(current, reused.getOrElse(Nil), sets)
-    val scope = ExpiryScope(current, sets, readAbsorbed = last.forall(!_.held.subsetOf(held_)))
+    // Files that only an export or a dropped branch still named when the last pass ended
+    val ids              = current.map(_.catalog.branchId).toSet
+    val isSettled        = last.exists(r => r.held.subsetOf(held_) && r.branches.subsetOf(ids))
+    val scope            = ExpiryScope(current, sets, readAbsorbed = !isSettled)
     val (unread, pinned) =
       if reused.isDefined then
         scope.gone(held_)
@@ -949,8 +995,19 @@ object CatalogExpiry:
           TableExpiry(names.getOrElse(id, id.toString), expired, fs.size, fs.map(_.bytes).sum)
         )
       }
-    val held = pinned ++ last.toSeq.flatMap(_.held).filter(held_.contains)
-    (Expiry(now_.floor, tables, goneSets.size), record, reused.map(_ => held))
+    val held     = pinned ++ last.toSeq.flatMap(_.held).filter(held_.contains)
+    val unusable = (leftover.map(_.name) ++ unfinished.map(_.branch)).sorted
+    unusable.foreach(b =>
+      warn(
+        s"Branch ${b} is unusable: the version it starts from expired, or its parent was " +
+          s"dropped, before its creation finished. Remove it with `drop branch ${b}`"
+      )
+    )
+    (
+      Expiry(now_.floor, tables, goneSets.size, unusableBranches = unusable),
+      record,
+      reused.map(_ => (held, ids))
+    )
 
   end expireFiles
 
@@ -966,10 +1023,12 @@ object CatalogExpiry:
     val listed = LogBranches.list(c.database, LogCatalog.parallelCalls)
     val ids    = known.map(_._1.branchId).toSet
     val byId   = listed.map(b => b.id -> b).toMap
-    val added  = listed
-      .filterNot(b => ids.contains(b.id))
-      .map(b => ExpiryBranch(c.onBranch(b.name, listed), previous.floorOf(b, byId), 0L))
-    (known.map((b, _) => ExpiryBranch(b, record.floorOf(b.branchId), 0L)) ++ added)
+    val added  = openBranches(c, listed, b => !ids.contains(b.id))
+      ._1
+      .flatMap(b => b.branchInfo.map(i => ExpiryBranch(b, previous.floorOf(i, byId), 0L)))
+    def floor(b: LogCatalog) =
+      b.branchInfo.fold(record.floorOf(b.branchId))(record.floorOf(_, byId))
+    (known.map((b, _) => ExpiryBranch(b, floor(b), 0L)) ++ added)
       .map(b => b.copy(head = b.catalog.head))
       .toIndexedSeq
 

@@ -43,6 +43,9 @@ class LazyCatalog(
     schemaName
   )
 
+  override def listCurrentTableNames(schemaName: String): Seq[String] = underlying
+    .listCurrentTableNames(schemaName)
+
   override def listTables(schemaName: String): Seq[Catalog.TableDef] = underlying.listTables(
     schemaName
   )

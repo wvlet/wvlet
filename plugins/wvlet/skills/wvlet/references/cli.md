@@ -27,12 +27,14 @@
 | `wvlet compile -f q.wv --target trino` | SQL for another engine (`duckdb`, `trino`, `snowflake`, `hive`) |
 | `wvlet compile -f q.wv --strict` | Fail on typing errors too, and on columns the input is known not to have |
 | `wvlet run "<query>"`, `wvlet run -f q.wv` | Execute and print the result; a failed `test` exits 1 |
+| `wvlet run --inline "from m"` | Run every model from its definition; by default `run` and the REPL read the tables of `wvlet build` |
 | `wvlet run --timeout 30s "<query>"` | Stop a run that takes longer (`500ms`, `5m`, `1h`) with `OPERATION_TIMED_OUT` and exit 1. `wvlet repl --timeout 30s` applies it to each query |
 | `wvlet run -f q.wv --format csv` | Print every row of the last result as CSV. The default box shows 40 rows, and `10,000+ rows` means the total was not counted |
 | `wvlet to_wvlet "<sql>"` | Convert SQL to Wvlet |
-| `wvlet import dbt <dbt project> -o <folder> [--force]` | Convert a dbt project into Wvlet models (`models/`), seeds as values (`seeds/`), and `test` queries (`tests/`); what it can't convert stays as a `TODO(dbt)` comment listed in `dbt-import-report.md` |
+| `wvlet import dbt <dbt project> -o <folder> [--force]` | Convert a dbt project into Wvlet models (`models/`), seeds as values (`seeds/`), snapshots (`snapshots/`), and `test` queries (`tests/`); what it can't convert stays as a `TODO(dbt)` comment listed in `dbt-import-report.md` |
 | `wvlet model extract <files or folders> [-o <folder>] [--verify] [-p profile]` | Propose shared models for the scans, joins, and aggregations that several `.wv`/`.sql` queries repeat, with each query rewritten to read one; `--verify` compares each query's rows with its rewrite's (DuckDB or Trino profile) |
-| `wvlet build [-s sel] [--dry-run] [--full-refresh]` | Build materialized models in dependency order; `--full-refresh` rebuilds `incremental` models instead of skipping them or applying only changed rows |
+| `wvlet init <folder>` | Create a small project in a new or empty folder: `wvlet.json`, a CSV file, two models with keys, a data test, and a README. `wvlet build` builds it with no profile |
+| `wvlet build [-s sel] [--dry-run [--sql] [--rows]] [--full-refresh] [--skip-tests] [--var name=value]` | Build materialized models in dependency order and run their data tests on the built rows; `--dry-run` shows what an edit changes instead, and `--rows` with it also compares rows (runs the queries); `--full-refresh` rebuilds `incremental` models instead of skipping them or applying only changed rows |
 | `wvlet catalog import` | Generate `table` declarations from a live database |
 | `wvlet catalog compact-catalog <database path>` | Compact an L-Store database's file statistics into a root and print it (same as `call compact_catalog()`) |
 | `wvlet catalog rewrite-files <database path> [table]` | Merge an L-Store table's small data files (every table without one) and print files and bytes before and after (same as `call rewrite_files()`) |
@@ -51,7 +53,7 @@
 | `wvlet catalog remove-orphans <database path>` | Delete L-Store garbage older than 3 days: files no version names, stale staged changes, dropped branches (same as `call remove_orphans()`) |
 | `wvlet catalog <command> s3://… --profile <aws-profile>` | Run an L-Store `catalog` command on an `s3://` database with an AWS profile, as `with profile:` does in a query |
 | `wvlet flow run <flow> [--run-store file\|sqlite\|postgres\|lstore]` | Run a `flow` pipeline. `lstore` keeps run records in the object-store prefix `WVLET_FLOW_STORE_URL` names, shared by every machine |
-| `wvlet deploy --server <url> [-m note] [--no-activate]` | Upload the project (`wvlet.json` with a `name`, plus `.wv`/`.sql` outside `spec/`, `target/`, hidden folders) to a wvlet server as the next revision and activate it; token from `WVLET_SERVER_TOKEN` (or `-p` with a wvlet-server profile); records `--commit` (default `GITHUB_SHA` / `git rev-parse HEAD`) and `--deployer` |
+| `wvlet deploy --server <url> [-m note] [--no-activate]` | Upload the project (`wvlet.json` with a `name`, plus `.wv`/`.sql` outside `spec/`, `target/`, hidden folders, `node_modules`, nested projects) to a wvlet server as the next revision and activate it; token from `WVLET_SERVER_TOKEN` (or `-p` with a wvlet-server profile); records `--commit` (default `GITHUB_SHA` / `git rev-parse HEAD`) and `--deployer` |
 | `wvlet project list`, `wvlet project revisions`, `wvlet project rollback <n>` | List deployed projects and revisions (`*` = active); make revision `n` active (the server's schedules switch to it); `--project <name>` defaults to `wvlet.json`'s |
 | `wvlet login --server <url>`, `wvlet whoami`, `wvlet logout` | Sign in to a server with its identity provider (device code shown; tokens saved under `~/.wvlet/credentials/` and refreshed), show who the server sees, forget the sign-in; `deploy`, `project`, and `run -t wvlet` use the saved sign-in when `WVLET_SERVER_TOKEN` / the profile's `token` is unset |
 | `wvlet project run <flow>` | Start a run of a flow (name or `"F(x = 'a')"`) of the project's active revision on the server; prints the run id. The server also runs `schedule:` flows of active revisions; each run records project and revision |
@@ -64,6 +66,8 @@
 | `wvlet skill install [--agent claude,codex,pi] [--global]` | Install or update this skill for coding agents; `list` and `remove --yes` manage it |
 | `wvlet repl`, `wvlet repl -c "<query>"` | REPL, or run one query and exit; `wv` is an alias on the JVM CLI; `! <command>` in the REPL runs a shell command |
 | `wvlet server [--open] [--max-running-queries n] [--max-queued-queries n] [--queues queues.jsonc] [--max-query-memory 2GB] [--memory-pool-size 8GB] [--low-memory-killer-delay 5s] [--allow-remote s3://bucket/dir/] [--duckdb-external-access] [--access-policy access.json] [--jobs-dir dir] [--job-retention 90d] [--unrecorded-user name] [--api-keys keys.json] [--oidc-issuer url --oidc-audience aud] [--host addr]` | Start the server and its web UI (JVM CLI on JDK 25+; `--open` opens a browser; `wvlet ui` was removed); `FrontendApi` `listQueries` / `getQueryDetail` / `getClusterInfo` report queries, plans, cluster stages and workers, memory, and load; `GET /metrics` (OpenMetrics, with the bearer token if the server needs one), `/health`, and `/ready` serve monitoring systems; past the queue limit, submissions fail with `RESOURCE_EXHAUSTED`; `--queues` (default: a `queues.jsonc` beside the access policy) splits the slots over nested queues (`maxRunning`, `maxQueued`, `weight`, `priority`, `target` (`local`, `cluster`, or `auto`: where its jobs run), `queues`; `${user}`/`${org}` make one per user or org) and `selectors` (`user`, `group`, `org`, `kind`, `clientTag`, `source` → `queue`; first match wins, else `default`), and `QueueApi` `listQueues` / `getQueue` report them; a wvlet-engine query over `--max-query-memory` fails with `RESOURCE_EXHAUSTED`, and queued queries wait while engine queries hold more than `--memory-pool-size` (default 70% of the heap); staying over it for `--low-memory-killer-delay` (default `5s`, or `off`) fails the largest of several running engine queries (also when queries hold over 70% of a cluster worker's heap that long); `--cluster-max-query-memory 64GB` limits what a query holds on all cluster workers together (default none); queries read remote files (https, s3) only under an `--allow-remote` prefix (repeatable, default none); DuckDB connectors open no files, local or remote, unless `--duckdb-external-access`; `--access-policy` checks queries against the grants in a JSONC policy file (hidden objects are not found, others fail with `PERMISSION_DENIED`; the static `--auth-token` is an admin; `--api-keys` (SHA-256 hashed per-user keys) and `--oidc-issuer` (IdP JWTs; claims via `--oidc-user-claim`/`--oidc-groups-claim`/`--oidc-org-claim`) identify users and need `--access-policy`; `--host` beyond loopback needs one of them; users see only their own queries and sessions, org admins (`orgAdmins` in the policy) their org's); queries and statements are recorded as jobs under `--jobs-dir` (default `.wvlet/jobs`), kept for `--job-retention` (default `90d`; of an `--unrecorded-user`, repeatable, only what failed or was canceled is kept), or in a log on an object store with `--job-log s3://bucket/folder` (one server at a time; a private bucket), read with `JobApi` `getJob` / `listJobs` / `getJobStages` (cluster stages), and mirrored into the L-Store database `<jobs-dir>/wvlet_server` (tables `jobs`, `job_events`, `job_stages`); a restart marks unfinished ones `FAILED` (`SERVER_RESTARTED`) |
+
+The Homebrew `wvlet` runs `run`, `build`, and `init` on a bundled native binary when the project allows it, with the same results; `WVLET_NATIVE=debug` prints the choice, and `WVLET_NATIVE=off` always uses the JVM.
 
 `run`, `repl`, and `build` take `--allow-udf-dir <dir>` (repeatable) to run script functions (`def f(x: string): long = native 'udf/f.py'`) found there, `--udf-env <NAME>` to pass an environment variable to them, and `--udf-launcher "<command>"` to run them under a sandbox command.
 
@@ -161,8 +165,7 @@ https://wvlet.org/wvlet/docs/usage/federated-queries-reference.
 
 ## Flows
 
-A `flow` groups `stage`s into a pipeline with retries, timeouts, triggers, and schedules
-(experimental):
+A `flow` groups `stage`s into a pipeline with retries, timeouts, triggers, and schedules:
 
 ```wvlet
 flow my_pipeline = {
@@ -177,6 +180,7 @@ connector of the profile. A stage body may end with `save to <table>` or `append
 (no `|` before it), and `depends on a, b` after the body orders it after other stages; inside a
 `transaction { … }` block, `run flow` commits those writes with the block. Run with `wvlet flow run my_pipeline`; list with
 `wvlet flow list`. See https://wvlet.org/wvlet/docs/syntax/flow for triggers and scheduling.
+Stages of shell commands (`sh"..."`) and activities (`activity '<type>'`) are experimental.
 
 ## More documentation
 

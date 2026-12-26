@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler
 
+import wvlet.uni.io.IO
 import wvlet.lang.access.AccessAudit
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.AccessFilteredCatalog
@@ -33,6 +34,8 @@ import wvlet.lang.model.Type
 import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.plan.ExtendDef
 import wvlet.lang.model.plan.Import
+import wvlet.lang.model.plan.ModelScan
+import wvlet.lang.model.plan.Relation
 import wvlet.uni.log.LogSupport
 
 import java.util.concurrent.ConcurrentHashMap
@@ -54,6 +57,28 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   private var contextUnit: Option[CompilationUnit] = None
   private var symbolCount                          = 0
   private var rootContext: Context                 = null
+
+  // The variables with the text of the manifest they are of
+  private var loadedVariables: Option[(String, ProjectVariables)] = None
+
+  /** The variables of the project, read again when its `wvlet.json` changed */
+  def projectVariables: ProjectVariables =
+    val manifest = compilerOptions
+      .projectFolder
+      .orElse(compilerOptions.sourceFolders.headOption)
+      .flatMap(WvletProject.rootOf)
+      .map(WvletProject.manifestPathOf)
+    val text = manifest.map(IO.readString(_)).getOrElse("")
+    loadedVariables match
+      case Some((t, variables)) if t == text =>
+        variables
+      case _ =>
+        val variables = manifest
+          .map(WvletProject.parseManifest(text, _).variables)
+          .getOrElse(ProjectVariables.empty)
+          .withOverrides(compilerOptions.variableValues)
+        loadedVariables = Some((text, variables))
+        variables
 
   // Loaded data files, etc.
   private val files = new ConcurrentHashMap[NameExpr, VirtualFile]().asScala
@@ -82,6 +107,12 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   // Package-level index of the top-level symbols of all compilation units, used for global
   // symbol lookup without scanning every unit (issue #1811)
   val symbolIndex = GlobalSymbolIndex()
+
+  /**
+    * The relation to read in place of a model's query, for a model that `wvlet build` persisted.
+    * None inlines the query. Set only while a statement runs that may read built tables
+    */
+  var builtModelOf: (ModelScan, Symbol) => Option[Relation] = (_, _) => None
 
   // Globally available definitions (Name and Symbols)
   var defs: GlobalDefinitions = scala.compiletime.uninitialized
@@ -348,7 +379,9 @@ case class Context(
     // The connector of a `model <name> in <connector>` body: its tables and dialect
     pinnedCatalog: Option[ConnectorCatalogEntry] = None,
     // Where the queries must run, whatever the session chose: the target of a server's queue
-    requiredPlacement: Option[QueryPlacement] = None
+    requiredPlacement: Option[QueryPlacement] = None,
+    // Print the paths of data files relative to the work folder, in SQL that is compared, not run
+    printsProjectPaths: Boolean = false
 ) extends LogSupport:
   def isGlobalContext: Boolean = compilationUnit.isPreset || owner.isNoSymbol
 
@@ -410,6 +443,10 @@ case class Context(
   def withDebugRun(isDebug: Boolean): Context = this.copy(isDebugRun = isDebug)
   def withQueryProgressMonitor(monitor: QueryProgressMonitor): Context = this.copy(
     queryProgressMonitor = monitor
+  )
+
+  def withProjectPaths(printsProjectPaths: Boolean): Context = this.copy(printsProjectPaths =
+    printsProjectPaths
   )
 
   def withRequiredPlacement(placement: Option[QueryPlacement]): Context = this.copy(
@@ -494,7 +531,8 @@ case class Context(
     queryProgressMonitor = queryProgressMonitor,
     typerState = typerState,
     pinnedCatalog = pinnedCatalog,
-    requiredPlacement = requiredPlacement
+    requiredPlacement = requiredPlacement,
+    printsProjectPaths = printsProjectPaths
   )
 
   def findTermSymbolByName(name: String): Option[Symbol] = findSymbolByName(Name.termName(name))
@@ -533,11 +571,12 @@ case class Context(
         val definingFiles = entries.filterNot(_.unit.isPreset).map(_.fileName).distinct
         if definingFiles.size > 1 then
           global.addDuplicateDefinition(name, definingFiles)
-          warn(
-            s"Duplicate top-level definition of '${name}' in ${definingFiles.mkString(
-                ", "
-              )}; the definition in ${definingFiles.head} is used"
-          )
+          if global.compilerOptions.logDiagnostics then
+            warn(
+              s"Duplicate top-level definition of '${name}' in ${definingFiles.mkString(
+                  ", "
+                )}; the definition in ${definingFiles.head} is used"
+            )
 
     // As a last resort, a name imported by its own name (e.g., import model1) still resolves
     // across all packages, regardless of package visibility
@@ -566,6 +605,19 @@ case class Context(
       relativePath
     else
       s"${global.compilerOptions.workEnv.path}/${relativePath}"
+
+  /**
+    * The path of a data file, as a query has it, relative to the work folder, the same however that
+    * folder was given. A remote URL, or an absolute path outside the folder, is returned as is
+    */
+  def projectPath(path: String): String =
+    if DataFilePath.isRemote(path) then
+      path
+    else if SourceIO.isAbsolutePath(path) then
+      val folder = SourceIO.absolutePath(global.compilerOptions.workEnv.path)
+      SourceIO.absolutePath(path).stripPrefix(s"${folder.stripSuffix("/")}/")
+    else
+      IO.path(path).normalize.path
 
   /**
     * Return a resolved file path or URL

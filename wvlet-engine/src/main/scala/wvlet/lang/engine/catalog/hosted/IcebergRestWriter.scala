@@ -16,7 +16,9 @@ package wvlet.lang.engine.catalog.hosted
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.catalog.IcebergCheckedCommit
 import wvlet.lang.engine.catalog.IcebergWriter
+import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.distributed.WriteCommit
 import wvlet.lang.engine.distributed.WriteFiles
@@ -24,6 +26,7 @@ import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Schema
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
 import wvlet.uni.cloud.iceberg.IcebergTableId
+import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetWriteMode
 import wvlet.uni.util.ULID
 
@@ -72,8 +75,13 @@ private[hosted] class IcebergRestWriter(
         }
       }
 
-  override def replace(schema: String, table: String, columns: Schema, batches: Seq[Batch]): Unit =
-    write(schema, table, columns, batches, ParquetWriteMode.Overwrite)
+  override def replace(
+      schema: String,
+      table: String,
+      columns: Schema,
+      batches: Seq[Batch],
+      reads: Seq[TableRead]
+  ): Unit = write(schema, table, columns, batches, ParquetWriteMode.Overwrite, reads)
 
   override def createWith(
       schema: String,
@@ -114,7 +122,8 @@ private[hosted] class IcebergRestWriter(
       table: String,
       writeId: String,
       append: Boolean,
-      ifNotExists: Boolean
+      ifNotExists: Boolean,
+      reads: () => Seq[TableRead]
   ): HostedTarget = IcebergRestTarget(
     s"${name}.${schema}.${table}",
     client,
@@ -123,7 +132,8 @@ private[hosted] class IcebergRestWriter(
     files.get,
     writeId,
     append,
-    ifNotExists
+    ifNotExists,
+    reads
   )
 
   override def drop(schema: String, table: String): Boolean =
@@ -145,12 +155,13 @@ private[hosted] class IcebergRestWriter(
       table: String,
       columns: Schema,
       batches: Seq[Batch],
-      mode: ParquetWriteMode
+      mode: ParquetWriteMode,
+      reads: Seq[TableRead] = Nil
   ): Unit =
     if files.exists(_.whyNot(schema, table).isEmpty) then
-      writeFiles(schema, table, columns, batches, mode)
+      writeFiles(schema, table, columns, batches, mode, reads)
     else
-      writeBatches(schema, table, columns, batches, mode)
+      writeBatches(schema, table, columns, batches, mode, reads)
 
   // Through the target that a query's tasks use, which checks the folder of a new table before it
   // stores anything. False when the table is only to be created, and another writer did first
@@ -159,7 +170,8 @@ private[hosted] class IcebergRestWriter(
       table: String,
       columns: Schema,
       batches: Seq[Batch],
-      mode: ParquetWriteMode
+      mode: ParquetWriteMode,
+      reads: Seq[TableRead] = Nil
   ): Boolean =
     val writeId = ULID.newULIDString
     val target  = fileTarget(
@@ -167,7 +179,8 @@ private[hosted] class IcebergRestWriter(
       table,
       writeId,
       append = mode == ParquetWriteMode.Append,
-      ifNotExists = mode == ParquetWriteMode.ErrorIfExists
+      ifNotExists = mode == ParquetWriteMode.ErrorIfExists,
+      reads = () => reads
     )
     val commit = WriteCommit(writeId, target, tasks = 1)
     try
@@ -197,39 +210,55 @@ private[hosted] class IcebergRestWriter(
       table: String,
       columns: Schema,
       batches: Seq[Batch],
-      mode: ParquetWriteMode
+      mode: ParquetWriteMode,
+      reads: Seq[TableRead]
   ): Unit =
     val before = files.flatMap(_.load(schema, table)).flatMap(IcebergRestFiles.uuidOf)
     if files.isEmpty then
       current(schema, table)
-    inSchema(schema) {
-      requests.change(s"write table ${name}.${schema}.${table}") {
-        val pschema = DataFileWriter.parquetSchemaOf(columns)
-        val writer  = client.newDatasetBatchWriter(
-          idOf(schema, table),
-          pschema,
-          IcebergWriter.optionsOf(mode)
-        )
-        // The writer creates a missing table, in a folder that nobody checked. It looked the table
-        // up when it opened, so it has the checked one if that is there before and after
-        files.foreach { f =>
-          if before.isEmpty || f.load(schema, table).flatMap(IcebergRestFiles.uuidOf) != before then
-            writer.abort()
-            throw StatusCode
-              .COMMIT_CONFLICT
-              .newException(
-                s"Cannot write table ${name}.${schema}.${table}: it was dropped or replaced meanwhile"
-              )
-        }
-        IcebergWriter.commit(
-          writer,
-          pschema,
-          columns,
-          batches,
-          beforeCommit = () => QueryToken.check()
-        )
+    val full = s"${name}.${schema}.${table}"
+    val own  = IcebergRestReads(full, client, idOf(schema, table), requests, reads)
+    def write(replaced: Option[Seq[String]], checked: Option[Option[Long]]): Unit =
+      val pschema                                       = DataFileWriter.parquetSchemaOf(columns)
+      def writerOf(options: ParquetDatasetWriteOptions) = client.newDatasetBatchWriter(
+        idOf(schema, table),
+        pschema,
+        options
+      )
+      val writer =
+        if mode == ParquetWriteMode.Overwrite then
+          IcebergWriter.openReplace(replaced, own.snapshot, checked)(writerOf)
+        else
+          writerOf(IcebergWriter.optionsOf(mode))
+      // The writer creates a missing table, in a folder that nobody checked. It looked the table
+      // up when it opened, so it has the checked one if that is there before and after
+      files.foreach { f =>
+        if before.isEmpty || f.load(schema, table).flatMap(IcebergRestFiles.uuidOf) != before then
+          writer.abort()
+          throw StatusCode
+            .COMMIT_CONFLICT
+            .newException(s"Cannot write table ${full}: it was dropped or replaced meanwhile")
       }
-    }
+      IcebergWriter.commit(
+        writer,
+        pschema,
+        columns,
+        batches,
+        beforeCommit =
+          () =>
+            own.check()
+            QueryToken.check()
+      )
+    end write
+    own.check()
+    inSchema(schema)(
+      requests.change(s"write table ${full}")(
+        own.explaining {
+          val replaced = own.replacedFiles(columns)
+          own.commit(IcebergCheckedCommit.MaxRewrites)(write(replaced, _))
+        }
+      )
+    )
 
   end writeBatches
 

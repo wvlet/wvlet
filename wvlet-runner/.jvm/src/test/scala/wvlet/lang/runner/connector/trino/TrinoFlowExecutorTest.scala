@@ -118,7 +118,9 @@ class TrinoFlowExecutorTest extends UniTest:
               .sqlConnector
               .get
               .queryJsonRows(
-                s"""select "stage", "state" from "${request.table}" order by "stage""""
+                s"""select "stage", "state", "run_state", "run_time" <= current_timestamp and
+                   | "run_started_at" <= "run_finished_at" as "times"
+                   |from "${request.table}" order by "stage"""".stripMargin
               )
 
     val (flow, ctx) = compileFlow(
@@ -132,7 +134,8 @@ class TrinoFlowExecutorTest extends UniTest:
     recorded.size shouldBe 1
     recorded.head.size shouldBe 1
     recorded.head.head shouldContain "src"
-    recorded.head.head shouldContain "success"
+    recorded.head.head shouldContain "\"run_state\":\"success\""
+    recorded.head.head shouldContain "\"times\":\"true\""
     FlowExecutor.dropRunTables(connector, result.runId, result.stageResults.map(_.name))
   }
 

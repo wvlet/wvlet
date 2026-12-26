@@ -1,0 +1,6 @@
+-- error: SYNTAX_ERROR Stage 'src' is already defined at line 4
+-- Two stages of the same name would write the same run table
+flow DuplicateStageFlow = {
+  stage src = from [[1]] as t(id)
+  stage src = from [[2]] as t(id)
+}

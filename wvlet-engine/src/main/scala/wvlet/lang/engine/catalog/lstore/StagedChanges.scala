@@ -59,8 +59,10 @@ class StagedChanges private (
   private var ops                = Vector.empty[CatalogOp]
   private var conditions         = Vector.empty[CatalogCondition]
   private var recorded           = Map.empty[String, Long]
+  private var unchanged          = Map.empty[(LogId, String), Option[String]]
   private var closed             = false
   private var footers            = Vector.empty[Array[Byte]]
+  private var minFooterBytes     = FooterIndex.MinBytes
   private def provisionalSeq     = base + 1
   private def stagingPath        = StagedChanges.stagingPath(attemptId)
   def operations: Seq[CatalogOp] = ops
@@ -297,10 +299,12 @@ class StagedChanges private (
 
   /**
     * Keep the footers of `files`, which staged operations add, in the footer indexes that
-    * [[commit]] puts. A process that resumes the changeset doesn't know them
+    * [[commit]] puts for tables that it adds files of at least `minBytes` to, all together. A
+    * process that resumes the changeset doesn't know them
     */
-  private[lstore] def keepFooters(files: Seq[WrittenFile]): Unit =
+  private[lstore] def keepFooters(files: Seq[WrittenFile], minBytes: Long): Unit =
     footers ++= files.flatMap(_.footer)
+    minFooterBytes = minBytes
 
   /** The transaction [[commit]] submits */
   def toTransaction: LogTransaction = transactionOf(ops, conditions)
@@ -325,6 +329,22 @@ class StagedChanges private (
     persist(ops, conditions)
 
   /**
+    * Makes the commit a conflict if another one changes this property of a table after the base,
+    * for a value made from the one there. Not kept for [[StagedChanges.resume]]
+    */
+  def requireUnchanged(table: LogId, property: String): Unit =
+    if !table.isRelative && !unchanged.contains((table, property)) then
+      unchanged += (table, property) -> propertyIn(catalog.at(base), table, property)
+
+  private def propertyIn(state: CatalogReader, table: LogId, property: String): Option[String] =
+    state.table(table).flatMap(_.properties.get(property))
+
+  private def changedProperty(state: CatalogReader): Option[String] = unchanged.collectFirst {
+    case ((t, p), before) if propertyIn(state, t, p) != before =>
+      s"another commit changed ${p} of the table after version ${base}; run it again"
+  }
+
+  /**
     * Commits the changeset at one version. A lost race is retried by the committer; a real conflict
     * returns Conflict. The changeset commits at most once: if it is already in the log, as after a
     * crash between the commit and removing its staged file, this returns its version. When another
@@ -339,9 +359,9 @@ class StagedChanges private (
       .map(CommitResult.Committed(_))
       .getOrElse {
         checkNotDiscarded()
-        FooterIndex.put(catalog.database, footers)
+        FooterIndex.put(catalog.database, footers, minFooterBytes)
         footers = Vector.empty
-        catalog.commitAll(Seq(toTransaction)).head match
+        catalog.commitGuarded(toTransaction)(changedProperty) match
           case CommitResult.Conflict(reason) =>
             committedSeq.map(CommitResult.Committed(_)).getOrElse(CommitResult.Conflict(reason))
           case u: CommitResult.Unknown =>

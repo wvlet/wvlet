@@ -74,6 +74,16 @@ case class ConfigItem(key: Identifier, value: Expression, span: Span) extends Le
 sealed trait StageTrigger:
   def span: Span
 
+  /** The stages whose states the condition reads */
+  def stageRefs: List[NameExpr] =
+    this match
+      case StatePredicate(stageName, _, _) =>
+        List(stageName)
+      case TriggerAnd(left, right, _) =>
+        left.stageRefs ::: right.stageRefs
+      case TriggerOr(left, right, _) =>
+        left.stageRefs ::: right.stageRefs
+
 /**
   * StatePredicate represents a condition based on a stage's state.
   *
@@ -144,6 +154,21 @@ case class StageDef(
 ) extends FlowOp:
   override def children: List[LogicalPlan] = body.toList
   override def relationType: RelationType  = body.map(_.relationType).getOrElse(EmptyRelationType)
+
+  /**
+    * The names this stage reads or waits for with `from`, `merge`, and `depends on`. A name that is
+    * no stage of the flow is a table
+    */
+  def upstreamRefs: List[NameExpr] =
+    val merged = List.newBuilder[NameExpr]
+    body.foreach {
+      FlowFork
+        .removeFrom(_)
+        .traverse { case m: FlowMerge =>
+          merged ++= m.sources
+        }
+    }
+    inputRefs ++ dependsOn ++ merged.result()
 
   override def toString: String =
     val inputs =
@@ -239,19 +264,24 @@ case class FlowRouteCase(
   */
 case class FlowFork(child: Relation, stages: List[StageDef], span: Span) extends UnaryFlowOp
 
+object FlowFork:
+  /** The body without its forks, whose stages have inputs of their own */
+  def removeFrom(body: LogicalPlan): LogicalPlan = body.transformUp { case f: FlowFork =>
+    f.child
+  }
+
 /**
   * FlowMerge represents fan-in from multiple stages.
   *
-  * Merges data from multiple upstream stages, optionally with a join condition.
+  * Returns the rows of all of its upstream stages (union all).
   *
   * Example:
   * {{{
-  * -- Join multiple stages
-  * merge stage_a, stage_b on _.user_id = _.user_id
-  *
-  * -- Union multiple stages
-  * merge stage_a, stage_b | union
+  * merge stage_a, stage_b
   * }}}
+  *
+  * @param joinCondition
+  *   The parsed `on` condition, which the Typer reports as an error
   */
 case class FlowMerge(sources: List[NameExpr], joinCondition: Option[Expression], span: Span)
     extends FlowOp:

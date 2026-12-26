@@ -102,6 +102,11 @@ case class CatalogRoot(
   /** Every segment the root names */
   def segments: Seq[SegmentRef] = state.segments ++ indexes
 
+  /** Every file the root names: its partition sets and segments */
+  def filePaths: Set[String] = partitionSetPaths ++ segments.map(_.path)
+
+end CatalogRoot
+
 /** Writes, reads, and builds roots of the catalog */
 object CatalogRoots extends LogSupport:
   /** The format of the root payload this build writes; it reads roots of formats 1 and 2 too */
@@ -533,18 +538,21 @@ object CatalogRoots extends LogSupport:
     val tables = (
       previous.toSeq.flatMap(_.tables.keys) ++ relations.partitions.entries.map(_._1._1) ++
         relations.partitionSets.entries.map(_._1._1)
-    ).distinct
-    val expired = expiredSets(relations, previous, seq, database, floor)
-    val parts   = tables.flatMap { t =>
-      val tr      = previous.flatMap(_.tables.get(t))
-      val changed =
-        tr.isEmpty || relations.changes.at(seq).lookup(t).exists(_.lastFileChangeSeq > prevSeq)
-      val built =
-        if changed || moved then
+    ).distinct.toIndexedSeq
+    val expired                      = expiredSets(relations, previous, seq, database, floor)
+    def isChanged(t: LogId): Boolean =
+      !previous.exists(_.tables.contains(t)) ||
+        relations.changes.at(seq).lookup(t).exists(_.lastFileChangeSeq > prevSeq)
+    val (toWrite, kept) = tables.partition(t => moved || isChanged(t))
+    // On an object store, each table to write waits for a few requests
+    val written =
+      LogCatalog.parallelCalls(toWrite.size) { i =>
+        val t = toWrite(i)
+        t ->
           TableRootWriter(
             relations,
             t,
-            tr,
+            previous.flatMap(_.tables.get(t)),
             prevSeq,
             seq,
             database,
@@ -553,10 +561,10 @@ object CatalogRoots extends LogSupport:
             setFiles,
             expired
           ).write()
-        else
-          tr.get
-      Option.when(built.sets.nonEmpty || built.absorbed.nonEmpty)(t -> built)
-    }
+      }
+    val parts = (kept.map(t => t -> previous.get.tables(t)) ++ written).filter((_, r) =>
+      r.sets.nonEmpty || r.absorbed.nonEmpty
+    )
     CatalogRoot(seq, parts.toMap, state)
 
   end build

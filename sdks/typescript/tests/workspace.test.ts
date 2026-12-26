@@ -145,4 +145,44 @@ describe('WvletJS.setWorkspacePath', () => {
     );
     expect(diagnostics.length).toBeGreaterThan(0);
   });
+
+  it('marks the text of a syntax error', () => {
+    const src = 'from sales.orders\nselect count(status\nwhere status = 1\n';
+    const missing: LspDiagnostic[] = JSON.parse(WvletJS.analyzeDiagnostics(src));
+    expect(missing).toEqual([
+      {
+        line: 2,
+        column: 13,
+        endLine: 2,
+        endColumn: 14,
+        message: "Missing ')' to close the arguments of count\nhint: add ')' after status",
+        severity: 'error',
+        statusCode: 'SYNTAX_ERROR',
+      },
+    ]);
+
+    const unexpected: LspDiagnostic[] = JSON.parse(
+      WvletJS.analyzeDiagnostics('from sales.orders group status\n')
+    );
+    expect([unexpected[0].column, unexpected[0].endColumn]).toEqual([25, 31]);
+  });
+
+  it('reports every syntax error and keeps the outline', () => {
+    const src = [
+      'model a = {',
+      '  from sales.orders',
+      '}',
+      'from a group status',
+      'model b = {',
+      '  from sales.orders',
+      '  where status =',
+      '}',
+      'from unknown_because_b_is_broken',
+      'val c = 1',
+    ].join('\n');
+    const diagnostics: LspDiagnostic[] = JSON.parse(WvletJS.analyzeDiagnostics(src));
+    expect(diagnostics.map((d) => d.line)).toEqual([4, 8]);
+    const symbols: { name: string }[] = JSON.parse(WvletJS.getDocumentSymbols(src));
+    expect(symbols.map((s) => s.name)).toEqual(['a', 'c']);
+  });
 });

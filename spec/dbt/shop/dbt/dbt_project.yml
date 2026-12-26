@@ -1,0 +1,22 @@
+# A shop pipeline with incremental models, for checking Wvlet against dbt over days of changes
+name: 'shop'
+version: '1.0.0'
+config-version: 2
+profile: 'shop'
+
+vars:
+  session_gap_minutes: 30
+  unknown_country: 'unknown'
+  paid_statuses: ['completed', 'shipped']
+
+models:
+  shop:
+    staging:
+      +materialized: view
+    marts:
+      +materialized: table
+
+seeds:
+  shop:
+    +column_types:
+      code: varchar

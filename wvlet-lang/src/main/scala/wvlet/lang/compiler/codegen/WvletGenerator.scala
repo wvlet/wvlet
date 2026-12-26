@@ -10,6 +10,7 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.codegen.SyntaxContext.*
 import wvlet.lang.compiler.codegen.CodeFormatter
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
+import wvlet.lang.compiler.parser.TokenData
 import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.compiler.parser.WvletToken
 import wvlet.lang.compiler.analyzer.GroupedRows
@@ -190,20 +191,14 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         name
 
   private def code(n: SyntaxTreeNode)(d: Doc): Doc =
-    val dd =
-      if n.comments.isEmpty then
-        d
-      else
-        lines(n.comments.reverse.map(c => text(c.str))) / d
-
     // Wvlet has no block comments, so a `--` comment printed inline would swallow any code
-    // rendered after it on the same line (e.g. the rest of an expression). Print trailing
-    // comments on their own line before the node instead, each followed by a hard line break
+    // rendered after it on the same line (e.g. the rest of an expression). Print comments,
+    // trailing ones too, on their own line before the node, each followed by a hard line break
     // that enclosing groups cannot collapse back onto one line
-    if n.postComments.isEmpty then
-      dd
-    else
-      concat(n.postComments.reverse.map(c => text(c.str) + linebreak)) + dd
+    def ownLines(comments: List[TokenData[?]]): Doc = concat(
+      comments.reverse.map(c => text(c.str) + linebreak)
+    )
+    ownLines(n.postComments) + ownLines(n.comments) + d
 
   /**
     * Flatten a Doc tree replacing VList (newlines) with explicit pipe operators. This is used for
@@ -1101,7 +1096,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             a.params
               .map {
                 case f: FunctionArg if f.name.isDefined =>
-                  wl(text(s"${f.name.get.name}:"), expr(f.value))
+                  wl(text(f.name.get.name), "=", expr(f.value))
                 case p =>
                   expr(p)
               }
@@ -1788,7 +1783,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case l: ListExpr =>
           cl(l.exprs.map(x => expr(x)))
         case d @ DotRef(qual: Expression, name: NameExpr, _, _) =>
-          receiver(qual) + text(".") + expr(name)
+          receiver(qual) + text(".") + memberName(name)
         case in: In =>
           val left  = operand(in.a)
           val right = cl(in.list.map(x => expr(x)))
@@ -1897,7 +1892,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           wl((expr(s.key) + ":"), expr(s.value))
         case d: DefArg =>
           wl(
-            d.name.name + ":" + d.dataType.typeName.toString,
+            d.name.name + ":" + DataType.declarationOf(d.givenDataType),
             d.defaultValue.map(x => wl("=", expr(x)))
           )
         case f: FieldDef =>
@@ -1926,11 +1921,19 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
   private def nameExpr(e: NameExpr)(using sc: SyntaxContext): Doc =
     e match
       case DotRef(qual, name, _, _) =>
-        expr(qual) + text(".") + nameExpr(name)
+        expr(qual) + text(".") + memberName(name)
       case b: BackquoteInterpolatedIdentifier =>
         expr(b)
       case other =>
         text(e.toWvletAttributeName)
+
+  /** A name after a dot, where Wvlet accepts its keywords as they are */
+  private def memberName(e: NameExpr)(using sc: SyntaxContext): Doc =
+    e match
+      case _: UnquotedIdentifier | _: DoubleQuotedIdentifier | _: ResolvedIdentifier =>
+        text(e.toWvletMemberName)
+      case other =>
+        expr(other)
 
   private def unnest(u: Unnest)(using sc: SyntaxContext): Doc =
     text("unnest") + paren(cl(u.columns.map(c => expr(c))))

@@ -113,4 +113,5 @@
   ↓ Project(lit(null:string), lit(null:string), #0, #1, #2) -> [channel:string, id:string, agg:sum(#2):decimal(38,2), agg:sum(#3):decimal(38,2), agg:sum(#4):decimal(38,2)]
 ↙ UnionAll -> [channel:string, id:string, agg:sum(#2):decimal(38,2), agg:sum(#3):decimal(38,2), agg:sum(#4):decimal(38,2)]
 ↓ Project(#0, #1, #2, #3, #4) -> [channel:string, id:string, sales:decimal(38,2), returns_:decimal(38,2), profit:decimal(38,2)]
+↓ TopRows(#0, #1, limit=100) -> [channel:string, id:string, sales:decimal(38,2), returns_:decimal(38,2), profit:decimal(38,2)]
 ↓ Sort[parallelism=N](#0, #1, limit=100) -> [channel:string, id:string, sales:decimal(38,2), returns_:decimal(38,2), profit:decimal(38,2)]

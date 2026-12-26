@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog
 
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.distributed.TableTarget
 import wvlet.lang.engine.vector.*
 import wvlet.uni.io.FileSystem
@@ -36,11 +37,28 @@ import scala.util.control.NonFatal
 /**
   * A table of an [[IcebergWarehouse]]: an Apache Iceberg table at `path` that the engine writes.
   * Reads go through uni's Iceberg reader as for any [[ParquetSource]]
+  *
+  * @param openedAt
+  *   for the target of a write, the table's state from before its columns were read
   */
-class ManagedTable(name: String, path: String)
+class ManagedTable(name: String, path: String, openedAt: Option[IcebergState] = None)
     extends ParquetSource(name, path, folderFiles = false)
     with WarehouseTable:
   override def reopened: ManagedTable = ManagedTable(name, path)
+
+  @volatile
+  private var lastState: Option[IcebergState] = None
+
+  // Each scan reads the table as it is then, so this must be taken before the first one. A changed
+  // table is listed again, as a scan of an older listing would read less than this state has. When
+  // the columns may be older than the table's, the state is theirs, so that the write conflicts
+  override def read: Option[TableRead] =
+    val now = IcebergRead.stateOf(path)
+    if lastState != now then
+      ParquetSource.folderAppends.incrementAndGet()
+      lastState = now
+    val outdated = openedAt.filterNot(o => now.exists(_.hasColumnsOf(o)))
+    Some(IcebergRead(path, outdated.orElse(now)))
 
   /** The table properties */
   lazy val properties: Map[String, String] =
@@ -204,6 +222,10 @@ class IcebergWarehouse(
 
   override def table(key: String): ManagedTable = ManagedTable(key, pathOf(key))
 
+  override def writeTo(key: String): Option[ManagedTable] =
+    val path = pathOf(key)
+    IcebergRead.stateOf(path).map(state => ManagedTable(key, path, Some(state)))
+
   // ---- Writes: each is one Iceberg commit ----
 
   /** Fail unless the schema of table `key` exists */
@@ -223,8 +245,72 @@ class IcebergWarehouse(
       key: String,
       writeId: String,
       append: Boolean,
-      properties: Map[String, String]
-  ): TableTarget = IcebergTableTarget(this, key, writeId, append, properties)
+      properties: Map[String, String],
+      mustBeNew: Boolean,
+      reads: () => Seq[TableRead]
+  ): TableTarget =
+    if mustBeNew && exists(key) then
+      throw madeMeanwhile(key)
+    IcebergTableTarget(
+      this,
+      key,
+      writeId,
+      append,
+      properties,
+      () =>
+        if append then
+          Nil
+        else
+          readsOf(key, reads())
+    )
+
+  /** The reads of table `key` among `reads`, also of its folder */
+  private[catalog] def readsOf(key: String, reads: Seq[TableRead]): Seq[IcebergRead] =
+    val path = pathOf(key)
+    // The table may have been made again under the name in another case
+    val named = reads.collect {
+      case r: IcebergRead if r.path.equalsIgnoreCase(path) =>
+        r
+    }
+    (named ++ IcebergRead.of(path, reads)).distinct
+
+  /** The newest metadata of table `key`, for the checks around its writes */
+  private[catalog] def metadataOf(key: String): Option[IcebergRead.Metadata] = IcebergRead
+    .metadataOf(pathOf(key))
+
+  /** Fail unless table `key` is still as `reads`, its [[readsOf]], found it */
+  private[catalog] def checkUnchanged(key: String, reads: Seq[IcebergRead]): Unit = checkedCommitOf(
+    key,
+    reads,
+    Nil
+  ).checkReads()
+
+  /** The replace of files of table `key`, listed at `listings`, by rows made at `reads` */
+  private[catalog] def checkedCommitOf(
+      key: String,
+      reads: Seq[IcebergRead],
+      listings: Seq[IcebergListing],
+      newKeys: Option[IcebergNewKeys] = None
+  ): IcebergCheckedCommit =
+    IcebergRead.checkedCommitOf(key, reads, listings, newKeys)(metadataOf(key))
+
+  private def changedMeanwhile(key: String): WvletLangException = IcebergRead.changedMeanwhile(key)
+
+  private def writeAfter[A](key: String, reads: Seq[IcebergRead])(write: => A): A =
+    IcebergRead.writeAfter(checkUnchanged(key, reads))(write)
+
+  /** The listing that a write of table `key` starts from, which only new deletes conflict with */
+  override def readNow(key: String): Option[TableRead] = IcebergRead.listingOf(pathOf(key))
+
+  /** The files that a replace of table `key`, made from its rows, removes */
+  private[catalog] def replacedFiles(key: String, schema: Schema): Option[Seq[String]] =
+    val ds = ParquetSource.openDataset(pathOf(key))
+    try IcebergRead.replacedFiles(ds, schema)
+    finally ds.close()
+
+  private def madeMeanwhile(key: String): WvletLangException = StatusCode
+    .COMMIT_CONFLICT
+    .newException(s"Another command made table ${key} meanwhile: run this one again")
 
   /** A new table with no rows, or (with `replace`) a snapshot that empties an existing one */
   override def create(
@@ -247,14 +333,45 @@ class IcebergWarehouse(
       key: String,
       schema: Schema,
       batches: Seq[Batch],
+      properties: Map[String, String],
+      reads: Seq[TableRead]
+  ): ManagedTable =
+    requireSchemaOf(key)
+    val own = readsOf(key, reads)
+    writeAfter(key, own) {
+      val replaced =
+        if own.isEmpty || !exists(key) then
+          None
+        else
+          replacedFiles(key, schema)
+      IcebergWriter.replace(
+        pathOf(key),
+        schema,
+        batches,
+        replaced,
+        properties,
+        IcebergRead.snapshotOf(own),
+        checkedCommitOf(key, own, Nil)
+      )
+    }
+    committed(key)
+
+  end replace
+
+  override def createWith(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
       properties: Map[String, String]
   ): ManagedTable =
     requireSchemaOf(key)
+    if exists(key) then
+      throw madeMeanwhile(key)
     IcebergWriter.write(
       pathOf(key),
       schema,
       batches,
-      ParquetWriteMode.Overwrite,
+      ParquetWriteMode.ErrorIfExists,
       properties = properties
     )
     committed(key)
@@ -272,8 +389,73 @@ class IcebergWarehouse(
 
   /** Adds rows already cast to the table schema */
   override def append(key: String, schema: Schema, batches: Seq[Batch]): ManagedTable =
-    IcebergWriter.write(pathOf(key), schema, batches, ParquetWriteMode.Append)
+    insertUnmatched(key, schema, batches, None, Nil, None)
+
+  /**
+    * Only the rows that the statement read, and rows with the same `inserted` or declared unique
+    * keys, can conflict
+    */
+  override def insertUnmatched(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      filter: Option[ParquetFilter],
+      reads: Seq[TableRead],
+      inserted: Option[InsertedKeys]
+  ): ManagedTable =
+    val own   = readsOf(key, reads)
+    val since = listingsOf(key, reads).map(_.state) ++ own.flatMap(_.state)
+    since.headOption match
+      case Some(state) =>
+        appendNew(key, schema, batches, own, state, inserted)
+      case None =>
+        writeAfter(key, own) {
+          IcebergWriter.write(
+            pathOf(key),
+            schema,
+            batches,
+            ParquetWriteMode.Append,
+            beforeCommit = () => checkUnchanged(key, own)
+          )
+        }
+        committed(key)
+
+  end insertUnmatched
+
+  /** Only rows with the same declared unique keys, added since `reads`, conflict */
+  override def appendUnique(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      filters: Seq[Option[ParquetFilter]],
+      reads: Seq[TableRead]
+  ): ManagedTable =
+    readsOf(key, reads).flatMap(_.state).headOption match
+      case Some(state) =>
+        appendNew(key, schema, batches, Nil, state, None)
+      case None =>
+        insertUnmatched(key, schema, batches, None, reads, None)
+
+  // Adds rows whose `inserted` and declared unique keys aren't in the table at `since`
+  private def appendNew(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      own: Seq[IcebergRead],
+      since: IcebergState,
+      inserted: Option[InsertedKeys]
+  ): ManagedTable =
+    IcebergWriter.appendNew(pathOf(key), key, schema, batches, own, since, inserted)(
+      metadataOf(key)
+    )
     committed(key)
+
+  private def listingsOf(key: String, reads: Seq[TableRead]): Seq[IcebergListing] =
+    val path = pathOf(key)
+    reads.collect {
+      case l: IcebergListing if l.path == path =>
+        l
+    }
 
   /**
     * Replaces only `files` (from [[parts]]) with `batches`, already cast to the table schema, in
@@ -284,16 +466,26 @@ class IcebergWarehouse(
       schema: Schema,
       files: Seq[String],
       batches: Seq[Batch],
-      filter: Option[ParquetFilter]
+      filter: Option[ParquetFilter],
+      reads: Seq[TableRead],
+      inserted: Option[InsertedKeys]
   ): ManagedTable =
     if files.nonEmpty then
-      IcebergWriter.write(
-        pathOf(key),
-        schema,
-        batches,
-        ParquetWriteMode.Overwrite,
-        replacedFiles = files
-      )
+      val own      = readsOf(key, reads)
+      val path     = pathOf(key)
+      val listings = listingsOf(key, reads)
+      val newKeys  = listings
+        .headOption
+        .map(l => IcebergNewKeys(path, schema, batches, files, l.state, inserted))
+      // A file that got deletes is still there to replace, and its new copy would lack them
+      val replace = checkedCommitOf(key, own, listings, newKeys)
+      IcebergRead.writeAfter(replace.check()) {
+        try
+          IcebergWriter.replaceFiles(path, schema, batches, files, replace)
+        catch
+          case e: WvletLangException if !IcebergWriter.mayHaveLanded(e) && !hasFiles(key, files) =>
+            throw changedMeanwhile(key)
+      }
       committed(key)
     else
       table(key)
@@ -305,17 +497,39 @@ class IcebergWarehouse(
   override def parts(
       key: String,
       schema: Schema,
-      filter: Option[ParquetFilter]
+      filter: Option[ParquetFilter],
+      reads: Seq[TableRead]
   ): (Seq[DataFilePart], () => Unit) =
-    val ds = ParquetSource.openDataset(pathOf(key))
-    (ds.files.map(f => DataFilePart(key, schema, ds, f)), () => ds.close())
+    val own = readsOf(key, reads)
+    writeAfter(key, own) {
+      val ds = ParquetSource.openDataset(pathOf(key))
+      try
+        checkUnchanged(key, own)
+        // Files rewritten without a column that another writer added would lose its values
+        if !IcebergRead.hasColumns(ds, schema) then
+          throw changedMeanwhile(key)
+      catch
+        case e: Throwable =>
+          ds.close()
+          throw e
+      (ds.files.map(f => DataFilePart(key, schema, ds, f)), () => ds.close())
+    }
+
+  // Whether `files` are all in the table now
+  private def hasFiles(key: String, files: Seq[String]): Boolean =
+    exists(key) && {
+      val ds = ParquetSource.openDataset(pathOf(key))
+      try files.toSet.subsetOf(ds.files.map(_.path).toSet)
+      finally ds.close()
+    }
 
   /** Metadata-only changes: schema changes and table properties; Iceberg keeps the data files */
   override def alter(
       key: String,
       changes: Seq[TableAlteration],
       rows: () => Seq[Batch],
-      rewriteFiles: Boolean
+      rewriteFiles: Boolean,
+      reads: Seq[TableRead]
   ): ManagedTable =
     if changes.nonEmpty then
       try

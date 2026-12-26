@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
+import wvlet.lang.lstore.index.VectorMetric
 import wvlet.lang.oltp.Bytes
 
 /**
@@ -34,6 +35,22 @@ case class MirrorTextIndex(columns: Seq[String], tokenizer: TextAnalyzer = TextA
 object MirrorTextIndex:
   /** The setting that removes the index a table has */
   val none: MirrorTextIndex = MirrorTextIndex(Nil)
+
+/**
+  * A vector index of a mirrored table, which nearest-neighbor searches of the table use.
+  *
+  * @param column
+  *   the column of lists of numbers to index
+  * @param metric
+  *   the distance that searches rank by; a search by another one doesn't use the index
+  */
+case class MirrorVectorIndex(column: String, metric: VectorMetric = VectorMetric.Cosine):
+  def withColumn(c: String): MirrorVectorIndex       = copy(column = c)
+  def withMetric(m: VectorMetric): MirrorVectorIndex = copy(metric = m)
+
+object MirrorVectorIndex:
+  /** The setting that removes the index a table has */
+  val none: Seq[MirrorVectorIndex] = Nil
 
 /**
   * An OLTP table mirrored into L-Store: the rows under key `prefix`, as L-Store table `name`.
@@ -54,6 +71,9 @@ object MirrorTextIndex:
   *   the table's text index. A new or changed one is declared by the next cut that lands, so it
   *   waits while the store has nothing new. None keeps the index the table has, if any;
   *   [[MirrorTextIndex.none]] removes it
+  * @param vectorIndexes
+  *   all vector indexes of the table. They are declared, kept, and removed
+  *   ([[MirrorVectorIndex.none]]) as `textIndex` is
   */
 case class MirrorTable(
     name: String,
@@ -62,7 +82,8 @@ case class MirrorTable(
     keyColumn: String,
     decodeKey: Bytes => Any,
     decodeRow: (Bytes, Bytes) => IndexedSeq[Any],
-    textIndex: Option[MirrorTextIndex] = None
+    textIndex: Option[MirrorTextIndex] = None,
+    vectorIndexes: Option[Seq[MirrorVectorIndex]] = None
 ):
   /** The key column's index in [[schema]] */
   val keyIndex: Int =
@@ -73,21 +94,39 @@ case class MirrorTable(
   textIndex
     .toSeq
     .flatMap(_.columns)
-    .foreach { c =>
-      schema.fields.find(_.name.equalsIgnoreCase(c)) match
-        case None =>
-          throw StatusCode
-            .COLUMN_NOT_FOUND
-            .newException(s"Text index column ${c} is not a column of mirrored table ${name}")
-        case Some(f) if f.ptype != PType.Str =>
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              s"A text index needs string columns, but ${f.name} of mirrored table ${name} is " +
-                f.ptype
-            )
+    .foreach(checkIndexColumn("text", "string columns", _)(_ == PType.Str))
+
+  vectorIndexes
+    .toSeq
+    .flatten
+    .foreach(i =>
+      checkIndexColumn("vector", "a column of lists of numbers", i.column) {
+        case PType.ListT(e) =>
+          e.isNumeric
         case _ =>
-    }
+          false
+      }
+    )
+
+  private def checkIndexColumn(kind: String, needed: String, column: String)(
+      isIndexable: PType => Boolean
+  ): Unit =
+    val f = schema
+      .fields
+      .find(_.name.equalsIgnoreCase(column))
+      .getOrElse(
+        throw StatusCode
+          .COLUMN_NOT_FOUND
+          .newException(
+            s"${kind.capitalize} index column ${column} is not a column of mirrored table ${name}"
+          )
+      )
+    if !isIndexable(f.ptype) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"A ${kind} index needs ${needed}, but ${f.name} of mirrored table ${name} is ${f.ptype}"
+        )
 
   /** Whether OLTP key `key` is a row of this table */
   def holds(key: Bytes): Boolean = key.startsWith(prefix)
@@ -103,6 +142,8 @@ case class MirrorTable(
   def withDecodeRow(f: (Bytes, Bytes) => IndexedSeq[Any]): MirrorTable = copy(decodeRow = f)
   def withTextIndex(i: MirrorTextIndex): MirrorTable                   = copy(textIndex = Some(i))
   def noTextIndex(): MirrorTable                                       = copy(textIndex = None)
+  def withVectorIndexes(i: Seq[MirrorVectorIndex]): MirrorTable = copy(vectorIndexes = Some(i))
+  def noVectorIndexes(): MirrorTable                            = copy(vectorIndexes = None)
 
 end MirrorTable
 
@@ -126,8 +167,8 @@ end MirrorTable
   *   after a cut, a table whose delete files hold more rows than this fraction of its data files'
   *   rows is compacted, which retires its delete files; None never compacts
   * @param backgroundCompaction
-  *   whether compactions, and the builds of text index segments, run on the subscriber's own
-  *   thread, so they never delay the next cut, instead of in line after the cut
+  *   whether compactions, and the builds of index segments, run on the subscriber's own thread, so
+  *   they never delay the next cut, instead of in line after the cut
   */
 case class MirrorConfig(
     sourceId: String,

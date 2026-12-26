@@ -1,0 +1,8 @@
+name: history
+version: '1.0'
+profile: history
+
+snapshots:
+  history:
+    +target_schema: main
+    +unique_key: id

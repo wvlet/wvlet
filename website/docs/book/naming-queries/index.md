@@ -6,7 +6,7 @@ title: "Naming and Reusing Queries"
 
 # Naming and Reusing Queries
 
-How do you use a query again without copying it? You give it a name. This chapter shows four ways to name something, and explains what happens when you use the name. *A name stands for the text that you wrote, not for a saved result. When a query reads a model by its name, Wvlet runs the query of the model.*
+How do you use a query again without copying it? You give it a name. This chapter shows four ways to name something, and explains what happens when you use the name. *The name of a query stands for the text that you wrote, not for a saved result. When a query reads a model by its name, Wvlet runs the query of the model.* A `val` names a value instead, which stays the same for the whole run.
 
 Some examples in this chapter use files, so open a terminal and create an empty folder for them.
 

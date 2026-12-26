@@ -211,7 +211,15 @@ case class TestFailure(msg: String, loc: SourceLocation) extends QueryResult:
   * @param table
   *   The run-scoped table holding the materialized stage result (for successful stages)
   * @param action
-  *   What a build did with an incremental model, e.g. `no data` or `full (first build)`
+  *   What a build did with an incremental model, e.g. `no data` or `full (first build)`, or the
+  *   warning of a data test
+  * @param isTest
+  *   Whether this is a data test of a build, not a stage with rows
+  * @param rows
+  *   The rows of the table that a build wrote, when the engine knows them, or of the query of a
+  *   data test that didn't pass
+  * @param elapsedMillis
+  *   The time from the first attempt to the end
   */
 case class StageResult(
     name: String,
@@ -219,7 +227,10 @@ case class StageResult(
     attempts: Int,
     error: Option[Throwable] = None,
     table: Option[String] = None,
-    action: Option[String] = None
+    action: Option[String] = None,
+    isTest: Boolean = false,
+    rows: Option[Long] = None,
+    elapsedMillis: Option[Long] = None
 )
 
 /**

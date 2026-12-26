@@ -46,6 +46,10 @@ trait Catalog extends LogSupport:
   def createSchema(schemaName: Catalog.TableSchema, createMode: Catalog.CreateMode): Unit
 
   def listTableNames(schemaName: String): Seq[String]
+
+  /** The table names as they are now, from a catalog that otherwise caches them */
+  def listCurrentTableNames(schemaName: String): Seq[String] = listTableNames(schemaName)
+
   def listTables(schemaName: String): Seq[Catalog.TableDef]
   def findTable(schemaName: String, tableName: String): Option[Catalog.TableDef]
 

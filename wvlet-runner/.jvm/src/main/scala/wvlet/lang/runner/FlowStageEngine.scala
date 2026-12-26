@@ -77,11 +77,14 @@ private[runner] trait FlowStageEngine:
 
   /**
     * Create or replace the table with the given columns and rows. Values are String, Int, Long,
-    * Instant, or null; columns are StringType, IntType, LongType, or a timestamp with time zone
+    * Instant, or null; columns are StringType, IntType, LongType, or a timestamp
     */
   def replaceTableWithRows(table: String, columns: List[(String, DataType)], rows: List[List[Any]])(
       using Context
   ): Unit
+
+  /** At most `rowLimit` rows of the query, with the count of all */
+  def query(query: Relation, rowLimit: Int)(using Context): TableRows
 
   /** Whether the query returns at least one row */
   def hasRows(query: Relation)(using Context): Boolean
@@ -97,6 +100,9 @@ private[runner] trait FlowStageEngine:
     * None. Flow runs record it as the stage's row count
     */
   def rowCount(table: String): Option[Long]
+
+  /** As [[rowCount]], of the table that a `save to` statement names */
+  def savedRowCount(target: String): Option[Long] = rowCount(target)
 
   /**
     * Make the table `qualifiedName` of another connector readable as `stagingTable` on this engine,
@@ -210,12 +216,10 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
         "integer"
       case DataType.LongType =>
         "bigint"
+      case t: DataType.TimestampType if t.withTimeZone && db.dbType != DBType.Hive =>
+        "timestamp with time zone"
       case _: DataType.TimestampType =>
-        db.dbType match
-          case DBType.Hive =>
-            "timestamp"
-          case _ =>
-            "timestamp with time zone"
+        "timestamp"
       case _ =>
         "varchar"
 
@@ -260,11 +264,16 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
 
   end replaceTableWithRows
 
-  override def rowCount(table: String): Option[Long] =
+  override def rowCount(table: String): Option[Long] = countRowsOf(quoted(table))
+
+  // `save to` writes the name without quotes, which some engines store in upper case
+  override def savedRowCount(target: String): Option[Long] = countRowsOf(target)
+
+  private def countRowsOf(relation: String): Option[Long] =
     db.dbType match
       // These engines answer count(*) of a table from its metadata
       case DBType.DuckDB | DBType.Snowflake =>
-        db.queryJsonRows(s"""select count(*) as "n" from ${quoted(table)}""")
+        db.queryJsonRows(s"""select count(*) as "n" from ${relation}""")
           .headOption
           .flatMap { row =>
             JSON.parse(row) match
@@ -276,6 +285,10 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
       case _ =>
         // A count could scan the whole table on other engines (e.g. Trino, Hive)
         None
+
+  override def query(query: Relation, rowLimit: Int)(using ctx: Context): TableRows =
+    val sql = GenSQL.generateSQLFromRelation(query, addHeader = false).sql
+    SqlTableRows.query(db, sql, rowLimit)(using ctx.queryProgressMonitor)
 
   override def hasRows(query: Relation)(using Context): Boolean =
     val sql  = GenSQL.generateSQLFromRelation(query, addHeader = false).sql
@@ -406,6 +419,10 @@ private[runner] class WvletStageEngine(engineConnector: WvletEngineConnector)
       rows: List[List[Any]]
   )(using Context): Unit = locked(
     session.scratch(session.replaceTableWithRows(table, columns, rows))
+  )
+
+  override def query(query: Relation, rowLimit: Int)(using Context): TableRows = locked(
+    session.execute(query, rowLimit)
   )
 
   override def hasRows(query: Relation)(using Context): Boolean = locked(

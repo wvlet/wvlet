@@ -717,4 +717,21 @@ class CompletionProviderTest extends UniTest:
     ls.indexOf("trim") < ls.indexOf("count") shouldBe true
     ls.indexOf("concat") < ls.indexOf("upper") shouldBe true
 
+  test("should offer the models of a file with a syntax error"):
+    val src =
+      """model people = {
+        |  from [[1, "alice"]] as person(id, name)
+        |}
+        |
+        |from people
+        |where (id =
+        |
+        |model others = {
+        |  from people
+        |  select name
+        |}""".stripMargin
+    val labels = complete(src, src.lastIndexOf("name")).map(_.label).toSet
+    labels shouldContain "id"
+    complete(src + "\nfrom ", src.length + 6).map(_.label).toSet shouldContain "others"
+
 end CompletionProviderTest

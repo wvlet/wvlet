@@ -65,7 +65,8 @@ class WvletCompiler(
       schema = currentProfile.defaultEngine.schema,
       dbType = dbType,
       failOnTypeErrors = compilerOption.strict,
-      schemaFiles = currentProfile.schemaFiles
+      schemaFiles = currentProfile.schemaFiles,
+      variableValues = compilerOption.variableValues
     )
 
     val compiler =
@@ -120,18 +121,6 @@ class WvletCompiler(
 
   end createCompiler
 
-  private def getInputUnit(forSQL: Boolean = false): CompilationUnit =
-    (compilerOption.file, compilerOption.query) match
-      case (Some(f), None) =>
-        CompilationUnit.fromFile(s"${compilerOption.workFolder}/${f}".stripPrefix("./"))
-      case (None, Some(q)) =>
-        if forSQL then
-          CompilationUnit.fromSqlString(q)
-        else
-          CompilationUnit.fromWvletString(q)
-      case _ =>
-        throw StatusCode.INVALID_ARGUMENT.newException("Specify either --file or a query argument")
-
   private def compile(inputUnit: CompilationUnit): CompileResult = createCompiler()
     .compileSingleUnit(inputUnit)
 
@@ -153,12 +142,12 @@ class WvletCompiler(
       .newContext(Symbol.NoSymbol)
 
   def generateSQL: String =
-    val inputUnit = getInputUnit(forSQL = false)
+    val inputUnit = compilerOption.inputUnit()
     val ctx       = compileInternal(inputUnit)
     GenSQL.generateSQL(inputUnit)(using ctx)
 
   def generateWvlet: String =
-    val inputUnit = getInputUnit(forSQL = true)
+    val inputUnit = compilerOption.inputUnit(forSQL = true)
     // For SQL to Wvlet conversion, we only need to parse the SQL, not run full compilation
     val ctx = compileInternal(inputUnit, parseOnly = inputUnit.sourceFile.isSQL)
 
@@ -176,10 +165,10 @@ class WvletCompiler(
   def run(): Unit = println(execute().toPrettyBox())
 
   /** Run the query and return its result, with every row or only the displayed ones */
-  def execute(allRows: Boolean = false): QueryResult =
+  def execute(allRows: Boolean = false, readsBuiltModels: Boolean = false): QueryResult =
     val compiler  = createCompiler()
     val workEnv   = compiler.compilerOptions.workEnv
-    val inputUnit = getInputUnit(forSQL = false)
+    val inputUnit = compilerOption.inputUnit()
     // Opening the store takes longer than compiling a small query, so do both at once
     val opening = FutureTask(() => ItemStores.forWorkEnv(workEnv))
     Thread.ofPlatform().daemon().name("wvlet-item-store").start(opening)
@@ -194,7 +183,7 @@ class WvletCompiler(
           QueryExecutorConfig().withItemStore(itemStore).withFinalQueryAllRows(allRows)
         )
       ) { executor =>
-        executor.setGroupPreview(!allRows)
+        executor.setGroupPreview(!allRows).setReadsBuiltModels(readsBuiltModels)
         // Evaluate `test` and `debug` statements, as the npm and Native `wvlet run` do
         val runContext = compileResult.context.withDebugRun(true)
         given Context  = runContext

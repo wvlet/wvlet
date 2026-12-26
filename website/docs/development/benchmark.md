@@ -100,7 +100,7 @@ At scale factors other than 1, q11's `HAVING` fraction is scaled to 0.0001 / SF 
 
 ## L-Store tables against Parquet files
 
-`--lstore files` loads the suite's tables into an [L-Store](../usage/databases.md) database once (`--lstore-dir`, by default `target/lstore-<suite>-sf<sf>`), and compares each query on them (on) with the same query on the tables' own data files, read as a plain folder of Parquet files (off). `--lstore source` compares with the files the tables were loaded from instead. Neither side is told unique keys. The log gives the total of every round, and `<suite>-sf<sf>-ab.runs.tsv` has every run. A failed query or a different row count fails the benchmark.
+`--lstore files` loads the suite's tables into an [L-Store](../usage/databases.md) database once (`--lstore-dir`, by default `target/lstore-<suite>-sf<sf>`), and compares each query on them (on) with the same query on the tables' own data files, read as a plain folder of Parquet files (off). `--lstore source` compares with the files the tables were loaded from instead. `--lstore-files <n>` loads each table in about `n` files, of at least 10,000 rows. Neither side is told unique keys. The log gives the total of every round, and `<suite>-sf<sf>-ab.runs.tsv` has every run. A failed query or a different row count fails the benchmark.
 
 `engine-bench upserts` measures reads of a table whose rows were upserted by key. It upserts a percentage of TPC-H `lineitem`, then runs seven queries on that table and on a copy compacted after the same upserts, and fails when their rows differ:
 
@@ -127,7 +127,7 @@ engine-bench formats --data nulls-30 --rows 100000 --rows-per-file 100,1000,1000
 engine-bench formats --formats parquet-snappy-4mb,parquet-snappy-32mb,parquet-snappy --ops 'read all,range' --threads 1,8
 ```
 
-- MPC1 compresses with gzip and Parquet with Snappy by default, so `--formats` also has Parquet with gzip and both formats without compression: compare those pairs to see the format's own effect. A Parquet format with `-<n>mb`, such as `parquet-snappy-4mb`, has row groups of `n` MB of encoded data instead of Uni's default of 128 MB.
+- MPC1 compresses with gzip and Parquet with Snappy by default, so `--formats` also has Parquet with gzip and both formats without compression: compare those pairs to see the format's own effect. A Parquet format with `-<n>mb`, such as `parquet-snappy-4mb`, has row groups of `n` MB of encoded data instead of the 128 MB of the files that Wvlet writes.
 - MPC1 has no decimal or date type. Both formats store decimals as doubles and dates as 64-bit days.
 - `--data` names other rows, all made from `lineitem`: `unsorted` (shuffled), `nulls-<n>` (`n` percent of the values of every column but the key), `wide-<n>` (`n` columns, repeating those of `lineitem`), and `nested` (a row per order, with a list of its part keys and a list of structs of its items). Uni has typed MPC1 readers for flat columns only, so nested ones are read as MessagePack values.
 - Before the timed rounds, the files of every format must return the source's values, and every timed read must return the same checksum, or the command fails.

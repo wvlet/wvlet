@@ -16,4 +16,5 @@ Scan[inventory](columns=inv_date_sk,inv_item_sk,inv_quantity_on_hand filter=And(
 ↓ PartitionedAgg[parallelism=N](keys=[#0, #1, #2], aggs=[]) -> [i_item_id:string, i_item_desc:string, i_current_price:decimal(7,2)]
 ↓ Project(#0, #1, #2) -> [i_item_id:string, i_item_desc:string, i_current_price:decimal(7,2)]
 ↓ Project(#0, #1, #2) -> [i_item_id:string, i_item_desc:string, i_current_price:decimal(7,2)]
+↓ TopRows(#0, limit=100) -> [i_item_id:string, i_item_desc:string, i_current_price:decimal(7,2)]
 ↓ Sort[parallelism=N](#0, limit=100) -> [i_item_id:string, i_item_desc:string, i_current_price:decimal(7,2)]

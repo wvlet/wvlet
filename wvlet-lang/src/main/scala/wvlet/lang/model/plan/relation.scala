@@ -339,9 +339,12 @@ case class FileScan(
     schema: RelationType,
     // Projected columns
     columns: List[NamedType],
-    span: Span
+    span: Span,
+    // The path that the query has, where `path` may be resolved against the work folder
+    written: Option[String] = None
 ) extends TableInput:
   def filePath: String                    = path.unquotedValue
+  def writtenPath: String                 = written.getOrElse(filePath)
   override def sqlExpr: Expression        = path
   override def toString: String           = s"FileScan(${filePath})"
   override val relationType: RelationType =
@@ -1413,6 +1416,10 @@ sealed trait SetOperation extends Relation with LogSupport:
 end SetOperation
 
 object SetOperation:
+  /** What is wrong with a set operation over queries of `left` and `right` columns */
+  def columnCountMismatch(operator: String, left: Int, right: Int): String =
+    s"${operator} needs the same number of columns on both sides, but got ${left} and ${right}"
+
   /**
     * The type of a set operation over branches of types `head` and `rest`: the names of `head`, and
     * per column a text type when a branch is text beside numbers, booleans, dates, timestamps, or
@@ -1605,7 +1612,7 @@ object TextSearch:
   * below it. It runs only on the Wvlet engine
   *
   * @param query
-  *   the query vector, a constant list of numbers
+  *   the query vector: a constant list of numbers, or a subquery that returns one
   * @param k
   *   the number of rows, a constant
   * @param effort
@@ -1623,6 +1630,19 @@ case class Nearest(
     exact: Boolean,
     span: Span
 ) extends UnaryRelation:
+  /** The query that `query` is, if it is one in parentheses and nothing else */
+  def vectorQuery: Option[Relation] =
+    @scala.annotation.tailrec
+    def subquery(e: Expression): Option[Relation] =
+      e match
+        case ParenthesizedExpression(child, _) =>
+          subquery(child)
+        case s: SubQueryExpression =>
+          Some(s.query)
+        case _ =>
+          None
+    subquery(query)
+
   override def toString = s"Nearest(${column}, ${query}, ${k}, ${metric.name}, ${child})"
 
   override def relationType: RelationType = ProjectedType(
@@ -1631,6 +1651,8 @@ case class Nearest(
       NamedType(Name.termName(Nearest.distanceColumn), DataType.DoubleType),
     child.relationType
   )
+
+end Nearest
 
 object Nearest:
   /** The name of the operator, which a partial query of the same name shadows */

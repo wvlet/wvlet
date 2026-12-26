@@ -296,14 +296,19 @@ class LogFlowRunStore(
 
   // Reads the lease of one run, not of every running one
   override def latestRunOf(flowName: String, project: Option[String]): Option[FlowRunRecord] =
-    request {
-      newestFirst(
-        latest()
-          .values
-          .filter(r => r.record.flowName == flowName && r.record.project == project)
-          .toSeq
-      ).headOption.map(withLease)
-    }
+    latestOf(r => r.flowName == flowName && r.project == project)
+
+  override def latestExecutedRunOf(
+      flowName: String,
+      project: Option[String],
+      except: Option[String]
+  ): Option[FlowRunRecord] = latestOf(r =>
+    r.flowName == flowName && r.project == project && FlowRunStore.isExecuted(r, except)
+  )
+
+  private def latestOf(matches: FlowRunRecord => Boolean): Option[FlowRunRecord] = request {
+    newestFirst(latest().values.filter(r => matches(r.record)).toSeq).headOption.map(withLease)
+  }
 
   private def newestFirst(runs: Seq[Run]): Seq[Run] =
     runs.sortBy(r => (r.record.startedAtMillis, keyOf(r.record.runId))).reverse

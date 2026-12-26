@@ -1,0 +1,18 @@
+-- The parameter of a lambda has the type of the elements, also after another lambda call
+val chain_baskets(id, items) = [[1, ['pen', 'ink', 'a']], [2, ['pad']]]
+
+from chain_baskets
+select id, items.filter(x -> x.length > 2).transform(x -> x.upper) as p_items
+order by id
+select p_items[1] as first_item, p_items.size as n
+test _.rows should be [['PEN', 2], ['PAD', 1]]
+
+from chain_baskets
+where id = 1
+select items.transform(x -> x.upper).transform(x -> x.lower).filter(x -> x.length > 1)[2].upper as a
+test _.rows should be [['INK']]
+
+from chain_baskets
+where id = 1
+select items.filter(x -> x > 'b').sort.transform(x -> x.length)[1] + 1 as a
+test _.rows should be [[4]]

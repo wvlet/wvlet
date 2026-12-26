@@ -167,9 +167,28 @@ class EngineNearestTest extends UniTest:
   }
 
   test("return the nearest rows on a cluster, the same on every run") {
+    checkOnCluster(query.mkString("[", ", ", "]"))
+  }
+
+  test("take the query vector from a query, on a cluster too") {
+    val vector          = s"(from '${dir}/*.parquet' where n = 12345 select v)"
+    def like(q: String) =
+      s"""from '${dir}/*.parquet'
+         |apply nearest(v, ${q}, 50, metric = 'euclidean')
+         |select n, distance""".stripMargin
+    val literal = run(engine, s"from '${dir}/*.parquet' where n = 12345 select v")
+      .head
+      .replaceAll("[^-0-9.,]", "")
+    val found = run(engine, like(vector))
+    found shouldBe run(engine, like(s"[${literal}]"))
+    found.exists(_.startsWith("12345,0.0")) shouldBe true
+    checkOnCluster(vector)
+  }
+
+  private def checkOnCluster(vector: String): Unit =
     val (q, ctx) = queryOf(s"""from '${dir}/*.parquet'
          |where tenant != 2
-         |apply nearest(v, ${query.mkString("[", ", ", "]")}, 20, metric = 'euclidean')
+         |apply nearest(v, ${vector}, 20, metric = 'euclidean')
          |select distance, n""".stripMargin)
     given Context            = ctx
     def rows(e: WvletEngine) = e.execute(q).rows.map(_.toList).toSeq
@@ -189,6 +208,5 @@ class EngineNearestTest extends UniTest:
         rows(e.withAccelerator(ClusterAccelerator(c))) shouldBe found
       finally
         c.close()
-  }
 
 end EngineNearestTest

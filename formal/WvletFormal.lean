@@ -112,6 +112,7 @@ import WvletFormal.Oltp.Replica
 import WvletFormal.Oltp.Compaction
 import WvletFormal.Oltp.Checkpoints
 import WvletFormal.Oltp.Mirror
+import WvletFormal.Oltp.History
 import WvletFormal.Oltp.Index
 import WvletFormal.Oltp.Epoch
 import WvletFormal.Oltp.ObjectLog

@@ -345,6 +345,13 @@ case class EngineBenchOption(
     )
     rowGroupRows: Int = 0,
     @option(
+      prefix = "--lstore-files",
+      description =
+        "Files per table when --lstore loads tables, of at least 10,000 rows (default 0: files " +
+          "of 3 million rows)"
+    )
+    lstoreFiles: Int = 0,
+    @option(
       prefix = "--s3-endpoint",
       description = "The endpoint of the S3 server of an s3:// --lstore-dir"
     )
@@ -487,6 +494,7 @@ case class EngineBenchOption(
       lstore = LStoreBaseline.parse(lstore),
       lstoreDir = lstoreDir,
       rowGroupRows = rowGroupRows,
+      lstoreFiles = lstoreFiles,
       s3Endpoint = s3Endpoint,
       outDir = outDir,
       environment = environment
@@ -541,7 +549,7 @@ class EngineBenchMain:
 
   @command(description = "Show the commands", isDefault = true)
   def help: Unit = println(
-    "Usage: engine-bench <tpch|tpcds|window|scan|mixed|runner|upserts|formats|dist|duckdb-rows> [options] (--help for options)"
+    "Usage: engine-bench <tpch|tpcds|window|scan|mixed|runner|upserts|formats|dist|duckdb-rows|parse|parse-dump> [options] (--help for options)"
   )
 
   @command(description = "Time spec/tpch on the engine and DuckDB over the same Parquet files")
@@ -666,6 +674,26 @@ class EngineBenchMain:
     opts.validate()
     BenchJvms.runOrLaunch(jvm, None) {
       DuckDBRows.run(opts)
+    }
+
+  @command(description =
+    "Time the parsers over the .wv and SQL texts of spec and the standard library: the first pass " +
+      "in a new JVM, the warm time, and the allocation"
+  )
+  def parse(opts: ParseBenchOption, jvm: JvmOption): Unit =
+    require(jvm.jvms == 1, s"parse runs in one JVM: leave out --jvms (got ${jvm.jvms})")
+    BenchJvms.runOrLaunch(jvm, None) {
+      ParseBench.run(opts)
+    }
+
+  @command(description =
+    "Write the tokens, plans, spans, and comments of every text of spec and the standard library " +
+      "to parse-dump.txt, to compare two builds with diff"
+  )
+  def `parse-dump`(opts: ParseBenchOption, jvm: JvmOption): Unit =
+    require(jvm.jvms == 1, s"parse-dump runs in one JVM: leave out --jvms (got ${jvm.jvms})")
+    BenchJvms.runOrLaunch(jvm, None) {
+      ParseBench.dump(opts)
     }
 
   private def commandLines: Seq[String] =

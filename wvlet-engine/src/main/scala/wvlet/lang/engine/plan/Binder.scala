@@ -476,7 +476,10 @@ object Binder:
       body
     catch
       case e: WvletLangException if !e.sourceLocation.position.isEmpty =>
-        val msg = e.getMessage.replace(s" (${e.sourceLocation.locationString})", "")
+        val msg = e
+          .getMessage
+          .replace(s" (${e.sourceLocation.locationString})", "")
+          .replaceAll("\n  --> .*", "")
         throw e.statusCode.newException(msg, e)
 
   /**

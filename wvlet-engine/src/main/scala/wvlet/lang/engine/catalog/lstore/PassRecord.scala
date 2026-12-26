@@ -46,6 +46,9 @@ private[lstore] case class PassRecord(
 
   def withHeld(h: Set[String]): PassRecord = copy(held = h)
 
+  /** Adds the branches whose files the pass read, one of which may be gone before it ends */
+  def withBranches(ids: Set[String]): PassRecord = copy(branches = branches ++ ids)
+
   def encode: Array[Byte] = JSONObject(
     Seq(
       "cutoff_millis" -> JSONLong(cutoffMillis),

@@ -58,7 +58,7 @@ case class TermName private[compiler] (override val name: String) extends Name(n
       s""""${name}""""
 
   def toWvletAttributeName: String =
-    if !NameExpr.requiresQuotation(name) then
+    if !NameExpr.requiresQuotation(name) && !NameExpr.isWvletReserved(name) then
       name
     else if name.startsWith("\"") && name.endsWith("\"") then
       s"`${name.substring(1, name.length - 1)}`"

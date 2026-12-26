@@ -4,12 +4,15 @@ import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.QueryTimeout
+import wvlet.lang.compiler.ProjectVariables
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.option
+import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IO
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
@@ -91,6 +94,11 @@ case class WvletUdfOption(
   def withUdfLauncher(command: String): WvletUdfOption     = copy(udfLauncher = Some(command))
   def noUdfLauncher(): WvletUdfOption                      = copy(udfLauncher = None)
 
+  /** These options as command-line arguments */
+  def args: List[String] =
+    allowUdfDirs.flatMap(List("--allow-udf-dir", _)) ++ udfEnv.flatMap(List("--udf-env", _)) ++
+      udfLauncher.toList.flatMap(List("--udf-launcher", _))
+
   /** The process's policy of user-defined functions with these options */
   def policy: UdfPolicy = UdfPolicy
     .default
@@ -131,7 +139,12 @@ case class WvletCliCompileOption(
       prefix = "--strict",
       description = "Fail compilation on typing errors and missing columns"
     )
-    strict: Boolean = false
+    strict: Boolean = false,
+    @option(
+      prefix = "--var",
+      description = "Set a variable of wvlet.json for this command: name=value. Can be repeated"
+    )
+    variables: List[String] = Nil
 ):
   def withWorkFolder(folder: String): WvletCliCompileOption   = copy(workFolder = folder)
   def withFile(file: String): WvletCliCompileOption           = copy(file = Some(file))
@@ -147,6 +160,10 @@ case class WvletCliCompileOption(
   def withSchema(schema: String): WvletCliCompileOption       = copy(schema = Some(schema))
   def noSchema(): WvletCliCompileOption                       = copy(schema = None)
   def withStrict(strict: Boolean): WvletCliCompileOption      = copy(strict = strict)
+  def withVariables(variables: List[String]): WvletCliCompileOption = copy(variables = variables)
+
+  /** `--var` by variable name */
+  def variableValues: Map[String, String] = ProjectVariables.parseOverrides(variables)
 
   /**
     * The profile to compile and run with:
@@ -168,6 +185,25 @@ case class WvletCliCompileOption(
         case _ =>
           Profile.getProfile(profile, default = default)
     base.withEngineOverrides(catalog, schema)
+
+  /** The path of the query file, in the work folder */
+  private[cli] def filePath: Option[String] = file.map(f => s"${workFolder}/${f}".stripPrefix("./"))
+
+  /** The query to compile: the file, or the query argument (as SQL with `forSQL`) */
+  def inputUnit(forSQL: Boolean = false): CompilationUnit =
+    (filePath, query) match
+      case (Some(path), None) =>
+        // Not isFile, which is false for a pipe such as /dev/stdin
+        if !FileSystem.exists(path) || FileSystem.isDirectory(path) then
+          throw StatusCode.FILE_NOT_FOUND.newException(s"No such file: ${path}")
+        CompilationUnit.fromFile(path)
+      case (None, Some(q)) =>
+        if forSQL then
+          CompilationUnit.fromSqlString(q)
+        else
+          CompilationUnit.fromWvletString(q)
+      case _ =>
+        throw StatusCode.INVALID_ARGUMENT.newException("Specify either --file or a query argument")
 
 end WvletCliCompileOption
 
@@ -209,7 +245,13 @@ case class WvletCliRunOption(
       prefix = "--client-tag",
       description = "A tag that the queue rules of the wvlet server can match"
     )
-    clientTag: Option[String] = None
+    clientTag: Option[String] = None,
+    @option(
+      prefix = "--inline",
+      description =
+        "Run every model from its definition instead of reading the tables of wvlet build"
+    )
+    inlinesModels: Boolean = false
 ):
   def withFormat(format: String): WvletCliRunOption      = copy(format = format)
   def withHost(host: String): WvletCliRunOption          = copy(host = Some(host))
@@ -224,6 +266,7 @@ case class WvletCliRunOption(
   def noQueue(): WvletCliRunOption                       = copy(queue = None)
   def withClientTag(tag: String): WvletCliRunOption      = copy(clientTag = Some(tag))
   def noClientTag(): WvletCliRunOption                   = copy(clientTag = None)
+  def withInlinesModels(b: Boolean): WvletCliRunOption   = copy(inlinesModels = b)
   def withTimeout(timeout: String): WvletCliRunOption    = copy(timeout = Some(timeout))
   def noTimeout(): WvletCliRunOption                     = copy(timeout = None)
 
@@ -282,7 +325,13 @@ case class WvletREPLOption(
       prefix = "--timeout",
       description = "Stop each query after this time, e.g. 500ms, 30s, 5m, or 1h"
     )
-    timeout: Option[String] = None
+    timeout: Option[String] = None,
+    @option(
+      prefix = "--inline",
+      description =
+        "Run every model from its definition instead of reading the tables of wvlet build"
+    )
+    inlinesModels: Boolean = false
 ):
   def withProfile(profile: String): WvletREPLOption         = copy(profile = Some(profile))
   def noProfile(): WvletREPLOption                          = copy(profile = None)
@@ -298,6 +347,7 @@ case class WvletREPLOption(
   def noSchema(): WvletREPLOption                           = copy(schema = None)
   def withTimeout(timeout: String): WvletREPLOption         = copy(timeout = Some(timeout))
   def noTimeout(): WvletREPLOption                          = copy(timeout = None)
+  def withInlinesModels(b: Boolean): WvletREPLOption        = copy(inlinesModels = b)
 
   /** `--timeout` in milliseconds */
   def timeoutMillis: Option[Long] = timeout.map(QueryTimeout.parseMillis)
@@ -316,6 +366,14 @@ case class WvletREPLOption(
         Profile.defaultProfileFor(DBType.fromString(target)).withEngineOverrides(catalog, schema)
       case None =>
         Profile.getProfile(profile, catalog, schema, Profile.defaultWvletProfile)
+
+  /** [[resolveProfile]] with the tables that `wvlet build` wrote for the project of `-w` */
+  def resolveProjectProfile: Profile = ModelBuildPlan.withBuiltTables(
+    resolveProfile,
+    workFolder,
+    catalog,
+    schema
+  )
 
   /** Commands given with `-c`, then the content of the `-f` file */
   def inputScripts: List[String] =
@@ -343,14 +401,25 @@ case class WvletBuildOption(
     select: Option[String] = None,
     @option(
       prefix = "--dry-run",
-      description = "Print the build order, SQL, and incremental model actions without running"
+      description =
+        "Build nothing, and print which models change from the last build, how their columns differ, and what breaks"
     )
     dryRun: Boolean = false,
+    @option(prefix = "--sql", description = "With --dry-run, also print the SQL of each model")
+    showSQL: Boolean = false,
+    @option(
+      prefix = "--rows",
+      description =
+        "With --dry-run, also run each built model's query and compare its rows with the table's"
+    )
+    compareRows: Boolean = false,
     @option(
       prefix = "--full-refresh",
       description = "Rebuild incremental models fully, even when their sources are unchanged"
     )
     fullRefresh: Boolean = false,
+    @option(prefix = "--skip-tests", description = "Build without running the models' data tests")
+    skipTests: Boolean = false,
     @option(prefix = "-p,--profile", description = "Profile to use")
     profile: Option[String] = None,
     @option(
@@ -367,23 +436,35 @@ case class WvletBuildOption(
       description =
         "JVM CLI only: run store type: file (default), sqlite, postgres (connection via WVLET_FLOW_STORE_PG_* env), or lstore (location via WVLET_FLOW_STORE_URL env)"
     )
-    runStore: Option[String] = None
+    runStore: Option[String] = None,
+    @option(
+      prefix = "--var",
+      description = "Set a variable of wvlet.json for this command: name=value. Can be repeated"
+    )
+    variables: List[String] = Nil
 ):
-  def withWorkFolder(folder: String): WvletBuildOption        = copy(workFolder = folder)
-  def withSelect(select: String): WvletBuildOption            = copy(select = Some(select))
-  def noSelect(): WvletBuildOption                            = copy(select = None)
-  def withDryRun(dryRun: Boolean): WvletBuildOption           = copy(dryRun = dryRun)
-  def withFullRefresh(fullRefresh: Boolean): WvletBuildOption = copy(fullRefresh = fullRefresh)
-  def withProfile(profile: String): WvletBuildOption          = copy(profile = Some(profile))
-  def noProfile(): WvletBuildOption                           = copy(profile = None)
-  def withTargetDBType(dbType: String): WvletBuildOption      = copy(targetDBType = Some(dbType))
-  def noTargetDBType(): WvletBuildOption                      = copy(targetDBType = None)
-  def withCatalog(catalog: String): WvletBuildOption          = copy(catalog = Some(catalog))
-  def noCatalog(): WvletBuildOption                           = copy(catalog = None)
-  def withSchema(schema: String): WvletBuildOption            = copy(schema = Some(schema))
-  def noSchema(): WvletBuildOption                            = copy(schema = None)
-  def withRunStore(storeType: String): WvletBuildOption       = copy(runStore = Some(storeType))
-  def noRunStore(): WvletBuildOption                          = copy(runStore = None)
+  def withWorkFolder(folder: String): WvletBuildOption         = copy(workFolder = folder)
+  def withSelect(select: String): WvletBuildOption             = copy(select = Some(select))
+  def noSelect(): WvletBuildOption                             = copy(select = None)
+  def withDryRun(dryRun: Boolean): WvletBuildOption            = copy(dryRun = dryRun)
+  def withCompareRows(compare: Boolean): WvletBuildOption      = copy(compareRows = compare)
+  def withShowSQL(show: Boolean): WvletBuildOption             = copy(showSQL = show)
+  def withFullRefresh(fullRefresh: Boolean): WvletBuildOption  = copy(fullRefresh = fullRefresh)
+  def withSkipTests(skip: Boolean): WvletBuildOption           = copy(skipTests = skip)
+  def withProfile(profile: String): WvletBuildOption           = copy(profile = Some(profile))
+  def noProfile(): WvletBuildOption                            = copy(profile = None)
+  def withTargetDBType(dbType: String): WvletBuildOption       = copy(targetDBType = Some(dbType))
+  def noTargetDBType(): WvletBuildOption                       = copy(targetDBType = None)
+  def withCatalog(catalog: String): WvletBuildOption           = copy(catalog = Some(catalog))
+  def noCatalog(): WvletBuildOption                            = copy(catalog = None)
+  def withSchema(schema: String): WvletBuildOption             = copy(schema = Some(schema))
+  def noSchema(): WvletBuildOption                             = copy(schema = None)
+  def withRunStore(storeType: String): WvletBuildOption        = copy(runStore = Some(storeType))
+  def noRunStore(): WvletBuildOption                           = copy(runStore = None)
+  def withVariables(variables: List[String]): WvletBuildOption = copy(variables = variables)
+
+  /** `--var` by variable name */
+  def variableValues: Map[String, String] = ProjectVariables.parseOverrides(variables)
 
   /** The project of `-w`: with the default `.`, the nearest `wvlet.json` folder upward */
   lazy val project: WvletProject = WvletProject.discover(workFolder)
@@ -403,6 +484,13 @@ case class WvletBuildOption(
     catalog,
     schema
   )
+
+  /** The options that `wvlet run` takes too, as arguments for a command on the same engine */
+  def sharedArgs: List[String] =
+    def arg(prefix: String, value: Option[String]) = value.toList.flatMap(List(prefix, _))
+    arg("-w", Option.when(workFolder != ".")(workFolder)) ++ arg("-p", profile) ++
+      arg("-t", targetDBType) ++ arg("--catalog", catalog) ++ arg("--schema", schema) ++
+      variables.flatMap(List("--var", _))
 
   /** The selectors of `-s` (comma-split by the model graph) */
   def selectors: List[String] = select.toList

@@ -16,6 +16,7 @@ package wvlet.lang.compiler
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler
 import wvlet.lang.compiler.SourceFile.NoSourceFile
 import wvlet.lang.compiler.analyzer.DependencyDAG
@@ -57,6 +58,15 @@ case class CompilationUnit(
   export sourceFile.isWv
   export sourceFile.relativeFilePath
   export sourceFile.fileName
+
+  /**
+    * Compile the statements without a syntax error, and keep the errors in [[syntaxErrors]]. For
+    * editors only: such a unit must not run
+    */
+  var keepsIntactStatements: Boolean = false
+
+  /** The syntax errors of a unit that keeps its intact statements */
+  var syntaxErrors: List[WvletLangException] = Nil
 
   // Untyped plan tree
   var unresolvedPlan: LogicalPlan = LogicalPlan.empty
@@ -162,6 +172,9 @@ case class CompilationUnit(
     */
   private[compiler] var isTypedWithRemoteFiles: Boolean = false
 
+  /** The project's variables that this unit was compiled with, if it may read one */
+  private[compiler] var compiledVariables: Option[ProjectVariables] = None
+
   // Columns of the tables this unit's earlier statements save, set by the typer
   var savedTableTypes: Map[String, wvlet.lang.model.DataType.SchemaType] = Map.empty
 
@@ -204,6 +217,7 @@ case class CompilationUnit(
     // accumulates via enter(), so keeping it would duplicate symbols across incremental
     // compilation runs
     unresolvedPlan = LogicalPlan.empty
+    syntaxErrors = Nil
     resolvedPlan = LogicalPlan.empty
     modelDependencies = DependencyDAG.empty
     executionPlan = ExecutionPlan.empty
@@ -214,6 +228,7 @@ case class CompilationUnit(
     cachedDefinitions = None
     cachedNames = None
     isTypedWithRemoteFiles = false
+    compiledVariables = None
     this
 
   def text(span: Span): String =
@@ -266,7 +281,7 @@ class CompilationUnitCache:
       onRemoved: CompilationUnit => Unit
   ): List[CompilationUnit] =
     val files =
-      sourceFolders.flatMap(folders.listSourceFiles) ++
+      sourceFolders.flatMap(folders.listWorkFolder) ++
         // The catalog folder (the `wvlet catalog import` target, #1881) is always loaded so that
         // schema-bound table types are available for offline query validation. The regular source
         // scan may miss it: catalog/<name>/ subfolders have no source files at the top level
@@ -304,7 +319,14 @@ object CompilationUnit extends LogSupport:
   val empty: CompilationUnit = CompilationUnit(NoSourceFile)
 
   def fromWvletString(text: String) = CompilationUnit(SourceFile.fromWvletString(text))
-  def fromSqlString(text: String)   = CompilationUnit(SourceFile.fromSqlString(text))
+
+  /** The text of a Wvlet file in an editor, which may have syntax errors */
+  def ofEditor(text: String): CompilationUnit =
+    val unit = fromWvletString(text)
+    unit.keepsIntactStatements = true
+    unit
+
+  def fromSqlString(text: String) = CompilationUnit(SourceFile.fromSqlString(text))
 
   /** A unit declaring functions that a host application registered, as `def … = native` */
   def ofHostFunctions(text: String) = CompilationUnit(
@@ -317,6 +339,11 @@ object CompilationUnit extends LogSupport:
   def fromPath(path: String): List[CompilationUnit] =
     // List all *.wv and .sql files under the path
     toUnits(SourceIO.listSourceFiles(path))
+
+  /** The source files of a work folder, as a compiler finds them in its source folders */
+  def fromWorkFolder(path: String): List[CompilationUnit] = toUnits(
+    SourceFolders().listWorkFolder(path)
+  )
 
   /**
     * Load all source files of a `catalog/` folder (#1881). Unlike [[fromPath]], every subfolder is

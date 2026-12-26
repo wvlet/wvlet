@@ -1,0 +1,3 @@
+id,customer_id,status,ordered_at,updated_at
+109,1,completed,2026-02-02 12:00:00,2026-02-03 08:00:00
+110,9,shipped,2026-02-03 09:00:00,2026-02-03 10:00:00

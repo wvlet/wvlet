@@ -34,4 +34,11 @@ object Tokens:
 
   def isNumberSeparator(ch: Char): Boolean = ch == '_'
 
+  /** The digits of a number without the separators */
+  def removeUnderscore(number: String): String =
+    if number.indexOf('_') < 0 then
+      number
+    else
+      number.replace("_", "")
+
 end Tokens

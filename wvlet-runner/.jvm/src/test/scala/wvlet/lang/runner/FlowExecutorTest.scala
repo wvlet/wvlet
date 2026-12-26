@@ -104,6 +104,19 @@ class FlowExecutorTest extends UniTest:
       .getOrElse(fail(s"Stage ${stage} has no materialized table"))
   )
 
+  /** The sorted ids of the run-scoped materialization of the given stage */
+  private def stageIds(result: FlowExecutionResult, stage: String): List[Long] =
+    val table = result
+      .stageResult(stage)
+      .flatMap(_.table)
+      .getOrElse(fail(s"Stage ${stage} has no materialized table"))
+    connector.runQuery(s"""select id from "${table}" order by id""") { rs =>
+      val ids = List.newBuilder[Long]
+      while rs.next() do
+        ids += rs.getLong(1)
+      ids.result()
+    }
+
   test("run all stages of a successful flow in order") {
     val result = runFlow("""flow SimpleFlow = {
         |  stage src = from [[1, 'a'], [2, 'b'], [3, 'a']] as t(id, name)
@@ -749,6 +762,62 @@ class FlowExecutorTest extends UniTest:
     countStageRows(result2, "variant_b") shouldBe b1
   }
 
+  test("route the rows of every case that names the same target to it") {
+    val result = runFlow("""flow SameTargetRouteFlow = {
+        |  stage src = from [[1, 'us'], [2, 'ca'], [3, 'jp'], [4, 'mx'], [5, 'de']] as t(id, c)
+        |  stage gate = from src | route {
+        |    case _.c = 'us' -> na
+        |    case _.c = 'jp' -> other
+        |    case _.c = 'ca' -> na
+        |    case _.c = 'mx' -> na
+        |    else -> other
+        |  }
+        |  stage na = from gate | select id
+        |  stage other = from gate | select id
+        |}""".stripMargin)
+    result.isSuccess shouldBe true
+    stageIds(result, "na") shouldBe List(1L, 2L, 4L)
+    stageIds(result, "other") shouldBe List(3L, 5L)
+  }
+
+  test("route a row whose condition is null to the next matching case or else") {
+    val result = runFlow("""flow NullRouteFlow = {
+        |  stage src = from [[1, 25, 'a'], [2, 15, 'b'], [3, null, 'c'], [4, null, 'd']] as t(id, age, c)
+        |  stage gate = from src | route {
+        |    case _.age >= 18 -> adult
+        |    case _.c = 'd' -> special
+        |    else -> minor
+        |  }
+        |  stage adult = from gate | select id
+        |  stage special = from gate | select id
+        |  stage minor = from gate | select id
+        |}""".stripMargin)
+    result.isSuccess shouldBe true
+    stageIds(result, "adult") shouldBe List(1L)
+    stageIds(result, "special") shouldBe List(4L)
+    stageIds(result, "minor") shouldBe List(2L, 3L)
+  }
+
+  test("route each row once when percentages, conditions, and null keys mix") {
+    val result = runFlow("""flow MixedRouteFlow = {
+        |  stage src = from [[1, 5], [2, 60], [3, 75], [4, null], [5, 7], [6, 95]] as t(id, k)
+        |  stage gate = from src | route by k {
+        |    case _.id = 5 -> pinned
+        |    case 50 -> a
+        |    case 20 -> b
+        |    case 10 -> a
+        |    case 20 -> b
+        |  }
+        |  stage pinned = from gate | select id
+        |  stage a = from gate | select id
+        |  stage b = from gate | select id
+        |}""".stripMargin)
+    result.isSuccess shouldBe true
+    stageIds(result, "pinned") shouldBe List(5L)
+    stageIds(result, "a") shouldBe List(1L, 3L)
+    stageIds(result, "b") shouldBe List(2L, 4L, 6L)
+  }
+
   test("flatten fork stages and run them against the shared input") {
     val result = runFlow("""flow ForkFlow = {
         |  stage entry = from [[1], [2]] as t(id)
@@ -775,15 +844,71 @@ class FlowExecutorTest extends UniTest:
     countStageRows(result, "delayed") shouldBe 1L
   }
 
-  test("activate materializes its input and succeeds as a local stub") {
-    val result = runFlow("""flow ActivateFlow = {
+  test("fail before any stage runs when an activation target is unknown") {
+    val registry    = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+    val (flow, ctx) = compileFlow("""flow UnknownTargetFlow = {
         |  stage src = from [[1], [2]] as t(id)
-        |  stage send = from src | activate('email')
+        |  stage send = from src | activate('emial')
+        |}""".stripMargin)
+    val e = intercept[WvletLangException] {
+      FlowExecutor(connector, workEnv, registry = Some(registry)).execute(flow)(using ctx)
+    }
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "'emial'"
+    e.sourceLocation.position.line shouldBe 3
+    registry.list() shouldBe Nil
+  }
+
+  test("activate a target given as a flow argument") {
+    val registry  = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+    var delivered = 0
+    val sink      =
+      new ActivationSink:
+        override def name: String                               = "slack"
+        override def activate(request: ActivationRequest): Unit = delivered += 1
+    val (flow, ctx) = compileFlow("""flow TargetParamFlow(ch: string) = {
+        |  stage send = from [[1]] as t(id) | activate(ch)
+        |}""".stripMargin)
+    def run(target: String): FlowExecutionResult =
+      val literal = SingleQuoteString(target, Span.NoSpan)
+      val arg     = FunctionArg(None, literal, false, Nil, Span.NoSpan)
+      FlowExecutor(connector, workEnv, activationSinks = List(sink), registry = Some(registry))
+        .execute(flow, args = List(arg))(using ctx)
+    run("slack").isSuccess shouldBe true
+    delivered shouldBe 1
+    val e = intercept[WvletLangException](run("slakc"))
+    e.getMessage shouldContain "No activation target is named 'slakc'"
+    registry.list().size shouldBe 1
+  }
+
+  test("activate materializes its input") {
+    val out    = java.nio.file.Files.createTempDirectory("wv-activate").resolve("out.csv")
+    val result = runFlow(s"""flow ActivateFlow = {
+        |  stage src = from [[1], [2]] as t(id)
+        |  stage send = from src | activate('file', path: '${out}')
         |  stage done = from send | end()
         |}""".stripMargin)
     result.isSuccess shouldBe true
     countStageRows(result, "send") shouldBe 2L
     countStageRows(result, "done") shouldBe 2L
+  }
+
+  test("run a stage after a skipped one only if its trigger is done") {
+    val result = runFlow("""flow SkippedTriggerFlow = {
+        |  stage broken = from nonexistent_table_xyz
+        |  stage skipped = from broken
+        |  stage after_skip = from skipped
+        |  stage on_failed if skipped.failed = from [[1]] as t(id)
+        |  stage on_done if skipped.done = from [[1]] as t(id)
+        |}""".stripMargin)
+    result.stageResults.map(r => r.name -> r.state) shouldBe
+      List(
+        "broken"     -> StageState.Failed,
+        "skipped"    -> StageState.Skipped,
+        "after_skip" -> StageState.Skipped,
+        "on_failed"  -> StageState.Skipped,
+        "on_done"    -> StageState.Success
+      )
   }
 
   test("cancel remaining stages when cancellation is requested") {
@@ -1034,6 +1159,10 @@ class FlowExecutorTest extends UniTest:
         |  stage archive = from [[1]] as t(id)
         |}
         |
+        |flow NeverRunFlow = {
+        |  stage src = from [[1]] as t(id)
+        |}
+        |
         |flow Orphan depends on NeverRunFlow = {
         |  stage x = from [[1]] as t(id)
         |}
@@ -1058,6 +1187,119 @@ class FlowExecutorTest extends UniTest:
 
     // Dependency-skipped runs are recorded with the skipped state
     registry.latestRunOf("Orphan").get.state shouldBe FlowRunRecord.STATE_SKIPPED
+  }
+
+  test("run dependent flows by the terminal state of the upstream run, as the docs list") {
+    val (flows, ctx) = compileFlows("""flow StateUpstream = { stage src = from [[1]] as t(id) }
+        |flow OnSuccess depends on StateUpstream = { stage s = from [[1]] as t(id) }
+        |flow OnFailed if StateUpstream.failed = { stage s = from [[1]] as t(id) }
+        |flow OnDone if StateUpstream.done = { stage s = from [[1]] as t(id) }
+        |""".stripMargin)
+    def ranAfter(state: String): List[String] =
+      val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-states"))
+      val now      = System.currentTimeMillis()
+      registry.save(FlowRunRecord(s"run_${state}", "StateUpstream", state, now, Some(now), Nil))
+      List("OnSuccess", "OnFailed", "OnDone").filter { name =>
+        FlowExecutor(connector, workEnv, registry = Some(registry))
+          .execute(flows(name))(using ctx)
+          .stageResults
+          .forall(_.state == StageState.Success)
+      }
+    ranAfter("success") shouldBe List("OnSuccess", "OnDone")
+    ranAfter("failed") shouldBe List("OnFailed", "OnDone")
+    ranAfter("skipped") shouldBe List("OnDone")
+    ranAfter("cancelled") shouldBe List("OnDone")
+  }
+
+  test("run a dependent flow once for each success of its upstream flow") {
+    val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-new-success"))
+    val (flows, ctx) = compileFlows("""flow FreshUpstream = { stage src = from [[1]] as t(id) }
+        |flow FreshReport depends on FreshUpstream = { stage s = from [[1]] as t(id) }
+        |""".stripMargin)
+    def run(name: String, isBackfill: Boolean = false): StageState =
+      // Runs that start or end in the same millisecond have no order
+      Thread.sleep(2)
+      FlowExecutor(connector, workEnv, registry = Some(registry), rerunsOnSameUpstream = isBackfill)
+        .execute(flows(name))(using ctx)
+        .stageResults
+        .head
+        .state
+    def upstreamEndsAs(state: String): Unit =
+      Thread.sleep(2)
+      val now = System.currentTimeMillis()
+      registry.save(FlowRunRecord(s"up_${now}", "FreshUpstream", state, now, Some(now)))
+
+    run("FreshUpstream") shouldBe StageState.Success
+    run("FreshReport") shouldBe StageState.Success
+    run("FreshReport") shouldBe StageState.Skipped
+    // A backfill runs each of its windows
+    run("FreshReport", isBackfill = true) shouldBe StageState.Success
+    run("FreshReport", isBackfill = true) shouldBe StageState.Success
+
+    // The skipped run uses up no success, and skipped upstream runs hide none
+    upstreamEndsAs(FlowRunRecord.STATE_SKIPPED)
+    run("FreshReport") shouldBe StageState.Skipped
+    run("FreshUpstream") shouldBe StageState.Success
+    upstreamEndsAs(FlowRunRecord.STATE_SKIPPED)
+    run("FreshReport") shouldBe StageState.Success
+
+    // A success is of no use once a later run failed
+    run("FreshUpstream") shouldBe StageState.Success
+    upstreamEndsAs(FlowRunRecord.STATE_FAILED)
+    run("FreshReport") shouldBe StageState.Skipped
+    run("FreshReport", isBackfill = true) shouldBe StageState.Skipped
+  }
+
+  test("run a dependent flow again when its upstream succeeded between a failure and the resume") {
+    val registry     = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-resumed"))
+    val (flows, ctx) = compileFlows("""flow ResumeUpstream = { stage src = from [[1]] as t(id) }
+        |flow ResumeReport depends on ResumeUpstream = {
+        |  stage input = from [[1]] as t(id)
+        |  stage report = from input | join resume_report_input as r on input.id = r.id | select input.id
+        |}
+        |""".stripMargin)
+    def run(name: String, resumeFrom: Option[FlowRunRecord] = None): FlowExecutionResult =
+      Thread.sleep(2)
+      FlowExecutor(connector, workEnv, registry = Some(registry)).execute(
+        flows(name),
+        resumeFrom = resumeFrom
+      )(using ctx)
+    run("ResumeUpstream").isSuccess shouldBe true
+    val failed = run("ResumeReport")
+    failed.stageResults.map(_.state) shouldBe List(StageState.Success, StageState.Failed)
+    run("ResumeUpstream").isSuccess shouldBe true
+
+    connector.execute("create table resume_report_input as select 1 as id")
+    try
+      // Its first stage keeps the rows of before the second success
+      run("ResumeReport", registry.get(failed.runId)).isSuccess shouldBe true
+      run("ResumeReport").stageResults.map(_.state).distinct shouldBe List(StageState.Success)
+      run("ResumeReport").stageResults.map(_.state).distinct shouldBe List(StageState.Skipped)
+    finally
+      connector.execute("drop table resume_report_input")
+  }
+
+  test("count a failed run of a dependent flow as a run, which a resume retries") {
+    val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-failed-run"))
+    val (flows, ctx) = compileFlows("""flow RetryUpstream = { stage src = from [[1]] as t(id) }
+        |flow RetryReport depends on RetryUpstream = { stage s = from retry_report_input }
+        |""".stripMargin)
+    def executor = FlowExecutor(connector, workEnv, registry = Some(registry))
+    executor.execute(flows("RetryUpstream"))(using ctx).isSuccess shouldBe true
+    Thread.sleep(2)
+    val failed = executor.execute(flows("RetryReport"))(using ctx)
+    failed.stageResults.map(_.state) shouldBe List(StageState.Failed)
+    Thread.sleep(2)
+    executor.execute(flows("RetryReport"))(using ctx).stageResults.map(_.state) shouldBe
+      List(StageState.Skipped)
+
+    connector.execute("create table retry_report_input as select 1 as id")
+    try
+      executor
+        .execute(flows("RetryReport"), resumeFrom = registry.get(failed.runId))(using ctx)
+        .stageResults
+        .map(_.state) shouldBe List(StageState.Success)
+    finally connector.execute("drop table retry_report_input")
   }
 
   test("treat a stale running record as failed in cross-flow dependency evaluation") {
@@ -1939,6 +2181,53 @@ class FlowExecutorTest extends UniTest:
     countStageRows(result, "gate") shouldBe 2L
   }
 
+  test("call methods on the input columns in a sensor condition") {
+    val result = runFlow("""flow SensorMethodFlow = {
+        |  stage src = from [[1, 'ab'], [2, 'cd']] as t(id, s)
+        |  stage gate with { poll_interval: 20ms, timeout: 20s } = from src | wait until _.s.upper = 'AB'
+        |  stage bare with { poll_interval: 20ms, timeout: 20s } = from src | wait until s.upper.length = 2
+        |}""".stripMargin)
+    result.getAllErrors.map(_.getMessage) shouldBe Nil
+    countStageRows(result, "gate") shouldBe 2L
+    countStageRows(result, "bare") shouldBe 2L
+  }
+
+  test("call methods on the input columns in route cases") {
+    val result = runFlow("""flow RouteMethodFlow = {
+        |  stage src = from [[1, 'ab'], [2, 'cd'], [3, 'ab']] as t(id, s)
+        |  stage gate = from src | route {
+        |    case _.s.upper = 'AB' -> hit
+        |    else -> miss
+        |  }
+        |  stage hit = from gate | select id
+        |  stage miss = from gate | select id
+        |}""".stripMargin)
+    result.getAllErrors.map(_.getMessage) shouldBe Nil
+    countStageRows(result, "hit") shouldBe 2L
+    countStageRows(result, "miss") shouldBe 1L
+  }
+
+  test("read a flow parameter, not the function of the same name") {
+    val result = runFlow(
+      """flow ParamNamedLikeFunctionFlow(rank: int) = {
+        |  stage src = from [[1], [2], [3]] as t(id)
+        |  stage filtered = from src | where id > rank
+        |  stage gate with { poll_interval: 20ms, timeout: 5s } = from src | wait until _.id = rank
+        |  stage split = from src | route {
+        |    case rank < _.id -> hit
+        |    else -> miss
+        |  }
+        |  stage hit = from split
+        |  stage miss = from split
+        |}""".stripMargin,
+      args = List(namedArg("rank", LongLiteral(1L, "1", Span.NoSpan)))
+    )
+    result.getAllErrors.map(_.getMessage) shouldBe Nil
+    countStageRows(result, "filtered") shouldBe 2L
+    countStageRows(result, "hit") shouldBe 2L
+    countStageRows(result, "miss") shouldBe 1L
+  }
+
   // --- Implicit run_time / run_date bindings ---
 
   private val utcRunTime = java
@@ -2027,6 +2316,38 @@ class FlowExecutorTest extends UniTest:
     req.params shouldBe Map("channel" -> "ops")
     req.stageName shouldBe "NotifyFailFlow"
     rows shouldBe List("broken:failed", "downstream:skipped")
+  }
+
+  test("send the state and the times of the run with each stage of the summary") {
+    var rows = List.empty[List[String]]
+    val sink =
+      new ActivationSink:
+        override def name: String                               = "test_notify"
+        override def activate(request: ActivationRequest): Unit =
+          rows =
+            connector.runQuery(
+              s"""select stage, state, run_state, strftime(run_time, '%Y-%m-%d %H:%M:%S'),
+               |run_started_at <= run_finished_at, typeof(run_started_at)
+               |from "${request.table}" order by stage""".stripMargin
+            ) { rs =>
+              val b = ListBuffer.empty[List[String]]
+              while rs.next() do
+                b += (1 to 6).map(rs.getString(_)).toList
+              b.toList
+            }
+    val (flow, ctx) = compileFlow("""flow NotifyRunFlow with {
+        |  timezone: 'Asia/Tokyo'
+        |  on_finish: activate('test_notify')
+        |} = {
+        |  stage a_ok = from [[1]] as t(id)
+        |  stage b_broken = from nonexistent_table_xyz
+        |}""".stripMargin)
+    FlowExecutor(connector, workEnv, activationSinks = List(sink)).execute(
+      flow,
+      runTime = Some(java.time.ZonedDateTime.parse("2026-07-01T02:00:00+09:00[Asia/Tokyo]"))
+    )(using ctx)
+    val run = List("failed", "2026-07-01 02:00:00", "true", "TIMESTAMP")
+    rows shouldBe List(List("a_ok", "success") ++ run, List("b_broken", "failed") ++ run)
   }
 
   test("fire on_success hooks only for successful runs") {

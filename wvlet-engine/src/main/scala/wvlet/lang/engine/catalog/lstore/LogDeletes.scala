@@ -18,6 +18,7 @@ import wvlet.lang.engine.catalog.ColumnPartRange
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.ScanSplits
 import wvlet.lang.engine.catalog.SourceDescriptor
+import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.ValueCounts
 import wvlet.lang.engine.catalog.WarehousePart
@@ -421,7 +422,8 @@ class DeletedLogTable(
     whole: Option[DeletedLogTable] = None,
     parallelOpen: Boolean = false,
     mergedKeys: Boolean = true,
-    hiddenRows: Boolean = true
+    hiddenRows: Boolean = true,
+    override val read: Option[TableRead] = None
 ) extends WarehouseTable:
   override def hasNoFiles: Boolean          = false
   override def uniqueKeys: Seq[Seq[String]] = keys
@@ -476,7 +478,8 @@ class DeletedLogTable(
     whole,
     parallelOpen,
     mergedKeys,
-    hiddenRows
+    hiddenRows,
+    read
   )
 
   private lazy val withoutFileScans: DeletedLogTable = like(fileScans = false)
@@ -745,8 +748,11 @@ class DeletedLogTable(
   override def canFilterOn(column: String): Boolean    = fileScans && files.canFilterOn(column)
   override def supportsRowFilter: Boolean              = fileScans && files.supportsRowFilter
   override def canRowFilterOn(column: String): Boolean = fileScans && files.canRowFilterOn(column)
-  override def supportsKeySetRowGroups: Boolean        = fileScans && files.supportsKeySetRowGroups
-  override def noNulls(column: String): Boolean        = fileScans && files.noNulls(column)
+  override def canCompareRealsOn(column: String): Boolean =
+    fileScans && files.canCompareRealsOn(column)
+
+  override def supportsKeySetRowGroups: Boolean = fileScans && files.supportsKeySetRowGroups
+  override def noNulls(column: String): Boolean = fileScans && files.noNulls(column)
 
   private def planned[A](stat: LogTable => Option[A]): Option[A] =
     if fileScans then
@@ -755,8 +761,9 @@ class DeletedLogTable(
       None
 
   /** An upper bound: some of the rows may be deleted */
-  override def estimatedRows: Option[Long]                       = planned(_.estimatedRows)
-  override def columnRange(column: String): Option[(Long, Long)] = planned(_.columnRange(column))
+  override def estimatedRows: Option[Long]                         = planned(_.estimatedRows)
+  override def columnRange(column: String): Option[(Long, Long)]   = planned(_.columnRange(column))
+  override def realRange(column: String): Option[(Double, Double)] = planned(_.realRange(column))
   override def partRanges(column: String): Option[IndexedSeq[ColumnPartRange]] = planned(
     _.partRanges(column)
   )
@@ -790,7 +797,8 @@ class DeletedLogTable(
           catalogStats = fileScans && catalogStats,
           deletable = true,
           fileScans = fileScans,
-          mergedKeys = mergedKeys
+          mergedKeys = mergedKeys,
+          indexes = LogTableFiles.indexesOf(properties)
         )
       )
       .flatMap(LogTableFiles.descriptor)

@@ -1,0 +1,7 @@
+customer_id,email,full_name,country,region,orders,revenue,first_order_on,last_order_on
+1,ann@example.com,Ann Lee,United States,Americas,2,120.50,2026-01-31,2026-02-01
+2,bob@example.com,Bob Sato,Japan,Asia,2,75.25,2026-02-01,2026-02-01
+3,,Cy Young,United States,Americas,0,0.00,,
+4,dee@example.com,,Germany,Europe,1,0.01,2026-02-01,2026-02-01
+5,eve@example.com,Eve Moss,,,1,0.00,2026-02-01,2026-02-01
+6,flo@example.com,Flo Berg,,,0,0.00,,

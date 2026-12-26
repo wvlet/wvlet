@@ -14,14 +14,24 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
-import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
 
+import java.util.concurrent.ConcurrentLinkedQueue
+import scala.jdk.CollectionConverters.*
+
 class LazyWorkspaceChunksTest extends UniTest:
+  /** Records the paths read */
+  private class RecordingStorage extends MemoryLogStorage:
+    val reads = ConcurrentLinkedQueue[String]()
+
+    override def read(path: String): Option[Array[Byte]] =
+      reads.add(path)
+      super.read(path)
+
   // A catalog with workspace `docs` of paths p00 to p11, in a root of 4 chunks of 3 paths
-  private def written(): (LogStorage, LogCatalog, LogId, Seq[WorkspaceChunk]) =
-    val storage = MemoryLogStorage()
+  private def written(): (RecordingStorage, LogCatalog, LogId, Seq[WorkspaceChunk]) =
+    val storage = RecordingStorage()
     val c       = LogCatalog.create(storage)
     c.rootChunkPaths = 3
     c.commit(Seq(CreateWorkspace("docs", Map.empty)))
@@ -123,6 +133,38 @@ class LazyWorkspaceChunksTest extends UniTest:
     // The chunk still named stays unread
     unloaded(follower) shouldBe Seq("p03", "p06", "p09")
     reads(follower, w) shouldBe reads(LogCatalog.open(storage, maxRootSeq = 0), w)
+  }
+
+  test(
+    "should name the chunks again that a moved horizon takes nothing from, without loading them"
+  ) {
+    val (storage, c, w, first) = written()
+    // Two versions of `p04`: the horizon takes the first
+    put(c, w, 2, "p04")
+    val second   = c.compact().get.state.workspaces(w)
+    val writer   = LogCatalog.open(storage)
+    val follower = LogCatalog.open(storage)
+    writer.rootChunkPaths = 3
+    writer.commit(Seq(SetHorizon(writer.head)))
+    storage.reads.clear()
+    val third = writer.compact().get.state.workspaces(w)
+    // Each chunk that stays unread is read once
+    val reads = storage.reads.asScala.toSeq
+    Seq(0, 2, 3).map(i => reads.count(_ == second(i).segment.path)) shouldBe Seq(1, 1, 1)
+    third.map(_.segment.path).zip(second.map(_.segment.path)).map(_ == _) shouldBe
+      Seq(true, false, true, true)
+    unloaded(writer) shouldBe Seq("p00", "p06", "p09")
+    val pruned = LogCatalog.open(storage).relations
+    pruned.workspaceFiles.versions((w, "p04")).size shouldBe 1
+    pruned.pathChanges.versions((w, "p04")).size shouldBe 1
+    // A horizon that moves again takes nothing more, also from the versions still in memory
+    writer.commit(Seq(SetHorizon(writer.head)))
+    writer.compact().get.state.workspaces(w).map(_.segment) shouldBe third.map(_.segment)
+    follower.head
+    follower.followRootIfDue(0L, Long.MaxValue) shouldBe true
+    unloaded(follower) shouldBe Seq("p00", "p06", "p09")
+    follower.latest.entries(w).toSeq shouldBe writer.latest.entries(w).toSeq
+    LogCatalog.open(storage).latest.entries(w).toSeq shouldBe writer.latest.entries(w).toSeq
   }
 
   test("should open every chunk at once with lstore_lazy_workspace_chunks off") {

@@ -27,7 +27,6 @@ import wvlet.uni.cloud.parquet.ParquetField
 import wvlet.uni.cloud.parquet.ParquetFile
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.cloud.parquet.ParquetReadOptions
-import wvlet.uni.cloud.parquet.ParquetWriteOptions
 import wvlet.uni.io.CRC32
 
 import scala.collection.mutable
@@ -138,7 +137,7 @@ object PartitionSets:
       rowGroupSize: Option[Long]
   ): Array[Byte] =
     val pschema = DataFileWriter.parquetSchemaOf(s)
-    val options = ParquetWriteOptions.default.withKeyValueMetadata(kv)
+    val options = DataFileWriter.writeOptionsOf(Map.empty).withKeyValueMetadata(kv)
     val out     = java.io.ByteArrayOutputStream()
     val writer  = Parquet.newBatchWriter(
       out,

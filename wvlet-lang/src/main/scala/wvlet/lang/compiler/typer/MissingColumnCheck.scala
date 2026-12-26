@@ -23,6 +23,7 @@ import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.SymbolInfo
 import wvlet.lang.compiler.TypeSymbolInfo
 import wvlet.lang.compiler.analyzer.AggregationFunctions
+import wvlet.lang.compiler.analyzer.FunctionInliner
 import wvlet.lang.compiler.transform.ShellStage
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.*
@@ -36,7 +37,8 @@ import scala.util.control.NonFatal
 
 /**
   * Finds the columns that a typed query reads but its input doesn't have. They are warnings, and
-  * errors with `--strict`.
+  * errors with `--strict`. It also reports set operations whose sides have different numbers of
+  * columns, which are always errors.
   *
   * A column is missing only when every column of the input is known. An input of unknown columns (a
   * table no catalog has, raw SQL, a pivot) reports nothing, and so does a name that some target may
@@ -49,6 +51,9 @@ private[lang] object MissingColumnCheck:
   private[typer] case class Missing(name: NameExpr, fullName: String, available: List[String]):
     def isSameAs(other: Missing): Boolean =
       name.span == other.name.span && fullName == other.fullName
+
+  /** A set operation over queries of different numbers of columns */
+  private case class CountMismatch(operation: SetOperation, left: Int, right: Int)
 
   /** A missing column in the body of the fragment that `at` applies */
   private[typer] case class InFragment(column: Missing, at: PartialQueryApply)
@@ -65,37 +70,48 @@ private[lang] object MissingColumnCheck:
   def report(r: LogicalPlan, params: Set[String] = Set.empty)(using ctx: Context): Unit =
     if isEnabled then
       val severity = TyperError.severityByOption
-      find(r, params).foreach { m =>
-        val location = SourceLocator.locationOf(m.name)
-        ctx.typerState.missingInFragments.filter(_.column.isSameAs(m)).map(_.at) match
-          case Nil =>
-            ctx.addTyperError(
-              ColumnNotFound(m.fullName, m.available, None, location, m.name.span, severity)
-            )
-          case applies =>
-            applies.foreach { p =>
-              val at = SourceLocator.locationOf(p)
+      val finder   = finderOver(r, params)
+      finder
+        .countMismatches
+        .foreach { m =>
+          val op = m.operation
+          ctx.addTyperError(
+            ColumnCountMismatch(op.toWvOp, m.left, m.right, SourceLocator.locationOf(op), op.span)
+          )
+        }
+      finder
+        .result
+        .foreach { m =>
+          val location = SourceLocator.locationOf(m.name)
+          ctx.typerState.missingInFragments.filter(_.column.isSameAs(m)).map(_.at) match
+            case Nil =>
               ctx.addTyperError(
-                ColumnNotFound(
-                  m.fullName,
-                  m.available,
-                  Some((p.partialQueryRef.leafName, at)),
-                  if location == SourceLocation.NoSourceLocation then
-                    at
-                  else
-                    location
-                  ,
-                  // Editors show the span in this file, which the definition may not be in
-                  if location.path == at.path then
-                    m.name.span
-                  else
-                    p.span
-                  ,
-                  severity
-                )
+                ColumnNotFound(m.fullName, m.available, None, location, m.name.span, severity)
               )
-            }
-      }
+            case applies =>
+              applies.foreach { p =>
+                val at = SourceLocator.locationOf(p)
+                ctx.addTyperError(
+                  ColumnNotFound(
+                    m.fullName,
+                    m.available,
+                    Some((p.partialQueryRef.leafName, at)),
+                    if location == SourceLocation.NoSourceLocation then
+                      at
+                    else
+                      location
+                    ,
+                    // Editors show the span in this file, which the definition may not be in
+                    if location.path == at.path then
+                      m.name.span
+                    else
+                      p.span
+                    ,
+                    severity
+                  )
+                )
+              }
+        }
 
   /**
     * Remember which columns the inlined body of `p` misses. Once inlined, its nodes don't tell
@@ -109,9 +125,12 @@ private[lang] object MissingColumnCheck:
         .foreach(m => ctx.typerState.addMissingInFragment(InFragment(m, p)))
 
   private def find(r: LogicalPlan, params: Set[String])(using ctx: Context): List[Missing] =
+    finderOver(r, params).result
+
+  private def finderOver(r: LogicalPlan, params: Set[String])(using ctx: Context): Finder =
     val finder = Finder()
     finder.visitPlan(r, Nil, params.map(_.toLowerCase))
-    finder.result
+    finder
 
   /**
     * The columns of relation types, each computed once, as types of self-joins share their inputs
@@ -262,13 +281,46 @@ private[lang] object MissingColumnCheck:
 
   end dateParts
 
+  /** The types of the standard library that a column may have */
+  private val receiverTypes = List(
+    "any",
+    "array",
+    "binary",
+    "boolean",
+    "data_size",
+    "date",
+    "decimal",
+    "double",
+    "duration",
+    "float",
+    "int",
+    "json",
+    "long",
+    "map",
+    "numeric",
+    "real",
+    "string",
+    "timestamp",
+    "uuid"
+  )
+
   private[lang] def isEngineName(name: String): Boolean =
     name.contains("$") || engineNames.contains(name.toLowerCase)
 
   private class Finder(using ctx: Context):
     private val known         = KnownColumns()
     private val missing       = List.newBuilder[Missing]
-    def result: List[Missing] = missing.result()
+    def result: List[Missing] = missing
+      .result()
+      .filterNot(m => receivers.containsKey(m.name) && relationNames.contains(lower(m.name)))
+
+    // `emial` of `emial.lower`. An outer operator may still qualify a column by the name of a
+    // relation that its input type no longer has, so these aren't missing if a relation has the name
+    private val receivers     = java.util.IdentityHashMap[NameExpr, Boolean]()
+    private val relationNames = scala.collection.mutable.Set.empty[String]
+
+    private val mismatches                   = List.newBuilder[CountMismatch]
+    def countMismatches: List[CountMismatch] = mismatches.result()
 
     // `group by k | select k = upper(name)`: a key can name an item of the select it is grouped for
     private val selectAliases = java.util.IdentityHashMap[GroupBy, Set[String]]()
@@ -280,6 +332,19 @@ private[lang] object MissingColumnCheck:
       *   lower-case names that aren't columns: parameters of lambdas and aliases of earlier items
       */
     def visitPlan(plan: LogicalPlan, outer: List[RelationType], bound: Set[String]): Unit =
+      plan match
+        case a: AliasedRelation =>
+          relationNames += lower(a.alias)
+        case t: TableRef =>
+          // A stage of a flow, whose type has the names of its own input
+          relationNames ++= t.name.fullName.toLowerCase.split('.')
+        case f: FileScan =>
+          // DuckDB names a file's rows by its base name
+          relationNames += f.path.unquotedValue.split('/').last.takeWhile(_ != '.').toLowerCase
+        case t: HasTableName =>
+          relationNames ++=
+            (t.name.name :: t.name.schema.toList ++ t.name.catalog).map(_.toLowerCase)
+        case _ =>
       plan match
         case w: WithQuery =>
           (w.queryDefs :+ w.queryBody).foreach(visitPlan(_, outer, bound))
@@ -299,11 +364,18 @@ private[lang] object MissingColumnCheck:
               recordAliases(p.child, p.selectItems)
             case a: Agg =>
               recordAliases(a.child, a.aggExprs)
+            case s: SetOperation =>
+              s.children.map(CertainColumnCount.of) match
+                case List(Some(l), Some(r)) if l != r =>
+                  mismatches += CountMismatch(s, l, r)
+                case _ =>
             case _ =>
           visitExpressions(r, outer, bound)
           r.children.foreach(visitPlan(_, outer, bound))
         case other =>
           other.children.foreach(visitPlan(_, outer, bound))
+
+    end visitPlan
 
     @annotation.tailrec
     private def recordAliases(input: Relation, items: List[Attribute]): Unit =
@@ -411,9 +483,11 @@ private[lang] object MissingColumnCheck:
             case d: DotRef =>
               d.qualifier match
                 case q: Identifier =>
-                  // `x.f()` of a known method reads x. With arguments, x may be a schema (`x.f(y)`)
-                  if f.args.isEmpty && f.tpe.isResolved then
-                    missingIn(q, scope, bound).filterNot(_ => isNamespace(q)).foreach(missing += _)
+                  // `x.f(y)` may call a function of the schema x, which takes the value as an
+                  // argument, and so more of them than a method f
+                  visitReceiver(q, scope, bound)(
+                    (f.args.isEmpty && f.tpe.isResolved) || isMethodName(d.name, f.args.size)
+                  )
                 case other =>
                   visit(other)
             case _: Identifier =>
@@ -474,14 +548,33 @@ private[lang] object MissingColumnCheck:
           .filterNot(_ => isDefined(i))
           .map(Missing(i, i.leafName, _))
 
-    /** `t.x`, where t is a relation of the input. Any other qualifier is left to the engine */
+    /** The value that a method is called on, which must be a column if it is a plain name */
+    private def visitReceiver(q: Identifier, scope: List[RelationType], bound: Set[String])(
+        isMethod: => Boolean
+    ): Unit = missingIn(q, scope, bound)
+      .filter(_ => isMethod && !isNamespace(q))
+      .foreach { m =>
+        receivers.put(m.name, true)
+        missing += m
+      }
+
+    /**
+      * `t.x`, where t is a relation of the input, or `x.f`, where f is a method. Any other
+      * qualifier is left to the engine
+      */
     private def visitDotRef(d: DotRef, scope: List[RelationType], bound: Set[String]): Unit =
       d.qualifier match
         case q: Identifier =>
-          val isValue = bound.contains(lower(q)) || scope.exists(_.fields.exists(isNamed(_, q)))
-          if !isValue && d.tpe.isInstanceOf[ErrorType] then
+          val isValue  = bound.contains(lower(q)) || scope.exists(_.fields.exists(isNamed(_, q)))
+          val relation = scope
+            .iterator
+            .flatMap(RelationType.findRelation(_, q.leafName))
+            .nextOption()
+          if !isValue && relation.isEmpty then
+            visitReceiver(q, scope, bound)(isMethodName(d.name))
+          else if !isValue && d.tpe.isInstanceOf[ErrorType] then
             for
-              r <- scope.iterator.flatMap(RelationType.findRelation(_, q.leafName)).nextOption()
+              r       <- relation
               columns <- known.columnsOf(r)
               if !hasColumn(columns, d.name) && !isEngineName(d.name.leafName) &&
                 !d.name.isInstanceOf[Wildcard]
@@ -489,6 +582,19 @@ private[lang] object MissingColumnCheck:
               missing += Missing(d.name, s"${q.leafName}.${d.name.leafName}", columns)
         case other =>
           visitExpr(other, scope, bound)
+
+    /**
+      * The methods of the standard library's types, which a column of an unknown type may have,
+      * with the most arguments that each takes
+      */
+    private lazy val methodArity: Map[String, Int] =
+      receiverTypes
+        .flatMap(t => FunctionInliner.memberMethodsInHierarchy(Name.typeName(t), ctx))
+        .groupMapReduce(_.name.name)(_.ft.args.size)(_ max _)
+
+    private def isMethodName(n: NameExpr, args: Int = 0): Boolean = methodArity
+      .get(n.leafName)
+      .exists(_ >= args)
 
     private def lower(n: NameExpr): String = n.leafName.toLowerCase
 
@@ -525,7 +631,7 @@ private[lang] object MissingColumnCheck:
             case _ =>
               true
           }
-      TyperRules.modelParameterType(i.toTermName).isDefined ||
+      TyperRules.enclosingParameterType(i.toTermName).isDefined ||
       (ctx.findSymbolByName(i.toTermName).toList ++ ctx.findAllSymbolsByName(i.toTermName)).exists(
         isValue
       )

@@ -36,7 +36,8 @@ import wvlet.uni.json.JSON
 object VectorIndexes extends TableIndex:
   type Settings = VectorIndexSettings
 
-  val kind: String = IndexFiles.VectorKind
+  val kind: String           = IndexFiles.VectorKind
+  def allowsSeveral: Boolean = true
 
   def buildToggle: Optimization = Optimization.LogVectorIndexBuild
 

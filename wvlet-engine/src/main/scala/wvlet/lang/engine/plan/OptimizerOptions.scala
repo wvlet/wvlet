@@ -352,6 +352,13 @@ enum Optimization(val name: String):
   case ParallelNearest extends Optimization("parallel_nearest")
 
   /**
+    * Below a sort with a small limit, rows that can't be among the first ones are dropped as they
+    * are read, by the tasks of a scan when there are some, so that the sort doesn't hold its whole
+    * input ([[wvlet.lang.engine.exec.TopRowsOp]])
+    */
+  case TopRowsBeforeSort extends Optimization("top_rows_before_sort")
+
+  /**
     * `nearest` over an L-Store table with a vector index of the column and metric searches the
     * index of the files that have one, which may miss some of the nearest rows. Off, or with
     * `exact = true`, it compares all rows ([[wvlet.lang.engine.exec.NearestIndexOp]])
@@ -876,7 +883,8 @@ enum Optimization(val name: String):
 
   /**
     * After a write to an L-Store table, once the inline `AddFiles` rows applied since the last root
-    * take more than `LogWarehouse.compactionBytes` of the log, the catalog writes a root that moves
+    * take more than `LogWarehouse.compactionBytes` of the log, or more than
+    * `LogWarehouse.compactionBatches` log batches follow it, the catalog writes a root that moves
     * their column statistics into root partition sets (`root/<seq>`). Not a commit, and no query
     * result changes; pruning then reads the statistics by row group. Off, writes never compact
     * (roots others wrote are still used)
@@ -924,6 +932,15 @@ enum Optimization(val name: String):
     * one index file per transaction. Off, it writes none
     */
   case LogFooterIndex extends Optimization("log_footer_index")
+
+  /**
+    * Open the data files of L-Store tables on object stores with the size in their catalog entry
+    * and the footer in a footer index, and read files under 1 MiB whole, instead of sending a HEAD
+    * and footer reads per file. What is known is shared by the process, so the
+    * `wvlet.engine.optimizer.disabled` system property (or environment variable) of the process
+    * turns this off, not a query's options
+    */
+  case LogFooterIndexReads extends Optimization("log_footer_index_reads")
 
   /**
     * `alter table` adds, drops, renames, or widens an L-Store table's columns by committing only
@@ -1000,6 +1017,14 @@ enum Optimization(val name: String):
     * TPC-DS q09's `ss_quantity between` ranges 20% each)
     */
   case SelectiveScanRowFilters extends Optimization("selective_scan_row_filters")
+
+  /**
+    * With `scan_row_filters`, the exact conjuncts of a scan that reads a list column move into its
+    * row filter when they are estimated to keep at most [[ScanFilters.MaxListRowFilterSelectivity]]
+    * of its rows, and `<`, `<=`, and `=` on its floating-point columns count as exact. uni passes
+    * over the pages of a list column without a row to keep
+    */
+  case ListScanRowFilters extends Optimization("list_scan_row_filters")
 
   /**
     * With `scan_join_row_filters`, the per-row join filters in a probe scan's row filter are
@@ -1606,6 +1631,13 @@ enum Optimization(val name: String):
     */
   case ByteMinMax extends Optimization("byte_min_max")
 
+  /**
+    * Partial aggregates that saw no key twice, and expect few enough groups for a scan part to
+    * repeat them, see as many rows as groups before they stop grouping (`adaptive_partial_aggs`).
+    * Rows sorted by the key repeat none at first, so a short part stopped every part (TPC-DS q22)
+    */
+  case PatientPartialAggs extends Optimization("patient_partial_aggs")
+
   // --- Physical: windows -----------------------------------------------------------------------
 
   /**
@@ -2201,6 +2233,13 @@ enum Optimization(val name: String):
 
   /** In a distributed query, a LIMIT and a top-N also run in the producer tasks before gathering */
   case DistributedPartialLimits extends Optimization("distributed_partial_limits")
+
+  /**
+    * In a distributed query, `nearest` over an L-Store table with a vector index gives each task
+    * whole files, whose index it searches ([[NearestVectorIndex]]). Off, or without
+    * [[DistributedPartialLimits]], the tasks compare all rows
+    */
+  case DistributedNearestIndex extends Optimization("distributed_nearest_vector_index")
 
   /**
     * In a distributed query, a partitioned join that could broadcast its build side, whose build is

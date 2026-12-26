@@ -12,10 +12,12 @@ import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.ModelBuildPlan
-import wvlet.lang.runner.engine.WvletEngineSession
+import wvlet.lang.runner.ModelBuildPreview
+import wvlet.lang.runner.ModelBuildReport
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
+import wvlet.lang.runner.StageResult
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.ErrorResult
 import wvlet.lang.runner.compat.Sleep
@@ -45,12 +47,14 @@ trait WvletCliCommands extends LogSupport:
   /**
     * Run a query on this machine with the resolved `profile`, which already has the connection
     * flags applied. Remote wvlet servers are handled by [[run]] before this is called. With
+    * `readsBuiltModels`, models that `wvlet build` persisted are read from their tables, and with
     * `allRows`, the result has every row, not only the displayed ones.
     */
   protected def runLocally(
       opt: WvletCliCompileOption,
       profile: Profile,
-      allRows: Boolean
+      allRows: Boolean,
+      readsBuiltModels: Boolean = false
   ): QueryResult
 
   /** Start the interactive REPL, or run its `-c`/`-f` commands */
@@ -124,21 +128,32 @@ trait WvletCliCommands extends LogSupport:
     startREPL(opt)
   }
 
+  @command(description = "Create a small project in a new folder, ready for `wvlet build`")
+  def init(
+      @argument(description = "The new folder of the project")
+      folder: Option[String] = None
+  ): Unit = handleCommand(println(WvletInitCommand.init(folder.getOrElse(""))))
+
   @command(description = "Build materialized models in dependency order")
   def build(opt: WvletBuildOption, udf: WvletUdfOption = WvletUdfOption()): Unit = handleCommand {
+    val startedAt = System.currentTimeMillis()
     udf.configure()
     checkBuildOptions(opt)
+    if opt.showSQL && !opt.dryRun then
+      throw StatusCode.INVALID_ARGUMENT.newException("--sql needs --dry-run")
+    if opt.compareRows && !opt.dryRun then
+      throw StatusCode.INVALID_ARGUMENT.newException("--rows needs --dry-run")
     val workEnv = WorkEnv(opt.root, logLevel = buildLogLevel)
     val profile = opt.resolveProfile
-    // Compile for the profile's engine, so the generated DDL (e.g. create or replace) fits it
-    val plan = ModelBuildPlan.plan(
+    val plan    = ModelBuildPlan.planOn(
+      profile,
       opt.root,
       workEnv,
       opt.selectors,
-      profile.defaultEngine.dbType,
-      inProcess = WvletEngineSession.isInProcess(profile.defaultEngine),
-      binaryAsString = WvletEngineSession.readsBinaryAsString(profile.defaultEngine),
-      schemaFiles = profile.schemaFiles
+      runsTests = !opt.skipTests,
+      variables = opt.variableValues,
+      // A preview shows every model and test that a missing column breaks
+      keepsColumnErrors = opt.dryRun
     )
     if plan.graph.inlinedViews.nonEmpty then
       println(
@@ -147,27 +162,66 @@ trait WvletCliCommands extends LogSupport:
             .inlinedViews
             .mkString(", ")}"
       )
+    plan.snapshotStorageWarning(profile, workEnv).foreach(w => warn(w))
     if opt.dryRun then
-      val actions = plan.dryRunActions(profile, workEnv, opt.fullRefresh)
+      previewBuild(opt, plan, profile, workEnv)
+    else
+      val result = executeBuild(opt, plan, profile, workEnv)
+      val report = ModelBuildReport(
+        plan,
+        result,
+        profile,
+        elapsedMillis = System.currentTimeMillis() - startedAt,
+        options = opt.sharedArgs ++ udf.args,
+        root = opt.root
+      )
+      println(report.toText)
+      if result.hasError then
+        val (tests, models) = result
+          .stageResults
+          .filter(_.state == StageState.Failed)
+          .partition(_.isTest)
+        def names(kind: String, rs: List[StageResult]) =
+          Option.when(rs.nonEmpty)(s"${kind}: ${rs.map(_.name).mkString(", ")}")
+        throw StatusCode
+          .QUERY_EXECUTION_FAILURE
+          .newException(
+            (names("Failed to build models", models) ++ names("Failed data tests", tests)).mkString(
+              ". "
+            )
+          )
+    end if
+  }
+
+  private def previewBuild(
+      opt: WvletBuildOption,
+      plan: ModelBuildPlan,
+      profile: Profile,
+      workEnv: WorkEnv
+  ): Unit =
+    val actions = plan.dryRunActions(profile, workEnv, opt.fullRefresh)
+    val preview = ModelBuildPreview.of(plan, profile, workEnv, actions, opt.compareRows)
+    println(preview.toText)
+    // The build of the selection would fail
+    val selected = plan.selected.map(_.name).toSet
+    plan.columnErrors.find(e => e.isTest || selected.contains(e.name)).foreach(e => throw e.error)
+    preview
+      .models
+      .find(m => m.selected && m.errors.nonEmpty)
+      .foreach(m =>
+        throw StatusCode
+          .INVALID_MODEL_CONFIG
+          .newException(s"model ${m.name}: ${m.errors.mkString("; ")}")
+      )
+    if opt.showSQL then
       plan
         .sqlStatements
         .foreach { (m, statements) =>
-          val action = actions.get(m.name).map(a => s": ${a.describe}").getOrElse("")
-          println(
-            s"-- ${m.name} (${m.spec.materialization.configName} -> ${m.targetName})${action}"
-          )
+          println(s"\n-- ${m.name} (${m.spec.materialization.configName} -> ${m.targetName})")
           statements.foreach(stmt => println(s"${stmt};"))
-          println()
         }
-    else
-      val result = executeBuild(opt, plan, profile, workEnv)
-      println(result.toPrettyBox())
-      if result.hasError then
-        val failed = result.stageResults.filter(_.state == StageState.Failed).map(_.name)
-        throw StatusCode
-          .QUERY_EXECUTION_FAILURE
-          .newException(s"Failed to build models: ${failed.mkString(", ")}")
-  }
+    if plan.tests.nonEmpty then
+      println(s"\nTests to run: ${plan.tests.map(_.name).mkString(", ")}")
 
   @command(description =
     "Upload the project (wvlet.json and its .wv/.sql files) to a wvlet server as a new revision"
@@ -350,6 +404,10 @@ trait WvletCliCommands extends LogSupport:
     if engine.`type`.equalsIgnoreCase("wvlet") && engine.host.isDefined then
       // The server compiles and runs the ORIGINAL wvlet text with its own profile, catalogs, and
       // credentials: no local engine or compilation involved
+      if opt.variables.nonEmpty then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException("--var needs a query compiled here, not on a wvlet server")
       WvletCliCommands.runOnRemoteServer(
         opt,
         engine,
@@ -362,11 +420,22 @@ trait WvletCliCommands extends LogSupport:
         .INVALID_ARGUMENT
         .newException("--queue and --client-tag need a wvlet server (-t wvlet with --host)")
     else
-      runLocally(opt, profile, allRows = runOpt.format.equalsIgnoreCase("csv"))
+      runLocally(
+        opt,
+        ModelBuildPlan.withBuiltTables(profile, opt.workFolder, opt.catalog, opt.schema),
+        allRows = runOpt.format.equalsIgnoreCase("csv"),
+        // Other variables than the build's may give the models other rows
+        readsBuiltModels = !runOpt.inlinesModels && opt.variables.isEmpty
+      )
 
 end WvletCliCommands
 
 object WvletCliCommands:
+  /** Print why a command failed to standard error, in the same form in every distribution */
+  def printError(e: Throwable): Unit = Console
+    .err
+    .println(s"error: ${Option(e.getMessage).getOrElse(e.toString).trim}")
+
   /** `alice@example.com (org acme, groups analysts, server admin)` */
   def describe(me: wvlet.lang.api.v1.access.AccessApi.WhoAmI): String =
     val details =

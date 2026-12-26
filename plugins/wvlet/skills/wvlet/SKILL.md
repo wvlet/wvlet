@@ -86,7 +86,7 @@ The usual order is `from` → `where` → `add` → `group by` → `agg` → `wh
 | `connected_components` (ID unification) | `from links apply connected_components(email, device)` gives `(node, component)` |
 | `reachable` (hierarchies, lineage) | `from org apply reachable(manager, employee) where origin = 'ann'` gives `(origin, node, depth)`; `max_depth = n` limits the steps |
 | `search` (full-text search, wvlet engine only) | `from docs apply search('columnar engine', title, body) order by score desc limit 10` gives the matching rows plus `score`; query syntax: `a OR b`, `a NOT b`, `"a phrase"`, `prefix*`, `title: word` |
-| `nearest` (vector search, wvlet engine only) | `from docs where tenant = 1 apply nearest(embedding, [0.1, 0.2, 0.3], 10)` gives the 10 nearest rows plus `distance`, nearest first; `metric = 'euclidean'` or `'inner_product'` instead of cosine |
+| `nearest` (vector search, wvlet engine only) | `from docs where tenant = 1 apply nearest(embedding, [0.1, 0.2, 0.3], 10)` gives the 10 nearest rows plus `distance`, nearest first; `metric = 'euclidean'` or `'inner_product'` instead of cosine; rows like row 42: `(from docs where id = 42 select embedding)` as the vector |
 | `interval_depth`, `interval_merge` | `from jobs apply interval_depth(started_at, ended_at)` gives `(at, depth)`; `interval_merge` gives `(start_at, end_at, intervals)` |
 | `extend X as interval[A]` / `edge[A]`, `cast as X` | Name the columns once: `extend job_run as interval[timestamp] = { def interval_start = created_at; def interval_end = finished_at }`, then `from runs cast as job_run apply interval_depth` |
 | `join` (`left`, `right`, `full`, `cross`, `asof`) | `join customers on orders.customer_id = customers.id` |
@@ -119,7 +119,8 @@ Each operator, its options, and expressions are in [references/syntax.md](refere
 ## Reusable code
 
 ```wvlet
--- A constant and a reusable, parameterized model
+-- A value, computed once per run (also for random() or current_timestamp), and a reusable,
+-- parameterized model
 val min_amount = 100
 
 model big_orders(threshold: int) = {
@@ -142,7 +143,8 @@ by `wvlet import dbt`, follow [references/dbt-migration.md](references/dbt-migra
 | `wvlet compile -f q.wv [--target trino]` | Print the generated SQL; fastest syntax and type check |
 | `wvlet run -f q.wv` / `wvlet run "<query>"` | Run on the wvlet engine, or on `-t duckdb` / `-p <profile>`; `--format csv` |
 | `wvlet to_wvlet "<sql>"` | Convert SQL to Wvlet |
-| `wvlet build [-s m+] [--dry-run] [--full-refresh]` | Build materialized models in dependency order |
+| `wvlet init <folder>` | Create a small project that `wvlet build` builds as is |
+| `wvlet build [-s m+] [--dry-run] [--full-refresh]` | Build materialized models in dependency order; `--dry-run` shows what an edit changes |
 | `wvlet skill [syntax\|models\|testing\|cli]` | Print this skill as shipped with the installed CLI |
 | `wvlet repl` | Interactive REPL (`wv` is an alias on the JVM CLI); `wvlet repl -c "<query>"` runs one query |
 

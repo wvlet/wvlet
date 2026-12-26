@@ -18,6 +18,13 @@ only and a restore names a path again without writing it: `content` is a functio
   files that no read finds any more. `data_first_loses`: in the other order it may delete the
   segment of a live file. `collect_gone_shared`: the same holds for a footer index, which many data
   files share.
+- `put_other`: a build under other settings leaves the segments of an index as they are, so the
+  indexes of one table don't affect each other.
+- `declare_keeps`, `undeclare_keeps`: declaring or dropping one index of a table keeps the
+  declarations of the others, those that this build can't read included.
+- `sweep_keeps`: a pass deletes no segment of an index that a table declares, whether or not the
+  build can read the declaration. A build from before a table could declare several indexes reads a
+  list of them as one it can't read.
 -/
 namespace Wvlet.LogCatalog.IndexSegments
 
@@ -104,7 +111,65 @@ theorem drop_sound (content : Path → Content) (index : Settings → Content �
   · cases hg
   · exact h p s g hg
 
+/-- Another index of the table, built at any time, changes nothing for this one. -/
+theorem put_other [DecidableEq Path] [DecidableEq Settings] (segs : Segments Path Settings Seg)
+    (p q : Path) (s t : Settings) (g : Seg) (h : t ≠ s) : put segs p s g q t = segs q t := by
+  simp [put, h]
+
 end Reads
+
+section Declarations
+
+variable {Path Settings Seg : Type} [DecidableEq Settings]
+
+/-- Declares `s` as one more index of a table that declares `d`. -/
+def declare (d : List Settings) (s : Settings) : List Settings :=
+  if s ∈ d then d else d ++ [s]
+
+theorem declare_mem (d : List Settings) (s : Settings) : s ∈ declare d s := by
+  unfold declare
+  split <;> simp_all
+
+theorem declare_keeps (d : List Settings) (s t : Settings) (h : t ∈ d) : t ∈ declare d s := by
+  unfold declare
+  split <;> simp_all
+
+/-- Drops the indexes that `gone` picks among those that the build can read. -/
+def undeclare (reads gone : Settings → Bool) (d : List Settings) : List Settings :=
+  d.filter (fun s => !(reads s && gone s))
+
+omit [DecidableEq Settings] in
+theorem undeclare_keeps (reads gone : Settings → Bool) (d : List Settings) (t : Settings)
+    (h : t ∈ d) (other : reads t = false ∨ gone t = false) : t ∈ undeclare reads gone d := by
+  simp only [undeclare, List.mem_filter]
+  refine ⟨h, ?_⟩
+  rcases other with e | e <;> simp [e]
+
+/-- A pass over the declarations of all tables. With one that the build can't read it deletes no
+segment, and else those that no table declares. -/
+def sweep (reads : Settings → Bool) (tables : List (List Settings))
+    (segs : Segments Path Settings Seg) : Segments Path Settings Seg :=
+  drop segs (fun _ s => tables.all (·.all reads) && !(tables.any (·.contains s)))
+
+theorem sweep_keeps (reads : Settings → Bool) (tables : List (List Settings))
+    (segs : Segments Path Settings Seg) (d : List Settings) (hd : d ∈ tables) (s : Settings)
+    (hs : s ∈ d) (p : Path) : sweep reads tables segs p s = segs p s := by
+  have h : tables.any (·.contains s) = true :=
+    List.any_eq_true.mpr ⟨d, hd, by simpa using hs⟩
+  simp only [sweep, drop, h, Bool.not_true, Bool.and_false, Bool.false_eq_true, ite_false]
+
+theorem sweep_unread (reads : Settings → Bool) (tables : List (List Settings))
+    (segs : Segments Path Settings Seg) (d : List Settings) (hd : d ∈ tables) (s : Settings)
+    (hs : s ∈ d) (hr : reads s = false) : sweep reads tables segs = segs := by
+  have h : tables.all (·.all reads) = false := by
+    rw [List.all_eq_false]
+    refine ⟨d, hd, ?_⟩
+    simp only [Bool.not_eq_true, List.all_eq_false]
+    exact ⟨s, hs, by simp [hr]⟩
+  funext p t
+  simp only [sweep, drop, h, Bool.false_and, Bool.false_eq_true, ite_false]
+
+end Declarations
 
 /-- The life of a data file: when it was put, and when it was deleted, if it was. -/
 structure Life where

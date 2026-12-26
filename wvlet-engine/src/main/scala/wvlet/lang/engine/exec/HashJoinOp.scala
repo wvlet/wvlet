@@ -489,6 +489,7 @@ final class JoinBuild(
       memory.reserve(held)
     else
       memory.reserve(structure - rows * JoinBuild.IndexBytesPerRow)
+    build = build.held
 
   end buildTable
 

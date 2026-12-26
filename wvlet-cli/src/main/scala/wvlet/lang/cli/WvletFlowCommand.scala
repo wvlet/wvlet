@@ -193,7 +193,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
   ): Unit =
     val (flowName, args) = FlowRunLauncher.parseFlowCall(name)
     withFlows(flowOption, toRun = true) { (loaded, workEnv) =>
-      val (unit, flow) = findFlow(loaded.flows, flowName)
+      val (unit, flow) = loaded.find(flowName)
       val schedule     = FlowScheduleConfig.fromFlow(flow)
       val cron         = CronSchedule.parse(
         schedule
@@ -274,7 +274,8 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
                       ConnectorActivationSink(c.name, () => dbConnectorProvider.getConnector(c))
                     ),
               itemStore = Some(itemStore),
-              typeStage = loaded.typeStage
+              typeStage = loaded.typeStage,
+              rerunsOnSameUpstream = true
             )
             val it = runTimes.iterator
             while !failed && it.hasNext do
@@ -341,7 +342,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
         val schedule = f
           .config
           .find(_.key.unquotedValue == "schedule")
-          .map(c => s" [schedule: ${c.value}]")
+          .map(c => s" [${unit.text(c.key.span.extendTo(c.value.span))}]")
           .getOrElse("")
         println(
           f"${f.name.name}%-30s ${f.stages.size}%2d stages${params}${dependency}${schedule} - ${unit
@@ -349,6 +350,8 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
               .relativeFilePath}"
         )
       }
+      // Also when other files compile: their list would look complete without this
+      loaded.compileResult.reportAllErrors
     }
 
   @command(description =
@@ -555,7 +558,14 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
     val ttlMillis         = retention.map(parseRetentionMillis)
     val (loaded, workEnv) = loadFlows(flowOption, toRun = true)
     val flows             = loaded.flows
-    val scheduled         = scheduledFlowsOf(flows)
+    if loaded.compileResult.hasFailures then
+      warn(
+        s"Flows of files with compile errors are not scheduled: ${loaded
+            .compileResult
+            .failureException
+            .getMessage}"
+      )
+    val scheduled = scheduledFlowsOf(flows)
     if scheduled.isEmpty then
       println("No flows with a schedule: config were found")
     else
@@ -750,7 +760,8 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
             snapshot = latest
             try
               val (reloaded, _) = loadFlows(flowOption, toRun = true)
-              val newScheduled  = scheduledFlowsOf(reloaded.flows)
+              reloaded.compileResult.reportAllErrors
+              val newScheduled = scheduledFlowsOf(reloaded.flows)
               compiled.set((reloaded, newScheduled.map((unit, sf) => sf.name -> unit).toMap))
               flowScheduler.reload(newScheduled.map(_._2))
             catch
@@ -762,6 +773,8 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
     reloader.setDaemon(true)
     reloader.start()
 
+  end startReloader
+
   @command(description = "Show the plan of a flow")
   def show(
       flowOption: WvletFlowOption,
@@ -769,7 +782,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
       name: String
   ): Unit =
     withFlows(flowOption) { (loaded, _) =>
-      val (unit, flow) = findFlow(loaded.flows, name)
+      val (unit, flow) = loaded.find(name)
 
       given Context = loaded.compileResult.context.withCompilationUnit(unit)
 
@@ -830,20 +843,5 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
           .map(p => p.toString -> java.nio.file.Files.getLastModifiedTime(p).toMillis)
           .toMap
       }
-
-  private def findFlow(
-      flows: List[(CompilationUnit, FlowDef)],
-      name: String
-  ): (CompilationUnit, FlowDef) = flows
-    .find(_._2.name.name == name)
-    .getOrElse(
-      throw StatusCode
-        .FLOW_NOT_FOUND
-        .newException(
-          s"Flow '${name}' is not found. Available flows: ${flows
-              .map(_._2.name.name)
-              .mkString(", ")}"
-        )
-    )
 
 end WvletFlowCommand

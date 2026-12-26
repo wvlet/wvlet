@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler
 
+import wvlet.uni.io.IO
 import wvlet.uni.test.UniTest
 
 class DataFilePathResolutionTest extends UniTest:
@@ -32,6 +33,19 @@ class DataFilePathResolutionTest extends UniTest:
     context.dataFilePath("s3://bucket/t.parquet") shouldBe "s3://bucket/t.parquet"
     context.dataFilePath("https://example.com/t.csv") shouldBe "https://example.com/t.csv"
     context.dataFilePath("gs://bucket/t.parquet") shouldBe "gs://bucket/t.parquet"
+  }
+
+  test("give the same project path however the work folder was given") {
+    val cwd = IO.currentDirectory.posixPath
+    for folder <- List(".", "work", "work/", s"${cwd}/work") do
+      val ctx = Context.testGlobalContext(folder).getContextOf(CompilationUnit.empty)
+      for path <- List("data/t.csv", "work/t.csv", "../t.csv", "data/*.csv", "s3://b/t.csv") do
+        ctx.projectPath(path) shouldBe path
+      ctx.projectPath("./data//t.csv") shouldBe "data/t.csv"
+      val inFolder = SourceIO.absolutePath(ctx.dataFilePath("data/t.csv"))
+      ctx.projectPath(inFolder) shouldBe "data/t.csv"
+      ctx.projectPath("/abs/t.csv") shouldBe "/abs/t.csv"
+    context.projectPath(s"${cwd}/work2/t.csv") shouldBe s"${cwd}/work2/t.csv"
   }
 
 end DataFilePathResolutionTest

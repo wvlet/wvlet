@@ -23,7 +23,10 @@ import wvlet.lang.engine.distributed.WrittenFile
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.iceberg.Iceberg
 import wvlet.uni.cloud.iceberg.IcebergCommitUncertain
+import wvlet.uni.cloud.iceberg.IcebergDataFile
 import wvlet.uni.cloud.iceberg.IcebergFileCommit
+import wvlet.uni.cloud.iceberg.IcebergSnapshotConflict
+import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.cloud.parquet.ParquetWriteMode
 import wvlet.uni.io.FileSystem
@@ -34,14 +37,16 @@ import scala.util.control.NonFatal
 
 /**
   * An Iceberg table that the tasks of a query write files to, committed as one snapshot
-  * (`design/distributed.md`, Iceberg tables)
+  * (`design/distributed.md`, Iceberg tables). `reads` gives, once the query ran, its reads of this
+  * table, which a replace must not commit after a change since
   */
 class IcebergTableTarget(
     warehouse: IcebergWarehouse,
     key: String,
     writeId: String,
     append: Boolean,
-    properties: Map[String, String] = Map.empty
+    properties: Map[String, String] = Map.empty,
+    reads: () => Seq[IcebergRead] = () => Nil
 ) extends TableTarget
     with LogSupport:
   import IcebergTableTarget.*
@@ -80,20 +85,26 @@ class IcebergTableTarget(
       iceberg = Some(IcebergSink(path, marker, fieldIds(planned.get._2)))
     )
 
-  private def open(schema: Schema): IcebergFileCommit =
-    val mode =
-      if append then
-        ParquetWriteMode.Append
-      else
-        ParquetWriteMode.Overwrite
+  // With `replaced`, a replace removes only those files, at the snapshot `checked`. One of the whole
+  // table expects `snapshot`
+  private def open(
+      schema: Schema,
+      replaced: Option[Seq[String]] = None,
+      snapshot: Option[Option[Long]] = None,
+      checked: Option[Option[Long]] = None
+  ): IcebergFileCommit =
+    def commitWith(options: ParquetDatasetWriteOptions): IcebergFileCommit = Iceberg.newFileCommit(
+      path,
+      DataFileWriter.parquetSchemaOf(schema),
+      options.withTableProperties(properties)
+    )
     try
-      Iceberg.newFileCommit(
-        path,
-        DataFileWriter.parquetSchemaOf(schema),
-        IcebergWriter.optionsOf(mode).withTableProperties(properties)
-      )
+      if append then
+        commitWith(IcebergWriter.optionsOf(ParquetWriteMode.Append))
+      else
+        IcebergWriter.openReplace(replaced, snapshot, checked)(commitWith)
     catch
-      case e: ParquetException =>
+      case e: ParquetException if !e.isInstanceOf[IcebergSnapshotConflict] =>
         throw IcebergWriter.failed(path, e)
 
   private def fieldIds(c: IcebergFileCommit): IndexedSeq[Int] = DataFileWriter.fieldIdsOf(c.schema)
@@ -102,40 +113,73 @@ class IcebergTableTarget(
   def version(): Long = 0L
 
   def publish(base: Long, files: Seq[WrittenFile]): PublishResult =
+    val added = files.flatMap(_.iceberg)
     try
-      if sending.isEmpty then
-        sending = Some(commitNow())
-      // Sending again never commits twice
-      sending.get.commit(files.flatMap(_.iceberg))
+      sending match
+        case Some(c) =>
+          // Sending again never commits twice
+          c.commit(added)
+        case None =>
+          commitNow(added)
       PublishResult.Committed
     catch
       case e: IcebergCommitUncertain =>
         PublishResult.Unknown(e.getMessage)
       case e: ParquetException =>
-        PublishResult.Refused(IcebergWriter.failed(path, e))
+        PublishResult.Refused(
+          try
+            warehouse.checkUnchanged(key, reads())
+            IcebergWriter.failed(path, e)
+          catch
+            case c: WvletLangException =>
+              c
+        )
       case e: WvletLangException =>
         PublishResult.Refused(e)
 
-  // The commit to the table as it is now, which must take the files as they were written. A new
+  private def send(c: IcebergFileCommit, added: Seq[IcebergDataFile]): Unit =
+    sending = Some(c)
+    try
+      c.commit(added)
+    catch
+      case e: IcebergSnapshotConflict =>
+        // It didn't land, so another commit may be sent
+        sending = None
+        c.close()
+        throw e
+
+  // Commits to the table as it is now, which must take the files as they were written. A new
   // table keeps the first plan, whose commit fails if there is a table by now
-  private def commitNow(): IcebergFileCommit =
+  private def commitNow(added: Seq[IcebergDataFile]): Unit =
     val (schema, first) = planned.get
     // Dropping a table deletes the files of this write too, even if there is a new one by now
     if !FileSystem.exists(pathOf(marker)) then
       throw conflict("was dropped")
-    if !existed then
-      first
-    else
+    val own                                                                          = reads()
+    def commitTo(replaced: Option[Seq[String]], checked: Option[Option[Long]]): Unit =
       val now =
         try
-          open(schema)
+          open(schema, replaced, IcebergRead.snapshotOf(own), checked)
         catch
           case e: WvletLangException =>
             throw conflict(s"doesn't take the rows anymore (${e.getMessage})")
       if now.schema != first.schema then
         now.close()
         throw conflict("was replaced or its columns changed")
-      now
+      send(now, added)
+    if !existed then
+      send(first, added)
+    else if own.isEmpty then
+      commitTo(None, None)
+    else
+      warehouse.checkUnchanged(key, own)
+      val replaced = warehouse.replacedFiles(key, schema)
+      // Checks again first, as the files to replace were listed after the first check
+      warehouse
+        .checkedCommitOf(key, own, Nil)
+        .commit(IcebergCheckedCommit.MaxCommits)(s => commitTo(replaced, Some(s)))
+
+  end commitNow
 
   private def conflict(what: String): WvletLangException = StatusCode
     .COMMIT_CONFLICT

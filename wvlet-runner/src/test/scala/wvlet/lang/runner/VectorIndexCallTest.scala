@@ -80,6 +80,14 @@ class VectorIndexCallTest extends UniTest:
         Seq(Seq(2L, "b"), Seq(1L, "a"))
       e.query(s"from docs\nselect v, id as n\n${search}\nselect n").rows shouldBe
         Seq(Seq(3L), Seq(2L))
+      // The query vector of a row, and of another search through the index
+      val like = "apply nearest(v, (from docs where id = 3 select v), 2)"
+      explain(s"from docs\n${like}") shouldContain "NearestIndex"
+      e.query(s"from docs\n${like}\nselect id").rows shouldBe Seq(Seq(3L), Seq(2L))
+      e.query(
+          "from docs\napply nearest(v, (from docs apply nearest(v, [1.0, 0.0], 1) select v), 1)\nselect id"
+        )
+        .rows shouldBe Seq(Seq(1L))
       // Compared one by one
       Seq(
         "apply nearest(v, [0.0, 1.0], 2, exact = true)",
@@ -93,6 +101,27 @@ class VectorIndexCallTest extends UniTest:
         .getMessage shouldContain "same dimensions"
       call(e, "call drop_vector_index('docs')")
       explain(s"from docs\n${search}") shouldNotContain "NearestIndex"
+    }
+  }
+
+  test("should keep several indexes, and drop one of them") {
+    withDocs { e =>
+      def uses(metric: String): Boolean =
+        val out = java.io.ByteArrayOutputStream()
+        Console.withOut(out)(
+          e.query(s"explain from docs\napply nearest(v, [0.0, 1.0], 2, metric = '${metric}')")
+        )
+        out.toString("UTF-8").contains("NearestIndex")
+      call(e, "call create_vector_index('docs', column: 'v')")
+      call(e, "call create_vector_index('docs', column: 'v', metric: 'euclidean')")
+      Seq("cosine", "euclidean", "inner_product").filter(uses) shouldBe Seq("cosine", "euclidean")
+      call(e, "call build_vector_index('docs')") shouldContain "\"indexes\":["
+      val drop = "call drop_vector_index('docs', column: 'v', metric:"
+      call(e, s"${drop} 'inner_product')") shouldContain "\"dropped\":false"
+      call(e, s"${drop} 'cosine')") shouldContain "\"dropped\":true"
+      Seq("cosine", "euclidean").filter(uses) shouldBe Seq("euclidean")
+      call(e, "call drop_vector_index('docs')") shouldContain "\"dropped\":true"
+      uses("euclidean") shouldBe false
     }
   }
 
@@ -116,6 +145,9 @@ class VectorIndexCallTest extends UniTest:
         "call create_vector_index('docs')"                            -> "needs column",
         "call create_vector_index('docs', column: 'id')"              -> "lists of numbers",
         "call create_vector_index('docs', column: 'v', metric: 'l3')" -> "euclidean",
+        "call drop_vector_index('docs', metric: 'l3')"                -> "euclidean",
+        "call drop_vector_index('docs', column: 'nope')"              -> "no column nope",
+        "call drop_text_index('docs', column: 'v')"                   -> "no argument column",
         "call create_vector_index('nope', column: 'v')"               -> "nope"
       ).foreach { (q, message) =>
         intercept[WvletLangException](e.query(q)).getMessage shouldContain message

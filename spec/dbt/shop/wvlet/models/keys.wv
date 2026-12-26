@@ -1,0 +1,19 @@
+type customer_key = {
+  customer_id: int primary key
+}
+
+type order_key = {
+  order_id: int primary key
+}
+
+type payment_key = {
+  payment_id: int primary key
+}
+
+type event_key = {
+  event_id: int primary key
+}
+
+type country_key = {
+  country_code: string primary key
+}

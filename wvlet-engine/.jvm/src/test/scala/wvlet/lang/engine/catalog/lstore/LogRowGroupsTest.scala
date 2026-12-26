@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -100,6 +101,64 @@ class LogRowGroupsTest extends UniTest:
     sys.props(OptimizerOptions.PropertyName) = "warehouse_row_group_rows"
     try groupsOf(Seq(batch(0, n))) shouldBe Seq(n.toLong)
     finally sys.props.remove(OptimizerOptions.PropertyName)
+  }
+
+  test("write small row groups for long lists only") {
+    val schema = Schema(IndexedSeq(Field("v", PType.ListT(PType.Float64))))
+    val random = scala.util.Random(1)
+
+    def groupBytes(length: Int, rows: Int, limit: Int = limit): Seq[Long] =
+      // Mostly NULL, as in a table with few embeddings yet
+      val lists =
+        Array.tabulate[AnyRef](rows)(i =>
+          if i % 5 != 0 then
+            null
+          else
+            Seq.fill(length)(random.nextDouble())
+        )
+      val nulls = lists.map(_ == null)
+      val b     = Batch(Array[Vec](ObjVec(PType.ListT(PType.Float64), lists, nulls)), rows)
+      val out   = java.io.ByteArrayOutputStream()
+      DataFileWriter.writeParquet(out, schema, Iterator(b.slice(0, 1), b), Seq(1, 2), limit)
+      val f = wvlet.uni.cloud.parquet.Parquet.open(out.toByteArray)
+      try
+        f.numRows shouldBe rows + 1L
+        f.rowGroups.map(_.columns.map(_.totalCompressedSize).sum)
+      finally
+        f.close()
+
+    val max    = DataFileWriter.LongListRowGroupBytes
+    val rows   = (max * 5 / 2 / (512 * 8)).toInt * 5
+    val groups = groupBytes(512, rows)
+    groups.size shouldBe 3
+    groups.foreach(b => (b < max * 5 / 4) shouldBe true)
+    groupBytes(64, rows * 2).size shouldBe 1
+    // With warehouse_row_group_rows off
+    groupBytes(512, rows, Int.MaxValue).size shouldBe 1
+  }
+
+  test("end row groups at the same size in every kind of file") {
+    val max = DataFileWriter.MaxRowGroupBytes
+    DataFileWriter.writeOptionsOf(Map("compression" -> "zstd")).rowGroupSize shouldBe max
+    for replaced <- Seq(None, Some(Nil), Some(Seq("a.parquet"))) do
+      IcebergWriter.openReplace(replaced)(_.writeOptions.rowGroupSize) shouldBe max
+  }
+
+  test("know the range of a floating-point column over the files") {
+    val root            = s"target/engine-lstore-row-groups/${System.nanoTime()}"
+    val schema          = Schema(IndexedSeq(Field("x", PType.Float64), Field("y", PType.Float64)))
+    def of(xs: Double*) = DoubleVec(xs.toArray, null)
+    def table: LogTable = w.table("t").asInstanceOf[LogTable]
+    lazy val w          = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+    w.replace("t", schema, Seq(Batch(Array[Vec](of(1.5, -2.5), of(1.0, 2.0)), 2)))
+    w.append("t", schema, Seq(Batch(Array[Vec](of(7.0), of(Double.NaN)), 1)))
+    // Only NULLs in x
+    w.append("t", schema, Seq(Batch(Array[Vec](DoubleVec(Array(0.0), Array(true)), of(3.0)), 1)))
+    w.refresh()
+    table.realRange("x") shouldBe Some((-2.5, 7.0))
+    // A file with a NaN has no statistics
+    table.realRange("y") shouldBe None
+    table.columnRange("x") shouldBe None
   }
 
   test("write rows of any size with any row limit") {

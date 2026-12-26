@@ -34,6 +34,7 @@ import wvlet.uni.cloud.iceberg.IcebergNamespace
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
 import wvlet.uni.cloud.iceberg.IcebergRestConfig
 import wvlet.uni.cloud.iceberg.IcebergTableId
+import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.util.ULID
 
 import java.util.concurrent.ConcurrentHashMap
@@ -151,7 +152,14 @@ private[engine] class IcebergRestTables(
           throw unsupported(full, "its files are not in an object store")
     if loc.scheme != "s3" then
       throw unsupported(full, s"tables on ${loc.scheme}:// are not supported yet")
-    ParquetSource(as, location, s3 = settingsOf(t, full, location))
+    val snapshot = t
+      .metadata
+      .get("current-snapshot-id")
+      .collect {
+        case JSONLong(id) if id >= 0 =>
+          id
+      }
+    HostedTable(as, location, settingsOf(t, full, location), HostedRead(full, location, snapshot))
 
   private def settingsOf(t: IcebergLoadedTable, full: String, location: String): S3Settings =
     val sent   = settings ++ t.storageConfigFor(location)

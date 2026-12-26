@@ -37,6 +37,7 @@ import wvlet.lang.compiler.typer.ArgumentTypeCheck
 import wvlet.lang.compiler.typer.TyperRules
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.ext.NativeFunction
+import wvlet.lang.compiler.parser.KnownMistakes
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.TypeParameter
 import wvlet.lang.model.DataType.UnknownType
@@ -642,7 +643,7 @@ object FunctionInliner extends ContextLogSupport:
   ): Option[Expression] =
     val symbolInfos = context
       .findAllSymbolsByName(id.toTermName)
-      .filter(_ => TyperRules.modelParameterType(id.toTermName).isEmpty)
+      .filter(_ => TyperRules.enclosingParameterType(id.toTermName).isEmpty)
       // A symbol whose lazy completion is in progress cannot be expanded yet
       .filterNot(_.isCompleting)
       .map(_.symbolInfo)
@@ -1133,6 +1134,8 @@ object FunctionInliner extends ContextLogSupport:
               )
           }
 
+        val returnType = lambdaResultType(m.ft.returnType, f)
+
         // Resolve identifiers in the function body with the given function arguments
         val expr = inlineFunctionBody(f.base, m, resolvedArgs, activeFunctions)
 
@@ -1146,15 +1149,39 @@ object FunctionInliner extends ContextLogSupport:
             case None =>
               expr
         result match
-          case t: TypedExpression if t.targetType == m.ft.returnType =>
+          case t: TypedExpression if t.targetType == returnType =>
             t
-          case _ if m.ft.returnType == UnknownType =>
+          case _ if returnType == UnknownType =>
             // No declared type to hide the type of the body
             result
           case _ =>
-            TypedExpression(result, m.ft.returnType, expr.span)
+            val isTemplate = m.body.exists(_.isInstanceOf[InterpolatedString])
+            TypedExpression(result, returnType, expr.span, isTemplate)
     end match
   end inlineFunctionApply
+
+  /** Functions that return an array of what their last argument, a lambda, returns */
+  private val mappingFunctions = Set(
+    "transform",
+    "list_transform",
+    "array_transform",
+    "list_apply",
+    "array_apply",
+    "apply",
+    "zip_with"
+  )
+
+  /**
+    * The type of a call. `xs.transform(x -> x.upper)` is declared to return `array[any]`, but it is
+    * an array of what the lambda returns, once that is known
+    */
+  def lambdaResultType(declared: DataType, f: FunctionApply): DataType =
+    (declared, f.base, f.args.lastOption.map(_.value)) match
+      case (DataType.ArrayType(DataType.AnyType), n: NameExpr, Some(l: LambdaExpr))
+          if mappingFunctions(n.leafName) && l.body.dataType.isResolved =>
+        DataType.ArrayType(l.body.dataType)
+      case _ =>
+        declared
 
   /**
     * The cast that makes an inlined def body return its declared type: `def f(...): int = expr`
@@ -1171,9 +1198,15 @@ object FunctionInliner extends ContextLogSupport:
           isInteger(t.targetType)
         case _ =>
           false
+    // A function that the body calls may be a sql"..." template, whose result can differ from its
+    // declared type: round on a decimal is declared to return a double, and returns a decimal
+    def callsTemplate: Boolean =
+      !t.isTemplate &&
+        (t.targetType == DataType.DoubleType || t.targetType == DataType.FloatType) &&
+        (t.child :: t.child.collectSubExpressions).exists(_.isInstanceOf[InterpolatedString])
     Option.when(
-      bodyType != t.targetType && !literalFits && isCastableScalar(bodyType) &&
-        isCastableScalar(t.targetType)
+      !literalFits && isCastableScalar(bodyType) && isCastableScalar(t.targetType) &&
+        (bodyType != t.targetType || callsTemplate)
     )(Cast(t.child, t.targetType, span = t.span))
 
   private def isInteger(dt: DataType): Boolean =
@@ -1354,7 +1387,11 @@ object FunctionInliner extends ContextLogSupport:
           if partialQueryName.name.equalsIgnoreCase("union") then
             ". Wvlet has no union operator: use concat { ... } (UNION ALL), and add dedup for UNION"
           else
-            aliasHint(p)
+            val similar = KnownMistakes
+              .wvletWordFor(partialQueryName.name, startsStatement = false)
+              .map(w => s". Did you mean '${w}'?")
+              .getOrElse("")
+            s"${aliasHint(p)}${similar}"
         throw StatusCode
           .PARTIAL_QUERY_NOT_FOUND
           .newException(

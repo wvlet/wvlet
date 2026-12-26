@@ -15,7 +15,7 @@ package wvlet.lang.engine.catalog.lstore
 
 import scala.scalajs.js
 
-private[lstore] trait RealPathCompatImpl extends RealPathCompat:
+private[catalog] trait RealPathCompatImpl extends RealPathCompat:
   // A browser has no files with links
   override def realPath(path: String): Option[String] =
     if js.typeOf(js.Dynamic.global.process) == "undefined" then

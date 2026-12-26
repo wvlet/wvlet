@@ -69,7 +69,10 @@ abstract class WarehouseCases(property: String) extends UniTest:
     val profile  = profileOf(warehouse, props)
     val workEnv  = WorkEnv(".", logLevel = LogLevel.WARN)
     val provider = SqlConnectorProvider(profile)
-    try body { query =>
+    // The executor holds the session
+    val executor = PlanExecutor(provider, profile, workEnv)
+    try
+      body { query =>
         val compiler = Compiler(
           CompilerOptions(sourceFolders = List("."), workEnv = workEnv, dbType = DBType.Wvlet)
         )
@@ -81,13 +84,41 @@ abstract class WarehouseCases(property: String) extends UniTest:
           .withCompilationUnit(unit)
           .withDebugRun(true)
           .newContext(Symbol.NoSymbol)
-        val executor = PlanExecutor(provider, profile, workEnv)
-        val result   = executor.execute(ExecutionPlanner.plan(unit, ctx), ctx)
+        val result = executor.execute(ExecutionPlanner.plan(unit, ctx), ctx)
         result.getError.foreach(e => throw e)
       }
-    finally provider.close()
+    finally
+      executor.close()
+      provider.close()
 
   end inSession
+
+  test(
+    "read each value under its own column after a save that reorders, inserts, or retypes columns"
+  ) {
+    def check(second: String, expected: String): Unit =
+      val w               = newWarehouse()
+      val read            = "select id, amount::string as amount, note"
+      def rows(r: String) = s"from t\n${read}\norder by id\ntest _.rows should be ${r}"
+      val row             = "from [[1, 10, 'x']] as t(id, amount, note)"
+      run(w, s"${row}\nsave to t")
+      run(w, s"${row}\n${second}\nsave to t\n\n${rows(s"[${expected}]")}")
+      run(w, rows(s"[${expected}]"))
+      run(w, s"from t\nwhere note = 'x'\nselect id\ntest _.rows should be [[1]]")
+      // Files written by later statements beside the first one
+      run(w, s"from t\nselect 2 as id, amount, note\nappend to t(id, amount, note)")
+      run(
+        w,
+        "from [[2, 'y']] as s(id, note)\nappend to t on id\n  when matched then update note = new.note"
+      )
+      run(w, rows(s"[${expected}, [2, '10', 'y']]"))
+      run(w, "from t\nwhere id = 1\ndelete")
+      run(w, rows("[[2, '10', 'y']]"))
+
+    check("select note, id, amount", "[1, '10', 'x']")
+    check("select id, true as added, amount, note", "[1, '10', 'x']")
+    check("select id, amount.to_string as amount, note", "[1, '10', 'x']")
+  }
 
   test("never lose a value appended to a column saved with only nulls") {
     val w = newWarehouse()

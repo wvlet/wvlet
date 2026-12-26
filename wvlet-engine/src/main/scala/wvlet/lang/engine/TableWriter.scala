@@ -15,21 +15,27 @@ package wvlet.lang.engine
 
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.engine.catalog.CsvSource
 import wvlet.lang.engine.catalog.DataFileFormat
 import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.catalog.IcebergRead
 import wvlet.lang.engine.catalog.IcebergWriter
+import wvlet.lang.engine.catalog.InsertedKeys
 import wvlet.lang.engine.catalog.JsonSource
 import wvlet.lang.engine.catalog.ManagedTable
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
+import wvlet.lang.engine.catalog.TableRead
+import wvlet.lang.engine.catalog.hosted.HostedTable
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.ViewSource
 import wvlet.lang.engine.catalog.Warehouse
+import wvlet.lang.engine.catalog.WarehousePart
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.distributed.FolderTarget
@@ -45,6 +51,7 @@ import wvlet.lang.engine.incremental.KeyedDeletes
 import wvlet.lang.engine.incremental.RowDeletes
 import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.Planner
 import wvlet.lang.engine.plan.ScanFilters
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.uni.cloud.parquet.ParquetFilter
@@ -100,6 +107,62 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       batchesOf(table)
     else
       Nil
+
+  private def hasUniqueKeys(name: String): Boolean = specOf(name).exists(_.uniqueKeys.nonEmpty)
+
+  // Whether rows that differ in the columns `on` may have the same declared key, so that the files
+  // that can't hold given values of `on` have to be checked too
+  private def hasOtherKeys(name: String, on: Seq[String]): Boolean = specOf(name).exists(
+    _.uniqueKeys.exists(key => on.exists(c => indexOfColumn(key, c) < 0))
+  )
+
+  // For each declared unique key that `added` has values of, a filter that every row with one of
+  // them passes. No row collides with a NULL. The bounds are in the order of a catalog's
+  // statistics, which isn't Parquet's for strings, so no scan may take these filters
+  private def declaredKeyFilters(
+      name: String,
+      schema: Schema,
+      added: Seq[Batch]
+  ): Seq[Option[ParquetFilter]] = specOf(name)
+    .filter(_.columns.size == schema.size)
+    .toSeq
+    .flatMap(_.uniqueKeys)
+    .flatMap { key =>
+      val idx                                = key.map(indexOfColumn(schema.names, _))
+      def values(column: Int): Iterator[Any] = added
+        .iterator
+        .flatMap { b =>
+          val vec = b.column(column)
+          Iterator.range(0, b.size).filterNot(r => idx.exists(b.column(_).isNull(r))).map(vec.get)
+        }
+      Option.when(values(idx.head).hasNext)(
+        if catalogPruning then
+          idx.flatMap(c => boundsOf(schema(c), values(c))).reduceOption(_ && _)
+        else
+          None
+      )
+    }
+
+  private def boundsOf(f: Field, values: Iterator[Any]): Option[ParquetFilter] =
+    def between[A](vs: Iterator[A])(using o: Ordering[A]): Option[ParquetFilter] = vs
+      .map(v => (v, v))
+      .reduceOption((a, b) => (o.min(a._1, b._1), o.max(a._2, b._2)))
+      .map((lo, hi) =>
+        ParquetFilter.Compare(f.name, ParquetFilter.Op.GtEq, lo) &&
+          ParquetFilter.Compare(f.name, ParquetFilter.Op.LtEq, hi)
+      )
+    f.ptype match
+      case PType.Int32 | PType.Int64 | PType.Date | PType.Timestamp | PType.TimestampTz =>
+        between(values.map(ValueOps.toLong))
+      case PType.Str =>
+        between(values.map(_.toString))
+      case PType.Float64 =>
+        // NaN has no place in the order: its bound doesn't translate, so every file may match
+        between(values.map(ValueOps.toDouble))(using Ordering.Double.IeeeOrdering)
+      case _: PType.Decimal =>
+        between(values.map(v => java.math.BigDecimal(v.toString)))
+      case _ =>
+        None
 
   /** Forgets the cached declared shape of a table that another writer may have changed */
   def forgetSpec(name: String): Unit = specs.synchronized(specs.remove(name.toLowerCase))
@@ -172,7 +235,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         // A warehouse table is deleted; dropping a table registered from files unregisters it, and
         // the files are left as they are
         t match
-          case _: WarehouseTable =>
+          case w: WarehouseTable =>
+            writable(w, "drop")
             wh(name).drop(name)
           case _ =>
         catalog.drop(name)
@@ -213,8 +277,17 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       }
       reopenFolders()
     else
-      val result = engine.execute(query)
-      DataFileWriter.write(path, unqualified(result.schema), written(result.batches), options)
+      // The query may read the table by a name that was registered before others changed it
+      if IcebergWriter.isTable(path) then
+        reopenFolders()
+      val (result, reads) = executeWithReads(query, engine)
+      DataFileWriter.write(
+        path,
+        unqualified(result.schema),
+        written(result.batches),
+        options,
+        reads
+      )
       if IcebergWriter.isTable(path) then
         reopenFolders()
       else
@@ -301,15 +374,21 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
 
   // Every local table folder of the catalog, as a source that has read nothing yet. Paths aren't
   // compared: relative paths, symlinks, and letter case can name one folder in several ways
-  private def reopenFolders(): Seq[TableSource] = catalog
-    .tableNames
-    .flatMap(catalog.find)
-    .collect {
-      case m: ManagedTable =>
+  private def reopenFolders(): Seq[TableSource] =
+    catalog
+      .tableNames
+      .flatMap(catalog.find)
+      .collect { case m: ManagedTable =>
         reopen(m)
+      } ++ folderSources.map(p => register(p.reopened))
+
+  // The local folders registered as tables outside the warehouses
+  private def folderSources: Seq[ParquetSource] = catalog
+    .registeredTables
+    .collect {
       case p: ParquetSource
           if !p.isInstanceOf[WarehouseTable] && !p.isRemote && !p.isSingleFile && p.files.isEmpty =>
-        register(p.reopened)
+        p
     }
 
   // The table as it is now: a write by path may have replaced its columns and constraints
@@ -361,8 +440,10 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         .batches
         .map(b => castBatch(b, result.schema, schema, sourceOf, nulls(schema)))
       val spec = declaredSpec(table)
+      // Before the scan, as it is the version whose rows are checked
+      val checked = Option.when(spec.exists(_.uniqueKeys.nonEmpty))(table.read).flatten.toSeq
       checkConstraints(path, schema, existingForKeys(spec, table) ++ added, added, spec)
-      IcebergWriter.append(path, schema, written(added))
+      IcebergWriter.append(path, schema, written(added), checked)
     else if !SourceIO.existsFile(path) then
       DataFileWriter.write(path, unqualified(result.schema), written(result.batches))
     else
@@ -408,12 +489,63 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     catalog.find(name) match
       case Some(existing) if ifNotExists =>
         existing
+      case None if ifNotExists =>
+        try
+          replaceWith(name, query, writeEngine, mustBeNew = true)
+        catch
+          // Another command made the table while the query ran
+          case e: WvletLangException
+              if e.statusCode == StatusCode.COMMIT_CONFLICT &&
+                warehouseOf(name).exists(_.exists(name)) =>
+            forgetSpec(name)
+            register(wh(name).table(name))
       case _ =>
-        replaceWith(name, query, writeEngine)
+        replaceWith(name, query, writeEngine, mustBeNew = false)
 
-  private def replaceWith(name: String, query: Relation, on: WvletEngine)(using
+  // Registers warehouse table `name` as it is now, before a write reads its columns and constraints
+  private def openTarget(name: String): Unit =
+    for
+      case _: WarehouseTable <- catalog.find(name)
+      table <- warehouseOf(name).flatMap(_.writeTo(name))
+    do
+      forgetSpec(name)
+      register(table)
+      table match
+        case m: ManagedTable =>
+          // The write's query may read the folder by another name
+          val folders = folderSources.filter(p => IcebergRead.isSameFolder(p.path, m.path))
+          folders.foreach(p => register(p.reopened))
+        case _ =>
+
+  // The versions of warehouse and Iceberg tables that queries on `on` read, recorded as they are planned
+  private class Reads(on: WvletEngine):
+    private var seen = Vector.empty[TableRead]
+
+    val engine: WvletEngine = on.withTableListener {
+      case t: WarehouseTable =>
+        synchronized(seen ++= t.read)
+      case t: HostedTable =>
+        synchronized(seen :+= t.read)
+      // A folder read by its path, or one that the profile names
+      case p: ParquetSource if !p.isRemote && !p.isSingleFile && p.files.isEmpty =>
+        synchronized(seen ++= IcebergRead.ofFolder(p.path))
+      case _ =>
+    }
+
+    def versions: Seq[TableRead] = synchronized(seen.distinct)
+
+  /** The result of `query` on `on`, and the table versions that it read */
+  def executeWithReads(query: Relation, on: WvletEngine)(using
+      Context
+  ): (EngineResult, Seq[TableRead]) =
+    val reads  = Reads(on)
+    val result = reads.engine.execute(query)
+    (result, reads.versions)
+
+  private def replaceWith(name: String, query: Relation, on: WvletEngine, mustBeNew: Boolean)(using
       Context
   ): TableSource =
+    openTarget(name)
     val existing = catalog.find(name)
     existing.foreach(checkNotView(_, "save to"))
     // Only the warehouse's own tables are replaced there; a table registered from files stays
@@ -428,20 +560,23 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     workersWriteTo(name, append = false, on) match
       case Some(w) =>
         val table =
-          writeTable(w, name, query, append = false, props, on)(from =>
+          writeTable(w, name, query, append = false, props, on, mustBeNew)(from =>
             (unqualified(from), from.fields.indices)
           )
         setSpec(name, None)
         register(table)
       case None =>
-        val result = engine.execute(query)
+        val (result, reads) = executeWithReads(query, engine)
+        val schema          = unqualified(result.schema)
+        val table           =
+          if !persistent(name) then
+            MemTable(name, schema, result.batches)
+          else if mustBeNew then
+            wh(name).createWith(name, schema, written(result.batches), props)
+          else
+            wh(name).replace(name, schema, written(result.batches), props, reads)
         setSpec(name, None)
-        if persistent(name) then
-          register(
-            wh(name).replace(name, unqualified(result.schema), written(result.batches), props)
-          )
-        else
-          register(MemTable(name, unqualified(result.schema), result.batches))
+        register(table)
 
   end replaceWith
 
@@ -479,11 +614,13 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       query: Relation,
       append: Boolean,
       properties: Map[String, String],
-      on: WvletEngine
+      on: WvletEngine,
+      mustBeNew: Boolean = false
   )(columnsOf: Schema => (Schema, IndexedSeq[Int]))(using Context): WarehouseTable =
     val writeId = ULID.newULIDString
-    val target  = w.writeTarget(name, writeId, append, properties)
-    writeFiles(name, target, writeId, query, on) { from =>
+    val reads   = Reads(on)
+    val target  = w.writeTarget(name, writeId, append, properties, mustBeNew, () => reads.versions)
+    writeFiles(name, target, writeId, query, reads.engine) { from =>
       val (schema, sources) = columnsOf(from)
       target.sink(schema, sources)
     }
@@ -491,8 +628,9 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
 
   /**
     * Write the rows of `query`, run on `on`, in one commit to the table `name` of a catalog that
-    * commits its tables itself. `targetOf` gives the target of a write id. With `table`, the
-    * columns of the table, the rows are arranged and cast as for `append to`
+    * commits its tables itself. `targetOf` gives the target of a write id, and takes what gives,
+    * once the query ran, the table versions it read. With `table`, the columns of the table, the
+    * rows are arranged and cast as for `append to`
     */
   def writeToTarget(
       name: String,
@@ -500,10 +638,11 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       table: Option[Schema],
       columns: Seq[String],
       on: WvletEngine
-  )(targetOf: String => SinkTarget)(using Context): Unit =
+  )(targetOf: (String, () => Seq[TableRead]) => SinkTarget)(using Context): Unit =
     val writeId = ULID.newULIDString
-    val target  = targetOf(writeId)
-    writeFiles(name, target, writeId, query, on) { from =>
+    val reads   = Reads(on)
+    val target  = targetOf(writeId, () => reads.versions)
+    writeFiles(name, target, writeId, query, reads.engine) { from =>
       table.map(unqualified) match
         case None =>
           target.sink(unqualified(from), from.fields.indices)
@@ -529,6 +668,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       keys: Seq[String] = Nil,
       writeEngine: WvletEngine = engine
   )(using Context): TableSource =
+    openTarget(name)
     val warehouse =
       if keys.isEmpty then
         workersWriteTo(name, append = true, writeEngine)
@@ -537,8 +677,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     (warehouse, catalog.find(name)) match
       case (Some(w), None) =>
         register(
-          writeTable(w, name, query, append = false, Map.empty, writeEngine)(from =>
-            (unqualified(from), from.fields.indices)
+          writeTable(w, name, query, append = false, Map.empty, writeEngine, mustBeNew = true)(
+            from => (unqualified(from), from.fields.indices)
           )
         )
       case (Some(w), Some(target)) =>
@@ -550,7 +690,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           }
         )
       case _ =>
-        appendResult(name, engine.execute(query), columns, keys)
+        val (result, reads) = executeWithReads(query, engine)
+        appendResult(name, result, columns, keys, reads)
 
   end appendTo
 
@@ -558,17 +699,18 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       name: String,
       result: EngineResult,
       columns: Seq[String],
-      keys: Seq[String]
+      keys: Seq[String],
+      reads: Seq[TableRead]
   ): TableSource =
     catalog.find(name) match
       case None if persistent(name) =>
-        register(wh(name).replace(name, unqualified(result.schema), written(result.batches)))
+        register(wh(name).createWith(name, unqualified(result.schema), written(result.batches)))
       case None =>
         register(MemTable(name, unqualified(result.schema), result.batches))
       case Some(target) =>
         writable(target, "append to") match
           case m: WarehouseTable =>
-            appendToWarehouse(name, m, result, columns, keys)
+            appendToWarehouse(name, m, result, columns, keys, reads)
           case table =>
             appendToMemory(name, table, result, columns, keys)
 
@@ -630,6 +772,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     * has none). `input` is the delete's input relation: filters over a single table scan
     */
   def delete(name: String, input: Relation)(using Context): TableSource =
+    openTarget(name)
     val table         = writable(catalog.get(name), "delete")
     val (scan, conds) = deleteInput(input)
     table match
@@ -729,6 +872,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       deletes: Seq[(ZSet.Row, Long)],
       keys: Seq[String] = Nil
   ): TableSource =
+    openTarget(name)
     val table =
       writable(catalog.get(name), "apply changes to") match
         case m: WarehouseTable =>
@@ -758,7 +902,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     else
       if deletes.nonEmpty then
         val pending        = RowDeletes(deletes.map((r, n) => cast(r) -> n))
-        val (parts, close) = wh(name).parts(name, schema)
+        val listed         = wh(name).readNow(name).toSeq
+        val (parts, close) = wh(name).parts(name, schema, reads = listed)
         try
           val touched =
             parts
@@ -783,11 +928,13 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
                 name,
                 schema,
                 touched.map(_._1),
-                Seq(ZSet.batchOf(schema, touched.flatMap(_._2)))
+                Seq(ZSet.batchOf(schema, touched.flatMap(_._2))),
+                reads = listed
               )
             )
         finally
           close()
+        end try
       end if
       val added = inserts
         .filter(_.size > 0)
@@ -842,18 +989,29 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     if deletes.isEmpty && added.isEmpty then
       catalog.get(name)
     else
-      val (parts, close) = wh(name).parts(name, schema, keyFilter)
+      val listed         = wh(name).readNow(name).toSeq
+      val (parts, close) = wh(name).parts(name, schema, keyFilter, listed)
       try
         val touched = parts.flatMap { part =>
           val rows = ZSet.rowsOf(batchesOf(part)).toIndexedSeq
           apply.deleteFrom(rows).map(kept => part.filePath -> kept.map(rows))
         }
         apply.failure.foreach(failed)
+        val newKeys = InsertedKeys(keyIdx.map(schema(_).name), apply.newKeys)
         if touched.isEmpty then
           if added.isEmpty then
             catalog.get(name)
           else
-            register(wh(name).insertUnmatched(name, schema, written(added), keyFilter))
+            register(
+              wh(name).insertUnmatched(
+                name,
+                schema,
+                written(added),
+                keyFilter,
+                listed,
+                Some(newKeys)
+              )
+            )
         else
           register(
             wh(name).replaceFiles(
@@ -861,7 +1019,9 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
               schema,
               touched.map(_._1),
               ZSet.batchOf(schema, touched.flatMap(_._2)) +: written(added),
-              keyFilter
+              keyFilter,
+              listed,
+              Some(newKeys)
             )
           )
       finally
@@ -878,6 +1038,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     * column with a default or NOT NULL, a narrowing type change) rewrite the table in one snapshot
     */
   def alterTable(name: String, ops: Seq[AlterOp]): TableSource =
+    openTarget(name)
     val table = writable(catalog.get(name), "alter")
     ops.collectFirst { case AlterOp.RenameTable(to) =>
       to
@@ -1006,6 +1167,12 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
               uniqueKeys
             )
           )
+        val reads =
+          table match
+            case m: WarehouseTable =>
+              m.read.toSeq
+            case _ =>
+              Nil
         // The rows in the new shape, computed only when they are rewritten
         def rows(): Seq[Batch] = batchesOf(table).map { b =>
           val cols = columns.map { c =>
@@ -1039,7 +1206,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
               if rewrite then
                 val batches = rows()
                 checkConstraints(name, schema, batches, notNullOf = batches)
-                register(wh(name).rewrite(name, schema, batches, specProperties(spec)))
+                register(wh(name).rewrite(name, schema, batches, specProperties(spec), reads))
               else
                 if columns.exists(c =>
                     c.notNull &&
@@ -1057,7 +1224,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
                       TableAlteration.SetProperty(SpecProperty, spec.map(specToJson).getOrElse("")),
                     () => rows(),
                     rewriteFiles =
-                      !engine.optimizer.isEnabled(Optimization.LogMetadataSchemaChanges)
+                      !engine.optimizer.isEnabled(Optimization.LogMetadataSchemaChanges),
+                    reads = reads
                   )
                 )
             case _ =>
@@ -1116,19 +1284,43 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       scan: Relation,
       cond: Expression
   )(using Context): TableSource =
-    val schema         = unqualified(table.schema)
-    val filter         = statisticsFilter(table.name, Filter(scan, cond, NoSpan))
-    val (parts, close) = wh(name).parts(name, schema, filter)
+    val schema = unqualified(table.schema)
+    val filter = statisticsFilter(table.name, Filter(scan, cond, NoSpan))
+    // A subquery reads the registered version of this table, so its files must be of that one
+    val subquery       = Planner.hasSubquery(cond)
+    val reads          = table.read.filter(_ => subquery).toSeq
+    val listed         = reads ++ wh(name).readNow(name)
+    val (parts, close) = wh(name).parts(name, schema, filter, listed)
+    // The rows of one file go by a name of their own, so that a subquery still reads all of them
+    val rows =
+      if subquery then
+        val leaf =
+          scan match
+            case t: TableScan =>
+              t.name.name
+            case t: TableRef =>
+              t.name.leafName
+            case _ =>
+              name.split("\\.").last
+        val part = TableRef(UnquotedIdentifier(PartName, NoSpan), NoSpan)
+        AliasedRelation(part, UnquotedIdentifier(leaf, NoSpan), None, NoSpan)
+      else
+        scan
+    def catalogOf(part: TableSource) =
+      if subquery then
+        catalog.overlay(PartName, part)
+      else
+        catalog.overlay(part)
     try
       val touched = parts.flatMap { part =>
-        val onPart = engine.withCatalog(catalog.overlay(part))
+        val onPart = engine.withCatalog(catalogOf(part))
         // A probe for one matching row: the condition goes down to the file scan, so statistics
         // skip files and row groups without a match, and only touched files are read in full
-        val probe = Limit(Filter(scan, cond, NoSpan), LongLiteral(1, "1", NoSpan), NoSpan)
+        val probe = Limit(Filter(rows, cond, NoSpan), LongLiteral(1, "1", NoSpan), NoSpan)
         if onPart.execute(probe).numRows == 0 then
           None
         else
-          Some(part.filePath -> onPart.execute(Filter(scan, keepRows(cond), NoSpan)).batches)
+          Some(part.filePath -> onPart.execute(Filter(rows, keepRows(cond), NoSpan)).batches)
       }
       if touched.isEmpty then
         wh(name).changedNothing(name, filter)
@@ -1142,7 +1334,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
             touched
               .flatMap(_._2)
               .map(b => castBatch(b, schema, schema, identityOf(schema), nulls(schema))),
-            filter
+            filter,
+            listed
           )
         )
     finally
@@ -1193,7 +1386,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       table: WarehouseTable,
       result: EngineResult,
       columns: Seq[String],
-      keys: Seq[String]
+      keys: Seq[String],
+      reads: Seq[TableRead]
   ): TableSource =
     val schema   = unqualified(table.schema)
     val defaults = defaultsOf(name, schema)
@@ -1205,9 +1399,15 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         appendColumns(name, schema, result.schema, columns)
       )
       val added = result.batches.map(b => castBatch(b, result.schema, schema, sourceOf, defaults))
+      // Before the scan, as it is the version whose rows are checked
+      val checked  = Option.when(hasUniqueKeys(name))(table.read).flatten.toSeq
       val existing = existingForKeys(specOf(name), table)
       checkConstraints(name, schema, existing ++ added, notNullOf = added)
-      register(wh(name).append(name, schema, written(added)))
+      declaredKeyFilters(name, schema, added) match
+        case Nil =>
+          register(wh(name).append(name, schema, written(added)))
+        case filters =>
+          register(wh(name).appendUnique(name, schema, written(added), filters, checked))
     else
       val m        = mergeInput(name, schema, result, columns, keys, defaults)
       val keyNames = m.keyIdx.map(schema(_).name)
@@ -1220,8 +1420,9 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           ScanFilters.valuesFilter(f.name, f.ptype, keySet.iterator.map(_(k)).toSeq)
         }
         .reduceOption(_ && _)
-      val catalogFilter  = keyFilter.filter(_ => catalogPruning)
-      val (parts, close) = wh(name).parts(name, schema, catalogFilter)
+      val catalogFilter  = keyFilter.filter(_ => catalogPruning && !hasOtherKeys(name, keys))
+      val listed         = reads ++ wh(name).readNow(name)
+      val (parts, close) = wh(name).parts(name, schema, catalogFilter, listed)
       try
         val matched = mutable.HashSet.empty[Seq[Any]]
         // Files with a matching key are read in full and rewritten with the updates
@@ -1246,6 +1447,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         val written  =
           touched.map(t => toBatch(schema, t._2.toIndexedSeq)) ++
             Option.when(inserted.nonEmpty)(toBatch(schema, inserted))
+        val newKeys   = InsertedKeys(keyNames, inserted.flatMap(m.keyOf).toSet)
         val untouched =
           if specOf(name).exists(_.uniqueKeys.nonEmpty) then
             val replaced = touched.map(_._1).toSet
@@ -1256,9 +1458,21 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         if touched.isEmpty && inserted.isEmpty then
           table
         else if touched.isEmpty then
-          register(wh(name).insertUnmatched(name, schema, written, catalogFilter))
+          register(
+            wh(name).insertUnmatched(name, schema, written, catalogFilter, listed, Some(newKeys))
+          )
         else
-          register(wh(name).replaceFiles(name, schema, touched.map(_._1), written, catalogFilter))
+          register(
+            wh(name).replaceFiles(
+              name,
+              schema,
+              touched.map(_._1),
+              written,
+              catalogFilter,
+              listed,
+              Some(newKeys)
+            )
+          )
       finally
         close()
       end try
@@ -1281,6 +1495,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       keys: Seq[String],
       clauses: Seq[MergeClause]
   )(using Context): TableSource =
+    openTarget(name)
     val table = writable(
       catalog
         .find(name)
@@ -1291,10 +1506,10 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         ),
       "append to"
     )
-    val schema   = unqualified(table.schema)
-    val result   = engine.execute(query)
-    val defaults = defaultsOf(name, schema)
-    val keyIdx   = keys.map { k =>
+    val schema          = unqualified(table.schema)
+    val (result, reads) = executeWithReads(query, engine)
+    val defaults        = defaultsOf(name, schema)
+    val keyIdx          = keys.map { k =>
       val i = indexOfColumn(schema.names, k)
       if i < 0 || indexOfColumn(result.schema.names, k) < 0 then
         throw StatusCode.SYNTAX_ERROR.newException(s"Key column(s) ${k} not found in table ${name}")
@@ -1329,8 +1544,17 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
                 ScanFilters.valuesFilter(f.name, f.ptype, keySet.iterator.map(_(k)).toSeq)
               }
               .reduceOption(_ && _)
-        val catalogFilter  = keyFilter.filter(_ => catalogPruning)
-        val (parts, close) = wh(name).parts(name, schema, catalogFilter)
+        val movesKeys = clauses.exists(c =>
+          c.kind != MergeKind.Unmatched &&
+            c.action.assignments.exists(a => indexOfColumn(keyNames, a.target.leafName) >= 0)
+        )
+        val catalogFilter = keyFilter.filter(_ =>
+          catalogPruning && !hasOtherKeys(name, keys) && !(movesKeys && hasUniqueKeys(name))
+        )
+        // A clause's subquery may read this table too
+        val clauseReads    = m.read.filter(_ => clauses.exists(Planner.hasSubquery))
+        val listed         = reads ++ clauseReads ++ wh(name).readNow(name)
+        val (parts, close) = wh(name).parts(name, schema, catalogFilter, listed)
         try
           val candidates = parts.filter { part =>
             allRows ||
@@ -1357,23 +1581,52 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
             keys,
             clauses
           )
+          def keyOf(r: Array[Any]): IndexedSeq[Any] = keyIdx.map(r(_)).toIndexedSeq
+          val newKeys                               =
+            Option.when(inserted.nonEmpty) {
+              val insertsByName = clauses.forall(c =>
+                c.kind != MergeKind.Unmatched || c.action.assignments.isEmpty
+              )
+              val values =
+                if insertsByName then
+                  inserted.iterator.map(keyOf).filterNot(_.contains(null)).toSet
+                else
+                  // A row may get another key than the incoming one that the table didn't have
+                  keySet -- groups.iterator.flatten.map(keyOf).filter(keySet.contains)
+              InsertedKeys(keyNames, values.toSet)
+            }
           val touched = changed.keys.toSeq.sorted
           val written =
             touched.map(g => toBatch(schema, changed(g))) ++
               Option.when(inserted.nonEmpty)(toBatch(schema, inserted))
-          val untouched =
-            if specOf(name).exists(_.uniqueKeys.nonEmpty) then
-              val replaced = touched.map(candidates(_).filePath).toSet
-              parts.filterNot(p => replaced.contains(p.filePath)).flatMap(batchesOf)
-            else
-              Nil
-          checkConstraints(name, schema, untouched ++ written, notNullOf = written)
+          def check(all: Seq[WarehousePart]): Unit =
+            val untouched =
+              if hasUniqueKeys(name) then
+                val replaced = touched.map(candidates(_).filePath).toSet
+                all.filterNot(p => replaced.contains(p.filePath)).flatMap(batchesOf)
+              else
+                Nil
+            checkConstraints(name, schema, untouched ++ written, notNullOf = written)
+          // An insert may give a row another key than the incoming one, which `parts` may not hold
+          val commitFilter = catalogFilter.filterNot(_ =>
+            hasUniqueKeys(name) &&
+              inserted.exists { r =>
+                val key = keyIdx.map(r(_)).toIndexedSeq
+                !key.contains(null) && !keySet.contains(key)
+              }
+          )
+          if commitFilter == catalogFilter then
+            check(parts)
+          else
+            val (all, closeAll) = wh(name).parts(name, schema, None, listed)
+            try check(all)
+            finally closeAll()
           if touched.isEmpty && inserted.isEmpty then
             if allRows || keySet.nonEmpty then
               wh(name).changedNothing(name, catalogFilter)
             table
           else if touched.isEmpty then
-            register(wh(name).insertUnmatched(name, schema, written, catalogFilter))
+            register(wh(name).insertUnmatched(name, schema, written, commitFilter, listed, newKeys))
           else
             register(
               wh(name).replaceFiles(
@@ -1381,7 +1634,9 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
                 schema,
                 touched.map(candidates(_).filePath),
                 written,
-                catalogFilter
+                commitFilter,
+                listed,
+                newKeys
               )
             )
         finally
@@ -1431,8 +1686,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         .toIndexedSeq
     val oldSchema = Schema(schema.fields :+ Field(pos, PType.Int64))
     val overlay   = catalog
-      .overlay(MemTable(oldName, oldSchema, Seq(toBatch(oldSchema, oldRows))))
-      .overlay(MemTable(newName, unqualified(result.schema), result.batches))
+      .overlay(oldName, MemTable(oldName, oldSchema, Seq(toBatch(oldSchema, oldRows))))
+      .overlay(newName, MemTable(newName, unqualified(result.schema), result.batches))
     val plan = wvlet
       .lang
       .compiler
@@ -1580,8 +1835,15 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     source match
       case m: MemTable =>
         m
-      case m: WarehouseTable =>
+      case m: WarehouseTable if persistent(m.name) =>
         m
+      case m: WarehouseTable =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"Cannot ${op} table ${m.name}: it is stored in ${m
+                .path}, which this session only reads"
+          )
       case other =>
         throw StatusCode
           .NOT_IMPLEMENTED
@@ -1879,6 +2141,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
 end TableWriter
 
 object TableWriter:
+  // The rows of one data file, in the queries of a delete whose condition has a subquery
+  private val PartName = "__wv_delete_part"
 
   /**
     * `v` in the type of a table's column. A column saved with only nulls has type null, whose

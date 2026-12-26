@@ -230,7 +230,8 @@ test _.rows should be [[1], [3]]
 
 - A `where` before it chooses the rows to search; one after it only drops rows from the result.
 - `metric = 'cosine'` is the default; also `'euclidean'` and `'inner_product'`, whose distance is the negated inner product.
-- The query vector and `k` are constants, `val`s, or model arguments. The column is an array of numbers with the query's dimensions; NULL vectors are never returned. Rename an input column named `distance`.
+- The query vector and `k` are constants, `val`s, or model arguments. For rows like row 42, the query vector can be a query that returns one vector: `apply nearest(embedding, (from docs where id = 42 select embedding), 10)`. No row, several rows, or NULL is an error.
+- The column is an array of numbers with the query's dimensions; NULL vectors are never returned. Rename an input column named `distance`.
 - Wvlet doesn't compute embeddings: the user supplies the vectors.
 - Runs on the wvlet engine only. On DuckDB and Trino, use `add embedding.cosine_distance([...]) as distance`, `order by distance`, and `limit k`.
 
@@ -250,7 +251,7 @@ model by_words(words: string, t: int) = {
   select id, row_number() over (order by score desc, id) as rank
 }
 
-model by_meaning(query: array, t: int) = {
+model by_meaning(query: array[double], t: int) = {
   from chunks
   where tenant = t
   apply nearest(embedding, query, 50)
@@ -373,7 +374,7 @@ order by customer_id
 test _.rows should be [['c1', 30], ['c2', 5]]
 ```
 
-Frames: `rows [,0]` (unbounded preceding to current, the default), `rows [-1,1]`, `rows [0,]`.
+Frames: `rows [,0]` (unbounded preceding to current), `rows [-1,1]`, `rows [0,]`. Without `rows`, `order by` gives a running value that includes all rows with the same `order by` value.
 
 ## Expressions
 
@@ -402,7 +403,7 @@ Frames: `rows [,0]` (unbounded preceding to current, the default), `rows [-1,1]`
 | `_` | The input relation, e.g. `_.count`, `_.size` in tests |
 | `sql"..."` | Raw SQL expression; `${...}` interpolates |
 | `s"""..."""`, `sql"""..."""` | The same over several lines; `\${` is a literal `${` |
-| `stage x = sh"cmd ${p}"` | A shell command as a flow stage (also `for each _.k sh"..."`); `${...}` is one word of data. Runs as a task on a machine of a `wvlet server --machines`; other places refuse it. One row per command (`item_key`, `state`, `exit_code`, `output`, ...), where `output` is what it wrote to the file `$WVLET_OUTPUT`; `retries` repeats only failed ones |
+| `stage x = sh"cmd ${p}"` | Experimental: a shell command as a flow stage (also `for each _.k sh"..."`); `${...}` is one word of data. Runs as a task on a machine of a `wvlet server --machines`; other places refuse it. One row per command (`item_key`, `state`, `exit_code`, `output`, ...), where `output` is what it wrote to the file `$WVLET_OUTPUT`; `retries` repeats only failed ones |
 
 ```wvlet run
 val t(score) = [[95], [85], [70], [null]]
@@ -487,8 +488,8 @@ call rewrite_files('events', sort_by: 'time')  -- merge small data files (under 
 call add_files('events', files: '/data/in/*.mpc1')  -- read MPC1 files in place, matched by column name (file, folder, or glob; local or s3://); never deleted. ignore_extra_columns: true, add_again: true. call remove_files('events', files: '...') takes them out; rewrite_files copies them to Parquet
 call create_text_index('articles', columns: 'title, body')  -- keep a text index (tokenizer: 'words+porter' to choose one); writes keep it up to date. search directly on the table (no where before it) uses it, with the same rows and scores
 call build_text_index('articles')          -- build it for files that lack it (rebuild: true for all); call drop_text_index('articles') removes it
-call create_vector_index('docs', column: 'embedding')  -- keep a vector index (metric: 'euclidean' or 'inner_product' instead of cosine). nearest by that metric uses it, also with where before it, and becomes approximate
-call build_vector_index('docs')            -- as for text; call drop_vector_index('docs') removes it
+call create_vector_index('docs', column: 'embedding')  -- add a vector index (metric: 'euclidean' or 'inner_product' instead of cosine); a table can have several. nearest by that column and metric uses it, also with where before it, and becomes approximate
+call build_vector_index('docs')            -- as for text, for all of them; call drop_vector_index('docs') removes all, with column: or metric: only those that match
 call export_iceberg('orders')              -- write iceberg/orders/ for other engines (version: 120 to fix one; 'sales.orders' writes iceberg/sales.orders/); call drop_iceberg_export('orders') removes it
 call check()                               -- check the log, data files, and roots (status ok or failed)
 call set_retention(days: 30, versions: 5)  -- keep 30 days of versions (table: 'events' for one table)

@@ -17,8 +17,11 @@ import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Grant
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.StatusCode
+import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.api.v1.query.QuerySelection
+import wvlet.lang.compiler.analyzer.AccessCheck
+import wvlet.lang.compiler.analyzer.EngineFunctionValidator
 import wvlet.lang.compiler.analyzer.GroupedRows
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
@@ -27,7 +30,9 @@ import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.query.QuerySelector
+import wvlet.lang.compiler.typer.Typer
 import wvlet.lang.model.DataType
+import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.Identifier
 import wvlet.lang.model.expr.LongLiteral
@@ -35,6 +40,7 @@ import wvlet.lang.model.expr.SubQueryExpression
 import wvlet.lang.model.plan.*
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogSupport
+import scala.util.control.NonFatal
 
 /**
   * The engine-agnostic `ExecutionPlan` interpreter shared by every platform: walks the plan, tracks
@@ -60,6 +66,55 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
 
   /** The in-process wvlet engine session, when the active connector is the wvlet engine */
   protected def activeEngineSession: Option[WvletEngineSession]
+
+  /**
+    * Runs `body` with `plan` typed by the tables that the engine session has now. A script compiles
+    * before it opens a database, so its statements may read tables that were unknown then
+    */
+  private def withOpenedTables[P <: LogicalPlan, A](plan: P)(body: P => A)(using
+      context: Context
+  ): A =
+    val readsUnknown = EngineFunctionValidator.readsUnknownTable(plan)
+    var readsModel   = false
+    var unknownModel = false
+    plan.traverse { case m: ModelScan =>
+      readsModel = true
+      unknownModel ||= !m.schema.isResolved && m.connector.isEmpty
+    }
+    activeEngineSession match
+      case Some(session) if readsUnknown || readsModel =>
+        val global   = context.global
+        val compiled = global.defaultCatalog
+        val opened   = session.catalog
+        global.defaultCatalog = opened
+        try
+          if readsUnknown then
+            // The columns of a model over such a table are known once its body is in place
+            val inlined =
+              plan match
+                case r: Relation if unknownModel =>
+                  AccessCheck.checkAtRun(r)
+                  GenSQL.expand(r, context)
+                case other =>
+                  other
+            val typed = Typer.retype(inlined).asInstanceOf[P]
+            AccessCheck.checkAtRun(typed)
+            if !EngineFunctionValidator.readsUnknownTable(typed) then
+              EngineFunctionValidator.validateAtRun(typed)
+            body(typed)
+          else
+            body(plan)
+        finally
+          // A flow that the statement ran may have switched to another connector
+          if global.defaultCatalog eq opened then
+            global.defaultCatalog = compiled
+      case _ =>
+        body(plan)
+
+  end withOpenedTables
+
+  private def queryAllRows(plan: LogicalPlan)(using Context): QueryResult =
+    withOpenedTables(plan)(executeQueryAllRows)
 
   /** Whether the active profile defines a connector named `name` */
   protected def isProfileConnector(name: String): Boolean
@@ -329,12 +384,78 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     val ctx = rootContext.withCompilationUnit(u).newContext(Symbol.NoSymbol)
 
     val executionPlan = ExecutionPlanner.plan(u, targetStatement)(using ctx)
-    val result        = execute(executionPlan, ctx)
+    val result        = readingBuiltModels(ctx)(execute(executionPlan, ctx))
 
     workEnv.info(s"Completed ${u.sourceFile.fileName}")
     result
 
   end executeSelectedStatement
+
+  private var readsBuiltModels = false
+
+  /**
+    * Read the tables of the models that `wvlet build` persisted instead of running their queries
+    * again, and tell which on stderr. For a CLI: the default is to run every model's query
+    */
+  def setReadsBuiltModels(enabled: Boolean): this.type =
+    readsBuiltModels = enabled
+    this
+
+  /** The connector that statements run on, when it is the profile's default engine */
+  protected def activeDefaultEngine: Option[ConnectorConfig]
+
+  /** The columns of a table of the active SQL engine, None when it has no such table */
+  protected def columnsOf(table: TableName)(using Context): Option[SchemaType]
+
+  private def readingBuiltModels[A](context: Context)(body: => A): A =
+    val global = context.global
+    val engine = activeDefaultEngine.filter(_ => readsBuiltModels)
+    engine match
+      case None =>
+        body
+      case Some(config) =>
+        // `use` may have switched to another engine meanwhile, which has none of the tables
+        val reader = BuiltModelReader(
+          config,
+          context,
+          table => activeDefaultEngine.flatMap(_ => builtTable(config, table)(using context)),
+          activeEngineSession.map(_.catalog)
+        )
+        global.builtModelOf =
+          (scan, symbol) =>
+            if activeDefaultEngine.isDefined then
+              reader.relationFor(scan, symbol)
+            else
+              None
+        try
+          body
+        finally
+          global.builtModelOf = (_, _) => None
+          try
+            reader.notice(System.currentTimeMillis()).foreach(Console.err.println)
+          catch
+            case NonFatal(e) =>
+              debug(s"Can't tell the built tables that were read: ${e.getMessage}")
+
+  private def builtTable(engine: ConnectorConfig, table: TableName)(using
+      Context
+  ): Option[BuiltTable] =
+    activeEngineSession match
+      case Some(session) =>
+        session.builtTable(table.fullName)
+      case None if engine.dbType == DBType.DuckDB =>
+        // A database file tells the time of its last write only, and one in memory has no build
+        engine
+          .properties
+          .get("path")
+          .map(_.toString)
+          .filter(SourceIO.existsFile)
+          .flatMap { path =>
+            val writtenAt = SourceIO.lastUpdatedAt(path) max SourceIO.lastUpdatedAt(s"${path}.wal")
+            columnsOf(table).map(BuiltTable(_, builtBeforeMillis = Some(writtenAt)))
+          }
+      case None =>
+        None
 
   private var executing = false
 
@@ -576,7 +697,9 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     end report
 
     def processQuery(q: ExecuteQuery)(using Context): QueryResult =
-      val plan = q.plan
+      withOpenedTables(q.plan)(runQuery(q, _))
+
+    def runQuery(q: ExecuteQuery, plan: LogicalPlan)(using Context): QueryResult =
       if finalQuery.exists(_ eq q) then
         report(executeFinalQuery(plan))
       else if tested.exists(_ eq q) then
@@ -675,7 +798,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
             GenSQL.checkTarget(GenSQL.bindSaveTarget(save))
           // Evaluate test/debug if exists, which report their own results
           process(queryPlan)
-          report(executeSave(save))
+          report(withOpenedTables(save)(executeSave))
         case d @ ExecuteDebug(debugPlan, debugExecutionPlan) =>
           val debugInput = lastResult
           // The block's tables are only logged, but its failed tests fail the statement. They are
@@ -699,9 +822,13 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           checkDatabaseAlias(ddl)
           report(executeDDL(ddl))
         case ExecuteFlow(flow) =>
-          report(executeFlow(flow))
+          // A flow builds its own tables, from the queries of the models it reads
+          val built = context.global.builtModelOf
+          context.global.builtModelOf = (_, _) => None
+          try report(executeFlow(flow))
+          finally context.global.builtModelOf = built
         case ExecuteValDef(v) =>
-          GenSQL.bindVal(v)
+          ValEvaluator.bind(v)(queryAllRows)
           QueryResult.empty
         case ExecuteTransaction(block, body) =>
           processTransaction(block, body)
@@ -762,7 +889,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     val values =
       loop.iterable match
         case s: SubQueryExpression =>
-          executeQueryAllRows(s.query) match
+          queryAllRows(s.query) match
             case t: TableRows =>
               t.valueRows.map(row => LoopValue.fromRow(row, t.schema.fields, s.span)).toList
             case other =>
@@ -784,7 +911,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   /** Whether the `until` query of a for-loop returns a row after the current iteration */
   private def loopStops(loop: ForLoop, until: SubQueryExpression)(using ctx: Context): Boolean =
     val span = until.span
-    executeQueryAllRows(Limit(until.query, LongLiteral(1, "1", span), span)) match
+    queryAllRows(Limit(until.query, LongLiteral(1, "1", span), span)) match
       case t: TableRows =>
         t.rows.nonEmpty
       case other =>
@@ -806,10 +933,12 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       case e @ ExplainPlan(r: Relation, _, _, _, _) if runsOnEngine(r) =>
         val session = activeEngineSession.get
         printOutput(
-          if e.analyze then
-            session.explainAnalyze(r)
-          else
-            session.explain(r)
+          withOpenedTables(r) { r =>
+            if e.analyze then
+              session.explainAnalyze(r)
+            else
+              session.explain(r)
+          }
         )
         QueryResult.empty
       case e: ExplainPlan if e.analyze =>

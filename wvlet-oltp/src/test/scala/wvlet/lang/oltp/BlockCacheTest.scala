@@ -44,4 +44,27 @@ class BlockCacheTest extends UniTest:
     cache.evictions shouldBe 0L
   }
 
+  test("should keep a scanned block in a full buffer only when scans fetch it again") {
+    val cache              = BlockCache(200000)
+    def scan(i: Int): Unit =
+      cache.get(1, i, 1024, scanned = true)(block(i)).key(0) shouldBe Bytes.ofLong(i)
+    def isHeld(i: Int): Boolean = cache.peek(1, i).isDefined
+    // While there is room, all are kept
+    (0 until 100).foreach(scan)
+    (0 until 100).forall(isHeld) shouldBe true
+    (100 until 1000).foreach(i => cache.get(1, i, 1024)(block(i)))
+    val full = cache.evictions
+    (full > 0) shouldBe true
+    (2000 until 3000).foreach(scan)
+    (2000 until 3000).count(isHeld) shouldBe 0
+    cache.evictions shouldBe full
+    scan(5000)
+    isHeld(5000) shouldBe false
+    scan(5000)
+    isHeld(5000) shouldBe true
+    // A point read keeps its block at once
+    cache.get(1, 6000, 1024)(block(6000))
+    isHeld(6000) shouldBe true
+  }
+
 end BlockCacheTest

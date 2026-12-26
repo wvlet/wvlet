@@ -3,7 +3,7 @@ package wvlet.lang.cli
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.planner.ExecutionPlanner
+import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.cli.terminal.HeadlessTerminal
 import wvlet.lang.cli.terminal.UniTerminal
 import wvlet.lang.runner.FlowExecutionResult
@@ -13,8 +13,10 @@ import wvlet.lang.runner.PlanExecutor
 import wvlet.lang.runner.PlanScriptRunner
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.connector.SqlConnectorProvider
+import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.cli.TerminalIO
 import wvlet.uni.cli.launcher.Launcher
+import wvlet.uni.io.FileSystem
 
 /**
   * The `wvlet` command of the npm and Native distributions: the shared [[WvletCliCommands]],
@@ -36,26 +38,56 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
   override protected def runLocally(
       opt: WvletCliCompileOption,
       profile: Profile,
-      allRows: Boolean
+      allRows: Boolean,
+      readsBuiltModels: Boolean
   ): QueryResult =
-    // Compile with the EFFECTIVE engine's dialect: without this, `-p trino-profile` (no -t)
-    // would compile DuckDB SQL and execute it on Trino
-    val (unit, ctx) = WvletCliCompiler(opt, profile).compileForRun
-    val provider    = SqlConnectorProvider(profile)
+    val engine        = profile.defaultEngine
+    val engineSession =
+      Option.when(WvletEngineSession.isInProcess(engine))(
+        WvletEngineSession(engine, opt.workFolder)
+      )
+    val provider = SqlConnectorProvider(profile)
     try
-      val executor = PlanExecutor(
+      // Compile with the EFFECTIVE engine's dialect: without this, `-p trino-profile` (no -t)
+      // would compile DuckDB SQL and execute it on Trino
+      val (unit, ctx) = WvletCliCompiler(opt, profile).compileForRun(engineSession)
+      val executor    = PlanExecutor(
         provider,
         profile,
         // WARN keeps per-statement "Executing SQL" progress logs out of the CLI output;
         // query results and test outcomes are printed separately
         WorkEnv(opt.workFolder, logLevel = wvlet.uni.log.LogLevel.WARN),
-        // The CLI prints every returned row (for piping); no interactive truncation
-        rowLimit = Int.MaxValue
-      ).setGroupPreview(!allRows)
-      val plan = ExecutionPlanner.plan(unit, ctx)
-      executor.execute(plan, ctx)
+        rowLimit =
+          if allRows then
+            Int.MaxValue
+          else
+            WvletCli.DisplayRows
+        ,
+        initialEngineSessions = engineSession.map(engine -> _).toMap
+      ).setGroupPreview(!allRows).setReadsBuiltModels(readsBuiltModels)
+      executor.executeSelectedStatement(
+        unit,
+        QuerySelection.All,
+        unit.resolvedPlan.sourceLocation(using ctx).position,
+        ctx
+      )
     finally
+      engineSession.foreach(_.close())
       provider.close()
+
+  end runLocally
+
+  /** Run a query on `profile`, from the tables of built models unless it `inlinesModels` */
+  private[cli] def runOn(
+      opt: WvletCliCompileOption,
+      profile: Profile,
+      inlinesModels: Boolean
+  ): QueryResult = runLocally(
+    opt,
+    ModelBuildPlan.withBuiltTables(profile, opt.workFolder, opt.catalog, opt.schema),
+    allRows = true,
+    readsBuiltModels = !inlinesModels
+  )
 
   /** Run a query on `profile` with every row, for commands that compare query results */
   def runAllRows(opt: WvletCliCompileOption, profile: Profile): QueryResult = runLocally(
@@ -73,21 +105,19 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
       profile: Profile,
       workEnv: WorkEnv
   ): FlowExecutionResult =
-    val builder = ModelBuilder(profile, workEnv)
+    val builder = ModelBuilder(profile, workEnv, recordsRun = !FileSystem.isNode)
     try builder.build(plan, opt.fullRefresh)
     finally builder.close()
 
-  // Run records are a JVM CLI feature
+  // The other run stores are databases of the JVM CLI
   override protected def checkBuildOptions(opt: WvletBuildOption): Unit =
     if opt.runStore.isDefined then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException("--run-store needs the JVM wvlet CLI, which records build runs")
+      throw StatusCode.INVALID_ARGUMENT.newException("--run-store needs the JVM wvlet CLI")
 
-  // Without -l or --debug, keep the per-model progress logs out of the output: off the JVM they
+  // Without -l or --debug, keep the per-model progress logs out of the output: on Node.js they
   // print to the console instead of a log file
   override protected def buildLogLevel: wvlet.uni.log.LogLevel =
-    if opts.debugMode || opts.logLevelName.isDefined then
+    if opts.debugMode || opts.logLevelName.isDefined || !FileSystem.isNode then
       opts.logLevel
     else
       wvlet.uni.log.LogLevel.WARN
@@ -109,10 +139,11 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
     val workEnv = WorkEnv(opt.workFolder, logLevel = logLevel)
     val runner  = PlanScriptRunner(
       workEnv,
-      opt.resolveProfile,
+      opt.resolveProjectProfile,
       interactive = isInteractive,
       // The prompt hides the temp file's name: "(END)" at the end, ":" otherwise
-      pager = text => TextCommand.run(text, "less", "-FXRSn", "-Ps?e(END):\\:.")
+      pager = text => TextCommand.run(text, "less", "-FXRSn", "-Ps?e(END):\\:."),
+      readsBuiltModels = !opt.inlinesModels
     )
     val terminal =
       if isInteractive then
@@ -154,8 +185,15 @@ object WvletCli:
     )
     .addModule[WvletQueueCommand]("queue", "Show the job queues of a wvlet server")
 
+  /** Run a command line. An unknown command is an error with the closest name */
+  def execute(launcher: Launcher, args: Array[String]): Unit =
+    UnknownCommand.report(launcher, args)(launcher.execute(args))
+
   /** Commands that only the JVM CLI (`WvletMain`) has */
   val jvmOnlyCommands: Set[String] = Set("server", "flow")
+
+  /** The rows of the default box output, as the JVM CLI and the REPL show them */
+  private[cli] val DisplayRows: Int = 40
 
   /** Subcommands that only the JVM CLI has, by command */
   val jvmOnlySubcommands: Map[String, Set[String]] = Map("catalog" -> Set("import", "diff"))

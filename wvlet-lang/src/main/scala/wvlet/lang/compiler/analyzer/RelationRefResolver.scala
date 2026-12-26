@@ -17,6 +17,7 @@ import wvlet.lang.api.Span
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.compiler.CatalogSite
+import wvlet.lang.compiler.ConnectorCatalogEntry
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.ContextLogSupport
 import wvlet.lang.compiler.DBType
@@ -431,6 +432,46 @@ object RelationRefResolver extends ContextLogSupport:
           schema
 
   /**
+    * `show tables in <connector>[[.<catalog>].<schema>]` and `show schemas in
+    * <connector>[.<catalog>]` as the names in the catalog of that connector, which the active
+    * engine can't list. None for the names of the active catalog, and of a wvlet engine, whose
+    * session lists them
+    */
+  def resolveConnectorShow(s: Show)(using context: Context): Option[Relation] =
+    val parts                  = nameParts(s.inExpr)
+    def isActive(name: String) = name.equalsIgnoreCase(context.catalog.catalogName)
+    def connector: Option[ConnectorCatalogEntry] = context
+      .connectorCatalog(parts.head)
+      .filter(e => e.site == CatalogSite.Connector && e.catalog.dbType != DBType.Wvlet)
+    def tables(c: Catalog, schema: String): Relation = AccessCheck.listing(
+      s,
+      c.listCurrentTableNames(schema)
+        .filter(t => context.global.isAdmin || !AccessCheck.isStatementTable(t))
+        .sorted
+        .map(List(_))
+    )
+    // Under the name that queries use for the catalog
+    def schemas(c: Catalog, name: String): Relation = AccessCheck.listing(
+      s,
+      c.listSchemaNames.sorted.map(List(name, _))
+    )
+    (s.showType, parts) match
+      case (ShowType.tables, _ :: Nil) =>
+        connector.map(e => tables(e.catalog, e.defaultSchema))
+      case (ShowType.tables, c :: schema :: Nil) if !isActive(c) =>
+        connector.map(e => tables(e.catalog, schema))
+      case (ShowType.tables, _ :: catalog :: schema :: Nil) =>
+        connector.flatMap(_.catalogFor(catalog)).map(tables(_, schema))
+      case (ShowType.schemas, c :: Nil) if !isActive(c) =>
+        connector.map(e => schemas(e.catalog, c))
+      case (ShowType.schemas, _ :: catalog :: Nil) =>
+        connector.flatMap(_.catalogFor(catalog)).map(schemas(_, catalog))
+      case _ =>
+        None
+
+  end resolveConnectorShow
+
+  /**
     * Resolve a table function call (e.g. a parameterized model reference) into a ModelScan
     */
   def resolveTableFunctionCall(ref: TableFunctionCall)(using context: Context): Relation =
@@ -504,34 +545,36 @@ object RelationRefResolver extends ContextLogSupport:
     */
   def resolveDataFileRef(f: FileRef)(using context: Context): Option[Relation] =
     def asWritten = scanOfCatalogFile(f.filePath, f.span)
-    DataFilePath.parse(f.filePath) match
-      case Some(dataFile) if isTableMetadata(f.filePath) =>
-        asWritten.orElse(analyzeDataFile(f, dataFile))
-      case Some(dataFile) if DataFilePath.isRemote(f.filePath) =>
-        asWritten.orElse(analyzeDataFile(f, dataFile))
-      case Some(dataFile) =>
-        // The engine tells a Parquet file's columns without loading DuckDB. Asking another
-        // connector's catalog would open that connector
-        def fromEngine =
-          if dataFile.format == DataFilePath.Format.PARQUET &&
-            context.catalog.dbType == DBType.Wvlet
-          then
-            scanOfCatalogFile(context.dataFilePath(f.filePath), f.span)
-          else
-            None
-        fromEngine.orElse(analyzeDataFile(f, dataFile)) match
-          case Some(a) if a.schema == EmptyRelationType =>
-            // A folder or a glob, which DuckDB's schemaOf doesn't describe. The engine will read
-            // the analyzed path, which is resolved against the working folder
-            scanOfCatalogFile(a.filePath, f.span).orElse(Some(a))
-          case Some(a) =>
-            Some(a)
-          case None =>
-            // No DuckDB on this platform
-            asWritten
-      case None =>
-        // A folder, a glob, or an Iceberg table
-        asWritten
+    val resolved  =
+      DataFilePath.parse(f.filePath) match
+        case Some(dataFile) if isTableMetadata(f.filePath) =>
+          asWritten.orElse(analyzeDataFile(f, dataFile))
+        case Some(dataFile) if DataFilePath.isRemote(f.filePath) =>
+          asWritten.orElse(analyzeDataFile(f, dataFile))
+        case Some(dataFile) =>
+          // The engine tells a Parquet file's columns without loading DuckDB. Asking another
+          // connector's catalog would open that connector
+          def fromEngine =
+            if dataFile.format == DataFilePath.Format.PARQUET &&
+              context.catalog.dbType == DBType.Wvlet
+            then
+              scanOfCatalogFile(context.dataFilePath(f.filePath), f.span)
+            else
+              None
+          fromEngine.orElse(analyzeDataFile(f, dataFile)) match
+            case Some(a) if a.schema == EmptyRelationType =>
+              // A folder or a glob, which DuckDB's schemaOf doesn't describe. The engine will read
+              // the analyzed path, which is resolved against the working folder
+              scanOfCatalogFile(a.filePath, f.span).orElse(Some(a))
+            case Some(a) =>
+              Some(a)
+            case None =>
+              // No DuckDB on this platform
+              asWritten
+        case None =>
+          // A folder, a glob, or an Iceberg table
+          asWritten
+    resolved.map(_.copy(written = Some(f.filePath)))
 
   end resolveDataFileRef
 

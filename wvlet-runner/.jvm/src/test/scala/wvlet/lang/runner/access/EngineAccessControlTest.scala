@@ -63,6 +63,17 @@ class EngineAccessControlTest extends UniTest:
           SecurableObject.table(catalog, "main", "acl_orders"),
           Grantee.User("alice")
         ),
+        Grant(Privilege.create, SecurableObject.schema(catalog, "main"), Grantee.User("carol")),
+        Grant(
+          Privilege.write,
+          SecurableObject.table(catalog, "main", "acl_new"),
+          Grantee.User("carol")
+        ),
+        Grant(
+          Privilege.read,
+          SecurableObject.table(catalog, "main", "acl_new"),
+          Grantee.User("carol")
+        ),
         Grant(
           Privilege.read,
           SecurableObject.table(catalog, "main", "acl_view"),
@@ -111,6 +122,7 @@ class EngineAccessControlTest extends UniTest:
       .getOrElse(Nil)
 
   private val alice = Principal("alice", groups = Set("staff"), org = Some("acme"))
+  private val carol = Principal("carol", groups = Set("staff"), org = Some("acme"))
   private val bob   = Principal("bob", groups = Set("staff"), org = Some("acme"))
 
   run(
@@ -121,6 +133,17 @@ class EngineAccessControlTest extends UniTest:
       |from [[1, 'x']] as t(id, v)
       |save to acl_secrets""".stripMargin
   )
+
+  test("should check a table that the script creates") {
+    val save  = "from [[1, 'b'], [2, 'c']] as t(id, v)\nsave to acl_new\n\n"
+    val model = "model m = {\n  from acl_new\n}\n\nfrom m where v.like('b%') select id"
+    run(carol, save + "from acl_new where v.like('b%') select id") shouldBe Seq(Seq(1))
+    run(Principal.admin, "drop table acl_new")
+    run(carol, save + model) shouldBe Seq(Seq(1))
+    run(Principal.admin, "drop table acl_new")
+    for q <- Seq("from acl_new where v.like('b%') select id", model) do
+      intercept[WvletLangException](run(bob, q)).statusCode shouldBe StatusCode.PERMISSION_DENIED
+  }
 
   test("should run a granted read, also through a model") {
     run(alice, "from acl_orders select id order by id") shouldBe Seq(Seq(1), Seq(2))

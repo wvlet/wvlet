@@ -14,6 +14,7 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.catalog.*
+import wvlet.lang.engine.catalog.lstore.SegmentLookup
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.runtime.RuntimePlan.*
 import wvlet.lang.engine.vector.*
@@ -35,7 +36,8 @@ final case class TaskSlice(
 /**
   * Binds a stage fragment decoded by a worker to one of its tasks: each [[ExchangeInput]] becomes
   * an [[ExchangeSource]] over the task's streams, each other scan reads the task's slice of its
-  * source ([[SlicedSource]]), and VALUES rows are read by task 0 only
+  * source ([[SlicedSource]]), and VALUES rows are read by task 0 only. The scan of a `Nearest` with
+  * `index` reads whole files, as their vector index has the rows of a file
   */
 object TaskBinder:
   def bind(p: RuntimePlan, slice: TaskSlice): RuntimePlan =
@@ -62,8 +64,21 @@ object TaskBinder:
           v.copy(rows =
             Batch.empty(Schema(v.rows.columns.toIndexedSeq.map(c => Field("", c.ptype))))
           )
+      case n: Nearest if n.index =>
+        n.copy(child = bindFiles(n.child, slice))
       case other =>
         other.withChildren(other.children.map(bind(_, slice)))
+
+  private def bindFiles(p: RuntimePlan, slice: TaskSlice): RuntimePlan =
+    p match
+      case s: Scan =>
+        SegmentLookup.filesOfTask(s.source, slice.task, slice.tasks) match
+          case Some(files) =>
+            s.copy(source = files)
+          case None =>
+            bind(s, slice)
+      case other =>
+        other.withChildren(other.children.map(bindFiles(_, slice)))
 
 end TaskBinder
 
@@ -156,23 +171,25 @@ final class SlicedSource(val inner: TableSource, slice: Int, of: Int, chunks: Op
             )
         }
 
-  override def canSplit: Boolean                        = inner.canSplit && chunkRows.isEmpty
-  override def supportsFilter: Boolean                  = inner.supportsFilter
-  override def canFilterOn(column: String): Boolean     = inner.canFilterOn(column)
-  override def supportsRowFilter: Boolean               = inner.supportsRowFilter
-  override def canRowFilterOn(column: String): Boolean  = inner.canRowFilterOn(column)
-  override def takesKeyFilters: Boolean                 = inner.takesKeyFilters
-  override def takesKeyRanges: Boolean                  = inner.takesKeyRanges
-  override def takesStringKeys(column: String): Boolean = inner.takesStringKeys(column)
-  override def supportsKeySetRowGroups: Boolean         = inner.supportsKeySetRowGroups
-  override def columnRange(column: String): Option[(Long, Long)] = inner.columnRange(column)
-  override def estimatedRows: Option[Long]                       = inner.estimatedRows
-  override def estimatedDistinct(column: String): Option[Double] = inner.estimatedDistinct(column)
-  override def valueCounts(column: String): Option[ValueCounts]  = inner.valueCounts(column)
-  override def keyRunLength(column: String): Option[Double]      = inner.keyRunLength(column)
-  override def uniqueKeys: Seq[Seq[String]]                      = inner.uniqueKeys
-  override def noNulls(column: String): Boolean                  = inner.noNulls(column)
-  override def explainDetail(indent: Int): Option[String]        = inner.explainDetail(indent)
-  override def key: Any                                          = (inner.key, slice, of)
+  override def canSplit: Boolean                          = inner.canSplit && chunkRows.isEmpty
+  override def supportsFilter: Boolean                    = inner.supportsFilter
+  override def canFilterOn(column: String): Boolean       = inner.canFilterOn(column)
+  override def supportsRowFilter: Boolean                 = inner.supportsRowFilter
+  override def canRowFilterOn(column: String): Boolean    = inner.canRowFilterOn(column)
+  override def canCompareRealsOn(column: String): Boolean = inner.canCompareRealsOn(column)
+  override def takesKeyFilters: Boolean                   = inner.takesKeyFilters
+  override def takesKeyRanges: Boolean                    = inner.takesKeyRanges
+  override def takesStringKeys(column: String): Boolean   = inner.takesStringKeys(column)
+  override def supportsKeySetRowGroups: Boolean           = inner.supportsKeySetRowGroups
+  override def columnRange(column: String): Option[(Long, Long)]   = inner.columnRange(column)
+  override def realRange(column: String): Option[(Double, Double)] = inner.realRange(column)
+  override def estimatedRows: Option[Long]                         = inner.estimatedRows
+  override def estimatedDistinct(column: String): Option[Double]   = inner.estimatedDistinct(column)
+  override def valueCounts(column: String): Option[ValueCounts]    = inner.valueCounts(column)
+  override def keyRunLength(column: String): Option[Double]        = inner.keyRunLength(column)
+  override def uniqueKeys: Seq[Seq[String]]                        = inner.uniqueKeys
+  override def noNulls(column: String): Boolean                    = inner.noNulls(column)
+  override def explainDetail(indent: Int): Option[String]          = inner.explainDetail(indent)
+  override def key: Any                                            = (inner.key, slice, of)
 
 end SlicedSource

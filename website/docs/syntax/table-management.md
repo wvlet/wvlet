@@ -112,6 +112,8 @@ append to metrics on date, metric_name {
 
 `append to ... on` matches columns by name, not by position. A row with a NULL key is always inserted. When several incoming rows have the key of one table row, the append fails, since the result would depend on their order. Connectors run it as `MERGE INTO`.
 
+On the Wvlet engine, two commands that insert the same new key at the same time don't store it twice: one of them fails with `COMMIT_CONFLICT`. Run it again, and it updates the row that the other one inserted. This holds for [L-Store](../engines/wvlet-engine-lstore.md) and Iceberg tables, and for a merge with `when unmatched` too.
+
 ### Merge rows with when clauses {#merge-when-clauses}
 
 Add `when` clauses to decide what happens to each row, for example to apply a feed of changes that marks deleted rows:

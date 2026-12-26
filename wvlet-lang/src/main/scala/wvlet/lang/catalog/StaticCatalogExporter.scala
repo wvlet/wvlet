@@ -212,7 +212,7 @@ object StaticCatalogExporter extends LogSupport:
 
     def parses(defSource: String): Boolean = parseProbe(s"${defSource}\n")
 
-    val returnTypes = overloads.map(_.returnType.wvExpr).distinct
+    val returnTypes = overloads.map(o => returnTypeOf(o.returnType)).distinct
     val retType     =
       returnTypes match
         case Seq(single) =>
@@ -222,11 +222,11 @@ object StaticCatalogExporter extends LogSupport:
           // committing to a wrong type
           "any"
     val argTypes =
-      if overloads.size == 1 then
+      if overloads.size == 1 && overloads.head.args.forall(_.typeParams.isEmpty) then
         overloads.head.args.map(_.wvExpr)
       else
-        // Overloads collapse to `any` arguments of the widest arity so that no existing call
-        // can start failing on an argument-type mismatch
+        // Overloads, and parameters such as `array[$T]`, collapse to `any` arguments of the widest
+        // arity so that no existing call can start failing on an argument-type mismatch
         Seq.fill(overloads.map(_.args.size).max)("any")
 
     // Degrade gracefully when a type does not round-trip through the Wvlet def grammar,
@@ -244,6 +244,13 @@ object StaticCatalogExporter extends LogSupport:
     rendered
 
   end renderFunctionDef
+
+  /** `any` for nested types, whose inner ones may be type variables or lose their field names */
+  private def returnTypeOf(t: DataType): String =
+    if t.typeParams.exists(_.typeParams.nonEmpty) then
+      "any"
+    else
+      t.wvExpr
 
   /**
     * A function is exportable when its call syntax is a plain function call and its name can never

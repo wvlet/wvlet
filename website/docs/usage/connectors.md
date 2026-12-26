@@ -50,6 +50,9 @@ from td.sample_datasets.www_access
 from trino.tpch.tiny.nation
 ```
 
+To see what a connector has, use `show tables in td`, `show tables in td.sample_datasets`, or
+`show schemas in td`.
+
 Models, CTEs, and query aliases take precedence over connector names, and connector names take
 precedence over schema names of the default catalog. Since you choose connector names yourself,
 rename the connector if it collides with a schema you need to address.
@@ -130,5 +133,5 @@ call slack.post_message(channel: '#reports', text: 'ping')
 test _.columns should contain 'status'
 ```
 
-Inside flows, use `activate('<connector>', tool: ...)` instead to deliver a stage's output
+Inside flows, use `activate('<connector>', tool = '...')` instead to deliver a stage's output
 through a tool (see [Flows](../syntax/flow.md)).

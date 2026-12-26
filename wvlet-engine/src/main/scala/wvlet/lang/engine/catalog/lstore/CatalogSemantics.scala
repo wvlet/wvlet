@@ -1694,11 +1694,13 @@ private[lstore] object CatalogApplier:
   * Validates each transaction against the state at the committer's base seq plus the transactions
   * accepted before it in the batch. The committer calls it with a growing list of earlier
   * transactions, so it keeps the overlay of the last call and applies only what is new. `writable`
-  * rejects a transaction this build may not commit under the protocol the log has reached.
+  * rejects a transaction this build may not commit under the protocol the log has reached, and
+  * `guarded` one whose writer no longer wants it on this state.
   */
 private[lstore] class CatalogRules(
     relations: CatalogRelations,
     writable: LogTransaction => Option[String] = _ => None,
+    guarded: (LogTransaction, CatalogReader) => Option[String] = (_, _) => None,
     // Whether the log is that of `main`, whose workspaces may take merges only
     isMain: Boolean = false,
     // The time `ReusesObjects` sources are checked against
@@ -1716,7 +1718,9 @@ private[lstore] class CatalogRules(
     // A failure to re-apply an accepted transaction is a broken invariant: it stops the committer
     val overlay = overlayFor(baseSeq, earlier)
     try
-      writable(tx).orElse(CatalogSemantics.checkConditions(overlay, tx, clock())) match
+      writable(tx)
+        .orElse(CatalogSemantics.checkConditions(overlay, tx, clock()))
+        .orElse(guarded(tx, overlay)) match
         case Some(reason) =>
           Some(reason)
         case None =>

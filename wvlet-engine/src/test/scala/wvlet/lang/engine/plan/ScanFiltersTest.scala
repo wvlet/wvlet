@@ -134,8 +134,11 @@ class ScanFiltersTest extends UniTest:
       Some(col("id") === 1L || ParquetFilter.IsNull("name"))
     // A column the source can't filter rows by exactly
     ScanFilters.exact(eq, _ => None) shouldBe None
-    // Floating-point and decimal translations are only implied (x < 0.0 becomes x <= 0.0)
-    ScanFilters.exact(Compare(CmpOp.Lt, x, Const(0.0, PType.Float64)), _ => Some("x")) shouldBe None
+    // Floating-point comparisons only where the source compares as the engine does
+    def real(op: CmpOp) = Compare(op, x, Const(0.0, PType.Float64))
+    ScanFilters.exact(real(CmpOp.Lt), _ => Some("x")) shouldBe None
+    ScanFilters.exact(real(CmpOp.Lt), _ => None, _ => Some("x")) shouldBe Some(col("x") < 0.0)
+    ScanFilters.exact(real(CmpOp.Gt), _ => None, _ => Some("x")) shouldBe None
   }
 
   test("should order row filters most selective first") {

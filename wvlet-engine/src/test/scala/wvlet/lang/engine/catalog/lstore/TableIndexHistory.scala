@@ -15,6 +15,8 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.*
@@ -41,6 +43,9 @@ abstract class TableIndexHistory(val kind: TableIndex, schema: Schema, seed: Int
 
   /** Declares an index on some of the columns that it can cover */
   protected def create(table: String, columns: Seq[String]): Unit
+
+  /** Drops some or all indexes of a table that may have none */
+  protected def drop(table: String): Unit = w.dropIndex(kind, table)
 
   val random      = Random(seed)
   val w           = newWarehouse()
@@ -128,11 +133,11 @@ abstract class TableIndexHistory(val kind: TableIndex, schema: Schema, seed: Int
       case 10 | 11 =>
         create(table, columns)
       case 12 =>
-        w.dropIndex(kind, table)
+        drop(table)
       case 13 =>
         val id = w.catalog.latest.tableId(table).get
         val v  = w.catalog.latest
-        if kind.of(v.table(id).get.properties, v.schema(id)).isDefined then
+        if kind.of(v.table(id).get.properties, v.schema(id)).nonEmpty then
           w.buildIndex(kind, table, rebuild = random.nextInt(3) == 0)
       case _ =>
         w.buildNewIndex(kind, table)
@@ -149,6 +154,19 @@ abstract class TableIndexHistory(val kind: TableIndex, schema: Schema, seed: Int
     }
     .toSet
 
+  /** The segments there are of the declared indexes of the live files of all branches */
+  def declaredSegments: Set[String] = (w.catalog.branches.map(_.name) :+ "main")
+    .flatMap { b =>
+      val v = w.catalog.onBranch(b).latest
+      v.tables
+        .flatMap { (id, row) =>
+          val settings = kind.declared(row.properties)
+          v.files(id).flatMap((_, f) => settings.flatMap(IndexFiles.pathOf(f.file.path, _)))
+        }
+    }
+    .toSet
+    .intersect(TableIndexHistory.indexFiles(w).toSet)
+
 end TableIndexHistory
 
 object TableIndexHistory extends Assertions:
@@ -160,8 +178,22 @@ object TableIndexHistory extends Assertions:
       case None =>
         0 until 16
 
-  def newWarehouse(): LogWarehouse = LogWarehouse(
+  private def newRoot(): String =
     s"target/engine-lstore-index/${System.nanoTime()}-${Random.nextInt(1000000)}"
+
+  def newWarehouse(): LogWarehouse = LogWarehouse(newRoot())
+
+  /** A database whose files have the smallest row groups that the writer makes, of about 4 MB */
+  def newWarehouseOfSmallRowGroups(): LogWarehouse =
+    val root = newRoot()
+    new LogWarehouse(root, LogWarehouse.openOrCreate(root), rowGroupRows = Some(1))
+
+  /** A text of 300 characters that hardly compresses, to fill row groups with few rows */
+  def filler(random: Random): String = random.alphanumeric.take(300).mkString
+
+  /** The number of row groups of each live data file of a table */
+  def rowGroupsOf(w: LogWarehouse, table: String): Seq[Int] = liveFiles(w, table).map(f =>
+    ParquetSource("f", s"${w.root}/${f}").selectedRowGroups(ScanSpec()).size
   )
 
   def batch(schema: Schema, rows: Seq[Seq[Any]]): Seq[Batch] = Seq(
@@ -224,11 +256,13 @@ object TableIndexHistory extends Assertions:
               else
                 2 * LogStorage.GraceMillis
             )
+          val declared = h.declaredSegments
           w.catalog.expire(Some(RetentionPolicy(0, 1 + h.random.nextInt(2), 0)), now)
           w.refresh()
           val storage = w.catalog.database
           val after   = indexFiles(w).flatMap(IndexFiles.parse(_).map(_._1)).toSet
           (at, after.filter(storage.info(_).isEmpty)) shouldBe (at, Set.empty)
+          (at, declared -- indexFiles(w)) shouldBe (at, Set.empty)
           // Declarations only matter after the grace period
           if soon then
             (at, (before & h.live) -- after) shouldBe (at, Set.empty)

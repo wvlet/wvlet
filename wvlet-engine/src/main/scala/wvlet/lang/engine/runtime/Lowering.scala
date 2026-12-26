@@ -68,8 +68,9 @@ object Lowering:
     * integer or date key sort packed longs ([[WindowOp.sortByPrimitiveKey]]). With
     * `scanRowFilters`, the conjuncts of a filter over a scan that its source evaluates exactly move
     * into the scan's row filter ([[ScanOp.rowFilter]]); with `selectiveRowFilters`, only when they
-    * are estimated to keep at most [[ScanFilters.MaxRowFilterSelectivity]] of its rows. With
-    * `dictionaryCodes`, Parquet strings decoded from a dictionary carry their codes
+    * are estimated to keep at most [[ScanFilters.MaxRowFilterSelectivity]] of its rows, or
+    * [[ScanFilters.MaxListRowFilterSelectivity]] with `listScanRowFilters` when it reads a list.
+    * With `dictionaryCodes`, Parquet strings decoded from a dictionary carry their codes
     * ([[ScanOp.dictionaryCodes]]); with `dictionaryEntries`, such rows are read as their dictionary
     * entries only ([[ScanOp.dictionaryEntries]]); with `lazyStrings`, such vectors hold only their
     * codes and entries ([[ScanOp.lazyStrings]]); with `plainStringBytes`, PLAIN strings are held as
@@ -125,6 +126,7 @@ object Lowering:
       plainStringBytes: Boolean = false,
       flatFloatLists: Boolean = false,
       selectiveRowFilters: Boolean = false,
+      listScanRowFilters: Boolean = false,
       maskedCaseWhen: Boolean = false,
       windowSharePartitions: Boolean = false,
       constCaseSelect: Boolean = false,
@@ -181,6 +183,7 @@ object Lowering:
       plainStringBytes,
       flatFloatLists,
       selectiveRowFilters,
+      listScanRowFilters,
       maskedCaseWhen,
       windowSharePartitions,
       constCaseSelect,
@@ -256,6 +259,7 @@ object Lowering:
       plainStringBytes: Boolean,
       flatFloatLists: Boolean,
       selectiveRowFilters: Boolean,
+      listScanRowFilters: Boolean,
       maskedCaseWhen: Boolean,
       windowSharePartitions: Boolean,
       constCaseSelect: Boolean,
@@ -336,6 +340,7 @@ object Lowering:
               plainStringBytes = plainStringBytes,
               flatFloatLists = flatFloatLists,
               selectiveRowFilters = selectiveRowFilters,
+              listScanRowFilters = listScanRowFilters,
               maskedCaseWhen = maskedCaseWhen,
               constCaseSelect = constCaseSelect,
               caseLookup = caseLookup,
@@ -585,8 +590,13 @@ object Lowering:
             case scan: ScanOp =>
               val conds = ScanFilters.conjuncts(expr(cond, positions(s), compiled = true))
               val name  = (i: Int) => Some(scan.sourceColumnName(i)).filter(s.source.canRowFilterOn)
+              val lists =
+                listScanRowFilters && scan.schema.fields.exists(_.ptype.isInstanceOf[PType.ListT])
+              val real =
+                (i: Int) =>
+                  Some(scan.sourceColumnName(i)).filter(c => lists && s.source.canCompareRealsOn(c))
               val (exactMoved, exactKept) = conds.partitionMap(c =>
-                ScanFilters.exact(c, name).map(f => (c, f)).toLeft(c)
+                ScanFilters.exact(c, name, real).map(f => (c, f)).toLeft(c)
               )
               // A multi-column `or` stays in the engine when it implies per-column row filters
               val implied =
@@ -596,7 +606,10 @@ object Lowering:
                   Map.empty[VExpr, List[VExpr]]
               val moved =
                 exactMoved.filterNot((c, _) => implied.contains(c)) ++
-                  implied.values.flatten.flatMap(c => ScanFilters.exact(c, name).map(f => (c, f)))
+                  implied
+                    .values
+                    .flatten
+                    .flatMap(c => ScanFilters.exact(c, name, real).map(f => (c, f)))
               val kept = exactKept ++ exactMoved.map(_._1).filter(implied.contains)
               // Filter-first decode pays per row for the row filter and the selective gathers, and
               // saves only on the rows it drops: filters keeping many rows stay in the engine
@@ -604,11 +617,17 @@ object Lowering:
                 moved.map(_._1),
                 s.source,
                 scan.sourceColumnName,
-                valueSelectivity
+                valueSelectivity,
+                ofLists = lists
               )
               val selective =
                 !selectiveRowFilters || moved.isEmpty ||
-                  passRate <= ScanFilters.MaxRowFilterSelectivity
+                  passRate <= (
+                    if lists then
+                      ScanFilters.MaxListRowFilterSelectivity
+                    else
+                      ScanFilters.MaxRowFilterSelectivity
+                  )
               if !selective then
                 filterOver(scan, expr(cond, positions(s), compiled = true))
               else
@@ -617,7 +636,13 @@ object Lowering:
                     scan
                   else
                     scan.withRowFilter(
-                      ScanFilters.ordered(moved, s.source, scan.sourceColumnName, valueSelectivity),
+                      ScanFilters.ordered(
+                        moved,
+                        s.source,
+                        scan.sourceColumnName,
+                        valueSelectivity,
+                        ofLists = lists
+                      ),
                       passRate
                     )
                 kept.reduceOption(AndExpr(_, _)).map(filterOver(in, _)).getOrElse(in)
@@ -918,32 +943,6 @@ object Lowering:
 
     /** `n` over a scan, or a filter of one, of an L-Store table with a vector index */
     private def nearestByIndex(n: Nearest): Option[Operator] =
-      // The scan, its filter, and which of its column ids an id of `p` is
-      def trace(p: RuntimePlan): Option[(Scan, Option[BExpr], Int => Option[Int])] =
-        p match
-          case s: Scan =>
-            Some((s, None, Some(_)))
-          case Filter(s: Scan, cond, _) =>
-            Some((s, Some(cond), Some(_)))
-          case Project(child, exprs, columns) =>
-            trace(child).map { (s, cond, idOf) =>
-              (
-                s,
-                cond,
-                id =>
-                  columns.indexWhere(_.id.value == id) match
-                    case -1 =>
-                      None
-                    case i =>
-                      exprs(i).expr match
-                        case c: ColRef =>
-                          idOf(c.index)
-                        case _ =>
-                          None
-              )
-            }
-          case _ =>
-            None
       // `p` over other files of the same table
       def over(p: RuntimePlan, source: TableSource): RuntimePlan =
         p match
@@ -959,7 +958,7 @@ object Lowering:
         None
       else
         for
-          (s, cond, idOf) <- trace(n.child)
+          (s, cond, idOf) <- IndexedNearest.trace(n.child)
           if s.source.isInstanceOf[WarehouseTable]
           pos = positions(s)
           ids = n.child.output.map(_.id.value)

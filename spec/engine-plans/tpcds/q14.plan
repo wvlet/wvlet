@@ -99,4 +99,5 @@
   ↓ Project(lit(null:string), lit(null:long), lit(null:long), lit(null:long), #0, #1) -> [channel:string, i_brand_id:long, i_class_id:long, i_category_id:long, agg:sum(#4):decimal(38,2), agg:sum(#5):long]
 ↙ UnionAll -> [channel:string, i_brand_id:long, i_class_id:long, i_category_id:long, agg:sum(#4):decimal(38,2), agg:sum(#5):long]
 ↓ Project(#0, #1, #2, #3, #4, #5) -> [channel:string, i_brand_id:long, i_class_id:long, i_category_id:long, sum_sales:decimal(38,2), sum_number_sales:long]
+↓ TopRows(#0, #1, #2, #3, limit=100) -> [channel:string, i_brand_id:long, i_class_id:long, i_category_id:long, sum_sales:decimal(38,2), sum_number_sales:long]
 ↓ Sort[parallelism=N](#0, #1, #2, #3, limit=100) -> [channel:string, i_brand_id:long, i_class_id:long, i_category_id:long, sum_sales:decimal(38,2), sum_number_sales:long]

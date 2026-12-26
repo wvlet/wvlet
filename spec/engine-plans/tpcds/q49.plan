@@ -94,4 +94,5 @@
 ↓ PartitionedAgg[parallelism=N](keys=[#0, #1, #2, #3, #4], aggs=[]) -> [channel:string, item:long, return_ratio:double, return_rank:long, currency_rank:long]
 ↓ Project(#0, #1, #2, #3, #4) -> [channel:string, item:long, return_ratio:double, return_rank:long, currency_rank:long]
 ↓ Project(#0, #1, #2, #3, #4) -> [channel:string, item:long, return_ratio:double, return_rank:long, currency_rank:long]
+↓ TopRows(#0, #3, #4, #1, limit=100) -> [channel:string, item:long, return_ratio:double, return_rank:long, currency_rank:long]
 ↓ Sort[parallelism=N](#0, #3, #4, #1, limit=100) -> [channel:string, item:long, return_ratio:double, return_rank:long, currency_rank:long]

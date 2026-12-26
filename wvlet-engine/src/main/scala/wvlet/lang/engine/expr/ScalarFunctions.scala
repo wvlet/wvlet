@@ -780,7 +780,8 @@ object ScalarFunctions:
       val frac   = math.abs(scaled - math.floor(scaled))
       if math.abs(scaled) < 1e15 && math.abs(frac - 0.5) > 1e-6 then
         return math.rint(scaled) / p
-    JBigDecimal(v).setScale(digits, mode).doubleValue()
+    // A BigDecimal has no -0
+    math.copySign(JBigDecimal(v).setScale(digits, mode).doubleValue(), v)
 
   private def numericRound(name: String, args: Seq[VExpr], mode: RoundingMode): VExpr =
     val x      = args.head

@@ -134,8 +134,8 @@ class ClusterIcebergRestWriteTest extends UniTest:
           c.columns("sales", "t")
         else
           None
-      TableWriter(base).writeToTarget("lake.sales.t", q, table, Nil, remote) { id =>
-        target = Some(w.fileTarget("sales", "t", id, append, ifNotExists))
+      TableWriter(base).writeToTarget("lake.sales.t", q, table, Nil, remote) { (id, reads) =>
+        target = Some(w.fileTarget("sales", "t", id, append, ifNotExists, reads))
         target.get
       }(using ctx.withQueryProgressMonitor(see))
 

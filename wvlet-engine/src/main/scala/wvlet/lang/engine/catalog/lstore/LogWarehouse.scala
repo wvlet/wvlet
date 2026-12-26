@@ -27,12 +27,14 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.catalog.InsertedKeys
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableAlteration
+import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehousePart
 import wvlet.lang.engine.catalog.WarehouseTable
@@ -62,7 +64,8 @@ class EmptyLogTable(
     val path: String,
     schema: Schema,
     keys: Seq[Seq[String]],
-    val properties: Map[String, String]
+    val properties: Map[String, String],
+    override val read: Option[TableRead] = None
 ) extends MemTable(name, schema, Nil, keys)
     with WarehouseTable:
   override def hasNoFiles: Boolean = true
@@ -96,10 +99,11 @@ class EmptyLogTable(
   * `AttachPartitionSet` pointer.
   *
   * Once the inline `AddFiles` rows applied since the catalog's last root take more than
-  * `compactionBytes` of the log, [[compactIfDue]] writes a root that moves their statistics into
-  * root partition sets ([[LogCatalog.compact]]). Once writes retire more than `expiryBytes` of data
-  * files, or more than `expiryFiles` files, since the last expiry, [[expireIfDue]] deletes the
-  * files no retained version reads ([[LogCatalog.expire]]).
+  * `compactionBytes` of the log, or more than `compactionBatches` log batches follow that root,
+  * [[compactIfDue]] writes a root that moves their statistics into root partition sets
+  * ([[LogCatalog.compact]]). Once writes retire more than `expiryBytes` of data files, or more than
+  * `expiryFiles` files, since the last expiry, [[expireIfDue]] deletes the files no retained
+  * version reads ([[LogCatalog.expire]]).
   *
   * A write starts another data file once one has `dataFileBytes`: by default
   * [[DatabaseSink.DefaultFileBytes]] on an object store, where a file is held in memory until it is
@@ -118,7 +122,8 @@ class LogWarehouse(
     val expiryFiles: Long = LogWarehouse.DefaultExpiryFiles,
     dataFileBytes: Option[Long] = None,
     rowGroupRows: Option[Int] = None,
-    footerBytes: Option[Long] = None
+    footerBytes: Option[Long] = None,
+    val compactionBatches: Long = LogWarehouse.DefaultCompactionBatches
 ) extends Warehouse
     with LogSupport:
   private val maxDataFileBytes: Long = dataFileBytes.getOrElse(
@@ -133,7 +138,7 @@ class LogWarehouse(
   )
 
   private def minFooterBytes: Option[Long] = footerBytes.orElse(
-    FooterIndex.minFileBytes(onObjectStore = LogDatabases.isObjectStore(root))
+    FooterIndex.minBytes(onObjectStore = LogDatabases.isObjectStore(root))
   )
 
   private var onBranch: LogCatalog = opened
@@ -165,7 +170,8 @@ class LogWarehouse(
         expiryBytes,
         expiryFiles,
         dataFileBytes,
-        rowGroupRows
+        rowGroupRows,
+        compactionBatches = compactionBatches
       )
     w.blockTables = blockTables
     w
@@ -331,8 +337,10 @@ class LogWarehouse(
     val rows    = only.getOrElse(view.files(id))
     val files   = withPaths(rows)
     val deletes = deletesOf(view, id, name)
+    // A table under another key is one at a version that the query names, or a part of one
+    val read = Option.when(key.isEmpty && only.isEmpty)(readOf(view, id, row))
     if files.isEmpty then
-      EmptyLogTable(name, location(id), schema, keys, row.properties)
+      EmptyLogTable(name, location(id), schema, keys, row.properties, read)
     else if deletes.isDefined then
       val parts = partsOf(view, id, name, rows)
       DeletedLogTable(
@@ -342,7 +350,8 @@ class LogWarehouse(
         keys,
         row.properties,
         rows.zip(parts).map((fp, part) => DeletedLogPart(part, deletes.get(fp))).toIndexedSeq,
-        columns
+        columns,
+        read = read
       )
     else
       LogTable(
@@ -355,11 +364,16 @@ class LogWarehouse(
           row.properties,
           query = Option.when(only.isEmpty)(p => withPaths(view.files(id, p))),
           olderFiles = olderFiles(view, id, rows),
-          written = writtenColumns(view, id, rows)
+          written = writtenColumns(view, id, rows),
+          read = read
         )
       )
 
   end tableAt
+
+  // A table's name in the database, whatever its key in the engine is
+  private def nameIn(view: CatalogReader, row: TableRow): String =
+    row.schema.flatMap(view.schemaName).fold(row.name)(s => s"${s}.${row.name}")
 
   private def columnsOf(view: CatalogReader, id: LogId): Seq[LogColumn] = view
     .schema(id)
@@ -2019,6 +2033,19 @@ class LogWarehouse(
   ): Seq[DataFile] = writeChunks(tx, t, schema, batches.iterator, maxDataFileBytes)
 
   /**
+    * [[writeFiles]] of all the table's columns, which `schema` may have in another order than the
+    * table. The files get the table's order, as reads without column maps need
+    */
+  private def writeInTableOrder(
+      tx: StagedChanges,
+      t: LogId,
+      schema: Schema,
+      batches: Seq[Batch]
+  ): Seq[DataFile] =
+    val order = LogWarehouse.tableOrder(columnIds(tx.overlay.schema(tx.overlayId(t)), schema))
+    writeFiles(tx, t, Schema(order.map(schema.fields)), batches.map(_.select(order.toArray)))
+
+  /**
     * [[writeFiles]] of the rows `chunks` yields, starting another file once one has `fileBytes`.
     * Each chunk is encoded as it comes, so only one chunk, the encoder's buffers, and on an object
     * store the file being written are in memory
@@ -2056,11 +2083,17 @@ class LogWarehouse(
           rows,
           storage.deleteAll
         )(
-          DatabaseSink.writeFile(storage, _, schema, ids, rows, fileRowGroupRows, minFooterBytes)(
-            _ < fileBytes
-          )
+          DatabaseSink.writeFile(
+            storage,
+            _,
+            schema,
+            ids,
+            rows,
+            fileRowGroupRows,
+            minFooterBytes.isDefined
+          )(_ < fileBytes)
         )
-      tx.keepFooters(written)
+      minFooterBytes.foreach(tx.keepFooters(written, _))
       written.map(f => DataFile(f.path, f.rows, f.bytes, f.stats, f.checksum))
     end if
 
@@ -2222,13 +2255,24 @@ class LogWarehouse(
 
   /**
     * Compacts the catalog when the inline rows since its last root take more than
-    * [[compactionBytes]] of the log, outside a transaction block. Returns the new root, if any
+    * [[compactionBytes]] of the log, or more than [[compactionBatches]] log batches follow it,
+    * outside a transaction block. Returns the new root, if any
     */
   def compactIfDue(): Option[CatalogRoot] =
-    if inTransaction || catalog.inlineBytes <= compactionBytes then
+    if inTransaction || !isCompactionDue(catalog) then
       None
     else
       catalog.compact()
+
+  // Several writers of small commits see the same batches: whoever comes after the first adopts its
+  // root, or finds it adopted by another thread, instead of writing one more
+  private def isCompactionDue(c: LogCatalog): Boolean =
+    def tooManyBatches = c.tailBatches > compactionBatches
+    c.inlineBytes > compactionBytes ||
+    tooManyBatches && {
+      c.followRoot()
+      tooManyBatches
+    }
 
   /**
     * Compacts branch catalog `c` as [[compactIfDue]] does, after a committed write by a client
@@ -2238,7 +2282,7 @@ class LogWarehouse(
     */
   def compactAfterWrite(c: LogCatalog = catalog): Unit =
     try
-      if !inTransaction && c.inlineBytes > compactionBytes then
+      if !inTransaction && isCompactionDue(c) then
         c.compact()
     catch
       case NonFatal(e) =>
@@ -2255,7 +2299,15 @@ class LogWarehouse(
         .newException("compact can't run inside a transaction block: call it after the block")
     val c      = catalog
     val before = c.root
+    val head   = c.head
     c.compact(stateHash = true) match
+      case r if r.forall(_.seq < head) && head > 0 =>
+        throw StatusCode
+          .UNEXPECTED_STATE
+          .newException(
+            s"The catalog wasn't compacted at version ${head}: files of its latest root are gone, " +
+              "or the compaction was suspended for long. Try again, or open the database again"
+          )
       case None =>
         LogWarehouse.Compaction(None, Nil)
       case Some(r) =>
@@ -2766,7 +2818,11 @@ class LogWarehouse(
     * Declares a text index as [[createTextIndex]] does, without building it, so it can be staged in
     * a transaction block. Writes nothing when the table already declares it
     */
-  def declareTextIndex(key: String, columns: Seq[String], analyzer: TextAnalyzer): Unit =
+  def declareTextIndex(
+      key: String,
+      columns: Seq[String],
+      analyzer: TextAnalyzer
+  ): TextIndexSettings =
     declareIndex(TextIndexes, key, columns) { (table, column) =>
       if LogWarehouse.ptypeOf(column.dataType) != PType.Str then
         throw StatusCode
@@ -2779,57 +2835,89 @@ class LogWarehouse(
 
   /**
     * Declares a vector index on a column of lists of numbers of table `key`, for searches by
-    * `metric`, in place of the one it has, and builds it for the table's files (`call
+    * `metric`, beside those it has, and builds it for the table's files (`call
     * create_vector_index(...)`)
     */
   def createVectorIndex(key: String, column: String, metric: VectorMetric): IndexBuild =
-    createIndex(VectorIndexes, key) {
-      declareIndex(VectorIndexes, key, Seq(column)) { (table, column) =>
-        LogWarehouse.ptypeOf(column.dataType) match
-          case PType.ListT(e) if e.isNumeric =>
-            ()
-          case _ =>
-            throw StatusCode
-              .INVALID_ARGUMENT
-              .newException(
-                s"A vector index needs a column of lists of numbers, but ${column.name} of " +
-                  s"${table} is ${column.dataType}"
-              )
-      }(ids => VectorIndexSettings(ids.head, metric))
+    createIndex(VectorIndexes, key)(declareVectorIndex(key, column, metric))
+
+  /** Declares a vector index as [[createVectorIndex]] does, also in a transaction block */
+  def declareVectorIndex(key: String, column: String, metric: VectorMetric): VectorIndexSettings =
+    declareIndex(VectorIndexes, key, Seq(column))(checkVectorColumn)(ids =>
+      VectorIndexSettings(ids.head, metric)
+    )
+
+  /**
+    * Declares these vector indexes, each a column and a metric, in place of all that table `key`
+    * has, without building them, also in a transaction block. Writes nothing when the table already
+    * declares them and no other
+    */
+  def declareVectorIndexes(key: String, indexes: Seq[(String, VectorMetric)]): Unit =
+    val kind = VectorIndexes
+    commit(key) { (tx, view) =>
+      val (id, row) = require(view, key)
+      val settings  = indexes.map((column, metric) =>
+        VectorIndexSettings(columnIds(view, id, row, Seq(column))(checkVectorColumn).head, metric)
+      )
+      val same =
+        !kind.isUnknown(row.properties) && kind.declared(row.properties).toSet == settings.toSet
+      if !same then
+        stageDeclaration(tx, kind, id, row, kind.declareOnly(settings))
     }
+    touch(key)
+
+  private def checkVectorColumn(table: String, column: ColumnRow): Unit =
+    LogWarehouse.ptypeOf(column.dataType) match
+      case PType.ListT(e) if e.isNumeric =>
+        ()
+      case _ =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"A vector index needs a column of lists of numbers, but ${column.name} of " +
+              s"${table} is ${column.dataType}"
+          )
 
   // Declares the index with `declare`, and builds it
-  private def createIndex(kind: TableIndex, key: String)(declare: => Unit): IndexBuild =
+  private def createIndex(kind: TableIndex, key: String)(declare: => kind.Settings): IndexBuild =
     outsideBlock(s"create_${kind.kind}_index")
-    declare
+    val settings = declare
     declarationChanged(key)
-    buildIndex(kind, key)
+    val view      = catalog.latest
+    val (id, row) = require(view, key)
+    buildIndexes(kind, view, id, row, rebuild = false)(Seq(settings))
+
+  // The ids of the columns, each checked with `check`
+  private def columnIds(view: CatalogReader, id: LogId, row: TableRow, columns: Seq[String])(
+      check: (String, ColumnRow) => Unit
+  ): Seq[Int] = columns.map { name =>
+    val (columnId, c) = view
+      .schema(id)
+      .find(_._2.name.equalsIgnoreCase(name))
+      .getOrElse(
+        throw StatusCode.COLUMN_NOT_FOUND.newException(s"Table ${row.name} has no column ${name}")
+      )
+    check(row.name, c)
+    columnId
+  }
 
   // Declares the index with the settings of the columns' ids
   private def declareIndex(kind: TableIndex, key: String, columns: Seq[String])(
       checkColumn: (String, ColumnRow) => Unit
-  )(settingsOf: Seq[Int] => kind.Settings): Unit =
+  )(settingsOf: Seq[Int] => kind.Settings): kind.Settings =
+    var declared = Option.empty[kind.Settings]
     commit(key) { (tx, view) =>
       val (id, row) = require(view, key)
-      val ids       = columns.map { name =>
-        val (columnId, c) = view
-          .schema(id)
-          .find(_._2.name.equalsIgnoreCase(name))
-          .getOrElse(
-            throw StatusCode
-              .COLUMN_NOT_FOUND
-              .newException(s"Table ${row.name} has no column ${name}")
-          )
-        checkColumn(row.name, c)
-        columnId
-      }
+      val ids       = columnIds(view, id, row, columns)(checkColumn)
       if ids.isEmpty then
         throw StatusCode.INVALID_ARGUMENT.newException(s"A ${kind.kind} index needs a column")
       val settings = settingsOf(ids)
+      declared = Some(settings)
       if !kind.declared(row.properties).contains(settings) then
-        stageDeclaration(tx, kind, id, row, kind.encode(settings))
+        stageDeclaration(tx, kind, id, row, kind.declare(row.properties, settings))
     }
     touch(key)
+    declared.get
 
   end declareIndex
 
@@ -2841,7 +2929,7 @@ class LogWarehouse(
       declaration: String
   ): Unit =
     // In a block, the commit rule of mirrors decides: a cut may declare an index
-    if !inTransaction && isInMirrorConfig(kind, row) then
+    if !inTransaction && isInMirrorConfig(row) then
       throw StatusCode
         .COMMIT_CONFLICT
         .newException(
@@ -2849,19 +2937,49 @@ class LogWarehouse(
               .name} is mirrored from an OLTP source, and only its subscriber writes it: " +
             s"set its ${kind.kind} index in the mirror's configuration"
         )
+    // The declaration holds the other indexes too, as this transaction read them
+    if kind.allowsSeveral then
+      tx.requireUnchanged(tx.ref(id), kind.property)
     tx.stage(Seq(SetProperties(tx.ref(id), Map(kind.property -> declaration))))
 
-  // Whether the configuration of the table's mirror is what declares its index of `kind`
-  private def isInMirrorConfig(kind: TableIndex, row: TableRow): Boolean =
-    (kind eq TextIndexes) && OltpMirror.mirrorOf(row.properties).isDefined
+  // Whether the configuration of the table's mirror is what declares its indexes
+  private def isInMirrorConfig(row: TableRow): Boolean =
+    OltpMirror.mirrorOf(row.properties).isDefined
 
   /**
-    * Takes back the declaration of table `key`'s index of `kind` (`call drop_<kind>_index(...)`);
-    * false when it has none. Garbage collection deletes its files
+    * Takes back the declarations of all indexes of `kind` of table `key` (`call
+    * drop_<kind>_index(...)`); false when it has none. Garbage collection deletes their files
     */
   def dropIndex(kind: TableIndex, key: String): Boolean =
+    dropping(kind, key)(undeclareIndex(kind, key))
+
+  /**
+    * Drops the vector indexes of table `key` on this column and by this metric, each of them any
+    * when None, as [[dropIndex]] does
+    */
+  def dropVectorIndex(key: String, column: Option[String], metric: Option[VectorMetric]): Boolean =
+    if column.isEmpty && metric.isEmpty then
+      dropIndex(VectorIndexes, key)
+    else
+      dropping(VectorIndexes, key) {
+        val (id, row) = require(current, key)
+        val columnId  = column.map(c => columnIds(current, id, row, Seq(c))((_, _) => ()).head)
+        def isGone(s: VectorIndexSettings): Boolean =
+          columnId.forall(_ == s.columnId) && metric.forall(_ == s.metric)
+        val has = VectorIndexes.declared(row.properties).exists(isGone)
+        if has then
+          commit(key) { (tx, view) =>
+            val (id, row) = require(view, key)
+            val left      = VectorIndexes.undeclare(row.properties)(isGone)
+            stageDeclaration(tx, VectorIndexes, id, row, left)
+          }
+          touch(key)
+        has
+      }
+
+  private def dropping(kind: TableIndex, key: String)(undeclare: => Boolean): Boolean =
     outsideBlock(s"drop_${kind.kind}_index")
-    val dropped = undeclareIndex(kind, key)
+    val dropped = undeclare
     if dropped then
       declarationChanged(key)
     dropped
@@ -2878,50 +2996,63 @@ class LogWarehouse(
     has
 
   /**
-    * Builds the index of `kind` of table `key` for the files of its latest version that lack it, or
-    * with `rebuild` for all of them (`call build_<kind>_index(...)`)
+    * Builds the indexes of `kind` of table `key` for the files of its latest version that lack
+    * them, or with `rebuild` for all of them (`call build_<kind>_index(...)`)
     */
   def buildIndex(kind: TableIndex, key: String, rebuild: Boolean = false): IndexBuild =
     outsideBlock(s"build_${kind.kind}_index")
     val view      = catalog.latest
     val (id, row) = require(view, key)
-    val settings  = kind
-      .of(row.properties, view.schema(id))
-      .getOrElse(
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(
-            s"Table ${row.name} has no ${kind.kind} index: " + (
-              if isInMirrorConfig(kind, row) then
-                "its mirror's configuration declares one, with the next changes the mirror copies"
-              else
-                s"declare one with create_${kind.kind}_index"
-            )
+    val settings  = kind.of(row.properties, view.schema(id))
+    if settings.isEmpty then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Table ${row.name} has no ${kind.kind} index: " + (
+            if isInMirrorConfig(row) then
+              "its mirror's configuration declares one, with the next changes the mirror copies"
+            else
+              s"declare one with create_${kind.kind}_index"
           )
-      )
-    val files = view.files(id).map(_._2.file)
-    val todo  =
-      if rebuild then
-        OpenedSegments.clear()
-        files.filter(f => !f.isExternal && IndexFiles.pathOf(f.path, settings).isDefined)
-      else
-        lacking(files, settings)
-    val bytes = todo.map(f => kind.build(catalog.database, f, absolute(f.path), settings))
-    IndexBuild(
-      row.name,
-      view
-        .schema(id)
-        .collect {
-          case (c, column) if settings.columnIds.contains(c) =>
-            column.name
-        },
-      kind.describe(settings),
-      files.size,
-      todo.size,
-      bytes.sum
-    )
+        )
+    buildIndexes(kind, view, id, row, rebuild)(settings)
 
   end buildIndex
+
+  private def buildIndexes(
+      kind: TableIndex,
+      view: CatalogReader,
+      id: LogId,
+      row: TableRow,
+      rebuild: Boolean
+  )(indexes: Seq[kind.Settings]): IndexBuild =
+    if rebuild then
+      OpenedSegments.clear()
+    val files   = view.files(id).map(_._2.file)
+    val columns = view.schema(id)
+    IndexBuild(
+      row.name,
+      files.size,
+      indexes.map { settings =>
+        val todo =
+          if rebuild then
+            files.filter(f => !f.isExternal && IndexFiles.pathOf(f.path, settings).isDefined)
+          else
+            lacking(files, settings)
+        val bytes = todo.map(f => kind.build(catalog.database, f, absolute(f.path), settings))
+        BuiltIndex(
+          columns.collect {
+            case (c, column) if settings.columnIds.contains(c) =>
+              column.name
+          },
+          kind.describe(settings),
+          todo.size,
+          bytes.sum
+        )
+      }
+    )
+
+  end buildIndexes
 
   // The files that can have a segment of `settings`, and don't
   private def lacking(files: Seq[DataFile], settings: IndexSettings): Seq[DataFile] =
@@ -2939,33 +3070,33 @@ class LogWarehouse(
       }
 
   /**
-    * Builds the index of `kind` of table `key`, if it has one, for the files that a write just
+    * Builds the indexes of `kind` of table `key`, if it has any, for the files that a write just
     * added, outside a transaction block ([[TableIndex.buildToggle]]). It looks from the newest file
     * back, and stops once it finds [[LogWarehouse.IndexLookback]] files that have a segment, so a
     * write to a table of many files asks for few of them. It builds from the oldest of them on, and
     * goes on after a file that fails, so that a build that stops leaves no gap behind newer files,
     * where the next one wouldn't look. After [[LogWarehouse.MaxIndexBuildFailures]] failures in a
-    * row it stops, as the cause isn't one file. Fails at the end if a file did. Returns the number
-    * of files built
+    * row it stops, as the cause isn't one file, and goes on with the next index. Fails at the end
+    * if a file did. Returns the number of segments to build
     */
   def buildNewIndex(kind: TableIndex, key: String): Int =
     if inTransaction then
       0
     else
-      val view = catalog.latest
-      val todo =
-        for
-          (id, row) <- lookup(view, key).toSeq
-          settings  <- kind.of(row.properties, view.schema(id)).toSeq
-          recent = view.filesAfterRoot(id)
-          // Reading what the root covers costs more, so only when the recent files don't settle it
-          found =
-            Iterator(
-              () => recent,
-              () =>
-                val ids = recent.map(_._1).toSet
-                view.files(id).filterNot(f => ids.contains(f._1))
-            ).flatMap(
+      val view   = catalog.latest
+      var failed = Option.empty[Throwable]
+      var count  = 0
+      for (id, row) <- lookup(view, key) do
+        val settings    = kind.of(row.properties, view.schema(id))
+        lazy val recent = view.filesAfterRoot(id)
+        // Reading what the root covers costs more, so only when the recent files don't settle it
+        lazy val older =
+          val ids = recent.map(_._1).toSet
+          view.files(id).filterNot(f => ids.contains(f._1))
+        for index <- settings do
+          val todo =
+            Iterator(() => recent, () => older)
+              .flatMap(
                 _()
                   .sortBy(_._1)
                   .reverseIterator
@@ -2973,33 +3104,33 @@ class LogWarehouse(
                   .filterNot(_.isExternal)
                   .grouped(LogWarehouse.IndexLookback)
               )
-              .map(lacking(_, settings))
+              .map(lacking(_, index))
               .takeWhile(_.nonEmpty)
               .toSeq
               .flatten
-          f <- found
-        yield (f, settings)
-      var failed = Option.empty[Throwable]
-      var inRow  = 0
-      todo
-        .reverseIterator
-        .takeWhile(_ => inRow < LogWarehouse.MaxIndexBuildFailures)
-        .foreach { (f, s) =>
-          try
-            kind.build(catalog.database, f, absolute(f.path), s)
-            inRow = 0
-          catch
-            case NonFatal(e) =>
-              inRow += 1
-              failed match
-                case Some(first) =>
-                  if first ne e then
-                    first.addSuppressed(e)
-                case None =>
-                  failed = Some(e)
-        }
+          count += todo.size
+          var inRow = 0
+          todo
+            .reverseIterator
+            .takeWhile(_ => inRow < LogWarehouse.MaxIndexBuildFailures)
+            .foreach { f =>
+              try
+                kind.build(catalog.database, f, absolute(f.path), index)
+                inRow = 0
+              catch
+                case NonFatal(e) =>
+                  inRow += 1
+                  failed match
+                    case Some(first) =>
+                      if first ne e then
+                        first.addSuppressed(e)
+                    case None =>
+                      failed = Some(e)
+            }
+        end for
+      end for
       failed.foreach(throw _)
-      todo.size
+      count
 
   /**
     * Builds the indexes of the files that a committed write or rewrite of table `key` added, each
@@ -3170,12 +3301,60 @@ class LogWarehouse(
       )
     }
 
+  /**
+    * When all rows of table `key` were last written anew, in epoch milliseconds: its creation, or
+    * the latest `save to`. Appends, deletes, and compactions don't count. None when that commit
+    * expired
+    */
+  def rowsReplacedAt(key: String): Option[Long] =
+    val view = catalog.at(pinnedSeq)
+    lookup(view, key).flatMap { (id, _) =>
+      view
+        .changeSeqs(id)
+        .toSeq
+        .sorted(using Ordering[Long].reverse)
+        .iterator
+        .flatMap(view.commitsAt)
+        .collectFirst {
+          case c if c.kind.split(",").exists(op => op == "create_table" || op == "retire_all") =>
+            c.timeMillis
+        }
+    }
+
+  /** The time of the oldest commit that expiry kept, in epoch milliseconds */
+  def oldestCommitAt: Option[Long] = catalog.at(pinnedSeq).commits.map(_._2.timeMillis).minOption
+
   /** The properties of table `key` as of version `seq`, None when it didn't exist then */
   def propertiesAt(key: String, seq: Long): Option[Map[String, String]] =
     if seq < 0 || seq > catalog.head then
       None
     else
       lookup(catalog.at(seq), key).map(_._2.properties)
+
+  /**
+    * Whether the write that last changed the files of table `key` also set `property` to its
+    * current value, and the table's columns are still those of that write. A restore, a clone, and
+    * a merge bring files and properties of several writes, so they don't count. False when the log
+    * no longer tells, as the version before that write has expired
+    */
+  def isSetWithLastFiles(key: String, property: String): Boolean =
+    val now = catalog.latest
+    lookup(now, key).exists { (id, row) =>
+      val seq     = now.change(id).map(_.lastFileChangeSeq).getOrElse(id.seq)
+      val value   = row.properties.get(property)
+      def isWrite =
+        now.commitsAt(seq) match
+          case Seq(c) =>
+            !c.kind.split(",").exists(LogWarehouse.CombiningOperations.contains)
+          case _ =>
+            false
+      value.isDefined && seq > 0 && seq - 1 >= now.horizon && isWrite &&
+      catalog
+        .at(seq)
+        .table(id)
+        .exists(t => t.schemaVersion == row.schemaVersion && t.properties.get(property) == value) &&
+      catalog.at(seq - 1).table(id).flatMap(_.properties.get(property)) != value
+    }
 
   /** The bytes of the data files of table `key` that the next statement reads */
   def tableBytes(key: String): Long = bytesIn(current, key)
@@ -3202,6 +3381,19 @@ class LogWarehouse(
   def beginTransaction(): Unit = synchronized {
     checkNoTransaction()
     start(catalog.begin())
+  }
+
+  /**
+    * Starts a transaction block as [[beginTransaction]] does, and pins the version its changeset is
+    * based on, so that statements read what their writes are checked against. Returns what
+    * [[refresh]] does
+    */
+  def beginRefreshed(): (Seq[WarehouseTable], Seq[String]) = synchronized {
+    checkNoTransaction()
+    val tx      = catalog.begin()
+    val changes = refreshTo(tx.base)
+    start(tx)
+    changes
   }
 
   /**
@@ -3372,41 +3564,54 @@ class LogWarehouse(
       key: String,
       schema: Schema,
       batches: Seq[Batch],
-      properties: Map[String, String]
-  ): WarehouseTable = write(key, schema, batches, properties, mustBeNew = false)
+      properties: Map[String, String],
+      reads: Seq[TableRead]
+  ): WarehouseTable = write(key, schema, batches, properties, mustBeNew = false, reads = reads)
 
-  override def rewrite(
+  override def createWith(
       key: String,
       schema: Schema,
       batches: Seq[Batch],
       properties: Map[String, String]
   ): WarehouseTable =
-    val readAt = registeredAt(key)
-    committed(key) { (tx, view) =>
-      checkRead(view, require(view, key)._1, key, readAt)
-      val s = stageTable(tx, view, key, schema, properties)
-      stageRows(tx, s, writeFiles(tx, s.table, schema, batches), readAt)
+    try
+      write(key, schema, batches, properties, mustBeNew = true)
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.TABLE_ALREADY_EXISTS =>
+        throw madeMeanwhile(key)
+
+  private def madeMeanwhile(key: String): WvletLangException = StatusCode
+    .COMMIT_CONFLICT
+    .newException(s"Another command made table ${key} meanwhile: run this one again")
+
+  /**
+    * The version since which table `key` must not have changed, for a write of rows made from the
+    * table versions `reads`: the oldest one of this table, or None when there is none. Fails when
+    * the rows were read from another table of this name, or with other columns than in `view`
+    */
+  private def readAt(view: CatalogReader, key: String, reads: Seq[TableRead]): Option[Long] =
+    val now         = lookup(view, key)
+    val (schema, t) = partsOf(key)
+    val name        = (schema.toSeq :+ t).mkString(".")
+    val own         = reads.collect {
+      case r: LogTableRead
+          if r.database == catalog.protocol.id && r.branch == catalog.branch &&
+            (now.exists(_._1 == r.table) || r.name.equalsIgnoreCase(name)) =>
+        r
     }
-
-  // The version the registered table `key` reads: None for one the open block changed, which reads
-  // the staged changes. A block may have begun on a later version than the other tables read
-  private def registeredAt(key: String): Option[Long] = synchronized(
-    Option.when(staged.isEmpty || !touched.contains(canonical(key)))(pinned)
-  )
-
-  // Fails when `key` named another table than `id` at `readAt`, or one with other columns: a command
-  // writes back the rows it read then
-  private def checkRead(view: CatalogReader, id: LogId, key: String, readAt: Option[Long]): Unit =
-    readAt
-      .map(catalog.at)
-      .foreach { read =>
-        if !lookup(read, key).exists(_._1 == id) then
+    own.foreach { r =>
+      now match
+        case Some((id, row)) if id == r.table =>
+          if row.schemaVersion != r.schemaVersion then
+            throw columnsChanged(key)
+        case _ =>
           throw StatusCode
             .COMMIT_CONFLICT
-            .newException(s"${key} is another table since this write read it: run it again")
-        if read.schema(id) != view.schema(id) then
-          throw columnsChanged(key)
-      }
+            .newException(
+              s"Table ${key} was dropped, renamed, or replaced since this write read it: run it again"
+            )
+    }
+    own.map(_.seq).minOption
 
   // Checks for an existing table inside the transaction, so a concurrent create isn't overwritten
   private def write(
@@ -3415,11 +3620,13 @@ class LogWarehouse(
       batches: Seq[Batch],
       properties: Map[String, String],
       mustBeNew: Boolean,
-      reserved: Boolean = false
+      reserved: Boolean = false,
+      reads: Seq[TableRead] = Nil
   ): WarehouseTable =
     committed(key) { (tx, view) =>
-      val s = stageTable(tx, view, key, schema, properties, mustBeNew, reserved)
-      stageRows(tx, s, writeFiles(tx, s.table, schema, batches))
+      val since = readAt(view, key, reads)
+      val s     = stageTable(tx, view, key, schema, properties, mustBeNew, reserved)
+      stageRows(tx, s, writeInTableOrder(tx, s.table, schema, batches), since)
     }
 
   // A table as a write stages it before its files: `created`, or else to be replaced
@@ -3470,24 +3677,26 @@ class LogWarehouse(
       tx: StagedChanges,
       s: StagedTable,
       files: Seq[DataFile],
-      readAt: Option[Long] = None
+      since: Option[Long]
   ): Unit =
     if !s.created then
       tx.replace(
         s.table,
         filesOp(tx, s.table, s.version, files),
-        since = readAt.fold(tx.base)(_.min(tx.base))
+        since = since.fold(tx.base)(_.min(tx.base))
       )
     else if files.nonEmpty then
       tx.append(filesOp(tx, s.table, s.version, files))
 
   /**
     * The write `w` of files that other processes put into the database, staged in `tx`: up to the
-    * table's columns, which gives where the files go
+    * table's columns, which gives where the files go. `reads` are the table versions its rows were
+    * made from
     */
   private[lstore] def stageWrite(
       tx: StagedChanges,
-      w: LogTableWrite
+      w: LogTableWrite,
+      reads: Seq[TableRead] = Nil
   ): (LogTableLayout, Seq[DataFile] => Unit) =
     val view         = catalog.at(tx.base)
     val (t, addRows) =
@@ -3500,8 +3709,11 @@ class LogWarehouse(
             tx.append(filesOp(tx, t, row.schemaVersion, fs))
         (t, add)
       else
+        if w.mustBeNew && lookup(view, w.key).nonEmpty then
+          throw madeMeanwhile(w.key)
+        val since                        = readAt(view, w.key, reads)
         val s                            = stageTable(tx, view, w.key, w.schema, w.properties)
-        def add(fs: Seq[DataFile]): Unit = stageRows(tx, s, fs)
+        def add(fs: Seq[DataFile]): Unit = stageRows(tx, s, fs, since)
         (s.table, add)
     val columns = tx.overlay.schema(tx.overlayId(t))
     val layout  = LogTableLayout(
@@ -3528,8 +3740,10 @@ class LogWarehouse(
       key: String,
       writeId: String,
       append: Boolean,
-      properties: Map[String, String]
-  ): TableTarget = LogTableTarget(this, key, writeId, append, properties)
+      properties: Map[String, String],
+      mustBeNew: Boolean,
+      reads: () => Seq[TableRead]
+  ): TableTarget = LogTableTarget(this, key, writeId, append, properties, mustBeNew, reads)
 
   /** Table `key` after a write to it committed as version `seq` outside a transaction block */
   private[lstore] def tableAfter(key: String, seq: Long): WarehouseTable =
@@ -3579,18 +3793,29 @@ class LogWarehouse(
       key: String,
       schema: Schema,
       batches: Seq[Batch],
-      filter: Option[ParquetFilter]
+      filter: Option[ParquetFilter],
+      reads: Seq[TableRead],
+      inserted: Option[InsertedKeys]
+  ): WarehouseTable = appendUnique(key, schema, batches, Seq(filter), reads)
+
+  override def appendUnique(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      filters: Seq[Option[ParquetFilter]],
+      reads: Seq[TableRead]
   ): WarehouseTable =
-    val base = listedBase(key)
+    val listed = listedBase(key)
     committed(key) { (tx, view) =>
       val (id, row) = require(view, key)
+      val base      = readAt(view, key, reads).fold(listed)(_.min(tx.base))
       checkColumns(view, id, key, schema)
       val t     = tx.ref(id)
       val files = writeFiles(tx, t, schema, batches)
       if files.nonEmpty then
         tx.stage(
           Seq(filesOp(tx, t, row.schemaVersion, files)),
-          Seq(CatalogCondition.NoMatchingFileSince(t, base, rangesOf(filter, view, id)))
+          filters.map(f => CatalogCondition.NoMatchingFileSince(t, base, rangesOf(f, view, id)))
         )
     }
 
@@ -3605,7 +3830,21 @@ class LogWarehouse(
       )
     }
 
-  // The version the parts of table `key` were listed at: the block's base inside a transaction
+  override def readNow(key: String): Option[TableRead] =
+    val view: CatalogReader = synchronized(staged).fold(catalog.latest)(_.overlay)
+    lookup(view, key).map((id, row) => readOf(view, id, row))
+
+  private def readOf(view: CatalogReader, id: LogId, row: TableRow): LogTableRead = LogTableRead(
+    catalog.protocol.id,
+    catalog.branch,
+    id,
+    nameIn(view, row),
+    view.seq,
+    row.schemaVersion
+  )
+
+  // The version the parts of table `key` were last listed at, for a write that gives no `reads`:
+  // the block's base inside a transaction
   private def listedBase(key: String): Long = synchronized(
     staged.fold(listedAt.getOrElse(key.toLowerCase, pinned))(_.base)
   )
@@ -3665,15 +3904,18 @@ class LogWarehouse(
       schema: Schema,
       files: Seq[String],
       batches: Seq[Batch],
-      filter: Option[ParquetFilter]
+      filter: Option[ParquetFilter],
+      reads: Seq[TableRead],
+      inserted: Option[InsertedKeys]
   ): WarehouseTable =
     if files.isEmpty then
       table(key)
     else
-      val open = synchronized(staged)
-      val base = listedBase(key)
+      val open      = synchronized(staged)
+      val listedSeq = listedBase(key)
       committed(key) { (tx, view) =>
         val (id, row) = require(view, key)
+        val base      = readAt(view, key, reads).fold(listedSeq)(_.min(tx.base))
         val t         = tx.ref(id)
         // Inside a transaction block, the parts were listed from the staged changes
         val listedView: CatalogReader = open.fold(catalog.at(base))(_ => view)
@@ -3718,16 +3960,36 @@ class LogWarehouse(
   override def parts(
       key: String,
       schema: Schema,
-      filter: Option[ParquetFilter]
+      filter: Option[ParquetFilter],
+      reads: Seq[TableRead]
   ): (Seq[WarehousePart], () => Unit) =
+    val open                = synchronized(staged)
+    val base: CatalogView   = open.fold(catalog.latest)(tx => catalog.at(tx.base))
+    val now: CatalogReader  = open.fold(base)(_.overlay)
     val view: CatalogReader =
-      synchronized(staged) match
-        case Some(tx) =>
-          tx.overlay
+      // The version read, when the table changed after it. The write looks its files up there. In a
+      // block, it looks them up in the staged tables, so only a change of the rows matters
+      readAt(now, key, reads).filter(seq =>
+        base
+          .change(require(now, key)._1)
+          .exists(c =>
+            if open.isEmpty then
+              c.lastChangeSeq > seq
+            else
+              c.lastFileChangeSeq > seq
+          )
+      ) match
         case None =>
-          val latest = catalog.latest
-          synchronized(listedAt(key.toLowerCase) = latest.seq)
-          latest
+          now
+        // Files of a version below the horizon may be gone
+        case Some(seq) if open.isEmpty && seq >= base.horizon =>
+          catalog.at(seq)
+        case _ =>
+          throw StatusCode
+            .COMMIT_CONFLICT
+            .newException(s"Table ${key} changed since this write read it: run it again")
+    if open.isEmpty then
+      synchronized(listedAt(key.toLowerCase) = view.seq)
     val (id, _) = require(view, key)
     checkColumns(view, id, key, schema)
     val files = view.files(id, rangesOf(filter, view, id))
@@ -3737,6 +3999,8 @@ class LogWarehouse(
         (parts, () => ())
       case Some(applied) =>
         (files.zip(parts).map((fp, part) => DeletedLogPart(part, applied(fp))), () => ())
+
+  end parts
 
   // One part per data file of `files`, read with the table's columns
   private def partsOf(
@@ -3813,15 +4077,16 @@ class LogWarehouse(
       key: String,
       changes: Seq[TableAlteration],
       rows: () => Seq[Batch],
-      rewriteFiles: Boolean
+      rewriteFiles: Boolean,
+      reads: Seq[TableRead]
   ): WarehouseTable =
     val properties = changes.collect { case TableAlteration.SetProperty(k, v) =>
       k -> v
     }
     val columnChanges = changes.filterNot(_.isInstanceOf[TableAlteration.SetProperty])
-    val readAt        = registeredAt(key)
     committed(key) { (tx, view) =>
       val (id, row) = require(view, key)
+      val since     = readAt(view, key, reads)
       val t         = tx.ref(id)
       if columnChanges.nonEmpty then
         var cols = view.schema(id).map((i, c) => SchemaColumn(Some(i), c.name, c.dataType)).toVector
@@ -3858,13 +4123,12 @@ class LogWarehouse(
         // to read older files by, so those tables keep rewriting
         val untyped = cols.exists(c => !LogWarehouse.isTyped(c.dataType))
         if rewriteFiles || newTyped || untyped || view.files(id).isEmpty then
-          checkRead(view, id, key, readAt)
           val schema = Schema(cols.map(c => Field(c.name, LogWarehouse.ptypeOf(c.dataType))))
-          val files  = writeFiles(tx, t, schema, rows())
+          val files  = writeInTableOrder(tx, t, schema, rows())
           tx.replace(
             t,
             filesOp(tx, t, row.schemaVersion + 1, files),
-            since = readAt.fold(tx.base)(_.min(tx.base))
+            since = since.fold(tx.base)(_.min(tx.base))
           )
       end if
       if properties.nonEmpty then
@@ -3904,10 +4168,17 @@ class LogWarehouse(
     * transaction block, and those dropped. Inside a block, the registered tables stay as staged.
     */
   override def refresh(): (Seq[WarehouseTable], Seq[String]) = synchronized {
-    val head = catalog.head
     if staged.isEmpty then
+      val head = catalog.head
       followRoot()
-    if staged.isDefined || (head <= pinned && touched.isEmpty && ahead.isEmpty) then
+      refreshTo(head)
+    else
+      (Nil, Nil)
+  }
+
+  // Pins version `head`, returning the tables to register again and those to drop
+  private def refreshTo(head: Long): (Seq[WarehouseTable], Seq[String]) =
+    if head <= pinned && touched.isEmpty && ahead.isEmpty then
       (Nil, Nil)
     else
       val before = catalog.at(pinned)
@@ -3933,7 +4204,8 @@ class LogWarehouse(
       touched = Set.empty
       ahead = Set.empty
       (changed, dropped)
-  }
+
+  end refreshTo
 
   // The root adopted stays when the newer one can't be read
   private def followRoot(): Unit =
@@ -3948,6 +4220,11 @@ class LogWarehouse(
 end LogWarehouse
 
 object LogWarehouse:
+  /** The positions of columns with the ids `ids`, in the order the table has them */
+  private[lstore] def tableOrder(ids: IndexedSeq[Option[Int]]): IndexedSeq[Int] = ids
+    .indices
+    .sortBy(i => ids(i).getOrElse(Int.MaxValue))
+
   /** How many of a table's newest files a write asks at a time whether they have a segment */
   val IndexLookback: Int = 32
 
@@ -3992,6 +4269,9 @@ object LogWarehouse:
           Base
         case other =>
           throw StatusCode.INVALID_ARGUMENT.newException(s"Unknown side of a merge: ${other}")
+
+  // The operations that give a table the files and properties of several earlier writes
+  private val CombiningOperations = Set("restore_table", "clone_table", "merge_from")
 
   /**
     * The catalog state of a table
@@ -4090,6 +4370,9 @@ object LogWarehouse:
 
   /** The inline `AddFiles` log bytes since the last root that make a write compact */
   val DefaultCompactionBytes: Long = 4L * 1024 * 1024
+
+  /** The log batches since the last root that make a write compact */
+  val DefaultCompactionBatches: Long = 512L
 
   /** The L-Store catalog at `root`, created when it holds none */
   def apply(

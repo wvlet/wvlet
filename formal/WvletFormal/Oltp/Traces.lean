@@ -19,6 +19,11 @@ and log entries are natural numbers.
   rows `[k, v]` after it (`mirror_at_cursor`). The cases are hand-written (a retry, a stale
   subscriber, a cut at the cursor, updates and deletes in one batch, re-seeds) and every two-batch
   sequence over a five-version log.
+- `mirrorMarks`: logs of several copies of a store, each version as `[mark, writes]`, and the cuts
+  and rebuilds they attempt on one mirror (`History.mstep`, `History.rebuild`): the store, the
+  version and mark `base` that the subscriber read from the mirror (absent when it is the
+  mirror's), and `batch` or `rebuild`. For each, whether it lands, and the mirror's cursor, mark,
+  and sorted rows after it (`marked_mirror_at_cursor`).
 - `mirrorFiles`: the same log mirrored as data files and delete files (`Mirror.lstep`):
   merge-on-read and copy-on-write cuts, re-seeds, compactions from a base (the state after that
   many attempts) of the files with the given ids that retire the delete files with the given
@@ -59,6 +64,7 @@ import WvletFormal.Oltp.Replica
 import WvletFormal.Oltp.Compaction
 import WvletFormal.Oltp.Checkpoints
 import WvletFormal.Oltp.Mirror
+import WvletFormal.Oltp.History
 import WvletFormal.Oltp.Index
 import WvletFormal.Oltp.Epoch
 import WvletFormal.Oltp.ObjectLog
@@ -345,6 +351,77 @@ def mirrorGenerated : List (String × List (Writes Nat Nat) × List (Bool × Nat
     (List.range (t1 + 1)).flatMap fun f2 => (List.range 5).map fun j =>
       let t2 := j + 1
       (s!"batch 0..{t1}, then {f2}..{t2}", mirrorLog, [(true, 0, t1), (true, f2, t2)])
+
+/-! ### History marks -/
+
+/-- An attempt of store `store`: a batch f..t from `base`, or the mirror's own, or a rebuild at t. -/
+inductive MarkStep where
+  | batch (store f t : Nat) (base : Option (Nat × Nat))
+  | rebuild (store t : Nat)
+
+def jmarkStep : MarkStep → String
+  | .batch s f t base => jobj ([("store", toString s), ("batch", jnats [f, t])] ++
+      (base.map fun b => ("base", jnats [b.1, b.2])).toList)
+  | .rebuild s t => jobj [("store", toString s), ("rebuild", toString t)]
+
+def marksJson (name : String) (stores : List (List (Nat × Writes Nat Nat)))
+    (steps : List MarkStep) : String :=
+  let keys := sortNats (stores.flatten.flatMap fun e => e.2.map (·.1))
+  let snapshot := fun log t =>
+    keys.eraseDups.filterMap fun k => (stateAt (History.writes log) t k).map (k, ·)
+  let run := fun (m : History.Marked Nat Nat) => fun
+    | .batch s f t base =>
+      History.mstep (stores.getD s []) m (base.getD (m.mirror.cursor, m.mark)) (.batch f t)
+    | .rebuild s t => History.rebuild (stores.getD s []) t (snapshot (stores.getD s []) t)
+  let (results, _) := steps.foldl (fun (acc : List String × History.Marked Nat Nat) a =>
+    let r := run acc.2 a
+    let m := r.getD acc.2
+    (acc.1 ++ [jobj [("applied", toString r.isSome), ("cursor", toString m.mirror.cursor),
+      ("mark", toString m.mark), ("rows", jrows m.mirror.rows)]], m)) ([], History.Marked.init)
+  jobj [("name", jstr name),
+    ("stores", jarr (stores.map fun log => jarr (log.map fun e =>
+      jarr [toString e.1, jarr (e.2.map fun w => jarr [toString w.1, jopt w.2])]))),
+    ("attempts", jarr (steps.map jmarkStep)), ("results", jarr results)]
+
+/-- `mirrorLog` under mark 1. -/
+def original : List (Nat × Writes Nat Nat) := mirrorLog.map ((1, ·))
+
+/-- The first n versions of `original`, then three others under mark 2. -/
+def diverged (n : Nat) : List (Nat × Writes Nat Nat) :=
+  original.take n ++ [(2, [(1, some 91)]), (2, [(5, some 95), (2, none)]), (2, [(3, some 93)])]
+
+/-- `original` as a store from before marks wrote it up to n. -/
+def upgraded (n : Nat) : List (Nat × Writes Nat Nat) :=
+  (mirrorLog.take n).map ((0, ·)) ++ (mirrorLog.drop n).map ((3, ·))
+
+def marksScenarios : List (String × List (List (Nat × Writes Nat Nat)) × List MarkStep) :=
+  [("a copy that hasn't reached the mirror's version", [original, original.take 2],
+      [.batch 0 0 3 none, .batch 1 0 2 none]),
+    ("a copy level with the mirror, then past it", [original, diverged 1],
+      [.batch 0 0 3 none, .batch 1 3 4 none, .batch 0 3 5 none]),
+    ("a copy from after the mirror's version goes on", [original, diverged 3],
+      [.batch 0 0 2 none, .batch 1 2 5 none, .batch 0 5 5 none, .batch 1 5 6 none]),
+    ("two live copies cut from what both read", [original, diverged 2],
+      [.batch 0 0 2 none, .batch 0 2 3 (some (2, 1)), .batch 1 2 4 (some (2, 1)),
+        .batch 1 3 4 none, .batch 0 3 4 none]),
+    ("a rebuild from the copy, which the original can't follow", [original, diverged 1],
+      [.batch 0 0 5 none, .batch 1 0 4 none, .rebuild 1 3, .batch 1 3 4 none, .batch 0 4 5 none]),
+    ("a rebuild at a version below the mirror's", [original], [.batch 0 0 5 none, .rebuild 0 2,
+      .batch 0 2 4 none]),
+    ("a base that isn't the mirror's", [original],
+      [.batch 0 0 2 none, .batch 0 2 3 none, .batch 0 2 4 (some (2, 1)), .batch 0 3 4 none]),
+    ("a store from before marks gets its first", [upgraded 2],
+      [.batch 0 0 2 none, .batch 0 2 4 none, .batch 0 4 5 none]),
+    ("a store from before marks is mirrored up to its last version without one", [upgraded 5,
+      upgraded 3], [.batch 0 0 3 none, .batch 1 3 5 none, .batch 0 5 5 none])]
+
+/-- A copy at every version against a mirror at every version of the original. -/
+def marksGenerated : List (String × List (List (Nat × Writes Nat Nat)) × List MarkStep) :=
+  (List.range 5).flatMap fun n => (List.range 5).map fun i =>
+    let c := i + 1
+    let last := (diverged n).length
+    (s!"a copy at version {n} and a mirror at {c}", [original, diverged n],
+      [.batch 0 0 c none, .batch 1 c last none, .rebuild 1 last])
 
 /-! ### Mirror over files: merge-on-read cuts, compactions, and the archive -/
 
@@ -742,6 +819,7 @@ def fixture : String :=
   let index := (indexScenarios ++ indexGenerated).map fun (n, ts) => indexJson n ts
   let epochs := epochScenarios.map fun (n, acts) => epochJson n acts
   let mirror := (mirrorScenarios ++ mirrorGenerated).map fun (n, log, as) => mirrorJson n log as
+  let marks := (marksScenarios ++ marksGenerated).map fun (n, s, as) => marksJson n s as
   let mirrorFiles := (filesScenarios ++ filesGenerated).map fun (n, log, st) => filesJson n log st
   let replicas := (replicaScenarios ++ replicaGenerated).map fun (n, f, h, st) =>
     replicaJson n replicaLog f h st
@@ -756,6 +834,7 @@ def fixture : String :=
   "  \"index\": [\n" ++ ",\n".intercalate (index.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"epochs\": [\n" ++ ",\n".intercalate (epochs.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"mirror\": [\n" ++ ",\n".intercalate (mirror.map ("    " ++ ·)) ++ "\n  ],\n" ++
+  "  \"mirrorMarks\": [\n" ++ ",\n".intercalate (marks.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"mirrorFiles\": [\n" ++ ",\n".intercalate (mirrorFiles.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"replicas\": [\n" ++ ",\n".intercalate (replicas.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"compactions\": [\n" ++ ",\n".intercalate (compactions.map ("    " ++ ·)) ++ "\n  ],\n" ++

@@ -36,6 +36,15 @@ select s"Hello ${name}!" as msg
 -- Returns [['Hello wvlet!']]
 ```
 
+Every use reads the same value, also in later statements and in models, even when the expression would return another value the next time, such as `random()`, `current_timestamp`, or a query in parentheses:
+
+```wvlet
+val started_at = current_timestamp
+val last_id = (from orders | agg id.max as id)
+```
+
+[`wvlet compile`](../usage/cli.md) doesn't run anything, so the SQL it prints has the expression at each use. A `val` that holds a map or a struct is also computed at each use, with a warning.
+
 `val` with column names names a table of constant rows. Use it for tests, small lookup tables, and sample data:
 
 ```wvlet
@@ -64,6 +73,8 @@ from users
 where active = true
 -- Returns [[1, "Alice", true]]
 ```
+
+Each value is converted to the type of its column, so `'10'` in an `int` column becomes `10`. A value that can't be converted without a loss, such as `'ten'` or `1.5` in an `int` column, is a compile error. `decimal` alone means `decimal[18,3]`. Values of other types, such as `json`, stay as written.
 
 A `val` is visible in the statements after it, so a [`for` loop](./statements.md#for-loops) can iterate over a `val` that holds an array.
 
@@ -233,6 +244,8 @@ limit 3
 ```
 
 `from customers_in(1)` passes the same argument by position. A parameter can't share its name with a column of the rows the model reads: `model m(status: string) = { from orders where status = status }` fails to compile, so rename the parameter (`status_arg`). Over rows of unknown columns, such as `from sql"..."`, the name is the parameter.
+
+A parameter's type can have type arguments, such as `array[double]`, `array[array[int]]`, or `decimal[10, 2]`. An argument that can't be of the declared type, such as `['a']` for `array[double]`, is reported as a warning, or as an error with `--strict`.
 
 ## Functions and query fragments
 

@@ -14,6 +14,8 @@
 package wvlet.lang.oltp
 
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
@@ -80,6 +82,38 @@ class RunFileTest extends UniTest:
     // Each key lies inside the range of a data block, and only false positives read one
     (blocks < 200) shouldBe true
     run.files.foreach(_.close())
+  }
+
+  test("should keep blocks of a full buffer that scans read twice, or once from object storage") {
+    val es = (0 until 12000).map(i => Versioned(k(i), 1, Some(Bytes("x" * 1000))))
+
+    /** The blocks that each of three scans of the same 30 rows fetches */
+    def fetches(cache: BlockCache, run: VersionedSource): Seq[Long] =
+      // Fills the buffer, and leaves the first rows out of it
+      es.foreach(e => run.get(e.key, 1).isDefined shouldBe true)
+      (cache.evictions > 0) shouldBe true
+      (0 until 3).map { _ =>
+        val before = cache.fetches
+        run.scan(k(0), Some(k(30)), 1).size shouldBe 30
+        cache.fetches - before
+      }
+
+    val local                 = BlockCache(8 << 20)
+    val file                  = write(OltpTestDirs.newDir("scanned"), es, local, 1 << 30)
+    val Seq(first, again, l3) = fetches(local, file): @unchecked
+    (first >= 8) shouldBe true
+    (again >= 8) shouldBe true
+    // Two blocks may share a hash slot, and then neither is kept
+    (l3 <= 4) shouldBe true
+    file.files.foreach(_.close())
+
+    val cs             = CheckpointStore(MemoryObjectStore(), ObjectUri("test", "scanned"))
+    val ref            = cs.publishRun(es.iterator, 1)
+    val remote         = BlockCache(8 << 20)
+    val Seq(r1, r2, _) =
+      fetches(remote, RemoteRun(ref, cs.store, cs.runUri(ref.name), remote)): @unchecked
+    (r1 >= 8) shouldBe true
+    r2 shouldBe 0L
   }
 
   test("should reject every damaged part of a file") {

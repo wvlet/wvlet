@@ -37,5 +37,6 @@
 ↓ Project(#0, #1, #2, #3, #4, #5) -> [item_sk:long, d_date:date, web_sales:decimal(38,2), store_sales:decimal(38,2), web_cumulative:decimal(38,2), store_cumulative:decimal(38,2)]
 ↓ Project(#0, #1, #2, #3, #4, #5) -> [item_sk:long, d_date:date, web_sales:decimal(38,2), store_sales:decimal(38,2), web_cumulative:decimal(38,2), store_cumulative:decimal(38,2)]
 ↓ Project(#0, #1, #2, #3, #4, #5) -> [item_sk:long, d_date:date, web_sales:decimal(38,2), store_sales:decimal(38,2), web_cumulative:decimal(38,2), store_cumulative:decimal(38,2)]
+↓ TopRows(#0, #1, limit=100) -> [item_sk:long, d_date:date, web_sales:decimal(38,2), store_sales:decimal(38,2), web_cumulative:decimal(38,2), store_cumulative:decimal(38,2)]
 ↓ Morsel[parallelism=N] -> [item_sk:long, d_date:date, web_sales:decimal(38,2), store_sales:decimal(38,2), web_cumulative:decimal(38,2), store_cumulative:decimal(38,2)]
 ↓ Sort[parallelism=N](#0, #1, limit=100) -> [item_sk:long, d_date:date, web_sales:decimal(38,2), store_sales:decimal(38,2), web_cumulative:decimal(38,2), store_cumulative:decimal(38,2)]

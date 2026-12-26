@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ObjectDatabases
 import wvlet.uni.io.CRC32
 import wvlet.uni.io.FileSystem
@@ -200,16 +201,27 @@ object LogFiles:
     */
   def checkSizes(table: String, files: Seq[DataFile]): Unit =
     // A file outside the database is checked when it is read
-    val fs         = files.filterNot(_.isExternal).toIndexedSeq
+    val stored   = files.filterNot(_.isExternal)
+    val isRemote = stored.exists(f => ObjectDatabases.contains(f.path))
+    // A file that opens without a request fails the same way when a read finds it damaged
+    val fs =
+      if isRemote then
+        LogDataFiles.know(stored).toIndexedSeq
+      else
+        stored.toIndexedSeq
     val mismatches =
-      if fs.exists(f => ObjectDatabases.contains(f.path)) then
+      if isRemote then
         LogCatalog.parallelCalls(fs.size)(i => sizeMismatch(fs(i).path, fs(i))).iterator.flatten
       else
         fs.iterator.flatMap(f => sizeMismatch(f.path, f))
     mismatches
       .nextOption()
       .foreach { why =>
-        throw StatusCode.CORRUPTED_DATA_FILE.newException(s"Table ${table}: ${why}")
+        throw corrupted(s"Table ${table}: ${why}")
       }
+
+  private[lstore] def corrupted(why: String): WvletLangException = StatusCode
+    .CORRUPTED_DATA_FILE
+    .newException(why)
 
 end LogFiles

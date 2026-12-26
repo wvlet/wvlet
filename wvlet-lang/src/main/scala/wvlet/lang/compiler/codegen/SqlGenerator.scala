@@ -3393,9 +3393,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           s.pin
         case _ =>
           None
+    def projectFile(path: String): Doc = expr(SingleQuoteString(ctx.projectPath(path), t.span))
     pin match
       case None =>
-        expr(t.sqlExpr)
+        t match
+          case f: FileRef if ctx.printsProjectPaths =>
+            projectFile(f.filePath)
+          case f: FileScan if ctx.printsProjectPaths =>
+            projectFile(f.writtenPath)
+          case _ =>
+            expr(t.sqlExpr)
       case Some(TablePin.AtVersion(v)) if dbType == DBType.Trino || dbType == DBType.Generic =>
         wl(expr(t.sqlExpr), "FOR VERSION AS OF", v.toString)
       case Some(_: TablePin.Changes) =>
@@ -4604,9 +4611,20 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val duckTypes =
           dbType == DBType.DuckDB || dbType == DBType.InMemory ||
             dbType == DBType.Wvlet
+        def isZonedTimestamp(t: DataType): Boolean =
+          t match
+            case ts: DataType.TimestampType =>
+              ts.withTimeZone
+            case _ =>
+              false
         def formatTypeForDB(t: DataType): String =
           val generic = t.sqlExpr
           dbType match
+            // The generic form drops the time zone. DuckDB takes no precision with one
+            case _ if isZonedTimestamp(t) && duckTypes =>
+              "timestamp with time zone"
+            case _ if isZonedTimestamp(t) =>
+              t.toString
             // DuckDB's list and array types, nested ones too: INT[], VARCHAR[3], INT[][]
             case _ if duckTypes && t.isInstanceOf[DataType.ArrayType] =>
               s"${formatTypeForDB(t.asInstanceOf[DataType.ArrayType].elemType)}[]"
@@ -4626,8 +4644,17 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             case DBType.Trino if t == DataType.StringType =>
               // Trino has no string type
               "varchar"
+            case DBType.Trino if t == DataType.FloatType =>
+              // Trino's name of a 32-bit float
+              "real"
+            case DBType.Trino if t.isInstanceOf[DataType.ArrayType] =>
+              s"array(${formatTypeForDB(t.asInstanceOf[DataType.ArrayType].elemType)})"
+            case DBType.Hive if t.isInstanceOf[DataType.ArrayType] =>
+              s"array<${formatTypeForDB(t.asInstanceOf[DataType.ArrayType].elemType)}>"
             case _ =>
               generic
+          end match
+        end formatTypeForDB
 
         group(
           wl(text(castKeyword) + paren(wl(expr(c.child), "as", text(formatTypeForDB(c.castType)))))

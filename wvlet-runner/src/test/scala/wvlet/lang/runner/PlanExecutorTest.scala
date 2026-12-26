@@ -116,11 +116,95 @@ class PlanExecutorTest extends UniTest:
                        |
                        |select ids[1] as first_id, ids[2] as second_id
                        |where first_id != second_id
+                       |test _.size should be 1
+                       |
+                       |select ids[1] as a, ids[1] as b
+                       |where a = b
                        |test _.size should be 1""".stripMargin)
     collect(result) { case t: TestSuccess =>
       t
-    }.size shouldBe 2
+    }.size shouldBe 3
     result.hasError shouldBe false
+  }
+
+  // The DuckDB readers of Scala.js and Native can't decode these types
+  test("keep one value of a val that is a timestamp, a date, or an array") {
+    skipIfNoDuckDB()
+    val result = run("""val started = now()
+                       |val today = current_date
+                       |val pair = (from [[[1, 2]]] as t(xs) | select xs)
+                       |val same = now() = now()
+                       |from [[1]] as r(id)
+                       |where same and started <= now() and today <= current_date and pair[2] = 2
+                       |test _.size should be 1""".stripMargin)
+    result.hasError shouldBe false
+    collect(result) { case t: TestSuccess =>
+      t
+    }.size shouldBe 1
+  }
+
+  test("keep one value of a val across statements, on each engine") {
+    skipIfNoDuckDB()
+    val engine = Profile(
+      "engine",
+      List(ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true))
+    )
+    for p <- Seq(profile, engine) do
+      val result =
+        runWithContext(
+          """val x = random()
+            |val n = (from [[1], [2]] as t(id) | agg _.count as c)
+            |val r(v) = [[random()], [2.0]]
+            |select x as a;
+            |select x as b;
+            |from r where v < 1.5 select v as c;
+            |from r where v < 1.5 select v as d;
+            |select n + 1 as e""".stripMargin,
+          p
+        )._1
+      result.hasError shouldBe false
+      val values =
+        collect(result) { case t: TableRows =>
+          t.valueRows.head.head.toString
+        }
+      values.size shouldBe 5
+      values(0) shouldBe values(1)
+      values(2) shouldBe values(3)
+      values(4) shouldBe "3"
+  }
+
+  test("call a def without arguments in a val") {
+    skipIfNoDuckDB()
+    val result = run("""def six = 5 + 1
+                       |val a = six()
+                       |val b = six
+                       |select a + b as c""".stripMargin)
+    result.hasError shouldBe false
+    collect(result) { case t: TableRows =>
+      t.valueRows.head.head.toString
+    } shouldBe List("12")
+  }
+
+  test("not evaluate a val that nothing reads") {
+    skipIfNoDuckDB()
+    val result = run("""val n = (from no_such_table_for_val | agg _.count as c)
+                       |select 1 as a""".stripMargin)
+    result.hasError shouldBe false
+  }
+
+  test("evaluate a val again in each iteration of a for-loop") {
+    skipIfNoDuckDB()
+    val result = run("""for i in [1, 2] {
+                       |  val x = random()
+                       |  select x as a, x as b
+                       |}""".stripMargin)
+    val rows =
+      collect(result) { case t: TableRows =>
+        t.valueRows.head
+      }
+    rows.size shouldBe 2
+    rows.foreach(r => r(0) shouldBe r(1))
+    rows(0)(0) == rows(1)(0) shouldBe false
   }
 
   test("run multi-statement scripts in order") {

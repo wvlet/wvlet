@@ -228,6 +228,15 @@ class ClusterTableWriteTest extends UniTest:
         s.w.table("t").schema.names shouldBe Seq("id", "k", "name")
         s.save(copy)
         rows(s.w) shouldBe local._2
+        // Other positions, and another type, than the table's columns have
+        s.save(s"from '${source}' select name, k.to_string as k, id")
+        val cs = Seq("id", "k", "name")
+        s.w.refresh()
+        s.w
+          .table("t")
+          .scan(ScanSpec(columns = Some(cs)))
+          .flatMap(b => Iterator.range(0, b.size).map(b.row(_).toSeq))
+          .find(_.head == 9L) shouldBe Some(Seq(9L, "2", "n9"))
       },
       optimizer = keepBuckets
     )
@@ -400,6 +409,42 @@ class ClusterTableWriteTest extends UniTest:
       during(s)(other.drop("t"))
       failure(s.append(copy)).statusCode shouldBe StatusCode.TABLE_NOT_FOUND
       (stored(other) -- before).size shouldBe 1
+    }
+  }
+
+  test("should refuse to save a table read by the query after another writer changed it") {
+    withSession { s =>
+      val other = new LogWarehouse(s.w.root, LogWarehouse.openOrCreate(s.w.root))
+      s.save(copy)
+      val schema = s.w.table("t").schema
+      val row    = Seq(
+        Batch(
+          Array(
+            Vec.fromValues(PType.Int64, Seq(-1L)),
+            Vec.fromValues(PType.Int64, Seq(0L)),
+            Vec.fromValues(PType.Str, Seq("x"))
+          ),
+          1
+        )
+      )
+      during(s)(other.append("t", schema, row))
+      failure(s.save("from t where id < 100")).statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      s.cluster.stats.resultRows.get() shouldBe 0L
+      ids(other) shouldBe (-1L until Rows.toLong)
+
+      // A save that doesn't read the table replaces whatever is there
+      during(s)(other.append("t", schema, row))
+      s.save(s"${copy}\nwhere id < 10")
+      ids(other) shouldBe (0L until 10L)
+    }
+  }
+
+  test("should not replace a table made while an append to a new name ran") {
+    withSession { s =>
+      val other = new LogWarehouse(s.w.root, LogWarehouse.openOrCreate(s.w.root))
+      during(s)(other.replace("t", longSchema, longs(7)))
+      failure(s.append(copy)).statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      ids(other) shouldBe Seq(7L)
     }
   }
 

@@ -194,6 +194,11 @@ class AccessCheckTest extends UniTest:
       newCompiler(bob),
       "from daily where exists { from raw.events as e where e.id = daily.id }"
     ).statusCode shouldBe StatusCode.PERMISSION_DENIED
+    // The query vector of a search
+    failure(
+      newCompiler(bob),
+      "from daily add [1.0] as v apply nearest(v, (from raw.events select [1.0] as v), 3)"
+    ).statusCode shouldBe StatusCode.PERMISSION_DENIED
   }
 
   test("should check a model's body with the caller's grants") {

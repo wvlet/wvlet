@@ -66,7 +66,9 @@ object LogGoldenDatabases:
     "1.0-text-index",
     "1.0-vector-index",
     "1.0-footer-index",
-    "1.0-mpc1"
+    "1.0-mpc1",
+    "1.0-mirror-marks",
+    "1.0-vector-indexes"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -169,12 +171,13 @@ object LogGoldenDatabases:
     * root. Then an append under a request id with metadata, which adds a reader feature, and one
     * more append. Then a table with list, struct, and map columns, which adds a reader feature: a
     * save, a rename, an added list of structs, and an append. Then a table with a text index
-    * (`indexes/<table>/`), whose last file has no segment. Then a table with a vector index, by two
-    * metrics one after the other. Then a table whose transactions keep footer indexes, one of them
-    * with several files, a delete file among them. Then a table with MPC1 files outside the
-    * database, which adds a reader feature: one next to a Parquet file, one listed by a partition
-    * set, a rename and a widened column, one added after them, an upsert whose delete file applies
-    * to them, a clone, a file taken out, a root, and a rewrite of the clone to Parquet
+    * (`indexes/<table>/`), whose last file has no segment. Then a table with several vector
+    * indexes: two metrics of one column, and a second column that the older files lack, after which
+    * one of them is dropped. Then a table whose transactions keep footer indexes, one of them with
+    * several files, a delete file among them. Then a table with MPC1 files outside the database,
+    * which adds a reader feature: one next to a Parquet file, one listed by a partition set, a
+    * rename and a widened column, one added after them, an upsert whose delete file applies to
+    * them, a clone, a file taken out, a root, and a rewrite of the clone to Parquet
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -971,6 +974,25 @@ object LogGoldenDatabases:
     m.refresh()
     m.createVectorIndex("vectors", "v", VectorMetric.Euclidean)
     m.refresh()
+    // A third index, on a column that the older files lack, and one that is dropped again
+    m.alter(
+      "vectors",
+      Seq(TableAlteration.AddColumn(Field("w", PType.ListT(PType.Float64)))),
+      () => Nil,
+      rewriteFiles = false
+    )
+    m.refresh()
+    m.createVectorIndex("vectors", "w", VectorMetric.InnerProduct)
+    val wider = Schema(vectors.fields :+ Field("w", PType.ListT(PType.Float64)))
+    m.append(
+      "vectors",
+      wider,
+      batch(wider, (24 until 28).map(i => Seq(i.toLong, vector(i), Seq(i / 4.0, 1.0))))
+    )
+    m.refresh()
+    m.buildIndex(VectorIndexes, "vectors")
+    m.dropVectorIndex("vectors", Some("v"), Some(VectorMetric.Cosine))
+    m.refresh()
 
     val f       = new LogWarehouse(root, LogWarehouse.open(root), footerBytes = Some(0L))
     val footers = Schema(
@@ -1059,6 +1081,55 @@ object LogGoldenDatabases:
     m.compactNow()
     m.rewriteFiles("mixed_copy")
     m.refresh()
+
+    // A mirror whose first version has no history mark, then marked cuts, a compaction, and a
+    // rebuild at a lower version of another history
+    def markedCut(version: Long, mark: Option[Long], rebuild: Boolean = false)(
+        write: Map[String, String] => Unit
+    ): Unit =
+      val held = m.catalog.latest.tableNamed("oltp_marked")
+      m.beginTransaction()
+      if rebuild then
+        m.drop("oltp_marked")
+      write(
+        Map(
+          OltpMirror.sourceProperty  -> "marked",
+          OltpMirror.versionProperty -> version.toString
+        ) ++ mark.map(x => OltpMirror.markProperty -> x.toString)
+      )
+      val base =
+        held
+          .filterNot(_ => rebuild)
+          .fold(Map.empty[String, Long]) { (id, row) =>
+            OltpMirror.baseReads(
+              id,
+              row.properties(OltpMirror.versionProperty).toLong,
+              OltpMirror.markOf(row.properties)
+            )
+          }
+      m.recordReads(Map(OltpMirror.readsKey("marked") -> version) ++ base)
+      m.endTransaction(publish = true)
+      m.refresh()
+    def upserted(deleted: Seq[Long], rows: Seq[Seq[Any]])(properties: Map[String, String]): Unit =
+      m.upsertByKey(
+        "oltp_marked",
+        items,
+        Seq("k"),
+        batch(Schema(IndexedSeq(items(0))), deleted.map(Seq(_))),
+        batch(items, rows)
+      )
+      m.setProperties("oltp_marked", properties)
+    markedCut(2, None)(
+      m.replace("oltp_marked", items, batch(items, Seq(Seq(1L, 10L), Seq(2L, 20L))), _)
+    )
+    markedCut(4, Some(4611686018427387904L))(upserted(Seq(1L), Seq(Seq(1L, 11L))))
+    m.rewriteFiles("oltp_marked", RewriteOptions().withDeleteCoverage(0.0))
+    m.refresh()
+    markedCut(7, Some(9223372036854775807L))(upserted(Seq(2L, 3L), Seq(Seq(3L, 30L))))
+    markedCut(5, Some(42L), rebuild = true)(
+      m.replace("oltp_marked", items, batch(items, Seq(Seq(1L, 91L), Seq(4L, 94L))), _)
+    )
+    markedCut(6, Some(42L))(upserted(Seq(4L), Nil))
 
   end write
 
@@ -1341,7 +1412,8 @@ object LogGoldenDatabases:
               s"  dimension ${c.dimension} exact ${c.exactRows.mkString(",")} last ${c
                   .lastRows
                   .mkString(",")}\n"
-            val query = VectorQuery.of(Array.tabulate(c.dimension)(_ + 1.0), metric).get
+            // A file without the column has no clusters, and no query fits its dimension of 0
+            def query = VectorQuery.of(Array.tabulate(c.dimension)(_ + 1.0), metric).get
             (0 until c.clusterCount).foreach { i =>
               val cluster          = c.cluster(i)
               def round(x: Double) = math.round(x * 1000)

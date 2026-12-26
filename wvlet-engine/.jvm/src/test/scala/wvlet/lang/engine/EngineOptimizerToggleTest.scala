@@ -366,6 +366,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // EngineVectorDistanceTest checks that the flag reaches the scans and that the results match
     // boxed lists
     Optimization.FlatFloatLists -> "Changes how scans hold lists of floats, not the plan",
+    // EngineScanRowFiltersTest checks the plans and the results
+    Optimization.ListScanRowFilters -> "TPC-H and TPC-DS tables have no list columns",
     // EngineLazyDictionaryStringsTest checks that the flag reaches the scans and that the
     // entries-backed vectors give the same strings
     Optimization.LazyDictionaryStrings ->
@@ -388,6 +390,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // FusedAccumulatorsTest that the column-major fold gives the same counts and sums
     Optimization.ColumnMajorFusedSums ->
       "Changes the order in which fused hash aggregations fold their sums, not the plan",
+    // EngineAdaptivePartialAggsTest checks that the flag reaches the partial aggregates
+    Optimization.PatientPartialAggs ->
+      "Changes when partial aggregates stop grouping, not the plan",
     // EngineAdaptivePartialAggsTest checks that the flag reaches the partial aggregates, and
     // PartialAggSkipTest that one-row partial results give the same groups
     Optimization.OneRowPartials ->
@@ -484,6 +489,9 @@ class EngineOptimizerToggleTest extends UniTest:
       "Changes when L-Store writes build vector indexes, not plans",
     // LogFooterIndexTest checks that writes keep footers only with the flag
     Optimization.LogFooterIndex -> "Changes which index files L-Store writes put, not plans",
+    // LogFooterIndexTest counts the requests of scans with the flag
+    Optimization.LogFooterIndexReads ->
+      "Changes where the footers of L-Store data files on object stores come from, not plans",
     // LogColumnIdsTest checks that alter commits only the schema with the flag, and rewrites without
     Optimization.LogMetadataSchemaChanges -> "Changes how L-Store alter writes files, not plans",
     // LogDeleteFilesTest and LogCatalogConformanceTest read the same rows with the flag on and off
@@ -650,6 +658,9 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.DistributedDistinctAggs ->
       "Only the stage cut of a distributed query reads it, not the local plan",
     Optimization.DistributedPartialLimits ->
+      "Only the stage cut of a distributed query reads it, not the local plan",
+    // VectorIndexClusterTest checks the rows with and without it
+    Optimization.DistributedNearestIndex ->
       "Only the stage cut of a distributed query reads it, not the local plan",
     Optimization.DistributedExchangeColumnPruning ->
       "Only the stage cut of a distributed query reads it, not the local plan",
