@@ -131,8 +131,11 @@ class FlowOtherConnectorTest extends UniTest:
       ConnectorCatalogs.catalogNameOf(config) shouldBe actual
       ConnectorCatalogs.catalogNameOf(config.copy(catalog = Some("c"))) shouldBe "c"
     }
-    ConnectorCatalogs.catalogNameOf(ConnectorConfig(name = "d", `type` = "duckdb")) shouldBe
-      "memory"
+    Seq(Map.empty, Map("path" -> ":memory:")).foreach { properties =>
+      ConnectorCatalogs.catalogNameOf(
+        ConnectorConfig(name = "d", `type` = "duckdb", properties = properties)
+      ) shouldBe "memory"
+    }
   }
 
   test("should read a stage engine's own table as it is when the stage runs") {
@@ -148,22 +151,14 @@ class FlowOtherConnectorTest extends UniTest:
     check(p.run("Check"))
   }
 
-  test("should run the flows that don't read a connector that can't be opened") {
-    val p = Project(
-      Map(
-        "ok.wv"  -> "flow Ok = { stage a = from [[1]] as t(id) }",
-        "bad.wv" -> "flow Bad = { stage a = from broken.main.t1 }"
-      )
-    )
+  test("should run the flows of a file that names a connector that can't be opened") {
+    val p = Project(Map("f.wv" -> """flow Ok = { stage a = from [[1]] as t(id) }
+            |flow Bad = { stage a = from broken.main.t1 }""".stripMargin))
     val loaded = p.load()
+    loaded.flows.map(_._2.name.name) shouldBe List("Ok", "Bad")
     check(p.run("Ok", loaded))
-    val message =
-      try
-        p.run("Bad", loaded).stageResults.flatMap(_.error).map(_.getMessage).mkString
-      catch
-        case e: Exception =>
-          e.getMessage
-    message shouldContain "x.db"
+    p.run("Bad", loaded).stageResults.flatMap(_.error).head.getMessage shouldContain
+      "broken.main.t1"
   }
 
   test("should fail a stage that reads a missing table") {

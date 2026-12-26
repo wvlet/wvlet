@@ -29,8 +29,11 @@ import wvlet.lang.engine.catalog.hosted.HostedCatalog
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.control.Control
+import wvlet.uni.log.LogSupport
 
-object ConnectorCatalogs:
+import scala.util.control.NonFatal
+
+object ConnectorCatalogs extends LogSupport:
 
   /**
     * Register every connector of the profile on the compiler by name, for `from
@@ -40,7 +43,8 @@ object ConnectorCatalogs:
       compiler: Compiler,
       profile: Profile,
       connectorOf: ConnectorConfig => Connector,
-      isEngine: ConnectorConfig => Boolean
+      isEngine: ConnectorConfig => Boolean,
+      skipsFailedLookups: Boolean = false
   ): Unit =
     registerHosted(compiler, profile, connectorOf)
     profile
@@ -49,11 +53,12 @@ object ConnectorCatalogs:
       .foreach { conn =>
         val connSchema                               = conn.schema.getOrElse("main")
         val catalogName                              = catalogNameOf(conn)
-        def lazyCatalogOf(name: String): LazyCatalog = LazyCatalog(
-          name,
-          conn.dbType,
-          () => catalogOf(connectorOf(conn), conn, name, connSchema)
-        )
+        def lazyCatalogOf(name: String): LazyCatalog =
+          def build(): Catalog = catalogOf(connectorOf(conn), conn, name, connSchema)
+          if skipsFailedLookups then
+            LenientCatalog(conn.name, name, conn.dbType, () => build())
+          else
+            LazyCatalog(name, conn.dbType, () => build())
         compiler.addConnectorCatalog(
           conn.name,
           lazyCatalogOf(catalogName),
@@ -80,7 +85,7 @@ object ConnectorCatalogs:
       if !conn.`type`.equalsIgnoreCase("duckdb") then
         conn.name
       else
-        conn.properties.get("path").map(_.toString).filter(_.nonEmpty) match
+        conn.properties.get("path").map(_.toString).filter(p => p.nonEmpty && p != ":memory:") match
           case None =>
             "memory"
           case Some(path) =>
@@ -92,15 +97,39 @@ object ConnectorCatalogs:
               name
     }
 
-  /** Compiles with the tables of the profile's connectors, open only while compiling */
+  /**
+    * Compiles with the tables of the profile's connectors, open only while compiling. A connector
+    * that can't be read leaves its tables unresolved, so that it fails the stages that read it, not
+    * every flow of their files
+    */
   def compileWith(profile: Profile, workEnv: WorkEnv): CompileWith =
     (compiler, compile) =>
       Control.withResource(ConnectorProvider(workEnv)) { provider =>
-        // A non-admin finds nothing in a catalog that its connection doesn't serve
         compiler.setServedCatalogs(profile.servedCatalogs)
-        register(compiler, profile, provider.getConnector, c => provider.isEngineType(c.`type`))
+        register(
+          compiler,
+          profile,
+          provider.getConnector,
+          c => provider.isEngineType(c.`type`),
+          skipsFailedLookups = true
+        )
         compile()
       }
+
+  /** Finds no table, with a warning, when the connector can't be read */
+  private class LenientCatalog(
+      connector: String,
+      name: String,
+      dbType: DBType,
+      build: () => Catalog
+  ) extends LazyCatalog(name, dbType, build):
+    override def findTable(schemaName: String, tableName: String): Option[Catalog.TableDef] =
+      try
+        super.findTable(schemaName, tableName)
+      catch
+        case NonFatal(e) =>
+          warn(s"Can't look up ${schemaName}.${tableName} on '${connector}': ${e.getMessage}")
+          None
 
   // The tables of hosted catalogs are read by the profile's in-process engine, so they carry no
   // connector name, like those of an imported database
