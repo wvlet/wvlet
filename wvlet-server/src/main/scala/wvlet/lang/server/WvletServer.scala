@@ -76,6 +76,8 @@ import wvlet.uni.log.LogSupport
 import wvlet.uni.weaver.Weaver
 import wvlet.uni.rx.Rx
 
+import scala.concurrent.duration.Duration
+import scala.concurrent.duration.FiniteDuration
 import scala.util.Try
 import scala.util.control.NonFatal
 
@@ -549,37 +551,33 @@ object WvletServerConfig:
 
   end overlaps
 
-  /** A time such as `30m` or `1h`; `0s` for every query on the cluster */
-  def parseDurableAfter(s: String): scala.concurrent.duration.FiniteDuration =
-    val d =
-      try
-        scala.concurrent.duration.Duration(s.trim)
-      catch
-        case _: IllegalArgumentException =>
-          scala.concurrent.duration.Duration.Undefined
-    d match
-      case f: scala.concurrent.duration.FiniteDuration if f.toMillis >= 0 =>
+  private def finiteDuration(s: String): Option[FiniteDuration] =
+    try
+      Some(Duration(s.trim)).collect { case f: FiniteDuration =>
         f
-      case _ =>
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(s"Invalid --cluster-durable-after: ${s} (use e.g. 30m or 1h)")
+      }
+    catch
+      case _: IllegalArgumentException =>
+        None
+
+  /** A time such as `30m` or `1h`; `0s` for every query on the cluster */
+  def parseDurableAfter(s: String): FiniteDuration = finiteDuration(s)
+    .filter(_.toMillis >= 0)
+    .getOrElse {
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Invalid --cluster-durable-after: ${s} (use e.g. 30m or 1h)")
+    }
 
   /** A positive retention such as `90d` or `12h` */
-  def parseRetention(s: String): java.time.Duration =
-    val d =
-      try
-        scala.concurrent.duration.Duration(s.trim)
-      catch
-        case _: IllegalArgumentException =>
-          scala.concurrent.duration.Duration.Undefined
-    d match
-      case f: scala.concurrent.duration.FiniteDuration if f.toMillis > 0 =>
-        java.time.Duration.ofMillis(f.toMillis)
-      case _ =>
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(s"Invalid job retention: ${s} (use e.g. 90d or 12h)")
+  def parseRetention(s: String): java.time.Duration = finiteDuration(s)
+    .filter(_.toMillis > 0)
+    .map(f => java.time.Duration.ofMillis(f.toMillis))
+    .getOrElse {
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Invalid job retention: ${s} (use e.g. 90d or 12h)")
+    }
 
 end WvletServerConfig
 

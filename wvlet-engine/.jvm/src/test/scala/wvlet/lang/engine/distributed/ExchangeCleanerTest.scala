@@ -113,6 +113,8 @@ class ExchangeCleanerTest extends UniTest:
       e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
       e.getMessage shouldContain s"Worker w1 can't ${what} under the cluster's exchange location"
       e.getMessage shouldContain "AccessDenied"
+      if request != "delete" then
+        denied.keys shouldBe Nil
     }
   }
 

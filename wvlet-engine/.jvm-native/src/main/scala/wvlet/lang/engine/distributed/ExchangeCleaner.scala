@@ -133,17 +133,7 @@ class ExchangeCleaner(
       .exists(_ < old)
     val folders = store
       .io
-      .list(
-        store
-          .root
-          .copy(key =
-            if store.root.key.isEmpty then
-              ""
-            else
-              s"${store.root.key}/"
-          ),
-        recursive = false
-      )
+      .list(ExchangePaths.under(store.root, ""), recursive = false)
       .filter(_.isDirectory)
       .map(_.uri.key.stripSuffix("/").split('/').last)
       .filter(ExchangeCleaner.isQuery)

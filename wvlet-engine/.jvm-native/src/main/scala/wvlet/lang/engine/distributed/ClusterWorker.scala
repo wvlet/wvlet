@@ -16,6 +16,7 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.MemoryContext
@@ -265,6 +266,26 @@ class ClusterWorker(
   @volatile
   private var exchangeStore: Option[ExchangeStore] = options.exchangeStore
 
+  // The location this process couldn't use, when, and why. Heartbeats ask to join again much sooner
+  // than an operator can change that
+  private var refusedExchange = Option.empty[(ObjectDatabase, Long, Throwable)]
+
+  private def openExchange(location: ObjectDatabase): ExchangeStore =
+    val now = System.currentTimeMillis()
+    refusedExchange.foreach { (l, at, e) =>
+      if l == location && now - at < ClusterWorker.ExchangeRetryMillis then
+        throw e
+    }
+    try
+      val opened = ExchangeStore.open(location)
+      opened.check(s"Worker ${info.id}")
+      refusedExchange = None
+      opened
+    catch
+      case e: WvletLangException =>
+        refusedExchange = Some((location, now, e))
+        throw e
+
   /**
     * Join the cluster, first opening the location of its exchanges with this process's own
     * credentials. Fails when they don't give access to it
@@ -275,9 +296,7 @@ class ClusterWorker(
     while location != registration.exchange && alive do
       location match
         case Some(l) =>
-          val opened = ExchangeStore.open(l)
-          opened.check(s"Worker ${info.id}")
-          exchangeStore = Some(opened)
+          exchangeStore = Some(openExchange(l))
           registration = registration.withExchange(l)
         case None =>
           exchangeStore = options.exchangeStore
@@ -867,5 +886,8 @@ private class TimedProducers(producers: ExchangeProducers, nanos: AtomicLong, he
       override def done(): Unit = f.done()
 
 object ClusterWorker:
+  /** How long a worker that can't use the exchange location waits before it tries again */
+  final val ExchangeRetryMillis: Long = 30_000
+
   /** How many dropped queries and attempts a worker remembers, to answer *unknown attempt* */
   final val DroppedKept = 4096

@@ -103,12 +103,20 @@ final case class ExchangeStore(
                 "may read, list, create, and delete objects there",
               e
             )
-    val bytes = Array[Byte](1, 2, 3)
-    step("create objects")(store.put(probe, bytes))
-    step("read objects")(store.get(probe))
-    val created = step("create objects conditionally")(store.putIfAbsent(probe, bytes))
-    step("list objects")(store.list(ExchangePaths.under(root, "_probe/"), recursive = true))
-    step("delete objects")(store.delete(probe))
+    val bytes   = Array[Byte](1, 2, 3)
+    val created =
+      try
+        step("create objects")(store.put(probe, bytes))
+        step("read objects")(store.get(probe))
+        val c = step("create objects conditionally")(store.putIfAbsent(probe, bytes))
+        step("list objects")(store.list(ExchangePaths.under(root, "_probe/"), recursive = true))
+        step("delete objects")(store.delete(probe))
+        c
+      catch
+        case e: Throwable =>
+          // It may have been created before the step that failed
+          scala.util.Try(store.delete(probe))
+          throw e
     if created.isDefined then
       throw StatusCode
         .INVALID_ARGUMENT

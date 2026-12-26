@@ -170,7 +170,7 @@ wvlet server --cluster-port 9091 --cluster-host 0.0.0.0 --cluster-exchange s3://
 ```
 
 - **Which queries**: those expected to run for 10 minutes or longer on the cluster. The estimate comes from the size of the input and the number of workers' threads, so it can be far off for queries with large joins. Change the limit with `--cluster-durable-after`, such as `30m`, or `0s` for every query on the cluster.
-- **Credentials**: the server and each worker sign in with their own, and need to read, list, create, and delete objects in the folder. Workers learn the folder from the server and need no option. The server doesn't start without access to it, and neither does a worker: the error says what it can't do.
+- **Credentials**: the server and each worker sign in with their own, and need to read, list, create, and delete objects in the folder. Workers learn the folder from the server and need no option. The server doesn't start without access to it, and a worker doesn't join: the error says what it can't do.
 - **Make the bucket private.** The folder holds rows of all users' queries while they run. Queries can't read it, and the server doesn't start when an `--allow-remote` prefix or `--job-log` overlaps it, or with `--duckdb-external-access`.
 - **Cost**: such a query writes everything its tasks exchange to the object store, and a stage starts only when the ones it reads are done, so it takes longer than without the folder.
 - **Cleanup**: the server deletes a query's objects when it ends. What a crashed server left is deleted after a day by any server that uses the folder. Don't expire objects sooner than your longest query with a lifecycle rule.
