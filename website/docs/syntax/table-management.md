@@ -122,11 +122,13 @@ A plain `append to` an L-Store or Iceberg table doesn't check whether the rows i
 
   ```wvlet
   from staged_events
-  where ts > (from events select max(ts))
+  where ts >= (from events select max(ts))
   append to events on event_id
   ```
 
-- **Copies of the table's own rows:** when another command deletes or replaces the rows during the append, the copies are still added. On L-Store, so are copies that `append to ... on` inserts under new keys. Don't run such an append at the same time as a `delete` or `save to` of the table.
+  With the key, `>=` is safe, and it also loads late rows that have the latest `ts`. Run the first load without the filter, since `max(ts)` of an empty table is NULL and no row passes.
+
+- **Copies of the table's own rows:** when another command deletes or replaces the rows during the append, the copies are still added. On L-Store, so are copies that `append to ... on` inserts under new keys. Don't run such an append at the same time as a command that deletes or replaces rows of the table, such as `delete`, `save to`, or a keyed append.
 
 A [declared unique key](#column-constraints) protects plain appends too: of two that add the same key at the same time, one fails.
 
