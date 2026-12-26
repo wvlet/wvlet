@@ -146,7 +146,9 @@ object IcebergWriter:
       case Some(state) =>
         appendNew(path, path, schema, batches, Nil, state)(IcebergRead.metadataOf(path))
       case None =>
-        write(path, schema, batches, ParquetWriteMode.Append)
+        writeExisting(path, path, schema, batches, ParquetWriteMode.Append)(
+          IcebergRead.metadataOf(path)
+        )
     ParquetSource.folderAppends.incrementAndGet()
 
   /**
@@ -186,6 +188,33 @@ object IcebergWriter:
         throw failed(path, e)
 
   end write
+
+  /**
+    * [[write]] to the table at `path`, shown as `name`, that keeps its columns. It fails when
+    * another command drops the table meanwhile, as uni would make it again. `load` gives its
+    * metadata
+    */
+  private[catalog] def writeExisting(
+      path: String,
+      name: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      mode: ParquetWriteMode
+  )(load: => Option[IcebergRead.Metadata]): Unit =
+    val first         = load
+    def check(): Unit = IcebergRead.checkExists(name, first, load)
+    check()
+    try
+      write(path, schema, batches, mode, overwriteSchema = false, beforeCommit = check)
+    catch
+      case NonFatal(e) if !mayHaveLanded(e) =>
+        check()
+        // uni refuses a commit when the columns changed after it read them
+        if !load.exists(m => first.exists(f => m.state.hasColumnsOf(f.state))) then
+          throw IcebergRead.changedMeanwhile(name)
+        throw e
+
+  end writeExisting
 
   /** Options of `mode`, whose overwrite gives the table exactly the columns of the rows */
   private[catalog] def optionsOf(mode: ParquetWriteMode): ParquetDatasetWriteOptions =

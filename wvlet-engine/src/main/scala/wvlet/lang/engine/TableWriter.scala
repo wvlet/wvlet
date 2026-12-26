@@ -245,6 +245,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
 
   /** `truncate <name>`: remove every row, keeping the table's columns and constraints */
   def truncate(name: String): TableSource =
+    openTarget(name)
     writable(catalog.get(name), "truncate") match
       case m: WarehouseTable =>
         register(wh(name).removeRows(name, unqualified(m.schema)))
@@ -508,8 +509,15 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       case _ =>
         replaceWith(name, query, writeEngine, mustBeNew = false)
 
-  // Registers warehouse table `name` as it is now, before a write reads its columns and constraints
+  // Registers warehouse table `name` as it is now, before a write reads its columns and constraints.
+  // An Iceberg table that another command dropped is forgotten, as its warehouse has no `refresh`
   private def openTarget(name: String): Unit =
+    catalog.find(name) match
+      case Some(_: ManagedTable) if warehouseOf(name).exists(!_.exists(name)) =>
+        forgetSpec(name)
+        catalog.drop(name)
+      case _ =>
+
     for
       case _: WarehouseTable <- catalog.find(name)
       table <- warehouseOf(name).flatMap(_.writeTo(name))

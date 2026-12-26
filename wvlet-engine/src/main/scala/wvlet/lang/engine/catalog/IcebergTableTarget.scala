@@ -163,6 +163,10 @@ class IcebergTableTarget(
         catch
           case e: WvletLangException =>
             throw conflict(s"doesn't take the rows anymore (${e.getMessage})")
+      // An append would make the table again
+      if append && !IcebergWriter.isTable(path) then
+        now.close()
+        throw conflict("was dropped")
       if now.schema != first.schema then
         now.close()
         throw conflict("was replaced or its columns changed")
