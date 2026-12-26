@@ -14,6 +14,9 @@ DRY_RUN="${DRY_RUN:-false}"
 MERGED_ATTEMPTS="${MERGED_ATTEMPTS:-24}"
 CHECK_INTERVAL="${CHECK_INTERVAL:-5}"
 
+# Without a review rule, reviewDecision can be empty although someone requested changes
+REVIEW='if any(.latestReviews[]; .state == "CHANGES_REQUESTED") then "CHANGES_REQUESTED" else .reviewDecision // "" end'
+
 summary() {
   echo "$1"
   echo "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -67,8 +70,8 @@ count=$(git rev-list --count "$main..$sha")
 summary "Promoting $sha ($count commits), which passed $run_url"
 
 pr=$(gh pr list --repo "$REPO" --head "$BRANCH" --base main --state open \
-  --json number,isDraft,reviewDecision,isCrossRepository \
-  --jq 'map(select(.isCrossRepository | not))[0] // empty | "\(.number) \(.isDraft) \(.reviewDecision)"')
+  --json number,isDraft,reviewDecision,latestReviews,isCrossRepository \
+  --jq "map(select(.isCrossRepository | not))[0] // empty | \"\(.number) \(.isDraft) \($REVIEW)\"")
 read -r number draft review <<< "$pr"
 
 if [ "$DRY_RUN" = "true" ]; then
@@ -84,8 +87,13 @@ if [ -n "$number" ] && held; then
   skip "pull request #$number is held (draft: $draft, review: ${review:-none})."
 fi
 
+# Without an open pull request, a leftover branch goes first: GitHub is known to let a token without
+# the Workflows permission create a branch with changed workflow files, but not to let it update one
+if [ -z "$number" ]; then
+  push_with "${GH_TOKEN:?}" origin --delete "$BRANCH" 2> /dev/null || true
+fi
 push_with "${GH_TOKEN:?}" --force origin "$sha:refs/heads/$BRANCH" ||
-  fail "GitHub refused the push of $BRANCH."
+  fail "GitHub refused the push of $BRANCH. Close its pull request and delete the branch, so that the next run creates both again."
 
 title="internal: Promote develop to main"
 body="Moves \`main\` to ${sha}, the newest \`develop\` commit that passed full CI: ${run_url}
