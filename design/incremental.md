@@ -10,6 +10,7 @@
   - `incremental (N changes)`: a source changed and the query has a delta rule; the model's change (N rows inserted or deleted) is applied to its table. A dry run prints `incremental`, as it doesn't compute the change.
   - `full (<reason>)`: the model is rebuilt and its new state staged. When other incremental models read it (`IncrementalModel.hasReaders`), its table is as its recorded build left it, and it has at most `IncrementalBuild.rebuildDiffMaxBytes` (32 MiB), the build runs its full query, applies only the rows that differ from the table (`rebuild_diff_correct`), and passes them on as the model's change, so its readers refresh incrementally. The comparison holds both in memory, hence the cap; a query returning over 4 times the table's rows (and over a million), or other column types, replaces the table instead.
 - A failed build commits nothing, the state included, so the previous data and state stay consistent.
+- A model stopped by a cancel or a timeout may still run when its build ends, since the flow executor doesn't wait for it. Its writes only stage (`LogWarehouse.stagingOnly`): once the build's transaction has ended, they fail instead of committing by themselves.
 
 ## Delta rules
 

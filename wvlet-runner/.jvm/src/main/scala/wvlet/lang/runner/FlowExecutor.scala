@@ -34,6 +34,7 @@ import wvlet.lang.model.plan.*
 import wvlet.lang.connector.CancellableStatement
 import wvlet.lang.connector.Connector
 import wvlet.lang.connector.DBConnector
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.runner.activity.ActivityExecutor
 import wvlet.lang.runner.activity.ActivityJson
 import wvlet.lang.runner.activity.BatchConfig
@@ -927,7 +928,12 @@ class FlowExecutor(
                     wait.end()
                   }
                   // Sinks read the table in the context of the run
-                  runBody(ls, tableIn(ctx)(name), (name, attempt))
+                  def runAttempt(): Unit = runBody(ls, tableIn(ctx)(name), (name, attempt))
+                  // A stopped attempt may outlive the build, whose end doesn't wait for it
+                  if forBuild then
+                    LogWarehouse.stagingOnly(runAttempt())
+                  else
+                    runAttempt()
                   AttemptResult(ls, attempt, None, finishedAtMillis = System.currentTimeMillis())
                 catch
                   case NonFatal(e) =>
