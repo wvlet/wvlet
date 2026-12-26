@@ -369,14 +369,14 @@ trait DuckDBCompat:
   private def asInt(v: Any): Int = v.asInstanceOf[Int]
 
   /**
-    * Best-effort sync file existence check. We avoid pulling `wvlet.uni.io.IO` into `DuckDBCompat`
-    * because it has its own DuckDB-independent lifecycle; instead use Node's `fs.existsSync`
-    * directly via `js.Dynamic.global`.
+    * Best-effort sync check for a regular file, not a folder. We avoid pulling `wvlet.uni.io.IO`
+    * into `DuckDBCompat` because it has its own DuckDB-independent lifecycle; instead use Node's
+    * `fs.statSync` directly via `js.Dynamic.global`.
     */
   private def fileExists(path: String): Boolean =
     try
-      val fs = js.Dynamic.global.require("fs")
-      fs.existsSync(path).asInstanceOf[Boolean]
+      val fs = js.Dynamic.global.process.getBuiltinModule("fs")
+      fs.statSync(path).isFile().asInstanceOf[Boolean]
     catch
       case _: Throwable =>
         false
