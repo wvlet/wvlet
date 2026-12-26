@@ -15,6 +15,7 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.ObjectDatabase
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -27,7 +28,7 @@ import java.io.DataOutputStream
   * of another build is rejected, as fragments are.
   */
 object ClusterWire:
-  final val Version: Int = 12
+  final val Version: Int = 13
 
   /** Write a message with `f` */
   def write(f: DataOutputStream => Unit): Array[Byte] =
@@ -105,13 +106,23 @@ object ClusterWire:
     out.writeInt(r.slots)
     out.writeInt(r.threads)
     out.writeUTF(r.build)
+    writeFolder(out, r.exchange)
 
   def readRegistration(in: DataInputStream): WorkerRegistration = WorkerRegistration(
     readWorker(in),
     in.readInt(),
     in.readInt(),
-    in.readUTF()
+    in.readUTF(),
+    readFolder(in)
   )
+
+  /** A folder of an object store. It never holds credentials */
+  def writeFolder(out: DataOutputStream, d: Option[ObjectDatabase]): Unit =
+    out.writeBoolean(d.isDefined)
+    d.foreach(d => writeBytes(out, FragmentCodec.encodeFolder(d)))
+
+  def readFolder(in: DataInputStream): Option[ObjectDatabase] =
+    Option.when(in.readBoolean())(FragmentCodec.decodeFolder(readBytes(in)))
 
   def writeInts(out: DataOutputStream, xs: Seq[Int]): Unit =
     out.writeInt(xs.size)

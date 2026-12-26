@@ -51,7 +51,8 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
         clusterThreads = cluster.threads,
         hasExchangeStore = cluster.hasExchangeStore,
         footerCache = cluster.optimizer.isEnabled(Optimization.ParquetFooterCache),
-        races = cluster.optimizer.isEnabled(Optimization.DistributedRaceLocal)
+        races = cluster.optimizer.isEnabled(Optimization.DistributedRaceLocal),
+        sizesForced = cluster.options.durability == ExchangeDurability.None
       )
     )
 
@@ -195,6 +196,11 @@ class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Sc
       null
 
   private def execute(): SpooledResult = cancellable(cluster.run(plan, _))
+
+  override def writePlacement: Option[String] =
+    Option.when(plan.durability.contains(ExchangeDurability.Durable))(
+      "the cluster, durability none (a write runs again from the start after a lost worker)"
+    )
 
   def writeRows(sink: WriteSink, commit: WriteCommit): Unit = cancellable(
     cluster.write(plan, ClusterWrite(sink, commit), _)

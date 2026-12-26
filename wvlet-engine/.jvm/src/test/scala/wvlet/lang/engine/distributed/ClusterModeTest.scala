@@ -175,6 +175,18 @@ class ClusterModeTest extends UniTest:
     )
     mode.durability shouldBe None
     mode.explain shouldContain "durability the cluster's (forced)"
+    // Unless the cluster leaves the durability to the expected time
+    def sized(bytes: Long, hasStore: Boolean = true) = ModeSelector(
+      o.withMode(ExecutionMode.Distributed),
+      4,
+      16,
+      hasStore,
+      sizesForced = true
+    ).decide(InputSize(bytes, 1, 0))
+    sized(64000).durability shouldBe Some(ExchangeDurability.Durable)
+    sized(64000).explain shouldContain "durability durable (forced; input 64000 bytes"
+    sized(4000).durability shouldBe Some(ExchangeDurability.None)
+    sized(64000, hasStore = false).durability shouldBe None
   }
 
   test("should run each query at the durability chosen for it") {
