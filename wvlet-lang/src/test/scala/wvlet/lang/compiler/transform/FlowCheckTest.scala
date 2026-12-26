@@ -137,6 +137,32 @@ class FlowCheckTest extends UniTest:
     flow("on_failure: 'webhook'") shouldContain "on_failure must be an activation"
   }
 
+  test("check the stage settings of a model as those of a stage") {
+    def model(setting: String): String =
+      s"model m with {\n  materialized: 'table', ${setting}\n} = {\n  from [[1]] as t(id)\n}"
+    compile(
+      model("retries: 0, retry_delay: 1s, backoff: 'linear', max_retry_delay: 5m, timeout: 1h")
+    )
+    List("constant", "linear", "exponential").foreach(b => compile(model(s"backoff: '${b}'")))
+    List(
+      "timeout: '1s'",
+      "timeout: 5",
+      "retries: '3'",
+      "retries: 1.5",
+      "retry_delay: '1s'",
+      "max_retry_delay: '1s'",
+      "backoff: 'expo'",
+      "backoff: 2"
+    ).foreach { setting =>
+      val e       = error(model(setting), at = (2, 26))
+      val ofStage = error(withStageSetting(setting), at = (2, 18))
+      e.statusCode shouldBe StatusCode.SYNTAX_ERROR
+      def text(e: WvletLangException) = e.getMessage.linesIterator.next().takeWhile(_ != '(')
+      text(e) shouldBe text(ofStage)
+      text(e) shouldContain s"${setting.takeWhile(_ != ':')} must be "
+    }
+  }
+
   test("report wrong settings of commands and of stages in a fork") {
     error("flow F = {\n  stage a with { retries: '3' } = sh\"make\"\n}", at = (2, 18))
       .getMessage shouldContain "retries must be an integer"

@@ -778,7 +778,7 @@ Save it under the model's name, with its `schema` when it has one. The copy must
 | `deleted_rows` | [Snapshots](#snapshots): `'close'` (default) ends the current version of a row that is gone from the source, and `'ignore'` keeps it |
 | `retries`, `timeout`, `retry_delay`, `backoff`, `max_retry_delay` | Retry and timeout settings for the model's build step, with the same meaning as [stage configuration](flow.md#stage-configuration) |
 
-- Configs are checked at compile time. An unknown key or materialization is an error.
+- Configs are checked at compile time. An unknown key or materialization is an error, and so is a value of another type, such as `timeout: '5m'` instead of `timeout: 5m`.
 - Materializing a model with parameters is an error, because such a model has no single result to persist.
 - Two materialized models on one engine can't persist to the same relation, for example the same `schema` and `alias`.
 

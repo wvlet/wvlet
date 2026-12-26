@@ -136,7 +136,7 @@ class NativeCommandRuleTest extends UniTest:
 
   test("should leave models that need the flow executor to the JVM") {
     val body = "{ from [[1]] as t(x) }"
-    buildReason(s"model a with { materialized: 'table', timeout: '5m' } = ${body}").getOrElse(
+    buildReason(s"model a with { materialized: 'table', timeout: 5m } = ${body}").getOrElse(
       ""
     ) shouldContain "timeout"
     buildReason(s"model a with { materialized: 'table', engine: 'other' } = ${body}")

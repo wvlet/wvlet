@@ -114,8 +114,8 @@ object FlowCheck:
     checkStageNames(flow, stages)
     checkCycles(stages)
 
-  /** Fails if the value of a setting that every stage has is not one it can have */
-  private[transform] def checkStageSetting(item: ConfigItem)(using ctx: Context): Unit =
+  /** Fails if the value of a setting that stages have is not one it can have */
+  private[compiler] def checkStageSetting(item: ConfigItem)(using ctx: Context): Unit =
     stageSettings
       .collectFirst {
         case (key, setting) if key == item.key.unquotedValue =>
