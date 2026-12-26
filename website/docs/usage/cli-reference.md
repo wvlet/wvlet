@@ -403,6 +403,25 @@ wvlet build
 wvlet build -s stg_orders+
 ```
 
+### `wvlet flow`
+
+*JVM CLI.* Run and manage the [flows](../syntax/flow.md) defined in the working folder.
+
+```bash
+wvlet flow <subcommand> [options]
+```
+
+| Subcommand | Description |
+|--------|-------------|
+| `run <flow>` | Run a flow and print the state of each stage. Pass arguments as in `"my_flow(segment = 'a')"` |
+| `list`, `show <flow>` | List the flows, or show the plan of one |
+| `session list`, `session show <run_id>` | List past and current runs, or show the stages of one |
+| `session cancel`, `resume`, `clean` | [Stop, resume, or delete runs](../syntax/flow.md#watch-and-manage-runs) |
+| `scheduler` | Run flows on their [cron schedules](../syntax/flow.md#flow-scheduling) |
+| `backfill <flow> --from <date>` | Run a scheduled flow for [each past window](../syntax/flow.md#backfill) |
+
+See [Run a flow](../syntax/flow.md#wvlet-flow-cli) for examples.
+
 ### `wvlet deploy`
 
 Upload the project (its `wvlet.json` and `.wv` and `.sql` files) to a wvlet server as a new revision, and make it active. See [Deploy a project to a server](../syntax/model-pipelines.md#deploy).
