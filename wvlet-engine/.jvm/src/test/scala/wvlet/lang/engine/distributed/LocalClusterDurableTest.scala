@@ -17,8 +17,10 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.cloud.storage.StorageException
@@ -227,6 +229,60 @@ class LocalClusterDurableTest extends UniTest:
       cluster.close()
   }
 
+  test("should resume a query on workers that its last coordinator told to drop it") {
+    val store     = MemoryObjectStore()
+    val e         = engine()
+    val o         = options(store).withWorkers(1)
+    var worker    = Option.empty[ClusterWorker]
+    val transport =
+      new PageTransport:
+        def fetcher(w: WorkerInfo, task: ProducerTask, attempt: Int, consumer: String) =
+          PageTransport.direct(
+            worker.get.output,
+            AttemptId(task.query, task.stage, task.task, attempt),
+            consumer,
+            o.heartbeatMillis,
+            1
+          )
+    val first = ClusterCoordinator(e, o, transport)
+    val api   = SwitchedCoordinator(first)
+    val w     = ClusterWorker(WorkerInfo("w0", "local/w0"), e, api, transport, o)
+    worker = Some(w)
+    val seen = java.util.concurrent.atomic.AtomicInteger()
+    w.onTaskStart =
+      a =>
+        if seen.incrementAndGet() == 6 then
+          first.crash()
+    w.start()
+    val second = ClusterCoordinator(e, o, transport)
+    try
+      val cluster =
+        new QueryCluster:
+          def stats: ClusterStats                                          = first.stats
+          def optimizer: OptimizerOptions                                  = e.optimizer
+          def options: ClusterOptions                                      = first.options
+          def prepare(plan: RuntimePlan): ClusterPlan                      = first.prepare(plan)
+          def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = first.run(plan, cancel)
+          def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = first
+            .write(plan, write, cancel)
+      intercept[Exception](rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3"))
+      val query    = objects(store).head.key.split('/')(1)
+      val deadline = System.currentTimeMillis() + 10_000
+      while !api.ended.contains(query) && System.currentTimeMillis() < deadline do
+        Thread.sleep(5)
+      api.ended.contains(query) shouldBe true
+      api.to = second
+      val resumed = java
+        .util
+        .concurrent
+        .CompletableFuture
+        .supplyAsync(() => second.resume(query).map(_.size).sum)
+      resumed.get(30, java.util.concurrent.TimeUnit.SECONDS) > 0 shouldBe true
+    finally
+      w.close()
+      second.close()
+  }
+
   test("should delete what a query wrote when it isn't resumed") {
     val store = MemoryObjectStore()
     val e     = engine()
@@ -422,3 +478,39 @@ class LocalClusterDurableTest extends UniTest:
   }
 
 end LocalClusterDurableTest
+
+/** The coordinator at one address, which another process replaces */
+private class SwitchedCoordinator(
+    @volatile
+    var to: CoordinatorApi
+) extends CoordinatorApi:
+  /** The queries that a coordinator told workers to drop */
+  val ended = ConcurrentHashMap.newKeySet[String]()
+
+  def register(r: WorkerRegistration) = to.register(r)
+  def heartbeat(worker: String, load: WorkerLoad, draining: Boolean): HeartbeatReply =
+    val r = to.heartbeat(worker, load, draining)
+    r.endedQueries.foreach(ended.add)
+    r
+
+  def lease(worker: String, leafOnly: Boolean, waitMillis: Long) = to.lease(
+    worker,
+    leafOnly,
+    waitMillis
+  )
+
+  def locate(task: ProducerTask, avoid: Int, waitMillis: Long) = to.locate(task, avoid, waitMillis)
+  def complete(
+      worker: String,
+      attempt: AttemptId,
+      stats: IndexedSeq[BucketStats],
+      keys: Map[Int, KeyStats],
+      files: Seq[WrittenFile]
+  ): Unit = to.complete(worker, attempt, stats, keys, files)
+
+  def fail(worker: String, attempt: AttemptId, error: Throwable, cause: TaskFailure): Unit = to
+    .fail(worker, attempt, error, cause)
+
+  def bloom(query: String, id: Long): Array[Byte] = to.bloom(query, id)
+
+end SwitchedCoordinator

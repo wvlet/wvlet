@@ -17,6 +17,7 @@ import wvlet.uni.cloud.storage.ObjectInfo
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.cloud.storage.StorageException
+import wvlet.uni.util.ULID
 
 import java.nio.charset.StandardCharsets
 
@@ -100,7 +101,7 @@ final class QueryJournal(store: ObjectStore, root: ObjectUri, val query: String)
 
   // Tells this coordinator's end from another's
   private val endClaim: Array[Byte] =
-    QueryJournal.End ++ java.util.UUID.randomUUID().toString.getBytes(StandardCharsets.UTF_8)
+    QueryJournal.End ++ ULID.newULIDString.getBytes(StandardCharsets.UTF_8)
 
   /** Whether another coordinator took the query over from the one of `epoch` */
   def isReplaced(epoch: Int): Boolean =
