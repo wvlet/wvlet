@@ -1,6 +1,6 @@
 # Design principles
 
-Use this page to settle how Wvlet should behave for the people and agents who use it: its syntax, errors, CLI, REPL, UI, and docs. [`PRODUCT.md`](../PRODUCT.md) settles what to build. For the contracts of the code, start from [the index](README.md).
+Use this page to settle how Wvlet should behave for the people and agents who use it: its syntax, errors, CLI, REPL, activity logs, UI, and docs. [`PRODUCT.md`](../PRODUCT.md) settles what to build. For the contracts of the code, start from [the index](README.md).
 
 ## Syntax
 
@@ -21,6 +21,13 @@ Use this page to settle how Wvlet should behave for the people and agents who us
 - `wvlet` is [the single command](../website/docs/usage/cli-reference.md) of every distribution. A shared option means the same in each; put shared commands in `wvlet-cli-core`, not in one platform's CLI.
 - Scripts and agents call the CLI without a terminal. Never wait for input there, and exit with a non-zero status when a statement or a `test` fails.
 - A preview writes nothing, and says "unknown" rather than "unchanged" when it can't prove it. See [previewing a build](incremental.md#previewing-a-build).
+
+## Activity logs
+
+- Decide what a new feature records when you design it: who ran what, when, for how long, how much it read and returned, and how it ended. Record failures and cancels too, since they show what to fix.
+- Collect the records as L-Store tables, not as text files or a store of their own, so that people and agents analyze them with Wvlet queries. The server's [job history](jobs.md#storage) is the example: small, frequent writes go to the OLTP store, and its mirror carries them into L-Store.
+- Recording must not slow down or fail the work it describes. [`JobRecorder`](jobs.md#recording) writes in the background for this reason.
+- Logs hold people's queries. Redact secrets, limit who can read them, and give them a retention period. See [`SECURITY.md`](../SECURITY.md#principles-for-contributors).
 
 ## UI
 

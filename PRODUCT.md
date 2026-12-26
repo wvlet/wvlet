@@ -20,6 +20,7 @@ Wvlet is a flow-style query language with a columnar engine built in. The same q
 - **Local edits over compact syntax.** A step that can be added, removed, or commented out on its own line suits people and agents better than a shorter form that depends on [distant context](website/docs/development/design.md#use-less-contexts-parentheses-brackets-etc).
 - **Agents are users.** A syntax or CLI change isn't finished until the agent guide and the bundled skill teach it. See [agent docs](design/agent-docs.md).
 - **A failed build must not look like a finished one.** On the Wvlet engine, a failed build or data test publishes nothing. SQL engines write each model as it is built, so don't promise this for every target. See [when a build fails](website/docs/syntax/model-pipelines.md#when-a-build-fails).
+- **Activity that isn't recorded can't be improved.** Query logs, usage logs, and telemetry are part of a feature, not a later addition: without them, nobody can analyze or optimize the system. Accept their storage and upkeep cost. Collect them in [L-Store](website/docs/engines/wvlet-engine-lstore.md), so that Wvlet queries its own history. See [activity logs](design/principles.md#activity-logs).
 - **Report what can't be converted.** A migration tool leaves a visible TODO instead of guessing, although the converted project then needs manual work. See [dbt import](design/dbt-import.md#contract).
 
 ## Non-goals
