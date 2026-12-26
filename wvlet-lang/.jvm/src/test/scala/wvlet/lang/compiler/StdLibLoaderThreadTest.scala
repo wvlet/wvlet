@@ -12,12 +12,12 @@ class StdLibLoaderThreadTest extends UniTest:
 
   private val names = StdLibNames.namesOfFiles.flatMap(_._2.split(' ')).distinct
 
-  private def contextOf(whole: Boolean): Context =
+  private def compiled(whole: Boolean): (Compiler, Context) =
     val c = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
     if whole then
       c.loadWholeStdLib()
     val unit = CompilationUnit.fromWvletString("select 1 as a")
-    c.compileSingleUnit(unit).context.withCompilationUnit(unit)
+    c -> c.compileSingleUnit(unit).context.withCompilationUnit(unit)
 
   private def definitionsOf(name: String, ctx: Context): String =
     def describe(s: Symbol): String =
@@ -34,15 +34,15 @@ class StdLibLoaderThreadTest extends UniTest:
       .replaceAll("\\b_t\\d+", "_t")
 
   test("should give every thread the complete definitions") {
-    val whole    = contextOf(whole = true)
-    val expected = names.map(n => n -> definitionsOf(n, whole)).toMap
-    val threads  = 8
-    val pool     = Executors.newFixedThreadPool(threads)
+    val (_, whole) = compiled(whole = true)
+    val expected   = names.map(n => n -> definitionsOf(n, whole)).toMap
+    val threads    = 8
+    val pool       = Executors.newFixedThreadPool(threads)
     try
       for round <- 0 until 20 do
-        val ctx   = contextOf(whole = false)
-        val start = CountDownLatch(1)
-        val tasks = (0 until threads).map { i =>
+        val (compiler, ctx) = compiled(whole = false)
+        val start           = CountDownLatch(1)
+        val tasks           = (0 until threads).map { i =>
           pool.submit(
             (
                 () =>
@@ -56,6 +56,13 @@ class StdLibLoaderThreadTest extends UniTest:
           )
         }
         start.countDown()
+        // The compiler goes on with other queries, which label symbols and mappings of their own
+        for i <- 0 until 20 do
+          val unit = CompilationUnit.fromWvletString(
+            s"extend jobs_${i} as interval[long] = {\n  def interval_start = a\n  def interval_end = b\n}"
+          )
+          compiler.compileSingleUnit(unit)
+        ctx.global.typeClassMappings.size shouldBe 20
         tasks.flatMap(_.get()).distinct shouldBe Nil
     finally pool.shutdownNow()
   }

@@ -62,7 +62,9 @@ object SymbolLabeler extends Phase("symbol-labeler"):
     // Drop any symbols of a previous compilation of this unit (e.g., after a reload) from the
     // global index before the re-labeling below registers the new definitions
     context.global.symbolIndex.remove(unit)
-    TypeClasses.forget(unit)(using context)
+    // The standard library has no mappings, and another thread may load a file of it at any time
+    if !unit.isPreset then
+      TypeClasses.forget(unit)(using context)
     label(unit.unresolvedPlan, context)
     unit
 

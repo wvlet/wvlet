@@ -359,7 +359,9 @@ class Compiler(
     // changed since their registration snapshot (or were reset by a reload) are re-synced
     refinedUnits.foreach { unit =>
       globalContext.getContextOf(unit)
-      globalContext.symbolIndex.refresh(unit)
+      // The loader indexes the standard library, perhaps in another thread right now
+      if !unit.isPreset then
+        globalContext.symbolIndex.refresh(unit)
     }
     // The loader adds the files of the standard library that the units use
     val usesStdLib    = refinedUnits.exists(_.isPreset)
