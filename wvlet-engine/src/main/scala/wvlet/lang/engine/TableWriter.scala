@@ -873,11 +873,11 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
   /**
     * Applies the change of an incremental model to its warehouse table: each row of `deletes`
     * removes that many copies, matched by the whole row (NULL matches NULL), by rewriting only the
-    * files that hold them, and `inserts` are appended. Both are in `from`, the shape of the model's
-    * query, and are cast to the table's columns by position. A delete of more copies than the table
-    * holds means the change is wrong: it fails before writing anything. With `keys` (column names
-    * of the table), a delete removes the row of its key instead, reading only the files whose
-    * statistics may hold a changed key ([[KeyedDeletes]])
+    * files that hold them, and `inserts` are added in the same commit. Both are in `from`, the
+    * shape of the model's query, and are cast to the table's columns by position. A delete of more
+    * copies than the table holds means the change is wrong: it fails before writing anything. With
+    * `keys` (column names of the table), a delete removes the row of its key instead, reading only
+    * the files whose statistics may hold a changed key ([[KeyedDeletes]])
     */
   def applyChanges(
       name: String,
@@ -914,8 +914,13 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         keys
       )
     else
-      if deletes.nonEmpty then
-        val pending        = RowDeletes(deletes.map((r, n) => cast(r) -> n))
+      val added = inserts
+        .filter(_.size > 0)
+        .map(b => castBatch(b, from, schema, sourceOf, nulls(schema)))
+      // Replacing no files would add no rows
+      val removed = deletes.filter(_._2 > 0)
+      if removed.nonEmpty then
+        val pending        = RowDeletes(removed.map((r, n) => cast(r) -> n))
         val listed         = wh(name).readNow(name).toSeq
         val (parts, close) = wh(name).parts(name, schema, reads = listed)
         try
@@ -936,27 +941,23 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
                 s"The incremental change of ${name} deletes ${n} more copies of row " +
                   s"(${row.mkString(", ")}) than the table holds: rebuild it with --full-refresh"
               )
-          if touched.nonEmpty then
-            register(
-              wh(name).replaceFiles(
-                name,
-                schema,
-                touched.map(_._1),
-                Seq(ZSet.batchOf(schema, touched.flatMap(_._2))),
-                reads = listed
-              )
+          register(
+            wh(name).replaceFiles(
+              name,
+              schema,
+              touched.map(_._1),
+              ZSet.batchOf(schema, touched.flatMap(_._2)) +: written(added),
+              reads = listed
             )
+          )
         finally
           close()
         end try
-      end if
-      val added = inserts
-        .filter(_.size > 0)
-        .map(b => castBatch(b, from, schema, sourceOf, nulls(schema)))
-      if added.isEmpty then
+      else if added.isEmpty then
         catalog.get(name)
       else
         register(wh(name).append(name, schema, written(added)))
+      end if
     end if
 
   end applyChanges
