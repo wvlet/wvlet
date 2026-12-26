@@ -15,6 +15,7 @@ import wvlet.lang.compiler.OS
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.runner.engine.Accelerators
+import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.distributed.ClusterTlsConfig
 import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.exec.MemoryPool
@@ -75,6 +76,8 @@ import wvlet.uni.log.LogSupport
 import wvlet.uni.weaver.Weaver
 import wvlet.uni.rx.Rx
 
+import scala.concurrent.duration.Duration
+import scala.concurrent.duration.FiniteDuration
 import scala.util.Try
 import scala.util.control.NonFatal
 
@@ -268,6 +271,18 @@ case class WvletServerConfig(
     )
     clusterMaxQueryMemory: Option[String] = None,
     @option(
+      prefix = "--cluster-exchange",
+      description =
+        "Keep what the tasks of long cluster queries exchange in this object store folder (e.g. s3://bucket/wvlet-exchange), so that they go on after a worker is lost. Needs a private bucket. default: none"
+    )
+    clusterExchange: Option[String] = None,
+    @option(
+      prefix = "--cluster-durable-after",
+      description =
+        "The expected run time from which a query uses --cluster-exchange (e.g. 30m, 1h). default:10m"
+    )
+    clusterDurableAfter: Option[String] = None,
+    @option(
       prefix = "--machines",
       description =
         "Run commands of users on the machines in this file (machines.jsonc), under a runner on each machine. Needs --auth-token, --api-keys, or --oidc-issuer. default: none, the server runs no commands"
@@ -297,6 +312,7 @@ case class WvletServerConfig(
       tls: => Option[ClusterTlsConfig] = ClusterTlsConfig.fromEnv()
   ): Option[ServerClusterConfig] =
     val mode = ServerClusterConfig.parseMode(clusterMode)
+    checkClusterExchange()
     clusterPort.map { port =>
       ServerClusterConfig(
         clusterHost,
@@ -310,11 +326,34 @@ case class WvletServerConfig(
             )
         },
         mode,
-        tls = tls
+        tls = tls,
+        exchange = clusterExchange.map(LogDatabases.operatorFolder),
+        durableAfter = clusterDurableAfter.map(WvletServerConfig.parseDurableAfter)
       ).withMemoryLimits(
         clusterMaxQueryMemory.map(QueryManagerConfig.parseBytes),
         queryManagerConfig.lowMemoryKillerDelay
       )
+    }
+
+  private def checkClusterExchange(): Unit =
+    def bad(msg: String) = throw StatusCode.INVALID_ARGUMENT.newException(msg)
+    if clusterExchange.isDefined && clusterPort.isEmpty then
+      bad("--cluster-exchange needs a cluster: start the server with --cluster-port too")
+    if clusterDurableAfter.isDefined && clusterExchange.isEmpty then
+      bad("--cluster-durable-after needs --cluster-exchange, where long queries keep their data")
+    clusterExchange.foreach { uri =>
+      WvletServerConfig.checkPrivateFolder(
+        "--cluster-exchange",
+        uri,
+        "intermediate rows",
+        allowRemote,
+        duckdbExternalAccess
+      )
+      jobLog
+        .filter(WvletServerConfig.overlaps(uri, _))
+        .foreach(log =>
+          bad(s"--cluster-exchange ${uri} overlaps --job-log ${log}. Use two folders")
+        )
     }
 
   /** What the server's queries may read remotely: only the paths under `--allow-remote` */
@@ -466,14 +505,36 @@ object WvletServerConfig:
       uri: String,
       allowRemote: Seq[String],
       duckdbExternalAccess: Boolean
+  ): Unit = checkPrivateFolder("--job-log", uri, "jobs", allowRemote, duckdbExternalAccess)
+
+  /** [[checkJobLog]] for the folder of any `option`, which holds the `data` of all users */
+  private[server] def checkPrivateFolder(
+      option: String,
+      uri: String,
+      data: String,
+      allowRemote: Seq[String],
+      duckdbExternalAccess: Boolean
   ): Unit =
     if duckdbExternalAccess then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          "--job-log can't be used with --duckdb-external-access: every user's queries could " +
-            "read the jobs of all users"
+          s"${option} can't be used with --duckdb-external-access: every user's queries could " +
+            s"read the ${data} of all users"
         )
+    allowRemote
+      .find(overlaps(uri, _))
+      .foreach { p =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"${option} ${uri} overlaps --allow-remote ${p}: every user's queries could read the " +
+              s"${data} of all users. Use another folder for one of them"
+          )
+      }
+
+  /** Whether one of two folders of object stores is the other, or inside it */
+  private[server] def overlaps(uri: String, other: String): Boolean =
     // `azure://` and `az://` name the same store
     def location(path: String) =
       val l = RemoteLocation.parse(s"${path.stripSuffix("/")}/")
@@ -485,37 +546,38 @@ object WvletServerConfig:
       // The log's storage drops extra slashes at the ends of its folder
       (s, l.host, l.path.replaceAll("/+", "/"))
     val (scheme, bucket, folder) = location(uri)
-    allowRemote
-      .find { p =>
-        val (s, b, f) = location(p)
-        s == scheme && b == bucket && (f.startsWith(folder) || folder.startsWith(f))
-      }
-      .foreach { p =>
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(
-            s"--job-log ${uri} overlaps --allow-remote ${p}: every user's queries could read the " +
-              "jobs of all users. Use another folder for one of them"
-          )
-      }
+    val (s, b, f)                = location(other)
+    s == scheme && b == bucket && (f.startsWith(folder) || folder.startsWith(f))
 
-  end checkJobLog
+  end overlaps
+
+  private def finiteDuration(s: String): Option[FiniteDuration] =
+    try
+      Some(Duration(s.trim)).collect { case f: FiniteDuration =>
+        f
+      }
+    catch
+      case _: IllegalArgumentException =>
+        None
+
+  /** A time such as `30m` or `1h`; `0s` for every query on the cluster */
+  def parseDurableAfter(s: String): FiniteDuration = finiteDuration(s)
+    .filter(_.toMillis >= 0)
+    .getOrElse {
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Invalid --cluster-durable-after: ${s} (use e.g. 30m or 1h)")
+    }
 
   /** A positive retention such as `90d` or `12h` */
-  def parseRetention(s: String): java.time.Duration =
-    val d =
-      try
-        scala.concurrent.duration.Duration(s.trim)
-      catch
-        case _: IllegalArgumentException =>
-          scala.concurrent.duration.Duration.Undefined
-    d match
-      case f: scala.concurrent.duration.FiniteDuration if f.toMillis > 0 =>
-        java.time.Duration.ofMillis(f.toMillis)
-      case _ =>
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(s"Invalid job retention: ${s} (use e.g. 90d or 12h)")
+  def parseRetention(s: String): java.time.Duration = finiteDuration(s)
+    .filter(_.toMillis > 0)
+    .map(f => java.time.Duration.ofMillis(f.toMillis))
+    .getOrElse {
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Invalid job retention: ${s} (use e.g. 90d or 12h)")
+    }
 
 end WvletServerConfig
 
@@ -983,6 +1045,36 @@ object WvletServer extends LogSupport:
           workFolderRuns.bodyOf(job.spec)
       }
 
+  // Apart from `design`, as each `build` expands to the description of its type
+  private def clusterOf(session: Session): ServerCluster = session.build[ServerCluster]
+
+  // Apart from `design` for the same reason
+  private def rpcHandler(
+      session: Session,
+      frontendApi: FrontendApi,
+      access: AccessControl,
+      audit: AccessAuditLog
+  ): MultiRpcHandler =
+    val accessApi = AccessApiImpl(access, audit, session.build[ProjectStore])
+    // Server files and the worker protocol have no grants yet. Projects and their flow runs
+    // check grants per call (ProjectAuthorizer, ProjectFlowRuns.canSee)
+    val adminOnly = Seq(
+      RPCRouter.of[FileApi](session.build[FileApi]),
+      RPCRouter.of[TaskApi](session.build[TaskApi])
+    )
+    MultiRpcHandler(
+      Seq(
+        RPCRouter.of[FrontendApi](frontendApi),
+        RPCRouter.of[ProjectApi](session.build[ProjectApi]),
+        RPCRouter.of[FlowApi](session.build[FlowApi]),
+        RPCRouter.of[AccessApi](accessApi)
+      ) ++ jobRouters(session) ++ adminOnly,
+      adminOnly,
+      access.isAdmin
+    )
+
+  end rpcHandler
+
   private def jobRouters(session: Session): Seq[RPCRouter] = Seq(
     RPCRouter.of[JobApi](session.build[JobApi]),
     RPCRouter.of[QueueApi](session.build[QueueApi]),
@@ -1050,33 +1142,16 @@ object WvletServer extends LogSupport:
       .bindSingleton[StaticContentApi]
       .bindProvider[Session, HttpServer] { (session: Session) =>
         val frontendApi = session.build[FrontendApi]
-        val fileApi     = session.build[FileApi]
-        val flowApi     = session.build[FlowApi]
-        val taskApi     = session.build[TaskApi]
-        val projectApi  = session.build[ProjectApi]
-        val accessApi   = AccessApiImpl(access, audit, session.build[ProjectStore])
         // Listening before the server is ready, so that workers can join
-        session.build[ServerCluster].start()
+        val cluster = clusterOf(session)
+        cluster.start()
         recoverJobs(session)
         session.build[ProjectFlowRuns].start()
         val staticApi = session.build[StaticContentApi]
-        // Server files and the worker protocol have no grants yet. Projects and their flow runs
-        // check grants per call (ProjectAuthorizer, ProjectFlowRuns.canSee)
-        val adminOnly = Seq(RPCRouter.of[FileApi](fileApi), RPCRouter.of[TaskApi](taskApi))
-        val rpc       = MultiRpcHandler(
-          Seq(
-            RPCRouter.of[FrontendApi](frontendApi),
-            RPCRouter.of[ProjectApi](projectApi),
-            RPCRouter.of[FlowApi](flowApi),
-            RPCRouter.of[AccessApi](accessApi)
-          ) ++ jobRouters(session) ++ adminOnly,
-          adminOnly,
-          access.isAdmin
-        )
+        val rpc       = rpcHandler(session, frontendApi, access, audit)
         if authenticators.nonEmpty then
           info(s"RPC requests need a bearer token: ${authenticators.mkString(", ")}")
         val statements       = StatementHandler(session.build[QueryService])
-        val cluster          = session.build[ServerCluster]
         val counters         = session.build[QueryCounters]
         def scrape(): String = ServerMetrics.render(
           frontendApi.getClusterInfo,

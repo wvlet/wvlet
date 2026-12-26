@@ -315,7 +315,7 @@ private[distributed] class FragmentReader(
     WrittenFile(f.path, f.rows, f.bytes, f.stats, f.checksum, d, opt(blob()))
   }
 
-  private def database(): ObjectDatabase = ObjectDatabase(str(), storeAccess())
+  def database(): ObjectDatabase = ObjectDatabase(str(), storeAccess())
 
   private def dataFile(): DataFile = DataFile(
     str(),

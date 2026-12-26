@@ -1,0 +1,121 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.distributed
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.uni.cloud.CloudErrorCode
+import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.cloud.storage.StorageException
+import wvlet.uni.test.UniTest
+
+import scala.jdk.CollectionConverters.*
+
+/** What deletes the exchange objects of durable queries, and the check of their location */
+class ExchangeCleanerTest extends UniTest:
+  private val root = ObjectUri("bucket", "exchange")
+  private val day  = 24L * 60 * 60 * 1000
+
+  private def put(store: MemoryObjectStore, key: String, millis: Long): Unit =
+    val uri = ObjectUri("bucket", key)
+    store.put(uri, Array[Byte](1))
+    store.setModified(uri, millis)
+
+  private def eventually(what: String)(cond: => Boolean): Unit =
+    val deadline = System.currentTimeMillis() + 10_000
+    while !cond && System.currentTimeMillis() < deadline do
+      Thread.sleep(5)
+    if !cond then
+      fail(s"Timed out waiting for ${what}")
+
+  test("should delete only the folders of queries that nothing wrote to for a day") {
+    val store = MemoryObjectStore()
+    val now   = System.currentTimeMillis()
+    val old   = now - 2 * day
+    val kept  = Seq(
+      // Another program's, or a user's
+      "exchange/notes/a.txt",
+      "exchange/q1",
+      "exchange/queries/0/0/1/seg-0",
+      "exchange-2/qab-1/0/0/1/seg-0",
+      "qab-1/0/0/1/seg-0",
+      // Runs in this process
+      "exchange/qab-7/0/0/1/seg-0"
+    )
+    kept.foreach(put(store, _, old))
+    put(store, "exchange/qab-1/0/0/1/seg-0", old)
+    put(store, "exchange/qab-1/_journal/plan", old)
+    // Another server says that it runs this one
+    put(store, "exchange/qab-2/0/0/1/seg-0", old)
+    put(store, "exchange/qab-2/_alive", now)
+    val cleaner = ExchangeCleaner(ExchangeStore(store, root), () => Set("qab-7"))
+    cleaner.sweep(now) shouldBe Seq("qab-1")
+    store.keys.toSet shouldBe
+      (kept ++ Seq("exchange/qab-2/0/0/1/seg-0", "exchange/qab-2/_alive"))
+        .map(k => s"s3://bucket/${k}")
+        .toSet
+  }
+
+  test("should delete an ended query's objects, and again what its workers wrote late") {
+    val store = MemoryObjectStore()
+    val now   = System.currentTimeMillis()
+    (1 to 50).foreach(i => put(store, s"exchange/qab-1/0/0/1/seg-${i}", now))
+    put(store, "exchange/qab-2/0/0/1/seg-0", now)
+    val running = java.util.concurrent.ConcurrentHashMap.newKeySet[String]()
+    running.add("qab-2")
+    val cleaner = ExchangeCleaner(
+      ExchangeStore(store, root),
+      () => running.asScala.toSet,
+      CleanerOptions().withLateMillis(300).withAliveMillis(20)
+    )
+    cleaner.start()
+    try
+      def left = store.keys.filter(_.contains("qab-1"))
+      cleaner.queryEnded("qab-1")
+      eventually("the objects to go")(left.isEmpty)
+      put(store, "exchange/qab-1/0/0/1/seg-99", now)
+      eventually("the late object to go")(left.isEmpty)
+      eventually("a sign of life")(store.keys.contains("s3://bucket/exchange/qab-2/_alive"))
+      store.keys.contains("s3://bucket/exchange/qab-2/0/0/1/seg-0") shouldBe true
+    finally
+      cleaner.close()
+  }
+
+  test("should say what a process can't do at the exchange location") {
+    val store = MemoryObjectStore()
+    ExchangeStore(store, root).check("This server")
+    store.keys shouldBe Nil
+    Seq(
+      "put"         -> "create objects",
+      "get"         -> "read objects",
+      "putIfAbsent" -> "create objects conditionally",
+      "list"        -> "list objects",
+      "delete"      -> "delete objects"
+    ).foreach { (request, what) =>
+      val denied = MemoryObjectStore(beforeRequest =
+        (r, _) =>
+          if r == request then
+            throw StorageException(CloudErrorCode.AccessDenied, "denied", Some(403))
+      )
+      val e = intercept[WvletLangException](ExchangeStore(denied, root).check("Worker w1"))
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage shouldContain s"Worker w1 can't ${what} under the cluster's exchange location"
+      e.getMessage shouldContain "AccessDenied"
+      if request != "delete" then
+        denied.keys shouldBe Nil
+    }
+  }
+
+end ExchangeCleanerTest

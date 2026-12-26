@@ -21,10 +21,15 @@ import wvlet.lang.api.v1.flow.FlowApi.FlowStartRequest
 import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.api.v1.query.ClusterTaskStatus
 import wvlet.lang.api.v1.query.QueryDetail
+import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.catalog.Profile
+import wvlet.lang.engine.catalog.ObjectDatabase
+import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.StoreAccess
+import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.distributed.ClusterOptions
 import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.distributed.ClusterWorkerConfig
@@ -37,6 +42,7 @@ import wvlet.uni.http.RequestAttributes
 import wvlet.uni.test.UniTest
 
 import java.io.File
+import scala.concurrent.duration.*
 
 /** Queries of a server that coordinates a cluster (`--cluster-port`) of worker processes */
 class WvletServerClusterTest extends UniTest:
@@ -56,7 +62,8 @@ class WvletServerClusterTest extends UniTest:
   private def withServerJobs[A](
       mode: Option[ExecutionMode],
       noWorkerMillis: Long = 300,
-      profile: Profile = Profile.defaultWvletProfile
+      profile: Profile = Profile.defaultWvletProfile,
+      configure: ServerClusterConfig => ServerClusterConfig = identity
   )(f: (QueryService, ServerCluster, JobStore) => A): A =
     val config = ServerClusterConfig(
       "127.0.0.1",
@@ -68,7 +75,7 @@ class WvletServerClusterTest extends UniTest:
     WvletServer
       .testDesign
       .bindInstance[Profile](profile)
-      .bindInstance[ServerCluster](ServerCluster(Some(config)))
+      .bindInstance[ServerCluster](ServerCluster(Some(configure(config))))
       .onShutdown(_.close())
       .withSession { session =>
         val cluster = session.build[ServerCluster]
@@ -94,19 +101,150 @@ class WvletServerClusterTest extends UniTest:
     eventually(s"query ${id}")(service.detail(id).summary.status.isFinished)
     service.detail(id)
 
-  private def launch(cluster: ServerCluster, n: Int) =
+  private def launch(
+      cluster: ServerCluster,
+      n: Int,
+      name: String = "w",
+      environment: Map[String, String] = Map.empty,
+      haltOnTask: Option[String] = None
+  ) =
     val port = cluster.cluster.get.boundPort
     (1 to n).map { i =>
       val c = ClusterWorkerConfig(s"http://127.0.0.1:${port}")
-        .withId(s"server-w${i}-${port}")
+        .withId(s"server-${name}${i}-${port}")
         .withHost("127.0.0.1")
         .withAdvertisedHost("127.0.0.1")
         .withSlots(1)
-        .withSpoolDir(File(logDir, s"spool-${port}-${i}").getAbsolutePath)
+        .withSpoolDir(File(logDir, s"spool-${port}-${name}${i}").getAbsolutePath)
+        .copy(haltOnTask = haltOnTask)
       WorkerLauncher
-        .LocalProcess(jvmOptions = Seq("-Xmx512m"))
-        .launch(c, token, File(logDir, s"worker-${port}-${i}.log"))
+        .LocalProcess(jvmOptions = Seq("-Xmx512m"), environment = environment)
+        .launch(c, token, File(logDir, s"worker-${port}-${name}${i}.log"))
     }
+
+  // A server whose cluster queries are durable at `after`, in a store that workers reach over HTTP
+  private def withExchange[A](after: FiniteDuration)(
+      f: (QueryService, ServerCluster, FakeS3Server) => A
+  ): A =
+    val s3     = FakeS3Server()
+    val bucket = s"exchange-${System.nanoTime()}"
+    LogDatabases.setStore(s"s3://${bucket}", s3.store)
+    val access = S3Settings
+      .default
+      .withRegion("us-east-1")
+      .withEndpoint(s3.url)
+      .withPathStyle(true)
+      .withResolved(true)
+    try
+      withServerJobs(
+        Some(ExecutionMode.Distributed),
+        noWorkerMillis = 60_000,
+        configure =
+          c =>
+            c.withExchange(ObjectDatabase(s"s3://${bucket}/exchange", StoreAccess(access)))
+              .withDurableAfter(after)
+              .withOptions(
+                c.options.withBroadcastRows(0).withBroadcastBytes(0).withAdaptiveBroadcastRows(0)
+              )
+      )((service, cluster, _) => f(service, cluster, s3))
+    finally s3.close()
+
+  end withExchange
+
+  private val orders = File("spec/tpch/data/orders.parquet").getAbsolutePath
+  private val join   =
+    s"""from '${lineitem}' as l
+       |join '${orders}' as o on l.l_orderkey = o.o_orderkey
+       |group by o.o_orderpriority agg l.l_quantity.sum as q, _.count as n
+       |order by o_orderpriority""".stripMargin
+
+  test("should go on with a durable query after a worker is killed in a join or an aggregation") {
+    withExchange(Duration.Zero) { (service, cluster, s3) =>
+      val coordinator = cluster.cluster.get.coordinator
+      val access      = FakeS3Server.environment()
+      val first       = launch(cluster, 2, environment = access)
+      val expected    =
+        try
+          eventually("two workers")(coordinator.liveWorkers == 2)
+          run(service, join)
+        finally
+          first.foreach(_.stop())
+      def rows(d: QueryDetail) =
+        service.fetchNext(QueryInfoRequest(d.summary.queryId, "0")).result.get.rows
+      expected.errors shouldBe Nil
+      rows(expected).size shouldBe 5
+      expected.enginePlans.head shouldContain "durability durable"
+      eventually("no live worker")(coordinator.liveWorkers == 0)
+      val stages = expected.clusterQueries.head.stages
+      val inner  = stages.filter(_.inputs.nonEmpty)
+      // The join, the aggregation, and the sort
+      inner.size >= 2 shouldBe true
+      inner.foreach { stage =>
+        val lost    = coordinator.stats.lostWorkers.get()
+        val workers = launch(
+          cluster,
+          2,
+          name = s"halt${stage.id}-",
+          environment = access,
+          // Of the two, the one that gets the task's first attempt dies
+          haltOnTask = Some(s"${stage.id}.0")
+        )
+        try
+          eventually("two workers")(coordinator.liveWorkers == 2)
+          val d = run(service, join)
+          d.errors shouldBe Nil
+          rows(d) shouldBe rows(expected)
+          workers.count(_.isAlive) shouldBe 1
+          coordinator.stats.lostWorkers.get() shouldBe lost + 1
+          d.clusterQueries.map(_.attempt) shouldBe Seq(1)
+        finally
+          workers.foreach(_.stop())
+        eventually("no live worker")(coordinator.liveWorkers == 0)
+      }
+      coordinator.stats.queryRetries.get() shouldBe 0L
+      eventually("the exchange objects to go")(s3.store.keys.isEmpty)
+    }
+  }
+
+  test("should run short queries and writes without the exchange location") {
+    val out = java.nio.file.Files.createTempDirectory("wvlet-server-durable-write").toRealPath()
+    withExchange(10.minutes) { (service, cluster, s3) =>
+      val workers = launch(cluster, 1, environment = FakeS3Server.environment())
+      try
+        eventually("a worker")(cluster.cluster.get.coordinator.liveWorkers == 1)
+        s3.store.resetRequests()
+        val d = run(service, join)
+        d.errors shouldBe Nil
+        d.enginePlans.head shouldContain "durability none"
+        s3.store.requests.contains("putIfAbsent") shouldBe false
+      finally
+        workers.foreach(_.stop())
+    }
+    withExchange(Duration.Zero) { (service, cluster, _) =>
+      val workers = launch(cluster, 1, environment = FakeS3Server.environment())
+      try
+        eventually("a worker")(cluster.cluster.get.coordinator.liveWorkers == 1)
+        val d = run(service, s"from '${lineitem}'\nsave to '${out}/t/' with format: 'parquet'")
+        d.errors shouldBe Nil
+        d.enginePlans.head shouldContain "Runs on the cluster, durability none"
+      finally
+        workers.foreach(_.stop())
+    }
+  }
+
+  test("should not start a worker that can't use the exchange location") {
+    withExchange(10.minutes) { (_, cluster, _) =>
+      val worker = launch(cluster, 1, "denied", FakeS3Server.environment(allowed = false)).head
+      try
+        eventually("the worker to exit")(!worker.isAlive)
+        val log = java.nio.file.Files.readString(worker.log.toPath)
+        log shouldContain "can't create objects under the cluster's exchange location"
+        log shouldContain "AccessDenied"
+        cluster.cluster.get.coordinator.liveWorkers shouldBe 0
+      finally
+        worker.stop()
+    }
+  }
 
   test("should write folders and L-Store tables on the workers, and say why others are not") {
     val out = java.nio.file.Files.createTempDirectory("wvlet-server-cluster-write").toRealPath()
@@ -478,6 +616,32 @@ class WvletServerClusterTest extends UniTest:
     unlimited.queryMemoryBytes shouldBe None
     unlimited.lowMemoryKillMillis shouldBe None
     WvletServerConfig().serverClusterConfig(None) shouldBe None
+
+    val exchange = c.copy(clusterExchange = Some("s3://bucket/exchange"))
+    val durable  = exchange.serverClusterConfig(Some(ClusterToken(token))).get
+    durable.exchange.map(_.root) shouldBe Some("s3://bucket/exchange")
+    durable.modeOptions.durableMillis shouldBe 600_000.0
+    exchange
+      .copy(clusterDurableAfter = Some("30m"))
+      .serverClusterConfig(Some(ClusterToken(token)))
+      .get
+      .modeOptions
+      .durableMillis shouldBe 1_800_000.0
+    Seq(
+      exchange.copy(clusterPort = None)                 -> "--cluster-port",
+      c.copy(clusterDurableAfter = Some("30m"))         -> "needs --cluster-exchange",
+      exchange.copy(clusterDurableAfter = Some("long")) -> "Invalid --cluster-durable-after",
+      exchange.copy(allowRemote = Seq("s3://bucket/"))  -> "overlaps --allow-remote",
+      exchange.copy(duckdbExternalAccess = true)        -> "--duckdb-external-access",
+      exchange.copy(jobLog = Some("s3://bucket/exchange/jobs")) -> "overlaps --job-log",
+      c.copy(clusterExchange = Some("/data/exchange"))          -> "s3://"
+    ).foreach { (config, message) =>
+      val e = intercept[WvletLangException] {
+        config.serverClusterConfig(Some(ClusterToken(token)))
+      }
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage shouldContain message
+    }
     c.serverClusterConfig(Some(ClusterToken(token))).get.toString.contains(token) shouldBe false
   }
 

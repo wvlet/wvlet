@@ -189,18 +189,24 @@ final case class ModeDecision(
       else
         ""
     val d = durability.fold("the cluster's")(_.toString.toLowerCase)
-    if forced then
+    if forced && durability.isDefined && input.scans > 0 then
+      f"${mode.toString.toLowerCase}, durability ${d} (forced; input ${input
+          .bytes} bytes${unknown}, cluster ${clusterMillis}%.0f ms)"
+    else if forced then
       s"${mode.toString.toLowerCase}, durability ${d} (forced)"
     else
       s"${mode.toString.toLowerCase}, durability ${d} (input ${input
           .bytes} bytes${unknown}; ${how}${workers})"
+
+end ModeDecision
 
 /**
   * Chooses where a query runs and at which durability (`design/distributed.md`, Mode selection):
   * from its pruned input ([[InputSize]]), the local engine's `localThreads` and the cluster's
   * `clusterThreads` (0: no live worker, so every query not forced runs locally), and whether the
   * cluster has an exchange store for `durable`. With `races`, queries near the threshold race the
-  * local engine against the cluster
+  * local engine against the cluster. With `sizesForced`, a query forced to the cluster without a
+  * durability gets it by its expected time too, instead of the cluster's
   */
 class ModeSelector(
     options: ModeOptions,
@@ -208,8 +214,15 @@ class ModeSelector(
     clusterThreads: Int,
     hasExchangeStore: Boolean,
     footerCache: Boolean = true,
-    races: Boolean = false
+    races: Boolean = false,
+    sizesForced: Boolean = false
 ):
+  // Whether the expected time also gives the durability of a query forced to the cluster
+  private val sizedDurability =
+    options.mode.isEmpty ||
+      sizesForced &&
+      hasExchangeStore && options.durability.isEmpty && !options.mode.contains(ExecutionMode.Local)
+
   private val local   = options.localThreads.getOrElse(localThreads).max(1)
   private val cluster = options.clusterThreads.getOrElse(clusterThreads).max(1)
 
@@ -224,10 +237,10 @@ class ModeSelector(
 
   /**
     * The decision for `plan`. Its input (which reads its scans' footers) is sized only when the
-    * mode isn't forced; a forced mode keeps the given durability, or the cluster's
+    * mode or the durability depends on it
     */
   def decide(plan: RuntimePlan): ModeDecision = decide(
-    if options.mode.isEmpty then
+    if sizedDurability then
       InputSize.of(plan, footerCache)
     else
       InputSize.empty
@@ -257,7 +270,7 @@ class ModeSelector(
     val durability = options
       .durability
       .orElse(
-        Option.when(options.mode.isEmpty)(
+        Option.when(sizedDurability)(
           if mode != ExecutionMode.Local && hasExchangeStore && c >= options.durableMillis then
             ExchangeDurability.Durable
           else

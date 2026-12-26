@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.uni.cloud.storage.ObjectInfo
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.cloud.storage.StorageException
@@ -27,6 +28,7 @@ import wvlet.uni.cloud.storage.StorageException
   *     coordinator started: a worker may still be writing there.
   *   - `_journal/<name>`: the plan and each re-planning decision. A restarted coordinator reads a
   *     recorded decision instead of deciding again.
+  *   - `_alive`: rewritten while a coordinator runs the query ([[markAlive]]).
   *   - `<stage>/<task>/_commit` and `<stage>/<task>/<attempt>/`: commit markers and attempt output.
   */
 final class QueryJournal(store: ObjectStore, root: ObjectUri, val query: String):
@@ -90,8 +92,7 @@ final class QueryJournal(store: ObjectStore, root: ObjectUri, val query: String)
     * commit, even one an earlier coordinator started. Returns the objects deleted
     */
   def sweep(): Int =
-    val objects = store.list(queryRoot, recursive = true).filterNot(_.isDirectory)
-    val byTask  = objects.flatMap { o =>
+    val byTask = objects().flatMap { o =>
       o.uri.key.substring(queryRoot.key.length).split('/') match
         case Array(stage, task, attempt, _*)
             if stage.toIntOption.isDefined && task.toIntOption.isDefined &&
@@ -123,11 +124,17 @@ final class QueryJournal(store: ObjectStore, root: ObjectUri, val query: String)
 
   end sweep
 
+  /** Everything the query wrote */
+  def objects(): Seq[ObjectInfo] = store.list(queryRoot, recursive = true).filterNot(_.isDirectory)
+
   /** Delete everything the query wrote, once it ended. Returns the objects deleted */
   def purge(): Int =
-    val objects = store.list(queryRoot, recursive = true).filterNot(_.isDirectory)
-    objects.foreach(o => store.delete(o.uri))
-    objects.size
+    val all = objects()
+    all.foreach(o => store.delete(o.uri))
+    all.size
+
+  /** Say that a coordinator still runs the query, so that no [[ExchangeCleaner]] deletes it */
+  def markAlive(): Unit = store.put(under("_alive"), Array.emptyByteArray)
 
 end QueryJournal
 

@@ -330,7 +330,13 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     // Returns why the query's tasks can't write the rows, if they can't
     def run(tasksWrite: Boolean, placed: Option[String]): Option[String] =
       on.runQuery(query) { (op, memory) =>
-        placed.foreach(ctx.queryProgressMonitor.engineQueryPlaced)
+        val writes =
+          op match
+            case w: WritingOperator if tasksWrite =>
+              w.writePlacement
+            case _ =>
+              None
+        placed.orElse(writes).foreach(ctx.queryProgressMonitor.engineQueryPlaced)
         lazy val planText = op.explain()
         ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
         val sink = sinkOf(op.schema)

@@ -299,6 +299,46 @@ class LocalClusterDurableTest extends UniTest:
     staged shouldBe Nil
   }
 
+  test("should run only the lost task again in any stage, stage by stage") {
+    val local = rows(engine(), "q3")
+    // Those that run: joins, aggregations, and the last stage, whose rows this process reads
+    val stages =
+      val ran     = ConcurrentHashMap.newKeySet[Int]()
+      val e       = engine()
+      val cluster = LocalCluster(e, options(MemoryObjectStore()).withStageByStage(true))
+      try
+        cluster.setOnAttemptStart((a, _) => ran.add(a.stage))
+        rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3") shouldBe local
+      finally
+        cluster.close()
+      ran.asScala.toSeq.sorted
+    stages.size > 3 shouldBe true
+    stages.foreach { stage =>
+      val store   = MemoryObjectStore()
+      val e       = engine()
+      val cluster = LocalCluster(
+        e,
+        options(store).withWorkers(3).withStageByStage(true).withLeaseMillis(300)
+      )
+      try
+        val starts = ConcurrentHashMap[String, Integer]()
+        val killed = AtomicReference[String]()
+        cluster.setOnAttemptStart { (a, worker) =>
+          val task = s"${a.stage}/${a.task}"
+          starts.merge(task, 1, Integer.sum)
+          if a.stage == stage && killed.compareAndSet(null, task) then
+            cluster.killWorker(worker)
+        }
+        rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3") shouldBe local
+        cluster.stats.lostWorkers.get() shouldBe 1L
+        cluster.stats.queryRetries.get() shouldBe 0L
+        starts.asScala.filter(_._2 > 1).keySet.toSet shouldBe Set(killed.get())
+        objects(store) shouldBe Nil
+      finally
+        cluster.close()
+    }
+  }
+
   test("should need durable exchanges for a stage-by-stage schedule") {
     intercept[IllegalArgumentException] {
       LocalCluster(engine(), ClusterOptions().withStageByStage(true))

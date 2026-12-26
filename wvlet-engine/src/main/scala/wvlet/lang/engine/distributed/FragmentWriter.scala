@@ -390,7 +390,7 @@ private[distributed] class FragmentWriter(
       opt(f.footer)(blob)
     }
 
-  private def database(d: ObjectDatabase): Unit =
+  def database(d: ObjectDatabase): Unit =
     str(d.root)
     storeAccess(d.access)
 

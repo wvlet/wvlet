@@ -161,6 +161,23 @@ Both errors are `RESOURCE_EXHAUSTED`. The server checks what workers report with
 
 The server returns a query's rows after its last task ends. It keeps up to 64 MB of the result in memory and the rest in a temporary file, so a result can be larger than the server's memory, but the server's disk needs room for it.
 
+## Keep long queries going when a worker is lost
+
+By default, a query may start over when a worker is lost, which hurts most for a query that ran for an hour. Give the server a folder on S3, Google Cloud Storage, or Azure Blob Storage, and long queries keep the output of their finished tasks there. After a worker is lost, only the tasks it was running start again.
+
+```bash
+wvlet server --cluster-port 9091 --cluster-host 0.0.0.0 --cluster-exchange s3://my-private-bucket/wvlet-exchange
+```
+
+- **Which queries**: those expected to run for 10 minutes or longer on the cluster. The estimate comes from the size of the input and the number of workers' threads, so it can be far off for queries with large joins. Change the limit with `--cluster-durable-after`, such as `30m`, or `0s` for every query on the cluster.
+- **Credentials**: the server and each worker sign in with their own, and need to read, list, create, and delete objects in the folder. Workers learn the folder from the server and need no option. The server doesn't start without access to it, and a worker doesn't join: the error says what it can't do.
+- **Make the bucket private.** The folder holds rows of all users' queries while they run. Queries can't read it, and the server doesn't start when an `--allow-remote` prefix or `--job-log` overlaps it, or with `--duckdb-external-access`.
+- **Cost**: such a query writes everything its tasks exchange to the object store, and a stage starts only when the ones it reads are done, so it takes longer than without the folder.
+- **Cleanup**: the server deletes a query's objects when it ends. What a crashed server left is deleted after a day by any server that uses the folder. Don't expire objects sooner than your longest query with a lifecycle rule.
+- **Not covered**: statements that write tables or files start over, and so does a query that ran into a [faulty worker](#a-worker-keeps-failing).
+
+A query's **Engine plan** says `durability durable` if it uses the folder.
+
 ## Add and remove workers
 
 - **Add** a worker at any time. The next query uses it.
@@ -180,7 +197,7 @@ Workers take these options:
 
 A stopping worker waits up to 5 minutes; change that with `--drain-seconds`. Give the process manager at least as long before it kills the process: `TimeoutStopSec` in systemd (90 seconds by default) or `terminationGracePeriodSeconds` in Kubernetes (30 seconds by default).
 
-If a worker's process dies without draining, the server notices within a few seconds. If its host stops answering, that takes 10 seconds, and a process that is only paused, for example by a long garbage collection, gets 30. The tasks of a lost worker start again on the others, and some queries start over.
+If a worker's process dies without draining, the server notices within a few seconds. If its host stops answering, that takes 10 seconds, and a process that is only paused, for example by a long garbage collection, gets 30. The tasks of a lost worker start again on the others, and some queries start over, unless they [keep their data on an object store](#keep-long-queries-going-when-a-worker-is-lost).
 
 ### A worker keeps failing
 

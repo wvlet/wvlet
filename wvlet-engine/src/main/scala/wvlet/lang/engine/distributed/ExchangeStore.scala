@@ -13,6 +13,10 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.ObjectDatabase
+import wvlet.lang.engine.catalog.lstore.LogDatabases
+import wvlet.uni.cloud.CloudException
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 
@@ -21,18 +25,23 @@ import wvlet.uni.cloud.storage.ObjectUri
   * levels): attempt output under `<root>/<query>/<stage>/<task>/<attempt>/` in segment objects of
   * about `segmentBytes`, and the tasks' commit markers. Workers write and read it directly. Every
   * request goes through [[io]], which counts it; `prices` say what the requests cost and how far
-  * apart two page ranges may be to be read in one GET
+  * apart two page ranges may be to be read in one GET. With `location`, processes on other hosts
+  * open the same store with their own credentials ([[ExchangeStore.open]])
   */
 final case class ExchangeStore(
     store: ObjectStore,
     root: ObjectUri,
     segmentBytes: Int = ObjectStoreSpool.DefaultSegmentBytes,
-    prices: StorePrices = StorePrices.S3Standard
+    prices: StorePrices = StorePrices.S3Standard,
+    location: Option[ObjectDatabase] = None
 ):
   require(segmentBytes > 0, s"A segment needs a byte: ${segmentBytes}")
 
   def withSegmentBytes(n: Int): ExchangeStore   = copy(segmentBytes = n)
   def withPrices(p: StorePrices): ExchangeStore = copy(prices = p)
+
+  def withLocation(l: ObjectDatabase): ExchangeStore = copy(location = Some(l))
+  def noLocation(): ExchangeStore                    = copy(location = None)
 
   /** `store`, counting requests */
   val io: CountingObjectStore = CountingObjectStore(store)
@@ -69,5 +78,68 @@ final case class ExchangeStore(
 
   /** The journal of `query`, also what deletes its objects once it ends */
   def journal(query: String): QueryJournal = QueryJournal(io, root, query)
+
+  /**
+    * Write, read, list, and delete an object under the root, and check that the store refuses to
+    * create one that exists, as commits rely on it. Throws what `who` lacks
+    */
+  def check(who: String): Unit =
+    val probe = ExchangePaths.under(
+      root,
+      s"_probe/${java.lang.Long.toHexString(scala.util.Random.nextLong())}"
+    )
+    def step[A](what: String)(f: => A): A =
+      try
+        f
+      catch
+        case e: Exception if !e.isInstanceOf[InterruptedException] =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"${who} can't ${what} under the cluster's exchange location ${root}: ${ExchangeStore
+                  .reason(
+                    e
+                  )}. Check the bucket, its region, and that the credentials of this host " +
+                "may read, list, create, and delete objects there",
+              e
+            )
+    val bytes   = Array[Byte](1, 2, 3)
+    val created =
+      try
+        step("create objects")(store.put(probe, bytes))
+        step("read objects")(store.get(probe))
+        val c = step("create objects conditionally")(store.putIfAbsent(probe, bytes))
+        step("list objects")(store.list(ExchangePaths.under(root, "_probe/"), recursive = true))
+        step("delete objects")(store.delete(probe))
+        c
+      catch
+        case e: Throwable =>
+          // It may have been created before the step that failed
+          scala.util.Try(store.delete(probe))
+          throw e
+    if created.isDefined then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"The object store of ${root} overwrites an object that a conditional write " +
+            "(If-None-Match) should keep, so a cluster can't exchange data there"
+        )
+
+  end check
+
+end ExchangeStore
+
+object ExchangeStore:
+  /** The store at `location`, reached with this process's credentials */
+  def open(location: ObjectDatabase): ExchangeStore =
+    val (store, root) = LogDatabases.operatorStore(location)
+    ExchangeStore(store, root, location = Some(location))
+
+  private def reason(e: Throwable): String =
+    e match
+      case c: CloudException =>
+        s"${c.code} (${c.getMessage})"
+      case _ =>
+        Option(e.getMessage).getOrElse(e.toString)
 
 end ExchangeStore

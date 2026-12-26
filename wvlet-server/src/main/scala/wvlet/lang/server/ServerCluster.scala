@@ -17,11 +17,13 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.frontend.WorkerCluster
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.distributed.ClusterAccelerator
 import wvlet.lang.engine.distributed.ClusterOptions
 import wvlet.lang.engine.distributed.ClusterTls
 import wvlet.lang.engine.distributed.ClusterTlsConfig
 import wvlet.lang.engine.distributed.ClusterToken
+import wvlet.lang.engine.distributed.ExchangeStore
 import wvlet.lang.engine.distributed.ExecutionMode
 import wvlet.lang.engine.distributed.HttpCluster
 import wvlet.lang.engine.distributed.ModeOptions
@@ -40,6 +42,9 @@ import scala.concurrent.duration.FiniteDuration
   *   The certificate files to encrypt the cluster's connections with; None for plain HTTP
   * @param mode
   *   Where wvlet-engine queries run; None chooses for each query by its input size
+  * @param exchange
+  *   A folder of an object store. With it, a query expected to run for `durableAfter` or longer
+  *   keeps the output of its finished tasks there, so that it goes on after a worker is lost
   */
 case class ServerClusterConfig(
     host: String,
@@ -47,7 +52,9 @@ case class ServerClusterConfig(
     token: ClusterToken,
     mode: Option[ExecutionMode] = None,
     options: ClusterOptions = ClusterOptions().withLiveSizing(true),
-    tls: Option[ClusterTlsConfig] = None
+    tls: Option[ClusterTlsConfig] = None,
+    exchange: Option[ObjectDatabase] = None,
+    durableAfter: Option[FiniteDuration] = None
 ):
   def withHost(host: String): ServerClusterConfig               = copy(host = host)
   def withPort(port: Int): ServerClusterConfig                  = copy(port = port)
@@ -58,6 +65,16 @@ case class ServerClusterConfig(
 
   def withTls(tls: ClusterTlsConfig): ServerClusterConfig = copy(tls = Some(tls))
   def noTls(): ServerClusterConfig                        = copy(tls = None)
+
+  def withExchange(d: ObjectDatabase): ServerClusterConfig     = copy(exchange = Some(d))
+  def noExchange(): ServerClusterConfig                        = copy(exchange = None)
+  def withDurableAfter(d: FiniteDuration): ServerClusterConfig = copy(durableAfter = Some(d))
+  def noDurableAfter(): ServerClusterConfig                    = copy(durableAfter = None)
+
+  /** Where queries run, and from what expected time on they are durable */
+  def modeOptions: ModeOptions =
+    val m = mode.fold(ModeOptions())(ModeOptions().withMode(_))
+    durableAfter.fold(m)(d => m.withDurableMillis(d.toMillis.toDouble))
 
   /** Limits of the memory queries hold on the workers ([[ClusterOptions]]); None for no limit */
   def withMemoryLimits(
@@ -105,18 +122,17 @@ class ServerCluster(config: Option[ServerClusterConfig]) extends AutoCloseable w
   def start(): Unit = synchronized {
     if running.isEmpty then
       config.foreach { c =>
+        val exchange = c.exchange.map(ExchangeStore.open)
+        exchange.foreach(_.check("This server"))
         val cluster = HttpCluster(
           WvletEngine(),
-          c.options,
+          exchange.fold(c.options)(c.options.withExchangeStore(_).withStageByStage(true)),
           c.host,
           c.port,
           c.token,
           c.tls.map(ClusterTls(_))
         )
-        val accelerator = ClusterAccelerator(
-          cluster,
-          c.mode.fold(ModeOptions())(ModeOptions().withMode(_))
-        )
+        val accelerator = ClusterAccelerator(cluster, c.modeOptions)
         running = Some((cluster, accelerator))
         val scheme =
           if c.tls.isDefined then
@@ -124,6 +140,12 @@ class ServerCluster(config: Option[ServerClusterConfig]) extends AutoCloseable w
           else
             "http"
         info(s"Cluster workers join at ${scheme}://${c.host}:${cluster.boundPort}")
+        exchange.foreach(e =>
+          info(
+            f"Queries expected to run for ${c.modeOptions.durableMillis /
+                1000}%.0f s or longer keep " + s"their exchanges under ${e.root}"
+          )
+        )
       }
   }
 

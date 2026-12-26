@@ -25,6 +25,7 @@ import wvlet.lang.api.v1.query.ClusterTask
 import wvlet.lang.api.v1.query.ClusterTaskStatus
 import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.MemoryContext
@@ -74,7 +75,8 @@ import scala.collection.mutable
   * `localSpoolBytes` per attempt to `exchangeStore` when one is set. A query runs at its plan's
   * durability ([[ClusterPlan.withDurability]]) or else `durability`. With `stageByStage` (for
   * `durable` queries), a stage's tasks are queued only once every stage it reads committed: for
-  * jobs larger than the cluster, consumers never hold slots waiting for producers. With
+  * jobs larger than the cluster, consumers never hold slots waiting for producers, and as nothing
+  * reads a stage before it committed, a lost worker costs only its running tasks. With
   * `taskTimings` (for benchmarks), the coordinator keeps the last query's task times
   * ([[ClusterCoordinator.lastQueryTimings]]). With `liveSizing` (for a cluster whose workers join
   * and leave, as a server's), each query's slots, tasks, and buckets come from the workers live
@@ -885,6 +887,7 @@ class ClusterCoordinator(
       lock.notifyAll()
     }
     monitor.interrupt()
+    cleaner.foreach(_.close())
 
   /** Workers that take new tasks */
   def liveWorkers: Int = lock.synchronized(liveStates.size)
@@ -918,23 +921,28 @@ class ClusterCoordinator(
 
   // CoordinatorApi
 
-  def register(r: WorkerRegistration): Unit =
+  def register(r: WorkerRegistration): Option[ObjectDatabase] =
     r.checkBuild()
-    lock.synchronized {
-      // A process restarted under the same id or address: the earlier one's attempts are gone
-      workers
-        .values
-        .toSeq
-        .filter(w => !w.gone && (w.info.id == r.worker.id || w.info.address == r.worker.address))
-        .foreach { w =>
-          if holdsNeeded(w) then
-            workerLost(w)
-          else
-            w.lost = true
-        }
-      workers(r.worker.id) = WorkerState(r)
-      lock.notifyAll()
-    }
+    val location = options.exchangeStore.flatMap(_.location)
+    if location == r.exchange then
+      join(r)
+    location
+
+  private def join(r: WorkerRegistration): Unit = lock.synchronized {
+    // A process restarted under the same id or address: the earlier one's attempts are gone
+    workers
+      .values
+      .toSeq
+      .filter(w => !w.gone && (w.info.id == r.worker.id || w.info.address == r.worker.address))
+      .foreach { w =>
+        if holdsNeeded(w) then
+          workerLost(w)
+        else
+          w.lost = true
+      }
+    workers(r.worker.id) = WorkerState(r)
+    lock.notifyAll()
+  }
 
   def heartbeat(worker: String, load: WorkerLoad, draining: Boolean): HeartbeatReply = lock
     .synchronized {
@@ -1225,11 +1233,25 @@ class ClusterCoordinator(
       lock.notifyAll()
     }
     if run.durable && !crashed then
-      try
-        store.journal(run.id).purge()
-      catch
-        case e: Exception =>
-          warn(s"Failed to delete the exchange objects of query ${run.id}: ${e}")
+      cleaner match
+        case Some(c) =>
+          c.queryEnded(run.id)
+        case None =>
+          try
+            store.journal(run.id).purge()
+          catch
+            case e: Exception =>
+              warn(s"Failed to delete the exchange objects of query ${run.id}: ${e}")
+
+  // Only for a store shared with other processes, which may be far away and hold leftovers
+  private val cleaner: Option[ExchangeCleaner] = options
+    .exchangeStore
+    .filter(_.location.isDefined)
+    .map(s =>
+      ExchangeCleaner(s, () => lock.synchronized(runs.iterator.filter(_.durable).map(_.id).toSet))
+    )
+
+  cleaner.foreach(_.start())
 
   /** A failure after which the query runs again */
   private class RetryQuery(msg: String, cause: Throwable = null) extends Exception(msg, cause)
@@ -1440,6 +1462,9 @@ class ClusterCoordinator(
 
     if durable && options.exchangeStore.isEmpty then
       throw StatusCode.INVALID_ARGUMENT.newException("A durable query needs an exchange store")
+
+    // Whether nothing reads a stage before all of it committed
+    private val byStage: Boolean = options.stageByStage && durable
 
     private val journal: Option[QueryJournal] = Option.when(durable)(store.journal(id))
     // This run's epoch: its attempt numbers differ from any an earlier coordinator gave
@@ -1771,7 +1796,11 @@ class ClusterCoordinator(
     /** Whether some consumer may have read pages of `stage`: a task reading it was leased */
     def consumersLeased(stage: Int): Boolean =
       val cs = stages.consumersOf(stage)
-      cs.isEmpty || cs.exists((c, _) => tasks(c.id).exists(_.attempts > 0))
+      if cs.isEmpty then
+        // The result is read once the root stage committed
+        !byStage
+      else
+        cs.exists((c, _) => tasks(c.id).exists(_.attempts > 0))
 
     private def outputStats(stage: Int): StageOutputStats =
       val ts = tasks(stage).toIndexedSeq.map(_.stats)
@@ -1860,7 +1889,7 @@ class ClusterCoordinator(
           .foreach { s =>
             if !queued(s.id) && !held(s.id) && !deferred(s.id) &&
               s.inputs.forall(i => queued(i.stage)) &&
-              (!(options.stageByStage && durable) || s.inputs.forall(i => committed(i.stage))) &&
+              (!byStage || s.inputs.forall(i => committed(i.stage))) &&
               !(mergesStages && mayMerge(s.id) && decidesMerge(s.id, false))
             then
               queued += s.id
@@ -2323,8 +2352,9 @@ class ClusterCoordinator(
     /** Read the root stage's rows, in task order */
     def readResult(): SpooledResult =
       // The root's task count is known once it is queued (re-planning may change it)
+      def ready = queued(stages.root.id) && (!byStage || committed(stages.root.id))
       lock.synchronized {
-        while !queued(stages.root.id) && failure == null && !closed do
+        while !ready && failure == null && !closed do
           lock.wait(options.heartbeatMillis)
       }
       check()

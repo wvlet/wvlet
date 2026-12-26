@@ -16,6 +16,9 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.ObjectDatabase
+import wvlet.uni.cloud.CloudErrorCode
+import wvlet.uni.cloud.CloudException
 
 /** One attempt of a task, numbered from 1 */
 final case class AttemptId(query: String, stage: Int, task: Int, attempt: Int):
@@ -28,14 +31,19 @@ final case class WorkerInfo(id: String, address: String)
 /**
   * What a worker tells the coordinator when it joins: the build it runs, which must be the
   * coordinator's, and its task slots and engine threads, from which a cluster with
-  * [[ClusterOptions.liveSizing]] plans its queries
+  * [[ClusterOptions.liveSizing]] plans its queries. `exchange` is the exchange location it opened
+  * with its own credentials
   */
 final case class WorkerRegistration(
     worker: WorkerInfo,
     slots: Int,
     threads: Int,
-    build: String = BuildInfo.version
+    build: String = BuildInfo.version,
+    exchange: Option[ObjectDatabase] = None
 ):
+  def withExchange(location: ObjectDatabase): WorkerRegistration = copy(exchange = Some(location))
+  def noExchange(): WorkerRegistration                           = copy(exchange = None)
+
   /**
     * Refuse a worker of another build: fragments and pages have no format of their own across
     * builds
@@ -160,6 +168,13 @@ object TaskFailure:
         Memory
       case _: LinkageError =>
         Environment
+      case c: CloudException =>
+        c.code match
+          case CloudErrorCode.AccessDenied | CloudErrorCode.NoCredentials | CloudErrorCode
+                .InvalidCredentials =>
+            Access
+          case _ =>
+            Files
       case w: WvletLangException =>
         w.statusCode match
           case StatusCode.FILE_NOT_FOUND | StatusCode.CORRUPTED_DATA_FILE =>
@@ -198,9 +213,11 @@ enum WorkerProbe:
 trait CoordinatorApi:
   /**
     * A worker joins the cluster (again, after it was declared lost). One of another build is
-    * refused
+    * refused. Returns the location of the cluster's exchanges ([[ExchangeStore.location]]): the
+    * worker has joined only if that is the one it registered with. Otherwise it opens the location
+    * and registers again
     */
-  def register(registration: WorkerRegistration): Unit
+  def register(registration: WorkerRegistration): Option[ObjectDatabase]
 
   /**
     * The worker is alive; the reply names the queries it stops. With `draining`, the worker is
