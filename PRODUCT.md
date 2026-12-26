@@ -1,6 +1,6 @@
 # Product principles
 
-Use this page to settle what Wvlet should do. [`DESIGN.md`](DESIGN.md) settles how it should look and behave, and [`SECURITY.md`](SECURITY.md) what it must never allow. The linked page owns each rule and its exceptions.
+Use this page to settle what Wvlet should do. [`design/principles.md`](design/principles.md) settles how it should look and behave, and [`SECURITY.md`](SECURITY.md) what it must never allow. The linked page owns each rule and its exceptions.
 
 ## What Wvlet is
 
