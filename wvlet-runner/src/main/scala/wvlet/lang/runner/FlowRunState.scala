@@ -251,14 +251,15 @@ private[runner] case class FlowRunState(
       ls: LoweredStage,
       attempt: Int,
       error: Throwable,
-      cancelled: Boolean = false
+      cancelled: Boolean = false,
+      retriable: Boolean = true
   ): (FlowRunState, AttemptOutcome) =
     attemptEnded(ls, attempt) { run =>
       val config           = plan.stageConfigs(ls.name)
       val (state, outcome) =
         if cancelled then
           StageState.Cancelled -> Cancelled
-        else if FlowRunState.isPermanent(error) || attempt > config.retries then
+        else if !retriable || FlowRunState.isPermanent(error) || attempt > config.retries then
           StageState.Failed -> Failed(error)
         else
           StageState.Retrying -> Retry(attempt + 1, config.retryDelayFor(attempt))

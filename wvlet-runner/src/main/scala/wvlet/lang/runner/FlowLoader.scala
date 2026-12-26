@@ -25,11 +25,14 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.ParserPhase
+import wvlet.lang.compiler.transform.FlowParams
+import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.Query
 import wvlet.lang.model.plan.RunFlow
+import wvlet.lang.runner.FlowLowering.LoweredStage
 import wvlet.lang.runner.engine.WvletEngineSession
 
 /**
@@ -164,6 +167,22 @@ object FlowLoader:
     LoadedFlows(flows, compileResult, typesFiles = engine.isDefined)
 
   end loadFlows
+
+  /** The stage with the types its remote files have now, and the context to run it in */
+  private[runner] def typedStage(
+      typeStage: StageTyping,
+      definition: FlowDef,
+      bindings: Map[String, Expression],
+      stage: LoweredStage
+  )(using ctx: Context): (LoweredStage, Context) = typeStage(definition, stage.name)
+    .flatMap { (f, typedContext) =>
+      FlowLowering
+        .lower(FlowParams.substitute(f, bindings))
+        .stages
+        .find(_.name == stage.name)
+        .map(_ -> typedContext)
+    }
+    .getOrElse(stage -> ctx)
 
   private def flowsOf(unit: CompilationUnit): List[FlowDef] = flowsIn(unit.resolvedPlan)
 

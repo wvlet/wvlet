@@ -23,7 +23,7 @@ import scala.util.control.NonFatal
 
 /** Sends the summary of a finished flow run to the activation sinks its notification hooks name */
 private[runner] class FlowNotifier(
-    engine: FlowStageEngine,
+    engine: => FlowStageEngine,
     activationSinks: List[ActivationSink],
     workEnv: WorkEnv
 ):

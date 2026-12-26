@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FlowRunStore.SlotClaim
 import wvlet.uni.log.LogSupport
 
@@ -104,3 +105,9 @@ class FileFlowRunStore(folder: String) extends FlowRunStore with LogSupport:
         None
 
 end FileFlowRunStore
+
+object FileFlowRunStore:
+  /** The store of the runs in a work folder */
+  def forWorkEnv(workEnv: WorkEnv): FileFlowRunStore = FileFlowRunStore(
+    FlowRunFiles.folderOf(workEnv)
+  )
