@@ -195,6 +195,7 @@ Start the server with the same `--cluster-exchange`, `--jobs-dir`, and `--cluste
 - the server runs another version of Wvlet: let long queries finish before you upgrade
 - a file it reads changed in the meantime
 - its script has other queries, or writes something
+- the server already restarted several times while it ran, as the query may be what stops the server
 
 Queries that wait in a queue, or run without the folder, fail as before. If a query had just finished, its result may be lost with the server's memory.
 

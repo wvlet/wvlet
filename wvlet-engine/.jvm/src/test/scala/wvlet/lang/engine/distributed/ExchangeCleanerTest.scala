@@ -68,6 +68,30 @@ class ExchangeCleanerTest extends UniTest:
         .toSet
   }
 
+  test("should delete what a server that stopped had no time to delete") {
+    val store                                   = MemoryObjectStore()
+    val exchange                                = ExchangeStore(store, root)
+    val now                                     = System.currentTimeMillis()
+    def modified(q: String, millis: Long): Unit = store
+      .keys
+      .filter(_.contains(s"/${q}/"))
+      .foreach(k => store.setModified(ObjectUri("bucket", k.stripPrefix("s3://bucket/")), millis))
+    // Two ended queries, one of them just now, and one that a server may go on with
+    Seq("qab-1", "qab-2", "qab-3").foreach { q =>
+      put(store, s"exchange/${q}/0/0/1/seg-0", now)
+      val j = exchange.journal(q)
+      j.claimEpoch() shouldBe Some(0)
+      if q != "qab-3" then
+        j.claimEnd(0) shouldBe true
+    }
+    Seq("qab-1", "qab-3").foreach(modified(_, now - 60L * 60 * 1000))
+    modified("qab-2", now)
+    ExchangeCleaner(exchange, () => Set.empty).sweep(now) shouldBe Seq("qab-1")
+    exchange.journal("qab-1").objects() shouldBe Nil
+    exchange.journal("qab-2").objects().size shouldBe 3
+    exchange.journal("qab-3").objects().size shouldBe 2
+  }
+
   test("should delete an ended query's objects, and again what its workers wrote late") {
     val store = MemoryObjectStore()
     val now   = System.currentTimeMillis()

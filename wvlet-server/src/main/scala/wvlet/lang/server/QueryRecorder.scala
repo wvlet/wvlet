@@ -18,11 +18,11 @@ import wvlet.lang.compiler.query.QueryProgressMonitor
   *   what decided where the statements run, for the plans' first line
   * @param durable
   *   called when the script's last query runs as the durable cluster query of the given id, with
-  *   the number of rows the script returns (None for all)
+  *   the number of rows the script returns (None for all); whether the query was kept for a restart
   */
 class QueryRecorder(
     placedBy: Option[String] = None,
-    durable: (String, Option[Int]) => Unit = (_, _) => ()
+    durable: (String, Option[Int]) => Boolean = (_, _) => false
 ) extends QueryProgressMonitor:
   // The row limit of the script's last query, once it starts
   private var lastQuery = Option.empty[Option[Int]]
@@ -51,7 +51,7 @@ class QueryRecorder(
     lastQuery = Some(rowLimit)
   }
 
-  override def durableQueryStarted(id: String): Unit = synchronized(lastQuery).foreach(
+  override def durableQueryStarted(id: String): Boolean = synchronized(lastQuery).exists(
     durable(id, _)
   )
 

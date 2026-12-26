@@ -21,6 +21,7 @@ import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.cloud.storage.StorageException
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.ConcurrentHashMap
@@ -199,6 +200,31 @@ class LocalClusterDurableTest extends UniTest:
       objects(store) shouldBe Nil
     finally
       second.close()
+  }
+
+  test("should not start a query over when it can't tell whether another coordinator runs it") {
+    val store   = MemoryObjectStore()
+    val cluster = LocalCluster(engine(), options(store))
+    val queries = ConcurrentHashMap.newKeySet[String]()
+    val seen    = java.util.concurrent.atomic.AtomicInteger()
+    cluster.setOnAttemptStart { (a, _) =>
+      queries.add(a.query)
+      if seen.incrementAndGet() == 6 then
+        QueryJournal(store, root, a.query).claimEpoch() shouldBe Some(1)
+        store.beforeRequest =
+          (op, uri) =>
+            if op == "list" && uri.key.contains("/_epochs/") then
+              throw StorageException("ServiceUnavailable", "try later", Some(503))
+        // Another worker might do it
+        throw IllegalStateException("the task failed")
+    }
+    try
+      intercept[Exception](rows(engine().withAccelerator(ClusterAccelerator(cluster)), "q3"))
+      seen.get() >= 6 shouldBe true
+      queries.size shouldBe 1
+    finally
+      store.beforeRequest = (_, _) => ()
+      cluster.close()
   }
 
   test("should delete what a query wrote when it isn't resumed") {

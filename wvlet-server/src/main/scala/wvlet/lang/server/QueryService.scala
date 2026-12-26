@@ -436,42 +436,61 @@ class QueryService(
   end admit
 
   // On the thread of the query, before its tasks start
-  private def keepDurable(queryId: String, clusterQuery: String, rowLimit: Option[Int]): Unit =
-    for
-      d       <- durable
-      s       <- Option(submittedMap.get(queryId))
-      allowed <- s.left.map(_.query.allowed).orElse(d.allowedSoFar)
-    do
-      val info = queryMap.get(queryId)
-      val p    = s.principal
-      s.isKept = d.keep(
-        DurableQuery(
-          DurableQuery.Build,
-          queryId,
-          s.request,
-          p.user,
-          p.groups.toSeq.sorted,
-          p.org,
-          adminPrincipal = p.isAdmin,
-          admin = access.isAdmin(p),
-          allowed,
-          rowLimit,
-          s.native.map(_.slug),
-          s.queue.toString,
-          s.target,
-          s.createdAt,
-          info.startedAt.getOrElse(Instant.now())
-        ),
-        clusterQuery
-      )
+  private def keepDurable(queryId: String, clusterQuery: String, rowLimit: Option[Int]): Boolean =
+    val kept =
+      for
+        d       <- durable
+        s       <- Option(submittedMap.get(queryId))
+        allowed <- s.left.map(_.query.allowed).orElse(d.allowedSoFar)
+      yield
+        val info = queryMap.get(queryId)
+        val p    = s.principal
+        s.isKept = d.keep(
+          DurableQuery(
+            DurableQuery.Build,
+            queryId,
+            s.request,
+            p.user,
+            p.groups.toSeq.sorted,
+            p.org,
+            adminPrincipal = p.isAdmin,
+            admin = access.isAdmin(p),
+            allowed,
+            rowLimit,
+            s.native.map(_.slug),
+            s.queue.toString,
+            s.target,
+            s.createdAt,
+            info.startedAt.getOrElse(Instant.now())
+          ),
+          clusterQuery
+        )
+        s.isKept
+    kept.getOrElse(false)
 
-  /** The queries among `jobs`, which a stopped server left, that were kept, oldest first */
-  def leftOf(jobs: Seq[JobInfo]): Seq[LeftQuery] =
-    for
-      d   <- durable.toSeq
-      job <- jobs.sortBy(_.createdAt)
-      q   <- d.left(job)
-    yield q
+  end keepDurable
+
+  /**
+    * The queries among `jobs`, which a stopped server left, that were kept, oldest first, and why
+    * the records of others can't be read, by query id
+    */
+  def leftOf(jobs: Seq[JobInfo]): (Seq[LeftQuery], Map[String, String]) =
+    val found =
+      for
+        d   <- durable.toSeq
+        job <- jobs.sortBy(_.createdAt)
+        q   <- d.left(job)
+      yield job.jobId -> q
+    (
+      found.collect { case (_, Right(q)) =>
+        q
+      },
+      found
+        .collect { case (id, Left(why)) =>
+          id -> why
+        }
+        .toMap
+    )
 
   /**
     * Go on with a query that ran when the server stopped, under its id and for its user. It ends
@@ -502,7 +521,8 @@ class QueryService(
         nextSeq,
         q.request,
         q.principal,
-        QueuePath.parse(q.queue),
+        // The queues file may have changed since
+        Some(QueuePath.parse(q.queue)).filter(admission.config.isLeaf).getOrElse(QueuePath.default),
         q.target,
         q.createdAt,
         QueryRecorder(durable = keepDurable(id, _, _)),
@@ -519,8 +539,11 @@ class QueryService(
         if left.refusal.isDefined then
           None
         else
-          admission.submit(id, s.queue, sessionKeyOf(q.request, s.principal), engine = engine)(() =>
-            start(id)
+          // It had its place before the restart
+          admission.acceptingAll(
+            admission.submit(id, s.queue, sessionKeyOf(q.request, s.principal), engine = engine)(
+              () => start(id)
+            )
           )
       (s, left.refusal.orElse(full.map(f => s"queue '${f.queue}' is full")))
     }

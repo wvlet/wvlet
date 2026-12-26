@@ -104,6 +104,26 @@ class QueryJournalTest extends UniTest:
     j1.claimEpoch() shouldBe None
   }
 
+  test("should not end or resume a query whose epochs were deleted") {
+    val store           = MemoryObjectStore()
+    val Seq(j1, j2, j3) = Seq.fill(3)(QueryJournal(store, root, "q1"))
+    j1.claimEpoch() shouldBe Some(0)
+    j2.claimEpoch(resuming = true) shouldBe Some(1)
+    j2.claimEnd(1) shouldBe true
+    j2.purge()
+    val deleted = List.newBuilder[String]
+    store.beforeRequest =
+      (op, uri) =>
+        if op == "delete" then
+          deleted += uri.key.split('/').last
+    j2.deleteEpochs()
+    deleted.result() shouldBe List("0", "1", "2")
+    // The first coordinator stalled all the while
+    j1.isReplaced(0) shouldBe true
+    j3.claimEpoch(resuming = true) shouldBe None
+    j1.claimEnd(0) shouldBe false
+  }
+
   test("should end a query whose claim landed without an answer") {
     val store =
       new MemoryObjectStore():

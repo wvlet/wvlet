@@ -13,6 +13,7 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.distributed.ClusterCoordinator
 import wvlet.lang.engine.distributed.ClusterWire
+import wvlet.lang.engine.distributed.ExchangeStore
 import wvlet.lang.engine.distributed.ResumedOp
 import wvlet.lang.engine.distributed.ServerRecord
 import wvlet.lang.engine.distributed.ServerRecords
@@ -23,6 +24,7 @@ import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.ResultSink
 import wvlet.lang.runner.engine.EngineTableRows
 import wvlet.lang.runner.engine.WvletEngineSession
+import wvlet.uni.cloud.storage.StorageException
 import wvlet.uni.log.LogSupport
 import wvlet.uni.weaver.Weaver
 
@@ -90,8 +92,11 @@ trait DurableQueries:
   /** Drop what was kept of a query that ended, unless another server goes on with it */
   def forget(queryId: String): Unit
 
-  /** The query of `job`, which a stopped server left, if it was kept */
-  def left(job: JobInfo): Option[LeftQuery]
+  /**
+    * The query of `job`, which a stopped server left, if it was kept; or why its record can't be
+    * read
+    */
+  def left(job: JobInfo): Option[Either[String, LeftQuery]]
 
   /** Run what is left of `left`: its rows go to `sink`, or are returned up to its row limit */
   def run(left: LeftQuery, sink: Option[ResultSink], recorder: QueryRecorder): QueryResult
@@ -106,12 +111,14 @@ end DurableQueries
 
 /**
   * Keeps the queries in the exchange location of the server's cluster. The job store says which
-  * queries the server left, so servers may share the location
+  * queries the server left, so servers may share the location. Those of `unrecorded` users have no
+  * job, and aren't kept
   */
 class ClusterDurableQueries(
     cluster: ServerCluster,
     access: AccessControl,
-    audit: Option[AccessAuditLog]
+    audit: Option[AccessAuditLog],
+    unrecorded: Set[String] = Set.empty
 ) extends DurableQueries
     with LogSupport:
   private val weaver = Weaver.of[DurableQuery]
@@ -132,10 +139,11 @@ class ClusterDurableQueries(
 
   override def keep(query: DurableQuery, clusterQuery: String): Boolean =
     try
-      records.foreach(
+      val store = records.filterNot(_ => unrecorded.contains(query.user))
+      store.foreach(
         _.put(ServerRecord(query.queryId, clusterQuery), weaver.toJson(query).getBytes(UTF_8))
       )
-      records.isDefined
+      store.isDefined
     catch
       case NonFatal(e) =>
         warn(s"Query ${query.queryId} won't go on after a server restart: ${e.getMessage}")
@@ -154,29 +162,45 @@ class ClusterDurableQueries(
       case NonFatal(e) =>
         warn(s"Failed to delete the record of query ${queryId}: ${e.getMessage}")
 
-  override def left(job: JobInfo): Option[LeftQuery] =
+  // One wait for all queries, as the server serves nobody meanwhile
+  private lazy val readUntil = System.nanoTime() + DurableQueries.StorageWaitNanos
+
+  override def left(job: JobInfo): Option[Either[String, LeftQuery]] =
     try
-      records.flatMap { rs =>
-        // The run that started last, if the server died while it replaced the record
-        rs.of(job.jobId)
-          .sortBy(r => r.query.split('-').last.toLongOption.getOrElse(0L))
-          .lastOption
-          .map { r =>
-            val q = weaver.fromJson(String(rs.get(r), UTF_8))
-            coordinator.foreach(_.keep(r.query))
-            LeftQuery(q, r.query, refusalOf(q, job))
-          }
+      DurableQueries.retrying(readUntil) {
+        for
+          store <- coordinator.flatMap(_.options.exchangeStore)
+          rs = store.serverRecords
+          r <- newestOf(store, rs.of(job.jobId))
+        yield
+          val q       = weaver.fromJson(String(rs.get(r), UTF_8))
+          val resumes = store.journal(r.query).epochs - 1
+          coordinator.foreach(_.keep(r.query))
+          Right(LeftQuery(q, r.query, refusalOf(q, job, resumes)))
       }
     catch
       case NonFatal(e) =>
         warn(s"Can't go on with query ${job.jobId}: ${e.getMessage}")
-        None
+        Some(Left(s"its record can't be read: ${e.getMessage}"))
 
-  private def refusalOf(q: DurableQuery, job: JobInfo): Option[String] =
-    if q.queryId != job.jobId || q.user != job.ownerUser || q.org != job.ownerOrg then
+  // A server that died while it replaced a record left the one of a run that had ended too
+  private def newestOf(store: ExchangeStore, rs: Seq[ServerRecord]): Option[ServerRecord] =
+    if rs.size < 2 then
+      rs.headOption
+    else
+      rs.find(r => !store.journal(r.query).isEnded).orElse(rs.headOption)
+
+  private def refusalOf(q: DurableQuery, job: JobInfo, resumes: Int): Option[String] =
+    val isOfJob =
+      q.queryId == job.jobId && q.user == job.ownerUser && q.org == job.ownerOrg &&
+        q.adminPrincipal == job.ownerAdmin
+    if !isOfJob then
       Some("its record is of another query")
     else if q.build != DurableQuery.Build then
       Some(s"it started on another build of Wvlet (${q.build}, now ${DurableQuery.Build})")
+    else if resumes >= DurableQueries.MaxResumes then
+      // It may be what stops the server
+      Some(s"the server already restarted ${resumes + 1} times while it ran")
     else
       def recheck: Boolean = mayStillRun(q)
       val allowed          = audit.fold(recheck)(_.withQuery(q.queryId)(recheck))
@@ -218,7 +242,9 @@ class ClusterDurableQueries(
     )
     val op =
       try
-        ResumedOp(c, left.clusterQuery)
+        DurableQueries.retrying(System.nanoTime() + DurableQueries.StorageWaitNanos)(
+          ResumedOp(c, left.clusterQuery)
+        )
       catch
         case NonFatal(e) =>
           discard(left)
@@ -262,6 +288,22 @@ class ClusterDurableQueries(
 end ClusterDurableQueries
 
 object DurableQueries:
+  /** How often a query goes on after a restart: one that kills the server must end some time */
+  val MaxResumes: Int = 5
+
+  private[server] val StorageWaitNanos = 60L * 1000 * 1000 * 1000
+
+  /** Runs `f` again while the exchange store fails, until the time `until` of the nano clock */
+  private[server] def retrying[A](until: Long)(f: => A): A =
+    var result = Option.empty[A]
+    while result.isEmpty do
+      try
+        result = Some(f)
+      catch
+        case e: StorageException if !e.isNotFound && System.nanoTime() < until =>
+          Thread.sleep(1000)
+    result.get
+
   /** The error of a query that didn't go on after a restart */
   def notResumed(why: String): Throwable = StatusCode
     .SERVER_RESTARTED

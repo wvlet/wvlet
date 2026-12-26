@@ -494,9 +494,14 @@ class JobStore private (
     * run, and tasks, whose runners go on without the server ([[MachineTasks]] takes them up).
     * Queries and statements depend on its in-memory sessions and results, so they are FAILED,
     * unless `keep` says that the cluster goes on with them, and a flow run that had started is
-    * LOST: it can be resumed, but never goes on by itself. Returns how many were ended
+    * LOST: it can be resumed, but never goes on by itself. `why` adds to the error of a query that
+    * the cluster could have gone on with. Returns how many were ended
     */
-  def recover(at: Instant, keep: JobInfo => Boolean = _ => false): Int =
+  def recover(
+      at: Instant,
+      keep: JobInfo => Boolean = _ => false,
+      why: JobInfo => Option[String] = _ => None
+  ): Int =
     val ends = active()
       .filterNot(keep)
       .flatMap { j =>
@@ -507,7 +512,8 @@ class JobStore private (
             case (JobKind.FLOW_RUN, _) =>
               Some(JobState.LOST -> "The server stopped while the run was in progress")
             case _ =>
-              Some(JobState.FAILED -> "The server restarted before the job finished")
+              val reason = why(j).fold("")(r => s", and it can't go on: ${r}")
+              Some(JobState.FAILED -> s"The server restarted before the job finished${reason}")
         end.map((state, message) =>
           JobWrite.Finish(
             j.jobId,
@@ -523,6 +529,8 @@ class JobStore private (
       write(ends)
       info(s"Ended ${ends.size} jobs that the previous server process left")
     ends.size
+
+  end recover
 
   /**
     * Deletes finished jobs created before `now` minus the retention, with their events and stages.

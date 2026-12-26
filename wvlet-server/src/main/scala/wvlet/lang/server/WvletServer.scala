@@ -968,7 +968,9 @@ object WvletServer extends LogSupport:
           Some(audit),
           cluster.checked(resolvedConf.loadQueueConfig()),
           () => cluster.shortage,
-          Option.when(cluster.hasExchange)(ClusterDurableQueries(cluster, access, Some(audit)))
+          Option.when(cluster.hasExchange)(
+            ClusterDurableQueries(cluster, access, Some(audit), resolvedConf.unrecordedUsers.toSet)
+          )
         )
     }
 
@@ -1037,15 +1039,19 @@ object WvletServer extends LogSupport:
 
   // Go on with the durable queries that the last run of the server left, and end the others
   private def recoverQueries(jobs: JobStore, queries: QueryService): Unit =
-    val left = queries.leftOf(jobs.active().filter(DurableQueries.isQuery))
-    jobs.recover(java.time.Instant.now(), keep = j => left.exists(_.query.queryId == j.jobId))
+    val (left, unreadable) = queries.leftOf(jobs.active().filter(DurableQueries.isQuery))
+    jobs.recover(
+      java.time.Instant.now(),
+      keep = j => left.exists(_.query.queryId == j.jobId),
+      why = j => unreadable.get(j.jobId)
+    )
     left.foreach(queries.resume)
 
   // Before schedules and requests bring new jobs, the ones that waited take their places
   private def recoverJobs(session: Session): Unit =
+    session.build[QueueLimitStore].load()
     recoverQueries(session.build[JobStore], session.build[QueryService])
     session.build[MachineTasks].start()
-    session.build[QueueLimitStore].load()
     val projectRuns    = session.build[ProjectFlowRuns]
     val workFolderRuns = session.build[WorkFolderFlowRuns]
     session

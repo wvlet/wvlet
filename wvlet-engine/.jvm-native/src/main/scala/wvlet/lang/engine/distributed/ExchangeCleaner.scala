@@ -107,12 +107,9 @@ class ExchangeCleaner(
         ended.foreach { (q, last) =>
           attempt(s"delete the exchange objects of query ${q}") {
             val j = store.journal(q)
-            delete(
-              if last then
-                j.objects()
-              else
-                j.purgeable()
-            )
+            delete(j.purgeable())
+            if last then
+              j.deleteEpochs()
           }
         }
         if now - lastCheck >= options.checkMillis then
@@ -150,16 +147,20 @@ class ExchangeCleaner(
           ()
 
   /**
-    * Delete the folders of queries that nothing has written to since `now` minus the time they are
-    * kept. Returns the queries deleted
+    * Delete the folders of queries that ended a while ago, which a server that stopped had no time
+    * for, and of those that nothing has written to since `now` minus the time they are kept.
+    * Returns the queries deleted
     */
   def sweep(now: Long): Seq[String] =
-    val old = now - options.keptMillis
     // An object whose time can't be read keeps its query
-    def isOld(o: ObjectInfo): Boolean = o
+    def isBefore(o: ObjectInfo, millis: Long): Boolean = o
       .lastModified
       .flatMap(ObjectLogStorage.parseTime)
-      .exists(_ < old)
+      .exists(_ < millis)
+    def isOld(o: ObjectInfo): Boolean = isBefore(o, now - options.keptMillis)
+    def hasEnded(j: QueryJournal, objects: Seq[ObjectInfo]): Boolean =
+      val epochs = objects.filter(_.uri.key.contains("/_epochs/"))
+      epochs.nonEmpty && epochs.forall(isBefore(_, now - options.lateMillis)) && j.isEnded
     val folders = store
       .io
       .list(ExchangePaths.under(store.root, ""), recursive = false)
@@ -169,13 +170,16 @@ class ExchangeCleaner(
     val live      = running()
     val abandoned = folders.filter { q =>
       !live.contains(q) && {
-        val objects = store.journal(q).objects()
-        objects.nonEmpty && objects.forall(isOld)
+        val journal = store.journal(q)
+        val objects = journal.objects()
+        objects.nonEmpty && (objects.forall(isOld) || hasEnded(journal, objects))
       }
     }
     abandoned.foreach { q =>
       info(s"Deleting the exchange objects of query ${q}, which a stopped server left behind")
-      delete(store.journal(q).objects())
+      val journal = store.journal(q)
+      delete(journal.purgeable())
+      journal.deleteEpochs()
     }
     store
       .serverRecords

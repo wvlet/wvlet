@@ -19,7 +19,9 @@ may also take the query over while an old one still runs: the old one goes on un
 - `finish` reads each task's committed output, in task order, and ends the query by claiming the
   epoch after its own with `putIfAbsent`. So a coordinator that another one replaced delivers
   nothing, and nobody takes over a query that ended. `abandon` ends a failed or cancelled query.
-- `purge` deletes what the query wrote but its epochs, and only after the query ended.
+- `purge` deletes what the query wrote but its epochs, and only after the query ended. `forget`
+  deletes the epochs later, the lowest first. A coordinator that stalled for so long finds the epoch
+  after its own free again, so an end counts only while the coordinator's own epoch is there.
 
 Under decision `d`, task `t` reads `Config.reads d t`; the decisions assign buckets differently,
 so a result that mixes two decisions reads some bucket twice.
@@ -31,8 +33,8 @@ so a result that mixes two decisions reads some bucket twice.
 - `delivered_once`: at most one coordinator delivers the result.
 - `marker_stable`: a task's committed attempt never changes before the purge.
 - `Necessity`: a coordinator that decides again after a restart, attempt ids without the epoch,
-  a sweep of uncommitted tasks' attempts, and ending a query without claiming the next epoch each
-  change the result or deliver it twice.
+  a sweep of uncommitted tasks' attempts, ending a query without claiming the next epoch, and ending
+  one whose epochs are gone each change the result or deliver it twice.
 -/
 import WvletFormal.Exchange.Safety
 
@@ -51,6 +53,8 @@ structure Config where
   guardedSweep : Bool := true
   /-- A coordinator ends the query by claiming the epoch after its own. -/
   claimedEnd : Bool := true
+  /-- An end counts only while the coordinator's own epoch is in the store. -/
+  ownEpoch : Bool := true
   deriving DecidableEq, Repr
 
 /-- The buckets task `t` reads under decision `d`. -/
@@ -87,6 +91,8 @@ structure Sys where
   ended : Bool
   /-- Store: what the query wrote was deleted, but its epochs. -/
   purged : Bool
+  /-- Store: the epochs of the purged query were deleted too. -/
+  forgotten : Bool
   /-- Store: the recorded decision. -/
   decision : Option Nat
   /-- Store: the commit markers, (task, attempt), in commit order. -/
@@ -97,7 +103,7 @@ structure Sys where
   results : List (List Nat)
   deriving DecidableEq, Repr
 
-def Sys.init : Sys := ⟨[], false, false, none, [], [], []⟩
+def Sys.init : Sys := ⟨[], false, false, false, none, [], [], []⟩
 
 /-- What the first marker of task `t` holds: the committed attempt. -/
 def markerOf {α : Type} : List (Nat × α) → Nat → Option α
@@ -122,9 +128,10 @@ def Sys.read (s : Sys) (c : Config) : List Nat :=
     | some i => s.readPrefix t i
     | none => []
 
-/-- Whether the coordinator of epoch `k` may end the query: nobody claimed the next epoch. -/
+/-- Whether the coordinator of epoch `k` may end the query: nobody claimed the next epoch. Without
+`ownEpoch`, deleted epochs look like that too. -/
 def Sys.mayEnd (c : Config) (s : Sys) (k : Nat) : Bool :=
-  !c.claimedEnd || (!s.ended && k + 1 == s.coords.length)
+  !c.claimedEnd || (!s.ended && k + 1 == s.coords.length) || (!c.ownEpoch && s.forgotten)
 
 inductive Event where
   /-- A coordinator starts: it claims the next epoch and reads the recorded decision. An earlier
@@ -150,6 +157,8 @@ inductive Event where
   | abandon (k : Nat)
   /-- What the query wrote is deleted, after it ended. -/
   | purge
+  /-- The epochs of a purged query are deleted. -/
+  | forget
   deriving DecidableEq, Repr
 
 /-- The coordinator of epoch `k`, while it runs. -/
@@ -229,6 +238,8 @@ def Event.apply (c : Config) (e : Event) (s : Sys) : Bool × Sys :=
       (true, { s with purged := true, decision := none, markers := [],
                       runs := s.runs.map fun r => { r with out := none } })
     else (false, s)
+  | .forget =>
+    if s.purged ∧ s.forgotten = false then (true, { s with forgotten := true }) else (false, s)
 
 def Event.step (c : Config) (e : Event) (s : Sys) : Sys := (e.apply c s).2
 
@@ -240,7 +251,8 @@ inductive Reachable (c : Config) : Sys → Prop where
 
 /-- The shipping configuration. -/
 def Config.Shipping (c : Config) : Prop :=
-  c.epochIds = true ∧ c.keepDecision = true ∧ c.guardedSweep = true ∧ c.claimedEnd = true
+  c.epochIds = true ∧ c.keepDecision = true ∧ c.guardedSweep = true ∧ c.claimedEnd = true ∧
+    c.ownEpoch = true
 
 /-! ## Lemmas -/
 
@@ -716,6 +728,11 @@ theorem Inv.step {c : Config} (hc : c.Shipping) {s : Sys} (e : Event) (h : Inv c
     split
     · next hc => simp [hc] at hp
     · exact h
+  | forget =>
+    simp only [Event.step, Event.apply]
+    split
+    · exact { h with }
+    · exact h
 
 /-- When every task committed, the read is every task's output under the recorded decision. -/
 theorem Inv.read_exact {c : Config} {s : Sys} (h : Inv c s)
@@ -740,7 +757,7 @@ theorem Ended.congr {c : Config} {s s' : Sys} (h : Ended c s) (hr : s'.results =
 
 theorem Ended.step {c : Config} (hc : c.Shipping) {s : Sys} (e : Event) (h : Ended c s)
     (hi : s.purged = false → Inv c s) : Ended c (e.step c s) := by
-  obtain ⟨_, _, _, hce⟩ := hc
+  obtain ⟨_, _, _, hce, hoe⟩ := hc
   cases e with
   | finish k =>
     simp only [Event.step, Event.apply]
@@ -749,8 +766,8 @@ theorem Ended.step {c : Config} (hc : c.Shipping) {s : Sys} (e : Event) (h : End
       · next hm =>
         obtain ⟨hm, hall⟩ := hm
         have hne : s.ended = false := by
-          simp only [Sys.mayEnd, hce, Bool.not_true, Bool.false_or, Bool.and_eq_true,
-            Bool.not_eq_true'] at hm
+          simp only [Sys.mayEnd, hce, hoe, Bool.not_true, Bool.false_or, Bool.false_and,
+            Bool.or_false, Bool.and_eq_true, Bool.not_eq_true'] at hm
           exact hm.1
         have hnil : s.results = [] := by
           cases hr : s.results with
@@ -832,7 +849,13 @@ theorem replaced_cannot_end (hc : c.Shipping) {k : Nat} (hk : k + 1 < s.coords.l
     Event.apply c (.finish k) s = (false, s) ∧ Event.apply c (.abandon k) s = (false, s) := by
   have hm : s.mayEnd c k = false := by
     have : (k + 1 == s.coords.length) = false := by simp; omega
-    simp [Sys.mayEnd, hc.2.2.2, this]
+    simp [Sys.mayEnd, hc.2.2.2.1, hc.2.2.2.2, this]
+  constructor <;> simp only [Event.apply, hm] <;> split <;> simp
+
+/-- Nobody ends a query again, even once its epochs are gone. -/
+theorem ended_stays (hc : c.Shipping) (h : s.ended = true) (k : Nat) :
+    Event.apply c (.finish k) s = (false, s) ∧ Event.apply c (.abandon k) s = (false, s) := by
+  have hm : s.mayEnd c k = false := by simp [Sys.mayEnd, hc.2.2.2.1, hc.2.2.2.2, h]
   constructor <;> simp only [Event.apply, hm] <;> split <;> simp
 
 /-- A restarted coordinator plans with the recorded decision. -/
@@ -902,6 +925,18 @@ theorem shipping_delivers_once :
 theorem unclaimed_end_delivers_twice :
     (run { shipping with claimedEnd := false } takeoverRun).results =
       [shipping.expected 0, shipping.expected 0] := by decide
+
+/-- After the takeover, the epochs are deleted before the replaced coordinator tries to end the
+query, and workers commit again. -/
+def forgottenRun : List Event :=
+  takeoverRun ++ [.forget, .commit 0, .commit 2, .finish 0, .boot]
+
+theorem shipping_forgets :
+    (run shipping forgottenRun).results = [shipping.expected 0] := by decide
+
+theorem forgotten_epoch_delivers_twice :
+    (run { shipping with ownEpoch := false } forgottenRun).results =
+      [shipping.expected 0, []] := by decide
 
 /-- The replaced coordinator fails, ends the query, and purges what the new one still needs. -/
 def replacedPurgeRun : List Event :=

@@ -50,9 +50,9 @@ trait QueryProgressMonitor extends AutoCloseable:
   /**
     * The whole of the query reported last runs on a cluster as the durable query `id`, which goes
     * on after a restart of this process if it is resumed there. Called before its tasks start, and
-    * again when the query has to start over under another id
+    * again when the query has to start over under another id. Returns whether it will be resumed
     */
-  def durableQueryStarted(id: String): Unit = {}
+  def durableQueryStarted(id: String): Boolean = false
 
   def close(): Unit = {}
 

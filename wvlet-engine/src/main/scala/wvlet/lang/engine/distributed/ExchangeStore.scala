@@ -76,10 +76,10 @@ final case class ExchangeStore(
         maxBytes
       )
 
-  /** The journal of `query`, also what deletes its objects once it ends */
   /** What the servers of this store keep to take up their durable queries after a restart */
   def serverRecords: ServerRecords = ServerRecords(store, root)
 
+  /** The journal of `query`, also what deletes its objects once it ends */
   def journal(query: String): QueryJournal = QueryJournal(io, root, query)
 
   /**

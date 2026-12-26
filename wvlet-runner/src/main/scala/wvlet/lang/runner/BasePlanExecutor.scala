@@ -671,20 +671,29 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     if finalQueryAllRows && !nested then
       finalQuery = lastQuery(executionPlan)
     try
-      executePlan(executionPlan, context)
+      executePlan(executionPlan, context, nested)
     finally
       countsRows = outerCounts
       finalQuery = outerFinal
       executing = nested
 
-  private def executePlan(executionPlan: ExecutionPlan, context: Context): QueryResult =
+  private def executePlan(
+      executionPlan: ExecutionPlan,
+      context: Context,
+      nested: Boolean
+  ): QueryResult =
     var lastResult: QueryResult = QueryResult.empty
     val results                 = scala.collection.mutable.ListBuffer.empty[QueryResult]
     // Failed tests so far, which make a transaction block discard its writes
     var failedTests = 0
     val tested      = testedQueries(executionPlan)
     val failing     = expectedToFail(executionPlan)
-    val closing     = closingQuery(executionPlan)
+    // A debug block's last query isn't the script's
+    val closing =
+      if nested then
+        None
+      else
+        closingQuery(executionPlan)
 
     // TODO: Use an external reporting object to collect the results
     def report(r: QueryResult): QueryResult =

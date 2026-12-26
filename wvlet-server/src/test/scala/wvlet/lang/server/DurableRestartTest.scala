@@ -24,7 +24,6 @@ import wvlet.uni.test.UniTest
 
 import java.io.File
 import java.net.ServerSocket
-import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -56,9 +55,10 @@ class DurableRestartTest extends UniTest:
 
   /** A server and two workers as processes, over the exchange location `s3` serves */
   private class Site extends AutoCloseable:
-    val dir: Path                      = Files.createTempDirectory("wvlet-restart").toRealPath()
+    val dir: Path        = Files.createTempDirectory("wvlet-restart").toRealPath()
+    val s3: FakeS3Server = FakeS3Server()
+    // After the store, which takes a free port too
     private val Seq(port, clusterPort) = freePorts(2)
-    val s3: FakeS3Server               = FakeS3Server()
     private var server: Process        = null
     private var workers                = Seq.empty[LaunchedWorker]
 
@@ -138,10 +138,10 @@ class DurableRestartTest extends UniTest:
         if !server.isAlive then
           fail(s"The server exited:\n${Files.readString(serverLog.toPath).takeRight(3000)}")
         try
-          Socket("127.0.0.1", port).close()
+          rpc(root)(_.FrontendApi.listQueries(QueryListRequest()))
           true
         catch
-          case _: java.io.IOException =>
+          case scala.util.control.NonFatal(_) =>
             false
       }
 
@@ -353,6 +353,21 @@ class DurableRestartTest extends UniTest:
         }
       upgraded shouldContain "another build of Wvlet"
 
+      // It may be the query that kills the server
+      val repeated =
+        restartIn(join) {
+          val live = site
+            .exchangeKeys
+            .filter(_.endsWith("/_journal/plan"))
+            .map(_.stripSuffix("_journal/plan"))
+          live.size shouldBe 1
+          (1 to DurableQueries.MaxResumes).foreach { n =>
+            val key = s"${live.head}_epochs/${n}".stripPrefix("s3://restart-test/")
+            site.s3.store.put(ObjectUri("restart-test", key), Array.emptyByteArray)
+          }
+        }
+      repeated shouldContain "already restarted"
+
       // Tasks that ran before read other rows than those that run now would
       val copy    = Files.copy(lineitem, site.dir.resolve("copy.parquet"))
       val changed =
@@ -370,17 +385,31 @@ class DurableRestartTest extends UniTest:
 
   test("should end other queries that ran when the server stopped") {
     withSite { site =>
-      val gate = CommitGate(site.s3, free = 1)
-      // Its second query was planned only in the memory of the server that died
-      val id = site.submit(alice, s"${join}\n\n${join}")
-      gate.awaitHeld()
-      site.exchangeKeys.exists(_.contains("/_server/")) shouldBe false
-      site.stopServer(kill = true)
-      gate.open()
-      site.startServer()
-      val job = site.job(alice, id)
-      job.state shouldBe JobState.FAILED
-      job.error.get.toLowerCase shouldContain "restarted"
+      Seq(
+        // Its second query was planned only in the memory of the server that died
+        s"${join}\n\n${join}" -> true,
+        // The rows of the debug block aren't the script's
+        s"from items as l\ndebug {\n${join.linesIterator.drop(1).mkString("\n")}\n}\nlimit 3" ->
+          true,
+        // A server that has the time ends it itself
+        s"${join}\n\n${join}" -> false
+      ).foreach { (query, kill) =>
+        val before = site.exchangeKeys.toSet
+        val gate   = CommitGate(site.s3, free = 1)
+        val id     = site.submit(alice, query)
+        gate.awaitHeld()
+        site.exchangeKeys.exists(_.contains("/_server/")) shouldBe false
+        site.stopServer(kill)
+        gate.open()
+        if !kill then
+          val epochs = site.exchangeKeys.filterNot(before).filter(_.contains("/_epochs/"))
+          epochs.map(_.split('/').last).sorted shouldBe Seq("0", "1")
+        site.startServer()
+        val job = site.job(alice, id)
+        job.state shouldBe JobState.FAILED
+        if kill then
+          job.error.get.toLowerCase shouldContain "restarted"
+      }
     }
   }
 

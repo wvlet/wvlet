@@ -206,6 +206,7 @@ def eventJson : Recovery.Event → String
   | .finish k => jobj [("event", jstr "finish"), ("coord", jnat k)]
   | .abandon k => jobj [("event", jstr "abandon"), ("coord", jnat k)]
   | .purge => jobj [("event", jstr "purge")]
+  | .forget => jobj [("event", jstr "forget")]
 
 def optNats : Option (List Nat) → String
   | some l => jnats l
@@ -287,7 +288,8 @@ def scripted : List String :=
         .start 0 1, .write 2, .crash 0, .commit 2, .boot, .start 1 1, .write 3, .sweep 1, .finish 1,
         .sweep 1, .purge],
     recTraceJson "recovery-takeover" c Recovery.Necessity.takeoverRun,
-    recTraceJson "recovery-replaced-purge" c Recovery.Necessity.replacedPurgeRun ]
+    recTraceJson "recovery-replaced-purge" c Recovery.Necessity.replacedPurgeRun,
+    recTraceJson "recovery-forgotten" c Recovery.Necessity.forgottenRun ]
 
 end Rec
 
