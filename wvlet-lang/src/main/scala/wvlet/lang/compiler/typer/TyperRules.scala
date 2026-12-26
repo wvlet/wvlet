@@ -45,8 +45,9 @@ object TyperRules:
     */
   def exprRules(using ctx: Context): PartialFunction[Expression, Expression] = (
     literalRules orElse identifierRules orElse binaryOpRules orElse castRules orElse
-      caseExprRules orElse interpolatedStringRules orElse parenRules orElse arrayAccessRules orElse
-      dotRefRules orElse functionApplyRules orElse materializeStructuralTypeRules
+      caseExprRules orElse ifExprRules orElse interpolatedStringRules orElse parenRules orElse
+      arrayAccessRules orElse dotRefRules orElse functionApplyRules orElse
+      materializeStructuralTypeRules
   ) andThen materializeStructuralType
 
   /**
@@ -541,6 +542,23 @@ object TyperRules:
       val branches = List(ifExpr.onTrue.tpe, ifExpr.onFalse.tpe).filter(_ != NoType)
       if branches.nonEmpty then
         ifExpr.tpe = findCommonType(branches)
+      ifExpr
+  }
+
+  /**
+    * Rule for typing if-then-else expressions: the common type of both branches. The expression
+    * stays untyped when a branch is untyped or the branches have no common type, so that methods
+    * called on the result are not resolved against a wrong type
+    */
+  def ifExprRules(using ctx: Context): PartialFunction[Expression, Expression] = {
+    case ifExpr: IfExpr =>
+      val branchTypes = Seq(ifExpr.onTrue.tpe, ifExpr.onFalse.tpe)
+      if !branchTypes.contains(NoType) then
+        findCommonType(branchTypes) match
+          case _: ErrorType | NoType | NullType =>
+            ()
+          case commonType =>
+            ifExpr.tpe = commonType
       ifExpr
   }
 
