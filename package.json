@@ -15,7 +15,7 @@
     "@duckdb/duckdb-wasm": "^1.32.0",
     "apache-arrow": "^21.2.0",
     "koffi": "^3.5.1",
-    "rollup": "^4.71.0"
+    "rollup": "^5.2.0"
   },
   "devDependencies": {
     "@rollup/plugin-replace": "^6.1.0",
