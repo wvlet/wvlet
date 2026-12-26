@@ -17,6 +17,9 @@ import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
+
 class WindowOpTest extends UniTest:
   private val runner = ThreadPoolRunner(4)
 
@@ -832,6 +835,51 @@ class WindowOpTest extends UniTest:
     WindowOp.isSlidingFrame(win("string_agg", sliding)) shouldBe false
     WindowOp.isSlidingFrame(win("sum", Some(FrameSpec(false, Some(-1), Some(1))))) shouldBe false
     WindowOp.isSlidingFrame(win("sum", Some(FrameSpec(true, Some(0), None)))) shouldBe false
+  }
+
+  test("should not pile up the input of a top-N while the runner is busy") {
+    val busy      = CountDownLatch(1)
+    val pool      = ThreadPoolRunner(2)
+    val submitted = AtomicInteger()
+    // Every thread of the pool is taken until the input has been read
+    (0 until 2).foreach(_ => pool.submit(() => busy.await()))
+    val counting =
+      new TaskRunner:
+        def parallelism: Int                               = pool.parallelism
+        def submit[A](task: () => A): TaskRunner.Handle[A] =
+          submitted.incrementAndGet()
+          pool.submit(task)
+    val c     = call("rank", Nil, Seq(g), order, None, PType.Int64)
+    val input =
+      new Operator:
+        private val it            = batches.iterator
+        def schema: Schema        = WindowOpTest.this.schema
+        override def name: String = "Input"
+
+        protected def nextBatch(): Batch =
+          if it.hasNext then
+            it.next()
+          else
+            submitted.get() shouldBe 2
+            busy.countDown()
+            null
+    def top(child: Operator, r: TaskRunner) =
+      val op = WindowOp(
+        child,
+        IndexedSeq(c),
+        Schema(schema.fields :+ Field("w", PType.Int64)),
+        r,
+        topN = Some(WindowOp.TopN(3, ties = true)),
+        streamTopN = true,
+        topNChunkRows = 1000
+      )
+      try op.drain().flatMap(b => (0 until b.size).map(i => b.row(i).mkString(",")))
+      finally op.close()
+    try
+      top(input, counting) shouldBe top(BatchesOp(schema, batches), TaskRunner.Sequential)
+    finally
+      busy.countDown()
+      pool.shutdown()
   }
 
 end WindowOpTest
