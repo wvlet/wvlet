@@ -114,6 +114,24 @@ append to metrics on date, metric_name {
 
 On the Wvlet engine, two commands that insert the same new key at the same time don't store it twice: one of them fails with `COMMIT_CONFLICT`. Run it again, and it updates the row that the other one inserted. This holds for [L-Store](../engines/wvlet-engine-lstore.md) and Iceberg tables, and for a merge with `when unmatched` too.
 
+### Append rows made from the same table {#append-from-same-table}
+
+A plain `append to` an L-Store or Iceberg table doesn't check whether the rows its query read are still there when it commits. This matters when the query reads the table it appends to and other commands write that table at the same time:
+
+- **Loads of only the new rows**, such as those later than the table's `max(ts)`: two loads at the same time can both append the same rows. Append by key in every load, so that one of them fails with `COMMIT_CONFLICT`. Run it again, and its query reads the rows that the other one added:
+
+  ```wvlet
+  from staged_events
+  where ts >= (from events select max(ts))
+  append to events on event_id
+  ```
+
+  With the key, `>=` is safe, and it also loads late rows that have the latest `ts`. Run the first load without the filter, since `max(ts)` of an empty table is NULL and no row passes.
+
+- **Copies of the table's own rows:** when another command deletes or replaces the rows during the append, the copies are still added. On L-Store, so are copies that `append to ... on` inserts under new keys. Don't run such an append at the same time as a command that deletes or replaces rows of the table, such as `delete`, `save to`, or a keyed append.
+
+A [declared unique key](#column-constraints) protects plain appends too: of two that add the same key at the same time, one fails.
+
 ### Merge rows with when clauses {#merge-when-clauses}
 
 Add `when` clauses to decide what happens to each row, for example to apply a feed of changes that marks deleted rows:
