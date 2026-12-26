@@ -431,11 +431,7 @@ class IcebergSerialWritesTest extends UniTest:
         val isBack =
           change == "a drop" && at > 1 && !write.startsWith("save to") &&
             IcebergWarehouse(root).exists("t")
-        // It deletes and adds rows in two commits
-        val isBetweenCommits =
-          write == "incremental change" && failure.isEmpty &&
-            (change.startsWith("a replace") || change == "a drop and a new table")
-        if more && (isBack || !isRight && !isBetweenCommits) then
+        if more && (isBack || !isRight) then
           bad +=
             s"step ${at}: ${failure.getOrElse("committed")} ${content}, not ${orders.mkString(
                 " or "
