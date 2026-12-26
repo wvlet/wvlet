@@ -126,6 +126,11 @@ class TrinoQueryHandleTest extends UniTest:
     Trino.parseTrinoType("timestamp(3)") shouldBe
       DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = false)
     Trino.parseTrinoType("varchar(100)") shouldBe DataType.StringType
+    Trino.parseTrinoType("array(array(decimal(10,2)))") shouldBe
+      DataType.ArrayType(
+        DataType.ArrayType(DataType.DecimalType(DataType.IntConstant(10), DataType.IntConstant(2)))
+      )
+    Trino.parseTrinoType("array(varchar(3))") shouldBe DataType.ArrayType(DataType.StringType)
   }
 
   test("should send the query's audit as client tags on every page request") {

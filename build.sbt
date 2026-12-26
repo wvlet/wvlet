@@ -732,7 +732,13 @@ lazy val cli = project
     packResourceDir ++= Map((ThisBuild / baseDirectory).value / "wvlet-ui-main/dist" -> "web")
   )
   // oltp.jvm only registers the `oltp` connector at runtime; main code never references it
-  .dependsOn(server % "compile->compile;test->test", cliCore.jvm, oltp.jvm, kafka, testUtil % Test)
+  .dependsOn(
+    server      % "compile->compile;test->test",
+    cliCore.jvm % "compile->compile;test->test",
+    oltp.jvm,
+    kafka,
+    testUtil % Test
+  )
 
 // The Kafka sink of `wvlet changes --sink kafka://`. Shared CLI code finds it through
 // ServiceLoader (WvletChangeSinkProvider), so only the JVM CLI carries the Java client. The
@@ -1073,7 +1079,10 @@ lazy val cliCore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .in(file("wvlet-cli-core"))
   .settings(buildSettings, noPublish, name := "wvlet-cli-core")
   // REPL hooks shared by the JVM and Native, which both have threads
-  .jvmSettings(jvmNativeSharedSources)
+  .jvmSettings(
+    jvmNativeSharedSources,
+    libraryDependencies += "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test
+  )
   .nativeSettings(jvmNativeSharedSources)
   .jsSettings(
     libraryDependencies += scalajsJavaSecureRandom,

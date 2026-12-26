@@ -20,6 +20,7 @@ package wvlet.lang.engine.exec
   */
 trait SpillCompatImpl extends SpillCompat:
   def isSupported: Boolean = true
+  def maxHeapBytes: Long   = Runtime.getRuntime.maxMemory()
 
   private def setThreshold: Option[Long] = sys
     .props

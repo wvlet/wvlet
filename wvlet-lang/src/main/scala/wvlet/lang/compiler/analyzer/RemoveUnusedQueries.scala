@@ -16,6 +16,7 @@ package wvlet.lang.compiler.analyzer
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Phase
+import wvlet.lang.model.plan.TestRelation
 import wvlet.lang.compiler.UnitNames
 
 /**
@@ -28,6 +29,7 @@ class RemoveUnusedQueries extends Phase("check-unused"):
   private var contextUnit: Option[CompilationUnit] = None
   private var usedUnits                            = List.empty[CompilationUnit]
   private var typeRemoteFiles                      = false
+  private var compileTestQueries                   = false
 
   override protected def init(units: List[CompilationUnit], context: Context): Unit =
     contextUnit = context
@@ -38,15 +40,27 @@ class RemoveUnusedQueries extends Phase("check-unused"):
       }
     usedUnits = List.empty
     typeRemoteFiles = context.global.compilerOptions.typeRemoteFiles
+    compileTestQueries = context.global.compilerOptions.compileTestQueries
 
   override def runAlways: Boolean =
     // Need to run this phase always to check unused queries depending on the context unit
     true
 
   override def run(unit: CompilationUnit, context: Context): CompilationUnit =
-    if contextUnit.exists(_ eq unit) || unit.hasDefinitions then
+    if contextUnit.exists(_ eq unit) || unit.hasDefinitions ||
+      compileTestQueries && hasTestQuery(unit)
+    then
       usedUnits = unit :: usedUnits
     unit
+
+  private def hasTestQuery(unit: CompilationUnit): Boolean =
+    var found = false
+    unit
+      .unresolvedPlan
+      .traverse { case _: TestRelation =>
+        found = true
+      }
+    found
 
   override protected def refineUnits(units: List[CompilationUnit]): List[CompilationUnit] =
     val used =

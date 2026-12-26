@@ -926,6 +926,15 @@ enum Optimization(val name: String):
   case LogFooterIndex extends Optimization("log_footer_index")
 
   /**
+    * Open the data files of L-Store tables on object stores with the size in their catalog entry
+    * and the footer in a footer index, and read files under 1 MiB whole, instead of sending a HEAD
+    * and footer reads per file. What is known is shared by the process, so the
+    * `wvlet.engine.optimizer.disabled` system property (or environment variable) of the process
+    * turns this off, not a query's options
+    */
+  case LogFooterIndexReads extends Optimization("log_footer_index_reads")
+
+  /**
     * `alter table` adds, drops, renames, or widens an L-Store table's columns by committing only
     * the new schema: data files keep the columns they were written with and are read by column id
     * (Parquet `field_id`). Off, every column change rewrites all the table's files
@@ -2201,6 +2210,13 @@ enum Optimization(val name: String):
 
   /** In a distributed query, a LIMIT and a top-N also run in the producer tasks before gathering */
   case DistributedPartialLimits extends Optimization("distributed_partial_limits")
+
+  /**
+    * In a distributed query, `nearest` over an L-Store table with a vector index gives each task
+    * whole files, whose index it searches ([[NearestVectorIndex]]). Off, or without
+    * [[DistributedPartialLimits]], the tasks compare all rows
+    */
+  case DistributedNearestIndex extends Optimization("distributed_nearest_vector_index")
 
   /**
     * In a distributed query, a partitioned join that could broadcast its build side, whose build is

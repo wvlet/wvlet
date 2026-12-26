@@ -84,7 +84,7 @@ This is useful for a query that one other file reads. If more files read it, or 
 
 ## Summary
 
-A name stands for the text that you wrote, and reading a model runs its query:
+The name of a query stands for the text that you wrote, and reading a model runs its query:
 
 - `val` names a value or a small table that you write out.
 - `with` names a step for the query that follows it.

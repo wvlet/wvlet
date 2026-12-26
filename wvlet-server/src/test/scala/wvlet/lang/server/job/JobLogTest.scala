@@ -225,6 +225,15 @@ class JobLogTest extends UniTest:
           "task-runs"  -> JobState.RUNNING,
           "task-waits" -> JobState.QUEUED,
           "waits"      -> JobState.QUEUED
+        ),
+      5 ->
+        Seq(
+          "done"       -> JobState.FAILED,
+          "new"        -> JobState.QUEUED,
+          "task-done"  -> JobState.FAILED,
+          "task-runs"  -> JobState.RUNNING,
+          "task-waits" -> JobState.QUEUED,
+          "waits"      -> JobState.QUEUED
         )
     )
   do
@@ -238,7 +247,7 @@ class JobLogTest extends UniTest:
       val before =
         withStore(host().withLog(uri)) { s =>
           jobs(s).map(j => j.jobId -> j.state) shouldBe states
-          s.write(Seq(JobWrite.Create(job("new"))))
+          s.write(Seq(JobWrite.Create(job("next"))))
           jobs(s)
         }
       // The same log under a new label
@@ -248,6 +257,32 @@ class JobLogTest extends UniTest:
     }
 
   end for
+
+  test("should start a new mirror when the log was rolled back while another host went on") {
+    val (_, uri) = newLog()
+    val first    = host().withLog(uri)
+    val saved    =
+      withStore(first) { s =>
+        s.write(Seq(JobWrite.Create(job("kept"))))
+        val storage = LogDatabases.operatorStorage(s"${uri}/${JobStore.LogFolder}")
+        val saved   = storage.list("").map(p => p -> storage.read(p).get)
+        s.write(Seq(JobWrite.Create(job("undone"))))
+        saved
+      }
+    // The same log id in a bucket that was restored from the backup
+    val (_, restored) = newLog()
+    val storage       = LogDatabases.operatorStorage(s"${restored}/${JobStore.LogFolder}")
+    saved.foreach((p, bytes) => storage.putIfAbsent(p, bytes))
+    withStore(host().withLog(restored)) { s =>
+      (1 to 3).foreach(i => s.write(Seq(JobWrite.Create(job(s"new${i}")))))
+    }
+    withStore(first.withLog(restored)) { s =>
+      s.write(Seq(JobWrite.Create(job("last"))))
+      s.cut() shouldBe Some(s.version)
+      jobs(s).map(_.jobId) shouldBe Seq("kept", "last", "new1", "new2", "new3")
+      mirrored(s.mirrorPath) shouldBe jobs(s).map(j => (j.jobId, j.state.toString))
+    }
+  }
 
   test("should refuse a log of another format without touching it") {
     val (objects, uri) = newLog()

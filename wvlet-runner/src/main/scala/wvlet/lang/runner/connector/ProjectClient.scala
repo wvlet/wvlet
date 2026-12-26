@@ -142,7 +142,8 @@ object ProjectClient:
 
   /**
     * The source files a deploy uploads: every `.wv` and `.sql` file under the root, skipping
-    * `spec/`, `target/`, hidden folders, and hidden files, with paths relative to the root
+    * `spec/`, `target/`, `node_modules`, nested projects, hidden folders, and hidden files, with
+    * paths relative to the root
     */
   def listFiles(root: String): List[ProjectFile] =
     val prefix =

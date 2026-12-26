@@ -34,6 +34,7 @@ import wvlet.lang.lstore.LogTransaction
 import wvlet.lang.lstore.ParallelCalls
 import wvlet.uni.util.ULID
 
+import java.util.concurrent.atomic.AtomicReference
 import scala.collection.mutable
 
 /**
@@ -116,7 +117,7 @@ class LogCatalog private (
   private val committer = Committer(
     storage,
     follower,
-    CatalogRules(relations, writable, isMain = branch == LogBranches.Main),
+    CatalogRules(relations, writable, guarded, isMain = branch == LogBranches.Main),
     committerId,
     maxBatch = maxBatch,
     backoff = backoff
@@ -235,6 +236,30 @@ class LogCatalog private (
       conditions: Seq[CatalogCondition] = Seq.empty,
       author: String = "wvlet"
   ): CommitResult = commitAll(Seq(transaction(ops, conditions, author))).head
+
+  // What the writers of open commits check, by the submitted transaction itself: attempts of one
+  // request share its id. Not in the log, as it is up to the writer whether its commit still makes
+  // sense
+  private val guards = AtomicReference(
+    List.empty[(LogTransaction, CatalogReader => Option[String])]
+  )
+
+  private def guarded(tx: LogTransaction, state: CatalogReader): Option[String] = guards
+    .get
+    .find(_._1 eq tx)
+    .flatMap((_, guard) => guard(state))
+
+  /**
+    * Commits `tx` unless `guard` returns a reason not to, given the state right before the version
+    * that it commits at
+    */
+  private[lstore] def commitGuarded(tx: LogTransaction)(
+      guard: CatalogReader => Option[String]
+  ): CommitResult =
+    val submitted = prepare(tx).copy()
+    guards.updateAndGet((submitted, guard) :: _)
+    try committer.submitAll(Seq(submitted)).head
+    finally guards.updateAndGet(_.filterNot(_._1 eq submitted))
 
   /** Submits several transactions together, so they can share a batch; results are in order */
   def commitAll(txs: Seq[LogTransaction]): Seq[CommitResult] = committer.submitAll(txs.map(prepare))

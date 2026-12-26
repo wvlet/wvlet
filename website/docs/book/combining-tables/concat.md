@@ -36,6 +36,8 @@ concat {
 
 The row from February has `25` as its item and `pen` as its amount. To prevent this mistake, end the query in the braces with a `select` that lists the columns in the right order.
 
+Wvlet does report a missing column. If one table has two columns and the other has one, you get an error before the query runs: `concat needs the same number of columns on both sides, but got 2 and 1`.
+
 ## Summary
 
 `join` returns one row for each pair of rows that matches its condition. `concat` returns the rows of both tables:

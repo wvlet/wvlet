@@ -20,9 +20,12 @@ import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.analyzer.TableBindings
+import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
+
+import scala.collection.mutable
 
 /** How `wvlet build` persists a model */
 enum Materialization(val configName: String):
@@ -41,6 +44,12 @@ enum Materialization(val configName: String):
     */
   case Incremental extends Materialization("incremental")
 
+  /**
+    * Persisted as the history of the model's rows, one row per version ([[SnapshotModel]]). A build
+    * adds to it and never replaces it
+    */
+  case Snapshot extends Materialization("snapshot")
+
 object Materialization:
   def fromName(name: String): Option[Materialization] = values.find(_.configName == name)
 
@@ -58,17 +67,25 @@ object Materialization:
   *   the default engine
   * @param stageConfig
   *   Flow stage keys (retries, timeout, ...) passed through to the model's build stage
+  * @param warnsOnTestFailure
+  *   Whether a failed data test of the model is only a warning (`test_severity: 'warn'`)
+  * @param snapshot
+  *   How a `snapshot` model finds changed rows
   */
 case class ModelBuildSpec(
     materialization: Materialization,
     schema: Option[String],
     alias: Option[String],
     engine: Option[String],
-    stageConfig: List[ConfigItem]
+    stageConfig: List[ConfigItem],
+    warnsOnTestFailure: Boolean = false,
+    snapshot: SnapshotConfig = SnapshotConfig()
 ):
   def isMaterialized: Boolean = materialization != Materialization.Ephemeral
 
   def isIncremental: Boolean = materialization == Materialization.Incremental
+
+  def isSnapshot: Boolean = materialization == Materialization.Snapshot
 
   /** The relation name the model is persisted to */
   def targetName(modelName: String): String =
@@ -76,7 +93,13 @@ case class ModelBuildSpec(
     schema.map(s => s"${s}.${name}").getOrElse(name)
 
 object ModelBuildSpec:
-  private val materializationKeys = Set("materialized", "schema", "alias", "engine")
+  private val materializationKeys = Set(
+    "materialized",
+    "schema",
+    "alias",
+    "engine",
+    "test_severity"
+  )
 
   /**
     * Flow stage keys a model passes through to its build stage. Activity-only keys (concurrency,
@@ -84,7 +107,7 @@ object ModelBuildSpec:
     */
   private val stageKeys = Set("retries", "timeout", "retry_delay", "backoff", "max_retry_delay")
 
-  val allowedKeys: Set[String] = materializationKeys ++ stageKeys
+  val allowedKeys: Set[String] = materializationKeys ++ stageKeys ++ SnapshotConfig.keys
 
   private def invalid(msg: String, m: ModelDef, span: Span)(using ctx: Context) = StatusCode
     .INVALID_MODEL_CONFIG
@@ -104,10 +127,19 @@ object ModelBuildSpec:
         case other =>
           throw invalid(s"${item.key.unquotedValue} must be a name or a string", m, other.span)
 
+    def nameValues(item: ConfigItem): List[String] =
+      item.value match
+        case a: ArrayConstructor =>
+          a.values.map(v => nameValue(item.copy(value = v)))
+        case _ =>
+          List(nameValue(item))
+
     var materialization: Materialization = Materialization.Ephemeral
+    var snapshot                         = SnapshotConfig()
     var schema: Option[String]           = None
     var alias: Option[String]            = None
     var engine: Option[String]           = None
+    var warnsOnTestFailure               = false
     val stageConfig                      = List.newBuilder[ConfigItem]
     m.config
       .foreach { item =>
@@ -132,6 +164,37 @@ object ModelBuildSpec:
             alias = Some(nameValue(item))
           case "engine" =>
             engine = Some(nameValue(item))
+          case "test_severity" =>
+            warnsOnTestFailure =
+              nameValue(item) match
+                case "warn" =>
+                  true
+                case "error" =>
+                  false
+                case other =>
+                  throw invalid(
+                    s"unknown test_severity '${other}'. Use 'error' or 'warn'",
+                    m,
+                    item.span
+                  )
+          case SnapshotConfig.UpdatedAt =>
+            snapshot = snapshot.withUpdatedAt(nameValue(item))
+          case SnapshotConfig.Compare =>
+            snapshot = snapshot.withCompare(nameValues(item))
+          case SnapshotConfig.DeletedRows =>
+            snapshot = snapshot.withCloseDeleted(
+              nameValue(item) match
+                case "close" =>
+                  true
+                case "ignore" =>
+                  false
+                case other =>
+                  throw invalid(
+                    s"unknown deleted_rows '${other}'. Use 'close' or 'ignore'",
+                    m,
+                    item.span
+                  )
+            )
           case k if stageKeys.contains(k) =>
             stageConfig += item
           case k =>
@@ -154,8 +217,17 @@ object ModelBuildSpec:
       schema,
       alias,
       engine.orElse(pinned),
-      stageConfig.result()
+      stageConfig.result(),
+      warnsOnTestFailure,
+      snapshot
     )
+    m.config
+      .find(i => !spec.isSnapshot && SnapshotConfig.keys.contains(i.key.unquotedValue))
+      .foreach(i =>
+        throw invalid(s"${i.key.unquotedValue} applies only to materialized: 'snapshot'", m, i.span)
+      )
+    if snapshot.updatedAt.nonEmpty && snapshot.compare.nonEmpty then
+      throw invalid("updated_at and compare are two ways to find changes. Keep one", m, m.span)
     if spec.isMaterialized && m.params.nonEmpty then
       throw invalid(
         s"a model with parameters cannot be materialized as ${materialization.configName}",
@@ -164,7 +236,7 @@ object ModelBuildSpec:
       )
     if !spec.isMaterialized && (schema.nonEmpty || alias.nonEmpty || engine.nonEmpty) then
       throw invalid(
-        "schema, alias, and engine apply only to materialized models. Add materialized: 'table', 'incremental', or 'view'",
+        "schema, alias, and engine apply only to materialized models. Add materialized: 'table', 'incremental', 'snapshot', or 'view'",
         m,
         m.span
       )
@@ -197,16 +269,28 @@ case class BuildModel(model: ModelDef, spec: ModelBuildSpec, targetName: String)
   *   Ephemeral (inlined) models by name, traversed when reading through them
   * @param inlinedViews
   *   `view` models inlined like ephemeral ones, on an engine without views
+  * @param modelAt
+  *   The materialized model that a build writes to a relation
+  * @param upstreamsOfInlined
+  *   The materialized models that an ephemeral model reads
+  * @param warnsOnTestFailure
+  *   Whether a failed data test of a model is only a warning
   */
 case class ModelGraph(
     models: List[BuildModel],
     upstreams: Map[String, List[String]],
     ephemeral: Map[String, ModelDef] = Map.empty,
-    inlinedViews: List[String] = Nil
+    inlinedViews: List[String] = Nil,
+    modelAt: TableName => Option[String] = _ => None,
+    upstreamsOfInlined: String => List[String] = _ => Nil,
+    warnsOnTestFailure: String => Boolean = _ => false
 ):
   private val byName: Map[String, BuildModel] = models.map(m => m.name -> m).toMap
 
   def get(name: String): Option[BuildModel] = byName.get(name)
+
+  /** Whether the project defines the model, of any materialization */
+  def defines(name: String): Boolean = byName.contains(name) || ephemeral.contains(name)
 
   private def names: List[String] = models.map(_.name)
 
@@ -224,6 +308,23 @@ case class ModelGraph(
   def buildOrder(selected: List[BuildModel]): List[BuildModel] =
     val selectedByName = selected.map(m => m.name -> m).toMap
     ModelOrder.buildOrder(selected.map(_.name), upstreams).map(selectedByName)
+
+  /** The ephemeral models that a build inlines into `m`, directly or through one another */
+  def inlinedInto(m: ModelDef): List[ModelDef] =
+    val found                    = mutable.LinkedHashMap.empty[String, ModelDef]
+    def visit(d: ModelDef): Unit = d
+      .child
+      .traverse { case s: ModelScan =>
+        ephemeral
+          .get(s.name.name)
+          .filterNot(e => found.contains(e.name.name))
+          .foreach { e =>
+            found(e.name.name) = e
+            visit(e)
+          }
+      }
+    visit(m)
+    found.values.toList
 
   /** A dependency cycle among the materialized models, if any, with its first model repeated */
   def findCycle: Option[List[String]] = ModelOrder.findCycle(names, upstreams)
@@ -339,7 +440,16 @@ object ModelBuildPlanner:
       materialized,
       materialized.map(m => m.name -> upstreamsOf(m.model)).toMap,
       defs.filterNot((name, _) => materializedNames.contains(name)),
-      inlinedViews
+      inlinedViews,
+      modelAt = modelAt,
+      upstreamsOfInlined = n => defs.get(n).map(upstreamsOf).getOrElse(Nil),
+      warnsOnTestFailure =
+        withSpec
+          .collect {
+            case (m, spec) if spec.warnsOnTestFailure =>
+              m.name.name
+          }
+          .toSet
     )
     // Reject every cycle, whatever the selection: a model on a cycle cannot be built from scratch,
     // and building part of a cycle would read a stale relation of the rest
@@ -355,23 +465,50 @@ object ModelBuildPlanner:
     * Rewrite a model body so references to materialized models read their persisted relations. The
     * scan keeps the model's static type: the persisted relation is never looked up in the live
     * catalog. Ephemeral models without parameters are inlined here (as SQL generation would do), so
-    * materialized models they read are also replaced
+    * materialized models they read are also replaced. A relation that replaces a model keeps the
+    * model's name, so that its columns can be qualified by it (`stg_orders.customer_id`)
     */
   def readPersisted(q: Relation, graph: ModelGraph): Relation =
-    def loop(r: Relation, inlining: Set[String]): Relation = r
-      .transformUp {
-        case s: ModelScan if graph.get(s.name.name).nonEmpty =>
-          val target = graph.get(s.name.name).get
-          val tpe    = target.model.relationType
-          TableScan(TableName.parse(target.targetName), tpe, tpe.fields, s.span)
-        case s: ModelScan
-            if s.modelArgs.isEmpty && graph.ephemeral.contains(s.name.name) &&
-              !inlining.contains(s.name.name) =>
-          val md = graph.ephemeral(s.name.name)
-          loop(md.child.body, inlining + s.name.name)
-      }
-      .asInstanceOf[Relation]
+    def loop(r: Relation, inlining: Set[String]): Relation =
+      val repeated = GenSQL.repeatedModelScans(r)
+
+      def replaced(s: ModelScan): Option[Relation] =
+        val name = s.name.name
+        graph.get(name) match
+          case Some(target) =>
+            Some(persistedScan(target, s.span))
+          case None if s.modelArgs.isEmpty && !inlining.contains(name) =>
+            graph.ephemeral.get(name).map(md => loop(md.child.body, inlining + name))
+          case None =>
+            None
+
+      def named(s: ModelScan, r: Relation): Relation =
+        r match
+          case t: TableScan if t.name.name == s.name.name =>
+            t
+          case _ if repeated.exists(_ eq s) =>
+            r
+          case _ =>
+            AliasedRelation(r, NameExpr.fromString(s.name.name, s.span), None, s.span)
+
+      r.transformOnce {
+          case a @ AliasedRelation(s: ModelScan, _, _, _) =>
+            // The user's alias takes the place of the model's name
+            a.copy(child = replaced(s).getOrElse(s))
+          case s: ModelScan =>
+            replaced(s).map(named(s, _)).getOrElse(s)
+        }
+        .asInstanceOf[Relation]
+
+    end loop
     loop(q, Set.empty)
+
+  end readPersisted
+
+  /** The rows that a build wrote for a model */
+  def persistedScan(m: BuildModel, span: Span): TableScan =
+    val tpe = m.model.relationType
+    TableScan(TableName.parse(m.targetName), tpe, tpe.fields, span)
 
   private def targetExpr(name: String): QualifiedName =
     name.split("\\.").toList.map(n => UnquotedIdentifier(n, NoSpan)) match
@@ -401,13 +538,25 @@ object ModelBuildPlanner:
     val name = spec.targetName(m.name.name)
     TableBindings.declarationFor(name).flatMap(_.boundName).map(_.fullName).getOrElse(name)
 
-  /** The statement persisting a model: `save to <target>` or `save as view <target>` */
-  def saveStatement(m: BuildModel, graph: ModelGraph): Save =
+  /**
+    * The statement persisting a model: `save to <target>`, `save as view <target>`, or for a
+    * snapshot, the update of its history
+    */
+  def saveStatement(m: BuildModel, graph: ModelGraph)(using Context): Save =
     val body   = readPersisted(m.model.child, graph)
     val target = targetExpr(m.targetName)
     m.spec.materialization match
       case Materialization.View =>
         CreateView(target, replace = true, body, m.model.span)
+      case Materialization.Snapshot =>
+        SaveSnapshot(
+          SnapshotModel.sourceOf(body),
+          target,
+          m.name,
+          ModelKeys.keyOf(m.model),
+          m.spec.snapshot,
+          m.model.span
+        )
       case _ =>
         SaveTo(body, target, Nil, m.model.span)
 

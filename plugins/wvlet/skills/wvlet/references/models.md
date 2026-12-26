@@ -41,8 +41,8 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
 }
 ```
 
-- `materialized:` is `ephemeral` (default, inlined), `view`, `table`, or `incremental`. Other
-  keys: `schema`, `alias`, `engine`, `retries`, `timeout`.
+- `materialized:` is `ephemeral` (default, inlined), `view`, `table`, `incremental`, or `snapshot`. Other
+  keys: `schema`, `alias`, `engine`, `test_severity`, `retries`, `timeout`.
 - The wvlet engine (the default of `wvlet build`) stores no views: it inlines `view` models into the
   models that read them. `-t duckdb` or another connector creates real views.
 - `wvlet build` builds all; `-s m` one model, `-s m+` downstream, `-s +m` upstream;
@@ -61,10 +61,31 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   time; in one filter (`where d > current_date - '7 days':duration`) they form a time window, and
   a build deletes the rows leaving it and inserts those entering it (anywhere else they rebuild
   the model). `--full-refresh` rebuilds them all.
+- A `snapshot` model keeps the history of its rows (SCD2). It needs a key: `model h extends k with {
+  materialized: 'snapshot', updated_at: updated_at } = { from src }`, where `k` declares the `primary
+  key` columns. The table gets `valid_from` and `valid_to` (NULL for the current version, so read
+  the present with `where valid_to is null`). Without `updated_at`, builds compare columns
+  (`compare: [a, b]`, default all). `deleted_rows: 'ignore'` keeps rows that left the source
+  current. `--full-refresh` never rebuilds a history. Set lasting storage in the profile (`lstore`
+  or `lstoreSchemas`, or `path` of a `duckdb` connector): `target/lstore` is disposable. Works on
+  the wvlet engine and DuckDB.
+- A build types the source tables and files that models read, so `email.lower` works on them, and a
+  misspelled source column fails before anything runs (also with `--dry-run`). Qualify the columns
+  of joined models by the model names (`stg_orders.customer_id`) or aliases.
+- `wvlet build` runs data tests on the built rows after each model: `primary key`, `unique`, and
+  `not null` columns of a declaration the model `extends`, `test` lines that end a model's body,
+  and queries with `test` that name a model, in any project file such as `tests/orders.wv`. A
+  failure skips the downstream models, fails the build, and publishes no L-Store table.
+  `test_severity: 'warn'` in `with { }` only warns; `--skip-tests` skips them.
+- Variables: `"vars": {"min_amount": 10, "start": "2026-01-01"}` in `wvlet.json` declares typed
+  defaults. Read them as `var.min_amount` or `var.start.to_date`, and set them for one command with
+  `--var min_amount=100` on `build`, `run`, or `compile`. An unknown name is an error.
 - Outside `wvlet build` (in `wvlet run`, the REPL, tests) models are inlined, so a query never
   reads an unbuilt or stale table.
 - A dependency cycle among materialized models is an error.
-- `wvlet.json` (JSONC) marks a project root: `{"name": "finance_etl", "target": {"catalog":
+- `wvlet.json` (JSONC, can be `{}`) marks a project root, whose nested folders (`models/staging/`,
+  `models/marts/`) are all read; without it only folders with a source file in each parent, and
+  `models/`, are: `{"name": "finance_etl", "target": {"catalog":
   "prod", "schema": "finance"}}` (all keys optional; `runAs` is for servers). Without `-w`,
   `wvlet build` and `wvlet flow` use the nearest folder at or above the current one holding it.
   `target` is the default catalog/schema to write into (not the engine of `-t`); `--catalog` /

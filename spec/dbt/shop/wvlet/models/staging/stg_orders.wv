@@ -1,0 +1,13 @@
+---
+One row per order
+---
+model stg_orders extends order_key with { materialized: 'view' } = {
+  from raw.orders
+  select
+    id as order_id,
+    customer_id,
+    status.lower as status,
+    ordered_at,
+    ordered_at::date as ordered_on,
+    updated_at
+}

@@ -30,9 +30,9 @@
 | `wvlet run --timeout 30s "<query>"` | Stop a run that takes longer (`500ms`, `5m`, `1h`) with `OPERATION_TIMED_OUT` and exit 1. `wvlet repl --timeout 30s` applies it to each query |
 | `wvlet run -f q.wv --format csv` | Print every row of the last result as CSV. The default box shows 40 rows, and `10,000+ rows` means the total was not counted |
 | `wvlet to_wvlet "<sql>"` | Convert SQL to Wvlet |
-| `wvlet import dbt <dbt project> -o <folder> [--force]` | Convert a dbt project into Wvlet models (`models/`), seeds as values (`seeds/`), and `test` queries (`tests/`); what it can't convert stays as a `TODO(dbt)` comment listed in `dbt-import-report.md` |
+| `wvlet import dbt <dbt project> -o <folder> [--force]` | Convert a dbt project into Wvlet models (`models/`), seeds as values (`seeds/`), snapshots (`snapshots/`), and `test` queries (`tests/`); what it can't convert stays as a `TODO(dbt)` comment listed in `dbt-import-report.md` |
 | `wvlet model extract <files or folders> [-o <folder>] [--verify] [-p profile]` | Propose shared models for the scans, joins, and aggregations that several `.wv`/`.sql` queries repeat, with each query rewritten to read one; `--verify` compares each query's rows with its rewrite's (DuckDB or Trino profile) |
-| `wvlet build [-s sel] [--dry-run] [--full-refresh]` | Build materialized models in dependency order; `--full-refresh` rebuilds `incremental` models instead of skipping them or applying only changed rows |
+| `wvlet build [-s sel] [--dry-run] [--full-refresh] [--skip-tests] [--var name=value]` | Build materialized models in dependency order and run their data tests on the built rows; `--full-refresh` rebuilds `incremental` models instead of skipping them or applying only changed rows |
 | `wvlet catalog import` | Generate `table` declarations from a live database |
 | `wvlet catalog compact-catalog <database path>` | Compact an L-Store database's file statistics into a root and print it (same as `call compact_catalog()`) |
 | `wvlet catalog rewrite-files <database path> [table]` | Merge an L-Store table's small data files (every table without one) and print files and bytes before and after (same as `call rewrite_files()`) |
@@ -51,7 +51,7 @@
 | `wvlet catalog remove-orphans <database path>` | Delete L-Store garbage older than 3 days: files no version names, stale staged changes, dropped branches (same as `call remove_orphans()`) |
 | `wvlet catalog <command> s3://… --profile <aws-profile>` | Run an L-Store `catalog` command on an `s3://` database with an AWS profile, as `with profile:` does in a query |
 | `wvlet flow run <flow> [--run-store file\|sqlite\|postgres\|lstore]` | Run a `flow` pipeline. `lstore` keeps run records in the object-store prefix `WVLET_FLOW_STORE_URL` names, shared by every machine |
-| `wvlet deploy --server <url> [-m note] [--no-activate]` | Upload the project (`wvlet.json` with a `name`, plus `.wv`/`.sql` outside `spec/`, `target/`, hidden folders) to a wvlet server as the next revision and activate it; token from `WVLET_SERVER_TOKEN` (or `-p` with a wvlet-server profile); records `--commit` (default `GITHUB_SHA` / `git rev-parse HEAD`) and `--deployer` |
+| `wvlet deploy --server <url> [-m note] [--no-activate]` | Upload the project (`wvlet.json` with a `name`, plus `.wv`/`.sql` outside `spec/`, `target/`, hidden folders, `node_modules`, nested projects) to a wvlet server as the next revision and activate it; token from `WVLET_SERVER_TOKEN` (or `-p` with a wvlet-server profile); records `--commit` (default `GITHUB_SHA` / `git rev-parse HEAD`) and `--deployer` |
 | `wvlet project list`, `wvlet project revisions`, `wvlet project rollback <n>` | List deployed projects and revisions (`*` = active); make revision `n` active (the server's schedules switch to it); `--project <name>` defaults to `wvlet.json`'s |
 | `wvlet login --server <url>`, `wvlet whoami`, `wvlet logout` | Sign in to a server with its identity provider (device code shown; tokens saved under `~/.wvlet/credentials/` and refreshed), show who the server sees, forget the sign-in; `deploy`, `project`, and `run -t wvlet` use the saved sign-in when `WVLET_SERVER_TOKEN` / the profile's `token` is unset |
 | `wvlet project run <flow>` | Start a run of a flow (name or `"F(x = 'a')"`) of the project's active revision on the server; prints the run id. The server also runs `schedule:` flows of active revisions; each run records project and revision |
@@ -161,8 +161,7 @@ https://wvlet.org/wvlet/docs/usage/federated-queries-reference.
 
 ## Flows
 
-A `flow` groups `stage`s into a pipeline with retries, timeouts, triggers, and schedules
-(experimental):
+A `flow` groups `stage`s into a pipeline with retries, timeouts, triggers, and schedules:
 
 ```wvlet
 flow my_pipeline = {
@@ -177,6 +176,7 @@ connector of the profile. A stage body may end with `save to <table>` or `append
 (no `|` before it), and `depends on a, b` after the body orders it after other stages; inside a
 `transaction { … }` block, `run flow` commits those writes with the block. Run with `wvlet flow run my_pipeline`; list with
 `wvlet flow list`. See https://wvlet.org/wvlet/docs/syntax/flow for triggers and scheduling.
+Stages of shell commands (`sh"..."`) and activities (`activity '<type>'`) are experimental.
 
 ## More documentation
 

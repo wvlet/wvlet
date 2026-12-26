@@ -77,11 +77,14 @@ private[runner] trait FlowStageEngine:
 
   /**
     * Create or replace the table with the given columns and rows. Values are String, Int, Long,
-    * Instant, or null; columns are StringType, IntType, LongType, or a timestamp with time zone
+    * Instant, or null; columns are StringType, IntType, LongType, or a timestamp
     */
   def replaceTableWithRows(table: String, columns: List[(String, DataType)], rows: List[List[Any]])(
       using Context
   ): Unit
+
+  /** At most `rowLimit` rows of the query, with the count of all */
+  def query(query: Relation, rowLimit: Int)(using Context): TableRows
 
   /** Whether the query returns at least one row */
   def hasRows(query: Relation)(using Context): Boolean
@@ -210,12 +213,10 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
         "integer"
       case DataType.LongType =>
         "bigint"
+      case t: DataType.TimestampType if t.withTimeZone && db.dbType != DBType.Hive =>
+        "timestamp with time zone"
       case _: DataType.TimestampType =>
-        db.dbType match
-          case DBType.Hive =>
-            "timestamp"
-          case _ =>
-            "timestamp with time zone"
+        "timestamp"
       case _ =>
         "varchar"
 
@@ -276,6 +277,10 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
       case _ =>
         // A count could scan the whole table on other engines (e.g. Trino, Hive)
         None
+
+  override def query(query: Relation, rowLimit: Int)(using ctx: Context): TableRows =
+    val sql = GenSQL.generateSQLFromRelation(query, addHeader = false).sql
+    SqlTableRows.query(db, sql, rowLimit)(using ctx.queryProgressMonitor)
 
   override def hasRows(query: Relation)(using Context): Boolean =
     val sql  = GenSQL.generateSQLFromRelation(query, addHeader = false).sql
@@ -406,6 +411,10 @@ private[runner] class WvletStageEngine(engineConnector: WvletEngineConnector)
       rows: List[List[Any]]
   )(using Context): Unit = locked(
     session.scratch(session.replaceTableWithRows(table, columns, rows))
+  )
+
+  override def query(query: Relation, rowLimit: Int)(using Context): TableRows = locked(
+    session.execute(query, rowLimit)
   )
 
   override def hasRows(query: Relation)(using Context): Boolean = locked(

@@ -32,6 +32,7 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.compiler.codegen.KeyFilterSQL
 import scala.collection.mutable
 import wvlet.lang.engine.runtime.PlanAccelerator
 import wvlet.lang.engine.QueryClock
@@ -61,6 +62,7 @@ import wvlet.lang.engine.catalog.hosted.HostedTableWriter
 import wvlet.lang.engine.catalog.hosted.HostedTarget
 import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
 import wvlet.lang.engine.catalog.StringRows
+import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.ViewSource
 import wvlet.lang.engine.incremental.KeyedChange
@@ -98,6 +100,8 @@ import wvlet.lang.compiler.pipeline.IncrementalModel
 import wvlet.lang.compiler.pipeline.IncrementalSources
 import wvlet.lang.compiler.pipeline.IncrementalState
 import wvlet.lang.compiler.pipeline.RefreshAction
+import wvlet.lang.compiler.pipeline.SnapshotModel
+import wvlet.lang.compiler.pipeline.SnapshotSQL
 import wvlet.lang.compiler.pipeline.SourceState
 import wvlet.lang.engine.catalog.lstore.RewriteOptions
 import wvlet.lang.engine.vector.Batch
@@ -114,6 +118,7 @@ import wvlet.lang.runner.StreamedRows
 import wvlet.lang.runner.TableRows
 import wvlet.uni.json.JSON
 import wvlet.uni.log.LogSupport
+import wvlet.uni.util.ULID
 
 import scala.collection.immutable.ListMap
 import scala.util.control.NonFatal
@@ -390,7 +395,7 @@ class WvletEngineSession private (
                       expiryFiles = expiryFiles
                     )
                   if building || inTransaction then
-                    w.beginTransaction()
+                    w.beginRefreshed()
                   schemaDatabases(name) = w
                   catalog.createSchema(
                     Catalog.TableSchema(Some(catalogName), name),
@@ -546,9 +551,12 @@ class WvletEngineSession private (
 
   private def saveToHosted(save: Save)(using Context): Boolean =
     onHosted(save.targetName) { (h, w, schema, table) =>
-      val name                                   = s"${h.name}.${schema}.${table}"
-      def unsupported(what: String)              = throw HostedCompileCatalog.notSupported(h, what)
-      def rows(): wvlet.lang.engine.EngineResult = queryEngine.execute(save.inputRelation)
+      val name                      = s"${h.name}.${schema}.${table}"
+      def unsupported(what: String) = throw HostedCompileCatalog.notSupported(h, what)
+      def rows(): (wvlet.lang.engine.EngineResult, Seq[TableRead]) = writer.executeWithReads(
+        save.inputRelation,
+        queryEngine
+      )
       def writeFiles(
           columns: Option[Schema],
           names: Seq[String],
@@ -557,9 +565,10 @@ class WvletEngineSession private (
       ): Unit =
         var target: HostedTarget = null
         try
-          writer.writeToTarget(name, save.inputRelation, columns, names, writeEngine) { writeId =>
-            target = w.fileTarget(schema, table, writeId, append, ifNotExists)
-            target
+          writer.writeToTarget(name, save.inputRelation, columns, names, writeEngine) {
+            (writeId, reads) =>
+              target = w.fileTarget(schema, table, writeId, append, ifNotExists, reads)
+              target
           }
         catch
           case _: WvletLangException if target != null && target.lostToCreator =>
@@ -572,11 +581,12 @@ class WvletEngineSession private (
             if w.whyNotInTasks(schema, table).isEmpty then
               writeFiles(None, Nil, append = false, ifNotExists = s.ifNotExists)
             else
-              val (columns, batches) = writer.rowsFor(name, rows())
+              val (result, reads)    = rows()
+              val (columns, batches) = writer.rowsFor(name, result)
               if s.ifNotExists then
                 w.createWith(schema, table, columns, batches)
               else
-                w.replace(schema, table, columns, batches)
+                w.replace(schema, table, columns, batches, reads)
         case a: AppendTo if a.keyColumns.isEmpty && !a.isMerge =>
           val existing = h
             .columns(schema, table)
@@ -590,7 +600,7 @@ class WvletEngineSession private (
           if w.whyNotInTasks(schema, table).isEmpty then
             writeFiles(existing, names, append = true)
           else
-            val (columns, batches) = writer.rowsFor(name, rows(), existing, names)
+            val (columns, batches) = writer.rowsFor(name, rows()._1, existing, names)
             w.append(schema, table, columns, batches)
         case _: AppendTo =>
           unsupported("append to with keys")
@@ -778,16 +788,18 @@ class WvletEngineSession private (
 
   // Registers the warehouse tables that other writers changed since the last statement
   private def refreshWarehouse(): Unit = (warehouse.toSeq ++ schemaDatabaseList ++ attached.values)
-    .foreach { w =>
-      val (changed, dropped) = w.refresh()
-      dropped.foreach { name =>
-        engine.catalog.drop(name)
-        writer.forgetSpec(name)
-      }
-      changed.foreach { t =>
-        writer.forgetSpec(t.name)
-        register(t)
-      }
+    .foreach(w => refreshed(w.refresh()))
+
+  // Registers the tables that a refresh found changed, and unregisters the dropped ones
+  private def refreshed(changes: (Seq[TableSource], Seq[String])): Unit =
+    val (changed, dropped) = changes
+    dropped.foreach { name =>
+      engine.catalog.drop(name)
+      writer.forgetSpec(name)
+    }
+    changed.foreach { t =>
+      writer.forgetSpec(t.name)
+      register(t)
     }
 
   // Report engine-internal binding errors as user errors with a status code
@@ -1937,25 +1949,8 @@ class WvletEngineSession private (
                 loc
               )
           )
-        val metric =
-          args.get("metric") match
-            case None =>
-              VectorMetric.Cosine
-            case Some(name) =>
-              VectorMetric
-                .of(name)
-                .getOrElse(
-                  throw StatusCode
-                    .INVALID_ARGUMENT
-                    .newException(
-                      s"Unknown metric ${name}: use one of ${VectorMetric
-                          .values
-                          .map(_.name)
-                          .mkString(", ")}",
-                      loc
-                    )
-                )
-        val built = w.createVectorIndex(w.keyOfArg(args("table")), column, metric)
+        val metric = metricArg(c, args).getOrElse(VectorMetric.Cosine)
+        val built  = w.createVectorIndex(w.keyOfArg(args("table")), column, metric)
         List(db, name, "ok", built.toJSON)
       case "build_text_index" | "build_vector_index" =>
         val args    = tableArgs(c, Set("rebuild"))
@@ -1967,8 +1962,21 @@ class WvletEngineSession private (
           w.buildIndex(indexKind(name), w.keyOfArg(args("table")), rebuild).toJSON
         )
       case "drop_text_index" | "drop_vector_index" =>
-        val table   = tableArgs(c, Set.empty)("table")
-        val dropped = w.dropIndex(indexKind(name), w.keyOfArg(table))
+        val isVector = name == "drop_vector_index"
+        val args     = tableArgs(
+          c,
+          if isVector then
+            Set("column", "metric")
+          else
+            Set.empty
+        )
+        val table   = args("table")
+        val key     = w.keyOfArg(table)
+        val dropped =
+          if isVector then
+            w.dropVectorIndex(key, args.get("column"), metricArg(c, args))
+          else
+            w.dropIndex(indexKind(name), key)
         List(
           db,
           name,
@@ -2107,6 +2115,27 @@ class WvletEngineSession private (
     JSON.JSONObject(obj).toJSON
 
   end setRetention
+
+  // The metric of a vector index, if the call names one
+  private def metricArg(c: CallTool, args: Map[String, String])(using
+      Context
+  ): Option[VectorMetric] = args
+    .get("metric")
+    .map(name =>
+      VectorMetric
+        .of(name)
+        .getOrElse(
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Unknown metric ${name}: use one of ${VectorMetric
+                  .values
+                  .map(_.name)
+                  .mkString(", ")}",
+              c.sourceLocation
+            )
+        )
+    )
 
   // The kind of index in the name of a procedure, such as `build_text_index`
   private def indexKind(procedure: String): TableIndex =
@@ -2731,7 +2760,7 @@ class WvletEngineSession private (
     buildChanges.clear()
     val logs = logWarehouses
     try
-      logs.foreach(_.beginTransaction())
+      logs.foreach(w => refreshed(w.beginRefreshed()))
     catch
       case e: Throwable =>
         building = false
@@ -2937,6 +2966,8 @@ class WvletEngineSession private (
     save match
       case s: SaveTo if building && synchronized(incrementalBuild).modelOf(s.targetName).nonEmpty =>
         saveIncremental(s, synchronized(incrementalBuild))
+      case s: SaveSnapshot =>
+        saveSnapshot(GenSQL.bindSaveTarget(s).asInstanceOf[SaveSnapshot])
       case s: SaveTo if building =>
         saveStatement(save)
         synchronized(buildChanges(tableKey(s.targetName).toLowerCase) =
@@ -3065,6 +3096,74 @@ class WvletEngineSession private (
     }
 
   end saveStatement
+
+  // Adds a build of a snapshot model to its history, by a keyed append of the versions the build
+  // ends and starts. The first build creates the table
+  private def saveSnapshot(s: SaveSnapshot)(using ctx: Context): Unit =
+    def invalid(msg: String) = StatusCode
+      .INVALID_MODEL_CONFIG
+      .newException(s"model ${s.model}: ${msg}")
+    hostedOf(s.targetName).foreach((h, _, _) =>
+      throw HostedCompileCatalog.notSupported(h, "A snapshot model")
+    )
+    val micros = contextMicros(synchronized(incrementalBuild))
+    val key    = tableKey(s.targetName)
+    // The rows are read once, so the checks and the history see the same ones
+    val rows    = QueryClock.at(micros)(run(s.child))
+    val schema  = rows.schema.mapFields(_.noQualifier)
+    val columns = schema.names.toList
+    SnapshotModel.checkColumns(s.model, columns, s.key, s.config).foreach(e => throw invalid(e))
+    val now = s"cast('${ValueOps.formatTimestamp(micros)}' as timestamp)"
+    val sql = SnapshotSQL.engine(columns, s.key, s.config, now)
+    // Rows of an SQL query, whose text doubles the quotes in a table's name as in a column's
+    def query(text: String): Relation = RawSQL(SingleQuoteString(text, s.span), s.span)
+    def quoted(name: String): String  = KeyFilterSQL.quoted(name)
+    val name                          = s"__wv_snapshot_${ULID.newULIDString.toLowerCase}"
+    registerTemporary(MemTable(name, schema, rows.batches))
+    try
+      ZSet
+        .rowsOf(run(query(sql.invalidRows(quoted(name)))).batches)
+        .toSeq
+        .headOption
+        .foreach(row => throw invalid(s"${row(0)} (key: ${row(1)})"))
+      guarded {
+        engine.catalog.find(key) match
+          case None =>
+            // Fails when another build has created the table, where saveTo would replace it
+            registerSchema(writer.appendTo(key, query(sql.firstVersions(quoted(name)))))
+            synchronized {
+              if building then
+                buildChanges(key.toLowerCase) = WvletEngineSession.BuildChange.Rebuilt
+            }
+          case Some(table) =>
+            val stored = table.schema.mapFields(_.noQualifier)
+            SnapshotSQL
+              .columnMismatch(s.targetName, columns, stored.names)
+              .foreach(e => throw invalid(e))
+            // A cast to the stored type could differ from the source's value at every build
+            schema
+              .fields
+              .foreach { f =>
+                val t = stored.fields.find(_.name.equalsIgnoreCase(f.name)).get.ptype
+                if t != f.ptype then
+                  throw invalid(
+                    s"column ${f.name} is now ${f
+                        .ptype}, but the history has ${t}. Cast it in the model"
+                  )
+              }
+            registerSchema(
+              writer.appendTo(
+                key,
+                query(sql.changes(quoted(name), quoted(key))),
+                keys = s.key :+ SnapshotModel.ValidFrom
+              )
+            )
+      }
+    finally
+      dropTemporary(name)
+    end try
+
+  end saveSnapshot
 
   // Builds an incremental model: skips it when its sources are unchanged, applies its change when
   // its query has a delta rule, otherwise rebuilds it, and stages its refresh state in the build's

@@ -1,0 +1,21 @@
+model event_sessions extends event_key with { materialized: 'incremental' } = {
+  from stg_events
+  add lag(occurred_at) over (partition by customer_id order by occurred_at, event_id) as previous_at
+  add if previous_at is null or occurred_at > previous_at + '1 minute':duration * var.session_gap_minutes then 1 else 0 as starts_session
+  select
+    event_id,
+    customer_id,
+    page,
+    occurred_at,
+    sum(starts_session) over (partition by customer_id order by occurred_at, event_id) as session_number
+}
+
+model sessions with { materialized: 'incremental' } = {
+  from event_sessions
+  group by customer_id, session_number
+  agg
+    occurred_at.min as started_at,
+    occurred_at.max as ended_at,
+    _.count as events,
+    page.count_distinct as pages
+}

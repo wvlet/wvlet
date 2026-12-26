@@ -167,4 +167,19 @@ class HoverProviderTest extends UniTest:
     content shouldContain "member of hv_masked"
     content shouldContain "def masked: string"
 
+  test("should hover while another statement has a syntax error"):
+    val src =
+      """model people = {
+        |  from [[1, "alice"]] as person(id, name)
+        |}
+        |
+        |from people
+        |where (id =
+        |
+        |model others = {
+        |  from people
+        |  select name
+        |}""".stripMargin
+    hover(src, src.lastIndexOf("name") + 1).map(_.content).getOrElse("") shouldContain "string"
+
 end HoverProviderTest

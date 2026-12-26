@@ -198,7 +198,10 @@ object QueryResultPrinter extends LogSupport:
           .map { s =>
             val err    = s.error.map(e => s": ${e.getMessage}").getOrElse("")
             val action = s.action.map(a => s", ${a}").getOrElse("")
-            s"  stage ${s.name}: ${s.state.stateName} (attempts: ${s.attempts})${action}${err}"
+            if s.isTest then
+              s"  test ${s.name}: ${s.state.stateName}${action}${err}"
+            else
+              s"  stage ${s.name}: ${s.state.stateName} (attempts: ${s.attempts})${action}${err}"
           }
           .mkString("\n")
         s"flow ${f.flowName} (run: ${f.runId}):\n${stages}"

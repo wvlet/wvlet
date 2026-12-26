@@ -34,6 +34,7 @@ import wvlet.lang.compiler.pipeline.RefreshAction
 import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.model.plan.FlowDef
+import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.Query
 import wvlet.lang.model.plan.RunFlow
 import wvlet.lang.connector.Connector
@@ -88,15 +89,32 @@ object FlowRunLauncher extends LogSupport:
     /** The flow with the given name, or a FLOW_NOT_FOUND error listing the available flows */
     def find(name: String): (CompilationUnit, FlowDef) = flows
       .find(_._2.name.name == name)
-      .getOrElse(
-        throw StatusCode
-          .FLOW_NOT_FOUND
-          .newException(
+      .getOrElse(throw errorOfMissing(name))
+
+    /** The compile error of the file that defines the flow, if that is why it is missing */
+    private def errorOfMissing(name: String): Throwable =
+      val failures = compileResult.failureReport
+      failures
+        .collectFirst {
+          case (unit, e) if flowsIn(unit.unresolvedPlan).exists(_.name.name == name) =>
+            e
+        }
+        .getOrElse {
+          val available =
             s"Flow '${name}' is not found. Available flows: ${flows
                 .map(_._2.name.name)
                 .mkString(", ")}"
-          )
-      )
+          // A file that can't be parsed may define the flow
+          val message =
+            if failures.isEmpty then
+              available
+            else
+              s"${available}\nFiles with compile errors:\n${failures
+                  .values
+                  .map(_.getMessage)
+                  .mkString("\n")}"
+          StatusCode.FLOW_NOT_FOUND.newException(message)
+        }
 
   end LoadedFlows
 
@@ -149,18 +167,21 @@ object FlowRunLauncher extends LogSupport:
       )
     }
     val compileResult = compiler.compile()
-    val flows         = compileResult.units.flatMap(unit => flowsOf(unit).map(unit -> _))
+    val flows         = compileResult
+      .units
+      .filterNot(_.isFailed)
+      .flatMap(unit => flowsOf(unit).map(unit -> _))
     LoadedFlows(flows, compileResult, typesFiles = engine.isDefined)
 
   end loadFlows
 
-  private def flowsOf(unit: CompilationUnit): List[FlowDef] =
+  private def flowsOf(unit: CompilationUnit): List[FlowDef] = flowsIn(unit.resolvedPlan)
+
+  private def flowsIn(plan: LogicalPlan): List[FlowDef] =
     val flows = List.newBuilder[FlowDef]
-    unit
-      .resolvedPlan
-      .traverse { case f: FlowDef =>
-        flows += f
-      }
+    plan.traverse { case f: FlowDef =>
+      flows += f
+    }
     flows.result()
 
   /**
@@ -250,7 +271,8 @@ object FlowRunLauncher extends LogSupport:
       oneTransaction: Boolean = false,
       incremental: IncrementalBuild = IncrementalBuild.empty,
       run: FlowRunOptions = FlowRunOptions(),
-      typeStage: StageTyping = StageTyping.none
+      typeStage: StageTyping = StageTyping.none,
+      stageTests: Map[String, StageTest] = Map.empty
   ): (FlowExecutionResult, Map[String, RefreshAction]) =
     Control.withResource(ConnectorProvider(workEnv, cluster = run.cluster)) { dbConnectorProvider =>
       // With oneTransaction, the wvlet engine sessions the stages use stage their L-Store writes
@@ -304,7 +326,8 @@ object FlowRunLauncher extends LogSupport:
         isCancelRequested = run.isCancelRequested,
         stageSlots = run.stageSlots,
         typeStage = typeStage,
-        commandRunner = run.commandRunner
+        commandRunner = run.commandRunner,
+        stageTests = stageTests
       )
       val result =
         try

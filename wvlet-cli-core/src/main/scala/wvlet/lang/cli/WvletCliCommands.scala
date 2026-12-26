@@ -12,10 +12,10 @@ import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.ModelBuildPlan
-import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
+import wvlet.lang.runner.StageResult
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.ErrorResult
 import wvlet.lang.runner.compat.Sleep
@@ -130,15 +130,13 @@ trait WvletCliCommands extends LogSupport:
     checkBuildOptions(opt)
     val workEnv = WorkEnv(opt.root, logLevel = buildLogLevel)
     val profile = opt.resolveProfile
-    // Compile for the profile's engine, so the generated DDL (e.g. create or replace) fits it
-    val plan = ModelBuildPlan.plan(
+    val plan    = ModelBuildPlan.planOn(
+      profile,
       opt.root,
       workEnv,
       opt.selectors,
-      profile.defaultEngine.dbType,
-      inProcess = WvletEngineSession.isInProcess(profile.defaultEngine),
-      binaryAsString = WvletEngineSession.readsBinaryAsString(profile.defaultEngine),
-      schemaFiles = profile.schemaFiles
+      runsTests = !opt.skipTests,
+      variables = opt.variableValues
     )
     if plan.graph.inlinedViews.nonEmpty then
       println(
@@ -147,6 +145,7 @@ trait WvletCliCommands extends LogSupport:
             .inlinedViews
             .mkString(", ")}"
       )
+    plan.snapshotStorageWarning(profile, workEnv).foreach(w => warn(w))
     if opt.dryRun then
       val actions = plan.dryRunActions(profile, workEnv, opt.fullRefresh)
       plan
@@ -159,14 +158,25 @@ trait WvletCliCommands extends LogSupport:
           statements.foreach(stmt => println(s"${stmt};"))
           println()
         }
+      plan.tests.foreach(t => println(s"-- test ${t.name}"))
     else
       val result = executeBuild(opt, plan, profile, workEnv)
       println(result.toPrettyBox())
       if result.hasError then
-        val failed = result.stageResults.filter(_.state == StageState.Failed).map(_.name)
+        val (tests, models) = result
+          .stageResults
+          .filter(_.state == StageState.Failed)
+          .partition(_.isTest)
+        def names(kind: String, rs: List[StageResult]) =
+          Option.when(rs.nonEmpty)(s"${kind}: ${rs.map(_.name).mkString(", ")}")
         throw StatusCode
           .QUERY_EXECUTION_FAILURE
-          .newException(s"Failed to build models: ${failed.mkString(", ")}")
+          .newException(
+            (names("Failed to build models", models) ++ names("Failed data tests", tests)).mkString(
+              ". "
+            )
+          )
+    end if
   }
 
   @command(description =
@@ -350,6 +360,10 @@ trait WvletCliCommands extends LogSupport:
     if engine.`type`.equalsIgnoreCase("wvlet") && engine.host.isDefined then
       // The server compiles and runs the ORIGINAL wvlet text with its own profile, catalogs, and
       // credentials: no local engine or compilation involved
+      if opt.variables.nonEmpty then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException("--var needs a query compiled here, not on a wvlet server")
       WvletCliCommands.runOnRemoteServer(
         opt,
         engine,

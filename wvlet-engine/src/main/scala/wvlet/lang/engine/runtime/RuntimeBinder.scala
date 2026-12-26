@@ -190,9 +190,9 @@ class RuntimeBinder(planner: Planner):
       case a: AliasedRelation =>
         aliased(a)
       case t: TableScan =>
-        table(t.name.name, t.name.fullName)
+        table(t, t.name.name, t.name.fullName)
       case t: TableRef =>
-        table(t.name.leafName, t.name.fullName)
+        table(t, t.name.leafName, t.name.fullName)
       case f: FileScan =>
         val source = planner.fileSource(f.filePath)
         checkColumns(f, source)
@@ -394,7 +394,10 @@ class RuntimeBinder(planner: Planner):
 
   end textSearch
 
-  /** The query vector and k of `n` are evaluated here, so its columns can't be used in them */
+  /**
+    * The query vector and k of `n` are evaluated here, a subquery included, so its columns can't be
+    * used in them
+    */
   private def nearest(n: Nearest): RuntimePlan =
     val in                                         = bind(n.child)
     val binder                                     = Binder(planner, BindScope(in.schema))
@@ -416,8 +419,19 @@ class RuntimeBinder(planner: Planner):
         throw StatusCode
           .TYPE_ERROR
           .newException(s"The column of ${Nearest.name} must be an array of numbers, not ${t.name}")
-    val query = VectorDistance.constant(Nearest.name, constant(n.query, "The query vector"))
-    val k     =
+    val query       = VectorDistance.constant(Nearest.name, constant(n.query, "The query vector"))
+    var hasSubquery = false
+    n.query
+      .traverseExpressions { case _: SubQueryExpression =>
+        hasSubquery = true
+      }
+    if query == null && hasSubquery then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"The subquery of ${Nearest.name} must return one vector, but it returned no row or NULL"
+        )
+    val k =
       constant(n.k, "The number of rows") match
         case k: Long if k > 0 =>
           k
@@ -642,6 +656,14 @@ class RuntimeBinder(planner: Planner):
       leaves
         .reverseIterator
         .foreach((l, p) => chainBranches.put(l, p :: chainBranches.getOrDefault(l, Nil)))
+      val counts = leaves.map(_._2.schema.fields.size)
+      counts
+        .find(_ != counts.head)
+        .foreach { n =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(SetOperation.columnCountMismatch(r.toSQLOp, counts.head, n))
+        }
       chainSchema = planner.mergeSchemas(leaves.map(_._2.schema))
       try
         body
@@ -687,8 +709,8 @@ class RuntimeBinder(planner: Planner):
   // The CTEs whose bodies are being bound, to find one that reads itself
   private var openCTEs: List[AliasedRelation] = Nil
 
-  private def table(name: String, fullName: String): RuntimePlan =
-    planner.cteDef(name) match
+  private def table(ref: Relation, name: String, fullName: String): RuntimePlan =
+    Planner.cteNameOf(ref).flatMap(planner.cteDef) match
       case Some(d) if openCTEs.exists(_ eq d) =>
         throw StatusCode
           .NOT_IMPLEMENTED

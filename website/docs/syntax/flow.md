@@ -13,9 +13,7 @@ import {flowAnchors} from '@site/src/components/MovedAnchors/pipelinesAnchors';
 
 A `flow` runs `stage` steps in dependency order, with retries, timeouts, schedules, and error handling. Use a flow when a pipeline needs more than building models: loading and appending data, waiting for files to land, branching when a step fails, calling a webhook, or running every night. Each stage names the stages it reads from or waits for, and the flow runs them as a directed acyclic graph (DAG).
 
-:::info Experimental
-Flows are **experimental**. Scheduling, sensors, run stores, and the web UI work on the Wvlet engine, DuckDB, and Trino. The syntax can still change, most likely the `wait until` sensor grammar, sensor row semantics, and notification payloads. Release notes list each breaking change. Send feedback on the [flow syntax issue](https://github.com/wvlet/wvlet/issues/2021).
-:::
+Flows run on the Wvlet engine, DuckDB, and Trino. Two kinds of stages are still experimental: [activities](#invoking-activities-with-for-each) and [shell commands](#shell-commands-with-sh).
 
 ```wvlet
 flow my_pipeline = {
@@ -68,11 +66,11 @@ flow my_pipeline = {
 }
 ```
 
-Stages that don't depend on each other run in parallel. Each successful stage is materialized as a run-scoped temporary table (`__wv_flow_<run_id>_<stage>`), so stage names never collide with real tables and concurrent runs do not interfere with each other.
+Stages that don't depend on each other run in parallel. Stages that wait for each other in a cycle, and two stages of the same name, are compile errors. Each successful stage is materialized as a run-scoped temporary table (`__wv_flow_<run_id>_<stage>`), so stage names never collide with real tables and concurrent runs do not interfere with each other.
 
 ### Merging stages
 
-`merge` fans in multiple stages with union-all semantics. The merged stage runs after all of its sources succeed, and is skipped when any source fails:
+`merge` fans in multiple stages with union-all semantics. It takes no `on` condition: to join stages, use `from a | join b on a.id = b.id`. The merged stage runs after all of its sources succeed, and is skipped when any source fails:
 
 ```wvlet
 flow my_pipeline = {
@@ -101,7 +99,7 @@ A stage body can end with `save to <table>` or `append to <table>`. The stage th
 flow daily_events(cutoff: int) = {
   stage batch = from landing | where arrival_min <= cutoff
   stage known = from events | join batch on events.event_id = batch.event_id | select events.event_id
-  stage fresh = from batch | left join known on batch.event_id = known.event_id | where known.event_id is null
+  stage fresh = from batch | left join known on batch.event_id = known.event_id | where known.event_id is null | select batch.event_id, batch.arrival_min
   stage publish = from fresh
     append to events
     depends on known
@@ -182,7 +180,7 @@ Manual runs (`run flow`, `wvlet flow run`) bind the current time. A declared flo
 Flows can be managed from the command line:
 
 ```bash
-# List flows defined in the working folder
+# List flows defined in the working folder. Fails with the compile errors, if any
 wvlet flow list -w ./pipelines
 
 # Show the plan of a flow
@@ -220,7 +218,7 @@ flow data_pipeline = {
     timeout: 5m
     retry_delay: 1s
     backoff: 'exponential'
-  } = from api_source apply fetch_data()
+  } = from api_source
 
   stage load with {
     retries: 5
@@ -249,10 +247,12 @@ Use `if <stage>.done` to define stages that run regardless of success or failure
 
 ```wvlet
 flow pipeline_with_cleanup = {
-  stage process = from source | transform()
-  stage cleanup if process.done = from process apply archive()
+  stage process = from source | where name is not null
+  stage cleanup if process.done = from logs save to archived_logs
 }
 ```
+
+A query stage that failed has no rows to read, so a stage that runs after its failure must read something else, as `cleanup` does here. A stage of [shell commands](#shell-commands-with-sh) keeps its rows when it fails.
 
 Combine trigger conditions with `and` (higher precedence) and `or` (lower precedence). Use parentheses for explicit grouping:
 
@@ -263,10 +263,10 @@ flow complex_triggers = {
   stage c = from source
 
   -- Runs if either a or b fails
-  stage alert if a.failed or b.failed = from source | select 'alert'
+  stage alert if a.failed or b.failed = from source | select 'alert' as message
 
   -- Runs when both a and b are done
-  stage summary if a.done and b.done = from source | select 'complete'
+  stage summary if a.done and b.done = from source | select 'complete' as message
 
   -- Parentheses for explicit grouping
   stage d if a.failed or (b.done and c.done) = from source | select *
@@ -277,12 +277,12 @@ A stage whose upstream didn't succeed and whose trigger doesn't match is `skippe
 
 ### Run another flow after this one {#flow-dependencies}
 
-Use `depends on` to create cross-flow dependencies. The dependent flow runs only after the upstream flow succeeds:
+Use `depends on` to run a flow only when another flow has new results. The dependent flow runs if the upstream flow has succeeded since the dependent flow last ran. The upstream flow must be defined in the same project:
 
 ```wvlet
 flow reporting depends on daily_etl = {
-  stage generate = from warehouse apply create_report()
-  stage publish = from generate apply upload_to_dashboard()
+  stage generate = from warehouse | agg _.count as customers
+  stage publish = from generate save to report
 }
 ```
 
@@ -291,33 +291,59 @@ Use `if <flow_name>.failed` or `if <flow_name>.done` for error handling and clea
 ```wvlet
 -- Recovery flow: runs when daily_etl fails
 flow recovery if daily_etl.failed = {
-  stage alert = from source | select 'error'
-  stage log = from source apply log_failure()
+  stage alert = from [['daily_etl failed']] as t(message)
+  stage log = from alert append to failures
 }
 
 -- Cleanup flow: runs when daily_etl finishes (any state)
 flow cleanup if daily_etl.done = {
-  stage archive = from logs apply compress()
+  stage archive = from logs save to archived_logs
 }
 ```
 
-Cross-flow dependencies (`depends on X`, `if X.failed`, `if X.done`) are evaluated against the latest recorded run of the referenced flow: when the dependency is not satisfied, the flow run is recorded as `skipped` without executing any stage.
+These dependencies don't start a flow. They are checked against the recorded runs when the flow is started, by a [schedule](#combined-schedule-and-dependency) or by hand. When a dependency isn't satisfied, the run is recorded as `skipped` and no stage runs.
+
+`depends on X` needs two things:
+
+- The last run of X succeeded. Runs of X that were skipped don't count, so an earlier success still does.
+- That run ended after the last run of this flow started, so each success of X is used once. Skipped runs of this flow don't count. A failed run does: to retry it, [resume it](#watch-and-manage-runs) with `wvlet flow session resume <run_id>`, which doesn't check the dependency again.
+
+[`wvlet flow backfill`](#backfill) needs only the first, so that it can run every window.
+
+`if X.failed` and `if X.done` look at the latest recorded run of X.
 
 ### Bound the whole run and get notified {#run-notifications}
 
 A flow-level `timeout:` bounds the whole run. When the deadline expires, in-flight stage attempts are stopped and every unfinished stage fails with a flow-timeout error, so the run is recorded as `failed` (not cancelled) and `on_failure:` hooks fire with the summary. A resumed run gets the full timeout budget again, measured from the resume start.
 
-The `on_failure:`, `on_success:`, and `on_finish:` hooks deliver a **run summary** (one row per stage with `flow`, `run_id`, `stage`, `state`, `attempts`, and `error` columns) to an [activation target](#delivering-results-with-activate) after the run reaches its terminal state, so operators hear about failures without polling `wvlet flow session list`:
+The `on_failure:`, `on_success:`, and `on_finish:` hooks deliver a **run summary** (one row per stage) to an [activation target](#delivering-results-with-activate) after the run reaches its terminal state, so operators hear about failures without polling `wvlet flow session list`:
 
 ```wvlet
 flow nightly_etl with {
   schedule: cron('0 2 * * *')
-  on_failure: activate('webhook', url: 'https://alerts.example.com/wvlet')
+  on_failure: activate('webhook', url = 'https://alerts.example.com/wvlet')
 } = {
   stage extract = from source | select *
   stage load = from extract save to warehouse
 }
 ```
+
+Each row of the summary has these columns. The `run_*` columns are the same in every row of a run:
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `flow` | String | Name of the flow |
+| `run_id` | String | Id of the run, as in `wvlet flow session show <run_id>` |
+| `stage` | String | Name of the stage |
+| `state` | String | [State](#stage-execution-model) of the stage |
+| `attempts` | Integer | How often the stage was tried |
+| `error` | String | Error message of a failed stage |
+| `run_state` | String | State of the run: `success`, `failed`, or `cancelled` |
+| `run_time` | Timestamp | [Run time](#run-time-run_time-and-run_date) of the run, such as the time of its schedule |
+| `run_started_at` | Timestamp | When the run started |
+| `run_finished_at` | Timestamp | When the run ended |
+
+Times are in the `timezone:` of the flow.
 
 The same targets as `activate` inside stages are available (`file`, `webhook`, and custom-registered sinks). A hook that fails to deliver is logged and never changes the result of the run.
 
@@ -353,6 +379,8 @@ wvlet flow scheduler -w <dir>
 
 The daemon evaluates the five-field cron expression of every scheduled flow in the working folder (in the flow's `timezone:`, defaulting to the system zone) and triggers due flows through the regular flow executor. Each run binds its fire time as [`run_time` and `run_date`](#run-time-run_time-and-run_date).
 
+A cron expression that can't be read or that never fires, such as `cron('0 0 30 2 *')`, and an unknown `timezone:` are compile errors. If a file has compile errors when the daemon starts, the daemon logs a warning and schedules only the flows of the other files.
+
 The daemon polls the `.wv` files of the working folder (every 5 seconds by default, configurable with `--reload-interval <seconds>`, `0` disables it) and reloads the schedules when they change, so flows can be added, removed, or rescheduled without restarting. Flows whose schedule is unchanged keep their pending fire time across reloads; a compile error keeps the previously loaded schedules.
 
 Two flags cover scripting and missed windows:
@@ -367,11 +395,11 @@ Two flags cover scripting and missed windows:
 Cross-flow dependencies (`depends on`, `if X.failed`) still decide whether a triggered run actually executes. When both `depends on` and `schedule` are specified, the schedule determines **when** to check the dependency, and the dependency determines **if** the flow runs:
 
 ```wvlet
--- Runs at 3 AM, but only if ingestion has succeeded since last run
+-- Runs at 3 AM, but only if ingestion has succeeded since the last run of analytics
 flow analytics depends on ingestion with {
   schedule: cron('0 3 * * *')
 } = {
-  stage analyze = from data apply run_analytics()
+  stage analyze = from data | agg _.count as total
 }
 ```
 
@@ -400,10 +428,12 @@ Run records and their run-scoped `__wv_flow_*` tables accumulate until cleaned. 
 flow hourly_metrics with {
   schedule: cron('0 * * * *')
   keep_runs: 24
-} = { ... }
+} = {
+  stage metrics = from events | agg _.count as total
+}
 ```
 
-The sweep first marks crashed runs (running records whose [liveness lease](#run-liveness-leases) expired) as failed, then deletes finished runs beyond the policy together with their tables. The most recent finished run of each flow is always kept, because cross-flow dependencies (`depends on X`, `if X.failed`) are evaluated against it.
+The sweep first marks crashed runs (running records whose [liveness lease](#run-liveness-leases) expired) as failed, then deletes finished runs beyond the policy together with their tables. Of each flow, the most recent finished run and the most recent one that wasn't skipped are always kept, because [dependencies between flows](#flow-dependencies) are checked against them.
 
 ## Flow operators
 
@@ -411,7 +441,7 @@ Stage bodies can use flow operators in addition to regular query operators. They
 
 ### Conditional routing with route
 
-`route` sends rows to different target stages based on conditions. Each target stage reads the routing stage and receives only its matching rows. Cases follow first-match semantics like a `case`/`when` expression: a row is routed to the first case whose condition holds, and `else` receives the rows matching no case, so overlapping conditions never send a row to more than one target. Targets may reference stages defined later in the flow:
+`route` sends rows to different target stages based on conditions. Each target stage reads the routing stage and receives only its matching rows. Cases follow first-match semantics like a `case`/`when` expression: a row is routed to the first case whose condition holds, and `else` receives the rows matching no case, so overlapping conditions never send a row to more than one target. A condition that is `null` for a row doesn't match it. Several cases can name the same target, which then receives the rows of all of them. Without an `else`, no target receives the rows matching no case. Targets may reference stages defined later in the flow:
 
 ```wvlet
 flow conditional_flow = {
@@ -424,11 +454,11 @@ flow conditional_flow = {
 }
 ```
 
-A percentage-based form, `route by hash(user_id) { case 50 -> variant_a ... }`, splits rows deterministically for A/B testing.
+A percentage-based form, `route by hash(user_id) { case 50 -> variant_a ... }`, splits rows deterministically for A/B testing. A row with a `null` key goes to `else`, or, without an `else`, to the last percentage case when the percentages add up to 100.
 
 ### Parallel branches with fork
 
-`fork` defines nested stages that run as parallel branches of the flow:
+`fork` defines nested stages that run as parallel branches of the flow. Here, `email` and `sms` are [activation targets](#delivering-results-with-activate) that you registered:
 
 ```wvlet
 flow notification_flow = {
@@ -442,15 +472,17 @@ flow notification_flow = {
 
 ### Delayed execution with wait
 
-`wait('<duration>')` delays the materialization of a stage:
+`wait(<duration>)` delays the materialization of a stage. Durations are written as in `timeout:`, such as `30s`, `5m`, `2h`, or `7d`:
 
 ```wvlet
-stage delayed = from entry | wait('7 days')
+stage delayed = from entry | wait(7d)
 ```
+
+A string such as `wait('7 days')` works, too.
 
 ### Event sensors with wait until
 
-`wait until <condition>` waits for an *event* instead of a fixed time: the stage polls its input and proceeds once **at least one row satisfies the condition**. `_.column` in the condition refers to a row of the input (the same convention as `route` cases). The sensor only gates execution: it does not filter the rows the stage materializes.
+`wait until <condition>` waits for an *event* instead of a fixed time: the stage polls its input and proceeds once **at least one row satisfies the condition**. `_.column` in the condition refers to a row of the input (the same convention as `route` cases). The sensor only decides when the stage runs. The stage gets all rows of its input, also those that don't satisfy the condition; add a `where` to keep only some of them.
 
 ```wvlet
 flow load_orders = {
@@ -474,14 +506,20 @@ stage gate = from new_events | agg _.count as cnt | wait until _.cnt > 1000
 
 ### Delivering results with activate
 
-`activate('<target>', param: value, ...)` delivers the materialized stage output to an external target. Two sinks are built in:
+`activate('<target>', param = value, ...)` delivers the materialized stage output to an external target. Two sinks are built in:
 
-- `activate('file', path: 'out.csv')` exports to a local file. The format comes from the path extension or a `format:` parameter (csv, parquet, or json). On DuckDB the file is written directly with `COPY TO`, and the wvlet engine writes it with its file writers; on engines without local file output (e.g. Trino) the stage output is streamed page by page into the wvlet engine's file writers, so large results export without holding all rows in memory.
-- `activate('webhook', url: 'https://...')` posts the rows to an HTTP endpoint as a JSON array, or as newline-delimited JSON with `format: 'ndjson'`. At most `max_rows:` rows (1000 by default) are sent.
+- `activate('file', path = 'out.csv')` exports to a local file. The format comes from the path extension or a `format` parameter (csv, parquet, or json). On DuckDB the file is written directly with `COPY TO`, and the wvlet engine writes it with its file writers; on engines without local file output (e.g. Trino) the stage output is streamed page by page into the wvlet engine's file writers, so large results export without holding all rows in memory.
+- `activate('webhook', url = 'https://...')` posts the rows to an HTTP endpoint as a JSON array, or as newline-delimited JSON with `format = 'ndjson'`. At most `max_rows` rows (1000 by default) are sent.
 
-A sink failure fails the stage attempt and follows the stage's retry policy; targets with no registered sink log the delivery instead of failing. Custom sinks can be plugged in from external modules via the Java ServiceLoader (`wvlet.lang.runner.ActivationSink`).
+Parameters are named with `=`, as in function calls. The spelling `path: 'out.csv'` works, too.
+
+A sink failure fails the stage attempt and follows the stage's retry policy. The name of each [connector](../connectors/index.md) in the profile is a target, too. A target with any other name is an error before the flow runs, so a typo never loses a delivery. Custom sinks can be plugged in from external modules via the Java ServiceLoader (`wvlet.lang.runner.ActivationSink`).
 
 ### Invoking activities with for each
+
+:::info Experimental
+Activity stages are experimental. Their syntax, settings, and output columns can still change; the release notes list each breaking change.
+:::
 
 `activity '<type>'` invokes non-SQL work, such as an agent session, from a stage. `for each <key> activity '<type>'` invokes it once per distinct key of the stage input:
 
@@ -503,6 +541,10 @@ flow investigate_customers = {
 - Cancelling a run stops admitting items and asks running ones to stop. An item stays `cancelling` until its worker confirms, then becomes `cancelled`; a late result still lands. The run waits up to 60s for confirmation, then ends with unconfirmed items still `cancelling`. Effects that already happened are not undone.
 
 ### Shell commands with sh
+
+:::info Experimental
+Shell command stages are experimental. Their syntax, settings, and output columns can still change; the release notes list each breaking change.
+:::
 
 `sh"..."` as the body of a stage is a shell command. `for each <key> sh"..."` is one command per distinct key of the stage input:
 
@@ -556,7 +598,7 @@ flow bench(commit: string) = {
 
 ### Continuing in another flow with -> {#continuing-in-another-flow-with--}
 
-`-> AnotherFlow` transfers control to another flow: when the jumping stage succeeds, the target flow starts as a new run after the current flow completes. Jump chains stop at a depth limit, so mutually referencing flows cannot loop forever:
+`-> AnotherFlow` transfers control to another flow: when the jumping stage succeeds, the target flow starts as a new run after the current flow completes. Jump chains stop at a depth limit, so mutually referencing flows cannot loop forever. A jump to a flow that isn't defined is a compile error:
 
 ```wvlet
 flow main_flow = {
@@ -566,6 +608,10 @@ flow main_flow = {
   }
   stage active_path = from check | activate('welcome')
   stage inactive_path = from check | -> RetentionFlow
+}
+
+flow RetentionFlow = {
+  stage inactive = from users | where not active
 }
 ```
 
@@ -660,7 +706,7 @@ stage <name> [if <trigger>] [with { <config> }] = <body> [save to <table> | appe
 
 ### Stage configuration {#stage-configuration-keys}
 
-Both flows and stages support `with { }` blocks for configuration, with one `key: value` item per line.
+Both flows and stages support `with { }` blocks for configuration, with one `key: value` item per line. An unknown property or a value of another type, such as `timeout: '5m'` instead of `timeout: 5m`, is a compile error.
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
@@ -684,15 +730,15 @@ flow daily_etl with {
   concurrency: 1
 } = {
   stage extract = from source | select *
-  stage transform = from extract apply clean()
+  stage transform = from extract | where name is not null
   stage load = from transform save to warehouse
 }
 ```
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `schedule` | Schedule | Cron or interval schedule |
-| `timezone` | String | Timezone for schedule evaluation |
+| `schedule` | Schedule | Cron schedule: `cron('0 2 * * *')` or `'0 2 * * *'` |
+| `timezone` | String | Time zone of the schedule, such as `'UTC'` or `'America/Los_Angeles'` |
 | `concurrency` | Int | Max concurrent flow executions |
 | `timeout` | Duration | Total flow timeout |
 | `on_failure` | Activation | Notification hook fired when a run fails |
@@ -715,10 +761,10 @@ Configuration values take typed duration literals. A duration literal is an inte
 ```wvlet
 flow duration_example = {
   stage work with {
-    timeout: 100ms
-    retry_delay: 30s
-    max_retry_delay: 5m
-    heartbeat: 2h
+    timeout: 2h
+    heartbeat: 5m
+    retry_delay: 100ms
+    max_retry_delay: 30s
   } = from source | select *
 }
 ```
@@ -776,10 +822,12 @@ Triggers evaluate based on terminal states:
 
 | Terminal State | `from A` (stage) | `depends on` (flow) | `if X.failed` | `if X.done` |
 |----------------|------------------|---------------------|---------------|-------------|
-| `success` | Runs | Runs | -- | Runs |
+| `success` | Runs | Runs, once per success | -- | Runs |
 | `failed` | Skipped | Skipped | Runs | Runs |
-| `skipped` | Skipped | Skipped | -- | Runs |
+| `skipped` | Skipped | The run before it decides | -- | Runs |
 | `cancelled` | Skipped | Skipped | -- | Runs |
+
+The `cancelled` row is for flows. Cancelling a run cancels all of its unfinished stages, so no stage runs after a cancelled one.
 
 ### Run stores
 
@@ -851,21 +899,21 @@ flow daily_etl with {
 
   -- Error handling
   stage alert if refresh_customers.failed or refresh_orders.failed =
-    from source | select 'ETL stage failed'
+    from source | select 'ETL stage failed' as message
 
   -- Cleanup runs regardless of outcome
   stage cleanup if refresh_customers.done and refresh_orders.done =
-    from source | select 'cleanup complete'
+    from source | select 'cleanup complete' as message
 }
 
 -- Downstream reporting depends on ETL success
 flow daily_reporting depends on daily_etl = {
-  stage report = from warehouse apply create_report()
+  stage report = from warehouse.orders | agg _.count as orders
 }
 
 -- Recovery flow handles ETL failure
 flow etl_recovery if daily_etl.failed = {
-  stage notify = from source | select 'ETL failed, manual intervention needed'
+  stage notify = from source | select 'ETL failed, manual intervention needed' as message
 }
 ```
 
@@ -877,15 +925,15 @@ flow resilient_pipeline = {
   stage primary with {
     retries: 3
     timeout: 5m
-  } = from primary_api apply fetch_data()
+  } = from primary_api
 
   -- Fallback: runs only if primary fails
-  stage fallback if primary.failed = from backup_api apply fetch_data()
+  stage fallback if primary.failed = from backup_api
 
   -- Transform: runs when primary succeeds
-  stage transform = from primary apply normalize()
+  stage transform = from primary | where name is not null
 
   -- Notify on completion
-  stage notify if primary.done = from primary | select 'pipeline complete'
+  stage notify if primary.done = from [['pipeline complete']] as t(message)
 }
 ```

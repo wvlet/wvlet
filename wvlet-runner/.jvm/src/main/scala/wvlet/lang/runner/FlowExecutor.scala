@@ -22,10 +22,12 @@ import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.FlowSymbolInfo
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.parser.ParserPhase
+import wvlet.lang.compiler.transform.FlowCheck
 import wvlet.lang.compiler.transform.FlowParams
 import wvlet.lang.compiler.transform.ShellStage
 import wvlet.lang.model.DataType
@@ -103,6 +105,9 @@ case class FlowExecutorConfig(
   * reads have now, and gives the context to run it in. None when there are none to read
   */
 type StageTyping = (FlowDef, String) => Option[(FlowDef, Context)]
+
+/** The check that a stage runs with the queries it is given, failing the stage by an error */
+type StageTest = ModelTestRun.TestQuery => Unit
 
 object StageTyping:
   val none: StageTyping = (_, _) => None
@@ -199,6 +204,9 @@ trait FlowStageRunner:
   *   stage's `timeout:` nor as a missed heartbeat
   * @param typeStage
   *   Types the remote files a stage reads, right before each attempt and sensor poll
+  * @param rerunsOnSameUpstream
+  *   Whether a flow that `depends on` another may run again without a new success of it, as each
+  *   window of a backfill does
   */
 class FlowExecutor(
     connector: Connector,
@@ -224,7 +232,10 @@ class FlowExecutor(
     isCancelRequested: () => Boolean = () => false,
     stageSlots: StageSlots = StageSlots.unlimited,
     typeStage: StageTyping = StageTyping.none,
-    commandRunner: Option[CommandRunner] = None
+    commandRunner: Option[CommandRunner] = None,
+    // The stages that check rows and write none, by name
+    stageTests: Map[String, StageTest] = Map.empty,
+    rerunsOnSameUpstream: Boolean = false
 ) extends LogSupport:
 
   // Activity items share the task queue's store, so queue dispatch and batch admission see the
@@ -316,38 +327,59 @@ class FlowExecutor(
     eventQueue.put(CancelRequested)
 
   /**
-    * Check whether the flow's cross-flow dependency (`depends on X` or `if X.failed/done`) is
-    * satisfied by the latest recorded run of the referenced flow
+    * Why the flow's cross-flow dependency (`depends on X` or `if X.failed/done`) doesn't let the
+    * run start, if so. `depends on X` needs a success of X that no earlier run of the flow could
+    * read
     */
-  private def dependencySatisfied(flow: FlowDef): Boolean =
-    flow.dependency match
-      case None =>
-        true
-      case Some(dep) =>
-        registry match
-          case None =>
-            workEnv.warn(
-              s"Flow ${flow
-                  .name
-                  .name} has a cross-flow dependency, but no run registry is available; skipping"
-            )
-            false
-          case Some(reg) =>
-            // A running record whose liveness lease expired belongs to a dead process and is
-            // observed as failed, so dependent flows are not blocked by a phantom run forever
-            val now                                         = System.currentTimeMillis()
-            def latestStateOf(name: String): Option[String] = reg
-              .latestRunOf(name, project)
-              .map(_.effectiveStateAt(now))
-            dep match
-              case DependsOnFlow(flowName, _) =>
-                latestStateOf(flowName.fullName).contains(FlowRunRecord.STATE_SUCCESS)
-              case FlowStatePredicate(flowName, "failed", _) =>
-                latestStateOf(flowName.fullName).contains(FlowRunRecord.STATE_FAILED)
-              case FlowStatePredicate(flowName, "done", _) =>
-                latestStateOf(flowName.fullName).exists(_ != FlowRunRecord.STATE_RUNNING)
-              case FlowStatePredicate(_, _, _) =>
-                false
+  private def unmetDependency(flow: FlowDef, runId: String): Option[String] = flow
+    .dependency
+    .flatMap { dep =>
+      registry match
+        case None =>
+          Some("no run registry is available to look up its cross-flow dependency")
+        case Some(reg) =>
+          // A running record whose liveness lease expired belongs to a dead process and is
+          // observed as failed, so dependent flows are not blocked by a phantom run forever
+          val now                                         = System.currentTimeMillis()
+          def latestStateOf(name: String): Option[String] = reg
+            .latestRunOf(name, project)
+            .map(_.effectiveStateAt(now))
+          dep match
+            case DependsOnFlow(flowName, _) =>
+              val upstream = flowName.fullName
+              reg.latestExecutedRunOf(upstream, project) match
+                case None =>
+                  Some(s"flow ${upstream} has not run")
+                case Some(up) if up.effectiveStateAt(now) != FlowRunRecord.STATE_SUCCESS =>
+                  Some(
+                    s"the last run of flow ${upstream} (${up.runId}) is ${up.effectiveStateAt(now)}"
+                  )
+                case Some(up) if !rerunsOnSameUpstream =>
+                  reg
+                    .latestExecutedRunOf(flow.name.name, project, except = Some(runId))
+                    .filter(
+                      _.firstReadAtMillis >= up.finishedAtMillis.getOrElse(up.startedAtMillis)
+                    )
+                    .map(last =>
+                      s"flow ${upstream} has not succeeded again since its last run (${last.runId})"
+                    )
+                case _ =>
+                  None
+            case FlowStatePredicate(flowName, predicate, _) =>
+              val state = latestStateOf(flowName.fullName)
+              val holds =
+                predicate match
+                  case "failed" =>
+                    state.contains(FlowRunRecord.STATE_FAILED)
+                  case "done" =>
+                    state.exists(_ != FlowRunRecord.STATE_RUNNING)
+                  case _ =>
+                    false
+              Option.when(!holds)(
+                s"the last run of flow ${flowName.fullName} is ${state.getOrElse("missing")}"
+              )
+          end match
+    }
 
   /**
     * Execute the given flow. When `resumeFrom` holds the record of a previous failed or cancelled
@@ -466,8 +498,13 @@ class FlowExecutor(
 
     // Evaluate cross-flow dependencies against the run registry before scheduling any stage.
     // A resumed run already passed this gate when it originally started
-    if resumeFrom.isEmpty && !dependencySatisfied(flow) then
-      workEnv.info(s"Flow ${flow.name.name} dependency is not satisfied; skipping all stages")
+    val unmet =
+      if resumeFrom.isEmpty then
+        unmetDependency(flow, runId)
+      else
+        None
+    if unmet.isDefined then
+      workEnv.info(s"Skipping all stages of flow ${flow.name.name}: ${unmet.get}")
       val skipped = FlowExecutionResult(
         flow.name.name,
         runId,
@@ -503,6 +540,20 @@ class FlowExecutor(
     // before any stage executes
     val jumpTargetFlows: Map[String, FlowDef] =
       flowStages.flatMap(_.jumpTargets).distinct.map(name => name -> resolveJumpTarget(name)).toMap
+
+    // Likewise for a misspelled activation target, whose delivery would never arrive
+    val activationTargets = activationSinks.map(_.name).toSet
+    (flow :: jumpTargetFlows.values.toList).foreach { f =>
+      val definingUnit =
+        f.symbol.symbolInfo match
+          case i: FlowSymbolInfo =>
+            i.compilationUnit
+          case _ =>
+            ctx.compilationUnit
+      FlowCheck.checkActivationTargets(f, activationTargets)(using
+        ctx.withCompilationUnit(definingUnit)
+      )
+    }
 
     // Run tables live on the engine of the stage that produced them, so a stage can only read
     // stage outputs materialized on its own engine. Fail eagerly with a clear message instead
@@ -625,7 +676,7 @@ class FlowExecutor(
           case _ =>
             false
         }
-      if stageRunner.isDefined || savesElsewhere then
+      if stageRunner.isDefined || savesElsewhere || stageTests.contains(ls.name) then
         None
       else
         try
@@ -771,9 +822,8 @@ class FlowExecutor(
               case (None, None) =>
                 materialize(typedStage)
             end match
-            // Deliver the materialized output to activation sinks. A missing sink logs the
-            // delivery instead of failing (local stub); a sink exception fails the attempt
-            // and follows the stage's retry policy
+            // Deliver the materialized output to activation sinks. A sink exception fails the
+            // attempt and follows the stage's retry policy
             ls.activateTargets
               .foreach { spec =>
                 beat(attemptKey)
@@ -1073,35 +1123,21 @@ class FlowExecutor(
         case TriggerOr(left, right, _) =>
           evalTrigger(left) || evalTrigger(right)
 
-    def triggerRefsOf(t: StageTrigger): List[String] =
-      t match
-        case StatePredicate(stageName, _, _) =>
-          List(stageName.fullName)
-        case TriggerAnd(left, right, _) =>
-          triggerRefsOf(left) ::: triggerRefsOf(right)
-        case TriggerOr(left, right, _) =>
-          triggerRefsOf(left) ::: triggerRefsOf(right)
-
     // Upstream stages referenced from this stage via from/merge/depends on. Names that do not
     // match a stage (e.g. real tables or models) impose no state dependency
-    def upstreamStagesOf(ls: FlowLowering.LoweredStage): List[String] =
-      val refs = List.newBuilder[String]
-      ls.stage.inputRefs.foreach(r => refs += r.fullName)
-      ls.stage.dependsOn.foreach(r => refs += r.fullName)
-      ls.body
-        .foreach {
-          _.traverse { case m: FlowMerge =>
-            m.sources.foreach(src => refs += src.fullName)
-          }
-        }
-      refs.result().distinct.filter(stageNames.contains)
+    def upstreamStagesOf(ls: FlowLowering.LoweredStage): List[String] = ls
+      .stage
+      .upstreamRefs
+      .map(_.fullName)
+      .distinct
+      .filter(stageNames.contains)
 
     // Stages whose terminal states this stage's scheduling decision depends on
     def schedulingRefsOf(ls: FlowLowering.LoweredStage): List[String] =
       ls.stage.trigger match
         case Some(t) =>
           // An explicit trigger overrides the implicit success dependency
-          triggerRefsOf(t).distinct.filter(stageNames.contains)
+          t.stageRefs.map(_.fullName).distinct.filter(stageNames.contains)
         case None =>
           upstreamStagesOf(ls)
 
@@ -1521,7 +1557,7 @@ class FlowExecutor(
 
     // Fire the flow-level notification hooks now that the terminal snapshot is persisted.
     // A notification failure is logged and never changes the run result
-    notifyRunResult(flow, result)
+    notifyRunResult(flow, result, currentRecord(finished = true))
 
     // Trigger the control-only jumps recorded by successful stages, each as a new run of the
     // target flow. Jump chains are bounded by maxJumpDepth to terminate cycles (A -> B -> A).
@@ -1567,26 +1603,39 @@ class FlowExecutor(
 
   /**
     * Fire the flow-level notification hooks (`on_failure:` / `on_success:` / `on_finish:`) of a
-    * terminal run. The run summary (flow, run_id, stage, state, attempts, error) is materialized as
-    * a short-lived table so that the regular activation sinks (file, webhook, ServiceLoader) can
-    * deliver it like a stage output; any failure here is logged and never changes the run result
+    * terminal run. The run summary, one row per stage with the values of the run repeated, is
+    * materialized as a short-lived table so that the regular activation sinks (file, webhook,
+    * ServiceLoader) can deliver it like a stage output; any failure here is logged and never
+    * changes the run result
     */
-  private def notifyRunResult(flow: FlowDef, result: FlowExecutionResult)(using Context): Unit =
+  private def notifyRunResult(flow: FlowDef, result: FlowExecutionResult, run: FlowRunRecord)(using
+      Context
+  ): Unit =
     val hooks = FlowNotifyConfig.fromFlow(flow).hooksFor(result.hasError)
     if hooks.nonEmpty then
       val summaryTable = s"${AccessCheck.FlowTablePrefix}notify_${result.runId.toLowerCase}"
       AccessCheck.allowOwnTable(summaryTable)
+      val zone                              = FlowScheduleConfig.fromFlow(flow).zoneId
+      def timeOf(millis: Option[Long]): Any = millis.map(FlowExecutor.timestampOf(_, zone)).orNull
+      val timestamp                         = DataType.TimestampType(
+        DataType.TimestampField.TIMESTAMP,
+        withTimeZone = false
+      )
       try
         val source = defaultEngine.activationSource
         defaultEngine.replaceTableWithRows(
           summaryTable,
           List(
-            "flow"     -> DataType.StringType,
-            "run_id"   -> DataType.StringType,
-            "stage"    -> DataType.StringType,
-            "state"    -> DataType.StringType,
-            "attempts" -> DataType.LongType,
-            "error"    -> DataType.StringType
+            "flow"            -> DataType.StringType,
+            "run_id"          -> DataType.StringType,
+            "stage"           -> DataType.StringType,
+            "state"           -> DataType.StringType,
+            "attempts"        -> DataType.LongType,
+            "error"           -> DataType.StringType,
+            "run_state"       -> DataType.StringType,
+            "run_time"        -> timestamp,
+            "run_started_at"  -> timestamp,
+            "run_finished_at" -> timestamp
           ),
           result
             .stageResults
@@ -1598,7 +1647,11 @@ class FlowExecutor(
                 s.name,
                 s.state.stateName,
                 s.attempts.toLong,
-                s.error.flatMap(e => Option(e.getMessage)).orNull
+                s.error.flatMap(e => Option(e.getMessage)).orNull,
+                run.state,
+                timeOf(run.runTimeMillis),
+                timeOf(Some(run.startedAtMillis)),
+                timeOf(run.finishedAtMillis)
               )
             }
             .toList
@@ -1941,17 +1994,45 @@ class FlowExecutor(
         throw StatusCode.NOT_IMPLEMENTED.newException(s"Stage ${ls.name} has no executable body")
       )
 
-    val stageEngine = engineFor(ls)
-    val engineName  = engineNameFor(ls)
-    val hooks       = StatementHooks(registerStatement, deregisterStatement)
+    val hooks = StatementHooks(registerStatement, deregisterStatement)
+    stageTests.get(ls.name) match
+      case Some(test) =>
+        test { (query, rowLimit, testContext) =>
+          given Context = testContext
+          withForeignTables(ls, query, tableFor)(_.query(_, rowLimit))
+        }
+      case None =>
+        val executable = FlowExecutor.rewriteStageRefs(
+          body,
+          ls.name,
+          stageNames,
+          tableFor,
+          routeFilters
+        )
+        withForeignTables(ls, executable, tableFor) {
+          case (stageEngine, save: Save) =>
+            // A stage whose body persists its result (`save to t`, `save as view v`, as in the
+            // stages `wvlet build` plans for materialized models) writes to its own target instead
+            // of a run-scoped stage table
+            debug(s"Saving stage ${ls.name}")
+            stageEngine.save(save, hooks)
+          case (stageEngine, staged) =>
+            // A regular (non-temp) table: parallel stages materialize on separate sessions, and
+            // temp tables are session-scoped. The registered handle lets the scheduler stop the
+            // statement on a timeout or cancellation while it is executing
+            stageEngine.createTableAs(tableFor(ls.name), staged, hooks)
+        }
+    end match
 
-    val executable = FlowExecutor.rewriteStageRefs(
-      body,
-      ls.name,
-      stageNames,
-      tableFor,
-      routeFilters
-    )
+  end materializeStage
+
+  /** Run `body` of a stage on its engine, with the tables it reads from other connectors */
+  private def withForeignTables[A](
+      ls: FlowLowering.LoweredStage,
+      body: Relation,
+      tableFor: String => String
+  )(run: (FlowStageEngine, Relation) => A)(using Context): A =
+    val stageEngine = engineFor(ls)
 
     // Materialize tables living on other connectors into run-scoped staging tables on this
     // stage's engine, and point the body at them
@@ -1959,32 +2040,21 @@ class FlowExecutor(
     val stagingTables = mutable.ListBuffer.empty[String]
     try
       val staged = stageForeignTables(
-        executable,
-        engineName,
+        body,
+        engineNameFor(ls),
         stageEngine,
         tableFor,
         ls.name,
         stagingTables,
         remoteStats
       )
-      staged match
-        case save: Save =>
-          // A stage whose body persists its result (`save to t`, `save as view v`, as in the
-          // stages `wvlet build` plans for materialized models) writes to its own target instead
-          // of a run-scoped stage table
-          debug(s"Saving stage ${ls.name}")
-          stageEngine.save(save, hooks)
-        case _ =>
-          // A regular (non-temp) table: parallel stages materialize on separate sessions, and
-          // temp tables are session-scoped. The registered handle lets the scheduler stop the
-          // statement on a timeout or cancellation while it is executing
-          stageEngine.createTableAs(tableFor(ls.name), staged, hooks)
+      run(stageEngine, staged)
     finally
       remoteStats.close()
       dropStagingTables(stageEngine, stagingTables.toList)
     end try
 
-  end materializeStage
+  end withForeignTables
 
   private def dropStagingTables(stageEngine: FlowStageEngine, stagingTables: List[String]): Unit =
     // Staging tables only feed the stage statement; drop them immediately (a retried attempt
@@ -2264,6 +2334,15 @@ object FlowExecutor:
     Filter(BracedRelation(input, Span.NoSpan), sensor.condition, Span.NoSpan)
 
   private val runTimeFormat = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+
+  /** The local time of an instant in the time zone of the flow, as `run_time` is */
+  private def timestampOf(millis: Long, zone: java.time.ZoneId): String = java
+    .time
+    .Instant
+    .ofEpochMilli(millis)
+    .atZone(zone)
+    .format(runTimeFormat)
+
   private val runDateFormat = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd")
 
   /**

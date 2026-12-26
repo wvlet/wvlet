@@ -918,32 +918,6 @@ object Lowering:
 
     /** `n` over a scan, or a filter of one, of an L-Store table with a vector index */
     private def nearestByIndex(n: Nearest): Option[Operator] =
-      // The scan, its filter, and which of its column ids an id of `p` is
-      def trace(p: RuntimePlan): Option[(Scan, Option[BExpr], Int => Option[Int])] =
-        p match
-          case s: Scan =>
-            Some((s, None, Some(_)))
-          case Filter(s: Scan, cond, _) =>
-            Some((s, Some(cond), Some(_)))
-          case Project(child, exprs, columns) =>
-            trace(child).map { (s, cond, idOf) =>
-              (
-                s,
-                cond,
-                id =>
-                  columns.indexWhere(_.id.value == id) match
-                    case -1 =>
-                      None
-                    case i =>
-                      exprs(i).expr match
-                        case c: ColRef =>
-                          idOf(c.index)
-                        case _ =>
-                          None
-              )
-            }
-          case _ =>
-            None
       // `p` over other files of the same table
       def over(p: RuntimePlan, source: TableSource): RuntimePlan =
         p match
@@ -959,7 +933,7 @@ object Lowering:
         None
       else
         for
-          (s, cond, idOf) <- trace(n.child)
+          (s, cond, idOf) <- IndexedNearest.trace(n.child)
           if s.source.isInstanceOf[WarehouseTable]
           pos = positions(s)
           ids = n.child.output.map(_.id.value)

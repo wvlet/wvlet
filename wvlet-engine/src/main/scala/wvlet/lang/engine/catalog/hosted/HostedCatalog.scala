@@ -16,6 +16,8 @@ package wvlet.lang.engine.catalog.hosted
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.distributed.SinkTarget
 import wvlet.lang.engine.vector.Schema
@@ -52,8 +54,18 @@ trait HostedTableWriter:
   /** A table with no rows; with `replace`, in place of an existing one */
   def create(schema: String, table: String, columns: Schema, replace: Boolean): Unit
 
-  /** Replaces the columns and rows of a table, or creates it with them */
-  def replace(schema: String, table: String, columns: Schema, batches: Seq[Batch]): Unit
+  /**
+    * Replaces the columns and rows of a table, or creates it with them. `reads` are the table
+    * versions that the rows were made from: it fails with `COMMIT_CONFLICT` if they include one of
+    * this table, and the table changed since
+    */
+  def replace(
+      schema: String,
+      table: String,
+      columns: Schema,
+      batches: Seq[Batch],
+      reads: Seq[TableRead] = Nil
+  ): Unit
 
   /** Creates a table with rows; false, writing nothing, when there is one by the time it commits */
   def createWith(schema: String, table: String, columns: Schema, batches: Seq[Batch]): Boolean
@@ -69,14 +81,16 @@ trait HostedTableWriter:
 
   /**
     * The target of the write `writeId`, for a table that [[whyNotInTasks]] allows. It replaces the
-    * table, adds to it with `append`, or with `ifNotExists` only creates it
+    * table, adds to it with `append`, or with `ifNotExists` only creates it. `reads` gives, once
+    * the query ran, the table versions it read, as in [[replace]]
     */
   def fileTarget(
       schema: String,
       table: String,
       writeId: String,
       append: Boolean,
-      ifNotExists: Boolean
+      ifNotExists: Boolean,
+      reads: () => Seq[TableRead] = () => Nil
   ): HostedTarget
 
   /** Removes a table from the catalog; false when there is none. Its files are the catalog's */
@@ -88,6 +102,36 @@ end HostedTableWriter
 trait HostedTarget extends SinkTarget:
   /** Whether the write failed because it only creates the table, which another writer did first */
   def lostToCreator: Boolean
+
+/** A table of a hosted catalog as a query reads it, at one metadata file */
+class HostedTable(
+    name: String,
+    path: String,
+    s3: S3Settings,
+    val read: HostedRead,
+    cacheFooters: Boolean = false,
+    fileScans: Boolean = true,
+    perQuery: Boolean = false
+) extends ParquetSource(
+      name,
+      path,
+      cacheFooters,
+      s3 = s3,
+      perQuery = perQuery,
+      remoteFileScans = fileScans
+    ):
+  override def forQuery(cacheFooters: Boolean, fileScans: Boolean): HostedTable = HostedTable(
+    name,
+    path,
+    s3,
+    read,
+    cacheFooters,
+    fileScans,
+    perQuery = true
+  )
+
+/** The metadata file of table `<catalog>.<schema>.<table>` that a query read */
+case class HostedRead(table: String, metadata: String) extends TableRead
 
 object HostedCatalog:
   /** The schema of `<name>.<table>`: the connector's `schema` */

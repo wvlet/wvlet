@@ -19,6 +19,7 @@ import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import scala.util.Random
+import scala.util.control.NonFatal
 
 /**
   * Power losses during flushes, compactions, log truncations, and the conversion of an older store,
@@ -178,12 +179,13 @@ class RunCrashTest extends UniTest:
       val t = s.begin()
       try t.scanPrefix(Bytes.empty).map((k, _) => k.utf8).toList
       finally t.close()
-    fs.failing = true
     val store = open()
     for i <- 1 to 60 do
       val t = store.begin()
       t.put(key(i), Bytes("x" * 200))
       t.commit()
+      // The first commit saves the manifest, which has to say that the store has marks
+      fs.failing = true
     // Moving a pin truncates the log, after the failed flushes on the same thread
     store.pin("mirror", 60)
     store.close()
@@ -197,6 +199,29 @@ class RunCrashTest extends UniTest:
     rows(last) shouldBe (1 to 60).map(key(_).utf8)
     last.close()
     fs.openHandles shouldBe 0
+  }
+
+  test("should not log a mark that the manifest doesn't tell older builds about") {
+    val fs     = ManifestFailures()
+    def open() = OltpStore(
+      OltpConfig(),
+      SegmentCommitLog(logs, segmentBytes = 512, fs = fs, preallocateBytes = 64),
+      LsmStore.open(dir, BlockCache(4096), fs = fs)
+    )
+    fs.failing = true
+    val store = open()
+    val t     = store.begin()
+    t.put(Bytes("a"), Bytes("1"))
+    intercept[Exception](t.commit())
+    try
+      store.close()
+    catch
+      case NonFatal(_) =>
+        ()
+    fs.failing = false
+    val last = open()
+    last.currentVersion shouldBe 0L
+    last.close()
   }
 
   test("should convert an older store through crashes") {

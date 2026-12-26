@@ -777,10 +777,15 @@ class IncrementalBuildTest extends UniTest with IncrementalBuildSupport:
       |}
       |""".stripMargin
 
-  private def tryBuild(dir: String, select: List[String]): FlowExecutionResult =
+  private def tryBuild(
+      dir: String,
+      select: List[String],
+      runsTests: Boolean = true
+  ): FlowExecutionResult =
     val workEnv = WorkEnv(dir)
     val builder = ModelBuilder(WvletBuildOption(workFolder = dir).resolveProfile, workEnv)
-    try builder.build(ModelBuildPlan.plan(dir, workEnv, select, DBType.Wvlet), fullRefresh = false)
+    val plan    = ModelBuildPlan.plan(dir, workEnv, select, DBType.Wvlet, runsTests = runsTests)
+    try builder.build(plan, fullRefresh = false)
     finally builder.close()
 
   test("apply the change of a model with an extends key by key") {
@@ -1009,8 +1014,9 @@ class IncrementalBuildTest extends UniTest with IncrementalBuildSupport:
       failed.stageResults.flatMap(_.error).map(_.getMessage).mkString
     errorOf("key_repeated") shouldContain "key_repeated has more than one row of key (1) in id"
     errorOf("key_keyword") shouldContain "key_keyword has more than one row of key (m) in model"
-    // An aggregation is applied by its group keys, not by the declared key
-    tryBuild(dir, List("key_grouped")).hasError shouldBe false
+    // An aggregation is applied by its group keys, not by the declared key, which a data test checks
+    tryBuild(dir, List("key_grouped"), runsTests = false).hasError shouldBe false
+    errorOf("key_grouped") shouldContain "first row: id = 1, rows_with_this_value = 2"
   }
 
 end IncrementalBuildTest

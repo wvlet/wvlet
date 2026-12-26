@@ -6,6 +6,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.QueryTimeout
+import wvlet.lang.compiler.ProjectVariables
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.uni.cli.launcher.argument
@@ -131,7 +132,12 @@ case class WvletCliCompileOption(
       prefix = "--strict",
       description = "Fail compilation on typing errors and missing columns"
     )
-    strict: Boolean = false
+    strict: Boolean = false,
+    @option(
+      prefix = "--var",
+      description = "Set a variable of wvlet.json for this command: name=value. Can be repeated"
+    )
+    variables: List[String] = Nil
 ):
   def withWorkFolder(folder: String): WvletCliCompileOption   = copy(workFolder = folder)
   def withFile(file: String): WvletCliCompileOption           = copy(file = Some(file))
@@ -147,6 +153,10 @@ case class WvletCliCompileOption(
   def withSchema(schema: String): WvletCliCompileOption       = copy(schema = Some(schema))
   def noSchema(): WvletCliCompileOption                       = copy(schema = None)
   def withStrict(strict: Boolean): WvletCliCompileOption      = copy(strict = strict)
+  def withVariables(variables: List[String]): WvletCliCompileOption = copy(variables = variables)
+
+  /** `--var` by variable name */
+  def variableValues: Map[String, String] = ProjectVariables.parseOverrides(variables)
 
   /**
     * The profile to compile and run with:
@@ -351,6 +361,8 @@ case class WvletBuildOption(
       description = "Rebuild incremental models fully, even when their sources are unchanged"
     )
     fullRefresh: Boolean = false,
+    @option(prefix = "--skip-tests", description = "Build without running the models' data tests")
+    skipTests: Boolean = false,
     @option(prefix = "-p,--profile", description = "Profile to use")
     profile: Option[String] = None,
     @option(
@@ -367,23 +379,33 @@ case class WvletBuildOption(
       description =
         "JVM CLI only: run store type: file (default), sqlite, postgres (connection via WVLET_FLOW_STORE_PG_* env), or lstore (location via WVLET_FLOW_STORE_URL env)"
     )
-    runStore: Option[String] = None
+    runStore: Option[String] = None,
+    @option(
+      prefix = "--var",
+      description = "Set a variable of wvlet.json for this command: name=value. Can be repeated"
+    )
+    variables: List[String] = Nil
 ):
-  def withWorkFolder(folder: String): WvletBuildOption        = copy(workFolder = folder)
-  def withSelect(select: String): WvletBuildOption            = copy(select = Some(select))
-  def noSelect(): WvletBuildOption                            = copy(select = None)
-  def withDryRun(dryRun: Boolean): WvletBuildOption           = copy(dryRun = dryRun)
-  def withFullRefresh(fullRefresh: Boolean): WvletBuildOption = copy(fullRefresh = fullRefresh)
-  def withProfile(profile: String): WvletBuildOption          = copy(profile = Some(profile))
-  def noProfile(): WvletBuildOption                           = copy(profile = None)
-  def withTargetDBType(dbType: String): WvletBuildOption      = copy(targetDBType = Some(dbType))
-  def noTargetDBType(): WvletBuildOption                      = copy(targetDBType = None)
-  def withCatalog(catalog: String): WvletBuildOption          = copy(catalog = Some(catalog))
-  def noCatalog(): WvletBuildOption                           = copy(catalog = None)
-  def withSchema(schema: String): WvletBuildOption            = copy(schema = Some(schema))
-  def noSchema(): WvletBuildOption                            = copy(schema = None)
-  def withRunStore(storeType: String): WvletBuildOption       = copy(runStore = Some(storeType))
-  def noRunStore(): WvletBuildOption                          = copy(runStore = None)
+  def withWorkFolder(folder: String): WvletBuildOption         = copy(workFolder = folder)
+  def withSelect(select: String): WvletBuildOption             = copy(select = Some(select))
+  def noSelect(): WvletBuildOption                             = copy(select = None)
+  def withDryRun(dryRun: Boolean): WvletBuildOption            = copy(dryRun = dryRun)
+  def withFullRefresh(fullRefresh: Boolean): WvletBuildOption  = copy(fullRefresh = fullRefresh)
+  def withSkipTests(skip: Boolean): WvletBuildOption           = copy(skipTests = skip)
+  def withProfile(profile: String): WvletBuildOption           = copy(profile = Some(profile))
+  def noProfile(): WvletBuildOption                            = copy(profile = None)
+  def withTargetDBType(dbType: String): WvletBuildOption       = copy(targetDBType = Some(dbType))
+  def noTargetDBType(): WvletBuildOption                       = copy(targetDBType = None)
+  def withCatalog(catalog: String): WvletBuildOption           = copy(catalog = Some(catalog))
+  def noCatalog(): WvletBuildOption                            = copy(catalog = None)
+  def withSchema(schema: String): WvletBuildOption             = copy(schema = Some(schema))
+  def noSchema(): WvletBuildOption                             = copy(schema = None)
+  def withRunStore(storeType: String): WvletBuildOption        = copy(runStore = Some(storeType))
+  def noRunStore(): WvletBuildOption                           = copy(runStore = None)
+  def withVariables(variables: List[String]): WvletBuildOption = copy(variables = variables)
+
+  /** `--var` by variable name */
+  def variableValues: Map[String, String] = ProjectVariables.parseOverrides(variables)
 
   /** The project of `-w`: with the default `.`, the nearest `wvlet.json` folder upward */
   lazy val project: WvletProject = WvletProject.discover(workFolder)

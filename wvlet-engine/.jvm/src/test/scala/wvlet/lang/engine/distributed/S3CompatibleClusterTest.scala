@@ -200,9 +200,9 @@ class S3CompatibleClusterTest extends UniTest with wvlet.uni.log.LogSupport:
               Option.when(append)(lake.columns("sales", "t").get),
               Nil,
               engine
-            )(lake.writer.fileTarget("sales", "t", _, append, ifNotExists = false))(using
-              result.context
-            )
+            )((id, reads) =>
+              lake.writer.fileTarget("sales", "t", id, append, ifNotExists = false, reads)
+            )(using result.context)
           write(s"from '${source}' where id < 2500 select id", append = false)
           write(s"from '${source}' where id >= 2500 select id", append = true)
           cluster.stats.resultRows.get() shouldBe 0L

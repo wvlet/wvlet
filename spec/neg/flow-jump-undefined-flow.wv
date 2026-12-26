@@ -1,0 +1,5 @@
+-- error: FLOW_NOT_FOUND Flow 'no_such_flow', to which stage 'next' of flow 'UndefinedJumpFlow' jumps
+flow UndefinedJumpFlow = {
+  stage src = from [[1]] as t(id)
+  stage next = from src | -> no_such_flow
+}

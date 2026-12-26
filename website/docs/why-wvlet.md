@@ -4,6 +4,13 @@ sidebar_label: Why Wvlet?
 description: "Why Wvlet redesigns SQL: queries that read in the order the data flows, tools for reusing and building many queries, and one language across engines, each compared with SQL."
 ---
 
+import MovedAnchors from '@site/src/components/MovedAnchors';
+
+<MovedAnchors
+  to="/docs/why-wvlet"
+  anchors={{'orchestrate-flows-experimental': '/docs/why-wvlet#orchestrate-flows'}}
+/>
+
 # Why Wvlet?
 
 SQL is 50 years old, and three of its problems show up in everyday analytics work: its syntax doesn't follow the data, it has no tools for managing many queries, and each engine speaks its own dialect. This page takes them in turn and shows what Wvlet does instead. Click **Run** to run an example in your browser.
@@ -168,7 +175,7 @@ flow build (run: ...):
 
 Scans, filters, projections, `concat`, inner joins, aggregations, and `distinct` are refreshed incrementally; other queries are rebuilt, and the build says why. See [Incremental models](./syntax/model-pipelines#incremental-models).
 
-### Orchestrate flows (experimental)
+### Orchestrate flows
 
 Organize queries into data pipelines with `flow` and `stage` constructs, including retries, timeouts, scheduling, sensors, and failure notifications:
 
@@ -183,7 +190,7 @@ flow daily_report with {
 }
 ```
 
-Flow orchestration is experimental. See [Flows](./syntax/flow) for details, and share syntax feedback on [this tracking issue](https://github.com/wvlet/wvlet/issues/2021).
+See [Flows](./syntax/flow).
 
 ## One size doesn't fit all
 

@@ -98,6 +98,14 @@ object AccessCheck extends Phase("access-check"):
 
   end run
 
+  /**
+    * Check a statement that was typed again as it runs. Its tables have names that the check of the
+    * script didn't see, as their database was unknown then. A no-op without a policy
+    */
+  def checkAtRun(statement: LogicalPlan)(using ctx: Context): Unit =
+    if ctx.global.isAccessControlled then
+      Checker().checkStatements(statement)
+
   // Whether the plan, in any expression, has a `sql"..."` interpolation (not a stdlib call, since
   // this runs on the plan as parsed)
   private def hasRawSQL(p: LogicalPlan): Boolean =
@@ -200,7 +208,7 @@ object AccessCheck extends Phase("access-check"):
     PinnedCopyPrefix
   )
 
-  private def isStatementTable(name: String): Boolean =
+  private[analyzer] def isStatementTable(name: String): Boolean =
     val n = name.toLowerCase
     statementTablePrefixes.exists(n.startsWith)
 
@@ -692,6 +700,10 @@ object AccessCheck extends Phase("access-check"):
       s match
         case s: SaveTo =>
           saveTarget(s.target, Privilege.write, s.span)
+        case s: SaveSnapshot =>
+          // Reads the current versions to compare with
+          saveTarget(s.target, Privilege.write, s.span)
+          saveTarget(s.target, Privilege.read, s.span)
         case a: AppendTo if a.keyColumns.nonEmpty =>
           saveTarget(a.target, Privilege.write, a.span)
           // when clauses read the table row
@@ -1017,7 +1029,7 @@ object AccessCheck extends Phase("access-check"):
     names.filter(c => g.accessControl.isVisible(g.principal, SecurableObject.catalog(c))).sorted
 
   // A relation of the given string rows with the columns `show` returns, filtered by its pattern
-  private def listing(s: Show, rows: Seq[List[String]]): Relation =
+  private[analyzer] def listing(s: Show, rows: Seq[List[String]]): Relation =
     val schema = s.relationType
     val kept   =
       s.likePattern match

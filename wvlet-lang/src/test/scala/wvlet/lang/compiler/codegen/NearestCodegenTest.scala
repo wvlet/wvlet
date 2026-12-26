@@ -70,6 +70,9 @@ class NearestCodegenTest extends UniTest:
       val printed = print(s"${docs}\napply nearest(embedding, [0.1, 0.2], 3${metric})")
       printed shouldContain s"nearest(embedding, [0.1, 0.2], 3${metric})"
       print(printed) shouldBe printed
+    val printed = print(s"${docs}\napply nearest(embedding, (${docs} select embedding), 3)")
+    printed shouldContain "select embedding"
+    print(printed) shouldBe printed
     print(s"${docs}\napply nearest(embedding, [0.1, 0.2], 3, metric = 'cosine')") shouldBe
       print(s"${docs}\napply nearest(embedding, [0.1, 0.2], 3)")
   }
@@ -92,6 +95,8 @@ class NearestCodegenTest extends UniTest:
       "exact must be true or false"
     failure("nearest(id, [0.1, 0.2], 1)") shouldContain "must be an array of numbers"
     failure("nearest(embedding, 'a', 1)") shouldContain
+      "The query vector of nearest must be an array"
+    failure(s"nearest(embedding, (${docs} select id), 1)") shouldContain
       "The query vector of nearest must be an array"
     val e = intercept[WvletLangException] {
       compile("from [[1, [0.5]]] as d(distance, v)\napply nearest(v, [0.1], 1)", DBType.Wvlet)

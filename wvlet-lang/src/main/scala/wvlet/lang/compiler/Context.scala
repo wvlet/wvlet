@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler
 
+import wvlet.uni.io.IO
 import wvlet.lang.access.AccessAudit
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.AccessFilteredCatalog
@@ -54,6 +55,28 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   private var contextUnit: Option[CompilationUnit] = None
   private var symbolCount                          = 0
   private var rootContext: Context                 = null
+
+  // The variables with the text of the manifest they are of
+  private var loadedVariables: Option[(String, ProjectVariables)] = None
+
+  /** The variables of the project, read again when its `wvlet.json` changed */
+  def projectVariables: ProjectVariables =
+    val manifest = compilerOptions
+      .projectFolder
+      .orElse(compilerOptions.sourceFolders.headOption)
+      .flatMap(WvletProject.rootOf)
+      .map(WvletProject.manifestPathOf)
+    val text = manifest.map(IO.readString(_)).getOrElse("")
+    loadedVariables match
+      case Some((t, variables)) if t == text =>
+        variables
+      case _ =>
+        val variables = manifest
+          .map(WvletProject.parseManifest(text, _).variables)
+          .getOrElse(ProjectVariables.empty)
+          .withOverrides(compilerOptions.variableValues)
+        loadedVariables = Some((text, variables))
+        variables
 
   // Loaded data files, etc.
   private val files = new ConcurrentHashMap[NameExpr, VirtualFile]().asScala

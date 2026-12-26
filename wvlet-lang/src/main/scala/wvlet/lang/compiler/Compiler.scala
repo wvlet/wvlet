@@ -30,6 +30,7 @@ import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.typer.Typer
 import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.compiler.planner.ExecutionPlanner
+import wvlet.lang.compiler.transform.ResolveVariables
 import wvlet.lang.compiler.transform.HiveRewriteFunctions
 import wvlet.lang.compiler.transform.HiveRewriteUnnest
 import wvlet.lang.compiler.transform.PreprocessLocalExpr
@@ -39,6 +40,7 @@ import wvlet.lang.compiler.transform.TrinoRewritePivot
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.ModelDef
+import wvlet.lang.model.plan.Relation
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
@@ -62,7 +64,8 @@ object Compiler extends LogSupport:
     * Phases for text-based analysis of the source code
     */
   def analysisPhases: List[Phase] = List(
-    ParserPhase, // Parse *.wv files and create untyped plans
+    ParserPhase,        // Parse *.wv files and create untyped plans
+    ResolveVariables(), // Replace var.<name> with the values of the project's variables
     PreprocessLocalExpr, // Preprocess local expressions (e.g., backquote strings and native expressions)
     SymbolLabeler, // Assign unique Symbol to each LogicalPlan and Expression nodes, a and assign a lazy DataType
     RemoveUnusedQueries(), // Exclude unused compilation units (e.g., out of scope queries) from the following phases
@@ -115,7 +118,13 @@ case class CompilerOptions(
     // Whether compiling may read the footers of the remote files that the context unit reaches
     typeRemoteFiles: Boolean = false,
     // Files in the source folders that define a connector's tables, which aren't queries
-    schemaFiles: Seq[String] = Nil
+    schemaFiles: Seq[String] = Nil,
+    // Whether to compile the units that have only queries when a query has a `test`
+    compileTestQueries: Boolean = false,
+    // The folder whose wvlet.json declares the variables. The first source folder by default
+    projectFolder: Option[String] = None,
+    // The values that replace the defaults of the project's variables, as text
+    variableValues: Map[String, String] = Map.empty
 ):
   def withDBType(dbType: DBType): CompilerOptions = copy(dbType = dbType)
 
@@ -131,6 +140,20 @@ case class CompilerOptions(
 
   /** Don't compile these files, from `Profile.schemaFiles` */
   def withSchemaFiles(schemaFiles: Seq[String]): CompilerOptions = copy(schemaFiles = schemaFiles)
+
+  /** Read the variables of the project in `folder`, for a host without source folders */
+  def withProjectFolder(folder: String): CompilerOptions = copy(projectFolder = Some(folder))
+  def noProjectFolder(): CompilerOptions                 = copy(projectFolder = None)
+
+  /** Replace the defaults of the project's variables, from [[ProjectVariables.parseOverrides]] */
+  def withVariableValues(values: Map[String, String]): CompilerOptions = copy(variableValues =
+    values
+  )
+
+  /** Set to true in a host that runs the data tests of a project, not only its definitions */
+  def withCompileTestQueries(compileTestQueries: Boolean): CompilerOptions = copy(
+    compileTestQueries = compileTestQueries
+  )
 
   def withFailOnTypeErrors(failOnTypeErrors: Boolean): CompilerOptions = copy(failOnTypeErrors =
     failOnTypeErrors
@@ -229,6 +252,9 @@ class Compiler(
   def addHostedCatalog(name: String, catalog: Catalog, defaultSchema: String): Unit = globalContext
     .addHostedCatalog(name, catalog, defaultSchema)
 
+  /** The context of a unit that this compiler holds */
+  private[lang] def contextOf(unit: CompilationUnit): Context = globalContext.getContextOf(unit)
+
   def getDefaultCatalog: Catalog = globalContext.defaultCatalog
   def getDefaultSchema: String   = globalContext.defaultSchema
 
@@ -303,7 +329,9 @@ class Compiler(
 
     // reload if necessary
     var refinedUnits = units.map { unit =>
-      if unit.needsRecompile || unit.isTypedWithRemoteFiles then
+      if unit.needsRecompile || unit.isTypedWithRemoteFiles ||
+        unit.compiledVariables.exists(_ != globalContext.projectVariables)
+      then
         trace(s"Reloading ${unit.sourceFile.fileName} for recompilation")
         unit.reload()
       else
@@ -325,7 +353,7 @@ class Compiler(
       refinedUnits = phase.runOn(refinedUnits, rootContext)
 
     // Include failed compilation units to the report
-    val reportingUnits = refinedUnits.filter(!_.isFailed) ++ units.find(_.isFailed)
+    val reportingUnits = refinedUnits.filter(!_.isFailed) ++ units.filter(_.isFailed)
     val result         = CompileResult(reportingUnits, this, rootContext, contextUnit)
     result.reportErrorsInContextUnit
     result
@@ -390,7 +418,7 @@ case class CompileResult(
     */
   def withRemoteTypes(
       unit: CompilationUnit,
-      definition: ModelDef | FlowDef,
+      definition: ModelDef | FlowDef | Relation,
       stage: Option[String] = None
   ): Option[(CompileResult, CompilationUnit)] =
     // Also the units without definitions, which `from 'query.wv'` reads
@@ -400,7 +428,17 @@ case class CompileResult(
     else
       // A compiler and units of its own: other parts of the units may be running
       val fresh = Compiler(
-        compiler.compilerOptions.copy(sourceFolders = Nil).withTypeRemoteFiles(true)
+        compiler
+          .compilerOptions
+          .copy(
+            sourceFolders = Nil,
+            projectFolder = compiler
+              .compilerOptions
+              .projectFolder
+              .orElse(compiler.compilerOptions.sourceFolders.headOption)
+          )
+          .withTypeRemoteFiles(true)
+          .withCompileTestQueries(false)
       )
       fresh.setDefaultCatalog(compiler.getDefaultCatalog)
       fresh.setAccessControl(context.global.principal, context.global.accessControl)

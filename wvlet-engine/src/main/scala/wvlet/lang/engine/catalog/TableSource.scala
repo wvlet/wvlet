@@ -20,6 +20,8 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
+import wvlet.lang.engine.catalog.lstore.FooterIndex
+import wvlet.lang.engine.catalog.lstore.LogDataFiles
 import wvlet.lang.engine.exec.OperatorStats
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.RemoteCall
@@ -1487,7 +1489,7 @@ class ParquetSource(
     val checked = checkedVersion
     if isRemote then
       val v = remoteFile.version
-      v.strongETag.map(_ => (v.size, 0L))
+      Option.when(remoteFile.immutable || v.strongETag.isDefined)((v.size, 0L))
     else if local.isDefined then
       local
         .get
@@ -1764,11 +1766,19 @@ class ParquetSource(
   /** The single file, opened for a scan with `spec` */
   def openForScan(spec: ScanSpec): ParquetFile = openFile(spec.footerCache).file
 
-  /** Row group `g` of `f` (this single file), read with `spec` */
-  def readRowGroup(f: ParquetFile, g: Int, spec: ScanSpec): Batch =
+  /**
+    * Row group `g` of `f` (this single file), read with `spec`: all of its rows, or those at the
+    * `positions` in the file, in the file's order
+    */
+  def readRowGroup(
+      f: ParquetFile,
+      g: Int,
+      spec: ScanSpec,
+      positions: Option[IndexedSeq[Long]] = None
+  ): Batch =
     val (cols, types, options) = readOptions(spec)
     ParquetSource.toBatch(
-      rowGroup(f, g, options),
+      rowGroup(f, g, options.copy(rowPositions = positions)),
       cols,
       types,
       spec.dictionaryCodes,
@@ -2028,13 +2038,12 @@ object ParquetSource:
     var c = 0L
     var u = 0L
     var n = 0
-    meta
-      .columns
+    FooterIndex
+      .chunksOf(meta, read)
       .foreach { x =>
-        if read(x.path.head) then
-          c += x.totalCompressedSize
-          u += x.totalUncompressedSize
-          n += 1
+        c += x.totalCompressedSize
+        u += x.totalUncompressedSize
+        n += 1
       }
     ScanDecodeBudget.rowGroupBytes(c, u, meta.numRows, n)
 
@@ -2046,7 +2055,10 @@ object ParquetSource:
     */
   def decodeTasks(meta: RowGroupMeta, cols: Seq[String]): IndexedSeq[IndexedSeq[Int]] =
     // A nested column's leaves all count toward its top-level name
-    val sizes = meta.columns.groupMapReduce(_.path.head)(_.totalUncompressedSize)(_ + _)
+    val sizes =
+      FooterIndex
+        .chunksOf(meta, cols.toSet)
+        .groupMapReduce(_.path.head)(_.totalUncompressedSize)(_ + _)
     val bytes = cols.map(c => sizes.getOrElse(c, 0L))
     val tasks = IndexedSeq.newBuilder[IndexedSeq[Int]]
     var cur   = IndexedSeq.empty[Int]
@@ -2211,7 +2223,7 @@ object ParquetSource:
     if OperatorStats.isCounting then
       val meta  = f.rowGroups
       val bytes = groups.map { g =>
-        meta(g).columns.filter(c => cols(c.path.head)).map(_.totalCompressedSize).sum
+        FooterIndex.chunksOf(meta(g), cols).map(_.totalCompressedSize).sum
       }
       OperatorStats.recordRowGroups(groups.size, meta.size, bytes.sum)
 
@@ -2310,7 +2322,12 @@ object ParquetSource:
     val store                          = files.headOption.flatMap(ObjectDatabases.storeOf).map(_._1)
     def open(o: ParquetDatasetOptions) =
       store.fold(Parquet.dataset(files, o))(Parquet.dataset(_, files, o))
-    val ds    = open(ParquetDatasetOptions.default)
+    val options =
+      if store.isDefined && LogDataFiles.enabled then
+        ParquetDatasetOptions.default.withFooterReader(f => RemoteFiles.databaseFooter(f.path))
+      else
+        ParquetDatasetOptions.default
+    val ds    = open(options)
     val types = stringKeyTypes(ds)
     if types.isEmpty then
       ds
@@ -2974,12 +2991,29 @@ class EngineCatalog:
     * for running a query over one part of a table
     */
   def overlay(source: TableSource): EngineCatalog =
+    val c = copyOfTables()
+    c.register(source)
+    c
+
+  /**
+    * A copy of this catalog where a reference to exactly `name` reads `source`, whatever the scheme
+    * that names the other tables ([[withNameKey]])
+    */
+  def overlay(name: String, source: TableSource): EngineCatalog =
+    val c = copyOfTables()
+    c.overlaid += name.toLowerCase -> source
+    c
+
+  // Tables that a reference names exactly, before `nameKey` applies
+  private var overlaid = Map.empty[String, TableSource]
+
+  private def copyOfTables(): EngineCatalog =
     val c = EngineCatalog()
     tables.synchronized(c.tables ++= tables)
     c.nameKey = nameKey
     c.fallback = fallback
     c.viewColumns = viewColumns
-    c.register(source)
+    c.overlaid = overlaid
     c
 
   /**
@@ -2997,13 +3031,16 @@ class EngineCatalog:
     * The table a reference (`name`, qualified as `fullName`) points to. A registered table comes
     * first, then a built-in benchmark table (`tpch.sf1.lineitem`, see [[BenchmarkCatalogs]])
     */
-  def lookup(name: String, fullName: String): Option[TableSource] =
-    nameKey match
-      case Some(key) =>
-        find(key(fullName)).orElse(BenchmarkCatalogs.find(fullName))
-      case None =>
-        // A qualified reference names its table exactly; the bare name is the fallback
-        find(fullName).orElse(BenchmarkCatalogs.find(fullName)).orElse(find(name))
+  def lookup(name: String, fullName: String): Option[TableSource] = overlaid
+    .get(fullName.toLowerCase)
+    .orElse {
+      nameKey match
+        case Some(key) =>
+          find(key(fullName)).orElse(BenchmarkCatalogs.find(fullName))
+        case None =>
+          // A qualified reference names its table exactly; the bare name is the fallback
+          find(fullName).orElse(BenchmarkCatalogs.find(fullName)).orElse(find(name))
+    }
 
   /** Whether a view is registered */
   def hasViews: Boolean = tables.synchronized(

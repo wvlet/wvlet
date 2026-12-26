@@ -41,6 +41,7 @@ import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
 import scala.jdk.CollectionConverters.*
 
 /** Queries on the tables of an Iceberg REST catalog that a profile names */
@@ -270,6 +271,73 @@ class HostedCatalogQueryTest extends UniTest:
           r.rows("from lake.sales.u") shouldBe Nil
           cluster.foreach(_.stats.queries.get() > 0 shouldBe true)
           fake.s3.objects.keySet.asScala.exists(_.contains(".writing")) shouldBe false
+        finally
+          r.close()
+          cluster.foreach(_.close())
+        end try
+      }
+    }
+  }
+
+  // Appends a row to lake.sales.t as another client does, whatever credentials the test uses
+  private def appendElsewhere(row: String): Unit =
+    val vend = fake.vend
+    fake.vend = true
+    val r = Runner(wvletEngine, lake)()
+    try
+      r.rows(s"from [[${row}]] as t(id, name)\nappend to lake.sales.t")
+    finally
+      r.close()
+      fake.vend = vend
+
+  test("should not lose a row that another writer appends while a table is saved to itself") {
+    val s3  = S3Settings().withRegion("us-east-1").withEndpoint(fake.s3.url).withPathStyle(true)
+    val own = lake.copy(properties =
+      lake.properties ++
+        Map(
+          "storageCredentials" -> "aws",
+          "s3Region"           -> "us-east-1",
+          "s3Endpoint"         -> fake.s3.url,
+          "s3PathStyle"        -> true
+        )
+    )
+    // With the catalog's credentials, with the user's own, and with files that workers write
+    Seq((lake, false), (own, false), (own, true)).foreach { (connector, clustered) =>
+      fresh()
+      fake.vend = connector eq lake
+      RemoteS3TestConfig.withFakeWrites(s3) {
+        val cluster =
+          Option.when(clustered)(
+            LocalCluster(WvletEngine(), ClusterOptions().withWorkers(2).withSlots(1).withTasks(2))
+          )
+        val r = Runner(wvletEngine, connector)(cluster)
+        try
+          r.rows("from [[1, 'a'], [2, 'b']] as t(id, name)\nsave to lake.sales.t")
+          def ids = r.rows("from lake.sales.t select id order by id").flatten
+
+          // The commit itself loses the race: it keeps the row
+          fake.beforeCommit = () => appendElsewhere("3, 'c'")
+          r.rows("from lake.sales.t where id > 1\nsave to lake.sales.t")
+          ids shouldBe Seq(2, 3)
+
+          // The row comes while the query reads the table's files
+          for (columns, i) <- Seq("id, name", "id").zipWithIndex do
+            val once = AtomicBoolean(true)
+            RemoteFiles.clear()
+            fake.s3.requests.clear()
+            fake.s3.beforeGet =
+              _ =>
+                if fake.s3.requests.asScala.exists(_.path.contains("/wh/t/data/")) &&
+                  once.compareAndSet(true, false)
+                then
+                  appendElsewhere(s"${i + 4}, 'd'")
+            try
+              fails(StatusCode.COMMIT_CONFLICT)(
+                r.rows(s"from lake.sales.t where id > 2 select ${columns}\nsave to lake.sales.t")
+              ) shouldContain "lake.sales.t"
+            finally fake.s3.beforeGet = _ => ()
+            ids shouldBe (2 to i + 4)
+          end for
         finally
           r.close()
           cluster.foreach(_.close())

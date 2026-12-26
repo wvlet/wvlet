@@ -18,7 +18,9 @@ import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Context
 import wvlet.lang.model.expr.Expression
+import wvlet.lang.model.DataType
 import wvlet.lang.model.Type
+import wvlet.lang.model.plan.SetOperation
 
 object TyperError:
   /**
@@ -45,6 +47,9 @@ sealed trait TyperError:
   def severity: TyperError.Severity                      = TyperError.Severity.Error
   def statusCode: StatusCode                             = StatusCode.TYPE_ERROR
   def sourceLocation(using ctx: Context): SourceLocation = ctx.sourceLocationAt(span)
+
+  /** Whether no engine can run the query, so that it fails to compile also without --strict */
+  def isFatal: Boolean = false
 
 /**
   * Error for a column that the input of an operator doesn't have
@@ -95,6 +100,26 @@ object ColumnNotFound:
   private inline val maxShownColumns = 20
 
 /**
+  * Error for a set operation, such as `concat`, over queries of different numbers of columns
+  */
+case class ColumnCountMismatch(
+    operator: String,
+    left: Int,
+    right: Int,
+    location: SourceLocation,
+    span: Span
+) extends TyperError:
+  override def sourceLocation(using ctx: Context): SourceLocation =
+    if location == SourceLocation.NoSourceLocation then
+      super.sourceLocation
+    else
+      location
+
+  override def isFatal: Boolean = true
+
+  def message: String = SetOperation.columnCountMismatch(operator, left, right)
+
+/**
   * Error for an argument that can't be of the type its parameter is declared with
   *
   * @param target
@@ -103,8 +128,8 @@ object ColumnNotFound:
 case class ArgumentTypeMismatch(
     target: String,
     param: String,
-    expected: Type,
-    actual: Type,
+    expected: DataType,
+    actual: DataType,
     location: SourceLocation,
     span: Span,
     override val severity: TyperError.Severity
@@ -116,7 +141,8 @@ case class ArgumentTypeMismatch(
       location
 
   def message: String =
-    s"Type mismatch: parameter '${param}' of '${target}' is ${expected}, got ${actual}"
+    val (declared, found) = (DataType.declarationOf(expected), DataType.declarationOf(actual))
+    s"Type mismatch: parameter '${param}' of '${target}' is ${declared}, got ${found}"
 
 /**
   * Error for type mismatches

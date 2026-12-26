@@ -42,8 +42,9 @@ To skip `create database` and `use` in every script, set `lstore` to the folder 
   "profiles": [
     {
       "name": "local",
-      "type": "wvlet",
-      "properties": { "lstore": "data/mydb" }
+      "connectors": [
+        { "name": "wvlet", "type": "wvlet", "properties": { "lstore": "data/mydb" } }
+      ]
     }
   ]
 }
@@ -730,18 +731,22 @@ call drop_text_index('articles')                             -- the table has no
 
 ### Index a vector column {#vector-index}
 
-A vector index speeds up [`nearest`](../syntax/vector-search.md) over a large table, by making its result [approximate](../syntax/vector-search.md#search-a-large-table-through-an-index). It covers one column of arrays of numbers and one metric:
+A vector index speeds up [`nearest`](../syntax/vector-search.md) over a large table, by making its result [approximate](../syntax/vector-search.md#search-a-large-table-through-an-index). Each index covers one column of arrays of numbers and one metric, and a table can have several:
 
 ```wvlet
 call create_vector_index('docs', column: 'embedding')                        -- by cosine distance
-call create_vector_index('docs', column: 'embedding', metric: 'euclidean')   -- or 'inner_product'
-call build_vector_index('docs')                                              -- build it for the files that lack it
+call create_vector_index('docs', column: 'embedding', metric: 'euclidean')   -- add another, by 'euclidean' or 'inner_product'
+call build_vector_index('docs')                                              -- build them for the files that lack them
+call drop_vector_index('docs', column: 'embedding', metric: 'euclidean')     -- drop this one
 call drop_vector_index('docs')                                               -- the table has no vector index any more
 ```
 
-- It is built, kept, checked, and deleted as a [text index](#text-index) is: writes and `rewrite_files` build it for their new files, `build_vector_index` for files left out, and with `rebuild: true` for all. A table can have one of each.
+- It is built, kept, checked, and deleted as a [text index](#text-index) is: writes and `rewrite_files` build it for their new files, `build_vector_index` for files left out, and with `rebuild: true` for all. A table can have a text index and vector indexes.
+- Declaring an index keeps the others. To change the metric of a column, drop the old index too, or writes keep building both.
+- `drop_vector_index` takes `column`, `metric`, or both, and drops the indexes that match.
+- For a table that mirrors an [OLTP table](../connectors/oltp.md), whoever runs the mirror names the columns and the metrics in its configuration (`MirrorTable.withVectorIndexes` in Scala), as for a text index. `create_vector_index` and `drop_vector_index` can't change the indexes of such a table. The mirror adds and drops them with the next changes it copies.
 - Files without an index are scanned, so a search never misses new rows.
-- The index takes about one byte per number of each vector: about 850 MB for a million vectors of 768 numbers.
+- An index takes about one byte per number of each vector: about 850 MB for a million vectors of 768 numbers.
 - A search reads the vectors of its best candidates from the table. That is fastest when the table also has an integer column with many different values, such as an id.
 
 ### Retention and expiry

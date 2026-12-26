@@ -125,6 +125,7 @@ object ShellStage:
               case _ =>
                 expected("a time of at least a second, such as 30m")
           case k if otherKeys.contains(k) =>
+            FlowCheck.checkStageSetting(item)
             needs
           case k =>
             fail(

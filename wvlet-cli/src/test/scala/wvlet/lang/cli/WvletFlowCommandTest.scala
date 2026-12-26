@@ -46,6 +46,19 @@ class WvletFlowCommandTest extends UniTest:
     WvletMain.main(s"flow list -w ${flowDir}")
   }
 
+  test("list a schedule as it is written") {
+    val dir = Files.createTempDirectory("wvlet-flow-schedule")
+    Files.writeString(
+      dir.resolve("nightly.wv"),
+      "flow nightly with { schedule: cron('0 2 * * *') } = { stage a = from [[1]] as t(x) }"
+    )
+    val out = java.io.ByteArrayOutputStream()
+    Console.withOut(out) {
+      WvletMain.main(s"flow list -w ${dir}")
+    }
+    out.toString shouldContain "[schedule: cron('0 2 * * *')]"
+  }
+
   test("show a flow plan") {
     WvletMain.main(s"flow show SamplePipeline -w ${flowDir}")
   }
@@ -105,6 +118,78 @@ class WvletFlowCommandTest extends UniTest:
       WvletFlowOption(workFolder = dir.toString, targetDBType = Some("duckdb")).resolveProfile
     duckdb.defaultEngine.`type` shouldBe "duckdb"
     duckdb.defaultEngine.properties.get("lstoreSchemas") shouldBe None
+  }
+
+  /** A folder with one flow that compiles, one that doesn't, and a file that can't be parsed */
+  private def brokenFlowDir: java.nio.file.Path =
+    val dir = Files.createTempDirectory("wvlet-flow-broken")
+    Files.writeString(dir.resolve("good.wv"), "flow good = {\n  stage a = from [[1]] as t(x)\n}")
+    Files.writeString(
+      dir.resolve("bad.wv"),
+      "flow bad = {\n  stage a with { retry: 3 } = from [[1]] as t(x)\n}"
+    )
+    Files.writeString(dir.resolve("unparsed.wv"), "flow unparsed = {\n  stage = from\n}")
+    dir
+
+  test("show the compile error of the flow to run") {
+    val dir = brokenFlowDir
+    List("run", "show").foreach { command =>
+      val e = intercept[WvletLangException] {
+        WvletMain.main(s"flow ${command} bad -w ${dir}")
+      }
+      e.statusCode shouldBe StatusCode.SYNTAX_ERROR
+      e.getMessage shouldContain "Unknown setting 'retry'"
+      e.getMessage shouldContain "bad.wv:2"
+    }
+    // Which flows a file defines is unknown when it can't be parsed
+    val e = intercept[WvletLangException] {
+      WvletMain.main(s"flow run unparsed -w ${dir}")
+    }
+    e.statusCode shouldBe StatusCode.FLOW_NOT_FOUND
+    e.getMessage shouldContain "unparsed.wv:2"
+
+    WvletMain.main(s"flow run good -w ${dir}")
+    FlowRunRegistry.forWorkEnv(WorkEnv(dir.toString)).list().map(_.state) shouldBe List("success")
+  }
+
+  test("show the error of a flow with an unknown activation target") {
+    val dir = Files.createTempDirectory("wvlet-flow-target")
+    Files.writeString(
+      dir.resolve("p.wv"),
+      "flow notify = {\n  stage a = from [[1]] as t(x)\n    | activate('emial')\n}"
+    )
+    val e = intercept[WvletLangException] {
+      WvletMain.main(s"flow run notify -w ${dir}")
+    }
+    e.getMessage shouldContain "No activation target is named 'emial'"
+    e.getMessage shouldContain "p.wv:3"
+    FlowRunRegistry.forWorkEnv(WorkEnv(dir.toString)).list() shouldBe Nil
+  }
+
+  test("run a flow beside one whose activation target the profile doesn't have") {
+    val dir = Files.createTempDirectory("wvlet-flow-other-target")
+    Files.writeString(
+      dir.resolve("p.wv"),
+      """flow etl = { stage a = from [[1]] as t(x) }
+        |flow notify = { stage a = from [[1]] as t(x) | activate('slack') }
+        |""".stripMargin
+    )
+    WvletMain.main(s"flow run etl -w ${dir}")
+    FlowRunRegistry.forWorkEnv(WorkEnv(dir.toString)).list().map(_.flowName) shouldBe List("etl")
+  }
+
+  test("list the flows that compile, and fail with the errors of the others") {
+    val dir = brokenFlowDir
+    val out = java.io.ByteArrayOutputStream()
+    val e   = intercept[WvletLangException] {
+      Console.withOut(out) {
+        WvletMain.main(s"flow list -w ${dir}")
+      }
+    }
+    out.toString shouldContain "good "
+    e.statusCode shouldBe StatusCode.COMPILATION_FAILURE
+    e.getMessage shouldContain "bad.wv:2"
+    e.getMessage shouldContain "unparsed.wv:2"
   }
 
   test("reject -t together with --profile") {
@@ -205,6 +290,20 @@ class WvletFlowCommandTest extends UniTest:
     runs.contains("old1") shouldBe false
     runs.contains("old2") shouldBe true
     runs.size shouldBe 2
+  }
+
+  test("run the other flows when a file has a bad schedule") {
+    val dir = Files.createTempDirectory("wvlet-flow-bad-schedule")
+    def flow(name: String, cron: String): Unit = Files.writeString(
+      dir.resolve(s"${name}.wv"),
+      s"flow ${name} with { schedule: cron('${cron}') } = {\n  stage src = from [[1]] as t(id)\n}"
+    )
+    flow("BadCron", "nope")
+    flow("NeverFires", "0 0 30 2 *")
+    flow("EveryMinute", "* * * * *")
+    WvletMain.main(s"flow scheduler --once -w ${dir}")
+    val runs = FlowRunRegistry.forWorkEnv(WorkEnv(dir.toString)).list()
+    runs.map(_.flowName) shouldBe List("EveryMinute")
   }
 
   test("reject an unparseable --retention argument") {

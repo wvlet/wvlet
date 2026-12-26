@@ -33,6 +33,7 @@ import SimCheck.*
   * Checks:
   *   - An audit's snapshot keeps the bank's total, and its index entries are exactly its rows'.
   *   - Replicas never apply different records at a version.
+  *   - Each writer's first commit starts a history mark at its own version ([[HistoryMarks]]).
   *   - At the end, replaying the final log: every record is one transaction that `Commit.accept`
   *     admits against the log before it; every transaction that read what it writes, or ran under
   *     SSI, read what it would read at the version before its own (serial execution in version
@@ -141,6 +142,7 @@ class TxnSim(loop: SimLoop, net: SimNet, tier: LogTierSim):
   /** The commit path of one epoch's writer: a resolver and group commit */
   private class Sequencer(w: tier.SimWriter):
     private val resolver = Resolver.evenSplits(3, Some(window))
+    private val marker   = HistoryMarker(() => w.epoch + 1)
     private val group    = mutable.ArrayBuffer.empty[(Txn, String)]
     private var flushing = false
     // Versions waiting for the writer's acknowledgement
@@ -163,7 +165,7 @@ class TxnSim(loop: SimLoop, net: SimNet, tier: LogTierSim):
           resolver.check(t.req, version + 1) match
             case None =>
               version += 1
-              records += TxnRecord(version, t.req.writes)
+              records += TxnRecord(version, marker(version, t.req.writes)())
               waiting(version) = t -> client
             case Some(reason) =>
               loop.note(s"${w.name} rejects txn ${t.id}: ${reason}")
@@ -353,7 +355,20 @@ class TxnSim(loop: SimLoop, net: SimNet, tier: LogTierSim):
             state.rangeFrom(r.from)
       ).toVector
     def writtenAfter(rv: Long)(k: Bytes): Boolean = lastWrite.get(k).exists(_ > rv)
-    log.foreach { r =>
+    val marks                                     = log.flatMap { r =>
+      val own = r.writes.filter(w => HistoryMarks.isMark(w.key))
+      expect(
+        own.forall(w => w.key == HistoryMarks.write(r.version, 0).key) && own.size <= 1,
+        s"Version ${r.version} writes the marks ${own}"
+      )
+      own.flatMap(_.value).map(Bytes.readLong(_, 0))
+    }
+    expect(
+      marks == marks.distinct.sorted && log.headOption.forall(_ != HistoryMarks.hide(log.head)),
+      s"The marks of the log are ${marks}"
+    )
+    log.foreach { logged =>
+      val r  = HistoryMarks.hide(logged)
       val id = r
         .writes
         .collectFirst {

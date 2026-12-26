@@ -19,6 +19,7 @@ import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.ObjectDatabase
+import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.distributed.DatabaseSink
 import wvlet.lang.engine.distributed.IcebergSink
@@ -32,6 +33,7 @@ import wvlet.uni.cloud.iceberg.IcebergFileCommit
 import wvlet.uni.cloud.iceberg.IcebergLoadedTable
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
 import wvlet.uni.cloud.iceberg.IcebergTableId
+import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.cloud.parquet.ParquetWriteMode
 import wvlet.uni.json.JSON.*
@@ -102,7 +104,8 @@ end IcebergRestFiles
 
 /**
   * A table of an Iceberg REST catalog that the tasks of a query write files to, committed as one
-  * snapshot (`design/distributed.md`, Iceberg tables)
+  * snapshot (`design/distributed.md`, Iceberg tables). `reads` gives, once the query ran, the table
+  * versions that it read
   */
 private[hosted] class IcebergRestTarget(
     name: String,
@@ -112,7 +115,8 @@ private[hosted] class IcebergRestTarget(
     tables: IcebergRestFiles,
     writeId: String,
     append: Boolean,
-    ifNotExists: Boolean
+    ifNotExists: Boolean,
+    reads: () => Seq[TableRead] = () => Nil
 ) extends HostedTarget:
   import IcebergRestFiles.*
 
@@ -177,26 +181,39 @@ private[hosted] class IcebergRestTarget(
 
   end sink
 
-  // `rejected` is the error when the table can't take the columns
+  // What the query of a replace read of this table, once it ran
+  private lazy val own: IcebergRestReads = IcebergRestReads(
+    name,
+    client,
+    id,
+    requests,
+    if append || ifNotExists then
+      Nil
+    else
+      reads()
+  )
+
+  // `rejected` is the error when the table can't take the columns. With `replaced`, a replace
+  // removes only those files
   private def open(
       schema: Schema,
-      rejected: ParquetException => Exception = identity
+      rejected: ParquetException => Exception = identity,
+      replaced: Option[Seq[String]] = None
   ): IcebergFileCommit =
-    val mode =
-      if append then
-        ParquetWriteMode.Append
-      else if ifNotExists then
-        ParquetWriteMode.ErrorIfExists
-      else
-        ParquetWriteMode.Overwrite
+    def commitWith(options: ParquetDatasetWriteOptions): IcebergFileCommit = client.newFileCommit(
+      id,
+      DataFileWriter.parquetSchemaOf(schema),
+      options
+    )
     IcebergRestWriter.inSchema(id.namespace.toString)(
       requests.explained(s"write table ${name}")(
         try
-          client.newFileCommit(
-            id,
-            DataFileWriter.parquetSchemaOf(schema),
-            IcebergWriter.optionsOf(mode)
-          )
+          if append then
+            commitWith(IcebergWriter.optionsOf(ParquetWriteMode.Append))
+          else if ifNotExists then
+            commitWith(IcebergWriter.optionsOf(ParquetWriteMode.ErrorIfExists))
+          else
+            IcebergWriter.openReplace(replaced)(commitWith)
         catch
           case e: ParquetException =>
             throw rejected(e)
@@ -226,14 +243,16 @@ private[hosted] class IcebergRestTarget(
       creating {
         if sending.isEmpty then
           sending = Some(commitNow())
-        requests.explained(s"write table ${name}") {
-          try
-            // Sending again never commits twice
-            sending.get.commit(written.flatMap(_.iceberg))
-            PublishResult.Committed
-          catch
-            case e: IcebergCommitUncertain =>
-              PublishResult.Unknown(e.getMessage)
+        own.explaining {
+          requests.explained(s"write table ${name}") {
+            try
+              // Sending again never commits twice
+              sending.get.commit(written.flatMap(_.iceberg))
+              PublishResult.Committed
+            catch
+              case e: IcebergCommitUncertain =>
+                PublishResult.Unknown(e.getMessage)
+          }
         }
       }
     catch
@@ -251,10 +270,22 @@ private[hosted] class IcebergRestTarget(
       val before = current()
       if before.isEmpty || before.flatMap(uuidOf) != p.uuid || p.storage.read(marker).isEmpty then
         throw conflict("was dropped or replaced")
-      val now = open(p.schema, e => conflict(s"doesn't take the rows anymore (${e.getMessage})"))
+      own.check()
+      val now = open(
+        p.schema,
+        e => conflict(s"doesn't take the rows anymore (${e.getMessage})"),
+        own.replacedFiles(p.schema)
+      )
       if now.schema != p.commit.schema || now.root != p.commit.root then
         now.close()
         throw conflict("was replaced or its columns changed")
+      try
+        // The files to replace were listed after the first check
+        own.check()
+      catch
+        case e: WvletLangException =>
+          now.close()
+          throw e
       now
 
   private def conflict(what: String): WvletLangException = StatusCode

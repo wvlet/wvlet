@@ -36,6 +36,7 @@ wvlet [global options] <command> [command options]
 | `-p, --profile <name>` | Use a connection profile from `~/.wvlet/profiles.json` |
 | `--catalog <name>`, `--schema <name>` | Override the default engine's catalog and schema |
 | `--strict` | Fail compilation on typing errors and on columns that the input is known not to have (`compile`, `to_wvlet`, `run`) |
+| `--var <name>=<value>` | Set a [variable](../syntax/model-pipelines.md#variables) of `wvlet.json` for this command. Repeat it for more |
 
 ## Commands
 
@@ -56,6 +57,7 @@ wvlet compile [options] [query]
 | `--catalog <name>` | Use specific catalog |
 | `--schema <name>` | Use specific schema |
 | `--strict` | Fail compilation on typing errors and on columns that the input is known not to have |
+| `--var <name>=<value>` | Set a [variable](../syntax/model-pipelines.md#variables) of `wvlet.json` for this command. Repeat it for more |
 
 **Examples:**
 
@@ -69,6 +71,19 @@ wvlet compile -f queries/analysis.wv
 # Compile for specific target
 wvlet compile -f query.wv --target trino
 
+```
+
+#### Syntax errors
+
+A syntax error shows the line of the mistake and marks its place. A bracket that is never closed is marked where it opens. A `hint` says what to write. A file with mistakes in several statements shows up to five of them.
+
+```text
+[SYNTAX_ERROR] Missing ')' to close the arguments of count
+  --> query.wv:1:20
+   |
+ 1 | from t select count(a
+   |                    ^ opened here
+   = hint: add ')' after a
 ```
 
 ### `wvlet catalog import`
@@ -370,7 +385,9 @@ wvlet build [options]
 |--------|-------------|
 | `-w <folder>` | Project folder with .wv files (default `.`: the nearest folder at or above the current folder that holds a [`wvlet.json`](../syntax/model-pipelines.md#projects), else the current folder) |
 | `-s, --select <selectors>` | Models to build, comma-separated: `m`, `m+` (with downstream), `+m` (with upstream) |
-| `--dry-run` | Print the build order and SQL without running anything |
+| `--dry-run` | Print the build order, SQL, and data tests without running anything |
+| `--skip-tests` | Build without running the models' [data tests](../syntax/model-pipelines.md#data-tests) |
+| `--var <name>=<value>` | Set a [variable](../syntax/model-pipelines.md#variables) of `wvlet.json` for this command. Repeat it for more |
 | `-p, --profile <name>` | Profile to use |
 | `-t, --target <engine>` | Engine to use without a profile: `wvlet` (default), `duckdb`, ... |
 | `--catalog <name>`, `--schema <name>` | Context catalog and schema; override `target` of `wvlet.json` |

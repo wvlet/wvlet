@@ -99,7 +99,8 @@ final case class CutOptions(
     workerCopies: Option[Int] = None,
     smallSourceBroadcast: Boolean = false,
     partitionUnknownBuilds: Boolean = false,
-    splitDistinct: Boolean = false
+    splitDistinct: Boolean = false,
+    nearestIndex: Boolean = true
 ):
   require(tasks > 0, s"tasks must be positive: ${tasks}")
 
@@ -144,6 +145,7 @@ final case class CutOptions(
   def withSmallSourceBroadcast(b: Boolean): CutOptions       = copy(smallSourceBroadcast = b)
   def withPartitionUnknownBuilds(b: Boolean): CutOptions     = copy(partitionUnknownBuilds = b)
   def withSplitDistinct(b: Boolean): CutOptions              = copy(splitDistinct = b)
+  def withNearestIndex(b: Boolean): CutOptions               = copy(nearestIndex = b)
 
 end CutOptions
 
@@ -165,6 +167,7 @@ object CutOptions:
     smallSourceBroadcast = o.isEnabled(Optimization.DistributedSmallSourceBroadcast),
     partitionUnknownBuilds = o.isEnabled(Optimization.DistributedPartitionedCTEBuilds),
     splitDistinct = o.isEnabled(Optimization.DistributedDistinctAggs),
+    nearestIndex = o.isEnabled(Optimization.DistributedNearestIndex),
     columnPruning =
       o.isEnabled(Optimization.DistributedExchangeColumnPruning) &&
         o.isEnabled(Optimization.PruneColumns),
@@ -440,7 +443,10 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
         // A score depends on all rows
         allInOne(s)
       case indexed: Nearest =>
-        // A task reads parts of files, and the segments number the rows of whole ones
+        // Segments number the rows of whole files, which TaskBinder gives the tasks then
+        val byIndex =
+          indexed.index && options.nearestIndex && options.partialLimits &&
+            IndexedNearest.hasIndex(indexed)
         val n: Nearest = Nearest(
           indexed.child,
           indexed.spec,
@@ -454,7 +460,10 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
           if options.partialLimits then
             // Every task keeps its nearest rows, and the nearest of those are the nearest of all
             val key = OrderKey(BExpr.ref(n.distance), ascending = true, nullsFirst = false)
-            (Sort(gather(n.copy(child = c), d), IndexedSeq(key), Some(n.spec.k)), Dist.Task0)
+            (
+              Sort(gather(n.copy(child = c, index = byIndex), d), IndexedSeq(key), Some(n.spec.k)),
+              Dist.Task0
+            )
           else
             (n.copy(child = gather(c, d)), Dist.Task0)
         else

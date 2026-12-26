@@ -417,6 +417,49 @@ class RemoteFileTypesTest extends UniTest:
     requestsOf("other.parquet") shouldBe 0
   }
 
+  test("type the files of data tests when they run") {
+    val url = put("t.parquet", numbers, "t1")
+    val dir = newFolder()
+    Files.writeString(
+      dir.resolve("m.wv"),
+      s"""type root_row = {
+         |  r: double not null
+         |}
+         |
+         |model stg_roots extends root_row = {
+         |  from '${url}'
+         |  select n.sqrt as r
+         |}
+         |
+         |model tested_roots with { materialized: 'table' } = {
+         |  from stg_roots
+         |}""".stripMargin
+    )
+    Files.writeString(
+      dir.resolve("t.wv"),
+      """from tested_roots
+        |where r.floor > 4
+        |test _.size should be 0
+        |
+        |from stg_roots
+        |where r.floor > 3
+        |test _.size should be 1
+        |""".stripMargin
+    )
+    val workEnv = WorkEnv(dir.toString, logLevel = LogLevel.WARN)
+    val plan    = ModelBuildPlan.plan(dir.toString, workEnv, Nil, DBType.Wvlet)
+    def check(result: FlowExecutionResult): Unit =
+      result.stageResults.flatMap(_.error).foreach(e => throw e)
+      result.stageResults.filter(_.isTest).map(_.name).toSet shouldBe
+        Set("stg_roots: r not null", "t.wv:1", "t.wv:5")
+    check(
+      Control.withResource(FlowRunStore.forWorkEnv(workEnv)) { store =>
+        ModelBuildLauncher.execute(plan, storedIn(workEnv), workEnv, store)
+      }
+    )
+    check(Control.withResource(ModelBuilder(storedIn(workEnv), workEnv))(_.build(plan)))
+  }
+
   test("report a missing file when the query scans it") {
     withRunners(newFolder()) { run =>
       val e = run(s"from '${server.url}/missing.parquet'\nselect n").getAllErrors.head
