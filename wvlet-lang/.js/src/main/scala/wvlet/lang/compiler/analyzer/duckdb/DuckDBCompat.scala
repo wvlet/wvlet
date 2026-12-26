@@ -375,7 +375,7 @@ trait DuckDBCompat:
     */
   private def fileExists(path: String): Boolean =
     try
-      val fs = js.Dynamic.global.require("fs")
+      val fs = js.Dynamic.global.process.getBuiltinModule("fs")
       fs.existsSync(path).asInstanceOf[Boolean]
     catch
       case _: Throwable =>
