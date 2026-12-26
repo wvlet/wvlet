@@ -250,8 +250,7 @@ class FlowStageEngineTest extends UniTest:
       val ctx = runStages(
         engine,
         """  stage src = from [[1]] as t(id)
-          |    select 12.30 as d, '2026-01-02'::date as day, [1, 2] as xs"""
-          .stripMargin
+          |    select 12.30 as d, '2026-01-02'::date as day, [1, 2] as xs""".stripMargin
       )
       given Context = ctx
       engine.activationSource.jsonRows(tableOf("src"), 10) shouldBe
