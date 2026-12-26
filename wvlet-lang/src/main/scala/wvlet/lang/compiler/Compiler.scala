@@ -183,6 +183,15 @@ class Compiler(
   // concurrently running compilers (e.g. per-session compilers on the server) is not safe
   private lazy val presetLibraries: List[CompilationUnit] = CompilationUnit.stdLib
 
+  // Parses a file of the standard library when a name in it is looked up
+  private lazy val stdLibLoader: StdLibLoader =
+    val loader = StdLibLoader(presetLibraries, globalContext.getRootContext)
+    globalContext.symbolIndex.loadPresetsWith(loader.loadDefinitionsOf)
+    loader
+
+  /** Compile the whole standard library with the first query, for tests to compare with */
+  private[lang] def loadWholeStdLib(): Unit = stdLibLoader.loadAll()
+
   // Compilation units in the given source folders (except preset-libraries)
   def localCompilationUnits: List[CompilationUnit] =
     val all = compilationUnitCache.unitsIn(compilerOptions.sourceFolders)(releaseUnit)
@@ -352,12 +361,21 @@ class Compiler(
       globalContext.getContextOf(unit)
       globalContext.symbolIndex.refresh(unit)
     }
+    // The loader adds the files of the standard library that the units use
+    val usesStdLib    = refinedUnits.exists(_.isPreset)
+    def withoutStdLib = refinedUnits.filterNot(_.isPreset)
+    if usesStdLib then
+      stdLibLoader.startCompile(contextUnit)
     for
       phaseGroup <- phases
       phase      <- phaseGroup
     do
       debug(s"Running phase ${phase.name}")
+      if usesStdLib then
+        refinedUnits = stdLibLoader.startPhase(phase) ++ withoutStdLib
       refinedUnits = phase.runOn(refinedUnits, rootContext)
+    if usesStdLib then
+      refinedUnits = stdLibLoader.endCompile() ++ withoutStdLib
 
     // Include failed compilation units to the report
     val reportingUnits = refinedUnits.filter(!_.isFailed) ++ units.filter(_.isFailed)

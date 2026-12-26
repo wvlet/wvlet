@@ -14,6 +14,16 @@ The stdlib is freshness-gated in CI. After changing `wvlet-stdlib/module/standar
 
 `StdLibCatalogFreshnessTest`, `StdLibDocFreshnessTest`, `EngineFunctionNamesTest`, and `SnowflakeSqlGoldenTest` fail on drift and print the exact command to run.
 
+## Loading on demand
+
+A new compiler parses no stdlib file up front, as the whole library took most of the time of a short native `wvlet run`. `GlobalSymbolIndex` asks `StdLibLoader` for a name before it looks it up, and the loader compiles the files that define it, through the phases that the compilation has begun.
+
+- Code that needs a definition looks it up by its name. A list of all compilation units has the stdlib units with an empty plan until they are loaded. Only files with a model are always loaded, as builds and `show models` list the models.
+- A type's members are in one file, and other files may not add to them: a lookup of the type loads only the files that name it.
+- The build writes the names of each file to `StdLibNames`, from the lines that start with a definition. A definition starts in the first column. `StdLibNamesTest` compares the names with those that the parser finds.
+- What a lookup finds may not depend on the order in which files were loaded: entries of the same name are ordered by path.
+- `StdLibLoaderTest` compiles files under `spec/` with the used files and with the whole library, and compares plans, SQL, and errors. After a change to the loader, name lookup, or the phases, run it on all of them with `WVLET_STDLIB_LOADER=all`.
+
 ## Reference page and examples
 
 - The [Standard Library page](../website/docs/syntax/stdlib.md) (generated: the hand-written `_stdlib-intro.md`, then every function) and the playground's Reference tab are built from one model, `StdLibReference` (wvlet-lang): entries by category, one entry per function name and arity, merged across receiver types (`T.abs: T` with T: int, long, ...) and dialect variants.
