@@ -25,6 +25,7 @@ import wvlet.lang.engine.TableWriter.AlterOp
 import wvlet.lang.engine.TableWriter.ColumnSpec
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.distributed.PublishResult
+import wvlet.lang.engine.distributed.TableTarget
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
@@ -32,6 +33,7 @@ import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.uni.cloud.iceberg.Iceberg
+import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.test.UniTest
 
@@ -66,9 +68,13 @@ class IcebergSerialWritesTest extends UniTest:
   private type Content = (Seq[String], Seq[String])
 
   private def contentOf(root: String): Content =
-    val t = IcebergWarehouse(root).table("t")
-    t.schema.names.toSeq ->
-      t.scan(ScanSpec()).flatMap(b => (0 until b.size).map(b.row(_).mkString(","))).toSeq.sorted
+    val w = IcebergWarehouse(root)
+    if w.exists("t") then
+      val t = w.table("t")
+      t.schema.names.toSeq ->
+        t.scan(ScanSpec()).flatMap(b => (0 until b.size).map(b.row(_).mkString(","))).toSeq.sorted
+    else
+      Seq("no table") -> Nil
 
   /** Runs `other` at step `at` of a write */
   private class Steps(root: String, at: Int, other: () => Unit) extends IcebergWarehouse(root):
@@ -77,6 +83,12 @@ class IcebergSerialWritesTest extends UniTest:
       steps += 1
       if steps == at then
         other()
+
+    override def exists(key: String): Boolean =
+      step()
+      val e = super.exists(key)
+      step()
+      e
 
     override def writeTo(key: String): Option[ManagedTable] =
       step()
@@ -98,6 +110,15 @@ class IcebergSerialWritesTest extends UniTest:
       val p = super.parts(key, schema, filter, reads)
       step()
       p
+
+    // These write without having read the table's rows
+    override def append(key: String, schema: Schema, batches: Seq[Batch]): ManagedTable =
+      step()
+      super.append(key, schema, batches)
+
+    override def removeRows(key: String, schema: Schema): ManagedTable =
+      step()
+      super.removeRows(key, schema)
 
     // Of each check, the last one before the commit too
     override private[catalog] def metadataOf(key: String): Option[IcebergRead.Metadata] =
@@ -176,11 +197,13 @@ class IcebergSerialWritesTest extends UniTest:
     )
 
   private def replaceOnWorkers(w: IcebergWarehouse): Unit =
-    val t      = w.writeTo("t").get
-    val reads  = t.read.toSeq
-    val rows   = t.scan(ScanSpec()).toSeq
-    val id     = "01TESTREADS"
-    val target = w.writeTarget("t", id, false, Map.empty, false, () => reads)
+    val t     = w.writeTo("t").getOrElse(throw noTable)
+    val reads = t.read.toSeq
+    val rows  = t.scan(ScanSpec()).toSeq
+    val id    = "01TESTREADS"
+    publish(w.writeTarget("t", id, false, Map.empty, false, () => reads), id, rows)
+
+  private def publish(target: TableTarget, id: String, rows: Seq[Batch]): Unit =
     target.prepare()
     try
       val files = target.sink(schema, IndexedSeq(0, 1)).write(s"${id}-0-0-", schema, rows.iterator)
@@ -198,10 +221,11 @@ class IcebergSerialWritesTest extends UniTest:
 
   private val writes: Seq[(String, Write)] = Seq(
     "append to"                        -> ((_, tw) => tw.appendTo("t", scan("added"))),
+    "truncate"                         -> ((_, tw) => tw.truncate("t")),
     "append to its folder"             -> ((w, tw) => tw.appendToFile(pathOf(w), scan("added"))),
     "append of new keys to its folder" -> { (w, _) =>
       val path  = pathOf(w)
-      val state = IcebergRead.metadataOf(path).get.state
+      val state = IcebergRead.metadataOf(path).getOrElse(throw noTable).state
       IcebergWriter.appendNew(path, path, schema, batches(5L -> 50L), Nil, state)(w.metadataOf("t"))
     },
     "keyed append"          -> ((_, tw) => tw.appendTo("t", scan("both"), keys = Seq("k"))),
@@ -288,8 +312,14 @@ class IcebergSerialWritesTest extends UniTest:
       val b = batches(1L -> 12L).head
       w.replace("t", s, Seq(Batch(b.columns :+ c, 1)))
     },
-    "a new column" ->
-      (_.alter("t", Seq(TableAlteration.AddColumn(Field("c", PType.Int64))), () => Nil, false, Nil))
+    "a new column" -> (
+      _.alter("t", Seq(TableAlteration.AddColumn(Field("c", PType.Int64))), () => Nil, false, Nil)
+    ),
+    "a drop"                 -> (_.drop("t")),
+    "a drop and a new table" -> { w =>
+      w.drop("t")
+      w.createWith("t", schema, batches(8L -> 80L))
+    }
   )
 
   // Files with keys 1 and 2, and with key 3. Partitioned by v, each row has its own file
@@ -313,6 +343,8 @@ class IcebergSerialWritesTest extends UniTest:
     w.append("t", schema, batches(3L -> 30L))
     root
 
+  private def noTable = StatusCode.TABLE_NOT_FOUND.newException("Table not found: t")
+
   // The error of `body`, when it fails
   private def failureOf(body: => Any): Option[StatusCode] =
     try
@@ -321,6 +353,12 @@ class IcebergSerialWritesTest extends UniTest:
     catch
       case e: WvletLangException =>
         Some(e.statusCode)
+      case _: ParquetException =>
+        Some(StatusCode.QUERY_EXECUTION_FAILURE)
+
+  // A drop deletes the files that the other writes are reading, which may fail in any way. These
+  // read only the columns
+  private val readsNoRows = Set("append to", "append to its folder", "truncate")
 
   for
     (declared, partitioned) <- Seq(false -> false, true -> false, true -> true)
@@ -344,7 +382,7 @@ class IcebergSerialWritesTest extends UniTest:
             ""
         }"
     ) {
-      def write(root: String): Unit =
+      def writeTo(root: String): Unit =
         val w = IcebergWarehouse(root)
         run(w, writerOf(w))
       def serial(first: String => Any, second: String => Any): Content =
@@ -352,12 +390,12 @@ class IcebergSerialWritesTest extends UniTest:
         failureOf(first(root))
         failureOf(second(root))
         contentOf(root)
-      def change(root: String) = other(IcebergWarehouse(root))
-      val orders               = Set(serial(write, change), serial(change, write))
-      val failsAfter           =
+      def changeOf(root: String) = other(IcebergWarehouse(root))
+      val orders                 = Set(serial(writeTo, changeOf), serial(changeOf, writeTo))
+      val failsAfter             =
         val root = newTable(declared, partitioned)
-        change(root)
-        failureOf(write(root))
+        changeOf(root)
+        failureOf(writeTo(root))
 
       var at   = 1
       var more = true
@@ -369,7 +407,7 @@ class IcebergSerialWritesTest extends UniTest:
           root,
           at,
           { () =>
-            change(root)
+            changeOf(root)
             after = Some(contentOf(root))
           }
         )
@@ -383,8 +421,21 @@ class IcebergSerialWritesTest extends UniTest:
             case Some(StatusCode.COMMIT_CONFLICT) =>
               after.contains(content)
             case e =>
-              e == failsAfter && after.contains(content)
-        if more && !isRight then
+              after.contains(content) && (
+                e == failsAfter ||
+                  change.startsWith("a drop") &&
+                  (!readsNoRows(write) || e.contains(StatusCode.FILE_NOT_FOUND))
+              )
+        // The first step is before the write looks for the table. A write after it, except one that
+        // creates tables, must not make the table again
+        val isBack =
+          change == "a drop" && at > 1 && !write.startsWith("save to") &&
+            IcebergWarehouse(root).exists("t")
+        // It deletes and adds rows in two commits
+        val isBetweenCommits =
+          write == "incremental change" && failure.isEmpty &&
+            (change.startsWith("a replace") || change == "a drop and a new table")
+        if more && (isBack || !isRight && !isBetweenCommits) then
           bad +=
             s"step ${at}: ${failure.getOrElse("committed")} ${content}, not ${orders.mkString(
                 " or "
@@ -394,6 +445,33 @@ class IcebergSerialWritesTest extends UniTest:
       bad.result() shouldBe Nil
     }
   end for
+
+  test("an open session makes a table again that another command dropped before the append") {
+    val root   = newTable(declared = false, partitioned = false)
+    val writer = writerOf(IcebergWarehouse(root))
+    IcebergWarehouse(root).drop("t")
+    writer.appendTo("t", scan("added"))
+    contentOf(root) shouldBe (Seq("k", "v") -> Seq("5,50"))
+  }
+
+  test("an append by workers fails when the table is dropped right before its commit") {
+    val root = newTable(declared = false, partitioned = false)
+    val w    = IcebergWarehouse(root)
+    val id   = "01TESTDROP"
+    // The reads are asked for after the target looked for the table
+    val target = IcebergTableTarget(
+      w,
+      "t",
+      id,
+      append = true,
+      reads =
+        () =>
+          w.drop("t")
+          Nil
+    )
+    failureOf(publish(target, id, batches(5L -> 50L))) shouldBe Some(StatusCode.COMMIT_CONFLICT)
+    w.exists("t") shouldBe false
+  }
 
   // Runs `write` once for each of its steps, with `other` committing at that step
   private def atEachStep(

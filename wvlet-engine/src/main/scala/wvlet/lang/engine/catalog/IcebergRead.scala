@@ -114,6 +114,9 @@ private[engine] object IcebergRead:
       .flatMap(string(_, key))
       .flatMap(_.toLongOption)
 
+    /** The table's uuid, unless this file can't tell it */
+    def tableId: Option[String] = content.flatMap(string(_, "table-uuid"))
+
     /** A table property */
     def property(key: String): Option[String] = content
       .flatMap(_.get("properties"))
@@ -262,6 +265,16 @@ private[engine] object IcebergRead:
     .newException(
       s"Another command changed table ${name} after this one read it: run this one again"
     )
+
+  def droppedMeanwhile(name: String): WvletLangException = StatusCode
+    .COMMIT_CONFLICT
+    .newException(s"Another command dropped table ${name} meanwhile: run this one again")
+
+  /** Fail unless `now` is of the table of `first`, shown as `name`. Changes of that one are fine */
+  def checkExists(name: String, first: Option[Metadata], now: Option[Metadata]): Unit =
+    val ids = Seq(first, now).map(_.getOrElse(throw droppedMeanwhile(name)).tableId)
+    if ids.flatten.distinct.size > 1 then
+      throw droppedMeanwhile(name)
 
   /**
     * Runs a write of rows made from reads that `check` checks. An error that comes from a change of

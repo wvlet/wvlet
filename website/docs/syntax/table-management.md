@@ -130,6 +130,8 @@ A plain `append to` an L-Store or Iceberg table doesn't check whether the rows i
 
 - **Copies of the table's own rows:** when another command deletes or replaces the rows during the append, the copies are still added. On L-Store, so are copies that `append to ... on` inserts under new keys. Don't run such an append at the same time as a command that deletes or replaces rows of the table, such as `delete`, `save to`, or a keyed append.
 
+When another command drops the table during an append, the append fails with `COMMIT_CONFLICT` instead of making the table again. Run it again to create the table from the query's rows.
+
 A [declared unique key](#column-constraints) protects plain appends too: of two that add the same key at the same time, one fails.
 
 ### Merge rows with when clauses {#merge-when-clauses}

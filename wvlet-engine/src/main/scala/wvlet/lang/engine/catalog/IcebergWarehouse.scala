@@ -378,12 +378,8 @@ class IcebergWarehouse(
 
   // `schema` may lack a column that another writer added since
   override def removeRows(key: String, schema: Schema): ManagedTable =
-    IcebergWriter.write(
-      pathOf(key),
-      schema,
-      Nil,
-      ParquetWriteMode.Overwrite,
-      overwriteSchema = false
+    IcebergWriter.writeExisting(pathOf(key), key, schema, Nil, ParquetWriteMode.Overwrite)(
+      metadataOf(key)
     )
     committed(key)
 
@@ -409,15 +405,11 @@ class IcebergWarehouse(
       case Some(state) =>
         appendNew(key, schema, batches, own, state, inserted)
       case None =>
-        writeAfter(key, own) {
-          IcebergWriter.write(
-            pathOf(key),
-            schema,
-            batches,
-            ParquetWriteMode.Append,
-            beforeCommit = () => checkUnchanged(key, own)
-          )
-        }
+        // Reads without a state found no table, so one that is there by now conflicts
+        checkUnchanged(key, own)
+        IcebergWriter.writeExisting(pathOf(key), key, schema, batches, ParquetWriteMode.Append)(
+          metadataOf(key)
+        )
         committed(key)
 
   end insertUnmatched
