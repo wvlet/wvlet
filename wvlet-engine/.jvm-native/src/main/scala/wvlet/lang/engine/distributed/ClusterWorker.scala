@@ -445,6 +445,8 @@ class ClusterWorker(
               // Declared lost: every attempt here was given to another worker
               running.keys.asScala.foreach(a => dropAttempt(a))
               outputs.keys.asScala.foreach(a => dropAttempt(a))
+              // A coordinator that stopped may have said that a query ended which this one resumes
+              forgetDroppedQueries()
               if draining then
                 // Nothing here is needed anymore: `drain` ends
                 lastContact = 0L
@@ -458,6 +460,7 @@ class ClusterWorker(
         catch
           case e: Exception if !e.isInstanceOf[InterruptedException] =>
             failures.report(s"Worker ${info.id} heartbeat failed: ${e}")(warn(_))
+        end try
         wake.synchronized {
           // Tell the coordinator about a drain at once
           if draining == reported then
@@ -547,6 +550,11 @@ class ClusterWorker(
       sharedSources.foreach(_.drop(query))
       sharedBlooms.keySet().removeIf(_._1 == query)
       (running.keys.asScala ++ outputs.keys.asScala).filter(_.query == query).foreach(dropAttempt)
+
+  // Their attempts stay dropped, whose ids no later coordinator uses
+  private def forgetDroppedQueries(): Unit = dropped.synchronized(
+    dropped.removeIf(id => !id.contains('/'))
+  )
 
   private def dropAttempt(a: AttemptId): Unit =
     dropped.synchronized(dropped.add(a.toString))
