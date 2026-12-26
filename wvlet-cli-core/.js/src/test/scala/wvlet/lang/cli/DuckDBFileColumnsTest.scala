@@ -23,6 +23,8 @@ class DuckDBFileColumnsTest extends UniTest:
     global.require = js.undefined
     try
       DuckDB.schemaOf(file.path).fields.map(_.name.name) shouldBe List("a", "b")
+      // Callers handle folders
+      DuckDB.schemaOf("target").fields shouldBe Nil
     finally
       global.require = require
       FileSystem.delete(file)
