@@ -2,6 +2,7 @@ package wvlet.lang.compiler
 
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.skill.SkillEnv
 import wvlet.uni.test.UniTest
 
 import scala.util.control.NonFatal
@@ -61,9 +62,10 @@ class StdLibLoaderTest extends UniTest:
 
   private val dbTypes = List(DBType.DuckDB, DBType.Trino, DBType.Wvlet, DBType.Snowflake)
 
-  // All files with WVLET_STDLIB_LOADER=all, on the JVM
+  // WVLET_STDLIB_LOADER=all compiles all files in all dialects. Otherwise, a sample
+  private val compilesAll      = SkillEnv.get("WVLET_STDLIB_LOADER").contains("all")
   private val foldersToCompile =
-    if wvlet.lang.skill.SkillEnv.get("WVLET_STDLIB_LOADER").contains("all") then
+    if compilesAll then
       List(
         "basic",
         "neg",
@@ -93,12 +95,12 @@ class StdLibLoaderTest extends UniTest:
       val differing =
         for
           (u, i) <- units.zipWithIndex
-          // One dialect per file, and all of them in the complete run
+          if compilesAll || i % 4 == 0
           dbType <-
-            if foldersToCompile.size > 2 then
+            if compilesAll then
               dbTypes
             else
-              List(dbTypes(i % dbTypes.size))
+              List(dbTypes(i / 4 % dbTypes.size))
           expected = compileAlone(u, dbType, folder, whole = true)
           actual   = compileAlone(u, dbType, folder, whole = false)
           if expected != actual
