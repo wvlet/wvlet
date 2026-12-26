@@ -40,11 +40,6 @@ export default defineConfig({
       }
     }
   },
-  resolve: {
-    alias: {
-      koffi: path.resolve(__dirname, '../wvlet-ui-playground/koffi-browser-stub.js')
-    }
-  },
   plugins: [
     replace({
       preventAssignment: true,

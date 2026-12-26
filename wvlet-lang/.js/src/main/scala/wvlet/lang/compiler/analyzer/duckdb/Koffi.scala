@@ -1,7 +1,8 @@
 package wvlet.lang.compiler.analyzer.duckdb
 
+import scala.scalajs.LinkingInfo
+import scala.scalajs.LinkingInfo.ModuleKind
 import scala.scalajs.js
-import scala.scalajs.js.annotation.JSImport
 
 /**
   * Minimal Scala.js facade for the [koffi](https://www.npmjs.com/package/koffi) FFI library.
@@ -13,13 +14,8 @@ import scala.scalajs.js.annotation.JSImport
   *
   * Only the bits we actually use are surfaced here; the full koffi API is much larger.
   */
-// koffi is a CommonJS package; under `ModuleKind.ESModule` consumers (like wvlet-cli-core.js)
-// the CJS module's exports surface as the ES module's DEFAULT export. Using
-// `JSImport.Default` here makes the facade work under both CommonJSModule (langJS tests)
-// and ESModule (the cli-node bundle).
 @js.native
-@JSImport("koffi", JSImport.Default)
-private[duckdb] object Koffi extends js.Object:
+private[duckdb] trait Koffi extends js.Object:
 
   /**
     * Load a dynamic library by absolute or system-resolvable path. Throws synchronously on failure
@@ -34,6 +30,31 @@ private[duckdb] object Koffi extends js.Object:
     */
   def struct(name: String, fields: js.Object): js.Any = js.native
 
+  /**
+    * Read a typed value at a byte offset within a raw pointer, including an inner pointer as
+    * `void *`, so that it stays a koffi pointer rather than getting auto-stringified to JS
+    */
+  def decode(value: js.Any, offset: Int, `type`: js.Any): js.Any = js.native
+  def decode(value: js.Any, `type`: js.Any): js.Any              = js.native
+  def array(elementType: String, count: Int): js.Any             = js.native
+  def address(ptr: js.Any): js.BigInt                            = js.native
+
+end Koffi
+
+private[duckdb] object Koffi:
+  /**
+    * koffi, loaded on first use. Don't import it with `@JSImport`: that puts a static import into
+    * every bundle, so that the SDK fails to load without koffi, also when DuckDB is never used.
+    */
+  lazy val module: Koffi = require("koffi").asInstanceOf[Koffi]
+
+  private def require: js.Dynamic =
+    LinkingInfo.linkTimeIf(LinkingInfo.moduleKind == ModuleKind.ESModule) {
+      js.Dynamic.global.process.getBuiltinModule("node:module").createRequire(js.`import`.meta.url)
+    } {
+      js.Dynamic.global.require
+    }
+
 end Koffi
 
 @js.native
@@ -46,19 +67,3 @@ private[duckdb] trait KoffiLib extends js.Object:
   def func(signature: String): js.Function = js.native
 
 end KoffiLib
-
-/**
-  * Top-level koffi entry points we use directly (outside `Koffi.load(...).func(...)` bindings).
-  * `decode` is the key piece for chunk reading — it lets us read typed values at a byte offset
-  * within a raw pointer (including reading an inner pointer as `void *` so it stays a koffi pointer
-  * rather than getting auto-stringified to JS).
-  */
-@js.native
-@JSImport("koffi", JSImport.Default)
-private[duckdb] object KoffiOps extends js.Object:
-  def decode(value: js.Any, offset: Int, `type`: js.Any): js.Any = js.native
-  def decode(value: js.Any, `type`: js.Any): js.Any              = js.native
-  def array(elementType: String, count: Int): js.Any             = js.native
-  def address(ptr: js.Any): js.BigInt                            = js.native
-
-end KoffiOps

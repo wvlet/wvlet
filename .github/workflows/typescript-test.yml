@@ -4,12 +4,18 @@ on:
   pull_request:
     paths:
       - 'sdks/typescript/**'
+      - 'wvlet-lang/.js/**'
+      - 'build.sbt'
+      - 'pnpm-lock.yaml'
       - '.github/workflows/typescript-test.yml'
   push:
     branches:
       - main
     paths:
       - 'sdks/typescript/**'
+      - 'wvlet-lang/.js/**'
+      - 'build.sbt'
+      - 'pnpm-lock.yaml'
       - '.github/workflows/typescript-test.yml'
 
 jobs:
@@ -51,6 +57,9 @@ jobs:
 
       - name: Build TypeScript
         run: pnpm --filter @wvlet/wvlet exec tsc
+
+      - name: Install the packed package and import it
+        run: pnpm --filter @wvlet/wvlet run test:package
 
       - name: Run example
         working-directory: sdks/typescript

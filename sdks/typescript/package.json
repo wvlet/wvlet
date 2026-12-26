@@ -6,6 +6,12 @@
   "module": "dist/index.js",
   "types": "dist/index.d.ts",
   "type": "module",
+  "browser": {
+    "fs": false,
+    "os": false,
+    "path": false,
+    "zlib": false
+  },
   "scripts": {
     "build:scalajs": "cd ../.. && ./sbt sdkJs/fastLinkJS",
     "build:scalajs:release": "cd ../.. && ./sbt sdkJs/fullLinkJS",
@@ -14,6 +20,7 @@
     "build:release": "pnpm run build:scalajs:release && pnpm run build:ts",
     "test": "vitest",
     "test:ci": "vitest run",
+    "test:package": "node scripts/package-smoke.mjs",
     "corpus:smoke": "node scripts/corpus-smoke.mjs",
     "lint": "tsc --noEmit",
     "verify-package": "node scripts/verify-package.mjs",
