@@ -451,4 +451,89 @@ object FlowLowering:
         .toMap
     ActivationSpec(target, params)
 
+  /**
+    * Rewrite stage references inside a stage's relation to their run-scoped tables (applying route
+    * predicates when the reading stage is a route target), and lower merge (fan-in) into union all
+    */
+  private[runner] def rewriteStageRefs(
+      body: Relation,
+      readerStage: String,
+      stageNames: Set[String],
+      tableFor: String => String,
+      routeFilters: Map[(String, String), Expression]
+  ): Relation =
+    // Reference a source stage's run-scoped table, filtered with the routing predicate when
+    // the reader stage is a route target of the source. The result is aliased back to the
+    // stage name so that qualified column references (e.g. `clean.customer_id` in a join
+    // condition) still bind after the table is renamed to its run-scoped form
+    def stageTableRef(stageName: String, span: Span): Relation =
+      val ref = TableRef(DoubleQuotedIdentifier(tableFor(stageName), span), span)
+      val src =
+        routeFilters.get((readerStage, stageName)) match
+          case Some(pred) =>
+            Filter(ref, pred, span)
+          case None =>
+            ref
+      AliasedRelation(src, UnquotedIdentifier(stageName, span), None, span)
+
+    def rule(visible: Set[String]): PartialFunction[LogicalPlan, LogicalPlan] =
+      case t: TableRef if visible.contains(t.name.fullName) =>
+        stageTableRef(t.name.fullName, t.span)
+      // A user-provided alias (`from clean as c`) supersedes the stage-name alias the
+      // rewrite adds around the run-scoped table: collapse to keep the user's alias only
+      case a @ AliasedRelation(inner: AliasedRelation, _, _, _)
+          if inner.columnNames.isEmpty && inner.child.isInstanceOf[TableRef | Filter] &&
+            stageNames.contains(inner.alias.fullName) =>
+        a.copy(child = inner.child)
+      case m: FlowMerge =>
+        m.sources
+          .map { src =>
+            // Only stage references map to run-scoped tables; other sources are regular
+            // tables and are read as-is, consistent with `from` inside a stage body
+            if stageNames.contains(src.fullName) then
+              stageTableRef(src.fullName, src.span)
+            else
+              TableRef(UnquotedIdentifier(src.fullName, src.span), src.span)
+          }
+          .reduceLeft[Relation] { (l, r) =>
+            Union(l, r, isDistinct = false, m.span)
+          }
+
+    // Bottom-up, like transformUp, but a CTE (`with orders as { ... }`) hides a stage of the same
+    // name from the queries after its definition
+    def loop(plan: LogicalPlan, visible: Set[String]): LogicalPlan =
+      plan match
+        case w: WithQuery =>
+          var inScope = visible
+          val defs    = w
+            .queryDefs
+            .map { d =>
+              if w.isRecursive then
+                inScope -= d.alias.fullName
+              val rewritten = loop(d, inScope).asInstanceOf[AliasedRelation]
+              inScope -= d.alias.fullName
+              rewritten
+            }
+          w.copy(queryDefs = defs, queryBody = loop(w.queryBody, inScope).asInstanceOf[Relation])
+        case other =>
+          rule(visible).applyOrElse(other.mapChildren(loop(_, visible)), identity[LogicalPlan])
+
+    loop(body, stageNames).asInstanceOf[Relation]
+
+  end rewriteStageRefs
+
+  /** The relation a sensor polls: rows of the stage input that satisfy the sensor condition */
+  private[runner] def sensorPollRelation(
+      sensor: SensorSpec,
+      stageNames: Set[String],
+      tableFor: String => String,
+      routeFilters: Map[(String, String), Expression],
+      readerStage: String
+  ): Relation =
+    val input = rewriteStageRefs(sensor.input, readerStage, stageNames, tableFor, routeFilters)
+    // The braced input forces a subquery boundary, so a condition over an aggregated input
+    // (e.g. `select count(*) as cnt | wait until _.cnt > 0`) filters the aggregate's result
+    // instead of being merged into its where clause
+    Filter(BracedRelation(input, Span.NoSpan), sensor.condition, Span.NoSpan)
+
 end FlowLowering

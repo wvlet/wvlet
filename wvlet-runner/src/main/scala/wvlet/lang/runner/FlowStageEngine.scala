@@ -18,21 +18,12 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.connector.CancellableStatement
-import wvlet.lang.connector.Connector
-import wvlet.lang.connector.DBConnector
 import wvlet.lang.model.DataType
-import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.expr.DoubleQuotedIdentifier
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.Save
 import wvlet.lang.model.plan.TableRef
-import wvlet.lang.runner.connector.LocalFileExport
-import wvlet.lang.runner.connector.RemoteEstimate
-import wvlet.lang.runner.connector.RemoteFragmentSource
-import wvlet.lang.runner.connector.SourceTableStaging
-import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONNull
@@ -43,7 +34,6 @@ import wvlet.uni.weaver.Weaver
 import wvlet.uni.weaver.codec.PrimitiveWeaver.given
 
 import scala.collection.immutable.ListMap
-import scala.util.Using
 import scala.util.control.NonFatal
 
 /**
@@ -56,9 +46,8 @@ private[runner] case class StatementHooks(
 )
 
 /**
-  * The engine a flow stage runs on: the operations [[FlowExecutor]] needs to materialize stage
-  * results, independent of whether the engine runs SQL text (a [[DBConnector]]) or Wvlet plans (the
-  * in-process wvlet engine)
+  * The engine a flow stage runs on: the operations a flow run needs to materialize stage results,
+  * independent of whether the engine runs SQL text or Wvlet plans (the in-process wvlet engine)
   */
 private[runner] trait FlowStageEngine:
   def dbType: DBType
@@ -104,89 +93,56 @@ private[runner] trait FlowStageEngine:
   /** As [[rowCount]], of the table that a `save to` statement names */
   def savedRowCount(target: String): Option[Long] = rowCount(target)
 
-  /**
-    * Make the table `qualifiedName` of another connector readable as `stagingTable` on this engine,
-    * with the compile-time columns `schemaFields`: a copy, or a table read from the connector when
-    * scanned. Returns the number of rows when known
-    */
-  def stageForeignTable(
-      source: Connector,
-      qualifiedName: List[String],
-      stagingTable: String,
-      schemaFields: Seq[NamedType],
-      engineName: String
-  ): Option[Long]
-
-  /**
-    * Register `sql`, a part of a stage's query that runs on the connector `source`, as
-    * `stagingTable`, read from the connector when the stage scans it. Only the wvlet engine reads
-    * parts; SQL engines copy whole tables with [[stageForeignTable]]. `parquet` reads DuckDB parts
-    * through a temporary Parquet file
-    */
-  def stageRemotePart(
-      source: DBConnector,
-      stagingTable: String,
-      sql: String,
-      fields: Seq[NamedType],
-      estimate: () => RemoteEstimate,
-      parquet: Boolean
-  ): Unit =
-    throw StatusCode.NOT_IMPLEMENTED.newException(s"Stages on ${dbType} can't read remote parts")
-
 end FlowStageEngine
 
 private[runner] object FlowStageEngine:
 
-  /**
-    * The stage engine of a connector: SQL for a [[DBConnector]], plans for the in-process wvlet
-    * engine. Other connectors (e.g. Slack) cannot run stages
-    */
-  def of(connector: Connector): FlowStageEngine =
-    connector match
-      case db: DBConnector =>
-        SqlStageEngine(db)
-      case w: WvletEngineConnector =>
-        WvletStageEngine(w)
-      case other =>
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(
-            s"Connector '${other.name}' (${other
-                .connectorType}) is not a SQL engine and cannot run a stage"
-          )
-
-  /** Whether stages can run on the connector (a SQL engine or the in-process wvlet engine) */
-  def canRunStages(connector: Connector): Boolean =
-    connector match
-      case _: DBConnector | _: WvletEngineConnector =>
-        true
-      case _ =>
-        false
-
   /** File writer options of an `activate('file')` format */
-  private[runner] def fileWriterOptions(format: String): Map[String, Any] =
+  def fileWriterOptions(format: String): Map[String, Any] =
     format match
       case "csv" =>
         Map("format" -> "csv", "header" -> true)
       case other =>
         Map("format" -> other)
 
+  /** DuckDB's statement that writes a table to a local file */
+  def copyToFileSQL(table: String, path: String, format: String): String =
+    val formatClause =
+      format match
+        case "csv" =>
+          "(format csv, header)"
+        case "parquet" | "json" =>
+          s"(format ${format})"
+        case other =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"Unsupported export format '${other}' (csv, parquet, or json)")
+    s"""copy (select * from "${table}") to '${path.replace("'", "''")}' ${formatClause}"""
+
 end FlowStageEngine
 
-/** Stages as SQL statements on a [[DBConnector]] */
-private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine with LogSupport:
-  override def dbType: DBType = db.dbType
+/** Stages as SQL statements. Subclasses send them to the engine */
+private[runner] abstract class SqlStageEngine extends FlowStageEngine with LogSupport:
 
-  override def activationSource(using Context): ActivationSource = SqlActivationSource(db)
+  protected def execute(sql: String): Unit
+
+  /** Run a statement that `hooks` can cancel, on a session of its own where the engine has them */
+  protected def executeCancellable(sql: String, hooks: StatementHooks): Unit
+
+  /** The column names of a query's result, without reading its rows */
+  protected def queryColumns(sql: String, hooks: StatementHooks): List[String]
+
+  /** The rows of a query as JSON object strings */
+  protected def queryJsonRows(sql: String): List[String]
 
   private def quoted(table: String): String = s""""${table}""""
 
   // Engines without `create or replace table` (e.g. Trino) get an explicit drop first
   private def createOrReplaceDDL(table: String, select: String): String =
-    if db.dbType.supportCreateOrReplace then
+    if dbType.supportCreateOrReplace then
       s"create or replace table ${quoted(table)} as\n${select}"
     else
-      db.execute(s"drop table if exists ${quoted(table)}")
+      execute(s"drop table if exists ${quoted(table)}")
       s"create table ${quoted(table)} as\n${select}"
 
   override def createTableAs(table: String, query: Relation, hooks: StatementHooks)(using
@@ -195,20 +151,16 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
     val sql = GenSQL.generateSQLFromRelation(query, addHeader = false).sql
     val ddl = createOrReplaceDDL(table, sql)
     debug(s"Materializing ${table}:\n${ddl}")
-    db.executeCancellable(ddl, hooks.register, hooks.deregister)
+    executeCancellable(ddl, hooks)
 
   override def save(save: Save, hooks: StatementHooks)(using ctx: Context): Unit = GenSQL
-    .generateSaveSQL(
-      save,
-      ctx,
-      Some(db.queryColumnsCancellable(_, hooks.register, hooks.deregister))
-    )
+    .generateSaveSQL(save, ctx, Some(queryColumns(_, hooks)))
     .foreach { stmt =>
       debug(s"Saving:\n${stmt}")
-      db.executeCancellable(stmt, hooks.register, hooks.deregister)
+      executeCancellable(stmt, hooks)
     }
 
-  override def dropTable(table: String): Unit = db.execute(s"drop table if exists ${quoted(table)}")
+  override def dropTable(table: String): Unit = execute(s"drop table if exists ${quoted(table)}")
 
   private def sqlTypeOf(t: DataType): String =
     t match
@@ -216,7 +168,7 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
         "integer"
       case DataType.LongType =>
         "bigint"
-      case t: DataType.TimestampType if t.withTimeZone && db.dbType != DBType.Hive =>
+      case t: DataType.TimestampType if t.withTimeZone && dbType != DBType.Hive =>
         "timestamp with time zone"
       case _: DataType.TimestampType =>
         "timestamp"
@@ -260,7 +212,7 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
           .mkString(", "),
       s"from (values\n  ${values.mkString(",\n  ")}\n) as t(${names.mkString(", ")})${emptyFilter}"
     ).mkString("\n")
-    db.execute(createOrReplaceDDL(table, select))
+    execute(createOrReplaceDDL(table, select))
 
   end replaceTableWithRows
 
@@ -270,10 +222,10 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
   override def savedRowCount(target: String): Option[Long] = countRowsOf(target)
 
   private def countRowsOf(relation: String): Option[Long] =
-    db.dbType match
+    dbType match
       // These engines answer count(*) of a table from its metadata
       case DBType.DuckDB | DBType.Snowflake =>
-        db.queryJsonRows(s"""select count(*) as "n" from ${relation}""")
+        queryJsonRows(s"""select count(*) as "n" from ${relation}""")
           .headOption
           .flatMap { row =>
             JSON.parse(row) match
@@ -286,106 +238,49 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
         // A count could scan the whole table on other engines (e.g. Trino, Hive)
         None
 
-  override def query(query: Relation, rowLimit: Int)(using ctx: Context): TableRows =
-    val sql = GenSQL.generateSQLFromRelation(query, addHeader = false).sql
-    SqlTableRows.query(db, sql, rowLimit)(using ctx.queryProgressMonitor)
-
   override def hasRows(query: Relation)(using Context): Boolean =
     val sql  = GenSQL.generateSQLFromRelation(query, addHeader = false).sql
     val poll = s"""select 1 from (\n${sql}\n) as "__wv_sensor" limit 1"""
     debug(s"Sensor poll:\n${poll}")
-    db.queryJsonRows(poll).nonEmpty
+    queryJsonRows(poll).nonEmpty
 
   override def rowValues(table: String, columns: List[String])(using
       Context
-  ): List[List[Option[String]]] = db
-    .queryJsonRows(
-      s"""select ${columns.map(c => s"\"${c}\"").mkString(", ")} from ${quoted(table)}"""
-    )
-    .map { row =>
-      val json = JSON.parse(row)
-      columns.map { column =>
-        json match
-          case o: JSONObject =>
-            o.get(column) match
-              case Some(JSONString(s)) =>
-                Some(s)
-              case Some(_: JSONNull) | None =>
-                None
-              case Some(other) =>
-                Some(other.toJSON)
-          case _ =>
-            None
-      }
+  ): List[List[Option[String]]] = queryJsonRows(
+    s"""select ${columns.map(c => s"\"${c}\"").mkString(", ")} from ${quoted(table)}"""
+  ).map { row =>
+    val json = JSON.parse(row)
+    columns.map { column =>
+      json match
+        case o: JSONObject =>
+          o.get(column) match
+            case Some(JSONString(s)) =>
+              Some(s)
+            case Some(_: JSONNull) | None =>
+              None
+            case Some(other) =>
+              Some(other.toJSON)
+        case _ =>
+          None
     }
+  }
 
   override def tableExists(table: String): Boolean =
     try
-      db.execute(s"select 1 from ${table} limit 0")
+      execute(s"select 1 from ${table} limit 0")
       true
     catch
       case NonFatal(e) =>
         debug(s"${table} is not readable: ${e.getMessage}")
         false
 
-  override def stageForeignTable(
-      source: Connector,
-      qualifiedName: List[String],
-      stagingTable: String,
-      schemaFields: Seq[NamedType],
-      engineName: String
-  ): Option[Long] = Some(
-    SourceTableStaging.stageTable(source, qualifiedName, db, engineName, stagingTable, schemaFields)
-  )
-
 end SqlStageEngine
-
-/** Tables of a SQL engine, read with SQL */
-private[runner] class SqlActivationSource(db: DBConnector) extends ActivationSource:
-  override def sqlConnector: Option[DBConnector] = Some(db)
-
-  override def jsonRows(table: String, limit: Int): List[String] = db.queryJsonRows(
-    s"""select * from "${table}" limit ${limit}"""
-  )
-
-  // Engines with native `COPY TO` (DuckDB) write the file directly; others (e.g. Trino) stream
-  // the rows page by page into the wvlet engine's file writers
-  override def exportToFile(table: String, path: String, format: String): Unit =
-    if db.dbType.supportSaveAsFile then
-      val formatClause =
-        format match
-          case "csv" =>
-            "(format csv, header)"
-          case "parquet" | "json" =>
-            s"(format ${format})"
-          case other =>
-            throw StatusCode
-              .INVALID_ARGUMENT
-              .newException(s"Unsupported export format '${other}' (csv, parquet, or json)")
-      val escapedPath = path.replaceAll("'", "''")
-      db.withSession { conn =>
-        Using.resource(conn.createStatement()) { stmt =>
-          stmt.execute(s"""copy (select * from "${table}") to '${escapedPath}' ${formatClause}""")
-        }
-      }
-    else
-      given QueryProgressMonitor = QueryProgressMonitor.noOp
-      LocalFileExport.write(
-        db,
-        s"""select * from "${table}"""",
-        path,
-        FlowStageEngine.fileWriterOptions(format)
-      )
-
-end SqlActivationSource
 
 /**
   * Stages as Wvlet plans on the in-process wvlet engine. Statements run one at a time on the
   * session, and can't be cancelled mid-statement
   */
-private[runner] class WvletStageEngine(engineConnector: WvletEngineConnector)
-    extends FlowStageEngine:
-  private def session: WvletEngineSession = engineConnector.session
+private[runner] class WvletStageEngine(session: WvletEngineSession) extends FlowStageEngine:
 
   override def dbType: DBType = DBType.Wvlet
 
@@ -445,38 +340,9 @@ private[runner] class WvletStageEngine(engineConnector: WvletEngineConnector)
   // statement here would delay a finished stage, possibly past its timeout
   override def rowCount(table: String): Option[Long] = session.rowCount(table)
 
-  override def stageForeignTable(
-      source: Connector,
-      qualifiedName: List[String],
-      stagingTable: String,
-      schemaFields: Seq[NamedType],
-      engineName: String
-  ): Option[Long] =
-    // Not locked: registering the staged table locks the session by itself
-    SourceTableStaging.stageTableOnEngine(
-      source,
-      qualifiedName,
-      session,
-      stagingTable,
-      schemaFields
-    )
-
-  override def stageRemotePart(
-      source: DBConnector,
-      stagingTable: String,
-      sql: String,
-      fields: Seq[NamedType],
-      estimate: () => RemoteEstimate,
-      parquet: Boolean
-  ): Unit = session.registerTemporary(
-    RemoteFragmentSource.ofSQL(source, stagingTable, sql, fields, budget = None, estimate, parquet)
-  )
-
   override def activationSource(using ctx: Context): ActivationSource =
     new ActivationSource:
-      override def sqlConnector: Option[DBConnector] = None
-
-      // The same JSON codec as DBConnector.queryJsonRows, so sinks get the same rows on every
+      // The same JSON codec as SQL engines use, so sinks get the same rows on every
       // engine
       override def jsonRows(table: String, limit: Int): List[String] =
         val codec = summon[Weaver[ListMap[String, Any]]]

@@ -259,7 +259,7 @@ class FlowExecutor(
     )
 
   // The engine of the flow's default connector: SQL, or the in-process wvlet engine
-  private val defaultEngine: FlowStageEngine = FlowStageEngine.of(connector)
+  private val defaultEngine: FederatedStageEngine = FederatedStageEngine.of(connector)
 
   private def resolveConnector(name: String): Connector =
     if name == defaultEngineName then
@@ -275,14 +275,14 @@ class FlowExecutor(
             )
         )
 
-  private def resolveEngine(name: String): FlowStageEngine =
+  private def resolveEngine(name: String): FederatedStageEngine =
     if name == defaultEngineName then
       defaultEngine
     else
-      FlowStageEngine.of(resolveConnector(name))
+      FederatedStageEngine.of(resolveConnector(name))
 
   /** The engine a stage runs on: its `in <connector>` selection, or the flow's engine */
-  private def engineFor(ls: FlowLowering.LoweredStage): FlowStageEngine = ls
+  private def engineFor(ls: FlowLowering.LoweredStage): FederatedStageEngine = ls
     .stage
     .engine
     .map(e => resolveEngine(e.leafName))
@@ -744,9 +744,9 @@ class FlowExecutor(
               ls.waitUntil
                 .indices
                 .foreach { i =>
-                  def hasRows(engine: FlowStageEngine): Boolean =
+                  def hasRows(engine: FederatedStageEngine): Boolean =
                     val (stage, typedContext) = typed()
-                    val poll                  = FlowExecutor.sensorPollRelation(
+                    val poll                  = FlowLowering.sensorPollRelation(
                       stage.waitUntil(i),
                       stageNames,
                       tableIn(typedContext),
@@ -1983,7 +1983,7 @@ class FlowExecutor(
 
   /** Replace the stage table with one row per activity item */
   private def materializeActivityResult(
-      stageEngine: FlowStageEngine,
+      stageEngine: FederatedStageEngine,
       table: String,
       result: BatchResult
   )(using Context): Unit = stageEngine.replaceTableWithRows(
@@ -2023,7 +2023,7 @@ class FlowExecutor(
           withForeignTables(ls, query, tableFor)(_.query(_, rowLimit))
         }
       case None =>
-        val executable = FlowExecutor.rewriteStageRefs(
+        val executable = FlowLowering.rewriteStageRefs(
           body,
           ls.name,
           stageNames,
@@ -2052,7 +2052,7 @@ class FlowExecutor(
       ls: FlowLowering.LoweredStage,
       body: Relation,
       tableFor: String => String
-  )(run: (FlowStageEngine, Relation) => A)(using Context): A =
+  )(run: (FederatedStageEngine, Relation) => A)(using Context): A =
     val stageEngine = engineFor(ls)
 
     // Materialize tables living on other connectors into run-scoped staging tables on this
@@ -2077,7 +2077,10 @@ class FlowExecutor(
 
   end withForeignTables
 
-  private def dropStagingTables(stageEngine: FlowStageEngine, stagingTables: List[String]): Unit =
+  private def dropStagingTables(
+      stageEngine: FederatedStageEngine,
+      stagingTables: List[String]
+  ): Unit =
     // Staging tables only feed the stage statement; drop them immediately (a retried attempt
     // re-stages from the source)
     stagingTables.foreach { staging =>
@@ -2099,7 +2102,7 @@ class FlowExecutor(
   private def stageForeignTables(
       body: Relation,
       engineName: String,
-      engine: FlowStageEngine,
+      engine: FederatedStageEngine,
       tableFor: String => String,
       stageName: String,
       stagingTables: mutable.ListBuffer[String],
@@ -2159,7 +2162,7 @@ class FlowExecutor(
   private def readRemoteParts(
       body: Relation,
       engineName: String,
-      engine: FlowStageEngine,
+      engine: FederatedStageEngine,
       stageName: String,
       remoteStats: RemotePartStats.StatementStats
   )(nextStagingTable: () => String)(using Context): Relation =
@@ -2226,7 +2229,7 @@ class FlowExecutor(
       source: Connector,
       table: TableScan,
       stagingTable: String,
-      engine: FlowStageEngine,
+      engine: FederatedStageEngine,
       engineName: String
   ): Unit =
     val qualifiedName = table.name.catalog.toList ++ table.name.schema.toList :+ table.name.name
@@ -2264,95 +2267,6 @@ object FlowExecutor:
   def defaultActivationSinks: List[ActivationSink] =
     val loaded = java.util.ServiceLoader.load(classOf[ActivationSink]).iterator().asScala.toList
     loaded ++ List(FileActivationSink(), WebhookActivationSink())
-
-  /**
-    * Rewrite stage references inside a stage's relation to their run-scoped tables (applying route
-    * predicates when the reading stage is a route target), and lower merge (fan-in) into union all
-    */
-  private[runner] def rewriteStageRefs(
-      body: Relation,
-      readerStage: String,
-      stageNames: Set[String],
-      tableFor: String => String,
-      routeFilters: Map[(String, String), Expression]
-  ): Relation =
-    // Reference a source stage's run-scoped table, filtered with the routing predicate when
-    // the reader stage is a route target of the source. The result is aliased back to the
-    // stage name so that qualified column references (e.g. `clean.customer_id` in a join
-    // condition) still bind after the table is renamed to its run-scoped form
-    def stageTableRef(stageName: String, span: Span): Relation =
-      val ref = TableRef(DoubleQuotedIdentifier(tableFor(stageName), span), span)
-      val src =
-        routeFilters.get((readerStage, stageName)) match
-          case Some(pred) =>
-            Filter(ref, pred, span)
-          case None =>
-            ref
-      AliasedRelation(src, UnquotedIdentifier(stageName, span), None, span)
-
-    def rule(visible: Set[String]): PartialFunction[LogicalPlan, LogicalPlan] =
-      case t: TableRef if visible.contains(t.name.fullName) =>
-        stageTableRef(t.name.fullName, t.span)
-      // A user-provided alias (`from clean as c`) supersedes the stage-name alias the
-      // rewrite adds around the run-scoped table: collapse to keep the user's alias only
-      case a @ AliasedRelation(inner: AliasedRelation, _, _, _)
-          if inner.columnNames.isEmpty && inner.child.isInstanceOf[TableRef | Filter] &&
-            stageNames.contains(inner.alias.fullName) =>
-        a.copy(child = inner.child)
-      case m: FlowMerge =>
-        m.sources
-          .map { src =>
-            // Only stage references map to run-scoped tables; other sources are regular
-            // tables and are read as-is, consistent with `from` inside a stage body
-            if stageNames.contains(src.fullName) then
-              stageTableRef(src.fullName, src.span)
-            else
-              TableRef(UnquotedIdentifier(src.fullName, src.span), src.span)
-          }
-          .reduceLeft[Relation] { (l, r) =>
-            Union(l, r, isDistinct = false, m.span)
-          }
-
-    // Bottom-up, like transformUp, but a CTE (`with orders as { ... }`) hides a stage of the same
-    // name from the queries after its definition
-    def loop(plan: LogicalPlan, visible: Set[String]): LogicalPlan =
-      plan match
-        case w: WithQuery =>
-          var inScope = visible
-          val defs    = w
-            .queryDefs
-            .map { d =>
-              if w.isRecursive then
-                inScope -= d.alias.fullName
-              val rewritten = loop(d, inScope).asInstanceOf[AliasedRelation]
-              inScope -= d.alias.fullName
-              rewritten
-            }
-          w.copy(queryDefs = defs, queryBody = loop(w.queryBody, inScope).asInstanceOf[Relation])
-        case other =>
-          rule(visible).applyOrElse(other.mapChildren(loop(_, visible)), identity[LogicalPlan])
-
-    loop(body, stageNames).asInstanceOf[Relation]
-
-  end rewriteStageRefs
-
-  /**
-    * The polling query of a `wait until` sensor: selects one row from the sensor's input filtered
-    * by the condition, so a non-empty result means the condition holds for at least one row
-    */
-  /** The relation a sensor polls: rows of the stage input that satisfy the sensor condition */
-  private[runner] def sensorPollRelation(
-      sensor: FlowLowering.SensorSpec,
-      stageNames: Set[String],
-      tableFor: String => String,
-      routeFilters: Map[(String, String), Expression],
-      readerStage: String
-  ): Relation =
-    val input = rewriteStageRefs(sensor.input, readerStage, stageNames, tableFor, routeFilters)
-    // The braced input forces a subquery boundary, so a condition over an aggregated input
-    // (e.g. `select count(*) as cnt | wait until _.cnt > 0`) filters the aggregate's result
-    // instead of being merged into its where clause
-    Filter(BracedRelation(input, Span.NoSpan), sensor.condition, Span.NoSpan)
 
   private val runTimeFormat = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
@@ -2436,7 +2350,7 @@ object FlowExecutor:
 
   /** Drop the run-scoped tables of the given stages (best-effort cleanup) */
   def dropRunTables(connector: Connector, runId: String, stageNames: Seq[String]): Unit =
-    val engine = FlowStageEngine.of(connector)
+    val engine = FederatedStageEngine.of(connector)
     stageNames.foreach { name =>
       try
         engine.dropTable(stageTableName(runId, name))

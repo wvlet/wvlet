@@ -15,10 +15,6 @@ package wvlet.lang.runner.connector
 
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.connector.DBConnector
-import wvlet.lang.engine.catalog.DataFileWriter
-import wvlet.lang.engine.catalog.StringRows
-import wvlet.lang.engine.vector.Batch
-import wvlet.lang.engine.vector.Schema
 
 /**
   * Writes a query result of an engine that can't write local files itself (e.g. Trino, Snowflake)
@@ -35,37 +31,14 @@ object LocalFileExport:
   def write(connector: DBConnector, sql: String, path: String, options: Map[String, Any])(using
       QueryProgressMonitor
   ): Long =
-    var rowCount                                           = 0L
-    def counted(batches: Iterator[Batch]): Iterator[Batch] = batches.map { b =>
-      rowCount += b.size
-      b
-    }
     connector.sqlConnector match
       case Some(sc) =>
-        // HTTP-based engines (e.g. Trino) return paginated results with text values
-        val handle = sc.submit(sql)
-        try
-          val pages  = handle.batches().buffered
-          val schema =
-            if pages.hasNext then
-              StringRows.schemaOf(pages.head.columns.map(c => c.name.name -> c.dataType))
-            else
-              Schema(IndexedSeq.empty)
-          val batches = pages.map(p => StringRows.toBatch(schema, p.rows.map(_.values)))
-          DataFileWriter.write(path, schema, counted(batches), options)
-        finally
-          handle.close()
+        SqlFileExport.write(sc, sql, path, options)
       case None =>
         connector.runQuery(sql) { rs =>
           val schema = ResultSetBatches.schemaOf(rs)
-          DataFileWriter.write(
-            path,
-            schema,
-            counted(ResultSetBatches.batchesOf(rs, schema)),
-            options
-          )
+          SqlFileExport.writeBatches(path, schema, ResultSetBatches.batchesOf(rs, schema), options)
         }
-    rowCount
 
   end write
 
