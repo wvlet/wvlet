@@ -75,16 +75,17 @@ class SqlConnectorProviderTest extends UniTest:
     }
   }
 
-  test("report a clear error for duckdb when libduckdb is not loadable") {
+  test("report a clear error for duckdb when it can't be loaded") {
     if DuckDB.canExecute then
-      ignore("libduckdb is available on this platform")
+      ignore("DuckDB is available on this platform")
     val provider = SqlConnectorProvider()
     try
       val e = intercept[WvletLangException] {
         provider.getConnector(duckdbConfig())
       }
       e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
-      e.getMessage shouldContain "WVLET_LIBDUCKDB"
+      // On Node.js, koffi may be what is missing
+      e.getMessage shouldContain DuckDB.notAvailableMessage
     finally
       provider.close()
   }
