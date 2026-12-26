@@ -14,6 +14,7 @@
 package wvlet.lang.compiler.parser
 
 import wvlet.uni.test.UniTest
+import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.SourceFile
 
 class MarkdownScannerTest extends UniTest:
@@ -37,6 +38,53 @@ class MarkdownScannerTest extends UniTest:
       iter += 1
 
     seenEOF shouldBe true
+  }
+
+  private def tokensOf(markdown: String): (List[(MarkdownToken, String)], Int) =
+    val scanner = MarkdownScanner(SourceFile.fromString("test.md", markdown))
+    val tokens  =
+      Iterator
+        .continually(scanner.nextToken())
+        .takeWhile(_.token != MarkdownToken.EOF)
+        .map(t => (t.token, t.str))
+        .toList
+    (tokens, scanner.getBlankLineTokens().size)
+
+  private val markdown =
+    s"""# Title
+    |
+    |first line
+    |second line
+    |  \t
+    |- item
+    |  - nested
+    |
+    |
+    |> quote
+    |---
+    |1. one
+    |```sql
+    |select 1
+    |
+    |```
+    |`code`
+    |""".stripMargin
+
+  test("should give the same tokens for LF and CR LF line ends") {
+    tokensOf("a\r\nb") shouldBe
+      (List(MarkdownToken.TEXT -> "a", MarkdownToken.NEWLINE -> "\n", MarkdownToken.TEXT -> "b"), 0)
+    tokensOf(markdown.replace("\n", "\r\n")) shouldBe tokensOf(markdown)
+  }
+
+  test("should parse the same blocks for LF and CR LF line ends") {
+    def blocksOf(text: String): List[String] =
+      val unit = CompilationUnit.fromWvletString(text)
+      MarkdownParser(unit)
+        .parse()
+        .collectAllNodes
+        .map(n => s"${n.getClass.getSimpleName}: ${n.comments.size} comments")
+        .toList
+    blocksOf(markdown.replace("\n", "\r\n")) shouldBe blocksOf(markdown)
   }
 
 end MarkdownScannerTest
