@@ -15,6 +15,8 @@ A `flow` runs `stage` steps in dependency order, with retries, timeouts, schedul
 
 Flows run on the Wvlet engine, DuckDB, and Trino. Two kinds of stages are still experimental: [activities](#invoking-activities-with-for-each) and [shell commands](#shell-commands-with-sh).
 
+Running flows needs the [Homebrew or release-package `wvlet`](../usage/install.md#homebrew-recommended). The npm `wvlet` doesn't run them yet.
+
 ```wvlet
 flow my_pipeline = {
   stage src = from [[1, 'a'], [2, 'b']] as t(id, name)
