@@ -433,9 +433,21 @@ end WvletCliCommands
 
 object WvletCliCommands:
   /** Print why a command failed to standard error, in the same form in every distribution */
-  def printError(e: Throwable): Unit = Console
-    .err
-    .println(s"error: ${Option(e.getMessage).getOrElse(e.toString).trim}")
+  def printError(e: Throwable): Unit =
+    if !isReported(e) then
+      Console.err.println(s"error: ${Option(e.getMessage).getOrElse(e.toString).trim}")
+
+  /** A failure that the output of the command already describes. It only sets the exit code */
+  class ReportedFailure(message: String) extends Exception(message)
+
+  private def isReported(e: Throwable): Boolean =
+    e match
+      case _: ReportedFailure =>
+        true
+      case e: IllegalArgumentException if e.getCause != null =>
+        isReported(e.getCause)
+      case _ =>
+        false
 
   /** `alice@example.com (org acme, groups analysts, server admin)` */
   def describe(me: wvlet.lang.api.v1.access.AccessApi.WhoAmI): String =

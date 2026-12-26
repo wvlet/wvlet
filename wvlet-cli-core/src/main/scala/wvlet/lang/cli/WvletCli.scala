@@ -25,7 +25,7 @@ import wvlet.uni.io.FileSystem
   *
   * Each platform (JVM, Node.js, Native) wires its own `main` that reads argv and dispatches through
   * `Launcher.of[WvletCli]`. The JVM CLI's `WvletMain` implements the same commands with the JVM
-  * connectors, runs the REPL and builds on them, and adds `server`, `flow`, and `catalog`.
+  * connectors, runs the REPL, builds, and flows on them, and adds `server`.
   */
 class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
 
@@ -161,11 +161,12 @@ end WvletCli
 object WvletCli:
 
   /**
-    * The launcher of the npm and Native CLIs: the shared commands and `catalog`
+    * The launcher of the npm and Native CLIs: the shared commands, `catalog`, and `flow`
     */
   def launcher: Launcher = Launcher
     .of[WvletCli]
     .addModule[WvletCatalogCoreCommand]("catalog", "Compact L-Store databases")
+    .addModule[WvletFlowCoreCommand]("flow", "Run flows and show their runs")
     .addModule[WvletWorkspaceCommand](
       "workspace",
       "List, read, and change the files of an L-Store workspace"
@@ -190,13 +191,16 @@ object WvletCli:
     UnknownCommand.report(launcher, args)(launcher.execute(args))
 
   /** Commands that only the JVM CLI (`WvletMain`) has */
-  val jvmOnlyCommands: Set[String] = Set("server", "flow")
+  val jvmOnlyCommands: Set[String] = Set("server")
 
   /** The rows of the default box output, as the JVM CLI and the REPL show them */
   private[cli] val DisplayRows: Int = 40
 
   /** Subcommands that only the JVM CLI has, by command */
-  val jvmOnlySubcommands: Map[String, Set[String]] = Map("catalog" -> Set("import", "diff"))
+  val jvmOnlySubcommands: Map[String, Set[String]] = Map(
+    "catalog" -> Set("import", "diff"),
+    "flow"    -> Set("backfill", "scheduler")
+  )
 
   // The options of WvletCliGlobalOption that take a value, so their value is not taken for the
   // command name. Update together with WvletCliGlobalOption
@@ -238,12 +242,15 @@ object WvletCli:
           }
     }
     .foreach { cmd =>
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(
-          s"wvlet ${cmd} is in the JVM CLI. Install it with Homebrew or a release package: " +
-            "https://wvlet.org/wvlet/docs/usage/install#homebrew-recommended"
-        )
+      throw jvmOnly(s"wvlet ${cmd}")
     }
+
+  /** The error of a command or option that only the JVM CLI has */
+  private[cli] def jvmOnly(what: String): Throwable = StatusCode
+    .INVALID_ARGUMENT
+    .newException(
+      s"${what} is in the JVM CLI. Install it with Homebrew or a release package: " +
+        "https://wvlet.org/wvlet/docs/usage/install#homebrew-recommended"
+    )
 
 end WvletCli

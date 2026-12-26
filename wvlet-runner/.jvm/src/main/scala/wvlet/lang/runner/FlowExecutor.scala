@@ -374,16 +374,6 @@ class FlowExecutor(
 
   end execute
 
-  /** Resolve a flow referenced by a `-> Flow` jump through the compilation context */
-  private def resolveJumpTarget(name: String)(using ctx: Context): FlowDef =
-    ctx.findTermSymbolByName(name).map(_.tree) match
-      case Some(f: FlowDef) =>
-        f
-      case _ =>
-        throw StatusCode
-          .FLOW_NOT_FOUND
-          .newException(s"Flow '${name}' referenced by a -> jump is not found")
-
   // The caller's audit (a `run flow` statement's query) wins; otherwise each run, jumps included,
   // is tagged with its own run id
   // `definition` is the flow before its parameters were bound to `bindings`
@@ -488,47 +478,9 @@ class FlowExecutor(
     )
     val stageConfigs = plan.stageConfigs
 
-    // Resolve jump targets eagerly so that a reference to an undefined flow fails the run
-    // before any stage executes
-    val jumpTargetFlows: Map[String, FlowDef] =
-      flowStages.flatMap(_.jumpTargets).distinct.map(name => name -> resolveJumpTarget(name)).toMap
-
-    // Likewise for a misspelled activation target, whose delivery would never arrive
-    val activationTargets = activationSinks.map(_.name).toSet
-    (flow :: jumpTargetFlows.values.toList).foreach { f =>
-      val definingUnit =
-        f.symbol.symbolInfo match
-          case i: FlowSymbolInfo =>
-            i.compilationUnit
-          case _ =>
-            ctx.compilationUnit
-      FlowCheck.checkActivationTargets(f, activationTargets)(using
-        ctx.withCompilationUnit(definingUnit)
-      )
-    }
-
-    // Run tables live on the engine of the stage that produced them, so a stage can only read
-    // stage outputs materialized on its own engine. Fail eagerly with a clear message instead
-    // of a table-not-found error mid-run
-    val engineOfStage: Map[String, String] =
-      flowStages.map(ls => ls.name -> engineNameFor(ls)).toMap
-    flowStages.foreach { ls =>
-      ls.stage
-        .inputRefs
-        .map(_.fullName)
-        .filter(stageNames.contains)
-        .foreach { upstream =>
-          val upstreamEngine = engineOfStage(upstream)
-          if upstreamEngine != engineNameFor(ls) then
-            throw StatusCode
-              .INVALID_ARGUMENT
-              .newException(
-                s"Stage ${ls.name} runs on '${engineNameFor(ls)}' but reads stage ${upstream} " +
-                  s"materialized on '${upstreamEngine}'. Stages reading another stage's output " +
-                  "must run on the same engine"
-              )
-        }
-    }
+    val jumpTargetFlows = FlowPreflight.jumpTargetsOf(flowStages)
+    FlowPreflight.checkActivationTargets(flow :: jumpTargetFlows.values.toList, activationSinks)
+    FlowPreflight.checkStageEngines(flowStages, engineNameFor)
 
     // Stages materialize into run-scoped tables so that concurrent runs and real tables with the
     // same name never collide
@@ -657,15 +609,9 @@ class FlowExecutor(
                 beat(attemptKey)
 
             // The stage with the types its remote files have now, and the context to run it in
-            def typed(): (FlowLowering.LoweredStage, Context) = typeStage(definition, ls.name)
-              .flatMap { (f, typedContext) =>
-                FlowLowering
-                  .lower(FlowParams.substitute(f, bindings))
-                  .stages
-                  .find(_.name == ls.name)
-                  .map(_ -> typedContext.withRequiredPlacement(ctx.requiredPlacement))
-              }
-              .getOrElse(ls -> ctx)
+            def typed(): (FlowLowering.LoweredStage, Context) =
+              val (stage, typedContext) = FlowLoader.typedStage(typeStage, definition, bindings, ls)
+              (stage, typedContext.withRequiredPlacement(ctx.requiredPlacement))
 
             // Checked when the stage runs, so a revoked grant stops the next stage
             AccessCheck.checkStage(ls.stage, stageNames)
