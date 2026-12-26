@@ -145,8 +145,8 @@ class SequentialFlowRunner(
         skip(plan.copy(stages = plan.stages.filter(s => names.contains(s.name))))
       case None =>
         val jumpTargets = FlowPreflight.jumpTargetsOf(lowered.stages)
-        FlowPreflight.checkActivationTargets(flow :: jumpTargets.values.toList, activationSinks)
         checkRunnable(flow :: jumpTargets.values.toList)
+        FlowPreflight.checkActivationTargets(flow :: jumpTargets.values.toList, activationSinks)
         val execution = Execution(definition, bindings, lowered, plan, schedule)
         if !execution.start() then
           workEnv.info(
@@ -162,9 +162,15 @@ class SequentialFlowRunner(
                 warn(s"Skipping jump to flow ${target}: max jump depth (${MaxJumpDepth}) reached")
               else
                 workEnv.info(s"Jumping from flow ${plan.flowName} to flow ${target}")
-                run(jumpTargets(target), Nil, jumpDepth + 1)
+                try
+                  run(jumpTargets(target), Nil, jumpDepth + 1)
+                catch
+                  // This flow has its result
+                  case e: WvletLangException if e.statusCode == StatusCode.FLOW_RUN_LOST =>
+                    warn(e.getMessage)
             }
           result
+    end match
 
   end run
 
@@ -186,10 +192,21 @@ class SequentialFlowRunner(
           s"${what}, which only the JVM wvlet CLI runs. Install it with Homebrew or a release package: " +
             "https://wvlet.org/wvlet/docs/usage/install#homebrew-recommended"
         )
+    val hooks = FlowNotifyConfig.fromFlow(flow)
+    if !hooks.isEmpty then
+      engineOf(defaultEngineName)
+    (hooks.onFailure ++ hooks.onSuccess ++ hooks.onFinish)
+      .map(_.target)
+      .filter(isUnsupportedTarget)
+      .foreach(t => unsupported(s"Flow ${flow.name.name} delivers to the connector '${t}'"))
     stages.foreach { ls =>
       val engine = engineNameOf(ls)
       if ls.activity.isDefined then
         unsupported(s"Stage ${ls.name} invokes an activity")
+      ls.activateTargets
+        .map(_.target)
+        .filter(isUnsupportedTarget)
+        .foreach(t => unsupported(s"Stage ${ls.name} delivers to the connector '${t}'"))
       if ls.shell.isDefined then
         unsupported(s"Stage ${ls.name} runs a shell command")
       profile
@@ -219,11 +236,15 @@ class SequentialFlowRunner(
     FlowPreflight.checkStageEngines(stages, engineNameOf)
   }
 
+  private def isConnector(name: String): Boolean = profile.connectors.exists(_.name == name)
+
+  private def isUnsupportedTarget(target: String): Boolean =
+    isConnector(target) && !activationSinks.exists(_.name == target)
+
   private def checkOwnTable(ls: LoweredStage, owner: String, table: String): Unit =
     val engine     = engineNameOf(ls)
     val ownCatalog = profile.connectors.find(_.name == engine).flatMap(_.catalog)
-    if owner != engine && !ownCatalog.contains(owner) && profile.connectors.exists(_.name == owner)
-    then
+    if owner != engine && !ownCatalog.contains(owner) && isConnector(owner) then
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(
@@ -242,8 +263,10 @@ class SequentialFlowRunner(
     var wakeAt                 = 0L
     var deadline: Option[Long] = None
     var passedSensors          = 0
-    def name: String           = stage.name
-    def isPast(t: Long)        = deadline.exists(_ <= t)
+    // Whether it wrote where a retry would write again: to a saved table or an activation target
+    var hasWritten      = false
+    def name: String    = stage.name
+    def isPast(t: Long) = deadline.exists(_ <= t)
 
   private class Execution(
       definition: FlowDef,
@@ -384,7 +407,8 @@ class SequentialFlowRunner(
       a.isRetry = false
       a.startedAt = now
       a.deadline = config.timeoutMillis.map(a.startedAt + _)
-      a.wakeAt = a.stage.waitMillis.fold(0L)(a.startedAt + _)
+      val wakeAt = a.stage.waitMillis.fold(0L)(a.startedAt + _)
+      a.wakeAt = a.deadline.fold(wakeAt)(_.min(wakeAt))
       a
 
     /** Run what the attempt has to do now. It ends, or sets when it goes on */
@@ -408,18 +432,24 @@ class SequentialFlowRunner(
               if flowDeadline.exists(_ <= now) then
                 endByTimeout()
               else
-                val error =
-                  if a.isPast(now) && isTimeout(e) then
-                    stageTimeout(a)
-                  else
-                    e
-                ended(a, Some(error))
+                val isLate = a.isPast(now) && isTimeout(e)
+                ended(
+                  a,
+                  Some(
+                    if isLate then
+                      stageTimeout(a)
+                    else
+                      e
+                  ),
+                  retriable = !(isLate && a.hasWritten)
+                )
               true
         if !isWaiting then
           ended(a, None)
         // The other attempts couldn't go on meanwhile
         val spent = now - begin
         attempts.filter(_ ne a).foreach(o => o.deadline = o.deadline.map(_ + spent))
+      end if
 
     end continue
 
@@ -433,7 +463,12 @@ class SequentialFlowRunner(
         s"Stage ${a.name} timed out after ${plan
             .stageConfigs(a.name)
             .timeoutMillis
-            .getOrElse(0L)}ms"
+            .getOrElse(0L)}ms" + (
+          if a.hasWritten then
+            ". Its rows are already written, so it isn't retried"
+          else
+            ""
+        )
       )
 
     private def isTimeout(e: Throwable): Boolean =
@@ -467,7 +502,8 @@ class SequentialFlowRunner(
         state = state.sensorCleared(a.name)
         val (stage, typedContext) = typed()
         materialize(stage)(using typedContext)
-        activate(a.stage)
+        a.hasWritten = stage.body.exists(_.isInstanceOf[Save])
+        activate(a)
       waits
 
     private def materialize(ls: LoweredStage)(using Context): Unit =
@@ -488,33 +524,35 @@ class SequentialFlowRunner(
         case query =>
           engineOf(ls).createTableAs(plan.tableOf(ls.name), query, NoHooks)
 
-    private def activate(ls: LoweredStage): Unit = ls
+    private def activate(a: Attempt)(using Context): Unit = a
+      .stage
       .activateTargets
       .foreach { spec =>
         activationSinks
           .find(_.name == spec.target)
           .foreach { sink =>
-            workEnv.info(s"[activate] stage ${ls.name}: delivering its rows to '${spec.target}'")
+            workEnv.info(s"[activate] stage ${a.name}: delivering its rows to '${spec.target}'")
             sink.activate(
               ActivationRequest(
                 spec.target,
                 spec.params,
-                ls.name,
-                plan.tableOf(ls.name),
-                engineOf(ls).activationSource
+                a.name,
+                plan.tableOf(a.name),
+                engineOf(a.stage).activationSource
               )
             )
+            a.hasWritten = true
           }
       }
 
-    private def ended(a: Attempt, error: Option[Throwable]): Unit =
+    private def ended(a: Attempt, error: Option[Throwable], retriable: Boolean = true): Unit =
       attempts -= a
       val (next, outcome) =
         error match
           case None =>
             state.attemptSucceeded(a.stage, a.number, now)
           case Some(e) =>
-            state.attemptFailed(a.stage, a.number, e)
+            state.attemptFailed(a.stage, a.number, e, retriable = retriable)
       state = next
       outcome match
         case AttemptOutcome.Succeeded =>

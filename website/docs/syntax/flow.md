@@ -642,7 +642,7 @@ The npm `wvlet` (and the Native build of the CLI) has `wvlet flow run`, `list`, 
 - Stages run one at a time. While a stage waits (`wait`, `wait until`, or before a retry), other stages run.
 - Stages run on the wvlet engine, DuckDB, and Trino.
 - Activities, `sh` stages, other connectors, and tables of another connector are an error before the first stage. So are `activate` targets other than `file` and `webhook`.
-- On npm, a `timeout:` can't stop a DuckDB or Trino query midway. The stage fails when the query ends. The time that a stage waits for its turn doesn't count toward its timeout.
+- On npm, a `timeout:` can't stop a DuckDB or Trino query midway. The stage fails when the query ends. If it has already saved its rows to a table or delivered them, it isn't retried, so nothing is written twice. The time that a stage waits for its turn doesn't count toward its timeout.
 - A canceled run stops before its next stage.
 - Runs are recorded in files only: other [run stores](#run-stores) are an error.
 - The scheduler, backfill, and the `session` subcommands `cancel`, `resume`, and `clean` need the Homebrew or release-package `wvlet`. They work on runs that the npm `wvlet` recorded in the same project.

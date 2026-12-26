@@ -19,7 +19,8 @@ class SequentialFlowRunnerTest extends UniTest:
   private class Project(
       flows: String,
       leaseMillis: Long = 60000L,
-      onDelivery: String => Unit = _ => ()
+      onDelivery: String => Unit = _ => (),
+      defaultConnector: String = "wvlet"
   ):
     private val folder = FileSystem.createTempDirectory("sequential-flow")
     // Before the WorkEnv: a folder without .wv files keeps its runs in the user's cache folder
@@ -32,7 +33,6 @@ class SequentialFlowRunnerTest extends UniTest:
       ConnectorConfig(
         name = "wvlet",
         `type` = "wvlet",
-        default = true,
         properties = Map("lstore" -> folder.resolve("db").path)
       ),
       ConnectorConfig(name = "snow", `type` = "snowflake"),
@@ -47,7 +47,10 @@ class SequentialFlowRunnerTest extends UniTest:
           onDelivery(request.stageName)
 
     def run(call: String): FlowExecutionResult =
-      val profile      = Profile("test", connectors)
+      val profile = Profile(
+        "test",
+        connectors.map(c => c.copy(default = c.name == defaultConnector))
+      )
       val loaded       = FlowLoader.loadFlows(folder.path, workEnv, Some(profile))
       val (name, args) = FlowLoader.parseFlowCall(call)
       val runner       = SequentialFlowRunner(loaded, profile, workEnv, List(sink), leaseMillis)
@@ -69,9 +72,10 @@ class SequentialFlowRunnerTest extends UniTest:
   private def withProject[A](
       flows: String,
       leaseMillis: Long = 60000L,
-      onDelivery: String => Unit = _ => ()
+      onDelivery: String => Unit = _ => (),
+      defaultConnector: String = "wvlet"
   )(body: Project => A): A =
-    val p = Project(flows, leaseMillis, onDelivery)
+    val p = Project(flows, leaseMillis, onDelivery, defaultConnector)
     try body(p)
     finally p.close()
 
@@ -118,6 +122,48 @@ class SequentialFlowRunnerTest extends UniTest:
       p.delivered.toList shouldBe List("""early: {"id":2}""", """late: {"id":1}""")
       (System.currentTimeMillis() - start >= 1000) shouldBe true
     }
+  }
+
+  test("should end a wait at the timeout of its stage") {
+    withProject("""flow F = {
+        |  stage a with { timeout: 200ms } = from [[1]] as t(id) | wait(1m)
+        |}""".stripMargin) { p =>
+      p.run("F").getAllErrors.head.getMessage shouldContain "Stage a timed out after 200ms"
+    }
+  }
+
+  test("should not repeat a delivery that ended after the timeout") {
+    withProject(
+      """flow F = {
+        |  stage a with { timeout: 1s, retries: 2, retry_delay: 10ms } =
+        |    from [[1]] as t(id) | activate('probe')
+        |}""".stripMargin,
+      onDelivery =
+        _ =>
+          val end = System.currentTimeMillis() + 1500L
+          try
+            while System.currentTimeMillis() < end do
+              (
+            )
+          finally Thread.interrupted()
+    ) { p =>
+      val r = p.run("F")
+      states(r) shouldBe List("a: failed 1")
+      p.delivered.size shouldBe 1
+      r.getAllErrors.head.getMessage shouldContain "already written"
+    }
+  }
+
+  test("should need no default engine when no stage runs on it") {
+    withProject("flow F = { stage a in wvlet = from [[1]] as t(id) }", defaultConnector = "snow")(
+      p => states(p.run("F")) shouldBe List("a: success 1")
+    )
+    withProject(
+      """flow F with { on_finish: activate('probe') } = {
+        |  stage a in wvlet = from [[1]] as t(id)
+        |}""".stripMargin,
+      defaultConnector = "snow"
+    )(p => p.rejects("F", ""))
   }
 
   test("should poll a sensor until its timeout") {
@@ -234,6 +280,10 @@ class SequentialFlowRunnerTest extends UniTest:
     rejects(
       "stage a in snow = from [[1]] as t(id)",
       "Stage a runs on the snowflake connector 'snow', which only the JVM"
+    )
+    rejects(
+      "stage a = from one | activate('snow')",
+      "Stage a delivers to the connector 'snow', which only the JVM"
     )
     rejects(
       "stage a = from duck.main.t",

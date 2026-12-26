@@ -19,6 +19,7 @@ import wvlet.lang.runner.FileFlowRunStore
 import wvlet.lang.runner.FlowLoader
 import wvlet.lang.runner.FlowRunStore
 import wvlet.lang.runner.SequentialFlowRunner
+import wvlet.lang.skill.SkillEnv
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.io.FileSystem
@@ -93,7 +94,7 @@ class WvletFlowCoreCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands
   // A run recorded elsewhere than the user asked for would be missed by `session` and `depends on`
   private def checkRunStore(flowOption: WvletFlowOption): Unit = flowOption
     .runStore
-    .orElse(sys.env.get(FlowRunStore.STORE_TYPE_ENV))
+    .orElse(SkillEnv.get(FlowRunStore.STORE_TYPE_ENV))
     .filter(_ != FlowRunStore.STORE_TYPE_FILE)
     .foreach(t => throw WvletCli.jvmOnly(s"The flow run store ${t}"))
 

@@ -13,9 +13,21 @@
  */
 package wvlet.lang.runner.compat
 
-private[runner] trait RunLeaseCompatImpl extends RunLeaseCompat:
+import wvlet.uni.log.LogSupport
+
+import scala.util.control.NonFatal
+
+private[runner] trait RunLeaseCompatImpl extends RunLeaseCompat with LogSupport:
   override def keep(file: String, owner: String, leaseMillis: Long)(refresh: => Unit): RunLease =
     new RunLease:
-      private val heartbeat = Heartbeat.start((leaseMillis / 3).max(1L))(writing(refresh))
+      private val heartbeat =
+        Heartbeat.start((leaseMillis / 3).max(1L)) {
+          try
+            writing(refresh)
+          catch
+            // The next renewal may succeed
+            case NonFatal(e) =>
+              warn(s"Failed to renew the lease of a flow run: ${e.getMessage}")
+        }
       override def writing[A](body: => A): A = synchronized(body)
       override def close(): Unit             = heartbeat.close()

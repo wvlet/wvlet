@@ -100,7 +100,8 @@ end WebhookSink
 /** The [[WebhookSink]] of the npm and Native CLIs */
 private[runner] class UniWebhookSink extends WebhookSink:
   override protected def post(url: String, contentType: String, body: String): Int =
-    val client = Http.client.noRetry.withReadTimeoutMillis(30000).newSyncClient
+    // A followed redirect would arrive as a GET without the rows
+    val client = Http.client.noRetry.noFollowRedirects.withReadTimeoutMillis(30000).newSyncClient
     try
       client
         .send(Request.post(url).withTextContent(body).withContentType(ContentType(contentType)))
