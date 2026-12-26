@@ -3,7 +3,7 @@
 ## Goals
 
 - A new `wvlet` process, and a new compiler in an editor, start the first query sooner, with the same results.
-- Measured on a DGX Spark (`develop` at a8fab8a26, `select 1 as a`, medians of 7): the standard library costs 35 of 47 ms on the native binary, 129 of 541 ms on the JVM with its AOT cache, and 109 of 859 ms on Node.
+- Measured on a DGX Spark (`develop` at c71387744, `select 1 as a`, medians of 7): the standard library costs 35 of 47 ms on the native binary, 129 of 541 ms on the JVM with its AOT cache, and 109 of 859 ms on Node.
 
 ## Background
 
