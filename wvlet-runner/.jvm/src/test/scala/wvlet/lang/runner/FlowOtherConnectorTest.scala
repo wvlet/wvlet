@@ -30,7 +30,7 @@ import scala.util.Using
 /** Flows of a work folder that read tables of the profile's other connectors */
 class FlowOtherConnectorTest extends UniTest:
 
-  private class Project(files: Map[String, String], default: String = "wvlet"):
+  private class Project(files: Map[String, String], engineName: String = "wvlet"):
     val dir: Path      = Files.createTempDirectory("wvlet-flow-connectors")
     val database: Path = dir.resolve("app.db")
 
@@ -42,7 +42,7 @@ class FlowOtherConnectorTest extends UniTest:
       "connectors",
       Seq(
         ConnectorConfig(
-          name = "wvlet",
+          name = engineName,
           `type` = "wvlet",
           properties = Map("lstore" -> dir.resolve("lake").toString)
         ),
@@ -56,7 +56,7 @@ class FlowOtherConnectorTest extends UniTest:
           `type` = "duckdb",
           properties = Map("path" -> dir.resolve("no/such/folder/x.db").toString)
         )
-      ).map(c => c.withDefault(c.name == default))
+      ).map(c => c.withDefault(c.name == engineName))
     )
 
     /** Runs SQL on the database file, which fails while this process has it open to write */
@@ -138,17 +138,24 @@ class FlowOtherConnectorTest extends UniTest:
     }
   }
 
-  test("should read a stage engine's own table as it is when the stage runs") {
-    val p = Project(Map("f.wv" -> """flow One = { stage a = from [[1]] as t(id) | save to src }
+  test(
+    "should read a stage engine's own table by its connector's name, as it is when the stage runs"
+  ) {
+    Seq("wvlet", "local").foreach { engine =>
+      val p = Project(
+        Map("f.wv" -> s"""flow One = { stage a = from [[1]] as t(id) | save to src }
             |flow Two = {
             |  stage a = from [[1, 'x']] as t(id, name) | save to src
-            |  stage b = from wvlet.main.src | save to copied
+            |  stage b = from ${engine}.main.src | save to copied
             |    depends on a
             |}
-            |flow Check = { stage c = from copied | select name | save to names }""".stripMargin))
-    check(p.run("One"))
-    check(p.run("Two"))
-    check(p.run("Check"))
+            |flow Check = { stage c = from copied | select name | save to names }""".stripMargin),
+        engineName = engine
+      )
+      check(p.run("One"))
+      check(p.run("Two"))
+      check(p.run("Check"))
+    }
   }
 
   test("should run the flows of a file that names a connector that can't be opened") {

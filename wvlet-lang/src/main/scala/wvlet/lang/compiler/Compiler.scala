@@ -254,12 +254,14 @@ class Compiler(
       name: String,
       catalog: Catalog,
       defaultSchema: String,
-      catalogProvider: Option[String => Catalog] = None
+      catalogProvider: Option[String => Catalog] = None,
+      isDefault: Boolean = false
   ): Unit =
     globalContext.connectorCatalogs(name) = ConnectorCatalogEntry(
       catalog,
       defaultSchema,
-      catalogProvider
+      catalogProvider,
+      isDefault = isDefault
     )
 
   /**

@@ -430,6 +430,17 @@ case class Context(
     )
     .map(global.visibleEntry(connectorName, _))
 
+  /** Whether `name` is a wvlet connector that runs the names it starts: `active`, or the default */
+  def isActiveWvlet(name: String, active: Option[String] = None): Boolean = wvletConnector(name)
+    .exists(e => active.orElse(global.defaultConnectionName).fold(e.isDefault)(_ == name))
+
+  /** Whether `name` is a wvlet connector whose tables the active engine doesn't know */
+  def isOtherWvlet(name: String, active: Option[String] = None): Boolean =
+    wvletConnector(name).isDefined && !isActiveWvlet(name, active)
+
+  private def wvletConnector(name: String): Option[ConnectorCatalogEntry] = connectorCatalog(name)
+    .filter(e => e.site == CatalogSite.Connector && !e.isHosted && e.catalog.dbType == DBType.Wvlet)
+
   /** Whether `name` is a database imported on the in-process wvlet engine */
   def isEngineDatabase(name: String): Boolean = connectorCatalog(name).exists(
     _.site == CatalogSite.Engine
@@ -668,7 +679,8 @@ case class ConnectorCatalogEntry(
     defaultSchema: String,
     catalogProvider: Option[String => Catalog] = None,
     site: CatalogSite = CatalogSite.Connector,
-    isHosted: Boolean = false
+    isHosted: Boolean = false,
+    isDefault: Boolean = false
 ):
   // Non-primary catalogs are cached per name so repeated 4-part resolutions reuse one Catalog
   // instance (and its lazily fetched metadata) instead of rebuilding it on every reference

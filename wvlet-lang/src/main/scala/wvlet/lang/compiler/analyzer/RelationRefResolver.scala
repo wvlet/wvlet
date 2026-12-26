@@ -296,14 +296,16 @@ object RelationRefResolver extends ContextLogSupport:
                 case _ =>
                   None
             target.flatMap { (catalog, schema, table) =>
-              catalog
-                .findTable(schema, table)
-                .map { tbl =>
-                  val tableName = TableName(Some(catalog.catalogName), Some(schema), table)
+              val tableName = TableName(Some(catalog.catalogName), Some(schema), table)
+              Option
+                .when(context.isActiveWvlet(connectorName))(savedTableKey(tableName)(using context))
+                .flatMap(context.compilationUnit.savedTableTypes.get)
+                .orElse(catalog.findTable(schema, table).map(_.schemaType))
+                .map { tpe =>
                   TableScan(
                     tableName,
-                    tbl.schemaType,
-                    tbl.schemaType.fields,
+                    tpe,
+                    tpe.fields,
                     ref.span,
                     connectorName = Option.when(entry.site == CatalogSite.Connector)(connectorName)
                   )
@@ -357,9 +359,17 @@ object RelationRefResolver extends ContextLogSupport:
 
   /** The key of a table in [[CompilationUnit.savedTableTypes]] */
   def savedTableKey(t: TableName)(using context: Context): String =
+    val (catalog, schema) =
+      (t.catalog, t.schema) match
+        case (Some(c), s) if context.isActiveWvlet(c) =>
+          (None, s)
+        case (None, Some(c)) if context.isActiveWvlet(c) =>
+          (None, context.connectorCatalog(c).map(_.defaultSchema))
+        case other =>
+          other
     List(
-      t.catalog.getOrElse(context.catalog.catalogName),
-      t.schema.getOrElse(context.defaultSchema),
+      catalog.getOrElse(context.catalog.catalogName),
+      schema.getOrElse(context.defaultSchema),
       t.name
     ).mkString(".").toLowerCase
 
