@@ -216,6 +216,31 @@ class SharedBuildTest extends UniTest:
     e.getMessage shouldContain "JVM"
   }
 
+  test("report a stage key of the wrong type in build, build --dry-run, and run") {
+    List(
+      "timeout: '1s'"    -> "timeout must be a duration, such as 5m",
+      "retries: '3'"     -> "retries must be an integer of at least 0",
+      "backoff: 'often'" -> "backoff must be one of 'constant', 'linear', 'exponential'"
+    ).foreach { (setting, message) =>
+      val dir = project(
+        s"model slow with { materialized: 'table', ${setting} } = {\n  from [[1]] as t(id)\n}\n"
+      )
+      val opt                           = WvletBuildOption(workFolder = dir)
+      def check(command: => Unit): Unit =
+        val e = intercept[WvletLangException](command)
+        e.statusCode shouldBe StatusCode.SYNTAX_ERROR
+        e.getMessage shouldContain message
+      check(cli.build(opt.withDryRun(true)))
+      check(cli.build(opt))
+      check(
+        cli.run(
+          WvletCliCompileOption(workFolder = dir, query = Some("from slow")),
+          WvletCliRunOption()
+        )
+      )
+    }
+  }
+
   test("retry a failed model, then skip its downstream models") {
     val dir = project(
       """model broken with { materialized: 'table', retries: 1, retry_delay: 1ms } = {
