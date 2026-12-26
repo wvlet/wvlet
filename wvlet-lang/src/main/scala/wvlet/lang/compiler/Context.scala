@@ -55,8 +55,9 @@ case class TypeClassMapping(definition: ExtendDef, unit: CompilationUnit)
 case class GlobalContext(compilerOptions: CompilerOptions):
   // Used for specifying a context file to lookup queries, types, and models
   private var contextUnit: Option[CompilationUnit] = None
-  private var symbolCount                          = 0
-  private var rootContext: Context                 = null
+  // Atomic, as threads that run a compiled plan may load a file of the standard library
+  private val symbolCount          = java.util.concurrent.atomic.AtomicInteger()
+  private var rootContext: Context = null
 
   // The variables with the text of the manifest they are of
   private var loadedVariables: Option[(String, ProjectVariables)] = None
@@ -300,9 +301,7 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   def setContextUnit(unit: CompilationUnit): Unit         = contextUnit = Some(unit)
   def setContextUnit(unit: Option[CompilationUnit]): Unit = contextUnit = unit
 
-  def newSymbolId: Int =
-    symbolCount += 1
-    symbolCount
+  def newSymbolId: Int = symbolCount.incrementAndGet()
 
   def getFile(name: NameExpr): VirtualFile = files.getOrElseUpdate(name, LocalFile(name.fullName))
 

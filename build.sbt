@@ -421,7 +421,7 @@ lazy val lang = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       val body       = generateWvletLib(libDir, "wvlet.lang.stdlib", "StdLib")
       state.value.log.debug(s"Generating stdlib.scala:\n${body}")
       IO.write(targetFile, body)
-      Seq(targetFile)
+      Seq(targetFile, StdLibNames.generate(libDir, targetFile.getParentFile))
     },
     Compile / sourceGenerators += stdlibGen.taskValue,
     skillGen := {
