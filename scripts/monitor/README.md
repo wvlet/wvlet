@@ -1,11 +1,6 @@
----
-sidebar_label: Monitor Machines and CI
-description: "Set up a web page that shows what your test machines and GitHub Actions run, what waits, and why, and a queue that shares the machines."
----
-
 # Monitor Machines and CI
 
-This guide sets up the [Machines page](ui.md#machines) of the web UI: one page that shows what your Linux machines and GitHub Actions run, what waits and why, and the logs. It also sets up a queue, so that tests and benchmarks share the machines without disturbing each other.
+This guide sets up the [Machines page](../../website/docs/usage/ui.md#machines) of the web UI: one page that shows what your Linux machines and GitHub Actions run, what waits and why, and the logs. It also sets up a queue, so that tests and benchmarks share the machines without disturbing each other.
 
 You get:
 
@@ -19,9 +14,8 @@ You need:
 - **A Mac** with Python 3.12 or later and the [`gh` command](https://cli.github.com), signed in with `gh auth login`. It opens the tunnel and records GitHub Actions, so your GitHub login never goes to a machine.
 - **JDK 25, Node.js 22 or later, and [pnpm](https://pnpm.io/installation)** on the Mac, to build the package.
 
-:::warning
-Commands from the queue run as the account that you connect with over ssh. Give the `submit` key of step 4 only to people who may use that account.
-:::
+> [!WARNING]
+> Commands from the queue run as the account that you connect with over ssh. Give the `submit` key of step 4 only to people who may use that account.
 
 ## 1. Build the Package
 
@@ -34,13 +28,15 @@ cd wvlet
 ls wvlet-cli/target/wvlet-cli-*.tar.gz
 ```
 
-Run the commands of the next steps in this folder too. The setup scripts are in `scripts/monitor`.
+Run the commands of the next steps in this folder too.
 
 ## 2. Describe Your Machines
 
 Write a configuration outside the repository, since it holds your host names. This one has two machines. The server runs on `bench-1`.
 
-```json title='~/.config/wvlet-monitor/config.json'
+`~/.config/wvlet-monitor/config.json`:
+
+```json
 {
   "host": {
     "ssh": "user@bench-1.example.com",
@@ -149,7 +145,7 @@ wvq job submit --server http://localhost:9191 --name 'First task' --follow 'host
 - **A benchmark** takes a machine for itself with `--exclusive`.
 - **A command that needs one machine**, for example for its data, names it with `-m bench-1`.
 
-[Commands on machines](remote-server.md#commands-on-machines) has the rules of the queue, and [`wvlet job`](cli-reference.md#wvlet-job) all options. To run several commands in order, write them as [stages of a flow](../syntax/flow.md#shell-commands-with-sh).
+[Commands on machines](../../website/docs/usage/remote-server.md#commands-on-machines) has the rules of the queue, and [`wvlet job`](../../website/docs/usage/cli-reference.md#wvlet-job) all options. To run several commands in order, write them as [stages of a flow](../../website/docs/syntax/flow.md#shell-commands-with-sh).
 
 ## Update or Remove
 
@@ -176,4 +172,4 @@ wvq job submit --server http://localhost:9191 --name 'First task' --follow 'host
 
 The recorder uses the call limit of your GitHub login, 5,000 calls an hour, and leaves a part of it for your other tools.
 
-The recorded data is in tables that you can query with Wvlet. [Monitoring machines and CI](https://github.com/wvlet/wvlet/blob/main/design/monitoring.md) describes them.
+The recorded data is in tables that you can query with Wvlet. [Monitoring machines and CI](../../design/monitoring.md) describes them.
