@@ -53,7 +53,7 @@ final case class ModeOptions(
     scanBytesPerMilli: Double = 2_200_000,
     clusterCost: Double = 3.2,
     clusterStartMillis: Double = 750,
-    durableMillis: Double = 600_000,
+    durableMillis: Double = 3_600_000,
     raceBand: Double = 1.5,
     localThreads: Option[Int] = None,
     clusterThreads: Option[Int] = None

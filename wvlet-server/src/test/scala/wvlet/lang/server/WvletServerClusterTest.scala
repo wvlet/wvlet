@@ -621,7 +621,7 @@ class WvletServerClusterTest extends UniTest:
     val exchange = c.copy(clusterExchange = Some("s3://bucket/exchange"))
     val durable  = exchange.serverClusterConfig(Some(ClusterToken(token))).get
     durable.exchange.map(_.root) shouldBe Some("s3://bucket/exchange")
-    durable.modeOptions.durableMillis shouldBe 600_000.0
+    durable.modeOptions.durableMillis shouldBe 3_600_000.0
     exchange
       .copy(clusterDurableAfter = Some("30m"))
       .serverClusterConfig(Some(ClusterToken(token)))
