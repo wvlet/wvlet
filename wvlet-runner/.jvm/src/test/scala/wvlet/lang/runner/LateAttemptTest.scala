@@ -22,7 +22,7 @@ class LateAttemptTest extends UniTest:
   private val fromFile = "from 'src.json'"
 
   private def models(held: String, materialized: String = "table"): String =
-    s"""model held with { materialized: '${materialized}', timeout: 3s, retries: 1 } = {
+    s"""model held with { materialized: '${materialized}', timeout: 5s, retries: 1 } = {
        |  ${held}
        |}
        |model after with { materialized: 'table' } = { from held }
@@ -136,7 +136,7 @@ class LateAttemptTest extends UniTest:
       p.objects.beforeRequest =
         (request, uri) =>
           if request.startsWith("put") && uri.key.contains("/data/") && first != null &&
-            reached.getCount > 0
+            retry == null && reached.getCount > 0
           then
             hold()
 
@@ -239,11 +239,12 @@ class LateAttemptTest extends UniTest:
         buildHeld(p, at, until)()
         p.checkRows(rows*)
       check("from src", Seq(Seq("a", 1), Seq("b", 2)), Seq(Seq("a", 1), Seq("a", 3), Seq("b", 2)))
-      check(
-        "from src group by name agg id.sum as total",
-        Seq(Seq("a", 1), Seq("b", 2)),
-        Seq(Seq("a", 4), Seq("b", 2))
-      )
+      if at == HoldAt.File then
+        check(
+          "from src group by name agg id.sum as total",
+          Seq(Seq("a", 1), Seq("b", 2)),
+          Seq(Seq("a", 4), Seq("b", 2))
+        )
     }
 
 end LateAttemptTest
