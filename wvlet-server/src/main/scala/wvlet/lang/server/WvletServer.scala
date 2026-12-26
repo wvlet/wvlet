@@ -279,7 +279,7 @@ case class WvletServerConfig(
     @option(
       prefix = "--cluster-durable-after",
       description =
-        "The expected run time from which a query uses --cluster-exchange (e.g. 30m, 1h). default:10m"
+        "The expected run time from which a query uses --cluster-exchange (e.g. 30m, 2h). default:1h"
     )
     clusterDurableAfter: Option[String] = None,
     @option(
