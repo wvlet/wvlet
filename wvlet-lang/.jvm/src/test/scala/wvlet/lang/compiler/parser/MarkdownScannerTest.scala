@@ -51,7 +51,7 @@ class MarkdownScannerTest extends UniTest:
     (tokens, scanner.getBlankLineTokens().size)
 
   private val markdown =
-    """# Title
+    s"""# Title
     |
     |first line
     |second line
