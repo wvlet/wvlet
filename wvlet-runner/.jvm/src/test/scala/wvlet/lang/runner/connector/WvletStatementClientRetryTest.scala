@@ -17,13 +17,14 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicInteger
 
 class WvletStatementClientRetryTest extends UniTest:
 
   test("should retry a batch fetch whose connection closes without an answer") {
-    val server   = ServerSocket(0)
+    val server   = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     val accepted = AtomicInteger(0)
     val acceptor = Thread(() =>
       try
