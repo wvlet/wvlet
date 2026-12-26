@@ -1315,6 +1315,11 @@ class WvletEngineSession private (
       .getOrElse("")
     def ours(c: String): Boolean =
       isOwnCatalog(c) || isAttached(c) || hosted.contains(c.toLowerCase)
+    def catalogOf(c: String): String =
+      if isConnectorName(c) then
+        catalogName
+      else
+        c
     // The catalog and schema whose tables `show tables [in ...]` lists
     def tablesIn(parts: List[String]): Option[(String, String)] =
       parts match
@@ -1339,7 +1344,7 @@ class WvletEngineSession private (
         case sc :: Nil =>
           Some((catalogName, sc))
         case c :: sc :: Nil if ours(c) =>
-          Some((c, sc))
+          Some((catalogOf(c), sc))
         case _ =>
           None
     val parts =
@@ -1356,7 +1361,7 @@ class WvletEngineSession private (
             case Nil =>
               Some(("schemas", "", ""))
             case c :: Nil if ours(c) || BenchmarkCatalogs.isBenchmark(c) =>
-              Some(("schemas", c, ""))
+              Some(("schemas", catalogOf(c), ""))
             case _ =>
               None
         case ShowType.tables =>
@@ -1367,14 +1372,7 @@ class WvletEngineSession private (
           Some(("log", tableKey(parts.mkString(".")), ""))
         case _ =>
           None
-    target.map { (kind, c, sc) =>
-      val shown =
-        if isConnectorName(c) then
-          catalogName
-        else
-          c
-      s"${ShowKeyPrefix}${kind}/${shown}/${sc}/${like}"
-    }
+    target.map((kind, c, sc) => s"${ShowKeyPrefix}${kind}/${c}/${sc}/${like}")
 
   end showKey
 
@@ -1916,7 +1914,7 @@ class WvletEngineSession private (
       outsideTransaction(s"use ${name}")
       currentDb = Some(n)
       true
-    else if (explicit || currentDb.nonEmpty) && n == catalogName.toLowerCase then
+    else if (explicit || currentDb.nonEmpty) && isOwnCatalog(name) then
       outsideTransaction(s"use ${name}")
       currentDb = None
       true
@@ -2523,7 +2521,7 @@ class WvletEngineSession private (
         case a :: _ :: Nil =>
           Some(a.toLowerCase)
         case _ =>
-          currentDb
+          databaseOfSchema(schema.fullName)
     db.filter(d => synchronized(memoryDatabases(d)))
       .foreach { d =>
         throw StatusCode
@@ -4225,6 +4223,15 @@ class WvletEngineSession private (
       case other =>
         other.mkString(".")
 
+  // The current database, unless the schema name starts with the connector's own catalog
+  private def databaseOfSchema(name: String): Option[String] = currentDb.filterNot(_ =>
+    name.split("\\.").toList match
+      case c :: _ :: Nil =>
+        isOwnCatalog(c)
+      case _ =>
+        false
+  )
+
   /**
     * Run a catalog statement: `create table` (from declared columns, with defaults and NOT NULL /
     * primary key / unique constraints), `drop table`, `truncate`, and `create` / `drop schema`
@@ -4466,7 +4473,7 @@ class WvletEngineSession private (
       case a :: s :: Nil if attached.contains(a.toLowerCase) =>
         Some((attached(a.toLowerCase), s, s"${a.toLowerCase}."))
       case s :: Nil =>
-        currentDb.flatMap(db => attached.get(db).map(w => (w, s, s"${db}."))) match
+        databaseOfSchema(name).flatMap(db => attached.get(db).map(w => (w, s, s"${db}."))) match
           case Some(found) =>
             Some(found)
           case None if schemaDatabaseRoot.isEmpty =>

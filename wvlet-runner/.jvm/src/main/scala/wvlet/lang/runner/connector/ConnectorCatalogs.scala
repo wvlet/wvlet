@@ -70,6 +70,8 @@ object ConnectorCatalogs extends LogSupport:
               Some(lazyCatalogOf)
             else
               None
+          ,
+          isDefault = conn.name == profile.defaultEngine.name
         )
       }
 

@@ -68,6 +68,22 @@ class WvletConnectorNameTest extends UniTest:
       r.getAllErrors.headOption.foreach(throw _)
       r.toTSV.linesIterator.filter(_.nonEmpty).drop(1).toSeq
 
+    def newCompiler(): Compiler =
+      val compiler = Compiler(
+        CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = DBType.Wvlet)
+      )
+      val engine = profile.defaultEngine
+      compiler.setDefaultCatalog(
+        ConnectorCatalogs.catalogOf(provider.getConnector(engine), engine, "wvlet", "main")
+      )
+      ConnectorCatalogs.register(
+        compiler,
+        profile,
+        provider.getConnector,
+        c => provider.isEngineType(c.`type`)
+      )
+      compiler
+
     override def close(): Unit =
       runner.close()
       threads.close()
@@ -119,6 +135,48 @@ class WvletConnectorNameTest extends UniTest:
     }
   }
 
+  test("should keep to the connector's own schemas after `use` of a database") {
+    withSession { s =>
+      s.run("create schema s1")
+      s.run(s"create database '${s.workEnv.path}/prod' as prod")
+      s.run("use prod")
+      s.run("create schema s1")
+      s.run("from [[2]] as t(id) save to src")
+      s.run("from [[3]] as t(id) save to prod.s1.t1")
+      s.run("drop schema local.s1")
+      s.run("from prod.s1.t1") shouldBe Seq("3")
+      s.run("from src") shouldBe Seq("2")
+      s.run("from local.src") shouldBe Seq("1")
+      s.run("use local")
+      s.run("from src") shouldBe Seq("1")
+      s.run("show schemas in local").exists(_.contains("s1")) shouldBe false
+    }
+  }
+
+  test("should show the history of a table that has the connector's name") {
+    withSession { s =>
+      s.run("from [[1]] as t(id) save to local")
+      s.run("show versions in local").size shouldBe 1
+    }
+  }
+
+  test("should read the columns that a script saved by the connector's name") {
+    withSession { s =>
+      Seq("src", "local.src", "local.main.src").foreach { to =>
+        Seq("src", "local.src", "local.main.src").foreach { from =>
+          val unit = CompilationUnit.fromWvletString(
+            s"from [[1, 'x']] as t(id, name) save to ${to}\n;\nfrom ${from} select name"
+          )
+          val compiler = s.newCompiler()
+          val result   = compiler.compileSingleUnit(unit)
+          result.reportAllErrors
+          s.executor.executeSingle(unit, result.context).getAllErrors.map(_.getMessage) shouldBe Nil
+          s.run("from [[1]] as t(id) save to src")
+        }
+      }
+    }
+  }
+
   test("should run a flow that reads and writes by the connector's name") {
     withSession { s =>
       s.run("flow F = { stage a = from local.main.src | save to local.main.w }\nrun flow F")
@@ -143,31 +201,32 @@ class WvletConnectorNameTest extends UniTest:
       s.run("from [[5]] as t(id) save to secrets")
       s.run("create schema local")
       s.run("from [[6]] as t(id) save to wvlet.local.src")
-      val compiler = Compiler(
-        CompilerOptions(sourceFolders = Nil, workEnv = s.workEnv, dbType = DBType.Wvlet)
-      )
-      compiler.setDefaultCatalog(
-        ConnectorCatalogs.catalogOf(
-          s.provider.getConnector(s.profile.defaultEngine),
-          s.profile.defaultEngine,
-          "wvlet",
-          "main"
-        )
-      )
-      ConnectorCatalogs.register(
-        compiler,
-        s.profile,
-        s.provider.getConnector,
-        c => s.provider.isEngineType(c.`type`)
-      )
-      val access                             = InMemoryAccessControl(AccessPolicy())
-      def run(p: Principal, q: String): Unit =
+      s.run("create schema other")
+      s.run("from [[6]] as t(id) save to wvlet.other.src")
+      val compiler                                     = s.newCompiler()
+      val access                                       = InMemoryAccessControl(AccessPolicy())
+      def rows(p: Principal, q: String): Seq[Seq[Any]] =
         compiler.setAccessControl(p, access)
         val unit   = CompilationUnit.fromWvletString(q)
         val result = compiler.compileSingleUnit(unit)
         if result.hasFailures then
           throw result.failureException
-        s.executor.executeSingle(unit, result.context).getAllErrors.headOption.foreach(throw _)
+        def flatten(r: QueryResult): Seq[QueryResult] =
+          r match
+            case l: QueryResultList =>
+              l.list.flatMap(flatten)
+            case p: PlanResult =>
+              flatten(p.result)
+            case other =>
+              Seq(other)
+        val all = flatten(s.executor.executeSingle(unit, result.context))
+        all.flatMap(_.getError).headOption.foreach(throw _)
+        all
+          .collect { case t: TableRows =>
+            t.rows.map(_.values.toSeq)
+          }
+          .flatten
+      def run(p: Principal, q: String): Unit = rows(p, q)
       Seq(
         "grant run_job on org acme to org acme",
         "grant usage on catalog wvlet to user alice",
@@ -177,10 +236,18 @@ class WvletConnectorNameTest extends UniTest:
       ).foreach(run(Principal.admin, _))
 
       val alice = Principal("alice", org = Some("acme"))
+      // Listed by the access check for users, and by the engine for admins
+      Seq(alice, Principal.admin).foreach { p =>
+        rows(p, "show tables in local").contains(Seq("src")) shouldBe true
+      }
       Seq("src", "main.src", "local.src", "local.main.src", "wvlet.main.src").foreach { t =>
         run(alice, s"from ${t}")
         run(alice, s"from [[9]] as t(id) append to ${t}")
       }
+      // The engine takes another wvlet connector's name for a schema
+      intercept[WvletLangException](run(alice, "from [[9]] as t(id) append to other.src"))
+      s.run("from wvlet.other.src") shouldBe Seq("6")
+
       Seq("secrets", "local.secrets", "local.main.secrets", "wvlet.local.src").foreach { t =>
         intercept[WvletLangException](run(alice, s"from ${t}"))
         intercept[WvletLangException](run(alice, s"from [[9]] as t(id) append to ${t}"))

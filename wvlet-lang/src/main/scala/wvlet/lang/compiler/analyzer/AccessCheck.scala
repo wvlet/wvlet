@@ -233,14 +233,19 @@ object AccessCheck extends Phase("access-check"):
 
   /**
     * The table a write target names, and the catalog it is in. A first part naming a profile
-    * connector or an imported database selects its catalog, as in table references
+    * connector or an imported database selects its catalog, as in table references. The `active`
+    * wvlet engine takes the name of another wvlet connector for a schema, so it's checked as one
     */
-  private def targetTable(q: NameExpr)(using ctx: Context): (Option[Catalog], SecurableObject) =
+  private def targetTable(q: NameExpr, active: Option[String] = None)(using
+      ctx: Context
+  ): (Option[Catalog], SecurableObject) =
     val parts                           = q.fullName.split("\\.").toList
     def inDefault(s: String, t: String) =
       (Some(ctx.catalog), SecurableObject.table(ctx.catalog.catalogName, s, t))
     parts match
-      case first :: rest if rest.nonEmpty && ctx.connectorCatalog(first).isDefined =>
+      case first :: rest
+          if rest.nonEmpty && ctx.connectorCatalog(first).isDefined &&
+            !ctx.isOtherWvlet(first, active) =>
         val entry = ctx.connectorCatalog(first).get
         rest match
           case t :: Nil =>
@@ -262,10 +267,21 @@ object AccessCheck extends Phase("access-check"):
       case _ =>
         inDefault(ctx.defaultSchema, q.fullName)
 
-  private def schemaOf(q: NameExpr)(using ctx: Context): SecurableObject =
+  end targetTable
+
+  private def schemaOf(q: NameExpr, active: Option[String] = None)(using
+      ctx: Context
+  ): SecurableObject =
     q.fullName.split("\\.").toList match
       case c :: s :: Nil =>
-        SecurableObject.schema(ctx.connectorCatalog(c).map(_.catalog.catalogName).getOrElse(c), s)
+        SecurableObject.schema(
+          ctx
+            .connectorCatalog(c)
+            .filterNot(_ => ctx.isOtherWvlet(c, active))
+            .map(_.catalog.catalogName)
+            .getOrElse(c),
+          s
+        )
       case _ =>
         SecurableObject.schema(ctx.catalog.catalogName, q.fullName)
 
@@ -436,12 +452,12 @@ object AccessCheck extends Phase("access-check"):
 
     /** The table a name in a statement targets, which its connection must serve */
     private def targetOf(q: NameExpr): (Option[Catalog], SecurableObject) =
-      val t = targetTable(q)
+      val t = targetTable(q, pinnedConnection)
       requireServed(t._2, connectionOf(q), q.span)
       t
 
     private def schemaTarget(q: NameExpr): SecurableObject =
-      val obj = schemaOf(q)
+      val obj = schemaOf(q, pinnedConnection)
       requireServed(obj, connectionOf(q), q.span)
       obj
 
@@ -992,6 +1008,8 @@ object AccessCheck extends Phase("access-check"):
       ) match
         case Nil =>
           (catalogNamed(None), ctx.defaultSchema)
+        case c :: Nil if ctx.isActiveWvlet(c) =>
+          (catalogNamed(None), ctx.connectorCatalog(c).get.defaultSchema)
         case sc :: Nil =>
           (catalogNamed(None), sc)
         case c :: sc :: _ =>
