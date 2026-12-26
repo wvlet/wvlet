@@ -12,7 +12,7 @@ Where a flow run's record lives: the `FlowRunStore` backends and the layout of t
 - A record without an owner is of a run that never executed, or from an older version. `save` creates only such records.
 - Ownership protects the record. Nothing here makes a stage's external effects happen once, and older versions sharing a store don't check it.
 - The file store checks and writes atomically only within one process.
-- `latestExecutedRunOf` ignores skipped runs. `depends on X` compares two of its answers: X's latest run must be a success that ended after the flow's own latest run started (`FlowExecutor.unmetDependency`). So `FlowRunRetention` keeps, of each flow, the latest finished run and the latest one that wasn't skipped.
+- `latestExecutedRunOf` ignores skipped runs. `depends on X` compares two of its answers: X's latest run must be a success that ended after the flow's own latest run started (`FlowRunState.unmetDependency`). So `FlowRunRetention` keeps, of each flow, the latest finished run and the latest one that wasn't skipped.
 - `refreshLease` runs on another thread than `save`, so it may change only the lease.
 - A failed call may have taken effect, so `save` and `claimRunSlot` of one run must be repeatable. The executor repeats only a claim it waits for: a store on a network retries its own requests, and finishes a change even when the calling thread is interrupted (`LogFlowRunStore.request`).
 

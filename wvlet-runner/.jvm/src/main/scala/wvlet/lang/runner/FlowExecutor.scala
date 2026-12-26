@@ -131,8 +131,8 @@ trait FlowStageRunner:
 /**
   * The flow executor implementing the stage execution model with a ready-set DAG scheduler.
   *
-  * Each stage progresses through the state machine defined in [[StageState]]. The scheduler is a
-  * single-threaded event loop over a completion queue:
+  * Each stage progresses through the state machine defined in [[StageState]]. [[FlowRunState]]
+  * holds the rules; the scheduler asks it in a single-threaded event loop over a completion queue:
   *
   *   - A pending stage becomes *decidable* once all stages it references (via `from`, `merge`,
   *     `depends on`, or `if` triggers) reached a terminal state.
@@ -328,61 +328,6 @@ class FlowExecutor(
     eventQueue.put(CancelRequested)
 
   /**
-    * Why the flow's cross-flow dependency (`depends on X` or `if X.failed/done`) doesn't let the
-    * run start, if so. `depends on X` needs a success of X that no earlier run of the flow could
-    * read
-    */
-  private def unmetDependency(flow: FlowDef, runId: String): Option[String] = flow
-    .dependency
-    .flatMap { dep =>
-      registry match
-        case None =>
-          Some("no run registry is available to look up its cross-flow dependency")
-        case Some(reg) =>
-          // A running record whose liveness lease expired belongs to a dead process and is
-          // observed as failed, so dependent flows are not blocked by a phantom run forever
-          val now                                         = System.currentTimeMillis()
-          def latestStateOf(name: String): Option[String] = reg
-            .latestRunOf(name, project)
-            .map(_.effectiveStateAt(now))
-          dep match
-            case DependsOnFlow(flowName, _) =>
-              val upstream = flowName.fullName
-              reg.latestExecutedRunOf(upstream, project) match
-                case None =>
-                  Some(s"flow ${upstream} has not run")
-                case Some(up) if up.effectiveStateAt(now) != FlowRunRecord.STATE_SUCCESS =>
-                  Some(
-                    s"the last run of flow ${upstream} (${up.runId}) is ${up.effectiveStateAt(now)}"
-                  )
-                case Some(up) if !rerunsOnSameUpstream =>
-                  reg
-                    .latestExecutedRunOf(flow.name.name, project, except = Some(runId))
-                    .filter(
-                      _.firstReadAtMillis >= up.finishedAtMillis.getOrElse(up.startedAtMillis)
-                    )
-                    .map(last =>
-                      s"flow ${upstream} has not succeeded again since its last run (${last.runId})"
-                    )
-                case _ =>
-                  None
-            case FlowStatePredicate(flowName, predicate, _) =>
-              val state = latestStateOf(flowName.fullName)
-              val holds =
-                predicate match
-                  case "failed" =>
-                    state.contains(FlowRunRecord.STATE_FAILED)
-                  case "done" =>
-                    state.exists(_ != FlowRunRecord.STATE_RUNNING)
-                  case _ =>
-                    false
-              Option.when(!holds)(
-                s"the last run of flow ${flowName.fullName} is ${state.getOrElse("missing")}"
-              )
-          end match
-    }
-
-  /**
     * Execute the given flow. When `resumeFrom` holds the record of a previous failed or cancelled
     * run, the run is resumed under the same run id: stages recorded as successful keep their
     * materialized run-scoped tables and are not re-executed, and the remaining stages run with a
@@ -501,7 +446,14 @@ class FlowExecutor(
     // A resumed run already passed this gate when it originally started
     val unmet =
       if resumeFrom.isEmpty then
-        unmetDependency(flow, runId)
+        FlowRunState.unmetDependency(
+          flow,
+          runId,
+          project,
+          registry,
+          rerunsOnSameUpstream,
+          nowMillis = System.currentTimeMillis()
+        )
       else
         None
     if unmet.isDefined then
@@ -530,12 +482,22 @@ class FlowExecutor(
 
     // Lower flow operators (fork/route/wait/activate/end) into SQL-expressible stage bodies
     // plus orchestration metadata
-    val lowered                                         = FlowLowering.lower(flow)
-    val flowStages                                      = lowered.stages
-    val stageNames                                      = lowered.stageNames
-    val routeFilters                                    = lowered.routeFilters
-    val stageConfigs: Map[String, StageExecutionConfig] =
-      flowStages.map(ls => ls.name -> StageExecutionConfig.fromConfigItems(ls.stage.config)).toMap
+    val lowered      = FlowLowering.lower(flow)
+    val flowStages   = lowered.stages
+    val stageNames   = lowered.stageNames
+    val routeFilters = lowered.routeFilters
+    val plan         = FlowRunPlan(
+      runId,
+      flow.name.name,
+      flowStages,
+      startedAt,
+      args = runArgs,
+      runTimeMillis = Some(runTimeMillis),
+      project = project,
+      revision = revision,
+      owner = owner
+    )
+    val stageConfigs = plan.stageConfigs
 
     // Resolve jump targets eagerly so that a reference to an undefined flow fails the run
     // before any stage executes
@@ -581,7 +543,7 @@ class FlowExecutor(
 
     // Stages materialize into run-scoped tables so that concurrent runs and real tables with the
     // same name never collide
-    def tableFor(stageName: String): String = FlowExecutor.stageTableName(runId, stageName)
+    def tableFor(stageName: String): String = plan.tableOf(stageName)
 
     // Stage bodies read the run tables of earlier stages, which the run created itself. A stage
     // that reads remote files runs in a context of its own
@@ -850,65 +812,17 @@ class FlowExecutor(
 
     // Stages recorded as successful in the resumed run keep their materialized tables and are
     // not re-executed. Stage records that no longer match a stage of the flow are ignored
-    val resumedStages: Map[String, StageRunRecord] = resumeFrom
-      .map {
-        _.stages
-          .filter { s =>
-            s.state == StageState.Success.stateName && s.table.isDefined &&
-            stageNames.contains(s.name)
-          }
-          .map(s => s.name -> s)
-          .toMap
-      }
-      .getOrElse(Map.empty)
-    if resumedStages.nonEmpty then
+    val reusedStages = plan.reusableStages(resumeFrom)
+    if reusedStages.nonEmpty then
       workEnv.info(
-        s"Resuming run ${runId}: reusing ${resumedStages.size} successful stage(s): ${resumedStages
-            .keys
+        s"Resuming run ${runId}: reusing ${reusedStages.size} successful stage(s): ${reusedStages
+            .map(_.name)
             .mkString(", ")}"
       )
 
-    // All mutable scheduler state below is owned by this (caller) thread; worker threads only
-    // post events to the eventQueue
-    val states = mutable
-      .Map
-      .from(
-        flowStages.map(ls =>
-          ls.name -> (
-            if resumedStages.contains(ls.name) then
-              StageState.Success
-            else
-              StageState.Pending
-          )
-        )
-      )
-    // Re-executed stages get a fresh retry budget; reused stages keep their recorded attempts
-    val attempts = mutable.Map.empty[String, Int].withDefaultValue(0)
-    resumedStages.foreach((name, s) => attempts(name) = s.attempts)
-    val errors = mutable.Map.empty[String, Throwable]
-    // Stage timings and row counts. A stage's time runs from its first attempt to its terminal
-    // state, so retries and sensor polling count toward it. Reused stages keep their recorded
-    // numbers
-    val stageStartedAt  = mutable.Map.empty[String, Long]
-    val stageFinishedAt = mutable.Map.empty[String, Long]
-    val stageRows       = mutable.Map.empty[String, Long]
-    resumedStages.foreach { (name, s) =>
-      s.startedAtMillis.foreach(stageStartedAt(name) = _)
-      s.finishedAtMillis.foreach(stageFinishedAt(name) = _)
-      s.rows.foreach(stageRows(name) = _)
-    }
-    // Sensor liveness of polling `wait until` stages, updated via SensorWaiting/SensorCleared
-    // events. Snapshots surface these so operators can tell a waiting sensor from a running query
-    val waitingSince = mutable.Map.empty[String, Long]
-    val lastPollAt   = mutable.Map.empty[String, Long]
-    // (stage, attempt) pairs whose outcome has been decided (guards against duplicate events
-    // from a timed-out attempt completing later)
-    val handledAttempts  = mutable.Set.empty[(String, Int)]
-    var scheduledRetries = 0
-    var runningCount     = 0
+    // Owned by this (caller) thread; worker threads only post events to the eventQueue
+    var flowRun          = FlowRunState.start(plan, resumeFrom)
     var cancellationDone = false
-    // Jump targets of successfully completed stages, triggered after this flow completes
-    val pendingJumps = mutable.ListBuffer.empty[String]
 
     val threadFactory =
       new ThreadFactory:
@@ -932,7 +846,7 @@ class FlowExecutor(
     def countRows(ls: FlowLowering.LoweredStage): Unit =
       if registry.isDefined then
         if activityItems.containsKey(ls.name) then
-          stageRows(ls.name) = activityItems.get(ls.name)
+          flowRun = flowRun.rowsCounted(ls.name, Some(activityItems.get(ls.name)))
         else
           pendingCounts += 1
           countPool.submit(
@@ -945,7 +859,7 @@ class FlowExecutor(
     def rowsCounted(countedRun: String, stage: String, rows: Option[Long]): Unit =
       if countedRun == runId then
         pendingCounts -= 1
-        rows.foreach(stageRows(stage) = _)
+        flowRun = flowRun.rowsCounted(stage, rows)
 
     // Wait briefly for the counts of the last stages, so the final record has them
     def awaitCounts(): Unit =
@@ -1019,68 +933,13 @@ class FlowExecutor(
     // Set when the caller was interrupted while waiting for row counts
     var interrupted = false
 
-    // The current run state as a persistable record
-    def currentRecord(finished: Boolean): FlowRunRecord =
-      val stageRecords = flowStages.map { ls =>
-        val name  = ls.name
-        val state = states(name)
-        StageRunRecord(
-          name,
-          state.stateName,
-          attempts(name),
-          errors.get(name).map(_.getMessage),
-          if state == StageState.Success then
-            Some(tableFor(name))
-          else
-            None
-          ,
-          // Sensor liveness only applies while the stage is actually running its poll loop
-          waitingSinceMillis =
-            if state == StageState.Running then
-              waitingSince.get(name)
-            else
-              None
-          ,
-          lastPollAtMillis =
-            if state == StageState.Running then
-              lastPollAt.get(name)
-            else
-              None
-          ,
-          startedAtMillis = stageStartedAt.get(name),
-          finishedAtMillis = stageFinishedAt.get(name),
-          rows = stageRows.get(name)
-        )
-      }
-      val flowState =
-        if finished then
-          FlowRunRecord.flowStateOf(states.values)
-        else
-          FlowRunRecord.STATE_RUNNING
-      FlowRunRecord(
-        runId,
-        flow.name.name,
-        flowState,
-        startedAt,
-        if finished then
-          runFinishedAt.orElse(Some(System.currentTimeMillis()))
-        else
-          None
-        ,
-        stageRecords,
-        leaseExpiresAtMillis =
-          if finished then
-            None
-          else
-            Some(System.currentTimeMillis() + config.leaseTimeoutMillis)
-        ,
-        args = runArgs,
-        runTimeMillis = Some(runTimeMillis),
-        project = project,
-        revision = revision,
-        owner = owner
-      )
-    end currentRecord
+    def runningRecord: FlowRunRecord = flowRun.runningRecord(
+      System.currentTimeMillis() + config.leaseTimeoutMillis
+    )
+
+    def finishedRecord: FlowRunRecord = flowRun.finishedRecord(
+      runFinishedAt.getOrElse(System.currentTimeMillis())
+    )
 
     // Another execution took the run over, or it was deleted. Its stages write the same run tables
     // as the ones here, so stop at once and leave the record, hooks, and jumps to the new owner
@@ -1096,62 +955,14 @@ class FlowExecutor(
 
     // Persist a snapshot of the run so that other processes (wvlet flow session) can observe it
     def persistSnapshot(finished: Boolean = false): Unit =
-      endStageTimes()
-      if !registry.forall(_.save(currentRecord(finished))) then
+      flowRun = flowRun.withEndTimes(System.currentTimeMillis())
+      val record =
+        if finished then
+          finishedRecord
+        else
+          runningRecord
+      if !registry.forall(_.save(record)) then
         stopLostRun()
-
-    def endStageTimes(): Unit =
-      // A started stage that reached a terminal state without a recorded finish (failed,
-      // cancelled, or timed out) finishes now
-      val now = System.currentTimeMillis()
-      stageStartedAt
-        .keys
-        .foreach { name =>
-          if states(name).isTerminal && !stageFinishedAt.contains(name) then
-            stageFinishedAt(name) = now
-        }
-
-    def evalTrigger(t: StageTrigger): Boolean =
-      t match
-        case StatePredicate(stageName, "failed", _) =>
-          states.get(stageName.fullName).contains(StageState.Failed)
-        case StatePredicate(stageName, "done", _) =>
-          states.get(stageName.fullName).exists(_.isTerminal)
-        case StatePredicate(_, _, _) =>
-          false
-        case TriggerAnd(left, right, _) =>
-          evalTrigger(left) && evalTrigger(right)
-        case TriggerOr(left, right, _) =>
-          evalTrigger(left) || evalTrigger(right)
-
-    // Upstream stages referenced from this stage via from/merge/depends on. Names that do not
-    // match a stage (e.g. real tables or models) impose no state dependency
-    def upstreamStagesOf(ls: FlowLowering.LoweredStage): List[String] = ls
-      .stage
-      .upstreamRefs
-      .map(_.fullName)
-      .distinct
-      .filter(stageNames.contains)
-
-    // Stages whose terminal states this stage's scheduling decision depends on
-    def schedulingRefsOf(ls: FlowLowering.LoweredStage): List[String] =
-      ls.stage.trigger match
-        case Some(t) =>
-          // An explicit trigger overrides the implicit success dependency
-          t.stageRefs.map(_.fullName).distinct.filter(stageNames.contains)
-        case None =>
-          upstreamStagesOf(ls)
-
-    def isDecidable(ls: FlowLowering.LoweredStage): Boolean = schedulingRefsOf(ls).forall(n =>
-      states(n).isTerminal
-    )
-
-    def isReady(ls: FlowLowering.LoweredStage): Boolean =
-      ls.stage.trigger match
-        case Some(t) =>
-          evalTrigger(t)
-        case None =>
-          upstreamStagesOf(ls).forall(up => states(up) == StageState.Success)
 
     def submitAttempt(ls: FlowLowering.LoweredStage, attempt: Int): Unit =
       val name = ls.name
@@ -1163,9 +974,6 @@ class FlowExecutor(
           stageConfigs(name)
         else
           stageConfigs(name).noTimeout().noHeartbeat()
-      states(name) = StageState.Running
-      stageStartedAt.getOrElseUpdate(name, System.currentTimeMillis())
-      runningCount += 1
       workEnv.info(s"Running stage ${name} (attempt ${attempt}/${stageConfig.retries + 1})")
       // Attempts that wait for a slot hold the workers, so the time until a worker is free is part
       // of the wait
@@ -1236,7 +1044,7 @@ class FlowExecutor(
           heartbeatChecks.put(key, check)
         }
       // Bound the attempt duration with the configured timeout. The timed-out attempt is
-      // reported as a retryable failure; a late completion event is ignored via handledAttempts
+      // reported as a retryable failure; a late completion event is ignored
       stageConfig
         .timeoutMillis
         .foreach { timeout =>
@@ -1275,22 +1083,15 @@ class FlowExecutor(
 
     end submitAttempt
 
-    // Launch every pending stage that has become decidable; skipping a stage can make later
-    // stages decidable, so iterate to a fixpoint
     def launchReadyStages(): Unit =
-      var progress = true
-      while progress do
-        progress = false
-        flowStages.foreach { ls =>
-          val name = ls.name
-          if states(name) == StageState.Pending && isDecidable(ls) then
-            if isReady(ls) then
-              submitAttempt(ls, attempts(name) + 1)
-            else
-              workEnv.info(s"Stage ${name} is skipped")
-              states(name) = StageState.Skipped
-              progress = true
-        }
+      val (next, decisions) = flowRun.schedule(System.currentTimeMillis())
+      flowRun = next
+      decisions.foreach {
+        case StageDecision.Start(ls, attempt) =>
+          submitAttempt(ls, attempt)
+        case StageDecision.Skip(ls) =>
+          workEnv.info(s"Stage ${ls.name} is skipped")
+      }
 
     def handleCancellation(): Unit =
       if !cancellationDone then
@@ -1299,11 +1100,7 @@ class FlowExecutor(
         // attempt drains its batch instead, so its stage stays running until the attempt returns
         val draining = stopBatches()
         (inFlightAttempts -- draining).foreach(cancelAttempt)
-        flowStages.foreach { ls =>
-          val drainingStage = draining.exists(_._1 == ls.name)
-          if !states(ls.name).isTerminal && !drainingStage then
-            states(ls.name) = StageState.Cancelled
-        }
+        flowRun = flowRun.cancel(except = draining.map(_._1))
 
     // The flow-level `timeout:` deadline expired. A timeout is an error, not an operator
     // cancel: in-flight attempts are stopped like a cancellation, but every non-terminal stage
@@ -1317,13 +1114,7 @@ class FlowExecutor(
         workEnv.error(message)
         stopBatches()
         inFlightAttempts.foreach(cancelAttempt)
-        flowStages.foreach { ls =>
-          if !states(ls.name).isTerminal then
-            errors(ls.name) = StatusCode.OPERATION_TIMED_OUT.newException(message)
-            states(ls.name) = StageState.Failed
-        }
-
-    def allTerminal: Boolean = states.values.forall(_.isTerminal)
+        flowRun = flowRun.failOpenStages(StatusCode.OPERATION_TIMED_OUT.newException(message))
 
     val scheduleConfig = FlowScheduleConfig.fromFlow(flow)
 
@@ -1334,7 +1125,7 @@ class FlowExecutor(
         case (Some(reg), Some(limit)) if resumeFrom.isEmpty =>
           // A run that can't be started any more would wait for a slot forever
           def claim(): Boolean =
-            reg.claimRunSlot(currentRecord(finished = false), limit, seen) match
+            reg.claimRunSlot(runningRecord, limit, seen) match
               case FlowRunStore.SlotClaim.Claimed =>
                 true
               case FlowRunStore.SlotClaim.NoFreeSlot =>
@@ -1363,7 +1154,7 @@ class FlowExecutor(
               stopPools()
               throw e
         case _ =>
-          if !registry.forall(_.start(currentRecord(finished = false), seen)) then
+          if !registry.forall(_.start(runningRecord, seen)) then
             stopLostRun()
           true
     recorded = slotClaimed
@@ -1377,9 +1168,9 @@ class FlowExecutor(
       workEnv.info(
         s"Flow ${flow.name.name} is at its concurrency limit; run ${runId} is ${runState}"
       )
-      flowStages.foreach(ls => states(ls.name) = stageState)
+      flowRun = flowRun.endOpenStages(stageState)
       registry.foreach { reg =>
-        if reg.start(currentRecord(finished = true).copy(state = runState), seen) then
+        if reg.start(finishedRecord.copy(state = runState), seen) then
           reg.clearCancelRequest(runId)
         else
           stopLostRun()
@@ -1412,17 +1203,15 @@ class FlowExecutor(
           handleCancellation()
         else
           launchReadyStages()
-        if allTerminal then
+        if flowRun.isDone then
           done = true
-        else if runningCount == 0 && scheduledRetries == 0 then
+        else if !flowRun.hasWork then
           // Defensive: no outstanding work can change any state. This indicates a scheduling
           // bug (the stage DAG is acyclic by construction), so skip the undecidable remainder
           flowStages
-            .filter(ls => !states(ls.name).isTerminal)
-            .foreach { ls =>
-              workEnv.warn(s"Stage ${ls.name} is unschedulable; marking as skipped")
-              states(ls.name) = StageState.Skipped
-            }
+            .filter(ls => !flowRun.stateOf(ls.name).isTerminal)
+            .foreach(ls => workEnv.warn(s"Stage ${ls.name} is unschedulable; marking as skipped"))
+          flowRun = flowRun.endOpenStages(StageState.Skipped)
           done = true
         else
           eventQueue.take() match
@@ -1431,15 +1220,16 @@ class FlowExecutor(
             case FlowDeadlineExceeded =>
               handleFlowTimeout(scheduleConfig.timeoutMillis.getOrElse(0L))
             case SensorWaiting(stage, since, lastPoll) =>
-              waitingSince(stage) = since
-              lastPollAt(stage) = lastPoll
+              flowRun = flowRun.sensorWaiting(stage, since, lastPoll)
             case SensorCleared(stage) =>
-              waitingSince.remove(stage)
-              lastPollAt.remove(stage)
+              flowRun = flowRun.sensorCleared(stage)
             case RetryDue(s, attempt) =>
-              scheduledRetries -= 1
-              if states(s.name) == StageState.Retrying then
-                submitAttempt(s, attempt)
+              flowRun
+                .retry(s.name, System.currentTimeMillis())
+                .foreach { next =>
+                  flowRun = next
+                  submitAttempt(s, attempt)
+                }
             case RowsCounted(countedRun, stage, rows) =>
               rowsCounted(countedRun, stage, rows)
             // A jumped flow shares the queue
@@ -1448,59 +1238,35 @@ class FlowExecutor(
                 stopLostRun()
             case AttemptResult(s, attempt, error, timedOut, finishedAtMillis) =>
               val name = s.name
-              if !handledAttempts.contains((name, attempt)) then
-                handledAttempts += name -> attempt
+              if flowRun.isOpen(name, attempt) then
                 // A timed-out attempt is still running: stop it so its worker slot is freed.
                 // A completed attempt only needs its tracking entries cleared
                 if timedOut then
                   cancelAttempt((name, attempt))
                 else
                   clearAttempt((name, attempt))
-                runningCount -= 1
-                attempts(name) = attempt
-                // The attempt reached an outcome; any sensor-waiting marker is stale now
-                waitingSince.remove(name)
-                lastPollAt.remove(name)
-                if states(name) == StageState.Running then
+                val (next, outcome) =
                   error match
                     case None =>
-                      states(name) = StageState.Success
-                      stageFinishedAt(name) = finishedAtMillis
-                      countRows(s)
-                      pendingJumps ++= s.jumpTargets
+                      flowRun.attemptSucceeded(s, attempt, finishedAtMillis)
                     case Some(e) =>
-                      errors(name) = e
-                      val stageConfig  = stageConfigs(name)
-                      val maxAttempts  = stageConfig.retries + 1
-                      val nonRetryable =
-                        e match
-                          case we: WvletLangException =>
-                            we.statusCode == StatusCode.NOT_IMPLEMENTED ||
-                            we.statusCode == StatusCode.PERMISSION_DENIED
-                          case _ =>
-                            false
-                      // A cancelled run does not retry: the stage ends as cancelled
-                      if cancelled then
-                        states(name) = StageState.Cancelled
-                      // attempt_failed: decide between retrying and failed
-                      else if nonRetryable || attempt >= maxAttempts then
-                        val message =
-                          s"Stage ${name} failed after ${attempt} attempts: ${e.getMessage}"
-                        // A build reports its failures at the end
-                        if forBuild then
-                          workEnv.info(message)
-                        else
-                          workEnv.error(message)
-                        states(name) = StageState.Failed
-                      else
-                        val delay = stageConfig.retryDelayFor(attempt)
-                        workEnv.warn(
-                          s"Stage ${name} attempt ${attempt} failed, retrying in ${delay}ms"
-                        )
-                        states(name) = StageState.Retrying
-                        scheduledRetries += 1
-                        scheduleRetry(delay, () => eventQueue.put(RetryDue(s, attempt + 1)))
-                end if
+                      flowRun.attemptFailed(s, attempt, e, cancelled)
+                flowRun = next
+                outcome match
+                  case AttemptOutcome.Succeeded =>
+                    countRows(s)
+                  case AttemptOutcome.Failed(e) =>
+                    val message = s"Stage ${name} failed after ${attempt} attempts: ${e.getMessage}"
+                    // A build reports its failures at the end
+                    if forBuild then
+                      workEnv.info(message)
+                    else
+                      workEnv.error(message)
+                  case AttemptOutcome.Retry(nextAttempt, delay) =>
+                    workEnv.warn(s"Stage ${name} attempt ${attempt} failed, retrying in ${delay}ms")
+                    scheduleRetry(delay, () => eventQueue.put(RetryDue(s, nextAttempt)))
+                  case AttemptOutcome.Cancelled | AttemptOutcome.Ignored =>
+                end match
               end if
         end if
         persistSnapshot()
@@ -1516,11 +1282,8 @@ class FlowExecutor(
       // late to stop it, still cancels the build
       if forBuild then
         registry.foreach(checkCancelRequest)
-        if cancelled && states.values.forall(_.isSuccess) then
-          flowStages
-            .map(_.name)
-            .maxByOption(stageFinishedAt.getOrElse(_, 0L))
-            .foreach(states(_) = StageState.Cancelled)
+        if cancelled && flowRun.isAllSuccess then
+          flowRun = flowRun.cancelLastStage
     finally
       stopPools()
     end try
@@ -1533,33 +1296,7 @@ class FlowExecutor(
       if interrupted then
         Thread.currentThread().interrupt()
 
-    // Report results in stage definition order for deterministic summaries
-    val stageResults = flowStages.map { ls =>
-      val name  = ls.name
-      val state = states(name)
-      StageResult(
-        name,
-        state,
-        attempts(name),
-        if state == StageState.Failed then
-          errors.get(name)
-        else
-          None
-        ,
-        if state == StageState.Success then
-          Some(tableFor(name))
-        else
-          None
-        ,
-        rows = stageRows.get(name),
-        elapsedMillis =
-          for
-            start <- stageStartedAt.get(name)
-            end   <- stageFinishedAt.get(name)
-          yield end - start
-      )
-    }
-    val result = FlowExecutionResult(flow.name.name, runId, stageResults)
+    val result = flowRun.result
     workEnv.info(s"Completed flow ${flow.name.name} (run: ${runId})")
 
     // Run tables of stages on non-default engines are unreachable for the retention job
@@ -1578,14 +1315,14 @@ class FlowExecutor(
 
     // Fire the flow-level notification hooks now that the terminal snapshot is persisted.
     // A notification failure is logged and never changes the run result
-    notifyRunResult(flow, result, currentRecord(finished = true))
+    notifyRunResult(flow, result, finishedRecord)
 
     // Trigger the control-only jumps recorded by successful stages, each as a new run of the
     // target flow. Jump chains are bounded by maxJumpDepth to terminate cycles (A -> B -> A).
     // A timed-out run does not jump: its deadline already expired
-    if pendingJumps.nonEmpty && !cancelled && !flowTimeoutDone then
-      pendingJumps
-        .toList
+    if !cancelled && !flowTimeoutDone then
+      flowRun
+        .jumps
         .distinct
         .foreach { target =>
           if jumpDepth + 1 > config.maxJumpDepth then
@@ -2345,8 +2082,10 @@ object FlowExecutor:
             )
 
   /** The run-scoped table name holding the materialized result of a stage */
-  def stageTableName(runId: String, stageName: String): String =
-    s"${AccessCheck.FlowTablePrefix}${runId.toLowerCase}_${stageName}"
+  def stageTableName(runId: String, stageName: String): String = FlowRunPlan.stageTableName(
+    runId,
+    stageName
+  )
 
   /** Drop the run-scoped tables of the given stages (best-effort cleanup) */
   def dropRunTables(connector: Connector, runId: String, stageNames: Seq[String]): Unit =
