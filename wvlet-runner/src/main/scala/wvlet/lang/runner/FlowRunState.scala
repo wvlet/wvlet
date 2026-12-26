@@ -277,14 +277,20 @@ private[runner] case class FlowRunState(
       else
         (ended, Ignored)
 
-  /** A sensor of the running attempt has polled its condition, which doesn't hold yet */
+  /**
+    * A sensor of the running attempt has polled its condition, which doesn't hold yet. An event of
+    * a flow that jumped to this one may arrive here, so an unknown stage is ignored
+    */
   def sensorWaiting(stage: String, sinceMillis: Long, lastPollMillis: Long): FlowRunState =
-    update(stage)(
-      _.copy(waitingSinceMillis = Some(sinceMillis), lastPollAtMillis = Some(lastPollMillis))
-    )
+    updateSensor(stage)(Some(sinceMillis), Some(lastPollMillis))
 
-  def sensorCleared(stage: String): FlowRunState =
-    update(stage)(_.copy(waitingSinceMillis = None, lastPollAtMillis = None))
+  def sensorCleared(stage: String): FlowRunState = updateSensor(stage)(None, None)
+
+  private def updateSensor(stage: String)(since: Option[Long], lastPoll: Option[Long]) =
+    if plan.stageNames.contains(stage) then
+      update(stage)(_.copy(waitingSinceMillis = since, lastPollAtMillis = lastPoll))
+    else
+      this
 
   def rowsCounted(stage: String, rows: Option[Long]): FlowRunState =
     if rows.isEmpty then

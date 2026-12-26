@@ -187,6 +187,12 @@ class FlowRunStateTest extends UniTest:
     waits(fail(run, "a")) shouldBe (None, None)
   }
 
+  test("should ignore the sensor of another flow's stage") {
+    val run = startOf(chain).schedule(110)._1
+    run.sensorWaiting("other", 111, 115) shouldBe run
+    run.sensorCleared("other") shouldBe run
+  }
+
   test("should list the jumps of successful stages") {
     val run =
       startOf("""  stage a = from [[1]] as t(x) -> G
