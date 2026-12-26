@@ -1,0 +1,416 @@
+package wvlet.lang.server
+
+import wvlet.lang.api.v1.frontend.FrontendRPC
+import wvlet.lang.api.v1.job.JobInfo
+import wvlet.lang.api.v1.job.JobRequest
+import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.api.v1.query.QueryDetail
+import wvlet.lang.api.v1.query.QueryDetailRequest
+import wvlet.lang.api.v1.query.QueryListRequest
+import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.api.v1.query.QuerySelection
+import wvlet.lang.api.v1.query.QueryStatus
+import wvlet.lang.engine.distributed.ClusterToken
+import wvlet.lang.engine.distributed.ClusterWorkerConfig
+import wvlet.lang.engine.distributed.LaunchedWorker
+import wvlet.lang.engine.distributed.QueryJournal
+import wvlet.lang.engine.distributed.WorkerLauncher
+import wvlet.lang.runner.connector.WvletStatementClient
+import wvlet.lang.runner.connector.WvletServerClient
+import wvlet.lang.server.auth.ApiKeyAuthenticator
+import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.io.IO
+import wvlet.uni.test.UniTest
+
+import java.io.File
+import java.net.ServerSocket
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import scala.jdk.CollectionConverters.*
+
+/** Durable queries of a server process that is stopped in the middle of them and started again */
+class DurableRestartTest extends UniTest:
+  private val lineitem           = File("spec/tpch/data/lineitem.parquet").getAbsoluteFile.toPath
+  private val orders             = File("spec/tpch/data/orders.parquet").getAbsoluteFile.toPath
+  private val token              = "durable-restart-token"
+  private val (alice, bob, root) = ("alice-key", "bob-key", "root-key")
+
+  private def freePorts(n: Int): Seq[Int] =
+    val sockets = Seq.fill(n)(ServerSocket(0))
+    try sockets.map(_.getLocalPort)
+    finally sockets.foreach(_.close())
+
+  private def eventually(what: String)(cond: => Boolean): Unit =
+    val deadline = System.currentTimeMillis() + 60_000
+    while !cond && System.currentTimeMillis() < deadline do
+      Thread.sleep(50)
+    if !cond then
+      fail(s"Timed out waiting for ${what}")
+
+  /** A server and two workers as processes, over the exchange location `s3` serves */
+  private class Site extends AutoCloseable:
+    val dir: Path        = Files.createTempDirectory("wvlet-restart").toRealPath()
+    val s3: FakeS3Server = FakeS3Server()
+    // After the store, which takes a free port too
+    private val Seq(port, clusterPort) = freePorts(2)
+    private var server: Process        = null
+    private var workers                = Seq.empty[LaunchedWorker]
+
+    private def write(name: String, content: String): String =
+      val p = dir.resolve(name)
+      Files.createDirectories(p.getParent)
+      Files.writeString(p, content).toString
+
+    private val keys = write(
+      "api-keys.json",
+      Seq((alice, "alice", false), (bob, "bob", false), (root, "root", true))
+        .map { (k, user, admin) =>
+          val sha = ApiKeyAuthenticator.sha256Hex(k)
+          s"""{"sha256": "${sha}", "user": "${user}", "org": "acme", "admin": ${admin}}"""
+        }
+        .mkString("""{"keys": [""", ",", "]}")
+    )
+
+    /** Let alice read these tables, and nobody else any */
+    def grantAlice(tables: String*): Unit = write(
+      "access.json",
+      (
+        Seq("run_job on org acme", "usage on catalog wvlet", "usage on schema wvlet.main").map {
+          case s"${privilege} on ${obj}" =>
+            s"""{"privilege": "${privilege}", "on": "${obj}", "to": "org acme"}"""
+        } ++
+          tables.map(t =>
+            s"""{"privilege": "read", "on": "table wvlet.main.${t}", "to": "user alice"}"""
+          )
+      ).mkString("""{"grants": [""", ",", "]}")
+    )
+
+    grantAlice("items", "orders")
+    write(
+      "home/.wvlet/profiles.json",
+      s"""{"profiles": [{"name": "local", "connectors": [
+         |  {"name": "wvlet", "type": "wvlet", "catalog": "wvlet", "schema": "main",
+         |   "properties": {"tables": {"items": "${lineitem}", "orders": "${orders}"}}}]}]}"""
+        .stripMargin
+    )
+
+    private val serverLog = dir.resolve("server.log").toFile
+
+    def startServer(): Unit =
+      val jvm = ProcessHandle.current().info().command().get()
+      val pb  = ProcessBuilder(
+        jvm,
+        "-Xmx1g",
+        s"-Duser.home=${dir}/home",
+        "-cp",
+        WorkerLauncher.LocalProcess.currentClasspath,
+        "wvlet.lang.server.WvletServerMain",
+        "-w",
+        dir.resolve("work").toString,
+        "--profile",
+        "local",
+        "--port",
+        port.toString,
+        "--api-keys",
+        keys,
+        "--access-policy",
+        dir.resolve("access.json").toString,
+        "--cluster-port",
+        clusterPort.toString,
+        "--cluster-mode",
+        "cluster",
+        "--cluster-exchange",
+        "s3://restart-test/exchange",
+        "--cluster-durable-after",
+        "0s"
+      ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(serverLog))
+      Files.createDirectories(dir.resolve("work"))
+      environment.foreach((k, v) => pb.environment().put(k, v))
+      pb.environment().put(ClusterToken.Env, token)
+      server = pb.start()
+      eventually(s"the server; see ${serverLog}") {
+        if !server.isAlive then
+          fail(s"The server exited:\n${Files.readString(serverLog.toPath).takeRight(3000)}")
+        try
+          rpc(root)(_.FrontendApi.listQueries(QueryListRequest()))
+          true
+        catch
+          case scala.util.control.NonFatal(_) =>
+            false
+      }
+
+    end startServer
+
+    private def environment =
+      FakeS3Server.environment() ++
+        Map("AWS_ENDPOINT_URL" -> s3.url, "AWS_ENDPOINT_URL_S3" -> s3.url)
+
+    def startWorkers(): Unit =
+      workers = (1 to 2).map { i =>
+        val c = ClusterWorkerConfig(s"http://127.0.0.1:${clusterPort}")
+          .withId(s"restart-w${i}")
+          .withHost("127.0.0.1")
+          .withAdvertisedHost("127.0.0.1")
+          .withSlots(1)
+          .withSpoolDir(dir.resolve(s"spool-${i}").toString)
+        WorkerLauncher
+          .LocalProcess(jvmOptions = Seq("-Xmx512m"), environment = environment)
+          .launch(c, token, dir.resolve(s"worker-${i}.log").toFile)
+      }
+
+    /** SIGKILL, or SIGTERM as an operator restarts it */
+    def stopServer(kill: Boolean): Unit =
+      if kill then
+        server.destroyForcibly()
+      else
+        server.destroy()
+      if !server.waitFor(60, TimeUnit.SECONDS) then
+        fail("The server didn't stop")
+
+    def rpc[A](key: String)(f: FrontendRPC.RPCSyncClient => A): A =
+      val c = WvletServerClient.newRPCClient(s"http://localhost:${port}", Some(key))
+      try f(c)
+      finally c.close()
+
+    def client(key: String): WvletStatementClient = WvletStatementClient(
+      s"http://localhost:${port}",
+      token = Some(key)
+    )
+
+    def submit(key: String, query: String): String =
+      rpc(key)(
+        _.FrontendApi
+          .submitQuery(QueryRequest(query = query, querySelection = QuerySelection.All))
+          .queryId
+      )
+
+    def detail(key: String, id: String): QueryDetail =
+      rpc(key)(_.FrontendApi.getQueryDetail(QueryDetailRequest(id)))
+
+    def job(key: String, id: String): JobInfo = rpc(key)(_.JobApi.getJob(JobRequest(id)))
+
+    // The server's log, and where its queries ran
+    def diagnostics: String =
+      val queries = rpc(root)(_.FrontendApi.listQueries(QueryListRequest()).queries.map(_.queryId))
+        .map(detail(root, _))
+      s"${logTail}\n${queries
+          .map(d => s"${d.summary}\n${d.enginePlans.mkString("\n")}\n${d.errors}")
+          .mkString("\n\n")}"
+
+    private def logTail: String = Files.readString(serverLog.toPath).takeRight(6000)
+
+    def exchangeKeys: Seq[String] = s3.store.keys.toSeq
+
+    override def close(): Unit =
+      if server != null then
+        server.destroyForcibly().waitFor()
+      workers.foreach(_.stop())
+      s3.close()
+      IO.deleteRecursively(dir.toString)
+
+  end Site
+
+  /** Holds back the commits of tasks after the first `free` ones, so that a query stops there */
+  private class CommitGate(s3: FakeS3Server, free: Int):
+    private val seen                               = AtomicInteger()
+    private val held                               = CountDownLatch(1)
+    private val opened                             = CountDownLatch(1)
+    val committed                                  = ConcurrentLinkedQueue[String]()
+    private def isCommit(op: String, u: ObjectUri) =
+      op == "putIfAbsent" && u.key.endsWith("/_commit")
+
+    s3.store.beforeRequest =
+      (op, uri) =>
+        if isCommit(op, uri) then
+          if seen.incrementAndGet() > free then
+            held.countDown()
+            opened.await(120, TimeUnit.SECONDS)
+          else
+            committed.add(uri.key)
+
+    def awaitHeld(): Unit =
+      if !held.await(20, TimeUnit.SECONDS) then
+        fail(s"The query never reached the gate: ${seen.get()} tasks committed")
+
+    def open(): Unit =
+      s3.store.beforeRequest = (_, _) => ()
+      opened.countDown()
+
+  end CommitGate
+
+  private val join =
+    """from items as l
+      |join orders as o on l.l_orderkey = o.o_orderkey
+      |group by o.o_orderpriority agg l.l_quantity.sum as q, _.count as n
+      |order by o_orderpriority""".stripMargin
+
+  private def withSite[A](f: Site => A): A =
+    val site = Site()
+    try
+      site.startServer()
+      site.startWorkers()
+      f(site)
+    catch
+      case e: Throwable =>
+        warn(s"The server's log:\n${scala.util.Try(site.diagnostics)}")
+        throw e
+    finally
+      site.close()
+
+  // What stays of ended queries until late writes are over: their epochs
+  private def onlyEpochs(keys: Seq[String]): Boolean = keys.forall(_.contains("/_epochs/"))
+
+  test("should give the rows to who asked for them after a restart, without repeating tasks") {
+    withSite { site =>
+      val client   = site.client(alice)
+      val expected =
+        val r = client.execute(join)
+        try r.rows.toList
+        finally r.close()
+      expected.size shouldBe 5
+      eventually("the exchange of the first query to go")(onlyEpochs(site.exchangeKeys))
+      Seq(true, false).foreach { kill =>
+        val before = site.exchangeKeys.toSet
+        val gate   = CommitGate(site.s3, free = 1)
+        val r      = client.execute(join)
+        val rows   = CompletableFuture.supplyAsync(() => r.rows.toList)
+        gate.awaitHeld()
+        site.stopServer(kill)
+        val written = ConcurrentLinkedQueue[String]()
+        site.s3.store.afterWrite = (_, uri) => written.add(uri.key)
+        rows.isDone shouldBe false
+        gate.open()
+        site.startServer()
+        rows.get(90, TimeUnit.SECONDS) shouldBe expected
+        val d = site.detail(alice, r.queryId)
+        d.summary.status shouldBe QueryStatus.FINISHED
+        d.summary.user shouldBe Some("alice")
+        eventually("the job history")(site.job(alice, r.queryId).state == JobState.FINISHED)
+        d.enginePlans.head shouldContain "Resumed["
+        // The epoch of the killed server, of the new one, and the end
+        val epochs = site
+          .exchangeKeys
+          .filterNot(before)
+          .filter(_.contains("/_epochs/"))
+          .groupBy(_.split("/_epochs/").head)
+        epochs.values.map(_.size).toSeq shouldBe Seq(3)
+        // The new server's attempts are of the next epoch, and none of the task that committed
+        def attempts(task: String) = written
+          .asScala
+          .filter(_.startsWith(task))
+          .flatMap(_.stripPrefix(task).split('/').head.toIntOption)
+        val done = gate.committed.asScala.toSeq.map(_.stripSuffix("_commit"))
+        done.size shouldBe 1
+        attempts(done.head).filter(_ >= QueryJournal.AttemptsPerEpoch).toSeq shouldBe Nil
+        written.asScala.exists(_.contains(s"/${QueryJournal.AttemptsPerEpoch + 1}/")) shouldBe true
+        val stages = d.clusterQueries.head.stages
+        stages.map(_.tasks).sum > 1 shouldBe true
+        intercept[Exception](site.detail(bob, r.queryId)).getMessage shouldContain "not found"
+        r.close()
+        eventually("the exchange to go")(onlyEpochs(site.exchangeKeys))
+      }
+      client.close()
+    }
+  }
+
+  test("should end a query that can't go on with the reason, and delete its exchanges") {
+    withSite { site =>
+      // Its error, in the job history that a restarted server shows
+      def restartIn(query: String, key: String = alice)(between: => Unit): String =
+        val gate = CommitGate(site.s3, free = 1)
+        val id   = site.submit(key, query)
+        gate.awaitHeld()
+        site.stopServer(kill = true)
+        between
+        gate.open()
+        site.startServer()
+        eventually(s"the end of query ${id}")(site.job(key, id).state.isFinished)
+        val job = site.job(key, id)
+        job.state shouldBe JobState.FAILED
+        eventually("the exchange to go")(onlyEpochs(site.exchangeKeys))
+        job.error.get
+
+      // The policy at the time of the restart decides
+      val revoked = restartIn(join)(site.grantAlice("orders"))
+      revoked shouldContain "may no longer read"
+      site.grantAlice("items", "orders")
+
+      // Another build may read the plan differently
+      val upgraded =
+        restartIn(join) {
+          val record = site.exchangeKeys.filter(_.contains("/_server/")).toList
+          record.size shouldBe 1
+          val uri  = ObjectUri("restart-test", record.head.stripPrefix("s3://restart-test/"))
+          val json = String(site.s3.store.get(uri), "UTF-8")
+          json shouldContain DurableQuery.Build
+          site.s3.store.put(uri, json.replace(DurableQuery.Build, "0.0.1/1").getBytes("UTF-8"))
+        }
+      upgraded shouldContain "another build of Wvlet"
+
+      // It may be the query that kills the server
+      val repeated =
+        restartIn(join) {
+          val live = site
+            .exchangeKeys
+            .filter(_.endsWith("/_journal/plan"))
+            .map(_.stripSuffix("_journal/plan"))
+          live.size shouldBe 1
+          (1 to DurableQueries.MaxResumes).foreach { n =>
+            val key = s"${live.head}_epochs/${n}".stripPrefix("s3://restart-test/")
+            site.s3.store.put(ObjectUri("restart-test", key), Array.emptyByteArray)
+          }
+        }
+      repeated shouldContain "already restarted"
+
+      // Tasks that ran before read other rows than those that run now would
+      val copy    = Files.copy(lineitem, site.dir.resolve("copy.parquet"))
+      val changed =
+        restartIn(
+          s"from '${copy}' as l join '${orders}' as o on l.l_orderkey = o.o_orderkey " +
+            "group by o.o_orderpriority agg _.count as n",
+          root
+        ) {
+          Files.copy(orders, copy, StandardCopyOption.REPLACE_EXISTING)
+        }
+      changed shouldContain "changed"
+
+    }
+  }
+
+  test("should end other queries that ran when the server stopped") {
+    withSite { site =>
+      Seq(
+        // Its second query was planned only in the memory of the server that died
+        s"${join}\n\n${join}" -> true,
+        // The rows of the debug block aren't the script's
+        s"from items as l\ndebug {\n${join.linesIterator.drop(1).mkString("\n")}\n}\nlimit 3" ->
+          true,
+        // A server that has the time ends it itself
+        s"${join}\n\n${join}" -> false
+      ).foreach { (query, kill) =>
+        val before = site.exchangeKeys.toSet
+        val gate   = CommitGate(site.s3, free = 1)
+        val id     = site.submit(alice, query)
+        gate.awaitHeld()
+        site.exchangeKeys.exists(_.contains("/_server/")) shouldBe false
+        site.stopServer(kill)
+        gate.open()
+        if !kill then
+          val epochs = site.exchangeKeys.filterNot(before).filter(_.contains("/_epochs/"))
+          epochs.map(_.split('/').last).sorted shouldBe Seq("0", "1")
+        site.startServer()
+        val job = site.job(alice, id)
+        job.state shouldBe JobState.FAILED
+        if kill then
+          job.error.get.toLowerCase shouldContain "restarted"
+      }
+    }
+  }
+
+end DurableRestartTest

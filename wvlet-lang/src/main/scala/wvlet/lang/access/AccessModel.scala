@@ -141,22 +141,25 @@ enum SecurableObject:
       case _: Machine =>
         "machine"
 
-  def fullName: String =
+  def fullName: String = nameParts.mkString(".")
+
+  /** The parts of the name, which may have dots, as [[SecurableObject.fromParts]] takes them */
+  def nameParts: List[String] =
     this match
       case Catalog(c) =>
-        c
+        List(c)
       case Schema(c, s) =>
-        s"${c}.${s}"
+        List(c, s)
       case Table(c, s, t) =>
-        s"${c}.${s}.${t}"
+        List(c, s, t)
       case Connection(c) =>
-        c
+        List(c)
       case Org(o) =>
-        o
+        List(o)
       case Project(p) =>
-        p
+        List(p)
       case Machine(m) =>
-        m
+        List(m)
 
   /** This object and the objects containing it, innermost first */
   def selfAndAncestors: List[SecurableObject] =

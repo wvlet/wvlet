@@ -177,7 +177,7 @@ class JobQueueConformanceTest extends UniTest:
 
   test("job records are fenced as the model's are") {
     val traces = fixture.list("records").map(obj)
-    traces.size shouldBe 144
+    traces.size shouldBe 196
     val base = IOPath.of("target", "job-queue-conformance-test")
     FileSystem.createDirectoryIfNotExists(base)
     val store = JobStore.open(
@@ -222,6 +222,9 @@ class JobQueueConformanceTest extends UniTest:
                     case "requeue" =>
                       val n = w.int("attempt")
                       JobWrite.Requeue(id, attempt(n), attempt(n + 1), "default", "local")
+                    case "resume" =>
+                      val n = w.int("attempt")
+                      JobWrite.Resume(id, attempt(n), attempt(n + 1), now)
                     case _ =>
                       val to = JobState.fromName(w.str("to")).get
                       JobWrite.Finish(id, attempt(w.int("attempt")), to, now)

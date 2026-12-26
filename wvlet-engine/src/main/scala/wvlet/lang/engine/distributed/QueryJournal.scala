@@ -18,6 +18,8 @@ import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.cloud.storage.StorageException
 
+import java.nio.charset.StandardCharsets
+
 /**
   * What a `durable` query keeps in the object store under `<root>/<query>/`, so a coordinator that
   * restarts resumes it (`design/distributed.md`, Coordinator recovery). Every record is written
@@ -25,7 +27,8 @@ import wvlet.uni.cloud.storage.StorageException
   *
   *   - `_epochs/<n>`: each coordinator that runs the query claims the next epoch, and numbers its
   *     attempts within it ([[attempt]]), so it never reuses the prefix of an attempt an earlier
-  *     coordinator started: a worker may still be writing there.
+  *     coordinator started: a worker may still be writing there. The query ends when its last
+  *     coordinator claims the epoch after its own ([[claimEnd]]).
   *   - `_journal/<name>`: the plan and each re-planning decision. A restarted coordinator reads a
   *     recorded decision instead of deciding again.
   *   - `_alive`: rewritten while a coordinator runs the query ([[markAlive]]).
@@ -40,23 +43,69 @@ final class QueryJournal(store: ObjectStore, root: ObjectUri, val query: String)
   /** The commit markers of the query's tasks */
   val markers: ObjectStoreCommitMarkers = ObjectStoreCommitMarkers(store, root)
 
-  /** The epochs claimed so far */
+  /** The epochs claimed so far, the query's end among them */
   def epochs: Int = claimedEpochs.size
+
+  private def epochUri(n: Int): ObjectUri = under(s"_epochs/${n}")
 
   private def claimedEpochs: Seq[Int] = store
     .list(under("_epochs/"), recursive = true)
     .filterNot(_.isDirectory)
     .flatMap(o => o.uri.key.split('/').lastOption.flatMap(_.toIntOption))
 
-  /** Claim the next epoch for a coordinator starting to run the query */
-  def claimEpoch(): Int =
-    var n             = claimedEpochs.maxOption.map(_ + 1).getOrElse(0)
-    def check(): Unit = require(n <= QueryJournal.MaxEpoch, s"Query ${query} claimed ${n} epochs")
-    check()
-    while store.putIfAbsent(under(s"_epochs/${n}"), Array.emptyByteArray).isEmpty do
-      n += 1
-      check()
-    n
+  // Whether the claim of epoch `n` ended the query
+  private def isEnd(n: Int): Boolean =
+    val claim = store.get(epochUri(n))
+    claim.startsWith(QueryJournal.End)
+
+  /** Whether the query ended: no coordinator may run it any more */
+  def isEnded: Boolean = claimedEpochs.maxOption.exists(isEnd)
+
+  /**
+    * Claim the next epoch for a coordinator starting to run the query; None if the query ended. A
+    * coordinator of an earlier epoch may still run, but can't end the query any more. `resuming`:
+    * an earlier coordinator claimed one, so a query without any ended long ago
+    */
+  def claimEpoch(resuming: Boolean = false): Option[Int] =
+    var claimed = Option.empty[Int]
+    var ended   = false
+    while claimed.isEmpty && !ended do
+      val last = claimedEpochs.maxOption
+      ended = last.fold(resuming)(isEnd)
+      if !ended then
+        val n = last.fold(0)(_ + 1)
+        require(n <= QueryJournal.MaxEpoch, s"Query ${query} claimed ${n} epochs")
+        claimed = store.putIfAbsent(epochUri(n), Array.emptyByteArray).map(_ => n)
+    claimed
+
+  /**
+    * End the query, for the coordinator of `epoch`. False if another coordinator took the query
+    * over meanwhile: then the result and the objects of the query are that one's. Only a query that
+    * this ended may be purged, or its rows given to a reader. True only once. A coordinator that
+    * stalled until the epochs were deleted ([[deleteEpochs]]) finds its own gone, and ended nothing
+    */
+  def claimEnd(epoch: Int): Boolean = synchronized {
+    val uri = epochUri(epoch + 1)
+    val won =
+      !endedHere && (
+        store.putIfAbsent(uri, endClaim).isDefined ||
+          // A request whose answer was lost, which the store's client sent again
+          store.get(uri).sameElements(endClaim)
+      ) && claimedEpochs.contains(epoch)
+    endedHere ||= won
+    won
+  }
+
+  private var endedHere = false
+
+  // Tells this coordinator's end from another's
+  private val endClaim: Array[Byte] =
+    QueryJournal.End ++ java.util.UUID.randomUUID().toString.getBytes(StandardCharsets.UTF_8)
+
+  /** Whether another coordinator took the query over from the one of `epoch` */
+  def isReplaced(epoch: Int): Boolean =
+    val claimed = claimedEpochs
+    claimed.exists(_ > epoch) || !claimed.contains(epoch)
 
   /** The attempt number of the `n`-th attempt a coordinator of `epoch` starts for a task */
   def attempt(epoch: Int, n: Int): Int =
@@ -127,11 +176,26 @@ final class QueryJournal(store: ObjectStore, root: ObjectUri, val query: String)
   /** Everything the query wrote */
   def objects(): Seq[ObjectInfo] = store.list(queryRoot, recursive = true).filterNot(_.isDirectory)
 
-  /** Delete everything the query wrote, once it ended. Returns the objects deleted */
+  /**
+    * What a purge deletes once the query ended: everything but the epochs. They keep a coordinator
+    * that looked at the query before its end from starting on it, and [[ExchangeCleaner]] deletes
+    * them later
+    */
+  def purgeable(): Seq[ObjectInfo] =
+    val epochs = under("_epochs/").key
+    objects().filterNot(_.uri.key.startsWith(epochs))
+
+  /** Delete what the query wrote, once it ended. Returns the objects deleted */
   def purge(): Int =
-    val all = objects()
+    val all = purgeable()
     all.foreach(o => store.delete(o.uri))
     all.size
+
+  /**
+    * Delete the epochs of a query that ended long ago, the lowest first: while the epoch after a
+    * coordinator's own is free again, its own must be gone ([[claimEnd]])
+    */
+  def deleteEpochs(): Unit = claimedEpochs.sorted.foreach(n => store.delete(epochUri(n)))
 
   /** Say that a coordinator still runs the query, so that no [[ExchangeCleaner]] deletes it */
   def markAlive(): Unit = store.put(under("_alive"), Array.emptyByteArray)
@@ -139,6 +203,9 @@ final class QueryJournal(store: ObjectStore, root: ObjectUri, val query: String)
 end QueryJournal
 
 object QueryJournal:
+  // What the claim of an epoch starts with when it ends the query
+  private val End: Array[Byte] = "end ".getBytes(StandardCharsets.UTF_8)
+
   /** Attempts a coordinator may start per task in one epoch */
   final val AttemptsPerEpoch: Int = 1 << 16
 
