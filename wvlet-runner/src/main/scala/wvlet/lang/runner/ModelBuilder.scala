@@ -300,7 +300,10 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv, recordsRun: Boolean = fal
   ): FlowExecutionResult =
     workEnv.info(s"Building ${plan.selected.size} models (run: ${runId})")
     // The models that aren't built and the tests that didn't pass
-    val failed = mutable.Set.empty[String]
+    val failed                                              = mutable.Set.empty[String]
+    def cancelled(name: String, attempts: Int): StageResult =
+      recorder.foreach(_.cancelled(name))
+      StageResult.cancelledInBuild(name, attempts)
     def step(name: String, after: List[String])(body: => StageResult): StageResult =
       val r =
         if after.exists(failed.contains) then
@@ -308,19 +311,16 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv, recordsRun: Boolean = fal
           recorder.foreach(_.finished(skipped))
           skipped
         else if recorder.exists(_.isCancelRequested) then
-          recorder.foreach(_.cancelled(name))
-          // Failed, so that the build publishes nothing and exits with an error
-          StageResult(
-            name,
-            StageState.Failed,
-            attempts = 0,
-            error = Some(StatusCode.QUERY_EXECUTION_FAILURE.newException("The build was cancelled"))
-          )
+          cancelled(name, attempts = 0)
         else
           recorder.foreach(_.started(name))
           val done = body
-          recorder.foreach(_.finished(done))
-          done
+          // A request made while the last step ran must stop the commit too
+          if done.state == StageState.Success && recorder.exists(_.isCancelRequested) then
+            cancelled(name, done.attempts)
+          else
+            recorder.foreach(_.finished(done))
+            done
       if r.state != StageState.Success then
         failed += name
       r

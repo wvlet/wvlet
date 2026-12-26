@@ -332,13 +332,17 @@ object FlowRunLauncher extends LogSupport:
       )
       val result =
         try
-          executor.execute(flow, resumeFrom, args, runTime = run.runTime, runId = run.runId)
+          val r = executor.execute(flow, resumeFrom, args, runTime = run.runTime, runId = run.runId)
+          if oneTransaction then
+            r.withCancelledAsErrors
+          else
+            r
         catch
           case e: Throwable =>
             WvletEngineSession.finishBuilds(sessions.toSeq, publish = false)
             throw e
       val actions = sessions.toSeq.flatMap(_.buildActions).toMap
-      // A failed build publishes none of its models
+      // A failed or cancelled build publishes none of its models
       WvletEngineSession.finishBuilds(sessions.toSeq, publish = !result.hasError)
       (result, actions)
     }

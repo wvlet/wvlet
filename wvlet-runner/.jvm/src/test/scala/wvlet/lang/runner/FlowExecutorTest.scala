@@ -1550,6 +1550,8 @@ class FlowExecutorTest extends UniTest:
     val result = executor.execute(flow)(using ctx)
     canceller.join()
     result.stageResults.map(_.state) shouldBe List(StageState.Cancelled)
+    // Unlike a cancelled build, a cancelled flow has no error
+    result.hasError shouldBe false
     registry.get(result.runId).get.state shouldBe FlowRunRecord.STATE_CANCELLED
     // The marker is cleared once the run reaches a terminal state
     registry.cancelRequested(result.runId) shouldBe false

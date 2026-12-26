@@ -963,20 +963,22 @@ class FlowExecutor(
     @volatile
     var recorded = false
 
-    // Poll the registry for a cross-process cancellation request (wvlet flow session cancel)
+    // Check the registry for a cross-process cancellation request (wvlet flow session cancel).
+    // A transient store failure neither ends the periodic check nor fails the run
+    def checkCancelRequest(reg: FlowRunStore): Unit =
+      try
+        if !cancelled && (isCancelRequested() || reg.cancelRequested(runId)) then
+          workEnv.info(s"Cancellation of run ${runId} was requested; cancelling")
+          cancel()
+      catch
+        case NonFatal(e) =>
+          warn(s"Failed to check for a cancellation of run ${runId}: ${e.getMessage}")
+
     registry.foreach { reg =>
       val interval = config.cancelPollIntervalMillis.max(1L)
       timer.scheduleAtFixedRate(
         new Runnable:
-          override def run(): Unit =
-            // Keep the periodic task alive on transient store failures
-            try
-              if !cancelled && (isCancelRequested() || reg.cancelRequested(runId)) then
-                workEnv.info(s"Cancellation of run ${runId} was requested; cancelling")
-                cancel()
-            catch
-              case NonFatal(e) =>
-                warn(s"Failed to check for a cancellation of run ${runId}: ${e.getMessage}")
+          override def run(): Unit = checkCancelRequest(reg)
         ,
         interval,
         interval,
@@ -1510,6 +1512,15 @@ class FlowExecutor(
       catch
         case _: InterruptedException =>
           interrupted = true
+      // A build publishes its models after this, so a request that came during the last stage, too
+      // late to stop it, still cancels the build
+      if forBuild then
+        registry.foreach(checkCancelRequest)
+        if cancelled && states.values.forall(_.isSuccess) then
+          flowStages
+            .map(_.name)
+            .maxByOption(stageFinishedAt.getOrElse(_, 0L))
+            .foreach(states(_) = StageState.Cancelled)
     finally
       stopPools()
     end try
