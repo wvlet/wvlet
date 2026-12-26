@@ -78,13 +78,6 @@ case class DBConnection(jdbcConnection: Connection, prepare: Statement => Unit =
   def getMetaData(): java.sql.DatabaseMetaData = jdbcConnection.getMetaData()
   def close(): Unit                            = jdbcConnection.close()
 
-/**
-  * A best-effort handle for cancelling an in-flight statement server-side (JDBC `Statement.cancel`
-  * or an HTTP query abort, depending on the connector)
-  */
-trait CancellableStatement:
-  def cancel(): Unit
-
 trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
     extends Connector
     with SqlEngine
