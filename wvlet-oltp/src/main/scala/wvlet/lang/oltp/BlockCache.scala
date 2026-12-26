@@ -16,6 +16,7 @@ package wvlet.lang.oltp
 import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicLongArray
 import java.util.concurrent.atomic.LongAdder
 
 /**
@@ -25,6 +26,10 @@ import java.util.concurrent.atomic.LongAdder
   * Eviction gives a block a second chance: a block read again since it was last looked at stays, so
   * a scan that reads blocks once doesn't push out the blocks that point reads use. A hit takes no
   * lock.
+  *
+  * Once the buffer is full, a block that a scan fetched is kept only when a scan fetched it before,
+  * not long ago. Blocks that are kept just to be dropped later survive young garbage collections,
+  * and copying them makes the pauses longer.
   */
 class BlockCache(val maxBytes: Long = 256L << 20):
   import BlockCache.*
@@ -40,6 +45,12 @@ class BlockCache(val maxBytes: Long = 256L << 20):
   @volatile
   private var used = 0L
 
+  // The hashes of the blocks that scans fetched while the buffer was full, each until another block
+  // takes its place, so about as many as the buffer has blocks
+  private val passed =
+    val n = (maxBytes / BlockRun.defaultBlockBytes).max(1L).min(1L << 24).toInt
+    AtomicLongArray(Integer.highestOneBit(n))
+
   private val hitCount      = LongAdder()
   private val fetchCount    = LongAdder()
   private val fetchBytes    = LongAdder()
@@ -47,8 +58,13 @@ class BlockCache(val maxBytes: Long = 256L << 20):
 
   /**
     * The part at `offset` of the run with id `run`, fetched with `load` (`length` bytes) on a miss
+    *
+    * @param scanned
+    *   whether a scan reads it, so that a full buffer keeps it only when scans fetch it again
     */
-  def get[A <: BlockRun.Cached](run: Long, offset: Long, length: Int)(load: => A): A =
+  def get[A <: BlockRun.Cached](run: Long, offset: Long, length: Int, scanned: Boolean = false)(
+      load: => A
+  ): A =
     val key  = Key(run, offset)
     val slot = slots.get(key)
     if slot != null then
@@ -61,8 +77,15 @@ class BlockCache(val maxBytes: Long = 256L << 20):
       val b = load
       fetchCount.increment()
       fetchBytes.add(length)
-      add(Slot(key, b))
+      val s = Slot(key, b)
+      if !scanned || used + s.bytes <= maxBytes || fetchedAgain(key) then
+        add(s)
       b
+
+  /** Whether `key` is among the blocks that scans fetched lately; it is from now on */
+  private def fetchedAgain(key: Key): Boolean =
+    val h = key.hash
+    passed.getAndSet((h >>> 32).toInt & (passed.length() - 1), h) == h
 
   /** The part at `offset` of the run if it is held, without counting as a read of it */
   def peek(run: Long, offset: Long): Option[BlockRun.Cached] = Option(slots.get(Key(run, offset)))
@@ -115,9 +138,8 @@ object BlockCache:
   private[oltp] def newRunId(): Long = runIds.incrementAndGet()
 
   private final case class Key(run: Long, offset: Long):
-    override def hashCode(): Int =
-      val h = (run * 0x9e3779b97f4a7c15L + offset) * 0xbf58476d1ce4e5b9L
-      (h >>> 32).toInt
+    def hash: Long               = (run * 0x9e3779b97f4a7c15L + offset) * 0xbf58476d1ce4e5b9L
+    override def hashCode(): Int = (hash >>> 32).toInt
 
   /**
     * Counters of a buffer
