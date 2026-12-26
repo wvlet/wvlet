@@ -52,6 +52,13 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
 
   override protected def flowLogLevel: LogLevel = opts.logLevel
 
+  // Also with the tables of the profile's other connectors, which need JDBC
+  override protected def compileFlows(
+      workFolder: String,
+      workEnv: WorkEnv,
+      profile: Option[Profile]
+  ): LoadedFlows = FlowRunLauncher.loadFlows(workFolder, workEnv, profile)
+
   @command(description = "Run a flow and print its stage results", isDefault = true)
   def help: Unit = info("Usage: wvlet flow <run|list|show> ...")
 

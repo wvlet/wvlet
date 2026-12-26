@@ -132,14 +132,16 @@ class ProjectFlowRuns(
       throw ServiceStatus.NOT_FOUND_U5.newException(s"Project '${project}' has no revision ${rev}")
     val manifest = WvletProject.of(folder.path)
     // No profile: the server's -w data files are not the project's, so they are not typed
-    val principal = runAsOf(project, rev)
-    val loaded    = FlowRunLauncher.loadFlows(
+    val principal  = runAsOf(project, rev)
+    val runProfile = profileFor(project, manifest)
+    val loaded     = FlowRunLauncher.loadFlows(
       folder.path,
       workEnv,
       principal = principal,
-      accessControl = accessControl
+      accessControl = accessControl,
+      connectors = Some(runProfile)
     )
-    CompiledRevision(project, rev, loaded, profileFor(project, manifest), principal)
+    CompiledRevision(project, rev, loaded, runProfile, principal)
 
   /**
     * The principal the runs of a project revision execute as: the revision's `runAs`, else the user

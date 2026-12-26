@@ -446,7 +446,8 @@ case class CompileResult(
   def withRemoteTypes(
       unit: CompilationUnit,
       definition: ModelDef | FlowDef | Relation,
-      stage: Option[String] = None
+      stage: Option[String] = None,
+      compileWith: CompileWith = CompileWith.default
   ): Option[(CompileResult, CompilationUnit)] =
     // Also the units without definitions, which `from 'query.wv'` reads
     val others = context.global.getAllCompilationUnits.filterNot(u => u.isPreset || (u eq unit))
@@ -474,11 +475,13 @@ case class CompileResult(
         CompilationUnit(SourceFile(LoadedFile(u.sourceFile.file, text)))
       val typed = copyOf(unit)
       try
-        Some(fresh.compileMultipleUnits(others.map(copyOf), typed) -> typed)
+        val result = compileWith(fresh, () => fresh.compileMultipleUnits(others.map(copyOf), typed))
+        Some(result -> typed)
       catch
         case e: WvletLangException if e.statusCode != StatusCode.QUERY_CANCELLED =>
           debug(s"Can't type the remote files of ${unit.sourceFile.fileName}: ${e.getMessage}")
           None
+    end if
 
   end withRemoteTypes
 

@@ -19,6 +19,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.CompileResult
+import wvlet.lang.compiler.CompileWith
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
@@ -51,7 +52,8 @@ object FlowLoader:
   case class LoadedFlows(
       flows: List[(CompilationUnit, FlowDef)],
       compileResult: CompileResult,
-      typesFiles: Boolean
+      typesFiles: Boolean,
+      compileWith: CompileWith = CompileWith.default
   ):
     /**
       * Loading sends no request for the remote files that stages read: a stage gets their types
@@ -62,7 +64,7 @@ object FlowLoader:
         for
           unit <- unitOf(flow)
           if typesFiles
-          (result, typed) <- compileResult.withRemoteTypes(unit, flow, Some(stage))
+          (result, typed) <- compileResult.withRemoteTypes(unit, flow, Some(stage), compileWith)
           // The same text, so the same place
           f <- FlowLoader.flowsOf(typed).find(f => f.name == flow.name && f.span == flow.span)
         yield f -> result.context.withCompilationUnit(typed).newContext(Symbol.NoSymbol)
@@ -136,14 +138,17 @@ object FlowLoader:
   /**
     * Compile all .wv files in the work folder and collect flow definitions. With the `profile` that
     * will run them, the in-process wvlet engine types the data files they read. Runs of the result
-    * execute as `principal`, each stage checked against its grants in `accessControl` when it runs
+    * execute as `principal`, each stage checked against its grants in `accessControl` when it runs.
+    * `compileWith` gives the compiler what only some platforms have, such as the tables of the
+    * profile's other connectors
     */
   def loadFlows(
       workFolder: String,
       workEnv: WorkEnv,
       profile: Option[Profile] = None,
       principal: Principal = Principal.admin,
-      accessControl: AccessControl = AccessControl.allowAll
+      accessControl: AccessControl = AccessControl.allowAll,
+      compileWith: CompileWith = CompileWith.default
   ): LoadedFlows =
     val compiler = Compiler(
       CompilerOptions(sourceFolders = List(workFolder), workEnv = workEnv).withSchemaFiles(
@@ -159,12 +164,12 @@ object FlowLoader:
         WvletEngineSession.readsBinaryAsString(e)
       )
     }
-    val compileResult = compiler.compile()
+    val compileResult = compileWith(compiler, () => compiler.compile())
     val flows         = compileResult
       .units
       .filterNot(_.isFailed)
       .flatMap(unit => flowsOf(unit).map(unit -> _))
-    LoadedFlows(flows, compileResult, typesFiles = engine.isDefined)
+    LoadedFlows(flows, compileResult, typesFiles = engine.isDefined, compileWith)
 
   end loadFlows
 
