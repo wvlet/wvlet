@@ -250,4 +250,19 @@ class SequentialFlowRunnerTest extends UniTest:
     }
   }
 
+  test("should fail with one line when a webhook can't be reached") {
+    val source =
+      new ActivationSource:
+        override def jsonRows(table: String, limit: Int): List[String]               = List("{}")
+        override def exportToFile(table: String, path: String, format: String): Unit = ()
+    val e = intercept[WvletLangException] {
+      UniWebhookSink().activate(
+        ActivationRequest("webhook", Map("url" -> "http://127.0.0.1:1/none"), "a", "t", source)
+      )
+    }
+    e.statusCode shouldBe StatusCode.ACTIVATION_FAILED
+    e.getMessage shouldContain "Can't reach http://127.0.0.1:1/none"
+    e.getMessage.linesIterator.size shouldBe 1
+  }
+
 end SequentialFlowRunnerTest

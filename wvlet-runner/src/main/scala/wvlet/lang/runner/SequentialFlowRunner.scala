@@ -308,8 +308,10 @@ class SequentialFlowRunner(
       )
       try
         while !state.isDone do
+          val before = state
           step()
-          saveProgress()
+          if state != before then
+            saveProgress()
         val finishedAt = now
         save(state.finishedRecord(finishedAt))
         store.clearCancelRequest(plan.runId)

@@ -20,6 +20,8 @@ import wvlet.uni.http.HttpException
 import wvlet.uni.http.Request
 import wvlet.uni.log.LogSupport
 
+import scala.util.control.NonFatal
+
 /**
   * A built-in sink posting the stage output to an HTTP endpoint:
   * `activate('webhook', url: 'https://...')`.
@@ -105,8 +107,29 @@ private[runner] class UniWebhookSink extends WebhookSink:
         .status
         .code
     catch
-      // The caller reports the status of an error answer
-      case e: HttpException if e.statusCode.isDefined =>
-        e.statusCode.get
+      case NonFatal(e) =>
+        // The client reports an error answer as an exception, which its retry wraps
+        Iterator
+          .iterate[Throwable](e)(_.getCause)
+          .takeWhile(_ != null)
+          .take(8)
+          .collectFirst {
+            case h: HttpException if h.statusCode.isDefined =>
+              h.statusCode.get
+          }
+          .getOrElse(
+            throw StatusCode
+              .ACTIVATION_FAILED
+              .newException(
+                s"Can't reach ${url}: ${Option(e.getMessage)
+                    .flatMap(_.linesIterator.nextOption())
+                    .getOrElse(e.toString)}",
+                e
+              )
+          )
     finally
       client.close()
+
+  end post
+
+end UniWebhookSink
