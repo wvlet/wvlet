@@ -1,0 +1,253 @@
+package wvlet.lang.runner
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.flow.StageState
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.WorkEnv
+import wvlet.uni.io.FileSystem
+import wvlet.uni.log.LogLevel
+import wvlet.uni.test.UniTest
+
+import scala.collection.mutable.ListBuffer
+
+/** The flow runner of the npm and Native CLIs, on the wvlet engine */
+class SequentialFlowRunnerTest extends UniTest:
+
+  /** Runs flows of one folder, and reads their records */
+  private class Project(
+      flows: String,
+      leaseMillis: Long = 60000L,
+      onDelivery: String => Unit = _ => ()
+  ):
+    private val folder = FileSystem.createTempDirectory("sequential-flow")
+    // Before the WorkEnv: a folder without .wv files keeps its runs in the user's cache folder
+    FileSystem.writeString(folder.resolve("flows.wv"), flows)
+    private val workEnv = WorkEnv(folder.path, LogLevel.OFF)
+    val store           = FileFlowRunStore.forWorkEnv(workEnv)
+    require(workEnv.targetFolder.startsWith(folder.path))
+    val delivered          = ListBuffer.empty[String]
+    private val connectors = List(
+      ConnectorConfig(
+        name = "wvlet",
+        `type` = "wvlet",
+        default = true,
+        properties = Map("lstore" -> folder.resolve("db").path)
+      ),
+      ConnectorConfig(name = "snow", `type` = "snowflake"),
+      ConnectorConfig(name = "duck", `type` = "duckdb")
+    )
+
+    private val sink =
+      new ActivationSink:
+        override def name: String                               = "probe"
+        override def activate(request: ActivationRequest): Unit =
+          delivered += s"${request.stageName}: ${request.jsonRows(10).sorted.mkString(" ")}"
+          onDelivery(request.stageName)
+
+    def run(call: String): FlowExecutionResult =
+      val profile      = Profile("test", connectors)
+      val loaded       = FlowLoader.loadFlows(folder.path, workEnv, Some(profile))
+      val (name, args) = FlowLoader.parseFlowCall(call)
+      val runner       = SequentialFlowRunner(loaded, profile, workEnv, List(sink), leaseMillis)
+      try runner.run(name, args)
+      finally runner.close()
+
+    def record(r: FlowExecutionResult): FlowRunRecord = store.get(r.runId).get
+
+    def rejects(call: String, message: String): Unit =
+      val e = intercept[WvletLangException](run(call))
+      e.getMessage shouldContain message
+      delivered.toList shouldBe Nil
+      store.list() shouldBe Nil
+
+    def close(): Unit = FileSystem.deleteRecursively(folder)
+
+  end Project
+
+  private def withProject[A](
+      flows: String,
+      leaseMillis: Long = 60000L,
+      onDelivery: String => Unit = _ => ()
+  )(body: Project => A): A =
+    val p = Project(flows, leaseMillis, onDelivery)
+    try body(p)
+    finally p.close()
+
+  private def states(r: FlowExecutionResult): List[String] = r
+    .stageResults
+    .map(s => s"${s.name}: ${s.state.stateName} ${s.attempts}")
+
+  test("should run stages after the stages that they read, and record the run") {
+    withProject("""flow F(min: int = 1) = {
+        |  stage src = from [[1, 'a'], [2, 'b'], [3, 'c']] as t(id, name)
+        |  stage big = from src | where id > min
+        |  stage out = from big | activate('probe')
+        |}""".stripMargin) { p =>
+      val r = p.run("F(min = 2)")
+      states(r) shouldBe List("src: success 1", "big: success 1", "out: success 1")
+      p.delivered.toList shouldBe List("""out: {"id":3,"name":"c"}""")
+      val record = p.record(r)
+      record.state shouldBe FlowRunRecord.STATE_SUCCESS
+      record.flowCallForm shouldBe "F(min = 2)"
+      record.stages.map(_.rows) shouldBe List(Some(3L), Some(1L), Some(1L))
+      record.leaseExpiresAtMillis shouldBe None
+    }
+  }
+
+  test("should retry a failed stage, then run its fallback") {
+    withProject("""flow F = {
+        |  stage broken with { retries: 2, retry_delay: 20ms } = from no_such_table
+        |  stage reader = from broken
+        |  stage fallback if broken.failed = from [[0]] as t(id)
+        |}""".stripMargin) { p =>
+      val r = p.run("F")
+      states(r) shouldBe List("broken: failed 3", "reader: skipped 0", "fallback: success 1")
+      p.record(r).state shouldBe FlowRunRecord.STATE_FAILED
+    }
+  }
+
+  test("should run other stages while one waits") {
+    withProject("""flow F = {
+        |  stage late = from [[1]] as t(id) | wait(1s) | activate('probe')
+        |  stage early = from [[2]] as t(id) | activate('probe')
+        |}""".stripMargin) { p =>
+      val start = System.currentTimeMillis()
+      states(p.run("F")) shouldBe List("late: success 1", "early: success 1")
+      p.delivered.toList shouldBe List("""early: {"id":2}""", """late: {"id":1}""")
+      (System.currentTimeMillis() - start >= 1000) shouldBe true
+    }
+  }
+
+  test("should poll a sensor until its timeout") {
+    withProject("""flow F = {
+        |  stage ready = from [[1]] as t(id) | wait until _.id = 1
+        |}
+        |flow Never = {
+        |  stage src = from [[1]] as t(id)
+        |  stage blocked with { timeout: 400ms, poll_interval: 50ms } =
+        |    from src | wait until _.id > 1 | activate('probe')
+        |  stage other = from src
+        |}""".stripMargin) { p =>
+      states(p.run("F")) shouldBe List("ready: success 1")
+      val r = p.run("Never")
+      states(r) shouldBe List("src: success 1", "blocked: failed 1", "other: success 1")
+      r.getAllErrors.head.getMessage shouldContain "Stage blocked timed out after 400ms"
+      p.delivered.toList shouldBe Nil
+    }
+  }
+
+  test("should end a flow at its timeout") {
+    withProject("""flow F with { timeout: 300ms } = {
+        |  stage a = from [[1]] as t(id)
+        |  stage b = from a | wait(1m)
+        |}""".stripMargin) { p =>
+      val r = p.run("F")
+      r.stageResults.map(_.state) shouldBe List(StageState.Success, StageState.Failed)
+      r.getAllErrors.head.getMessage shouldContain "timed out after 300ms"
+    }
+  }
+
+  test("should stop before the next stage when a cancel is requested") {
+    var project: Project = null
+    val flow             =
+      """flow F = {
+        |  stage a = from [[1]] as t(id) | activate('probe')
+        |  stage b = from a
+        |} -> After
+        |flow After = { stage c = from [[1]] as t(id) }""".stripMargin
+    withProject(
+      flow.replace("} -> After", "}"),
+      onDelivery = _ => project.store.list().foreach(r => project.store.requestCancel(r.runId))
+    ) { p =>
+      project = p
+      val r = p.run("F")
+      r.stageResults.map(_.state) shouldBe List(StageState.Success, StageState.Cancelled)
+      p.record(r).state shouldBe FlowRunRecord.STATE_CANCELLED
+      p.store.cancelRequested(r.runId) shouldBe false
+    }
+  }
+
+  test("should skip a flow at its concurrency limit, and one without new upstream results") {
+    withProject("""flow Limited with { concurrency: 1 } = { stage a = from [[1]] as t(id) }
+        |flow Up = { stage a = from [[1]] as t(id) }
+        |flow Down depends on Up = { stage a = from [[1]] as t(id) }""".stripMargin) { p =>
+      states(p.run("Down")) shouldBe List("a: skipped 0")
+      p.run("Up")
+      states(p.run("Down")) shouldBe List("a: success 1")
+      val now = System.currentTimeMillis()
+      p.store
+        .start(
+          FlowRunRecord(
+            "other",
+            "Limited",
+            FlowRunRecord.STATE_RUNNING,
+            now,
+            stages = Nil,
+            leaseExpiresAtMillis = Some(now + 60000L),
+            owner = Some("someone")
+          ),
+          seen = None
+        )
+      val r = p.run("Limited")
+      states(r) shouldBe List("a: skipped 0")
+      p.record(r).state shouldBe FlowRunRecord.STATE_SKIPPED
+    }
+  }
+
+  test("should keep the lease of a run while a stage is busy") {
+    var project: Project = null
+    var stale            = List.empty[Boolean]
+    withProject(
+      "flow F = { stage a = from [[1]] as t(id) | activate('probe') }",
+      leaseMillis = 1500L,
+      onDelivery =
+        _ =>
+          // Busy, as a query is: on Node.js nothing else runs on this thread meanwhile
+          val end = System.currentTimeMillis() + 4000L
+          while System.currentTimeMillis() < end do
+            (
+          )
+          stale = project.store.list().map(_.isStaleAt(System.currentTimeMillis()))
+    ) { p =>
+      project = p
+      val r = p.run("F")
+      stale shouldBe List(false)
+      p.record(r).state shouldBe FlowRunRecord.STATE_SUCCESS
+    }
+  }
+
+  test("should name what only the JVM CLI runs before the first stage") {
+    def rejects(stage: String, message: String): Unit =
+      withProject(s"""flow F = {
+          |  stage one = from [[1]] as t(id) | activate('probe')
+          |  ${stage}
+          |}""".stripMargin) { p =>
+        p.rejects("F", message)
+      }
+    rejects(
+      "stage a = from one | activity 'agent.x'",
+      "Stage a invokes an activity, which only the JVM"
+    )
+    rejects("stage a = sh\"ls\"", "Stage a runs a shell command, which only the JVM")
+    rejects(
+      "stage a in snow = from [[1]] as t(id)",
+      "Stage a runs on the snowflake connector 'snow', which only the JVM"
+    )
+    rejects(
+      "stage a = from duck.main.t",
+      "Stage a on 'wvlet' reads 'duck.main.t' of connector 'duck'"
+    )
+  }
+
+  test("should reject an unknown activation target before the first stage") {
+    withProject("""flow F = {
+        |  stage one = from [[1]] as t(id) | activate('probe')
+        |  stage a = from one | activate('prob')
+        |}""".stripMargin) { p =>
+      p.rejects("F", "No activation target is named 'prob'")
+    }
+  }
+
+end SequentialFlowRunnerTest

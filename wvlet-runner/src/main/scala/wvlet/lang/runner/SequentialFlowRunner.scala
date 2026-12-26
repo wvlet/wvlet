@@ -28,6 +28,7 @@ import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.Save
+import wvlet.lang.model.plan.TableRef
 import wvlet.lang.model.plan.TableScan
 import wvlet.lang.runner.FlowLowering.LoweredStage
 import wvlet.lang.runner.FlowRunStore.SlotClaim
@@ -200,21 +201,35 @@ class SequentialFlowRunner(
         .foreach(c =>
           unsupported(s"Stage ${ls.name} runs on the ${c.`type`} connector '${engine}'")
         )
-      (ls.body.toList ++ ls.waitUntil.map(_.input)).foreach {
+      (ls.body.toList ++ ls.waitUntil.map(_.input)).foreach(
         _.traverse {
-          case t: TableScan if t.connectorName.exists(_ != engine) =>
-            unsupported(
-              s"Stage ${ls.name} on '${engine}' reads '${t.connectorName.get}.${t
-                  .name
-                  .name}' of another connector"
-            )
+          case t: TableScan =>
+            t.connectorName.foreach(checkOwnTable(ls, _, t.name.fullName))
+          case t: TableRef =>
+            // `connector.schema.table`. A shorter name may start with a schema of the engine
+            t.name.fullName.split('.') match
+              case Array(c, _, _) =>
+                checkOwnTable(ls, c, t.name.fullName)
+              case _ =>
         }
-      }
+      )
       // Fails here when the engine can't be reached or isn't installed
       engineOf(engine)
     }
     FlowPreflight.checkStageEngines(stages, engineNameOf)
   }
+
+  private def checkOwnTable(ls: LoweredStage, owner: String, table: String): Unit =
+    val engine     = engineNameOf(ls)
+    val ownCatalog = profile.connectors.find(_.name == engine).flatMap(_.catalog)
+    if owner != engine && !ownCatalog.contains(owner) && profile.connectors.exists(_.name == owner)
+    then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"Stage ${ls.name} on '${engine}' reads '${table}' of connector '${owner}'. " +
+            "This CLI's flows read only the tables of the engine that a stage runs on"
+        )
 
   /**
     * An attempt of a stage that isn't at its end: about to run, or waiting
