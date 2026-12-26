@@ -54,8 +54,8 @@ trait DuckDBCompat:
     *   - BIGINT/UBIGINT → 8-byte int (BigInt in JS, `.toString()` for output)
     *   - FLOAT → 32-bit float; DOUBLE → 64-bit float
     *   - VARCHAR → 16-byte `duckdb_string_t` (inlined ≤ 12 bytes, or 8-byte heap pointer at offset
-    *     8; read the inner pointer as `void *` via `KoffiOps.decode` so koffi keeps it as a pointer
-    *     rather than auto-stringifying)
+    *     8; read the inner pointer as `void *` via `Koffi.module.decode` so koffi keeps it as a
+    *     pointer rather than auto-stringifying)
     *
     * Types not yet implemented (DATE, TIME, TIMESTAMP, DECIMAL, INTERVAL, HUGEINT, …) fall through
     * to a per-cell error. Wrap such columns with `CAST(col AS VARCHAR)` in the user SQL until those
@@ -117,7 +117,7 @@ trait DuckDBCompat:
     val result = js.Object()
     // Ctrl-C in the REPL interrupts this connection from the watcher thread while the call blocks
     val rc =
-      QueryCancel.withDuckDBConnection(KoffiOps.address(con)) {
+      QueryCancel.withDuckDBConnection(Koffi.module.address(con)) {
         asInt(api.duckdb_query.call(null, con, sql, result))
       }
     if rc != 0 then
@@ -208,28 +208,28 @@ trait DuckDBCompat:
   private def decodeCell(vectorData: js.Any, rawType: Int, row: Long): String =
     rawType match
       case DuckDBType.BOOLEAN =>
-        KoffiOps.decode(vectorData, row.toInt, "bool").asInstanceOf[Boolean].toString
+        Koffi.module.decode(vectorData, row.toInt, "bool").asInstanceOf[Boolean].toString
       case DuckDBType.TINYINT =>
-        KoffiOps.decode(vectorData, row.toInt, "int8_t").toString
+        Koffi.module.decode(vectorData, row.toInt, "int8_t").toString
       case DuckDBType.UTINYINT =>
-        KoffiOps.decode(vectorData, row.toInt, "uint8_t").toString
+        Koffi.module.decode(vectorData, row.toInt, "uint8_t").toString
       case DuckDBType.SMALLINT =>
-        KoffiOps.decode(vectorData, (row * 2).toInt, "int16_t").toString
+        Koffi.module.decode(vectorData, (row * 2).toInt, "int16_t").toString
       case DuckDBType.USMALLINT =>
-        KoffiOps.decode(vectorData, (row * 2).toInt, "uint16_t").toString
+        Koffi.module.decode(vectorData, (row * 2).toInt, "uint16_t").toString
       case DuckDBType.INTEGER =>
-        KoffiOps.decode(vectorData, (row * 4).toInt, "int32_t").toString
+        Koffi.module.decode(vectorData, (row * 4).toInt, "int32_t").toString
       case DuckDBType.UINTEGER =>
-        KoffiOps.decode(vectorData, (row * 4).toInt, "uint32_t").toString
+        Koffi.module.decode(vectorData, (row * 4).toInt, "uint32_t").toString
       case DuckDBType.BIGINT =>
         // int64 returns as js.BigInt; .toString() drops the trailing "n" via JS semantics.
-        KoffiOps.decode(vectorData, (row * 8).toInt, "int64_t").toString
+        Koffi.module.decode(vectorData, (row * 8).toInt, "int64_t").toString
       case DuckDBType.UBIGINT =>
-        KoffiOps.decode(vectorData, (row * 8).toInt, "uint64_t").toString
+        Koffi.module.decode(vectorData, (row * 8).toInt, "uint64_t").toString
       case DuckDBType.FLOAT =>
-        KoffiOps.decode(vectorData, (row * 4).toInt, "float").toString
+        Koffi.module.decode(vectorData, (row * 4).toInt, "float").toString
       case DuckDBType.DOUBLE =>
-        KoffiOps.decode(vectorData, (row * 8).toInt, "double").toString
+        Koffi.module.decode(vectorData, (row * 8).toInt, "double").toString
       case DuckDBType.VARCHAR =>
         readVarcharCell(vectorData, row)
       case other =>
@@ -247,18 +247,20 @@ trait DuckDBCompat:
     */
   private def readVarcharCell(vectorData: js.Any, row: Long): String =
     val baseOffset = (row * 16).toInt
-    val length     = asInt(KoffiOps.decode(vectorData, baseOffset, "uint32_t"))
+    val length     = asInt(Koffi.module.decode(vectorData, baseOffset, "uint32_t"))
     if length == 0 then
       ""
     else if length <= 12 then
-      val bytes = KoffiOps
-        .decode(vectorData, baseOffset + 4, KoffiOps.array("uint8_t", length))
+      val bytes = Koffi
+        .module
+        .decode(vectorData, baseOffset + 4, Koffi.module.array("uint8_t", length))
         .asInstanceOf[js.Array[Int]]
       decodeUtf8(bytes)
     else
-      val innerPtr = KoffiOps.decode(vectorData, baseOffset + 8, "void *")
-      val bytes    = KoffiOps
-        .decode(innerPtr, KoffiOps.array("uint8_t", length))
+      val innerPtr = Koffi.module.decode(vectorData, baseOffset + 8, "void *")
+      val bytes    = Koffi
+        .module
+        .decode(innerPtr, Koffi.module.array("uint8_t", length))
         .asInstanceOf[js.Array[Int]]
       decodeUtf8(bytes)
 
@@ -271,7 +273,7 @@ trait DuckDBCompat:
       true
     else
       try
-        KoffiOps.address(p) == js.BigInt(0)
+        Koffi.module.address(p) == js.BigInt(0)
       catch
         case _: Throwable =>
           false
