@@ -207,7 +207,7 @@ case class TestFailure(msg: String, loc: SourceLocation) extends QueryResult:
   * @param attempts
   *   The number of execution attempts made (0 for skipped/cancelled stages)
   * @param error
-  *   The last error if the stage failed
+  *   The last error if the stage failed, or if a build was cancelled at it
   * @param table
   *   The run-scoped table holding the materialized stage result (for successful stages)
   * @param action
@@ -233,9 +233,18 @@ case class StageResult(
     elapsedMillis: Option[Long] = None
 )
 
+object StageResult:
+  /** A step of a build that a cancel request stopped, or kept from starting */
+  private[runner] def cancelledInBuild(name: String, attempts: Int): StageResult = StageResult(
+    name,
+    StageState.Cancelled,
+    attempts,
+    error = Some(StatusCode.QUERY_CANCELLED.newException("The build was cancelled"))
+  )
+
 /**
   * The result of executing a flow with the stage execution model. The flow is considered failed
-  * when any of its stages ends in the failed state
+  * when any of its stages ends in the failed state, and a build also when one was cancelled
   *
   * @param flowName
   *   The name of the executed flow
@@ -250,8 +259,21 @@ case class FlowExecutionResult(flowName: String, runId: String, stageResults: Li
 
   override def getError: Option[Throwable]  = getAllErrors.headOption
   override def getAllErrors: Seq[Throwable] = stageResults
-    .filter(_.state == StageState.Failed)
+    .filter(r => r.state == StageState.Failed || r.state == StageState.Cancelled)
     .flatMap(_.error)
+
+  /**
+    * The result of a build, where a cancelled step is an error: the build must publish nothing. A
+    * cancelled step of another flow has no error
+    */
+  private[runner] def withCancelledAsErrors: FlowExecutionResult = copy(stageResults =
+    stageResults.map { r =>
+      if r.state == StageState.Cancelled then
+        StageResult.cancelledInBuild(r.name, r.attempts)
+      else
+        r
+    }
+  )
 
 /**
   * All rows of an engine query, held for a reader that reads them once after the query ended: in

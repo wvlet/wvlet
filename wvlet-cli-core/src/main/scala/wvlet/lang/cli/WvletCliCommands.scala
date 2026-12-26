@@ -183,13 +183,14 @@ trait WvletCliCommands extends LogSupport:
           .partition(_.isTest)
         def names(kind: String, rs: List[StageResult]) =
           Option.when(rs.nonEmpty)(s"${kind}: ${rs.map(_.name).mkString(", ")}")
-        throw StatusCode
-          .QUERY_EXECUTION_FAILURE
-          .newException(
-            (names("Failed to build models", models) ++ names("Failed data tests", tests)).mkString(
-              ". "
-            )
-          )
+        val failures  = names("Failed to build models", models) ++ names("Failed data tests", tests)
+        val cancelled = result.stageResults.find(_.state == StageState.Cancelled).flatMap(_.error)
+        val code      =
+          if cancelled.isDefined then
+            StatusCode.QUERY_CANCELLED
+          else
+            StatusCode.QUERY_EXECUTION_FAILURE
+        throw code.newException((cancelled.map(_.getMessage) ++ failures).mkString(". "))
     end if
   }
 

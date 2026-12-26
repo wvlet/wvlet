@@ -92,8 +92,10 @@ class ModelBuildReport(
         s"    See its SQL: ${commandOf("build", List("--dry-run", "--sql", "-s", r.name))}"
       )
     }
-    val skipped = in(StageState.Skipped)(modelResults).map(_.name)
-    lines ++ rest ++ failed ++ Option.when(skipped.nonEmpty)(s"  skipped: ${namesOf(skipped)}")
+    def named(state: StageState) =
+      val names = in(state)(modelResults).map(_.name)
+      Option.when(names.nonEmpty)(s"  ${state.stateName}: ${namesOf(names)}")
+    lines ++ rest ++ failed ++ named(StageState.Cancelled) ++ named(StageState.Skipped)
 
   end modelLines
 
@@ -113,15 +115,26 @@ class ModelBuildReport(
     val warned                    = in(StageState.Success)(testResults).count(_.action.nonEmpty)
     val passed                    = in(StageState.Success)(testResults).size - warned
     val failed                    = in(StageState.Failed)(testResults).size
+    val cancelled                 = in(StageState.Cancelled)(testResults).size
     val skipped                   = in(StageState.Skipped)(testResults).size
     def of(n: Int, state: String) = Option.when(n > 0)(s"${n} ${state}")
     val testCounts                =
-      List(of(passed, "passed"), of(warned, "warned"), of(failed, "failed"), of(skipped, "skipped"))
-        .flatten
+      List(
+        of(passed, "passed"),
+        of(warned, "warned"),
+        of(failed, "failed"),
+        of(cancelled, "cancelled"),
+        of(skipped, "skipped")
+      ).flatten
     val unchangedNote = of(unchanged, "unchanged").map(n => s" (${n})").getOrElse("")
     val modelCount    =
       if result.hasError then
-        s"Build failed: ${built.size} of ${plural(modelResults.size, "model")} built"
+        val outcome =
+          if in(StageState.Cancelled)(result.stageResults).nonEmpty then
+            "cancelled"
+          else
+            "failed"
+        s"Build ${outcome}: ${built.size} of ${plural(modelResults.size, "model")} built"
       else
         s"Built ${plural(built.size, "model")}"
     val testCount = Option

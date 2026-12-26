@@ -333,7 +333,7 @@ Later builds, `wvlet run`, and the REPL [read the built tables](#query-built-mod
 
 ### When a build fails
 
-A build commits the tables it writes together at its end, as one version of each database it wrote, so a failed build publishes none of them. A failed [data test](#data-tests) fails the build in the same way. On the JVM CLI:
+A build commits the tables it writes together at its end, as one version of each database it wrote, so a failed build publishes none of them. A failed [data test](#data-tests) fails the build in the same way, and so does cancelling it with `wvlet flow session cancel <run id>`. On the JVM CLI:
 
 - A failed model is retried as its config says (`retries:` and the other [retry keys](#config-keys)).
 - Models downstream of a failure are skipped, and the command exits with a non-zero code.
@@ -812,7 +812,7 @@ On the JVM CLI, a build runs on the flow executor as a flow named `build`, with 
 
 - Models build one at a time, in build order.
 - `retries`, `retry_delay`, `backoff`, and `max_retry_delay` apply, but `timeout` is not enforced (a warning says so), so a slow attempt isn't stopped or retried.
-- The Native `wvlet` records its runs in the default run store, so `wvlet flow session` of the JVM CLI lists them, and `wvlet flow session cancel` stops a build before its next model or test. The npm `wvlet` records none. `--run-store` is an error on both.
+- The Native `wvlet` records its runs in the default run store, so `wvlet flow session` of the JVM CLI lists them, and `wvlet flow session cancel` stops a build once its current model or test ends, where the JVM CLI stops that model too. The npm `wvlet` records none. `--run-store` is an error on both.
 - A model can't read a model built on another `engine:`; the JVM CLI copies such tables between engines.
 - Engines are the wvlet engine, DuckDB, and Trino; Snowflake and other JDBC connectors need the JVM CLI.
 

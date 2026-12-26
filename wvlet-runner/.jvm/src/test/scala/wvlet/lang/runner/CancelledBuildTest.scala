@@ -1,0 +1,132 @@
+package wvlet.lang.runner
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.runner.engine.WvletEngineSession
+import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
+import java.nio.file.Path
+
+/** A cancel request during a build, on the flow executor and on [[ModelBuilder]] */
+class CancelledBuildTest extends UniTest:
+
+  private val fast = "model fast with { materialized: 'table' } = { from [[1], [2]] as t(id) }\n"
+
+  /** A model that joins `rows` x `rows` pairs. The timeout only ends a test whose cancel fails */
+  private def slow(rows: Int): String =
+    s"""model slow with { materialized: 'table', timeout: 60s } = {
+       |  from range(0, ${rows}) as a(x)
+       |  join range(0, ${rows}) as b(y) on (x * y) % 7 = 3 and x + y > 5
+       |  join fast on (x + y) % 2 = id % 2
+       |  agg _.count as n
+       |}
+       |""".stripMargin
+
+  private val reader = "model after with { materialized: 'table' } = { from slow }\n"
+
+  private class Project(models: String):
+    val dir: Path        = Files.createTempDirectory("wv-cancelled-build")
+    val workEnv: WorkEnv = WorkEnv(dir.toString)
+    val profile: Profile = Profile(
+      "local",
+      connectors = Seq(
+        ConnectorConfig(
+          "wvlet",
+          `type` = "wvlet",
+          properties = Map("lstore" -> dir.resolve("db").toString)
+        )
+      )
+    )
+
+    Files.writeString(dir.resolve("models.wv"), models)
+    val plan: ModelBuildPlan = ModelBuildPlan.planOn(profile, dir.toString, workEnv, Nil)
+
+    def rowCount(table: String): Option[Long] = WvletEngineSession(
+      profile.defaultEngine,
+      dir.toString
+    ).rowCount(table)
+
+    def checkCancelled(result: FlowExecutionResult, record: FlowRunRecord, states: String*): Unit =
+      result.stageResults.map(_.state.stateName) shouldBe states.toList
+      result
+        .getAllErrors
+        .map { case e: WvletLangException =>
+          e.statusCode
+        }
+        .distinct shouldBe List(StatusCode.QUERY_CANCELLED)
+      record.state shouldBe FlowRunRecord.STATE_CANCELLED
+      plan.selected.flatMap(m => rowCount(m.targetName)) shouldBe Nil
+      val report = ModelBuildReport(plan, result, profile, elapsedMillis = 10).toText
+      report shouldContain "cancelled: slow"
+      report shouldContain s"Build cancelled: 1 of ${states.size} models built"
+      report shouldContain "Nothing was published"
+
+  end Project
+
+  /** Requests the cancel right when the store learns that `model` was built */
+  private class CancelAfter(model: String)
+      extends FlowRunRegistry(Files.createTempDirectory("runs")):
+    override def save(record: FlowRunRecord): Boolean =
+      if !record.isTerminal && record.stages.exists(s => s.name == model && s.state == "success")
+      then
+        requestCancel(record.runId)
+      super.save(record)
+
+  test("publish nothing when a build on the flow executor is cancelled during a model") {
+    val p      = Project(fast + slow(200000) + reader)
+    val store  = CancelAfter("fast")
+    val result = ModelBuildLauncher.execute(p.plan, p.profile, p.workEnv, store)
+    p.checkCancelled(result, store.get(result.runId).get, "success", "cancelled", "cancelled")
+  }
+
+  test("publish nothing when the cancel comes as the last model ends") {
+    val p      = Project(fast + slow(10))
+    val store  = CancelAfter("slow")
+    val result = ModelBuildLauncher.execute(p.plan, p.profile, p.workEnv, store)
+    p.checkCancelled(result, store.get(result.runId).get, "success", "cancelled")
+    store.cancelRequested(result.runId) shouldBe false
+  }
+
+  /** Build one model at a time, and request the cancel while `slow` runs */
+  private def cancelBuilder(p: Project): (FlowExecutionResult, FlowRunRecord) =
+    val runs      = FlowRunRegistry.forWorkEnv(p.workEnv)
+    val canceller = Thread { () =>
+      def running = runs.list().find(_.stages.exists(s => s.name == "slow" && s.state == "running"))
+      val deadline = System.currentTimeMillis() + 60000
+      while running.isEmpty && System.currentTimeMillis() < deadline do
+        Thread.sleep(2)
+      running.foreach(r => runs.requestCancel(r.runId))
+    }
+    canceller.setDaemon(true)
+    canceller.start()
+    val builder = ModelBuilder(p.profile, p.workEnv, recordsRun = true)
+    val result  =
+      try builder.build(p.plan)
+      finally builder.close()
+    (result, runs.get(result.runId).get)
+
+  test("publish nothing when a build of one model at a time is cancelled during a model") {
+    val p                = Project(fast + slow(6000) + reader)
+    val (result, record) = cancelBuilder(p)
+    p.checkCancelled(result, record, "success", "cancelled", "skipped")
+  }
+
+  test("publish nothing when a build of one model at a time is cancelled during its last model") {
+    val p                = Project(fast + slow(6000))
+    val (result, record) = cancelBuilder(p)
+    p.checkCancelled(result, record, "success", "cancelled")
+  }
+
+  test("publish a build that nobody cancels") {
+    val p      = Project(fast + slow(10) + reader)
+    val store  = FlowRunRegistry(Files.createTempDirectory("runs"))
+    val result = ModelBuildLauncher.execute(p.plan, p.profile, p.workEnv, store)
+    result.hasError shouldBe false
+    p.plan.selected.map(m => p.rowCount(m.targetName)) shouldBe List(Some(2L), Some(1L), Some(1L))
+  }
+
+end CancelledBuildTest
