@@ -728,6 +728,30 @@ TPC-DS, in seconds:
 - SF100 (600M rows, 22.4 GB in 90 to 100 files) to a database on an S3 server (`versitygw`, on the first host's disk): 50.5 s on one host and 26.0 s on two (1.94x; 442 and 859 MB/s), run one after the other. Two one-host runs earlier that day took 50.4 and 51.3 s. The S3 server shares the first host with a worker in both cases.
 - The coordinator's own engine can't write SF100 `lineitem` with a 40 GB heap, because it holds the query's result in memory.
 
+### Durable mode
+
+What `durable` costs and what it saves, on a real `wvlet server` at SF1000 (2026-12-26, #3945 on 1c658848c; the four `durable` q67 runs with a worker killed, fa5ebe8a8 with #3955).
+
+- Setup: a server (16 GB heap) and one worker on spark1, one worker on spark2 (10 slots and a 40 GB heap each), page caches dropped before every run, `--cluster-mode cluster`. For `durable`, `--cluster-exchange` and `--cluster-durable-after 0s`, so that every query is `durable`.
+- The S3 server (`versitygw`) runs on spark1 and shares its disk, its CPUs, and the hosts' network with the workers. These numbers don't predict S3 itself.
+- Queries: chosen for large joins and exchanges, where `durable` costs the most and a restart loses the most. q5, q9, and q18 of TPC-H exchange 14, 67, and 29 GB; q67 and q78 of TPC-DS, 111 and 157 GB. They aren't a sample of either suite.
+- Seconds are medians of 3 runs with nothing lost, and of 2 runs with a kill (4 for q67 with a worker killed, whose `durable` runs include #3955). A worker (spark2's) or the server gets SIGKILL at half of the query's time in that mode; the worker stays away, and the server starts again at once. Rows were compared with DuckDB's after every run; every run that finished matched.
+
+| Query | Nothing lost, `none` | `durable` | Ratio | Worker killed, `none` | `durable` | Server killed, `durable` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| TPC-H q5 | 30.5 | 35.7 | 1.17x | 54.9 | 51.6 | 45.9 |
+| TPC-H q9 | 53.0 | 87.2 | 1.65x | 107.2 | 125.9 | 96.6 |
+| TPC-H q18 | 30.1 | 53.0 | 1.76x | 58.3 | 73.6 | 106.0 |
+| TPC-DS q67 | 110.4 | 170.1 | 1.54x | 228.3 | 220.6 | 181.2 |
+| TPC-DS q78 | 63.9 | 150.9 | 2.36x | 159.2 | 197.2 | 163.6 |
+
+- **Overhead:** 17% to 136%. It covers both the writes to the store and the stage-by-stage schedule of a server's durable queries; these runs don't separate the two.
+- **Lost worker:** at `none` every query started over (one retry each). At `durable` none did, and only the tasks that the lost worker was running ran again (9 or 10 tasks more than the 128 to 354 of an undisturbed run; the worker has 10 slots). The loss itself cost less at `durable` (16 to 51 s more than undisturbed, against 24 to 118 s), but only q5 and q67 also finished sooner than at `none`: for the others the overhead is larger than what the restart costs.
+- **Lost server:** the server was back 2 to 3 s after the kill, and every query went on under its id. The tasks before and after the kill add up to 0 to 20 more than an undisturbed run has, which is at most what the 20 slots were running. At `none` such a query fails.
+- **q18 after a restart** takes twice as long and exchanges 70.5 GB instead of 28.7 GB. The likely cause, not profiled: restored tasks carry no join keys (see [Coordinator recovery](#coordinator-recovery)), so a join filter not decided before the kill is lost.
+- **q67 ran out of heap** in 4 of 6 `durable` runs with a worker killed, before #3955: the last worker's window top-N took in its stored input faster than it ranked it. With #3955, 4 of 4 finish. `none` never failed (4 runs).
+- **When it pays in total time:** with a worker lost at half time, `durable` saves 0.25 to 0.8 of the undisturbed time, for an overhead of 0.2 to 1.4 of it. So, on this store, it breaks even for queries about as long as the time between two losses of a worker (0.6 to 3 times that). For shorter ones it buys a bounded worst case and queries that outlive the server, not throughput.
+
 ## Comparison with Trino and Spark
 
 The same TPC-H SF1000 Parquet files on the same two hosts, as the [Scaling](#scaling) setup, with each engine's documented settings and no per-query tuning. Results and configurations are under `~/wvlet-gpu-bench/d9-results/` on spark1 (`trino-sf1000.tsv` and `trino-sf1000-config/`; `spark-sf1000.tsv` and `spark-sf1000-config/`).
