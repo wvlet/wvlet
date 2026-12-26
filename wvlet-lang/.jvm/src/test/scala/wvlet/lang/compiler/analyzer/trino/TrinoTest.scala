@@ -9,6 +9,7 @@ import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.uni.test.UniTest
 
+import java.net.BindException
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
 
@@ -276,6 +277,14 @@ class TrinoTest extends UniTest:
     }
   }
 
+  test("the fake server doesn't share its port with another server of this machine") {
+    withFakeTrino(Seq("{}")) { (port, _: () => Vector[Recorded]) =>
+      intercept[BindException] {
+        HttpServer.create(InetSocketAddress("127.0.0.1", port), 0).stop(0)
+      }
+    }
+  }
+
   private case class Recorded(
       method: String,
       path: String,
@@ -285,8 +294,10 @@ class TrinoTest extends UniTest:
 
   private def withFakeTrino(pages: Seq[String])(body: (Int, () => Vector[Recorded]) => Unit): Unit =
     val recorded = scala.collection.mutable.ArrayBuffer.empty[Recorded]
-    val server   = HttpServer.create(InetSocketAddress(0), 0)
-    var index    = 0
+    // Not on all addresses: macOS then lets another process take 127.0.0.1 on this port, and answer
+    // the test's requests
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    var index  = 0
     server.createContext(
       "/",
       new HttpHandler:
