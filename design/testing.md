@@ -258,3 +258,26 @@ The wvlet org's Free plan runs at most 20 GitHub-hosted jobs (5 macOS) at once, 
 - The "Syntax highlighters" job in `test.yml` builds and tests both `highlightjs-wvlet` and `prismjs-wvlet`. A small check that needs no workflow of its own goes into `test.yml` with a filter in its `changes` job: a called workflow takes a runner on every push just to evaluate its path filter.
 - A matrix lists only the entries that run (see `native.yml`'s "Plan platforms" step). A job with every step skipped still takes a runner.
 - Only full-matrix `native.yml` runs upload libwvlet packages (`libwvlet-*`, `verified-*`, kept 7 days). The Python workflows take the newest `verified-*` from main; see [Python wheels](releasing.md#python-wheels).
+
+## Flaky tests
+
+`flaky-tests.yml` finds tests that fail on `develop` or `main` without a cause in the change, runs them again, and proposes a fix of one as a draft PR into `develop`. It never merges, and never quarantines or skips a test. The scripts are in `scripts/flaky/`.
+
+- **Switch:** the repository variable `FLAKY_TESTS`. Unset: the schedule does nothing. `report`: finds and reproduces. `repair`: also starts the agent and opens PRs. `gh workflow run flaky-tests.yml -f mode=report` runs it once, and `-f key=<key>` runs one test of an earlier report again.
+- **Budget**, in the workflow's `env`: daily, the last 7 days of runs, 2 tests with 15 minutes of runs each, one agent run (60 turns, 30 minutes), and at most 2 open repair PRs. That is at most 2 runners at once.
+
+| Step | What must hold to go on |
+| --- | --- |
+| Find (`detect.py`) | The run tested a push to, or a schedule of, `develop` or `main`. Cancelled runs count for nothing. The test failed in single runs, and passed in the next one ("suspect"), or passed and failed on one commit ("same-commit"). |
+| Reproduce (`reproduce.py`) | The test both passes and fails on one commit of `develop`. Every second call runs with busy cores. If it always fails, it is a regression; if it never fails, the evidence isn't enough. |
+| Repair (`repair.md`) | The agent names a cause, and `repair.py check` accepts the patch: existing Scala files of `wvlet-*` only, no assertion or test changed or removed, no `Flaky`, skip, retry, sleep, or swallowed exception, no floors or known differences, and at most 5 files and 200 lines. |
+| Check the fix | The test passes as many times in a row as chance would allow in 1 of 20 cases at its old rate of failures. |
+| Propose | A draft PR with the failures, the counts, the commands, and the cause. Full CI starts on the branch, without the "Scala Native" job. A maintainer checks the cause, marks the PR ready, and merges it. |
+
+- The other verdicts are never tried: "regression" (failed in 2 or more runs in a row), "build", "infrastructure", "unexplained" (a job failed without a failed test, such as a mistake in a workflow's script), and "insufficient" (no later run yet).
+- No repair starts for a test while an open PR changes its file, or when the last attempt or repair PR is newer than its last failure.
+- **What each job may do.** Logs are data: a name from one goes into a command only after `ci_logs.safe_*`. The jobs that run code of the repository have no secret and a read-only token. The agent's job has the agent's credential, and the agent has no shell and no network. The job that writes runs only git, `gh`, and the check of the patch, whose digest comes from the agent's job. Keep these apart when you change the workflow.
+- The evidence (the report, each run's log, the patch, the diagnosis) is in the run's artifacts for 90 days, also when no PR is opened.
+- The tests of "L-Store on S3" can't be reproduced by it, as they need an S3 server.
+- To see what it says about a run: `python3 scripts/flaky/detect.py --run <id>`. A run of a PR is only shown, never tried. To reproduce by hand: `python3 scripts/flaky/reproduce.py target/flaky/candidate-<key>.json`.
+- Gate: `python3 -m unittest discover scripts/flaky/test`, which "Develop check" runs when `scripts/` changes.
