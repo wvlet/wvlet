@@ -302,8 +302,9 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv, recordsRun: Boolean = fal
     // The models that aren't built and the tests that didn't pass
     val failed                                              = mutable.Set.empty[String]
     def cancelled(name: String, attempts: Int): StageResult =
-      recorder.foreach(_.cancelled(name))
-      StageResult.cancelledInBuild(name, attempts)
+      val r = StageResult.cancelledInBuild(name, attempts)
+      recorder.foreach(_.finished(r))
+      r
     def step(name: String, after: List[String])(body: => StageResult): StageResult =
       val r =
         if after.exists(failed.contains) then

@@ -26,7 +26,7 @@ class CancelledBuildTest extends UniTest:
        |}
        |""".stripMargin
 
-  private val after = "model after with { materialized: 'table' } = { from slow }\n"
+  private val reader = "model after with { materialized: 'table' } = { from slow }\n"
 
   private class Project(models: String):
     val dir: Path        = Files.createTempDirectory("wv-cancelled-build")
@@ -77,7 +77,7 @@ class CancelledBuildTest extends UniTest:
       super.save(record)
 
   test("publish nothing when a build on the flow executor is cancelled during a model") {
-    val p      = Project(fast + slow(200000) + after)
+    val p      = Project(fast + slow(200000) + reader)
     val store  = CancelAfter("fast")
     val result = ModelBuildLauncher.execute(p.plan, p.profile, p.workEnv, store)
     p.checkCancelled(result, store.get(result.runId).get, "success", "cancelled", "cancelled")
@@ -110,19 +110,19 @@ class CancelledBuildTest extends UniTest:
     (result, runs.get(result.runId).get)
 
   test("publish nothing when a build of one model at a time is cancelled during a model") {
-    val p                = Project(fast + slow(60000) + after)
+    val p                = Project(fast + slow(6000) + reader)
     val (result, record) = cancelBuilder(p)
     p.checkCancelled(result, record, "success", "cancelled", "skipped")
   }
 
   test("publish nothing when a build of one model at a time is cancelled during its last model") {
-    val p                = Project(fast + slow(60000))
+    val p                = Project(fast + slow(6000))
     val (result, record) = cancelBuilder(p)
     p.checkCancelled(result, record, "success", "cancelled")
   }
 
   test("publish a build that nobody cancels") {
-    val p      = Project(fast + slow(10) + after)
+    val p      = Project(fast + slow(10) + reader)
     val store  = FlowRunRegistry(Files.createTempDirectory("runs"))
     val result = ModelBuildLauncher.execute(p.plan, p.profile, p.workEnv, store)
     result.hasError shouldBe false

@@ -96,10 +96,12 @@ class BuildRunRecordTest extends UniTest:
       recorder.isCancelRequested shouldBe false
       FileSystem.writeString(IOPath.parse(files.cancelMarkerOf("RUN1")), "")
       recorder.isCancelRequested shouldBe true
-      recorder.cancelled("a")
+      recorder.finished(StageResult.cancelledInBuild("a", attempts = 1))
       recorder.finish(succeeded = false)
       recorder.isCancelRequested shouldBe false
-      files.read("run1").get.state shouldBe FlowRunRecord.STATE_CANCELLED
+      val cancelled = files.read("run1").get
+      cancelled.state shouldBe FlowRunRecord.STATE_CANCELLED
+      cancelled.stages.head.finishedAtMillis.isDefined shouldBe true
     }
   }
 
