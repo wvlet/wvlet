@@ -26,12 +26,14 @@ import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.InMemoryCatalog
 import wvlet.lang.compiler.analyzer.DataFilePath
 import wvlet.lang.compiler.analyzer.FileSchemaCache
+import wvlet.lang.compiler.analyzer.RawSQLUse
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.compiler.typer.TyperError
 import wvlet.lang.compiler.typer.TyperState
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.Type
 import wvlet.lang.model.expr.NameExpr
+import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.ExtendDef
 import wvlet.lang.model.plan.Import
 import wvlet.lang.model.plan.ModelScan
@@ -216,18 +218,29 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   /** Forget the checked tables: each compile checks again, as grants may have changed */
   def clearCheckedTables(): Unit = checkedTables.synchronized(checkedTables.clear())
 
-  // Models whose body, as written, has a `sql"..."` interpolation, by the unit defining them
-  private val rawSQLModels = ConcurrentHashMap[SourceFile, Set[String]]()
+  // What the statements of each unit, as parsed, say about raw SQL, with the plan it was read from
+  private val rawSQLUses = ConcurrentHashMap[SourceFile, (LogicalPlan, List[RawSQLUse])]()
 
-  def setModelsWithRawSQL(unit: CompilationUnit, models: Set[String]): Unit = rawSQLModels.put(
-    unit.sourceFile,
-    models
-  )
+  @volatile
+  private var rawSQLNames = Set.empty[String]
 
-  def hasModelWithRawSQL(name: String): Boolean = rawSQLModels
-    .values
-    .asScala
-    .exists(_.contains(name))
+  @volatile
+  private var rawSQLModels = Set.empty[String]
+
+  /** Read again which definitions of the units bring raw SQL, themselves or through others */
+  private[compiler] def updateRawSQLUses(units: Iterable[CompilationUnit]): Unit =
+    units.foreach { u =>
+      val plan = u.unresolvedPlan
+      if !Option(rawSQLUses.get(u.sourceFile)).exists(_._1 eq plan) then
+        rawSQLUses.put(u.sourceFile, (plan, RawSQLUse.ofUnit(u.sourceFile.fileName, plan)))
+    }
+    val all = rawSQLUses.values.asScala.flatMap(_._2).toList
+    rawSQLNames = RawSQLUse.namesWithRawSQL(all)
+    rawSQLModels = all.filter(m => m.models.nonEmpty && reachesRawSQL(m)).flatMap(_.models).toSet
+
+  private[compiler] def reachesRawSQL(use: RawSQLUse): Boolean = use.reaches(rawSQLNames)
+
+  def hasModelWithRawSQL(name: String): Boolean = rawSQLModels.contains(name)
 
   def addCheckedTable(name: TableName): Unit   = checkedTables.synchronized(checkedTables += name)
   def isCheckedTable(name: TableName): Boolean = checkedTables.synchronized(
@@ -343,7 +356,7 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   def releaseUnit(unit: CompilationUnit): Unit =
     symbolIndex.remove(unit)
     typeClassMappings.filterInPlace((_, m) => m.unit ne unit)
-    rawSQLModels.remove(unit.sourceFile)
+    rawSQLUses.remove(unit.sourceFile)
     contextTable.remove(unit.sourceFile)
 
   def getAllContexts: List[Context]                 = contextTable.values.toList

@@ -201,3 +201,70 @@ class WvletServerAllowedHostTest extends WvletDITest:
   }
 
 end WvletServerAllowedHostTest
+
+/** A server without a token, which any web page open on this host can send requests to */
+class WvletServerCrossSiteTest extends WvletDITest:
+
+  initDesign:
+    _.add(WvletServer.testDesign)
+
+  private val rpcPath = "/wvlet.lang.api.v1.frontend.FrontendApi/status"
+
+  /** The status of a POST by a page of another site, or by a client, to this server */
+  private def post(path: String, body: String, headers: String*): Int =
+    val port = dep[HttpServer].localPort
+    Using.resource(Socket("127.0.0.1", port)) { socket =>
+      socket.setSoTimeout(10000)
+      val head =
+        Seq(
+          s"POST ${path} HTTP/1.1",
+          s"Host: localhost:${port}",
+          "Content-Type: text/plain",
+          s"Content-Length: ${body.length}",
+          "Connection: close"
+        ) ++ headers
+      socket.getOutputStream.write(head.mkString("", "\r\n", "\r\n\r\n").getBytes(ISO_8859_1))
+      socket.getOutputStream.write(body.getBytes(ISO_8859_1))
+      String(socket.getInputStream.readAllBytes(), ISO_8859_1).split(" ")(1).toInt
+    }
+
+  private val requests = Seq(
+    "/v1/statement" -> """{"query":"select 1"}""",
+    rpcPath         -> """{"request":{}}"""
+  )
+
+  test("refuse a POST from a page of another site or port") {
+    val port = dep[HttpServer].localPort
+    for
+      (path, body) <- requests
+      headers      <- Seq(
+        Seq("Origin: https://evil.example"),
+        Seq("Origin: https://evil.example", "Sec-Fetch-Site: cross-site"),
+        Seq("Origin: http://localhost:3000", "Sec-Fetch-Site: same-site"),
+        Seq("Origin: http://localhost:3000"),
+        Seq(s"Origin: http://evil.example:${port}"),
+        Seq("Origin: null"),
+        Seq("Sec-Fetch-Site: cross-site")
+      )
+    do
+      (path, headers, post(path, body, headers*)) shouldBe (path, headers, 403)
+  }
+
+  test("answer a POST from the server's own pages and from clients that aren't browsers") {
+    val port = dep[HttpServer].localPort
+    for
+      (path, body) <- requests
+      headers      <- Seq(
+        Nil,
+        Seq(s"Origin: http://localhost:${port}"),
+        Seq(s"Origin: http://localhost:${port}", "Sec-Fetch-Site: same-origin"),
+        // A development proxy, or one that sends the server's own address as the Host
+        Seq("Origin: http://localhost:5173", "Sec-Fetch-Site: same-origin"),
+        // fetch of Node.js
+        Seq("Sec-Fetch-Mode: cors")
+      )
+    do
+      (path, headers, post(path, body, headers*)) shouldBe (path, headers, 200)
+  }
+
+end WvletServerCrossSiteTest

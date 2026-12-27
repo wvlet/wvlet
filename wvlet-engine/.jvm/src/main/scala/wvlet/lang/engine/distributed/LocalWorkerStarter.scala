@@ -118,7 +118,7 @@ object LocalWorkerStarter:
     .drop(LogsKept)
     .foreach(_.delete())
 
-  private def delete(f: File): Unit =
+  private[distributed] def delete(f: File): Unit =
     filesOf(f).foreach(delete)
     f.delete()
 

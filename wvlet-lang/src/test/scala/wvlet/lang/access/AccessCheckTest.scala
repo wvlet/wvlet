@@ -22,6 +22,7 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.SourceFile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.model.DataType
@@ -262,6 +263,95 @@ class AccessCheckTest extends UniTest:
     val ac = InMemoryAccessControl(policy)
     ac.grant(grantOf("usage on connection sales to user alice"))
     sqlOf(newCompiler(alice, ac), """from sql"select 1 as x"""") shouldContain "select 1"
+  }
+
+  private val hiddenRows = "(select max(v) from sales.raw.events)"
+
+  // Queries with raw SQL outside of a plain `sql"..."` in the query itself
+  private val rawSQLQueries = Seq(
+    s"def leak: string = sql\"${hiddenRows}\"\nfrom daily select leak as m",
+    s"def a: string = sql\"${hiddenRows}\"\ndef b: string = a\nfrom daily select b as m",
+    s"type string = {\n  def leak: string = sql\"${hiddenRows}\"\n}\nfrom daily select v.leak as m",
+    s"def f(x: string = sql\"${hiddenRows}\"): string = x\nfrom daily select f() as m",
+    s"model m(x: string = sql\"${hiddenRows}\") = { from daily select x as y }\nfrom m",
+    s"def leak: string = sql\"${hiddenRows}\"\nmodel m = { from daily select leak as y }\nfrom m",
+    s"val leak = sql\"${hiddenRows}\"\nfrom daily select leak as m"
+  )
+
+  test("should deny raw SQL in a definition that the query uses") {
+    val ac = InMemoryAccessControl(policy)
+    ac.grant(grantOf("usage on connection sales to user alice"))
+    for q <- rawSQLQueries do
+      failure(newCompiler(alice), q).statusCode shouldBe StatusCode.PERMISSION_DENIED
+      planOf(newCompiler(alice, ac), q)
+      planOf(newCompiler(Principal.admin), q)
+  }
+
+  test("should refuse a string prefix that Wvlet doesn't know") {
+    for prefix <- Seq("zz", "SQL", "json") do
+      val q = s"from daily select ${prefix}\"${hiddenRows}\" as m"
+      for who <- Seq(alice, Principal.admin) do
+        failure(newCompiler(who), q).statusCode shouldBe StatusCode.SYNTAX_ERROR
+    failure(newCompiler(alice), "from json\"(select * from sales.raw.events)\"").statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
+  }
+
+  test("should check raw SQL of another file where it is used") {
+    val query = s"from daily select sql\"${hiddenRows}\" as m"
+    val cases = Seq(
+      s"def leak: string = sql\"${hiddenRows}\"" -> "from daily select leak as m",
+      s"type string = {\n  def a: string = sql\"${hiddenRows}\"\n}" -> "from daily select v.a as m",
+      s"flow etl = {\n  stage s = ${query}\n}"                      -> "run flow etl",
+      query                                                         -> "from 'other.wv'",
+      query -> "model m = { from 'other.wv' }\nfrom m"
+    )
+    def compile(who: Principal, other: String, wv: String): Unit = newCompiler(who)
+      .compileMultipleUnits(
+        List(CompilationUnit(SourceFile.fromString("other.wv", other))),
+        CompilationUnit.fromWvletString(wv)
+      )
+    val allowed = cases.filter { (other, q) =>
+      compile(alice, other, "from daily")
+      compile(Principal.admin, other, q)
+      try
+        compile(alice, other, q)
+        true
+      catch
+        case e: WvletLangException =>
+          e.statusCode shouldBe StatusCode.PERMISSION_DENIED
+          false
+    }
+    allowed.map(_._2) shouldBe Nil
+  }
+
+  test("should check a subquery wherever a node holds it") {
+    val e = intercept[WvletLangException](
+      sqlOf(
+        newCompiler(bob),
+        "select * from daily tablesample bernoulli((select max(id) from raw.events))",
+        isSQL = true
+      )
+    )
+    e.statusCode shouldBe StatusCode.PERMISSION_DENIED
+  }
+
+  test("should check raw SQL against the connection that it reaches") {
+    val ac = InMemoryAccessControl(policy)
+    Seq(
+      "usage on connection sales to user alice",
+      "usage on catalog hr to user alice",
+      "usage on schema hr.analytics to user alice"
+    ).foreach(g => ac.grant(grantOf(g)))
+    val queries = Seq(
+      "model m in hr = { from sql\"select 1 as x\" }\nfrom m",
+      "use connector hr\nfrom sql\"select 1 as x\"",
+      "use `hr.analytics`\nfrom sql\"select 1 as x\""
+    )
+    for q <- queries do
+      failure(newCompiler(alice, ac), q).statusCode shouldBe StatusCode.PERMISSION_DENIED
+    ac.grant(grantOf("usage on connection hr to user alice"))
+    for q <- queries do
+      planOf(newCompiler(alice, ac), q)
   }
 
   test("should deny local files to non-admins") {

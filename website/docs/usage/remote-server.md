@@ -747,6 +747,7 @@ wvlet server --api-keys api-keys.json --oidc-issuer https://idp.example.com --oi
 - Clients send the API key or token as the bearer token, like the static token: the profile's `token` property, or the web UI's token prompt. To let people sign in instead of pasting provider tokens, see [Signing in](#signing-in).
 - `--host <address>` listens beyond loopback (default `127.0.0.1`) and needs API keys or OIDC. Put the server behind a TLS-terminating proxy.
 - `--allowed-host <name>` tells a server on `127.0.0.1` its public name, such as `wvlet.example.com`, which a proxy on the same host passes on. Requests for other names get `403 Host not allowed`, so that a web page can't reach the server under a name of its own.
+- Requests that a browser sends for a page of another site or port get `403`, with and without a token, so a page you visit can't run queries on a server on your machine. The server's own web UI, the CLI, and other clients aren't affected. If a proxy serves the web UI over plain HTTP and changes the `Host` header, give the server its public name with `--allowed-host`.
 - Each user gets their own sessions, even when two clients send the same session id. Only server admins may pick another profile, browse server files, use the flows of the server's working folder, or run remote workers; other users get `PERMISSION_DENIED` there. Projects and their flow runs check their [grants](#access-control) on every call.
 
 ### Signing in
