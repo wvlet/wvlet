@@ -205,7 +205,7 @@ class SpillBlocksTest extends UniTest:
       val start = System.nanoTime()
       val r     = SpillBlocks.decode(any, bytes).column(0).get(0).asInstanceOf[Map[Any, Any]]
       val ms    = (System.nanoTime() - start) / 1000000
-      info(s"Read ${n} keys of ${bytes.length} bytes in ${ms} ms")
+      debug(s"Read ${n} keys of ${bytes.length} bytes in ${ms} ms")
       r.keysIterator.sameElements(Iterator.tabulate(n)(key)) shouldBe true
       // About 20 ms. Comparing each key with all before it takes over 10 seconds
       (ms < 5000) shouldBe true

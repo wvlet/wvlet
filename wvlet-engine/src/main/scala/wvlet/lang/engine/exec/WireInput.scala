@@ -82,10 +82,16 @@ private[engine] object WireInput:
     * A decimal of its unscaled bytes. A scale takes 4 bytes whatever it is, but printing or adding
     * the decimal makes as many digits
     */
-  def decimal(unscaled: Array[Byte], scale: Int): JBigDecimal =
+  def decimal(unscaled: Array[Byte], scale: Int): JBigDecimal = JBigDecimal(
+    BigInteger(unscaled),
+    decimalScale(scale)
+  )
+
+  /** Checks the scale of a decimal or of its type */
+  def decimalScale(scale: Int): Int =
     if scale > PType.MaxDecimalScale || scale < -PType.MaxDecimalScale then
       damaged(s"a decimal of scale ${scale}")
-    JBigDecimal(BigInteger(unscaled), scale)
+    scale
 
   /** The length of texts that each repeat a part of the one before, which takes no bytes */
   class SharedText(bytes: Int):

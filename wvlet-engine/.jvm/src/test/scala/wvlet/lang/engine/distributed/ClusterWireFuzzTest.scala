@@ -228,6 +228,19 @@ class ClusterWireFuzzTest extends ReaderFuzzTest:
     }
   }
 
+  test("should reject a plan fragment with a decimal type of a scale that no writer makes") {
+    def cast(scale: Int) = FragmentCodec.encode(
+      RuntimePlan.Project(
+        plan,
+        IndexedSeq(BExpr(Const(null, PType.Decimal(38, scale)))),
+        IndexedSeq(Column(ColumnId(20), "d", PType.Decimal(38, scale)))
+      )
+    )
+    FragmentCodec.decode(cast(2048), blooms = _ => sparse)
+    intercept[WvletLangException](FragmentCodec.decode(cast(Int.MaxValue), blooms = _ => sparse))
+      .getMessage shouldContain "a decimal of scale"
+  }
+
   test("should reject a plan fragment nested too deeply") {
     var e: VExpr = n
     (0 until 100000).foreach(_ => e = NotExpr(e))

@@ -103,7 +103,7 @@ private[distributed] class FragmentReader(
   def ptype(): PType =
     int() match
       case T.TDecimal =>
-        PType.Decimal(int(), int())
+        PType.Decimal(int(), WireInput.decimalScale(int()))
       case T.TList =>
         PType.ListT(ptype())
       case T.TStruct =>
