@@ -105,7 +105,14 @@ class LocalQuerierLauncher(
     val kept = KeptVariables.flatMap(k => Option(env.get(k)).map(k -> _))
     env.clear()
     kept.foreach((k, v) => env.put(k, v))
-    val child = Child(id, builder.start(), output)
+    val process =
+      try
+        builder.start()
+      catch
+        case e: IOException =>
+          FileSystem.deleteIfExists(output)
+          throw e
+    val child = Child(id, process, output)
     children.merge(attempt, Vector(child), _ ++ _)
     tell(child, token)
 

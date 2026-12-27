@@ -86,7 +86,9 @@ end MachineConfig
 case class PoolConfig(
     launcher: LauncherConfig,
     launchSeconds: Long = PoolConfig.DefaultLaunchSeconds
-)
+):
+  def withLauncher(launcher: LauncherConfig): PoolConfig = copy(launcher = launcher)
+  def withLaunchSeconds(seconds: Long): PoolConfig       = copy(launchSeconds = seconds)
 
 object PoolConfig:
   val DefaultLaunchSeconds: Long = 300
@@ -118,6 +120,13 @@ case class LocalLauncherConfig(
     server: Option[String] = None
 ) extends LauncherConfig:
   override def kind: String = LocalLauncherConfig.Kind
+
+  def withCommand(command: Seq[String]): LocalLauncherConfig = copy(command = command)
+  def withAccount(account: String): LocalLauncherConfig      = copy(account = account)
+  def withTokenFile(path: String): LocalLauncherConfig       = copy(tokenFile = path)
+  def withFolder(folder: String): LocalLauncherConfig        = copy(folder = folder)
+  def withServer(url: String): LocalLauncherConfig           = copy(server = Some(url))
+  def noServer(): LocalLauncherConfig                        = copy(server = None)
 
 object LocalLauncherConfig:
   val Kind: String = "local"
