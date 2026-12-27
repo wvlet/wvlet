@@ -683,7 +683,12 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             relation(j.left)
           else
             relationWithFrom(j.left)
-        val right = relation(j.right)(using InFromClause)
+        val right =
+          if isPipeline(j.right) then
+            // Its steps would apply to the join
+            codeBlock(relation(j.right)(using InSubQuery))
+          else
+            relation(j.right)(using InFromClause)
 
         val asof: Option[Doc] =
           if j.asof then
@@ -1388,6 +1393,18 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     else
       operand(e)
 
+  /** Whether a relation is printed as a source and the steps on it */
+  private def isPipeline(r: Relation): Boolean =
+    r match
+      case _: AliasedRelation | _: BracedRelation | _: Lateral =>
+        false
+      case q: Query =>
+        isPipeline(q.child)
+      case _: UnaryRelation | _: SetOperation =>
+        true
+      case _ =>
+        false
+
   /** Whether a comma after the printed relation starts another source, not an item of its list */
   private def endsWithSource(r: Relation): Boolean =
     r match
@@ -1400,7 +1417,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             endsWithSource(j.right)
           case _ =>
             true
-      case _: LeafPlan | _: AliasedRelation | _: BracedRelation =>
+      case _: LeafPlan | _: AliasedRelation | _: BracedRelation | _: Unnest =>
         true
       case _ =>
         false

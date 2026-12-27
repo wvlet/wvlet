@@ -51,6 +51,13 @@ class WvletGeneratorTest extends UniTest:
       "from t, u as x , {"
   }
 
+  test("should print a query on the right side of a join in braces") {
+    for join <- Seq("from t, ", "from t join ", "from t cross join ") do
+      val printed = print(s"${join}from v select a").replaceAll("\\s+", " ")
+      printed.trim shouldBe s"${join}{ from v select a }"
+      print(printed).replaceAll("\\s+", " ") shouldBe printed
+  }
+
   test("should quote names that start an operator, but not after a dot") {
     val wv      = "from t as `agg`\nselect `add`, `agg`.test, x as `model`"
     val printed = print(wv)
@@ -86,6 +93,7 @@ class WvletGeneratorTest extends UniTest:
         "select * from t cross join unnest(t.xs)"         -> "cross join unnest(t.xs)",
         "select * from unnest(array[1, 2]) as t(x)"       -> "unnest([1, 2]) as t(x)",
         "select * from unnest(array[1, 2])"               -> "unnest([1, 2])",
+        "select * from unnest(array[1, 2]), b"            -> "unnest([1, 2]), b",
         "select * from a where x in (select y from unnest(array[1, 2]) as t(y))" ->
           "unnest([1, 2]) as t(y)"
       )
