@@ -324,7 +324,12 @@ object DataFileWriter extends LogSupport:
         options.withRowGroupSize(rowGroupBytes(pschema, schema, options, head, rowGroupRows))
       else
         options
-    writeBatches(Parquet.newBatchWriter(out, pschema, bounded), pschema, schema, head ++ rest)
+    writeBatches(
+      Parquet.newBatchWriter(out, pschema, bounded),
+      pschema,
+      schema,
+      head.iterator ++ rest
+    )
 
   end writeParquet
 
