@@ -129,6 +129,7 @@ class WvletGeneratorTest extends UniTest:
 
   test("should print a name with a dot in quotes") {
     print("select as \"`\"").trim shouldBe "select as \"`\""
+    print("select \"`\" as \"`\"").trim shouldBe "select \"`\" as \"`\""
     print("select map {\"b.c\": 2}").trim shouldBe "select map {\"b.c\": 2}"
     print("from t select t.\"a.b\"").replaceAll("\\s+", " ").trim shouldBe "from t select t.`a.b`"
   }
@@ -226,6 +227,8 @@ class WvletGeneratorTest extends UniTest:
     val unit = CompilationUnit.fromSqlString("select a as \"x`y\" from t")
     WvletGenerator().print(ParserPhase.parseOnly(unit)) shouldContain "as \"x`y\""
     fromSql("select t.\"x`y\" from t") shouldContain "t.\"x`y\""
+    fromSql("insert into t (\"x`y\") select a from u") shouldContain "(\"x`y\")"
+    fromSql("select a from t join u using (a, \"x`y\")") shouldContain "on a, \"x`y\""
   }
 
   test("should refuse a name with a backtick where its quotes would make it a text or a file") {
@@ -1072,6 +1075,15 @@ class WvletGeneratorTest extends UniTest:
       val printed = print(s"from s ${join} from t join u on k and d, n").replaceAll("\\s+", " ")
       printed shouldContain "cross join n"
       print(printed).replaceAll("\\s+", " ") shouldBe printed
+  }
+
+  test("should read the side of a trim in any case") {
+    fromSql("select trim(Both from a) from t").replace("`", "") shouldContain "trim(a)"
+    fromSql("select trim(Leading from a) from t").replace("`", "") shouldContain "ltrim(a)"
+  }
+
+  test("should keep a line break in a text of execute sql") {
+    fromSql("execute q('a\n${b', 40)") shouldContain "'a\n\\${b'"
   }
 
 end WvletGeneratorTest

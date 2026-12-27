@@ -698,7 +698,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
       throw StatusCode.NOT_IMPLEMENTED.newException("SQL with \"\"\" can't be converted to Wvlet")
     val body =
       if rendered.contains("${") then
-        lines(rendered.replace("${", "\\${").split("\n", -1).toList.map(text(_)))
+        // Not as lines, which could become one
+        text(rendered.replace("${", "\\${"))
       else
         sql
     text("sql\"\"\"") + linebreak + body + linebreak + text("\"\"\"")
@@ -722,7 +723,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
           if i.columns.isEmpty then
             None
           else
-            Some(paren(cl(i.columns.map(expr))))
+            Some(paren(cl(i.columns.map(listedName))))
         // TODO:
         //  Translating `insert into` to `append to` is not always the correct behavior
         //  especially when the user wans to protect a wrong insertion to a non-existent table
@@ -955,7 +956,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
                 Some(wl("on", expr(u.columns.head)))
               else
                 // In parentheses, the keys would be a condition
-                Some(wl("on", cl(u.columns.map(expr))))
+                Some(wl("on", cl(expr(u.columns.head) :: u.columns.tail.map(listedName))))
             case u: JoinOn =>
               Some(wl("on", expr(u.expr)))
             case u: JoinOnEq =>
@@ -2034,9 +2035,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
         val sides         = Map("LEADING" -> "ltrim", "TRAILING" -> "rtrim", "BOTH" -> "trim")
         val (name, chars) =
           init match
-            case (head @ FunctionArg(_, i: Identifier, _, _, _, _)) :: rest
-                if sides.contains(i.leafName) =>
-              (sides(i.leafName), rest)
+            case FunctionArg(_, i: UnquotedIdentifier, _, _, _, _) :: rest
+                if sides.contains(i.leafName.toUpperCase) =>
+              (sides(i.leafName.toUpperCase), rest)
             case _ =>
               ("trim", init)
         f.copy(base = UnquotedIdentifier(name, f.base.span), args = string.withoutName :: chars)
@@ -2316,7 +2317,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
           val isOwnName = s.expr.isInstanceOf[Identifier] && (s.expr eq s.nameExpr)
           if s.nameExpr.isEmpty || isOwnName then
             left
-          else if leftStr != s.nameExpr.toWvletAttributeName then
+          else if s.expr.isInstanceOf[StringLiteral] ||
+            leftStr != s.nameExpr.toWvletAttributeName
+          then
             group(left + wsOrNL + "as" + ws + s.nameExpr.toWvletAttributeName)
           else
             left
@@ -2581,6 +2584,14 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
     if fromSQL && e.leafName.contains('`') then
       unsupportedNode(s"The name ${e.leafName}, which has a backquote,", e.span)
     text(name)
+
+  /** A name in a list of names only, where Wvlet accepts each kind of quotes */
+  private def listedName(e: NameExpr)(using sc: SyntaxContext): Doc =
+    e match
+      case i: Identifier if i.unquotedValue.contains('`') =>
+        code(i)(text(NameExpr.quotedInWvlet(i.unquotedValue)))
+      case other =>
+        expr(other)
 
   /** A name after a dot, where Wvlet accepts its keywords as they are */
   private def memberName(e: NameExpr)(using sc: SyntaxContext): Doc =
