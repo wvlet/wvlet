@@ -225,7 +225,7 @@ class StagePoolsTest extends UniTest:
 
       private val authorizer = GrantProjectAuthorizer(access)
       val projects           = ProjectStore(work.resolve("projects").toString, authorizer)
-      // Flows of the work folder run as an admin, those of a project as its owner
+      // Flows of the work folder run as an admin, those of a project as its deployer
       val projectRuns = ProjectFlowRuns(projects, authorizer, workEnv, profile, queue, access, jobs)
 
       jobs.recover(j => projectRuns.bodyOf(j.spec))

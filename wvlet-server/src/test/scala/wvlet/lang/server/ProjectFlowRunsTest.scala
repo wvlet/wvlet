@@ -18,6 +18,7 @@ import wvlet.lang.access.AccessAudit
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobRequest
 import wvlet.lang.api.v1.job.JobRetryRequest
 import wvlet.lang.api.v1.job.JobSpec
@@ -321,7 +322,7 @@ class ProjectFlowRunsTest extends UniTest:
     .flatMap(_.error)
     .mkString("\n")
 
-  test("run a project's flows as its owner, and stop the next run once run_job is revoked") {
+  test("run a project's flows as its deployer, and stop the next run once run_job is revoked") {
     val access = acmePolicy
     withPolicyEnv(access) { env =>
       deploy(env, Map("orders.wv" -> (orders + flowFile("daily"))), principal = carol)
@@ -336,6 +337,86 @@ class ProjectFlowRunsTest extends UniTest:
       stageErrors(denied) shouldContain "user carol may not start jobs"
       // A denial is not retried
       denied.stages.map(_.attempts).max shouldBe 1
+    }
+  }
+
+  test("keep running a project's flows as its deployer after its ownership moves to an admin") {
+    val access = InMemoryAccessControl(acmePolicy.currentPolicy.copy(admins = Set("root")))
+    withPolicyEnv(access) { env =>
+      deploy(env, Map("orders.wv" -> (orders + flowFile("daily"))), principal = carol)
+      val sales                                         = SecurableObject.project("sales")
+      def on(privilege: Privilege, user: String): Grant = Grant(
+        privilege,
+        sales,
+        Grantee.User(user)
+      )
+      access.grant(on(Privilege.deploy, "carol"))
+      access.grant(on(Privilege.ownership, "root"))
+      access.revoke(on(Privilege.ownership, "carol"))
+
+      env.runs.authorizeTrigger("sales", carol)
+      env.runs.runAsOf("sales", 1) shouldBe carol
+      env.runs.compile("sales").principal shouldBe carol
+    }
+  }
+
+  test("run each revision as the user who deployed it, also when another user owns the project") {
+    val access = acmePolicy
+    withPolicyEnv(access) { env =>
+      val files = Map("orders.wv" -> (orders + flowFile("daily")))
+      deploy(env, files, principal = carol)
+      access.grant(Grant(Privilege.deploy, SecurableObject.project("sales"), Grantee.User("alice")))
+      deploy(env, files, principal = alice)
+      env.runs.runAsOf("sales", 1) shouldBe carol
+      env.runs.runAsOf("sales", 2) shouldBe alice
+
+      // A resumed run keeps the identity of the revision it recorded
+      env
+        .runs
+        .store
+        .save(
+          FlowRunRecord(
+            runId = "01failedrun",
+            flowName = "daily",
+            state = FlowRunRecord.STATE_FAILED,
+            startedAtMillis = 100L,
+            finishedAtMillis = Some(200L),
+            project = Some("sales"),
+            revision = Some(1)
+          )
+        )
+      env.api.resumeRun(FlowRunRequest("01failedrun"), admin).accepted shouldBe true
+      awaitJob(env, "01failedrun").spec.runAsUser shouldBe "carol"
+
+      // A scheduled fire uses that of the active revision
+      env.runs.reloadNow("sales")
+      env.runs.fire("sales", "daily", ZonedDateTime.now())
+      awaitCondition(
+        env
+          .store
+          .list(JobListRequest(), _ => true)
+          .jobs
+          .exists(j => j.jobId != "01failedrun" && j.spec.runAsUser == "alice")
+      )
+    }
+  }
+
+  test("refuse to run a revision without runAs and deployer, whoever owns the project") {
+    val access = acmePolicy
+    withPolicyEnv(access) { env =>
+      // The static-token admin's client may leave out who deploys
+      ProjectTestDeploy.deploy(
+        env.projects,
+        """{ "name": "sales" }""",
+        Map("orders.wv" -> (orders + flowFile("daily"))),
+        deployer = None
+      )
+      access.grant(
+        Grant(Privilege.ownership, SecurableObject.project("sales"), Grantee.User("carol"))
+      )
+      env.projects.readRevision("sales", 1).deployer shouldBe None
+      intercept[ServiceException](env.runs.runAsOf("sales", 1)).status shouldBe
+        ServiceStatus.PERMISSION_DENIED_U14
     }
   }
 

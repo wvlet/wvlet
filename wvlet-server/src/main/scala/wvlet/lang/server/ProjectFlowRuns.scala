@@ -14,8 +14,6 @@
 package wvlet.lang.server
 
 import wvlet.lang.access.AccessControl
-import wvlet.lang.access.Grant
-import wvlet.lang.access.Grantee
 import wvlet.lang.access.Principal
 import wvlet.lang.access.Privilege
 import wvlet.lang.access.SecurableObject
@@ -145,23 +143,16 @@ class ProjectFlowRuns(
 
   /**
     * The principal the runs of a project revision execute as: the revision's `runAs`, else the user
-    * owning the project (the deployer when it is one of several owners), else the revision's
-    * deployer, in the org of the principal that deployed it. The admin when the server has no
-    * access policy
+    * who deployed that revision, in the org of the principal that deployed it. Grants on the
+    * project never decide it, since a grantee isn't asked. The admin when the server has no access
+    * policy
     */
   def runAsOf(project: String, revision: Int): Principal =
     if accessControl.isAllowAll then
       Principal.admin
     else
       val stored = projects.readRevision(project, revision)
-      val owners = accessControl
-        .listGrants(Some(SecurableObject.project(project)))
-        .collect { case Grant(Privilege.ownership, _, Grantee.User(user)) =>
-          user
-        }
-      // Of several owners, the deployer if it is one, else the first by name
-      val owner = stored.deployer.filter(owners.contains).orElse(owners.sorted.headOption)
-      stored.runAs.orElse(owner).orElse(stored.deployer) match
+      stored.runAs.orElse(stored.deployer) match
         case Some(user) =>
           Principal(user, org = stored.org)
         case None =>
@@ -349,9 +340,8 @@ class ProjectFlowRuns(
         authorizer.authorize(ProjectAccess(project, ProjectAction.Trigger))
         try
           val (_, flow) = c.find(flowName)
-          // The project's run-as principal and its grants may have changed since the last run
-          val owner = runAsOf(project, c.revision)
-          val spec  = FlowJobs
+          val owner     = runAsOf(project, c.revision)
+          val spec      = FlowJobs
             .newRun(flow, Nil, owner, runTime = Some(fireTime.toInstant))
             .copy(project = Some(project), revision = Some(c.revision))
           try
