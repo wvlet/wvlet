@@ -610,8 +610,7 @@ wvlet server [options]
 | `--cluster-worker-memory <size>` | Heap of each worker of `--cluster-workers`, e.g. `8GB` (default: half of the machine's memory, divided by the most workers) |
 | `--cluster-worker-launcher <file>` | Start the workers of `--cluster-workers` as containers on [AWS ECS](../engines/wvlet-engine-cluster-deploy.md#aws-ecs), with the settings in this JSON file (default: as processes on this machine) |
 | `--cluster-max-query-memory <size>` | Memory one query may hold on all workers together, e.g. `64GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit) |
-| `--cluster-exchange <uri>` | Keep what the tasks of long cluster queries exchange in this private object store folder, e.g. `s3://bucket/wvlet-exchange`, so that they [go on after a worker is lost](../engines/wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost) or the server restarts (default: none) |
-| `--cluster-durable-after <duration>` | Expected run time from which a query uses `--cluster-exchange`, e.g. `30m` (default: `1h`) |
+| `--cluster-exchange <uri>` | Keep what the tasks of cluster queries expected to run 1 hour or longer exchange in this private object store folder, e.g. `s3://bucket/wvlet-exchange`, so that they [go on after a worker is lost](../engines/wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost) or the server restarts (default: none) |
 
 **Examples:**
 

@@ -94,6 +94,8 @@ end ServerWorkersConfig
   * @param exchange
   *   A folder of an object store. With it, a query expected to run for `durableAfter` or longer
   *   keeps the output of its finished tasks there, so that it goes on after a worker is lost
+  * @param durableAfter
+  *   None for the engine's limit, [[ModeOptions.durableMillis]]. Only tests set it
   * @param workers
   *   The workers this server starts and stops; None if operators do
   */
