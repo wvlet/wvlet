@@ -24,9 +24,9 @@ import scala.collection.mutable
   * of `runner`: the input is cut into chunks of about `chunkBytes`, and each task hashes, gathers,
   * and encodes one chunk's rows per partition. The caller appends the encoded blocks to the
   * partitions' files in chunk order, so a partition's rows keep the input order. At most
-  * `runner.parallelism` chunks are in flight, their rows reserved until their blocks are written.
-  * Used by one thread; [[finish]] and [[abort]] wait for every task, so no task runs after the
-  * query's spill files close.
+  * `runner.parallelism` chunks are in flight, their rows reserved until their blocks are written,
+  * and fewer when the query is close to its memory limit. Used by one thread; [[finish]] and
+  * [[abort]] wait for every task, so no task runs after the query's spill files close.
   *
   * With `countCopies` (`count_agg_routing`), a chunk in flight is reserved for what its task holds
   * at once: its rows, their gathered copy, and the encoded blocks, at the largest ratio of encoded
@@ -66,10 +66,17 @@ final class AggSpillRouter(
   private var chunkMemory = memory.child()
   private var chunkSize   = 0L
 
+  // Reserve for the current chunk. Short of room below the query's limit, write the chunks in flight
+  // first, which returns theirs
+  private def reserve(bytes: Long): Unit =
+    while inFlight.nonEmpty && memory.roomToLimit < bytes do
+      write()
+    chunkMemory.reserve(bytes)
+
   /** Add the rows of `b` (routed once its chunk is full) */
   def add(b: Batch): Unit =
     val bytes = MemoryContext.estimatedBytes(b)
-    chunkMemory.reserve(bytes)
+    reserve(bytes)
     chunk += b
     chunkSize += bytes
     if chunkSize >= chunkBytes then
@@ -81,7 +88,7 @@ final class AggSpillRouter(
         write()
       if countCopies then
         // The copy and the blocks the task makes, on top of the rows reserved as they came
-        chunkMemory.reserve(((footprint - 1) * chunkSize).toLong)
+        reserve(((footprint - 1) * chunkSize).toLong)
       val bs = chunk.toIndexedSeq
       val h  = runner.submit(() =>
         AggSpillRouter.route(schema, keys, longDecimalKeys, bs, seed, space.latin1Strings, partials)

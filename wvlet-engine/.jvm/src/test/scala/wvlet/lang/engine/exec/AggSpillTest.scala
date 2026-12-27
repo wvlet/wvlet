@@ -24,6 +24,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TpchGen
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.plan.Optimization
@@ -325,22 +326,43 @@ class AggSpillTest extends UniTest:
     SpilledPartials.distinctHashes(IndexedSeq.empty) shouldBe 0L
   }
 
-  test("should spill above a spilled aggregation, whose groups count against the limit") {
-    val q =
-      """from lineitem
-        |group by l_orderkey, l_linenumber
-        |select l_orderkey, l_linenumber, q = l_quantity.sum
-        |join orders on l_orderkey = o_orderkey
-        |order by o_comment, l_linenumber
-        |select l_orderkey, l_linenumber, q, o_comment""".stripMargin
-    val expected = rowsOf(run(engineOf(), q))
-    // The groups alone take more than half of the limit, which is also the spill threshold
+  test("should aggregate spilled files in what the kept groups leave of the limit") {
+    val in   = Schema(IndexedSeq(Field("v", PType.Int64), Field("k", PType.Int64)))
+    val out  = Schema(IndexedSeq(Field("k", PType.Int64), Field("sum", PType.Int64)))
+    val rows = 1000000
+    // Two rows per group: the input doesn't fit in the limit, and its groups do
+    val input = (0 until rows by 1000).map { from =>
+      val v = Array.tabulate(1000)(i => (from + i).toLong)
+      Batch(
+        Array[Vec](
+          LongVec(PType.Int64, v, null),
+          LongVec(PType.Int64, v.map(_ % (rows / 2)), null)
+        ),
+        1000
+      )
+    }
+    val limit  = 16L << 20
     val pool   = MemoryPool()
-    val engine = engineOf().withMemoryPool(pool)
-    rowsOf(run(engine.withQueryMemoryLimit(24L << 20), q)) shouldBe expected
-    pool.reservedBytes shouldBe 0L
-    intercept[WvletLangException](run(engine.withQueryMemoryLimit(1L << 20), q)).statusCode shouldBe
-      StatusCode.RESOURCE_EXHAUSTED
+    val memory = pool.newQuery(limit).withSpill(SpillThreshold.belowLimit(limit), spillRoot.getPath)
+    MemoryContext.withCurrent(memory) {
+      val source = BreakerSource(
+        PartitionedAggOp(
+          BatchesOp(in, input),
+          partialKey,
+          IndexedSeq(agg("sum", 0)),
+          out,
+          TaskRunner.default
+        ),
+        "Aggregate"
+      )
+      source.scan(ScanSpec()).map(_.size).sum shouldBe rows / 2
+      memory.spilledBytes > 0 shouldBe true
+      // The groups that the source keeps, once
+      (memory.reservedBytes >= 8L * rows && memory.reservedBytes < 9L * rows) shouldBe true
+      source.close()
+      memory.reservedBytes shouldBe 0L
+    }
+    memory.close()
     pool.reservedBytes shouldBe 0L
   }
 

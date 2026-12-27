@@ -28,7 +28,7 @@ This page owns what an engine operator must do about memory: count what it holds
 
 ## Spilling
 
-A holder asks with `tryReserve`. False means that the query would pass its spill threshold and nothing was reserved: the holder spills and releases. The default threshold leaves headroom for what isn't counted (`SpillThreshold`). On Native only a threshold or query limit that was set makes a query spill, and on Scala.js `tryReserve` is always `reserve`. A full pool doesn't make a query spill.
+A holder asks with `tryReserve`. False means that the query would pass its spill threshold and nothing was reserved: the holder spills and releases. The default threshold leaves headroom for what isn't counted, and stays below three quarters of the query's limit, as spilling takes memory itself (`SpillThreshold`). On Native only a threshold or query limit that was set makes a query spill, and on Scala.js `tryReserve` is always `reserve`. A full pool doesn't make a query spill.
 
 | Holder | Spills | Code |
 | --- | --- | --- |
