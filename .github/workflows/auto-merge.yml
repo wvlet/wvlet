@@ -4,6 +4,10 @@ on:
     # Scala Steward adds labels after opening a PR, so re-evaluate on label changes
     types: [opened, reopened, synchronize, labeled]
 
+permissions:
+  contents: read
+  pull-requests: read # dependabot/fetch-metadata reads the commits
+
 jobs:
   auto-merge-dependabot:
     name: Auto-Merge Dependabot PRs

@@ -63,6 +63,9 @@ on:
       - 'wvlet-server/src/test/resources/wvlet/lang/server/job/**'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   lean:
     name: Lean proofs

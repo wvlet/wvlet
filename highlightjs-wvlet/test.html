@@ -142,7 +142,9 @@ test _.output should be """
 save to 'output/results.parquet'</code></pre>
     </div>
 
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/highlight.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/highlight.min.js"
+            integrity="sha512-EBLzUL8XLl+va/zAsmXwS7Z2B1F9HUHkZwyS/VKwh3S7T/U0nF4BaU29EP/ZSf6zgiIxYAnKLu6bJ8dqpmX5uw=="
+            crossorigin="anonymous"></script>
     <script src="dist/wvlet.min.js"></script>
     <script>
         // Apply highlighting
@@ -151,7 +153,7 @@ save to 'output/results.parquet'</code></pre>
         // Theme switcher
         function changeTheme(theme) {
             document.querySelector('link[rel="stylesheet"]').href = 
-                `https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/${theme}.min.css`;
+                `https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/${encodeURIComponent(theme)}.min.css`;
         }
     </script>
 </body>
