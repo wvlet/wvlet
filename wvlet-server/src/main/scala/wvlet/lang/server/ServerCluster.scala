@@ -34,9 +34,12 @@ import wvlet.lang.engine.distributed.ScalingPolicy
 import wvlet.lang.engine.distributed.WaitingJobs
 import wvlet.lang.engine.distributed.WorkerScaler
 import wvlet.lang.engine.distributed.WorkerStarter
+import wvlet.lang.server.job.EcsWorkerConfig
+import wvlet.lang.server.job.EcsWorkerStarter
 import wvlet.lang.server.job.JobResource
 import wvlet.lang.server.job.QueueConfig
 import wvlet.lang.server.job.QueueTarget
+import wvlet.uni.cloud.AwsCredentialsProvider
 import wvlet.uni.log.LogSupport
 
 import java.io.File
@@ -68,6 +71,16 @@ case class ServerWorkersConfig(
   def withStarter(f: Int => WorkerStarter): ServerWorkersConfig = copy(starter = Some(f))
   def noStarter(): ServerWorkersConfig                          = copy(starter = None)
   def withTimes(t: ScalerTimes): ServerWorkersConfig            = copy(times = t)
+
+  /** Start them as containers on AWS ECS */
+  def withEcs(
+      c: EcsWorkerConfig,
+      credentials: AwsCredentialsProvider = AwsCredentialsProvider.default
+  ): ServerWorkersConfig = withStarter(_ => EcsWorkerStarter(c, credentials)).withTimes(
+    times.withStartTimeoutMillis(c.launchSeconds * 1000L)
+  )
+
+end ServerWorkersConfig
 
 /**
   * The cluster a server coordinates.
@@ -152,6 +165,10 @@ object ServerClusterConfig:
           .newException(s"Invalid --cluster-mode: ${s} (use auto, local, or cluster)")
       }
     ModeOptions().withPlacement(placement).mode
+
+object ServerCluster:
+  /** Whether only processes on this host reach `host` */
+  def isLoopback(host: String): Boolean = InetAddress.getByName(host).isLoopbackAddress
 
 /**
   * Hosts the coordinator that `wvlet cluster worker` processes join. Does nothing without a config

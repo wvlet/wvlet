@@ -19,8 +19,11 @@ import wvlet.uni.log.LogSupport
 
 import scala.util.control.NonFatal
 
-/** Starts the workers of a [[WorkerScaler]], as processes on this host or elsewhere */
-trait WorkerStarter:
+/**
+  * Starts the workers of a [[WorkerScaler]], as processes on this host or elsewhere. The scaler
+  * closes it after it stopped the workers
+  */
+trait WorkerStarter extends AutoCloseable:
   /** The task slots of each worker */
   def slots: Int
 
@@ -30,12 +33,17 @@ trait WorkerStarter:
   /** Ask for a worker that joins the cluster under `id`, without waiting until it did */
   def start(id: String): StartedWorker
 
+  override def close(): Unit = ()
+
 /** A worker that a [[WorkerStarter]] started. Once the cluster releases it, it ends by itself */
 trait StartedWorker:
   /** False once it ended or couldn't start */
   def isAlive: Boolean
 
-  /** End it at once, whatever it runs, and return when it ended */
+  /**
+    * End it, whatever it runs, and return when it ended, or for one on another host when its end
+    * was asked for
+    */
   def stop(): Unit
 
   /** How it ended and where its output is, for the server's log */
@@ -330,6 +338,7 @@ final class WorkerScaler(
     thread.join()
     owned.map(w => inBackground(w.worker.stop())).foreach(_.join())
     owned = Vector.empty
+    starter.close()
 
 end WorkerScaler
 

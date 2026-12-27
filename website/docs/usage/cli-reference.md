@@ -604,9 +604,10 @@ wvlet server [options]
 | `--cluster-port <port>` | Coordinate a cluster: [workers](../engines/wvlet-engine-cluster.md) join on this port with the token in `WVLET_CLUSTER_TOKEN` or in the file `WVLET_CLUSTER_TOKEN_FILE` names (default: no cluster) |
 | `--cluster-host <address>` | Address the cluster port listens on, e.g. `0.0.0.0` for workers on other hosts (default: `127.0.0.1`) |
 | `--cluster-mode <mode>` | Where wvlet-engine queries run: `auto` (large ones on the cluster), `local`, or `cluster` (default: `auto`) |
-| `--cluster-workers <min>-<max>` | [Start and stop workers](../engines/wvlet-engine-cluster.md#let-the-server-start-the-workers) on this machine as queries need them, e.g. `0-4` (default: none, workers are started by hand) |
+| `--cluster-workers <min>-<max>` | [Start and stop workers](../engines/wvlet-engine-cluster.md#let-the-server-start-the-workers) as queries need them, e.g. `0-4`, on this machine or with `--cluster-worker-launcher` (default: none, workers are started by hand) |
 | `--cluster-worker-idle <duration>` | How long a worker of `--cluster-workers` may be unneeded before it stops, e.g. `30s` (default: `5m`) |
 | `--cluster-worker-memory <size>` | Heap of each worker of `--cluster-workers`, e.g. `8GB` (default: half of the machine's memory, divided by the most workers) |
+| `--cluster-worker-launcher <file>` | Start the workers of `--cluster-workers` as containers on [AWS ECS](../engines/wvlet-engine-cluster-deploy.md#aws-ecs), with the settings in this JSON file (default: as processes on this machine) |
 | `--cluster-max-query-memory <size>` | Memory one query may hold on all workers together, e.g. `64GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit) |
 | `--cluster-exchange <uri>` | Keep what the tasks of long cluster queries exchange in this private object store folder, e.g. `s3://bucket/wvlet-exchange`, so that they [go on after a worker is lost](../engines/wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost) or the server restarts (default: none) |
 | `--cluster-durable-after <duration>` | Expected run time from which a query uses `--cluster-exchange`, e.g. `30m` (default: `1h`) |

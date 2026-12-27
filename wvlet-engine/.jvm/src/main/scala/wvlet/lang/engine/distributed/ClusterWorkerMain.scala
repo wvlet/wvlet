@@ -45,6 +45,8 @@ final case class ClusterWorkerConfig(
     heartbeatMillis: Long = ClusterOptions().heartbeatMillis,
     // How long a stopping worker may take to finish its tasks and hand over their output
     drainMillis: Long = 300_000,
+    // How long to go on without an answer of the coordinator. Unset: forever
+    maxSilenceMillis: Option[Long] = None,
     haltOnTask: Option[String] = None
 ):
   def withId(id: String): ClusterWorkerConfig                = copy(id = Some(id))
@@ -59,6 +61,8 @@ final case class ClusterWorkerConfig(
   def noSpoolDir(): ClusterWorkerConfig                      = copy(spoolDir = None)
   def withHeartbeatMillis(ms: Long): ClusterWorkerConfig     = copy(heartbeatMillis = ms)
   def withDrainMillis(ms: Long): ClusterWorkerConfig         = copy(drainMillis = ms)
+  def withMaxSilenceMillis(ms: Long): ClusterWorkerConfig    = copy(maxSilenceMillis = Some(ms))
+  def noMaxSilenceMillis(): ClusterWorkerConfig              = copy(maxSilenceMillis = None)
   def withHaltOnTask(stageTask: String): ClusterWorkerConfig = copy(haltOnTask = Some(stageTask))
   def noHaltOnTask(): ClusterWorkerConfig                    = copy(haltOnTask = None)
 
@@ -69,13 +73,14 @@ final case class ClusterWorkerConfig(
   def args: Seq[String] =
     Seq("--coordinator", coordinator, "--host", host, "--port", port.toString) ++
       Seq(
-        "--id"               -> id,
-        "--advertise"        -> advertisedHost,
-        "--slots"            -> slots.map(_.toString),
-        "--heartbeat-millis" -> Some(heartbeatMillis.toString),
-        "--drain-millis"     -> Some(drainMillis.toString),
-        "--spool-dir"        -> spoolDir,
-        "--halt-on-task"     -> haltOnTask
+        "--id"                 -> id,
+        "--advertise"          -> advertisedHost,
+        "--slots"              -> slots.map(_.toString),
+        "--heartbeat-millis"   -> Some(heartbeatMillis.toString),
+        "--drain-millis"       -> Some(drainMillis.toString),
+        "--spool-dir"          -> spoolDir,
+        "--max-silence-millis" -> maxSilenceMillis.map(_.toString),
+        "--halt-on-task"       -> haltOnTask
       ).flatMap((k, v) => v.toSeq.flatMap(Seq(k, _)))
 
 end ClusterWorkerConfig
@@ -131,6 +136,8 @@ object ClusterWorkerConfig:
             c.withHeartbeatMillis(v.toLong)
           case "drain-millis" =>
             c.withDrainMillis(v.toLong)
+          case "max-silence-millis" =>
+            c.withMaxSilenceMillis(v.toLong)
           case "halt-on-task" =>
             c.withHaltOnTask(v)
           case _ =>
@@ -185,6 +192,7 @@ object ClusterWorkerMain extends LogSupport:
         // Not on the heartbeat's thread, which the exit stops
         Thread(() => System.exit(0), "wvlet-worker-exit").start()
     }
+    config.maxSilenceMillis.foreach(exitOnSilence(worker, _))
     Thread.currentThread().join()
 
   end main
@@ -214,6 +222,28 @@ object ClusterWorkerMain extends LogSupport:
         warn(s"Worker ${id} stopped before every query was done with it")
         System.exit(1)
   )
+
+  // Nobody else ends a worker on another host whose server is gone
+  private def exitOnSilence(worker: HttpClusterWorker, maxMillis: Long): Unit =
+    val t = Thread(
+      () =>
+        var last = System.nanoTime()
+        while (System.nanoTime() - last) / 1_000_000L <= maxMillis do
+          Thread.sleep(math.min(1_000L, maxMillis))
+          if worker.isConnected then
+            last = System.nanoTime()
+        // A drain has its own end
+        if stopping.compareAndSet(false, true) then
+          warn(
+            s"Worker ${worker.info.id} ends: its coordinator hasn't answered for ${maxMillis /
+                1000} s"
+          )
+          System.exit(1)
+      ,
+      "wvlet-worker-silence"
+    )
+    t.setDaemon(true)
+    t.start()
 
   // Exit normally (the shutdown hook deletes the spools) once the launcher closes stdin
   private def exitOnEof(in: java.io.Reader): Unit =
@@ -247,7 +277,10 @@ object ClusterWorkerMain extends LogSupport:
       config.coordinator,
       config.host,
       config.port,
-      config.advertisedHost.getOrElse(ClusterWorkerConfig.localHostName),
+      config
+        .advertisedHost
+        .orElse(EcsTaskAddress.find())
+        .getOrElse(ClusterWorkerConfig.localHostName),
       token,
       options,
       spool,

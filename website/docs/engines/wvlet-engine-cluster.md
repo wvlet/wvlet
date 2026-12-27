@@ -64,6 +64,7 @@ wvlet server --cluster-port 9091 --cluster-mode cluster --cluster-workers 0-4
 - **Size**: the workers share the machine. Each gets a quarter of the CPUs here, as there are at most four, and a quarter of half the memory. Set the heap of each with `--cluster-worker-memory`, such as `8GB`.
 - **Which queries**: with `--cluster-mode auto`, no query is sent to such workers, because they have no more CPUs than the server itself. Use `--cluster-mode cluster`, `use device cluster`, or a queue whose target is `cluster`. This keeps heavy queries out of the server's process.
 - **Workers on other hosts** can join too, and the server starts fewer of its own then.
+- **On AWS ECS**: with `--cluster-worker-launcher`, each worker runs in [a container of its own](wvlet-engine-cluster-deploy.md#aws-ecs), with CPUs and memory that the server's machine doesn't have. Large queries then go to the workers with `--cluster-mode auto` too.
 
 The Cluster view of the web UI, `getClusterInfo`, and `/metrics` (`wvlet_cluster_workers_wanted`, `_starting`) show how many workers the server wants and has. The logs of the last 20 workers are in the `cluster-workers` folder of the server's target folder.
 
@@ -224,9 +225,10 @@ Workers take these options:
 | Option | Description |
 |--------|-------------|
 | `--slots <n>` | Tasks the worker runs at once (default: one per two CPUs) |
-| `--advertise <host>` | Host name the server and other workers reach it by (default: its host name) |
+| `--advertise <host>` | Host name the server and other workers reach it by (default: its host name, or on AWS ECS the task's private IP address) |
 | `--port <port>` | Port of its pages (default: any free port). Set it to open one port in a firewall |
 | `--drain-seconds <n>` | How long a stopping worker may take to finish its tasks (default: 300) |
+| `--max-silence-seconds <n>` | Exit once the server hasn't answered for this long (default: keep trying) |
 | `--spool-dir <dir>` | Folder for pages that don't fit in memory (default: the system's temporary folder) |
 
 A stopping worker waits up to 5 minutes; change that with `--drain-seconds`. Give the process manager at least as long before it kills the process: `TimeoutStopSec` in systemd (90 seconds by default) or `terminationGracePeriodSeconds` in Kubernetes (30 seconds by default).

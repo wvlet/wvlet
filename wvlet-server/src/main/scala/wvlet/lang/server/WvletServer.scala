@@ -16,6 +16,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.runner.engine.Accelerators
 import wvlet.lang.engine.catalog.lstore.LogDatabases
+import wvlet.lang.engine.distributed.ClusterTls
 import wvlet.lang.engine.distributed.ClusterTlsConfig
 import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.distributed.ScalingPolicy
@@ -41,6 +42,7 @@ import wvlet.uni.io.IO
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.lang.api.v1.job.JobApi
+import wvlet.lang.server.job.EcsWorkerConfig
 import wvlet.lang.server.job.JobApiImpl
 import wvlet.lang.server.job.FlowJobs
 import wvlet.lang.server.job.JobRecorder
@@ -274,7 +276,7 @@ case class WvletServerConfig(
     @option(
       prefix = "--cluster-workers",
       description =
-        "Start and stop cluster workers on this machine as queries need them: at least and at most this many, e.g. 0-4. default: none, workers are started by hand"
+        "Start and stop cluster workers, on this machine or with --cluster-worker-launcher elsewhere, as queries need them: at least and at most this many, e.g. 0-4. default: none, workers are started by hand"
     )
     clusterWorkers: Option[String] = None,
     @option(
@@ -289,6 +291,12 @@ case class WvletServerConfig(
         "Heap of each worker of --cluster-workers (e.g. 8GB). default: half of the machine's memory, divided by the most workers"
     )
     clusterWorkerMemory: Option[String] = None,
+    @option(
+      prefix = "--cluster-worker-launcher",
+      description =
+        "Start the workers of --cluster-workers as containers on AWS ECS, with the settings in this JSON file. default: as processes on this machine"
+    )
+    clusterWorkerLauncher: Option[String] = None,
     @option(
       prefix = "--cluster-max-query-memory",
       description =
@@ -337,7 +345,7 @@ case class WvletServerConfig(
       tls: => Option[ClusterTlsConfig] = ClusterTlsConfig.fromEnv()
   ): Option[ServerClusterConfig] =
     val mode    = ServerClusterConfig.parseMode(clusterMode)
-    val workers = serverWorkersConfig
+    val workers = serverWorkersConfig(tls.isDefined)
     checkClusterExchange()
     clusterPort.map { port =>
       ServerClusterConfig(
@@ -362,22 +370,50 @@ case class WvletServerConfig(
       )
     }
 
-  private def serverWorkersConfig: Option[ServerWorkersConfig] =
+  private def serverWorkersConfig(isTls: Boolean): Option[ServerWorkersConfig] =
     def bad(msg: String) = throw StatusCode.INVALID_ARGUMENT.newException(msg)
     if clusterWorkers.isDefined && clusterPort.isEmpty then
       bad("--cluster-workers needs a cluster: start the server with --cluster-port too")
     if clusterWorkers.isEmpty && (clusterWorkerIdle.isDefined || clusterWorkerMemory.isDefined) then
       bad("--cluster-worker-idle and --cluster-worker-memory need --cluster-workers")
+    if clusterWorkers.isEmpty && clusterWorkerLauncher.isDefined then
+      bad("--cluster-worker-launcher needs --cluster-workers")
+    if clusterWorkerLauncher.isDefined && clusterWorkerMemory.isDefined then
+      bad(
+        "--cluster-worker-memory is for workers on this machine. The task definition sets the " +
+          "memory of those that --cluster-worker-launcher starts"
+      )
+    val ecs = clusterWorkerLauncher.map(EcsWorkerConfig.load)
+    ecs.foreach { c =>
+      if ServerCluster.isLoopback(clusterHost) then
+        bad(
+          s"Workers on ECS can't reach --cluster-host ${clusterHost}. Use an address of this host " +
+            "in their network, or 0.0.0.0"
+        )
+      if ClusterTls.isHttps(c.ecs.server) != isTls then
+        bad(
+          s"The coordinator of ${clusterWorkerLauncher.get} is ${c.ecs.server}, but the cluster " +
+            s"port speaks ${
+                if isTls then
+                  "https"
+                else
+                  "http"
+              }"
+        )
+    }
     clusterWorkers.map { s =>
-      val policy = WvletServerConfig.parseWorkers(s)
-      ServerWorkersConfig(
+      val policy  = WvletServerConfig.parseWorkers(s)
+      val workers = ServerWorkersConfig(
         clusterWorkerIdle.fold(policy)(d =>
           policy.withIdleMillis(WvletServerConfig.parseWorkerIdle(d).toMillis)
         ),
         s"${workEnv.targetFolder}/cluster-workers",
         clusterWorkerMemory.map(QueryManagerConfig.parseBytes)
       )
+      ecs.fold(workers)(workers.withEcs(_))
     }
+
+  end serverWorkersConfig
 
   private def checkClusterExchange(): Unit =
     def bad(msg: String) = throw StatusCode.INVALID_ARGUMENT.newException(msg)

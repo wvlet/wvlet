@@ -46,13 +46,7 @@ class EcsQuerierLauncher(
     with LogSupport:
   import EcsQuerierLauncher.*
 
-  private val api = AwsJsonApi(
-    "ecs",
-    "AmazonEC2ContainerServiceV20141113",
-    config.region,
-    config.endpoint.getOrElse(s"https://ecs.${config.region}.amazonaws.com"),
-    credentials
-  )
+  private val api = EcsApi(config, credentials, pauseMillis)
 
   // `arn` is None until an answer names the container
   private case class Launched(
@@ -82,95 +76,28 @@ class EcsQuerierLauncher(
 
   override def launch(launch: QuerierLaunch): Option[String] =
     launches.put(launch.attempt, Launched(launch.id, clock()))
-    // Whether ECS may have started a container without telling
-    var isUnsure = false
-    val answer   =
+    val arn =
       try
-        repeating {
-          try
-            api.call("RunTask", runTask(launch))
-          catch
-            case e: AwsApiException =>
-              isUnsure ||= e.canRetry
-              throw e
-        }
+        api.start(
+          launch.id,
+          startedBy(launch.id),
+          QuerierLauncher.arguments(pool, config.server, config.folder, launch),
+          Seq(QuerierLauncher.CodeVariable -> launch.code)
+        )
       catch
-        case e: AwsApiException =>
-          if !isUnsure then
+        case e: EcsStartException =>
+          if !e.isUnsure then
             launches.remove(launch.attempt)
           // An error may quote the request
           throw IllegalStateException(e.getMessage.replace(launch.code, "***"))
-    answer.objects("tasks").headOption.flatMap(_.string("taskArn")) match
-      case Some(arn) =>
-        val isWanted =
-          launches.computeIfPresent(launch.attempt, (_, l) => l.copy(arn = Some(arn))) != null
-        if !isWanted then
-          // `stop` came before the container had a name
-          stopContainer(arn, GivenUp)
-        Some(arn)
-      case None =>
-        launches.remove(launch.attempt)
-        val why = answer
-          .objects("failures")
-          .map(f => (f.string("reason") ++ f.string("detail")).mkString(": "))
-          .mkString(", ")
-        throw IllegalStateException(s"ECS started no container: ${why}")
+    val isWanted =
+      launches.computeIfPresent(launch.attempt, (_, l) => l.copy(arn = Some(arn))) != null
+    if !isWanted then
+      // `stop` came before the container had a name
+      api.stop(arn, GivenUp)
+    Some(arn)
 
   end launch
-
-  private def runTask(launch: QuerierLaunch): JSONObject = obj(
-    "cluster"        -> JSONString(config.cluster),
-    "taskDefinition" -> JSONString(config.taskDefinition),
-    "count"          -> JSONLong(1),
-    "clientToken"    -> JSONString(launch.id),
-    "startedBy"      -> JSONString(startedBy(launch.id)),
-    "launchType"     -> Option.when(config.capacityProvider.isEmpty)(JSONString(config.launchType)),
-    "capacityProviderStrategy" ->
-      config
-        .capacityProvider
-        .map(p => JSONArray(IndexedSeq(obj("capacityProvider" -> JSONString(p))))),
-    "networkConfiguration" ->
-      obj(
-        "awsvpcConfiguration" ->
-          obj(
-            "subnets"        -> arr(config.subnets),
-            "securityGroups" ->
-              Option.when(config.securityGroups.nonEmpty)(arr(config.securityGroups)),
-            // Always said, as the default isn't documented for RunTask
-            "assignPublicIp" ->
-              JSONString(
-                if config.publicIp then
-                  "ENABLED"
-                else
-                  "DISABLED"
-              )
-          )
-      ),
-    "overrides" ->
-      obj(
-        "containerOverrides" ->
-          JSONArray(
-            IndexedSeq(
-              obj(
-                "name"    -> JSONString(config.container),
-                "command" ->
-                  arr(QuerierLauncher.arguments(pool, config.server, config.folder, launch)),
-                "environment" ->
-                  JSONArray(
-                    IndexedSeq(
-                      obj(
-                        "name"  -> JSONString(QuerierLauncher.CodeVariable),
-                        "value" -> JSONString(launch.code)
-                      )
-                    )
-                  )
-              )
-            )
-          )
-      )
-  )
-
-  private def repeating[A](call: => A): A = AwsApi.repeating(pauseMillis)(call)
 
   override def resume(attempt: TaskAttempt, launchId: String, container: Option[String]): Unit =
     launches.put(attempt, Launched(launchId, clock(), container, isResumed = true))
@@ -208,10 +135,10 @@ class EcsQuerierLauncher(
 
   private def look(open: Seq[(TaskAttempt, Launched)]): Unit = open
     .flatMap((a, l) => l.arn.map(_ -> (a, l)))
-    .grouped(MaxDescribed)
+    .grouped(EcsApi.MaxDescribed)
     .foreach { page =>
       val byArn  = page.toMap
-      val answer = describe(page.map(_._1))
+      val answer = api.describe(page.map(_._1))
 
       def ended(arn: String, why: String, isStopped: Boolean): Unit = byArn
         .get(arn)
@@ -221,10 +148,8 @@ class EcsQuerierLauncher(
       answer
         .objects("tasks")
         .foreach { t =>
-          // The container ends long before its network is taken down
-          val isStopped = hasStopped(t)
-          if isStopped || querierOf(t).exists(hasStopped) then
-            t.string("taskArn").foreach(ended(_, reasonOf(t), isStopped))
+          if api.hasEnded(t) then
+            t.string("taskArn").foreach(ended(_, api.reasonOf(t), api.isStopped(t)))
         }
       for
         f   <- answer.objects("failures")
@@ -235,30 +160,6 @@ class EcsQuerierLauncher(
       do
         ended(arn, "ECS doesn't know its container any more", isStopped = true)
     }
-
-  private def describe(arns: Seq[String]): JSONObject = api.call(
-    "DescribeTasks",
-    obj("cluster" -> JSONString(config.cluster), "tasks" -> arr(arns))
-  )
-
-  private def hasStopped(o: JSONObject): Boolean = o.string("lastStatus").contains("STOPPED")
-
-  private def querierOf(task: JSONObject): Option[JSONObject] = task
-    .objects("containers")
-    .find(_.string("name").contains(config.container))
-
-  // Such as "Essential container in task exited; OutOfMemoryError: ...; exit code 137"
-  private def reasonOf(task: JSONObject): String =
-    val container = querierOf(task)
-    val parts     =
-      task.string("stoppedReason").orElse(task.string("stopCode")).toSeq ++
-        container.flatMap(_.string("reason")) ++
-        container
-          .flatMap(_.field("exitCode"))
-          .collect { case JSONLong(n) =>
-            s"exit code ${n}"
-          }
-    s"its container stopped: ${parts.mkString("; ")}"
 
   // Also after a report, when the container is about to end: one that hangs would cost money
   override def stop(attempt: TaskAttempt, hasReported: Boolean): Unit = Option(
@@ -271,88 +172,48 @@ class EcsQuerierLauncher(
         else
           GivenUp
       try
-        l.arn.fold(find(l.id))(Seq(_)).foreach(stopContainer(_, reason))
+        l.arn.fold(find(l.id))(Seq(_)).foreach(api.stop(_, reason))
       catch
         case NonFatal(e) =>
           // The querier ends by itself, as the server refuses it, and `sweep` finds one that hangs
           warn(s"Could not stop the container of launch ${l.id} on ${pool}: ${e.getMessage}")
     }
 
-  private def stopContainer(arn: String, reason: String): Unit = repeating(
-    api.call(
-      "StopTask",
-      obj(
-        "cluster" -> JSONString(config.cluster),
-        "task"    -> JSONString(arn),
-        "reason"  -> JSONString(reason)
-      )
-    )
-  )
-
   // The containers of a launch whose answer never came. ECS may show them only after a while
   private def find(launchId: String): Seq[String] = Iterator
     .tabulate(FindAttempts) { i =>
       if i > 0 then
         Thread.sleep(pauseMillis * 3)
-      repeating(startedFor(launchId))
+      api.repeating(startedFor(launchId))
     }
     .find(_.nonEmpty)
     .getOrElse(Nil)
 
-  private def startedFor(launchId: String): Seq[String] = api
-    .call(
-      "ListTasks",
-      obj("cluster" -> JSONString(config.cluster), "startedBy" -> JSONString(startedBy(launchId)))
-    )
-    .strings("taskArns")
+  private def startedFor(launchId: String): Seq[String] = api.startedFor(startedBy(launchId))
 
   override def sweep(isOver: (TaskAttempt, String) => Boolean): Unit =
     if clock() >= nextSweep then
       nextSweep = clock() + SweepMillis
       try
         for
-          page          <- runningOfFamily().grouped(MaxDescribed)
-          task          <- describe(page).objects("tasks")
+          page          <- api.ofFamily.grouped(EcsApi.MaxDescribed)
+          task          <- api.describe(page).objects("tasks")
           arn           <- task.string("taskArn")
           (attempt, id) <- launchOf(task)
-          if !hasStopped(task) && isOver(attempt, id)
+          if !api.isStopped(task) && isOver(attempt, id)
         do
           warn(s"Stopping a container of ${pool} that outlived launch ${id}")
           // The next sweep repeats what fails
-          stopContainer(arn, GivenUp)
+          api.stop(arn, GivenUp)
       catch
         case e: AwsApiException =>
           warn(s"Could not look for old containers of ${pool}: ${e.getMessage}")
-
-  private def runningOfFamily(): Seq[String] =
-    val family = config.taskDefinition.split('/').last.takeWhile(_ != ':')
-    Iterator
-      .unfold(Option(Option.empty[String])) {
-        _.map { token =>
-          val answer = api.call(
-            "ListTasks",
-            obj(
-              "cluster"   -> JSONString(config.cluster),
-              "family"    -> JSONString(family),
-              "nextToken" -> token.map(JSONString(_))
-            )
-          )
-          answer.strings("taskArns") -> answer.string("nextToken").map(Some(_))
-        }
-      }
-      .flatten
-      .toSeq
 
   // As `launch` asked for it
   private def launchOf(task: JSONObject): Option[(TaskAttempt, String)] =
     for
       id <- task.string("startedBy").filter(_.startsWith(StartedBy)).map(_.drop(StartedBy.length))
-      command <- task
-        .field("overrides")
-        .collect { case o: JSONObject =>
-          o.objects("containerOverrides").flatMap(_.strings("command"))
-        }
-      attempt <- command.dropWhile(_ != "--attempt").lift(1)
+      attempt <- api.commandOf(task).dropWhile(_ != "--attempt").lift(1)
       case Array(job, a) <- Some(attempt.split('/'))
     yield (TaskAttempt(job, a), id)
 
@@ -364,9 +225,6 @@ object EcsQuerierLauncher:
   private val GivenUp = "The wvlet server gave its launch up"
 
   private val FindAttempts = 3
-
-  // The limit of DescribeTasks
-  private val MaxDescribed = 100
 
   // ECS allows 20 such calls a second in an account
   private val LookMillis = 5000L

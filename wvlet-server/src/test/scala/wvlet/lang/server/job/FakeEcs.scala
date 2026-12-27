@@ -25,7 +25,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.Executors
 import scala.collection.mutable
 
-/** The part of the ECS API that [[EcsQuerierLauncher]] calls, as its documentation describes it */
+/** The part of the ECS API that [[EcsApi]] calls, as its documentation describes it */
 class FakeEcs extends AutoCloseable:
   import FakeEcs.*
 
@@ -145,19 +145,21 @@ class FakeEcs extends AutoCloseable:
           )
         )
       case "ListTasks" =>
-        body.string("startedBy") match
-          case Some(by) =>
-            // No other filter may be given with it
-            require(body.v.map(_._1).toSet == Set("cluster", "startedBy"))
-            (200, obj("taskArns" -> arr(running.filter(_.startedBy == by).map(_.arn))))
-          case None =>
-            require(
-              body.string("family").contains("queriers") || body.string("family").contains("q")
-            )
-            val from = body.string("nextToken").fold(0)(_.toInt)
-            val page = running.slice(from, from + 100)
-            val next = Option.when(running.size > from + 100)(JSONString(s"${from + 100}"))
-            (200, obj("taskArns" -> arr(page.map(_.arn)), "nextToken" -> next))
+        val found =
+          body.string("startedBy") match
+            case Some(by) =>
+              // No other filter may be given with it
+              require((body.v.map(_._1).toSet - "nextToken") == Set("cluster", "startedBy"))
+              running.filter(_.startedBy == by)
+            case None =>
+              require(
+                body.string("family").contains("queriers") || body.string("family").contains("q")
+              )
+              running
+        val from = body.string("nextToken").fold(0)(_.toInt)
+        val page = found.slice(from, from + 100)
+        val next = Option.when(found.size > from + 100)(JSONString(s"${from + 100}"))
+        (200, obj("taskArns" -> arr(page.map(_.arn)), "nextToken" -> next))
       case "StopTask" =>
         val arn = body.string("task").get
         onStop(arn)
