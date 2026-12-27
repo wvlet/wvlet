@@ -94,7 +94,9 @@ class WvletGeneratorTest extends UniTest:
         "def - : int = native",
         "def `->`(a:int): int = native",
         "def f(`my arg`:int): int = `my arg` + 1",
-        "def f in duckdb, trino =\n  where x"
+        "def f in duckdb, trino =\n  where x",
+        "def f(x: $t): int",
+        "def f =\n  where a = 8 join u"
       )
     do
       print(f).trim shouldBe f
@@ -121,6 +123,21 @@ class WvletGeneratorTest extends UniTest:
   test("should keep a star apart from a cast") {
     for q <- Seq("from t select (*)::string", "from t select (t.*)::string") do
       print(print(q)).replaceAll("\\s+", " ").trim shouldBe q
+  }
+
+  test("should print the columns of a val, and names in the quotes they need") {
+    for q <- Seq(
+        "val t(id, `my col`: array[int]) = [[1, [2]]]",
+        "val `a b`: int = 1",
+        "type `a b` = { `c d`: int }",
+        "from f(`a b` => 1)",
+        "model `a b` = { from t }",
+        "from t sample reservoir (59999990%)"
+      )
+    do
+      val printed = print(q)
+      print(printed) shouldBe printed
+      printed.replaceAll("[\\s]+", "").replace(".0%", "%") shouldBe q.replaceAll("\\s+", "")
   }
 
   test("should keep a sign apart from a comment") {
