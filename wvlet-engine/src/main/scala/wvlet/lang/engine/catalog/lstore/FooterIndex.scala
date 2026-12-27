@@ -234,8 +234,11 @@ object FooterIndex extends LogSupport:
   // Blocks this close are read in one request
   private val MaxGap  = 256 * 1024
   private val MaxRead = 64 * 1024 * 1024
-  private val Kind    = "footers-"
-  private val Magic   = "WVFI".getBytes("US-ASCII")
+  // More than writers make, as an index has a few bytes for any number of row groups that are alike
+  private val MaxRowGroups  = 1 << 24
+  private val MaxPathLength = 4096
+  private val Kind          = "footers-"
+  private val Magic         = "WVFI".getBytes("US-ASCII")
 
   private case class Block(offset: Long, bytes: Int, crc: Int):
     def end: Long = offset + bytes
@@ -449,16 +452,21 @@ object FooterIndex extends LogSupport:
         throw corrupted(name, s"it has format ${format}")
       var offset         = start.toLong
       def block(): Block =
-        val b = Block(offset, in.varint().toInt, in.fixed())
+        val size = in.varint()
+        if size < 0 || size > Int.MaxValue - 16 then
+          throw corrupted(name, s"it has a part of ${size} bytes")
+        val b = Block(offset, size.toInt, in.fixed())
         offset = b.end
         b
       val groups =
-        IndexedSeq.fill(in.varint().toInt) {
+        IndexedSeq.fill(in.count()) {
           val base      = in.bytes()
-          val rowGroups = in.varint().toInt
-          val leaves    = in.varint().toInt
-          val files     = block()
-          Group(base, rowGroups, files, IndexedSeq.fill(leaves)(block()))
+          val rowGroups = in.varint()
+          val leaves    = in.count()
+          if rowGroups < 0 || rowGroups > MaxRowGroups then
+            throw corrupted(name, s"it has ${rowGroups} row groups")
+          val files = block()
+          Group(base, rowGroups.toInt, files, IndexedSeq.fill(leaves)(block()))
         }
       val index = FooterIndex(name, groups, rest)
       index.fetchedBytes = head.length
@@ -470,7 +478,7 @@ object FooterIndex extends LogSupport:
   }
 
   // Numbers of 64 bits, most of them small or near the one before
-  private class Output:
+  private[lstore] class Output:
     private val out                 = ByteArrayOutputStream()
     def size: Int                   = out.size
     def toByteArray: Array[Byte]    = out.toByteArray
@@ -514,7 +522,7 @@ object FooterIndex extends LogSupport:
   end Output
 
   /** Reads what [[Output]] wrote. Reading past the end throws IndexOutOfBoundsException */
-  private class Input(in: Array[Byte], var at: Int = 0):
+  private[lstore] class Input(in: Array[Byte], var at: Int = 0):
     private def byte(): Int =
       val b = in(at) & 0xff
       at += 1
@@ -527,7 +535,14 @@ object FooterIndex extends LogSupport:
       at += n
       b
 
-    def bytes(): Array[Byte] = raw(varint().toInt)
+    /** The number of elements or bytes that follow, of at least one byte each */
+    def count(): Int =
+      val n = varint()
+      if n < 0 || n > in.length - at then
+        throw IndexOutOfBoundsException(s"${n} elements at ${at} of ${in.length}")
+      n.toInt
+
+    def bytes(): Array[Byte] = raw(count())
     def string(): String     = String(bytes(), "UTF-8")
     def fixed(): Int         = (0 until 4).map(i => byte() << (8 * i)).reduce(_ | _)
     def varint(): Long       =
@@ -547,7 +562,10 @@ object FooterIndex extends LogSupport:
       (n >>> 1) ^ -(n & 1)
 
     def numbers(count: Int): Numbers =
-      byte() match
+      val kind = byte()
+      if kind != 0 && count > in.length - at then
+        throw IndexOutOfBoundsException(s"${count} numbers at ${at} of ${in.length}")
+      kind match
         case 0 =>
           Numbers(count, Array(zigzag()))
         case 1 =>
@@ -567,7 +585,14 @@ object FooterIndex extends LogSupport:
   end Input
 
   // `count` numbers, one value standing for all when they are equal
-  private class Numbers(val count: Int, values: Array[Long]):
+  private[lstore] class Numbers(val count: Int, values: Array[Long]):
+    def isConstant: Boolean = values.length == 1
+    def sum: Long           =
+      if isConstant then
+        values(0) * count
+      else
+        values.sum
+
     def apply(i: Int): Long =
       if values.length == 1 then
         values(0)
@@ -580,7 +605,7 @@ object FooterIndex extends LogSupport:
     def of(a: A): Long    = positions.getOrElseUpdate(a, positions.size)
     def values: Seq[A]    = positions.keys.toSeq
 
-  private class FileTable(
+  private[lstore] class FileTable(
       val paths: IndexedSeq[String],
       val sizes: IndexedSeq[Long],
       // The first row group of each file, and the end
@@ -593,7 +618,7 @@ object FooterIndex extends LogSupport:
       val sortings: Numbers
   )
 
-  private object FileTable:
+  private[lstore] object FileTable:
     def encode(files: IndexedSeq[IndexedFooter]): Output =
       val out  = Output()
       var last = ""
@@ -640,11 +665,14 @@ object FooterIndex extends LogSupport:
     end encode
 
     def decode(in: Input, rowGroups: Int): FileTable =
-      val n     = in.varint().toInt
+      val n     = in.count()
       var last  = ""
       val paths =
         ArraySeq.fill(n) {
           last = last.substring(0, in.varint().toInt) + in.string()
+          // A path that repeats most of the one before takes few bytes here
+          if last.length > MaxPathLength then
+            throw IndexOutOfBoundsException(s"a path of ${last.length} characters")
           last
         }
       val sizes    = in.numbers(n)
@@ -653,8 +681,8 @@ object FooterIndex extends LogSupport:
       val bytes    = in.numbers(rowGroups)
       val ordinals = in.numbers(rowGroups)
       val sorting  =
-        ArraySeq.fill(in.varint().toInt)(
-          ArraySeq.fill(in.varint().toInt) {
+        ArraySeq.fill(in.count())(
+          ArraySeq.fill(in.count()) {
             val column = in.varint().toInt
             val flags  = in.varint()
             SortingColumn(column, (flags & 1) != 0, (flags & 2) != 0)
@@ -679,7 +707,7 @@ object FooterIndex extends LogSupport:
   end FileTable
 
   // What the chunks of a column nearly always have in common
-  private case class Shape(
+  private[lstore] case class Shape(
       path: Seq[String],
       physicalType: PhysicalType,
       codec: CompressionCodec,
@@ -716,7 +744,7 @@ object FooterIndex extends LogSupport:
       case Some(true) =>
         2
 
-  private class ChunkTable(
+  private[lstore] class ChunkTable(
       shapes: IndexedSeq[Shape],
       shapeOf: Numbers,
       flags: Numbers,
@@ -774,10 +802,22 @@ object FooterIndex extends LogSupport:
   end ChunkTable
 
   // Byte strings one after another; that of element `i` starts at `starts(i)`
-  private class Binaries(starts: Array[Int], bytes: Array[Byte]):
-    def apply(i: Int): Array[Byte] = java.util.Arrays.copyOfRange(bytes, starts(i), starts(i + 1))
+  private[lstore] class Binaries(lengths: Numbers, bytes: Array[Byte]):
+    private val starts: Array[Int] =
+      if lengths.isConstant then
+        null
+      else
+        (0 until lengths.count).iterator.map(lengths(_).toInt).scanLeft(0)(_ + _).toArray
 
-  private object ChunkTable:
+    def apply(i: Int): Array[Byte] =
+      val from =
+        if starts == null then
+          lengths(i).toInt * i
+        else
+          starts(i)
+      java.util.Arrays.copyOfRange(bytes, from, from + lengths(i).toInt)
+
+  private[lstore] object ChunkTable:
     def encode(chunks: IndexedSeq[ColumnChunkMeta]): Output =
       val out                                       = Output()
       def numbers(f: ColumnChunkMeta => Long): Unit = out.numbers(chunks.map(f).toArray)
@@ -837,12 +877,12 @@ object FooterIndex extends LogSupport:
 
     def decode(in: Input, count: Int): ChunkTable =
       val shapes =
-        ArraySeq.fill(in.varint().toInt)(
+        ArraySeq.fill(in.count())(
           Shape(
-            Vector.fill(in.varint().toInt)(in.string()),
+            Vector.fill(in.count())(in.string()),
             PhysicalType.of(in.varint().toInt),
             CompressionCodec.of(in.varint().toInt),
-            Vector.fill(in.varint().toInt)(Encoding.of(in.varint().toInt))
+            Vector.fill(in.count())(Encoding.of(in.varint().toInt))
           )
         )
       val shapeOf              = in.numbers(count)
@@ -854,8 +894,10 @@ object FooterIndex extends LogSupport:
       val options              = optional.map(_ => in.numbers(count))
       def binaries(): Binaries =
         val lengths = in.numbers(count)
-        val starts  = (0 until count).iterator.map(lengths(_).toInt).scanLeft(0)(_ + _).toArray
-        Binaries(starts, in.raw(starts.last))
+        val total   = lengths.sum
+        if total < 0 || total > Int.MaxValue then
+          throw IndexOutOfBoundsException(s"${total} bytes of statistics")
+        Binaries(lengths, in.raw(total.toInt))
       ChunkTable(
         shapes,
         shapeOf,

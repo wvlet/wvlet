@@ -386,6 +386,8 @@ class NearestIndexOp private (
     catch
       case e: WvletLangException if SegmentLookup.isDamaged(e) =>
         throw DamagedChunk(c, e)
+      case e: IndexOutOfBoundsException =>
+        throw DamagedChunk(c, SegmentLookup.damaged(e))
 
   // Runs `read` for all of `items`, and fails with the files whose index is damaged. An item reads
   // the chunk `chunkOf(item)`, unless `read` tells another one

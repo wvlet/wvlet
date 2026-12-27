@@ -31,6 +31,7 @@ import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.SpillCompat
 import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.engine.exec.WireInput
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
@@ -2978,7 +2979,7 @@ object ClusterCoordinator:
 
   def readAssignment(in: java.io.DataInputStream): Option[BucketAssignment] =
     Option.when(in.readBoolean()) {
-      val assign = IndexedSeq.fill(in.readInt())(ClusterWire.readInts(in))
+      val assign = IndexedSeq.fill(WireInput.count(in))(ClusterWire.readInts(in))
       val split  = in.readInt()
       BucketAssignment(assign, Option.when(split >= 0)(split))
     }

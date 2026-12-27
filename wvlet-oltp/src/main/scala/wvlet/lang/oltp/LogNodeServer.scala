@@ -49,14 +49,16 @@ object LogNodeWire:
         b.array()
 
   def decodeSeal(a: Array[Byte]): Option[SealReply] =
-    val b = ByteBuffer.wrap(a)
-    if b.get() == 0 then
-      None
-    else
-      val node  = b.getInt()
-      val epoch = b.getLong()
-      val start = b.getLong()
-      Some(SealReply(node, epoch, start, TxnRecordCodec.decodeAll(a.drop(b.position()))))
+    TxnRecordCodec.reading("The answer of a log node") {
+      val b = ByteBuffer.wrap(a)
+      if b.get() == 0 then
+        None
+      else
+        val node  = b.getInt()
+        val epoch = b.getLong()
+        val start = b.getLong()
+        Some(SealReply(node, epoch, start, TxnRecordCodec.decodeAll(a.drop(b.position()))))
+    }
 
   def encodeDelivery(d: Delivery): Array[Byte] =
     val b = ByteBuffer.allocate(17)
@@ -70,19 +72,21 @@ object LogNodeWire:
     b.array()
 
   def decodeDelivery(a: Array[Byte]): Delivery =
-    val b   = ByteBuffer.wrap(a)
-    val tag = b.get()
-    val x   = b.getLong()
-    val y   = b.getLong()
-    tag match
-      case 0 =>
-        Delivery.Taken(x)
-      case 1 =>
-        Delivery.Stale(x, y)
-      case 2 =>
-        Delivery.Fenced(x)
-      case other =>
-        throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"Unknown delivery answer ${other}")
+    TxnRecordCodec.reading("The answer of a log node") {
+      val b   = ByteBuffer.wrap(a)
+      val tag = b.get()
+      val x   = b.getLong()
+      val y   = b.getLong()
+      tag match
+        case 0 =>
+          Delivery.Taken(x)
+        case 1 =>
+          Delivery.Stale(x, y)
+        case 2 =>
+          Delivery.Fenced(x)
+        case other =>
+          throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"Unknown delivery answer ${other}")
+    }
 
 end LogNodeWire
 

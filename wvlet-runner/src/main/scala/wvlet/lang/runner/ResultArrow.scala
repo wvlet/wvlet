@@ -14,6 +14,7 @@
 package wvlet.lang.runner
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.StatementProtocol
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.arrow.Arrow
@@ -32,6 +33,7 @@ import java.io.ByteArrayOutputStream
 import java.math.BigDecimal as JBigDecimal
 import java.math.BigInteger
 import java.nio.charset.StandardCharsets
+import scala.util.control.NonFatal
 
 /** A result column: its name and its Wvlet type name, e.g. `decimal(15,2)` */
 case class ResultColumn(name: String, typeName: String)
@@ -421,6 +423,17 @@ object ResultArrow:
     * `Long`, decimals, dates, and timestamps as text, JSON columns as `Seq`s and `Map`s
     */
   def decode(bytes: Array[Byte]): DecodedRows =
+    try
+      decodeStream(bytes)
+    catch
+      case e: WvletLangException =>
+        throw e
+      case NonFatal(e) =>
+        throw StatusCode
+          .CORRUPTED_RESULT_BATCH
+          .newException(s"The result batch can't be read: ${e.getMessage}", e)
+
+  private def decodeStream(bytes: Array[Byte]): DecodedRows =
     val reader = Arrow.openStream(ByteArrayInputStream(bytes))
     try
       val fields  = reader.schema.fields
@@ -434,6 +447,10 @@ object ResultArrow:
       reader
         .readBatches()
         .foreach { b =>
+          if fields.isEmpty && b.numRows > 0 then
+            throw StatusCode
+              .CORRUPTED_RESULT_BATCH
+              .newException(s"The result batch has ${b.numRows} rows without columns")
           val readers = fields.indices.map(c => valueReader(fields(c), b.columns(c)))
           var i       = 0
           while i < b.numRows do
@@ -446,6 +463,8 @@ object ResultArrow:
       DecodedRows(columns, rows.result())
     finally
       reader.close()
+
+  end decodeStream
 
   private def valueReader(field: ArrowField, col: ColumnVector): Int => Any =
     val json = field.metadata.get(JsonMetadataKey).contains("true")

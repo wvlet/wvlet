@@ -254,6 +254,11 @@ object SegmentLookup:
   /** Whether reading a segment failed with `e` because its file is damaged or gone */
   def isDamaged(e: WvletLangException): Boolean = e.statusCode == StatusCode.CORRUPTED_LOG_RECORD
 
+  /** The failure of a reader that numbers in a segment sent outside of its bytes */
+  def damaged(e: IndexOutOfBoundsException): WvletLangException = StatusCode
+    .CORRUPTED_LOG_RECORD
+    .newException(s"An index file has numbers out of range: ${e.getMessage}", e)
+
 end SegmentLookup
 
 /**

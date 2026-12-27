@@ -77,10 +77,14 @@ Every `FlowRunStore` test extends `FlowRunStoreSuite` and every `ItemStore` test
 
 ## Fuzz tests
 
-`ParserFuzzTest` changes the texts under `spec/` at random with uni-test's `fuzzString`. Any text must end in a plan or a syntax error, within 2 seconds, and a `.wv` text that parses must print as one that parses again. Generated SQL isn't read back.
+Fuzz tests change texts and bytes at random with uni-test. Each is named `*FuzzTest`, which `fuzz.yml` runs, except the one of statement requests in `StatementHandlerTest`.
+
+- **Parsers** (`ParserFuzzTest`): any text must end in a plan or a syntax error, within 2 seconds, and a `.wv` text that parses must print as one that parses again. The seeds are the texts under `spec/`. Generated SQL isn't read back.
+- **Files and messages** (`ReaderFuzzTest` and its subclasses): any bytes must end in a value or a `WvletLangException`, within 2 seconds, without allocating more than 8 MiB and 512 bytes for each byte read. The seeds are the golden databases under `spec/lstore` and values that the writers encode. Tests make checksums right after a change, since a checksum otherwise hides the reader behind it.
+- A new codec or file format gets a target there. Its reader checks each length against the bytes that are left before it allocates: `WireInput` in the engine, `TxnRecordCodec.readCount` in the OLTP engine.
 
 - PRs run 1,000 inputs per target with a fixed seed, which takes a second. `fuzz.yml` runs each target for 5 minutes with a fresh seed every night on main, and opens the issue "Fuzz tests failed on main" when one fails. `gh workflow run fuzz.yml --ref <branch> -f seconds=600` checks a branch.
-- `UNI_FUZZ_SECONDS=60 UNI_FUZZ_SEED=$RANDOM ./sbt "langJVM/testOnly *ParserFuzzTest"` runs longer locally. A failure prints a reduced input and saves it under `target/fuzz/`.
+- `UNI_FUZZ_SECONDS=60 UNI_FUZZ_SEED=$RANDOM ./sbt "langJVM/testOnly *ParserFuzzTest"` runs longer locally. A failure prints a reduced input and saves it under `target/fuzz/` (`wvlet-oltp/.jvm/target/fuzz/` for the OLTP engine).
 - After a fix, save the input under `src/test/resources/fuzz/<target>/` with a name that says what it shows. Every run replays these files first.
 - Random edits don't nest deeply. A construct that can hold itself gets a line in the tests of deep nesting, which run on a 1 MiB stack, as Linux gives threads.
 
