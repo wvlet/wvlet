@@ -372,7 +372,10 @@ class ProjectFlowRunsTest extends UniTest:
 
     def run(env: Env, flow: String): FlowRunDetail =
       val started = env.api.startRun(FlowStartRequest(flow, Some("sales")), admin)
-      awaitTerminal(env, started.runId)
+      val detail  = awaitTerminal(env, started.runId)
+      // The job ends after the hooks of its run
+      awaitCondition(env.job(started.runId).state.isFinished)
+      detail
     try
       withPolicyEnv(acmePolicy) { env =>
         def flow(name: String, path: String): String =
@@ -408,7 +411,7 @@ class ProjectFlowRunsTest extends UniTest:
         stageErrors(run(env, "strays")) shouldContain "allowWebhooks"
         stageErrors(run(env, "moves")) shouldContain "status 307"
         run(env, "hooked").run.state shouldBe FlowRunRecord.STATE_SUCCESS
-        awaitCondition(received.asScala.exists(_._1 == "/open/done"))
+        received.asScala.exists(_._1 == "/open/done") shouldBe true
         received.asScala.exists(_._1.startsWith("/private")) shouldBe false
       }
     finally

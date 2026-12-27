@@ -13,6 +13,9 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
+
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -23,8 +26,16 @@ import java.time.Duration
 class WebhookActivationSink(httpClient: => HttpClient = WebhookActivationSink.defaultHttpClient)
     extends WebhookSink:
   override protected def post(url: String, contentType: String, body: String): Int =
-    val request = HttpRequest
-      .newBuilder(URI.create(url))
+    val builder =
+      try
+        HttpRequest.newBuilder(URI.create(url))
+      catch
+        case _: IllegalArgumentException =>
+          // Its message quotes the whole URL, which may hold a secret
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"activate('webhook'): invalid URL ${UrlRedaction.redactUrl(url)}")
+    val request = builder
       .timeout(Duration.ofSeconds(30))
       .header("Content-Type", contentType)
       .POST(HttpRequest.BodyPublishers.ofString(body))

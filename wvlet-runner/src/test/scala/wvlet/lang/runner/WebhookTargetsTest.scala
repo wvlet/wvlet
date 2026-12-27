@@ -72,8 +72,9 @@ class WebhookTargetsTest extends UniTest:
       "https://evil.example\\@hooks.example.com/wvlet/",
       "https://hooks.example.com/wvlet/../admin",
       "https://hooks.example.com/wvlet/%2e%2e/admin",
+      "https://hooks.example.com/wvlet/x?f={a}",
       "hooks.example.com/wvlet/"
-    ).foreach(u => fails(StatusCode.INVALID_ARGUMENT)(targets.check(u)))
+    ).foreach(u => fails(StatusCode.PERMISSION_DENIED)(targets.check(u)))
     fails(StatusCode.PERMISSION_DENIED)(
       WebhookTargets.listed(Nil).check("https://hooks.example.com/wvlet/")
     )
@@ -85,6 +86,14 @@ class WebhookTargetsTest extends UniTest:
       .contains("secret1") shouldBe false
   }
 
+  test("keep the secrets of URLs out of errors and logs") {
+    fails(StatusCode.PERMISSION_DENIED)(
+      targets.check("https://hooks.example.com/wvlet/x?key=secret1&f={a}")
+    ).getMessage.contains("secret1") shouldBe false
+    WebhookTargets.listed(Seq("https://chat.example.com/hooks/a1b2")).toString shouldBe
+      "https://chat.example.com"
+  }
+
   test("take only targets that can't lead elsewhere") {
     Seq(
       "http://hooks.example.com/wvlet/",
@@ -92,6 +101,9 @@ class WebhookTargetsTest extends UniTest:
       "https://hooks.example.com/*",
       "https://hooks.example.com/wvlet/?key=1",
       "https://user:pw@hooks.example.com/",
+      "https://hooks.example.com",
+      "https://hooks.example.com?key=1",
+      "https://hooks_1.example.com/wvlet/",
       "hooks.example.com"
     ).foreach(u => fails(StatusCode.INVALID_ARGUMENT)(WebhookTargets.listed(Seq(u))))
   }

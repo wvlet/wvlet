@@ -590,7 +590,7 @@ A flow on the server can send rows out with [`activate('webhook', ...)`](../synt
 }
 ```
 
-- A URL that ends with `/` allows everything under it. Any other allows only itself, with its query string.
+- A URL that ends with `/` allows everything under it, so `https://hooks.example.com/` allows a whole host. Any other allows only itself, with its query string.
 - Use `https` for a host name. Over plain `http`, a changed DNS entry could lead the rows to another machine.
 - Redirects aren't followed: list the URL that takes the rows.
 - A stage that posts anywhere else fails with `PERMISSION_DENIED`, and a hook is skipped with a warning in the server's log. Restart the server after changing the list.
