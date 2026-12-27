@@ -72,6 +72,58 @@ class WvletGeneratorTest extends UniTest:
       print(printed) shouldBe printed
   }
 
+  test("should print function definitions") {
+    for f <- Seq(
+        "def f",
+        "def f: int",
+        "def f(a:int, b:string = 'x') in duckdb: array[string] = a + 1",
+        "def in(v:any*): boolean = sql\"${this} in (${v})\"",
+        "def +(x:int): int = native",
+        "def split_words(s:string): (word: string, n: long) = native 'words.py'"
+      )
+    do
+      val printed = print(f)
+      printed.trim.replace('"', '\'') shouldBe f.replace('"', '\'')
+      val inTrait = print(s"trait m = {\n  ${f.replaceAll(": \\(.*\\)| 'words.py'", "")}\n}")
+      inTrait shouldNotContain "Unsupported"
+      print(inTrait) shouldBe inTrait
+  }
+
+  test("should print the names and contexts of definitions so that they read back") {
+    for f <- Seq(
+        "def - : int = native",
+        "def `->`(a:int): int = native",
+        "def f(`my arg`:int): int = `my arg` + 1",
+        "def f in duckdb, trino =\n  where x"
+      )
+    do
+      print(f).trim shouldBe f
+  }
+
+  test("should print each comment of a function definition once") {
+    val printed = print(
+      "trait m = {\n  -- doc\n  def to_int: int =\n    -- in the engine\n    native\n}\n-- top\ndef g: int = 1"
+    )
+    for text <- Seq("-- doc", "-- in the engine", "-- top") do
+      printed.split(text, -1).length shouldBe 2
+    print(printed) shouldBe printed
+  }
+
+  test("should print only the steps of debug, on its input") {
+    val printed = print("from t select a debug { join u on b limit 3 }").replaceAll("\\s+", " ")
+    printed shouldContain "debug { join u on b limit 3 }"
+    print(printed).replaceAll("\\s+", " ") shouldBe printed
+    print(print("from s as d debug {}")) shouldContain "debug"
+    val concat = print("from t debug { concat { from u } }").replaceAll("\\s+", " ")
+    concat shouldContain "debug { concat { from u } }"
+  }
+
+  test("should keep a sign apart from a comment") {
+    val printed = print("select\n- -- one\n1, 2")
+    printed shouldContain "- -- one"
+    print(printed) shouldContain "-1, 2"
+  }
+
   test("should quote names that start an operator, but not after a dot") {
     val wv      = "from t as `agg`\nselect `add`, `agg`.test, x as `model`"
     val printed = print(wv)

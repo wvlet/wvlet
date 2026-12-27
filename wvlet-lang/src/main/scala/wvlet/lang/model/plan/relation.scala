@@ -2178,8 +2178,9 @@ case class Debug(child: Relation, debugExpr: Relation, span: Span) extends Filte
     * @return
     */
   def partialDebugExpr: Relation = debugExpr
-    .transformUp { case l: LeafPlan =>
-      EmptyRelation(l.span)
+    .transformOnce {
+      case r: Relation if r == child =>
+        EmptyRelation(r.span)
     }
     .asInstanceOf[Relation]
 
