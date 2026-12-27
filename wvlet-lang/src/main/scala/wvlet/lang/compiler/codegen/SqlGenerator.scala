@@ -48,19 +48,16 @@ object SqlGenerator:
     DBType.Oracle
   )
 
-  /** A SQL string literal of `s`, doubling its single quotes */
-  def sqlStringLiteral(s: String): String = s"'${s.replace("'", "''")}'"
-
   /** `COMMENT ON TABLE t IS '...'` */
-  def commentOnTableSQL(tableName: String, comment: String): String =
-    s"comment on table ${tableName} is ${sqlStringLiteral(comment)}"
+  def commentOnTableSQL(dbType: DBType, tableName: String, comment: String): String =
+    s"comment on table ${tableName} is ${dbType.stringLiteral(comment)}"
 
   /**
     * The inline `COMMENT '...'` clause of CREATE TABLE in the given database, or None if it uses
     * COMMENT ON instead
     */
   def inlineTableCommentSQL(dbType: DBType, comment: String): Option[String] =
-    val literal = sqlStringLiteral(comment)
+    val literal = dbType.stringLiteral(comment)
     if commentOnDBTypes.contains(dbType) then
       None
     else
@@ -1202,7 +1199,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     comment match
       case Some(c) if SqlGenerator.commentOnDBTypes.contains(dbType) =>
         create + text(";") + linebreak +
-          group(wl("comment on table", expr(table), "is", SqlGenerator.sqlStringLiteral(c)))
+          group(wl("comment on table", expr(table), "is", dbType.stringLiteral(c)))
       case _ =>
         create
 
@@ -1455,6 +1452,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                 text(opt.key.leafName.toUpperCase)
               case s: StringLiteral if opt.key.leafName.equalsIgnoreCase("engine") =>
                 // The engine name maps to ATTACH's TYPE option, which takes an identifier
+                if !NameExpr.isPlainName(s.unquotedValue) then
+                  syntaxError(s"The engine of attach must be a plain name: '${s.unquotedValue}'")
                 wl("TYPE", text(s.unquotedValue))
               case v =>
                 wl(text(opt.key.leafName.toUpperCase), expr(v))
@@ -2098,8 +2097,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               fields.map { f =>
                 paren(
                   cl(
-                    text("'") + f.name.name + text("'"),
-                    text("'") + f.dataType.typeName.toString + text("'")
+                    text(dbType.stringLiteral(f.name.name)),
+                    text(dbType.stringLiteral(f.dataType.typeName.toString))
                   )
                 )
               }
@@ -2289,7 +2288,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           .toSeq
           .map { m =>
             val e = ListMap.newBuilder[String, Any]
-            e += "name" -> s"'${m.name.name}'"
+            e += "name" -> dbType.stringLiteral(m.name.name)
 
             // model argument types
             val t                   = m.symbol.tree
@@ -2310,15 +2309,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                     )
                     .mkString("\n")
                     .trim
-                StringLiteral.fromString(desc, NoSpan).sqlExpr
+                stringLiteral(StringLiteral.fromString(desc, NoSpan))
 
             m.symbol.tree match
               case md: ModelDef if md.params.nonEmpty =>
                 val args: String = md
                   .params
                   .map(arg => s"${arg.name}:${arg.dataType.typeDescription}")
-                  .mkString("'", ", ", "'")
-                e += "args" -> args
+                  .mkString(", ")
+                e += "args" -> dbType.stringLiteral(args)
               case _ =>
                 e += "args" -> "cast(null as varchar)"
 
@@ -2328,7 +2327,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             if !m.owner.isNoSymbol && m.owner != ctx.global.defs.RootPackage &&
               !m.owner.name.isEmpty
             then
-              e += "package_name" -> s"'${m.owner.name}'"
+              e += "package_name" -> dbType.stringLiteral(m.owner.name.toString)
             else
               e += "package_name" -> "cast(null as varchar)"
 
@@ -3369,6 +3368,28 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   private def indented(d: Doc): Doc = nest(maybeNewline + d)
 
+  /** Text of several lines is one literal per line, glued with chr(10), as SQL has no such text */
+  private def stringLiteral(s: StringLiteral): String =
+    s match
+      case t: TripleQuoteString =>
+        t.unquotedValue.split("\n", -1).map(dbType.stringLiteral).mkString(" || chr(10) || ")
+      case _ =>
+        dbType.stringLiteral(s.unquotedValue)
+
+  private def genericLiteral(g: GenericLiteral): String =
+    g.value match
+      case s: StringLiteral if g.literalType == DataType.DurationType =>
+        s"${g.literalType.sqlExpr} ${stringLiteral(s)}"
+      case s: StringLiteral =>
+        s"${g.literalType.typeName} ${stringLiteral(s)}"
+      case _ =>
+        g.sqlExpr
+
+  private def intervalLiteral(i: IntervalLiteral): String =
+    val sign = Option.when(i.sign != Sign.NoSign)(s"${i.sign.symbol} ").getOrElse("")
+    val end  = i.end.map(e => s" to ${e}").getOrElse("")
+    s"interval ${sign}${dbType.stringLiteral(i.value)} ${i.startField}${end}"
+
   // The SQL engine opens the path itself. A quoted name can be one too: DuckDB reads
   // `from "https://host/x.parquet"` as a file
   private def checkRemoteAccess(t: TableInput): Unit =
@@ -4333,27 +4354,34 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case j: JsonLiteral =>
         dbType match
           case DBType.Trino =>
-            text(s"json '${j.value}'")
+            text(s"json ${dbType.stringLiteral(j.value)}")
           case DBType.DuckDB =>
-            text(s"'${j.value}'::JSON")
+            text(s"${dbType.stringLiteral(j.value)}::JSON")
           case _ =>
             // Default to Trino syntax for other databases
-            text(s"json '${j.value}'")
+            text(s"json ${dbType.stringLiteral(j.value)}")
       case i: IntervalLiteral =>
         dbType match
           case DBType.DuckDB =>
             // DuckDB reads neither `interval - '1' day` nor `year to month`
-            text(DurationText.of(i).map(d => s"interval '${d}'").getOrElse(i.sqlExpr))
+            text(DurationText.of(i).map(d => s"interval '${d}'").getOrElse(intervalLiteral(i)))
           case _ =>
             // Trino and others use INTERVAL '1' DAY (with quotes)
-            text(i.sqlExpr)
+            text(intervalLiteral(i))
       case l @ (_: DecimalLiteral | _: DoubleLiteral) if l.sqlExpr.startsWith(".") =>
         // Hive has no `.06`
         text(s"0${l.sqlExpr}")
       case g: GenericLiteral if g.literalType == DataType.DurationType =>
         text(
-          DurationText.parse(g.value.unquotedValue).flatMap(_.toSql(dbType)).getOrElse(g.sqlExpr)
+          DurationText
+            .parse(g.value.unquotedValue)
+            .flatMap(_.toSql(dbType))
+            .getOrElse(genericLiteral(g))
         )
+      case g: GenericLiteral =>
+        text(genericLiteral(g))
+      case s: StringLiteral =>
+        text(stringLiteral(s))
       case b: BinaryLiteral if dbType == DBType.Hive =>
         text(s"unhex('${b.hex}')")
       case l: Literal =>
@@ -4563,8 +4591,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           e match
             case d: DoubleQuotedIdentifier =>
               // Wvlet may produce DoubleQuotedIdentifier, which is not supported in SQL
-              val s = d.unquotedValue.replaceAll("'", "''")
-              SingleQuoteString(s, NoSpan)
+              SingleQuoteString(d.unquotedValue, NoSpan)
             case _ =>
               e
 
@@ -4700,7 +4727,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             // Add NOT NULL constraint
             Option.when(c.notNull)(text("not null")),
             // Add COMMENT attribute
-            c.comment.map(comment => wl(text("comment"), text(s"'${comment.replace("'", "''")}'"))),
+            c.comment.map(comment => wl(text("comment"), text(dbType.stringLiteral(comment)))),
             // Add DEFAULT value
             c.defaultValue.map(default => wl(text("default"), expr(default))),
             // Add WITH properties

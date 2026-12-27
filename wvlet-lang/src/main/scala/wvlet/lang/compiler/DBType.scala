@@ -52,8 +52,15 @@ enum DBType(
     // `* replace (a + 1 as a)` is supported
     val supportStarReplace: Boolean = false,
     // Hive and BigQuery read "x" as a string
-    val identifierQuote: IdentifierQuote = IdentifierQuote.DoubleQuote
+    val identifierQuote: IdentifierQuote = IdentifierQuote.DoubleQuote,
+    val stringQuote: StringQuote = StringQuote.Standard
 ):
+
+  /**
+    * The string literal of `s` in this database. All generated SQL must write text with this, as a
+    * quote or a backslash that isn't escaped for the database lets the text run as SQL
+    */
+  def stringLiteral(s: String): String = stringQuote(s)
 
   /**
     * True if a subquery's ORDER BY decides the order its rows reach the outer query. SQL lets an
@@ -149,7 +156,8 @@ enum DBType(
         requireParenForValues = false,
         supportRLike = true,
         supportNaturalJoin = false,
-        identifierQuote = IdentifierQuote.BackQuote
+        identifierQuote = IdentifierQuote.BackQuote,
+        stringQuote = StringQuote.Backslash
       )
 
   case BigQuery
@@ -158,13 +166,14 @@ enum DBType(
         supportQualify = true,
         supportStarReplace = true,
         supportNaturalJoin = false,
-        identifierQuote = IdentifierQuote.BackQuoteWithEscapes
+        identifierQuote = IdentifierQuote.BackQuoteWithEscapes,
+        stringQuote = StringQuote.Backslash
       )
 
-  case MySQL      extends DBType
+  case MySQL      extends DBType(stringQuote = StringQuote.DoubledBackslash)
   case PostgreSQL extends DBType
   case SQLite     extends DBType
-  case Redshift   extends DBType(supportQualify = true)
+  case Redshift   extends DBType(supportQualify = true, stringQuote = StringQuote.DoubledBackslash)
   case Snowflake
       extends DBType(
         supportCreateOrReplace = true,
@@ -176,12 +185,15 @@ enum DBType(
         starExcludeKeyword = Some("exclude"),
         supportQualify = true,
         supportStarRename = true,
-        supportStarReplace = true
+        supportStarReplace = true,
+        stringQuote = StringQuote.DoubledBackslash
       )
 
-  case ClickHouse extends DBType(supportNaturalJoin = false)
-  case Oracle     extends DBType
-  case SQLServer  extends DBType(supportNaturalJoin = false)
+  case ClickHouse
+      extends DBType(supportNaturalJoin = false, stringQuote = StringQuote.DoubledBackslash)
+
+  case Oracle    extends DBType
+  case SQLServer extends DBType(supportNaturalJoin = false)
   case InMemory
       extends DBType(
         // Basically same with DuckDB
@@ -223,6 +235,34 @@ object DBType:
         Generic
 
 end DBType
+
+/** How a database reads the quotes and backslashes of a string literal */
+enum StringQuote:
+  /** A quote is doubled, and a backslash is a character as any other */
+  case Standard
+
+  /** A quote is doubled, and so is a backslash, which starts an escape sequence */
+  case DoubledBackslash
+
+  /** Both are escaped with a backslash. `''` isn't a quote there, but the end of the text */
+  case Backslash
+
+  /** `s` as a string literal */
+  def apply(s: String): String =
+    this match
+      case Standard =>
+        s"'${s.replace("'", "''")}'"
+      case DoubledBackslash =>
+        s"'${s.replace("\\", "\\\\").replace("'", "''")}'"
+      case Backslash =>
+        val escaped = s
+          .replace("\\", "\\\\")
+          .replace("'", "\\'")
+          .replace("\n", "\\n")
+          .replace("\r", "\\r")
+        s"'${escaped}'"
+
+end StringQuote
 
 object SQLDialect:
 

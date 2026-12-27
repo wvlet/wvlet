@@ -197,7 +197,7 @@ private[runner] abstract class SqlStageEngine extends FlowStageEngine with LogSu
         case n: (Int | Long) =>
           n.toString
         case other =>
-          s"'${other.toString.replace("'", "''")}'"
+          dbType.stringLiteral(other.toString)
     // Quoted: names such as state and error are reserved words on some engines
     val names = columns.map((n, _) => s"\"${n}\"")
     // An empty table still produces the schema

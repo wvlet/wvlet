@@ -1337,7 +1337,7 @@ class QueryExecutor(
             case n: Long =>
               n.toString
             case other =>
-              s"'${other.toString.replaceAll("'", "''")}'"
+              context.dbType.stringLiteral(other.toString)
         def sqlType(t: DataType): String =
           t match
             case DataType.LongType =>

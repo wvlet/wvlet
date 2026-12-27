@@ -297,7 +297,10 @@ object GenSQL extends Phase("generate-sql"):
       case Some(comment) if SqlGenerator.commentOnDBTypes.contains(context.dbType) =>
         List(
           withHeader(gen.print(c.copy(comment = None)), c.sourceLocation),
-          withHeader(SqlGenerator.commentOnTableSQL(c.table.fullName, comment), c.sourceLocation)
+          withHeader(
+            SqlGenerator.commentOnTableSQL(context.dbType, c.table.fullName, comment),
+            c.sourceLocation
+          )
         )
       case _ =>
         List(withHeader(gen.print(c), c.sourceLocation))
@@ -919,7 +922,10 @@ object GenSQL extends Phase("generate-sql"):
           .filter(_ => SqlGenerator.commentOnDBTypes.contains(context.dbType))
           .foreach { comment =>
             statements +=
-              withHeader(SqlGenerator.commentOnTableSQL(c.targetName, comment), c.sourceLocation)
+              withHeader(
+                SqlGenerator.commentOnTableSQL(context.dbType, c.targetName, comment),
+                c.sourceLocation
+              )
           }
       case c: CreateView =>
         val baseSQL = generateSQLFromRelation(c.inputRelation, addHeader = false)
@@ -975,7 +981,7 @@ object GenSQL extends Phase("generate-sql"):
         val baseSQL    = GenSQL.generateSQLFromRelation(save.inputRelation, addHeader = false)
         val targetPath = context.dataFilePath(s.targetName)
         RemoteAccess.checkWrite(targetPath)
-        val copySQL = s"copy (${baseSQL.sql}) to '${targetPath}'"
+        val copySQL = s"copy (${baseSQL.sql}) to ${context.dbType.stringLiteral(targetPath)}"
         val sql     =
           if s.saveOptions.isEmpty then
             copySQL
@@ -1101,14 +1107,14 @@ object GenSQL extends Phase("generate-sql"):
         if SourceIO.existsFile(targetPath) then
           val sql =
             s"""copy (
-               |  (select * from '${targetPath}')
+               |  (select * from ${context.dbType.stringLiteral(targetPath)})
                |  union all
                |  ${baseSQL.sql}
                |)
-               |to '${targetPath}' (USE_TMP_FILE true)""".stripMargin
+               |to ${context.dbType.stringLiteral(targetPath)} (USE_TMP_FILE true)""".stripMargin
           statements += withHeader(sql, a.sourceLocation)
         else
-          val sql = s"create (${baseSQL.sql}) to '${targetPath}'"
+          val sql = s"create (${baseSQL.sql}) to ${context.dbType.stringLiteral(targetPath)}"
           statements += withHeader(sql, a.sourceLocation)
       case d: Delete =>
         val gen                                     = sqlGeneratorFor(context.dbType)

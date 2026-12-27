@@ -231,7 +231,7 @@ object FederationShipping:
         None
 
   /** A string literal escaped by the dialect's rules */
-  def quote(dbType: DBType, s: String): String = KeyFilterSQL.stringLiteral(s, dbType)
+  def quote(dbType: DBType, s: String): String = dbType.stringLiteral(s)
 
   /**
     * A value as a literal of type `t` with the engine's meaning, or None when it can't be written
