@@ -240,7 +240,7 @@ theorem repeat_accepted {a p : Nat} {s : State} (h : (start a p s).1 = true) :
   next ha =>
     simp only [ha, ite_true]
     split at h
-    next => simp [ha]
+    next => simp
     next hr => split at h <;> simp_all
     next => cases h
   next => cases h
