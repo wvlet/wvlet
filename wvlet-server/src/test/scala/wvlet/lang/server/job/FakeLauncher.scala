@@ -51,4 +51,10 @@ class FakeLauncher extends QuerierLauncher:
   override def stop(attempt: TaskAttempt, hasReported: Boolean): Unit =
     stopped += attempt -> hasReported
 
+  /** What a sweep finds */
+  var leftovers = Seq.empty[QuerierLaunch]
+
+  override def sweep(isOver: (TaskAttempt, String) => Boolean): Unit =
+    leftovers = leftovers.filterNot(l => isOver(l.attempt, l.id))
+
 end FakeLauncher

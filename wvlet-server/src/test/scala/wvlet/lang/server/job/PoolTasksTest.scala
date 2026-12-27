@@ -147,6 +147,29 @@ class PoolTasksTest extends UniTest:
     }
   }
 
+  test("should sweep up queriers of launches that are over, and no others") {
+    withEnv { e =>
+      val Seq(done, running) = Seq.fill(2)(e.attempt(e.submit()))
+      e.start(done, "q.1") shouldBe true
+      e.start(running, "q.2") shouldBe true
+      e.finish(done) shouldBe true
+      val launching = e.attempt(e.submit())
+      val launches  = e.launcher.requests.toSeq
+      // Of another server, or another launch
+      val strangers = Seq(
+        launches.head.copy(id = "x"),
+        QuerierLaunch(TaskAttempt("j", "a"), "y", "", 1)
+      )
+      e.launcher.leftovers = launches ++ strangers
+      e.restart()
+      e.tasks.checkQueriers()
+      // The restart gave the launch up that hadn't started
+      e.launcher.leftovers.map(_.id).toSet shouldBe
+        (launches.filter(_.attempt == running) ++ strangers).map(_.id).toSet
+      e.attempt(launching.jobId) == launching shouldBe false
+    }
+  }
+
   test("should launch again when a querier doesn't start in time, and refuse the late one") {
     withEnv { e =>
       val id    = e.submit()

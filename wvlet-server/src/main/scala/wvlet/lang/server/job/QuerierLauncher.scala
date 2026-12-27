@@ -82,6 +82,16 @@ trait QuerierLauncher extends AutoCloseable:
     */
   def stop(attempt: TaskAttempt, hasReported: Boolean): Unit
 
+  /**
+    * Stops queriers that outlived a failed `stop`, or the server that should have stopped them. It
+    * is called again and again, and decides itself when to look
+    *
+    * @param isOver
+    *   whether this server knows the launch with this id of an attempt, and is done with it.
+    *   Another server may use the same service
+    */
+  def sweep(isOver: (TaskAttempt, String) => Boolean): Unit = ()
+
   override def close(): Unit = ()
 
 end QuerierLauncher

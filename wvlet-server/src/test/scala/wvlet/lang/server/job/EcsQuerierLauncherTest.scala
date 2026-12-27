@@ -161,6 +161,45 @@ class EcsQuerierLauncherTest extends UniTest:
     }
   }
 
+  test("should stop it also when the last call was refused for good") {
+    withEnv() { e =>
+      e.ecs.failNext("RunTask", LostAnswer, Refused(400, "AccessDeniedException"))
+      messageOf(e.launch()) shouldContain "AccessDenied"
+      e.launcher.stop(e.attempt(1), hasReported = false)
+      (e.ecs.all.size, e.ecs.running) shouldBe (1, Nil)
+    }
+  }
+
+  test("should sweep up containers of launches that are over, and no others") {
+    withEnv() { e =>
+      (1 to 120).foreach(e.launch(_))
+      val other = e.ecs.add("someone")
+      val over  = Set(3, 115).map(n => (e.attempt(n), s"launch${n}"))
+      e.ecs.failNext("StopTask", Refused(400, "AccessDeniedException"))
+      e.launcher.sweep((a, id) => over((a, id)))
+      e.ecs.running.size shouldBe 121
+      // Not again at once
+      e.launcher.sweep((a, id) => over((a, id)))
+      e.ecs.running.size shouldBe 121
+      e.clock.addAndGet(300000)
+      e.launcher.sweep((a, id) => over((a, id)))
+      e.ecs.running.size shouldBe 119
+      e.ecs.running.map(_.arn) shouldContain other.arn
+      e.ecs.all.filter(_.stopped.isDefined).map(_.startedBy).toSet shouldBe
+        Set("wvlet/launch3", "wvlet/launch115")
+    }
+  }
+
+  test("should tell the end of a container before ECS has cleaned up, and stop the rest") {
+    withEnv() { e =>
+      val arn = e.launch().get
+      e.ecs.end(arn, Stopped("", exitCode = Some(137), isDeprovisioning = true))
+      e.check().get.ended("launch1") shouldContain "exit code 137"
+      e.launcher.stop(e.attempt(1), hasReported = false)
+      e.ecs.calls("StopTask").size shouldBe 1
+    }
+  }
+
   test("should stop a container that is given up before its name is known") {
     withEnv() { e =>
       e.ecs.onStart = _ => e.launcher.stop(e.attempt(1), hasReported = false)
@@ -181,7 +220,7 @@ class EcsQuerierLauncherTest extends UniTest:
         // The server ended before it wrote the name down
         next.resume(e.attempt(2), "launch2", None)
         next.check(Seq(e.attempt(1), e.attempt(2))) shouldBe
-          Map(e.attempt(1) -> LaunchedQueriers(1))
+          Map(e.attempt(1) -> LaunchedQueriers(1), e.attempt(2) -> LaunchedQueriers(1))
         next.stop(e.attempt(1), hasReported = false)
         next.stop(e.attempt(2), hasReported = false)
         next.stop(e.attempt(3), hasReported = false)

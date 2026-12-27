@@ -145,8 +145,19 @@ class FakeEcs extends AutoCloseable:
           )
         )
       case "ListTasks" =>
-        val found = running.filter(c => body.string("startedBy").contains(c.startedBy))
-        (200, obj("taskArns" -> arr(found.map(_.arn))))
+        body.string("startedBy") match
+          case Some(by) =>
+            // No other filter may be given with it
+            require(body.v.map(_._1).toSet == Set("cluster", "startedBy"))
+            (200, obj("taskArns" -> arr(running.filter(_.startedBy == by).map(_.arn))))
+          case None =>
+            require(
+              body.string("family").contains("queriers") || body.string("family").contains("q")
+            )
+            val from = body.string("nextToken").fold(0)(_.toInt)
+            val page = running.slice(from, from + 100)
+            val next = Option.when(running.size > from + 100)(JSONString(s"${from + 100}"))
+            (200, obj("taskArns" -> arr(page.map(_.arn)), "nextToken" -> next))
       case "StopTask" =>
         val arn = body.string("task").get
         onStop(arn)
@@ -172,7 +183,9 @@ object FakeEcs:
       reason: String,
       code: String = "EssentialContainerExited",
       containerReason: Option[String] = None,
-      exitCode: Option[Int] = None
+      exitCode: Option[Int] = None,
+      // Only the container has ended, and its network not yet
+      isDeprovisioning: Boolean = false
   )
 
   class Container(
@@ -194,10 +207,14 @@ object FakeEcs:
 
     def toJSON: JSONObject = obj(
       "taskArn"    -> JSONString(arn),
+      "startedBy"  -> JSONString(startedBy),
+      "overrides"  -> request.field("overrides"),
       "lastStatus" ->
         JSONString(
           if stopped.isEmpty then
             "RUNNING"
+          else if stopped.exists(_.isDeprovisioning) then
+            "DEPROVISIONING"
           else
             "STOPPED"
         ),
@@ -208,7 +225,14 @@ object FakeEcs:
           IndexedSeq(
             obj("name" -> JSONString("sidecar"), "exitCode" -> JSONLong(0)),
             obj(
-              "name"     -> JSONString("querier"),
+              "name"       -> JSONString("querier"),
+              "lastStatus" ->
+                JSONString(
+                  if stopped.isEmpty then
+                    "RUNNING"
+                  else
+                    "STOPPED"
+                ),
               "reason"   -> stopped.flatMap(_.containerReason).map(JSONString(_)),
               "exitCode" -> stopped.flatMap(_.exitCode).map(JSONLong(_))
             )
