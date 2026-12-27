@@ -18,6 +18,7 @@ import wvlet.lang.compiler.LocalFile
 import wvlet.lang.compiler.SourceFile
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.model.SyntaxTreeNode
+import wvlet.lang.model.plan.EmptyRelation
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.uni.test.UniTest
 
@@ -78,13 +79,9 @@ class CommentAttachmentTest extends UniTest:
         case n :: (next @ m :: _) if n.span.start == m.span.start =>
           loop(rest, next)
         case n :: next =>
-          val (before, others) =
-            if next.isEmpty then
-              (Nil, rest)
-            else
-              rest.span(_.span.end <= n.span.start)
-          val line          = src.offsetToLine(n.span.end)
-          val (after, left) = others.span(c =>
+          val (before, others) = rest.span(_.span.end <= n.span.start)
+          val line             = src.offsetToLine(n.span.end)
+          val (after, left)    = others.span(c =>
             n.span.end <= c.span.start && src.offsetToLine(c.span.end) == line
           )
           before.foreach(comment(n, _))
@@ -94,7 +91,8 @@ class CommentAttachmentTest extends UniTest:
     // The sort is stable
     val sorted = plan
       .collectAllNodes
-      .filter(_.span.nonEmpty)
+      // The source of `select 1` prints nothing
+      .filter(n => n.span.nonEmpty && !n.isInstanceOf[EmptyRelation])
       .sortBy(n => (n.span.start, -n.span.end))
     sorted
       .headOption

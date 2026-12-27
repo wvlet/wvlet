@@ -17,6 +17,7 @@ import wvlet.lang.api.Span
 import wvlet.lang.compiler.SourceFile
 import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.UnquotedIdentifier
+import wvlet.lang.model.plan.EmptyRelation
 
 /**
   * Attaches the comments of a text to the syntax tree nodes (LogicalPlan or Expression) parsed from
@@ -26,7 +27,7 @@ import wvlet.lang.model.expr.UnquotedIdentifier
   *   - Another one becomes a comment of the node that follows it
   *   - Those left at the end become post comments of the outermost node
   *
-  * Of the nodes with the same start, only the innermost one gets comments.
+  * Of the nodes with the same start, only the innermost one that prints something gets comments.
   */
 object CommentAttachment:
 
@@ -55,8 +56,7 @@ object CommentAttachment:
       while !found && start <= nodes.lastStart do
         val end = nodes.innermostEnd(start)
         if end >= 0 then
-          // The last node takes no preceding comments: they are the package's
-          if cEnd <= start && start < nodes.lastStart then
+          if cEnd <= start then
             nodes.innermost(start).withComment(c)
             found = true
           else if end <= cStart && end >= lineStart then
@@ -121,6 +121,8 @@ object CommentAttachment:
           case n: UnquotedIdentifier =>
             // The most frequent node, without nodes in it
             addNode(n, n.span)
+          case _: EmptyRelation =>
+          // The source of `select 1` prints nothing, not even its comments
           case n: SyntaxTreeNode =>
             addNode(n, n.span)
             var i = n.productArity - 1
@@ -143,6 +145,7 @@ object CommentAttachment:
             i.foreach(push)
             reverseSince(from)
           case _ =>
+      end while
 
     end add
 

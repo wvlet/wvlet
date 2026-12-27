@@ -23,6 +23,8 @@ import wvlet.lang.model.expr.DotRef
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.FunctionApply
 import wvlet.lang.model.plan.LogicalPlan
+import wvlet.lang.model.plan.Sample
+import wvlet.lang.model.plan.SamplingSize
 import wvlet.lang.model.plan.SetOperation
 import wvlet.lang.model.plan.Show
 
@@ -34,7 +36,8 @@ object PrintedSql:
   case class Problem(kind: String, detail: String) extends Result
 
   private def planOf(sql: String): LogicalPlan = RewriteExpr.rewriteOnly(
-    ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
+    ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql)),
+    sql = true
   )
 
   private def isOperatorMethod(e: Expression): Boolean =
@@ -113,7 +116,7 @@ object PrintedSql:
         try
           val again = planOf(text)
           // DuckDB and Trino read these from their catalogs
-          var hasRewrite = false
+          var hasRewrite = PlanShape.preparesShow(plan)
           plan.traverse {
             case _: Show =>
               hasRewrite = true
@@ -122,6 +125,9 @@ object PrintedSql:
                   .childExpressions
                   .exists(e => (e :: e.collectSubExpressions).exists(isOperatorMethod)) =>
               // `x.in(1)`, a call of Wvlet that prints as the operator
+              hasRewrite = true
+            case s: Sample if db == DBType.Trino && s.size.isInstanceOf[SamplingSize.Rows] =>
+              // Trino samples only a percentage
               hasRewrite = true
             case _: SetOperation if db == DBType.Trino =>
               // Gets casts to a common type

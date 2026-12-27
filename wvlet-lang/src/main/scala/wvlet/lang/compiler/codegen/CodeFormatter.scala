@@ -24,6 +24,9 @@ object CodeFormatter:
     def render(conf: CodeFormatterConfig = CodeFormatterConfig()): String = CodeFormatter(conf)
       .render(0, this)
 
+    /** Whether a comment is in the doc, which then can't be a single line */
+    def hasComment: Boolean = false
+
     def isEmpty: Boolean  = this eq empty
     def nonEmpty: Boolean = !isEmpty
 
@@ -36,6 +39,8 @@ object CodeFormatter:
     def length: Int =
       this match
         case Text(s) =>
+          s.length
+        case Comment(s) =>
           s.length
         case NewLine | WhiteSpaceOrNewLine | LineBreak =>
           1
@@ -127,6 +132,11 @@ object CodeFormatter:
   case class Text(s: String) extends Doc:
     override def toDoc: Doc = text(s"'${s}'")
 
+  /** A comment, which starts a line and ends with it */
+  case class Comment(s: String) extends Doc:
+    override def hasComment: Boolean = true
+    override def toDoc: Doc          = text(s"Comment('${s}')")
+
   case object NewLine extends Doc:
     override def toDoc: Doc = text("NL")
 
@@ -143,31 +153,36 @@ object CodeFormatter:
 
   // Horizontally concatenated docs
   case class HList(d1: Doc, d2: Doc) extends Doc:
-    override def toDoc: Doc = group(
+    override val hasComment: Boolean = d1.hasComment || d2.hasComment
+    override def toDoc: Doc          = group(
       text("HList") + text("(") + maybeNewline + nest(cl(List(d1.toDoc, d2.toDoc)) + text(")"))
     )
 
   // Vertically concatenated docs. This break is always preserved
   case class VList(d1: Doc, d2: Doc) extends Doc:
-    override def toDoc: Doc = group(
+    override val hasComment: Boolean = d1.hasComment || d2.hasComment
+    override def toDoc: Doc          = group(
       text("VList") + text("(") + maybeNewline + nest(cl(List(d1.toDoc, d2.toDoc)) + text(")"))
     )
 
   // 1-level indented block
   case class Nest(d: Doc) extends Doc:
-    override def toDoc: Doc = group(
+    override val hasComment: Boolean = d.hasComment
+    override def toDoc: Doc          = group(
       text(s"Nest") + text("(") + maybeNewline + nest(d.toDoc + text(")"))
     )
 
   // Nested code block wrapped with newlines or preceded with a single whitespace
   case class Block(d: Doc) extends Doc:
-    override def toDoc: Doc = group(
+    override val hasComment: Boolean = d.hasComment
+    override def toDoc: Doc          = group(
       text("Block") + text("(") + maybeNewline + nest(d.toDoc + text(")"))
     )
 
   // Group is a unit for compacting the doc into a single line if possible
   case class Group(d: Doc) extends Doc:
-    override def toDoc: Doc = group(
+    override val hasComment: Boolean = d.hasComment
+    override def toDoc: Doc          = group(
       text("Group") + text("(") + maybeNewline + nest(d.toDoc + text(")"))
     )
 
@@ -329,7 +344,7 @@ class CodeFormatter(val config: CodeFormatterConfig = CodeFormatterConfig()):
 
   protected def best(level: Int, doc: Doc): Doc =
     doc match
-      case Text(s) =>
+      case _: Text | _: Comment =>
         doc
       case NewLine | WhiteSpaceOrNewLine | MaybeNewLine | LineBreak =>
         doc
@@ -343,7 +358,7 @@ class CodeFormatter(val config: CodeFormatterConfig = CodeFormatterConfig()):
         block(best(level + 1, d))
       case Group(d) =>
         lazy val oneline = d.flatten
-        if config.fitToLine && fits(level, oneline) then
+        if config.fitToLine && !d.hasComment && fits(level, oneline) then
           oneline
         else
           best(level, d)
@@ -353,33 +368,49 @@ class CodeFormatter(val config: CodeFormatterConfig = CodeFormatterConfig()):
     render(0, formattedDoc)
 
   def render(nestingLevel: Int, d: Doc): String =
-    def indent: String = " " * nestingLevel * config.indentWidth
+    val out = StringBuilder()
+    render(nestingLevel, d, out)
+    out.result()
+
+  private def render(level: Int, d: Doc, out: StringBuilder): Unit =
+    def startLine(): Unit =
+      out ++= "\n"
+      out ++= " " * (level * config.indentWidth)
 
     d match
       case Text(s) =>
-        s
+        out ++= s
+      case Comment(s) =>
+        val lineEnd = out.lastIndexWhere(_ != ' ')
+        if lineEnd >= 0 && out(lineEnd) != '\n' then
+          out.setLength(lineEnd + 1)
+          startLine()
+        out ++= s
+        startLine()
       case NewLine | WhiteSpaceOrNewLine | MaybeNewLine | LineBreak =>
-        s"\n${indent}"
+        startLine()
       case HList(d1, d2) =>
-        val r1 = render(nestingLevel, d1)
-        val r2 = render(nestingLevel, d2)
-        s"${r1}${r2}"
+        render(level, d1, out)
+        render(level, d2, out)
       case VList(d1, d2) =>
-        val r1 = render(nestingLevel, d1)
-        val r2 = render(nestingLevel, d2)
-        s"${r1}\n${indent}${r2}"
+        render(level, d1, out)
+        startLine()
+        render(level, d2, out)
       case Nest(d) =>
-        render(nestingLevel + 1, d)
+        render(level + 1, d, out)
       case Block(d) =>
-        render(nestingLevel + 1, newline + d + newline)
+        render(level + 1, newline + d + newline, out)
       case Group(d) =>
-        lazy val flat = render(nestingLevel, d.flatten)
-        if config.fitToLine &&
-          nestingLevel * config.indentWidth + flat.length <= config.maxLineWidth
+        val start = out.length
+        if config.fitToLine && !d.hasComment then
+          render(level, d.flatten, out)
+        val flatLength = out.length - start
+        if !config.fitToLine || d.hasComment ||
+          level * config.indentWidth + flatLength > config.maxLineWidth
         then
-          flat
-        else
-          render(nestingLevel, d)
+          out.setLength(start)
+          render(level, d, out)
+    end match
 
   end render
 

@@ -1189,7 +1189,7 @@ object SqliteFlowDialect extends SqliteFiles("sqlite-flow"):
     toFlow(sql)
   )
 
-  def toFlow(sql: String): String = WvletGenerator().print(
+  def toFlow(sql: String): String = WvletGenerator(fromSQL = true).print(
     ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
   )
 

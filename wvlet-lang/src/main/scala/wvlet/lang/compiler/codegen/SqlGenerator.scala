@@ -63,18 +63,20 @@ object SqlGenerator:
     */
   private def isTypeName(s: String): Boolean =
     var depth = 0
-    s.forall {
-      case '(' =>
-        depth += 1
-        true
-      case ')' =>
-        depth -= 1
-        depth >= 0
-      case ',' =>
-        depth > 0
-      case c =>
-        c.isLetterOrDigit || "_ .<>[]?*:".contains(c)
-    } && depth == 0
+    // int[], int[3]
+    s.replaceAll("\\[[0-9]*\\]", "")
+      .forall {
+        case '(' =>
+          depth += 1
+          true
+        case ')' =>
+          depth -= 1
+          depth >= 0
+        case ',' =>
+          depth > 0
+        case c =>
+          c.isLetterOrDigit || "_ .<>?*:".contains(c)
+      } && depth == 0
 
   /** `COMMENT ON TABLE t IS '...'` */
   def commentOnTableSQL(dbType: DBType, tableName: String, comment: String): String =
@@ -690,7 +692,90 @@ object SqlGenerator:
               outputName(item).map(_.toLowerCase)
         }
         .toSet
-    shadowed.isEmpty || referencedNames(e).forall(n => !shadowed.contains(n))
+    // `sum` of `sum(x)` is no column
+    def columns = e.transformExpression {
+      case f: FunctionApply if f.base.isInstanceOf[Identifier] =>
+        f.copy(base = Wildcard(f.span))
+    }
+    shadowed.isEmpty || referencedNames(columns).forall(n => !shadowed.contains(n))
+
+  /**
+    * The select items below `s` when its `key`, an expression of SQL's ORDER BY, reads an input
+    * column that one of them redefines. Otherwise empty: the key means the same over the output
+    */
+  private[compiler] def itemsRedefining(s: Sort, key: Expression): List[Attribute] =
+    // The tables that `key` names for a column, or None where it gives only the column
+    def tablesOf(column: String): List[Option[String]] =
+      def loop(e: Expression): List[Option[String]] =
+        e match
+          case DotRef(q: Identifier, c, _, _) if c.leafName.equalsIgnoreCase(column) =>
+            List(Some(q.leafName))
+          case i: Identifier if i.leafName.equalsIgnoreCase(column) =>
+            List(None)
+          case _ =>
+            e.children.toList.flatMap(loop)
+      loop(key)
+    def isInputColumn(p: Project, item: Attribute): Boolean =
+      item match
+        case SingleColumn(name, DotRef(q: Identifier, column, _, _), _) =>
+          (
+            name.isEmpty || name.leafName.equalsIgnoreCase(column.leafName)
+          ) &&
+          hasTable(p.child, q.leafName) &&
+          tablesOf(column.leafName).forall {
+            case Some(table) =>
+              table.equalsIgnoreCase(q.leafName)
+            case None =>
+              // The key of a USING join is a column of its own
+              !joinsOnNames(p.child)
+          }
+        case _ =>
+          false
+    s.child match
+      case SelectOf(p)
+          if s.readsInput && !key.isInstanceOf[Identifier] &&
+            !scopeSafe(key, p.selectItems.filterNot(isInputColumn(p, _))) =>
+        p.selectItems
+      case _ =>
+        Nil
+
+  end itemsRedefining
+
+  /** Whether `name.x` is a column of a table in the FROM clause, and not a field of a struct */
+  private def hasTable(from: Relation, name: String): Boolean =
+    from match
+      case a: AliasedRelation =>
+        a.alias.leafName.equalsIgnoreCase(name)
+      case t: TableRef =>
+        t.name.leafName.equalsIgnoreCase(name)
+      case _: Project | _: SetOperation | _: WithQuery =>
+        false
+      case r =>
+        r.children
+          .exists {
+            case c: Relation =>
+              hasTable(c, name)
+            case _ =>
+              false
+          }
+
+  private def joinsOnNames(r: Relation): Boolean =
+    var found = false
+    r.traverse {
+      case j: Join if j.cond.isInstanceOf[NaturalJoin | JoinOnTheSameColumns] =>
+        found = true
+    }
+    found
+
+  private object SelectOf:
+    def unapply(r: Relation): Option[Project] =
+      r match
+        case p: Project =>
+          Some(p)
+        case d: Distinct =>
+          Some(d.child)
+        case _ =>
+          None
 
   /**
     * The column name a select item outputs: its alias, or the field of an unaliased reference such
@@ -2182,6 +2267,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           // Both Trino and DuckDB support TABLESAMPLE in FROM clause, but with different percentage format
           val percentage =
             s.size match
+              case Rows(n) if samplingMethod != SamplingMethod.reservoir =>
+                // A number alone is a percentage for some readers
+                text(s"${n} rows")
               case Rows(n) =>
                 text(s"${n}")
               case Percentage(p) if dbType == DBType.DuckDB =>
@@ -3620,6 +3708,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             else
               "row"
           }(${fields.mkString(", ")})"
+      case g: DataType.GenericType if g.typeParams.exists(isStructType) =>
+        checkedType(g)
+        s"${g.typeName.name}(${g.typeParams.map(castTypeName).mkString(",")})"
       case DataType.StringType if dbType == DBType.Trino =>
         // Trino has no string type
         "varchar"
@@ -3632,12 +3723,18 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   end castTypeName
 
   private def checkedType(t: DataType): DataType =
+    // A number is only a parameter, as in decimal(10,2)
+    if t.typeName.name == "_" || t.typeName.name.headOption.forall(_.isDigit) then
+      syntaxError(s"Invalid type name: '${t.typeName.name}'")
+    checkedNames(t)
+
+  private def checkedNames(t: DataType): DataType =
     if !SqlGenerator.isTypeName(t.typeName.name) then
       syntaxError(s"Invalid type name: ${t.typeName.name}")
     val isEnum = t.typeName.name.equalsIgnoreCase("enum")
     t.typeParams
       .filterNot(p => isEnum && p.typeName.name.matches("'([^']|'')*'"))
-      .foreach(checkedType)
+      .foreach(checkedNames)
     t
 
   private def intervalLiteral(i: IntervalLiteral): String =
@@ -3677,6 +3774,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             projectFile(f.filePath)
           case f: FileScan if ctx.printsProjectPaths =>
             projectFile(f.writtenPath)
+          case TableFunctionCall(d @ DotRef(_, n: UnquotedIdentifier, _, _), _, _)
+              if SqlGenerator.operatorMethods.contains(n.unquotedValue) =>
+            // A function of a schema, not the operator of a value
+            val name = d.copy(name = NameExpr.quotedName(n.unquotedValue, n.span))
+            expr(t.asInstanceOf[TableFunctionCall].copy(name = name).sqlExpr)
           case _ =>
             expr(t.sqlExpr)
       case Some(TablePin.AtVersion(v)) if dbType == DBType.Trino || dbType == DBType.Generic =>
@@ -3687,6 +3789,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         notSupported(s"${f.function}() of an L-Store workspace")
       case Some(p) =>
         notSupported(s"Reading a table ${p.wvlet}")
+
+  end tableInput
 
   private def unnest(u: Unnest)(using sc: SyntaxContext): Doc =
     val call = text("unnest") + paren(cl(u.columns.map(c => expr(c))))
@@ -4335,6 +4439,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             var trimChars: Option[Expression] = None
             var fromExpr: Option[Expression]  = None
 
+            // Without `from`, `leading` is a column
+            val hasFrom = f.args.exists(_.name.exists(_.name == "from"))
+
             f.args
               .foreach { arg =>
                 arg.name match
@@ -4343,18 +4450,24 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                   case _ =>
                     arg.value match
                       case id: UnquotedIdentifier
-                          if trimType.isEmpty && id.unquotedValue.toUpperCase == "LEADING" =>
+                          if hasFrom && trimType.isEmpty && id
+                            .unquotedValue
+                            .toUpperCase == "LEADING" =>
                         trimType = Some("LEADING")
                       case id: UnquotedIdentifier
-                          if trimType.isEmpty && id.unquotedValue.toUpperCase == "TRAILING" =>
+                          if hasFrom && trimType.isEmpty && id
+                            .unquotedValue
+                            .toUpperCase == "TRAILING" =>
                         trimType = Some("TRAILING")
                       case id: UnquotedIdentifier
-                          if trimType.isEmpty && id.unquotedValue.toUpperCase == "BOTH" =>
+                          if hasFrom && trimType.isEmpty && id
+                            .unquotedValue
+                            .toUpperCase == "BOTH" =>
                         trimType = Some("BOTH")
                       case _ =>
                         if trimChars.isEmpty && fromExpr.isEmpty then
                           // First non-keyword argument is either trimChars or the string to trim
-                          if f.args.exists(_.name.exists(_.name == "from")) then
+                          if hasFrom then
                             trimChars = Some(arg.value)
                           else
                             fromExpr = Some(arg.value)
@@ -4527,7 +4640,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                 // DuckDB style: function(... IGNORE NULLS) OVER (...)
                 // Modify the function to include null treatment inside the parentheses
                 w.base match
-                  case f: FunctionApply =>
+                  case f: FunctionApply if f.args.forall(_.name.isEmpty) =>
                     val functionName          = expr(f.base)
                     val argsWithNullTreatment =
                       if f.args.nonEmpty then

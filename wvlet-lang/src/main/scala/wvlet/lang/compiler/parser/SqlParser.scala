@@ -1004,7 +1004,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       // Use tail-recursive loop to avoid StackOverflowError with many CTEs
       @annotation.tailrec
       def loop(acc: List[AliasedRelation]): List[AliasedRelation] =
-        val t     = scanner.lookAhead()
+        val t = scanner.lookAhead()
+        if t.token == SqlToken.STAR then
+          unexpected(t)
         val alias = identifier()
         if acc.exists(_.alias.fullName.equalsIgnoreCase(alias.fullName)) then
           unexpected(t, s"Duplicate CTE name ${alias.fullName}")
@@ -1031,6 +1033,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             loop(r :: acc)
           case _ =>
             (r :: acc).reverse
+      end loop
 
       loop(Nil)
     end withQuery
@@ -1261,6 +1264,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               CreateMode.IfNotExists
             else
               CreateMode.NoOverwrite
+          val star = scanner.lookAhead()
+          if star.token == SqlToken.STAR then
+            unexpected(star, "Expected the name of a table")
           val tbl = qualifiedName()
 
           val next = scanner.lookAhead()
@@ -2360,7 +2366,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         Rollup(keys, spanFrom(t)) :: moreGroupByItems()
       case _ if startsClauseAfterRelation =>
         Nil
-      case SqlToken.L_PAREN if scanner.parenHasTopLevelComma() =>
+      case SqlToken.L_PAREN
+          if scanner.parenHasTopLevelComma() && !scanner.peekTokens(2).last.isQueryStart =>
         consume(SqlToken.L_PAREN)
         val keys = expressionList().map(e => UnresolvedGroupingKey(NameExpr.EmptyName, e, e.span))
         consume(SqlToken.R_PAREN)
@@ -3161,13 +3168,22 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case _ =>
         parseArgs(Nil)
 
+  /** Whether the pairs end here, or go on with a clause such as `NULL ON NULL` */
+  private def endsJsonParams(): Boolean =
+    scanner.lookAhead().token match
+      case SqlToken.R_PAREN | SqlToken.ABSENT | SqlToken.WITH | SqlToken.WITHOUT =>
+        true
+      case SqlToken.NULL =>
+        scanner.peekTokens(2).last == SqlToken.ON
+      case _ =>
+        false
+
   def jsonParams(): List[JsonParam] =
     @tailrec
     def parseParams(acc: List[JsonParam]): List[JsonParam] =
       val t = scanner.lookAhead()
       t.token match
-        case SqlToken.R_PAREN | SqlToken.NULL | SqlToken.ABSENT | SqlToken.WITH | SqlToken
-              .WITHOUT =>
+        case _ if endsJsonParams() =>
           // closing paren or object modifier start keywords
           acc.reverse
         case _ =>
@@ -3182,9 +3198,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               next.token match
                 case SqlToken.COMMA =>
                   consume(SqlToken.COMMA)
-                case SqlToken.R_PAREN | SqlToken.NULL | SqlToken.ABSENT | SqlToken.WITH | SqlToken
-                      .WITHOUT =>
-                case _ =>
+                case _ if endsJsonParams() =>
+                case _                     =>
                   missingComma(SqlToken.R_PAREN, next)
               parseParams(JsonParam(key, value, spanFrom(key.span)) :: acc)
             case other =>
@@ -3192,7 +3207,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
     val t = scanner.lookAhead()
     t.token match
-      case SqlToken.R_PAREN | SqlToken.NULL | SqlToken.ABSENT | SqlToken.WITH | SqlToken.WITHOUT =>
+      case _ if endsJsonParams() =>
         // closing paren or object modifier start keywords
         Nil
       case _ =>
@@ -3716,6 +3731,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           primaryExpressionRest(
             LambdaExpr(args = List(expr.asInstanceOf[Identifier]), body, spanFrom(t))
           )
+        case SqlToken.OVER if expr.isInstanceOf[Extract] =>
+          unexpected(t, "EXTRACT isn't a window function")
         case SqlToken.OVER if hasWindow(expr) =>
           unexpected(t, "A call takes only one OVER clause")
         case SqlToken.OVER =>
@@ -3984,7 +4001,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                     val expr = expression()
                     exprs += expr
                     expr match
-                      case i: Identifier =>
+                      case i: Identifier if !i.isInstanceOf[Wildcard] =>
                         endOfItem(SqlToken.R_PAREN)
                         nextIdentifier
                       case _ =>
@@ -4838,6 +4855,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   def tableAlias(input: Relation): AliasedRelation =
     val t = scanner.lookAhead()
+    if t.token == SqlToken.STAR then
+      unexpected(t)
     if reservedTableAliases.contains(t.token) then
       unexpected(t, s"${t.str} is a reserved word; quote it to use it as a table alias")
     val alias                            = identifier()
