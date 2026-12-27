@@ -20,8 +20,12 @@ import scala.collection.mutable
   *
   * @param benchCores
   *   of the CPUs, how many a benchmark can have for itself while others use the rest; 0 for none
+  * @param queriers
+  *   for a pool, how many tasks it may run at a time, each in a querier with these CPUs and memory
+  *   of its own; 0 for a machine, whose tasks share them
   */
-case class MachineCapacity(cpus: Int, memoryBytes: Long, benchCores: Int = 0)
+case class MachineCapacity(cpus: Int, memoryBytes: Long, benchCores: Int = 0, queriers: Int = 0):
+  def isPool: Boolean = queriers > 0
 
 /**
   * What a task asks for.
@@ -41,7 +45,8 @@ case class TaskNeeds(cpus: Int, memoryBytes: Long, alone: Boolean = false, bench
 
   def fitsIn(c: MachineCapacity): Boolean =
     cpusOn(c) <= c.cpus && memoryBytes <= c.memoryBytes &&
-      (!bench || c.benchCores > 0 && cpus <= c.benchCores)
+      (!bench || c.benchCores > 0 && cpus <= c.benchCores) &&
+      !(c.isPool && alone)
 
 /** What keeps a waiting task from starting */
 enum TaskWait:
@@ -62,6 +67,9 @@ enum TaskWait:
   case Cpus(machine: String, free: Int)
   case Memory(machine: String, freeBytes: Long)
 
+  /** The pool has as many queriers as it may */
+  case PoolFull(pool: String, queriers: Int)
+
   /** It starts with the next dispatch */
   case Turn
 
@@ -71,6 +79,8 @@ enum TaskWait:
   *   - A task starts on the least busy of its machines that has room.
   *   - One that can't start holds the least busy of its machines: no younger task starts there, so
   *     the machine drains until the task fits.
+  *   - A pool isn't shared: each task gets a querier as large as the pool says, and only their
+  *     number is limited.
   *   - At most one task has a machine's benchmark cores, and the others share the rest of its CPUs.
   *   - A task that needs its machine alone lets others pass for `passMillis`, from the first one
   *     on, so that they run together before it: those that share, once such a task has each of
@@ -139,7 +149,9 @@ class TaskPlacement(
     val here       = on(machine)
     val freeCpus   = capacity.cpus - here.map(_.cpusOn(capacity)).sum
     val freeMemory = capacity.memoryBytes - here.map(_.memoryBytes).sum
-    if here.exists(_.alone) then
+    if capacity.isPool then
+      Option.when(here.size >= capacity.queriers)(TaskWait.PoolFull(machine, here.size))
+    else if here.exists(_.alone) then
       Some(TaskWait.Reserved(machine))
     else if needs.alone && here.nonEmpty then
       Some(TaskWait.NotAlone(machine, here.size))

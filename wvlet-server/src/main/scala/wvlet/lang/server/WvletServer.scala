@@ -49,6 +49,7 @@ import wvlet.lang.api.v1.job.MachineApi
 import wvlet.lang.server.job.MachineApiImpl
 import wvlet.lang.server.job.MachineConfig
 import wvlet.lang.server.job.MachineTasks
+import wvlet.lang.server.job.QuerierLaunchers
 import wvlet.lang.api.v1.monitor.MonitorApi
 import wvlet.lang.server.monitor.MonitorApiImpl
 import wvlet.lang.server.job.JobStoreConfig
@@ -977,6 +978,7 @@ object WvletServer extends LogSupport:
   // Apart from `design`, whose bytecode is near the JVM's limit for one method
   private def jobDesign(access: AccessControl): Design = Design
     .newSilentDesign
+    .add(admissionDesign)
     .add(flowJobDesign(access))
     .bindSingleton[WorkFolderFlowRuns]
     .bindImpl[JobApi, JobApiImpl]
@@ -985,14 +987,24 @@ object WvletServer extends LogSupport:
   private def machineDesign: Design = Design
     .newSilentDesign
     .bindProvider {
-      (conf: WvletServerConfig, store: JobStore, access: AccessControl, audit: AccessAuditLog) =>
-        MachineTasks(store, conf.loadMachineConfig(), access, audit)
+      (
+          machines: MachineConfig,
+          store: JobStore,
+          access: AccessControl,
+          audit: AccessAuditLog,
+          launchers: QuerierLaunchers
+      ) =>
+        MachineTasks(store, machines, access, audit, launchers = launchers.byPool)
     }
     .onShutdown(_.close())
+    .bindProvider((conf: WvletServerConfig) => conf.loadMachineConfig())
+    .bindProvider { (conf: WvletServerConfig, machines: MachineConfig) =>
+      QuerierLaunchers.of(machines, s"http://localhost:${conf.port}", conf.resolvedJobsDir)
+    }
     .bindImpl[MachineApi, MachineApiImpl]
 
   // Each part is apart because the JVM limits the size of a method
-  private def flowJobDesign(access: AccessControl): Design = Design
+  private def admissionDesign: Design = Design
     .newSilentDesign
     .bindProvider((queries: QueryService) => queries.admission)
     .bindProvider { (cluster: ServerCluster, profile: Profile) =>
@@ -1001,6 +1013,10 @@ object WvletServer extends LogSupport:
         () => cluster.accelerator
       )
     }
+    .bindSingleton[QueueLimitStore]
+
+  private def flowJobDesign(access: AccessControl): Design = Design
+    .newSilentDesign
     // Flow runs share the queues of the queries. Closed first, so that waiting runs stay waiting
     .bindProvider {
       (
@@ -1020,7 +1036,6 @@ object WvletServer extends LogSupport:
         )
     }
     .onShutdown(_.close())
-    .bindSingleton[QueueLimitStore]
 
   // Apart from `design` for the same reason
   private def apiDesign: Design = Design

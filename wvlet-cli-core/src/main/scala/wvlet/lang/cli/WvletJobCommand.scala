@@ -374,14 +374,16 @@ object WvletJobCommand:
   /** One line of `wvlet job machines` */
   def describe(m: MachineInfo): String =
     val runner =
-      if m.isConnected then
+      if m.launcher.isDefined then
+        "pool"
+      else if m.isConnected then
         "connected"
       else
         "no runner"
     Seq(
       m.name,
       runner,
-      s"${m.tasks} tasks",
+      m.maxRunning.fold(s"${m.tasks} tasks")(n => s"${m.tasks} of ${n} tasks"),
       s"${m.usedCpus} of ${m.cpus} CPUs",
       s"${gigabytes(m.usedMemoryBytes)} of ${gigabytes(m.memoryBytes)}"
     ).appendedAll(m.benchCores.map(c => s"cores ${c} as ${m.name}-bench")).mkString("\t")
