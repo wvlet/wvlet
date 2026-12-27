@@ -224,6 +224,23 @@ class WvletGeneratorTest extends UniTest:
     WvletGenerator().print(ParserPhase.parseOnly(unit)) shouldContain "as \"x`y\""
   }
 
+  test("should print the keys of a pivot") {
+    for q <- Seq(
+        "from t pivot on a in ('x', 'y') group by b, c agg d.sum",
+        "from t pivot on a | group by b agg d.sum"
+      )
+    do
+      val printed = print(q)
+      printed.replaceAll("\\s+", " ").trim shouldBe q
+      print(printed) shouldBe printed
+  }
+
+  test("should keep the sides of nested joins, and explain a delete") {
+    for q <- Seq("from c join { from t join u on k } on j", "explain from t where a = 1 delete") do
+      print(q).replaceAll("\\s+", " ").trim shouldBe q
+    print("from c join from t join u on k and u on k") shouldContain "{"
+  }
+
   test("should keep a star apart from a cast") {
     for q <- Seq("from t select (*)::string", "from t select (t.*)::string") do
       print(print(q)).replaceAll("\\s+", " ").trim shouldBe q
