@@ -125,9 +125,17 @@ final class DistinctAccumulator(inner: Accumulator) extends Accumulator:
         j += 1
       val before = inner.heldBytes
       inner.update(gs, k, args.map(_.gather(keep, k)))
-      // The inner aggregate may keep the same values
+      // The values that the inner aggregate keeps too. string_agg keeps a copy of their text
+      val shared =
+        inner match
+          case _: Aggregates.StringAgg =>
+            0L
+          case _ =>
+            inner.heldBytes - before
       val values = k * MemoryContext.boxedRowBytes(args, n)
-      held += k * DistinctAccumulator.EntryBytes + math.max(0L, values - (inner.heldBytes - before))
+      held += k * DistinctAccumulator.EntryBytes + math.max(0L, values - shared)
+
+  end update
 
   def result(numGroups: Int): Vec = inner.result(numGroups)
 

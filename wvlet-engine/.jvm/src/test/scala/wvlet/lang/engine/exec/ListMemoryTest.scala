@@ -231,4 +231,17 @@ class ListMemoryTest extends UniTest:
     ) shouldBe true
   }
 
+  test("should count the values of a distinct string_agg besides its text") {
+    val rows   = 1000
+    val length = 100
+    val text   = Vec.fromValues(PType.Str, (0 until rows).map(i => i.toString.padTo(length, 'x')))
+    def held(acc: Accumulator): Long =
+      acc.ensureGroups(1)
+      acc.update(new Array[Int](rows), rows, Array(text))
+      acc.heldBytes
+    def stringAgg = Aggregates.accumulator("string_agg", Seq(PType.Str), PType.Str, false)
+    val plain     = held(stringAgg)
+    (held(DistinctAccumulator(stringAgg)) >= plain + rows * length) shouldBe true
+  }
+
 end ListMemoryTest
