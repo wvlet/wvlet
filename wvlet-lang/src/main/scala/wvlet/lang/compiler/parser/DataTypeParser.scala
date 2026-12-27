@@ -278,7 +278,7 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
             if isStruct(typeName) then
               typeParams(() => structField())
             else if typeName == "enum" then
-              typeParams(() => enumValue())
+              enumValues()
             else
               typeParams(() => typeParam())
           consume(WvletToken.R_PAREN)
@@ -382,6 +382,14 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
         consume(WvletToken.COMMA)
     params.result()
 
+  private def enumValues(): List[DataType] =
+    val values = List.newBuilder[DataType]
+    values += enumValue()
+    while scanner.lookAhead().token == WvletToken.COMMA do
+      consume(WvletToken.COMMA)
+      values += enumValue()
+    values.result()
+
   /** A value of ENUM('a', 'b'), kept as the text that SQL reads */
   private def enumValue(): DataType =
     val t = scanner.lookAhead()
@@ -406,7 +414,7 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
         val paramType = dataType()
         NamedType(Name.termName(paramName), paramType)
       case WvletToken.IDENTIFIER
-          if !DataType.isKnownTypeName(t.str.toLowerCase) &&
+          if !DataType.isKnownTypeName(t.str.toLowerCase) && !t.str.equalsIgnoreCase("enum") &&
             !(sqlNames && isSqlTypeAlias(t.str.toLowerCase)) =>
         val id = consume(WvletToken.IDENTIFIER)
         TypeVariable(Name.typeName(id.str.trim))

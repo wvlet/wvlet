@@ -235,7 +235,7 @@ object NameExpr:
       BackQuotedIdentifier(s, DataType.UnknownType, span)
 
   def requiresQuotation(s: String): Boolean =
-    !s.matches("^[\\*_a-zA-Z][_a-zA-Z0-9\\*\\.]*$") || sqlKeywords.contains(s) ||
+    !s.matches("^[\\*_a-zA-Z][_a-zA-Z0-9\\*\\.]*$") || sqlKeywords.contains(s) || s == "_" ||
       sqlUpperKeywords.contains(s)
 
 end NameExpr

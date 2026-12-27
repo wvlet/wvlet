@@ -143,6 +143,8 @@ class SqlPrinterTest extends UniTest:
       .print(ParserPhase.parseOnly(wvlet))
       .replaceAll("\\s+", " ")
       .trim shouldBe crossed
+    val nested = "select * from a left join (b cross join c) on a.x = c.x"
+    print(nested) shouldBe nested
     print("select * from a cross join (b full join c on b.x = c.x)") shouldContain
       "a cross join (b full outer join c on b.x = c.x)"
   }
@@ -151,12 +153,17 @@ class SqlPrinterTest extends UniTest:
     print("select case when a then 1 end from t") shouldContain "case when a then 1 end"
   }
 
+  test("should quote a name that is only an underscore") {
+    print("select a from \"_\".t") shouldContain "from \"_\".t"
+  }
+
   test("should quote a name that is an upper-case keyword") {
     print("select \"ORDER\" from \"TABLE\"") shouldBe "select \"ORDER\" from \"TABLE\""
   }
 
   test("should match the columns of USING after a comma with its own table only") {
     print("select * from a, b join c using (x)") shouldContain "from a, b join c using (x)"
+    print("select * from a, b join c on k = c.id") shouldContain "from a, b join c on k = c.id"
   }
 
   test("should join tightly after a comma around a semi join") {
@@ -168,14 +175,18 @@ class SqlPrinterTest extends UniTest:
 
   test("should print the words DEFAULT and ALL that aren't names") {
     print("insert into t values (DEFAULT, 1), (default, \"default\")") shouldBe
-      "insert into t values (default, 1), (default, \"default\")"
-    print("select * from t order by ALL desc") shouldBe "select * from t order by all desc"
+      "insert into t values (DEFAULT, 1), (default, \"default\")"
+    print("select * from t order by ALL desc") shouldBe "select * from t order by ALL desc"
     print("select * from t order by \"all\"") shouldBe "select * from t order by \"all\""
   }
 
   test("should print an enum in another type") {
     print("select cast(a as struct(k enum('x', 'y''z'))) from t") shouldContain
       "struct(k enum('x','y''z'))"
+    print("select cast(a as struct(k enum('a (x)', 'b'))) from t") shouldContain
+      "struct(k enum('a (x)','b'))"
+    print("select cast(a as struct(m map(varchar, enum('x')))) from t") shouldContain "enum('x')"
+    failure("select cast(a as struct(k enum('x' 'y'))) from t") shouldBe StatusCode.SYNTAX_ERROR
     print("select cast(a as enum('x', 'y')[]) from t") shouldContain "enum('x','y')[]"
   }
 
@@ -194,11 +205,14 @@ class SqlPrinterTest extends UniTest:
   }
 
   test("should print EXPLAIN of an INSERT") {
+    print("select map(?, 1)") shouldContain "{(?): 1}"
     print("select a from t where a = + ?") shouldContain "+ ?"
     print("explain insert into t select 1 as a") shouldBe "explain insert into t select 1 as a"
   }
 
   test("should print rows of VALUES that hold an array") {
+    print("select * from (values (1), a = b in (c)) as t(x)", Trino) shouldContain
+      "(values (1), ((a = b) in (c)))"
     print("select * from (values array[1, 2]) as t(a)") shouldContain "(values ([1, 2])) as t(a)"
   }
 
@@ -265,6 +279,13 @@ class SqlPrinterTest extends UniTest:
         "show tables like not 'a'",
         "select f(* -> 1) from t",
         "select map(*, 1) from t",
+        "select cast(a as row('k', v int)) from t",
+        "select sum(a) over (order by b) filter (where a > 1) from t",
+        "select cast(a as array<map<select, int>>) from t",
+        "select sum(a) over (order by b) over (order by c) from t",
+        "select main.from(a) from t",
+        "select `a b` 'x' from t",
+        "select map('', a) from t order by 8",
         "select cast(a as row(k rlike 'x')) from t",
         "select \"\" 'x' from t",
         "select Null 'x' from t",

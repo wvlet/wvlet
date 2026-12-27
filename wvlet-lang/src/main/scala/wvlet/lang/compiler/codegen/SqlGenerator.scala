@@ -41,14 +41,13 @@ import wvlet.lang.model.plan.SamplingMethod.reservoir
 import scala.collection.immutable.ListMap
 
 object SqlGenerator:
-  /** A name without quotes, in lower case */
-  private object Word:
-    def unapply(e: Expression): Option[String] =
-      e match
-        case u: UnquotedIdentifier =>
-          Some(u.unquotedValue.toLowerCase)
-        case _ =>
-          None
+  /** The name without quotes that is `word` in any case */
+  private def isWord(e: Expression, word: String): Boolean =
+    e match
+      case u: UnquotedIdentifier =>
+        u.unquotedValue.equalsIgnoreCase(word)
+      case _ =>
+        false
 
   /** Databases that set a table comment with a separate `COMMENT ON TABLE t IS '...'` */
   val commentOnDBTypes: Set[DBType] = Set(
@@ -3748,12 +3747,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           JoinInput.addedName(side, names).fold(d)(n => group(wl(d, "as", expr(n))))
     val l          = input(j.left, j.right)
     val rightInput = input(j.right, j.left)
-    // Without a condition that follows, only parentheses keep the inputs of a nested join together
+    // Only a comma binds looser than the joins of its right side
     val r =
-      if (
-          isNatural || j.joinType == CrossJoin
-        ) && j.right.isInstanceOf[Join]
-      then
+      if j.joinType != ImplicitJoin && j.right.isInstanceOf[Join] then
         paren(rightInput)
       else
         rightInput
@@ -4186,15 +4182,28 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case _ =>
         alias.fold(rows)(a => group(wl(rows, "as", tableAliasOf(a, columns))))
 
-  /** The rows of a table value, whose alias has the column names `aliased` */
+  private def mapEntry(key: Expression, value: Expression)(using sc: SyntaxContext): Doc =
+    // `?:` is one operator to a scanner
+    val hasParameter =
+      (
+        key :: key.collectSubExpressions
+      ).exists(_.isInstanceOf[Parameter])
+    val k =
+      if hasParameter then
+        paren(expr(key))
+      else
+        expr(key)
+    group(wl(k + ":", expr(value)))
+
   /** A value to write, where the word DEFAULT is the default of the column, not a name */
   private def writtenValue(e: Expression)(using sc: SyntaxContext): Doc =
     e match
-      case SqlGenerator.Word("default") =>
-        text("default")
+      case u: UnquotedIdentifier if isWord(u, "default") =>
+        text(u.unquotedValue)
       case _ =>
         expr(e)
 
+  /** The rows of a table value, whose alias has the column names `aliased` */
   private def values(values: Values, aliased: Option[List[NamedType]] = None)(using
       sc: SyntaxContext
   ): Doc =
@@ -4216,10 +4225,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         .map {
           case a: ArrayConstructor =>
             paren(cl(a.values.map(writtenValue)))
-          case other if dbType == DBType.Hive =>
-            paren(expr(other))
+          case r: RowConstructor if dbType != DBType.Hive =>
+            expr(r)
           case other =>
-            expr(other)
+            paren(expr(other))
         }
       text("values") + nest(wsOrNL + cl(rows))
 
@@ -4384,7 +4393,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                     val entries = keys
                       .zip(values)
                       .map { case (k, v) =>
-                        group(wl(expr(k) + ":", expr(v)))
+                        mapEntry(k, v)
                       }
                     wl("MAP", brace(cl(entries)))
                   case SQLDialect.MapSyntax.ArrayPair =>
@@ -4412,7 +4421,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                       .grouped(2)
                       .toList
                       .collect { case List(k, v) =>
-                        group(wl(expr(k) + ":", expr(v)))
+                        mapEntry(k, v)
                       }
                     wl("MAP", brace(cl(entries)))
                   case SQLDialect.MapSyntax.ArrayPair =>
@@ -4690,9 +4699,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case s: SortItem =>
         val key: Doc =
           s.sortKey match
-            case SqlGenerator.Word("all") if dbType == DBType.DuckDB =>
+            case u: UnquotedIdentifier
+                if (
+                  dbType == DBType.DuckDB || dbType == DBType.Snowflake
+                ) &&
+                  isWord(u, "all") =>
               // All columns. Wvlet reserves the word, so it isn't a column
-              text("all")
+              text(u.unquotedValue)
             case k =>
               expr(k)
         key + s.ordering.map(x => ws + text(x.expr)) +
@@ -4749,7 +4762,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case l: ListExpr =>
         cl(l.exprs.map(x => expr(x)))
       case d @ DotRef(qual: Expression, name: NameExpr, _, _) =>
-        expr(qual) + "." + expr(name)
+        val base =
+          qual match
+            case l: Literal =>
+              paren(expr(l))
+            case _ =>
+              operand(qual, SqlPrecedence.Atom)
+        base + "." + expr(name)
       case in: In =>
         val left  = operand(in.a, SqlPrecedence.Other)
         val right =
@@ -4927,7 +4946,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             val entries: List[Doc] = m
               .entries
               .map { e =>
-                group(wl(expr(keyExpr(e.key)) + ":", expr(e.value)))
+                mapEntry(keyExpr(e.key), e.value)
               }
             wl("MAP", brace(cl(entries)))
           case SQLDialect.MapSyntax.ArrayPair =>

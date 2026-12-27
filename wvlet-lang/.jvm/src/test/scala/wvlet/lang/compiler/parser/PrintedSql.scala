@@ -19,6 +19,9 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.transform.RewriteExpr
+import wvlet.lang.model.expr.DotRef
+import wvlet.lang.model.expr.Expression
+import wvlet.lang.model.expr.FunctionApply
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.SetOperation
 import wvlet.lang.model.plan.Show
@@ -33,6 +36,13 @@ object PrintedSql:
   private def planOf(sql: String): LogicalPlan = RewriteExpr.rewriteOnly(
     ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
   )
+
+  private def isOperatorMethod(e: Expression): Boolean =
+    e match
+      case FunctionApply(DotRef(_, method, _, _), _, _, _, _, _) =>
+        Set("like", "in", "not_in", "between", "extract").contains(method.leafName)
+      case _ =>
+        false
 
   private def print(plan: LogicalPlan, dbType: DBType): String = SqlGenerator(
     CodeFormatterConfig(sqlDBType = dbType)
@@ -106,6 +116,12 @@ object PrintedSql:
           var hasRewrite = false
           plan.traverse {
             case _: Show =>
+              hasRewrite = true
+            case p
+                if p
+                  .childExpressions
+                  .exists(e => (e :: e.collectSubExpressions).exists(isOperatorMethod)) =>
+              // `x.in(1)`, a call of Wvlet that prints as the operator
               hasRewrite = true
             case _: SetOperation if db == DBType.Trino =>
               // Gets casts to a common type

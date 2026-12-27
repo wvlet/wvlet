@@ -47,6 +47,19 @@ object PlanShape:
         write(b.child, out)
       case p: ParenthesizedExpression =>
         write(p.child, out)
+      case v: Values if v.rows.exists(isSingleValue) =>
+        // `values 1` is `values (1)`
+        val rows = v
+          .rows
+          .map {
+            case r if isSingleValue(r) =>
+              ArrayConstructor(List(r), NoSpan)
+            case r =>
+              r
+          }
+        write(v.copy(rows = rows), out)
+      case And(l, And(a, b, _), _) =>
+        write(And(And(l, a, NoSpan), b, NoSpan), out)
       case Union(l, unbraced(Union(a, b, false, _)), false, _) =>
         // `l union all (a union all b)`
         write(Union(Union(l, a, false, NoSpan), b, false, NoSpan), out)
@@ -205,6 +218,13 @@ object PlanShape:
         case _ =>
           false
     )
+
+  private def isSingleValue(row: Expression): Boolean =
+    row match
+      case _: ArrayConstructor | _: RowConstructor =>
+        false
+      case _ =>
+        true
 
   private object unbraced:
     def unapply(r: Relation): Some[Relation] =
