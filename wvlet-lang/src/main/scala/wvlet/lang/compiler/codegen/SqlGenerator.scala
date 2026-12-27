@@ -17,7 +17,6 @@ import wvlet.lang.compiler.SQLDialect
 import wvlet.lang.compiler.WvletEngineFunctionNames
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
-import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.expr.NameExpr.EmptyName
 import wvlet.lang.model.plan.JoinType.*
@@ -1345,36 +1344,6 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     */
   private def query(r: Relation, block: SQLBlock)(using sc: SyntaxContext): Doc = relation(r, block)
 
-  /**
-    * Propagate the comments to the generated SQL
-    * @param n
-    * @param d
-    * @return
-    */
-  private def code(n: SyntaxTreeNode)(d: Doc): Doc =
-    def toSQLComment(s: String): Doc =
-      if s.startsWith("---") && s.endsWith("---") then
-        val comment = s.stripPrefix("---").stripSuffix("---").trim
-        text("/*") + linebreak + comment + linebreak + text("*/")
-      else
-        text(s)
-
-    // warn(s"${n.nodeName} ${n.comments}")
-    val dd =
-      if n.comments.isEmpty then
-        d
-      else
-        lines(n.comments.reverse.map(c => toSQLComment(c.str))) + linebreak + d
-
-    if n.postComments.isEmpty then
-      dd
-    else
-      val comments = n.postComments.reverse.map(c => toSQLComment(c.str))
-      if comments.size > 1 then
-        dd + wsOrNL + concat(comments, linebreak)
-      else
-        wl(dd, comments.head)
-
   def ddl(d: DDL)(using sc: SyntaxContext): Doc =
     d match
       case d: DropTable =>
@@ -1691,9 +1660,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case SelectOverGroupsAt(rewritten) =>
         relation(rewritten, block)
       case q: Query =>
-        code(q) {
-          relation(q.body, block)
-        }
+        relation(q.body, block)
       case e: EmptyRelation =>
         selectAll(empty, block)
       case q: WithQuery =>
@@ -2089,9 +2056,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           selectExpr(body)
       case t: TestRelation =>
         // Skip test expression
-        code(t) {
-          relation(t.inputRelation, block)
-        }
+        relation(t.inputRelation, block)
       case s: SelectAsAlias =>
         // Just generate the inner bodSQL
         relation(s.child, block)
@@ -4839,6 +4804,6 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     val loc = ctx.sourceLocationAt(span)
     val msg = s"Unsupported ${nodeType} (${loc})"
     warn(msg)
-    text(s"-- ${msg}")
+    text(SqlComment.line(msg))
 
 end SqlGenerator

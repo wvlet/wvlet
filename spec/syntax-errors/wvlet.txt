@@ -985,3 +985,13 @@ from t where a in (1, 2 limit 1
  1 | from t where a in (1, 2 limit 1
    |                   ^ opened here
    = hint: add ')' after 2
+
+=== unknown string prefix
+from t select SQL"max(a)" as m
+=>
+[SYNTAX_ERROR] Unknown string prefix 'SQL'
+  --> query.wv:1:15
+   |
+ 1 | from t select SQL"max(a)" as m
+   |               ^^^
+   = hint: write s"..." for a string with ${...} in it, or sql"..." for raw SQL

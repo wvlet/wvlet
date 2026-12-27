@@ -18,6 +18,7 @@ import wvlet.lang.access.AccessAudit
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobRequest
 import wvlet.lang.api.v1.job.JobRetryRequest
 import wvlet.lang.api.v1.job.JobSpec
@@ -116,7 +117,10 @@ class ProjectFlowRunsTest extends UniTest:
       else
         // Policy projects get their owner from the authorizer, as on a server
         new ProjectAuthorizer:
-          private val grants                                    = GrantProjectAuthorizer(access)
+          private val grants = GrantProjectAuthorizer(
+            access,
+            Map("bob" -> Set(Option("acme"))).withDefaultValue(Set.empty)
+          )
           override def authorize(a: ProjectAccess)              = grants.authorize(a)
           override def projectCreated(p: String, by: Principal) = grants.projectCreated(p, by)
     )
@@ -321,7 +325,7 @@ class ProjectFlowRunsTest extends UniTest:
     .flatMap(_.error)
     .mkString("\n")
 
-  test("run a project's flows as its owner, and stop the next run once run_job is revoked") {
+  test("run a project's flows as its deployer, and stop the next run once run_job is revoked") {
     val access = acmePolicy
     withPolicyEnv(access) { env =>
       deploy(env, Map("orders.wv" -> (orders + flowFile("daily"))), principal = carol)
@@ -336,6 +340,125 @@ class ProjectFlowRunsTest extends UniTest:
       stageErrors(denied) shouldContain "user carol may not start jobs"
       // A denial is not retried
       denied.stages.map(_.attempts).max shouldBe 1
+    }
+  }
+
+  test("keep running a project's flows as its deployer after its ownership moves to an admin") {
+    val access = InMemoryAccessControl(acmePolicy.currentPolicy.copy(admins = Set("root")))
+    withPolicyEnv(access) { env =>
+      deploy(env, Map("orders.wv" -> (orders + flowFile("daily"))), principal = carol)
+      val sales                                         = SecurableObject.project("sales")
+      def on(privilege: Privilege, user: String): Grant = Grant(
+        privilege,
+        sales,
+        Grantee.User(user)
+      )
+      access.grant(on(Privilege.deploy, "carol"))
+      access.grant(on(Privilege.ownership, "root"))
+      access.revoke(on(Privilege.ownership, "carol"))
+
+      env.runs.authorizeTrigger("sales", carol)
+      env.runs.runAsOf("sales", 1) shouldBe carol
+      env.runs.compile("sales").principal shouldBe carol
+    }
+  }
+
+  test("run each revision as the user who deployed it, also when another user owns the project") {
+    val access = acmePolicy
+    withPolicyEnv(access) { env =>
+      val files = Map("orders.wv" -> (orders + flowFile("daily")))
+      deploy(env, files, principal = carol)
+      access.grant(Grant(Privilege.deploy, SecurableObject.project("sales"), Grantee.User("alice")))
+      deploy(env, files, principal = alice)
+      env.runs.runAsOf("sales", 1) shouldBe carol
+      env.runs.runAsOf("sales", 2) shouldBe alice
+
+      // A resumed run keeps the identity of the revision it recorded
+      env
+        .runs
+        .store
+        .save(
+          FlowRunRecord(
+            runId = "01failedrun",
+            flowName = "daily",
+            state = FlowRunRecord.STATE_FAILED,
+            startedAtMillis = 100L,
+            finishedAtMillis = Some(200L),
+            project = Some("sales"),
+            revision = Some(1)
+          )
+        )
+      env.api.resumeRun(FlowRunRequest("01failedrun"), admin).accepted shouldBe true
+      awaitJob(env, "01failedrun").spec.runAsUser shouldBe "carol"
+
+      // A scheduled fire uses that of the active revision
+      env.runs.reloadNow("sales")
+      env.runs.fire("sales", "daily", ZonedDateTime.now())
+      awaitCondition(
+        env
+          .store
+          .list(JobListRequest(), _ => true)
+          .jobs
+          .exists(j => j.jobId != "01failedrun" && j.spec.runAsUser == "alice")
+      )
+    }
+  }
+
+  test("resume a run of an identity the project has dropped only for who may set it again") {
+    val access = acmePolicy
+    withPolicyEnv(access) { env =>
+      val files                    = Map("orders.wv" -> (orders + flowFile("daily")))
+      def manifest(runAs: String)  = s"""{ "name": "sales", "runAs": "${runAs}" }"""
+      def as(principal: Principal) = RequestAttributes
+        .empty
+        .updated(Authenticator.identity, principal)
+      def failedRun(runId: String, revision: Int): Unit = env
+        .runs
+        .store
+        .save(
+          FlowRunRecord(
+            runId = runId,
+            flowName = "daily",
+            state = FlowRunRecord.STATE_FAILED,
+            startedAtMillis = 100L,
+            finishedAtMillis = Some(200L),
+            project = Some("sales"),
+            revision = Some(revision)
+          )
+        )
+      deploy(env, files, manifest("bob"), principal = alice)
+      deploy(env, files, manifest("alice"), principal = alice)
+      access.grant(
+        Grant(Privilege.trigger, SecurableObject.project("sales"), Grantee.User("carol"))
+      )
+      failedRun("01dropped", 1)
+      failedRun("01current", 2)
+
+      intercept[ServiceException](env.api.resumeRun(FlowRunRequest("01dropped"), as(carol)))
+        .status shouldBe ServiceStatus.PERMISSION_DENIED_U14
+      env.api.resumeRun(FlowRunRequest("01current"), as(carol)).accepted shouldBe true
+      env.api.resumeRun(FlowRunRequest("01dropped"), as(alice)).accepted shouldBe true
+      awaitJob(env, "01current").spec.runAsUser shouldBe "alice"
+      awaitJob(env, "01dropped").spec.runAsUser shouldBe "bob"
+    }
+  }
+
+  test("refuse to run a revision without runAs and deployer, whoever owns the project") {
+    val access = acmePolicy
+    withPolicyEnv(access) { env =>
+      // The static-token admin's client may leave out who deploys
+      ProjectTestDeploy.deploy(
+        env.projects,
+        """{ "name": "sales" }""",
+        Map("orders.wv" -> (orders + flowFile("daily"))),
+        deployer = None
+      )
+      access.grant(
+        Grant(Privilege.ownership, SecurableObject.project("sales"), Grantee.User("carol"))
+      )
+      env.projects.readRevision("sales", 1).deployer shouldBe None
+      intercept[ServiceException](env.runs.runAsOf("sales", 1)).status shouldBe
+        ServiceStatus.PERMISSION_DENIED_U14
     }
   }
 
@@ -374,6 +497,52 @@ class ProjectFlowRunsTest extends UniTest:
       stageErrors(saved) shouldBe ""
       saved.run.state shouldBe FlowRunRecord.STATE_SUCCESS
     }
+  }
+
+  test("need write or append on a table that an earlier run of the project saved") {
+    val work = Files.createTempDirectory("wvlet-project-runs-work")
+    for engine <- Seq(
+        // Without storage of its own, the project gets databases in its folder
+        ConnectorConfig("wvlet", "wvlet", default = true),
+        ConnectorConfig(
+          "wvlet",
+          "wvlet",
+          default = true,
+          properties = Map("lstore" -> work.resolve("lstore").toString)
+        ),
+        ConnectorConfig(
+          "duck",
+          "duckdb",
+          default = true,
+          properties = Map("path" -> work.resolve("flows.db").toString)
+        )
+      )
+    do
+      val access                                   = acmePolicy
+      def grant(p: Privilege, on: SecurableObject) = access.grant(
+        Grant(p, on, Grantee.User("carol"))
+      )
+      withPolicyEnv(access, profile = Profile("p", Seq(engine))) { env =>
+        deploy(
+          env,
+          Map("f.wv" -> """flow replace = { stage a = from [[1]] as t(id) | save to kept }
+                |flow add = { stage a = from [[2]] as t(id) | append to kept }""".stripMargin),
+          principal = carol
+        )
+        def run(flow: String): FlowRunDetail = awaitTerminal(
+          env,
+          env.api.startRun(FlowStartRequest(flow, Some("sales")), admin).runId
+        )
+        grant(Privilege.usage, SecurableObject.catalog("memory"))
+        grant(Privilege.create, SecurableObject.schema("memory", "main"))
+        stageErrors(run("replace")) shouldBe ""
+        val table = "on table memory.main.kept"
+        stageErrors(run("replace")) shouldContain s"has no write privilege ${table}"
+        stageErrors(run("add")) shouldContain s"has no append privilege ${table}"
+        grant(Privilege.write, SecurableObject.table("memory", "main", "kept"))
+        stageErrors(run("replace")) shouldBe ""
+      }
+    end for
   }
 
   test("read a table of another connector with the grants of the project's principal") {

@@ -555,7 +555,7 @@ case class WvletServerConfig(
           "--allowed-host needs --auth-token, --api-keys, or --oidc-issuer: everyone who reaches " +
             "the server through a proxy would be its admin"
         )
-    // Without a token, a web page open in a browser on this host could send commands to the port
+    // Without a token, every user and program of this host could send commands to the port
     if machines.isDefined && authenticators.isEmpty then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -1001,9 +1001,15 @@ object WvletServer extends LogSupport:
       profile
 
   /** Deployed projects: their revisions, and the runs and schedules of their flows */
-  private def projectDesign(projectsDir: String, access: AccessControl): Design = Design
+  private def projectDesign(
+      projectsDir: String,
+      access: AccessControl,
+      authenticators: Seq[Authenticator]
+  ): Design = Design
     .newSilentDesign
-    .bindInstance[ProjectAuthorizer](ProjectAuthorizer.of(access))
+    .bindInstance[ProjectAuthorizer](
+      ProjectAuthorizer.of(access, user => authenticators.flatMap(_.orgsOf(user)).toSet)
+    )
     .bindInstance[AccessControl](access)
     .bindProvider { (authorizer: ProjectAuthorizer, machines: MachineTasks) =>
       ProjectStore(projectsDir, authorizer, authorizeCommands = machines.requireDeploy)
@@ -1328,7 +1334,7 @@ object WvletServer extends LogSupport:
       .add(jobDesign(access))
       .add(machineDesign)
       .add(monitorDesign)
-      .add(projectDesign(resolvedConf.resolvedProjectsDir, access))
+      .add(projectDesign(resolvedConf.resolvedProjectsDir, access, authenticators))
       // Durable by default: queued and in-flight attempts survive a server restart
       .bindProvider[WorkEnv, TaskQueue] { (workEnv: WorkEnv) =>
         val queue = TaskQueue(ItemStores.forWorkEnv(workEnv))
@@ -1376,7 +1382,7 @@ object WvletServer extends LogSupport:
         )
         httpServerConfig(
           port,
-          ServerMetrics.withHealth(handler),
+          ServerMetrics.withHealth(CrossSiteRequests.refuse(handler, resolvedConf.allowedHosts)),
           resolvedConf.host,
           resolvedConf.allowedHosts
         ).start()

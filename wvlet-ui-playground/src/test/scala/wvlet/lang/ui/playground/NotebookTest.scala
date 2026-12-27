@@ -53,12 +53,6 @@ class NotebookTest extends UniTest:
     NotebookText.parse(NotebookText.render(cells).text) shouldBe cells
   }
 
-  test("should drop only the notebook's comments above a statement's SQL") {
-    PlaygroundEngine.dropNotebookComments(
-      Seq("-- %% [markdown]", "-- ## Title", "-- %%", "-- my note", "select 1")
-    ) shouldBe Seq("-- my note", "select 1")
-  }
-
   test("should put top-level clauses of a one-line example on their own lines") {
     NotebookText.formatQuery("from [[1], [2]] as t(x) agg x.sum") shouldBe
       "from [[1], [2]] as t(x)\nagg x.sum"

@@ -4840,7 +4840,15 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case i if i.isInterpolatedStringPrefix && t.str == FlowShell.Prefix =>
           shellOutsideStage(t)
         case i if i.isInterpolatedStringPrefix =>
-          interpolatedString()
+          // Read the string first: `sql"... ${x"` is an unclosed string, not a prefix x
+          val str = interpolatedString()
+          if t.str != "sql" && t.str != "s" then
+            syntaxError(
+              s"Unknown string prefix '${t.str}'",
+              t.span,
+              hint = "write s\"...\" for a string with ${...} in it, or sql\"...\" for raw SQL"
+            )
+          str
         case WvletToken.FROM =>
           val q: Relation = querySingle()
           SubQueryExpression(q, spanFrom(t))

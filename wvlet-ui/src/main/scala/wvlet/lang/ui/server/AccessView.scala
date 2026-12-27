@@ -683,7 +683,7 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
             ),
             project
               .map(pr =>
-                pr.runAs.map(r => s"Runs as ${r}").getOrElse("Runs as its owner") +
+                pr.runAs.map(r => s"Runs as ${r}").getOrElse("Runs as its deployer") +
                   pr.activeRevision
                     .map(r => s" · revision ${r} active")
                     .getOrElse(" · no active revision")

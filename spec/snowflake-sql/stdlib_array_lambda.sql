@@ -19,7 +19,6 @@ from (
   select ARRAY[4, 5, 6] as a
 )
 ;
--- Lambdas over array columns, one array per row
 select
   id,
   array_to_string(transform(nums, n ->
@@ -78,7 +77,6 @@ select
     coalesce(cast(y as varchar), '')
   )),',') as shadowed
 ;
--- Prices in cents
 select
   id,
   reduce(zip_with(prices, quantities, (p, q) ->
