@@ -4547,6 +4547,13 @@ object LogWarehouse:
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(s"L-Store can't store a column of type ${t.name}: cast it to string")
+      case PType.Decimal(_, s) if s > PType.MaxDecimalScale =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"L-Store can't store a column of type ${t.name}: its scale is over ${PType
+                .MaxDecimalScale}"
+          )
       case _ =>
         t.name
 
@@ -4597,7 +4604,7 @@ object LogWarehouse:
         Some(PType.Null)
       case "any" =>
         Some(PType.AnyT)
-      case DecimalType(p, s) =>
+      case DecimalType(p, s) if s.toIntOption.exists(_ <= PType.MaxDecimalScale) =>
         Some(PType.Decimal(p.toInt, s.toInt))
       case _ =>
         None

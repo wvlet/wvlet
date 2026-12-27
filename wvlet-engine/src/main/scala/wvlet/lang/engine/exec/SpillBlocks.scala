@@ -16,7 +16,6 @@ package wvlet.lang.engine.exec
 import wvlet.lang.engine.vector.*
 
 import java.math.BigDecimal as JBigDecimal
-import java.math.BigInteger
 import java.nio.ByteBuffer
 
 /**
@@ -530,7 +529,7 @@ object SpillBlocks:
           if len >= 0 then
             val u = new Array[Byte](WireInput.checkCount(len, 1, buf.remaining()))
             buf.get(u)
-            a(i) = JBigDecimal(BigInteger(u), scale)
+            a(i) = WireInput.decimal(u, scale)
           i += 1
         ObjVec(t, a, nulls)
       case other =>

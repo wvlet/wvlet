@@ -75,6 +75,26 @@ class NestedTypeNamesTest extends UniTest:
     ).foreach(n => intercept[WvletLangException](LogWarehouse.ptypeOf(n)))
   }
 
+  test("should refuse decimal scales that no writer makes") {
+    // The columns of other tools' files may have more digits than the engine's decimals
+    Seq("decimal(18,18)", "decimal(38,45)", "decimal(38,2048)", "decimal(38,45)[]").foreach { n =>
+      LogWarehouse.catalogName(LogWarehouse.ptypeOf(n)) shouldBe n
+    }
+    Seq(
+      "decimal(9,2049)",
+      "decimal(9,2147483647)",
+      "decimal(9,99999999999)",
+      "decimal(9,2147483647)[]",
+      "struct(\"a\" decimal(9,2049))"
+    ).foreach { n =>
+      intercept[WvletLangException](LogWarehouse.ptypeOf(n)).getMessage shouldContain
+        "Unknown column type"
+    }
+    intercept[WvletLangException](LogWarehouse.catalogName(Decimal(38, 2049)))
+      .getMessage shouldContain "its scale is over 2048"
+    LogWarehouse.catalogName(ListT(Decimal(38, 2049))) shouldBe "any"
+  }
+
   test("should widen no nested type, and tell struct fields apart by case") {
     CatalogSemantics.widens("int[]", "int[]") shouldBe true
     CatalogSemantics.widens("int[]", "long[]") shouldBe false

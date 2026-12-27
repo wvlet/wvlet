@@ -15,11 +15,14 @@ package wvlet.lang.engine.exec
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.vector.PType
 
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.UTFDataFormatException
+import java.math.BigDecimal as JBigDecimal
+import java.math.BigInteger
 import scala.util.control.NonFatal
 
 /**
@@ -74,6 +77,15 @@ private[engine] object WireInput:
       chars(i) = in.readChar()
       i += 1
     String(chars)
+
+  /**
+    * A decimal of its unscaled bytes. A scale takes 4 bytes whatever it is, but printing or adding
+    * the decimal makes as many digits
+    */
+  def decimal(unscaled: Array[Byte], scale: Int): JBigDecimal =
+    if scale > PType.MaxDecimalScale || scale < -PType.MaxDecimalScale then
+      damaged(s"a decimal of scale ${scale}")
+    JBigDecimal(BigInteger(unscaled), scale)
 
   /** The length of texts that each repeat a part of the one before, which takes no bytes */
   class SharedText(bytes: Int):
