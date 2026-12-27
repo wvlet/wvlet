@@ -157,4 +157,19 @@ class DefinitionProviderTest extends UniTest:
     val offset = src.indexOf("x: long") + "x: ".length + 1
     definition(src, offset) shouldBe None
 
+  test("should jump to a definition while another statement has a syntax error"):
+    val src =
+      """model people = {
+        |  from [[1, "alice"]] as person(id, name)
+        |}
+        |
+        |from people
+        |where (id =
+        |
+        |model others = {
+        |  from people
+        |  select name
+        |}""".stripMargin
+    definition(src, src.lastIndexOf("people") + 1).map(_.startLine) shouldBe Some(1)
+
 end DefinitionProviderTest

@@ -1,0 +1,41 @@
+-- Who holds each machine, who waits, and since when. A machine that isn't reachable shows its last state
+model machine_tasks = {
+  from monitor.tasks as t
+  join monitor.sources as s on t.host = s.name
+  where t.state in ('running', 'waiting')
+  select
+    t.host, s.reachable, t.state, t.mode, t.command, t.folder, t.step,
+    queued = (t.queued_at / 1000.0).from_unixtime,
+    started = (t.started_at / 1000.0).from_unixtime,
+    seen = (t.last_seen_at / 1000.0).from_unixtime,
+    waited_seconds = (coalesce(t.started_at, t.last_seen_at) - t.queued_at) / 1000,
+    ran_seconds = (t.last_seen_at - t.started_at) / 1000
+}
+
+-- How busy a machine was while each task ran
+model machine_use = {
+  from monitor.tasks as t
+  join monitor.host_samples as h
+    on t.host = h.host and h.sampled_at >= t.started_at and h.sampled_at <= coalesce(t.ended_at, t.last_seen_at)
+  group by t.host, t.id, t.command, t.mode
+  agg
+    h.cpu_percent.avg as cpu_percent,
+    h.memory_used_bytes.max as max_memory_bytes,
+    h.gpu_percent.avg as gpu_percent,
+    _.count as samples
+}
+
+-- How long CI jobs wait for a runner, and how long they run
+model ci_job_times = {
+  from monitor.ci_jobs
+  where state = 'ended' and conclusion not in ('skipped', '') and started_at >= queued_at and ended_at >= started_at
+  group by workflow, name
+  agg
+    _.count as jobs,
+    _.count_if(conclusion = 'failure') as failed,
+    ((started_at - queued_at) / 1000.0).approx_quantile(0.5) as wait_p50,
+    ((started_at - queued_at) / 1000.0).approx_quantile(0.95) as wait_p95,
+    ((ended_at - started_at) / 1000.0).approx_quantile(0.5) as run_p50,
+    ((ended_at - started_at) / 1000.0).approx_quantile(0.95) as run_p95,
+    ((ended_at - started_at) / 3600000.0).sum as run_hours
+}

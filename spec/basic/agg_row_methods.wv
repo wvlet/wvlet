@@ -8,11 +8,11 @@ agg
   s.upper.max as last_upper,
   s.length.max as longest,
   s.reverse.max as reversed,
-  n.millis.sum.pretty as elapsed,
+  n.millis.max.pretty as elapsed,
 order by k
 
 test _.rows should be [
-  ['a', 5.0, 6, 5.0, 'XY', 3, 'yx', '13.00ms'],
+  ['a', 5.0, 6, 5.0, 'XY', 3, 'yx', '9.00ms'],
   ['b', 4.0, 6, 4.0, 'Z', 1, 'z', '16.00ms'],
 ]
 

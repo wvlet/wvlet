@@ -1,0 +1,10 @@
+-- The partials of each profile's attribute over its value keys
+model cdp_auto_attribute_totals with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_attribute_partials
+  | where function != 'most_frequent'
+  | group by attribute, function, profile_id
+  | agg n.sum as n, total.sum as total, first_sec.min as first_sec, last_sec.max as last_sec,
+      _.count as keys
+}

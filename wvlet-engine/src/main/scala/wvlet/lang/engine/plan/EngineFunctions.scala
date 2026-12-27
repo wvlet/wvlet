@@ -33,6 +33,8 @@ object EngineFunctions:
         // DuckDB's date_sub(part, start, end)
         "date_sub",
         "grouping",
+        // DuckDB's struct_pack(name => value, ...)
+        "struct_pack",
         "unnest",
         "rollup",
         "cube"

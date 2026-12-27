@@ -16,11 +16,22 @@ trait long = {
   def to_string in bigquery: string = sql"cast(${this} as string)"
 
   def or_else(other:long): long = sql"coalesce(${this},${other})"
+  def null_if(v:any): long = sql"nullif(${this},${v})"
 
   def abs: long = sql"abs(${this})"
   def ceil: long = sql"ceil(${this})"
   def floor: long = sql"floor(${this})"
   def mod(divisor:long): long = sql"mod(${this},${divisor})"
+
+  -- Bitwise exclusive OR of the two longs
+  -- @example 12.xor(10)
+  def xor(other:long): long = sql"xor(${this}, ${other})"
+  def xor(other:long) in trino: long = sql"bitwise_xor(${this}, ${other})"
+  -- The 8 bytes of the long, most significant byte first
+  -- @example 255.to_long.to_big_endian_64.to_hex
+  def to_big_endian_64: binary = sql"unhex(lpad(hex(cast(${this} as bigint)), 16, '0'))"
+  def to_big_endian_64 in wvlet: binary = sql"to_big_endian_64(${this})"
+  def to_big_endian_64 in trino: binary = sql"to_big_endian_64(${this})"
 
   -- Greatest common divisor and least common multiple (non-negative; 0 when both are 0)
   def gcd(other:long) in duckdb: long = sql"gcd(${this},${other})"

@@ -1,0 +1,10 @@
+-- Each component's identifiers and when it was first seen
+model cdp_auto_component_sizes with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_identity_map as m
+  | join cdp_auto_first_seen as f on m.node = f.node
+  | select m.component_id as component_id, f.first_seen_sec as first_seen_sec
+  | group by component_id
+  | agg _.count as ids, first_seen_sec.min as first_seen_sec
+}

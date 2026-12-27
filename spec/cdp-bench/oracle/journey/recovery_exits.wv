@@ -1,0 +1,33 @@
+-- A customer exits as merged when another active customer of its profile entered before it (or
+-- with it, with a smaller id), as purchased when its profile is in the goal audience, else in the
+-- exit audience as opted_out
+with checked as {
+  from recovery_active as r
+  select
+    r.*,
+    exists {
+      from recovery_active as o
+      where
+        o.profile_id = r.profile_id
+        and (o.entered_sec < r.entered_sec
+          or (o.entered_sec = r.entered_sec and o.customer_id < r.customer_id))
+    } as merged,
+    exists {
+      from audience_members as a
+      join journey_audiences as d on d.journey = 'recovery'
+      join identity_map as m on m.node = 'c:' + r.customer_id
+      where a.profile_id = m.component_id and a.audience = d.goal_audience
+    } as purchased,
+    exists {
+      from audience_members as a
+      join journey_audiences as d on d.journey = 'recovery'
+      join identity_map as m on m.node = 'c:' + r.customer_id
+      where a.profile_id = m.component_id and a.audience = d.exit_audience
+    } as unsubscribed
+}
+from checked
+where merged or purchased or unsubscribed
+select customer_id,
+  if merged then 'merged' else if purchased then 'purchased' else 'opted_out' as state,
+  entered_sec, next_sec, run_cutoff as exited_sec
+save to recovery_exits

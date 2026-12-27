@@ -1,0 +1,58 @@
+-- ---------------------------------------------------------------------------------------------
+-- Computed attributes: per-profile values derived from profile events, defined as data in
+-- computed_attribute_defs (loaded at init with the run's definitions). A definition matches the
+-- profile events of `event_source` ('' for any source, each event once) and `event_type` ('' for
+-- any type) in (cutoff - window_sec, cutoff], or ever when window_sec is 0, and computes
+-- `function` over them:
+--   count, first_time, last_time: the number of matching events, the first and last event time
+--   sum:            the sum of `amount` in cents over the matching events with an amount
+--   distinct_count: the number of distinct values of `field` (product_id, event_type, currency)
+--   most_frequent:  the most frequent value of `field` (text_value) and its count (num_value);
+--                   ties go to the smallest value
+-- A profile has a row for an attribute when at least one event matches (with a value of `field`
+-- or an amount, for the functions that read one). Values are integers; times are epoch seconds.
+--
+-- Each strategy computes them in three steps: a partials flow writes the partials of every
+-- attribute for the profiles named in attribute_scope into attribute_partials (per value key: the
+-- field value for distinct_count and most_frequent, '' otherwise), the shared
+-- cdp_attributes_finalize turns them into values, and the strategy's publish flow writes
+-- profile_attributes_computed.
+-- ---------------------------------------------------------------------------------------------
+
+-- L0: the partials of every profile from all profile events
+flow cdp_attribute_partials_full(cutoff: long) = {
+  stage defs = from cdp.main.computed_attribute_defs
+  stage scope = from cdp.main.profiles
+    | select profile_id
+  stage source_events = from cdp_profile_events
+    | select profile_id, event_source, event_id, event_type, product_id, amount, currency,
+        event_sec
+  stage any_source_events = from source_events
+    | select distinct profile_id, '' as event_source, event_id, event_type, product_id, amount,
+        currency, event_sec
+  stage candidate_events = merge source_events, any_source_events
+  stage matched = from candidate_events as e
+    | join defs as d
+      on d.event_source = e.event_source and (d.event_type = '' or d.event_type = e.event_type)
+    | where d.window_sec = 0 or (e.event_sec > cutoff - d.window_sec and e.event_sec <= cutoff)
+    | select d.attribute, d.function, e.profile_id, e.event_sec, e.amount,
+        if d.field = 'product_id' then e.product_id
+        else if d.field = 'event_type' then e.event_type
+        else if d.field = 'currency' then e.currency
+        else null as field_value
+  stage keyed = from matched
+    | where function = 'count' or function = 'first_time' or function = 'last_time'
+        or (function = 'sum' and amount is not null)
+        or ((function = 'distinct_count' or function = 'most_frequent')
+          and field_value is not null)
+    | select attribute, profile_id,
+        if function = 'distinct_count' or function = 'most_frequent' then field_value else ''
+          as key,
+        if function = 'sum' then round(amount * 100).to_long else 0 as cents, event_sec
+  stage partials = from keyed
+    | group by attribute, profile_id, key
+    | agg _.count as n, cents.sum as total, event_sec.min as first_sec,
+        event_sec.max as last_sec
+  stage publish_scope = from scope save to cdp.main.attribute_scope
+  stage publish_partials = from partials save to cdp.main.attribute_partials
+}

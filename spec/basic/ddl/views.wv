@@ -1,0 +1,22 @@
+from [[1, 'pen'], [2, 'book']] as t(id, item_name)
+save to ddl6_products
+
+-- Views: the save family owns row-writes; flow and block spellings compile identically
+from ddl6_products
+where id = 1
+save as view ddl6_first_item
+
+from ddl6_first_item
+test _.size should be 1
+
+save as view ddl6_all_items {
+  from ddl6_products
+}
+
+from ddl6_all_items
+test _.size should be 2
+
+drop view ddl6_first_item
+drop view ddl6_all_items
+drop view ddl6_all_items if exists
+drop table ddl6_products

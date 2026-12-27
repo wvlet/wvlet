@@ -1,6 +1,8 @@
 package wvlet.lang.server
 
 import wvlet.lang.BuildInfo
+import wvlet.lang.api.v1.frontend.ClusterActivity
+import wvlet.lang.api.v1.frontend.ClusterActivityRequest
 import wvlet.lang.api.v1.frontend.ClusterInfo
 import wvlet.lang.api.v1.frontend.FrontendApi
 import wvlet.lang.api.v1.frontend.FrontendApi.*
@@ -17,11 +19,14 @@ import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.uni.log.LogSupport
+import wvlet.lang.server.auth.Authenticator.principalOf
+import wvlet.lang.server.job.QueuePath
+import wvlet.uni.http.RequestAttributes
 import wvlet.uni.util.ElapsedTime
 
 import java.time.Instant
 
-class FrontendApiImpl(queryService: QueryService, workEnv: WorkEnv)
+class FrontendApiImpl(queryService: QueryService, workEnv: WorkEnv, cluster: ServerCluster)
     extends FrontendApi
     with LogSupport:
   private val startTimeNs = System.nanoTime()
@@ -35,23 +40,34 @@ class FrontendApiImpl(queryService: QueryService, workEnv: WorkEnv)
       queuedQueries = stats.queued
     )
 
-  override def submitQuery(request: QueryRequest): QueryResponse =
+  override def submitQuery(request: QueryRequest, attributes: RequestAttributes): QueryResponse =
     debug(s"Received:\n${wvlet.lang.api.UrlRedaction.redact(request.toString)}")
-    val resp = queryService.enqueue(request)
-    resp
+    queryService.enqueue(request, principalOf(attributes))
 
-  override def getQueryInfo(request: QueryInfoRequest): QueryInfo =
+  override def getQueryInfo(request: QueryInfoRequest, attributes: RequestAttributes): QueryInfo =
     debug(request)
-    queryService.fetchNext(request)
+    queryService.fetchNext(request, principalOf(attributes))
 
-  override def cancelQuery(request: QueryCancelRequest): QueryInfo =
+  override def cancelQuery(request: QueryCancelRequest, attributes: RequestAttributes): QueryInfo =
     debug(request)
-    queryService.cancel(request.queryId)
+    queryService.cancel(request.queryId, principalOf(attributes))
 
-  override def listQueries(request: QueryListRequest): QueryList = queryService.list(request)
+  override def listQueries(request: QueryListRequest, attributes: RequestAttributes): QueryList =
+    queryService.list(request, principalOf(attributes))
 
-  override def getQueryDetail(request: QueryDetailRequest): QueryDetail = queryService.detail(
-    request.queryId
+  override def getQueryDetail(
+      request: QueryDetailRequest,
+      attributes: RequestAttributes
+  ): QueryDetail = queryService.detail(request.queryId, principalOf(attributes))
+
+  override def getClusterActivity(
+      request: ClusterActivityRequest,
+      attributes: RequestAttributes
+  ): ClusterActivity = queryService.clusterActivity(
+    request.queryId,
+    cluster.status,
+    (from, to) => cluster.cluster.fold(Nil)(_.coordinator.taskSpans(from, to)),
+    principalOf(attributes)
   )
 
   override def getClusterInfo: ClusterInfo =
@@ -61,6 +77,7 @@ class FrontendApiImpl(queryService: QueryService, workEnv: WorkEnv)
     val engine                             = TaskRunner.default.load
     val rt                                 = Runtime.getRuntime
     def bounded(bytes: Long): Option[Long] = Option.when(bytes != Long.MaxValue)(bytes)
+    val limits                             = queryService.admission.limitsOf(QueuePath.root)
     ClusterInfo(
       version = BuildInfo.version,
       serverId = queryService.serverId,
@@ -71,8 +88,8 @@ class FrontendApiImpl(queryService: QueryService, workEnv: WorkEnv)
         running = stats.running,
         queued = stats.queued,
         finished = stats.finished,
-        maxRunning = config.maxRunningQueries,
-        maxQueued = config.maxQueuedQueries
+        maxRunning = limits.maxRunning.getOrElse(config.maxRunningQueries),
+        maxQueued = limits.maxQueued.getOrElse(config.maxQueuedQueries)
       ),
       memoryPool = MemoryPoolInfo(
         reservedBytes = pool.reservedBytes,
@@ -83,7 +100,7 @@ class FrontendApiImpl(queryService: QueryService, workEnv: WorkEnv)
         lowMemoryKillerDelayMillis = pool.killDelay.map(_.toMillis)
       ),
       queryWorkers = ThreadPoolLoad(
-        threads = config.maxRunningQueries,
+        threads = limits.maxRunning.getOrElse(config.maxRunningQueries),
         busy = stats.running,
         waitingTasks = stats.queued
       ),
@@ -92,7 +109,8 @@ class FrontendApiImpl(queryService: QueryService, workEnv: WorkEnv)
         usedBytes = rt.totalMemory() - rt.freeMemory(),
         committedBytes = rt.totalMemory(),
         maxBytes = rt.maxMemory()
-      )
+      ),
+      cluster = cluster.status
     )
 
   end getClusterInfo

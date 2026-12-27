@@ -15,6 +15,9 @@ package wvlet.lang.compiler.analyzer
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.Span
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.search.SearchQuery
+import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.ContextLogSupport
@@ -29,11 +32,18 @@ import wvlet.lang.compiler.TypeName
 import wvlet.lang.compiler.TypeSymbolInfo
 import wvlet.lang.compiler.WvletEngineFunctionNames
 import wvlet.lang.compiler.ContextUtil.*
+import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.typer.ArgumentTypeCheck
+import wvlet.lang.compiler.typer.TyperRules
+import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.ext.NativeFunction
+import wvlet.lang.compiler.parser.KnownMistakes
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.TypeParameter
 import wvlet.lang.model.DataType.UnknownType
 import wvlet.lang.model.DataType.VarArgType
+import wvlet.lang.model.RelationType
+import wvlet.lang.model.Type.FunctionType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
@@ -153,21 +163,29 @@ object FunctionInliner extends ContextLogSupport:
     * runs the hand-written `in duckdb` variants but not every DuckDB function
     */
   private def dialectScore(m: MethodSymbolInfo, context: Context): Int =
-    val chain        = context.dbType.dialectContextChain
-    val contextNames = m.defContexts.map(_.contextType.leafName.toLowerCase)
+    val chain = context.dbType.dialectContextChain
+    contextScore(m.defContexts.map(_.contextType.leafName.toLowerCase).toSet, context) match
+      case s
+          // Inherited through the chain: scoped (> 1), not to the target's own context
+          if s > 1 && s < chain.size + 1 && m.compilationUnit.isPreset && isEngineNative(m) && !(
+            context.dbType.checksFunctionNames &&
+              WvletEngineFunctionNames.names.contains(m.name.name.toLowerCase)
+          ) =>
+        0
+      case s =>
+        s
+
+  /**
+    * The dialect preference of a definition scoped to `contextNames` (lower-cased) for the compile
+    * target, as [[dialectScore]] ranks it apart from the engine catalogs
+    */
+  private def contextScore(contextNames: Set[String], context: Context): Int =
+    val chain = context.dbType.dialectContextChain
     if contextNames.isEmpty then
       1
     else
       chain.indexWhere(contextNames.contains) match
         case -1 =>
-          0
-        case 0 =>
-          chain.size + 1
-        case _
-            if m.compilationUnit.isPreset && isEngineNative(m) && !(
-              context.dbType.checksFunctionNames &&
-                WvletEngineFunctionNames.names.contains(m.name.name.toLowerCase)
-            ) =>
           0
         case i =>
           chain.size + 1 - i
@@ -243,7 +261,22 @@ object FunctionInliner extends ContextLogSupport:
         dialectCompatible(all, context)
       else
         all
-    candidates match
+    // Definitions that the call's positional arguments fill (up to defaults) come first. When none
+    // does, a stdlib definition would read the missing parameter as a column, so the call stays as
+    // written; other definitions report the missing argument when bound, as do named arguments.
+    // No arguments may also be a lookup by name only, which keeps every definition
+    val fitting =
+      if knownArgs.exists(_.name.isDefined) then
+        candidates
+      else
+        candidates.filterNot(lacksArgument(_, knownArgs.size)) match
+          case Nil if knownArgs.isEmpty =>
+            candidates
+          case Nil =>
+            candidates.filterNot(_.compilationUnit.isPreset)
+          case fit =>
+            fit
+    fitting match
       case Nil =>
         None
       case single :: Nil =>
@@ -255,7 +288,7 @@ object FunctionInliner extends ContextLogSupport:
           if knownArgs.size == ftArgs.size then
             2
           else if hasVarArgs || knownArgs.size <= ftArgs.size then
-            // Fewer arguments than parameters may be filled by default values
+            // Fewer arguments than parameters, filled by default values
             1
           else
             0
@@ -266,6 +299,13 @@ object FunctionInliner extends ContextLogSupport:
         // equally ranked variants
         dialectPool.sortBy(m => (variantRank(m, context), -arityScore(m))).headOption
   end selectMethodVariant
+
+  /** Whether `m` has a parameter without a default past `count` positional arguments */
+  private def lacksArgument(m: MethodSymbolInfo, count: Int): Boolean = m
+    .ft
+    .args
+    .drop(count)
+    .exists(p => !m.argDefaults.contains(p.name) && !p.dataType.isInstanceOf[VarArgType])
 
   /**
     * Select the method definition for a bare member reference (a DotRef with no argument list, e.g.
@@ -293,6 +333,14 @@ object FunctionInliner extends ContextLogSupport:
     */
   inline val maxInlineExpansionDepth = 100
 
+  /** A field hides a method of the same name, as in `s.size` of `{size: 1} as s` */
+  private[compiler] def isStructField(qualifier: Expression, field: NameExpr): Boolean =
+    qualifier.dataType match
+      case r: DataType.RecordType =>
+        r.hasField(field.leafName)
+      case _ =>
+        false
+
   /**
     * Find a corresponding MethodSymbolInfo for the given function expression. With `bareMember` the
     * expression is treated as a member reference without an argument list, which resolves only to
@@ -304,18 +352,21 @@ object FunctionInliner extends ContextLogSupport:
   def findFunctionDef(
       f: Expression,
       knownArgs: List[FunctionArg] = Nil,
-      bareMember: Boolean = false
+      bareMember: Boolean = false,
+      isCall: Boolean = false
   )(using context: Context): Option[MethodSymbolInfo] =
 
     f match
       case fa: FunctionApply =>
-        findFunctionDef(fa.base, fa.args)
+        findFunctionDef(fa.base, fa.args, isCall = true)
       case i: Identifier =>
         // Collect every visible definition of the name so that dialect-specific variants
         // defined in different compilation units (e.g. per-engine function catalogs) are
         // all considered
         val symbolInfos = context.findAllSymbolsByName(i.toTermName).map(_.symbolInfo)
         selectMethodVariant(symbolInfos, knownArgs, context)
+      case DotRef(qual, field: Identifier, _, _) if !isCall && isStructField(qual, field) =>
+        None
       case d @ DotRef(qual, method: Identifier, _, _) =>
         val methodName = method.toTermName
         val qualType   =
@@ -377,12 +428,19 @@ object FunctionInliner extends ContextLogSupport:
           }
 
         // Fall back along the widening chain when the method is not a member of the qualifier's
-        // own type: numeric values (int, long, float, real, double, decimal) consult the shared
-        // `numeric` type next, so common math functions need only one definition, and every
+        // own type: an int also has the methods of a long, and numeric values (int, long, float,
+        // real, double, decimal) consult the shared `numeric` type next, so common math functions
+        // need only one definition, and every
         // lookup ends at the any type (with an unresolved qualifier this lookup has always
         // consulted the any type, so typing the qualifier must not narrow what could be
         // resolved before)
         val m: Option[MethodSymbolInfo] = memberOf(qualType)
+          .orElse {
+            if qualType == DataType.IntType then
+              memberOf(DataType.LongType)
+            else
+              None
+          }
           .orElse {
             if qualType.isNumeric then
               memberOf(DataType.GenericType(Name.typeName("numeric")))
@@ -420,6 +478,141 @@ object FunctionInliner extends ContextLogSupport:
         false
 
   /**
+    * True when the method declares a user-defined function: one that a host application registered,
+    * or a script
+    */
+  private def isHostFunction(m: MethodSymbolInfo): Boolean =
+    m.body match
+      case Some(n: NativeExpression) =>
+        n.isUserFunction
+      case _ =>
+        false
+
+  /**
+    * The script running a user-defined function declared with `= native '<path>'`, checked against
+    * the process's [[UdfPolicy]]
+    */
+  private def scriptOf(name: String, m: MethodSymbolInfo, at: Expression)(using
+      context: Context
+  ): Option[UdfScript] =
+    m.body match
+      case Some(n: NativeExpression) if n.script.isDefined =>
+        UdfPolicy.checkScriptsAllowed(name, SourceLocator.locationOf(at))
+        val types =
+          m.ft.args.map(_.dataType) ++ (
+            m.ft.returnType match
+              case s: DataType.SchemaType =>
+                s.columnTypes.map(_.dataType)
+              case t =>
+                List(t)
+          )
+        types
+          .find(t => !UdfPolicy.typeNames.contains(t.typeName.name))
+          .foreach { t =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"Script function ${name} can't take or return ${t.typeName}; use one of ${UdfPolicy
+                    .typeNames
+                    .mkString(", ")}",
+                SourceLocator.locationOf(at)
+              )
+          }
+        Some(
+          UdfScript(
+            context.dataFilePath(n.script.get),
+            m.ft.args.map(a => DataType.NamedType(a.name, a.dataType)).toList
+          )
+        )
+      case _ =>
+        None
+
+  /** The columns of a table function, whose declared return type is a row type */
+  private def tableColumns(m: MethodSymbolInfo): Option[List[DataType.NamedType]] =
+    m.ft.returnType match
+      case s: DataType.SchemaType =>
+        Some(s.columnTypes)
+      case _ =>
+        None
+
+  /**
+    * Check that a user-defined function may run here: on the Wvlet engine, in a process whose
+    * [[UdfPolicy]] allows user code
+    */
+  private def checkHostFunction(name: String, at: Expression)(using context: Context): Unit =
+    // A call compiled for another dialect stays a call: the runner places its statement on the
+    // engine, and SqlGenerator refuses it for any other target
+    UdfPolicy.checkEnabled(name)
+
+  /** The arguments of a call of a user-defined function, in the order of its parameters */
+  private def hostFunctionArgs(
+      name: String,
+      m: MethodSymbolInfo,
+      args: List[FunctionArg],
+      at: Expression
+  )(using context: Context): List[Expression] =
+    val params = m.ft.args.map(_.name).toList
+    val bound  = bindArgs(args, params).toMap
+    params.map { p =>
+      bound.get(p) match
+        case Some(List(arg)) =>
+          arg.value
+        case _ =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Missing argument for parameter '${p}' of ${name}",
+              SourceLocator.locationOf(at)
+            )
+    }
+
+  /** Fail on a FILTER, DISTINCT, or ORDER BY of a call whose expansion would drop it */
+  private def rejectDroppedModifiers(f: FunctionApply, name: String)(using Context): Unit =
+    val dropped =
+      if f.filter.isDefined then
+        Some("FILTER")
+      else if f.args.exists(_.isDistinct) then
+        Some("DISTINCT")
+      else if f.args.exists(_.orderBy.nonEmpty) then
+        Some("ORDER BY")
+      else
+        None
+    dropped.foreach { what =>
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${what} is not supported in the function ${name}",
+          SourceLocator.locationOf(f)
+        )
+    }
+
+  /** A call of a user-defined scalar function */
+  private def hostFunctionCall(f: FunctionApply, m: MethodSymbolInfo)(using
+      context: Context
+  ): Expression =
+    val name = m.name.name
+    checkHostFunction(name, f)
+    if tableColumns(m).isDefined then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${name} is a table function, which returns rows: call it with `apply ${name}(...)`",
+          SourceLocator.locationOf(f)
+        )
+    if f.window.isDefined then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"User-defined function ${name} takes no window", SourceLocator.locationOf(f))
+    rejectDroppedModifiers(f, name)
+    UserFunctionCall(
+      name,
+      hostFunctionArgs(name, m, f.args, f),
+      m.ft.returnType,
+      f.span,
+      scriptOf(name, m, f)
+    )
+
+  /**
     * Find a native (compile-time evaluated) function body for the given unresolved identifier name,
     * e.g. ulid_string
     */
@@ -445,9 +638,12 @@ object FunctionInliner extends ContextLogSupport:
     * still shadows the def. Engine-native defs stay plain SQL references, and members of a type
     * (which need a receiver) are never expanded
     */
-  def inlineBareFunction(id: Identifier)(using context: Context): Option[Expression] =
+  def inlineBareFunction(id: Identifier, activeFunctions: List[Symbol] = Nil)(using
+      context: Context
+  ): Option[Expression] =
     val symbolInfos = context
       .findAllSymbolsByName(id.toTermName)
+      .filter(_ => TyperRules.enclosingParameterType(id.toTermName).isEmpty)
       // A symbol whose lazy completion is in progress cannot be expanded yet
       .filterNot(_.isCompleting)
       .map(_.symbolInfo)
@@ -456,7 +652,7 @@ object FunctionInliner extends ContextLogSupport:
         m.ft.args.isEmpty && m.body.isDefined && !isEngineNative(m) &&
         !m.owner.symbolInfo.isInstanceOf[TypeSymbolInfo]
       }
-      .map(m => inlineFunctionBody(id, m, Nil))
+      .map(m => inlineFunctionBody(id, m, Nil, activeFunctions))
 
   /**
     * Inline the body of the function definition, substituting `this` and function arguments.
@@ -474,6 +670,8 @@ object FunctionInliner extends ContextLogSupport:
       // evaluation): keep the reference as written so it compiles to plain SQL. This also
       // covers the DotRef member paths that bypass resolveFunctionApply
       return base
+
+    m.body.foreach(checkHiddenVals(_, m.name.name, m.ft.args.map(_.name.name).toSet, base))
 
     val fnSym = m.symbol
     if !fnSym.isNoSymbol && activeFunctions.exists(_ eq fnSym) then
@@ -507,28 +705,34 @@ object FunctionInliner extends ContextLogSupport:
         case _ =>
           false
 
-    def bind(e: Expression, args: List[(TermName, Expression)]): Expression = e
-      .transformUpExpression {
+    lazy val callerQualifier =
+      base match
+        case d: DotRef =>
+          inlineNestedCalls(d.qualifier, activeFunctions)
+        case _ =>
+          base
+
+    def bind(definition: Expression, args: List[(TermName, Expression)]): Expression =
+      val e     = withOwnLambdas(definition)
+      val names = StructFields.nonReferences(e)
+      e.transformUpExpression {
         case th: This =>
           base match
             case DotRef(c: ContextInputRef, _, _, _) if countsThis(e) =>
               // _.count counts rows, and v.count the values of v that aren't NULL
               Wildcard(c.span)
             case d: DotRef =>
-              // Replace ${this} with ${qual} in DotRef(qual, method)
-              d.qualifier
+              // Replace ${this} with ${qual} in DotRef(qual, method), inlined in the caller's frame
+              callerQualifier
             case _ =>
               th
-        case i: Identifier =>
+        case i: Identifier if !names.containsKey(i) =>
           // Replace function arguments to the resolved args
           args.find(_._1 == i.toTermName) match
             case Some((_, expr)) =>
               expr
             case None =>
               i
-        case d: DotRef if args.exists((_, arg) => arg eq d.name) =>
-          // The argument took the place of a field's name
-          StructFields.markReplaced(d)
       }
 
     // Parameters without an argument take their default values, which may read `this` and the
@@ -546,8 +750,12 @@ object FunctionInliner extends ContextLogSupport:
     val newExpr: Expression =
       m.body match
         case Some(methodBody) =>
-          // Substitute-first: bind `this` and the arguments resolved in the caller's frame
-          val substituted = bind(methodBody, boundArgs).transformUpExpression {
+          // Substitute-first: bind `this` and the arguments, inlined in the caller's frame first so
+          // that a call in an argument, e(d(x)) with e calling d, is not on the callee's path
+          val callerArgs = boundArgs.map((name, arg) =>
+            name -> inlineNestedCalls(arg, activeFunctions)
+          )
+          val substituted = bind(methodBody, callerArgs).transformUpExpression {
             // A template may apply a lambda argument, e.g. ${f(this[i], other[i])}: substitute
             // the call arguments for the lambda parameters (beta reduction), so that an engine
             // without lambda values (DuckDB) gets plain SQL
@@ -556,41 +764,257 @@ object FunctionInliner extends ContextLogSupport:
               applyLambda(l, args.map(_.value))
           }
           // Then inline function calls nested in the body, with this function on the active path
-          // so that self-referential or mutually recursive definitions are detected. This must be
-          // a top-down traversal: a bottom-up one would visit the base DotRef of a member call
-          // like obj.method(args) before its enclosing FunctionApply and inline the method body
-          // without binding the arguments
+          // so that self-referential or mutually recursive definitions are detected
           val nextActive =
             if fnSym.isNoSymbol then
               activeFunctions
             else
               fnSym :: activeFunctions
-          substituted.transformExpression {
-            case f: FunctionApply =>
-              resolveFunctionApply(f, nextActive)
-            case d: DotRef =>
-              findFunctionDef(d) match
-                case Some(mi: MethodSymbolInfo) =>
-                  inlineFunctionBody(d, mi, Nil, nextActive)
-                case _ =>
-                  d
-          }
+          inlineNestedCalls(substituted, nextActive)
         case None =>
           // If the function definition has no body expression, return the original expression
           base
     context.logTrace(s"Resolving ${base} => ${newExpr}: ${m.ft.returnType}")
-    // Always record the declared return type when it is known: the inlined SQL body itself
-    // carries no type, and a chained method call on the result (e.g. a.distinct.sort) needs
-    // the qualifier's type to resolve its next member. A generic return type with unbound
-    // type parameters (e.g. array[K] of map.keys) is recorded too when its type symbol is
-    // known, so a chained member call like m.keys.mk_string(',') can still find the member
-    if !newExpr.tpe.isResolved then
-      val rt = m.ft.returnType
-      if rt.isResolved || lookupType(rt.typeName, context).isDefined then
-        newExpr.tpe = rt
-    newExpr
+    // The Typer casts the body to the declared type once the body is typed (declaredReturnCast), so
+    // the body keeps its own type
+    if !(newExpr eq base) && isCastableScalar(m.ft.returnType) &&
+      m.body.exists(!_.isInstanceOf[InterpolatedString])
+    then
+      TypedExpression(newExpr, m.ft.returnType, newExpr.span)
+    else
+      // Always record the declared return type when it is known: the inlined SQL body itself
+      // carries no type, and a chained method call on the result (e.g. a.distinct.sort) needs
+      // the qualifier's type to resolve its next member. A generic return type with unbound
+      // type parameters (e.g. array[K] of map.keys) is recorded too when its type symbol is
+      // known, so a chained member call like m.keys.mk_string(',') can still find the member
+      if !newExpr.tpe.isResolved then
+        val rt = m.ft.returnType
+        if rt.isResolved || lookupType(rt.typeName, context).isDefined then
+          newExpr.tpe = rt
+      newExpr
 
   end inlineFunctionBody
+
+  /**
+    * A definition reads the vals around it, so the parameter of a model that calls it can't have
+    * the name of one: inlined into the model, the name would be the parameter
+    */
+  private def checkHiddenVals(
+      body: Expression | Relation,
+      name: String,
+      params: Set[String],
+      at: Expression | Relation
+  )(using context: Context): Unit =
+    def isVal(n: String): Boolean = context
+      .findAllSymbolsByName(Name.termName(n))
+      .exists(_.tree.isInstanceOf[ValDef])
+    val hiddenVals =
+      context
+        .outersIterator
+        // Not isModelDef, which would type the model again while its body is being typed
+        .map(_.owner.tree)
+        .collect { case m: ModelDef =>
+          m.params.map(_.name.name)
+        }
+        .flatten
+        .filter(n => !params.contains(n) && isVal(n))
+        .toSet
+    if hiddenVals.nonEmpty then
+      val expressions =
+        body match
+          case e: Expression =>
+            List(e)
+          case r: Relation =>
+            val b = List.newBuilder[Expression]
+            r.traverse { case p: Relation =>
+              b ++= p.childExpressions
+            }
+            b.result()
+      expressions.foreach { e =>
+        val names = StructFields.nonReferences(e)
+        e.traverseExpressions {
+          case i: Identifier if hiddenVals.contains(i.leafName) && !names.containsKey(i) =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"'${name}' reads the val '${i.leafName}', which is also the name of a parameter " +
+                  "of the model that calls it. Use another name for one of them",
+                SourceLocator.locationOf(at)
+              )
+        }
+      }
+  end checkHiddenVals
+
+  /** Inline the function calls in `e`, with `activeFunctions` as the path of the inlining */
+  private def inlineNestedCalls(e: Expression, activeFunctions: List[Symbol])(using
+      context: Context
+  ): Expression =
+    // The receiver of a call comes first, as the method depends on its type. The call comes before
+    // its base DotRef, which would inline the method's body without binding the arguments.
+    // `lambdaParams` are the names that the enclosing lambdas bind
+    def visit(e: Expression, lambdaParams: Set[String]): Expression =
+      def visitChildren(x: Expression): Expression = x.mapChildExpressions(visit(_, lambdaParams))
+
+      /** Inline the calls left in an inlined body, other than one that waits for the Typer */
+      def visitInlined(x: Expression): Expression =
+        x match
+          case f: FunctionApply if takesUntypedLambda(f) =>
+            f
+          case _ =>
+            visitChildren(x)
+
+      def withInlinedReceiver(d: DotRef): DotRef =
+        val q = visit(d.qualifier, lambdaParams)
+        if q eq d.qualifier then
+          d
+        else
+          d.copy(qualifier = q)
+
+      /** `d` with the type of the val that its receiver names, only for finding the method */
+      def withValType(d: DotRef): DotRef =
+        valTypeOf(d.qualifier, lambdaParams).fold(d)(t =>
+          d.copy(qualifier = TypedExpression(d.qualifier, t, d.qualifier.span))
+        )
+
+      def inlineRef(ref: DotRef): Expression =
+        findFunctionDef(withValType(ref)) match
+          case Some(m: MethodSymbolInfo) =>
+            val inlined = inlineFunctionBody(ref, m, Nil, activeFunctions)
+            if inlined eq ref then
+              ref
+            else
+              visitInlined(inlined)
+          case _ =>
+            ref
+
+      def inlineCall(f: FunctionApply): Expression =
+        val (call, typed) =
+          f.base match
+            case d: DotRef =>
+              val base = withInlinedReceiver(d)
+              val call =
+                if base eq d then
+                  f
+                else
+                  f.copy(base = base)
+              (call, call.copy(base = withValType(base)))
+            case _ =>
+              (f, f)
+        val inlined =
+          findFunctionDef(typed) match
+            case Some(m: MethodSymbolInfo) =>
+              inlineFunctionApply(call, m, activeFunctions)
+            case _ =>
+              call
+        if inlined eq call then
+          call.mapChildExpressions {
+            case d: DotRef if d eq call.base =>
+              inlineRef(d)
+            case other =>
+              visit(other, lambdaParams)
+          }
+        else
+          visitInlined(inlined)
+
+      e match
+        case l: LambdaExpr =>
+          l.mapChildExpressions(visit(_, lambdaParams ++ l.args.map(_.leafName)))
+        case d: DotRef =>
+          inlineRef(withInlinedReceiver(d))
+        case f: FunctionApply if takesUntypedLambda(f) =>
+          // The Typer types the lambda by the list it is called with, so the call stays for its next
+          // round, which continues from the path kept in the lambda
+          val args = f
+            .args
+            .map { a =>
+              a.value match
+                case l: LambdaExpr =>
+                  if l.inlinePath.isEmpty then
+                    l.inlinePath = activeFunctions
+                  a
+                case _ =>
+                  visit(a, lambdaParams) match
+                    case fa: FunctionArg =>
+                      fa
+                    case _ =>
+                      a
+            }
+          val base =
+            f.base match
+              case d: DotRef =>
+                withInlinedReceiver(d)
+              case other =>
+                other
+          if (base eq f.base) && args.lazyZip(f.args).forall(_ eq _) then
+            f
+          else
+            f.copy(base = base, args = args)
+        case f: FunctionApply =>
+          inlineCall(f)
+        case other =>
+          visitChildren(other)
+      end match
+    end visit
+
+    visit(e, Set.empty)
+
+  end inlineNestedCalls
+
+  /**
+    * `e` with a copy of each lambda, as the Typer sets the types of its parameters in place, and
+    * they differ between the calls of a def
+    */
+  private def withOwnLambdas(e: Expression): Expression = e.transformExpression {
+    case l: LambdaExpr =>
+      l.transformUpExpression {
+        case i: Identifier =>
+          StructFields.ownName(i)
+        case own: LambdaExpr =>
+          // The body of a def in a type is typed before it is called
+          own.tpe = DataType.UnknownType
+          own
+      }
+  }
+
+  /** The defs that the call `f`, found in a part inlined from `enclosing`, comes from */
+  def inlinePathOf(f: FunctionApply, enclosing: List[Symbol]): List[Symbol] = f
+    .args
+    .map(_.value)
+    .collectFirst {
+      case l: LambdaExpr if l.inlinePath.nonEmpty =>
+        l.inlinePath
+    }
+    .getOrElse(enclosing)
+
+  private def takesUntypedLambda(f: FunctionApply): Boolean = f
+    .args
+    .map(_.value)
+    .exists {
+      case l: LambdaExpr =>
+        !isTyped(l)
+      case _ =>
+        false
+    }
+
+  /** Whether the Typer visited the lambda, which leaves parameters of unknown types unresolved */
+  def isTyped(l: LambdaExpr): Boolean = l.tpe.isInstanceOf[FunctionType]
+
+  /** The type of the val that `e` names, which the body of a def reads before it is typed */
+  private def valTypeOf(e: Expression, lambdaParams: Set[String])(using
+      context: Context
+  ): Option[DataType] =
+    e match
+      case p: ParenthesizedExpression =>
+        valTypeOf(p.child, lambdaParams)
+      case i: Identifier if !i.tpe.isResolved && !lambdaParams.contains(i.leafName) =>
+        context
+          .findAllSymbolsByName(i.toTermName)
+          .headOption
+          .filter(_.tree.isInstanceOf[ValDef])
+          .map(_.symbolInfo.dataType)
+          .filter(_.isResolved)
+      case _ =>
+        None
 
   /**
     * The body of a lambda with its parameters replaced by the given arguments. A parameter
@@ -637,11 +1061,50 @@ object FunctionInliner extends ContextLogSupport:
       activeFunctions: List[Symbol] = Nil
   )(using context: Context): Expression =
     m0 match
+      case m: MethodSymbolInfo if isHostFunction(m) =>
+        hostFunctionCall(f, m)
       case m: MethodSymbolInfo if isEngineNative(m) =>
         // Keep the call as written so it compiles to a plain SQL function call; the typing
         // rules assign the return type declared by the def to the FunctionApply node
         f
+      case m: MethodSymbolInfo if f.args.exists(a => a.orderBy.nonEmpty || a.isDistinct) =>
+        // A body has no place for an argument's ORDER BY or DISTINCT. DuckDB reads x.f(args
+        // ORDER BY ...) as f(x, args ORDER BY ...), so call the function of the def's name there.
+        // Other engines may name it otherwise (Trino's string_agg is array_join(array_agg(x)))
+        val dbType = context.dbType
+        if !(dbType == DBType.DuckDB || dbType == DBType.InMemory || dbType == DBType.Wvlet) then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"ORDER BY or DISTINCT in the arguments of ${m
+                  .name
+                  .name} has no translation to ${dbType}",
+              SourceLocator.locationOf(f)
+            )
+        val call =
+          f.base match
+            case d: DotRef =>
+              // DISTINCT applies to all arguments, and SQL writes it before the first
+              val distinct = f.args.exists(_.isDistinct)
+              val receiver = FunctionArg(
+                None,
+                d.qualifier,
+                isDistinct = distinct,
+                span = d.qualifier.span
+              )
+              FunctionApply(
+                UnquotedIdentifier(d.name.leafName, d.span),
+                receiver :: f.args.map(_.copy(isDistinct = false)),
+                f.window,
+                f.filter,
+                f.columnAliases,
+                f.span
+              )
+            case _ =>
+              f
+        call.withDataType(m.ft.returnType)
       case m: MethodSymbolInfo =>
+        rejectDroppedModifiers(f, m.name.name)
         val functionArgTypes = m.ft.args
         val paramNames       = functionArgTypes.map(_.name)
         val varArgs          =
@@ -658,17 +1121,140 @@ object FunctionInliner extends ContextLogSupport:
           case (name, args) =>
             name -> ListExpr(args, args.head.span)
         }
+        paramNames
+          .find(p =>
+            !resolvedArgs.exists(_._1 == p) && !m.argDefaults.contains(p) && !varArgs.contains(p)
+          )
+          .foreach { p =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"Missing argument for parameter '${p}' of ${m.name}",
+                SourceLocator.locationOf(f)
+              )
+          }
+
+        val returnType = lambdaResultType(m.ft.returnType, f)
 
         // Resolve identifiers in the function body with the given function arguments
         val expr = inlineFunctionBody(f.base, m, resolvedArgs, activeFunctions)
 
-        f.window match
-          case Some(w) =>
-            WindowApply(expr.withDataType(m.ft.returnType), w, None, expr.span)
-          case None =>
-            expr.withDataType(m.ft.returnType)
+        // A new node rather than withDataType: when the body is itself a call of another def,
+        // that def's declared type must still apply to its own body
+        // The cast of a windowed call goes around the window: cast(f(x) over (...) as T)
+        val result =
+          f.window match
+            case Some(w) =>
+              WindowApply(expr, w, None, expr.span)
+            case None =>
+              expr
+        result match
+          case t: TypedExpression if t.targetType == returnType =>
+            t
+          case _ if returnType == UnknownType =>
+            // No declared type to hide the type of the body
+            result
+          case _ =>
+            val isTemplate = m.body.exists(_.isInstanceOf[InterpolatedString])
+            TypedExpression(result, returnType, expr.span, isTemplate)
     end match
   end inlineFunctionApply
+
+  /** Functions that return an array of what their last argument, a lambda, returns */
+  private val mappingFunctions = Set(
+    "transform",
+    "list_transform",
+    "array_transform",
+    "list_apply",
+    "array_apply",
+    "apply",
+    "zip_with"
+  )
+
+  /**
+    * The type of a call. `xs.transform(x -> x.upper)` is declared to return `array[any]`, but it is
+    * an array of what the lambda returns, once that is known
+    */
+  def lambdaResultType(declared: DataType, f: FunctionApply): DataType =
+    (declared, f.base, f.args.lastOption.map(_.value)) match
+      case (DataType.ArrayType(DataType.AnyType), n: NameExpr, Some(l: LambdaExpr))
+          if mappingFunctions(n.leafName) && l.body.dataType.isResolved =>
+        DataType.ArrayType(l.body.dataType)
+      case _ =>
+        declared
+
+  /**
+    * The cast that makes an inlined def body return its declared type: `def f(...): int = expr`
+    * means `(expr)::int`. None when the body's type is unknown or already the declared one, or when
+    * either is not a scalar type that a cast converts (strings and their subtypes, `any`,
+    * collections, `sql"..."` templates)
+    */
+  def declaredReturnCast(t: TypedExpression): Option[Cast] =
+    val bodyType = t.child.dataType
+    // An integer literal takes any integer type it fits: def page: long = 5 needs no cast
+    val literalFits =
+      t.child match
+        case _: LongLiteral =>
+          isInteger(t.targetType)
+        case _ =>
+          false
+    // A function that the body calls may be a sql"..." template, whose result can differ from its
+    // declared type: round on a decimal is declared to return a double, and returns a decimal
+    def callsTemplate: Boolean =
+      !t.isTemplate &&
+        (t.targetType == DataType.DoubleType || t.targetType == DataType.FloatType) &&
+        (t.child :: t.child.collectSubExpressions).exists(_.isInstanceOf[InterpolatedString])
+    Option.when(
+      !literalFits && isCastableScalar(bodyType) && isCastableScalar(t.targetType) &&
+        (bodyType != t.targetType || callsTemplate)
+    )(Cast(t.child, t.targetType, span = t.span))
+
+  private def isInteger(dt: DataType): Boolean =
+    dt match
+      case DataType.ByteType | DataType.ShortType | DataType.IntType | DataType.LongType =>
+        true
+      case _ =>
+        false
+
+  private def isCastableScalar(dt: DataType): Boolean =
+    dt match
+      case DataType.BooleanType | DataType.ByteType | DataType.ShortType | DataType.IntType |
+          DataType.LongType | DataType.FloatType | DataType.RealType | DataType.DoubleType |
+          DataType.StringType | DataType.DateType =>
+        true
+      case d: DataType.DecimalType =>
+        d.isResolved
+      case _: DataType.TimestampType =>
+        true
+      case _ =>
+        false
+
+  /** True if a definition of this name is in scope, which shadows a built-in operator */
+  def isDefinedInScope(name: String)(using context: Context): Boolean =
+    lookupType(Name.termName(name), context).isDefined
+
+  /**
+    * The definition of a partial query for the compile target: the variant scoped to the most
+    * specific context of [[DBType.dialectContextChain]], else the one for every engine. As for
+    * functions, a target that checks function names ([[DBType.checksFunctionNames]]) rejects a
+    * fragment only other engines define, and other targets take its first variant
+    */
+  private def partialQueryVariant(info: PartialQuerySymbolInfo, p: PartialQueryApply)(using
+      context: Context
+  ): PartialQuerySymbolInfo =
+    val best = info.variants.maxBy(v => contextScore(v.contextNames, context))
+    if context.dbType.checksFunctionNames && contextScore(best.contextNames, context) == 0 then
+      throw StatusCode
+        .PARTIAL_QUERY_NOT_FOUND
+        .newException(
+          s"Partial query '${info.name}' is defined only for ${info
+              .variants
+              .flatMap(_.contextNames)
+              .distinct
+              .mkString(", ")}",
+          SourceLocator.locationOf(p)
+        )
+    best
 
   /**
     * Inline the body of the partial query referenced by the given PartialQueryApply.
@@ -682,7 +1268,8 @@ object FunctionInliner extends ContextLogSupport:
     lookupType(partialQueryName, context) match
       case Some(sym) =>
         sym.symbolInfo match
-          case pqInfo: PartialQuerySymbolInfo =>
+          case info: PartialQuerySymbolInfo =>
+            val pqInfo = partialQueryVariant(info, p)
             if activeQueries.exists(_ eq sym) then
               val cyclePath = (activeQueries.reverse.map(_.name.name) :+ partialQueryName.name)
                 .mkString(" -> ")
@@ -716,12 +1303,22 @@ object FunctionInliner extends ContextLogSupport:
 
             // Inline the partial query body
             val body = pqInfo.body
+            checkHiddenVals(body, partialQueryName.name, pqInfo.params.map(_.name.name).toSet, p)
 
             // Substitute parameters if any. Arguments were already resolved in the caller's
             // frame by the bottom-up traversal, so substitute-first keeps caller-side scoping
             val substitutedBody =
               if pqInfo.params.nonEmpty then
-                substituteParams(body, pqInfo.params, p.args)
+                substituteParams(
+                  p,
+                  body,
+                  pqInfo.params,
+                  // The operators of a def's body aren't typed yet, and keep the type first read
+                  if activeQueries.isEmpty then
+                    p.child.relationType
+                  else
+                    DataType.EmptyRelationType
+                )
               else
                 body
 
@@ -735,20 +1332,66 @@ object FunctionInliner extends ContextLogSupport:
                 resolvePartialQuery(np, sym :: activeQueries)
               }
               .asInstanceOf[Relation]
+          case si =>
+            tableFunction(p, si).getOrElse {
+              throw StatusCode
+                .PARTIAL_QUERY_NOT_FOUND
+                .newException(
+                  s"'${partialQueryName}' is not a partial query definition${aliasHint(p)}",
+                  SourceLocator.locationOf(p)
+                )
+            }
+      case None if BuiltinPartialQueries.names.contains(partialQueryName.name) =>
+        val d = BuiltinPartialQueries.find(partialQueryName.name).get
+        if d.params.length != p.args.length then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"${partialQueryName} takes ${d.params.length} arguments " +
+                s"(${d.params.map(_.name).mkString(", ")}), but ${p.args.length} were provided",
+              SourceLocator.locationOf(p)
+            )
+        inlinePartialQueryBody(
+          p.child,
+          substituteParams(p, d.body, d.params, DataType.EmptyRelationType)
+        )
+      case None if partialQueryName.name == ConnectedComponents.name =>
+        def column(e: Expression): Option[Expression] =
+          e match
+            case a: FunctionArg if a.name.isEmpty =>
+              Some(a.value)
+            case _: FunctionArg =>
+              None
+            case other =>
+              Some(other)
+        p.args.map(column) match
+          case List(Some(src), Some(dst)) =>
+            ConnectedComponents(p.child, src, dst, p.span)
           case _ =>
             throw StatusCode
-              .PARTIAL_QUERY_NOT_FOUND
+              .INVALID_ARGUMENT
               .newException(
-                s"'${partialQueryName}' is not a partial query definition${aliasHint(p)}",
+                "connected_components takes two columns, the endpoints of each edge: " +
+                  "connected_components(src, dst)",
                 SourceLocator.locationOf(p)
               )
+      case None if partialQueryName.name == Reachable.name =>
+        reachable(p)
+      case None if partialQueryName.name == TextSearch.name =>
+        textSearch(p)
+      case None if partialQueryName.name == Nearest.name =>
+        nearest(p)
       case None =>
         val hint =
           // Wvlet has no union keyword, so `q1 union { q2 }` is parsed as a partial query
           if partialQueryName.name.equalsIgnoreCase("union") then
             ". Wvlet has no union operator: use concat { ... } (UNION ALL), and add dedup for UNION"
           else
-            aliasHint(p)
+            val similar = KnownMistakes
+              .wvletWordFor(partialQueryName.name, startsStatement = false)
+              .map(w => s". Did you mean '${w}'?")
+              .getOrElse("")
+            s"${aliasHint(p)}${similar}"
         throw StatusCode
           .PARTIAL_QUERY_NOT_FOUND
           .newException(
@@ -757,6 +1400,280 @@ object FunctionInliner extends ContextLogSupport:
           )
     end match
   end resolvePartialQuery
+
+  /**
+    * `apply f(args)` of a function returning a row type, as a [[UserTableFunctionApply]]; None when
+    * `si` declares no such function
+    */
+  private def tableFunction(p: PartialQueryApply, si: SymbolInfo)(using
+      context: Context
+  ): Option[Relation] =
+    val args = p
+      .args
+      .map {
+        case a: FunctionArg =>
+          a
+        case e =>
+          FunctionArg(None, e, span = e.span)
+      }
+    selectMethodVariant(List(si), args, context).flatMap { m =>
+      tableColumns(m).map { columns =>
+        val name = m.name.name
+        if !isHostFunction(m) then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"Only a user-defined table function (registered by a host application, or a " +
+                s"script) can be applied: ${name}",
+              SourceLocator.locationOf(p)
+            )
+        checkHostFunction(name, p.partialQueryRef)
+        UserTableFunctionApply(
+          p.child,
+          name,
+          hostFunctionArgs(name, m, args, p.partialQueryRef),
+          columns,
+          p.span,
+          scriptOf(name, m, p.partialQueryRef)
+        )
+      }
+    }
+
+  end tableFunction
+
+  /**
+    * `reachable(src, dst)` or `reachable(src, dst, max_depth = n)` as a [[Reachable]] relation,
+    * where n is a positive integer literal
+    */
+  private def reachable(p: PartialQueryApply)(using ctx: Context): Relation =
+    def error(msg: String) = StatusCode
+      .INVALID_ARGUMENT
+      .newException(msg, SourceLocator.locationOf(p))
+    val usage = s"${Reachable.name}(src, dst [, ${Reachable.maxDepthArg} = n])"
+    val args  = p
+      .args
+      .map {
+        case a: FunctionArg =>
+          a.bindTo(List(Name.termName(Reachable.maxDepthArg)))
+        case other =>
+          other
+      }
+    val (named, positional) = args.partition {
+      case a: FunctionArg =>
+        a.name.isDefined
+      case _ =>
+        false
+    }
+    val columns = positional.map {
+      case a: FunctionArg =>
+        a.value
+      case other =>
+        other
+    }
+    var maxDepth: Option[Long] = None
+    named.foreach {
+      case a: FunctionArg if a.name.exists(_.name == Reachable.maxDepthArg) =>
+        a.value match
+          case l: LongLiteral if l.value > 0 =>
+            maxDepth = Some(l.value)
+          case _ =>
+            throw error(s"${Reachable.maxDepthArg} must be a positive integer: ${usage}")
+      case a: FunctionArg =>
+        throw error(s"${Reachable.name} has no argument ${a.name.get.name}: ${usage}")
+      case _ =>
+        ()
+    }
+    columns match
+      case List(src, dst) =>
+        Reachable(p.child, src, dst, maxDepth, None, p.span)
+      case _ =>
+        throw error(
+          s"${Reachable.name} takes two columns, the start and end of each edge: ${usage}"
+        )
+
+  end reachable
+
+  /** `nearest(column, query, k)` or `nearest(column, query, k, metric = 'name')` */
+  private def nearest(p: PartialQueryApply)(using ctx: Context): Relation =
+    def error(msg: String) = StatusCode
+      .INVALID_ARGUMENT
+      .newException(msg, SourceLocator.locationOf(p))
+    val usage =
+      s"${Nearest.name}(column, [0.1, 0.2, ...], k [, ${Nearest.metricArg} = 'cosine'] " +
+        s"[, ${Nearest.effortArg} = 0.2] [, ${Nearest.exactArg} = true])"
+    var metric                 = NearestMetric.Cosine
+    var effort: Option[Double] = None
+    var exact                  = false
+    val positional             = p
+      .args
+      .map {
+        // No argument can be a comparison, so `x = v` names one
+        case a: FunctionArg =>
+          a.bindTo(a.paramName.toList)
+        case other =>
+          other
+      }
+      .flatMap {
+        case a: FunctionArg if a.name.exists(_.name == Nearest.metricArg) =>
+          val names = NearestMetric.values.map(m => s"'${m.name}'").mkString(", ")
+          metric =
+            a.value match
+              case s: StringLiteral =>
+                NearestMetric
+                  .of(s.unquotedValue)
+                  .getOrElse(
+                    throw error(
+                      s"Unknown ${Nearest.metricArg} '${s.unquotedValue}' of ${Nearest
+                          .name}: use one of ${names}"
+                    )
+                  )
+              case _ =>
+                throw error(s"${Nearest.metricArg} must be one of ${names}: ${usage}")
+          None
+        case a: FunctionArg if a.name.exists(_.name == Nearest.effortArg) =>
+          val share =
+            a.value match
+              case d: DoubleLiteral =>
+                d.value
+              case d: DecimalLiteral =>
+                d.value.toDouble
+              case l: LongLiteral =>
+                l.value.toDouble
+              case _ =>
+                Double.NaN
+          if !(share > 0 && share <= 1) then
+            throw error(
+              s"${Nearest
+                  .effortArg} must be a number above 0 and up to 1, the part of the vector " +
+                s"index to search: ${usage}"
+            )
+          effort = Some(share)
+          None
+        case a: FunctionArg if a.name.exists(_.name == Nearest.exactArg) =>
+          exact =
+            a.value match
+              case _: TrueLiteral =>
+                true
+              case _: FalseLiteral =>
+                false
+              case _ =>
+                throw error(s"${Nearest.exactArg} must be true or false: ${usage}")
+          None
+        case a: FunctionArg if a.name.isDefined =>
+          throw error(s"${Nearest.name} has no argument ${a.name.get.name}: ${usage}")
+        case a: FunctionArg =>
+          Some(a.value)
+        case other =>
+          Some(other)
+      }
+    positional match
+      case List(column, query, k) =>
+        k match
+          case l: LongLiteral if l.value <= 0 =>
+            throw error(s"${Nearest.name} returns at least one row, not ${l.value}: ${usage}")
+          case _ =>
+            Nearest(p.child, column, query, k, metric, effort, exact, p.span)
+      case _ =>
+        throw error(
+          s"${Nearest.name} takes a vector column, a query vector, and the number of rows: ${usage}"
+        )
+
+  end nearest
+
+  /**
+    * `search(query, column, ...)` or `search(query, column, ..., tokenizer = 'name')` as a
+    * [[TextSearch]] relation
+    */
+  private def textSearch(p: PartialQueryApply)(using ctx: Context): Relation =
+    def error(msg: String) = StatusCode
+      .INVALID_ARGUMENT
+      .newException(msg, SourceLocator.locationOf(p))
+    val usage =
+      s"${TextSearch.name}('words to find', column, ... [, ${TextSearch.tokenizerArg} = 'words'])"
+    var analyzer   = TextAnalyzer.default
+    val positional = p
+      .args
+      .map {
+        // `x = v` can't be a text to search, so it names an argument
+        case a: FunctionArg =>
+          a.bindTo(a.paramName.toList)
+        case other =>
+          other
+      }
+      .flatMap {
+        case a: FunctionArg if a.name.exists(_.name == TextSearch.tokenizerArg) =>
+          a.value match
+            case s: StringLiteral =>
+              analyzer = atLocation(p)(TextAnalyzer.of(s.unquotedValue))
+            case _ =>
+              throw error(s"${TextSearch.tokenizerArg} must be a string literal: ${usage}")
+          None
+        case a: FunctionArg if a.name.isDefined =>
+          throw error(s"${TextSearch.name} has no argument ${a.name.get.name}: ${usage}")
+        case a: FunctionArg =>
+          Some(a.value)
+        case other =>
+          Some(other)
+      }
+    positional match
+      case query :: columns if columns.nonEmpty =>
+        val fieldNames = searchFieldNames(p.child, columns)
+        val search     = TextSearch(p.child, query, columns, fieldNames, analyzer, p.span)
+        val names      = fieldNames.map(_.toLowerCase)
+        names
+          .diff(names.distinct)
+          .headOption
+          .foreach { n =>
+            throw error(s"${TextSearch.name} takes the column ${n} twice")
+          }
+        query match
+          case s: StringLiteral =>
+            // A malformed query fails at compile time
+            atLocation(p)(SearchQuery.parse(s.unquotedValue, search.fieldNames, analyzer))
+          case _ =>
+        search
+      case _ =>
+        throw error(s"${TextSearch.name} takes a query and the text columns to search: ${usage}")
+
+  end textSearch
+
+  /**
+    * The names of searched columns in the query: `title` for the column `title`, `d.title`, or
+    * `title.lower`, and `column2` for another expression at the second place
+    */
+  private def searchFieldNames(child: Relation, columns: List[Expression]): List[String] =
+    val texts =
+      child
+        .relationType
+        .fields
+        .collect {
+          case f if f.dataType == DataType.StringType =>
+            f.name.name.toLowerCase
+        }
+        .toSet
+    // A method without arguments is a DotRef, as a qualified column is
+    def nameOf(n: NameExpr): String =
+      n match
+        case DotRef(q: NameExpr, _, _, _) if texts.contains(nameOf(q).toLowerCase) =>
+          nameOf(q)
+        case _ =>
+          n.leafName
+    columns
+      .zipWithIndex
+      .map {
+        case (n: NameExpr, _) =>
+          nameOf(n)
+        case (_, i) =>
+          s"column${i + 1}"
+      }
+
+  /** Runs body, whose errors are at p */
+  private def atLocation[A](p: PartialQueryApply)(body: => A)(using Context): A =
+    try
+      body
+    catch
+      case e: WvletLangException =>
+        throw e.statusCode.newException(e.message, SourceLocator.locationOf(p))
 
   /**
     * A SQL-style implicit alias (`select c1 total`) is parsed as a partial query application, since
@@ -840,19 +1757,23 @@ object FunctionInliner extends ContextLogSupport:
   /**
     * Substitute parameter references in the partial query body with actual argument values.
     */
-  private def substituteParams(body: Relation, params: List[DefArg], args: List[Expression])(using
-      context: Context
-  ): Relation =
+  private def substituteParams(
+      p: PartialQueryApply,
+      body: Relation,
+      params: List[DefArg],
+      input: RelationType
+  )(using context: Context): Relation =
     // Create a mapping from parameter names to argument values
     val paramNames = params.map(_.name)
     val paramMap   =
       bindArgs(
-        args.map {
-          case f: FunctionArg =>
-            f
-          case e =>
-            FunctionArg(None, e, span = e.span)
-        },
+        p.args
+          .map {
+            case f: FunctionArg =>
+              f
+            case e =>
+              FunctionArg(None, e, span = e.span)
+          },
         paramNames
       ).map((name, args) => name -> args.head).toMap
     // The caller checked the number of arguments
@@ -861,6 +1782,12 @@ object FunctionInliner extends ContextLogSupport:
       .foreach { p =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"Missing argument for parameter '${p}'")
       }
+
+    ArgumentTypeCheck.report(
+      p.partialQueryRef.leafName,
+      params.map(param => param -> paramMap(param.name)),
+      input
+    )
 
     // Replace identifier references to parameters with their argument values
     body

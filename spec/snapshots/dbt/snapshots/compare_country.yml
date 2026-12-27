@@ -1,0 +1,7 @@
+snapshots:
+  - name: compare_country
+    relation: source('shop', 'customers')
+    config:
+      strategy: check
+      check_cols: [country]
+      hard_deletes: invalidate

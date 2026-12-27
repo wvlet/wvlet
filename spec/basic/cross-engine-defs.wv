@@ -1,0 +1,31 @@
+-- A query fragment with an engine variant: the variant applies only on that engine
+def engine_tag_ce = add 'generic' as tag
+def engine_tag_ce in trino = add 'trino' as tag
+
+from [[1]] as tagged_ce(n)
+engine_tag_ce
+test _.rows should be [[1, 'generic']]
+;
+
+-- A helper called in the argument of another helper that calls it too is not recursion
+def first_char_ce(s: string): string = s.substring(1, 1)
+def first_and_x_ce(s: string): string = first_char_ce(s) + 'x'
+
+from [['abc']] as words_ce(w)
+select first_and_x_ce(first_char_ce(w)) as v, first_char_ce(first_and_x_ce(w)) as u
+test _.rows should be [['ax', 'a']]
+;
+
+-- || in a SQL template concatenates column names too
+from [['a'], ['b']] as letters_ce(c)
+select sql"'p:' || c" as v
+order by v
+test _.rows should be [['p:a'], ['p:b']]
+;
+
+-- A join after concat joins the whole concatenated relation
+from [[1]] as left_ce(k)
+concat { from [[2]] as right_ce(k) }
+left join [[1, 'p']] as dim_ce(dk, label) on k = dk
+order by k
+test _.rows should be [[1, 1, 'p'], [2, null, null]]

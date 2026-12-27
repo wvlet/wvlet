@@ -14,6 +14,8 @@
 package wvlet.lang.compiler.analyzer
 
 import wvlet.uni.test.UniTest
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
@@ -67,8 +69,8 @@ class GroupedRowMethodTest extends UniTest:
   }
 
   test("resolve methods in the arguments of an aggregation") {
-    grouped("n.count_if(n.abs > 5)") shouldContain "count_if(abs(n) > 5)"
-    grouped("_.count_if(n.abs > 5)") shouldContain "count_if(abs(n) > 5)"
+    grouped("n.count_if(n.abs > 5)") shouldContain "count(case when abs(n) > 5 then 1 end)"
+    grouped("_.count_if(n.abs > 5)") shouldContain "count(case when abs(n) > 5 then 1 end)"
     grouped("s.max_by(n.abs)") shouldContain "max_by(s, abs(n))"
     grouped("n.abs.to_array(n.sqrt)") shouldContain "array_agg(abs(n) order by sqrt(n))"
   }
@@ -77,6 +79,34 @@ class GroupedRowMethodTest extends UniTest:
     grouped("sum(n.abs)") shouldContain "sum(abs(n))"
     grouped("array_agg(s.upper)") shouldContain "array_agg(upper(s))"
     grouped("any_value(s.upper)") shouldContain "any_value(upper(s))"
+    grouped("arg_max(n.abs, n.abs)") shouldContain "arg_max(abs(n), abs(n))"
+    grouped("entropy(n.abs)") shouldContain "entropy(abs(n))"
+    grouped("mad(n.abs)") shouldContain "mad(abs(n))"
+    grouped("geometric_mean(n.abs)", DBType.Trino) shouldContain "geometric_mean(abs(n))"
+  }
+
+  test("order the groups by an aggregation of their rows after agg") {
+    sql("group by k\nagg n.max as a\norder by n.sum") shouldContain "order by sum(n)"
+    sql("group by k\nagg n.max as a\norder by n.abs.sum desc") shouldContain
+      "order by sum(abs(n)) desc"
+    sql("group by k\nagg n.max as a\norder by s.upper.max, a") shouldContain
+      "order by max(upper(s)), a"
+    sql("group by k\nagg n.max as a\norder by n.abs.sum + 1") shouldContain
+      "order by sum(abs(n)) + 1"
+    // An output column of agg wins
+    sql("group by k\nagg n.sum as n\norder by n") shouldContain "order by n"
+    sql("group by k\nagg n.max as a\norder by a desc") shouldContain "order by a desc"
+  }
+
+  test("resolve a row method of a column of negative literals") {
+    val negative       = "from [['a', -5], ['a', 3]] as t(k, n)\ngroup by k\n"
+    val (unit, result) = compile(
+      s"${negative}agg n.abs.sum as a\norder by n.abs.sum",
+      DBType.DuckDB
+    )
+    val q = GenSQL.generateSQL(unit)(using result.context)
+    q shouldContain "sum(abs(n)) as a"
+    q shouldContain "order by sum(abs(n))"
   }
 
   test("resolve methods in a selection or a filter of groups") {
@@ -107,18 +137,22 @@ class GroupedRowMethodTest extends UniTest:
   test("keep the array method of a real array column") {
     grouped("xs.size.max") shouldContain "max(length(xs)) as a"
     grouped("xs.sort.size.max") shouldContain "max(length(list_sort(xs))) as a"
-    grouped("xs.sqrt.sum") shouldContain "sum(xs.sqrt) as a"
-    sql("select xs.sqrt as a") shouldContain "xs.sqrt as a"
+    unknownMember(grouped("xs.sqrt.sum"))
+    unknownMember(sql("select xs.sqrt as a"))
   }
 
-  test("resolve no row method without an aggregation") {
-    grouped("n.sqrt") shouldContain "n.sqrt as a"
-    grouped("s.upper.reverse") shouldContain "s.upper"
-  }
+  /** The error of a member that a value of a known type doesn't have */
+  private def unknownMember(compile: => String): Unit =
+    val e = intercept[WvletLangException](compile)
+    e.statusCode shouldBe StatusCode.FUNCTION_NOT_FOUND
+    e.getMessage shouldContain "has no method"
 
-  test("resolve no row method under a window call") {
-    grouped("n.abs.sum over ()") shouldContain "sum(n.abs) over ()"
-    grouped("sum(n.abs) over ()") shouldContain "sum(n.abs) over ()"
+  test("report a row method without an aggregation") {
+    unknownMember(grouped("n.sqrt"))
+    unknownMember(grouped("s.upper.reverse"))
+    unknownMember(grouped("n.abs.sum over ()"))
+    unknownMember(grouped("sum(n.abs) over ()"))
+    unknownMember(grouped("n.sqrt", DBType.Trino))
     grouped("(n.abs.sum).sum over ()") shouldContain "sum((sum(abs(n)))) over ()"
   }
 
@@ -129,11 +163,32 @@ class GroupedRowMethodTest extends UniTest:
       "max(upper(k)) as a, lower(k) as b"
   }
 
+  test("resolve methods on the grouping key of an earlier group by") {
+    Seq(
+      "agg s.upper.max as a"                               -> "max(upper(s)) as a",
+      "agg s.max.upper as a"                               -> "upper(max(s)) as a",
+      "agg (if s.starts_with('a') then 2 else 3).sum as a" ->
+        "sum((if(starts_with(s,'a'), 2, 3))) as a"
+    ).foreach { (agg, expected) =>
+      sql(s"group by s\nagg n.sum as total\ngroup by total\n${agg}") shouldContain expected
+    }
+    sql(
+      "group by s.lower as v\nagg n.sum as total\ngroup by total\nagg v.upper.max as a"
+    ) shouldContain "max(upper(v)) as a"
+  }
+
+  test("name no grouping key after the method it calls") {
+    sql("group by s.length\nagg n.sum as total") shouldNotContain "as length"
+    sql("group by s.upper.length\nagg n.sum as total") shouldNotContain "as length"
+    sql("group by ev.s\nagg n.sum as total\ngroup by total\nagg s.upper.max as a") shouldContain
+      "max(upper(s)) as a"
+  }
+
   test("resolve methods in the body of a function called in an aggregation") {
     val f = "def magnitude(x: int): int = x.abs\n"
     Seq(
       "magnitude(n).sum"             -> "sum(abs(n))",
-      "n.count_if(magnitude(n) > 5)" -> "count_if(abs(n) > 5)"
+      "n.count_if(magnitude(n) > 5)" -> "count(case when abs(n) > 5 then 1 end)"
     ).foreach { (expr, expected) =>
       val (unit, result) = compile(s"${f}${rows}group by k\nagg ${expr} as a", DBType.DuckDB)
       GenSQL.generateSQL(unit)(using result.context) shouldContain expected
@@ -171,11 +226,24 @@ class GroupedRowMethodTest extends UniTest:
     unknown("group by k agg x.max.concat('a').upper as y") shouldContain "upper(max(x) || 'a')"
   }
 
+  test("type a SQL aggregate of a grouped column as the column's values") {
+    grouped("max(s).concat('z')") shouldContain "max(s) || 'z' as a"
+    grouped("any_value(s).concat('z')") shouldContain "any_value(s) || 'z' as a"
+    grouped("max(s).upper") shouldContain "upper(max(s)) as a"
+    grouped("max(k).concat('z')") shouldContain "max(k) || 'z' as a"
+    grouped("max(xs).concat([9])") shouldContain "list_concat(max(xs),[9]) as a"
+    sql("group by s.length as len\nagg max(len).abs as a") shouldContain "abs(max(len)) as a"
+    grouped("count_if(n.abs > 3)") shouldContain "count(case  when abs(n) > 3 then 1 end)"
+    Seq(DBType.Trino, DBType.Snowflake, DBType.Wvlet).foreach { t =>
+      grouped("max(s).concat('z')", t) shouldContain "max(s) || 'z' as a"
+    }
+  }
+
   test("keep the array concat of a grouped column without an aggregation") {
     unknown("group by k agg x.concat('a') as y") shouldContain "list_concat(x,'a')"
     unknown("group by k agg x.concat('a').max over () as y") shouldContain "list_concat(x,'a')"
     unknown("agg x.concat('a') as y") shouldContain "list_concat(x,'a')"
-    grouped("s.concat('a')") shouldContain "list_concat(s,'a')"
+    grouped("s.concat('a')") shouldContain "list_concat(list(s),'a')"
   }
 
   test("keep the array concat when a column is read outside of the aggregation") {
@@ -227,6 +295,10 @@ class GroupedRowMethodTest extends UniTest:
     "reduce",
     "forall",
     "zip_with",
+    "euclidean_distance",
+    "inner_product",
+    "cosine_similarity",
+    "cosine_distance",
     "lag",
     "lead",
     "first_value",

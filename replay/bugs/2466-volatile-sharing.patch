@@ -1,6 +1,8 @@
+diff --git a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/Planner.scala b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/Planner.scala
+index 7c97a8b0c..262e54d40 100644
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/Planner.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/Planner.scala
-@@ -490,8 +490,7 @@
+@@ -703,8 +703,7 @@ class Planner(
        s.query match
          case p: Project
              if p.selectItems.size == 1 && Binder.containsAggregate(p.selectItems.head) &&
@@ -10,9 +12,11 @@
            prefetchTried.put(p, ())
            if !readsCTE(p.child, cteNames) then
              inputKey(p.child).foreach(k => subs += k -> p)
+diff --git a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/SharedGroups.scala b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/SharedGroups.scala
+index 823ab6126..d1cf18aaf 100644
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/SharedGroups.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/SharedGroups.scala
-@@ -52,8 +52,7 @@
+@@ -52,8 +52,7 @@ private[engine] object SharedGroups:
      * its own values
      */
    def mergeable(c: AggCall): Boolean =
@@ -22,8 +26,8 @@
          c.name.toLowerCase match
            case "min" | "max" =>
              true
-@@ -91,8 +90,7 @@
-       val ki = keys.map(k => g.keys.indexOf(canon(k, ids)))
+@@ -94,8 +93,7 @@ private[engine] object SharedGroups:
+       }
        val ci = calls.map(c => g.calls.indexOf(canon(c, ids)))
        Option.when(
 -        keys.nonEmpty && ki.forall(_ >= 0) && ci.forall(_ >= 0) && calls.forall(mergeable) &&
@@ -32,9 +36,11 @@
        ) {
          val s           = g.schema
          val mergedKeys  = ki.map(i => ColRef(i, s(i).ptype, s(i).name))
+diff --git a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/SharedScans.scala b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/SharedScans.scala
+index ade788bb6..53d73b33b 100644
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/SharedScans.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/SharedScans.scala
-@@ -271,7 +271,6 @@
+@@ -272,7 +272,6 @@ private[engine] object SharedScans extends LogSupport:
              try
                // A non-deterministic conjunct (random() < 0.1) draws its own values in each read
                Some(VExprs.mapRefs(Binder(planner, BindScope(schema)).bind(c), _.copy(name = "")))
@@ -42,9 +48,11 @@
              catch
                case NonFatal(_) =>
                  None
+diff --git a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/ShareSubplans.scala b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/ShareSubplans.scala
+index 43d956826..5626e9f3a 100644
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/ShareSubplans.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/ShareSubplans.scala
-@@ -78,8 +78,6 @@
+@@ -78,8 +78,6 @@ object ShareSubplans:
      // A non-deterministic expression (random()) has no key: two of them draw independently, so
      // plans reading them never compute the same rows
      private def expr(e: BExpr): Any =

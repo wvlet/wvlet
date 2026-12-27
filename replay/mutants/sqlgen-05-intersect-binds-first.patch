@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
+@@ -630,7 +630,7 @@ object SqlGenerator:
+       case Some(_: Intersect) =>
+         true
+       case Some(_: SetOperation) =>
+-        !s.isInstanceOf[Intersect]
++        true
+       case _ =>
+         false
+ 

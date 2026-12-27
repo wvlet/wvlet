@@ -1,0 +1,37 @@
+-- A def's declared return type casts its body: `def f(...): int = expr` means (expr)::int
+def drc_ratio(a: int, b: int): int = a / b
+def drc_succ(a: int): int = a + 1
+def drc_widen(a: int): double = a
+def drc_raw(a: int, b: int) = a / b
+
+-- int / int is a double; the declared int rounds it to the nearest integer
+from [[7, 2], [-7, 2], [9, 4], [11, 4]] as drc_pairs(a, b)
+select drc_ratio(a::int, b::int) as r, drc_raw(a::int, b::int) as raw
+order by raw
+test _.output should be """
+┌─────┬────────┐
+│  r  │  raw   │
+│ int │ double │
+├─────┼────────┤
+│  -4 │   -3.5 │
+│   2 │   2.25 │
+│   3 │   2.75 │
+│   4 │    3.5 │
+├─────┴────────┤
+│ 4 rows       │
+└──────────────┘
+"""
+;
+
+select drc_succ(3) as s, drc_widen(2) as w
+test _.output should be """
+┌─────┬────────┐
+│  s  │   w    │
+│ int │ double │
+├─────┼────────┤
+│   4 │    2.0 │
+├─────┴────────┤
+│ 1 rows       │
+└──────────────┘
+"""
+;

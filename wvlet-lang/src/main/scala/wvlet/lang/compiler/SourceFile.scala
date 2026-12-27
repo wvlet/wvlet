@@ -23,7 +23,6 @@ import wvlet.lang.compiler.parser.Tokens.*
 import wvlet.uni.util.ULID
 
 import java.util.concurrent.atomic.AtomicBoolean
-import scala.collection.mutable.ArrayBuffer
 
 object SourceFile:
   object NoSourceFile extends SourceFile(EmptyFile)
@@ -58,9 +57,20 @@ class SourceFile(val file: VirtualFile):
   def toCompileUnit: CompilationUnit = CompilationUnit(this)
   def lastUpdatedAt: Long            = file.lastUpdatedAt
 
+  /** Whether the text was given by a host, such as a REPL's statement, rather than by a file */
+  def isInMemory: Boolean = file.isInstanceOf[MemoryFile]
+
   private val isLoaded                = AtomicBoolean(false)
   private var content: IArray[Char]   = IArray.emptyCharIArray
   private var lineIndexes: Array[Int] = Array.emptyIntArray
+
+  // The file's time before its text was read
+  private var loadedVersion: Long = 0L
+
+  /** Whether the file is another one than the text was read of. False when the file is gone */
+  def isChanged: Boolean =
+    val t = lastUpdatedAt
+    t != 0L && t != loadedVersion
 
   def ensureLoaded: Unit = getContent
 
@@ -73,6 +83,7 @@ class SourceFile(val file: VirtualFile):
 
   private def loadContent: IArray[Char] =
     try
+      loadedVersion = lastUpdatedAt
       content = file.content
       lineIndexes = computeLineIndexes
       content
@@ -86,23 +97,23 @@ class SourceFile(val file: VirtualFile):
   def length: Int = getContent.length
 
   private def computeLineIndexes: Array[Int] =
-    val txt = content
-    val buf = new ArrayBuffer[Int]
-    buf += 0
-    var i = 0
-    while i < txt.length do
-      val isLineBreak =
-        val ch = txt(i)
-        // CR LF
-        if ch == CR then
-          i + 1 == txt.length || content(i + 1) != LF
-        else
-          isLineBreakChar(ch)
-      if isLineBreak then
-        buf += i + 1
+    val txt  = content
+    val size = txt.length
+    // The first line, the lines after line breaks, and a sentinel for the lookup of a line's end
+    var lines = new Array[Int](size / 32 + 8)
+    var count = 1
+    var i     = 0
+    while i < size do
+      val ch = txt(i)
+      // All line breaks are control characters
+      if ch < ' ' && isLineBreakChar(ch) && !(ch == CR && i + 1 < size && txt(i + 1) == LF) then
+        if count + 1 >= lines.length then
+          lines = java.util.Arrays.copyOf(lines, lines.length * 2)
+        lines(count) = i + 1
+        count += 1
       i += 1
-    buf += txt.length + 1 // sentinel, so that findLine below works smoother
-    buf.toArray
+    lines(count) = size + 1
+    java.util.Arrays.copyOf(lines, count + 1)
 
   private def findLineIndex(offset: Int, hint: Int = -1): Int =
     ensureLoaded
@@ -144,7 +155,7 @@ class SourceFile(val file: VirtualFile):
       val start = lineIndexes(lineIndex)
       val end   = lineIndexes(lineIndex + 1) - 1
       if start <= end then
-        content.slice(start, end).mkString
+        content.slice(start, end).mkString.stripSuffix("\r")
       else
         ""
 

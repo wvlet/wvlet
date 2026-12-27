@@ -2,6 +2,7 @@
 """Put known bugs and mutants back one at a time, and report which tests notice. See README.md."""
 
 import argparse
+import fcntl
 import functools
 import hashlib
 import json
@@ -69,6 +70,17 @@ def prepare(base):
         git("worktree", "add", "--detach", str(TREE), base, cwd=REPO)
     reset()
     git("checkout", "-q", "--detach", base)
+
+
+def lock():
+    """Hold target/replay until this process ends: two runs would patch the same worktree"""
+    WORK.mkdir(parents=True, exist_ok=True)
+    f = open(WORK / "lock", "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(f"Another run uses {WORK}")
+    return f
 
 
 def reset():
@@ -207,6 +219,11 @@ def run_all(gate, log, timeout, classes, known):
     return code, seen
 
 
+def without_result(fails, seen):
+    """The failed tests of classes that ran again but gave no result for the test itself"""
+    return {(c, t) for c, t in fails if c in seen and t not in seen[c]}
+
+
 def check_gate(gate, log, base, timeout):
     """One gate on the patched tree: failing tests, the classes that gave no report, and whether
     it timed out"""
@@ -220,17 +237,20 @@ def check_gate(gate, log, base, timeout):
         _, again = run_all(gate, log, timeout, [c], base)
         if c not in again:
             missing.add(c)
+        lost = without_result([f for f in fails if f[0] == c], again)
+        missing |= {": ".join(f) for f in lost}
         dropped = [f for f in fails if f[0] == c and f not in failing(again, base)]
-        if dropped and c in again:
-            print(f"    failed once and passed again, not counted: {dropped}")
+        passed = [f for f in dropped if f not in lost]
+        if passed and c in again:
+            print(f"    failed once and passed again, not counted: {passed}")
         fails = [f for f in fails if f not in dropped]
     return fails, missing, code is None
 
 
 def without_own_specs(name, patch, gate, fails, log, base, timeout):
     """The failures that stay when the specs the bug's fix added are removed. Suites that read a whole
-    spec folder fail on them too, so a test name alone doesn't tell. Also the classes that gave no result, whose failures
-    are dropped. None when the specs can't be removed"""
+    spec folder fail on them too, so a test name alone doesn't tell. Also the classes and tests that gave no result, whose
+    failures are dropped. None when the specs can't be removed"""
     specs = HERE / "own-specs" / f"{patch.stem}.patch"
     if not name.startswith("bugs/") or not specs.exists() or not fails:
         return fails, set()
@@ -240,6 +260,7 @@ def without_own_specs(name, patch, gate, fails, log, base, timeout):
     classes = sorted({c for c, _ in fails})
     _, seen = run_all(gate, log, timeout, classes, base)
     missing = set(classes) - set(seen)
+    lost = without_result(fails, seen)
     kept = [f for f in fails if f in failing(seen, base)]
     if kept:
         # The tests that fail without the bug too fail for the missing specs
@@ -247,10 +268,11 @@ def without_own_specs(name, patch, gate, fails, log, base, timeout):
         again = {c for c, _ in kept}
         _, clean = run_all(gate, log, timeout, sorted(again), base)
         missing |= again - set(clean)
-        kept = [f for f in kept if f[0] in clean and f not in failing(clean, base)]
+        lost |= without_result(kept, clean)
+        kept = [f for f in kept if f[0] in clean and f not in lost and f not in failing(clean, base)]
         git("apply", str(patch))
     git("apply", "-R", str(specs))
-    return kept, missing
+    return kept, missing | {": ".join(f) for f in lost}
 
 
 def is_own(test, own):
@@ -304,7 +326,7 @@ def replay(name, patch, catalog, sha, args):
             return r
         kept, unknown = result
         missing = sorted(missing | unknown)
-        own = [f"{c}: {t}" for c, t in fails if (c, t) not in kept and c not in unknown]
+        own = [f"{c}: {t}" for c, t in fails if (c, t) not in kept and not {c, f"{c}: {t}"} & unknown]
         other = [f"{c}: {t}" for c, t in kept]
         r["gates"][g] = {"detected": len(other), "own": len(own), "missing": missing, "timed_out": slow}
         r["detected_by"] += other
@@ -330,20 +352,28 @@ def run_generated(log, timeout):
     """The counts of the suite's report on the tree as it is, its exit code, whether the report is
     complete, and an example"""
     out = TREE / "target" / "generated-queries"
-    for f in ("report.txt", "damaged.txt"):
+    reports = ["report.txt", "damaged.txt"]
+    # A base commit may be older than this test
+    if any(TREE.glob("wvlet-engine/.jvm/src/test/**/GeneratedFlowTest.scala")):
+        reports.append("flow-report.txt")
+    for f in reports:
         (out / f).unlink(missing_ok=True)
     code = sbt(
-        ["engineJVM/testOnly *GeneratedQueryTest"], log, timeout, {"WVLET_DIFF_FULL": "1"}
+        ["engineJVM/testOnly *GeneratedQueryTest *GeneratedFlowTest"],
+        log,
+        timeout,
+        {"WVLET_DIFF_FULL": "1"},
     )
-    texts = [(out / f).read_text() if (out / f).exists() else None for f in ("report.txt", "damaged.txt")]
+    texts = [(out / f).read_text() if (out / f).exists() else None for f in reports]
+    flows = "\n".join(t or "" for t in (texts[0], *texts[2:]))
     found = {}
     for label in ("rows differ", "one side fails", "timed out"):
-        n = re.findall(rf"^  \w+/\w+: (\d+) {label}$", texts[0] or "", re.M)
+        n = re.findall(rf"^  \w+/\w+: (\d+) {label}$", flows, re.M)
         found[label] = sum(map(int, n))
     for label in ("only DuckDB rejects", "other rows"):
         n = re.findall(rf"^  [\w ]+: (\d+) {label}$", texts[1] or "", re.M)
         found[f"damaged: {label}"] = sum(map(int, n))
-    example = re.search(r"^seed [\s\S]*?(?=\n\n|\Z)", texts[0] or "", re.M)
+    example = re.search(r"^seed [\s\S]*?(?=\n\n|\Z)", flows, re.M)
     example = example.group(0)[:3000] if example else (texts[1] or "")[:2000]
     return found, code, all(t is not None for t in texts), example
 
@@ -351,7 +381,7 @@ def run_generated(log, timeout):
 def generated_verdict(found, code):
     if any(n for k, n in found.items() if k != "timed out"):
         return "found"
-    return None
+    return "undecided (queries timed out)" if found["timed out"] else None
 
 
 def run_logic_tests(corpus, full, workers, log, timeout):
@@ -415,7 +445,8 @@ def replay_suite(name, patch, sha, args, suite):
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text("")
     r = {"id": name, "base": sha}
-    base = WORK / f"baseline-{sha[:9]}-{suite.tag}.json"
+    where = hashlib.sha256(json.dumps(corpora_env()).encode()).hexdigest()[:8]
+    base = WORK / f"baseline-{sha[:9]}-{suite.tag}-{where}.json"
     if not base.exists():
         reset()
         found, code, complete, _ = suite.run(log, args.timeout)
@@ -446,11 +477,17 @@ def replay_suite(name, patch, sha, args, suite):
     return r
 
 
+def corpora_env():
+    """The corpora a caller chose instead of the pinned ones"""
+    return [os.environ.get(f"WVLET_SLT_{c.upper()}") for c in ("sqlite", "duckdb")]
+
+
 def inputs_of(name, patch, catalog, sha, args, tag=None):
     """What a result depends on, for --skip-done"""
     specs = HERE / "own-specs" / f"{patch.stem}.patch"
     texts = [patch.read_text(), specs.read_text() if specs.exists() else "", catalog.get(name, {})]
-    texts += [sha, args.gates, args.first, tag]
+    texts += [sha, args.gates, args.first, tag, Path(__file__).read_text()]
+    texts += corpora_env()
     return hashlib.sha256(json.dumps(texts).encode()).hexdigest()
 
 
@@ -469,13 +506,14 @@ def main():
     ap.add_argument("--timeout", type=int, default=2400, help="seconds per sbt run")
     ap.add_argument("--clean", action="store_true", help="remove the scratch worktree and exit")
     args = ap.parse_args()
+    if args.list:
+        print("\n".join(patches()))
+        return
+    held = lock()
     if args.clean:
         git("worktree", "remove", "--force", str(TREE), cwd=REPO, check=False)
         return
     known = patches()
-    if args.list:
-        print("\n".join(known))
-        return
     chosen = [n for n in known if not args.ids or n in args.ids or n.split("/")[0] in args.ids]
     unknown = [i for i in args.ids if i not in known and i not in KINDS]
     if unknown:

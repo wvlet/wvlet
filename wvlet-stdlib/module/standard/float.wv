@@ -23,6 +23,7 @@ trait float = {
   def to_string in bigquery: string = sql"cast(${this} as string)"
 
   def or_else(other:float): float = sql"coalesce(${this},${other})"
+  def null_if(v:any): float = sql"nullif(${this},${v})"
 
   def abs: float = sql"abs(${this})"
   def ceil: float = sql"ceil(${this})"
@@ -58,6 +59,7 @@ trait real = {
   def to_string in bigquery: string = sql"cast(${this} as string)"
 
   def or_else(other:real): real = sql"coalesce(${this},${other})"
+  def null_if(v:any): real = sql"nullif(${this},${v})"
 
   def abs: real = sql"abs(${this})"
   def ceil: real = sql"ceil(${this})"

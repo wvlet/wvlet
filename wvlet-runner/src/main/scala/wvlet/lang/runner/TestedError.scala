@@ -96,6 +96,8 @@ object TestedError:
     val message = Option(e.getMessage).getOrElse("")
     val located =
       e match
+        case w: WvletLangException if w.syntaxError.isDefined =>
+          w.syntaxError.get.summary
         case w: WvletLangException =>
           val line = UrlRedaction.redact(w.sourceLocation.codeLineAt)
           if line.isEmpty then

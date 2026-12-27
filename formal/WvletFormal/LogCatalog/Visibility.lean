@@ -57,6 +57,10 @@ def applyBatchS (s : Snap K V) (b : Batch K V) : Snap K V := b.foldl applyS s
 /-- Replay batches on a snapshot. -/
 def replayS (s : Snap K V) (log : List (Batch K V)) : Snap K V := log.foldl applyBatchS s
 
+theorem applyBatchS_append (s : Snap K V) (a b : Batch K V) :
+    applyBatchS s (a ++ b) = applyBatchS (applyBatchS s a) b := by
+  simp [applyBatchS, List.foldl_append]
+
 /-! ### Versioned rows -/
 
 /-- Visible at N: added at or before N, and not removed at or before N. -/

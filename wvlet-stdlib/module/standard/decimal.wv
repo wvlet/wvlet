@@ -23,6 +23,7 @@ trait decimal = {
   def to_string in bigquery: string = sql"cast(${this} as string)"
 
   def or_else(other:decimal): decimal = sql"coalesce(${this},${other})"
+  def null_if(v:any): decimal = sql"nullif(${this},${v})"
 
   def abs: decimal = sql"abs(${this})"
   def ceil: decimal = sql"ceil(${this})"

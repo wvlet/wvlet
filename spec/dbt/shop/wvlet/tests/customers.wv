@@ -1,0 +1,7 @@
+model raw_customer_ids = {
+  from raw.customers
+  group by id
+  agg _.count as customers
+  where id is null or customers > 1
+  test _.size should be 0
+}

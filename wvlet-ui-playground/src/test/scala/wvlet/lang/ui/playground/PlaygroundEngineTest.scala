@@ -47,6 +47,24 @@ class PlaygroundEngineTest extends UniTest:
     engine.run(c.text, position = LinePosition(c.offset + 2, 1)).error shouldBe None
   }
 
+  test("should keep one value for a val") {
+    val text =
+      """val x = random()
+        |val r(y) = [[random()]]
+        |from r
+        |concat { from r }
+        |select distinct y, x as a, x as b
+        |where a = b""".stripMargin
+    val out = engine.run(text, position = LinePosition(3, 1))
+    out.error shouldBe None
+    out.result.get.rows.size shouldBe 1
+  }
+
+  test("should run a statement that doesn't read a failing val") {
+    val text = "val n = (from no_such_table | agg _.count as c)\nselect 1 as a"
+    engine.run(text, position = LinePosition(2, 1)).error shouldBe None
+  }
+
   test("should start a new query in each cell") {
     // The cell above ends with `order by c_acctbal desc`; this one must not continue it
     val out = ExampleCell.find("01_tutorial/02_inline_data.wv", "'42'::int as i").run(engine)

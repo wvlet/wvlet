@@ -55,6 +55,22 @@ class ModelExpansionTest extends UniTest:
     e.getMessage shouldContain "model_a -> model_b -> model_a"
   }
 
+  test("report a user error for a model that reads itself through a parameter") {
+    val e = intercept[WvletLangException] {
+      generateSQL("""model f(tbl: any) = {
+          |  from tbl
+          |}
+          |
+          |model g = {
+          |  from f(g)
+          |}
+          |
+          |from g
+          |""".stripMargin)
+    }
+    e.statusCode shouldBe StatusCode.RECURSIVE_MODEL_REFERENCE
+  }
+
   test("resolve model arguments passed through nested models") {
     val sql = generateSQL("""model nums = {
         |  from [[1], [2], [3]] as t(x)

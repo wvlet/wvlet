@@ -114,7 +114,7 @@ const hover = await request('textDocument/hover', {
   position: { line: 5, character: 8 },
 });
 const hoverText = JSON.stringify(hover.result?.contents ?? '');
-check('hover types a column through the model', hoverText.includes('long'), hoverText.slice(0, 120));
+check('hover types a column through the model', hoverText.includes('a: int'), hoverText.slice(0, 120));
 
 clearTimeout(timeout);
 finished = true;

@@ -234,9 +234,11 @@ class SltRunnerTest extends UniTest:
             o.label
         }
         .mkString
-    query("SELECT a / 2 FROM t1", "0\n1\n1") shouldBe "integers divide as integers"
+    query("SELECT a / 2 FROM t1", "0\n1\n1") shouldBe
+      "integers divide as integers, and by zero give NULL"
     // The values are the same, but not the type
-    query("SELECT a / 1 FROM t1 WHERE a = 1", "1") shouldBe "integers divide as integers"
+    query("SELECT a / 1 FROM t1 WHERE a = 1", "1") shouldBe
+      "integers divide as integers, and by zero give NULL"
     run(s"${table}query R rowsort\nSELECT NULLIF(a, 2.5) FROM t1 WHERE a = 1\n----\n1\n") shouldBe
       List(
         SltOutcome.OnlyFileDiffers(
@@ -399,6 +401,11 @@ class SltRunnerTest extends UniTest:
     query("IT", b, "1\nx\n2\n(empty)\n3\nNULL") shouldBe "compared"
     query("IT", b, "1\tx\n2\t(empty)\n3\ty") shouldBe "only the file differs"
     query("IT", b, "1\tx\n2\t(empty)") shouldBe "only the file differs"
+    // Two tabs between values are one, but only in a line of too many values
+    query("IT", b, "1\t\tx\n2\t(empty)\n3\tNULL") shouldBe "compared"
+    query("IT", b, "1\t\ty\n2\t(empty)\n3\tNULL") shouldBe "only the file differs"
+    query("IT", b, "1\tx\tx\n2\t(empty)\n3\tNULL") shouldBe "only the file differs"
+    query("IT", b, "1\tx\n2\t\n3\tNULL") shouldBe "only the file differs"
     query("I", "SELECT d FROM t2 WHERE a = 4", "100000000000000000000.0") shouldBe "compared"
     query("I", "SELECT d FROM t2 WHERE a = 4", "200000000000000000000.0") shouldBe
       "only the file differs"
@@ -449,8 +456,11 @@ class SltRunnerTest extends UniTest:
     val interval = "SELECT INTERVAL '1' DAY"
     query(interval, "1 day", identity) shouldBe "compared"
     query(interval, "1 day", _.replace("'1'", "'2'")) shouldBe "rows differ"
+    val blob = "SELECT encode('aü')"
+    query(blob, "a\\xC3\\xBC", identity) shouldBe "compared"
+    query(blob, "a\\xC3\\xBC", _.replace("a", "61")) shouldBe "rows differ"
     query("SELECT [1, 2]", "[1, 2]", _.replace("2", "3")) shouldBe "rows differ"
-    query("SELECT [1, 2]", "[1, 2]", _.replace("2", "'2'")) shouldBe "rows differ"
+    query("SELECT [1, 2]", "[1, 2]", _.replace("2", "2.5")) shouldBe "rows differ"
     query("SELECT [1, 2]", "[1, 2]", identity) shouldBe "compared"
   }
 
@@ -464,6 +474,11 @@ class SltRunnerTest extends UniTest:
       "the engine accepts what must fail"
     last("statement error\nSELECT a FROM t1\n----\n") shouldBe
       "skipped: DuckDB accepts what its file says fails"
+    // A debug check's failure isn't about the query, even when the engine has its rows
+    last(
+      "statement ok\nSET threads=1\n\nstatement ok\nSET debug_verify_progress='error'\n\n" +
+        "statement error\nSELECT sum(i) FROM unnest(range(500000)) t(i)\n----\n"
+    ) shouldBe "skipped: DuckDB's progress check fails it, which isn't about the query"
     last(q) shouldBe "compared: "
     last(s"statement ok\nSET default_null_order = 'nulls_first'\n${q}") shouldBe
       "skipped: after setting default_null_order"
@@ -582,6 +597,11 @@ class SltRunnerTest extends UniTest:
     ) shouldBe List("default_null_order" -> false)
     DuckDBDialect.settings("SET TimeZone = 'UTC+8'") shouldBe List("timezone" -> false)
     DuckDBDialect.settings("SET TimeZone = 'UTC'") shouldBe List("timezone" -> true)
+    // The engine rejects expressions past DuckDB's default depth only
+    DuckDBDialect.settings("SET max_expression_depth=100") shouldBe
+      List("max_expression_depth" -> false)
+    DuckDBDialect.settings("SET max_expression_depth TO 1000;") shouldBe
+      List("max_expression_depth" -> true)
     // The file differs, and the engine's type too
     val three = "query I\nSELECT 1\n----\n7\n"
     duckdb(three).map(_.takeWhile(_ != ':')) shouldBe List("only the file differs")
@@ -599,14 +619,32 @@ class SltRunnerTest extends UniTest:
     DuckDBDialect.isRead("SELECT 1; DELETE FROM t") shouldBe false
     DuckDBDialect.settings("SET threads = 1; SET default_null_order = 'nulls_first'") shouldBe
       List("default_null_order" -> false)
-    // A column of dates in a list, which isn't compared, beside one that is
+    // A column of dates in a list, whose values JDBC gives no text for, beside one compared
     val q    = s"${two}query IT\nSELECT count(*), list(DATE '2020-01-01') FROM t1\n----\n3\t"
     val rows = "[2020-01-01, 2020-01-01, 2020-01-01]\n"
     def label(fault: String => String) = duckdb(q + rows, fault).map(_.takeWhile(_ != ':'))
-    label(identity) shouldBe List("skipped")
+    label(identity) shouldBe List("compared")
+    label(_.replace("2020-01-01", "2020-01-02")) shouldBe List("skipped")
     label(_.replace("count(*)", "count(*) + 1")) shouldBe List("rows differ")
-    label(_.replace("count(*)", "cast(count(*) as varchar)")) shouldBe List("rows differ")
+    label(_.replace("count(*)", "cast(count(*) as varchar)")) shouldBe
+      List("same values, other class")
     label(_.replace("list(DATE '2020-01-01')", "max(42)")) shouldBe List("rows differ")
+    // A typed list's element class is compared, a fixed-size ARRAY's as a list's
+    def element(sql: String, fault: String => String) = duckdb(
+      s"query I\n${sql}\n----\n[1]\n",
+      fault
+    ).map(_.takeWhile(_ != ':'))
+    element("SELECT [1::DECIMAL(2,0)]", identity) shouldBe List("compared")
+    def differ(duckdb: String, engine: String) =
+      DifferentialRunner
+        .typesDiffer(
+          wvlet.lang.engine.generated.Rows(Seq(Some(duckdb)), Nil),
+          wvlet.lang.engine.generated.Rows(Seq(Some(engine)), Nil)
+        )
+        .isDefined
+    differ("decimal[]", "integer[]") shouldBe true
+    differ("hugeint[][]", "decimal[][]") shouldBe false
+    element("SELECT [1]::INTEGER[1]", _.replace("::INTEGER[1]", "")) shouldBe List("compared")
     duckdb(s"${two}query T\nSELECT b AS current_price FROM t1 WHERE a = 1\n----\nx\n") shouldBe
       List("compared: ")
     // Beyond the rows that the message shows
@@ -665,10 +703,11 @@ class SltRunnerTest extends UniTest:
       List("new: rows differ" -> 2, "more: rows differ" -> 1)
     verdict(Nil, known = List(gone)) shouldBe List("gone: rows differ" -> 1)
     // A query that is rejected now is fewer compared, not a wrong result
-    verdict(
-      Seq(differs.copy(outcome = SltOutcome.Rejected("no such function"))),
-      Map("a" -> 1)
-    ) shouldBe List("below the floor" -> 1)
+    val rejected = differs.copy(outcome = SltOutcome.Rejected("no such function"))
+    verdict(Seq(rejected, differs.copy(outcome = SltOutcome.Compared)), Map("a" -> 2)) shouldBe
+      List("below the floor" -> 1)
+    verdict(Seq(rejected), Map("a" -> 1)) shouldBe
+      List("below the floor" -> 1, "nothing compared" -> 1)
     val ruled = SltOutcome.OnlyFileDiffers("x", Some("integer division"))
     verdict(Seq(differs.copy(file = "a/f.slt", outcome = ruled))) shouldBe
       List("above the ceiling" -> 1)

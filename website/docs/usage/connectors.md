@@ -1,3 +1,8 @@
+---
+sidebar_label: Multiple Connectors
+description: "Put several engines in one profile of ~/.wvlet/profiles.json, name tables through their connector, switch engines with use, and call connector tools."
+---
+
 # Working with Multiple Connectors
 
 A profile in `~/.wvlet/profiles.json` describes a working environment and can activate several
@@ -45,17 +50,41 @@ from td.sample_datasets.www_access
 from trino.tpch.tiny.nation
 ```
 
+To see what a connector has, use `show tables in td`, `show tables in td.sample_datasets`, or
+`show schemas in td`.
+
 Models, CTEs, and query aliases take precedence over connector names, and connector names take
 precedence over schema names of the default catalog. Since you choose connector names yourself,
 rename the connector if it collides with a schema you need to address.
 
-Queries execute on one SQL engine at a time: referencing another *engine* connector reports an
-error suggesting `use <connector>`. Tables of *source* connectors (services without a SQL
-engine, like [Slack](slack.md)) are staged into the active engine automatically, so
-`from slack.channels` works from any engine. Inside [flows](../syntax/flow.md),
-cross-connector references are staged automatically too, and each stage can pick its engine
-with `stage <name> on <connector>`. Cross-engine joins in ad-hoc queries are planned as a
-follow-up.
+Connector names share the first part of qualified names with the other catalogs of a session, so
+some names are taken: a profile fails to load when a connector is named `system`, `tpch`,
+`tpcds`, `gpu`, or `cpu`, or after the catalog of a [Wvlet engine](../engines/wvlet-engine.md)
+connector in the same profile (`wvlet` unless the connector sets `catalog`). Likewise, an
+[imported database](../engines/wvlet-engine-tables.md) can't take a connector's name as its
+alias.
+
+An L-Store database imported with `import database '<path>' as x` (or made with `create database`) lives on
+the profile's Wvlet engine whichever connector is active, so `x.main.<table>` resolves while
+Trino or Snowflake is active too, and a query that reads only such tables runs on the engine.
+
+## Querying several connectors at once
+
+A query reads tables of any connector of the profile, whichever connector is active:
+
+- When every table is on one connector, the query runs there whole, as if you had run `use <connector>` first. `from td.www_access` sends the query to `td` from a Wvlet engine session.
+- When the tables are on several connectors, the [Wvlet engine](../engines/wvlet-engine.md) joins them: each connector runs a query over its own tables, with the query's filters, columns, limits, and same-connector joins and aggregations, and the engine joins the results.
+
+```wvlet
+from td.www_access as a
+join local.main.labels as l on a.user_id = l.user_id
+group by l.label
+agg _.count as pv
+```
+
+`explain` shows which connector runs each part and the SQL sent to it. See [Federated Queries](federated-queries.md) for common tasks (local files next to warehouse tables, joining two warehouses, pinning a part with `in <connector>`) and how to keep remote reads small, and the [Federated Query Reference](federated-queries-reference.md) for limits, connector properties, and current limitations.
+
+Inside [flows](../syntax/flow.md), stages read other connectors' tables too, and each stage can pick its engine with `stage <name> in <connector>`.
 
 ## Switching connectors with `use`
 
@@ -69,9 +98,14 @@ use connector td        -- explicit form, for when a name collides with a schema
 use td.sample_datasets  -- switch connector and schema in one statement
 ```
 
-Bare names are resolved connector-first: `use analytics` switches to a connector named
-`analytics` when the profile defines one, and otherwise behaves like `use schema analytics`
-(see [CLI reference](cli-reference.md) for the schema forms).
+Each kind of name has an explicit form: `use connector td`, `use schema analytics`, and on the
+[Wvlet engine](../engines/wvlet-engine.md) `use database prod` (an [imported
+database](../engines/wvlet-engine-tables.md)), `use device gpu` / `use device cpu`, `use device cluster` on a [server with a cluster](../engines/wvlet-engine-cluster.md), and `use branch
+exp`. A bare `use <name>` is a shorthand: it switches to the device, imported database, or
+connector of that name, and otherwise behaves like `use schema <name>` (see [CLI
+reference](cli-reference.md) for the schema forms). Devices, imported databases, and connectors
+never share a name, since profiles and `import` reject the overlaps. `use schema <name>` always
+switches the schema, even when a connector has that name.
 
 The switch is scoped to your session: in the web UI each browser page is its own session, so
 `use` statements of one client never change the engine, catalog, or schema of another.
@@ -99,5 +133,5 @@ call slack.post_message(channel: '#reports', text: 'ping')
 test _.columns should contain 'status'
 ```
 
-Inside flows, use `activate('<connector>', tool: ...)` instead to deliver a stage's output
+Inside flows, use `activate('<connector>', tool = '...')` instead to deliver a stage's output
 through a tool (see [Flows](../syntax/flow.md)).

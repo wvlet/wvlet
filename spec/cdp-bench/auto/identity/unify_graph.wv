@@ -1,0 +1,8 @@
+-- The graph at its fixpoint: every identifier follows its canonical id
+model cdp_auto_unify_graph with {
+  materialized: 'incremental', schema: 'cdp.main', alias: 'unify_graph'
+} = {
+  from cdp_auto_identity_components as c
+  | join cdp_auto_identity_component_ids as l on c.component = l.component
+  | select c.node as follower, l.canonical_id as leader
+}

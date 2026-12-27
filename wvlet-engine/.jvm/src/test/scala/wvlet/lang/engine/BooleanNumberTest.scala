@@ -203,14 +203,14 @@ class BooleanNumberTest extends UniTest:
     accepted.count(_._4.toOption.get.rows.nonEmpty) > accepted.size / 2 shouldBe true
   }
 
-  // What holds the values keeps its type and rows: the boolean isn't a number there
+  // A column of a boolean and an integer is an integer, as in DuckDB
   Seq[(String, (Seq[String], Option[String]))](
     "select true as x union all select 1" ->
-      (Seq("(exact,1,integer)", "boolean true"), Option.empty[String]),
-    "select true as x intersect select 1" -> (Seq.empty[String], Option.empty[String]),
+      (Seq("(exact,1,integer)", "(exact,1,integer)"), Some("integer")),
+    "select true as x intersect select 1" -> (Seq("(exact,1,integer)"), Some("integer")),
     "select case when id = 1 then p else i end as x from t where id < 3" ->
-      (Seq("(exact,1,integer)", "boolean true"), Option.empty[String]),
-    "select x + 1 as y from (select 1 as x union all select cast('2' as varchar)) s" ->
+      (Seq("(exact,1,integer)", "(exact,1,integer)"), Some("integer")),
+    "select cast(x as integer) + 1 as y from (select 1 as x union all select cast('2' as varchar)) s" ->
       (Seq("(exact,2,integer)", "(exact,3,integer)"), Some("integer")),
     "select try_cast(true as decimal(4,4)) is null as x" -> (Seq("boolean true"), Some("boolean")),
     "select p < cast(0.5 as decimal(38,38)) as x from t where id < 3" ->

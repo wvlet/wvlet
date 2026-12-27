@@ -43,12 +43,15 @@ class ServerUI(conn: ServerConnection) extends Polling:
   private val editor                    = EditorState(state)
   private val notebook                  = Notebook(conn)
   private val actions                   = UiActions(live, state, notebook)
+  private val access                    = AccessState(conn)
+  private val useTokenInstead           = Rx.variable(false)
   private val theme: RxVar[ColorScheme] = Rx.variable(ServerUI.savedTheme)
   private var themeBinding              = Cancelable.empty
+  private var sessionWatch              = Cancelable.empty
 
   override protected def refresh(): Unit = live.refresh(full =
     Page.current.get match
-      case Page.Console(_) | Page.Runs =>
+      case Page.Console(_) | Page.Runs | Page.Cluster(_) | Page.Queues(_, _) | Page.Machines(_) =>
         false
       case _ =>
         true
@@ -56,15 +59,21 @@ class ServerUI(conn: ServerConnection) extends Polling:
 
   override def onMount(node: Any): Unit =
     themeBinding = ColorScheme.bind(theme)
+    conn.start()
+    sessionWatch = conn.session.subscribe(_ => live.findMonitor())
     super.onMount(node)
 
   override def beforeUnmount: Unit =
     themeBinding.cancel
+    sessionWatch.cancel
     super.beforeUnmount
 
   private def selected(target: Page, current: Page): Boolean =
     (target, current) match
-      case (Page.Console(_), Page.Console(_)) | (Page.Agents(_), Page.Agents(_)) =>
+      case (Page.Cluster(_), Page.Cluster(_)) | (Page.Console(_), Page.Console(_)) |
+          (Page.Agents(_), Page.Agents(_)) | (Page.Access(_), Page.Access(_)) |
+          (Page.Access(_), Page.Audit) | (Page.Queues(_, _), Page.Queues(_, _)) |
+          (Page.Machines(_), Page.Machines(_)) =>
         true
       case _ =>
         target == current
@@ -101,6 +110,12 @@ class ServerUI(conn: ServerConnection) extends Polling:
               Page.Console(state.selected.get)
             case Page.Agents(_) =>
               Page.Agents(live.client.get)
+            case Page.Queues(_, _) =>
+              Page.Queues(live.job.get, live.jobHistory.get)
+            case Page.Machines(_) =>
+              Page.Machines(live.monitored.get)
+            case Page.Access(_) =>
+              Page.Access(access.selected.get.map(_.key))
             case other =>
               other
         )
@@ -163,12 +178,31 @@ class ServerUI(conn: ServerConnection) extends Polling:
           navItem(Page.Flows, r, "Flows", "Is my data fresh and on time?", "flows"),
           navItem(Page.Agents(), r, "Agents", "Who is querying, and what?", "agents"),
           navItem(Page.Explore, r, "Explore", "Answer a question, keep it", "explore"),
+          navItem(Page.Access(), r, "Access", "Who can reach what?", "access"),
           div(cls -> "wv-rail__label", "Drill down"),
           navItem(Page.Console(), r, "Queries", "Every kept query", "queries"),
-          navItem(Page.Runs, r, "Flow runs", "Every recorded run", "runs")
+          navItem(Page.Queues(), r, "Queues", "Why is my job waiting?", "queues"),
+          navItem(Page.Runs, r, "Flow runs", "Every recorded run", "runs"),
+          live
+            .hasCluster
+            .map {
+              case true =>
+                navItem(Page.Cluster(), r, "Cluster", "What is holding work back?", "cluster")
+              case false =>
+                span()
+            },
+          live
+            .hasMachines
+            .map {
+              case true =>
+                navItem(Page.Machines(), r, "Machines", "What runs, what waits?", "machines")
+              case false =>
+                span()
+            }
         )
       },
     div(cls -> "wv-grow"),
+    whoBox,
     div(
       cls -> "wv-rail__foot",
       themeSwitch,
@@ -226,33 +260,144 @@ class ServerUI(conn: ServerConnection) extends Polling:
         ExploreView(notebook)
       case Page.Runs =>
         FlowRunsPage(conn)
+      case Page.Queues(sel, history) =>
+        live.job        := sel
+        live.jobHistory := history
+        QueuesView(conn, live)
+      case Page.Machines(sel) =>
+        live.monitored := sel
+        MachinesView(conn, live)
+      case Page.Cluster(sel) =>
+        ClusterView(
+          conn,
+          sel,
+          openStages =
+            id =>
+              state.tab := "stages"
+              Page.go(Page.Console(Some(id)))
+        )
       case Page.Console(_) =>
         WorkloadConsole(state, editor)
+      case Page.Access(sel) =>
+        AccessView(conn, access, sel)
+      case Page.Audit =>
+        AuditView(conn)
 
-  private def tokenPrompt: RxElement = conn
-    .needsToken
-    .map { need =>
+  /** Who is signed in, with Sign out, once the server has answered */
+  private def whoBox: RxElement = conn
+    .identity
+    .map {
+      case Some(w) =>
+        div(
+          cls -> "wv-who",
+          span(
+            cls        -> "wv-who__mark",
+            ariaHidden -> "true",
+            w.user.headOption.map(_.toUpper.toString).getOrElse("?")
+          ),
+          span(
+            cls -> "wv-who__text",
+            span(cls -> "wv-who__user", titleAttr -> w.user, w.user),
+            span(cls -> "wv-who__org", w.org.map(o => s"org ${o}").getOrElse("no org")),
+            if w.serverAdmin then
+              span(cls -> "wv-who__role", "server admin")
+            else if w.orgAdmin then
+              span(cls -> "wv-who__role", "org admin")
+            else
+              span()
+          ),
+          if conn.hasToken then
+            button(
+              tpe     -> "button",
+              cls     -> "wv-who__out",
+              onclick -> { (_: dom.MouseEvent) =>
+                conn.signOut()
+              },
+              "Sign out"
+            )
+          else
+            span()
+        )
+      case None =>
+        span()
+    }
+
+  private def tokenBox: RxElement = div(
+    cls -> "wv-token__form",
+    Input(tokenInput).withType("password").withLabel("Token").withPlaceholder("Token"),
+    div(
+      cls -> "wv-token__actions",
+      Button("Connect")
+        .withVariant(ButtonVariant.Primary)
+        .onClick(() =>
+          conn.setToken(tokenInput.get)
+          conn.loadIdentity()
+        )
+    )
+  )
+
+  /**
+    * Sign-in when the server rejects the token: with the identity provider when the server has
+    * browser sign-in, else (or with "Use a token") the server token or an API key
+    */
+  private def tokenPrompt: RxElement = Rx
+    .join(conn.needsToken, conn.loginConfig, useTokenInstead, conn.signInError)
+    .map { (need, config, useToken, err) =>
       if !need then
         span()
       else
+        val provider = config.filter(_.clientId.nonEmpty)
         div(
           cls       -> "wv-token",
           role      -> "dialog",
-          ariaLabel -> "Server token",
+          ariaLabel -> "Sign in",
           div(
             cls -> "wv-token__box",
-            h2("This server requires a token"),
-            p(
-              cls -> "wv-muted",
-              "Enter the server's --auth-token (or WVLET_SERVER_TOKEN). It is kept in this tab only."
-            ),
-            Input(tokenInput).withType("password").withLabel("Token").withPlaceholder("Token"),
-            div(
-              cls -> "wv-token__actions",
-              Button("Connect")
-                .withVariant(ButtonVariant.Primary)
-                .onClick(() => conn.setToken(tokenInput.get))
-            )
+            img(cls -> "wv-token__logo", src -> "./img/wvlet-icon.svg", alt -> ""),
+            provider match
+              case Some(c) if !useToken =>
+                div(
+                  cls -> "wv-token__form",
+                  h2("Sign in to this server"),
+                  p(
+                    cls -> "wv-muted",
+                    "Your identity provider signs you in; this tab keeps the session until it closes."
+                  ),
+                  Button(s"Sign in with ${ServerUI.hostOf(c.issuer)}")
+                    .withVariant(ButtonVariant.Primary)
+                    .onClick(() => conn.signIn()),
+                  button(
+                    tpe     -> "button",
+                    cls     -> "wv-token__switch",
+                    onclick -> { (_: dom.MouseEvent) =>
+                      useTokenInstead := true
+                    },
+                    "Use a token"
+                  )
+                )
+              case _ =>
+                div(
+                  cls -> "wv-token__form",
+                  h2("This server requires a token"),
+                  p(
+                    cls -> "wv-muted",
+                    "Enter the server's --auth-token (or WVLET_SERVER_TOKEN), or an API key. It is kept in this tab only."
+                  ),
+                  tokenBox,
+                  if provider.nonEmpty then
+                    button(
+                      tpe     -> "button",
+                      cls     -> "wv-token__switch",
+                      onclick -> { (_: dom.MouseEvent) =>
+                        useTokenInstead := false
+                      },
+                      "Sign in with the identity provider"
+                    )
+                  else
+                    span()
+                )
+            ,
+            err.map(e => p(cls -> "wv-token__error", e)).getOrElse(span())
           )
         )
     }
@@ -263,7 +408,11 @@ class ServerUI(conn: ServerConnection) extends Polling:
     div(
       cls -> "wv-shell__main",
       LiveStrip(live),
-      wvlet.uni.dom.HtmlTags.tag("main")(cls -> "wv-main", Page.current.map(page))
+      wvlet
+        .uni
+        .dom
+        .HtmlTags
+        .tag("main")(cls -> "wv-main", Rx.join(Page.current, conn.session).map((p, _) => page(p)))
     ),
     tokenPrompt
   )
@@ -281,5 +430,11 @@ object ServerUI:
     .getOrElse(ColorScheme.System)
 
   def saveTheme(s: ColorScheme): Unit = Try(dom.window.localStorage.setItem(themeKey, s.toString))
+
+  /** The host of an issuer URL, e.g. `login.example.com`, for the sign-in button */
+  def hostOf(issuer: String): String = issuer
+    .stripPrefix("https://")
+    .stripPrefix("http://")
+    .takeWhile(c => c != '/' && c != ':')
 
 end ServerUI

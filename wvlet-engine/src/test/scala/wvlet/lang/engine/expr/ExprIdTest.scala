@@ -19,7 +19,7 @@ import wvlet.lang.engine.exec.FrameSpec
 import wvlet.lang.engine.exec.SortDir
 import wvlet.lang.engine.exec.SortKey
 import wvlet.lang.engine.exec.WindowCall
-import wvlet.lang.engine.plan.Interval
+import wvlet.lang.engine.vector.Interval
 import wvlet.lang.engine.runtime.CommonSubexpressions
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
@@ -117,6 +117,14 @@ class ExprIdTest extends UniTest:
       case f: FusedDecimalMul =>
         f.id shouldBe Arith(ArithOp.Mul, f.x, f.inner, f.ptype).id
         f.copy(innerLeft = true).id shouldBe Arith(ArithOp.Mul, f.inner, f.x, f.ptype).id
+      case f: FusedArith =>
+        f.id shouldBe f.tree.id
+      case c: CompiledExpr =>
+        c.id shouldBe c.tree.id
+      case c: CompiledOutput =>
+        c.id shouldBe c.tree.id
+      case c: TempColumn =>
+        c.id shouldBe c.tree.id
       case p: PerDictEntry =>
         p.id shouldBe p.inner.id
       case p: PerSharedDictEntry =>
@@ -154,11 +162,11 @@ class ExprIdTest extends UniTest:
       null,
       "null",
       "",
-      Interval(0, 1L),
-      Interval(1, 0L),
-      Interval(0, 2L),
-      Interval(1, 1L),
-      Interval(0, 0L),
+      Interval(0, 0, 1L),
+      Interval(1, 0, 0L),
+      Interval(0, 0, 2L),
+      Interval(1, 0, 1L),
+      Interval(0, 0, 0L),
       Nil,
       Seq(null),
       Seq(1),
@@ -228,14 +236,14 @@ class ExprIdTest extends UniTest:
       class C extends VExpr:
         def ptype: PType = PType.Bool
         def eval(b: Batch): Vec = ???
-        def sig: String = ""
+        def display: String = ""
         def id: ExprId = ExprId.of("c", ptype, 1)
     """) shouldBe true
     typeChecks("""
       class C extends VExpr:
         def ptype: PType = PType.Bool
         def eval(b: Batch): Vec = ???
-        def sig: String = ""
+        def display: String = ""
     """) shouldBe false
     typeChecks("""new ExprId("c", IdKey.value(1), PType.Bool, IndexedSeq.empty, true)""") shouldBe
       false
@@ -315,12 +323,33 @@ class ExprIdTest extends UniTest:
       "order"    -> agg.copy(order = Seq(SortDir(ascending = true, nullsFirst = true))),
       // Ways to evaluate, with the id of the call itself
       "dictionaryFilter" -> agg.copy(name = "x1"),
-      "routedFilter"     -> agg.copy(name = "x2")
+      "routedFilter"     -> agg.copy(name = "x2"),
+      "byteMinMax"       -> agg.copy(name = "x3")
     )
     agg.copy(dictionaryFilter = true).id shouldBe agg.id
     agg.copy(routedFilter = true).id shouldBe agg.id
+    agg.copy(byteMinMax = true).id shouldBe agg.id
     // An expression and a call never have one id
     Seq(a.id, key.id, window.id, agg.id, frame.id).distinct.size shouldBe 5
+  }
+
+  test("match equal deterministic expressions only, for passes that compare with ==") {
+    val random = ScalarFunctions.lookup("random", Nil).get
+    val r      = Compare(CmpOp.Lt, random, Const(0.5, PType.Float64))
+    VExpr.equal(r, r) shouldBe false
+    VExpr.equal(CastExpr(r, PType.Str), CastExpr(r, PType.Str)) shouldBe false
+    val c = Compare(CmpOp.Lt, col(PType.Float64), Const(0.5, PType.Float64))
+    VExpr.equal(c, Compare(CmpOp.Lt, col(PType.Float64), Const(0.5, PType.Float64))) shouldBe true
+    // A closure over subquery rows equals only itself, as `==` compares it by reference
+    def lambda = RowFn(
+      "list_transform",
+      Seq(col(PType.AnyT)),
+      PType.AnyT,
+      KeyedFn.ofLambda("y", isVolatile = false, readsContext = true)(a => a(0))
+    )
+    val l = lambda
+    VExpr.equal(l, l) shouldBe true
+    VExpr.equal(l, lambda) shouldBe false
   }
 
   test("have no value id for volatile expressions and what holds them") {
@@ -358,8 +387,11 @@ class ExprIdTest extends UniTest:
       }
     // The binder finds a volatile call of its first pass in its second
     random.id shouldBe random.id
-    lambda(false).id shouldBe lambda(false).id
-    lambda(true).id shouldBe lambda(true).id
+    // A lambda whose body isn't bound yet equals only itself
+    for rows <- Seq(false, true) do
+      val l = lambda(rows)
+      l.withArgs(l.args).id shouldBe l.id
+      (lambda(rows).id == l.id) shouldBe false
     val x = col(PType.Str)
     ValueId.of(x) shouldBe ValueId.of(ColRef(0, PType.Str, "another name"))
     ValueId.of(x) == ValueId.of(col(PType.Str, second = true)) shouldBe false
@@ -444,7 +476,20 @@ class ExprIdTest extends UniTest:
     // Near misses of every class the generator builds
     val built =
       oneOfEach.map(_.getClass.getSimpleName).toSet --
-        Set("Materialized", "SharedRef", "FusedDecimalMul", "PerDictEntry", "PerSharedDictEntry")
+        Set(
+          "Materialized",
+          "SharedRef",
+          "FusedDecimalMul",
+          "FusedArith",
+          "CompiledExpr",
+          "TempRef",
+          "CompiledOutput",
+          "TempColumn",
+          "PerDictEntry",
+          "PerSharedDictEntry",
+          "InKeyBloom",
+          "UserFunctionExpr"
+        )
     (built -- classes) shouldBe Set.empty
   }
 
@@ -452,7 +497,7 @@ class ExprIdTest extends UniTest:
     class SameId(e: VExpr, as: VExpr) extends VExpr:
       def ptype: PType        = e.ptype
       def eval(b: Batch): Vec = e.eval(b)
-      def sig: String         = e.sig
+      def display: String     = e.display
       def id: ExprId          = as.id
     val d = IdDisagreements()
     d.add(col(PType.Str), col(PType.Str, second = true))

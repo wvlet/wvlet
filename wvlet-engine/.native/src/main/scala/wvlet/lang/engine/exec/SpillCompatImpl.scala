@@ -19,6 +19,7 @@ package wvlet.lang.engine.exec
   */
 trait SpillCompatImpl extends SpillCompat:
   def isSupported: Boolean               = true
+  def maxHeapBytes: Long                 = Runtime.getRuntime.maxMemory()
   def defaultThresholdBytes: Long        = Long.MaxValue
   def defaultScanDecodeBudgetBytes: Long = Long.MaxValue
   def defaultDirectory: String           = Option(System.getProperty("java.io.tmpdir"))
@@ -29,3 +30,5 @@ trait SpillCompatImpl extends SpillCompat:
     directory,
     latin1Strings
   )
+
+  lazy val inflatedFiles: InflatedFiles = SpilledInflatedFiles(defaultDirectory)

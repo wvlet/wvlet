@@ -25,7 +25,9 @@ final class TaskGroup private (
     /** A process-wide sequence number, for logs */
     val id: Long,
     /** Whether the group's coordinator tasks are picked fairly too (`fair_coordinators`) */
-    val fairCoordinators: Boolean
+    val fairCoordinators: Boolean,
+    /** Whether tasks that wait for remote reads let others run meanwhile (`lend_remote_waits`) */
+    val lendsRemoteWaits: Boolean
 ):
   private val nanos            = AtomicLong(0)
   private val tasks            = AtomicLong(0)
@@ -64,13 +66,16 @@ object TaskGroup:
   private val currentGroup = ThreadLocal[TaskGroup]()
 
   /** A new group, e.g. for one query */
-  def newGroup(fairCoordinators: Boolean = false): TaskGroup = TaskGroup(
-    ids.incrementAndGet(),
-    fairCoordinators
-  )
+  def newGroup(fairCoordinators: Boolean = false, lendsRemoteWaits: Boolean = false): TaskGroup =
+    TaskGroup(ids.incrementAndGet(), fairCoordinators, lendsRemoteWaits)
 
   /** The group of tasks this thread submits, or null outside of any group */
   def current: TaskGroup = currentGroup.get()
+
+  /** Whether this thread's tasks that wait for remote reads let others run meanwhile */
+  def lendsRemoteWaits: Boolean =
+    val g = current
+    g != null && g.lendsRemoteWaits
 
   /**
     * Run `body` with `g` (null for none) as this thread's group, restoring the previous one after
@@ -88,10 +93,12 @@ object TaskGroup:
     * Run `body` in a new group unless this thread is already in one (a nested query, e.g. a
     * [[wvlet.lang.engine.TableWriter]] statement's inner reads, stays in its caller's group)
     */
-  def asQuery[A](fairCoordinators: Boolean = false)(body: => A): A =
+  def asQuery[A](fairCoordinators: Boolean = false, lendsRemoteWaits: Boolean = false)(
+      body: => A
+  ): A =
     if currentGroup.get() != null then
       body
     else
-      withGroup(newGroup(fairCoordinators))(body)
+      withGroup(newGroup(fairCoordinators, lendsRemoteWaits))(body)
 
 end TaskGroup

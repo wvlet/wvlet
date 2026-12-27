@@ -4,10 +4,12 @@ model mps_rows = {
   where amount > 15
 }
 
+-- A parameter can't share a name with a column of the rows it is read over, so the filter by
+-- `amount` comes after the projection that drops the column
 model mps_below(amount: int) = {
   from mps_rows
-  where id < amount
   select id
+  where id < amount
 }
 
 from mps_below(100)

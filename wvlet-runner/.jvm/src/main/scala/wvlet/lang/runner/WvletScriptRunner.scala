@@ -13,12 +13,16 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.access.AccessAudit
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.Principal
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
-import wvlet.lang.catalog.LazyCatalog
+import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.engine.WvletEngineSession
+import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.query.QueryProgressMonitor
@@ -30,6 +34,7 @@ import java.io.BufferedWriter
 import java.io.FilterOutputStream
 import java.io.OutputStreamWriter
 import java.sql.SQLException
+import java.util.concurrent.ConcurrentLinkedQueue
 import scala.util.control.NonFatal
 
 case class WvletScriptRunnerConfig(
@@ -43,8 +48,28 @@ case class WvletScriptRunnerConfig(
     // Pre-compile the source folders in the background at startup. Disable for runners created
     // on demand (per-session runners on the server): the background compilation would race the
     // very statement that triggered the runner's creation within one compiler
-    precompileSourcePaths: Boolean = true
-)
+    precompileSourcePaths: Boolean = true,
+    // Who statements run as, and the policy deciding what they may touch. The default policy
+    // allows everything, and nothing is checked
+    principal: Principal = Principal.admin,
+    accessControl: AccessControl = AccessControl.allowAll,
+    // Where the access decisions of statements that run are reported
+    accessAudit: AccessAudit = AccessAudit.none,
+    // Run statements that differ from an earlier one only in literal values on its cached plan
+    planCache: Boolean = true
+):
+  def withPrincipal(principal: Principal): WvletScriptRunnerConfig = copy(principal = principal)
+  def withAccessControl(accessControl: AccessControl): WvletScriptRunnerConfig = copy(
+    accessControl = accessControl
+  )
+
+  def withAccessAudit(accessAudit: AccessAudit): WvletScriptRunnerConfig = copy(accessAudit =
+    accessAudit
+  )
+
+  def withPlanCache(enabled: Boolean): WvletScriptRunnerConfig = copy(planCache = enabled)
+
+end WvletScriptRunnerConfig
 
 class WvletScriptRunner(
     workEnv: WorkEnv,
@@ -54,7 +79,11 @@ class WvletScriptRunner(
 ) extends ScriptRunner
     with LogSupport:
 
-  private var units: List[CompilationUnit] = Nil
+  // What the running statement compiled
+  private val compiledUnits = ConcurrentLinkedQueue[CompilationUnit]()
+
+  // A CLI shows every result, while other clients ask per request
+  private val previewsGroups = queryExecutor.isGroupPreview
 
   private var resultRowLimits: Int   = config.resultLimit
   private var resultMaxColWidth: Int = config.maxColWidth
@@ -75,7 +104,7 @@ class WvletScriptRunner(
         workEnv = workEnv,
         catalog = config.catalog,
         schema = config.schema
-      )
+      ).withTypeRemoteFiles(true).withSchemaFiles(config.profile.schemaFiles)
     )
 
     // Set the default catalog given in the configuration. The in-process wvlet engine needs no
@@ -102,37 +131,55 @@ class WvletScriptRunner(
         c.setDefaultSchema(schema)
       }
 
+    c.setAccessControl(config.principal, config.accessControl, config.accessAudit)
+    // Raw SQL reaches the default engine's connection
+    c.setDefaultConnectionName(defaultEngine.name)
+    // `--catalog` serves through the default engine's connection too
+    val served = config.profile.servedCatalogs
+    c.setServedCatalogs(
+      served ++
+        served
+          .get(defaultEngine.name)
+          .map(cs => defaultEngine.name -> (cs ++ config.catalog.map(_.toLowerCase)))
+    )
+
     // Register every profile connector by name for `from <connector>.<table>` and
-    // `use <connector>` (#1861 Phase 2); LazyCatalog defers connections to first use
-    config
-      .profile
-      .connectors
-      .foreach { conn =>
-        val connSchema                               = conn.schema.getOrElse("main")
-        val catalogName                              = conn.catalog.getOrElse(conn.name)
-        def lazyCatalogOf(name: String): LazyCatalog = LazyCatalog(
-          name,
-          conn.dbType,
-          () =>
-            ConnectorCatalogs.catalogOf(queryExecutor.getConnector(conn), conn, name, connSchema)
-        )
-        c.addConnectorCatalog(
-          conn.name,
-          lazyCatalogOf(catalogName),
-          connSchema,
-          // Engines may span multiple catalogs (e.g. Trino), addressable with 4-part
-          // <connector>.<catalog>.<schema>.<table> names
-          catalogProvider =
-            if queryExecutor.isEngineConnector(conn) then
-              Some(lazyCatalogOf)
-            else
-              None
-        )
-      }
+    // `use <connector>` (#1861 Phase 2)
+    ConnectorCatalogs.register(
+      c,
+      config.profile,
+      queryExecutor.getConnector,
+      queryExecutor.isEngineConnector
+    )
 
     c
 
   end compiler
+
+  queryExecutor.setRecompiler { (unit, dbType, context) =>
+    val text    = unit.sourceFile.getContentAsString
+    val newUnit =
+      if unit.isSQL then
+        CompilationUnit.fromSqlString(text)
+      else
+        CompilationUnit.fromWvletString(text)
+    newUnit.dbTypeOverride = Some(dbType)
+    compiledUnits.add(newUnit)
+    val result = compiler.compileSingleUnit(contextUnit = newUnit)
+    if result.hasFailures then
+      // Another statement of the unit may not compile for the dialect
+      debug(s"Not compiled for ${dbType}: ${result.failureException.getMessage}")
+      None
+    else
+      val newContext = result
+        .context
+        .global
+        .getContextOf(newUnit)
+        .withDebugRun(context.isDebugRun)
+        .withQueryProgressMonitor(context.queryProgressMonitor)
+        .withRequiredPlacement(context.requiredPlacement)
+      Some((newUnit, newContext))
+  }
 
   // Warm up the compiler by pre-compiling files in the source paths while the REPL is starting
   // up. The compiler's symbol table is not thread-safe, so runStatement must join this task
@@ -163,42 +210,108 @@ class WvletScriptRunner(
         debug(e)
   }
 
-  override def runStatement(request: QueryRequest)(using
+  // Plans of statements that touch only keyed-table stores, by shape
+  private val plans = StatementPlans(
+    compiler,
+    compiler.compileSingleUnit,
+    compiler.releaseUnit,
+    queryExecutor.touchesOnlyKeyedTables
+  )
+
+  /** The number of statement shapes the plan cache holds */
+  def cachedPlanCount: Int = plans.size
+
+  /** The number of statements that ran a cached plan */
+  def cachedPlanHits: Long = plans.hits
+
+  // A cached plan runs only for a whole-text statement, and without an access policy: a policy is
+  // refreshed and checked at every compile
+  private def mayUsePlanCache(request: QueryRequest): Boolean =
+    config.planCache && config.accessControl.isAllowAll && request.linePosition.isEmpty &&
+      request.language.forall(_.equalsIgnoreCase("wvlet")) && (
+        request.querySelection == QuerySelection.Single ||
+          request.querySelection == QuerySelection.All
+      )
+
+  override def runStatement(request: QueryRequest, placement: Option[QueryPlacement])(using
       queryProgressMonitor: QueryProgressMonitor
   ): QueryResult =
-    val newUnit = CompilationUnit.fromWvletString(request.query)
-    units = newUnit :: units
-
+    val shape = Option.when(mayUsePlanCache(request))(StatementShape.of(request.query)).flatten
     // The compiler must not be used concurrently with the background warm-up compilation
     awaitPrecompile()
+    val cached  = shape.flatMap(plans.cachedUnitOf)
+    val newUnit =
+      try
+        cached
+          .map(_._1)
+          .getOrElse(QueryLanguage.unitOf(request.query, QueryLanguage.ofRequest(request.language)))
+      catch
+        case NonFatal(e) =>
+          return ErrorResult(e)
+    compiledUnits.add(newUnit)
+
     try
       queryProgressMonitor.startCompile(newUnit)
-      val compileResult = compiler.compileSingleUnit(contextUnit = newUnit)
+      val rootContext: Either[Throwable, Context] =
+        cached match
+          case Some((_, ctx)) =>
+            Right(ctx)
+          case None =>
+            val compileResult = compiler.compileSingleUnit(contextUnit = newUnit)
+            if compileResult.hasFailures then
+              Left(compileResult.failureException)
+            else
+              plans.remember(shape, newUnit, compileResult.context)
+              Right(compileResult.context)
 
-      if !compileResult.hasFailures then
-        val ctx = compileResult
-          .context
-          .global
-          .getContextOf(newUnit)
-          .withDebugRun(request.isDebugRun)
-          .withQueryProgressMonitor(queryProgressMonitor)
+      rootContext match
+        case Right(root) =>
+          // The probe compiles another unit, and a cached plan compiles none
+          root.global.setContextUnit(newUnit)
+          val ctx = root
+            .global
+            .getContextOf(newUnit)
+            .withDebugRun(request.isDebugRun)
+            .withQueryProgressMonitor(queryProgressMonitor)
+            .withRequiredPlacement(placement)
 
-        val queryResult = queryExecutor
-          // A request-level maxRows (e.g. remote clients fetching structured results)
-          // overrides the runner's interactive row limit
-          .setRowLimit(request.maxRows.getOrElse(resultRowLimits))
-          .executeSelectedStatement(newUnit, request.querySelection, request.linePosition, ctx)
-        queryResult
-      else
-        ErrorResult(compileResult.failureException)
+          queryExecutor
+            // A request-level maxRows (e.g. remote clients fetching structured results)
+            // overrides the runner's interactive row limit
+            .setRowLimit(request.maxRows.getOrElse(resultRowLimits))
+            .setGroupPreview(previewsGroups || request.groupPreview)
+            .executeSelectedStatement(newUnit, request.querySelection, request.linePosition, ctx)
+        case Left(e) =>
+          ErrorResult(e)
     catch
       case NonFatal(e) =>
         ErrorResult(e)
     finally
+      releaseCompiled()
       queryProgressMonitor.close()
     end try
 
   end runStatement
+
+  // A session can run statements for months, so it keeps only those that later ones may refer to
+  private def releaseCompiled(): Unit =
+    var unit = compiledUnits.poll()
+    while unit != null do
+      if !unit.leavesNames then
+        compiler.releaseUnit(unit)
+      unit = compiledUnits.poll()
+
+  /** The number of compilation units the session holds, those of its source folder included */
+  private[runner] def heldUnitCount: Int = compiler.heldUnitCount
+
+  override def runStatementInto(
+      request: QueryRequest,
+      sink: ResultSink,
+      placement: Option[QueryPlacement]
+  )(using queryProgressMonitor: QueryProgressMonitor): QueryResult =
+    queryExecutor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Consumed(sink))
+    try runStatement(request, placement)
+    finally queryExecutor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Display)
 
   /**
     * Print the query result to stdout, using `less` for results wider than the terminal in

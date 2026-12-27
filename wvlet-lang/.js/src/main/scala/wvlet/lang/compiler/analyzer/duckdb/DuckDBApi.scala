@@ -17,23 +17,25 @@ import scala.util.Try
   */
 private[duckdb] class DuckDBApi private (libPath: String):
 
-  private val lib: KoffiLib = Koffi.load(libPath)
+  private val lib: KoffiLib = Koffi.module.load(libPath)
 
   // Declare the duckdb_result struct layout so koffi can size stack allocations correctly
   // when functions take `_Out_ duckdb_result *`. Fields below `internal_data` are all
   // deprecated per duckdb.h, but their slots still have to be present.
-  Koffi.struct(
-    "duckdb_result",
-    js.Dynamic
-      .literal(
-        deprecated_column_count = "uint64_t",
-        deprecated_row_count = "uint64_t",
-        deprecated_rows_changed = "uint64_t",
-        deprecated_columns = "void *",
-        deprecated_error_message = "char *",
-        internal_data = "void *"
-      )
-  )
+  Koffi
+    .module
+    .struct(
+      "duckdb_result",
+      js.Dynamic
+        .literal(
+          deprecated_column_count = "uint64_t",
+          deprecated_row_count = "uint64_t",
+          deprecated_rows_changed = "uint64_t",
+          deprecated_columns = "void *",
+          deprecated_error_message = "char *",
+          internal_data = "void *"
+        )
+    )
 
   // Bound functions. Stored as `js.Function` and invoked via `.call(thisArg, args*)`; output
   // pointers are passed as single-element `js.Array` instances per koffi convention.
@@ -105,10 +107,16 @@ private[duckdb] object DuckDBApi:
 
   /** Cached load attempt — populated lazily on first access. */
   private lazy val cached: Option[DuckDBApi] =
-    if isNode then
+    if isNode && koffiError.isEmpty then
       tryLoad()
     else
       None
+
+  /** Why koffi, the npm package that calls libduckdb, could not be loaded */
+  private lazy val koffiError: Option[String] = Try(Koffi.module)
+    .failed
+    .toOption
+    .map(_.getMessage.linesIterator.nextOption().getOrElse("unknown error"))
 
   // A browser loads no native library, and has no `process`
   private def isNode: Boolean = js.typeOf(js.Dynamic.global.process) != "undefined"
@@ -116,20 +124,22 @@ private[duckdb] object DuckDBApi:
   /** Real [[DuckDBApi]] if libduckdb is loadable on this Node runtime, otherwise `None`. */
   def instance: Option[DuckDBApi] = cached
 
-  /**
-    * Error message for when no libduckdb could be loaded. Names the npm platform package that the
-    * `@wvlet/cli` install is expected to bring in, since a missing optional dependency (e.g.
-    * `npm install --omit=optional`) is the most likely cause for npm users.
-    */
+  /** Error message for when koffi or libduckdb could not be loaded */
   def notAvailableMessage: String =
-    val process = js.Dynamic.global.process
-    val base    = s"@duckdb/node-bindings-${process.platform}-${process.arch}"
-    val pkg     =
-      if process.platform.toString == "linux" then
-        s"${base} (or ${base}-musl on musl-based Linux)"
-      else
-        base
-    s"libduckdb is not available. If wvlet was installed with npm, reinstall it without --omit=optional so that ${pkg} is installed, or set WVLET_LIBDUCKDB to the absolute path of libduckdb"
+    if !isNode then
+      "DuckDB is not available: it needs Node.js"
+    else
+      koffiError match
+        case Some(reason) =>
+          "DuckDB is not available: the npm package koffi, which loads libduckdb, could not be " +
+            s"loaded (${reason}). Run `npm install koffi`, or reinstall @wvlet/cli"
+        case None =>
+          libduckdbNotAvailable
+
+  private def libduckdbNotAvailable: String =
+    "libduckdb is not available. Install DuckDB (e.g. `brew install duckdb`) or set " +
+      "WVLET_LIBDUCKDB to the absolute path of libduckdb: " +
+      "https://wvlet.org/wvlet/docs/usage/install#npm"
 
   private def tryLoad(): Option[DuckDBApi] = candidatePaths
     .iterator
@@ -146,14 +156,12 @@ private[duckdb] object DuckDBApi:
   /**
     * Resolution order:
     *   1. `WVLET_LIBDUCKDB` env var (explicit override)
-    *   2. `WVLET_BUNDLED_LIBDUCKDB`, set by the `@wvlet/cli` npm entry script to the libduckdb
-    *      shipped in the host's `@duckdb/node-bindings-<os>-<arch>` package
-    *   3. Well-known absolute paths for the current platform/arch
-    *   4. Bare `libduckdb` so the OS loader falls back to its own search path
+    *   2. Well-known absolute paths for the current platform/arch
+    *   3. Bare `libduckdb` so the OS loader falls back to its own search path
     */
   private def candidatePaths: List[String] =
     val process     = js.Dynamic.global.process
-    val envPaths    = envVar("WVLET_LIBDUCKDB").toList ++ envVar("WVLET_BUNDLED_LIBDUCKDB").toList
+    val envPaths    = envVar("WVLET_LIBDUCKDB").toList
     val platform    = process.platform.toString
     val arch        = process.arch.toString
     val systemPaths =
@@ -175,7 +183,12 @@ private[duckdb] object DuckDBApi:
           List("C:\\Program Files\\duckdb\\duckdb.dll")
         case _ =>
           Nil
-    envPaths ++ systemPaths ++ List("libduckdb")
+    val bareName =
+      if platform == "win32" then
+        "duckdb.dll"
+      else
+        "libduckdb"
+    envPaths ++ systemPaths ++ List(bareName)
 
   end candidatePaths
 

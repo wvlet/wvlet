@@ -1,0 +1,7 @@
+-- error: INVALID_ARGUMENT No activation target is named 'emial'
+-- A misspelled activation target would never receive the rows
+flow UnknownTargetFlow = {
+  stage src = from [[1]] as t(id) | activate('emial')
+}
+
+run flow UnknownTargetFlow

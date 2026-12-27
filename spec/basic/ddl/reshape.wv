@@ -1,0 +1,50 @@
+-- Phase 2 catalog statements: reshape blocks and rename statements
+
+table ddl2_items = {
+  id: int
+  name: string
+}
+
+create table ddl2_items
+
+append to ddl2_items {
+  from [[1, 'pen'], [2, 'book']] as t(id, name)
+}
+
+-- Reshape: the query column operators applied to a table's schema, in an explicit block
+reshape ddl2_items {
+  add price: double
+  rename name as item_name
+}
+
+from ddl2_items
+test _.columns should contain 'price'
+test _.columns should contain 'item_name'
+
+reshape ddl2_items {
+  exclude price
+}
+
+from ddl2_items
+test _.size should be 2
+
+-- Cast: change a column's type in place (#1996); re-running the same cast is a no-op
+reshape ddl2_items {
+  cast id as long
+}
+
+from ddl2_items
+where id = 1
+test _.size should be 1
+
+reshape ddl2_items {
+  cast id as long
+}
+
+-- Renaming changes identity, not shape: a direct statement, not a reshape operation
+rename table ddl2_items to ddl2_products
+
+from ddl2_products
+test _.size should be 2
+
+drop table ddl2_products

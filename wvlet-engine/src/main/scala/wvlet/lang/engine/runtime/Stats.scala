@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.runtime
 
+import wvlet.lang.engine.catalog.ColumnPartRange
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.ValueCounts
 import wvlet.lang.engine.exec.GroupTable
@@ -126,9 +127,23 @@ object Stats:
             math.min(n.toDouble, rows(child))
       case Window(child, _, _) =>
         rows(child)
+      case Components(child, _, _, _, _, _) =>
+        // One node per edge, as identifiers repeat across edges
+        rows(child)
+      case Reach(child, _, _, _, _, _, _) =>
+        // Unknown: from one row per edge to the square of the nodes
+        rows(child)
       case Unnest(child, _, _, _, _) =>
         // As CardinalityEstimator does for UnnestOp: the rows of its input
         rows(child)
+      case TableFunction(child, _, _, _) =>
+        // Unknown: the rows of its input, as for an unnest
+        rows(child)
+      case SearchText(child, _, _, _, _, _, _) =>
+        // Unknown: at most the rows of its input
+        rows(child)
+      case Nearest(child, spec, _, _, _, _) =>
+        math.min(rows(child), spec.k.toDouble)
 
   /** Distinct values of column `id` of p from source statistics, if traceable */
   def distinct(p: RuntimePlan, id: ColumnId): Option[Double] = distinct(p, id, false)
@@ -145,6 +160,17 @@ object Stats:
     // returns it to CardinalityEstimator
     _.distinct(_),
     throughGroups
+  )
+
+  /**
+    * The [min, max] and rows of each part (row group, file) of the source column that column `id`
+    * of p reads, if traceable (not for shared CTE results)
+    */
+  def partRanges(p: RuntimePlan, id: ColumnId): Option[IndexedSeq[ColumnPartRange]] = sourceStat(
+    p,
+    id,
+    (s, i) => s.source.partRanges(s.sourceColumnName(i)),
+    (_, _) => None
   )
 
   /**
@@ -236,7 +262,9 @@ object Stats:
             None
         case Values(_, _) | Sort(_, _, _) | Limit(_, _, _) | Aggregate(_, _, _, _) |
             InnerJoins(_, _) | Union(_, _) | SetOp(_, _, _, _, _) | Distinct(_) | Window(_, _, _) |
-            Unnest(_, _, _, _, _) | AsOfJoin(_, _, _, _, _, _, _, _) =>
+            Unnest(_, _, _, _, _) | AsOfJoin(_, _, _, _, _, _, _, _) |
+            Components(_, _, _, _, _, _) | Reach(_, _, _, _, _, _, _) | TableFunction(_, _, _, _) |
+            SearchText(_, _, _, _, _, _, _) | Nearest(_, _, _, _, _, _) =>
           // As CardinalityEstimator does over operators
           None
     trace(p, id)
@@ -547,6 +575,34 @@ object Stats:
     end match
 
   end treeRows
+
+  /**
+    * The rows the planner expects of p, for `explain`: [[treeRows]], or None where that would be a
+    * default or the rows of an input rather than an estimate of p
+    */
+  def expectedRows(p: RuntimePlan, options: OptimizerOptions): Option[Double] =
+    def known(p: RuntimePlan): Boolean =
+      p match
+        case Scan(source, _, _, _) =>
+          source.estimatedRows.isDefined
+        case CTERef(cte, _) =>
+          cte.rows.isDefined
+        case Values(columns, rows) =>
+          columns.nonEmpty
+        case Join(left, right, _, leftKeys, _, _, _) =>
+          leftKeys.nonEmpty && known(left) && known(right)
+        case InnerJoins(_, _) | Distinct(_) | SetOp(_, _, _, _, _) =>
+          false
+        case Filter(_, _, _) | Project(_, _, _) | Sort(_, _, _) | Limit(_, _, _) | Union(_, _) |
+            Aggregate(_, _, _, _) | Window(_, _, _) | Sample(_, SampleSize.Rows(_, _)) =>
+          p.children.forall(known)
+        case _ =>
+          false
+    p match
+      case Values(_, rows) =>
+        Some(rows.size.toDouble)
+      case _ =>
+        Option.when(known(p))(treeRows(p, options, build = true))
 
   /**
     * Estimated fraction of the rows of p passing all of `conds`: with `range_selectivity`, the

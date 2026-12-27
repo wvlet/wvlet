@@ -1,0 +1,8 @@
+-- The time windows of the audience rules that count events by type
+model cdp_auto_rule_windows with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp.main.audience_rules
+  | where kind = 'events' and key_type = '' and after_attribute = ''
+  | select distinct window_sec
+}

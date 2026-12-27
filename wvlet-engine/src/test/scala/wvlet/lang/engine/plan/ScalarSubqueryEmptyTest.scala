@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.plan
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
@@ -167,12 +168,25 @@ class ScalarSubqueryEmptyTest extends UniTest:
       (item, sql(s"select l.a from ${outer} where l.a = 5 or ${e}")) shouldBe (item, Seq("1", "3"))
   }
 
-  test("reject a condition of EXISTS over an aggregate that could be a HAVING") {
-    for condition <- Seq("having l.a > 1", "where l.a > 1") do
-      for e <- Seq("exists", "not exists", "l.a = 5 or exists") do
-        intercept[Exception] {
-          sql(s"select l.a from ${outer} where ${e} (select count(*) from ${inner} ${condition})")
-        }
+  test("filter the outer rows by a HAVING over outer columns in EXISTS over an aggregate") {
+    for (e, expected) <- Seq(
+        "exists"            -> Seq("2", "3"),
+        "not exists"        -> Seq("1", "null"),
+        "l.a = 5 or exists" -> Seq("2", "3")
+      )
+    do
+      (
+        e,
+        sql(s"select l.a from ${outer} where ${e} (select count(*) from ${inner} having l.a > 1)")
+      ) shouldBe (e, expected)
+  }
+
+  test("reject a WHERE over outer columns only in EXISTS over an aggregate") {
+    for e <- Seq("exists", "not exists", "l.a = 5 or exists") do
+      val ex = intercept[WvletLangException] {
+        sql(s"select l.a from ${outer} where ${e} (select count(*) from ${inner} where l.a > 1)")
+      }
+      ex.getMessage shouldContain "a condition over outer columns only"
   }
 
   test("resolve a name that both relations have to the subquery in EXISTS over an aggregate") {
@@ -202,11 +216,21 @@ class ScalarSubqueryEmptyTest extends UniTest:
     }
   }
 
+  test("find a column of an outer query in the HAVING of a nested EXISTS") {
+    sql("""select o.a from (values (1), (2)) as o(a) where exists (
+          |  select exists (
+          |    select r.b from (values (1, 5)) as r(b, c) group by r.b having max(r.c) > o.a
+          |  ) as e
+          |  from (values (1)) as m(x) where m.x > 0
+          |)""".stripMargin) shouldBe Seq("1", "2")
+  }
+
   test("reject subqueries of several columns") {
     for q <- Seq(
+        s"select l.a, (select max(b), max(c) from ${inner} where r.b = l.a) as v from ${outer}",
+        s"select l.a, (select b, c from ${inner} where r.b = l.a) + 1 as v from ${outer}",
         s"select (select 1, 2) as v",
         s"select l.a from ${outer} where l.a = (select b, c from ${inner} where r.b = l.a)",
-        s"select l.a, (select max(b), max(c) from ${inner} where r.b = l.a) as v from ${outer}",
         s"select l.a from ${outer} where l.a in (select b, c from ${inner} where r.b = l.a)",
         s"select l.a from ${outer} where l.a in (select b, c from ${inner})",
         s"select l.a from ${outer} where l.a not in (select b, c from ${inner})",
@@ -214,7 +238,8 @@ class ScalarSubqueryEmptyTest extends UniTest:
       )
     do
       debug(q)
-      intercept[Exception](sql(q))
+      intercept[WvletLangException](sql(q)).getMessage shouldContain
+        "The subquery returns 2 columns, where one is expected"
   }
 
   test("evaluate a volatile value over no rows per row") {

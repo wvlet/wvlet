@@ -16,5 +16,6 @@ Scan[customer](columns=c_custkey,c_name,c_address,c_nationkey,c_phone,c_acctbal,
 ↙ HashJoin[Inner](#3 = #0) -> [c_custkey:long, c_name:string, c_address:string, c_nationkey:int, c_phone:string, c_acctbal:decimal(15,2), c_comment:string, o_custkey:long, agg:sum((#22*(lit(1:int)-#23))):decimal(38,4), n_nationkey:int, n_name:string]
 ↓ Project(#0, #1, #5, #4, #10, #2, #6, #8) -> [c_custkey:long, c_name:string, c_acctbal:decimal(15,2), c_phone:string, n_name:string, c_address:string, c_comment:string, agg:sum((#22*(lit(1:int)-#23))):decimal(38,4)]
 ↓ Project(#0, #1, #7, #2, #4, #5, #3, #6) -> [c_custkey:long, c_name:string, revenue:decimal(38,4), c_acctbal:decimal(15,2), n_name:string, c_address:string, c_phone:string, c_comment:string]
+↓ TopRows(#2 desc, limit=20) -> [c_custkey:long, c_name:string, revenue:decimal(38,4), c_acctbal:decimal(15,2), n_name:string, c_address:string, c_phone:string, c_comment:string]
 ↓ Morsel[parallelism=N] -> [c_custkey:long, c_name:string, revenue:decimal(38,4), c_acctbal:decimal(15,2), n_name:string, c_address:string, c_phone:string, c_comment:string]
 ↓ Sort[parallelism=N](#2 desc, limit=20) -> [c_custkey:long, c_name:string, revenue:decimal(38,4), c_acctbal:decimal(15,2), n_name:string, c_address:string, c_phone:string, c_comment:string]

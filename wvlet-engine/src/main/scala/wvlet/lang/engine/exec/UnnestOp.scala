@@ -36,28 +36,52 @@ class UnnestOp(
   /** The same operator over another input */
   def withChild(c: Operator): UnnestOp = UnnestOp(c, lists, keepInput, schema, outer)
 
-  override protected def details = s"(${lists.map(_.sig).mkString(", ")})"
+  override protected def details = s"(${lists.map(_.display).mkString(", ")})"
 
   private val elementTypes = schema.types.takeRight(lists.size)
 
-  def next(): Batch =
+  // A typed list holds its elements in their type: a date as its day number
+  private val fromTypes = lists
+    .map(_.ptype)
+    .zip(elementTypes)
+    .map {
+      case (PType.ListT(e), t) if e == t =>
+        t
+      case _ =>
+        PType.AnyT
+    }
+
+  // The input batch being expanded, its lists, and the next row to emit: an element of a row
+  private var in: Batch                             = null
+  private var vecs: IndexedSeq[Vec]                 = IndexedSeq.empty
+  private var row                                   = 0
+  private var rowLists: IndexedSeq[IndexedSeq[Any]] = null
+  private var element                               = 0
+
+  protected def nextBatch(): Batch =
     var out: Batch = null
     while out == null do
-      val in = child.next()
       if in == null then
-        return null
-      out = expand(in)
+        in = child.next()
+        if in == null then
+          return null
+        vecs = lists.map(_.eval(in))
+        row = 0
+      out = expand()
     out
 
-  private def elements(v: Any): Seq[Any] =
+  // Indexed, as expand reads each element by position: a List would make a long list quadratic
+  private def elements(v: Any): IndexedSeq[Any] =
     v match
       case null =>
-        Nil
-      case s: Seq[?] =>
+        IndexedSeq.empty
+      case s: IndexedSeq[?] =>
         s
+      case s: Seq[?] =>
+        s.toIndexedSeq
       case m: Map[?, ?] =>
         // DuckDB unnests maps as key/value structs
-        m.toSeq.map((k, x) => scala.collection.immutable.ListMap("key" -> k, "value" -> x))
+        m.toIndexedSeq.map((k, x) => scala.collection.immutable.ListMap("key" -> k, "value" -> x))
       case other =>
         throw wvlet
           .lang
@@ -66,43 +90,56 @@ class UnnestOp(
           .INVALID_ARGUMENT
           .newException(s"unnest expects a list, but got ${other}")
 
-  private def expand(in: Batch): Batch =
-    val vecs     = lists.map(_.eval(in))
+  /** The next rows of the input batch, or null when it has no more */
+  private def expand(): Batch =
     val rowIdx   = Array.newBuilder[Int]
     val builders = elementTypes.map(t => VecBuilder(t, in.size))
-    var i        = 0
-    while i < in.size do
-      val ls = vecs.map(v => elements(v.get(i)))
+    var size     = 0
+    while row < in.size && size < UnnestOp.MaxBatchRows do
+      if rowLists == null then
+        rowLists = vecs.map(v => elements(v.get(row)))
+        element = 0
+      val ls = rowLists
       val n0 = ls.map(_.size).maxOption.getOrElse(0)
       val n  =
         if n0 == 0 && outer then
           1
         else
           n0
-      var j = 0
-      while j < n do
-        rowIdx += i
+      while element < n && size < UnnestOp.MaxBatchRows do
+        rowIdx += row
         var k = 0
         while k < ls.size do
           val l = ls(k)
-          if j < l.size && l(j) != null then
-            builders(k).add(ValueOps.cast(l(j), PType.AnyT, elementTypes(k)))
+          if element < l.size && l(element) != null then
+            builders(k).add(ValueOps.cast(l(element), fromTypes(k), elementTypes(k)))
           else
             builders(k).addNull()
           k += 1
-        j += 1
-      i += 1
-    val idx = rowIdx.result()
-    if idx.isEmpty then
+        element += 1
+        size += 1
+      if element >= n then
+        rowLists = null
+        row += 1
+    end while
+    val input = in
+    if row >= in.size then
+      in = null
+      vecs = IndexedSeq.empty
+    if size == 0 then
       null
     else
       val inputCols =
         if keepInput then
-          in.gather(idx, idx.length).columns
+          input.gather(rowIdx.result(), size).columns
         else
           Array.empty[Vec]
-      Batch(inputCols ++ builders.map(_.result()), idx.length)
+      Batch(inputCols ++ builders.map(_.result()), size)
 
   end expand
 
 end UnnestOp
+
+object UnnestOp:
+  /** A list longer than this continues in the next batch */
+  val MaxBatchRows: Int = 65536

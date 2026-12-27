@@ -1,0 +1,7 @@
+-- One profile per identity component
+model cdp_auto_profile_ids with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_identity_map
+  | select distinct component_id as profile_id
+}

@@ -1,0 +1,140 @@
+package wvlet.lang.oltp.table
+
+import wvlet.lang.oltp.Bytes
+import wvlet.lang.oltp.OltpStore
+import wvlet.lang.oltp.SecondaryIndex
+import wvlet.uni.test.UniTest
+
+class TableCodecTest extends UniTest:
+  private val accounts = OltpTable(
+    "accounts",
+    Seq(
+      OltpColumn("id", ColumnType.Int8),
+      OltpColumn("email", ColumnType.Text),
+      OltpColumn("balance", ColumnType.Int4),
+      OltpColumn("score", ColumnType.Float8),
+      OltpColumn("active", ColumnType.Bool)
+    ),
+    primaryKey = Seq("id"),
+    indexes = Seq("email")
+  )
+
+  test("should order encoded keys as their values") {
+    val longs = Seq(Long.MinValue, -5L, -1L, 0L, 1L, 42L, Long.MaxValue)
+    longs.map(TableCodec.key(ColumnType.Int8, _)) shouldBe
+      longs.map(TableCodec.key(ColumnType.Int8, _)).sorted
+    longs.foreach(v =>
+      TableCodec.decodeKey(ColumnType.Int8, TableCodec.key(ColumnType.Int8, v)) shouldBe v
+    )
+    val doubles = Seq(Double.NegativeInfinity, -2.5, 0.0, 1e-10, 3.0, Double.PositiveInfinity)
+    doubles.map(TableCodec.key(ColumnType.Float8, _)) shouldBe
+      doubles.map(TableCodec.key(ColumnType.Float8, _)).sorted
+    doubles.foreach(v =>
+      TableCodec.decodeKey(ColumnType.Float8, TableCodec.key(ColumnType.Float8, v)) shouldBe v
+    )
+    TableCodec.key(ColumnType.Float8, -0.0) shouldBe TableCodec.key(ColumnType.Float8, 0.0)
+    val ints = Seq(Int.MinValue, -1, 0, 7, Int.MaxValue)
+    ints.foreach(v =>
+      TableCodec.decodeKey(ColumnType.Int4, TableCodec.key(ColumnType.Int4, v)) shouldBe v
+    )
+  }
+
+  test("should round-trip rows with NULLs") {
+    val row     = Array[Any](7L, "a@x", null, 1.5, true)
+    val encoded = accounts.encodeRow(row)
+    accounts.decodeRow(accounts.encodeKey(Seq(7L)), encoded).toSeq shouldBe row.toSeq
+  }
+
+  test("should print values as PostgreSQL does") {
+    ColumnType.formatDouble(1.0) shouldBe "1"
+    ColumnType.formatDouble(-2.5) shouldBe "-2.5"
+    ColumnType.formatDouble(0.1) shouldBe "0.1"
+    ColumnType.formatDouble(1e300) shouldBe "1e+300"
+    ColumnType.formatDouble(1.5e-7) shouldBe "1.5e-07"
+    ColumnType.formatDouble(123456789012345.0) shouldBe "123456789012345"
+    ColumnType.formatDouble(1e15) shouldBe "1e+15"
+    ColumnType.formatDouble(Double.NaN) shouldBe "NaN"
+    ColumnType.formatDouble(Double.NegativeInfinity) shouldBe "-Infinity"
+    ColumnType.Bool.formatText(true) shouldBe "t"
+  }
+
+  test("should parse and coerce text values") {
+    ColumnType.Int8.parseText(" 42 ") shouldBe 42L
+    ColumnType.Bool.parseText("yes") shouldBe true
+    ColumnType.Float8.parseText("-Infinity") shouldBe Double.NegativeInfinity
+    ColumnType.Int4.coerce(2.5) shouldBe 2
+    ColumnType.Int4.coerce(3.5) shouldBe 4
+    ColumnType.Text.coerce(12L) shouldBe "12"
+    intercept[TableError](ColumnType.Int8.parseText("x")).state shouldBe
+      SqlState.InvalidTextRepresentation
+    intercept[TableError](ColumnType.Int4.coerce(1L << 40)).state shouldBe
+      SqlState.NumericValueOutOfRange
+  }
+
+  test("should keep index entries in step with rows") {
+    val store = OltpStore.inMemory()
+    try
+      val t = store.begin()
+      accounts
+        .table
+        .upsert(t, accounts.encodeKey(Seq(1L)), accounts.encodeRow(Array(1L, "a", 1, 0.0, true)))
+      accounts
+        .table
+        .upsert(t, accounts.encodeKey(Seq(2L)), accounts.encodeRow(Array(2L, "b", 1, 0.0, true)))
+      accounts
+        .table
+        .upsert(t, accounts.encodeKey(Seq(1L)), accounts.encodeRow(Array(1L, "b", 1, 0.0, true)))
+      t.commit()
+      val r  = store.begin()
+      val ix = accounts.indexOf(1)
+      ix.lookup(r, TableCodec.indexValue(ColumnType.Text, "a")) shouldBe Seq.empty
+      ix.lookup(r, TableCodec.indexValue(ColumnType.Text, "b")) shouldBe
+        Seq(accounts.encodeKey(Seq(1L)), accounts.encodeKey(Seq(2L)))
+      r.rollback()
+    finally
+      store.close()
+  }
+
+  test(
+    "should keep keys of several columns distinct, ordered, and prefixed by their leading part"
+  ) {
+    val types = IndexedSeq(ColumnType.Text, ColumnType.Text, ColumnType.Int8)
+    val keys  = Seq(
+      Seq("", "", 0L),
+      Seq("", "a", 0L),
+      Seq("a", "", -1L),
+      Seq("a", "", 1L),
+      Seq("a", "bc", 0L),
+      Seq("a\u0000", "", 0L),
+      Seq("ab", "c", 0L),
+      Seq("b", "", 0L)
+    )
+    val encoded = keys.map(TableCodec.compositeKey(types, _))
+    encoded.distinct.size shouldBe keys.size
+    encoded shouldBe encoded.sorted
+    keys.zip(encoded).foreach((k, b) => TableCodec.decodeCompositeKey(types, b) shouldBe k)
+    // The leading value "a", escaped as a key of several columns escapes it
+    val prefix = SecondaryIndex.escape(TableCodec.key(ColumnType.Text, "a"))
+    keys.zip(encoded).filter((_, b) => b.startsWith(prefix)).map(_._1) shouldBe
+      Seq(Seq("a", "", -1L), Seq("a", "", 1L), Seq("a", "bc", 0L))
+  }
+
+  test("should store and read rows keyed by several columns") {
+    val stock = OltpTable(
+      "stock",
+      Seq(
+        OltpColumn("qty", ColumnType.Int4),
+        OltpColumn("w_id", ColumnType.Int4),
+        OltpColumn("i_id", ColumnType.Int8),
+        OltpColumn("note", ColumnType.Text)
+      ),
+      primaryKey = Seq("w_id", "i_id"),
+      indexes = Seq("note")
+    )
+    val row = Array[Any](5, 2, 7L, "x")
+    val pk  = stock.keyOfRow(row)
+    pk shouldBe stock.encodeKey(Seq[Any](2, 7L))
+    stock.decodeRow(pk, stock.encodeRow(row)).toSeq shouldBe row.toSeq
+  }
+
+end TableCodecTest

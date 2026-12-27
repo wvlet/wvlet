@@ -1,0 +1,91 @@
+-- An expression in order by reads the columns of the line above it, also when the input has a
+-- column of the same name
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+select id, -k as k
+order by k + 0
+test _.rows should be [[3, -30], [2, -20], [1, -10]]
+
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+add -k as k
+order by k + 0
+select id, k
+test _.rows should be [[3, -30], [2, -20], [1, -10]]
+
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+rename s as id, id as s
+order by id * 10 - s
+test _.rows should be [[1, 10, 1], [3, 30, 2], [2, 20, 2]]
+
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+select distinct -k as k
+order by k + 0
+test _.rows should be [[-30], [-20], [-10]]
+
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+group by s
+agg k.sum as k
+order by -k
+test _.rows should be [[2, 50], [1, 10]]
+
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+agg k.sum as k
+order by k + 0
+test _.rows should be [[60]]
+
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+group by -k as k
+agg id.max as id
+order by k + 0
+test _.rows should be [[-30, 3], [-20, 2], [-10, 1]]
+
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+group by -k as g
+where g < -10
+order by g + 0
+select g, _.count as c
+test _.rows should be [[-30, 1], [-20, 1]]
+
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+group by -k as k, k as raw
+select k, raw
+order by k + 0
+test _.rows should be [[-30, 30], [-20, 20], [-10, 10]]
+
+-- The values that a SQL order by can't read through an alias
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+select id, {x: -k} as v
+order by v.x
+select id
+test _.rows should be [[3], [2], [1]]
+
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+select id, -k as t
+order by t + 0
+test _.rows should be [[3, -30], [2, -20], [1, -10]]
+
+-- A qualified name still reads the input
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+select id, -k as k
+order by t.k + 0
+test _.rows should be [[1, -10], [2, -20], [3, -30]]
+
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+select distinct t.k
+order by t.k desc
+test _.rows should be [[30], [20], [10]]
+
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+dedup
+order by t.k desc
+test _.rows should be [[3, 30, 2], [2, 20, 2], [1, 10, 1]]
+
+-- A bare name, and an expression over a column that stays the same
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+select id, -k as k
+order by (k)
+test _.rows should be [[3, -30], [2, -20], [1, -10]]
+
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+select id, -k as k
+order by s - id, k
+test _.rows should be [[3, -30], [2, -20], [1, -10]]

@@ -1,5 +1,6 @@
 package wvlet.lang.compiler.analyzer.trino
 
+import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.model.DataType
 import wvlet.uni.http.Http
@@ -22,11 +23,14 @@ class TrinoQueryHandleTest extends UniTest:
 
   /** Serves canned response bodies by request URI; unknown URIs return 404. */
   private class FakePagingClient(pages: Map[String, String]) extends HttpSyncClient:
+    var requests: List[Request]                   = Nil
     override def config: HttpClientConfig         = Http.client
-    override def send(request: Request): Response = pages
-      .get(request.uri)
-      .map(body => Response.ok.withJsonContent(body))
-      .getOrElse(Response.notFound)
+    override def send(request: Request): Response =
+      requests :+= request
+      pages
+        .get(request.uri)
+        .map(body => Response.ok.withJsonContent(body))
+        .getOrElse(Response.notFound)
 
     override def noRetry: HttpSyncClient                              = this
     override def withMaxRetry(maxRetries: Int): HttpSyncClient        = this
@@ -122,6 +126,31 @@ class TrinoQueryHandleTest extends UniTest:
     Trino.parseTrinoType("timestamp(3)") shouldBe
       DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = false)
     Trino.parseTrinoType("varchar(100)") shouldBe DataType.StringType
+    Trino.parseTrinoType("array(array(decimal(10,2)))") shouldBe
+      DataType.ArrayType(
+        DataType.ArrayType(DataType.DecimalType(DataType.IntConstant(10), DataType.IntConstant(2)))
+      )
+    Trino.parseTrinoType("array(varchar(3))") shouldBe DataType.ArrayType(DataType.StringType)
+  }
+
+  test("should send the query's audit as client tags on every page request") {
+    val client = FakePagingClient(multiPage)
+    val audit  = QueryAudit("alice", "q1")
+    val handle = TrinoQueryHandle(client, trinoConfig, QueryProgressMonitor.noOp, Some(audit))
+    handle.consume(firstResponse)
+    handle.await()
+    client.requests.map(_.uri) shouldBe List("/p1", "/p2", "/p3")
+    client
+      .requests
+      .foreach { r =>
+        r.header("X-Trino-Client-Tags") shouldBe Some("wvlet:user=alice,wvlet:query_id=q1")
+        r.header("X-Trino-Source") shouldBe Some(trinoConfig.source)
+      }
+  }
+
+  test("should send no client tags outside a server query") {
+    val req = Trino.withTrinoHeaders(Trino.startRequest("select 1"), trinoConfig)
+    req.hasHeader("X-Trino-Client-Tags") shouldBe false
   }
 
 end TrinoQueryHandleTest

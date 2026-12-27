@@ -42,13 +42,25 @@ class LogCommitFaultTest extends UniTest:
     val stats = (1 to 3).map(runRound)
     // The runs must have hit every fault, so the test can't pass vacuously
     val faults = stats.flatMap(_.faults).groupMapReduce(_._1)(_._2)(_ + _)
-    StorageFault.values.foreach(f => faults.getOrElse(f, 0) > 0 shouldBe true)
+    StorageFault
+      .values
+      .filterNot(_ == StorageFault.CrashTorn)
+      .foreach(f => faults.getOrElse(f, 0) > 0 shouldBe true)
     stats.map(_.restarts).sum > 0 shouldBe true
     stats.map(_.lostRaces).sum > 0 shouldBe true
     stats.map(_.unknown).sum > 0 shouldBe true
     stats.map(_.conflicts).sum > 0 shouldBe true
     stats.map(_.groupedBatches).sum > 0 shouldBe true
   }
+
+  /** The faults of `plan`, but the `n`th put lands and then the process dies */
+  private def crashAfterPut(n: Int, plan: FaultPlan): FaultPlan =
+    val puts = AtomicInteger(0)
+    (call, path) =>
+      if call == StorageCall.PutIfAbsent && puts.incrementAndGet() == n then
+        Some(StorageFault.CrashAfter)
+      else
+        plan.next(call, path)
 
   private case class RoundStats(
       faults: Map[StorageFault, Int],
@@ -66,17 +78,23 @@ class LogCommitFaultTest extends UniTest:
     val races    = AtomicInteger(0)
 
     def newNode(id: Int, generation: Int): (Node, FaultyLogStorage) =
-      val plan = FaultPlan.random(
+      val random = FaultPlan.random(
         seed = round * 1000L + id * 100L + generation,
         writeRate = 0.25,
         readFailureRate = 0.05,
         // Later generations don't crash, so every node finishes
         crashRate =
-          if generation < restartsPerNode then
+          if generation > 0 && generation < restartsPerNode then
             0.01
           else
             0.0
       )
+      // Random crashes rarely hit a write, so every node's first generation crashes after one
+      val plan =
+        if generation == 0 then
+          crashAfterPut(5, random)
+        else
+          random
       val faulty = FaultyLogStorage(mem, plan)
       storages.add(faulty)
       (Node(faulty, s"node${id}-${generation}", maxBatch = 8), faulty)

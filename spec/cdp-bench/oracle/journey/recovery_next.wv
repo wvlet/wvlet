@@ -1,0 +1,31 @@
+-- The next recovery state: exits, waits that ended (waiting to nudged, nudged to completed), and
+-- new entries from the entry audience unless the profile already has a customer in the journey
+from recovery_state as r
+where
+  not exists { from recovery_exits as x where x.customer_id = r.customer_id }
+  and not exists { from recovery_due as d where d.customer_id = r.customer_id }
+select r.*
+concat { from recovery_exits }
+concat {
+  from recovery_due
+  select customer_id,
+    if state = 'waiting' then 'nudged' else 'completed' as state,
+    entered_sec,
+    if state = 'waiting' then run_cutoff + run_wait_sec else next_sec as next_sec,
+    if state = 'waiting' then -1 else run_cutoff as exited_sec
+}
+concat {
+  from audience_members as a
+  join journey_audiences as d on d.journey = 'recovery' and a.audience = d.entry_audience
+  join profiles as p on a.profile_id = p.profile_id
+  where
+    p.customer_id is not null
+    and not exists {
+      from recovery_state as r
+      join identity_map as m on m.node = 'c:' + r.customer_id
+      where m.component_id = p.profile_id
+    }
+  select distinct p.customer_id, 'waiting' as state, run_cutoff as entered_sec,
+    run_cutoff + run_wait_sec as next_sec, -1 as exited_sec
+}
+save to recovery_next

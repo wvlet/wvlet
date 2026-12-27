@@ -16,6 +16,7 @@ package wvlet.lang.engine.plan
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.MemoryContext
+import wvlet.lang.engine.expr.ValueId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.runtime.PushDownFilters
 import wvlet.lang.engine.vector.Schema
@@ -54,7 +55,7 @@ private[engine] object SharedScans extends LogSupport:
     *   the filter's conjuncts
     * @param canon
     *   each conjunct bound over the table's columns, without names, when it binds there and has no
-    *   subquery: of the same signature for conjuncts that compare the same values ([[same]])
+    *   subquery: of the same value id for conjuncts that compare the same values ([[same]])
     * @param subs
     *   the scalar subqueries the filter is in, innermost first
     */
@@ -69,11 +70,8 @@ private[engine] object SharedScans extends LogSupport:
       subs: List[Relation]
   )
 
-  /**
-    * Whether two conjuncts compare the same values: equal signatures, as passes match conditions
-    * (scalar functions hold closures, so bound conjuncts of the same text aren't equal)
-    */
-  private def same(a: VExpr, b: VExpr): Boolean = a.sig == b.sig
+  /** Whether two conjuncts compare the same values */
+  private def same(a: VExpr, b: VExpr): Boolean = ValueId.same(a, b)
 
   /**
     * `r` under the CTEs of its shared scans, with the filters that read them registered in the
@@ -128,7 +126,7 @@ private[engine] object SharedScans extends LogSupport:
           unsafe = true
         case f: Filter =>
           f.child match
-            case GroupBy(in: Filter, _, _) =>
+            case GroupBy(in: Filter, _, _, _, _, _) =>
               f.filterExpr
                 .traverseExpressions { case q: SubQueryExpression =>
                   havingInputs.put(q.query, in)
@@ -175,7 +173,7 @@ private[engine] object SharedScans extends LogSupport:
         planner.enabled(Optimization.HavingTotalsFromGroups) &&
           s.subs.headOption.exists(q => havingInputs.get(q) eq o.filter) &&
           s.canon.forall(_.isDefined) && o.canon.forall(_.isDefined) &&
-          s.canon.flatten.map(_.sig).toSet == o.canon.flatten.map(_.sig).toSet
+          s.canon.flatten.map(ValueId.key).toSet == o.canon.flatten.map(ValueId.key).toSet
       val shares = sharedGroups(
         sites.toList.filter(s => reads(s.source.key) > 1 && !correlated(s)),
         planTime,
@@ -251,9 +249,9 @@ private[engine] object SharedScans extends LogSupport:
           tableOf(q.body)
         case a: AliasedRelation if a.columnNames.isEmpty =>
           tableOf(a.child).map(t => t.copy(_4 = Some(a.alias.leafName)))
-        case t: TableRef if !cteNames.contains(t.name.leafName.toLowerCase) =>
+        case t: TableRef if !Planner.cteNameOf(t).exists(cteNames) =>
           Some((t, t.name.leafName, t.name.fullName, None))
-        case t: TableScan if !cteNames.contains(t.name.name.toLowerCase) =>
+        case t: TableScan if !Planner.cteNameOf(t).exists(cteNames) =>
           Some((t, t.name.name, t.name.fullName, None))
         case _ =>
           None
@@ -302,7 +300,7 @@ private[engine] object SharedScans extends LogSupport:
       .foreach { i =>
         val s = sites(i)
         if !used.contains(i) && planTime(s) then
-          var common  = s.canon.flatten.distinctBy(_.sig)
+          var common  = s.canon.flatten.distinctBy(ValueId.key)
           val members = mutable.ArrayBuffer(i)
           sites
             .indices
@@ -375,7 +373,7 @@ private[engine] object SharedScans extends LogSupport:
       case (c, Some(v)) if common.exists(same(_, v)) =>
         (c, v)
     }
-    .distinctBy(_._2.sig)
+    .distinctBy(c => ValueId.key(c._2))
     .map(_._1)
 
   /**

@@ -1,21 +1,19 @@
 ---
-description: "Run Wvlet queries on DuckDB with -t duckdb or a duckdb profile: query Parquet files directly by path or URL and generate TPC-H sample data."
+description: "Run Wvlet queries on DuckDB with -t duckdb or a duckdb profile: query Parquet files directly by path or URL, open .duckdb files, and call DuckDB's own functions."
 ---
 
 # DuckDB
 
-`wvlet run` and the REPL run queries on the in-process [wvlet engine](wvlet-engine.md) by default.
-Select DuckDB's in-memory database (catalog: memory, schema: main) with `-t duckdb`
-(`wvlet repl -t duckdb`) or a profile with `"type": "duckdb"`. DuckDB is needed for `sql"..."` and
-`execute` statements, `.duckdb` database files, DuckDB extensions, and table functions such as
-`read_csv(...)`, and for `view` models of `wvlet build`. `wvlet compile` generates DuckDB SQL by
-default; `wvlet build` and `wvlet flow` run on the wvlet engine unless `-t duckdb` (or a DuckDB
-profile) is given.
+Run Wvlet queries on an in-process DuckDB. Wvlet compiles each query to DuckDB SQL. The built-in [Wvlet engine](wvlet-engine.md) already queries Parquet, Iceberg, JSON, and CSV files, so choose DuckDB when you need something of its own:
 
-On the JVM CLI, the DuckDB JDBC driver is downloaded the first time you use DuckDB; see [Adding DuckDB or Snowflake](../usage/install.md#adding-duckdb-or-snowflake). The npm CLI includes DuckDB.
+- `sql"..."` and `execute` statements
+- `.duckdb` database files
+- DuckDB extensions, and table functions such as `read_csv(...)`
+- `view` models of `wvlet build`
 
+## Run a query on DuckDB {#usage-examples}
 
-## Usage Examples
+Add `-t duckdb` to `wvlet run`, `wvlet repl`, `wvlet build`, or `wvlet flow run`. Without it, or a DuckDB profile, they use the Wvlet engine. `wvlet compile` is the exception: it generates DuckDB SQL by default.
 
 ```bash
 $ wvlet repl -t duckdb
@@ -37,8 +35,47 @@ wv> from 'https://shell.duckdb.org/data/tpch/0_01/parquet/customer.parquet'
 └─────────────────────────────┘
 ```
 
+There is nothing to install first with the JVM `wvlet` (Homebrew and the release packages): it downloads the DuckDB JDBC driver the first time you use DuckDB; see [Adding DuckDB or Snowflake](../usage/install.md#adding-duckdb-or-snowflake). The npm `wvlet` uses DuckDB's shared library from your system (`brew install duckdb`, or `WVLET_LIBDUCKDB`); see [npm](../usage/install.md#npm).
 
-To call some DuckDB internal functions, use raw SQL blocks: 
+## Use a profile
+
+To use DuckDB without typing `-t duckdb`, or next to other engines, add it to `~/.wvlet/profiles.json`:
+
+```jsonc title='~/.wvlet/profiles.json'
+{
+  "profiles": [
+    {
+      "name": "duck",
+      "connectors": [
+        { "name": "duckdb", "type": "duckdb" }
+      ]
+    }
+  ]
+}
+```
+
+```bash
+wvlet repl -p duck
+```
+
+The session starts in DuckDB's in-memory database (catalog `memory`, schema `main`), so its tables are gone when the session ends. To keep tables, for example those of `wvlet build`, set the database file of the profile with `"properties": { "path": "/data/shop.duckdb" }`, or open a database file in a query.
+
+## Open a .duckdb file
+
+`import database` attaches a database file under a name:
+
+```wvlet
+import database 'archive.duckdb' as archive
+
+from archive.events
+where year = 2025
+```
+
+See [Attach other databases](../syntax/table-management.md#attach-other-databases) for read-only access and other databases that DuckDB can attach, such as PostgreSQL.
+
+## Call DuckDB's own functions
+
+To call DuckDB functions that Wvlet has no operator for, use a raw SQL block. This one generates the TPC-H tables:
 
 ```bash
 # Generate TPC-H dataset with scale factor 0.01
@@ -80,3 +117,8 @@ wv> from orders limit 5;
 │ 5 rows                                                                          >
 └─────────────────────────────────────────────────────────────────────────────────>
 ```
+
+## Next steps
+
+- [Run Wvlet Anywhere](./index.md): run the same query on another engine.
+- [Federated Queries](../usage/federated-queries.md): join DuckDB tables with tables of other connectors.

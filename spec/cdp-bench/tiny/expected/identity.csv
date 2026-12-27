@@ -1,0 +1,44 @@
+epoch,component_id,keys
+1,c:c001,c:c001 d:a-9d41 e:c001@example.com p:+1-202-555-0101
+1,c:c002,c:c002 d:a-3b7e e:c002@example.com p:+1-415-555-0102
+1,c:c003,c:c003 d:a-c18f e:c003@example.net
+1,c:c004,c:c004 d:a-5e22 e:c004@example.net p:+81-3-5550-0104
+1,c:c005,c:c005 d:a-77d0 e:c005@example.org
+1,c:c006,c:c006 d:a-0f6b p:+49-30-5550-0106
+1,c:c007,c:c007 e:c007@example.com
+1,d:a-e5c3,d:a-e5c3
+2,c:c001,c:c001 d:a-9d41 e:c001@example.com p:+1-202-555-0101
+2,c:c002,c:c002 d:a-3b7e e:c002@example.com p:+1-415-555-0102
+2,c:c003,c:c003 d:a-c18f e:c003@example.net
+2,c:c004,c:c004 d:a-5e22 e:c004@example.net p:+81-3-5550-0104
+2,c:c005,c:c005 d:a-77d0 e:c005@example.org
+2,c:c006,c:c006 d:a-0f6b p:+49-30-5550-0106
+2,c:c007,c:c007 e:c007@example.com
+2,d:a-e5c3,d:a-e5c3
+3,c:c001,c:c001 d:a-9d41 e:c001@example.com p:+1-202-555-0101
+3,c:c002,c:c002 d:a-3b7e e:c002@example.com p:+1-415-555-0102
+3,c:c003,c:c003 d:a-c18f e:c003@example.net
+3,c:c004,c:c004 d:a-5e22 e:c004@example.net p:+81-3-5550-0104
+3,c:c005,c:c005 d:a-77d0 e:c005@example.org
+3,c:c006,c:c006 d:a-0f6b p:+49-30-5550-0106
+3,c:c007,c:c007 e:c007@example.com
+3,d:a-e5c3,d:a-e5c3
+4,c:c001,c:c001 d:a-9d41 e:c001@example.com p:+1-202-555-0101
+4,c:c002,c:c002 d:a-3b7e e:c002@example.com p:+1-415-555-0102
+4,c:c003,c:c003 d:a-c18f e:c003@example.net
+4,c:c004,c:c004 d:a-5e22 e:c004@example.net p:+81-3-5550-0104
+4,c:c005,c:c005 d:a-77d0 d:a-e5c3 e:c005@example.org
+4,c:c006,c:c006 d:a-0f6b p:+49-30-5550-0106
+4,c:c007,c:c007 e:c007@example.com
+5,c:c001,c:c001 d:a-9d41 e:c001@example.com p:+1-202-555-0101
+5,c:c002,c:c002 d:a-3b7e e:c002@example.com p:+1-415-555-0102
+5,c:c003,c:c003 c:c007 d:a-c18f e:c003@example.net e:c007@example.com
+5,c:c004,c:c004 d:a-5e22 e:c004@example.net p:+81-3-5550-0104
+5,c:c005,c:c005 d:a-77d0 d:a-e5c3 e:c005@example.org
+5,c:c006,c:c006 d:a-0f6b p:+49-30-5550-0106
+6,c:c001,c:c001 d:a-9d41 e:c001@example.com p:+1-202-555-0101
+6,c:c002,c:c002 d:a-3b7e e:c002@example.com p:+1-415-555-0102
+6,c:c004,c:c004 d:a-5e22 e:c004@example.net p:+81-3-5550-0104
+6,c:c005,c:c005 d:a-77d0 d:a-e5c3 e:c005@example.org
+6,c:c006,c:c006 d:a-0f6b p:+49-30-5550-0106
+6,c:c007,c:c007 d:a-c18f e:c007@example.com

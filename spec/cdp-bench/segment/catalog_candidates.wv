@@ -1,0 +1,53 @@
+-- Run setup, not workload: candidate conditions of the kinds that read the catalogs (product,
+-- campaign, and order_lines), counted as cdp_audience_candidates counts the others, over the
+-- versions and statuses landed at init. The `simple` segment complexity doesn't use them
+model cdp_catalog_candidates(at_cutoff: long) = {
+  from cdp_event_nodes as e
+  | join cdp_event_sources as s
+    on (s.source = '' or e.source = s.source) and (s.event_type = '' or e.event_type = s.event_type)
+  | join cdp_current_products as p on p.product_id = e.product_id
+  | cross join [['category'], ['brand'], ['price_tier']] as a(attribute)
+  | select 'product' as kind, a.attribute as attribute,
+      if a.attribute = 'category' then p.category
+      else if a.attribute = 'brand' then p.brand
+      else p.price_tier as value,
+      s.event_source, e.event_type, e.event_sec, e.node
+  concat {
+    from cdp_event_nodes as e
+    | join cdp_event_sources as s
+      on (s.source = '' or e.source = s.source)
+        and (s.event_type = '' or e.event_type = s.event_type)
+    | join cdp_current_campaigns as c on c.campaign_id = e.campaign_id
+    | cross join [['campaign_id'], ['objective'], ['category']] as a(attribute)
+    | select 'campaign' as kind, a.attribute as attribute,
+        if a.attribute = 'campaign_id' then c.campaign_id
+        else if a.attribute = 'objective' then c.objective
+        else c.category as value,
+        s.event_source, e.event_type, e.event_sec, e.node
+  }
+  concat {
+    from cdp_event_nodes as e
+    | join cdp_order_line_status as l on l.order_id = e.event_id
+    | left join cdp_current_products as p on p.product_id = l.product_id
+    | cross join [[''], ['category'], ['brand'], ['price_tier']] as a(attribute)
+    | where e.event_type = 'purchase' and l.status = 'kept'
+    | select 'order_lines' as kind, a.attribute as attribute,
+        if a.attribute = '' then ''
+        else if a.attribute = 'category' then p.category
+        else if a.attribute = 'brand' then p.brand
+        else p.price_tier as value,
+        '' as event_source, '' as event_type, e.event_sec, e.node
+  }
+  | where value is not null
+  | cross join [[0], [86400], [604800], [2592000]] as w(window_sec)
+  | where event_sec <= at_cutoff and (w.window_sec = 0 or event_sec > at_cutoff - w.window_sec)
+  | select kind, attribute, value, event_source, event_type, w.window_sec, node
+  | group by kind, attribute, value, event_source, event_type, window_sec, node
+  | agg _.count as n
+  | cross join [[1], [2], [3], [5], [10]] as t(min_count)
+  | where n >= t.min_count
+  | select kind, attribute, value, event_source, event_type, window_sec, t.min_count as min_count
+  | group by kind, attribute, value, event_source, event_type, window_sec, min_count
+  | agg _.count as members
+  | select kind, attribute, value, event_source, event_type, window_sec, min_count, members
+}

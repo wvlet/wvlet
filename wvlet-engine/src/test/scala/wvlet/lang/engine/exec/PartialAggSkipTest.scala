@@ -40,6 +40,26 @@ class PartialAggSkipTest extends UniTest:
     low.skipping shouldBe false
   }
 
+  test("should not stop on a short part of rows sorted by a key that later rows repeat") {
+    // 25,000 rows, each of another key, at the start of 100,000 keys
+    PartialAggSkip().shouldStop(25000, 25000) shouldBe true
+    def skip(groups: Int) = PartialAggSkip(minDistinctRows =
+      PartialAggSkip.minDistinctRowsFor(groups)
+    )
+    val s = skip(100000)
+    s.shouldStop(25000, 25000) shouldBe false
+    s.report(25000, 25000)
+    s.report(200000, 51000)
+    s.skipping shouldBe false
+    // More groups than a part repeats, or an unknown number of them, decide early
+    for groups <- Seq(0, 10, GroupTable.MaxPresizeGroups) do
+      skip(groups).shouldStop(16384, 16384) shouldBe true
+    // Keys in random order repeat a few at once, and the decision comes early as before
+    skip(100000).shouldStop(25000, 24000) shouldBe true
+    // An estimate that is too low
+    s.shouldStop(200000, 200000) shouldBe true
+  }
+
   private val dec    = PType.Decimal(7, 2)
   private val sumDec = Aggregates.resultType("sum", Seq(dec))
   private val in     = Schema(

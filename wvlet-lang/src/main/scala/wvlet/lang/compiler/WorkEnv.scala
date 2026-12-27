@@ -14,11 +14,13 @@ case class WorkEnv(path: String = ".", logLevel: LogLevel = Logger.getDefaultLog
     extends WorkEnvCompat:
 
   /**
-    * True iff `path` is an existing directory containing at least one `.wv` file. On the browser
-    * (uni `BrowserFileSystem`) this is naturally `false` because the in-memory FS is empty.
+    * True iff `path` is a folder of a project: it holds `wvlet.json`, a `.wv` file, or one in
+    * `models/`, as [[SourceFolders.listWorkFolder]] finds them. On the browser (uni
+    * `BrowserFileSystem`) this is naturally `false` because the in-memory FS is empty.
     */
   lazy val hasWvletFiles: Boolean =
-    SourceIO.isDirectory(path) && SourceIO.listFiles(path).exists(_.endsWith(".wv"))
+    WvletProject.isRoot(path) || SourceIO.holdsWvletFile(path) ||
+      SourceIO.holdsWvletFile(s"${path}/${SourceIO.modelsFolder}")
 
   def targetFolder: String =
     if hasWvletFiles then
@@ -27,10 +29,11 @@ case class WorkEnv(path: String = ".", logLevel: LogLevel = Logger.getDefaultLog
       s"${WorkEnv.homeDirectory}/.cache/wvlet/target"
 
   /**
-    * The default folder of persistent tables of `wvlet build` and `wvlet flow` on the wvlet engine.
-    * The target folder is disposable: tables that can't be rebuilt need an explicit `warehouse`
+    * The default folder of L-Store databases (one per schema) of persistent tables of `wvlet build`
+    * and `wvlet flow` on the wvlet engine. The target folder is disposable: tables that can't be
+    * rebuilt need an explicit `lstore` or `warehouse`
     */
-  def warehouseFolder: String = s"${targetFolder}/warehouse"
+  def lstoreFolder: String = s"${targetFolder}/lstore"
 
   def logFile: String   = s"${targetFolder}/wvlet-out.log"
   def errorFile: String = s"${targetFolder}/wvlet-err.log"

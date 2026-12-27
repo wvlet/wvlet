@@ -35,9 +35,19 @@ extension (j: HashJoinOp)
     j
 
   /**
+    * Whether the join's hash tables group string keys held as ASCII bytes by their bytes
+    * (`string_key_bytes`); set before the build is made
+    */
+  def withStringKeyBytes(enabled: Boolean): HashJoinOp =
+    j.joinBuild.stringKeyBytes = enabled
+    j
+
+  /**
     * Whether a large build computes its key ranges, packed keys, partitions, and flat table on the
     * build runner (`parallel_join_keys`); set before the build is made
     */
   def withParallelKeys(enabled: Boolean): HashJoinOp =
     j.joinBuild.parallelKeys = enabled
     j
+
+end extension

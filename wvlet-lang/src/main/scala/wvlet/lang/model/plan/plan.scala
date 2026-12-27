@@ -23,6 +23,7 @@ import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.TypeParameter
 import wvlet.lang.model.DataType
+import wvlet.lang.model.expr.SubQueryExpression
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.expr.Attribute
 import wvlet.lang.model.expr.Expression
@@ -147,7 +148,12 @@ case class ModelDef(
     child: Query,
     span: Span,
     // `model m with { materialized: 'table' } = { ... }`: how `wvlet build` persists the model
-    config: List[ConfigItem] = Nil
+    config: List[ConfigItem] = Nil,
+    // `model m in <connector> = { ... }`: the connector that runs the body
+    connector: Option[NameExpr] = None,
+    // `model m extends a, b = { ... }`: declarations whose columns the model has, and whose
+    // `primary key` columns are its key
+    parents: List[NameExpr] = Nil
 ) extends LogicalPlan
     with HasTableName
     with LanguageStatement:
@@ -163,10 +169,16 @@ case class ValDef(name: TermName, dataType: DataType, expr: Expression, span: Sp
   * expression, or a SubQueryExpression that supplies the values of its single column, or its rows
   * as structs when it has several columns. The body is compiled once; at run time each iteration
   * binds the variable like a `val` in a new child context and executes the body statements in
-  * order.
+  * order. With `until (<query>)`, the query runs after each iteration, and the loop stops early
+  * once it returns a row.
   */
-case class ForLoop(variable: TermName, iterable: Expression, body: List[LogicalPlan], span: Span)
-    extends LanguageStatement:
+case class ForLoop(
+    variable: TermName,
+    iterable: Expression,
+    until: Option[SubQueryExpression],
+    body: List[LogicalPlan],
+    span: Span
+) extends LanguageStatement:
   override def isEmpty: Boolean            = body.isEmpty
   override def children: List[LogicalPlan] = body
 
@@ -190,8 +202,35 @@ case class TransactionBlock(body: List[LogicalPlan], rollback: Boolean, span: Sp
   *
   * Usage: from users | is_active | core_fields
   */
-case class PartialQueryDef(name: TermName, params: List[DefArg], body: Relation, span: Span)
-    extends LanguageStatement
+case class PartialQueryDef(
+    name: TermName,
+    params: List[DefArg],
+    body: Relation,
+    span: Span,
+    defContexts: List[DefContext] = Nil
+) extends LanguageStatement
+
+/**
+  * A named mapping of rows to a built-in type class, such as `edge[A]` or `interval[A]`:
+  * `extend job_run as interval[timestamp] = { def interval_start = created_at; ... }`. When `name`
+  * is a table, its rows get the mapping; `cast as name` gives it to the rows of a query.
+  *
+  * @param name
+  *   The mapping name, which may also name a table
+  * @param traitName
+  *   The type class, e.g., edge or interval
+  * @param typeArg
+  *   The type argument A, which each def must have
+  * @param defs
+  *   One def per member of the type class, an expression over the input columns
+  */
+case class ExtendDef(
+    name: NameExpr,
+    traitName: NameExpr,
+    typeArg: DataType,
+    defs: List[FunctionDef],
+    span: Span
+) extends LanguageStatement
 
 /**
   * FlowDef represents a data flow/workflow definition.
@@ -230,4 +269,18 @@ case class FlowDef(
     config: List[ConfigItem],
     stages: List[StageDef],
     span: Span
-) extends LanguageStatement
+) extends LanguageStatement:
+
+  /** The stages of the flow, each followed by those of its `fork` */
+  def allStages: List[StageDef] = stages.flatMap { s =>
+    val nested = List.newBuilder[StageDef]
+    s.body
+      .foreach {
+        _.traverse { case f: FlowFork =>
+          nested ++= f.stages
+        }
+      }
+    s :: nested.result()
+  }
+
+end FlowDef

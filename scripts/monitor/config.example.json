@@ -1,0 +1,36 @@
+{
+  "server": "http://localhost:9090",
+  "host": {
+    "ssh": "user@bench1.example.com",
+    "folder": "wvlet-monitor-server",
+    "port": 9191,
+    "java_home": "/home/user/jdk-25",
+    "memory": "1g",
+    "job_retention": "30d"
+  },
+  "interval": 10,
+  "keep_days": 90,
+  "machines": [
+    {
+      "name": "bench1",
+      "ssh": "user@bench1.example.com",
+      "ssh_from_host": "",
+      "locks": [
+        "/home/user/bench.lock"
+      ],
+      "test_dir": "/home/user/wvlet-test",
+      "disk": "/home",
+      "tasks": {
+        "cpus": 20,
+        "memory": "100GB"
+      }
+    }
+  ],
+  "github": {
+    "repository": "owner/name",
+    "interval": 60,
+    "days": 14,
+    "reserve": 2500,
+    "floor": 1000
+  }
+}

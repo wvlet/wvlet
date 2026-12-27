@@ -5,7 +5,10 @@ trait TokenTypeInfo[Token]:
   def errorToken: Token
   def eofToken: Token
   def identifier: Token
-  def findToken(s: String): Option[Token]
+
+  /** Operator characters that are no operator of the language, such as `==` */
+  def unknownSymbol: Token
+  def keywordsAndSymbols: KeywordTable[Token]
   def integerLiteral: Token
   def longLiteral: Token
   def decimalLiteral: Token

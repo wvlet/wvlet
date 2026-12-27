@@ -1,41 +1,38 @@
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
-@@ -342,10 +342,7 @@
-   // list are quoted: `in (1)` vs `in (1, null)`, and `in ('x,y')` vs `in ('x', 'y')`
-   def sig: String =
-     val nullMarker =
--      if hasNullValue then
--        Iterator("null")
--      else
--        Iterator.empty
-+      Iterator.empty[String]
+@@ -361,7 +361,7 @@ case class InList(
      val vs = values.iterator.map(VExpr.valueSig(_, child.ptype)) ++ nullMarker
-     s"in(${child.sig},${vs.mkString(",")},${negate})"
+     s"in(${child.display},${vs.mkString(",")},${negate})"
  
+-  def id: ExprId = ExprId.of("in", ptype, (IdKey.values(values), hasNullValue, negate), Seq(child))
++  def id: ExprId = ExprId.of("in", ptype, (IdKey.values(values), negate), Seq(child))
+ 
+   // Set.contains compares with Scala's `==`, which finds a NaN unequal to itself
+   private val nanValue: Boolean = values.exists {
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/PushDownFilters.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/PushDownFilters.scala
-@@ -744,12 +744,12 @@
+@@ -753,12 +753,12 @@ object PushDownFilters extends Pass:
        }
-       // Conjuncts compare structurally: a signature omits what a RowFn closes over (tuple_in's
-       // subquery rows), so two readers' different conjuncts can share one
+       // Deterministic conjuncts compare by `==`, which tells row functions over other subquery
+       // rows apart (tuple_in), so two readers' different conjuncts can't share one
 -      val common    = branches.map(_.map(_.cond.expr).toSet).reduce(_ intersect _)
 -      val inAll     = branches.head.filter(c => common.contains(c.cond.expr))
-+      val common    = branches.map(_.map(_.cond.expr.sig).toSet).reduce(_ intersect _)
-+      val inAll     = branches.head.filter(c => common.contains(c.cond.expr.sig))
++      val common    = branches.map(_.map(_.cond.expr.id).toSet).reduce(_ intersect _)
++      val inAll     = branches.head.filter(c => common.contains(c.cond.expr.id))
        val columns   = branches.flatMap(_.flatMap(_.cond.refs)).distinct.sortBy(_.value)
        val perColumn = columns.flatMap { col =>
          val parts = branches.map(
 -          _.filter(c => !common.contains(c.cond.expr) && c.cond.refs == Set(col))
-+          _.filter(c => !common.contains(c.cond.expr.sig) && c.cond.refs == Set(col))
++          _.filter(c => !common.contains(c.cond.expr.id) && c.cond.refs == Set(col))
          )
          if parts.exists(_.isEmpty) then
            None
-@@ -757,7 +757,7 @@
+@@ -766,7 +766,7 @@ object PushDownFilters extends Pass:
            // One disjunct per distinct conjunction, in reader order
            val disjuncts = parts
              .map(cs => cs.map(_.cond.expr).reduce(AndExpr(_, _)) -> cs)
 -            .distinctBy(_._1)
-+            .distinctBy(_._1.sig)
++            .distinctBy(_._1.id)
            val e      = disjuncts.map(_._1).reduce(OrExpr(_, _))
            val counts = disjuncts.flatMap(_._2.flatMap(_.literalCounts)).toMap
            Some(JoinCondition(BExpr(e), counts))

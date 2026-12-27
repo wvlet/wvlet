@@ -1,6 +1,8 @@
+diff --git a/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala b/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
+index 6eee3a93c..324374358 100644
 --- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
 +++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
-@@ -235,8 +235,7 @@
+@@ -262,8 +262,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                "QUALIFY is not supported. Compute the window function in a subquery and filter it with WHERE"
              )
            case _ =>
@@ -8,5 +10,5 @@
 -            unexpected(scanner.lookAhead())
 +            List(stmt)
  
-   def statement(): LogicalPlan =
-     // Reset parameter counter for each statement
+   private def isWord(t: TokenData[SqlToken], word: String): Boolean =
+     t.token.isIdentifier && t.str.equalsIgnoreCase(word)

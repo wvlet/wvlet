@@ -1,0 +1,7 @@
+customer_id,email,country_code,valid_from,valid_to
+1,ann@example.com,US,2026-01-05 08:00:00,
+2,bob@example.com,JP,2026-01-07 09:30:00,
+3,,US,2026-01-09 10:00:00,
+4,dee@example.com,DE,2026-01-12 11:15:00,
+5,eve@example.com,,2026-01-20 12:00:00,
+6,flo@example.com,BR,2026-01-25 13:45:00,

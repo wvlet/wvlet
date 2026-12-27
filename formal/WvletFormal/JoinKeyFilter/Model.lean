@@ -7,7 +7,9 @@ A model of carrying a filter across the keys of a hash join (`join_key_filters` 
 Rows are lists, so the model keeps duplicates and order (bags). A row has one join key, a SQL value
 that may be NULL, and an id. A hash join matches two rows when their keys are equal and not NULL and
 an arbitrary residual condition holds. A filter conjunct is any function of a key value to a
-three-valued truth (TRUE, FALSE, UNKNOWN); a filter keeps the rows where it is TRUE.
+three-valued truth (TRUE, FALSE, UNKNOWN); a filter keeps the rows where it is TRUE. The function is
+total: a conjunct that can fail on a value (an overflow) isn't carried, since the other input may
+have that value on a row that matches nothing (`Selection.isSafe` in the engine).
 
 The rule: a conjunct over the key of the preserved input, pushed into that input, is also applied
 to the other input over that input's key. `Sound.lean` proves that it keeps the filtered join's

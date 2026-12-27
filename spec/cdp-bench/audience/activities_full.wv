@@ -1,0 +1,13 @@
+-- Activities: each profile's latest events across its behaviors, newest first. activity_index is
+-- the dense rank by event time (1 is the latest; events at the same time share a rank, and an event
+-- of two behaviors has a row in each), and ranks above activity_cap are dropped, so a tie at the
+-- cap keeps every tied event. L0 and B rank every profile
+flow cdp_activities_full(activity_cap: int) = {
+  stage ranked = from cdp_profile_events
+    | select profile_id,
+        dense_rank() over (partition by profile_id order by event_sec desc) as activity_index,
+        event_source as behavior, event_id, event_sec
+  stage activities = from ranked
+    | where activity_index <= activity_cap
+  stage publish = from activities save to cdp.main.activities
+}

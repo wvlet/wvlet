@@ -29,7 +29,7 @@ import wvlet.lang.engine.vector.*
   */
 case class PerSharedDictEntry(inner: VExpr, column: Int, local: VExpr) extends VExpr:
   def ptype: PType                  = inner.ptype
-  def sig: String                   = inner.sig
+  def display: String               = inner.display
   def id: ExprId                    = inner.id
   override def children: Seq[VExpr] = Seq(inner)
   override def isConstant: Boolean  = false

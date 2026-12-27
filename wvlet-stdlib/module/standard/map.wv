@@ -7,8 +7,10 @@ trait map[K,V] = {
   def size: int = sql"cardinality(${this})"
   def size in hive: int = sql"size(${this})"
 
+  -- Keys of the map as an array
   -- @example map {"a": 1, "b": 2}.keys
   def keys: array[K] = sql"map_keys(${this})"
+  -- Values of the map as an array
   -- @example map {"a": 1, "b": 2}.values
   def values: array[V] = sql"map_values(${this})"
 

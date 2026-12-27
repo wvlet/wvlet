@@ -1,11 +1,11 @@
---- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
-+++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
-@@ -157,7 +157,7 @@ case class RowFn(
-         val params = (name, Option.empty[String], nullSafe, PType.AnyT: PType)
-         ExprId.of("fn", ptype, params, args, hasValue = !isVolatile)
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/RowFn.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/RowFn.scala
+@@ -107,7 +107,7 @@ case class RowFn private[expr] (
+           (k.elementType, k.readsContext)
+         case _ =>
+           (PType.AnyT: PType, false)
+-    val params = (name, FnRef.idKey(ref, f), nullSafe, elementType)
++    val params = (name, nullSafe, elementType)
+     ExprId.of("fn", ptype, params, args, hasValue = !isVolatile && !readsContext)
  
--  def sig: String         = s"${name}${key}(${args.map(_.sig).mkString(",")})"
-+  def sig: String         = s"${name}(${args.map(_.sig).mkString(",")})"
-   def eval(b: Batch): Vec =
-     val vs  = args.map(_.eval(b)).toArray
-     val out = VecBuilder(ptype, b.size)
+   def display: String     = s"${name}${key}(${args.map(_.display).mkString(",")})"

@@ -1,0 +1,7 @@
+-- The devices an erased customer was seen on in the deliveries it erases, with the latest erasure
+from deliveries as d
+join erasures as x on d.customer_id = x.customer_id
+where d.anonymous_id is not null and d.arrival_sec <= x.erased_sec
+group by d.anonymous_id
+select d.anonymous_id as anonymous_id, max(x.erased_sec) as erased_sec
+save to erased_devices

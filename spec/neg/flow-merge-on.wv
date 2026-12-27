@@ -1,0 +1,7 @@
+-- error: NOT_IMPLEMENTED merge doesn't support an on condition
+-- merge returns the union of its sources, so an on condition must not be silently ignored
+flow MergeOnFlow = {
+  stage a = from [[1, 'x']] as t(id, name)
+  stage b = from [[1, 'y']] as t(id, name)
+  stage merged = merge a, b on a.id = b.id
+}

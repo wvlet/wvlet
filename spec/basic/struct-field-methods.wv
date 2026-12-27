@@ -1,0 +1,37 @@
+-- A method of a struct field's type
+from [[1, 'Oslo', [3, 1]], [2, null, [5]]] as t(id, c, xs)
+select id, {city: c, xs: xs, geo: {name: c}} as loc
+where loc.geo.name.length = 4 or id = 2
+select loc.city.lower as a, loc.geo.name.upper as b, loc.xs.size as n
+test _.rows should be [
+  ["oslo", "OSLO", 2],
+  [null, null, 1],
+]
+
+from [[1, 'Oslo'], [1, 'rome'], [2, null]] as t(id, c)
+select id, {city: c} as loc
+group by id
+agg loc.city.upper.max as m
+order by id
+test _.rows should be [
+  [1, "ROME"],
+  [2, null],
+]
+
+from [[1, 'Oslo']] as t(id, c)
+select [{city: c}] as locs
+select locs[1].city.lower as a, locs.transform(x -> x.city.lower) as b
+test _.rows should be [
+  ["oslo", ["oslo"]],
+]
+
+-- A field hides a method or an aggregation of the same name
+from [[1, 'Oslo'], [2, 'Rome']] as t(id, c)
+select {size: c, max: id, sum: id + 1} as loc
+where loc.max > 0
+select loc.size as a, loc.max as b, loc.sum + 0 as d
+order by b
+test _.rows should be [
+  ["Oslo", 1, 2],
+  ["Rome", 2, 3],
+]

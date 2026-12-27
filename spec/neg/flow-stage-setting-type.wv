@@ -1,0 +1,5 @@
+-- error: SYNTAX_ERROR timeout must be a duration
+-- A string is not a duration
+flow StageSettingTypeFlow = {
+  stage src with { timeout: '5m' } = from [[1]] as t(id)
+}

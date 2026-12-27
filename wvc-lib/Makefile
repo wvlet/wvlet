@@ -26,9 +26,12 @@ endif
 LIB_NAME:=wvlet
 LINKER_OPTS:=$(addprefix -L, $(subst :, ,$(LIB_DIRS)))
 LIBS:=-l$(LIB_NAME) -lpthread -lcrypto
+# wvlet.h, the public header
+INCLUDE_OPTS:=-Isrc/main/resources/scala-native
 
 test: $(LIB_SHARED)
 	$(MAKE) rust c c++ ARGS="-q 'select 1'"
+	$(MAKE) c-engine c++-engine rust-engine c-udf
 
 # sbt 2 writes $(LIB_SHARED) to ../target/out/native0.5/scala-<ver>/wvc-lib/, so nothing
 # creates wvc-lib/target/ where rustc / gcc drop their test binaries. Order-only prereq.
@@ -65,3 +68,34 @@ c-json: $(TARGET)/test-c-json
 
 $(TARGET)/test-c-json: src/test/c/test_json.c $(LIB_SHARED) | $(TARGET)
 	gcc $(LINKER_OPTS) $< $(LIBS) -o $@
+
+# Engine API tests; they read ../spec/tpch/data
+c-engine: $(TARGET)/test-c-engine
+	$(RUN_OPTS) $<
+
+$(TARGET)/test-c-engine: src/test/c/test_engine.c $(LIB_SHARED) | $(TARGET)
+	gcc $(INCLUDE_OPTS) $(LINKER_OPTS) $< $(LIBS) -o $@
+
+c++-engine: $(TARGET)/test-c++-engine
+	$(RUN_OPTS) $<
+
+$(TARGET)/test-c++-engine: src/test/c++/test_engine.cpp $(LIB_SHARED) | $(TARGET)
+	g++ -std=c++11 $(INCLUDE_OPTS) $(LINKER_OPTS) $< $(LIBS) -o $@
+
+rust-engine: $(TARGET)/test-rust-engine
+	$(RUN_OPTS) $<
+
+$(TARGET)/test-rust-engine: src/test/rust/test_engine.rs $(LIB_SHARED) | $(TARGET)
+	rustc $(LINKER_OPTS) $< $(LIBS) -o $@
+
+# User-defined functions computed by C callbacks
+c-udf: $(TARGET)/test-c-udf
+	$(RUN_OPTS) $<
+
+$(TARGET)/test-c-udf: src/test/c/test_engine_udf.c $(LIB_SHARED) | $(TARGET)
+	gcc $(INCLUDE_OPTS) $(LINKER_OPTS) $< $(LIBS) -o $@
+
+# The Python SDK's tests against this library (needs python3 with pytest)
+python: $(LIB_SHARED)
+	cd ../sdks/python && WVLET_LIBRARY_PATH=$(abspath $(LIB_SHARED)) WVLET_REQUIRE_NATIVE=1 \
+	  WVLET_REQUIRE_UDF=1 python3 -m pytest tests -q

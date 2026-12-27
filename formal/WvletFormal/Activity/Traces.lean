@@ -64,6 +64,13 @@ def batchCases : List String :=
       ("state", jstr out.state.name), ("newAttempt", jbool (out.attempt != 0)),
       ("resumed", jbool (batchResumes r ⟨s, 0⟩))]
 
+/-! ## Batch interruption cases -/
+
+def interruptCases : List String :=
+  ItemState.all.flatMap fun s => [false, true].map fun d =>
+    jobj [("init", jstr s.name), ("detaches", jbool d),
+      ("state", jstr (batchInterrupt d ⟨s, 0⟩).state.name)]
+
 /-! ## Queue restart cases -/
 
 def queueCases : List String :=
@@ -78,6 +85,7 @@ def fixture : String :=
   "  \"generatedBy\": \"formal: lake exe activity-traces (do not edit by hand)\",\n" ++
   "  \"store\": " ++ jarrayLines storeTraces ++ ",\n" ++
   "  \"batchRestart\": " ++ jarrayLines batchCases ++ ",\n" ++
+  "  \"batchInterrupt\": " ++ jarrayLines interruptCases ++ ",\n" ++
   "  \"queueRestart\": " ++ jarrayLines queueCases ++ "\n" ++
   "}\n"
 

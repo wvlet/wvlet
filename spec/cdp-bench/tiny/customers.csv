@@ -1,0 +1,8 @@
+customer_id,email,phone,country,time_zone,signup_channel,lifecycle_stage,email_opt_in,push_opt_in,created_at
+c001,c001@example.com,+1-202-555-0101,US,America/New_York,web,active,true,true,2025-11-03 14:22:05
+c002,c002@example.com,+1-415-555-0102,US,America/Los_Angeles,ios,active,true,false,2025-12-19 02:10:44
+c003,c003@example.net,,JP,Asia/Tokyo,android,new,false,true,2026-02-27 11:48:31
+c004,c004@example.net,+81-3-5550-0104,JP,Asia/Tokyo,web,lapsing,true,false,2025-06-08 23:05:17
+c005,c005@example.org,,DE,Europe/Berlin,web,new,true,true,2026-03-01 18:30:00
+c006,,+49-30-5550-0106,DE,Europe/Berlin,store,active,false,true,2025-09-14 09:12:56
+c007,c007@example.com,,JP,Asia/Tokyo,web,active,true,false,2026-03-01 09:00:00

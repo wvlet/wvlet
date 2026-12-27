@@ -1,0 +1,133 @@
+-- L1, before the unification passes: erasure rebuilds the prior components that held a node of an
+-- erased customer or event from their surviving records (a component can lose nodes, split, or be
+-- renamed), and the epoch's new device links join components. Each key gets a representative: its
+-- prior component id when that component is kept, else the key itself. The touched graph (the
+-- surviving rebuilt edges and the new links, over representatives) goes to unify_graph for the
+-- passes, and the keys with their representatives to unify_nodes for
+-- cdp_identity_incremental_finish.
+flow cdp_identity_incremental_seed = {
+  stage prior = from cdp.main.identity_map
+  stage batch = from cdp.main.batch_accepted
+  stage erased_nodes = from cdp.main.batch_erasures
+    | select 'c:' + customer_id as node
+    concat {
+      from cdp.main.batch_erased_events
+      | select if customer_id is null then 'd:' + anonymous_id else 'c:' + customer_id as node
+    }
+  stage rebuilt_ids = from erased_nodes as e
+    | join prior as p on e.node = p.node
+    | select distinct p.component_id
+  stage rebuilt_nodes = from prior as p
+    | join rebuilt_ids as r on p.component_id = r.component_id
+    | select p.key_type, p.key_value, p.node, p.component_id as old_component_id
+  stage rebuilt_customers = from rebuilt_nodes
+    | where key_type = 'customer_id'
+    | select key_value as customer_id
+  stage rebuilt_devices = from rebuilt_nodes
+    | where key_type = 'anonymous_id'
+    | select key_value as anonymous_id
+  -- The surviving records of the rebuilt nodes: CRM records and accepted events
+  stage rebuilt_crm = from cdp_crm as c
+    | join rebuilt_customers as r on c.customer_id = r.customer_id
+    | select c.customer_id, c.email, c.phone
+  stage rebuilt_links = from cdp.main.events as e
+    | join rebuilt_customers as r on e.customer_id = r.customer_id
+    | select e.anonymous_id, e.customer_id
+    concat {
+      from cdp.main.events as e
+      | join rebuilt_devices as r on e.anonymous_id = r.anonymous_id
+      | select e.anonymous_id, e.customer_id
+    }
+  stage live_nodes = from rebuilt_crm
+    | select 'c:' + customer_id as node
+    concat {
+      from rebuilt_crm
+      | where email is not null
+      | select 'e:' + email as node
+    }
+    concat {
+      from rebuilt_crm
+      | where phone is not null
+      | select 'p:' + phone as node
+    }
+    concat {
+      from rebuilt_links
+      | where customer_id is not null
+      | select 'c:' + customer_id as node
+    }
+    concat {
+      from rebuilt_links
+      | where anonymous_id is not null
+      | select 'd:' + anonymous_id as node
+    }
+    | select distinct node
+  stage surviving = from rebuilt_nodes as n
+    | join live_nodes as l on n.node = l.node
+    | select n.key_type, n.key_value, n.node, n.old_component_id
+  -- Edges among the surviving nodes; the epoch's links to other components are merged below
+  stage rebuilt_links_one_way = from rebuilt_crm
+    | where email is not null
+    | select 'c:' + customer_id as src, 'e:' + email as dst
+    concat {
+      from rebuilt_crm
+      | where phone is not null
+      | select 'c:' + customer_id as src, 'p:' + phone as dst
+    }
+    concat {
+      from rebuilt_links
+      | where anonymous_id is not null and customer_id is not null
+      | select distinct 'd:' + anonymous_id as src, 'c:' + customer_id as dst
+    }
+  stage rebuilt_one_way = from rebuilt_links_one_way as e
+    | join surviving as a on e.src = a.node
+    | join surviving as b on e.dst = b.node
+    | select e.src, e.dst
+  stage kept_prior = from prior as p
+    | left join rebuilt_ids as r on p.component_id = r.component_id
+    | where r.component_id is null
+    | select p.key_type, p.key_value, p.node, p.component_id
+  stage kept_nodes = from kept_prior
+    | select key_type, key_value, node, component_id as rep, component_id as old_component_id,
+        false as rebuilt
+  stage surviving_nodes = from surviving
+    | select key_type, key_value, node, node as rep, old_component_id, true as rebuilt
+  stage base_nodes = merge kept_nodes, surviving_nodes
+  stage seen_devices = from batch
+    | where anonymous_id is not null
+    | select distinct 'anonymous_id' as key_type, anonymous_id as key_value,
+        'd:' + anonymous_id as node
+  stage seen_customers = from batch
+    | where customer_id is not null
+    | select distinct 'customer_id' as key_type, customer_id as key_value,
+        'c:' + customer_id as node
+  stage seen_nodes = merge seen_devices, seen_customers
+  stage new_nodes = from seen_nodes as s
+    | left join base_nodes as p on s.node = p.node
+    | where p.node is null
+    | select s.key_type, s.key_value, s.node, s.node as rep, s.node as old_component_id,
+        false as rebuilt
+  stage nodes = merge base_nodes, new_nodes
+  stage new_links = from batch
+    | where anonymous_id is not null and customer_id is not null
+    | select distinct 'd:' + anonymous_id as a, 'c:' + customer_id as b
+  stage link_edges = from new_links as l
+    | join nodes as x on l.a = x.node
+    | join nodes as y on l.b = y.node
+    | where x.rep != y.rep
+    | select distinct x.rep as follower, y.rep as leader
+  stage rebuilt_seed = from rebuilt_one_way
+    | select src as follower, dst as leader
+  stage seed_edges = merge link_edges, rebuilt_seed
+  stage seed_self = from seed_edges
+    | select follower as follower, follower as leader
+    concat {
+      from seed_edges
+      | select leader as follower, leader as leader
+    }
+  stage seed = merge seed_edges, seed_self
+    | select distinct follower, leader
+  stage publish_graph = from seed save to cdp.main.unify_graph
+  stage publish_edges = from seed_edges save to cdp.main.unify_seed_edges
+  stage publish_nodes = from nodes save to cdp.main.unify_nodes
+  stage publish_rebuilt_ids = from rebuilt_ids save to cdp.main.unify_rebuilt_ids
+}

@@ -15,7 +15,6 @@ package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.model.plan.*
 import wvlet.lang.engine.catalog.EngineCatalog
@@ -164,28 +163,10 @@ class WvletCorpusTest extends UniTest:
   private def onEngine(text: String, engine: WvletEngine): Rows =
     compiled(text, DBType.Wvlet, Some(engine)) { (unit, context) =>
       given Context = context
-      defineVals(ExecutionPlanner.plan(unit, context))
+      FlowRows.defineVals(ExecutionPlanner.plan(unit, context))
       val query = EngineTPCHBench.queryOf(unit).getOrElse(fail("No query"))
       DifferentialRunner.engineRows(engine.execute(GenSQL.expand(query, context)))
     }
-
-  /** As the runner does before it runs a query that names a val */
-  private def defineVals(plan: ExecutionPlan)(using ctx: Context): Unit =
-    plan match
-      case ExecuteTasks(tasks) =>
-        tasks.foreach(defineVals)
-      case ExecuteValDef(v) =>
-        val expr = ExpressionEvaluator.eval(v.expr)
-        v.symbol.symbolInfo = ValSymbolInfo(
-          ctx.owner,
-          v.symbol,
-          v.name,
-          expr.dataType,
-          expr,
-          ctx.compilationUnit
-        )
-        ctx.enter(v.symbol)
-      case _ =>
 
   private def onDuckDB(sql: String, conn: Connection): Rows =
     DifferentialRunner.duckdb(conn, sql, 10000) match

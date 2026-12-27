@@ -13,11 +13,15 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.api.SourceLocation
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.v1.query.QueryError
 import wvlet.lang.runner.ErrorResult
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
+import wvlet.uni.weaver.Weaver
 
 /**
   * End-to-end tests for [[WvletServerClient]] — the remote wvlet-server execution backend used by
@@ -43,6 +47,16 @@ class WvletServerClientTest extends WvletDITest:
           t.totalRows shouldBe 2
           t.rows.map(_.values.map(v => Option(v).map(_.toString).orNull).toList) shouldBe
             List(List("1", "a"), List("2", "b"))
+        case other =>
+          fail(s"Expected TableRows, got: ${other}")
+    }
+  }
+
+  test("return each column of a repeated name with its own values") {
+    withClient { client =>
+      client.runQuery("from [[1, 'a']] as t(id, name) select id as x, name as x") match
+        case t: TableRows =>
+          t.valueRows.map(_.map(String.valueOf)) shouldBe Seq(IndexedSeq("1", "a"))
         case other =>
           fail(s"Expected TableRows, got: ${other}")
     }
@@ -79,6 +93,13 @@ class WvletServerClientTest extends WvletDITest:
         case other =>
           fail(s"Expected ErrorResult, got: ${other}")
     }
+  }
+
+  test("should read the error of a server that sends an empty stack trace") {
+    val e    = QueryError(StatusCode.SYNTAX_ERROR, "bad", SourceLocation.NoSourceLocation)
+    val w    = Weaver.of[QueryError]
+    val json = w.toJson(e)
+    w.fromJson(s"""${json.stripSuffix("}")},"stackTrace":{}}""") shouldBe e
   }
 
 end WvletServerClientTest

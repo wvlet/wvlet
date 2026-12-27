@@ -23,8 +23,6 @@ It handles native library loading and query compilation.
 """
 
 from typing import Optional
-import ctypes
-import platform
 import os
 import json
 
@@ -49,65 +47,12 @@ class CompilationError(Exception):
         super().__init__(message)
 
 
+from ._native import load_native_library, require_native_library, take_string
+
+
 def _load_native_library():
-    """
-    Load the native wvlet library for the current platform.
-    
-    This function attempts to load the platform-specific native library
-    from the bundled libs directory. It automatically detects the current
-    platform and architecture to load the appropriate library.
-    
-    Returns
-    -------
-    ctypes.CDLL or None
-        The loaded native library, or None if not available for the platform.
-    
-    Notes
-    -----
-    Supported platforms:
-    - Linux x86_64: libwvlet.so
-    - Linux ARM64: libwvlet.so
-    - macOS ARM64: libwvlet.dylib
-    - Windows x86_64: wvlet.dll
-    - Windows ARM64: wvlet.dll
-    """
-    system = platform.system()
-    machine = platform.machine()
-
-    # Map platform to library path
-    # Note: Windows uses 'AMD64' for x86_64 and 'ARM64' for ARM64
-    # Windows DLLs don't have 'lib' prefix
-    lib_map = {
-        ('Linux', 'x86_64'): 'linux_x86_64/libwvlet.so',
-        ('Linux', 'aarch64'): 'linux_aarch64/libwvlet.so',
-        ('Darwin', 'arm64'): 'darwin_arm64/libwvlet.dylib',
-        ('Windows', 'AMD64'): 'windows_x86_64/wvlet.dll',
-        ('Windows', 'ARM64'): 'windows_arm64/wvlet.dll',
-    }
-    
-    key = (system, machine)
-    if key not in lib_map:
-        return None
-    
-    # Get the library path relative to this file
-    lib_dir = os.path.dirname(os.path.abspath(__file__))
-    lib_path = os.path.join(lib_dir, 'libs', lib_map[key])
-    
-    if not os.path.exists(lib_path):
-        return None
-    
-    try:
-        lib = ctypes.CDLL(lib_path)
-        # Set the return type for wvlet_compile_query
-        lib.wvlet_compile_query.restype = ctypes.c_char_p
-        lib.wvlet_compile_query.argtypes = [ctypes.c_char_p]
-        return lib
-    except Exception:
-        return None
-
-
-# Try to load the native library on module import
-_native_lib = _load_native_library()
+    """Returns the native library, or None when it is unavailable."""
+    return load_native_library()[0]
 
 
 class WvletCompiler:
@@ -164,9 +109,7 @@ class WvletCompiler:
         self.target = target
         self.wvlet_home = wvlet_home or os.path.expanduser("~/.wvlet")
         
-        # Check if native library is available
-        if _native_lib is None:
-            raise NotImplementedError("The native library is not available for the current platform")
+        self._lib = require_native_library()
 
     def compile(self, query: str, target: Optional[str] = None) -> str:
         """
@@ -221,9 +164,9 @@ class WvletCompiler:
         
         # Call native function
         args_json = json.dumps(args).encode('utf-8')
-        result = _native_lib.wvlet_compile_query(args_json)
-        
+        result = take_string(self._lib.wvlet_compile_query(args_json))
+
         if not result:
             raise CompilationError("Failed to compile query")
-        
-        return result.decode('utf-8')
+
+        return result

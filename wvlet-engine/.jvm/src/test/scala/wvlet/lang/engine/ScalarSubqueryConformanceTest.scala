@@ -76,15 +76,17 @@ class ScalarSubqueryConformanceTest extends UniTest:
       case other =>
         fail(s"Expected a JSON string: ${other.toJSON}")
 
-  /** A cell: an integer or NULL, as text */
+  /** A cell: an integer, NULL, or an error, as text */
   private def cell(v: JSONValue): String =
     v match
       case JSONLong(n) =>
         n.toString
       case _: JSONNull =>
         "null"
+      case JSONString("error") =>
+        "error"
       case other =>
-        fail(s"Expected an integer or null: ${other.toJSON}")
+        fail(s"Expected an integer, null, or error: ${other.toJSON}")
 
   private def rows(v: JSONValue): List[List[String]] = arr(v).map(r => arr(r).map(cell))
 
@@ -252,6 +254,35 @@ class ScalarSubqueryConformanceTest extends UniTest:
       )
       // The NULL outer key matches no row
       rs.exists(r => r(0) == "null" && r(2) == "null") shouldBe true
+  }
+
+  private val checkedCases = arr(fixture("checkedCases")).map(obj)
+
+  test("fail for an outer row with several rows of an item without an aggregate call") {
+    checkedCases.size shouldBe 24
+    checkedCases.count(c => rows(c("rows")).exists(_(2) == "error")) shouldBe 12
+    for c <- checkedCases do
+      val rs    = rows(c("rows"))
+      val sub   = s"(select ${str(c("item"))} from ${right} as r(c, d) where ${str(c("where"))})"
+      val query = s"select a, b, ${sub} as v from ${left} as l(a, b)"
+      if rs.exists(_(2) == "error") then
+        for e <- Seq(engine, noDecorrelate) do
+          val ex = intercept[Exception](rowsOf(e, query))
+          ex.getMessage shouldContain "more than one row"
+        // DuckDB rejects it too
+        val duckdb = intercept[AssertionError](compiled(query)(conformance.assertMatches(query, _)))
+        duckdb.getMessage shouldContain "More than one row returned by a subquery"
+      else
+        check(query, rs)
+  }
+
+  test("give an outer row the one value of select distinct over several equal rows") {
+    // Key 1 has the value 100 twice: one distinct row, so no error
+    val query =
+      s"select a, b, (select distinct d from ${right} as r(c, d) where c = a and d is not null) as v from ${left} as l(a, b)"
+    val expected = rowsOf(noDecorrelate, query)
+    expected.exists(r => r(0) == "1" && r(2) == "100") shouldBe true
+    check(query, expected)
   }
 
   /** The model's rows grouped by `key` (outer columns), with the value and the group's row count */

@@ -24,6 +24,7 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.EngineCatalog
 import wvlet.lang.model.DataType
 import wvlet.lang.model.plan.FileRef
 import wvlet.lang.model.plan.FileScan
@@ -140,6 +141,26 @@ class EngineFileSchemaTest extends UniTest:
     CompilerOptions(sourceFolders = List(dir), workEnv = WorkEnv(dir), dbType = DBType.Wvlet)
   )
 
+  test("ask the engine for a Parquet file's columns, not DuckDB") {
+    val dir = newFolder()
+    run(dir, s"${save} 'x.parquet'")
+    val engine = WvletEngine(baseDir = dir)
+    var asked  = 0
+    val c      = compiler(dir)
+    c.setDefaultCatalog(
+      EngineCatalog.compileCatalog(
+        "wvlet",
+        fileSchema =
+          p =>
+            asked += 1
+            engine.fileSchema(p)
+      )
+    )
+    c.compileSingleUnit(CompilationUnit.fromWvletString("from 'x.parquet' select n.sqrt as a"))
+      .reportAllErrors
+    (asked > 0) shouldBe true
+  }
+
   // The plan's reference to its file: a FileScan when typed
   private def fileInput(c: Compiler, path: String) =
     val unit = CompilationUnit.fromWvletString(s"from '${path}'")
@@ -167,6 +188,17 @@ class EngineFileSchemaTest extends UniTest:
     // A switch to another catalog takes the engine's answer away
     c.setDefaultCatalog(compiler(dir).getDefaultCatalog)
     fileInput(c, "d") shouldBe (false, true)
+  }
+
+  test("type a Parquet column of bytes as text for a compiler when the engine reads it so") {
+    val dir = newFolder()
+    run(dir, "from [['ab']] as t(s)\nselect s::binary as b\nsave to 'bin.parquet'")
+    def typeOfB(binaryAsString: Boolean): String =
+      val c = compiler(dir)
+      WvletEngineSession.typeFilesWithEngine(c, dir, binaryAsString)
+      c.getDefaultCatalog.findFileSchema("bin.parquet").get.columnTypes.head.dataType.typeName.name
+    typeOfB(false) shouldBe "binary"
+    typeOfB(true) shouldBe "string"
   }
 
   test("leave a metadata.json of no Iceberg table to the JSON analyzer") {

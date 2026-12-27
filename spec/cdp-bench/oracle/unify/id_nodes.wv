@@ -1,0 +1,21 @@
+-- Identity: typed key nodes. A customer id missing from the CRM is a node too
+from customers_live
+select 'customer_id' as key_type, customer_id as key_value, 'c:' + customer_id as node
+concat {
+  from customers_live where email is not null select 'email', email, 'e:' + email
+}
+concat {
+  from customers_live where phone is not null select 'phone', phone, 'p:' + phone
+}
+concat {
+  from events
+  where customer_id is not null
+  select 'customer_id', customer_id, 'c:' + customer_id
+}
+concat {
+  from events
+  where anonymous_id is not null
+  select 'anonymous_id', anonymous_id, 'd:' + anonymous_id
+}
+select distinct key_type, key_value, node
+save to id_nodes

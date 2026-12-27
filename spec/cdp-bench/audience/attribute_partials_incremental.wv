@@ -1,0 +1,129 @@
+-- L1: all-time attributes keep their partials of every profile in attribute_state: the epoch's
+-- profile events add to them, and the rows of a profile merged away move to the profile that
+-- absorbed it (its events moved there too). Partials can't lose events, so the profiles of
+-- components erasure rebuilt (identity_rebuilt) drop their rows and recompute them from their
+-- events. Windowed attributes are recomputed from profile events. The scope is the profiles with
+-- an event this epoch, the profiles identity merged, merged away, or rebuilt, and the profiles
+-- with a profile event that crossed the edge of an attribute window (event time in
+-- (prev_cutoff, cutoff], or in (prev_cutoff - w, cutoff - w] for a window w)
+flow cdp_attribute_partials_incremental(prev_cutoff: long, cutoff: long) = {
+  stage defs = from cdp.main.computed_attribute_defs
+  stage rebuilt = from cdp.main.identity_rebuilt
+  stage moves = from cdp.main.identity_changes as c
+    | left join rebuilt as r on c.old_component_id = r.profile_id
+    | where r.profile_id is null
+    | select distinct c.old_component_id, c.component_id
+  stage new_events = from cdp_profile_events as p
+    | join cdp.main.batch_accepted as b on p.event_id = b.event_id
+    | select p.profile_id, p.event_source, p.event_id, p.event_type, p.product_id, p.amount,
+        p.currency, p.event_sec
+  stage new_profiles = from new_events
+    | select profile_id
+  stage merged_into = from moves
+    | select component_id as profile_id
+  stage touched = merge new_profiles, merged_into
+    | select distinct profile_id
+  stage merged_away = from moves
+    | select old_component_id as profile_id
+  stage windows = from defs
+    | where window_sec > 0
+    | select distinct window_sec
+  -- Window 0 is the cutoff itself: events whose time the epoch reached
+  stage edges = from windows
+    concat {
+      from windows
+      | agg _.count as n
+      | where n > 0
+      | select 0 as window_sec
+    }
+  stage crossed_edge = from cdp_profile_events as e
+    | cross join edges as w
+    | where e.event_sec > prev_cutoff - w.window_sec and e.event_sec <= cutoff - w.window_sec
+    | select distinct e.profile_id
+  stage scope = merge touched, merged_away, crossed_edge, rebuilt
+    | select distinct profile_id
+  -- The epoch's events feed the all-time attributes, and so do all events of a rebuilt profile;
+  -- the scope's events feed the windowed ones
+  stage new_rows = from new_events as e
+    | left join rebuilt as r on e.profile_id = r.profile_id
+    | where r.profile_id is null
+    | select e.profile_id, e.event_source, e.event_id, e.event_type, e.product_id, e.amount,
+        e.currency, e.event_sec, true as is_new
+    concat {
+      from cdp_profile_events as p
+      | join rebuilt as r on p.profile_id = r.profile_id
+      | select p.profile_id, p.event_source, p.event_id, p.event_type, p.product_id, p.amount,
+          p.currency, p.event_sec, true as is_new
+    }
+  -- Only events inside the longest window can count for a windowed attribute
+  stage longest_window = from windows
+    | agg window_sec.max as window_sec
+  stage scope_rows = from cdp_profile_events as p
+    | join scope as s on p.profile_id = s.profile_id
+    | cross join longest_window as w
+    | where p.event_sec > cutoff - w.window_sec and p.event_sec <= cutoff
+    | select p.profile_id, p.event_source, p.event_id, p.event_type, p.product_id, p.amount,
+        p.currency, p.event_sec, false as is_new
+  stage source_events = merge new_rows, scope_rows
+  stage any_source_events = from source_events
+    | select distinct profile_id, '' as event_source, event_id, event_type, product_id, amount,
+        currency, event_sec, is_new
+  stage candidate_events = merge source_events, any_source_events
+  stage matched = from candidate_events as e
+    | join defs as d
+      on d.event_source = e.event_source and (d.event_type = '' or d.event_type = e.event_type)
+    | where (d.window_sec = 0 and e.is_new)
+        or (d.window_sec > 0 and not e.is_new and e.event_sec > cutoff - d.window_sec
+          and e.event_sec <= cutoff)
+    | select d.attribute, d.function, e.is_new, e.profile_id, e.event_sec, e.amount,
+        if d.field = 'product_id' then e.product_id
+        else if d.field = 'event_type' then e.event_type
+        else if d.field = 'currency' then e.currency
+        else null as field_value
+  stage keyed = from matched
+    | where function = 'count' or function = 'first_time' or function = 'last_time'
+        or (function = 'sum' and amount is not null)
+        or ((function = 'distinct_count' or function = 'most_frequent')
+          and field_value is not null)
+    | select is_new, attribute, profile_id,
+        if function = 'distinct_count' or function = 'most_frequent' then field_value else ''
+          as key,
+        if function = 'sum' then round(amount * 100).to_long else 0 as cents, event_sec
+  stage grouped = from keyed
+    | group by is_new, attribute, profile_id, key
+    | agg _.count as n, cents.sum as total, event_sec.min as first_sec,
+        event_sec.max as last_sec
+  stage new_partials = from grouped
+    | where is_new
+    | select attribute, profile_id, key, n, total, first_sec, last_sec
+  stage windowed_partials = from grouped
+    | where not is_new
+    | select attribute, profile_id, key, n, total, first_sec, last_sec
+  stage moved_state = from cdp.main.attribute_state as s
+    | left join moves as m on s.profile_id = m.old_component_id
+    | select s.attribute,
+        if m.old_component_id is null then s.profile_id else m.component_id as profile_id,
+        s.key, s.n, s.total, s.first_sec, s.last_sec
+  stage prior_state = from moved_state as s
+    | left join rebuilt as r on s.profile_id = r.profile_id
+    | where r.profile_id is null
+    | select s.attribute, s.profile_id, s.key, s.n, s.total, s.first_sec, s.last_sec
+  stage kept_state = from prior_state as s
+    | left join touched as t on s.profile_id = t.profile_id
+    | where t.profile_id is null
+    | select s.attribute, s.profile_id, s.key, s.n, s.total, s.first_sec, s.last_sec
+  stage touched_state = from prior_state as s
+    | join touched as t on s.profile_id = t.profile_id
+    | select s.attribute, s.profile_id, s.key, s.n, s.total, s.first_sec, s.last_sec
+  stage combined_state = merge touched_state, new_partials
+    | group by attribute, profile_id, key
+    | agg n.sum as n, total.sum as total, first_sec.min as first_sec, last_sec.max as last_sec
+  stage next_state = merge kept_state, combined_state
+  stage scope_state = from next_state as s
+    | join scope as c on s.profile_id = c.profile_id
+    | select s.attribute, s.profile_id, s.key, s.n, s.total, s.first_sec, s.last_sec
+  stage partials = merge scope_state, windowed_partials
+  stage publish_state = from next_state save to cdp.main.attribute_state
+  stage publish_scope = from scope save to cdp.main.attribute_scope
+  stage publish_partials = from partials save to cdp.main.attribute_partials
+}

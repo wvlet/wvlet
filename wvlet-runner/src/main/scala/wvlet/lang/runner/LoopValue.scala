@@ -18,8 +18,6 @@ import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.expr.*
 
-import scala.collection.immutable.ListMap
-
 /**
   * Converts a query result cell to the literal bound to a for-loop variable. Engines return cells
   * either as native values (JDBC) or as strings (cross-platform connectors), so the column type
@@ -31,14 +29,13 @@ object LoopValue:
     * The value bound to a for-loop variable for one query result row: the cell of a single-column
     * row, or a struct of all columns so that the loop body can access them as p.<column>
     */
-  def fromRow(row: ListMap[String, Any], columns: List[NamedType], span: Span): Expression =
-    val cells = row.values.toList
+  def fromRow(row: IndexedSeq[Any], columns: List[NamedType], span: Span): Expression =
     columns match
       case List(column) =>
-        toLiteral(cells.headOption.orNull, column.dataType, span)
+        toLiteral(row.headOption.orNull, column.dataType, span)
       case _ =>
         val fields = columns
-          .zip(cells)
+          .zip(row)
           .map { (column, cell) =>
             StructField(column.name.name, toLiteral(cell, column.dataType, span), span)
           }

@@ -1,0 +1,19 @@
+# A jaffle_shop-style dbt project for testing `wvlet import dbt`
+name: 'jaffle_shop'
+version: '1.0.0'
+config-version: 2
+profile: 'jaffle_shop'
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+
+vars:
+  completed_statuses: ['completed', 'shipped']
+
+models:
+  jaffle_shop:
+    +materialized: table
+    staging:
+      +materialized: view

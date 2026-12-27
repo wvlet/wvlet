@@ -43,6 +43,9 @@ class LazyCatalog(
     schemaName
   )
 
+  override def listCurrentTableNames(schemaName: String): Seq[String] = underlying
+    .listCurrentTableNames(schemaName)
+
   override def listTables(schemaName: String): Seq[Catalog.TableDef] = underlying.listTables(
     schemaName
   )
@@ -57,6 +60,13 @@ class LazyCatalog(
 
   override def findFileSchema(path: String): Option[DataType.SchemaType] = underlying
     .findFileSchema(path)
+
+  override def findRemoteFileSchema(path: String): Option[DataType.SchemaType] = underlying
+    .findRemoteFileSchema(path)
+
+  override def builtInCatalogNames: Seq[String] = underlying.builtInCatalogNames
+
+  override def builtInCatalog(name: String): Option[Catalog] = underlying.builtInCatalog(name)
 
   override def getTable(schemaName: String, tableName: String): Catalog.TableDef = underlying
     .getTable(schemaName, tableName)

@@ -18,7 +18,7 @@ import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.query.QueryDetailRequest
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
-import wvlet.lang.ui.component.monaco.MonacoEditor
+import wvlet.lang.ui.component.editor.WvletSyntax
 import wvlet.uni.dom.RxElement
 import wvlet.uni.dom.all.{*, given}
 import wvlet.uni.rx.Cancelable
@@ -27,6 +27,7 @@ import wvlet.uni.rx.RxVar
 import wvlet.uni.ui.Button
 import wvlet.uni.ui.ButtonSize
 import wvlet.uni.ui.ButtonVariant
+import wvlet.uni.ui.CodeEditor
 import wvlet.uni.ui.IconButton
 import wvlet.uni.ui.Kbd
 import wvlet.uni.ui.Textarea
@@ -117,7 +118,9 @@ class Notebook(conn: ServerConnection):
             query = query,
             querySelection = selection,
             isDebugRun = false,
-            sessionId = Some(sessionId)
+            sessionId = Some(sessionId),
+            source = Some("wvlet-ui"),
+            groupPreview = true
           )
         )
         .map { r =>
@@ -207,59 +210,38 @@ object Notebook:
 
 end Notebook
 
-/** A query cell: a Monaco editor that grows with its text, its run state, and its result */
+/** A query cell: a code editor that grows with its text, its run state, and its result */
 class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
-  private val editorId                       = s"wv-cell-${c.id}"
-  private var monaco: Option[MonacoEditor]   = None
-  private var subscriptions: Seq[Cancelable] = Nil
+  private val codeEditor: CodeEditor = CodeEditor(c.text)
+    .withLanguage(WvletSyntax.language())
+    .withAutoHeight(60, 480)
+    .withKeyBinding("Mod-Enter", () => runCell())
+    .withKeyBinding("Ctrl-J Ctrl-R", () => runCell())
+    .withKeyBinding("Shift-Mod-Enter", () => runCell())
+    .withKeyBinding("Ctrl-Enter", () => runCell())
 
-  private def runCell(): Unit = monaco.foreach { m =>
-    val sel = m.getSelectedText()
+  private var subscription: Cancelable = Cancelable.empty
+
+  private def runCell(): Unit =
+    val sel = codeEditor.selectedText
     if sel.trim.nonEmpty then
       nb.run(c, sel)
     else
-      nb.run(c, m.getText())
-  }
+      nb.run(c, c.text.get)
 
   override def onMount(node: Any): Unit =
-    val m =
-      new MonacoEditor(
-        editorId,
-        "wvlet",
-        c.text.get,
-        action =
-          cmd =>
-            cmd match
-              case "run-query" | "run-production-query" | "run-subquery" =>
-                runCell()
-              case _ =>
-      )
-    monaco = Some(m)
-    m.render()
-    m.enableAutoHeight(60, 480)
-    m.setDarkMode(ExploreView.isDark)
-    subscriptions = Seq(
-      Rx.intervalMillis(300)
-        .map { _ =>
-          val t = m.getText()
-          if t != c.text.get then
-            c.text := t
-            nb.save()
-        }
-        .subscribe()
-    )
+    var saved = c.text.get
+    subscription = c
+      .text
+      .run { t =>
+        if t != saved then
+          saved = t
+          nb.save()
+      }
 
   override def beforeUnmount: Unit =
-    subscriptions.foreach(_.cancel)
-    subscriptions = Nil
-    // Keep edits typed since the last sync; the editor is rebuilt from the cell's text
-    monaco.foreach { m =>
-      if m.getText() != c.text.get then
-        c.text := m.getText()
-        nb.save()
-    }
-    monaco.foreach(_.dispose())
-    monaco = None
+    subscription.cancel
+    subscription = Cancelable.empty
 
   private def status: RxElement = c
     .run
@@ -358,7 +340,7 @@ class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
         .onClick(() => runCell()),
       Kbd("⌘↵")
     ),
-    div(cls -> "wv-cell__editor", id -> editorId),
+    div(cls -> "wv-cell__editor", codeEditor),
     result
   )
 
@@ -429,11 +411,6 @@ class ExploreView(nb: Notebook) extends RxElement:
 end ExploreView
 
 object ExploreView:
-  def isDark: Boolean =
-    val attr = dom.document.documentElement.getAttribute("data-theme")
-    attr == "dark" ||
-    (attr != "light" && dom.window.matchMedia("(prefers-color-scheme: dark)").matches)
-
   def cellTools(nb: Notebook, c: NotebookCell): RxElement = span(
     cls -> "wv-cell__tools",
     IconButton("Move up", span("↑")).onClick(() => nb.move(c, -1)),

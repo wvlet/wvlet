@@ -100,7 +100,7 @@ jobs:
       - name: wvlet compile
         run: wvlet compile "from x select a, b" | tee out.sql && grep -i "select" out.sql
 
-      - name: wvlet run on the bundled DuckDB
+      - name: wvlet run on the wvlet engine
         env:
           WVLET_NO_UPDATE_CHECK: '1'
         run: wvlet run "select 40 + 2 as answer" | tee out.txt && grep -q "42" out.txt

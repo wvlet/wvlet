@@ -70,13 +70,18 @@ case class WvletCatalogDiffOption(
 
 /**
   * `wvlet catalog` subcommands for importing database table schemas as Wvlet type definitions
-  * (#1881), enabling offline query validation
+  * (#1881), enabling offline query validation, and `compact-catalog`, `rewrite-files`, and `expire`
+  * of L-Store databases
   */
-class WvletCatalogCommand(opts: WvletCliGlobalOption) extends LogSupport:
+class WvletCatalogCommand(opts: WvletCliGlobalOption)
+    extends WvletCatalogCompactCommand
+    with WvletCatalogExpireCommand
+    with LogSupport:
 
   @command(description = "Show the usage of catalog commands", isDefault = true)
   def help: Unit = info(
-    "Usage: wvlet catalog (import|diff) [--profile p] [--catalog c] [--schema s]"
+    "Usage: wvlet catalog (import|diff) [--profile p] [--catalog c] [--schema s], " +
+      "or wvlet catalog (compact-catalog|rewrite-files|export-iceberg|check|expire|remove-orphans) <database path> [--profile <AWS profile>]"
   )
 
   private def handleError[U](body: => U): U =

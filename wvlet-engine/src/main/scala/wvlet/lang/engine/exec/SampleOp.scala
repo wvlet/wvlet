@@ -142,7 +142,7 @@ class SampleOp(
   private val taken     = mutable.ArrayBuffer.empty[Chunk]
   private var takenRows = 0L
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if result == null then
       fromParts = parts.exists(_.source.open())
       result = SampleOp.coalesce(
@@ -306,7 +306,7 @@ class SampledSource(val scan: ScanOp, limit: Long, seed: Long) extends TableSour
       source
         .scanSplits(spec)
         .foreach { s =>
-          if s.rows.size == s.parts.size then
+          if s.exactRows && s.rows.size == s.parts.size then
             splits = s
           else
             s.close()
@@ -349,6 +349,8 @@ class SampledSource(val scan: ScanOp, limit: Long, seed: Long) extends TableSour
           hits.map((k, _) => s.bytes(k))
         else
           IndexedSeq.empty
+        ,
+        remote = s.remote
       )
     }
 

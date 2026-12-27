@@ -43,6 +43,10 @@ case class QueryMemory(tracked: Boolean = false, reservedBytes: Long = 0L, peakB
   *   The query stopped early: its result has more than `resultRows` rows
   * @param errorMessage
   *   The first error of a failed query
+  * @param user
+  *   The user the query runs as
+  * @param queue
+  *   The server queue the query waits or waited in
   */
 case class QuerySummary(
     queryId: String,
@@ -58,7 +62,9 @@ case class QuerySummary(
     resultRows: Option[Int] = None,
     hasMoreRows: Boolean = false,
     errorMessage: Option[String] = None,
-    memory: QueryMemory = QueryMemory()
+    memory: QueryMemory = QueryMemory(),
+    user: Option[String] = None,
+    queue: Option[String] = None
 )
 
 object QuerySummary:
@@ -150,6 +156,8 @@ case class QueryDetailRequest(queryId: String)
   * @param enginePlans
   *   The physical plan of each statement the in-process engine ran, in order, drawn source-first
   *   (`Operator.explain`)
+  * @param clusterQueries
+  *   What ran on the server's cluster, in order, with the progress of each stage
   */
 case class QueryDetail(
     summary: QuerySummary,
@@ -157,5 +165,6 @@ case class QueryDetail(
     query: String,
     sql: Seq[String] = Nil,
     enginePlans: Seq[String] = Nil,
-    errors: List[QueryError] = Nil
+    errors: List[QueryError] = Nil,
+    clusterQueries: Seq[ClusterQuery] = Nil
 )

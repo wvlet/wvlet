@@ -3,6 +3,7 @@ package wvlet.lang.cli
 import wvlet.uni.cli.launcher.Launcher
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.design.Design
+import wvlet.uni.http.HttpException
 import wvlet.uni.log.LogLevel
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -24,10 +25,29 @@ object WvletMain:
   private def launcher: Launcher = Launcher
     .of[WvletMain]
     .addModule[WvletFlowCommand]("flow", "Manage and run flows")
+    .addModule[WvletClusterCommand]("cluster", "Run a worker of a distributed query cluster")
     .addModule[WvletCatalogCommand](
       "catalog",
-      "Import database table schemas as Wvlet type definitions"
+      "Import database table schemas as Wvlet type definitions, or compact L-Store databases"
     )
+    .addModule[WvletWorkspaceCommand](
+      "workspace",
+      "List, read, and change the files of an L-Store workspace"
+    )
+    .addModule[WvletImportCommand]("import", "Convert a dbt project into Wvlet models")
+    .addModule[WvletModelCommand](
+      "model",
+      "Propose shared models for the work that several queries repeat"
+    )
+    .addModule[WvletProjectCommand](
+      "project",
+      "List deployed projects and their revisions, or roll back"
+    )
+    .addModule[WvletJobCommand](
+      "job",
+      "List, show, cancel, and retry the jobs of a wvlet server, and run commands on its machines"
+    )
+    .addModule[WvletQueueCommand]("queue", "Show the job queues of a wvlet server")
 
   private def wrap(body: => Unit): Unit =
     try
@@ -44,27 +64,43 @@ object WvletMain:
     * input there.
     */
   def main(args: Array[String]): Unit =
-    if args.isEmpty && isInteractiveTerminal then
+    if GitRemoteHelper.isInvocation(args) then
+      runGitRemoteHelper(args.tail)
+    else if args.isEmpty && isInteractiveTerminal then
       WvletREPLMain.main(args)
     else
-      wrap(launcher.execute(args))
+      try
+        wrap(WvletCli.execute(launcher, args))
+      catch
+        // A server's refusal, or a failed task: a stack trace would bury the message
+        case e: HttpException =>
+          fail(e)
+        case e: WvletLangException
+            if e.statusCode == StatusCode.TASK_FAILED || (e.statusCode.isUserError && !isInSbt) =>
+          fail(e)
+
+  private def fail(e: Throwable): Unit =
+    WvletCliCommands.printError(e)
+    sys.exit(1)
+
+  // git reads a remote helper's errors from standard error and its exit code
+  private def runGitRemoteHelper(args: Array[String]): Unit =
+    try
+      GitRemoteHelper.main(args)
+    catch
+      case e: Throwable =>
+        WvletCliCommands.printError(e)
+        sys.exit(1)
 
   def main(argLine: String): Unit = wrap(launcher.execute(argLine))
 
   def isInSbt: Boolean = sys.props.getOrElse("wvlet.sbt.testing", "false").toBoolean
 
   /**
-    * True when stdin and stdout are a terminal. On JDK 22+, `System.console()` also exists for
-    * redirected streams, so `Console.isTerminal` (JDK 22+) decides there
+    * True when stdin and stdout are a terminal. `System.console()` also exists for redirected
+    * streams, so `Console.isTerminal` decides
     */
-  def isInteractiveTerminal: Boolean = Option(System.console()).exists { console =>
-    try
-      console.getClass.getMethod("isTerminal").invoke(console) == true
-    catch
-      case _: NoSuchMethodException =>
-        // Before JDK 22, a console exists only for a terminal
-        true
-  }
+  def isInteractiveTerminal: Boolean = Option(System.console()).exists(_.isTerminal)
 
 end WvletMain
 
@@ -127,7 +163,7 @@ class WvletMain(opts: WvletCliGlobalOption) extends WvletCliCommands:
       body
     catch
       case e: WvletLangException if !e.statusCode.isSuccess =>
-        error(e.getMessage)
+        WvletCliCommands.printError(e)
         if !isInSbt then
           System.exit(1)
         throw e
@@ -158,8 +194,9 @@ class WvletMain(opts: WvletCliGlobalOption) extends WvletCliCommands:
   override protected def runLocally(
       opt: WvletCliCompileOption,
       profile: Profile,
-      allRows: Boolean
-  ): QueryResult = withCompiler(opt, profile)(_.execute(allRows))
+      allRows: Boolean,
+      readsBuiltModels: Boolean
+  ): QueryResult = withCompiler(opt, profile)(_.execute(allRows, readsBuiltModels))
 
   override protected def startREPL(opt: WvletREPLOption): Unit = WvletREPLMain(opts, opt).repl()
 

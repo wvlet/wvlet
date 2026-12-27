@@ -132,7 +132,8 @@ object PackedGroupTable:
     * Int64 key with `longTables` (and inside a [[PackedGroupTable]] for the packed key), and a
     * [[GroupTable]] over the key columns otherwise, keyed by the codes of string keys that carry
     * them with `stableCodes`. With `sortedRuns`, a [[LongGroupTable]] groups runs of non-decreasing
-    * keys without hashing them while the keys come in that order
+    * keys without hashing them while the keys come in that order. With `byteKeys`, string keys held
+    * as ASCII bytes are grouped by their bytes ([[GroupTable.StrStore]])
     */
   def forKeys(
       keyTypes: IndexedSeq[PType],
@@ -141,7 +142,8 @@ object PackedGroupTable:
       longDecimals: Boolean,
       stableCodes: Boolean = false,
       longTables: Boolean = false,
-      sortedRuns: Boolean = false
+      sortedRuns: Boolean = false,
+      byteKeys: Boolean = false
   ): GroupIndex =
     if pack && AggKeyPacking.packable(keyTypes, longDecimals) then
       new PackedGroupTable(keyTypes, expectedGroups, longDecimals, longTables, sortedRuns)
@@ -154,7 +156,8 @@ object PackedGroupTable:
         longDecimals,
         stableCodes,
         packCodes = pack,
-        longTables = longTables
+        longTables = longTables,
+        byteKeys = byteKeys
       )
 
 end PackedGroupTable

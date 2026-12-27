@@ -20,6 +20,7 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.vector.PType
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -147,6 +148,24 @@ class EngineUnsignedParquetTest extends UniTest:
         .map(_.toSeq.map(v => Option(v).map(_.toString).orNull))
         .toSeq
     rows shouldBe duckdb(sql.replace("from t", s"from '${big}'"))
+  }
+
+  test("unnest a list of UINT64 values") {
+    val p = dir.resolve("lists.parquet").toString
+    duckdb(
+      s"copy (select [i::ubigint, null, (18446744073709551615 - i)::ubigint] as xs from range(3) t(i)) to '${p}'"
+    )
+    val sql            = "select unnest(xs) as x from t order by x nulls first"
+    val unit           = CompilationUnit.fromSqlString(sql)
+    val compiler       = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+    val compiled       = compiler.compileSingleUnit(unit)
+    given ctx: Context = compiled.context
+    val engine         = WvletEngine()
+    engine.catalog.register(wvlet.lang.engine.catalog.ParquetSource("t", p))
+    val r = engine.execute(EngineTPCHBench.queryOf(unit).get)
+    r.schema.types shouldBe Seq(PType.UInt64)
+    r.rows.map(_.toSeq.map(v => Option(v).map(_.toString).orNull)).toSeq shouldBe
+      duckdb(sql.replace("from t", s"from '${p}'"))
   }
 
   test("type nested values as the reader gives them") {

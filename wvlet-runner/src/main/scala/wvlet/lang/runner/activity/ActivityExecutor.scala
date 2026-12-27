@@ -150,4 +150,10 @@ trait ActivityExecutor:
     */
   def canResume(attemptId: String): Boolean = false
 
+  /**
+    * Whether the work goes on when its batch is interrupted, as at a stop of the server, for a
+    * later batch to await (see [[canResume]]). By default an interrupted batch cancels its items
+    */
+  def outlivesBatch: Boolean = false
+
 end ActivityExecutor

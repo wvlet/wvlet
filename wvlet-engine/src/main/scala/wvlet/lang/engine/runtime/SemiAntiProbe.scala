@@ -16,6 +16,7 @@ package wvlet.lang.engine.runtime
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.ColRef
+import wvlet.lang.engine.expr.ValueId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.VExprs
 import wvlet.uni.cloud.parquet.ParquetFilter
@@ -129,8 +130,8 @@ object SemiAntiProbe:
     val innerRk  = inner.rightKeys.map(rename(_, m1))
     val outerRk2 = outerRk.map(rename(_, m2))
     val sameKeys =
-      inner.leftKeys.map(_.expr.sig) == outerLk.map(_.expr.sig) &&
-        innerRk.map(_.expr.sig) == outerRk2.map(_.expr.sig)
+      inner.leftKeys.map(k => ValueId.key(k.expr)) == outerLk.map(k => ValueId.key(k.expr)) &&
+        innerRk.map(k => ValueId.key(k.expr)) == outerRk2.map(k => ValueId.key(k.expr))
     if !sameKeys then
       return None
     val innerCond = and(innerSide.conds.map(rename(_, m1)) ++ inner.residual.map(rename(_, m1)))

@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Runs a cdp-bench sweep on a shared host in chunks, each under the host's bench lock.
+# See "Resumable sweeps" in spec/cdp-bench/REFERENCE.md
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: wvlet-bench/scripts/cdp-bench-chunks <name> <cdp-bench sweep options>...
+
+Runs `cdp-bench sweep --name <name>` until every cell is finished. Each chunk takes the
+bench lock, stops by itself after the budget, and releases the lock before the next one.
+Run ./sbt bench/pack first, and generate a large dataset with `cdp-bench generate`, because
+a chunk can't continue a half-written one. Run it again to continue after an interruption.
+
+In a task of the job queue it runs one chunk and exits with 75 if cells are left, so that others
+get the machine in between:
+  wvlet job submit --exclusive --time-limit 30m -C <checkout> 'wvlet-bench/scripts/cdp-bench-chunks ...'
+
+CDP_BENCH_LOCK    lock file (default: ~/wvlet-bench.lock)
+CDP_BENCH_BUDGET  time after which a chunk starts no more work (default: 25m)
+CDP_BENCH_LIMIT   time after which a chunk is killed (default: 29m); it loses only its last unit
+CDP_BENCH_PAUSE   seconds without the lock between two chunks (default: 60)
+JAVA_OPTS         options of the JVM, such as -Xmx64g
+EOF
+  exit 2
+}
+
+[ $# -gt 0 ] || usage
+case "$1" in -*) usage ;; esac
+name="$1"
+shift
+cd "$(dirname "$0")/../.."
+bench=wvlet-bench/target/pack/bin/cdp-bench
+[ -x "$bench" ] || { echo "$bench not found: run ./sbt bench/pack first" >&2; exit 2; }
+for c in flock timeout; do
+  command -v "$c" >/dev/null || { echo "$c not found" >&2; exit 2; }
+done
+lock="$(scripts/runner/bench-lock "${CDP_BENCH_LOCK:-$HOME/wvlet-bench.lock}")"
+budget="${CDP_BENCH_BUDGET:-25m}"
+limit="${CDP_BENCH_LIMIT:-29m}"
+pause="${CDP_BENCH_PAUSE:-60}"
+
+# The finished units of the sweep; a chunk that doesn't change them made no progress
+units() {
+  find "target/cdp-bench/$name" \( -name progress.bin -o -name cell.bin \) -exec cksum {} + 2>/dev/null || true
+}
+
+chunk=0
+while true; do
+  chunk=$((chunk + 1))
+  before="$(units)"
+  status=0
+  (
+    # set -e is off here, because the subshell is part of a || list
+    flock 9 || { echo "Can't lock $lock" >&2; exit 1; }
+    echo "$(date '+%F %T') chunk $chunk of $name holds the lock"
+    # The bench inherits the lock, so it stays held until the bench ends even if this script is
+    # killed. --foreground: Ctrl-C reaches the bench
+    timeout --foreground --kill-after=30s "$limit" "$bench" sweep --name "$name" --budget "$budget" "$@"
+  ) 9>>"$lock" || status=$?
+  echo "$(date '+%F %T') chunk $chunk of $name released the lock (status $status)"
+  case $status in
+    0) exit 0 ;;
+    75) ;; # the budget is over and cells are left
+    124 | 137) # killed at the limit
+      if [ "$(units)" = "$before" ]; then
+        echo "A chunk of $limit didn't finish one unit: generate the dataset first, or use a smaller sweep" >&2
+        exit 1
+      fi
+      ;;
+    *) exit "$status" ;;
+  esac
+  if [ -n "${WVLET_TASK_LOCK:-}" ]; then
+    echo "Cells are left: submit this task again" >&2
+    exit 75
+  fi
+  sleep "$pause"
+done

@@ -109,6 +109,11 @@ class WvletREPLTest extends UniTest:
     DisplayWidth.stripAnsi(out) shouldBe input
   }
 
+  test("highlight a comment, a string, or a name that is still being typed") {
+    for text <- List("from t /* note", "select 'ab", "select `a") do
+      WvletREPL.highlight(text).replaceAll("\u001b\\[[0-9;]*m", "") shouldContain text.take(7)
+  }
+
   test("highlight non-reserved keywords like count") {
     for kw <- Seq("count", "concat") do
       WvletREPL.highlight(s"from t\n${kw}") shouldContain

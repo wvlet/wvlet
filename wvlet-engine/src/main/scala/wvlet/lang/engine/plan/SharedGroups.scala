@@ -88,7 +88,10 @@ private[engine] object SharedGroups:
   ): Option[(IndexedSeq[VExpr], IndexedSeq[AggCall])] =
     try
       val n  = g.keys.size
-      val ki = keys.map(k => g.keys.indexOf(canon(k, ids)))
+      val ki = keys.map { k =>
+        val c = canon(k, ids)
+        g.keys.indexWhere(VExpr.equal(_, c))
+      }
       val ci = calls.map(c => g.calls.indexOf(canon(c, ids)))
       Option.when(
         keys.nonEmpty && ki.forall(_ >= 0) && ci.forall(_ >= 0) && calls.forall(mergeable) &&

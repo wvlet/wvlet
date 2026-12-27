@@ -1,0 +1,8 @@
+-- The distinct customer and device pairs of the accepted events
+model cdp_auto_identity_pairs with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_events
+  | where customer_id is not null or anonymous_id is not null
+  | select distinct customer_id, anonymous_id
+}

@@ -124,6 +124,31 @@ class SortSpillTest extends UniTest:
     spillFolders shouldBe Nil
   }
 
+  test("should keep only the first rows of each part below a sort with a limit") {
+    val off = OptimizerOptions().withDisabled(Optimization.TopRowsBeforeSort)
+    // l_returnflag has three values: ties keep the input order
+    for order <- Seq("l_returnflag", "l_extendedprice desc, l_discount", "l_shipdate, l_comment") do
+      val q = s"from lineitem order by ${order} limit 20"
+      rowsOf(run(engineOf(), q)) shouldBe rowsOf(run(engineOf(off), q))
+      withRelation(q)(engineOf().explain(_)) shouldContain "TopRows"
+  }
+
+  test("should stream an aggregation into the top rows, and compute volatile keys only once") {
+    val q =
+      "from lineitem group by l_orderkey agg _.count as c order by c desc, l_orderkey limit 10"
+    val plan = withRelation(q)(engineOf().explain(_))
+    plan shouldContain "TopRows"
+    // Not a source of parts, which would hold every group
+    plan.contains("Scan[Aggregate]") shouldBe false
+    val off = OptimizerOptions().withDisabled(Optimization.TopRowsBeforeSort)
+    rowsOf(run(engineOf(), q)) shouldBe rowsOf(run(engineOf(off), q))
+
+    val sample = "from lineitem order by random() limit 10"
+    withRelation(sample)(engineOf().explain(_)).contains("TopRows") shouldBe false
+    val large = "from lineitem order by l_orderkey limit 5000"
+    withRelation(large)(engineOf().explain(_)).contains("TopRows") shouldBe false
+  }
+
   test("should keep ties in input order across runs") {
     // The sort key has three values, so most rows tie: the stable order must hold across runs
     val q = "from lineitem select l_returnflag, l_orderkey, l_linenumber order by l_returnflag"

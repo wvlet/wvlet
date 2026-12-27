@@ -1,0 +1,39 @@
+-- An object in a JSON file is one column, with the fields of every record
+from 'address.json'
+select id, address.geo.x + 1 as x, address.zip as zip
+test _.rows should be [
+  [1, 2.0, null],
+  [2, 3.5, "00100"],
+  [3, null, null],
+]
+
+from 'address.json'
+exclude address
+test _.columns should be ['id']
+
+from 'address.json'
+rename address as a
+shift a
+test _.columns should be ['a', 'id']
+
+-- Objects are equal by the names of their fields, and a missing field is null
+from 'address.json' as a
+join 'address-visits.json' as v on a.address = v.address
+select a.id, v.visits
+test _.rows should be [
+  [1, 7],
+]
+
+-- A field of the objects of a group
+from 'address.json' as a
+group by id
+agg
+  a.address.geo.x.max as x,
+  address.city.to_array as cities,
+  address.zip.max as zip
+order by id
+test _.rows should be [
+  [1, 1.0, ["Oslo"], null],
+  [2, 2.5, ["Rome"], "00100"],
+  [3, null, [null], null],
+]

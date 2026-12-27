@@ -83,6 +83,13 @@ class GlobalSymbolIndex:
   private val packageIndexes = ConcurrentHashMap[String, PackageIndex]()
   // Top-level symbols of preset (standard library) units, visible from every package
   private val presetIndex = PackageIndex()
+  // Loads the preset units that define a name, which aren't in the index before
+  @volatile
+  private var presetLoader: Name => Unit = _ => ()
+
+  /** Call `load` with each name before looking it up in the preset units */
+  def loadPresetsWith(load: Name => Unit): Unit = presetLoader = load
+
   // The registration state of each indexed unit
   private val registrations = ConcurrentHashMap[CompilationUnit, Registration]()
 
@@ -168,13 +175,23 @@ class GlobalSymbolIndex:
     packageIndexes.values().asScala
   ).minByOption(_.fileName)
 
+  // Ordered by path, as preset units are loaded in any order, and the files of two engines can have
+  // the same name
+  private def presetEntries(name: Name): List[Entry] =
+    presetIndex.get(name) match
+      case entries if entries.sizeIs > 1 =>
+        entries.sortBy(_.unit.relativeFilePath)(using Ordering.String.reverse)
+      case entries =>
+        entries
+
   /**
     * All entries of the given name in the preset index and the given package indexes, in bucket
     * order (newest definition first within a unit)
     */
   private def entriesIn(name: Name, indexes: IterableOnce[PackageIndex]): List[Entry] =
+    presetLoader(name)
     val entries = List.newBuilder[Entry]
-    entries ++= presetIndex.get(name)
+    entries ++= presetEntries(name)
     indexes.iterator.foreach(index => entries ++= index.get(name))
     entries.result()
 

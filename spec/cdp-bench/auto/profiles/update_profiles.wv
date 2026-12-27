@@ -1,0 +1,15 @@
+-- The attribute updates by profile, ranked by the run's merge policy: an update's arrival, or for
+-- source priority its event time above every CRM time
+model cdp_auto_update_profiles with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_attribute_updates as u
+  | join cdp_auto_identity_map as m on m.key_value = u.customer_id
+  | cross join cdp.main.auto_params as p
+  | where m.key_type = 'customer_id'
+  | select m.component_id as profile_id, u.lifecycle_stage as lifecycle_stage,
+      u.email_opt_in as email_opt_in, u.push_opt_in as push_opt_in, u.attr_sec as attr_sec,
+      if p.merge_policy = 'arrival' then u.arrival_sec
+      else if p.merge_policy = 'source_priority' then u.attr_sec + 10000000000
+      else u.attr_sec as rank_sec
+}

@@ -1,0 +1,21 @@
+-- The unified profiles, each attribute at its latest value
+model cdp_auto_profiles with {
+  materialized: 'incremental', schema: 'cdp.main', alias: 'profiles'
+} = {
+  from cdp_auto_profile_ids as i
+  | left join cdp_auto_component_customers as c on i.profile_id = c.component_id
+  | left join cdp_auto_profile_latest_values as e
+    on i.profile_id = e.profile_id and e.attribute = 'email'
+  | left join cdp_auto_profile_latest_values as k
+    on i.profile_id = k.profile_id and k.attribute = 'country'
+  | left join cdp_auto_profile_latest_values as l
+    on i.profile_id = l.profile_id and l.attribute = 'lifecycle_stage'
+  | left join cdp_auto_profile_latest_values as eo
+    on i.profile_id = eo.profile_id and eo.attribute = 'email_opt_in'
+  | left join cdp_auto_profile_latest_values as po
+    on i.profile_id = po.profile_id and po.attribute = 'push_opt_in'
+  | left join cdp_auto_profile_opt_in_times as et on i.profile_id = et.profile_id
+  | select i.profile_id as profile_id, c.customer_id as customer_id, e.value as email,
+      k.value as country, l.value as lifecycle_stage, eo.value = 'true' as email_opt_in,
+      po.value = 'true' as push_opt_in, et.attr_sec as email_opt_in_sec
+}

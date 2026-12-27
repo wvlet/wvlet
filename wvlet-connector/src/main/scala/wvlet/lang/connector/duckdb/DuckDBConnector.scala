@@ -27,6 +27,7 @@ import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.compiler.connector.QueryHandle
 import wvlet.lang.compiler.connector.SqlConnector
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.compiler.remote.DuckDBFileAccess
 import wvlet.lang.connector.ThreadUtil
 import wvlet.lang.connector.DBConnection
 import wvlet.lang.connector.DBConnector
@@ -41,28 +42,38 @@ import java.sql.SQLException
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.util.Try
 import scala.util.Using
+import scala.util.control.NonFatal
 
 /**
-  * In-memory DuckDB connector. The connection (and the optional TPC-H/TPC-DS demo data) is prepared
-  * in a background thread so that the first query only waits for whatever is still outstanding.
+  * DuckDB connector over an in-memory database, or over the database file `path`. The connection
+  * (and the optional TPC-H/TPC-DS demo data) is prepared in a background thread so that the first
+  * query only waits for whatever is still outstanding.
   *
   * @param prepareTPCH
   *   load the DuckDB tpch extension and generate the TPC-H tables with `tpchScaleFactor`
   * @param prepareTPCDS
   *   load the DuckDB tpcds extension and generate the TPC-DS tables with `tpcdsScaleFactor`
+  * @param path
+  *   the database file, created when it doesn't exist. None keeps the tables in memory
   */
 class DuckDBConnector(
     workEnv: WorkEnv,
     prepareTPCH: Boolean = false,
     prepareTPCDS: Boolean = false,
     tpchScaleFactor: Double = DuckDBConnector.defaultScaleFactor,
-    tpcdsScaleFactor: Double = DuckDBConnector.defaultScaleFactor
+    tpcdsScaleFactor: Double = DuckDBConnector.defaultScaleFactor,
+    path: Option[String] = None
 ) extends DBConnector(DuckDB, workEnv)
     with AutoCloseable
     with LogSupport:
 
+  override def cachesCatalogInFiles: Boolean = false
+
   // We need to reuse the same connection for preserving in-memory tables
   private var conn: DBConnection = null
+
+  @volatile
+  private var openFailure: Option[Throwable] = None
 
   private val initialized = AtomicBoolean(false)
   private val closed      = AtomicBoolean(false)
@@ -73,11 +84,29 @@ class DuckDBConnector(
     logger.trace("Initializing DuckDB connection")
     // The first connection in a JVM loads the DuckDB native library, which dominates the
     // session start-up time; log each phase separately so a slow first query is attributable
-    conn = timed("Opened DuckDB connection")(newConnection)
-    if prepareTPCH then
-      timed(s"Loaded TPC-H data (sf=${tpchScaleFactor})")(loadTPCH())
-    if prepareTPCDS then
-      timed(s"Loaded TPC-DS data (sf=${tpcdsScaleFactor})")(loadTPCDS())
+    val opened =
+      try
+        timed("Opened DuckDB connection")(newConnection)
+      catch
+        case NonFatal(e) =>
+          openFailure = Some(e)
+          throw e
+    try
+      if prepareTPCH then
+        timed(s"Loaded TPC-H data (sf=${tpchScaleFactor})")(loadTPCH(opened))
+      if prepareTPCDS then
+        timed(s"Loaded TPC-DS data (sf=${tpcdsScaleFactor})")(loadTPCDS(opened))
+    finally
+      // Queries see the connection only once it is locked, so a failed lock fails them
+      try
+        Using.resource(opened.createStatement()) { stmt =>
+          DuckDBFileAccess.lock(sql => stmt.execute(sql))
+        }
+        conn = opened
+      catch
+        case NonFatal(e) =>
+          logger.error("Failed to lock DuckDB against opening files", e)
+          opened.close()
 
     initialized.set(true)
     logger.trace(s"Finished initializing DuckDB. ${ElapsedTime.nanosSince(nano)}")
@@ -89,13 +118,13 @@ class DuckDBConnector(
     logger.debug(s"${message} in ${ElapsedTime.nanosSince(nano)}")
     result
 
-  def loadTPCH(): Unit =
+  private def loadTPCH(conn: DBConnection): Unit =
     Using.resource(conn.createStatement()): stmt =>
       stmt.execute("install tpch")
       stmt.execute("load tpch")
       stmt.execute(s"call dbgen(sf = ${tpchScaleFactor})")
 
-  def loadTPCDS(): Unit =
+  private def loadTPCDS(conn: DBConnection): Unit =
     Using.resource(conn.createStatement()): stmt =>
       stmt.execute("install tpcds")
       stmt.execute("load tpcds")
@@ -131,10 +160,16 @@ class DuckDBConnector(
 
   override private[connector] def newConnection: DBConnection =
     // For in-memory DuckDB, the connection will be created only once
-    DBConnection(JdbcDriver.duckdb.connect("jdbc:duckdb:"))
+    DBConnection(JdbcDriver.duckdb.connect(s"jdbc:duckdb:${path.getOrElse("")}"))
 
-  // The in-process DuckDB catalog is always named memory
-  override def defaultCatalogName: Option[String] = Some("memory")
+  // DuckDB names the catalog of a file after it, and the one in memory `memory`
+  override lazy val defaultCatalogName: Option[String] =
+    if path.isEmpty then
+      Some("memory")
+    else
+      runQuery("select current_database()") { rs =>
+        Option.when(rs.next())(rs.getString(1))
+      }
 
   override def close(): Unit =
     if closed.compareAndSet(false, true) then
@@ -154,7 +189,14 @@ class DuckDBConnector(
   private def getConnection: DBConnection =
     verifyConnection
     if conn == null then
-      throw StatusCode.NON_RETRYABLE_INTERNAL_ERROR.newException("Failed to initialize DuckDB")
+      val message = "Failed to initialize DuckDB"
+      throw openFailure match
+        case Some(e) =>
+          StatusCode
+            .NON_RETRYABLE_INTERNAL_ERROR
+            .newException(s"${message}${path.fold("")(p => s" at ${p}")}: ${e.getMessage}", e)
+        case None =>
+          StatusCode.NON_RETRYABLE_INTERNAL_ERROR.newException(message)
     conn
 
   override def withConnection[U](body: DBConnection => U): U =
@@ -168,8 +210,15 @@ class DuckDBConnector(
         body(c)
       }
     catch
-      case e: SQLException if e.getMessage.contains("403") =>
-        throw StatusCode.PERMISSION_DENIED.newException(e.getMessage, e)
+      case e: SQLException =>
+        throw DuckDBFileAccess
+          .deniedError(e)
+          .getOrElse {
+            if DuckDBConnector.isHttpForbidden(e.getMessage) then
+              StatusCode.PERMISSION_DENIED.newException(e.getMessage, e)
+            else
+              e
+          }
 
   override private[lang] def newSession: DBConnection =
     // duplicate() opens a new session over the same (in-memory) database instance, so that
@@ -229,3 +278,9 @@ end DuckDBConnector
 object DuckDBConnector:
   /** Default scale factor of the generated TPC-H/TPC-DS demo data (small enough for tests) */
   val defaultScaleFactor: Double = 0.01
+
+  /**
+    * Whether a DuckDB error message reports that a server answered 403. Messages also quote paths
+    * and values, which can have a 403 of their own
+    */
+  private[lang] def isHttpForbidden(message: String): Boolean = message.contains("(HTTP 403")

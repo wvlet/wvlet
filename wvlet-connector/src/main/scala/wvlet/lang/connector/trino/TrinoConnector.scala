@@ -41,7 +41,8 @@ case class TrinoConfig(
     hostAndPort: String,
     useSSL: Boolean = true,
     user: Option[String] = None,
-    password: Option[String] = None
+    password: Option[String] = None,
+    token: Option[String] = None
 )
 
 /**
@@ -54,8 +55,8 @@ case class TrinoConfig(
   * overriding the information-schema metadata methods (`listSchemas`, `listTables`, `getTableDef`,
   * `getCatalogNames`) with HTTP equivalents.
   *
-  * `password` on [[TrinoConfig]] is preserved so the case class binary doesn't break clients
-  * mid-migration, but the HTTP path uses `X-Trino-User` only today; Basic / JWT auth lands later.
+  * `password` sends Basic auth and `token` a bearer token (JWT / OAuth2), as in the cross-platform
+  * runner's Trino connector.
   */
 class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
     extends DBConnector(DBType.Trino, workEnv)
@@ -91,7 +92,9 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
       catalog = Some(config.catalog),
       schema = Some(config.schema),
       useHttps = config.useSSL,
-      source = "wvlet-runner"
+      source = "wvlet-runner",
+      password = config.password,
+      token = config.token
     )
 
   /**

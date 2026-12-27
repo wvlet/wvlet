@@ -48,7 +48,9 @@ object StringRows:
         ptypeOf(n.dataType)
       case other =>
         PType.fromDataType(other) match
-          case PType.AnyT | PType.Null =>
+          // Files don't hold intervals yet
+          case PType.AnyT | PType.Null | PType.IntervalT | _: PType.ListT | _: PType.StructT |
+              _: PType.MapT =>
             PType.Str
           case p =>
             p

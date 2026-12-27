@@ -1,0 +1,492 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.runner.federation
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.api.v1.query.QuerySelection
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.model.DataType
+import wvlet.lang.runner.QueryExecutor
+import wvlet.lang.runner.QueryResult
+import wvlet.lang.runner.ThreadManager
+import wvlet.lang.runner.WvletScriptRunner
+import wvlet.lang.runner.WvletScriptRunnerConfig
+import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.uni.log.LogLevel
+import wvlet.uni.test.UniTest
+
+import java.io.ByteArrayOutputStream
+import scala.util.Try
+
+/**
+  * Small-side shipping: small inputs of joins with a remote part are inlined into the remote query
+  * as typed `VALUES`. The engine is active with an imported L-Store database; `duck` holds the fact
+  * table, `west` doesn't let its rows ship, `shared` does, and `tight` inlines at most 10 rows
+  */
+class FederationShippingTest extends UniTest:
+
+  private val dir = s"target/federation-shipping-test/${System.nanoTime()}"
+  java.io.File(dir).mkdirs()
+
+  private val workEnv = WorkEnv(dir, logLevel = LogLevel.WARN)
+
+  private def duckdb(name: String, properties: Map[String, Any] = Map.empty) = ConnectorConfig(
+    name = name,
+    `type` = "duckdb",
+    catalog = Some("memory"),
+    schema = Some("main"),
+    properties = properties
+  )
+
+  private val duck     = duckdb("duck")
+  private val west     = duckdb("west")
+  private val shared   = duckdb("shared", Map("shipRows" -> true))
+  private val tight    = duckdb("tight", Map("shipMaxRows" -> 10))
+  private val noCopies = duckdb("no_copies", Map("shipMaxRows" -> 10, "copyMaxRows" -> 50))
+
+  private val profile = Profile(
+    "shipping",
+    Seq(
+      ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true),
+      duck,
+      west,
+      shared,
+      tight,
+      noCopies
+    )
+  )
+
+  private val provider = ConnectorProvider(workEnv)
+  private val executor = QueryExecutor(provider, profile, workEnv)
+  private val threads  = ThreadManager()
+  private val runner   = WvletScriptRunner(
+    workEnv,
+    WvletScriptRunnerConfig(
+      interactive = false,
+      profile = profile,
+      catalog = None,
+      schema = None,
+      precompileSourcePaths = false,
+      resultLimit = Int.MaxValue
+    ),
+    executor,
+    threads
+  )
+
+  private val facts =
+    "create table facts as select range as id, range % 100 as k, " +
+      "(range % 7)::decimal(10, 2) as amount from range(2000)"
+
+  List(duck, tight, noCopies).foreach(c => provider.getDBConnector(c).execute(facts))
+  provider
+    .getDBConnector(west)
+    .execute("create table regions as select * from (values (1, 'north'), (2, 'south')) t(k, r)")
+
+  provider
+    .getDBConnector(shared)
+    .execute("create table codes as select * from (values (1, 'one'), (2, 'two')) t(k, code)")
+
+  run(s"create database '${dir}/dims' as dims")
+  run(
+    (0 until 100)
+      .map(i => s"[${i}, 'label ${i % 10}']")
+      .mkString("from [", ", ", "] as t(k, label)") + "\nsave to dims.main.labels"
+  )
+
+  override def afterAll: Unit =
+    runner.close()
+    threads.close()
+    provider.close()
+
+  private def run(q: String): QueryResult =
+    val result =
+      runner.runStatement(
+        QueryRequest(query = q, querySelection = QuerySelection.All, isDebugRun = true)
+      )(using QueryProgressMonitor.noOp)
+    result.getError.foreach(e => throw e)
+    result
+
+  private def output(q: String): String =
+    val out = ByteArrayOutputStream()
+    Console.withOut(out)(run(q))
+    out.toString
+
+  private def withOptions[A](options: FederationOptions)(body: => A): A =
+    executor.setFederationOptions(options)
+    try body
+    finally executor.setFederationOptions(FederationOptions())
+
+  private val noShipping = FederationOptions().withDisabled(FederationOption.ShipSmallSide)
+
+  /** Rows of a statement, and the remote queries it sent */
+  private def runShipped(q: String): (String, List[(String, String)]) =
+    val tsv = run(q).toTSV
+    (tsv, executor.lastRemoteQueries)
+
+  private val labelTotals =
+    """from duck.facts as f
+      |join dims.main.labels as l on f.k = l.k
+      |select l.label as label, f.amount as amount
+      |group by label
+      |agg amount.sum as total, _.count as n
+      |order by label""".stripMargin
+
+  test("should send one remote query with the join and aggregation of a 100-row L-Store table") {
+    val (tsv, queries) = runShipped(labelTotals)
+    queries.size shouldBe 1
+    val (site, sql) = queries.head
+    site shouldBe "duck"
+    sql shouldContain "values"
+    sql shouldContain "join"
+    sql shouldContain "group by"
+    sql shouldContain "sum("
+    // Only the aggregated rows come back: one per label
+    tsv.split("\n").length shouldBe 11
+    tsv shouldContain "label 0\t"
+    withOptions(noShipping) {
+      val (expected, unshipped) = runShipped(labelTotals)
+      expected shouldBe tsv
+      unshipped.size shouldBe 1
+      unshipped.head._2 shouldNotContain "join"
+      unshipped.head._2 shouldNotContain "values"
+    }
+  }
+
+  test("should show each shipment in explain") {
+    val text = output(s"explain ${labelTotals}")
+    text shouldContain "-- ships dims.main.labels into duck as inline VALUES"
+    text shouldContain "1,000 rows"
+    text shouldContain "rows of dims.main.labels, read at run time"
+  }
+
+  test("should ship the left input of an inner join into the right input's part") {
+    val (tsv, queries) = runShipped("""from dims.main.labels as l
+        |join duck.facts as f on l.k = f.k
+        |where l.label = 'label 3'
+        |agg _.count as n""".stripMargin)
+    queries.map(_._1) shouldBe List("duck")
+    queries.head._2 shouldContain "values"
+    tsv shouldContain "200"
+  }
+
+  test("should ship only the null-supplying input of a LEFT join") {
+    val (shipped, queries) = runShipped("""from duck.facts as f
+        |left join dims.main.labels as l on f.k = l.k + 5
+        |where f.id < 10
+        |select f.id, l.label
+        |order by id""".stripMargin)
+    queries.head._2 shouldContain "values"
+    shipped shouldContain "5\tlabel 0"
+    shipped shouldContain "4\t\n"
+    // The preserved engine input of a LEFT join stays on the engine
+    val (kept, read) = runShipped("""from dims.main.labels as l
+        |left join duck.facts as f on l.k = f.k
+        |agg _.count as n""".stripMargin)
+    read.foreach((_, sql) => sql shouldNotContain "values")
+    kept shouldContain "2000"
+  }
+
+  test("should ship another connector's rows only with its shipRows") {
+    val (unshipped, read) = runShipped(
+      "from duck.facts as f join west.regions as r on f.k = r.k agg _.count as n"
+    )
+    read.map(_._1).sorted shouldBe List("duck", "west")
+    read.foreach((_, sql) => sql shouldNotContain "values")
+    unshipped shouldContain "40"
+    val (shipped, queries) = runShipped(
+      "from duck.facts as f join shared.codes as c on f.k = c.k agg _.count as n"
+    )
+    // The shipped connector's rows are read first, then inlined into duck's query
+    queries.map(_._1) shouldBe List("shared", "duck")
+    queries.last._2 shouldContain "values"
+    shipped shouldContain "40"
+  }
+
+  test("should join on the engine when an input is over the shipping limits") {
+    val q =
+      """from tight.facts as f
+        |join dims.main.labels as l on f.k = l.k
+        |agg _.count as n""".stripMargin
+    val (tsv, queries) = runShipped(q)
+    queries.foreach((_, sql) => sql shouldNotContain "values")
+    tsv shouldContain "2000"
+    // A filtered input fits
+    val (filtered, shipped) = runShipped("""from tight.facts as f
+        |join dims.main.labels as l on f.k = l.k
+        |where l.k < 5
+        |agg _.count as n""".stripMargin)
+    shipped.head._2 shouldContain "values"
+    filtered shouldContain "100"
+  }
+
+  test("should ship an empty input as a typed empty relation") {
+    val (tsv, queries) = runShipped("""from duck.facts as f
+        |join dims.main.labels as l on f.k = l.k
+        |where l.k > 1000
+        |agg _.count as n""".stripMargin)
+    queries.head._2 shouldContain "where false"
+    tsv shouldContain "0"
+  }
+
+  test("should inline a pinned model's input from another site") {
+    val tsv =
+      run("""model label_totals in duck = {
+          |  from facts as f
+          |  join dims.main.labels as l on f.k = l.k
+          |  select l.label as label, f.amount as amount
+          |  group by label
+          |  agg amount.sum as total
+          |}
+          |from label_totals
+          |order by label""".stripMargin).toTSV
+    tsv.split("\n").length shouldBe 11
+    tsv shouldContain "label 0\t"
+  }
+
+  private def copiesLeft(c: ConnectorConfig): Long =
+    provider
+      .getDBConnector(c)
+      .runQuery(
+        "select count(*) from duckdb_tables() where table_name like '\\_wv\\_copy\\_%' escape '\\'"
+      ) { rs =>
+        rs.next()
+        rs.getLong(1)
+      }(using QueryProgressMonitor.noOp)
+
+  test("should copy a pinned model's input over the inline limits into a temporary table") {
+    val tsv =
+      run("""model joined in tight = {
+          |  from facts as f
+          |  join dims.main.labels as l on f.k = l.k
+          |  select l.label as label
+          |  group by label
+          |  agg _.count as n
+          |}
+          |from joined
+          |order by label""".stripMargin).toTSV
+    tsv.split("\n").length shouldBe 11
+    tsv shouldContain "label 0\t200"
+    executor.lastCopies.size shouldBe 1
+    executor.lastCopies.head shouldContain "_wv_copy_"
+    copiesLeft(tight) shouldBe 0L
+  }
+
+  test("should read a 100K-row engine input through a temporary copy on DuckDB") {
+    val file = java.io.File(s"${dir}/big.parquet").getAbsolutePath
+    provider
+      .getDBConnector(duck)
+      .execute(
+        s"copy (select range as id, range % 1000 as k from range(100000)) to '${file}' (format parquet)"
+      )
+    run(s"from '${file}' save to dims.main.big")
+    val tsv =
+      run("""model big_totals in duck = {
+          |  from dims.main.big as b
+          |  join facts as f on b.k = f.id
+          |  agg _.count as n, b.id.sum as total
+          |}
+          |from big_totals""".stripMargin).toTSV
+    // ids 0..99,999 whose k (id % 1000) matches one of the 2,000 fact ids: every row
+    tsv shouldContain "100000\t4999950000"
+    executor.lastCopies.size shouldBe 1
+    copiesLeft(duck) shouldBe 0L
+  }
+
+  test("should drop a temporary copy when the pinned query fails") {
+    val e = intercept[WvletLangException] {
+      run("""model broken in tight = {
+          |  from facts as f
+          |  join dims.main.labels as l on f.k = l.k
+          |  select l.label::int as n
+          |}
+          |from broken""".stripMargin)
+    }
+    executor.lastCopies.size shouldBe 1
+    copiesLeft(tight) shouldBe 0L
+  }
+
+  test("should drop a temporary copy when the statement is cancelled") {
+    val file = java.io.File(s"${dir}/many.parquet").getAbsolutePath
+    provider
+      .getDBConnector(duck)
+      .execute(s"copy (select range as k from range(50000)) to '${file}' (format parquet)")
+    run(s"from '${file}' save to dims.main.many")
+    // 10 rows per insert: 5,000 inserts, so the copy is still loading when the cancel arrives
+    var error: Option[Throwable] = None
+    val thread                   = Thread(() =>
+      error =
+        Try(run("""model counted in tight = {
+            |  from dims.main.many as m
+            |  join facts as f on m.k = f.id
+            |  agg _.count as n
+            |}
+            |from counted""".stripMargin)).failed.toOption
+    )
+    thread.start()
+    val deadline = System.currentTimeMillis() + 60000
+    while copiesLeft(tight) == 0L && thread.isAlive && System.currentTimeMillis() < deadline do
+      Thread.sleep(5)
+    thread.interrupt()
+    thread.join(60000)
+    error.isDefined shouldBe true
+    error.get match
+      case e: WvletLangException =>
+        e.statusCode shouldBe StatusCode.QUERY_CANCELLED
+      case other =>
+        fail(s"Expected a cancelled query: ${other}")
+    copiesLeft(tight) shouldBe 0L
+  }
+
+  test("should fail a pinned model whose input is over its copy limit, naming it") {
+    val e = intercept[WvletLangException] {
+      run("""model joined in no_copies = {
+          |  from facts as f
+          |  join dims.main.labels as l on f.k = l.k
+          |  select f.id, l.label
+          |}
+          |from joined""".stripMargin)
+    }
+    e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    e.getMessage shouldContain "dims.main.labels"
+    e.getMessage shouldContain "100 rows"
+    e.getMessage shouldContain "shipMaxRows 10"
+    e.getMessage shouldContain "copyMaxRows 50"
+  }
+
+  test("should fail a pinned model reading rows that may not leave their connector") {
+    val e = intercept[WvletLangException] {
+      run("""model regional in duck = {
+          |  from facts as f
+          |  join west.regions as r on f.k = r.k
+          |  select f.id, r.r
+          |}
+          |from regional""".stripMargin)
+    }
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "west.regions"
+    e.getMessage shouldContain "shipRows: true"
+  }
+
+  test("should round-trip the type matrix through inline VALUES on DuckDB") {
+    val types = Seq(
+      DataType.LongType,
+      DataType.IntType,
+      DataType.DecimalType.of(38, 10),
+      DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = false),
+      DataType.DateType,
+      DataType.StringType,
+      DataType.BooleanType,
+      DataType.DoubleType
+    )
+    val rows = Seq(
+      IndexedSeq[Any](
+        9007199254740993L,
+        -42L,
+        "1234567890123456789012345678.0123456789",
+        "2024-02-29 12:34:56.123456",
+        "2024-02-29",
+        "it's a \\ back'slash 日本",
+        true,
+        1.5
+      ),
+      IndexedSeq[Any](null, null, null, null, null, null, null, null),
+      IndexedSeq[Any](
+        -1L,
+        0L,
+        "-0.0000000001",
+        "1970-01-01 00:00:00",
+        "1970-01-01",
+        "",
+        false,
+        Double.NaN
+      )
+    )
+    val sql = FederationShipping.render(DBType.DuckDB, types, rows).get
+    sql shouldContain "cast('1234567890123456789012345678.0123456789' as decimal(38, 10))"
+    val names = (1 to types.size).map(i => s"c${i}").mkString(", ")
+    val read  =
+      provider
+        .getDBConnector(duck)
+        .runQuery(
+          s"select ${(1 to types.size).map(i => s"cast(c${i} as varchar)").mkString(", ")} " +
+            s"from ${sql} as t(${names})"
+        ) { rs =>
+          val b = Seq.newBuilder[Seq[String]]
+          while rs.next() do
+            b += (1 to types.size).map(i => rs.getString(i))
+          b.result()
+        }
+    read shouldBe
+      Seq(
+        Seq(
+          "9007199254740993",
+          "-42",
+          "1234567890123456789012345678.0123456789",
+          "2024-02-29 12:34:56.123456",
+          "2024-02-29",
+          "it's a \\ back'slash 日本",
+          "true",
+          "1.5"
+        ),
+        Seq(null, null, null, null, null, null, null, null),
+        Seq("-1", "0", "-0.0000000001", "1970-01-01 00:00:00", "1970-01-01", "", "false", "nan")
+      )
+    // A typed empty relation keeps the column types
+    val empty = FederationShipping.render(DBType.DuckDB, types, Nil).get
+    provider
+      .getDBConnector(duck)
+      .runQuery(s"select typeof(c3), typeof(c4), count(*) over () from ${empty} as t(${names})") {
+        rs =>
+          rs.next() shouldBe false
+      }
+  }
+
+  test("should write literals by each dialect's rules") {
+    val ts = DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = false)
+    FederationShipping.literal(DBType.Trino, ts, "2024-01-01 00:00:00.5", typed = false) shouldBe
+      Some("cast('2024-01-01 00:00:00.5' as timestamp(6))")
+    FederationShipping.literal(DBType.Snowflake, ts, "2024-01-01 00:00:00", typed = false) shouldBe
+      Some("cast('2024-01-01 00:00:00' as timestamp_ntz(6))")
+    FederationShipping.literal(
+      DBType.Snowflake,
+      DataType.StringType,
+      "a\\b'c",
+      typed = false
+    ) shouldBe Some("'a\\\\b''c'")
+    FederationShipping.literal(DBType.Trino, DataType.StringType, "a\\b'c", typed = false) shouldBe
+      Some("'a\\b''c'")
+    FederationShipping.literal(DBType.Trino, DataType.LongType, null, typed = true) shouldBe
+      Some("cast(null as bigint)")
+    FederationShipping.literal(DBType.Trino, DataType.LongType, 5L, typed = false) shouldBe
+      Some("5")
+    FederationShipping.literal(
+      DBType.Snowflake,
+      DataType.DecimalType.of(38, 10),
+      "1.0000000001",
+      typed = false
+    ) shouldBe Some("cast('1.0000000001' as decimal(38, 10))")
+    // Types without a portable literal don't ship
+    FederationShipping.sqlType(
+      DBType.Trino,
+      DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true)
+    ) shouldBe None
+  }
+
+end FederationShippingTest

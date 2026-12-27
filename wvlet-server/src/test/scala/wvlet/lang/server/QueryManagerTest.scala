@@ -15,6 +15,14 @@ import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.Principal
+import wvlet.lang.api.v1.job.QueueRequest
+import wvlet.lang.server.auth.Authenticator
+import wvlet.lang.server.job.QueueApiImpl
+import wvlet.lang.server.job.QueueConfig
+import wvlet.uni.http.RequestAttributes
+import wvlet.uni.http.ServiceException
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.ConcurrentHashMap
@@ -83,11 +91,20 @@ class QueryManagerTest extends UniTest:
     def eventsOf(queryId: String): List[QueryEventType] =
       events.asScala.filter(_.queryId == queryId).map(_.eventType).toList
 
-  private def withService[A](config: QueryManagerConfig, pool: MemoryPool = MemoryPool())(
-      body: (QueryService, GateListener) => A
-  ): A =
+  private def withService[A](
+      config: QueryManagerConfig,
+      pool: MemoryPool = MemoryPool(),
+      queues: QueueConfig = QueueConfig.default
+  )(body: (QueryService, GateListener) => A): A =
     val listener = GateListener()
-    val service  = QueryService(sessions, config, listener, QueryIdGenerator(), pool)
+    val service  = QueryService(
+      sessions,
+      config,
+      listener,
+      QueryIdGenerator(),
+      pool,
+      queueConfig = queues
+    )
     try
       body(service, listener)
     finally
@@ -209,6 +226,89 @@ class QueryManagerTest extends UniTest:
         intercept[WvletLangException] {
           service.enqueue(QueryRequest(query = "select 3", sessionId = Some("s3")))
         }.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+    }
+  }
+
+  private val queues = QueueConfig.parse("""{
+      |  "queues": {
+      |    "batch": {"maxRunning": 1, "maxQueued": 1},
+      |    "orgs": {"queues": {"${org}": {}}},
+      |  },
+      |  "selectors": [
+      |    {"clientTag": "nightly", "queue": "batch"},
+      |    {"org": ["acme", "beta"], "queue": "orgs/${org}"},
+      |  ],
+      |}""".stripMargin)
+
+  test("keep a full queue from taking the slots of the others") {
+    withService(QueryManagerConfig().withMaxRunningQueries(3), queues = queues) {
+      (service, listener) =>
+        def submit(session: String, tag: Option[String] = None, queue: Option[String] = None) =
+          service.enqueue(
+            QueryRequest(
+              query = "select 1",
+              sessionId = Some(session),
+              clientTag = tag,
+              queue = queue
+            )
+          )
+        val nightly = Some("nightly")
+        val b1      = submit("b1", nightly)
+        eventually(listener.started(b1.queryId))
+        val b2 = submit("b2", nightly)
+        // batch runs one query, so its second waits while a later one starts
+        val other = submit("s1")
+        eventually(listener.started(other.queryId))
+        statusOf(service, b2.queryId) shouldBe QueryStatus.QUEUED
+
+        val full = intercept[WvletLangException](submit("b3", nightly))
+        full.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+        full.getMessage shouldContain "queue 'batch'"
+        // The tag allows the queue, not its name alone
+        intercept[WvletLangException](submit("b4", queue = Some("batch"))).statusCode shouldBe
+          StatusCode.PERMISSION_DENIED
+        listener.events.asScala.find(_.queryId == b2.queryId).flatMap(_.queue) shouldBe
+          Some("batch")
+        listener.events.asScala.find(_.queryId == other.queryId).flatMap(_.queue) shouldBe
+          Some("default")
+
+        listener.release(b1.queryId)
+        eventually(listener.started(b2.queryId))
+        listener.releaseAll()
+        Seq(b2, other).foreach(r =>
+          awaitFinished(service, r.queryId).status shouldBe QueryStatus.FINISHED
+        )
+    }
+  }
+
+  test("show each user only the queues their queries may go to") {
+    withService(QueryManagerConfig().withMaxRunningQueries(3), queues = queues) {
+      (service, listener) =>
+        val alice = Principal("alice", org = Some("acme"))
+        val q     = service.enqueue(QueryRequest(query = "select 1"), alice)
+        eventually(listener.started(q.queryId))
+        val api                = QueueApiImpl(service, limits = null, AccessControl.allowAll)
+        def as(p: Principal)   = RequestAttributes.empty.updated(Authenticator.identity, p)
+        def seen(p: Principal) = api.listQueues(as(p)).queues.map(i => i.path -> i.running)
+
+        seen(alice) shouldBe
+          Seq("" -> 1, "batch" -> 0, "default" -> 0, "orgs" -> 1, "orgs/acme" -> 1)
+        seen(Principal("bob")) shouldBe Seq("" -> 1, "batch" -> 0, "default" -> 0)
+        seen(Principal.admin) shouldBe
+          Seq(
+            ""            -> 1,
+            "batch"       -> 0,
+            "default"     -> 0,
+            "orgs"        -> 1,
+            "orgs/${org}" -> 0,
+            "orgs/acme"   -> 1
+          )
+        val batch = api.getQueue(QueueRequest("batch"), as(alice))
+        (batch.maxRunning, batch.maxQueued) shouldBe (Some(1), Some(1))
+        api.getQueue(QueueRequest(""), as(alice)).maxRunning shouldBe Some(3)
+        intercept[ServiceException](
+          api.getQueue(QueueRequest("orgs/acme"), as(Principal("bob", org = Some("beta"))))
+        ).getMessage shouldContain "not found"
     }
   }
 

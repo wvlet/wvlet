@@ -1,5 +1,8 @@
 package wvlet.lang.model.plan
 
+import wvlet.lang.access.Grantee
+import wvlet.lang.access.Privilege
+import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.Span
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.RelationType
@@ -25,9 +28,27 @@ case class ExplainPlan(
     analyze: Boolean = false,
     verbose: Boolean = false,
     span: Span
-) extends Command
+) extends Command:
+  // Resolved and checked as the query it explains, which `explain analyze` runs
+  override def children: List[LogicalPlan] = List(child)
 
-case class UseSchema(schema: QualifiedName, span: Span) extends Command
+/**
+  * `use <name>` (a shorthand resolved at execution time) or `use schema <name>` (`explicit`, always
+  * a schema)
+  */
+case class UseSchema(schema: QualifiedName, span: Span, explicit: Boolean = false) extends Command
+
+/**
+  * `use database <name>`: make a database imported with `import database '<path>' as <name>` the
+  * current one, or with the connector's own catalog name, return to the connector's database
+  */
+case class UseDatabase(name: NameExpr, span: Span) extends Command
+
+/**
+  * `use device auto|local|cluster`: choose where later queries run on a server with a cluster.
+  * `use device gpu` or `use device cpu`: run later queries on the wvlet engine with or without GPU
+  */
+case class UseDevice(device: NameExpr, span: Span) extends Command
 
 /**
   * Explicit `use connector <name>` form: switch the active connector (execution engine and default
@@ -36,3 +57,38 @@ case class UseSchema(schema: QualifiedName, span: Span) extends Command
 case class UseConnector(connector: QualifiedName, span: Span) extends Command
 case class DescribeInput(name: NameExpr, span: Span)          extends Command
 case class DescribeOutput(name: NameExpr, span: Span)         extends Command
+
+/**
+  * `grant` or `revoke` of privileges on an object to a grantee, run by the runner against the
+  * access policy and never sent to a backend
+  */
+sealed trait PrivilegeCommand extends Command:
+  def privileges: List[Privilege]
+
+  /** `catalog`, `schema`, `table`, or `connection` (`database` is read as `catalog`) */
+  def objectKind: String
+  def objectName: NameExpr
+  def grantee: Grantee
+
+  /** The object, qualified by the access check; the runner grants on exactly what it checked */
+  def target: Option[SecurableObject]
+
+/** `grant <privileges> on <kind> <name> to (user|group|org) <name>` */
+case class GrantPrivileges(
+    privileges: List[Privilege],
+    objectKind: String,
+    objectName: NameExpr,
+    grantee: Grantee,
+    span: Span,
+    target: Option[SecurableObject] = None
+) extends PrivilegeCommand
+
+/** `revoke <privileges> on <kind> <name> from (user|group|org) <name>` */
+case class RevokePrivileges(
+    privileges: List[Privilege],
+    objectKind: String,
+    objectName: NameExpr,
+    grantee: Grantee,
+    span: Span,
+    target: Option[SecurableObject] = None
+) extends PrivilegeCommand

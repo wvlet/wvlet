@@ -24,34 +24,14 @@ object SltAccepted:
   val sqlite: List[Entry] = List(
     Entry(
       "the file follows another rule",
-      "SQLite divides integers as integers, and DataFusion gives NULLIF a common type. DuckDB " +
-        "returns the engine's rows, and the file's under that rule: SltRunner checks both",
+      "SQLite divides integers as integers (by zero to NULL) in 64 bits, and DataFusion gives " +
+        "NULLIF a common type. DuckDB returns the engine's rows, and the file's under those " +
+        "rules: SltRunner checks both",
       _.outcome match
         case SltOutcome.OnlyFileDiffers(_, rule) =>
           rule.isDefined
         case _ =>
           false
-    ),
-    Entry(
-      "the file follows both rules in one query",
-      "It divides integers as integers, and what NULLIF made a double as doubles. DuckDB has no " +
-        "setting for both. Each value was computed by hand",
-      onlyFile(
-        "random/expr/slt_good_11.slt:35245" ->
-          "expected [-21 -41.952380952381], but got [-21 -41.24329004329]",
-        "random/expr/slt_good_112.slt:38673" ->
-          "expected [82.210526315789], but got [83.013157894737]",
-        "random/expr/slt_good_115.slt:32414" ->
-          "expected [0 2.416666666667], but got [0.864197530864 2.416666666667]",
-        "random/expr/slt_good_53.slt:41773" ->
-          "expected [-0.928571428571], but got [-1.848571428571]",
-        "random/expr/slt_good_70.slt:17044" ->
-          "expected [-1134.268656716418], but got [-1133.262159541277]",
-        "random/expr/slt_good_75.slt:27062" ->
-          "expected [-0.815217391304], but got [-1.165866741954]",
-        "random/expr/slt_good_93.slt:30540" ->
-          "expected [76.370967741935 65], but got [76.370967741935 64.714285714286]"
-      )
     ),
     Entry(
       "a cast to integer truncates in the file",

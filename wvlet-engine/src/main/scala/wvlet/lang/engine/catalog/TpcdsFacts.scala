@@ -871,21 +871,21 @@ private[catalog] class TpcdsFactGen(gen: TpcdsGen):
           Some(currentStores.length)
         case "customer_sk" | "bill_customer_sk" | "ship_customer_sk" | "refunded_customer_sk" |
             "returning_customer_sk" =>
-          Some(dim("customer"))
+          Some(dim("customer").toDouble)
         case "promo_sk" =>
-          Some(dim("promotion"))
+          Some(dim("promotion").toDouble)
         case "reason_sk" =>
-          Some(dim("reason"))
+          Some(dim("reason").toDouble)
         case "call_center_sk" =>
-          Some(dim("call_center"))
+          Some(dim("call_center").toDouble)
         case "ship_mode_sk" =>
-          Some(dim("ship_mode"))
+          Some(dim("ship_mode").toDouble)
         case "web_site_sk" =>
-          Some(dim("web_site"))
+          Some(dim("web_site").toDouble)
         case "web_page_sk" =>
-          Some(dim("web_page"))
+          Some(dim("web_page").toDouble)
         case "catalog_page_sk" =>
-          Some(dim("catalog_page"))
+          Some(dim("catalog_page").toDouble)
         case "hdemo_sk" | "bill_hdemo_sk" | "ship_hdemo_sk" | "refunded_hdemo_sk" |
             "returning_hdemo_sk" =>
           Some(7200)

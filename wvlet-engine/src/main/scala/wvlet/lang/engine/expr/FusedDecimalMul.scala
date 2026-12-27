@@ -33,11 +33,11 @@ import scala.util.control.NonFatal
 case class FusedDecimalMul(x: VExpr, inner: Arith, innerLeft: Boolean, ptype: PType) extends VExpr:
   override def children: Seq[VExpr] = Seq(x, inner)
 
-  def sig: String =
+  def display: String =
     if innerLeft then
-      s"(${inner.sig}*${x.sig})"
+      s"(${inner.display}*${x.display})"
     else
-      s"(${x.sig}*${inner.sig})"
+      s"(${x.display}*${inner.display})"
 
   // The id of the product it replaces
   def id: ExprId =

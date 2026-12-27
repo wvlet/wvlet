@@ -1,0 +1,30 @@
+model cdp_identity_partition = {
+  from cdp_identity_person_spread
+  | agg _.count as value
+  | select 'persons' as metric, value
+  concat {
+    from cdp_identity_person_spread
+    | where n > 1
+    | agg _.count as value
+    | select 'split_persons' as metric, value
+  }
+  concat {
+    from cdp_identity_component_spread
+    | agg _.count as value
+    | select 'components' as metric, value
+  }
+  concat {
+    from cdp_identity_component_spread
+    | where n > 1
+    | agg _.count as value
+    | select 'merging_components' as metric, value
+  }
+  concat {
+    from cdp_identity_cells as c
+    | join cdp_identity_person_spread as p on c.person_id = p.person_id
+    | join cdp_identity_component_spread as k on c.component_id = k.component_id
+    | where p.n = 1 and k.n = 1
+    | agg _.count as value
+    | select 'exact_persons' as metric, value
+  }
+}

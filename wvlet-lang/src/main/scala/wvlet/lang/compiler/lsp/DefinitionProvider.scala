@@ -96,13 +96,13 @@ object DefinitionProvider:
     *   A compiler used for the best-effort full typing pass that resolves symbols
     */
   def definition(content: String, offset: Int, compiler: Compiler): Option[DefinitionResult] =
-    val unit = CompilationUnit.fromWvletString(content)
+    val unit = CompilationUnit.ofEditor(content)
     try
-      // Collect top-level model/type definitions of the current document with a parse-only pass
-      // (resilient to parse errors)
+      // Collect top-level model/type definitions of the current document with a parse-only pass,
+      // which skips statements with a syntax error
       val localDefinitions =
         try
-          unit.unresolvedPlan = ParserPhase.parseOnly(unit)
+          unit.unresolvedPlan = ParserPhase.parseIntact(unit).plan
           collectDefinitions(unit.unresolvedPlan, unit)
         catch
           case _: Throwable =>
@@ -204,12 +204,12 @@ object DefinitionProvider:
           else if u.unresolvedPlan.nonEmpty then
             u.unresolvedPlan
           else
-            u.unresolvedPlan = ParserPhase.parseOnly(u, isContextUnit = false)
+            u.unresolvedPlan = ParserPhase.parseIntact(u).plan
             u.unresolvedPlan
         collectDefinitions(plan, u)
       catch
         case _: Throwable =>
-          // A workspace file that fails to parse contributes no definitions
+          // Also a file that can't be read
           Nil
     }
 

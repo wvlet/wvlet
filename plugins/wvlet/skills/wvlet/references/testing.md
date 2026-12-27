@@ -46,7 +46,7 @@ test _.json should contain """{"id":2,"name":"bob"}"""
 
 ## Tips
 
-- Use inline tables (`val t(a, b) = [[...]]`) so a test does not depend on a database.
+- Use inline tables (`val t(a, b) = [[...]]`) so a test does not depend on a database. Give columns types when they matter (`val t(a: long, d: date) = ...`): values are converted, and one that can't be is a compile error.
 - Several `test` lines can follow one query; another query after them starts a new result.
 - A test inside a `debug { ... }` block checks that block's result, and a failure fails the run.
 - `_.output` compares the full box-drawn table; prefer `_.rows` or `_.json`, which do not

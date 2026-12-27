@@ -20,14 +20,20 @@ import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.plan.*
 import wvlet.uni.log.LogSupport
+import wvlet.uni.test.result.ResultCompare
+import wvlet.uni.test.result.ResultCompareConfig
 
 import java.math.BigDecimal as JBigDecimal
 import java.math.BigInteger
 import java.sql.Connection
 import java.sql.DriverManager
 
-/** One query compared between DuckDB and the engine */
-case class ConformanceResult(name: String, matched: Boolean, message: String)
+/**
+  * One query compared between DuckDB and the engine. A query DuckDB rejects is `skipped` and not
+  * `matched`: only a run over a whole spec folder, whose queries DuckDB may not support, accepts it
+  */
+case class ConformanceResult(name: String, matched: Boolean, message: String):
+  def skipped: Boolean = message.startsWith("skipped")
 
 /**
   * Runs the queries of .wv files on both DuckDB (via generated SQL) and the engine, and compares
@@ -81,8 +87,15 @@ class EngineConformance(
       q: Relation,
       target: WvletEngine = engine,
       ordered: Boolean = false
-  )(using Context): Unit =
-    val r = compare(name, q, target, ordered)
+  )(using Context): Unit = check(compare(name, q, target, ordered), name)
+
+  /** Fail unless the SQL query returns the same rows on the engine as on DuckDB */
+  def assertSqlMatches(sql: String, ordered: Boolean = false): Unit = check(
+    compareSql(sql, ordered),
+    sql
+  )
+
+  private def check(r: ConformanceResult, name: String): Unit =
     debug(r.message)
     if !r.matched || r.message.startsWith("skipped") then
       throw AssertionError(s"${r.message}\n${name}")
@@ -155,9 +168,25 @@ class EngineConformance(
     * [[compare]] does. A query that does not compile is reported as unmatched, with a message
     * starting with "compile error"
     */
-  def compareQuery(query: String, ordered: Boolean = false): ConformanceResult =
-    val unit = CompilationUnit.fromWvletString(query)
-    val r    = queryCompiler.compileSingleUnit(unit)
+  def compareQuery(query: String, ordered: Boolean = false): ConformanceResult = compareUnit(
+    query,
+    CompilationUnit.fromWvletString(query),
+    ordered
+  )
+
+  /** Compile one SQL query and compare its rows on the engine with DuckDB's, as [[compareQuery]] */
+  def compareSql(sql: String, ordered: Boolean = false): ConformanceResult = compareUnit(
+    sql,
+    CompilationUnit.fromSqlString(sql),
+    ordered
+  )
+
+  private def compareUnit(
+      query: String,
+      unit: CompilationUnit,
+      ordered: Boolean
+  ): ConformanceResult =
+    val r = queryCompiler.compileSingleUnit(unit)
     if r.hasFailures then
       ConformanceResult(
         query,
@@ -172,12 +201,28 @@ class EngineConformance(
         case Some(rel) =>
           compare(query, GenSQL.expand(rel, summon[Context]), ordered = ordered)
 
+  /** The rows of a single-query Wvlet source on this conformance's engine */
+  def engineRows(query: String): Seq[IndexedSeq[Any]] = rowsOf(
+    CompilationUnit.fromWvletString(query)
+  )
+
+  /** The rows of a single SQL query on this conformance's engine */
+  def engineSqlRows(sql: String): Seq[IndexedSeq[Any]] = rowsOf(CompilationUnit.fromSqlString(sql))
+
+  private def rowsOf(unit: CompilationUnit): Seq[IndexedSeq[Any]] =
+    val r = queryCompiler.compileSingleUnit(unit)
+    if r.hasFailures then
+      throw IllegalArgumentException(r.failureReport.map(_._2).mkString)
+    given Context = r.context
+    val rel       = EngineTPCHBench.queryOf(unit).get
+    engine.execute(GenSQL.expand(rel, summon[Context])).rows.map(_.toIndexedSeq).toSeq
+
   /**
     * Compare one query's rows on `target` (this conformance's engine by default) with DuckDB's, as
     * multisets, or in order with `ordered` (for queries whose ORDER BY keys are a total order). A
-    * query DuckDB rejects is reported as matched, with a message starting with "skipped". With
-    * `WVLET_ENGINE_VERIFY=all`, the query must also return the same rows in every
-    * [[VerificationMode]]
+    * query DuckDB rejects is reported as unmatched, with a message starting with "skipped": a case
+    * that expects DuckDB to fail checks that message. With `WVLET_ENGINE_VERIFY=all`, the query
+    * must also return the same rows in every [[VerificationMode]]
     */
   def compare(name: String, q: Relation, target: WvletEngine = engine, ordered: Boolean = false)(
       using ctx: Context
@@ -205,10 +250,10 @@ class EngineConformance(
     val expected = reference.rows
     expected match
       case Left(e) =>
-        // Queries DuckDB itself rejects are not conformance targets
+        // Nothing was compared: a passing test must not rest on it
         ConformanceResult(
           name,
-          matched = true,
+          matched = false,
           s"skipped (DuckDB error: ${e.getMessage.take(120)})"
         )
       case Right(expectedResult) =>
@@ -245,34 +290,29 @@ class EngineConformance(
                 true,
                 s"${actualRows.size} rows (nondeterministic: schema only)"
               )
-            else if actualRows.size != expectedRows.size then
-              ConformanceResult(
-                name,
-                false,
-                s"row count: expected ${expectedRows.size} but got ${actualRows
-                    .size}\nexpected: ${expectedRows.take(3)}\nactual:   ${actualRows.take(3)}"
-              )
             else if mode == Determinism.RowCountOnly then
-              ConformanceResult(
-                name,
-                true,
-                s"${actualRows.size} rows (nondeterministic: row count only)"
-              )
+              if actualRows.size == expectedRows.size then
+                ConformanceResult(
+                  name,
+                  true,
+                  s"${actualRows.size} rows (nondeterministic: row count only)"
+                )
+              else
+                ConformanceResult(
+                  name,
+                  false,
+                  s"row count: expected ${expectedRows.size} but got ${actualRows.size}"
+                )
             else
-              val e =
+              val config =
                 if ordered then
-                  expectedRows
+                  ResultCompareConfig().withOrdered
                 else
-                  expectedResult.sorted
-              val a =
-                if ordered then
-                  actualRows
-                else
-                  sortByKey(actualRows)
-              val diff = e.zip(a).find((x, y) => !rowEquals(x, y))
-              diff match
-                case Some((x, y)) =>
-                  ConformanceResult(name, false, s"row mismatch:\nexpected: ${x}\nactual:   ${y}")
+                  ResultCompareConfig()
+              val act = actualRows.map(classed(_, expectedResult.hugeint))
+              ResultCompare.diff(act, expectedResult.classedRows, config) match
+                case Some(d) =>
+                  ConformanceResult(name, false, s"row mismatch:\n${d}")
                 case None =>
                   val nameNote =
                     if actualCols.map(_.toLowerCase) != cols.map(_.toLowerCase) then
@@ -281,7 +321,7 @@ class EngineConformance(
                         )})"
                     else
                       ""
-                  ConformanceResult(name, true, s"${a.size} rows${nameNote}")
+                  ConformanceResult(name, true, s"${actualRows.size} rows${nameNote}")
         end match
     end match
 
@@ -307,15 +347,20 @@ class EngineConformance(
     */
   private val duckdbResults = scala.collection.mutable.Map.empty[String, ExpectedRows]
 
-  /** DuckDB's columns and rows of a query. Several engines' rows are compared with `sorted` */
-  private[engine] case class ExpectedRows(columns: Seq[String], rows: Seq[Seq[Any]]):
-    lazy val sorted: Seq[Seq[Any]] = sortByKey(rows)
+  /**
+    * DuckDB's columns and rows of a query. `hugeint` marks the HUGEINT, UHUGEINT, and UBIGINT
+    * columns, whose values the engine, which has no integer type past BIGINT, may return as
+    * decimals
+    */
+  private[engine] case class ExpectedRows(
+      columns: Seq[String],
+      rows: Seq[Seq[Any]],
+      hugeint: IndexedSeq[Boolean]
+  ):
+    /** The rows as [[classed]] makes them, once for every engine compared with them */
+    lazy val classedRows: Seq[IndexedSeq[Any]] = rows.map(classed(_, hugeint))
 
-  /** Rows in the order of [[rowKey]], formatted once per row: `sortBy` would per comparison */
-  private def sortByKey(rows: Seq[Seq[Any]]): Seq[Seq[Any]] = rows
-    .map(r => rowKey(r) -> r)
-    .sortBy(_._1)
-    .map(_._2)
+  private val wideIntegers = Set("HUGEINT", "UHUGEINT", "UBIGINT")
 
   private def runDuckDB(sql: String): ExpectedRows =
     debug(s"DuckDB SQL:\n${sql}")
@@ -325,55 +370,13 @@ class EngineConformance(
       val md   = rs.getMetaData
       val n    = md.getColumnCount
       val cols = (1 to n).map(md.getColumnLabel)
+      val huge = (1 to n).map(i => wideIntegers(md.getColumnTypeName(i)))
       val rows = Seq.newBuilder[Seq[Any]]
       while rs.next() do
         rows += (1 to n).map(i => readJdbc(rs, i))
-      ExpectedRows(cols, rows.result())
+      ExpectedRows(cols, rows.result(), huge)
     finally
       st.close()
-
-  private def numeric(v: Any): Option[Double] =
-    v match
-      case l: Long =>
-        Some(l.toDouble)
-      case d: Double =>
-        Some(d)
-      case b: JBigDecimal =>
-        Some(b.doubleValue())
-      case b: BigInteger =>
-        Some(b.doubleValue())
-      case _ =>
-        None
-
-  private def rowKey(r: Seq[Any]): String = r
-    .map { v =>
-      numeric(v) match
-        case Some(d) =>
-          f"${d}%.6e"
-        case None =>
-          String.valueOf(v)
-    }
-    .mkString("\u0001")
-
-  private def valueEquals(x: Any, y: Any): Boolean =
-    (x, y) match
-      case (null, null) =>
-        true
-      case (null, _) | (_, null) =>
-        false
-      case _ if !sameClass(x, y) =>
-        false
-      case _ =>
-        (numeric(x), numeric(y)) match
-          case (Some(a), Some(b)) =>
-            a == b ||
-            (a.isNaN && b.isNaN) || math.abs(a - b) <= 1e-9 * math.max(math.abs(a), math.abs(b)) ||
-            math.abs(a - b) < 1e-12
-          case _ =>
-            x.toString == y.toString
-
-  private def rowEquals(x: Seq[Any], y: Seq[Any]): Boolean =
-    x.size == y.size && x.zip(y).forall(valueEquals)
 
 end EngineConformance
 
@@ -386,181 +389,50 @@ object EngineConformance:
       case e: Exception =>
         s"error: ${e.getMessage}"
 
-  /** One JDBC value, normalized to compare with [[normalizeEngine]]'s */
-  private[engine] def readJdbc(rs: java.sql.ResultSet, i: Int): Any =
-    // java.sql.Timestamp renders in the JVM's zone, which shifts wall-clock times inside
-    // its DST gaps: read plain timestamps as LocalDateTime
-    if rs.getMetaData.getColumnType(i) == java.sql.Types.TIMESTAMP then
-      normalizeJdbc(rs.getObject(i, classOf[java.time.LocalDateTime]))
-    else
-      normalizeJdbc(rs.getObject(i))
+  export ResultValues.{readJdbc, normalizeEngine, Tagged}
 
-  private def normalizeJdbc(v: Any): Any =
-    v match
-      case null =>
-        null
-      case i: java.lang.Integer =>
-        i.longValue()
-      case s: java.lang.Short =>
-        s.longValue()
-      case b: java.lang.Byte =>
-        b.longValue()
-      case l: java.lang.Long =>
-        l.longValue()
-      case b: BigInteger =>
-        b
-      case f: java.lang.Float =>
-        f.doubleValue()
-      case d: java.lang.Double =>
-        d.doubleValue()
-      case b: JBigDecimal =>
-        b
-      case d: java.sql.Date =>
-        Tagged("date", d.toString)
-      case d: java.time.LocalDate =>
-        Tagged("date", d.toString)
-      case t: java.sql.Timestamp =>
-        Tagged("timestamp", t.toString.stripSuffix(".0"))
-      case t: java.time.LocalDateTime =>
-        Tagged(
-          "timestamp",
-          ValueOps.formatTimestamp(
-            Math.addExact(
-              Math.multiplyExact(t.toEpochSecond(java.time.ZoneOffset.UTC), 1000000L),
-              t.getNano / 1000L
-            )
-          )
-        )
-      case t: java.time.OffsetDateTime =>
-        // JDBC shows TIMESTAMPTZ in the JVM's zone: render the instant in UTC, as the engine does
-        val i = t.toInstant
-        Tagged(
-          "timestamptz",
-          ValueOps.formatTimestampTz(
-            Math.addExact(Math.multiplyExact(i.getEpochSecond, 1000000L), i.getNano / 1000L)
-          )
-        )
-      case b: java.lang.Boolean =>
-        b.booleanValue()
-      case s: String =>
-        s
-      case _: java.sql.Array | _: org.duckdb.DuckDBStruct | _: java.util.Map[?, ?] =>
-        Tagged("nested", nested(v))
-      case other =>
-        Tagged(other.getClass.getSimpleName, other.toString)
+  /** A floating-point value: equal to another within a tolerance, never to an exact number */
+  private[engine] case class Floating(value: Double)
 
-  /** A value compared by its class and text. Prints the text, which sorts rows */
-  private[engine] case class Tagged(cls: String, text: String):
-    override def toString: String = text
+  /** A decimal value: equal to another of the same value at any scale, never to an integer */
+  private[engine] case class Decimal(value: JBigDecimal)
 
   /**
-    * True if normalized values are of one class. Integers of any width are (both sides are Long, or
-    * DuckDB's hugeint), and the engine, which has no hugeint, may return one as a decimal
+    * A normalized row in the form [[wvlet.uni.test.result.ResultCompare]] compares: integers of any
+    * width (both sides are Long, or DuckDB's hugeint) and decimals compare exactly, and a value
+    * equals only one of its own class. In a column of DuckDB's integers past BIGINT (`hugeint`),
+    * the engine's decimals are integers
     */
-  private def sameClass(x: Any, y: Any): Boolean =
-    def cls(v: Any): String =
-      v match
-        case _: Long | _: BigInteger =>
-          "integer"
-        case Tagged(c, _) =>
-          c
-        case other =>
-          other.getClass.getName
-    (x, y) match
-      case (_: BigInteger, _: JBigDecimal) | (_: JBigDecimal, _: BigInteger) =>
-        true
-      case _ =>
-        cls(x) == cls(y)
-
-  /**
-    * A canonical text of a list, map, or struct (a map of field names, as the engine keeps it) of
-    * DuckDB or the engine, with the class of each element: equal texts mean equal classes, also in
-    * the width of integers
-    */
-  private def nested(v: Any): String =
-    import scala.jdk.CollectionConverters.*
-    def entries(kvs: Iterable[(Any, Any)]): String = kvs
-      .toSeq
-      .map((k, x) => (nested(k), nested(x)))
-      .sorted
-      .map((k, x) => s"${k}=${x}")
-      .mkString("{", ", ", "}")
-    v match
-      case null =>
-        "NULL"
-      case a: java.sql.Array =>
-        nested(a.getArray.asInstanceOf[Array[AnyRef]].toSeq)
-      case s: org.duckdb.DuckDBStruct =>
-        entries(s.getMap.asScala)
-      case m: java.util.Map[?, ?] =>
-        entries(m.asScala)
-      case s: Seq[?] =>
-        s.map(nested).mkString("[", ", ", "]")
-      case m: scala.collection.Map[?, ?] =>
-        entries(m)
-      case i: (Int | Short | Byte) =>
-        i.toString
-      case l: Long =>
-        s"${l}L"
-      case d: Double =>
-        s"${ValueOps.formatDouble(d)}:double"
-      case f: Float =>
-        s"${ValueOps.formatDouble(f.toDouble)}:double"
-      case b: JBigDecimal =>
-        s"${b.stripTrailingZeros().toPlainString}:decimal"
-      case b: BigInteger =>
-        s"${b}:hugeint"
-      case b: Boolean =>
-        b.toString
-      case s: String =>
-        s"'${s.replace("'", "''")}'"
-      case other =>
-        s"${normalizeJdbc(other)}:${other.getClass.getSimpleName}"
-    end match
-
-  end nested
-
-  private[engine] def normalizeEngine(v: Any, t: PType): Any =
-    if v == null then
-      null
-    else
-      t match
-        case PType.Int32 =>
-          v.asInstanceOf[Int].toLong
-        case PType.Date =>
-          Tagged("date", ValueOps.formatDate(v.asInstanceOf[Int]))
-        case PType.Timestamp =>
-          Tagged("timestamp", ValueOps.formatTimestamp(v.asInstanceOf[Long]))
-        case PType.TimestampTz =>
-          Tagged("timestamptz", ValueOps.formatTimestampTz(v.asInstanceOf[Long]))
-        case PType.AnyT =>
-          v match
-            // Dynamically typed values (e.g., unnested list elements)
-            case i: Int =>
-              i.toLong
-            case l: Long =>
-              l
-            case d: Double =>
-              d
-            case b: JBigDecimal =>
-              b
-            case b: Boolean =>
-              b
-            case s: String =>
-              s
-            case _: Seq[?] | _: scala.collection.Map[?, ?] =>
-              Tagged("nested", nested(v))
-            case other =>
-              Tagged(other.getClass.getSimpleName, other.toString)
-        case _ =>
+  private[engine] def classed(row: Seq[Any], hugeint: IndexedSeq[Boolean]): IndexedSeq[Any] = row
+    .indices
+    .map { i =>
+      row(i) match
+        case null =>
+          null
+        case v @ (_: Long | _: BigInteger | _: Boolean | _: String | _: Tagged) =>
           v
+        case d: Double =>
+          Floating(d)
+        case b: JBigDecimal if i < hugeint.size && hugeint(i) =>
+          b
+        case b: JBigDecimal =>
+          Decimal(b)
+        case other =>
+          Tagged(other.getClass.getName, other.toString)
+    }
 
   /**
     * A conformance over the TPC-H sample tables (spec/tpch/data), on DuckDB and the engine. With
     * `declaredKeys`, the engine's tables declare TPC-H's primary keys
-    * ([[wvlet.lang.engine.catalog.BenchmarkKeys]])
+    * ([[wvlet.lang.engine.catalog.BenchmarkKeys]]). The engine reads the tables of `enginePaths`
+    * from their paths there, copies of the sample tables
     */
-  def tpch(optimizer: plan.OptimizerOptions, declaredKeys: Boolean = false): EngineConformance =
+  def tpch(
+      optimizer: plan.OptimizerOptions,
+      declaredKeys: Boolean = false,
+      accelerator: Option[runtime.PlanAccelerator] = None,
+      enginePaths: Map[String, String] = Map.empty
+  ): EngineConformance =
     val tables = EngineTPCHBench.tables
     EngineConformance(
       "spec/tpch",
@@ -570,14 +442,40 @@ object EngineConformance:
           e.catalog
             .registerParquet(
               t,
-              s"spec/tpch/data/${t}.parquet",
+              enginePaths.getOrElse(t, s"spec/tpch/data/${t}.parquet"),
               if declaredKeys then
                 wvlet.lang.engine.catalog.BenchmarkKeys.tpch(t)
               else
                 Nil
             )
         ),
-      optimizer
+      optimizer,
+      accelerator
+    )
+
+  /**
+    * A conformance over the TPC-DS tables of [[EngineTPCDSTest.scaleFactor]] that DuckDB's tpcds
+    * extension generates, for the queries in `specPath`
+    */
+  def tpcds(
+      specPath: String,
+      accelerator: Option[runtime.PlanAccelerator] = None
+  ): EngineConformance =
+    val (dataDir, tables) = EngineTPCDSTest.prepareData(EngineTPCDSTest.scaleFactor)
+    EngineConformance(
+      specPath,
+      tables.map(t => s"create view ${t} as select * from '${dataDir}/${t}.parquet'"),
+      engine =>
+        tables.foreach(t =>
+          engine
+            .catalog
+            .registerParquet(
+              t,
+              s"${dataDir}/${t}.parquet",
+              wvlet.lang.engine.catalog.BenchmarkKeys.tpcds(t)
+            )
+        ),
+      accelerator = accelerator
     )
 
 end EngineConformance

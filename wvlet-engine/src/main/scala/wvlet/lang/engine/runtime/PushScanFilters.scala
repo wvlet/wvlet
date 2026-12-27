@@ -37,7 +37,9 @@ object PushScanFilters extends Pass:
 
   private def attach(p: RuntimePlan, ctx: OptimizerContext): RuntimePlan =
     p match
-      case f @ Filter(s @ Scan(source, columns, _, filter), cond, _) if source.supportsFilter =>
+      case f @ Filter(s @ Scan(source, columns, _, filter), cond, _)
+          if source.supportsFilter ||
+            (source.takesKeyRanges && ctx.options.isEnabled(Optimization.KeyRangeScans)) =>
         val pos = columns.map(_.id.value).zipWithIndex.toMap
         val f2  = ScanFilters.toParquet(
           cond.expr,

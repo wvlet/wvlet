@@ -16,6 +16,8 @@ package wvlet.lang.runner
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.QueryPlacement
+import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
@@ -39,6 +41,8 @@ import scala.util.control.NonFatal
   *   page results wider than the terminal with `pager` instead of cutting them
   * @param pager
   *   shows a text with a pager; returns false when no pager could be launched
+  * @param readsBuiltModels
+  *   read the tables of models that `wvlet build` persisted instead of running their queries
   */
 class PlanScriptRunner(
     workEnv: WorkEnv,
@@ -46,7 +50,8 @@ class PlanScriptRunner(
     interactive: Boolean,
     resultLimit: Int = 40,
     maxColWidth: Int = 150,
-    pager: String => Boolean = _ => false
+    pager: String => Boolean = _ => false,
+    readsBuiltModels: Boolean = false
 ) extends ScriptRunner
     with LogSupport:
 
@@ -70,7 +75,7 @@ class PlanScriptRunner(
     workEnv,
     rowLimit = resultLimit,
     initialEngineSessions = engineSession.map(engine -> _).toMap
-  )
+  ).setGroupPreview(true).setReadsBuiltModels(readsBuiltModels)
 
   private val compiler =
     val c = Compiler(
@@ -80,10 +85,11 @@ class PlanScriptRunner(
         catalog = engine.catalog,
         schema = engine.schema,
         dbType = engine.dbType
-      )
+      ).withTypeRemoteFiles(true).withSchemaFiles(profile.schemaFiles)
     )
     engineSession.foreach { session =>
       c.setDefaultCatalog(session.catalog)
+      session.registerHostedCatalogs(c)
       c.setDefaultSchema(engine.schema.getOrElse(PlanScriptRunner.engineSchema))
     }
     c
@@ -106,11 +112,16 @@ class PlanScriptRunner(
     executor.close()
     connectorProvider.close()
 
-  override def runStatement(request: QueryRequest)(using
+  override def runStatement(request: QueryRequest, placement: Option[QueryPlacement])(using
       queryProgressMonitor: QueryProgressMonitor
   ): QueryResult =
     precompile
-    val newUnit = CompilationUnit.fromWvletString(request.query)
+    val newUnit =
+      try
+        QueryLanguage.unitOf(request.query, QueryLanguage.ofRequest(request.language))
+      catch
+        case NonFatal(e) =>
+          return ErrorResult(e)
     try
       queryProgressMonitor.startCompile(newUnit)
       val compileResult = compiler.compileSingleUnit(contextUnit = newUnit)
@@ -123,6 +134,7 @@ class PlanScriptRunner(
           .getContextOf(newUnit)
           .withDebugRun(request.isDebugRun)
           .withQueryProgressMonitor(queryProgressMonitor)
+          .withRequiredPlacement(placement)
         executor
           // A request-level maxRows overrides the interactive row limit
           .setRowLimit(request.maxRows.getOrElse(resultRowLimit))
@@ -135,6 +147,15 @@ class PlanScriptRunner(
     end try
 
   end runStatement
+
+  override def runStatementInto(
+      request: QueryRequest,
+      sink: ResultSink,
+      placement: Option[QueryPlacement]
+  )(using queryProgressMonitor: QueryProgressMonitor): QueryResult =
+    executor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Consumed(sink))
+    try runStatement(request, placement)
+    finally executor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Display)
 
   override def displayOutput(
       query: String,

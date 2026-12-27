@@ -106,4 +106,5 @@
 ↙ UnionAll -> [c_last_name:string, c_first_name:string, sales:decimal(38,2)]
 ↓ Project(#0, #1, #2) -> [c_last_name:string, c_first_name:string, sales:decimal(38,2)]
 ↓ Project(#0, #1, #2) -> [c_last_name:string, c_first_name:string, sales:decimal(38,2)]
+↓ TopRows(#0, #1, #2, limit=100) -> [c_last_name:string, c_first_name:string, sales:decimal(38,2)]
 ↓ Sort[parallelism=N](#0, #1, #2, limit=100) -> [c_last_name:string, c_first_name:string, sales:decimal(38,2)]

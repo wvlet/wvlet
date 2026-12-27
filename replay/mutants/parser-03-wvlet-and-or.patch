@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/WvletParser.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/WvletParser.scala
+@@ -3902,7 +3902,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
+       t.token match
+         case WvletToken.AND =>
+           consume(WvletToken.AND)
+-          expr = And(expr, notExpression(), spanFrom(t))
++          expr = And(expr, booleanExpression(), spanFrom(t))
+         case _ =>
+           continue = false
+     expr

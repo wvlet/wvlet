@@ -74,11 +74,15 @@ class MarkdownScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerCon
     current.offset == 0 || current.isAfterLineEnd
 
   /**
-    * Scan newline and detect blank lines (consecutive newlines)
+    * Scan a line end (LF, CR, or CR LF, all given as "\n") and detect blank lines (consecutive
+    * newlines)
     */
   private def scanNewline(): Unit =
-    putChar(ch)
+    val isCR = ch == '\r'
+    putChar('\n')
     nextChar()
+    if isCR && ch == '\n' then
+      nextChar()
     current.token = NEWLINE
     current.str = flushTokenString()
 

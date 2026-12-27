@@ -39,7 +39,7 @@ class ShareSubplansTest extends UniTest:
     val cond = BExpr(
       Compare(CmpOp.Gt, ColRef(c.id.value, c.ptype, c.name), Const(bound, PType.Int64))
     )
-    val filter = RuntimePlan.Filter(scan, cond, Map(cond.expr.sig -> 1))
+    val filter = RuntimePlan.Filter(scan, cond, Map(cond.expr.id -> 1))
     val out    = Column(ColumnId(base + 3), "b", PType.Int64)
     RuntimePlan.Project(filter, IndexedSeq(BExpr.ref(cols(1))), IndexedSeq(out))
 

@@ -114,4 +114,17 @@ object BuiltinFunctions:
     else
       None
 
+  /** The type of the column that a table function returns */
+  def rowTypeOf(name: String, args: List[FunctionArg]): Option[DataType] =
+    name.toLowerCase match
+      case "range" | "generate_series" =>
+        args.headOption.map(_.value.dataType) match
+          case Some(IntType | LongType) =>
+            Some(LongType)
+          case _ =>
+            // Timestamps, or an argument whose type is not known
+            None
+      case _ =>
+        returnTypeOf(name, args)
+
 end BuiltinFunctions

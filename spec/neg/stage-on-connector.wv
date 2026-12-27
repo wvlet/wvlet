@@ -1,0 +1,5 @@
+-- error: SYNTAX_ERROR Use `stage counted in <connector>`
+-- Stages pick their connector with `in`, like pinned models and raw SQL
+flow StageOnFlow = {
+  stage counted on duckdb = from [[1], [2]] as t(id) | select count(*) as n
+}

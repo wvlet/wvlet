@@ -1,0 +1,6 @@
+-- Components to a fixpoint, driven by CdpOracle: every node starts labeled by itself; each round
+-- (id_labels_step) gives a node the smallest label among itself and its neighbors, until no label
+-- changes. Wvlet has no recursive query, so the loop runs outside the language
+from id_nodes
+select distinct node, node as label
+save to id_labels

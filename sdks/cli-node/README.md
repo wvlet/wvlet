@@ -1,6 +1,6 @@
 # @wvlet/cli
 
-The wvlet command-line tool for Node.js. Compile `.wv` flow-style queries to SQL and run them on DuckDB, Trino, or a wvlet server, without a JVM.
+The wvlet command-line tool for Node.js. Compile `.wv` flow-style queries to SQL and run them on the built-in wvlet engine, DuckDB, Trino, or a wvlet server, without a JVM.
 
 ## Install
 
@@ -8,7 +8,7 @@ The wvlet command-line tool for Node.js. Compile `.wv` flow-style queries to SQL
 npm install -g @wvlet/cli
 ```
 
-Requires Node.js 22+. DuckDB is included: the matching `@duckdb/node-bindings-<os>-<arch>` package (macOS, Linux glibc/musl, Windows; x64 and arm64) is installed as an optional dependency, so do not install with `--omit=optional`. To use another libduckdb, set `WVLET_LIBDUCKDB` to its absolute path.
+Requires Node.js 22+. Queries run on the built-in wvlet engine by default. DuckDB is not bundled: for `-t duckdb`, install DuckDB's shared library (`brew install duckdb`, or `libduckdb` from a DuckDB release) or set `WVLET_LIBDUCKDB` to its absolute path.
 
 ## Usage
 
@@ -21,7 +21,7 @@ wvlet run "from 'data.parquet' limit 10"
 wvlet run -f query.wv --format csv
 ```
 
-Run `wvlet` on a terminal (or `wvlet repl`) to open the interactive shell. `wvlet build` builds materialized models one model at a time (see [Model Pipelines](https://wvlet.org/docs/syntax/model-pipelines)). The JVM-only commands (`wvlet flow`, `catalog`, `server`), parallel builds with run records, and JDBC connectors such as Snowflake are not in this package; install the JVM CLI for them (see [Installation](https://wvlet.org/docs/usage/install)).
+Run `wvlet` on a terminal (or `wvlet repl`) to open the interactive shell. `wvlet build` builds materialized models one model at a time (see [Model Pipelines](https://wvlet.org/docs/syntax/model-pipelines)). `wvlet flow run` runs [flows](https://wvlet.org/docs/syntax/flow) one stage at a time. `wvlet server`, the flow scheduler, parallel stages and builds, and JDBC connectors such as Snowflake are not in this package; install the JVM CLI for them (see [Installation](https://wvlet.org/docs/usage/install)).
 
 ## Updating
 

@@ -5,7 +5,7 @@ sidebar_position: 8
 
 # VS Code Extension
 
-The Wvlet extension provides syntax highlighting, language support, and query execution for `.wv` files in Visual Studio Code.
+The Wvlet extension for Visual Studio Code highlights, checks, and runs `.wv` files.
 
 ## Installation
 
@@ -18,7 +18,7 @@ Install from the [VS Code Marketplace](https://marketplace.visualstudio.com/item
 - **Comment Support**: Single-line (`--`) and multi-line (`---`) comments
 - **String Interpolation**: Highlighting for `${...}` expressions
 - **Auto-closing**: Brackets and quotes automatically close when typed
-- **Diagnostics**: Compilation errors are reported inline as you edit
+- **Diagnostics**: Compilation errors are reported inline as you edit. A file with several syntax errors shows all of them, and the outline, completion, and hover keep working on the statements without one
 - **Document Outline**: Models, types, vals, and flows appear in the outline view
 - **Code Completion**: Context-aware suggestions as you type
 - **Hover Information**: Type and schema details when you hover over models and columns

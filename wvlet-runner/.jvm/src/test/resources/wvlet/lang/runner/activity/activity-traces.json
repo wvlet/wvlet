@@ -1208,6 +1208,22 @@
     {"init": "uncertain", "canResume": true, "retryUncertain": true, "retryFailed": true, "rerunCancelled": false, "state": "queued", "newAttempt": true, "resumed": false},
     {"init": "uncertain", "canResume": true, "retryUncertain": true, "retryFailed": true, "rerunCancelled": true, "state": "queued", "newAttempt": true, "resumed": false}
   ],
+  "batchInterrupt": [
+    {"init": "queued", "detaches": false, "state": "cancelled"},
+    {"init": "queued", "detaches": true, "state": "queued"},
+    {"init": "running", "detaches": false, "state": "cancelling"},
+    {"init": "running", "detaches": true, "state": "running"},
+    {"init": "succeeded", "detaches": false, "state": "succeeded"},
+    {"init": "succeeded", "detaches": true, "state": "succeeded"},
+    {"init": "failed", "detaches": false, "state": "failed"},
+    {"init": "failed", "detaches": true, "state": "failed"},
+    {"init": "cancelled", "detaches": false, "state": "cancelled"},
+    {"init": "cancelled", "detaches": true, "state": "cancelled"},
+    {"init": "cancelling", "detaches": false, "state": "cancelling"},
+    {"init": "cancelling", "detaches": true, "state": "cancelling"},
+    {"init": "uncertain", "detaches": false, "state": "uncertain"},
+    {"init": "uncertain", "detaches": true, "state": "uncertain"}
+  ],
   "queueRestart": [
     {"init": "queued", "hasWorker": false, "leaseExpired": false, "state": "queued"},
     {"init": "queued", "hasWorker": false, "leaseExpired": true, "state": "queued"},

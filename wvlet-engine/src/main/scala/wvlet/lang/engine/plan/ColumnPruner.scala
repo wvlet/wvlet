@@ -52,7 +52,7 @@ object ColumnPruner:
       if !pruneColumns && !scanFilters then
         op
       else
-        prune(op, all)._1
+        CompiledLayer.remapping(prune(op, all)._1)
     catch
       // An expression this pass can't rewrite (VExprs.remap): run the plan unpruned
       case e: IllegalStateException =>
@@ -71,6 +71,10 @@ object ColumnPruner:
   private def sorted(cols: mutable.BitSet): Array[Int] = cols.toArray.sorted
 
   private def prune(op: Operator, needed: Array[Int])(using mode: Mode): (Operator, Array[Int]) =
+    val (pruned, kept) = pruneOp(op, needed)
+    (pruned.replacing(op), kept)
+
+  private def pruneOp(op: Operator, needed: Array[Int])(using mode: Mode): (Operator, Array[Int]) =
     val required =
       if mode.pruneColumns then
         needed
@@ -133,7 +137,7 @@ object ColumnPruner:
         keep.foreach(i => VExprs.collectRefs(p.exprs(i), need))
         val (child, kept) = prune(p.child, sorted(need))
         val m             = mapping(kept, p.child.schema.size)
-        val exprs         = keep.map(i => VExprs.remap(p.exprs(i), m)).toIndexedSeq
+        val exprs         = CompiledLayer.remap(keep.map(p.exprs(_)).toIndexedSeq, m)
         (ProjectOp(child, exprs, Schema(keep.map(p.schema(_)).toIndexedSeq)), keep)
 
       case l: LimitOp =>
@@ -177,6 +181,97 @@ object ColumnPruner:
       case d: DistinctOp =>
         val (child, _) = prune(d.child, all(d.child))
         identity(DistinctOp(child))
+
+      case s: SearchScoreOp =>
+        // The last column of the child is the hits, and that of the output the scores
+        val last          = s.schema.size - 1
+        val (child, kept) = prune(s.child, (required :+ last).distinct)
+        (
+          SearchScoreOp(
+            child,
+            s.spec,
+            s.statistics,
+            Schema(kept.toIndexedSeq.map(s.schema(_))),
+            s.top
+          ),
+          kept
+        )
+
+      case s: SearchIndexOp =>
+        val last     = s.schema.size - 1
+        val keep     = required.filter(_ < last)
+        val children = s.children.map(c => prune(c, keep :+ last)._1)
+        (s.withColumns(keep, children), keep :+ last)
+
+      case s: SearchMatchOp =>
+        val last = s.schema.size - 1
+        val keep = required.filter(_ < last)
+        val need = mutable.BitSet(keep.map(s.keep(_))*)
+        s.texts.foreach(VExprs.collectRefs(_, need))
+        val (child, kept) = prune(s.child, sorted(need))
+        val m             = mapping(kept, s.child.schema.size)
+        (
+          SearchMatchOp(
+            child,
+            s.spec,
+            s.texts.map(VExprs.remap(_, m)),
+            s.statistics,
+            keep.map(i => m(s.keep(i))),
+            s.parallel
+          ),
+          keep :+ last
+        )
+
+      case n: NearestIndexOp =>
+        val last     = n.schema.size - 1
+        val keep     = required.filter(_ < last)
+        val children = n.children.map(c => prune(c, keep :+ last)._1)
+        (n.withColumns(keep, children), keep :+ last)
+
+      case n: NearestOp =>
+        // The last column is the distance, which the child doesn't have
+        val last = n.schema.size - 1
+        val keep = required.filter(_ < last)
+        val need = mutable.BitSet(keep.map(n.keep(_))*)
+        VExprs.collectRefs(n.vector, need)
+        val (child, kept) = prune(n.child, sorted(need))
+        val m             = mapping(kept, n.child.schema.size)
+        (n.withColumns(child, VExprs.remap(n.vector, m), keep.map(i => m(n.keep(i)))), keep :+ last)
+
+      case r: ReachableOp =>
+        val need = mutable.BitSet()
+        VExprs.collectRefs(r.src, need)
+        VExprs.collectRefs(r.dst, need)
+        val (child, kept) = prune(r.child, sorted(need))
+        val m             = mapping(kept, r.child.schema.size)
+        identity(
+          ReachableOp(
+            child,
+            VExprs.remap(r.src, m),
+            VExprs.remap(r.dst, m),
+            r.seed,
+            r.maxDepth,
+            r.schema,
+            r.parallel
+          )
+        )
+
+      case c: ConnectedComponentsOp =>
+        val need = mutable.BitSet()
+        VExprs.collectRefs(c.src, need)
+        VExprs.collectRefs(c.dst, need)
+        val (child, kept) = prune(c.child, sorted(need))
+        val m             = mapping(kept, c.child.schema.size)
+        identity(
+          ConnectedComponentsOp(
+            child,
+            VExprs.remap(c.src, m),
+            VExprs.remap(c.dst, m),
+            c.unionFind,
+            c.schema,
+            c.parallel
+          )
+        )
 
       case u: UnionAllOp =>
         // Output position i is position i of every input: each input outputs exactly `required`
@@ -250,11 +345,14 @@ object ColumnPruner:
       case j: NestedLoopJoinOp =>
         pruneNestedLoopJoin(j, required)
 
+      case j: MergeJoinOp =>
+        pruneMergeJoin(j, required)
+
       case other =>
         identity(other)
     end match
 
-  end prune
+  end pruneOp
 
   private def leftOnly(kind: JoinKind): Boolean = kind.outputsProbeOnly
 
@@ -356,9 +454,54 @@ object ColumnPruner:
       else
         lKept ++ rKept.map(_ + lw)
     val schema = Schema(kept.map(j.schema(_)).toIndexedSeq)
-    (NestedLoopJoinOp(left, right, j.cond.map(VExprs.remap(_, joined)), j.kind, schema), kept)
+    (
+      NestedLoopJoinOp(left, right, j.cond.map(VExprs.remap(_, joined)), j.kind, schema)
+        .withFlagsOf(j),
+      kept
+    )
 
   end pruneNestedLoopJoin
+
+  private def pruneMergeJoin(j: MergeJoinOp, required: Array[Int])(using
+      Mode
+  ): (Operator, Array[Int]) =
+    if !outputWidthMatches(j, j.left, j.right, j.kind) then
+      return identity(j)
+    val lw        = j.left.schema.size
+    val leftNeed  = mutable.BitSet()
+    val rightNeed = mutable.BitSet()
+    splitRequired(required, lw, leftNeed, rightNeed)
+    j.leftKeys.foreach(VExprs.collectRefs(_, leftNeed))
+    j.rightKeys.foreach(VExprs.collectRefs(_, rightNeed))
+    j.residual
+      .foreach { c =>
+        val refs = mutable.BitSet()
+        VExprs.collectRefs(c, refs)
+        splitRequired(refs, lw, leftNeed, rightNeed)
+      }
+    val (left, lKept)  = prune(j.left, sorted(leftNeed))
+    val (right, rKept) = prune(j.right, sorted(rightNeed))
+    val lm             = mapping(lKept, lw)
+    val rm             = mapping(rKept, j.right.schema.size)
+    val joined         = combinedMapping(lm, rm, lKept.length)
+    val kept           =
+      if leftOnly(j.kind) then
+        lKept
+      else
+        lKept ++ rKept.map(_ + lw)
+    val schema = Schema(kept.map(j.schema(_)).toIndexedSeq)
+    val op     = MergeJoinOp(
+      left,
+      right,
+      j.leftKeys.map(VExprs.remap(_, lm)),
+      j.rightKeys.map(VExprs.remap(_, rm)),
+      j.kind,
+      j.residual.map(VExprs.remap(_, joined)),
+      schema
+    )
+    (op, kept)
+
+  end pruneMergeJoin
 
   private def combinedMapping(lm: Array[Int], rm: Array[Int], newLeftWidth: Int): Array[Int] =
     lm ++
@@ -411,12 +554,26 @@ object VExprs:
       case _ if e.children.isEmpty =>
         e
       case x: RowFn =>
-        x.copy(args = x.args.map(f))
+        x.withArgs(x.args.map(f))
       case x: CastExpr =>
         x.copy(child = f(x.child))
       case x: Arith =>
         x.copy(left = f(x.left), right = f(x.right))
       case x: FusedDecimalMul =>
+        x.mapChildren(f)
+      case x: FusedArith =>
+        x.copy(tree = f(x.tree))
+      case x: CompiledExpr =>
+        x.copy(tree = f(x.tree))
+      case x: TempColumn if x.layer == null =>
+        x.copy(tree = f(x.tree))
+      case x: CompiledOutput if !x.layer.anchored =>
+        // Its layer's program reads other columns too: compiled again on its own
+        CompiledExpr.rewrite(f(x.tree))
+      case x @ (_: TempColumn | _: CompiledOutput) =>
+        // An anchored layer's trees read placeholder columns: only CompiledLayer.remap moves it
+        throw IllegalStateException(s"Anchored compiled layer outside its projections: ${x}")
+      case x: BetweenExpr =>
         x.mapChildren(f)
       case x: Negate =>
         x.copy(child = f(x.child))
@@ -434,6 +591,8 @@ object VExprs:
         x.copy(child = f(x.child))
       case x: InList =>
         x.copy(child = f(x.child))
+      case x: wvlet.lang.engine.distributed.InKeyBloom =>
+        x.copy(child = f(x.child))
       case x: InExprs =>
         x.copy(child = f(x.child), list = x.list.map(f))
       case x: CaseWhen =>
@@ -442,6 +601,8 @@ object VExprs:
         x.copy(args = x.args.map(f))
       case x: LikeExpr =>
         x.copy(child = f(x.child))
+      case x: wvlet.lang.engine.udf.UserFunctionExpr =>
+        x.copy(args = x.args.map(f))
       case other =>
         throw IllegalStateException(s"Unsupported expression for column remapping: ${other}")
     end match

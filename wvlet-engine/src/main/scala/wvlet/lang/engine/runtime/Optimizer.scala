@@ -135,11 +135,13 @@ class Optimizer(
   /**
     * The passes run again over a shared CTE body once its readers' filters are pushed into it,
     * because their decisions read estimates the filters change: the build sides of its outer joins
-    * ([[outerBuilds]]), then its aggregations computed below joins ([[eagerAggregation]]). The root
-    * run already ran them over the body without the filters. A pass whose decision reads such
-    * estimates is added here
+    * ([[outerBuilds]]), then its aggregations computed below joins ([[eagerAggregation]]) and over
+    * counted join builds ([[CountJoinDuplicates]]). The root run already ran them over the body
+    * without the filters. A pass whose decision reads such estimates is added here
     */
-  def afterReaderFilters(p: RuntimePlan): RuntimePlan = eagerAggregation(outerBuilds(p))
+  def afterReaderFilters(p: RuntimePlan): RuntimePlan =
+    val eager = eagerAggregation(outerBuilds(p))
+    validated(eager, CountJoinDuplicates.run(eager, ctx))
 
   /** The plan pruned to the columns needed to output `needed` ([[PruneColumns.prune]]) */
   def pruneColumns(p: RuntimePlan, needed: Set[ColumnId]): RuntimePlan = validated(
@@ -190,7 +192,10 @@ class Optimizer(
       .getOrElse(a)
 
   /** The plan with the row-group filters of its scans recomputed ([[PushScanFilters]]) */
-  def pushScanFilters(p: RuntimePlan): RuntimePlan = validated(p, PushScanFilters.run(p, ctx))
+  def pushScanFilters(p: RuntimePlan): RuntimePlan = validated(
+    p,
+    PruneLogFiles.run(PushScanFilters.run(p, ctx), ctx)
+  )
 
   /**
     * The optimized plan with the conditions pushed into it, through its filters too
@@ -215,12 +220,15 @@ object Optimizer:
     GroupKeySemiJoins,
     AggregateWindows,
     EagerAggregation,
+    CountJoinDuplicates,
     DependentGroupKeys,
     DimensionGroupIds,
     ReduceWindowKeys,
     LateColumns,
     PruneColumns,
-    PushScanFilters
+    FooterMinMax,
+    PushScanFilters,
+    PruneLogFiles
   )
 
   /**

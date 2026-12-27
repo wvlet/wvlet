@@ -22,6 +22,14 @@ class WvletMainTest extends UniTest:
     capture(WvletMain.main(Array.empty[String])) shouldContain "wvlet "
   }
 
+  test("name the closest command, also of the JVM CLI's own ones, for an unknown command") {
+    def error(args: String*): String =
+      intercept[WvletLangException](WvletMain.main(args.toArray)).getMessage
+    error("biuld") shouldContain "Did you mean `wvlet build`?"
+    error("servre") shouldContain "Did you mean `wvlet server`?"
+    error("flow", "lst") shouldContain "Unknown command: wvlet flow lst."
+  }
+
   test("exit successfully with --version") {
     capture(WvletMain.main("--version")) shouldContain "wvlet version:"
   }
@@ -61,6 +69,25 @@ class WvletMainTest extends UniTest:
       WvletMain.main(Array("run", "from [[1]] as t(x) test _.size should be 2"))
     }
     e.statusCode shouldBe StatusCode.TEST_FAILED
+  }
+
+  // Each query runs for minutes without a timeout
+  Seq(
+    "wvlet" -> (
+      "from tpch.sf1.lineitem as a join tpch.sf1.lineitem as b on a.l_orderkey < b.l_partkey " +
+        "and a.l_comment < b.l_comment agg _.count as c"
+    ),
+    "duckdb" ->
+      "from sql\"select count(*) as c from range(10000000) a, range(1000000) b where hash(a.range + b.range) = 1\""
+  ).foreach { (engine, query) =>
+    test(s"stop a run on ${engine} at its --timeout") {
+      val start = System.nanoTime()
+      val e     = intercept[WvletLangException] {
+        WvletMain.main(Array("run", "-t", engine, "--timeout", "1s", query))
+      }
+      e.statusCode shouldBe StatusCode.OPERATION_TIMED_OUT
+      ((System.nanoTime() - start) / 1000000000L < 30) shouldBe true
+    }
   }
 
   test("start server test") {

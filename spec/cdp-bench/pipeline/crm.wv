@@ -1,0 +1,8 @@
+-- The CRM records no erasure removed
+model cdp_crm = {
+  from cdp.main.customers as c
+  | left join cdp.main.erasures as x on c.customer_id = x.customer_id
+  | where x.customer_id is null
+  | select c.customer_id, c.email, c.phone, c.country, c.time_zone, c.signup_channel,
+      c.lifecycle_stage, c.email_opt_in, c.push_opt_in, c.created_at
+}

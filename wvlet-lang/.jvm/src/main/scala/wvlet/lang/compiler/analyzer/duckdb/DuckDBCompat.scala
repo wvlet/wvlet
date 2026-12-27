@@ -4,6 +4,7 @@ import wvlet.uni.control.Control.withResource
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.connector.JdbcDriver
+import wvlet.lang.compiler.remote.DuckDBFileAccess
 import wvlet.lang.compiler.connector.QueryResult
 import wvlet.lang.compiler.connector.QueryResultRow
 import wvlet.lang.model.DataType
@@ -69,6 +70,7 @@ trait DuckDBCompat:
     */
   def execute(sql: String): QueryResult = withConnection { conn =>
     withResource(conn.createStatement()) { stmt =>
+      DuckDBFileAccess.lock(s => stmt.execute(s))
       executeStatement(stmt, sql)
     }
   }
@@ -126,6 +128,14 @@ trait DuckDBCompat:
     */
   def newSession(path: Option[String] = None): DuckDBSession =
     val conn = openConnection(path)
+    try
+      withResource(conn.createStatement()) { stmt =>
+        DuckDBFileAccess.lock(s => stmt.execute(s))
+      }
+    catch
+      case e: Throwable =>
+        conn.close()
+        throw e
     new DuckDBSession:
       private var closed = false
 

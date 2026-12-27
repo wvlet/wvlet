@@ -22,6 +22,8 @@ import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import scala.io.Source
 import scala.util.Using
 
@@ -162,6 +164,61 @@ class ActivityModelConformanceTest extends UniTest:
           (clue, stored.state) shouldBe (clue, c.str("state"))
           (clue, stored.attemptId != "a0") shouldBe (clue, c.bool("newAttempt"))
           (clue, resumed.contains(itemId)) shouldBe (clue, c.bool("resumed"))
+        }
+    }
+  }
+
+  test("the interruption of a batch follows the model") {
+    val all = cases("batchInterrupt")
+    all.size shouldBe 14
+    withStores { (storeName, store) =>
+      all
+        .zipWithIndex
+        .foreach { (c, idx) =>
+          val runId           = s"interrupt-${idx}"
+          def id(key: String) = ItemRecord.itemId(runId, "stage", key)
+          val init            = c.str("init")
+          val detaches        = c.bool("detaches")
+          val started         = CountDownLatch(1)
+          val executor        =
+            new ActivityExecutor:
+              override def name: String = "test"
+              override def execute(
+                  request: ActivityRequest,
+                  heartbeat: () => Unit
+              ): ActivityResult =
+                started.countDown()
+                Thread.sleep(60000)
+                ActivityResult.Completed()
+              override def cancel(attemptId: String): CancelAck = CancelAck.Unknown
+              // Only the attempts of the item that holds the slot, and of one in flight
+              override def canResume(attemptId: String): Boolean =
+                attemptId != "a0" || init != ItemState.Queued.stateName
+              override def outlivesBatch: Boolean = detaches
+          store.saveItem(
+            item(id("first"), "running").copy(runId = runId, itemKey = "first", attemptId = "f0")
+          )
+          store.saveItem(item(id("k"), init).copy(runId = runId, itemKey = "k"))
+          val batch = Thread(() =>
+            try
+              BatchExecutor(executor, store, BatchConfig(concurrency = 1)).execute(
+                runId,
+                "stage",
+                "test",
+                List("k", "first")
+              )
+              ()
+            catch
+              case _: InterruptedException =>
+                ()
+          )
+          batch.start()
+          started.await(10, TimeUnit.SECONDS) shouldBe true
+          batch.interrupt()
+          batch.join(10000)
+          val clue   = s"${storeName} case ${c}"
+          val stored = store.getItem(id("k")).get
+          (clue, stored.state, stored.attemptId) shouldBe (clue, c.str("state"), "a0")
         }
     }
   }

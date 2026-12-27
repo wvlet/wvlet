@@ -147,7 +147,12 @@ object StdLibCategories:
     "to_base62",
     "from_base62",
     "to_uuid",
-    "ulid_string"
+    "ulid_string",
+    "to_utf8",
+    "to_utf8_string",
+    "to_base64url",
+    "from_big_endian_64",
+    "to_big_endian_64"
   )
 
   private val dateTimeNames = Set(
@@ -158,7 +163,8 @@ object StdLibCategories:
     "td_interval",
     "to_unixtime",
     "to_time_zone",
-    "from_time_zone"
+    "from_time_zone",
+    "now"
   )
 
   // Conversions are `to_<type>` casts; these `to_` names do more than cast
@@ -227,7 +233,7 @@ object StdLibCategories:
       Units
     else if jsonNames(n) then
       Json
-    else if encodingNames(n) then
+    else if encodingNames(n) || f.ownerType == "binary" then
       Encoding
     else if patternNames(n) then
       PatternMatching
@@ -243,6 +249,8 @@ object StdLibCategories:
           Window
         case "" if n == "range" =>
           Array
+        case "" if n == "bitwise_xor" =>
+          Numeric
         case "" if encodingNames(n) =>
           Encoding
         case "" =>

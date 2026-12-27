@@ -29,7 +29,9 @@ import wvlet.lang.engine.vector.Vec
 object BuildExclusions:
 
   /** The explain text of an exclusion */
-  def tag(exclude: Option[VExpr]): String = exclude.map(e => s", exclude=${e.sig}").getOrElse("")
+  def tag(exclude: Option[VExpr]): String = exclude
+    .map(e => s", exclude=${e.display}")
+    .getOrElse("")
 
   /**
     * The exclusion marks a join reads: the build's shared ones, or its own for a copy that tracks

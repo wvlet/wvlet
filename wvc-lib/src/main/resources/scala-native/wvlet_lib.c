@@ -24,9 +24,28 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#define WVLET_API WVLET_EXPORT
+#include "wvlet.h"
+
 extern int wvlet_internal_compile_main(const char *json);
 extern char *wvlet_internal_compile_query(const char *json);
 extern char *wvlet_internal_compile_query_json(const char *json);
+extern int64_t wvlet_internal_engine_open(const char *config_json);
+extern char *wvlet_internal_engine_query_json(int64_t engine,
+                                              const char *query);
+extern char *wvlet_internal_engine_query_arrow(int64_t engine, const char *query,
+                                               void *callback, void *user_data);
+extern int wvlet_internal_engine_close(int64_t engine);
+extern char *wvlet_internal_engine_create_function(int64_t engine,
+                                                   const char *spec_json,
+                                                   void *callback,
+                                                   void *user_data);
+extern char *wvlet_internal_engine_create_arrow_function(int64_t engine,
+                                                         const char *spec_json,
+                                                         void *callback,
+                                                         void *user_data);
+extern int wvlet_internal_engine_drop_function(int64_t engine,
+                                               const char *name);
 
 // The inverse of dylib_init.c's guard: a dynamic library without the constructor
 #if defined SCALANATIVE_DYLIB && defined SCALANATIVE_NO_DYLIB_CTOR
@@ -82,3 +101,54 @@ WVLET_EXPORT char *wvlet_compile_query_json(const char *json) {
     wvlet_ensure_init();
     return wvlet_internal_compile_query_json(json);
 }
+
+WVLET_EXPORT int64_t wvlet_engine_open(const char *config_json) {
+    wvlet_ensure_init();
+    return wvlet_internal_engine_open(config_json);
+}
+
+WVLET_EXPORT char *wvlet_engine_query_json(int64_t engine, const char *query) {
+    wvlet_ensure_init();
+    return wvlet_internal_engine_query_json(engine, query);
+}
+
+WVLET_EXPORT char *wvlet_engine_query_arrow(int64_t engine, const char *query,
+                                            wvlet_arrow_batch_callback callback,
+                                            void *user_data) {
+    wvlet_ensure_init();
+    return wvlet_internal_engine_query_arrow(engine, query, (void *)callback, user_data);
+}
+
+WVLET_EXPORT char *wvlet_engine_create_function(int64_t engine,
+                                                const char *spec_json,
+                                                wvlet_function_callback callback,
+                                                void *user_data) {
+    wvlet_ensure_init();
+    return wvlet_internal_engine_create_function(engine, spec_json,
+                                                 (void *)callback, user_data);
+}
+
+WVLET_EXPORT char *wvlet_engine_create_arrow_function(int64_t engine,
+                                                      const char *spec_json,
+                                                      wvlet_arrow_function_callback callback,
+                                                      void *user_data) {
+    wvlet_ensure_init();
+    return wvlet_internal_engine_create_arrow_function(engine, spec_json,
+                                                       (void *)callback, user_data);
+}
+
+WVLET_EXPORT int wvlet_engine_drop_function(int64_t engine, const char *name) {
+    wvlet_ensure_init();
+    return wvlet_internal_engine_drop_function(engine, name);
+}
+
+// wvlet_function_set_result and wvlet_function_set_error are defined in wvc's
+// scala-native/wvlet_udf.c, next to the callback trampoline
+
+WVLET_EXPORT int wvlet_engine_close(int64_t engine) {
+    wvlet_ensure_init();
+    return wvlet_internal_engine_close(engine);
+}
+
+// Strings are allocated with malloc in WvcLib.toCString
+WVLET_EXPORT void wvlet_free_string(char *str) { free(str); }

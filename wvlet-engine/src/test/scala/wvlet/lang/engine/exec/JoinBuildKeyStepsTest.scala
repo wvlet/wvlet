@@ -134,4 +134,19 @@ class JoinBuildKeyStepsTest extends UniTest:
     p shouldBe firstRows(parallelSteps = false)
   }
 
+  test("should combine the strings of batches held as bytes, some of them not ASCII") {
+    def strings(values: String*): StrVec =
+      val bytes   = values.map(v => Option(v).getOrElse("").getBytes("UTF-8"))
+      val offsets = bytes.scanLeft(0)(_ + _.length).toArray
+      val nulls   = values.map(_ == null).toArray
+      StrVec.ofBytes(bytes.flatten.toArray, offsets, nulls, values.size)
+    val schema  = Schema(IndexedSeq(Field("s", PType.Str), Field("x", PType.Int64)))
+    val columns = Seq(Seq("JAPAN", null), Seq("C\u00d4TE D'IVOIRE"), Seq("PERU", "", "FIJI"))
+    val batches =
+      columns.map(c => Batch(Array[Vec](strings(c*), longs(c.size)(_.toLong)), c.size)).toIndexedSeq
+    val out = JoinBuildSteps.concat(schema, batches, ChunkingRunner)
+    (0 until out.size).map(out.columns(0).get) shouldBe columns.flatten
+    (0 until out.size).map(out.columns(1).get) shouldBe Seq(0L, 1L, 0L, 0L, 1L, 2L)
+  }
+
 end JoinBuildKeyStepsTest

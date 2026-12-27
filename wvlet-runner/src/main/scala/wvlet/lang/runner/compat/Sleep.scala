@@ -18,4 +18,4 @@ package wvlet.lang.runner.compat
   * JVM and Native use `Thread.sleep`; Node.js has no thread sleep, so its impl blocks on
   * `Atomics.wait` (the same primitive uni's Node sync HTTP channel relies on).
   */
-private[runner] object Sleep extends SleepCompatImpl
+private[lang] object Sleep extends SleepCompatImpl

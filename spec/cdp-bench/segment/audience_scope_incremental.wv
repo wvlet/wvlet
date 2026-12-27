@@ -1,0 +1,94 @@
+-- L1 scope: the profiles whose membership may have changed. A profile is affected when the epoch
+-- accepted an event or an attribute update of one of its keys, identity moved one of its keys,
+-- merged it away, or rebuilt its component after an erasure, its computed attributes were
+-- recomputed (attribute_scope), one of its orders had a line or status update sealed in the epoch,
+-- a product of one of its profile events or order lines had a catalog row sealed in the epoch, the
+-- campaign of one of its profile events had a metadata row sealed in the epoch (all through
+-- reference_changes), or one of its profile events crossed the edge of a rule window of any kind:
+-- entered it (event time in (prev_cutoff, cutoff]) or left it (in (prev_cutoff - w, cutoff - w]).
+-- The first epoch has no previous membership, so every profile is affected
+flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
+  stage event_nodes = from cdp.main.batch_accepted
+    | where customer_id is not null or anonymous_id is not null
+    | select if customer_id is null then 'd:' + anonymous_id else 'c:' + customer_id as node
+  stage attribute_nodes = from cdp.main.attribute_landing
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+    | select 'c:' + customer_id as node
+  stage changed_nodes = from cdp.main.identity_changes
+    | select node
+  stage touched = merge event_nodes, attribute_nodes, changed_nodes
+    | select distinct node
+  stage touched_profiles = from touched as t
+    | join cdp.main.identity_map as m on t.node = m.node
+    | select distinct m.component_id as profile_id
+  stage merged_away = from cdp.main.identity_changes
+    | select distinct old_component_id as profile_id
+  -- An order line's time is its purchase's event time, a profile event too
+  stage windows = from cdp.main.audience_rules
+    | where window_sec > 0
+    | select distinct window_sec
+  -- Window 0 is the cutoff itself: events whose time the epoch reached
+  stage edges = from windows
+    concat {
+      from windows
+      | agg _.count as n
+      | where n > 0
+      | select 0 as window_sec
+    }
+  stage crossed_edge = from cdp_profile_events as e
+    | cross join edges as w
+    | where e.event_sec > prev_cutoff - w.window_sec and e.event_sec <= cutoff - w.window_sec
+    | select distinct e.profile_id
+  stage first_epoch = from cdp.main.profiles
+    | where epoch = 1
+    | select profile_id
+  -- The profiles whose computed attributes were recomputed, for computed conditions
+  stage attribute_profiles = from cdp.main.attribute_scope
+    | select profile_id
+  stage rebuilt = from cdp.main.identity_rebuilt
+  -- The profiles of the orders with a line or status update sealed in the epoch, through the
+  -- order's purchase event: a return or a late line moves a member with no new event
+  stage changed_orders = from cdp.main.reference_changes as c
+    | where c.epoch = epoch and c.kind = 'order'
+    | select c.key
+  stage order_profiles = from changed_orders as c
+    | join cdp.main.behavior_orders as o on o.event_id = c.key
+    | select distinct o.profile_id
+  -- The products with a catalog row sealed in the epoch, whether or not it won: the profiles with a
+  -- profile event of one, at any time, and the profiles of orders with a line of one, which needn't
+  -- appear in any event of the profile
+  stage changed_products = from cdp.main.reference_changes as c
+    | where c.epoch = epoch and c.kind = 'product'
+    | select c.key as product_id
+  stage product_event_profiles = from cdp_profile_events as e
+    | join changed_products as p on e.product_id = p.product_id
+    | select distinct e.profile_id
+  stage product_line_profiles = from cdp.main.order_line_state as l
+    | join changed_products as p on l.product_id = p.product_id
+    | join cdp.main.behavior_orders as o on o.event_id = l.order_id
+    | select distinct o.profile_id
+  -- The profiles with a message event, at any time, of a campaign with a metadata row sealed in the
+  -- epoch: a campaign whose metadata arrives after its sends moves their recipients
+  stage changed_campaigns = from cdp.main.reference_changes as c
+    | where c.epoch = epoch and c.kind = 'campaign'
+    | select c.key as campaign_id
+  stage campaign_profiles = from cdp_profile_events as e
+    | join changed_campaigns as c on e.campaign_id = c.campaign_id
+    | select distinct e.profile_id
+  stage base_scope = merge touched_profiles, merged_away, crossed_edge, first_epoch,
+      attribute_profiles, rebuilt
+    | select distinct profile_id
+  stage reference_profiles = merge order_profiles, product_event_profiles, product_line_profiles,
+      campaign_profiles
+    | select distinct profile_id
+  -- added: in scope only through a reference change, reported in state.tsv
+  stage reference_scope = from reference_profiles as r
+    | left join base_scope as b on r.profile_id = b.profile_id
+    | select r.profile_id, b.profile_id is null as added
+  stage reference_added = from reference_scope
+    | where added
+    | select profile_id
+  stage scope = merge base_scope, reference_added
+  stage publish_scope = from scope save to cdp.main.audience_scope
+  stage publish_reference_scope = from reference_scope save to cdp.main.reference_scope
+}

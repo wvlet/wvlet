@@ -115,6 +115,9 @@ object JDBCCodec extends LogSupport:
         JDBCDecimalCodec
       case "BIT" =>
         JDBCBooleanCodec
+      case x if x.startsWith("MAP(") && !x.endsWith("]") =>
+        // DuckDB's MAP(K, V), whose JDBC type is OTHER
+        JDBCMapCodec
       case _ =>
         sqlType match
           case Types.BIT | Types.BOOLEAN =>
@@ -312,6 +315,13 @@ object JDBCCodec extends LogSupport:
 
     end packJavaSqlArray
 
+    private[codec] def packMap(p: Packer, m: java.util.Map[?, ?]): Unit =
+      p.packMapHeader(m.size)
+      m.forEach { (k, v) =>
+        packAnyRef(p, k)
+        packAnyRef(p, v)
+      }
+
     private def packAnyRef(p: Packer, v: Any): Unit =
       v match
         case null =>
@@ -336,6 +346,10 @@ object JDBCCodec extends LogSupport:
           p.packDouble(n)
         case n: java.lang.Number =>
           p.packString(n.toString)
+        case m: java.util.Map[?, ?] =>
+          packMap(p, m)
+        case a: java.sql.Array =>
+          packJavaSqlArray(p, a)
         case bs: Array[Byte] =>
           p.packBinaryHeader(bs.length)
           p.writePayload(bs)
@@ -344,6 +358,17 @@ object JDBCCodec extends LogSupport:
           p.packString(other.toString)
 
   end JDBCArrayCodec
+
+  /** A map with its keys and values, so that it reaches a result as a map rather than text */
+  object JDBCMapCodec extends JDBCColumnCodec:
+    def pack(p: Packer, rs: ResultSet, colIndex: Int): Unit =
+      rs.getObject(colIndex) match
+        case null =>
+          p.packNil
+        case m: java.util.Map[?, ?] =>
+          JDBCArrayCodec.packMap(p, m)
+        case other =>
+          p.packString(other.toString)
 
   object JDBCJavaObjectCodec extends JDBCColumnCodec:
     def pack(p: Packer, rs: ResultSet, colIndex: Int): Unit =

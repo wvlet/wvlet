@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# Runs tests of the working tree on another machine. See design/testing.md
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: scripts/remote-test '<sbt command>'...   run sbt commands, e.g. 'langJVM/testOnly *DataTypeParserTest'
+       scripts/remote-test --full [--force]     format, JVM compile, and CI's three "Scala 3" jobs
+
+Tests the working tree as it is, with uncommitted and untracked files that git doesn't ignore.
+--force reruns --full on sources that already passed.
+
+WVLET_TEST_HOST  the ssh host to use (required): Linux with Docker, git, and Python 3
+WVLET_TEST_DIR   its folder for the runs, relative to the home folder (default: wvlet-test)
+
+To send the run through the job queue of a wvlet server (`wvlet job`), also set:
+WVLET_TEST_QUEUE     the server's URL. WVLET_SERVER_TOKEN or `wvlet login` signs in
+WVLET_TEST_MACHINES  the machines that may run it and their ssh hosts, such as 'm1=host1 m2=host2'.
+                     The run takes the first one with room. The default for WVLET_TEST_HOST is the
+                     first one's host
+WVLET_TEST_MACHINE   the one machine to use. Its host is in WVLET_TEST_MACHINES, or WVLET_TEST_HOST
+WVLET_CLI            the wvlet command (default: wvlet)
+~/.config/wvlet/remote-test.env is read first, if there is one (WVLET_TEST_SETTINGS names another).
+Without a server or a runner that answers, the run waits for the lock of WVLET_TEST_HOST instead.
+EOF
+  exit 2
+}
+
+[ $# -gt 0 ] || usage
+case "$1" in -h | --help) usage ;; esac
+settings="${WVLET_TEST_SETTINGS:-$HOME/.config/wvlet/remote-test.env}"
+# shellcheck disable=SC1090
+[ ! -f "$settings" ] || . "$settings"
+machines="${WVLET_TEST_MACHINES:-}"
+host="${WVLET_TEST_HOST:-$(set -- $machines; h="${1:-}"; echo "${h#*=}")}"
+[ -n "$host" ] || { echo "Set WVLET_TEST_HOST to the ssh host that runs the tests" >&2; exit 2; }
+dir="${WVLET_TEST_DIR:-wvlet-test}"
+cd "$(git rev-parse --show-toplevel)"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+# A commit of the working tree, made without touching the index or the branch
+cp "$(git rev-parse --git-path index)" "$tmp/index"
+GIT_INDEX_FILE="$tmp/index" git add -A
+tree=$(GIT_INDEX_FILE="$tmp/index" git write-tree)
+commit=$(git commit-tree "$tree" -p HEAD -m "remote-test")
+
+COPYFILE_DISABLE=1 tar --no-xattrs -cf "$tmp/remote.tar" -C scripts/remote Dockerfile host.py in-container.sh
+run="$(date +%s)-$$"
+bin="bin/$(cat scripts/remote/* | git hash-object --stdin | cut -c1-12)"
+
+# Sends the scripts and the sources to a host. A connection may time out now and then
+send() {
+  local try
+  for try in 1 2 3; do
+    if ssh -o ConnectTimeout=10 "$1" "mkdir -p '$dir/$bin.$run' && tar -xf - -C '$dir/$bin.$run' && { mv -T '$dir/$bin.$run' '$dir/$bin' 2>/dev/null || rm -rf '$dir/$bin.$run'; } && { [ -d '$dir/repo.git' ] || git init -q --bare '$dir/repo.git'; }" < "$tmp/remote.tar" &&
+      GIT_SSH_COMMAND="ssh -o ConnectTimeout=10" git push -q "$1:$dir/repo.git" "+$commit:refs/runs/$run"; then
+      return 0
+    fi
+    [ "$try" = 3 ] || sleep 3
+  done
+  echo "Can't send the sources to $1" >&2
+  return 1
+}
+
+args=""
+for a in "$@"; do args="$args $(printf '%q' "$a")"; done
+command="python3 '$dir/$bin/host.py' $commit refs/runs/$run$args"
+
+if [ -n "${WVLET_TEST_QUEUE:-}" ]; then
+  machine=""
+  cli=("${WVLET_CLI:-wvlet}" job)
+  server=(--server "$WVLET_TEST_QUEUE")
+  if [ -n "${WVLET_TEST_MACHINE:-}" ]; then
+    pinned="${WVLET_TEST_HOST:+$WVLET_TEST_MACHINE=$WVLET_TEST_HOST}"
+    for m in $machines; do [ "${m%%=*}" != "$WVLET_TEST_MACHINE" ] || pinned="$m"; done
+    [ -n "$pinned" ] || { echo "WVLET_TEST_MACHINES has no $WVLET_TEST_MACHINE" >&2; exit 2; }
+    machines="$pinned" host="${pinned#*=}"
+  fi
+  [ -n "$machines" ] || { echo "Set WVLET_TEST_MACHINES or WVLET_TEST_MACHINE" >&2; exit 2; }
+  "${cli[@]}" machines "${server[@]}" > "$tmp/machines" 2> "$tmp/error" || head -n 1 "$tmp/error" >&2
+  answers=""
+  for m in $machines; do
+    if awk -F '\t' -v m="${m%%=*}" '$1 == m && $2 == "connected" { n = 1 } END { exit !n }' "$tmp/machines"; then
+      answers=1
+      (send "${m#*=}" && echo "${m%%=*}" >> "$tmp/sent") &
+    fi
+  done
+  wait
+  if [ -n "$answers" ]; then
+    [ -s "$tmp/sent" ] || exit 1
+    # What a run uses, not the sum of its containers' limits: --full takes 3 to 5 CPUs on average and
+    # peaks at 17 to 21 GB. Three fit in 64 GB. The time limit is a little more than those of host.py
+    cpus=6 memory=16GB
+    [ "$1" != --full ] || memory=21GB
+    on=()
+    # Any machine may get a task that names none, so each one must have the sources
+    if [ -n "${WVLET_TEST_MACHINE:-}" ] ||
+      ! awk -F '\t' 'NR == FNR { sent[$1]; next } !($1 in sent) { exit 1 }' "$tmp/sent" "$tmp/machines"; then
+      # The one of them with the fewest tasks. Fields: name, runner, "2 tasks", "12 of 20 CPUs"
+      machine=$(awk -F '\t' -v cpus="$cpus" 'NR == FNR { sent[$1]; next }
+        $1 in sent && $2 == "connected" { split($3, tasks, " "); split($4, c, " ")
+          if (c[3] >= cpus && (best == "" || tasks[1] + 0 < low)) { best = $1; low = tasks[1] + 0 } }
+        END { print best }' "$tmp/sent" "$tmp/machines")
+      [ -n "$machine" ] || { echo "None of these machines has $cpus CPUs:" $(cat "$tmp/sent") >&2; exit 1; }
+      on=(-m "$machine")
+    fi
+    # For people who look at the queue. A CLI from before names and labels doesn't take them
+    names=()
+    submit() {
+      "${cli[@]}" submit "${server[@]}" ${on[@]+"${on[@]}"} "$@" --cpus "$cpus" --memory "$memory" --time-limit 45m -C '~' "$command" | cut -f1
+    }
+    if "${cli[@]}" submit --help 2>&1 | grep -e --label > /dev/null; then
+      if [ "$1" = --full ]; then
+        name="All tests"
+      else
+        name="Tests $(printf '%s\n' "$@" | sed -E 's#^[A-Za-z0-9]+/testOnly +##; s/[*]//g; s/ -- .*//' | paste -s -d ' ' -)"
+      fi
+      head=$(git rev-parse --short HEAD)
+      [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ] || head="$head-dirty"
+      branch=$(git symbolic-ref -q --short HEAD || true)
+      names=(--name "${name:0:100}" --label "commit=$head" ${branch:+--label "branch=${branch:0:200}"})
+      tests="$*"
+      names+=(--label "tests=${tests:0:200}")
+    fi
+    job="" follower=""
+    cancel() {
+      trap - INT TERM HUP
+      [ -z "$follower" ] || kill "$follower" 2>/dev/null || true
+      [ -z "$job" ] || "${cli[@]}" cancel "${server[@]}" "$job" >&2 || true
+      exit 130
+    }
+    trap cancel INT TERM HUP
+    if ! job=$(submit ${names[@]+"${names[@]}"} 2> "$tmp/error"); then
+      cat "$tmp/error" >&2
+      # The server took nothing. A branch may look like a secret, and that must not stop the tests
+      grep -q 'name or a label' "$tmp/error" || exit 1
+      echo "Submitting without a name and labels" >&2
+      : > "$tmp/error"
+      job=$(submit)
+    fi
+    cat "$tmp/error" >&2
+    [ -n "$job" ] || exit 1
+    echo "Job $job on ${machine:-any machine}" >&2
+    # A command in the background has no terminal as its input, so it can't tell
+    [ ! -t 1 ] || export CLICOLOR_FORCE=1
+    for _ in $(seq 60); do
+      status=0
+      # In the background, as a trap waits for a command in the foreground
+      "${cli[@]}" logs "${server[@]}" -f "$job" &
+      follower=$!
+      wait "$follower" || status=$?
+      [ "$status" -ne 0 ] || exit 0
+      case "$("${cli[@]}" show "${server[@]}" "$job" | awk '/^state/ { print toupper($2) }' || true)" in
+        FINISHED) exit 0 ;;
+        FAILED | CANCELED | LOST) exit "$status" ;;
+      esac
+      echo "Lost the server, but the job may still run. Following it again" >&2
+      sleep 10
+    done
+    echo "Gave up on the server. The job may still run: wvlet job show $job" >&2
+    exit 1
+  fi
+  echo "No runner answers through $WVLET_TEST_QUEUE. Using the lock of $host" >&2
+fi
+send "$host"
+ssh -n -o ServerAliveInterval=30 "$host" "$command"

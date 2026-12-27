@@ -1,0 +1,7 @@
+-- The unification job's output: every identifier with its type and canonical id
+model cdp_auto_id_lookup with {
+  materialized: 'incremental', schema: 'cdp.main', alias: 'id_lookup'
+} = {
+  from cdp_auto_identity_map
+  | select key_value as id, key_type as id_type, component_id as canonical_id
+}

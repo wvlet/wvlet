@@ -95,6 +95,8 @@ class SqlFoldConformanceTest extends UniTest:
     "agg",
     "sort",
     "sortUnsafe",
+    "sortExpr",
+    "sortExprUnsafe",
     "windowPartitioned",
     "window",
     "distinctWindowPartitioned",
@@ -150,7 +152,7 @@ class SqlFoldConformanceTest extends UniTest:
         else
           Nil
       ,
-      windowOrder = has("windowOrder"),
+      inputOrder = has("inputOrder"),
       offset =
         if has("offset") then
           Some(LongLiteral(1, "1", NoSpan))
@@ -172,30 +174,34 @@ class SqlFoldConformanceTest extends UniTest:
     */
   private def foldOp(kind: String, shape: Map[String, JSONValue]): FoldOp =
     val whereSafe = !bool(shape("where")) || bool(shape("whereSafe"))
+    // The model sets this flag at the sort key; the generator derives it at the projection or
+    // grouping below the sort key, from the columns computed there
+    val inputOrderSafe = !bool(shape("inputOrder")) || bool(shape("inputOrderSafe"))
     kind match
       case "filter" | "filterUnsafe" =>
         FoldOp.Filter
       case "having" =>
-        FoldOp.Having
+        FoldOp.Having(inputOrderSafe)
       case "project" =>
-        FoldOp.Project(whereSafe)
+        // The generator derives one flag from the WHERE conjuncts and the sort keys
+        FoldOp.Project(whereSafe && inputOrderSafe)
       case "distinct" =>
         FoldOp.Distinct(whereSafe)
       case "dedup" =>
         FoldOp.Dedup
       case "group" =>
-        FoldOp.Group
+        FoldOp.Group(inputOrderSafe)
       case "agg" =>
-        FoldOp.Agg
-      case "sort" =>
+        FoldOp.Agg(inputOrderSafe)
+      case "sort" | "sortExpr" =>
         FoldOp.Sort(true)
-      case "sortUnsafe" =>
+      case "sortUnsafe" | "sortExprUnsafe" =>
         FoldOp.Sort(false)
       case "windowPartitioned" =>
-        FoldOp.Window(whereSafe)
+        FoldOp.Window(whereSafe, inputOrderSafe)
       case "window" =>
         // An operator with no WHERE to cross is accepted whatever the flag says
-        FoldOp.Window(false)
+        FoldOp.Window(false, inputOrderSafe)
       case "distinctWindowPartitioned" =>
         FoldOp.DistinctWindow(whereSafe)
       case "distinctWindow" =>
@@ -214,7 +220,7 @@ class SqlFoldConformanceTest extends UniTest:
 
   test("accept exactly the operators the model accepts on every reachable block shape") {
     val decisions = cases("decisions")
-    decisions.size shouldBe 720
+    decisions.size shouldBe 744
     for
       c          <- decisions
       aggregated <- List(false, true)
@@ -247,16 +253,20 @@ class SqlFoldConformanceTest extends UniTest:
       case "dedup" =>
         "dedup"
       case "group" =>
-        "group by a"
+        "group by a, b + 1 as c"
       case "agg" if prev.contains("group") || prev.contains("having") =>
         // `group by a agg ...` aggregates per group as one node; a count counts the groups
         "count"
       case "agg" =>
-        "agg b.sum as s"
+        "agg a, b.sum as c"
       case "sort" =>
         "order by a"
       case "sortUnsafe" =>
         "order by c"
+      case "sortExpr" =>
+        "order by a + 0"
+      case "sortExprUnsafe" =>
+        "order by c + 0"
       case "windowPartitioned" =>
         "select a, sum(b) over (partition by a) as c"
       case "window" =>
@@ -276,18 +286,25 @@ class SqlFoldConformanceTest extends UniTest:
 
   /**
     * Pipelines that Wvlet can write one node per operator. Wvlet has no `offset`, a filter directly
-    * after a bare `group by` is always HAVING, and a projection directly after it is an aggregation
+    * after a bare `group by` is always HAVING, and a projection directly after it is an
+    * aggregation. A count over groups computes no `c`, so an unsafe sort key can't read it
     */
   private def expressible(ops: List[String]): Boolean =
-    !ops.contains("offset") &&
-      ops
-        .zip(ops.drop(1))
-        .forall { (a, b) =>
-          !(
-            a == "group" &&
-              Set("filter", "filterUnsafe", "project", "window", "windowPartitioned").contains(b)
-          )
-        }
+    val countsGroups = ops
+      .zip(ops.drop(1))
+      .indexWhere((a, b) => Set("group", "having").contains(a) && b == "agg")
+    !ops.contains("offset") && !(
+      countsGroups >= 0 &&
+        ops.drop(countsGroups).exists(Set("sortExprUnsafe", "sortWindowUnsafe").contains)
+    ) &&
+    ops
+      .zip(ops.drop(1))
+      .forall { (a, b) =>
+        !(
+          a == "group" &&
+            Set("filter", "filterUnsafe", "project", "window", "windowPartitioned").contains(b)
+        )
+      }
 
   private val selectKeyword = "(?i)\\bselect\\b".r
 
@@ -298,7 +315,7 @@ class SqlFoldConformanceTest extends UniTest:
 
   test("compile every pipeline into as many SELECT blocks as the model builds") {
     val pipelines = cases("pipelines")
-    pipelines.size shouldBe 5254
+    pipelines.size shouldBe 7278
     var replayed = 0
     for c <- pipelines do
       val ops = arr(c("ops")).map(str)
@@ -314,7 +331,7 @@ class SqlFoldConformanceTest extends UniTest:
         SqlParser(CompilationUnit.fromSqlString(sql)).parse()
         replayed += 1
     debug(s"Replayed ${replayed} pipelines")
-    (replayed > 900) shouldBe true
+    (replayed > 6000) shouldBe true
   }
 
 end SqlFoldConformanceTest

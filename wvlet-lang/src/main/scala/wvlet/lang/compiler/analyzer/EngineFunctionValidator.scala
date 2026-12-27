@@ -44,6 +44,26 @@ object EngineFunctionValidator extends Phase("engine-function-validator"):
       validate(unit.resolvedPlan)(using context)
     unit
 
+  /**
+    * Check a statement that was typed again as it runs. The calls that the compile-time check left
+    * for then must resolve now
+    */
+  def validateAtRun(statement: LogicalPlan)(using context: Context): Unit =
+    if context.dbType.checksFunctionNames then
+      validate(statement)
+
+  /** Whether `plan` reads a table that the catalog didn't have when it was typed */
+  def readsUnknownTable(plan: LogicalPlan): Boolean =
+    var found = false
+    plan.traverse {
+      // A reference to a definition of `with` has a type
+      case t: TableRef if t.pin.isEmpty && !t.relationType.isResolved =>
+        found = true
+      case m: ModelScan if !m.schema.isResolved =>
+        found = true
+    }
+    found
+
   private def validate(plan: LogicalPlan)(using context: Context): Unit =
     plan match
       case _: TypeDef | _: TopLevelFunctionDef =>
@@ -53,11 +73,22 @@ object EngineFunctionValidator extends Phase("engine-function-validator"):
         // child plans are walked here
         p.childExpressions
           .foreach { e =>
-            e.traverseExpressions { case f: FunctionApply =>
-              checkCall(f)
+            e.traverseExpressions {
+              case f: FunctionApply if !isLeftForRun(f, p) =>
+                checkCall(f)
             }
           }
         p.children.foreach(validate)
+
+  // A method of a column whose table is unknown: a statement before it may open its database, so
+  // the method is looked up when the statement runs
+  private def isLeftForRun(f: FunctionApply, plan: LogicalPlan): Boolean =
+    f.base match
+      case d: DotRef =>
+        !d.qualifier.dataType.isResolved && readsUnknownTable(plan) &&
+        stdlibMethods.contains(d.name.leafName.toLowerCase)
+      case _ =>
+        false
 
   private def checkCall(f: FunctionApply)(using context: Context): Unit =
     val names: List[String] =
@@ -107,6 +138,30 @@ object EngineFunctionValidator extends Phase("engine-function-validator"):
         // An ambiguous definition is reported by the inliner, not here
         true
 
+  // The lower-case names of the methods that the stdlib defines on some type
+  private lazy val stdlibMethods: Set[String] =
+    stdlibStatements
+      .collect { case t: TypeDef =>
+        t.elems
+          .collect { case fd: FunctionDef =>
+            fd.name.name.toLowerCase
+          }
+      }
+      .flatten
+      .toSet
+
+  // The statements of the hand-written stdlib sources
+  private lazy val stdlibStatements: List[LogicalPlan] = CompilationUnit
+    .stdLib
+    .filterNot(_.sourceFile.getContentAsString.contains(StaticCatalogExporter.generatedFileHeader))
+    .flatMap { unit =>
+      ParserPhase.parseOnly(unit) match
+        case p: PackageDef =>
+          p.statements
+        case _ =>
+          Nil
+    }
+
   /** The stdlib function that another engine's variant expands to the given name, if any */
   private[analyzer] def stdlibAlternative(name: String): Option[String] = stdlibAlternatives.get(
     name.toLowerCase
@@ -139,29 +194,18 @@ object EngineFunctionValidator extends Phase("engine-function-validator"):
               case _ =>
             end match
           case _ =>
-    CompilationUnit
-      .stdLib
-      .filterNot(
-        _.sourceFile.getContentAsString.contains(StaticCatalogExporter.generatedFileHeader)
-      )
-      .foreach { unit =>
-        ParserPhase.parseOnly(unit) match
-          case p: PackageDef =>
-            p.statements
-              .foreach {
-                case t: TypeDef =>
-                  t.elems
-                    .foreach {
-                      case fd: FunctionDef =>
-                        visit(Some(t.name.name), t.defContexts, fd)
-                      case _ =>
-                    }
-                case t: TopLevelFunctionDef =>
-                  visit(None, Nil, t.functionDef)
-                case _ =>
-              }
-          case _ =>
-      }
+    stdlibStatements.foreach {
+      case t: TypeDef =>
+        t.elems
+          .foreach {
+            case fd: FunctionDef =>
+              visit(Some(t.name.name), t.defContexts, fd)
+            case _ =>
+          }
+      case t: TopLevelFunctionDef =>
+        visit(None, Nil, t.functionDef)
+      case _ =>
+    }
     // When several stdlib functions expand to the same name, name the alphabetically first one so
     // that the message is stable
     m.result().groupBy(_._1).map((k, vs) => k -> vs.map(_._2).min)

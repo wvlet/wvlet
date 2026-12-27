@@ -65,7 +65,9 @@ class GeneratedQueryTest extends UniTest:
           else
             (QuickSeeds, QuickSharing, QuickCorrelated)
         (0 until base).map(_.toLong) ++ QueryGenerator.sharingSeeds(sharing) ++
-          QueryGenerator.correlatedSeeds(correlated) ++ QueryGenerator.aggregatedSeeds(correlated)
+          QueryGenerator.correlatedSeeds(correlated) ++
+          QueryGenerator.aggregatedSeeds(correlated) ++ QueryGenerator.nanSeeds(correlated) ++
+          QueryGenerator.volatileSeeds(correlated)
 
   private val damagedSeeds = seeds.filter(QueryGenerator.isBase)
 
@@ -160,15 +162,12 @@ class GeneratedQueryTest extends UniTest:
   }
 
   private def damagedOutcome(seed: Long, sql: String): DamagedOutcome =
-    if DamagedSql.hangs(sql) then
-      DamagedOutcome.KnownHang
-    else
-      try
-        runner.compareDamaged(sql)
-      catch
-        case e: IllegalStateException =>
-          // The thread may spin forever, so the other seeds can't run beside it
-          fail(s"seed ${seed}: ${e.getMessage}\n${sql}")
+    try
+      runner.compareDamaged(sql)
+    catch
+      case e: IllegalStateException =>
+        // The thread may spin forever, so the other seeds can't run beside it
+        fail(s"seed ${seed}: ${e.getMessage}\n${sql}")
 
   test("notice a parser that drops the words at the end") {
     // The undamaged text stands for what such a parser runs

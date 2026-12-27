@@ -20,4 +20,5 @@ Scan[orders](columns=o_orderkey,o_custkey,o_totalprice,o_orderdate join_filter=o
 ↓ Project(#0, #1, #2, #3, #4, #5) -> [o_orderkey:long, agg:sum(#10):decimal(38,2), c_name:string, c_custkey:long, o_orderdate:date, o_totalprice:decimal(15,2)]
 ↓ Project(#2, #3, #0, #4, #5, #1) -> [c_name:string, c_custkey:long, o_orderkey:long, o_orderdate:date, o_totalprice:decimal(15,2), agg:sum(#10):decimal(38,2)]
 ↓ Project(#0, #1, #2, #3, #4, #5) -> [c_name:string, c_custkey:long, o_orderkey:long, o_orderdate:date, o_totalprice:decimal(15,2), sum(l_quantity):decimal(38,2)]
+↓ TopRows(#4 desc, #3, limit=100) -> [c_name:string, c_custkey:long, o_orderkey:long, o_orderdate:date, o_totalprice:decimal(15,2), sum(l_quantity):decimal(38,2)]
 ↓ Sort[parallelism=N](#4 desc, #3, limit=100) -> [c_name:string, c_custkey:long, o_orderkey:long, o_orderdate:date, o_totalprice:decimal(15,2), sum(l_quantity):decimal(38,2)]

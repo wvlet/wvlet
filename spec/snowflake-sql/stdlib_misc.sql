@@ -7,6 +7,7 @@ select
   coalesce(id,0) as oe,
   coalesce(s,'-') as soe,
   nullif(id,1) as nif,
+  upper(nullif(s,'b')) as snif,
   coalesce(b,false) as bo,
   cast(b as bigint) as bi,
   cast(b as varchar) as bs

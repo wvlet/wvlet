@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/typer/TypeInference.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/typer/TypeInference.scala
+@@ -39,7 +39,7 @@ object TypeInference:
+   /**
+     * Numeric type promotion order (widest first)
+     */
+-  private val numericPromotionOrder: Seq[DataType] = Seq(DoubleType, FloatType, LongType, IntType)
++  private val numericPromotionOrder: Seq[DataType] = Seq(IntType, LongType, FloatType, DoubleType)
+ 
+   /**
+     * Find the common type among a list of types. Used for CASE/WHEN branches, UNION columns, etc.

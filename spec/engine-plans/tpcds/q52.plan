@@ -22,5 +22,6 @@
 ↙ HashJoin[Inner](#2 = #1) -> [d_year:long, i_brand_id:long, i_item_sk_rep:long, agg:sum(#43):decimal(38,2), i_brand:string, i_item_sk_rep:long]
 ↓ Project(#0, #4, #1, #3) -> [d_year:long, i_brand:string, i_brand_id:long, agg:sum(#43):decimal(38,2)]
 ↓ Project(#0, #2, #1, #3) -> [d_year:long, brand_id:long, brand:string, ext_price:decimal(38,2)]
+↓ TopRows(#0, #3 desc, #1, limit=100) -> [d_year:long, brand_id:long, brand:string, ext_price:decimal(38,2)]
 ↓ Morsel[parallelism=N] -> [d_year:long, brand_id:long, brand:string, ext_price:decimal(38,2)]
 ↓ Sort[parallelism=N](#0, #3 desc, #1, limit=100) -> [d_year:long, brand_id:long, brand:string, ext_price:decimal(38,2)]

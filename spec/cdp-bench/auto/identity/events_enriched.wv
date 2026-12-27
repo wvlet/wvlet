@@ -1,0 +1,11 @@
+-- Every accepted event with the canonical id of its customer id, else of its device id
+model cdp_auto_events_enriched with {
+  materialized: 'incremental', schema: 'cdp.main', alias: 'events_enriched'
+} = {
+  from cdp_auto_events as e
+  | left join cdp_auto_identity_map as c on 'c:' + e.customer_id = c.node
+  | left join cdp_auto_identity_map as d on 'd:' + e.anonymous_id = d.node
+  | select e.event_id as event_id, e.anonymous_id as anonymous_id, e.customer_id as customer_id,
+      e.source as source, e.event_type as event_type, e.event_sec as event_sec,
+      e.arrival_sec as arrival_sec, coalesce(c.component_id, d.component_id) as canonical_id
+}

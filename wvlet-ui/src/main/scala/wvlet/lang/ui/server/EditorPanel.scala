@@ -21,12 +21,12 @@ import wvlet.lang.api.v1.query.QueryInfo
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QueryResult
 import wvlet.lang.api.v1.query.QuerySelection
-import wvlet.lang.ui.component.monaco.MonacoEditor
+import wvlet.lang.ui.component.editor.WvletSyntax
 import wvlet.uni.dom.RxElement
 import wvlet.uni.dom.all.{*, given}
-import wvlet.uni.rx.Cancelable
 import wvlet.uni.rx.Rx
 import wvlet.uni.rx.RxVar
+import wvlet.uni.ui.CodeEditor
 import wvlet.uni.ui.Column
 import wvlet.uni.ui.DataTable
 
@@ -112,7 +112,9 @@ class EditorState(val state: ConsoleState):
             querySelection = selection,
             linePosition = position,
             isDebugRun = false,
-            sessionId = Some(sessionId)
+            sessionId = Some(sessionId),
+            source = Some("wvlet-ui"),
+            groupPreview = true
           )
         )
         .map { r =>
@@ -181,69 +183,36 @@ object EditorState:
         id
 
 /**
-  * The editor below the query list: a Monaco editor on the left and the last run's result on the
+  * The editor below the query list: a code editor on the left and the last run's result on the
   * right. ⌘↵ runs the selection, or the whole text when nothing is selected; ⇧⌘↵ runs the statement
   * at the cursor
   */
 class EditorPanel(editor: EditorState) extends RxElement:
-  private val editorId = "wv-editor"
+  private val codeEditor: CodeEditor = CodeEditor(editor.text)
+    .withLanguage(WvletSyntax.language())
+    .withLineNumbers()
+    .withKeyBinding("Mod-Enter", () => runAll())
+    .withKeyBinding("Ctrl-J Ctrl-R", () => runAll())
+    .withKeyBinding("Shift-Mod-Enter", () => runAtCursor())
+    .withKeyBinding("Ctrl-Enter", () => runAtCursor())
 
-  private var monaco: Option[MonacoEditor]   = None
-  private var subscriptions: Seq[Cancelable] = Nil
-
-  private def runAll(): Unit = monaco.foreach { m =>
-    val sel = m.getSelectedText()
+  private def runAll(): Unit =
+    val sel = codeEditor.selectedText
     if sel.trim.nonEmpty then
       editor.submit("selection", sel, QuerySelection.All)
     else
-      editor.submit("all", m.getText(), QuerySelection.All)
-  }
+      editor.submit("all", editor.text.get, QuerySelection.All)
 
-  private def runAtCursor(): Unit = monaco.foreach { m =>
+  private def runAtCursor(): Unit =
+    val p = codeEditor.cursor
     editor.submit(
       "statement at cursor",
-      m.getText(),
+      editor.text.get,
       QuerySelection.Single,
-      LinePosition(m.getLinePosition().toInt, m.getColumnPosition().toInt)
+      LinePosition(p.line, p.column)
     )
-  }
 
-  private def onAction(cmd: String): Unit =
-    cmd match
-      case "run-query" =>
-        runAll()
-      case "run-production-query" | "run-subquery" =>
-        runAtCursor()
-      case _ =>
-
-  override def onMount(node: Any): Unit =
-    val m = new MonacoEditor(editorId, "wvlet", editor.text.get, action = cmd => onAction(cmd))
-    monaco = Some(m)
-    m.render()
-    m.setDarkMode(dom.document.documentElement.getAttribute("data-theme") == "dark")
-    subscriptions = Seq(
-      editor
-        .text
-        .run { t =>
-          if m.getText() != t then
-            m.setText(t)
-        },
-      // The facade has no change callback; copy the text back while mounted
-      Rx.intervalMillis(200)
-        .map { _ =>
-          val t = m.getText()
-          if t != editor.text.get then
-            editor.text := t
-        }
-        .subscribe()
-    )
-    m.focus()
-
-  override def beforeUnmount: Unit =
-    subscriptions.foreach(_.cancel)
-    subscriptions = Nil
-    monaco.foreach(_.dispose())
-    monaco = None
+  override def onMount(node: Any): Unit = codeEditor.focus()
 
   private def result: RxElement = editor
     .run
@@ -411,7 +380,7 @@ class EditorPanel(editor: EditorState) extends RxElement:
     ),
     div(
       cls -> "wv-editor-panel__body",
-      div(cls -> "wv-editor", id -> editorId),
+      div(cls -> "wv-editor", codeEditor),
       div(cls -> "wv-editor-panel__result", result)
     )
   )

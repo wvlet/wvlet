@@ -14,6 +14,7 @@
 package wvlet.lang.runner
 
 import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.compiler.query.QueryProgressMonitor
 
 /**
@@ -34,10 +35,27 @@ case class LastOutput(
   */
 trait ScriptRunner extends AutoCloseable:
 
-  /** Compile and run a statement, or the part of it the request selects */
-  def runStatement(request: QueryRequest)(using
+  /**
+    * Compile and run a statement, or the part of it the request selects
+    *
+    * @param placement
+    *   where its queries on the in-process engine must run, over what the session chose with `use
+    *   device`
+    */
+  def runStatement(request: QueryRequest, placement: Option[QueryPlacement] = None)(using
       queryProgressMonitor: QueryProgressMonitor
   ): QueryResult
+
+  /**
+    * [[runStatement]] that hands every row of the statement's last query to `sink` while it runs on
+    * the in-process engine, returning [[ConsumedRows]] for it. A last query on another engine
+    * returns at most the request's `maxRows` as [[TableRows]]
+    */
+  def runStatementInto(
+      request: QueryRequest,
+      sink: ResultSink,
+      placement: Option[QueryPlacement] = None
+  )(using queryProgressMonitor: QueryProgressMonitor): QueryResult
 
   /**
     * Print the query result to stdout, paging results wider than the terminal in interactive mode

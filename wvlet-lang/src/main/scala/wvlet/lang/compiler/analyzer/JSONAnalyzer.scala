@@ -13,6 +13,9 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.OpenOptions
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.*
 import wvlet.uni.json.JSONContext
@@ -29,7 +32,7 @@ import wvlet.lang.model.RelationType
 import wvlet.uni.log.LogSupport
 
 import java.nio.charset.StandardCharsets
-import scala.collection.immutable.ListMap
+import scala.collection.mutable
 import scala.collection.mutable.ArrayBuffer
 import scala.util.control.ControlThrowable
 
@@ -41,6 +44,9 @@ object JSONAnalyzer extends LogSupport:
     * that wvlet's compile-time schema agrees with the schema DuckDB itself binds at query time.
     */
   val DefaultSampleSize: Int = 20480
+
+  /** An object with more keys than this holds data in its keys, and has type any */
+  val MaxStructFields: Int = 200
 
   /**
     * Infer the schema of a JSON (`.json`), or newline-delimited JSON (`.jsonl`, `.ndjson`) file.
@@ -58,16 +64,109 @@ object JSONAnalyzer extends LogSupport:
       path: String,
       dataFile: DataFilePath,
       sampleSize: Int = DefaultSampleSize
+  ): RelationType = analyzePrefix(
+    path,
+    dataFile.isJsonLines,
+    sampleSize,
+    FirstPrefixBytes,
+    dataFile.isGzip
+  )
+
+  // The part of a file to read first. The sampled records of most files are in it
+  private val FirstPrefixBytes = 4 * 1024 * 1024
+
+  // Past this, reading the whole file succeeds or tells why it can't
+  private val MaxPrefixBytes = 1 << 30
+
+  /**
+    * Read the start of a file, gunzipped if it `isGzip`, twice as much each time, until it has the
+    * records to sample. A start that ends within a record isn't JSON, so what it gives is what the
+    * whole file would
+    */
+  private[analyzer] def analyzePrefix(
+      path: String,
+      isJsonLines: Boolean,
+      sampleSize: Int,
+      firstBytes: Int,
+      isGzip: Boolean = false
   ): RelationType =
-    // The whole file is loaded (a bounded prefix read via uni's readChunks is a possible
-    // follow-up). Loading bytes is cheap compared to building JSON values for every record,
-    // which is what the sampling avoids.
-    val bytes =
-      if dataFile.isGzip then
-        SourceIO.readGzipAsBytes(path)
+    val file = IOPath.parse(path)
+    val size =
+      try
+        val info = FileSystem.info(file)
+        // A pipe has no size, and can be read only once
+        if info.isFile then
+          if isGzip then
+            // Not known until it is inflated
+            Long.MaxValue
+          else
+            info.size
+        else
+          0L
+      catch
+        case e: Exception =>
+          0L
+
+    def fromPrefix(bytes: Int): RelationType =
+      if bytes >= size || bytes == MaxPrefixBytes then
+        val whole =
+          if isGzip then
+            SourceIO.readGzipAsBytes(path)
+          else
+            SourceIO.readAsBytes(path)
+        analyzeBytes(whole, isJsonLines, sampleSize)
       else
-        SourceIO.readAsBytes(path)
-    if dataFile.isJsonLines then
+        val prefix =
+          if isGzip then
+            SourceIO.readGzipPrefix(path, bytes)
+          else
+            readPrefix(file, bytes)
+        val found =
+          if isGzip && prefix.length < bytes then
+            // The whole text
+            Some(analyzeBytes(prefix, isJsonLines, sampleSize))
+          else if isJsonLines then
+            // The last line may go on after the prefix
+            val end  = prefix.lastIndexOf('\n'.toByte) + 1
+            val text = String(prefix, 0, end, StandardCharsets.UTF_8)
+            if text.linesIterator.filter(_.trim.nonEmpty).take(sampleSize).size == sampleSize then
+              Some(analyzeJsonLines(text, sampleSize))
+            else
+              None
+          else
+            try
+              Some(guessSchema(parseSample(JSONSource.fromBytes(prefix), sampleSize)))
+            catch
+              case e: Exception =>
+                None
+        found.getOrElse(fromPrefix(math.min(bytes * 2L, MaxPrefixBytes).toInt))
+
+    fromPrefix(firstBytes)
+
+  end analyzePrefix
+
+  private def readPrefix(file: IOPath, bytes: Int): Array[Byte] =
+    val prefix = new Array[Byte](bytes)
+    val f      = FileSystem.openFile(file, OpenOptions.readOnly)
+    try
+      var total = 0
+      var eof   = false
+      while total < bytes && !eof do
+        val n = f.read(total, prefix, total, bytes - total)
+        if n <= 0 then
+          eof = true
+        else
+          total += n
+      prefix.take(total)
+    finally
+      f.close()
+
+  private def analyzeBytes(
+      bytes: Array[Byte],
+      isJsonLines: Boolean,
+      sampleSize: Int
+  ): RelationType =
+    if isJsonLines then
       analyzeJsonLines(String(bytes, StandardCharsets.UTF_8), sampleSize)
     else
       guessSchema(parseSample(JSONSource.fromBytes(bytes), sampleSize))
@@ -162,53 +261,83 @@ object JSONAnalyzer extends LogSupport:
     // The root reads this context's result directly, so nothing to publish on close
     override def closeContext(s: JSONSource, end: Int): Unit = ()
 
-  class TypeCountMap:
-    private var map                       = Map.empty[DataType, Int]
-    def mostFrequentType: DataType        = map.maxBy(_._2)._1
-    override def toString: String         = map.toString()
-    def observe(dataType: DataType): Unit =
-      val count = map.getOrElse(dataType, 0)
-      map = map.updated(dataType, count + 1)
+  /**
+    * The types of the values seen in a column, in a field of its structs, or in its lists. The
+    * Wvlet engine types the rows it reads by the same rules (`TypeInference` in wvlet-engine)
+    */
+  private class ValueTypes:
+    private val scalars       = mutable.LinkedHashSet.empty[DataType]
+    private val fields        = mutable.LinkedHashMap.empty[String, ValueTypes]
+    private var hasObject     = false
+    private var hasList       = false
+    private lazy val elements = ValueTypes()
 
+    def observe(v: JSONValue): Unit =
+      v match
+        case _: JSONNull   =>
+        case o: JSONObject =>
+          hasObject = true
+          o.v.foreach(observeField)
+        case a: JSONArray =>
+          hasList = true
+          a.v.foreach(elements.observe)
+        case _ =>
+          scalars += scalarType(v)
+
+    def observeField(name: String, v: JSONValue): Unit = fields
+      .getOrElseUpdate(name, ValueTypes())
+      .observe(v)
+
+    def columns: List[NamedType] =
+      fields.map((k, t) => NamedType(Name.termName(k), t.dataType)).toList
+
+    /** The type that holds all the values: text beside any other type, or any if there is none */
+    def dataType: DataType =
+      if hasObject || hasList then
+        if scalars.contains(DataType.StringType) then
+          DataType.StringType
+        else if scalars.nonEmpty || hasObject && hasList then
+          DataType.AnyType
+        else if hasList then
+          DataType.ArrayType(elements.dataType)
+        else if fields.isEmpty || fields.size > MaxStructFields then
+          // DuckDB has no empty struct
+          DataType.AnyType
+        else
+          DataType.RecordType(columns)
+      else if scalars.isEmpty then
+        DataType.NullType
+      else if scalars.size == 1 then
+        scalars.head
+      else if scalars.contains(DataType.StringType) then
+        DataType.StringType
+      else if scalars.contains(DataType.BooleanType) then
+        DataType.AnyType
+      else
+        DataType.DoubleType
+
+  end ValueTypes
+
+  /** The schema of the records of a JSON file: a column for each key, typed by its values */
   def guessSchema(json: JSONValue): RelationType =
-    // json path -> (data type -> count)
-    // Use ListMap to keep the order of the columns
-    var schema = ListMap.empty[String, TypeCountMap]
+    val root = ValueTypes()
 
-    def traverse(path: String, v: JSONValue): Unit =
+    def traverse(v: JSONValue): Unit =
       v match
         case a: JSONArray =>
-          a.v
-            .foreach: x =>
-              traverse(path, x)
+          a.v.foreach(traverse)
         case o: JSONObject =>
-          o.v
-            .foreach: (k, v) =>
-              val nextPath =
-                if path.isEmpty then
-                  k
-                else
-                  s"${path}.${k}"
-              traverse(nextPath, v)
+          o.v.foreach(root.observeField)
         case _ =>
-          val dataType     = guessDataType(v)
-          val typeCountMap = schema.getOrElse(path, TypeCountMap())
-          typeCountMap.observe(dataType)
-          schema = schema.updated(path, typeCountMap)
+          root.observeField("", v)
 
-    traverse("", json)
-    val dataTypes = schema.map: (k, typeMap) =>
-      val mostFrequentType = typeMap.mostFrequentType
-      NamedType(Name.termName(k), mostFrequentType)
-
-    SchemaType(None, Name.typeName(RelationType.newRelationTypeName), dataTypes.toList)
+    traverse(json)
+    SchemaType(None, Name.typeName(RelationType.newRelationTypeName), root.columns)
 
   end guessSchema
 
-  private def guessDataType(v: JSONValue): DataType =
+  private def scalarType(v: JSONValue): DataType =
     v match
-      case _: JSONNull =>
-        DataType.NullType
       case b: JSONBoolean =>
         DataType.BooleanType
       case s: JSONString =>
