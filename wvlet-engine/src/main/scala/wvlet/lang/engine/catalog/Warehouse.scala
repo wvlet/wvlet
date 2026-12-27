@@ -231,6 +231,13 @@ trait Warehouse:
 end Warehouse
 
 object Warehouse:
+  /**
+    * Whether two names of a schema or table are the same, as access control compares them. Not
+    * `equalsIgnoreCase`, which also takes letters such as `ſ` and `s` for the same: a name that the
+    * policy takes for a new table would reach an existing one
+    */
+  def sameName(a: String, b: String): Boolean = a.toLowerCase == b.toLowerCase
+
   /** A warehouse of Apache Iceberg tables in the folder `root` */
   def apply(root: String): Warehouse = IcebergWarehouse(root)
 

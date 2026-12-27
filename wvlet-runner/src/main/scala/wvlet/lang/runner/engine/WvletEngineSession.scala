@@ -202,7 +202,7 @@ class WvletEngineSession private (
     name == config.name && !isAttached(name) && !hosted.contains(name.toLowerCase)
 
   private def isOwnCatalog(name: String): Boolean =
-    name.equalsIgnoreCase(catalogName) || isConnectorName(name)
+    Warehouse.sameName(name, catalogName) || isConnectorName(name)
 
   // L-Store databases attached by alias (`use '<path>' as x`, `create database '<path>' as x`),
   // whose tables are keyed `<alias>.main.<table>`
@@ -408,6 +408,21 @@ class WvletEngineSession private (
                   schemaFolder(name).map(f => s"${root}/${f}")
               path
                 .filter(p => create || LogWarehouse.exists(p, s3 = s3Settings))
+                .filter { p =>
+                  // The file system may take another schema's folder for this name
+                  val isOwn =
+                    !SourceIO.existsFile(p) ||
+                      SourceIO
+                        .listFiles(root)
+                        .exists(f =>
+                          Warehouse.sameName(SourceIO.fileName(f.stripSuffix("/")), name)
+                        )
+                  if !isOwn && create then
+                    throw StatusCode
+                      .INVALID_ARGUMENT
+                      .newException(s"${schema} is another spelling of a schema that exists")
+                  isOwn
+                }
                 .map { path =>
                   val opened = LogWarehouse.openOrCreate(path, s3 = s3Settings)
                   val w      =
@@ -436,8 +451,8 @@ class WvletEngineSession private (
   // Whether `schema` names a database of the `lstoreSchemas` folder other than the connector's
   private def isOtherSchema(schema: String): Boolean =
     schemaDatabaseRoot.isDefined && !synchronized(replacedSchemas(schema.toLowerCase)) &&
-      !schema.equalsIgnoreCase(schemaName) &&
-      !schema.equalsIgnoreCase(WvletEngineSession.SystemSchema) && !schema.startsWith("$")
+      !Warehouse.sameName(schema, schemaName) &&
+      !Warehouse.sameName(schema, WvletEngineSession.SystemSchema) && !schema.startsWith("$")
 
   // Opens the databases of the schemas that the `lstoreSchemas` folder holds
   private def openSchemaDatabases(): Unit = schemaDatabaseRoot.foreach { root =>
@@ -1193,7 +1208,7 @@ class WvletEngineSession private (
     checkNotHosted(key)
     key.split("\\.").toList match
       case a :: s :: _ :: Nil if synchronized(memoryDatabases(a.toLowerCase)) =>
-        if !s.equalsIgnoreCase("main") then
+        if !Warehouse.sameName(s, "main") then
           throw StatusCode
             .SCHEMA_NOT_FOUND
             .newException(s"Schema ${s} not found: the in-memory database ${a} has only main")
@@ -4241,7 +4256,15 @@ class WvletEngineSession private (
   def tableKey(name: String): String =
     if name.startsWith(ShowKeyPrefix) then
       return name
-    val parts    = name.split("\\.").toList
+    val parts = name.split("\\.", -1).toList
+    if parts.exists(_.isEmpty) then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"A table name has an empty part: '${name}'")
+    // The access check takes such a name for one table of the default schema. Only a hosted catalog
+    // has more parts, for its nested namespaces
+    if parts.size > 3 && !isConnectorName(parts.head) && hostedOf(name).isEmpty then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"A table name has at most a catalog, a schema, and a table: '${name}'")
     val relative =
       parts match
         // information_schema reports the in-memory catalog name, `memory`, that tools qualify by,
@@ -4265,7 +4288,7 @@ class WvletEngineSession private (
         s"${db}.main.${t}"
       case (s :: t :: Nil, Some(db))
           if parts.size == 2 && (
-            s.equalsIgnoreCase("main") ||
+            Warehouse.sameName(s, "main") ||
               attached.get(db).exists(w => !s.equalsIgnoreCase(SystemSchema) && w.hasSchema(s))
           ) =>
         s"${db}.${s}.${t}"
@@ -4277,7 +4300,7 @@ class WvletEngineSession private (
           if parts.size == 2 && s.equalsIgnoreCase("system") &&
             !Set("catalogs", "branches")(rel.toLowerCase) =>
         s"${db}.system.${rel}"
-      case (s :: t :: Nil, _) if s.equalsIgnoreCase(schemaName) =>
+      case (s :: t :: Nil, _) if Warehouse.sameName(s, schemaName) =>
         t
       case (other, _) =>
         other.mkString(".")
@@ -4484,7 +4507,7 @@ class WvletEngineSession private (
           Catalog.TableSchema(Some(catalogName), name),
           Catalog.CreateMode.CREATE_IF_NOT_EXISTS
         )
-      case d: DropSchema if schemaKey(d.schema.fullName).equalsIgnoreCase(schemaName) =>
+      case d: DropSchema if Warehouse.sameName(schemaKey(d.schema.fullName), schemaName) =>
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(s"The default schema ${schemaName} can't be dropped on the wvlet engine")
