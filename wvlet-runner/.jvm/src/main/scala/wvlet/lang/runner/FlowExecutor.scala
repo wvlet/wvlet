@@ -760,7 +760,7 @@ class FlowExecutor(
               case (None, None) =>
                 remoteStages match
                   case Some(remote) =>
-                    remote.whyNot(typedStage, stageNames)(using typedContext) match
+                    remote.whyNot(plan.flowName, typedStage)(using typedContext) match
                       case None =>
                         val inputs =
                           ls.stage
@@ -835,7 +835,7 @@ class FlowExecutor(
     // Readers of a reused table get its recorded version. A run of an older version has none: its
     // tables are read as they are now, each looked up once for all its readers
     for
-      reused <- reusedStages;
+      reused <- reusedStages
       ls     <- flowStages.find(_.name == reused.name)
     do
       reused

@@ -14,7 +14,7 @@
 package wvlet.lang.runner
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompileResult
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.SourceIO
@@ -34,15 +34,19 @@ import wvlet.uni.log.LogSupport
   * Which stages of a flow run in other processes, through `launcher`, and what those processes get.
   * The other stages run in the run's owner, on the same database
   *
-  * @param engine
-  *   The flow's default connector
+  * @param profile
+  *   The profile of the run, whose default connector holds the tables of the stages
   */
 private[runner] class RemoteStages(
     launcher: FlowStageLauncher,
     compileResult: CompileResult,
-    engine: ConnectorConfig
+    profile: Profile
 ) extends LogSupport:
   import RemoteStages.*
+
+  private val engine = profile.defaultEngine
+
+  private val otherConnectors = profile.connectors.map(_.name).toSet - engine.name
 
   /** Why no stage of these flows may leave this process */
   val whyNone: Option[String] =
@@ -95,14 +99,27 @@ private[runner] class RemoteStages(
           None
 
   /** Why the stage must run in this process, or None when another one can run it */
-  def whyNot(ls: LoweredStage, stageNames: Set[String])(using ctx: Context): Option[String] =
-    whyNone
-      .orElse(whyNotOf(ls))
-      .orElse(sources.left.toOption)
-      .orElse {
-        // References to stages aren't tables yet, and expanding leaves them as they are
-        whyNotQuery(GenSQL.expand(ls.body.get, ctx), engine.name)
-      }
+  def whyNot(flowName: String, ls: LoweredStage)(using ctx: Context): Option[String] = whyNone
+    .orElse(whyNotOf(ls))
+    .orElse(Option.when(repeatedFlows.contains(flowName))(s"several flows are named ${flowName}"))
+    .orElse(sources.left.toOption)
+    .orElse {
+      // References to stages aren't tables yet, and expanding leaves them as they are
+      whyNotQuery(GenSQL.expand(ls.body.get, ctx), otherConnectors)
+    }
+
+  // The other process finds the flow by its name alone
+  private lazy val repeatedFlows: Set[String] =
+    val names = List.newBuilder[String]
+    compileResult
+      .units
+      .foreach(
+        _.resolvedPlan
+          .traverse { case f: FlowDef =>
+            names += f.name.name
+          }
+      )
+    names.result().groupBy(identity).filter(_._2.size > 1).keySet
 
   // The project's files by relative path, or why they can't be sent
   private lazy val sources: Either[String, Map[String, String]] =
@@ -214,7 +231,10 @@ private[runner] object RemoteStages:
       pin(query).asInstanceOf[Relation]
 
   /** Why another process can't run the expanded `query` as this one does */
-  private[runner] def whyNotQuery(query: LogicalPlan, engineName: String): Option[String] =
+  private[runner] def whyNotQuery(
+      query: LogicalPlan,
+      otherConnectors: Set[String]
+  ): Option[String] =
     var why: Option[String]         = None
     def found(reason: String): Unit = why = why.orElse(Some(reason))
     def file(path: String): Unit    =
@@ -226,8 +246,11 @@ private[runner] object RemoteStages:
           file(f.path.unquotedValue)
         case f: FileRef =>
           file(f.filePath)
-        case t: TableScan if t.connectorName.exists(_ != engineName) =>
+        case t: TableScan if t.connectorName.exists(otherConnectors) =>
           found(s"it reads connector '${t.connectorName.get}'")
+        // A name that the compiler couldn't look up in its connector
+        case t: TableRef if otherConnectors.contains(t.name.fullName.takeWhile(_ != '.')) =>
+          found(s"it reads ${t.name.fullName} of another connector")
         case t: TableFunctionCall if !pureTableFunctions.contains(t.name.fullName.toLowerCase) =>
           found(s"it calls the table function ${t.name.fullName}")
         case r: RawSQL =>

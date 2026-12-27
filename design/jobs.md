@@ -87,6 +87,19 @@ A task is a shell command (`JobSpec.task`) that runs on a machine outside the se
 - A run belongs to its caller, a scheduled one to the project's run-as principal. A schedule that finds its queue full saves a `skipped` run.
 - Gate: `./sbt "server/testOnly *ProjectFlowRunsTest *FlowApiImplTest *WvletServerFlowAccessTest *MachineCommandsTest"` and `"runnerJVM/testOnly *FlowShellTest"`.
 
+### Flow stages in other processes
+
+With a `FlowStageLauncher` (`FlowRunOptions.stageLauncher`), the query stages of a run execute in processes that share no disk with the run's owner. Nothing in the server sets one yet. The stages pass their tables through the database of the default connector's `lstore`, which must be on an object store: otherwise the run fails before its first stage.
+
+- The owner keeps the scheduling, retries, timeouts, sensors, activations, and the run record. A [`FlowStageTask`](../wvlet-runner/.jvm/src/main/scala/wvlet/lang/runner/FlowStageTask.scala) moves only the query that makes a stage's table, and answers with the committed version and a row count.
+- A task holds the text of the project, not a plan, so that no path of the owner's host reaches the other process, which compiles it again. Both must run the same version of Wvlet.
+- `RemoteStages.sharedProperties` is an allow list of the connector's properties. Never add one that may hold a credential or a local path. With any other property set, every stage stays in the owner, rather than run with other settings.
+- [`RemoteStages.whyNot`](../wvlet-runner/.jvm/src/main/scala/wvlet/lang/runner/RemoteStages.scala) keeps a stage in the owner when another process would run it differently: local files, other connectors, user-defined functions, activities, and commands. It looks at the query with its models expanded. A new plan node that reads something of this host needs a case there.
+- `save to` and `append to` stages stay in the owner, since an attempt that is lost after its commit would write twice.
+- Under an access policy or a restricted remote access, every stage stays in the owner: the other process checks neither.
+- Readers of a stage's table read it at the version its last attempt committed, in the owner too, so a late attempt changes nothing for them. The run record keeps the version for a resumed run.
+- Gate: `./sbt "runnerJVM/testOnly *RemoteStagesTest"`, and `S3CompatibleFlowStagesTest` with 4 processes at once on [an S3 API](testing.md#l-store-on-an-s3-api).
+
 ## Queue rules
 
 - [`QueueConfig`](../wvlet-server/src/main/scala/wvlet/lang/server/job/QueueConfig.scala) reads `queues.jsonc` (`--queues`, else beside `--access-policy`) at start. A mistake stops the server, unknown keys included: a dropped limit or condition would make a queue wider than its author meant.

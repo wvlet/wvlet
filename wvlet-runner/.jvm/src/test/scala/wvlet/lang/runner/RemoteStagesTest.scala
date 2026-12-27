@@ -24,7 +24,8 @@ import scala.util.Using
 class RemoteStagesProject(
     files: Map[String, String],
     properties: Map[String, Any],
-    schema: Option[String] = None
+    schema: Option[String] = None,
+    otherConnectors: Seq[ConnectorConfig] = Nil
 ):
   val dir: Path = Files.createTempDirectory("wvlet-owner").toRealPath()
 
@@ -37,9 +38,10 @@ class RemoteStagesProject(
   val workEnv: WorkEnv = WorkEnv(dir.toString)
   val profile: Profile = Profile(
     "test",
-    connectors = Seq(
-      ConnectorConfig("db", "wvlet", default = true, schema = schema, properties = properties)
-    )
+    connectors =
+      Seq(
+        ConnectorConfig("db", "wvlet", default = true, schema = schema, properties = properties)
+      ) ++ otherConnectors
   )
 
   lazy val loaded: FlowLoader.LoadedFlows =
@@ -263,6 +265,36 @@ class RemoteStagesTest extends UniTest:
     val p = RemoteStagesProject(
       Map("f.wv" -> "flow F = {\n  stage a = from [[1]] as t(id)\n}"),
       newDatabase() + ("prepareTPCH" -> false)
+    )
+    val launcher = Launcher()
+    check(p.run("F", launcher))
+    launcher.tasks.isEmpty shouldBe true
+  }
+
+  test("should run a stage elsewhere beside one that reads another connector") {
+    val p = RemoteStagesProject(
+      Map("f.wv" -> """flow F = {
+          |  stage src = from [[1], [2]] as t(id)
+          |  stage foreign = from duck.information_schema.schemata | limit 1 | select 1 as id
+          |  stage both = from src | join foreign on src.id = foreign.id | select src.id
+          |}""".stripMargin),
+      newDatabase(),
+      otherConnectors = Seq(ConnectorConfig("duck", "duckdb"))
+    )
+    val launcher = Launcher()
+    val r        = p.run("F", launcher)
+    check(r)
+    launcher.stages shouldBe Set("src", "both")
+    p.rows(r, "both") shouldBe Seq(Seq(1))
+  }
+
+  test("should keep a flow here whose name another flow has") {
+    val p = RemoteStagesProject(
+      Map(
+        "a.wv" -> "flow F = {\n  stage a = from [[1]] as t(id)\n}",
+        "b.wv" -> "flow F = {\n  stage a = from [[2]] as t(id)\n}"
+      ),
+      newDatabase()
     )
     val launcher = Launcher()
     check(p.run("F", launcher))

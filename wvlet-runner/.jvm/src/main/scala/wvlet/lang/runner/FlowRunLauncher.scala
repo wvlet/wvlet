@@ -219,7 +219,7 @@ object FlowRunLauncher extends LogSupport:
         commandRunner = run.commandRunner,
         stageTests = stageTests,
         forBuild = oneTransaction,
-        remoteStages = run.stageLauncher.map(RemoteStages(_, compileResult, profile.defaultEngine))
+        remoteStages = run.stageLauncher.map(RemoteStages(_, compileResult, profile))
       )
       val result =
         try
