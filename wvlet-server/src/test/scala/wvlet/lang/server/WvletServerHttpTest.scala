@@ -195,7 +195,7 @@ class WvletServerAllowedHostTest extends WvletDITest:
       intercept[WvletLangException](
         c.checkAuthentication(c.loadAuthenticators(), AccessControl.allowAll)
       ).getMessage
-    errorOf(config.copy(authToken = None)) shouldContain "--allowed-host needs --auth-token"
+    errorOf(config.copy(authToken = None)) shouldContain "--allowed-host needs WVLET_SERVER_TOKEN"
     for name <- Seq("*", "*.", "https://wvlet.example.com", "wvlet.example.com:443", "a b", "") do
       errorOf(config.copy(allowedHosts = Seq(name))) shouldContain "is not a host name"
   }

@@ -585,35 +585,16 @@ wvlet server [options]
 | `--open` | Open the web UI in a browser (macOS) |
 | `--tpch` | Load small demo TPC-H tables |
 | `--auth-token <token>` | Require this bearer token on RPC requests (or set `WVLET_SERVER_TOKEN`) |
-| `--api-keys <file>` | Accept the per-user API keys in this file (SHA-256 hashes). See [Users and sign-in](./remote-server.md#users-and-sign-in) |
-| `--oidc-issuer <url>`, `--oidc-audience <aud>` | Accept tokens of this OpenID Connect provider issued for this audience |
-| `--oidc-user-claim`, `--oidc-groups-claim`, `--oidc-org-claim <claim>`, `--oidc-org <org>` | Map token claims to the user (default `email`), groups (default `groups`), and org |
-| `--host <address>` | Address to listen on (default: `127.0.0.1`); other addresses need `--api-keys` or `--oidc-issuer` |
-| `--allowed-host <name>` | Also answer requests for this host name, such as `wvlet.example.com`, which a proxy in front of the server passes on. `*.example.com` allows every name under it. Repeatable. By default, a server on `127.0.0.1` answers only `localhost` and loopback addresses, and others get `403 Host not allowed`. With another `--host`, it answers every name unless you set this option. Needs `--auth-token`, `--api-keys`, or `--oidc-issuer` |
+| `--host <address>` | Address to listen on (default: `127.0.0.1`); other addresses need [users](./remote-server.md#users-and-sign-in) |
+| `--allowed-host <name>` | Also answer requests for this host name, such as `wvlet.example.com`, which a proxy in front of the server passes on. `*.example.com` allows every name under it. Repeatable. By default, a server on `127.0.0.1` answers only `localhost` and loopback addresses, and others get `403 Host not allowed`. With another `--host`, it answers every name unless you set this option. Needs `WVLET_SERVER_TOKEN` or [users](./remote-server.md#users-and-sign-in) |
 | `--max-running-queries <n>` | Queries running at once; others wait in the queue (default: half the CPUs) |
-| `--max-queued-queries <n>` | Queries waiting to run; submissions past it fail with `RESOURCE_EXHAUSTED` (default: 1000). See [Remote Wvlet Server](./remote-server.md#query-queue-and-logs) |
-| `--queues <file>` | Job queues with their limits, and the rules that choose one for each query (default: the `queues.jsonc` beside `--access-policy` if there is one, else a single queue). See [Queues](./remote-server.md#queues) |
 | `--max-query-memory <size>` | Memory one wvlet-engine query may hold, e.g. `2GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit) |
 | `--memory-pool-size <size>` | Memory wvlet-engine queries may hold together before queued queries wait (default: 70% of the heap) |
-| `--low-memory-killer-delay <duration>` | How long wvlet-engine queries may stay over the memory pool size, with more than one running, before the one holding the most memory fails with `RESOURCE_EXHAUSTED`, e.g. `10s` or `off` (default: `5s`) |
 | `--allow-remote <prefix>` | Let queries read remote files under this prefix, e.g. `s3://bucket/sales/` or `https://data.example.com/`. Repeatable (default: nothing remote). See [Remote files](./remote-server.md#remote-files) |
 | `--duckdb-external-access` | Let queries on DuckDB connectors open local and remote files, attach databases, and load extensions, with the server's access (default: off). See [Remote files](./remote-server.md#remote-files) |
-| `--access-policy <file>` | Check queries against the grants in this access policy file (default: none). See [Access control](./remote-server.md#access-control) |
 | `--allow-driver-install` | Let queries install a missing JDBC driver (DuckDB, Snowflake) on first use (default: off). See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) |
-| `--projects-dir <folder>` | Folder of the project revisions that [`wvlet deploy`](#wvlet-deploy) uploads, and of their run records and in-process tables (default: `.wvlet/projects` in the server's work folder). Back it up: it is server state, not build output |
-| `--jobs-dir <folder>` | Folder of the job store and its job history database (default: `.wvlet/jobs` in the server's work folder). See [Job history](./remote-server.md#job-history) |
-| `--job-log <uri>` | Record jobs in a log under this object store folder, e.g. `s3://bucket/wvlet-jobs`, instead of `--jobs-dir` (default: none). One server at a time. See [Job log on an object store](./remote-server.md#job-log-on-an-object-store) |
-| `--job-retention <duration>` | How long finished jobs stay in the job history, e.g. `30d` or `12h` (default: `90d`) |
-| `--unrecorded-user <user>` | Keep this user's successful queries and statements out of the job history and the query event log. Repeatable; needs `--api-keys` or `--oidc-issuer` (default: none). See [Job history](./remote-server.md#job-history) |
 | `--cluster-port <port>` | Coordinate a cluster: [workers](../engines/wvlet-engine-cluster.md) join on this port with the token in `WVLET_CLUSTER_TOKEN` or in the file `WVLET_CLUSTER_TOKEN_FILE` names (default: no cluster) |
-| `--cluster-host <address>` | Address the cluster port listens on, e.g. `0.0.0.0` for workers on other hosts (default: `127.0.0.1`) |
-| `--cluster-mode <mode>` | Where wvlet-engine queries run: `auto` (large ones on the cluster), `local`, or `cluster` (default: `auto`) |
-| `--cluster-workers <min>-<max>` | [Start and stop workers](../engines/wvlet-engine-cluster.md#let-the-server-start-the-workers) as queries need them, e.g. `0-4`, on this machine or with `--cluster-worker-launcher` (default: none, workers are started by hand) |
-| `--cluster-worker-idle <duration>` | How long a worker of `--cluster-workers` may be unneeded before it stops, e.g. `30s` (default: `5m`) |
-| `--cluster-worker-memory <size>` | Heap of each worker of `--cluster-workers`, e.g. `8GB` (default: half of the machine's memory, divided by the most workers) |
-| `--cluster-worker-launcher <file>` | Start the workers of `--cluster-workers` as containers on [AWS ECS](../engines/wvlet-engine-cluster-deploy.md#aws-ecs), with the settings in this JSON file (default: as processes on this machine) |
-| `--cluster-max-query-memory <size>` | Memory one query may hold on all workers together, e.g. `64GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit) |
-| `--cluster-exchange <uri>` | Keep what the tasks of cluster queries expected to run 1 hour or longer exchange in this private object store folder, e.g. `s3://bucket/wvlet-exchange`, so that they [go on after a worker is lost](../engines/wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost) or the server restarts (default: none) |
+| `--cluster-workers <min>-<max>` | [Start and stop workers](../engines/wvlet-engine-cluster.md#let-the-server-start-the-workers) as queries need them, e.g. `0-4`, on this machine or with [`workers.jsonc`](#server-files) elsewhere (default: none, workers are started by hand) |
 
 **Examples:**
 
@@ -624,6 +605,45 @@ wvlet server
 # Start on a custom port and open the web UI
 wvlet server --port 9000 --open
 ```
+
+#### Server files {#server-files}
+
+The server reads its other settings from the folder `~/.wvlet/server/`, or `server/` in [`WVLET_HOME`](#environment-variables). The files have fixed names, and each is optional:
+
+| File | What it holds |
+|------|---------------|
+| `server.jsonc` | The settings below |
+| `api-keys.json` | The users' API keys, as SHA-256 hashes. See [Users and sign-in](./remote-server.md#users-and-sign-in) |
+| `access.json` | What users may do. See [Access control](./remote-server.md#access-control) |
+| `queues.jsonc` | Job queues with their limits, and the rules that choose one for each query. See [Queues](./remote-server.md#queues) |
+| `machines.jsonc` | The machines and pools that run commands. See [Commands on machines](./remote-server.md#commands-on-machines) |
+| `workers.jsonc` | Where on [AWS ECS](../engines/wvlet-engine-cluster-deploy.md#aws-ecs) the workers of `clusterWorkers` start (default: as processes on the server's machine) |
+
+With the folder, the server needs users or a token, unless `server.jsonc` says otherwise. See [Server settings](./remote-server.md#server-settings) for that and for examples.
+
+These are the settings of `server.jsonc`. An option on the command line replaces its setting:
+
+| Setting | Description |
+|---------|-------------|
+| `port`, `host`, `profile`, `catalog`, `schema`, `maxRunningQueries`, `maxQueryMemory`, `memoryPoolSize`, `duckdbExternalAccess`, `allowDriverInstall`, `clusterPort`, `clusterWorkers` | As the options above. `duckdbExternalAccess` and `allowDriverInstall` are `true` or `false` |
+| `allowedHosts`, `allowRemote` | Lists of what `--allowed-host` and `--allow-remote` take. With the option, the list doesn't apply |
+| `authentication` | `"none"` lets everyone who reaches the server use it as an admin. See [Without users](./remote-server.md#without-users) |
+| `oidcIssuer`, `oidcAudience` | Accept tokens of this OpenID Connect provider issued for this audience |
+| `oidcClientId`, `oidcCliClientId` | Public clients for [signing in](./remote-server.md#signing-in) on the web UI and with `wvlet login` |
+| `oidcUserClaim`, `oidcGroupsClaim`, `oidcOrgClaim`, `oidcOrg` | Map token claims to the user (default `email`), groups (default `groups`), and org |
+| `maxQueuedQueries` | Queries waiting to run; submissions past it fail with `RESOURCE_EXHAUSTED` (default: 1000). See [Remote Wvlet Server](./remote-server.md#query-queue-and-logs) |
+| `lowMemoryKillerDelay` | How long wvlet-engine queries may stay over the memory pool size, with more than one running, before the one holding the most memory fails with `RESOURCE_EXHAUSTED`, e.g. `10s` or `off` (default: `5s`) |
+| `projectsDir` | Folder of the project revisions that [`wvlet deploy`](#wvlet-deploy) uploads, and of their run records and in-process tables (default: `.wvlet/projects` in the server's work folder). Back it up: it is server state, not build output |
+| `jobsDir` | Folder of the job store and its job history database (default: `.wvlet/jobs` in the server's work folder). See [Job history](./remote-server.md#job-history) |
+| `jobLog` | Record jobs in a log under this object store folder, e.g. `s3://bucket/wvlet-jobs`, instead of `jobsDir` (default: none). One server at a time. See [Job log on an object store](./remote-server.md#job-log-on-an-object-store) |
+| `jobRetention` | How long finished jobs stay in the job history, e.g. `30d` or `12h` (default: `90d`) |
+| `unrecordedUsers` | Keep the successful queries and statements of these users out of the job history and the query event log. Needs [users](./remote-server.md#users-and-sign-in) (default: none). See [Job history](./remote-server.md#job-history) |
+| `clusterHost` | Address the cluster port listens on, e.g. `0.0.0.0` for workers on other hosts (default: `127.0.0.1`) |
+| `clusterMode` | Where wvlet-engine queries run: `auto` (large ones on the cluster), `local`, or `cluster` (default: `auto`) |
+| `clusterWorkerIdle` | How long a worker of `clusterWorkers` may be unneeded before it stops, e.g. `30s` (default: `5m`) |
+| `clusterWorkerMemory` | Heap of each worker of `clusterWorkers`, e.g. `8GB` (default: half of the machine's memory, divided by the most workers) |
+| `clusterMaxQueryMemory` | Memory one query may hold on all workers together, e.g. `64GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit) |
+| `clusterExchange` | Keep what the tasks of cluster queries expected to run 1 hour or longer exchange in this private object store folder, e.g. `s3://bucket/wvlet-exchange`, so that they [go on after a worker is lost](../engines/wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost) or the server restarts (default: none) |
 
 ### `wvlet cluster worker`
 

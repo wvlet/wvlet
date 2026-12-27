@@ -22,7 +22,7 @@ import wvlet.uni.http.router.RxRouterProvider
   *
   * @param path
   *   the queue's names below the root, joined with `/`; empty for the root, whose limits are the
-  *   server's `--max-running-queries` and `--max-queued-queries`
+  *   server's `--max-running-queries` and `maxQueuedQueries`
   * @param maxRunning
   *   jobs running at once in the queue and the queues below it; None for no limit of its own
   * @param maxQueued

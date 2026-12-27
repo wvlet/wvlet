@@ -28,6 +28,9 @@ object WvletHome:
 
   def path: String = resolve(SkillEnv.get(EnvName), IO.homeDirectory.path)
 
+  /** Whether `WVLET_HOME` names the folder */
+  def isSet: Boolean = SkillEnv.get(EnvName).exists(_.trim.nonEmpty)
+
   /** The path of a file or folder in the base folder */
   def pathOf(name: String): String = s"${path}/${name}"
 

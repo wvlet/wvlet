@@ -28,7 +28,11 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(settings["server"], "http://127.0.0.1:9191")
         # The host has no login for GitHub
         self.assertNotIn("github", settings)
-        self.assertIn("--host 127.0.0.1 --port 9191", files["server.sh"].decode())
+        served = json.loads(files[f"{server.SERVER_FILES}/server.jsonc"])
+        self.assertEqual((served["host"], served["port"], served["jobRetention"]), ("127.0.0.1", 9191, "30d"))
+        # The server starts without users only when told to
+        self.assertEqual(served["authentication"], "none")
+        self.assertNotIn(f"{server.SERVER_FILES}/api-keys.json", files)
 
     def test_shell_is_valid_and_replaces_only_its_lines(self):
         files = server.host_files(CONFIG, KEYS)
@@ -50,16 +54,17 @@ class ServerTest(unittest.TestCase):
         for name, content in files.items():
             for key in KEYS.values():
                 self.assertEqual(key.encode() in content, (name, key) == ("keys/collector", "key-c"), name)
-        self.assertEqual(json.loads(files["machines.json"])["machines"], {"a": {"cpus": 4, "memory": "8GB"}, "b": {"cpus": 2, "memory": "4GB"}})
+        self.assertEqual(json.loads(files[f"{server.SERVER_FILES}/machines.jsonc"])["machines"], {"a": {"cpus": 4, "memory": "8GB"}, "b": {"cpus": 2, "memory": "4GB"}})
         self.assertNotIn("tasks", files["collect.json"].decode())
         self.assertEqual(json.loads(files["collect.json"])["token_file"], "keys/collector")
-        users = {u["user"]: u for u in json.loads(files["api-keys.json"])["keys"]}
+        users = {u["user"]: u for u in json.loads(files[f"{server.SERVER_FILES}/api-keys.json"])["keys"]}
         self.assertEqual(users["submit"]["sha256"], hashlib.sha256(b"key-s").hexdigest())
         self.assertEqual([name for name, u in users.items() if u.get("admin")], ["admin"])
         # Its statements every few seconds would fill the job history
-        self.assertIn("--unrecorded-user collector", files["server.sh"].decode())
-        self.assertNotIn("--unrecorded-user", server.host_files(CONFIG)["server.sh"].decode())
-        grants = json.loads(files["access.json"])["grants"]
+        served = json.loads(files[f"{server.SERVER_FILES}/server.jsonc"])
+        self.assertEqual(served["unrecordedUsers"], ["collector"])
+        self.assertNotIn("authentication", served)
+        grants = json.loads(files[f"{server.SERVER_FILES}/access.json"])["grants"]
         granted = {user: {(g["privilege"], g["on"]) for g in grants if g["to"] == f"user {user}"} for user in users}
         self.assertEqual(granted["submit"], {("run_task", "machine a"), ("run_task", "machine b")})
         self.assertEqual(granted["runner"], {("serve", "machine a"), ("serve", "machine b")})

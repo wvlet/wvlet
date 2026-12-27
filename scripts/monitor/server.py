@@ -30,6 +30,7 @@ from install import archive, edit_crontab
 SCRIPTS = Path(__file__).resolve().parent
 RUNNER = SCRIPTS.parent / "runner/runner.py"
 MARK = "# wvlet-server-for-monitor"
+SERVER_FILES = "home/.wvlet/server"  # where the server looks for its settings, by fixed names
 AGENTS = Path.home() / "Library/LaunchAgents"
 LOCAL = Path.home() / ".local/share/wvlet-monitor"
 LABEL = "org.xerial.wvlet-monitor"
@@ -38,15 +39,12 @@ LABEL = "org.xerial.wvlet-monitor"
 SERVER = """#!/bin/bash
 cd "$(dirname "$0")" && echo $$ > server.pid
 root=$PWD; cd work
+export WVLET_HOME=$root/home/.wvlet  # its server/ has the files of the server
 exec nice -n 19 {java}/bin/java -Xmx{memory} -XX:ActiveProcessorCount=2 -XX:+ExitOnOutOfMemoryError \\
   --enable-native-access=ALL-UNNAMED -Dprog.home="$root/current" -Duser.home="$root/home" \\
   -cp "$root/current/lib/*" wvlet.lang.cli.WvletMain \\
-  server --host 127.0.0.1 --port {port} --profile monitor -w "$root/work" \\
-  --max-running-queries 4 --job-retention {job_retention}{queue}
+  server -w "$root/work"
 """
-QUEUE = """ \\
-  --machines "$root/machines.json" --api-keys "$root/api-keys.json" --access-policy "$root/access.json" \\
-  --unrecorded-user collector"""
 COLLECTOR = """#!/bin/bash
 cd "$(dirname "$0")" && echo $$ > collector.pid
 exec nice -n 10 python3 -u scripts/collect.py collect.json
@@ -58,7 +56,7 @@ exec python3 -u scripts/runner.py --server http://127.0.0.1:{port} --token-file 
 """
 # The runner's key is made on the host and never leaves it
 RUNNER_KEY = """mkdir -p keys; [ -s keys/runner ] || head -c 32 /dev/urandom | base64 -w0 > keys/runner
-sed -i "s/RUNNER_SHA256/$(sha256sum < keys/runner | cut -d' ' -f1)/" new/api-keys.json
+sed -i "s/RUNNER_SHA256/$(sha256sum < keys/runner | cut -d' ' -f1)/" new/home/.wvlet/server/api-keys.json
 """
 KEYS = ("admin", "submit", "collector")  # made on this Mac
 # A process that holds its lock is the one that wrote the pid
@@ -103,9 +101,9 @@ def queue_files(config, keys):
     for machine in machines:
         grants += [{"privilege": p, "on": f"machine {machine['name']}", "to": f"user {user}"}
                    for p, user in (("run_task", "submit"), ("serve", "runner"))]
-    files = {"machines.json": {"machines": {m["name"]: m["tasks"] for m in machines}},
+    files = {"machines.jsonc": {"machines": {m["name"]: m["tasks"] for m in machines}},
              "api-keys.json": {"keys": users}, "access.json": {"grants": grants}}
-    files = {name: json.dumps(content, indent=2).encode() for name, content in files.items()}
+    files = {f"{SERVER_FILES}/{name}": json.dumps(content, indent=2).encode() for name, content in files.items()}
     for machine in machines:
         options = ["--machine", machine["name"], "--folder", "~"]
         options += ["--lock", machine["locks"][0]] if machine.get("locks") else []
@@ -134,10 +132,14 @@ def host_files(config, keys=None):
     settings.update(server=f"http://127.0.0.1:{host['port']}", machines=machines)
     if keys:
         settings["token_file"] = "keys/collector"
+    server = {"host": "127.0.0.1", "port": host["port"], "profile": "monitor", "maxRunningQueries": 4,
+              "jobRetention": host.get("job_retention", "30d" if keys else "1d"),
+              # Without a queue, everyone with an account on the host is an admin (see the README)
+              **({"unrecordedUsers": ["collector"]} if keys else {"authentication": "none"})}
     java = host["java_home"]
     return {
-        "server.sh": SERVER.format(java=shlex.quote(java), memory=host.get("memory", "1g"), port=host["port"],
-                                    job_retention=host.get("job_retention", "30d" if keys else "1d"), queue=QUEUE if keys else "").encode(),
+        "server.sh": SERVER.format(java=shlex.quote(java), memory=host.get("memory", "1g")).encode(),
+        f"{SERVER_FILES}/server.jsonc": json.dumps(server, indent=2).encode(),
         "collector.sh": COLLECTOR.encode(),
         "collect.json": json.dumps(settings, indent=2).encode(),
         "profiles.json": json.dumps(profile, indent=2).encode(),
@@ -182,7 +184,7 @@ crontab "$new"
 stop collector; stop server
 {DRAIN}{keep}{link}
 sed "s|\\$HOME|$HOME|g" new/profiles.json > home/.wvlet/profiles.json; rm new/profiles.json
-{RUNNER_KEY if runners else ""}cp -r new/. .; rm -r new
+{RUNNER_KEY if runners else ""}rm -rf {SERVER_FILES}; cp -r new/. .; rm -r new
 for f in server collector; do [ ! -f $f.log ] || mv $f.log $f.log.old; done
 printf '%s\\n' {shlex.quote(lines)} >> "$new"; crontab "$new"
 trap 'rm -f "$old" "$new"' EXIT

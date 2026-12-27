@@ -149,7 +149,7 @@ case class ServerClusterConfig(
 end ServerClusterConfig
 
 object ServerClusterConfig:
-  /** The name of a mode as in `--cluster-mode` */
+  /** The name of a mode as in `clusterMode` */
   def modeName(mode: ExecutionMode): String =
     mode match
       case ExecutionMode.Distributed =>
@@ -157,14 +157,14 @@ object ServerClusterConfig:
       case other =>
         other.toString.toLowerCase
 
-  /** Parse `--cluster-mode`; None for `auto` */
+  /** Parse `clusterMode`; None for `auto` */
   def parseMode(s: String): Option[ExecutionMode] =
     val placement = QueryPlacement
       .of(s)
       .getOrElse {
         throw StatusCode
           .INVALID_ARGUMENT
-          .newException(s"Invalid --cluster-mode: ${s} (use auto, local, or cluster)")
+          .newException(s"Invalid clusterMode: ${s} (use auto, local, or cluster)")
       }
     ModeOptions().withPlacement(placement).mode
 

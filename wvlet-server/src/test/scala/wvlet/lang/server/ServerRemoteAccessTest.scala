@@ -327,7 +327,7 @@ class ServerRemoteAccessTest extends UniTest:
     val launcher = Launcher.of[ServerRemoteAccessTest.Cmd]
     launcher.execute("run --allow-remote s3://a/ --port 1 --allow-remote https://b.com/")
     ServerRemoteAccessTest.parsed.map(_.allowRemote) shouldBe Some(Seq("s3://a/", "https://b.com/"))
-    ServerRemoteAccessTest.parsed.map(_.port) shouldBe Some(1)
+    ServerRemoteAccessTest.parsed.flatMap(_.port) shouldBe Some(1)
     launcher.execute("run --port 2")
     ServerRemoteAccessTest.parsed.map(_.allowRemote) shouldBe Some(Nil)
   }
@@ -348,8 +348,8 @@ end ServerRemoteAccessTest
 
 object ServerRemoteAccessTest:
   import wvlet.uni.cli.launcher.command
-  var parsed: Option[WvletServerConfig] = None
+  var parsed: Option[WvletServerOptions] = None
 
   class Cmd:
     @command(description = "run")
-    def run(c: WvletServerConfig): Unit = parsed = Some(c)
+    def run(c: WvletServerOptions): Unit = parsed = Some(c)

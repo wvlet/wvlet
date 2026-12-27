@@ -24,7 +24,7 @@ import java.time.Instant
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
-/** A [[JobStore]] whose log is on an object store (`--job-log`) */
+/** A [[JobStore]] whose log is on an object store (`jobLog`) */
 class JobLogTest extends UniTest:
   private val base = IOPath.of("target", "job-log-test")
   FileSystem.createDirectoryIfNotExists(base)

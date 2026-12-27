@@ -84,7 +84,7 @@ class ServerLogin(credentialsDir: => String):
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          s"${baseUri} has no sign-in (start it with --oidc-issuer and --oidc-client-id); use an " +
+          s"${baseUri} has no sign-in (its server.jsonc needs oidcIssuer and oidcClientId); use an " +
             "API key in WVLET_SERVER_TOKEN or the profile's token instead"
         )
     }
