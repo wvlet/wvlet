@@ -16,7 +16,9 @@ package wvlet.lang.compiler
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.compiler.parser.WvletScanner
 import wvlet.lang.compiler.parser.WvletToken
 import wvlet.lang.compiler.parser.Tokens.*
@@ -64,6 +66,10 @@ class SourceFile(val file: VirtualFile):
   private var content: IArray[Char]   = IArray.emptyCharIArray
   private var lineIndexes: Array[Int] = Array.emptyIntArray
 
+  // Found when a message about the text first needs them
+  @volatile
+  private var secrets: Option[StatementSecrets.Values] = None
+
   // The file's time before its text was read
   private var loadedVersion: Long = 0L
 
@@ -81,11 +87,24 @@ class SourceFile(val file: VirtualFile):
 
   def getContentAsString: String = getContent.mkString
 
+  /**
+    * `message`, such as an error or a log line, without the secrets that this file's text holds,
+    * also where it quotes one without the name before it
+    */
+  def hideSecrets(message: String): String =
+    val values = secrets.getOrElse {
+      val found = StatementSecrets.valuesIn(getContentAsString)
+      secrets = Some(found)
+      found
+    }
+    values.hide(UrlRedaction.redact(message))
+
   private def loadContent: IArray[Char] =
     try
       loadedVersion = lastUpdatedAt
       content = file.content
       lineIndexes = computeLineIndexes
+      secrets = None
       content
     catch
       case e: Exception if e.getClass.getName.contains("FileNotFound") =>

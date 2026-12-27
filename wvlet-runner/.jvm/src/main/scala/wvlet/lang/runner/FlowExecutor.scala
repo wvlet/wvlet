@@ -489,7 +489,8 @@ class FlowExecutor(
       runTimeMillis = Some(runTimeMillis),
       project = project,
       revision = revision,
-      owner = owner
+      owner = owner,
+      hideSecrets = ctx.hideSecrets
     )
     val stageConfigs = plan.stageConfigs
 
@@ -1182,7 +1183,7 @@ class FlowExecutor(
                   case e: Throwable =>
                     // A fatal error (e.g. OutOfMemoryError) fails the attempt; unreported, the
                     // scheduler would wait for its result forever
-                    workEnv.error(s"Stage ${name} failed with ${e}")
+                    workEnv.error(s"Stage ${name} failed with ${plan.shownError(e)}")
                     AttemptResult(ls, attempt, Some(e))
               eventQueue.put(result)
         )

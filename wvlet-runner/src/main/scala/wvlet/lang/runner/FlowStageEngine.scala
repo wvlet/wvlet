@@ -171,14 +171,14 @@ private[runner] abstract class SqlStageEngine extends FlowStageEngine with LogSu
   ): Unit =
     val sql = GenSQL.generateSQLFromRelation(query, addHeader = false).sql
     val ddl = createOrReplaceDDL(table, sql)
-    debug(s"Materializing ${table}:\n${ddl}")
+    debug(summon[Context].hideSecrets(s"Materializing ${table}:\n${ddl}"))
     executeCancellable(ddl, hooks)
 
   override def save(save: Save, hooks: StatementHooks)(using ctx: Context): Unit =
     val statements = GenSQL.generateSaveSQL(save, ctx, Some(queryColumns(_, hooks)))
     hooks.beforeSave()
     statements.foreach { stmt =>
-      debug(s"Saving:\n${stmt}")
+      debug(ctx.hideSecrets(s"Saving:\n${stmt}"))
       executeCancellable(stmt, hooks)
     }
 
@@ -265,7 +265,7 @@ private[runner] abstract class SqlStageEngine extends FlowStageEngine with LogSu
   override def hasRows(query: Relation)(using Context): Boolean =
     val sql  = GenSQL.generateSQLFromRelation(query, addHeader = false).sql
     val poll = s"""select 1 from (\n${sql}\n) as "__wv_sensor" limit 1"""
-    debug(s"Sensor poll:\n${poll}")
+    debug(summon[Context].hideSecrets(s"Sensor poll:\n${poll}"))
     queryJsonRows(poll).nonEmpty
 
   override def rowValues(table: String, columns: List[String])(using

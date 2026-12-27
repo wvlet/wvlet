@@ -538,8 +538,8 @@ class QueryExecutor(
       throw WvletEngineSession.sqlNotSupported(sqls)
     checkOnlyKeyedWrites("a SQL statement")
     sqls.foreach: sql =>
-      workEnv.info(s"Executing SQL:\n${UrlRedaction.redact(sql)}")
-      debug(s"Executing SQL:\n${UrlRedaction.redact(sql)}")
+      workEnv.info(s"Executing SQL:\n${context.hideSecrets(sql)}")
+      debug(s"Executing SQL:\n${context.hideSecrets(sql)}")
       given monitor: QueryProgressMonitor = context.queryProgressMonitor
       try
         activeDBConnector.execute(sql)
@@ -736,8 +736,8 @@ class QueryExecutor(
     .exists(_.name == name)
 
   override protected def executeSave(save: Save)(using context: Context): QueryResult =
-    trace(s"Executing save:\n${UrlRedaction.redact(save.pp)}")
-    workEnv.trace(s"Executing save: ${UrlRedaction.redact(save.pp)}")
+    trace(s"Executing save:\n${context.hideSecrets(save.pp)}")
+    workEnv.trace(s"Executing save: ${context.hideSecrets(save.pp)}")
     keyedTargetOf(save) match
       case Some((connector, store, table)) =>
         executeKeyedSave(save, connector, store, table)
@@ -2547,8 +2547,8 @@ class QueryExecutor(
     finally config = savedConfig
 
   private def executeQueryPlan(plan: LogicalPlan)(using context: Context): QueryResult =
-    trace(s"Executing query: ${UrlRedaction.redact(plan.pp)}")
-    workEnv.trace(s"Executing plan: ${UrlRedaction.redact(plan.pp)}")
+    trace(s"Executing query: ${context.hideSecrets(plan.pp)}")
+    workEnv.trace(s"Executing plan: ${context.hideSecrets(plan.pp)}")
     // Execute any embedded flow runs and ad-hoc tool calls first, replacing them with their
     // summary tables
     val rewritten =
@@ -2559,7 +2559,7 @@ class QueryExecutor(
           other
     (rewritten, activeEngineSession) match
       case (q: Relation, Some(session)) =>
-        logStatement(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        logStatement(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
         val spool = finalSpool
         val sink  = finalSink
         finalSpool = None
@@ -2602,8 +2602,8 @@ class QueryExecutor(
           workEnv.info("Auto-switched to the wvlet engine for local file read.")
           return localEngineSession.execute(q, config.rowLimit, exactTotal = needsExactTotal)
         val generatedSQL = GenSQL.generateSQLFromRelation(q)
-        logStatement(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
-        debug(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
+        logStatement(s"Executing SQL:\n${context.hideSecrets(generatedSQL.sql)}")
+        debug(s"Executing SQL:\n${context.hideSecrets(generatedSQL.sql)}")
         try
           given monitor: QueryProgressMonitor = context.queryProgressMonitor
           val connector                       = activeDBConnector

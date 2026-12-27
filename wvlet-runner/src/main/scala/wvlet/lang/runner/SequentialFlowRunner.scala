@@ -127,7 +127,8 @@ class SequentialFlowRunner(
       startedAt,
       args = FlowBindings.renderBindings(paramBindings),
       runTimeMillis = Some(startedAt),
-      owner = Some(owner)
+      owner = Some(owner),
+      hideSecrets = ctx.hideSecrets
     )
     workEnv.info(s"Executing flow ${plan.flowName} (run: ${plan.runId})")
     val unmet = FlowRunState.unmetDependency(

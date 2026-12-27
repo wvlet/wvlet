@@ -1064,8 +1064,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           unsupportedNode(other.nodeName, other.span)
 
     val sql = iter(l)
-    trace(l.pp)
-    debug(sql)
+    trace(ctx.hideSecrets(l.pp))
+    debug(ctx.hideSecrets(sql.toString))
     sql
 
   end render

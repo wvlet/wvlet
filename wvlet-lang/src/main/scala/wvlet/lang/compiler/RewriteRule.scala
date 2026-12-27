@@ -45,7 +45,7 @@ object RewriteRule extends LogSupport:
           rewritten
         catch
           case NonFatal(e) =>
-            debug(s"Failed to rewrite with: ${rule.name}\n${p.pp}")
+            debug(s"Failed to rewrite with: ${rule.name}\n${context.hideSecrets(p.pp)}")
             throw e
       }
     rewrittenPlan
@@ -66,7 +66,7 @@ object RewriteRule extends LogSupport:
           rewritten
         catch
           case NonFatal(e) =>
-            debug(s"Failed to rewrite with: ${rule.name}\n${p.pp}")
+            debug(s"Failed to rewrite with: ${rule.name}\n${context.hideSecrets(p.pp)}")
             throw e
       }
     rewrittenPlan
@@ -83,7 +83,7 @@ object RewriteRule extends LogSupport:
           rewritten
         catch
           case NonFatal(e) =>
-            debug(s"Failed to rewrite with: ${rule.name}\n${p.pp}")
+            debug(s"Failed to rewrite with: ${rule.name}\n${context.hideSecrets(p.pp)}")
             throw e
       }
     rewrittenPlan
@@ -126,7 +126,9 @@ trait RewriteRule extends LogSupport:
       if rewriteLogger.isEnabled(LogLevel.TRACE) && !(plan eq resolved) && plan != resolved then
         if context.isContextCompilationUnit then
           rewriteLogger.trace(
-            s"Transformed with ${name}:\n[before]\n${plan.pp}\n[after]\n${resolved.pp}"
+            context.hideSecrets(
+              s"Transformed with ${name}:\n[before]\n${plan.pp}\n[after]\n${resolved.pp}"
+            )
           )
 
       // Apply post-process filter
@@ -146,7 +148,9 @@ trait ExpressionRewriteRule extends LogSupport:
     if rewriteLogger.isEnabled(LogLevel.TRACE) && !(plan eq resolved) && plan != resolved then
       if context.isContextCompilationUnit then
         rewriteLogger.trace(
-          s"Transformed with ${name}:\n[before]\n${plan.pp}\n[after]\n${resolved.pp}"
+          context.hideSecrets(
+            s"Transformed with ${name}:\n[before]\n${plan.pp}\n[after]\n${resolved.pp}"
+          )
         )
     resolved
 

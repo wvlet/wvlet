@@ -13,7 +13,9 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.compiler.analyzer.AccessCheck
@@ -30,6 +32,8 @@ import wvlet.uni.util.ULID
   *   The resolved flow arguments, rendered for the run record
   * @param owner
   *   The id of this execution, see [[FlowRunRecord.owner]]
+  * @param hideSecrets
+  *   Removes the secrets of the flow's source texts from a message
   */
 private[runner] case class FlowRunPlan(
     runId: String,
@@ -40,8 +44,31 @@ private[runner] case class FlowRunPlan(
     runTimeMillis: Option[Long] = None,
     project: Option[String] = None,
     revision: Option[Int] = None,
-    owner: Option[String] = None
+    owner: Option[String] = None,
+    hideSecrets: String => String = UrlRedaction.redact
 ):
+  private lazy val argSecrets = StatementSecrets.valuesIn(
+    args.map((name, value) => s"${name} = ${value}").mkString("\n")
+  )
+
+  private def shown(message: String): String = argSecrets.hide(hideSecrets(message))
+
+  /**
+    * The error of a stage as logs, the run's record, and its notifications may show it: an engine's
+    * message may quote a secret of the statement
+    */
+  def shownError(e: Throwable): Throwable =
+    if UrlRedaction.quotesSecret(e, shown) then
+      val code =
+        e match
+          case w: WvletLangException =>
+            w.statusCode
+          case _ =>
+            StatusCode.NON_RETRYABLE_INTERNAL_ERROR
+      WvletLangException(code, shown(Option(e.getMessage).getOrElse(e.toString)))
+    else
+      e
+
   val stageNames: Set[String] = stages.map(_.name).toSet
 
   val stageConfigs: Map[String, StageExecutionConfig] =
@@ -257,11 +284,12 @@ private[runner] case class FlowRunState(
   def attemptFailed(
       ls: LoweredStage,
       attempt: Int,
-      error: Throwable,
+      cause: Throwable,
       cancelled: Boolean = false,
       retriable: Boolean = true
   ): (FlowRunState, AttemptOutcome) =
     attemptEnded(ls, attempt) { run =>
+      val error            = plan.shownError(cause)
       val config           = plan.stageConfigs(ls.name)
       val (state, outcome) =
         if cancelled then
