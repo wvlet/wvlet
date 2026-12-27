@@ -95,7 +95,7 @@ fi
 # Smoke test: the launcher must run the bundled runtime even when JAVA_HOME and PATH name
 # another JDK. -XshowSettings:properties prints java.home before the query runs.
 result=$(cd "${work}" && JAVA_HOME=/nonexistent JAVA_OPTS=-XshowSettings:properties \
-  "${pack}/bin/wvlet" run -c 'from [[1],[2]] as t(x) select x * 2 as y' 2>&1) || {
+  "${pack}/bin/wvlet" run 'from [[1],[2]] as t(x) select x * 2 as y' 2>&1) || {
   echo "${result}" >&2
   echo "error: the smoke query failed on the bundled runtime" >&2
   exit 1
@@ -192,7 +192,7 @@ if [ -n "${aot_cache}" ]; then
   mkdir -p "${verify}"
   tar -xzf "${output}" -C "${verify}"
   result=$(cd "${verify}" && JAVA_HOME=/nonexistent JAVA_OPTS=-XX:AOTMode=on \
-    "${verify}/${pack_name}/bin/wvlet" run -c 'from [[1],[2]] as t(x) select x * 2 as y' 2>&1) || {
+    "${verify}/${pack_name}/bin/wvlet" run 'from [[1],[2]] as t(x) select x * 2 as y' 2>&1) || {
     echo "${result}" >&2
     echo "error: the extracted package could not use its AOT cache" >&2
     rm -f "${output}"
