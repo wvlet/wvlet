@@ -530,6 +530,18 @@ class WvletJdbcTest extends UniTest:
     }
   }
 
+  test("should connect to a server with HTTPS, except on this machine") {
+    def uri(authority: String, props: (String, String)*) = WvletDriverImpl().serverUri(
+      authority,
+      props.toMap.get
+    )
+    uri("wvlet.example.com") shouldBe "https://wvlet.example.com:443"
+    uri("wvlet.example.com:8443") shouldBe "https://wvlet.example.com:8443"
+    uri("wvlet.example.com", "ssl" -> "false") shouldBe "http://wvlet.example.com:9090"
+    uri("localhost") shouldBe "http://localhost:9090"
+    uri("localhost", "ssl" -> "true") shouldBe "https://localhost:443"
+  }
+
   test("should report a profile that is missing or can't open") {
     val missing = intercept[SQLException](connectProfile("profile=nope"))
     missing.getSQLState shouldBe "08001"

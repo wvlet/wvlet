@@ -18,18 +18,20 @@ The server compiles and executes queries with its own profile (`~/.wvlet/profile
 
 ## Running queries remotely
 
-Use `-t wvlet` with the server's host (and port, when it is not the default 9090 for HTTP or 443 for HTTPS). Without a host, `-t wvlet` runs the [in-process wvlet engine](../engines/wvlet-engine.md) instead:
+Use `-t wvlet` with the server's host. The CLI connects with HTTPS on port 443, or with HTTP on port 9090 to a server on the same machine; `--port` changes the port. Without a host, `-t wvlet` runs the [in-process wvlet engine](../engines/wvlet-engine.md) instead:
 
 ```bash
 # Run a query on a remote wvlet server
-wvlet run -t wvlet --host wvlet.example.com --port 9090 "from lineitem select count(*)"
+wvlet run -t wvlet --host wvlet.example.com "from lineitem select count(*)"
 
 # Run a query file
 wvlet run -t wvlet --host wvlet.example.com -f daily_report.wv
 
-# Use HTTPS (default port 443)
-wvlet run -t wvlet --host wvlet.example.com --https "from orders limit 10"
+# Run a query on a server on this machine
+wvlet run -t wvlet --host localhost "from orders limit 10"
 ```
+
+To reach a server that has no HTTPS, pass `--no-https`, or set `"useHttps": false` in the profile. Your token and the results then cross the network in clear text, so do this only on a network you trust.
 
 Each CLI invocation holds one server-side session, so multi-statement scripts keep their state — `use` statements and temporary tables work across statements within a run.
 
@@ -48,7 +50,6 @@ A profile entry can hold the connection settings so you only pass `-p`:
           "type": "wvlet",
           "default": true,
           "host": "wvlet.example.com",
-          "port": 9090,
           "properties": {
             // Optional: run under this profile name defined on the SERVER
             "remoteProfile": "production"
@@ -703,8 +704,6 @@ Clients supply the token through the profile's `token` property. Environment var
           "type": "wvlet",
           "default": true,
           "host": "wvlet.example.com",
-          "port": 9090,
-          "useHttps": true,
           "properties": {
             "token": "${WVLET_TOKEN}"
           }

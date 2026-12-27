@@ -121,6 +121,19 @@ object ConnectorConfig:
 
   val hostedCatalogTypes: Set[String] = Set(IcebergRest, Unity)
 
+  private val loopbackAddress = """127(\.\d{1,3}){3}""".r
+
+  /** Whether `host` names this machine, by its spelling alone: no name is looked up */
+  def isLoopbackHost(host: String): Boolean =
+    host.equalsIgnoreCase("localhost") || host == "::1" || host == "[::1]" ||
+      loopbackAddress.matches(host)
+
+  /**
+    * Whether a wvlet server at `host` is reached over HTTPS when no setting says so: a request
+    * carries the user's token, which must not cross a network in clear text
+    */
+  def serverUsesHttps(host: String): Boolean = !isLoopbackHost(host)
+
   // A profile file can't write a ConnectorConfig here, so a property of this name does nothing
   private[catalog] val HostedCatalogsKey: String = "$hostedCatalogs"
 
@@ -381,31 +394,40 @@ object Profile extends LogSupport:
         val tpe = other.toString.toLowerCase
         Profile(name = "local", connectors = Seq(ConnectorConfig(name = tpe, `type` = tpe)))
 
+  /**
+    * The profile of this name, else `default` when no name is given. A name without a profile is an
+    * error: running on another engine than the one asked for could read or write the wrong tables
+    */
   def getProfile(
       profile: Option[String],
       catalog: Option[String] = None,
       schema: Option[String] = None,
       default: => Profile = defaultGenericProfile
   ): Profile =
-    val currentProfile: Profile = profile
-      .flatMap { targetProfile =>
-        getProfile(targetProfile) match
-          case Some(p) =>
-            debug(s"Using profile: ${targetProfile}")
-            Some(p)
-          case None =>
-            error(s"No profile ${targetProfile} found")
-            None
-      }
-      .getOrElse {
-        // Use the default profile
-        default
-      }
+    val currentProfile: Profile = profile.map(requireProfile(_)).getOrElse(default)
 
     // --catalog can give the engine a catalog name that another connector has
     currentProfile.withEngineOverrides(catalog, schema).checkConnectorNames()
 
   end getProfile
+
+  /** The profile of this name, or INVALID_ARGUMENT with the names that exist */
+  def requireProfile(name: String, configDir: String = defaultConfigDir): Profile = getProfile(
+    name,
+    configDir
+  ).getOrElse {
+    val reason =
+      resolveConfigPath(configDir) match
+        case None =>
+          s"${configDir}/profiles.json doesn't exist"
+        case Some(path) =>
+          readProfileConfig(path).profiles.map(_.name) match
+            case Nil =>
+              s"${path} has no profiles"
+            case names =>
+              s"${path} has ${names.mkString(", ")}"
+    throw StatusCode.INVALID_ARGUMENT.newException(s"No profile '${name}': ${reason}")
+  }
 
   def getProfile(profile: String): Option[Profile] = getProfile(profile, defaultConfigDir)
 
