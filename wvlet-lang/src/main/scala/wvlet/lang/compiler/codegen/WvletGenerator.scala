@@ -366,7 +366,20 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
     */
   private def flattenWithPipes(d: Doc): Doc =
     import CodeFormatter.*
+    @scala.annotation.tailrec
+    def hasPipe(d: Doc): Boolean =
+      d match
+        case HList(first, _) =>
+          hasPipe(first)
+        case Group(inner) =>
+          hasPipe(inner)
+        case Text(s) =>
+          s.startsWith("|")
+        case _ =>
+          false
     d match
+      case VList(d1, d2) if hasPipe(d2) =>
+        flattenWithPipes(d1) + ws + flattenWithPipes(d2)
       case VList(d1, d2) =>
         flattenWithPipes(d1) + text(" | ") + flattenWithPipes(d2)
       case HList(d1, d2) =>
@@ -383,6 +396,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
         d // preserve explicit line breaks
       case _ =>
         d
+
+  end flattenWithPipes
 
   /** AlterTable operations expressible with the wvlet reshape / rename statements */
   private def isReshapeOp(op: AlterTableOps): Boolean =
@@ -2604,10 +2619,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
       unsupportedNode(s"The name ${e.leafName}, which has a backquote,", e.span)
     text(name)
 
-  /** A name in a list of names only, where Wvlet accepts each kind of quotes */
+  /** A name in a list of names only, where Wvlet also accepts double quotes */
   private def listedName(e: NameExpr)(using sc: SyntaxContext): Doc =
     e match
-      case i: Identifier if i.unquotedValue.contains('`') =>
+      case i: Identifier if i.unquotedValue.contains('`') && !i.unquotedValue.contains('"') =>
         code(i)(text(NameExpr.quotedInWvlet(i.unquotedValue)))
       case other =>
         expr(other)

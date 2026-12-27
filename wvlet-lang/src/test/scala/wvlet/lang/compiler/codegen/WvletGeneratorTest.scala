@@ -1113,6 +1113,10 @@ class WvletGeneratorTest extends UniTest:
       val printed = print(s"model m = {\n  from t\n  | group by | ${step}\n}")
       printed shouldContain s"| ${step.takeWhile(_.isLetter)}"
       print(printed) shouldBe printed
+      print(s"flow f = {\n  stage s = from t | group by | ${step}\n}").replaceAll(
+        "\\s",
+        ""
+      ) shouldContain s"groupby|${step.takeWhile(_.isLetter)}"
   }
 
 end WvletGeneratorTest
