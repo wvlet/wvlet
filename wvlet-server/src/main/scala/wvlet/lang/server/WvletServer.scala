@@ -46,6 +46,7 @@ import wvlet.lang.server.job.JobAdmission
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.api.v1.job.QueueApi
 import wvlet.lang.api.v1.job.MachineApi
+import wvlet.lang.server.job.LaunchedQuerier
 import wvlet.lang.server.job.MachineApiImpl
 import wvlet.lang.server.job.MachineConfig
 import wvlet.lang.server.job.MachineTasks
@@ -715,6 +716,37 @@ object WvletServer extends LogSupport:
           }
 
   /**
+    * Lets the queriers of pools in with the tokens of their launches, to the calls about their own
+    * task. Other requests go to `users`
+    */
+  private[server] def withQueriers(
+      users: RxHttpHandler,
+      rpc: RxHttpHandler,
+      querierOf: String => Option[LaunchedQuerier]
+  ): RxHttpHandler =
+    request =>
+      val querier =
+        request.headerValues(HttpHeader.Authorization) match
+          case Seq(s"Bearer ${token}") =>
+            querierOf(token)
+          case _ =>
+            None
+      querier match
+        case Some(q)
+            if request.method == HttpMethod.POST &&
+              MachineApiImpl.querierPaths.contains(request.path) =>
+          rpc.handle(request.withAttribute(MachineApiImpl.querier, q))
+        case Some(_) =>
+          Rx.single(
+            ServiceStatus
+              .PERMISSION_DENIED_U14
+              .newException("The token of a launch is only for running its task")
+              .toResponse
+          )
+        case None =>
+          users.handle(request)
+
+  /**
     * Serve [[LoginConfig]] by GET at [[AccessApi.LoginConfigPath]], before authentication: it holds
     * no secrets, and clients read it to sign in. A server without sign-in answers 404
     */
@@ -1200,7 +1232,11 @@ object WvletServer extends LogSupport:
             else
               rpc.handle(request)
         val handler = withLoginConfig(
-          withStaticFallback(withAuthentication(api, authenticators), staticApi),
+          withQueriers(
+            withStaticFallback(withAuthentication(api, authenticators), staticApi),
+            rpc,
+            session.build[MachineTasks].querierOf
+          ),
           resolvedConf.loginConfig
         )
         httpServerConfig(port, ServerMetrics.withHealth(handler), resolvedConf.host).start()

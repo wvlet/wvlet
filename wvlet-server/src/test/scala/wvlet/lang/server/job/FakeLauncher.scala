@@ -23,6 +23,7 @@ class FakeLauncher extends QuerierLauncher:
   private val queue = mutable.Queue.empty[Runnable]
 
   val launched = mutable.ListBuffer.empty[TaskAttempt]
+  val requests = mutable.ListBuffer.empty[QuerierLaunch]
   val stopped  = mutable.ListBuffer.empty[(TaskAttempt, Boolean)]
   val queriers = mutable.HashMap.empty[TaskAttempt, LaunchedQueriers]
 
@@ -35,9 +36,11 @@ class FakeLauncher extends QuerierLauncher:
     while synchronized(queue.nonEmpty) do
       synchronized(queue.dequeue()).run()
 
-  override def launch(attempt: TaskAttempt, seconds: Long): Unit =
+  override def launch(launch: QuerierLaunch): Option[String] =
     problem.foreach(p => throw IllegalStateException(p))
-    launched += attempt
+    launched += launch.attempt
+    requests += launch
+    Some(s"container-${launch.id}")
 
   override def check(attempts: Seq[TaskAttempt]): Map[TaskAttempt, LaunchedQueriers] =
     attempts.flatMap(a => queriers.get(a).map(a -> _)).toMap

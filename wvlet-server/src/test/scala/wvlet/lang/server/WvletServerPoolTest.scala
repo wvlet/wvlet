@@ -22,6 +22,10 @@ import wvlet.uni.http.HttpServer
 import wvlet.uni.test.UniTest
 
 import java.net.ServerSocket
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
 import scala.util.Using
@@ -48,7 +52,6 @@ class WvletServerPoolTest extends UniTest:
   private class Env(dir: Path, launch: String, launchSeconds: Int):
     private val port       = Using.resource(ServerSocket(0))(_.getLocalPort)
     private var stopServer = () => ()
-    Files.writeString(file("token"), Token)
     Files.writeString(
       file("launch.sh"),
       s"""cd '${dir}'
@@ -63,7 +66,7 @@ class WvletServerPoolTest extends UniTest:
       file("machines.jsonc"),
       s"""{"pools": {"pool": {"launcher": "local", "cpus": 1, "memory": "1GB", "maxRunning": 2,
          |  "command": ["bash", "${file("launch.sh")}"], "account": "${sys.props("user.name")}",
-         |  "tokenFile": "${file("token")}", "folder": "${dir}",
+         |  "folder": "${dir}",
          |  "launchTimeoutSeconds": ${launchSeconds}}}, "leaseSeconds": 20}""".stripMargin
     )
 
@@ -117,6 +120,18 @@ class WvletServerPoolTest extends UniTest:
         )
         .jobId
     )
+
+    /** The status of a call with a token, or without one */
+    def statusOf(path: String, token: String, body: String = "{}"): Int =
+      val request = HttpRequest
+        .newBuilder(URI(s"http://localhost:${port}/${path}"))
+        .header("Authorization", s"Bearer ${token}")
+        .header("Content-Type", "application/json")
+        .POST(HttpRequest.BodyPublishers.ofString(body))
+        .build()
+      Using.resource(HttpClient.newHttpClient())(
+        _.send(request, HttpResponse.BodyHandlers.ofString()).statusCode
+      )
 
     def job(id: String): JobInfo = rpc(_.JobApi.getJob(JobRequest(id)))
     def cancel(id: String): Unit = rpc(_.JobApi.cancelJob(JobRequest(id)))
@@ -253,6 +268,37 @@ class WvletServerPoolTest extends UniTest:
       e.awaitState(id, JobState.FINISHED)
       e.log(id) shouldBe "done\n"
       (e.read("runs"), e.read("launches").length) shouldBe ("x\n", 1)
+    }
+  }
+
+  test("should let the token of a launch do nothing but run its task") {
+    val keeps =
+      """read token; echo "$token" > token
+        |echo "$token" | $run >> out 2>&1""".stripMargin
+    withEnv(keeps) { e =>
+      val api = "wvlet.lang.api.v1.job"
+      val id  = e.submit("echo x >> runs; until [ -e go ]; do sleep 0.1; done")
+      e.await("the start")(e.read("runs").nonEmpty)
+      val token   = e.read("token").trim
+      val attempt = s"""{"jobId": "${id}", "attemptId": "${e.job(id).attemptId}"}"""
+      val beat    =
+        s"""{"request": {"request": {"machine": "pool", "attempts": [${attempt}],
+           | "waitsForMachine": []}}}""".stripMargin
+      e.statusOf(s"${api}.MachineApi/heartbeat", token, beat) shouldBe 200
+      for path <- Seq(
+          s"${api}.MachineApi/leaseTask",
+          s"${api}.MachineApi/listMachines",
+          s"${api}.JobApi/submitTask",
+          s"${api}.JobApi/listJobs",
+          "v1/statement",
+          "metrics"
+        )
+      do
+        (path, e.statusOf(path, token)) shouldBe (path, 403)
+      e.statusOf(s"${api}.MachineApi/heartbeat", token.dropRight(4) + "0000", beat) shouldBe 401
+      Files.writeString(e.file("go"), "")
+      e.awaitState(id, JobState.FINISHED)
+      e.statusOf(s"${api}.MachineApi/heartbeat", token, beat) shouldBe 401
     }
   }
 

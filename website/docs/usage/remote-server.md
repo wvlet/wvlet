@@ -267,8 +267,7 @@ A machine needs a runner that is always up. For a *pool*, the server itself star
       "memory": "4GB",
       "maxRunning": 4,
       "command": ["sudo", "-n", "-u", "wvlet-task", "python3", "/opt/wvlet/runner.py"],
-      "account": "wvlet-task",
-      "tokenFile": "/etc/wvlet/small.token"
+      "account": "wvlet-task"
     }
   }
 }
@@ -276,7 +275,6 @@ A machine needs a runner that is always up. For a *pool*, the server itself star
 
 ```wvlet
 grant run_task on machine 'small' to group developers
-grant serve on machine 'small' to user 'small-runner'
 ```
 
 ```bash
@@ -286,7 +284,7 @@ wvlet job submit --server https://wvlet.example.com -m small --memory 2GB --foll
 - `cpus` and `memory` are the largest that one command may ask for, and `maxRunning` is how many commands run at a time. The server doesn't enforce the sizes, so choose them so that the host can hold `maxRunning` such commands.
 - `launcher` is `local`: the processes run on the server's host.
 - `command` starts [`runner.py`](https://github.com/wvlet/wvlet/blob/main/scripts/runner/runner.py) as another user, `account`. The server's own account is refused, since commands could then read the server's keys and job history. For `sudo -n`, allow the server's user to run this command as `account` without a password.
-- `tokenFile` holds the token of a user that has `serve` on the pool and nothing else. Only the server needs to read the file. As on a machine, a command could read the token from the process that runs it.
+- A pool needs no token from you, and no `serve` grant. The server gives each process a token of its own, which can only report on that one command and stops working when the command ends.
 - `folder` (default `~`, the home of `account`) is where commands run that name no folder. `server` is the server's URL for the processes (default: its port on `localhost`).
 - Only commands that name the pool (`-m`, or `machine:` of a flow's stage) go there. `--exclusive` isn't possible.
 - A process that doesn't start its command within `launchTimeoutSeconds` (default 300) is given up, and another one is started. After three launches the job fails with the reason (`LAUNCH_FAILED`).

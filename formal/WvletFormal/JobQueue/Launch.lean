@@ -5,8 +5,9 @@ Model of how the server starts a process (a querier) for one task of a pool
 (`wvlet.lang.server.job.MachineTasks` and its `QuerierLauncher`).
 
 A request to launch can be lost, arrive late, or arrive twice, so any number of processes may hold an
-attempt, and each asks the server before it runs the command. The server knows the process that it
-let go on, but only in memory: after a restart it knows that one runs the task, and not which.
+attempt, and each asks the server before it runs the command. The server stores which process it let
+go on, with the start of the task, so it knows that one after a restart too. How often it launched a
+task is only in memory.
 -/
 
 namespace Wvlet.JobQueue.Launch
@@ -24,7 +25,7 @@ structure State where
   attempt : Nat := 0
   /-- How often the task was launched since the server started -/
   launches : Nat := 0
-  /-- The process that has the task, if this server let it start -/
+  /-- The process that has the task, once one started it -/
   holder : Option Nat := none
   /-- The processes that were told to run the command, over all attempts and restarts -/
   ran : List Nat := []
@@ -89,7 +90,7 @@ def restart (s : State) : State :=
   match s.phase with
   | .waiting | .launching _ =>
     { s with phase := .waiting, attempt := s.attempt + 1, launches := 0, holder := none }
-  | _ => { s with launches := 0, holder := none }
+  | _ => { s with launches := 0 }
 
 inductive Event where
   | launch (now : Nat)
@@ -197,7 +198,7 @@ theorem inv {c : Config} {s : State} (h : Reachable c s) : Inv s := by
       next hw => simp [Inv, ih.2.1 (Or.inl hw)]
       next d hd => simp [Inv, ih.2.1 (Or.inr ⟨d, hd⟩)]
       next h1 h2 =>
-        refine ⟨ih.1, ?_, by simp⟩
+        refine ⟨ih.1, ?_, ih.2.2⟩
         rintro (hw | ⟨d, hd⟩)
         · exact absurd hw h1
         · exact absurd hd (h2 d)
@@ -251,11 +252,18 @@ theorem refused_exit {p q : Nat} {s : State} (h : s.holder = some q) (hn : p ≠
   have : ¬ q = p := fun e => hn e.symm
   simp [exited, h, this]
 
-/-- After a restart no process, not even the one that has it, starts the task again. -/
-theorem restart_fences {a p : Nat} {s : State} (h : a ≤ s.attempt) :
+/-- After a restart no process that was launched before it starts a task that didn't run yet. -/
+theorem restart_fences {a p : Nat} {s : State} (h : a ≤ s.attempt) (hr : s.phase ≠ .running) :
     (start a p (restart s)).1 = false := by
   have hn : s.attempt + 1 ≠ a := by omega
-  cases hs : s.phase <;> simp [restart, start, hs, hn]
+  cases hs : s.phase <;> simp_all [restart, start]
+
+/-- Of a task that runs, a restart changes no answer: only the process that has it may ask again. -/
+theorem restart_keeps {a p : Nat} {s : State} (hr : s.phase = .running) :
+    (start a p (restart s)).1 = (start a p s).1 := by
+  simp only [restart, hr, start]
+  split <;> try rfl
+  split <;> rfl
 
 /-- A task that can't be launched fails after `maxLaunches`, and doesn't go on forever. -/
 theorem launches_bounded {c : Config} (hc : 0 < c.maxLaunches) {s : State} (h : Reachable c s) :

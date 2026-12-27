@@ -46,14 +46,14 @@ class PoolTasksTest extends UniTest:
     val launcher = FakeLauncher()
     val config   = MachineConfig(
       Map("box" -> MachineCapacity(4, 16 * GB), "pool" -> MachineCapacity(2, 4 * GB, queriers = 2)),
-      pools = Map("pool" -> PoolConfig(LocalLauncherConfig(Seq("x"), "x", "x"), 120))
+      pools = Map("pool" -> PoolConfig(LocalLauncherConfig(Seq("x"), "x"), 120))
     )
 
     for m <- config.names do
       access.grant(Grant(Privilege.run_task, SecurableObject.machine(m), Grantee.User("alice")))
       access.grant(Grant(Privilege.serve, SecurableObject.machine(m), Grantee.User("runner")))
 
-    val tasks = MachineTasks(
+    private def newTasks() = MachineTasks(
       store,
       config,
       access,
@@ -62,6 +62,13 @@ class PoolTasksTest extends UniTest:
       Map("pool" -> launcher),
       Some(launcher.executor)
     )
+
+    var tasks = newTasks()
+
+    def restart(): Unit =
+      tasks.close()
+      tasks = newTasks()
+      tasks.start()
 
     def submit(command: String = "x"): String =
       val id =
@@ -77,12 +84,14 @@ class PoolTasksTest extends UniTest:
       launcher.runAll()
     }
 
+    def by(a: TaskAttempt)                = LaunchedQuerier("pool", a)
+    def tokenOf(a: TaskAttempt)           = launcher.requests.find(_.attempt == a).get.token
     def attempt(id: String)               = TaskAttempt(id, job(id).attemptId)
-    def start(a: TaskAttempt, by: String) = tasks.started(runner, "pool", a, Some(by))
-    def fetch(a: TaskAttempt)             = tasks.fetch(runner, TaskFetchRequest("pool", a)).task
-    def beat(a: TaskAttempt)   = tasks.heartbeat(runner, TaskHeartbeatRequest("pool", Seq(a)))
+    def start(a: TaskAttempt, id: String) = tasks.started(by(a), "pool", a, Some(id))
+    def fetch(a: TaskAttempt)             = tasks.fetch(by(a), TaskFetchRequest("pool", a)).task
+    def beat(a: TaskAttempt)   = tasks.heartbeat(by(a), TaskHeartbeatRequest("pool", Seq(a)))
     def finish(a: TaskAttempt) =
-      val done = tasks.finished(runner, TaskFinishRequest("pool", a, TaskOutcome.EXITED, Some(0)))
+      val done = tasks.finished(by(a), TaskFinishRequest("pool", a, TaskOutcome.EXITED, Some(0)))
       launcher.runAll()
       done
 
@@ -243,7 +252,7 @@ class PoolTasksTest extends UniTest:
         "pool is a pool: the server starts its queriers, one for each task"
       )
       val a = e.attempt(e.submit())
-      errorOf(e.tasks.started(runner, "pool", a))._1 shouldBe StatusCode.INVALID_ARGUMENT
+      errorOf(e.tasks.started(e.by(a), "pool", a))._1 shouldBe StatusCode.INVALID_ARGUMENT
       errorOf(e.tasks.fetch(alice, TaskFetchRequest("pool", a)))._1 shouldBe
         StatusCode.PERMISSION_DENIED
       errorOf(e.tasks.fetch(runner, TaskFetchRequest("box", a)))._1 shouldBe
@@ -264,22 +273,104 @@ class PoolTasksTest extends UniTest:
     }
   }
 
+  test("should know a querier by the token of its launch, until its attempt is over") {
+    withEnv { e =>
+      val Seq(a, b)     = Seq.fill(2)(e.attempt(e.submit()))
+      val Seq(ta, tb)   = Seq(a, b).map(e.tokenOf)
+      def of(t: String) = e.tasks.querierOf(t).map(_.attempt)
+      (of(ta), of(tb)) shouldBe (Some(a), Some(b))
+      // Another secret, another attempt with a's secret, and no token at all
+      of(
+        ta.dropRight(1) + (
+          if ta.last == '0' then
+            '1'
+          else
+            '0'
+        )
+      ) shouldBe None
+      of(ta.replace(a.jobId, b.jobId).replace(a.attemptId, b.attemptId)) shouldBe None
+      Seq("", "wvq_", "wvq_x_y_z", "admin").foreach(t => of(t) shouldBe None)
+      // The store keeps no token
+      val kept = e.store.launchOf(a.jobId, a.attemptId).get
+      (kept.pool, kept.container) shouldBe ("pool", Some(s"container-${kept.launchId}"))
+      kept.toString.contains(ta.split("_").last) shouldBe false
+      e.launcher.requests.head.toString.contains(ta) shouldBe false
+      // The first one is late, and gets another launch
+      e.start(b, "q2.1") shouldBe true
+      e.pass(121)
+      e.pass(2)
+      of(ta) shouldBe None
+      of(e.tokenOf(e.attempt(a.jobId))) shouldBe Some(e.attempt(a.jobId))
+    }
+  }
+
+  test("should refuse the token of a finished task") {
+    withEnv { e =>
+      val a = e.attempt(e.submit())
+      e.start(a, "q1.1") shouldBe true
+      e.tasks.querierOf(e.tokenOf(a)) shouldBe Some(e.by(a))
+      e.finish(a) shouldBe true
+      e.tasks.querierOf(e.tokenOf(a)) shouldBe None
+    }
+  }
+
+  test("should let a querier speak for its own attempt only, and no user for a pool") {
+    withEnv { e =>
+      val Seq(a, b)          = Seq.fill(2)(e.attempt(e.submit()))
+      val q                  = e.by(a)
+      def code(body: => Any) = errorOf(body)._1
+      code(e.tasks.fetch(q, TaskFetchRequest("pool", b))) shouldBe StatusCode.PERMISSION_DENIED
+      code(e.tasks.started(q, "pool", b, Some("x"))) shouldBe StatusCode.PERMISSION_DENIED
+      code(e.tasks.heartbeat(q, TaskHeartbeatRequest("pool", Seq(a, b)))) shouldBe
+        StatusCode.PERMISSION_DENIED
+      code(e.tasks.appendLog(q, TaskLogAppend("pool", b, 0, "x"))) shouldBe
+        StatusCode.PERMISSION_DENIED
+      code(e.tasks.appendOutput(q, TaskLogAppend("pool", b, 0, "x"))) shouldBe
+        StatusCode.PERMISSION_DENIED
+      code(e.tasks.finished(q, TaskFinishRequest("pool", b, TaskOutcome.EXITED, Some(0)))) shouldBe
+        StatusCode.PERMISSION_DENIED
+      code(e.tasks.fetch(q, TaskFetchRequest("box", a))) shouldBe StatusCode.PERMISSION_DENIED
+      // Also one with `serve`
+      code(e.tasks.started(runner, "pool", a, Some("x"))) shouldBe StatusCode.INVALID_ARGUMENT
+      e.start(a, "q1.1") shouldBe true
+    }
+  }
+
+  test("should know which querier has a task after a restart") {
+    withEnv { e =>
+      val Seq(a, b) = Seq.fill(2)(e.attempt(e.submit()))
+      e.start(a, "q1.1") shouldBe true
+      e.restart()
+      e.launcher.runAll()
+      // The answer to its first start may have been lost
+      e.start(a, "q1.2") shouldBe false
+      e.start(a, "q1.1") shouldBe true
+      e.tasks.querierOf(e.tokenOf(a)) shouldBe Some(e.by(a))
+      // The other one hadn't started
+      e.tasks.querierOf(e.tokenOf(b)) shouldBe None
+      e.start(b, "q2.1") shouldBe false
+      e.launcher.queriers(a) = LaunchedQueriers(0, Map("q1" -> "killed"))
+      e.tasks.checkQueriers()
+      e.pass(16)
+      e.job(a.jobId).state shouldBe JobState.LOST
+    }
+  }
+
   test("should read pools from the machines file") {
     def pool(more: String) =
       s"""{"pools": {"p": {"launcher": "local", "cpus": 2, "memory": "4GB", "maxRunning": 3,
-         |  "command": ["sudo", "runner.py"], "account": "task", "tokenFile": "/t"${more}}}}"""
-        .stripMargin
+         |  "command": ["sudo", "runner.py"], "account": "task"${more}}}}""".stripMargin
     val c = MachineConfig.parse(pool(""", "launchTimeoutSeconds": 60, "folder": "/w""""))
     c.machines("p") shouldBe MachineCapacity(2, 4 * GB, queriers = 3)
     c.pools("p") shouldBe
-      PoolConfig(LocalLauncherConfig(Seq("sudo", "runner.py"), "task", "/t", "/w"), 60)
+      PoolConfig(LocalLauncherConfig(Seq("sudo", "runner.py"), "task", "/w"), 60)
     (c.names, c.anyMachine) shouldBe (Seq("p"), Nil)
     def problem(text: String) = errorOf(MachineConfig.parse(text))._2
     problem(pool(""", "size": 1""")) shouldContain "unknown key 'size' in pool 'p'"
     problem(pool("").replace("local", "remote")) shouldContain "launcher of pool 'p' must be"
     problem(pool("").replace("\"maxRunning\": 3", "\"maxRunning\": 0")) shouldContain
       "maxRunning of pool 'p'"
-    problem(pool("").replace("\"account\": \"task\",", "")) shouldContain "pool 'p' has no account"
+    problem(pool("").replace(", \"account\": \"task\"", "")) shouldContain "pool 'p' has no account"
     problem(
       pool("").replaceFirst("\\{", """{"machines": {"p": {"cpus": 1, "memory": "1GB"}}, """)
     ) shouldContain "both a machine and a pool"

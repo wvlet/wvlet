@@ -451,6 +451,10 @@ def supervise():
 class Refused(Exception):
     """The server understood the request and won't do it"""
 
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     # Commands come from the configured server only
@@ -477,7 +481,7 @@ class Server:
         except urllib.error.HTTPError as e:
             text = e.read(2000).decode("utf-8", "replace")
             if 300 <= e.code < 500 and e.code not in (408, 429):
-                raise Refused(f"{method}: {e.code} {text}") from None
+                raise Refused(f"{method}: {e.code} {text}", e.code) from None
             raise OSError(f"{method}: {e.code} {text}") from None
         except http.client.HTTPException as e:
             raise OSError(f"{method}: the answer broke off ({type(e).__name__})") from None
@@ -774,6 +778,10 @@ class Runner:
         """The tasks for a heartbeat"""
         return self.running()
 
+    def is_over(self, refusal):
+        """Whether the answer means that the server gave the tasks up"""
+        return False
+
     def supervisor(self, job):
         """The process for a task. The job's id is there for a monitor of the machine to see"""
         if not self.ssh:
@@ -803,6 +811,9 @@ class Runner:
             except (OSError, Refused) as e:
                 # The tasks go on: a server that restarts takes them up again
                 say("No answer to a heartbeat:", e)
+                if self.is_over(e):
+                    for t in tasks:
+                        t.stop("UNKNOWN")
                 continue
             for t in tasks:
                 if t.attempt in answer["unknown"]:
@@ -887,6 +898,10 @@ class Querier(Runner):
         # Before the start, another process may have the attempt, which this one must not keep alive
         return [t for t in self.running() if t.is_started]
 
+    def is_over(self, refusal):
+        # Its token is good for as long as the server knows the attempt
+        return isinstance(refusal, Refused) and refusal.code == 401
+
     def stop(self):
         self.stopped.set()
         for t in self.running():
@@ -944,7 +959,7 @@ def main():
     parser.add_argument("--ssh", metavar="HOST", help="run the commands there over ssh. The token stays here, out of "
                                                       "their reach. --lock and --folder are paths there")
     parser.add_argument("--token-file", help="a file with the token, instead of WVLET_SERVER_TOKEN")
-    querier = parser.add_argument_group("one task of a pool", "The server passes these, and the token as a line of stdin")
+    querier = parser.add_argument_group("one task of a pool", "The server passes these, and a token as a line of stdin")
     querier.add_argument("--attempt", metavar="JOB/ATTEMPT", help="run this task, and end")
     querier.add_argument("--runner-id", help="how the server knows this launch")
     querier.add_argument("--account", help="refuse to run as another user than this one")

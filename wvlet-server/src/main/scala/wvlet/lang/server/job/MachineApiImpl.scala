@@ -13,16 +13,18 @@
  */
 package wvlet.lang.server.job
 
+import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.job.*
 import wvlet.lang.server.auth.Authenticator.principalOf
+import wvlet.uni.http.RequestAttribute
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceStatus
 
 /** Answers the runners of machines, and lists the machines for the caller */
 class MachineApiImpl(tasks: MachineTasks) extends MachineApi:
-  import MachineApiImpl.answer
+  import MachineApiImpl.*
 
   override def listMachines(attributes: RequestAttributes): MachineList = MachineList(
     tasks.machines(principalOf(attributes))
@@ -36,40 +38,53 @@ class MachineApiImpl(tasks: MachineTasks) extends MachineApi:
   override def fetchTask(
       request: TaskFetchRequest,
       attributes: RequestAttributes
-  ): TaskLeaseResponse = answer(tasks.fetch(principalOf(attributes), request))
+  ): TaskLeaseResponse = answer(tasks.fetch(callerOf(attributes), request))
 
   override def startTask(
       request: TaskStartRequest,
       attributes: RequestAttributes
   ): TaskStartResponse = TaskStartResponse(
-    answer(
-      tasks.started(principalOf(attributes), request.machine, request.attempt, request.runnerId)
-    )
+    answer(tasks.started(callerOf(attributes), request.machine, request.attempt, request.runnerId))
   )
 
   override def heartbeat(
       request: TaskHeartbeatRequest,
       attributes: RequestAttributes
-  ): TaskHeartbeatResponse = answer(tasks.heartbeat(principalOf(attributes), request))
+  ): TaskHeartbeatResponse = answer(tasks.heartbeat(callerOf(attributes), request))
 
   override def appendLog(request: TaskLogAppend, attributes: RequestAttributes): TaskLogAppended =
-    answer(tasks.appendLog(principalOf(attributes), request))
+    answer(tasks.appendLog(callerOf(attributes), request))
 
   override def appendOutput(
       request: TaskLogAppend,
       attributes: RequestAttributes
-  ): TaskLogAppended = answer(tasks.appendOutput(principalOf(attributes), request))
+  ): TaskLogAppended = answer(tasks.appendOutput(callerOf(attributes), request))
 
   override def finishTask(
       request: TaskFinishRequest,
       attributes: RequestAttributes
-  ): TaskFinishResponse = TaskFinishResponse(
-    answer(tasks.finished(principalOf(attributes), request))
-  )
+  ): TaskFinishResponse = TaskFinishResponse(answer(tasks.finished(callerOf(attributes), request)))
 
 end MachineApiImpl
 
 object MachineApiImpl:
+  /** The querier that the token of a request was made for. Such a request has no principal */
+  val querier: RequestAttribute[LaunchedQuerier] = RequestAttribute("wvlet.querier")
+
+  /** All that a querier may call. Everything else needs a user */
+  val querierPaths: Set[String] = Set(
+    "fetchTask",
+    "startTask",
+    "heartbeat",
+    "appendLog",
+    "appendOutput",
+    "finishTask"
+  ).map(m => s"/${classOf[MachineApi].getName}/${m}")
+
+  private def callerOf(attributes: RequestAttributes): Principal | LaunchedQuerier = attributes
+    .get(querier)
+    .getOrElse(principalOf(attributes))
+
   /**
     * Reports a refusal as the caller's error: as an internal one, clients would send the call again
     */
@@ -91,3 +106,5 @@ object MachineApiImpl:
             case _ =>
               throw e
         throw status.newException(e.getMessage, e)
+
+end MachineApiImpl

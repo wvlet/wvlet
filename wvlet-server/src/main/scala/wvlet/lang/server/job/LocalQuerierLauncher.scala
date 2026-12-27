@@ -13,13 +13,11 @@
  */
 package wvlet.lang.server.job
 
-import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.job.TaskAttempt
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.PermSet
 import wvlet.uni.log.LogSupport
-import wvlet.uni.util.ULID
 
 import java.io.File
 import java.io.IOException
@@ -31,7 +29,7 @@ import scala.jdk.CollectionConverters.*
 /**
   * Starts queriers as child processes of the server.
   *
-  *   - A querier gets the token as the first line of its stdin. A second line `stop` ends it: a
+  *   - A querier gets its token as the first line of its stdin. A second line `stop` ends it: a
   *     signal wouldn't reach a process of another account. The end of stdin means nothing, since
   *     queriers go on when the server restarts.
   *   - What it prints goes to a file in `dir`, as a pipe would break with the server.
@@ -50,8 +48,6 @@ class LocalQuerierLauncher(
   private val folder   = IOPath.parse(dir)
   private val children = ConcurrentHashMap[TaskAttempt, Vector[Child]]()
 
-  // Fails now rather than at the first launch
-  readToken()
   if FileSystem.isDirectory(folder) then
     // Of queriers that an earlier server started
     FileSystem.list(folder).foreach(FileSystem.deleteIfExists)
@@ -61,23 +57,9 @@ class LocalQuerierLauncher(
   // Queriers print the beginning of their command
   FileSystem.setPermissions(folder, PermSet("rwx------"))
 
-  private def readToken(): String =
-    val file = IOPath.parse(config.tokenFile)
-    val text =
-      if FileSystem.exists(file) then
-        FileSystem.readString(file).trim
-      else
-        ""
-    if text.isEmpty || text.exists(_.isWhitespace) then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(s"The tokenFile of pool '${pool}' holds no token: ${config.tokenFile}")
-    text
-
-  override def launch(attempt: TaskAttempt, seconds: Long): Unit =
-    val token   = readToken()
-    val id      = ULID.newULIDString
-    val output  = folder / s"${id}.log"
+  override def launch(launch: QuerierLaunch): Option[String] =
+    val attempt = launch.attempt
+    val output  = folder / s"${launch.id}.log"
     val command =
       config.command ++
         Seq(
@@ -88,11 +70,11 @@ class LocalQuerierLauncher(
           "--attempt",
           s"${attempt.jobId}/${attempt.attemptId}",
           "--runner-id",
-          id,
+          launch.id,
           "--account",
           config.account,
           "--launch-seconds",
-          seconds.toString,
+          launch.seconds.toString,
           "--folder",
           config.folder
         )
@@ -112,9 +94,10 @@ class LocalQuerierLauncher(
         case e: IOException =>
           FileSystem.deleteIfExists(output)
           throw e
-    val child = Child(id, process, output)
+    val child = Child(launch.id, process, output)
     children.merge(attempt, Vector(child), _ ++ _)
-    tell(child, token)
+    tell(child, launch.token)
+    None
 
   end launch
 

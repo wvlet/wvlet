@@ -93,9 +93,22 @@ enum JobWrite:
   case Create(job: JobInfo)
 
   /**
-    * QUEUED → RUNNING, for the job's current attempt only. `target` is the machine a task starts on
+    * QUEUED → RUNNING, for the job's current attempt only. `target` is the machine a task starts
+    * on, and `querier` the process that starts it, if the attempt was launched
     */
-  case Start(jobId: String, attemptId: String, at: Instant, target: Option[String] = None)
+  case Start(
+      jobId: String,
+      attemptId: String,
+      at: Instant,
+      target: Option[String] = None,
+      querier: Option[String] = None
+  )
+
+  /** Records a launch, before it is requested, for the current attempt of a QUEUED job only */
+  case Launch(launch: TaskLaunch)
+
+  /** Records what runs the querier of a launch: a container of a cloud service */
+  case Launched(jobId: String, attemptId: String, container: String)
 
   /** Ends a job that isn't finished, for its current attempt only */
   case Finish(
@@ -149,6 +162,27 @@ case class JobStage(
 
 /** What `job_tasks` holds of a task beside its job's row. `machine` is None until it starts */
 case class JobTask(jobId: String, machine: Option[String], task: TaskSpec, exitCode: Option[Int])
+
+/**
+  * The launch of a querier for one attempt of a pool's task. It isn't mirrored.
+  *
+  * @param tokenHash
+  *   the SHA-256 of the token that its querier shows, in hex
+  * @param container
+  *   what runs the querier, as its launcher names it
+  * @param querier
+  *   the `runnerId` of the process that started the task
+  */
+case class TaskLaunch(
+    jobId: String,
+    attemptId: String,
+    launchId: String,
+    pool: String,
+    tokenHash: String,
+    launchedAt: Instant,
+    container: Option[String] = None,
+    querier: Option[String] = None
+)
 
 /** The name of a task, under [[TaskLabels.NameKey]], or one of its labels, as in `job_labels` */
 case class JobLabel(jobId: String, key: String, value: String)
@@ -248,16 +282,29 @@ class JobStore private (
             tx.put(labelKey(job.jobId, key), Bytes(labelWeaver.toJson(label)))
           put(tx, job, None)
           true
-      case JobWrite.Start(jobId, attemptId, at, target) =>
-        update(tx, jobId, attemptId) { j =>
-          Option.when(j.state == JobState.QUEUED)(
-            j.copy(
-              state = JobState.RUNNING,
-              startedAt = Some(at),
-              target = target.getOrElse(j.target)
+      case JobWrite.Start(jobId, attemptId, at, target, querier) =>
+        val applied =
+          update(tx, jobId, attemptId) { j =>
+            Option.when(j.state == JobState.QUEUED)(
+              j.copy(
+                state = JobState.RUNNING,
+                startedAt = Some(at),
+                target = target.getOrElse(j.target)
+              )
             )
-          )
-        }
+          }
+        if applied && querier.isDefined then
+          updateLaunch(tx, jobId, attemptId)(_.copy(querier = querier))
+        applied
+      case JobWrite.Launch(launch) =>
+        val applies = readJob(tx, launch.jobId).exists(j =>
+          j.attemptId == launch.attemptId && j.state == JobState.QUEUED
+        )
+        if applies then
+          putLaunch(tx, launch)
+        applies
+      case JobWrite.Launched(jobId, attemptId, container) =>
+        updateLaunch(tx, jobId, attemptId)(_.copy(container = Some(container)))
       case JobWrite.Resume(jobId, attemptId, newAttemptId, at) =>
         update(tx, jobId, attemptId, Some(at -> "Resumed after the server restarted")) { j =>
           Option.when(!j.state.isFinished)(
@@ -314,6 +361,22 @@ class JobStore private (
           )
         }
 
+  private def putLaunch(tx: Transaction, l: TaskLaunch): Unit = tx.put(
+    launchKey(l.jobId, l.attemptId),
+    Bytes(launchWeaver.toJson(l))
+  )
+
+  private def readLaunch(tx: Transaction, jobId: String, attemptId: String): Option[TaskLaunch] = tx
+    .get(launchKey(jobId, attemptId))
+    .map(v => launchWeaver.fromJson(v.utf8))
+
+  private def updateLaunch(tx: Transaction, jobId: String, attemptId: String)(
+      f: TaskLaunch => TaskLaunch
+  ): Boolean =
+    val found = readLaunch(tx, jobId, attemptId)
+    found.foreach(l => putLaunch(tx, f(l)))
+    found.isDefined
+
   // `event` is the time and message of a change that isn't a change of the state
   private def update(
       tx: Transaction,
@@ -357,6 +420,11 @@ class JobStore private (
 
   /** The job `jobId`, if the store holds it */
   def get(jobId: String): Option[JobInfo] = reading(readJob(_, jobId))
+
+  /** The launch of an attempt of a pool's task */
+  def launchOf(jobId: String, attemptId: String): Option[TaskLaunch] = reading(
+    readLaunch(_, jobId, attemptId)
+  )
 
   /** The newest job of flow run `runId`, if the store holds it */
   def latestJobOfRun(runId: String): Option[JobInfo] = reading { tx =>
@@ -561,6 +629,7 @@ class JobStore private (
             if job.exists(_.spec.task.isDefined) then
               tx.delete(taskKey(jobId))
               tx.scanPrefix(labelPrefix(jobId)).foreach((lk, _) => tx.delete(lk))
+              tx.scanPrefix(launchPrefix(jobId)).foreach((lk, _) => tx.delete(lk))
             tx.scanPrefix(eventPrefix(jobId)).foreach((ek, _) => tx.delete(ek))
             tx.scanPrefix(stagePrefix(jobId)).foreach((sk, _) => tx.delete(sk))
             n += 1
@@ -570,6 +639,7 @@ class JobStore private (
       deleted += n
       more = scanned.size == SweepBatch
       scanned.lastOption.foreach(e => from = successor(e._1))
+    end while
     if deleted > 0 then
       info(s"Deleted ${deleted} jobs older than ${config.retention}")
     deleted
@@ -637,12 +707,12 @@ end JobStore
 
 object JobStore extends LogSupport:
   /** The version of the store's layout and row encoding; another version moves the store aside */
-  val FormatVersion: Int = 6
+  val FormatVersion: Int = 7
 
   // The versions before have the same mirrored columns, and lack only optional fields and the keys
   // of what they didn't hold: flow runs (2), tasks (2 and 3), the labels of tasks (2 to 4),
-  // and history marks. The mirror adds their tables with its next cut
-  private val ReadableVersions = Set(2, 3, 4, 5, FormatVersion)
+  // history marks (2 to 5), and launches. The mirror adds their tables with its next cut
+  private val ReadableVersions = Set(2, 3, 4, 5, 6, FormatVersion)
 
   /** The folder name of the L-Store database the jobs are mirrored into */
   val MirrorDatabase: String = "wvlet_server"
@@ -659,7 +729,7 @@ object JobStore extends LogSupport:
   private def logContentOf(version: Int): String = s"wvlet-jobs/${version}"
 
   // Logs on an object store came with version 3
-  private val ReadableLogContents = Set(3, 4, 5).map(logContentOf)
+  private val ReadableLogContents = Set(3, 4, 5, 6).map(logContentOf)
 
   /** The OLTP source id of the mirror */
   val SourceId: String = "wvlet_server.jobs"
@@ -675,6 +745,7 @@ object JobStore extends LogSupport:
   private val StagePrefix    = Bytes("s/")
   private val TaskPrefix     = Bytes("t/")
   private val LabelPrefix    = Bytes("l/")
+  private val LaunchPrefix   = Bytes("p/")
   private val IndexPrefix    = Bytes("c/")
   private val ActivePrefix   = Bytes("a/")
   private val jobWeaver      = Weaver.of[JobInfo]
@@ -682,6 +753,7 @@ object JobStore extends LogSupport:
   private val stageWeaver    = Weaver.of[JobStage]
   private val taskWeaver     = Weaver.of[JobTask]
   private val labelWeaver    = Weaver.of[JobLabel]
+  private val launchWeaver   = Weaver.of[TaskLaunch]
   private val limitsWeaver   = Weaver.of[StoredLimits]
   private val formatWeaver   = Weaver.of[StoreFormat]
   private val asideTimestamp = DateTimeFormatter
@@ -703,6 +775,11 @@ object JobStore extends LogSupport:
   private def labelPrefix(jobId: String): Bytes = LabelPrefix ++ Bytes(jobId) ++ Bytes("/")
 
   private def labelKey(jobId: String, key: String): Bytes = labelPrefix(jobId) ++ Bytes(key)
+
+  private def launchPrefix(jobId: String): Bytes = LaunchPrefix ++ Bytes(jobId) ++ Bytes("/")
+
+  private def launchKey(jobId: String, attemptId: String): Bytes =
+    launchPrefix(jobId) ++ Bytes(attemptId)
 
   // Newest first: the index key orders by the creation time, descending
   private def descending(at: Instant): Long = Long.MaxValue - at.toEpochMilli.max(0L)

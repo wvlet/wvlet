@@ -731,6 +731,49 @@ class JobStoreTest extends UniTest:
     withStore(keep)(_.movedAside shouldBe None)
   }
 
+  test("should go on with a store of format version 6, which knows no launches") {
+    val config = newConfig()
+    // Written by the last build of version 6. A querier of a pool runs a task there
+    unzip("job-store-v6.zip", Path.of(config.dir))
+    val keep = config.withRetention(Duration.ofDays(36500))
+    withStore(keep) { s =>
+      s.movedAside shouldBe None
+      s.get("pool-runs").map(_.state) shouldBe Some(JobState.RUNNING)
+      s.launchOf("pool-runs", "pool-runs-a1") shouldBe None
+      s.write(Seq(JobWrite.Launched("pool-runs", "pool-runs-a1", "c"))) shouldBe Seq(false)
+      s.write(Seq(JobWrite.Create(job("new", t0.plusSeconds(90))))) shouldBe Seq(true)
+      s.cut() shouldBe Some(s.version)
+      mirroredJobs(s.mirrorPath) shouldBe storedJobs(s)
+    }
+    FileSystem.readString(IOPath.parse(config.dir) / "format.json") shouldContain
+      s"${JobStore.FormatVersion}"
+  }
+
+  test("should keep a launch with its attempt, and delete it with the job") {
+    val config = newConfig()
+    val task   = job("t", kind = JobKind.TASK).copy(spec = JobSpec(task = Some(TaskSpec("x"))))
+    val launch = TaskLaunch("t", "t-a1", "l1", "pool", "hash", t0)
+    withStore(config) { s =>
+      s.write(
+        Seq(
+          JobWrite.Create(task),
+          JobWrite.Launch(launch.copy(attemptId = "other")),
+          JobWrite.Launch(launch),
+          JobWrite.Start("t", "t-a1", t0, Some("pool"), Some("l1.p")),
+          JobWrite.Launched("t", "t-a1", "c1"),
+          JobWrite.Launch(launch)
+        )
+      ) shouldBe Seq(true, false, true, true, true, false)
+    }
+    withStore(config) { s =>
+      s.launchOf("t", "t-a1") shouldBe
+        Some(launch.copy(container = Some("c1"), querier = Some("l1.p")))
+      s.write(Seq(JobWrite.Finish("t", "t-a1", JobState.FINISHED, t0)))
+      s.sweep(t0.plus(Duration.ofDays(400))) shouldBe 1
+      s.launchOf("t", "t-a1") shouldBe None
+    }
+  }
+
   test("should start a new mirror when an older copy of the store went on past the mirror") {
     val config = newConfig()
     val older  =
