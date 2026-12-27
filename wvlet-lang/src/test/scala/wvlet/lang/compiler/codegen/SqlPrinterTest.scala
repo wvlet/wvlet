@@ -147,6 +147,14 @@ class SqlPrinterTest extends UniTest:
       "a cross join (b full outer join c on b.x = c.x)"
   }
 
+  test("should print the values of a CASE") {
+    print("select case when a then 1 end from t") shouldContain "case when a then 1 end"
+  }
+
+  test("should quote a name that is an upper-case keyword") {
+    print("select \"ORDER\" from \"TABLE\"") shouldBe "select \"ORDER\" from \"TABLE\""
+  }
+
   test("should print rows of VALUES that hold an array") {
     print("select * from (values array[1, 2]) as t(a)") shouldContain "(values ([1, 2])) as t(a)"
   }
@@ -211,7 +219,12 @@ class SqlPrinterTest extends UniTest:
         "select cast(a as numeric<string>) from t",
         "select * from map(a, b)",
         "show tables like not 'a'",
-        "select f(* -> 1) from t"
+        "select f(* -> 1) from t",
+        "select map(*, 1) from t",
+        "select array[*, 1] from t",
+        "select order 'x' from t",
+        "select cast(a as row(k int is null)) from t",
+        "select cast(a as enum('x' y)) from t"
       )
     do
       failure(sql) shouldBe StatusCode.SYNTAX_ERROR

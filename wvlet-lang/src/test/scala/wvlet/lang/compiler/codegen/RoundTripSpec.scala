@@ -72,7 +72,7 @@ class RoundTripSpecSqlBasic
       "spec/sql/basic",
       ignoredSpec = Map("tablesample-unsupported.sql" -> "Sampling forms that are not parsed yet"),
       // DuckDB has no ABSENT ON NULL
-      dbTypes = Map("json-object.sql" -> DBType.Trino)
+      dbTypes = Map("json-object-trino.sql" -> DBType.Trino)
     )
 
 class RoundTripSpecSqlTPCH extends RoundTripSpec("spec/sql/tpc-h")

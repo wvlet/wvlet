@@ -1902,6 +1902,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         undefinedWindow(name)
     name
 
+  private def refuseWildcard(e: Expression, holder: String): Unit =
+    if e.isInstanceOf[Wildcard] then
+      unexpected(e, s"${holder} takes no *")
+
   private def undefinedWindow(name: NameExpr): Nothing = unexpected(
     name,
     s"window ${name.leafName} is not defined in the WINDOW clause of this SELECT"
@@ -3696,8 +3700,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               val lit      = literal()
               val dataType = DataType.parse(identifier.unquotedValue)
               val typeName = identifier.unquotedValue.toLowerCase
+              // `order 'x'` is a mistake, and prints a word that no query can start a value with
+              val isKeyword = NameExpr.isKeyword(typeName) || SqlToken.isReservedWord(typeName)
               if nestedTypeNames.contains(typeName) ||
-                NameExpr.isKeyword(typeName) && !DataType.isKnownTypeName(typeName)
+                isKeyword && !DataType.isKnownTypeName(typeName)
               then
                 unexpected(identifier, s"${identifier.unquotedValue} takes no text literal")
               val genericLiteral = GenericLiteral(dataType, lit, identifier.span.extendTo(lit.span))
@@ -4061,6 +4067,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           (consume(SqlToken.L_BRACKET), SqlToken.R_BRACKET)
 
     val elements = commaSeparated(endToken)(expression())
+    elements.foreach(refuseWildcard(_, "An array"))
     consume(endToken)
     ArrayConstructor(elements, spanFrom(startToken))
 
@@ -4110,6 +4117,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         var continueParsing = true
         while continueParsing do
           val e = expression()
+          refuseWildcard(e, "map")
           args += FunctionArg(None, e, isDistinct = false, orderBy = Nil, spanFrom(t))
           if scanner.lookAhead().token == SqlToken.COMMA then
             consume(SqlToken.COMMA)
@@ -5142,6 +5150,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
               // Consume the first token of the parameter
               appendTokenText(consumeToken())
+              val isEnumValue = t0.token == SqlToken.SINGLE_QUOTE_STRING
 
               while continueParam do
                 val la = scanner.lookAhead()
@@ -5161,11 +5170,15 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                     continueParam = false
                   case SqlToken.EOF =>
                     unexpected(la, "The parentheses of the type don't close")
+                  case SqlToken.SELECT | SqlToken.FROM | SqlToken.IS =>
+                    unexpected(la, "A type takes no query or condition")
+                  case _ if isEnumValue =>
+                    unexpected(la, "A value of an enum is one text")
                   case _ =>
                     appendTokenText(consumeToken())
 
               val param = sb.result().trim
-              if t0.token != SqlToken.SINGLE_QUOTE_STRING then
+              if !isEnumValue then
                 checkTypeParameter(param, isStruct, t0)
               Some(UnresolvedTypeParameter(param, None))
           end match

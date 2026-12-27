@@ -203,6 +203,8 @@ object NameExpr:
   private val groupingOperationNames = Set("grouping", "rollup", "cube")
   private val sqlKeywords            = SqlToken.keywords.map(_.str).toSet -- groupingOperationNames
 
+  private val sqlUpperKeywords = sqlKeywords.map(_.toUpperCase)
+
   private val wvletReservedWords =
     WvletToken.keywords.filter(_.isReservedKeyword).map(_.str).toSet + WvletToken.UNDERSCORE.str
 
@@ -233,7 +235,8 @@ object NameExpr:
       BackQuotedIdentifier(s, DataType.UnknownType, span)
 
   def requiresQuotation(s: String): Boolean =
-    !s.matches("^[\\*_a-zA-Z][_a-zA-Z0-9\\*\\.]*$") || sqlKeywords.contains(s)
+    !s.matches("^[\\*_a-zA-Z][_a-zA-Z0-9\\*\\.]*$") || sqlKeywords.contains(s) ||
+      sqlUpperKeywords.contains(s)
 
 end NameExpr
 
