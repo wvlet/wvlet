@@ -128,6 +128,7 @@ case class WvletServerConfig(
     maxQueryMemory: Option[String] = None,
     memoryPoolSize: Option[String] = None,
     lowMemoryKillerDelay: Option[String] = None,
+    maxQueryRunTime: Option[String] = None,
     allowRemote: Seq[String] = Nil,
     duckdbExternalAccess: Boolean = false,
     allowDriverInstall: Boolean = false,
@@ -164,6 +165,12 @@ case class WvletServerConfig(
         .parseKillerDelay(s)
         .map(c.withLowMemoryKillerDelay)
         .getOrElse(c.noLowMemoryKiller())
+    }
+    maxQueryRunTime.foreach { s =>
+      c = QueryManagerConfig
+        .parseRunTime(s)
+        .map(c.withMaxQueryRunTime)
+        .getOrElse(c.noMaxQueryRunTime())
     }
     c
 
