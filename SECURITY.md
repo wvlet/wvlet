@@ -90,7 +90,7 @@ Wvlet runs text that others wrote: queries from users and agents, project files,
 
 - **Hidden means absent.** An object that the user has no `usage` on must look the same as one that doesn't exist, in errors and in listings. `information_schema` is [a known gap](design/access-control.md#not-yet).
 - **Never commit credentials.** Refer to an environment variable as `${VAR_NAME}` in a profile, as [`AGENTS.md`](AGENTS.md#workflow) requires.
-- **Keep secrets out of what Wvlet shows, logs, and sends.** Redact URLs in messages, and name a credential instead of [carrying its value](design/connectors.md#rules) in settings or plan fragments.
+- **Keep secrets out of what Wvlet shows, logs, and sends.** Redact URLs and [the secrets of statements](design/server.md#remote-access) in messages, and name a credential instead of [carrying its value](design/connectors.md#rules) in settings or plan fragments.
 - **Query text and logs are data.** Only the people who may see a query may see its text, errors, plan, and history. Metrics hold [counts only](design/server.md#monitoring).
 
 ### Unintended data flows

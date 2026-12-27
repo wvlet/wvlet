@@ -214,7 +214,7 @@ With a `FlowStageLauncher` (`FlowRunOptions.stageLauncher`), the query stages of
 ## Actions
 
 - `cancelJob` and `retryJob` act on jobs the caller can see. For a flow run they are `FlowApi.cancelRun` and `resumeRun`, with the permissions those check. A cancel goes to `QueryService`, whose state is ahead of the store's. A retry is a new job owned by the caller, checked against the caller's grants and queue rules, so it never lends the owner's access. `JobRetryRequest.requestId` deduplicates a request that an HTTP client resends.
-- `JobSpec.language` is set only when the row holds the whole text that ran (`QuerySelection.All`), without redacted credentials, and `debugRun` tells how it ran. `retryJob` needs it: a query that ran a selected part of its text can't be retried.
+- `JobSpec.language` is set only when the row holds the whole text that ran (`QuerySelection.All`), without redacted credentials or secrets, and `debugRun` tells how it ran. `retryJob` needs it: a query that ran a selected part of its text can't be retried.
 
 ## Tests
 

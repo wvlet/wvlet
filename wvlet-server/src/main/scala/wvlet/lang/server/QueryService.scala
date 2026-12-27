@@ -5,6 +5,7 @@ import wvlet.lang.api.v1.frontend.ClusterActivity
 import wvlet.lang.api.v1.frontend.ClusterTaskSpan
 import wvlet.lang.api.v1.frontend.WorkerCluster
 import wvlet.lang.api.v1.query.ClusterQuery
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
@@ -151,8 +152,8 @@ class QueryService(
     // For the list's case-insensitive text filter, computed once per query
     lazy val lowerQuery: String = shownQuery.toLowerCase(Locale.ROOT)
 
-    // The text as others see it: a URL in it may be presigned
-    lazy val shownQuery: String = UrlRedaction.redact(request.query)
+    // The text as others see it: a URL in it may be presigned, and it may set a password
+    lazy val shownQuery: String = recorder.shown(request.query)
 
   // Unbounded, since admission bounds the queries, whose limit an admin may raise
   private val workers: ExecutorService = Executors.newCachedThreadPool(
@@ -425,7 +426,8 @@ class QueryService(
             now,
             QueryRecorder(
               placement.map(p => s"the target of queue '${queue}' is ${p.label}"),
-              keepDurable(queryId, _, _)
+              keepDurable(queryId, _, _),
+              StatementSecrets.valuesIn(request.query)
             ),
             Option.when(native)(
               NativeResult(
@@ -554,7 +556,10 @@ class QueryService(
         Some(QueuePath.parse(q.queue)).filter(admission.config.isLeaf).getOrElse(QueuePath.default),
         q.target,
         q.createdAt,
-        QueryRecorder(durable = keepDurable(id, _, _)),
+        QueryRecorder(
+          durable = keepDurable(id, _, _),
+          secrets = StatementSecrets.valuesIn(q.request.query)
+        ),
         native,
         Some(left)
       )
@@ -978,7 +983,7 @@ class QueryService(
     transition(s.queryId) { info =>
       Option.when(!info.status.isFinished) {
         s.timedOut = true
-        failed(info, errorReportOf(Seq(e)))
+        failed(info, errorReportOf(s, Seq(e)))
       }
     }
     if s.timedOut then
@@ -1006,8 +1011,8 @@ class QueryService(
           runQuery(s)
     catch
       case NonFatal(e) =>
-        val msg = s"Query ${s.queryId} failed unexpectedly: ${UrlRedaction.redact(e.getMessage)}"
-        if UrlRedaction.quotesSecret(e) then
+        val msg = s"Query ${s.queryId} failed unexpectedly: ${s.recorder.shown(e.getMessage)}"
+        if UrlRedaction.quotesSecret(e) || s.recorder.hasSecrets then
           warn(msg)
         else
           warn(msg, e)
@@ -1173,7 +1178,9 @@ class QueryService(
   end finishNative
 
   private def failQuery(queryId: String, errors: Seq[Throwable]): Unit =
-    val errorReport: List[QueryError] = errorReportOf(errors)
+    val errorReport: List[QueryError] = Option(submittedMap.get(queryId))
+      .map(errorReportOf(_, errors))
+      .getOrElse(Nil)
     errorReport
       .headOption
       .foreach(e =>
@@ -1183,19 +1190,19 @@ class QueryService(
 
   end failQuery
 
-  private def errorReportOf(errors: Seq[Throwable]): List[QueryError] =
+  private def errorReportOf(s: Submitted, errors: Seq[Throwable]): List[QueryError] =
     errors
       .map {
         case e: WvletLangException =>
           QueryError(
             e.statusCode,
-            UrlRedaction.redact(e.getMessage),
-            e.sourceLocation.copy(codeLineAt = UrlRedaction.redact(e.sourceLocation.codeLineAt))
+            s.recorder.shown(e.getMessage),
+            e.sourceLocation.copy(codeLineAt = s.recorder.shown(e.sourceLocation.codeLineAt))
           )
         case other: Throwable =>
           QueryError(
             StatusCode.NON_RETRYABLE_INTERNAL_ERROR,
-            UrlRedaction.redact(other.getMessage),
+            s.recorder.shown(other.getMessage),
             SourceLocation.NoSourceLocation
           )
       }
