@@ -34,7 +34,8 @@ def colName : Col → String
   | 3 => "d"
   | 4 => "e"
   | 5 => "f"
-  | _ => "g"
+  | 6 => "g"
+  | _ => "h"
 
 def L : List Col := [0, 1]
 def R : List Col := [2, 3]

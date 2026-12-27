@@ -55,7 +55,7 @@ wvlet run -p snowflake -f report.wv
 - **schema**: The schema name (default: `PUBLIC`)
 - **properties.warehouse**: (Optional) The virtual warehouse to use
 - **properties.role**: (Optional) The role to use for the session
-- **properties.maxRemoteRows**, **shipRows**, **shipMaxRows**, **shipMaxBytes**, **stagingSchema**, **copyMaxRows**: (Optional) Limits for queries that join Snowflake tables with other connectors; see [Federated Queries](../usage/federated-queries-reference.md#connector-properties)
+- **properties.maxRemoteRows**, **acceptLocalRows**, **shipRows**, **shipMaxRows**, **shipMaxBytes**, **stagingSchema**, **copyMaxRows**: (Optional) Limits for queries that join Snowflake tables with other connectors; see [Federated Queries](../usage/federated-queries-reference.md#connector-properties)
 
 ## Example Usage
 

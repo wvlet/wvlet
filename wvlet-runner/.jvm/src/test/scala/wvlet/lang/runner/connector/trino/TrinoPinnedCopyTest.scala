@@ -49,7 +49,8 @@ class TrinoPinnedCopyTest extends UniTest:
     host = Some(server.address),
     catalog = Some("memory"),
     schema = Some("main"),
-    properties = Map("useSSL" -> false, "shipMaxRows" -> 10) ++ properties
+    properties =
+      Map("useSSL" -> false, "shipMaxRows" -> 10, "acceptLocalRows" -> true) ++ properties
   )
 
   private val td       = trino("td", Map.empty)

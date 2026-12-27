@@ -153,8 +153,12 @@ SQL sent to each connector with its estimated rows. Connector `properties` tune 
   `0` turns it off); a statement over it fails, before any remote query when estimated.
 - `shipMaxRows` / `shipMaxBytes`: a small join input from elsewhere (default 1,000 rows, 256 KB
   of SQL) is sent into the receiving connector's query as `VALUES`, so the join runs there.
-  Another connector's rows are sent only with its `"shipRows": true` (they land in the remote's
-  query history).
+  Otherwise its join keys are sent as `where k in (...)`.
+- `acceptLocalRows` / `shipRows` (both off): rows and join keys land in the remote's query history,
+  so rows of engine tables, imported databases, and files are sent only to a connector with
+  `"acceptLocalRows": true`, and another connector's rows only with its `"shipRows": true`. `values`
+  of the query are always sent. Without them the engine joins, with the same rows. Don't turn them
+  on without asking the user.
 - `stagingSchema` / `copyMaxRows`: where Trino and Snowflake take temporary copies of a pinned
   model's larger inputs (`model m in td = ...`).
 
