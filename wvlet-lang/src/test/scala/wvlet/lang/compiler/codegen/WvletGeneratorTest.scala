@@ -42,6 +42,15 @@ class WvletGeneratorTest extends UniTest:
       print(printed) shouldBe printed
   }
 
+  test("should print a comma join after a list as a join, not as one more item") {
+    for step <- Seq("pivot on r", "select a", "order by a", "group by a", "exclude a", "limit 1") do
+      val printed = print(s"from t ${step}\n| , u")
+      printed shouldContain "cross join u"
+      print(printed) shouldBe printed
+    print("from t, u as x, {from v} select 1").replaceAll("\\s+", " ") shouldContain
+      "from t, u as x , {"
+  }
+
   test("should quote names that start an operator, but not after a dot") {
     val wv      = "from t as `agg`\nselect `add`, `agg`.test, x as `model`"
     val printed = print(wv)

@@ -703,11 +703,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               wsOrNL + asof + text("full join")
             case JoinType.CrossJoin =>
               wsOrNL + asof + text("cross join")
-            case JoinType.ImplicitJoin if endsWithKeys(j.left) =>
-              // After `on a`, a comma continues the keys
-              wsOrNL + text("cross join")
-            case JoinType.ImplicitJoin =>
+            case JoinType.ImplicitJoin if endsWithSource(j.left) =>
               text(",")
+            case JoinType.ImplicitJoin =>
+              wsOrNL + text("cross join")
 
         val cond =
           j.cond match
@@ -1389,18 +1388,20 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     else
       operand(e)
 
-  /** Whether a relation is printed with the keys of a join at its end */
-  private def endsWithKeys(r: Relation): Boolean =
+  /** Whether a comma after the printed relation starts another source, not an item of its list */
+  private def endsWithSource(r: Relation): Boolean =
     r match
       case j: Join =>
         j.cond match
           case _: JoinOnTheSameColumns | _: NaturalJoin =>
-            true
+            false
           case NoJoinCriteria =>
             // Its right side is printed last
-            endsWithKeys(j.right)
+            endsWithSource(j.right)
           case _ =>
-            false
+            true
+      case _: LeafPlan | _: AliasedRelation | _: BracedRelation =>
+        true
       case _ =>
         false
 
