@@ -205,6 +205,7 @@ object ServerFiles:
 
   import QueryManagerConfig.parseBytes
   import QueryManagerConfig.parseKillerDelay
+  import QueryManagerConfig.parseRunTime
   import WvletServerConfig.*
 
   private[server] val settings: Seq[Setting] = Seq(
@@ -231,6 +232,7 @@ object ServerFiles:
       "lowMemoryKillerDelay",
       (c, v) => c.copy(lowMemoryKillerDelay = Some(v.parsedBy(parseKillerDelay)))
     ),
+    Setting("maxQueryRunTime", (c, v) => c.copy(maxQueryRunTime = Some(v.parsedBy(parseRunTime)))),
     Setting("allowRemote", (c, v) => c.copy(allowRemote = v.texts)),
     Setting("duckdbExternalAccess", (c, v) => c.copy(duckdbExternalAccess = v.flag)),
     Setting("allowDriverInstall", (c, v) => c.copy(allowDriverInstall = v.flag)),

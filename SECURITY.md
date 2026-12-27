@@ -108,5 +108,6 @@ Rows of the user's tables must not reach another system unless the user or the o
 - **One query must not take down the server.** An operator that holds rows in proportion to the data [counts them](design/engine-memory.md#counting), then spills or fails with `RESOURCE_EXHAUSTED`.
 - **Bound every input before reading it.** Request bodies, decompressed sizes, nesting depth, and results all need a limit, above all [before authentication](design/server.md#http-server).
 - **A server limits each query's memory** to the size of its memory pool, 70% of the heap, [by default](design/server.md#limits). A shared server should set a lower `maxQueryMemory`, so that one user's query leaves room for the others.
+- **A server stops a query that runs too long**, after 2 days [by default](design/server.md#limits) (`maxQueryRunTime`). A flow that the server starts itself, such as a scheduled one, is bounded only by its own `timeout:`.
 
 For what users can restrict, see [UDF security](website/docs/syntax/udf-security.md) and [server setup](website/docs/usage/server-setup.md).
