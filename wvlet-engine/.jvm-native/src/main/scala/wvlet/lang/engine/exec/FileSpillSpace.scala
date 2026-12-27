@@ -129,7 +129,8 @@ object FileSpillSpace:
       )
     )
 
-  private def ownerOnly(d: File): Unit =
+  /** Lets no other user of the machine read folder `d`, or list or change its files */
+  private[engine] def ownerOnly(d: File): Unit =
     d.setReadable(false, false)
     d.setWritable(false, false)
     d.setExecutable(false, false)

@@ -229,7 +229,7 @@ Workers take these options:
 | `--port <port>` | Port of its pages (default: any free port). Set it to open one port in a firewall |
 | `--drain-seconds <n>` | How long a stopping worker may take to finish its tasks (default: 300) |
 | `--max-silence-seconds <n>` | Exit once the server hasn't answered for this long (default: keep trying) |
-| `--spool-dir <dir>` | Folder for pages that don't fit in memory (default: the system's temporary folder) |
+| `--spool-dir <dir>` | Folder for pages that don't fit in memory (default: the system's temporary folder). Each worker makes a folder of its own there, which only its user can read |
 
 A stopping worker waits up to 5 minutes; change that with `--drain-seconds`. Give the process manager at least as long before it kills the process: `TimeoutStopSec` in systemd (90 seconds by default) or `terminationGracePeriodSeconds` in Kubernetes (30 seconds by default).
 
