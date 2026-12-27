@@ -87,8 +87,8 @@ case class QueryServiceStats(running: Int, queued: Int, finished: Int)
   *   - With the pool's low-memory killer on, a timer checks the pool every
   *     [[QueryService.KillerCheckMillis]] ms, so a query holding memory without reserving more is
   *     still killed once the pool stays over its capacity.
-  *   - A query that runs longer than `maxQueryRunTime` fails with OPERATION_TIMED_OUT, and its
-  *     worker is interrupted as by [[QueryService.cancel]].
+  *   - A query that runs longer than `maxQueryRunTime` fails with OPERATION_TIMED_OUT, and it stops
+  *     as by [[QueryService.cancel]].
   */
 class QueryService(
     sessions: ScriptRunnerSessions,
@@ -595,7 +595,8 @@ class QueryService(
   // The last step of a query. One that goes on after a restart of the server hasn't ended when it
   // fails because the server stops
   private def completed(s: Submitted, now: Instant): Unit =
-    if !(closing && s.isKept && queryMap.get(s.queryId).status == QueryStatus.FAILED) then
+    val failed = queryMap.get(s.queryId).status == QueryStatus.FAILED && !s.timedOut
+    if !(closing && s.isKept && failed) then
       emit(event(QueryEventType.COMPLETED, s, queryMap.get(s.queryId)))
       if s.isKept || s.left.isDefined then
         durable.foreach(_.forget(s.queryId))
@@ -667,9 +668,10 @@ class QueryService(
 
   /**
     * Best-effort cancellation: the query's terminal status becomes CANCELED right away (later
-    * completion of the underlying statement is discarded) and the worker thread is interrupted. A
-    * queued query is dropped from the queue and never starts. A running query keeps its slot until
-    * its statement returns. Cancelling an already-finished query returns its final state unchanged.
+    * completion of the underlying statement is discarded), and the worker thread is interrupted and
+    * the statement it waits for cancelled. A queued query is dropped from the queue and never
+    * starts. A running query keeps its slot until its statement returns. Cancelling an
+    * already-finished query returns its final state unchanged.
     */
   def cancel(queryId: String, viewer: Principal = Principal.admin): QueryInfo =
     requireVisible(queryId, viewer)
@@ -953,8 +955,7 @@ class QueryService(
     workers.execute(task)
 
   /**
-    * Run `body` until `maxQueryRunTime` after `startedAt`, when the query fails and this thread is
-    * interrupted
+    * Run `body` until `maxQueryRunTime` after `startedAt`, when the query fails and is stopped
     */
   private def withinRunTime(s: Submitted, startedAt: Instant)(body: => Unit): Unit =
     val stop =
@@ -1155,7 +1156,7 @@ class QueryService(
         )
     }
     // Finish the result after the query's status, so a reader it wakes sees the query finished
-    try
+    val ended =
       complete(queryId)(
         _.copy(
           pageToken = "2",
@@ -1165,7 +1166,9 @@ class QueryService(
           preview = Some(last.map(_ => "(rows sent over the native protocol)").getOrElse(""))
         )
       )
-    finally n.finish()
+    // The reader of a query stopped meanwhile gets its error
+    if ended.status == QueryStatus.FINISHED then
+      n.finish()
 
   end finishNative
 

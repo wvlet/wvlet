@@ -16,9 +16,9 @@
 - `maxQueryRunTime` in `server.jsonc`, 2 days by default as in Snowflake, `off` for none. No CLI option, since it is an operator's setting that rarely changes.
 - The time starts when a worker takes the query, so waiting in the queue doesn't count.
 - At the limit the query fails with `OPERATION_TIMED_OUT`, naming the limit and the setting, and stops as by a cancel.
-- Cancel and the limit both cancel the JDBC statement that the worker waits for, on DuckDB and Trino alike.
+- Cancel and the limit both interrupt the worker, which stops the in-process engine and Trino, and cancel the JDBC statement it waits for, which stops DuckDB and Snowflake.
 - A cluster query that goes on after a restart counts from its first start. Otherwise restarts could extend it without end.
-- Flow runs keep their own `timeout:`, since a sensor may rightly wait for days.
+- Flow runs that the server starts keep their own `timeout:`, since a sensor may rightly wait for days. A query with `run flow` holds a query's slot, so the limit applies to it.
 
 ## Alternatives and Why Not?
 

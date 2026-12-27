@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler
 
+import java.util.concurrent.atomic.AtomicBoolean
 import scala.util.control.NonFatal
 
 /**
@@ -108,7 +109,7 @@ object QueryCancelCompat:
   /** The statement that the query of [[QueryCancelCompat.runStoppable]] waits for */
   final private class RunningStatement extends (() => Unit):
     private var cancel: () => Unit = () => ()
-    private var stopping           = false
+    private val stopping           = AtomicBoolean(false)
     private var ended              = false
 
     // Under the lock of `apply`'s thread, so that a late cancel can't reach another query's
@@ -125,13 +126,12 @@ object QueryCancelCompat:
     }
 
     /** Cancel until the query ends: a statement that hasn't started yet ignores its cancel */
-    override def apply(): Unit = synchronized {
-      if !stopping then
-        stopping = true
+    override def apply(): Unit =
+      // Without the lock, which a slow cancel holds
+      if stopping.compareAndSet(false, true) then
         val t = Thread(() => cancelUntilEnd(), "wvlet-query-stop")
         t.setDaemon(true)
         t.start()
-    }
 
     private def cancelUntilEnd(): Unit = synchronized {
       while !ended do

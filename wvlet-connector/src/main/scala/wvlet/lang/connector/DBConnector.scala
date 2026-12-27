@@ -202,11 +202,15 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
   private[lang] def streamJsonRows[U](sql: String)(body: Iterator[String] => U): U = withSession {
     conn =>
       withResource(conn.createStatement()) { stmt =>
-        withResource(stmt.executeQuery(sql)) { rs =>
-          val rowWeaver = summon[Weaver[ListMap[String, Any]]]
-          body(
-            JDBCCodec(rs).mapMsgPackMapRows(msgpack => rowWeaver.toJson(rowWeaver.unweave(msgpack)))
-          )
+        QueryCancel.onStop(() => stmt.cancel()) {
+          withResource(stmt.executeQuery(sql)) { rs =>
+            val rowWeaver = summon[Weaver[ListMap[String, Any]]]
+            body(
+              JDBCCodec(rs).mapMsgPackMapRows(msgpack =>
+                rowWeaver.toJson(rowWeaver.unweave(msgpack))
+              )
+            )
+          }
         }
       }
   }

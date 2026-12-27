@@ -362,7 +362,13 @@ class QueryManagerTest extends UniTest:
     info.errors.head.message shouldContain "maxQueryRunTime"
 
   test("fail a query at the run-time limit, and give its slot to the next one") {
-    val limits = QueryManagerConfig().withMaxRunningQueries(1).withMaxQueryRunTime(1.second)
+    // Start the second session's engine first, which can take longer than the limit
+    withService(QueryManagerConfig()) { (service, listener) =>
+      val id = service.enqueue(QueryRequest(query = "select 2", sessionId = Some("s2"))).queryId
+      listener.release(id)
+      awaitFinished(service, id).status shouldBe QueryStatus.FINISHED
+    }
+    val limits = QueryManagerConfig().withMaxRunningQueries(1).withMaxQueryRunTime(2.seconds)
     withService(limits) { (service, listener) =>
       val long = service.enqueue(QueryRequest(query = "select 1", sessionId = Some("s1")))
       eventually(listener.started(long.queryId))
@@ -371,8 +377,6 @@ class QueryManagerTest extends UniTest:
       shouldBeTimedOut(awaitFinished(service, long.queryId))
       // It waited for the whole limit, which its own time doesn't include
       awaitFinished(service, next.queryId).status shouldBe QueryStatus.FINISHED
-      // What the interrupted worker reported at last didn't replace the error
-      shouldBeTimedOut(service.fetchNext(QueryInfoRequest(long.queryId, "0")))
       listener.eventsOf(long.queryId).last shouldBe QueryEventType.COMPLETED
     }
   }
@@ -405,6 +409,8 @@ class QueryManagerTest extends UniTest:
         // The worker returned, so the statement no longer runs
         eventually(service.stats.running == 0, timeoutMillis = 10000)
         (engine, service.stats.running) shouldBe (engine, 0)
+        // The error of the stopped statement didn't replace the limit's
+        shouldBeTimedOut(service.fetchNext(QueryInfoRequest(id, "0")))
       }
       withService(QueryManagerConfig()) { (service, listener) =>
         val request = QueryRequest(
@@ -424,16 +430,18 @@ class QueryManagerTest extends UniTest:
     }
   }
 
-  test("count the time before a restart of the server") {
+  test("count the time before a restart, and don't keep a query that reached the limit") {
     val stopped  = CountDownLatch(1)
+    val closing  = CountDownLatch(1)
+    val dropped  = ConcurrentLinkedQueue[String]()
     val restored =
       new DurableQueries:
         def allowedSoFar: Option[Option[Seq[AllowedAccess]]]         = None
         def keep(query: DurableQuery, clusterQuery: String): Boolean = false
-        def forget(queryId: String): Unit                            = ()
+        def forget(queryId: String): Unit                            = dropped.add(queryId)
         def left(job: JobInfo): Option[Either[String, LeftQuery]]    = None
         def discard(left: LeftQuery): Unit                           = ()
-        def stopping(): Unit                                         = ()
+        def stopping(): Unit                                         = closing.countDown()
         def run(left: LeftQuery, sink: Option[ResultSink], recorder: QueryRecorder): QueryResult =
           try
             Thread.sleep(30000)
@@ -441,6 +449,12 @@ class QueryManagerTest extends UniTest:
           catch
             case e: InterruptedException =>
               stopped.countDown()
+              // The server closes before the query has ended
+              while closing.getCount > 0 do
+                try
+                  closing.await()
+                catch
+                  case e: InterruptedException =>
               throw StatusCode.QUERY_CANCELLED.newException("interrupted")
     val service = QueryService(
       sessions,
@@ -479,6 +493,7 @@ class QueryManagerTest extends UniTest:
       stopped.await(10, TimeUnit.SECONDS) shouldBe true
     finally
       service.close()
+    dropped.asScala.toList shouldBe List("q1")
   }
 
   test("drop a cancelled queued query without starting it") {
