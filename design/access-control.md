@@ -46,6 +46,7 @@ A new relation or statement that reads a table, file, or connection, or changes 
 
 ## Not yet
 
+- Row filters and column masks. When they come, nothing that the user wrote (an expression, a pushed-down condition, a function) may see a row or value before the filter or mask was applied, since an error or a side effect would reveal it. The optimizer must not move a user's condition below one.
 - `information_schema` isn't filtered on any backend: it lists tables that `show tables` hides, with their columns. Reading it needs `read` on the catalog or on `information_schema`.
 - Groups from the identity provider for flow runs: the run-as principal carries only the policy's `groups`.
 - An org for projects deployed by the static-token admin, which has none: their runs need a `runAs` that is a policy admin.
