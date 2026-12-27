@@ -35,6 +35,5 @@ int main(int argc, char** argv) {
   // Add closing bracket
   pos += snprintf(json + pos, remaining, "]");
 
-  wvlet_compile_main(json);
-  return 0;
+  return wvlet_compile_main(json);
 }

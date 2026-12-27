@@ -26,6 +26,8 @@ wvlet [global options] <command> [command options]
 | `-l, --loglevel <level>` | Set log level (error, warn, info, debug, trace) |
 | `-L <pattern>=<level>` | Set log level for specific class patterns |
 
+An option or argument that a command doesn't take is an error, and the command doesn't run.
+
 `compile`, `to_wvlet`, `run`, and `repl` share these options:
 
 | Option | Description |
@@ -118,7 +120,7 @@ wvlet catalog import [options]
 
 | Option | Description |
 |--------|-------------|
-| `--profile <name>` | Profile to connect with |
+| `-p, --profile <name>` | Profile to connect with |
 | `--catalog <name>` | Catalog to import (default: profile catalog) |
 | `--schema <name>` | Import only the specified schema |
 | `--path <folder>` | Output folder (default: `catalog`) |
@@ -136,10 +138,10 @@ wvlet catalog import --profile production --schema sales
 
 ### L-Store databases {#lstore-commands}
 
-The `wvlet catalog` commands from `compact-catalog` on take an L-Store database folder, or its `s3://`, `gs://`, or `az://` URI. For an `s3://` database, their `--profile <name>` names an AWS profile, not a wvlet profile as in `catalog import`: the profile in `~/.aws/config` (SSO profiles too), as `with profile:` does in a query; without it, the AWS environment and default profile are used.
+The `wvlet catalog` commands from `compact-catalog` on take an L-Store database folder, or its `s3://`, `gs://`, or `az://` URI. For an `s3://` database, `--aws-profile <name>` names an AWS profile: the one in `~/.aws/config` (SSO profiles too), as `with profile:` does in a query; without it, the AWS environment and default profile are used.
 
 ```bash
-wvlet catalog check s3://my-bucket/warehouse/prod --profile analytics
+wvlet catalog check s3://my-bucket/warehouse/prod --aws-profile analytics
 ```
 
 ### `wvlet catalog compact-catalog`
@@ -169,7 +171,7 @@ wvlet catalog export-iceberg data/prod orders --at 120
 
 ### `wvlet changes`
 
-Print an L-Store table's row changes after version `--from`, up to `--to` (default: the latest), as JSON lines: one line per changed row, with the table's columns and `_change`, `_version`, `_tx_ordinal`, `_tx_id`, `_author`, and `_time`. It runs `from changes(<table>, from: <v>)` on the database, so the rows are the ones that query returns. A table outside schema `main` is `sales.orders`. `--profile` names the AWS profile of an `s3://` database. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#row-changes).
+Print an L-Store table's row changes after version `--from`, up to `--to` (default: the latest), as JSON lines: one line per changed row, with the table's columns and `_change`, `_version`, `_tx_ordinal`, `_tx_id`, `_author`, and `_time`. It runs `from changes(<table>, from: <v>)` on the database, so the rows are the ones that query returns. A table outside schema `main` is `sales.orders`. `--aws-profile` names the AWS profile of an `s3://` database. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#row-changes).
 
 ```bash
 wvlet changes data/prod orders --from 120
@@ -207,7 +209,7 @@ wvlet changes data/prod orders --subscription etl --follow --sink kafka://broker
 
 ### `wvlet workspace`
 
-Read and change the files of an L-Store [workspace](../engines/wvlet-engine-lstore.md#workspaces) from a shell. Each command takes the database folder (or its `s3://`, `gs://`, or `az://` URI) and the workspace's name (`sales.docs` outside schema `main`), and `--profile` names the AWS profile of an `s3://` database. They work on every CLI (JVM, npm, and native).
+Read and change the files of an L-Store [workspace](../engines/wvlet-engine-lstore.md#workspaces) from a shell. Each command takes the database folder (or its `s3://`, `gs://`, or `az://` URI) and the workspace's name (`sales.docs` outside schema `main`), and `--aws-profile` names the AWS profile of an `s3://` database. They work on every CLI (JVM, npm, and native).
 
 ```bash
 wvlet workspace put data/prod docs notes -m 'import notes'     # a local file, folder, or glob, as one commit
@@ -578,7 +580,8 @@ wvlet server [options]
 
 | Option | Description |
 |--------|-------------|
-| `-p, --port <port>` | Server port (default: 9090) |
+| `--port <port>` | Server port (default: 9090) |
+| `-p, --profile <name>` | Profile whose connectors queries run on (default: the in-process Wvlet engine) |
 | `--open` | Open the web UI in a browser (macOS) |
 | `--tpch` | Load small demo TPC-H tables |
 | `--auth-token <token>` | Require this bearer token on RPC requests (or set `WVLET_SERVER_TOKEN`) |
@@ -680,9 +683,6 @@ wvlet run -f query.wv --profile production
 
 | Variable | Description |
 |----------|-------------|
-| `WVLET_HOME` | Wvlet home directory (default: ~/.wvlet) |
-| `WVLET_LOG_LEVEL` | Default log level |
-| `WVLET_DB_TYPE` | Default database type |
 | `WVLET_NO_DRIVER_INSTALL` | Set to `1` to stop downloading a missing JDBC driver on first use |
 | `WVLET_DRIVER_DIR` | Where JDBC drivers are installed (default: ~/.wvlet/drivers) |
 | `WVLET_MAVEN_REPO` | Maven Central mirror for JDBC driver downloads |

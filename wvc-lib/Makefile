@@ -30,7 +30,7 @@ LIBS:=-l$(LIB_NAME) -lpthread -lcrypto
 INCLUDE_OPTS:=-Isrc/main/resources/scala-native
 
 test: $(LIB_SHARED)
-	$(MAKE) rust c c++ ARGS="-q 'select 1'"
+	$(MAKE) rust c c++ ARGS="compile 'select 1'"
 	$(MAKE) c-engine c++-engine rust-engine c-udf
 
 # sbt 2 writes $(LIB_SHARED) to ../target/out/native0.5/scala-<ver>/wvc-lib/, so nothing

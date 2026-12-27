@@ -1,5 +1,6 @@
 package wvlet.lang.cli
 
+import wvlet.uni.cli.launcher.CommandLineTokenizer
 import wvlet.uni.cli.launcher.Launcher
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.design.Design
@@ -92,7 +93,9 @@ object WvletMain:
         WvletCliCommands.printError(e)
         sys.exit(1)
 
-  def main(argLine: String): Unit = wrap(launcher.execute(argLine))
+  def main(argLine: String): Unit = wrap(
+    WvletCli.execute(launcher, CommandLineTokenizer.tokenize(argLine))
+  )
 
   def isInSbt: Boolean = sys.props.getOrElse("wvlet.sbt.testing", "false").toBoolean
 

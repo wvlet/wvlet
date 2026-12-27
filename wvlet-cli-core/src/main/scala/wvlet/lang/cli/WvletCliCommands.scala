@@ -310,7 +310,7 @@ trait WvletCliCommands extends LogSupport:
             "instead of standard output"
       )
       sink: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = handleCommand {
     // Parse the format before opening a sink, which a failure would leave open
