@@ -379,7 +379,7 @@ object MachineConfig:
       def text(key: String): String             = textOf(need(key), s"${key} of ${what}")
       def optional(key: String): Option[String] = m.get(key).map(textOf(_, s"${key} of ${what}"))
       def texts(key: String): Seq[String]       = textsOf(need(key), s"${key} of ${what}")
-      def remoteServer: String =
+      def remoteServer: String                  =
         val server = text("server").stripSuffix("/")
         // Whoever can change the traffic could run commands there. runner.py refuses it too
         if !server.startsWith("https://") && !server.startsWith("http://localhost:") then

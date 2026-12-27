@@ -32,11 +32,8 @@ class EcsStartException(message: String, val isUnsure: Boolean)
   * @param pauseMillis
   *   the first pause between repeated calls
   */
-class EcsApi(
-    config: EcsLauncherConfig,
-    credentials: AwsCredentialsProvider,
-    pauseMillis: Long
-) extends AutoCloseable:
+class EcsApi(config: EcsLauncherConfig, credentials: AwsCredentialsProvider, pauseMillis: Long)
+    extends AutoCloseable:
   import EcsApi.*
 
   private val api = AwsJsonApi(
