@@ -19,7 +19,7 @@ Lane: Standard (new user-facing setting). The direction was approved with the go
 
 **User flow**
 
-- An operator adds a pool beside `machines` in the machines file: a launcher, the size of one querier, and `maxRunning`. They grant `run_task` on it to users, and `serve` to the queriers' token, as for a machine.
+- An operator adds a pool beside `machines` in the machines file: a launcher, the size of one querier, and `maxRunning`. They grant `run_task` on it to users, as for a machine.
 - A user names the pool where they name a machine today: `wvlet job submit -m <pool>`, or `machine:` of a flow's stage. Logs, cancel, time limits, and `$WVLET_OUTPUT` work as on a machine.
 - `wvlet job list` says what a task waits for: the pool is at its maximum, a querier is starting, or why the last launch failed.
 - A pool that can't launch fails its tasks after 3 launches, with the reason. The operator fixes the file or the host, and the user submits again.
@@ -30,7 +30,7 @@ Lane: Standard (new user-facing setting). The direction was approved with the go
       "launcher": "local",
       "cpus": 2, "memory": "4GB", "maxRunning": 4,       // of one querier; how many at a time
       "command": ["sudo", "-n", "-u", "wvlet-task", "python3", "/opt/wvlet/runner.py"],
-      "account": "wvlet-task", "tokenFile": "/etc/wvlet/querier.token"
+      "account": "wvlet-task"
       // optional: "launchTimeoutSeconds": 300, "folder": "~", "server": "http://localhost:<port>"
 } } }
 ```
@@ -55,13 +55,13 @@ Lane: Standard (new user-facing setting). The direction was approved with the go
 
 **The querier and the local launcher**
 
-- The querier is `runner.py` with one attempt to run. It fetches that task by its attempt (`fetchTask`, which needs `serve` and refuses a task that runs already), runs it with the same supervisor as today, reports, and exits. Asking a pool for tasks, as runners of machines do, is refused.
-- The local launcher starts it as a child process of the server. The token comes from a file and goes over stdin, never into arguments, the environment, or logs. The child doesn't inherit the server's environment.
+- The querier is `runner.py` with one attempt to run. It fetches that task by its attempt (`fetchTask`, which refuses a task that runs already), runs it with the same supervisor as today, reports, and exits. Asking a pool for tasks, as runners of machines do, is refused.
+- The local launcher starts it as a child process of the server. The token is made for the launch and goes over stdin, never into arguments, the environment, or logs. The child doesn't inherit the server's environment.
 - Commands of a local pool must run under another account than the server's, which could read its keys, policy, and job store. The file names the account, the server refuses its own, and the querier checks it. Whether to allow the server's account with an explicit setting is a decision for the user.
 - A querier that exits before it started its task fails the launch at once, with the end of its output as the reason. One that exits after that without a report makes the task LOST 15 s later, when its command has surely been stopped, not after the lease.
 - Queriers outlive a server restart, as runners do, and go on reporting. Their own output goes to a file, since a pipe would break then.
 
-- Next, in a PR of its own: the job store keeps which process has a task, so that it may repeat its start after a restart too, and the server makes a token per launch in place of `tokenFile`.
+- In a second PR: the job store keeps which process has a task, so that it may repeat its start after a restart too, and each launch has a one-time code, which the querier exchanges for a token of its own, good for that attempt until it is over.
 
 Tests use real processes: duplicate launches, kills, slow starts, and a restart during a launch.
 

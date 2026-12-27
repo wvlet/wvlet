@@ -106,6 +106,19 @@ case class TaskLeaseResponse(
 )
 
 /**
+  * @param tokenHash
+  *   the SHA-256, in hex, of `wvq_<job id>_<attempt id>_<secret>` with a random secret that the
+  *   querier made. The same request may be sent again, as its answer can be lost
+  */
+case class LaunchClaimRequest(tokenHash: String)
+
+/**
+  * @param reason
+  *   why the code is refused
+  */
+case class LaunchClaimResponse(accepted: Boolean, reason: Option[String] = None)
+
+/**
   * Asks for the task that a querier of a pool was launched for, which it must then start like a
   * leased one
   */
@@ -213,6 +226,12 @@ trait MachineApi:
       request: TaskLeaseRequest,
       attributes: RequestAttributes = RequestAttributes.empty
   ): TaskLeaseResponse
+
+  /**
+    * Exchanges the code of a launch, sent as the bearer token, for a token that the querier made.
+    * All its other calls need that token
+    */
+  def claimLaunch(request: LaunchClaimRequest, attributes: RequestAttributes): LaunchClaimResponse
 
   /** For a querier of a pool, in place of [[leaseTask]]. No task if the launch is given up */
   def fetchTask(

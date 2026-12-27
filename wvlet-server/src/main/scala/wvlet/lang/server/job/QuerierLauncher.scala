@@ -17,6 +17,21 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.job.TaskAttempt
 
 /**
+  * One launch of a querier.
+  *
+  * @param id
+  *   an id of the launch, with which the querier's `runnerId` begins
+  * @param code
+  *   what the querier shows to the server to claim the launch. It is good once, and until the
+  *   querier should have started its task
+  * @param seconds
+  *   how long the querier has to start its task. Later it is refused
+  */
+case class QuerierLaunch(attempt: TaskAttempt, id: String, code: String, seconds: Long):
+  // Logs must not hold the code
+  override def toString: String = s"launch ${id} of ${attempt.jobId}/${attempt.attemptId}"
+
+/**
   * What a launcher knows of the queriers it started for one attempt.
   *
   * @param alive
@@ -37,12 +52,16 @@ case class LaunchedQueriers(alive: Int, ended: Map[String, String] = Map.empty)
   */
 trait QuerierLauncher:
   /**
-    * Asks for a querier of an attempt. It fails with a message for the user if none will come
-    *
-    * @param seconds
-    *   how long the querier has to start its task. Later it is refused
+    * Whether others can read the code of a launch on its way to the querier. Then a second process
+    * that shows it means that the first one may be a stranger, and the launch is given up
     */
-  def launch(attempt: TaskAttempt, seconds: Long): Unit
+  def showsCode: Boolean
+
+  /**
+    * Asks for a querier of an attempt, and returns what will run it, if that has a name that
+    * outlives this server. It fails with a message for the user if none will come
+    */
+  def launch(launch: QuerierLaunch): Option[String]
 
   /**
     * The queriers of attempts, as far as this process knows them. Those that a server before this

@@ -13,6 +13,8 @@
  */
 package wvlet.lang.api.v1.frontend.client
 
+import wvlet.lang.api.v1.job.LaunchClaimRequest
+import wvlet.lang.api.v1.job.LaunchClaimResponse
 import wvlet.lang.api.v1.job.MachineApi
 import wvlet.lang.api.v1.job.MachineList
 import wvlet.lang.api.v1.job.TaskFetchRequest
@@ -44,6 +46,12 @@ object MachineApiClient:
     def leaseTask(request: TaskLeaseRequest): TaskLeaseResponse = rpc.callSync(
       client,
       "leaseTask",
+      Seq(request)
+    )
+
+    def claimLaunch(request: LaunchClaimRequest): LaunchClaimResponse = rpc.callSync(
+      client,
+      "claimLaunch",
       Seq(request)
     )
 
@@ -91,6 +99,12 @@ object MachineApiClient:
     def leaseTask(request: TaskLeaseRequest): Rx[TaskLeaseResponse] = rpc.callAsync(
       client,
       "leaseTask",
+      Seq(request)
+    )
+
+    def claimLaunch(request: LaunchClaimRequest): Rx[LaunchClaimResponse] = rpc.callAsync(
+      client,
+      "claimLaunch",
       Seq(request)
     )
 

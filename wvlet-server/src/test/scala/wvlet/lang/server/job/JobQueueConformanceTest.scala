@@ -24,6 +24,8 @@ import wvlet.lang.api.v1.job.TaskAttempt
 import wvlet.lang.api.v1.job.TaskFinishRequest
 import wvlet.lang.api.v1.job.TaskOutcome
 import wvlet.lang.api.v1.job.TaskSpec
+import wvlet.lang.api.v1.job.LaunchClaimRequest
+import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
@@ -184,7 +186,7 @@ class JobQueueConformanceTest extends UniTest:
 
   test("job records are fenced as the model's are") {
     val traces = fixture.list("records").map(obj)
-    traces.size shouldBe 196
+    traces.size shouldBe 256
     val base = IOPath.of("target", "job-queue-conformance-test")
     FileSystem.createDirectoryIfNotExists(base)
     val store = JobStore.open(
@@ -229,6 +231,9 @@ class JobQueueConformanceTest extends UniTest:
                     case "requeue" =>
                       val n = w.int("attempt")
                       JobWrite.Requeue(id, attempt(n), attempt(n + 1), "default", "local")
+                    case "launch" =>
+                      val a = attempt(w.int("attempt"))
+                      JobWrite.Launch(TaskLaunch(id, a, "l", "pool", "hash", now))
                     case "resume" =>
                       val n = w.int("attempt")
                       JobWrite.Resume(id, attempt(n), attempt(n + 1), now)
@@ -345,10 +350,12 @@ class JobQueueConformanceTest extends UniTest:
         .foreach { (run, i) =>
           var now      = 1000000L
           val launcher = FakeLauncher()
-          val config   = MachineConfig(
+          // As `launchConfig` in Traces.lean
+          launcher.showsCode = i % 2 == 1
+          val config = MachineConfig(
             Map("pool" -> MachineCapacity(1, 1L << 30, queriers = 1)),
             leaseSeconds = 1000000,
-            pools = Map("pool" -> PoolConfig(LocalLauncherConfig(Seq("x"), "x", "x"), 300))
+            pools = Map("pool" -> PoolConfig(LocalLauncherConfig(Seq("x"), "x"), 300))
           )
           def newTasks() = MachineTasks(
             store,
@@ -365,9 +372,10 @@ class JobQueueConformanceTest extends UniTest:
               .submit(TaskSpec("x").withMachine("pool").withMemoryBytes(1), alice, ULID.newULID)
               .jobId
           launcher.runAll()
-          val attempts                = ListBuffer(store.get(id).get.attemptId)
-          def attempt(n: Int)         = TaskAttempt(id, attempts(n))
-          def advance(ms: Long): Unit =
+          val attempts                              = ListBuffer(store.get(id).get.attemptId)
+          def tokenOf(a: TaskAttempt, process: Int) = s"wvq_${a.jobId}_${a.attemptId}_${process}"
+          def attempt(n: Int)                       = TaskAttempt(id, attempts(n))
+          def advance(ms: Long): Unit               =
             now += ms
             tasks.tick()
             launcher.runAll()
@@ -389,13 +397,30 @@ class JobQueueConformanceTest extends UniTest:
               op.str("op") match
                 case "launch" =>
                   advance(5000)
+                case "claim" =>
+                  val a          = attempt(op.int("attempt"))
+                  val wasRunning = phase == "running"
+                  val hash       = ApiKeyAuthenticator.sha256Hex(tokenOf(a, op.int("process")))
+                  val accepted   = launcher
+                    .requests
+                    .find(_.attempt == a)
+                    .flatMap(l => tasks.launchedCaller(l.code))
+                    .collect { case c: LaunchCode =>
+                      c
+                    }
+                    .exists(tasks.claim(_, LaunchClaimRequest(hash)).accepted)
+                  (i, k, accepted) shouldBe (i, k, op.bool("accepted"))
+                  // Until a contested one is given up
+                  if wasRunning && !accepted then
+                    advance(16000)
                 case "start" =>
-                  val accepted = tasks.started(
-                    alice,
-                    "pool",
-                    attempt(op.int("attempt")),
-                    Some(s"p${op.int("process")}.x")
-                  )
+                  val a        = attempt(op.int("attempt"))
+                  val accepted = tasks
+                    .launchedCaller(tokenOf(a, op.int("process")))
+                    .collect { case q: LaunchedQuerier =>
+                      q
+                    }
+                    .exists(tasks.started(_, "pool", a, Some(s"p${op.int("process")}.x")))
                   (i, k, accepted) shouldBe (i, k, op.bool("accepted"))
                 case "failed" =>
                   launcher.queriers(attempt(op.int("attempt"))) = LaunchedQueriers(
@@ -411,14 +436,10 @@ class JobQueueConformanceTest extends UniTest:
                   else
                     advance(301000)
                 case "finish" =>
+                  val a = attempt(op.int("attempt"))
                   tasks.finished(
-                    alice,
-                    TaskFinishRequest(
-                      "pool",
-                      attempt(op.int("attempt")),
-                      TaskOutcome.EXITED,
-                      Some(0)
-                    )
+                    LaunchedQuerier("pool", a),
+                    TaskFinishRequest("pool", a, TaskOutcome.EXITED, Some(0))
                   )
                 case "exited" =>
                   val wasRunning = phase == "running"
@@ -446,9 +467,10 @@ class JobQueueConformanceTest extends UniTest:
           // Ends it, as the next run's servers would take it up
           tasks.withdraw(id, alice)
           if store.get(id).get.state == JobState.RUNNING then
+            val a = attempt(attempts.size - 1)
             tasks.finished(
-              alice,
-              TaskFinishRequest("pool", attempt(attempts.size - 1), TaskOutcome.CANCELED)
+              LaunchedQuerier("pool", a),
+              TaskFinishRequest("pool", a, TaskOutcome.CANCELED)
             )
           tasks.close()
         }

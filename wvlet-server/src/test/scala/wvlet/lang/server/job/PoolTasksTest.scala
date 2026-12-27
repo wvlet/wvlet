@@ -24,6 +24,7 @@ import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.job.*
+import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
@@ -46,14 +47,14 @@ class PoolTasksTest extends UniTest:
     val launcher = FakeLauncher()
     val config   = MachineConfig(
       Map("box" -> MachineCapacity(4, 16 * GB), "pool" -> MachineCapacity(2, 4 * GB, queriers = 2)),
-      pools = Map("pool" -> PoolConfig(LocalLauncherConfig(Seq("x"), "x", "x"), 120))
+      pools = Map("pool" -> PoolConfig(LocalLauncherConfig(Seq("x"), "x"), 120))
     )
 
     for m <- config.names do
       access.grant(Grant(Privilege.run_task, SecurableObject.machine(m), Grantee.User("alice")))
       access.grant(Grant(Privilege.serve, SecurableObject.machine(m), Grantee.User("runner")))
 
-    val tasks = MachineTasks(
+    private def newTasks() = MachineTasks(
       store,
       config,
       access,
@@ -62,6 +63,13 @@ class PoolTasksTest extends UniTest:
       Map("pool" -> launcher),
       Some(launcher.executor)
     )
+
+    var tasks = newTasks()
+
+    def restart(): Unit =
+      tasks.close()
+      tasks = newTasks()
+      tasks.start()
 
     def submit(command: String = "x"): String =
       val id =
@@ -77,12 +85,23 @@ class PoolTasksTest extends UniTest:
       launcher.runAll()
     }
 
+    def by(a: TaskAttempt)     = LaunchedQuerier("pool", a)
+    def codeOf(a: TaskAttempt) = launcher.requests.find(_.attempt == a).get.code
+
+    // The token of the n-th process of an attempt
+    def tokenOf(a: TaskAttempt, n: Int = 1) = s"wvq_${a.jobId}_${a.attemptId}_${n}"
+
+    def claim(a: TaskAttempt, n: Int = 1): LaunchClaimResponse = tasks.claim(
+      LaunchCode("pool", a),
+      LaunchClaimRequest(ApiKeyAuthenticator.sha256Hex(tokenOf(a, n)))
+    )
+
     def attempt(id: String)               = TaskAttempt(id, job(id).attemptId)
-    def start(a: TaskAttempt, by: String) = tasks.started(runner, "pool", a, Some(by))
-    def fetch(a: TaskAttempt)             = tasks.fetch(runner, TaskFetchRequest("pool", a)).task
-    def beat(a: TaskAttempt)   = tasks.heartbeat(runner, TaskHeartbeatRequest("pool", Seq(a)))
+    def start(a: TaskAttempt, id: String) = tasks.started(by(a), "pool", a, Some(id))
+    def fetch(a: TaskAttempt)             = tasks.fetch(by(a), TaskFetchRequest("pool", a)).task
+    def beat(a: TaskAttempt)   = tasks.heartbeat(by(a), TaskHeartbeatRequest("pool", Seq(a)))
     def finish(a: TaskAttempt) =
-      val done = tasks.finished(runner, TaskFinishRequest("pool", a, TaskOutcome.EXITED, Some(0)))
+      val done = tasks.finished(by(a), TaskFinishRequest("pool", a, TaskOutcome.EXITED, Some(0)))
       launcher.runAll()
       done
 
@@ -243,7 +262,7 @@ class PoolTasksTest extends UniTest:
         "pool is a pool: the server starts its queriers, one for each task"
       )
       val a = e.attempt(e.submit())
-      errorOf(e.tasks.started(runner, "pool", a))._1 shouldBe StatusCode.INVALID_ARGUMENT
+      errorOf(e.tasks.started(e.by(a), "pool", a))._1 shouldBe StatusCode.INVALID_ARGUMENT
       errorOf(e.tasks.fetch(alice, TaskFetchRequest("pool", a)))._1 shouldBe
         StatusCode.PERMISSION_DENIED
       errorOf(e.tasks.fetch(runner, TaskFetchRequest("box", a)))._1 shouldBe
@@ -264,22 +283,180 @@ class PoolTasksTest extends UniTest:
     }
   }
 
+  test("should exchange the code of a launch once, for the token of the process that shows it") {
+    withEnv { e =>
+      val Seq(a, b)     = Seq.fill(2)(e.attempt(e.submit()))
+      def of(t: String) = e.tasks.launchedCaller(t)
+      val code          = e.codeOf(a)
+      of(code) shouldBe Some(LaunchCode("pool", a))
+      // Another secret, another attempt with a's secret, and no code at all
+      val flipped =
+        if code.last == '0' then
+          "1"
+        else
+          "0"
+      of(code.dropRight(1) + flipped) shouldBe None
+      of(code.replace(a.jobId, b.jobId).replace(a.attemptId, b.attemptId)) shouldBe None
+      Seq("", "wvc_", "wvc_x_y_z", "wvq_x_y_z", "admin").foreach(t => of(t) shouldBe None)
+      of(e.tokenOf(a)) shouldBe None
+      e.claim(a) shouldBe LaunchClaimResponse(true)
+      of(e.tokenOf(a)) shouldBe Some(e.by(a))
+      // Its answer may have been lost
+      e.claim(a).accepted shouldBe true
+      e.claim(a, 2) shouldBe LaunchClaimResponse(false, Some(MachineTasks.CodeTaken))
+      of(e.tokenOf(a, 2)) shouldBe None
+      errorOf(e.tasks.claim(LaunchCode("pool", b), LaunchClaimRequest("x")))._1 shouldBe
+        StatusCode.INVALID_ARGUMENT
+      // Nobody else could read the code, so the task goes on
+      e.start(a, "q1.1") shouldBe true
+      e.finish(a) shouldBe true
+      e.job(a.jobId).state shouldBe JobState.FINISHED
+      // Neither the store nor what a log would show has the code
+      val kept   = e.store.launchOf(a.jobId, a.attemptId).get
+      val secret = code.split("_").last
+      (kept.pool, kept.container) shouldBe ("pool", Some(s"container-${kept.launchId}"))
+      kept.toString.contains(secret) shouldBe false
+      e.launcher.requests.head.toString.contains(secret) shouldBe false
+    }
+  }
+
+  test("should refuse the code of a launch after its deadline") {
+    withEnv { e =>
+      val a = e.attempt(e.submit())
+      // Before the server looks for late launches, and after
+      e.pass(119)
+      e.clock.addAndGet(1500)
+      e.claim(a).accepted shouldBe false
+      e.pass(1)
+      e.tasks.launchedCaller(e.codeOf(a)) shouldBe None
+      e.claim(a).accepted shouldBe false
+      e.pass(2)
+      val next = e.attempt(a.jobId)
+      e.tasks.launchedCaller(e.codeOf(next)) shouldBe Some(LaunchCode("pool", next))
+      e.claim(next).accepted shouldBe true
+    }
+  }
+
+  test("should launch again when someone else took the code before the querier did") {
+    withEnv { e =>
+      e.launcher.showsCode = true
+      val a = e.attempt(e.submit())
+      e.claim(a, 2).accepted shouldBe true
+      // The querier comes second
+      e.claim(a, 1) shouldBe LaunchClaimResponse(false, Some(MachineTasks.CodeTaken))
+      e.launcher.runAll()
+      e.tasks.launchedCaller(e.tokenOf(a, 2)) shouldBe None
+      e.start(a, "stranger.1") shouldBe false
+      e.launcher.stopped.toSeq shouldBe Seq(a -> false)
+      e.tasks.waitingReasons(a.jobId) shouldContain "Someone else may have read it"
+      // Each time
+      for _ <- 1 to 2 do
+        e.pass(3)
+        val next = e.attempt(a.jobId)
+        e.claim(next, 2)
+        e.claim(next, 1)
+      val job = e.job(a.jobId)
+      (job.state, job.statusCode) shouldBe (JobState.FAILED, Some("LAUNCH_FAILED"))
+      job.error.get shouldContain "Someone else may have read it"
+    }
+  }
+
+  test("should end a task that someone else started with the code, whatever they report") {
+    withEnv { e =>
+      e.launcher.showsCode = true
+      val ids = Seq.fill(2)(e.submit())
+      for id <- ids do
+        val a = e.attempt(id)
+        e.claim(a, 2).accepted shouldBe true
+        e.start(a, "stranger.1") shouldBe true
+        e.claim(a, 1).accepted shouldBe false
+        e.tasks.launchedCaller(e.tokenOf(a, 2)) shouldBe None
+        // Calls that were on their way
+        e.finish(a) shouldBe false
+        e.beat(a)
+      // A querier that ran it after all has time to stop the command
+      e.pass(10)
+      ids.map(e.job(_).state).toSet shouldBe Set(JobState.RUNNING)
+      e.restart()
+      e.pass(17)
+      for id <- ids do
+        val job = e.job(id)
+        (job.state, job.statusCode) shouldBe (JobState.LOST, Some("RUNNER_LOST"))
+        job.error.get shouldContain "Someone else may have read it, so its result can't be trusted"
+      e.launcher.launched.size shouldBe 2
+    }
+  }
+
+  test("should refuse the token of a finished task") {
+    withEnv { e =>
+      val a = e.attempt(e.submit())
+      e.claim(a)
+      e.start(a, "q1.1") shouldBe true
+      e.tasks.launchedCaller(e.tokenOf(a)) shouldBe Some(e.by(a))
+      e.finish(a) shouldBe true
+      e.tasks.launchedCaller(e.tokenOf(a)) shouldBe None
+    }
+  }
+
+  test("should let a querier speak for its own attempt only, and no user for a pool") {
+    withEnv { e =>
+      val Seq(a, b)          = Seq.fill(2)(e.attempt(e.submit()))
+      val q                  = e.by(a)
+      def code(body: => Any) = errorOf(body)._1
+      code(e.tasks.fetch(q, TaskFetchRequest("pool", b))) shouldBe StatusCode.PERMISSION_DENIED
+      code(e.tasks.started(q, "pool", b, Some("x"))) shouldBe StatusCode.PERMISSION_DENIED
+      code(e.tasks.heartbeat(q, TaskHeartbeatRequest("pool", Seq(a, b)))) shouldBe
+        StatusCode.PERMISSION_DENIED
+      code(e.tasks.appendLog(q, TaskLogAppend("pool", b, 0, "x"))) shouldBe
+        StatusCode.PERMISSION_DENIED
+      code(e.tasks.appendOutput(q, TaskLogAppend("pool", b, 0, "x"))) shouldBe
+        StatusCode.PERMISSION_DENIED
+      code(e.tasks.finished(q, TaskFinishRequest("pool", b, TaskOutcome.EXITED, Some(0)))) shouldBe
+        StatusCode.PERMISSION_DENIED
+      code(e.tasks.fetch(q, TaskFetchRequest("box", a))) shouldBe StatusCode.PERMISSION_DENIED
+      // Also one with `serve`
+      code(e.tasks.started(runner, "pool", a, Some("x"))) shouldBe StatusCode.INVALID_ARGUMENT
+      e.start(a, "q1.1") shouldBe true
+    }
+  }
+
+  test("should know which querier has a task after a restart") {
+    withEnv { e =>
+      val Seq(a, b) = Seq.fill(2)(e.attempt(e.submit()))
+      e.claim(a)
+      e.claim(b)
+      e.start(a, "q1.1") shouldBe true
+      e.restart()
+      e.launcher.runAll()
+      // The answer to its first start may have been lost
+      e.start(a, "q1.2") shouldBe false
+      e.start(a, "q1.1") shouldBe true
+      e.tasks.launchedCaller(e.tokenOf(a)) shouldBe Some(e.by(a))
+      // The other one hadn't started
+      e.tasks.launchedCaller(e.tokenOf(b)) shouldBe None
+      e.start(b, "q2.1") shouldBe false
+      e.launcher.queriers(a) = LaunchedQueriers(0, Map("q1" -> "killed"))
+      e.tasks.checkQueriers()
+      e.pass(16)
+      e.job(a.jobId).state shouldBe JobState.LOST
+    }
+  }
+
   test("should read pools from the machines file") {
     def pool(more: String) =
       s"""{"pools": {"p": {"launcher": "local", "cpus": 2, "memory": "4GB", "maxRunning": 3,
-         |  "command": ["sudo", "runner.py"], "account": "task", "tokenFile": "/t"${more}}}}"""
-        .stripMargin
+         |  "command": ["sudo", "runner.py"], "account": "task"${more}}}}""".stripMargin
     val c = MachineConfig.parse(pool(""", "launchTimeoutSeconds": 60, "folder": "/w""""))
     c.machines("p") shouldBe MachineCapacity(2, 4 * GB, queriers = 3)
     c.pools("p") shouldBe
-      PoolConfig(LocalLauncherConfig(Seq("sudo", "runner.py"), "task", "/t", "/w"), 60)
+      PoolConfig(LocalLauncherConfig(Seq("sudo", "runner.py"), "task", "/w"), 60)
     (c.names, c.anyMachine) shouldBe (Seq("p"), Nil)
     def problem(text: String) = errorOf(MachineConfig.parse(text))._2
     problem(pool(""", "size": 1""")) shouldContain "unknown key 'size' in pool 'p'"
     problem(pool("").replace("local", "remote")) shouldContain "launcher of pool 'p' must be"
     problem(pool("").replace("\"maxRunning\": 3", "\"maxRunning\": 0")) shouldContain
       "maxRunning of pool 'p'"
-    problem(pool("").replace("\"account\": \"task\",", "")) shouldContain "pool 'p' has no account"
+    problem(pool("").replace(", \"account\": \"task\"", "")) shouldContain "pool 'p' has no account"
     problem(
       pool("").replaceFirst("\\{", """{"machines": {"p": {"cpus": 1, "memory": "1GB"}}, """)
     ) shouldContain "both a machine and a pool"

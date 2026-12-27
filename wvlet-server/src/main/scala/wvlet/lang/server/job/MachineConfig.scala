@@ -105,8 +105,6 @@ sealed trait LauncherConfig:
   *   runs `scripts/runner/runner.py` under `account`, such as `sudo -n -u <account> python3 ...`
   * @param account
   *   the account that commands run under. Not the server's own, which could read its keys
-  * @param tokenFile
-  *   the token of a user with `serve` on the pool
   * @param folder
   *   where commands run that name no folder
   * @param server
@@ -115,7 +113,6 @@ sealed trait LauncherConfig:
 case class LocalLauncherConfig(
     command: Seq[String],
     account: String,
-    tokenFile: String,
     folder: String = "~",
     server: Option[String] = None
 ) extends LauncherConfig:
@@ -123,7 +120,6 @@ case class LocalLauncherConfig(
 
   def withCommand(command: Seq[String]): LocalLauncherConfig = copy(command = command)
   def withAccount(account: String): LocalLauncherConfig      = copy(account = account)
-  def withTokenFile(path: String): LocalLauncherConfig       = copy(tokenFile = path)
   def withFolder(folder: String): LocalLauncherConfig        = copy(folder = folder)
   def withServer(url: String): LocalLauncherConfig           = copy(server = Some(url))
   def noServer(): LocalLauncherConfig                        = copy(server = None)
@@ -167,7 +163,6 @@ object MachineConfig:
     "launchTimeoutSeconds",
     "command",
     "account",
-    "tokenFile",
     "folder",
     "server"
   )
@@ -299,7 +294,6 @@ object MachineConfig:
           LocalLauncherConfig(
             command,
             textOf(need("account"), s"account of ${what}"),
-            textOf(need("tokenFile"), s"tokenFile of ${what}"),
             m.get("folder").fold("~")(textOf(_, s"folder of ${what}")),
             m.get("server").map(textOf(_, s"server of ${what}"))
           )

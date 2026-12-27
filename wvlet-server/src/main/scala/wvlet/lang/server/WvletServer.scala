@@ -49,6 +49,8 @@ import wvlet.lang.server.job.JobAdmission
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.api.v1.job.QueueApi
 import wvlet.lang.api.v1.job.MachineApi
+import wvlet.lang.server.job.LaunchCode
+import wvlet.lang.server.job.LaunchedQuerier
 import wvlet.lang.server.job.MachineApiImpl
 import wvlet.lang.server.job.MachineConfig
 import wvlet.lang.server.job.MachineTasks
@@ -782,6 +784,40 @@ object WvletServer extends LogSupport:
           }
 
   /**
+    * Lets the queriers of pools in with the code of their launch, to claim it, and then with their
+    * token, to the calls about their own task. Other requests go to `users`
+    */
+  private[server] def withQueriers(
+      users: RxHttpHandler,
+      rpc: RxHttpHandler,
+      callerOf: String => Option[LaunchedQuerier | LaunchCode]
+  ): RxHttpHandler =
+    request =>
+      val caller =
+        request.headerValues(HttpHeader.Authorization) match
+          case Seq(s"Bearer ${token}") =>
+            callerOf(token)
+          case _ =>
+            None
+      caller match
+        case Some(c: LaunchCode)
+            if request.method == HttpMethod.POST && request.path == MachineApiImpl.claimPath =>
+          rpc.handle(request.withAttribute(MachineApiImpl.launchCode, c))
+        case Some(q: LaunchedQuerier)
+            if request.method == HttpMethod.POST &&
+              MachineApiImpl.querierPaths.contains(request.path) =>
+          rpc.handle(request.withAttribute(MachineApiImpl.querier, q))
+        case Some(_) =>
+          Rx.single(
+            ServiceStatus
+              .PERMISSION_DENIED_U14
+              .newException("The code and the token of a launch are only for running its task")
+              .toResponse
+          )
+        case None =>
+          users.handle(request)
+
+  /**
     * Serve [[LoginConfig]] by GET at [[AccessApi.LoginConfigPath]], before authentication: it holds
     * no secrets, and clients read it to sign in. A server without sign-in answers 404
     */
@@ -1275,7 +1311,11 @@ object WvletServer extends LogSupport:
             else
               rpc.handle(request)
         val handler = withLoginConfig(
-          withStaticFallback(withAuthentication(api, authenticators), staticApi),
+          withQueriers(
+            withStaticFallback(withAuthentication(api, authenticators), staticApi),
+            rpc,
+            session.build[MachineTasks].launchedCaller
+          ),
           resolvedConf.loginConfig
         )
         httpServerConfig(port, ServerMetrics.withHealth(handler), resolvedConf.host).start()
