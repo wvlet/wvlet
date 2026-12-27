@@ -19,9 +19,9 @@ import wvlet.uni.io.IO
 import wvlet.uni.io.IOPath
 
 /**
-  * The base folder of the user's Wvlet files: profiles, sign-ins, JDBC drivers, and plugins. It is
-  * `WVLET_HOME`, or `~/.wvlet`. The `.wvlet` folder of a work folder is another one, and stays
-  * there
+  * The base folder of the user's Wvlet files: profiles, sign-ins, JDBC drivers, plugins, and the
+  * settings and state of servers. It is `WVLET_HOME`, or `~/.wvlet`. The `.wvlet` folder of a work
+  * folder is another one, and stays there
   */
 object WvletHome:
   val EnvName: String = "WVLET_HOME"

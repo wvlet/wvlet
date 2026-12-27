@@ -635,8 +635,8 @@ These are the settings of `server.jsonc`. An option on the command line replaces
 | `maxQueuedQueries` | Queries waiting to run; submissions past it fail with `RESOURCE_EXHAUSTED` (default: 1000). See [Remote Wvlet Server](./remote-server.md#query-queue-and-logs) |
 | `lowMemoryKillerDelay` | How long wvlet-engine queries may stay over the memory pool size, with more than one running, before the one holding the most memory fails with `RESOURCE_EXHAUSTED`, e.g. `10s` or `off` (default: `5s`) |
 | `maxQueryRunTime` | How long a query may run, without its time in the queue, before it fails with `OPERATION_TIMED_OUT`, e.g. `12h` or `off` (default: `2d`). Scheduled flows have their own [`timeout:`](../syntax/flow.md) |
-| `projectsDir` | Folder of the project revisions that [`wvlet deploy`](#wvlet-deploy) uploads, and of their run records and in-process tables (default: `.wvlet/projects` in the server's work folder). Back it up: it is server state, not build output |
-| `jobsDir` | Folder of the job store and its job history database (default: `.wvlet/jobs` in the server's work folder). See [Job history](./remote-server.md#job-history) |
+| `projectsDir` | Folder of the project revisions that [`wvlet deploy`](#wvlet-deploy) uploads, and of their run records and in-process tables (default: `projects` in the [server's state](./remote-server.md#server-state)). Back it up: it is server state, not build output |
+| `jobsDir` | Folder of the job store, its job history database, and the items of activities (default: `jobs` in the [server's state](./remote-server.md#server-state)). See [Job history](./remote-server.md#job-history) |
 | `jobLog` | Record jobs in a log under this object store folder, e.g. `s3://bucket/wvlet-jobs`, instead of `jobsDir` (default: none). One server at a time. See [Job log on an object store](./remote-server.md#job-log-on-an-object-store) |
 | `jobRetention` | How long finished jobs stay in the job history, e.g. `30d` or `12h` (default: `90d`) |
 | `unrecordedUsers` | Keep the successful queries and statements of these users out of the job history and the query event log. Needs [users](./remote-server.md#users-and-sign-in) (default: none). See [Job history](./remote-server.md#job-history) |
@@ -706,7 +706,7 @@ wvlet run -f query.wv --profile production
 
 | Variable | Description |
 |----------|-------------|
-| `WVLET_HOME` | The folder of your `profiles.json`, sign-ins, JDBC drivers, and plugins, in place of `~/.wvlet`. An absolute path |
+| `WVLET_HOME` | The folder of your `profiles.json`, sign-ins, JDBC drivers, plugins, and the settings and [state](remote-server.md#server-state) of your servers, in place of `~/.wvlet`. An absolute path |
 | `WVLET_NO_DRIVER_INSTALL` | Set to `1` to stop downloading a missing JDBC driver on first use |
 | `WVLET_DRIVER_DIR` | Where JDBC drivers are installed (default: `drivers` in `WVLET_HOME`) |
 | `WVLET_MAVEN_REPO` | Maven Central mirror for JDBC driver downloads |

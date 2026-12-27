@@ -59,7 +59,7 @@ import scala.util.control.NonFatal
   * Settings of a [[JobStore]].
   *
   * @param dir
-  *   the store's folder (durable server state, `<work>/.wvlet/jobs` by default)
+  *   the store's folder (durable server state, in [[wvlet.lang.server.ServerState]] by default)
   * @param retention
   *   how long finished jobs are kept, counted from their creation
   * @param mirrorInterval

@@ -1,8 +1,6 @@
 package wvlet.lang.server
 
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.WvletHome
-import wvlet.lang.engine.distributed.WorkerLauncher
 import wvlet.uni.test.UniTest
 
 import java.net.ServerSocket
@@ -14,7 +12,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.TimeUnit
-import scala.jdk.CollectionConverters.*
 
 class ServerFilesTest extends UniTest:
 
@@ -299,35 +296,21 @@ class ServerFilesTest extends UniTest:
       permit("rwx------")
   }
 
-  /** `wvlet server` in a process of its own, in the work folder */
-  private def start(env: Env, home: Path, args: String*): (Process, Path) =
-    val log = Files.createTempFile(env.home, "server", ".log")
-    val jvm = ProcessHandle.current().info().command().get()
-    val cmd =
-      Seq(
-        jvm,
-        "-Xmx512m",
-        s"-Duser.home=${env.home}",
-        "-cp",
-        WorkerLauncher.LocalProcess.currentClasspath,
-        "wvlet.lang.server.WvletServerMain"
-      ) ++ args
-    val pb = ProcessBuilder(cmd.asJava)
-      .directory(env.work.toFile)
-      .redirectErrorStream(true)
-      .redirectOutput(log.toFile)
-    pb.environment().put(WvletHome.EnvName, home.toString)
-    pb.environment().remove("WVLET_SERVER_TOKEN")
-    (pb.start(), log)
+  private def start(env: Env, home: Path, args: String*): ServerProcess = ServerProcess.start(
+    env.home,
+    home,
+    env.work,
+    args*
+  )
 
   private def outputOf(env: Env, home: Path, args: String*): String =
-    val (p, log) = start(env, home, args*)
+    val server = start(env, home, args*)
     try
-      if !p.waitFor(60, TimeUnit.SECONDS) then
-        fail(s"The command didn't end:\n${Files.readString(log)}")
-      Files.readString(log)
+      if !server.process.waitFor(60, TimeUnit.SECONDS) then
+        fail(s"The command didn't end:\n${server.output}")
+      server.output
     finally
-      p.destroyForcibly()
+      server.process.destroyForcibly()
 
   test("stop when WVLET_HOME names a folder that doesn't exist") {
     val env = Env()
@@ -351,7 +334,7 @@ class ServerFilesTest extends UniTest:
         Files.writeString(f, open)
       }
 
-    val (p, log) = start(env, env.home)
+    val server = start(env, env.home)
     try
       def status(path: String, method: String): Option[Int] =
         try
@@ -369,15 +352,16 @@ class ServerFilesTest extends UniTest:
           case _: java.io.IOException =>
             None
       val deadline = System.currentTimeMillis() + 60_000
-      while p.isAlive && status("/ready", "GET").isEmpty && System.currentTimeMillis() < deadline do
+      while server.process.isAlive && status("/ready", "GET").isEmpty &&
+        System.currentTimeMillis() < deadline
+      do
         Thread.sleep(100)
       if !status("/ready", "GET").contains(200) then
-        fail(s"The server didn't start:\n${Files.readString(log)}")
+        fail(s"The server didn't start:\n${server.output}")
       // The keys of the file are in force
       status("/v1/statement", "POST") shouldBe Some(401)
     finally
-      p.destroy()
-      p.waitFor(30, TimeUnit.SECONDS)
+      server.close()
   }
 
 end ServerFilesTest

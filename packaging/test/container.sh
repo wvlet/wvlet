@@ -26,7 +26,7 @@ hash=$(printf %s "${WVLET_API_KEY}" | sha256sum | cut -d' ' -f1)
 mkdir "${work}/server"
 echo "{\"keys\": [{\"sha256\": \"${hash}\", \"user\": \"test\", \"admin\": true}]}" > "${work}/server/api-keys.json"
 echo "{}" > "${work}/server/access.json"
-echo '{"host": "0.0.0.0", "clusterHost": "0.0.0.0", "clusterPort": 9091}' > "${work}/server/server.jsonc"
+echo '{"host": "0.0.0.0", "clusterHost": "0.0.0.0", "clusterPort": 9091, "projectsDir": "/home/wvlet/projects", "jobsDir": "/home/wvlet/jobs"}' > "${work}/server/server.jsonc"
 chmod 755 "${work}" "${work}/server" && chmod 644 "${work}"/server/*
 docker network create "${net}" > /dev/null
 run() { docker run -d --network "${net}" -e WVLET_CLUSTER_TOKEN=container-test --name "$@" > /dev/null; }

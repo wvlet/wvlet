@@ -23,7 +23,10 @@ data:
     {
       "host": "0.0.0.0",
       "clusterHost": "0.0.0.0",
-      "clusterPort": 9091
+      "clusterPort": 9091,
+      // On the pod's disk, as the server can't write to WVLET_HOME
+      "projectsDir": "/home/wvlet/.wvlet/projects",
+      "jobsDir": "/home/wvlet/.wvlet/jobs"
       // To read an object store:
       // , "allowRemote": ["s3://my-bucket/data/"]
     }
@@ -53,7 +56,7 @@ spec:
           image: ghcr.io/wvlet/wvlet:VERSION
           args:
             - server
-            # Job history, deployed projects, logs, and the files of L-Store tables
+            # Logs, and the files of L-Store tables
             - -w
             - /home/wvlet
           env:

@@ -46,6 +46,7 @@ Then run `scripts/monitor/collect.py config.json`, with a configuration like [`c
 - **Next to benchmarks:** the server has the lowest priority, 2 threads, and 1 GB of heap. With the job queue, successful statements of the collectors are not recorded (`unrecordedUsers`), and `job_retention` is 30 days. Without it there are no users, every statement is a job, and `job_retention` is a day.
 - The schema file is replaced by an update. Tables can be added, never changed.
 - **Going back:** an update with `--package` stops the server and copies its data and job history to `backups/<time>` in the folder, and keeps the last two copies. An older server may not read what a newer one wrote, and one from before `home/.wvlet/server/` is refused.
+- **State:** `server.jsonc` names `work/.wvlet/projects` and `work/.wvlet/jobs`, so that the backup of `work` has the job history. The default place is in `home/`, which isn't backed up.
 
 #### With the job queue
 

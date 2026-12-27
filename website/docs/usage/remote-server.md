@@ -39,7 +39,7 @@ The other files are beside it: `api-keys.json` for [users](#users-and-sign-in), 
 - An option on the command line replaces its setting for that start.
 - `server.jsonc` holds no secrets. Give the server its token in `WVLET_SERVER_TOKEN`, and its cluster token in `WVLET_CLUSTER_TOKEN` or `WVLET_CLUSTER_TOKEN_FILE`.
 - Folders in it, such as `jobsDir`, are absolute paths.
-- Files of these names in the work folder or in a project have no effect, so a project that you cloned can't change the server.
+- Files of these names in the work folder or in a project have no effect, so a project that you cloned can't change the server. The same holds for the [server's state](#server-state).
 
 Let only the server's user read the folder. That user must also be able to write `access.json`, since `grant` and `revoke` change it:
 
@@ -69,6 +69,20 @@ WVLET_HOME=/srv/wvlet-staging/config wvlet server -w /srv/wvlet-staging/work
 ```
 
 This server reads `/srv/wvlet-staging/config/server/`, and its profiles from `/srv/wvlet-staging/config/profiles.json`.
+
+### Where the server keeps its state {#server-state}
+
+[Deployed projects](../syntax/model-pipelines.md#deploy), with their runs and tables, and the [job history](#job-history) are in `~/.wvlet/server-state/` (or `server-state/` in `WVLET_HOME`), in a folder for each work folder: `<name>-<hash of its path>/projects` and `<name>-<hash of its path>/jobs`. The server logs the two folders when it starts.
+
+- A start runs only what is there: the schedules of the deployed projects, and the flow runs, tasks, and activities that were waiting. The server reads no projects or jobs from the work folder.
+- A server started with another work folder has other projects and jobs. To keep them when you move the work folder, or to have them on a disk that you back up, choose the places yourself:
+
+  ```jsonc title='~/.wvlet/server/server.jsonc'
+  { "projectsDir": "/srv/wvlet/projects", "jobsDir": "/srv/wvlet/jobs" }
+  ```
+
+- Servers of earlier versions kept both in `.wvlet/projects` and `.wvlet/jobs` of the work folder. The server leaves such folders alone and logs that it doesn't read them. If your own server wrote them, name them in these settings. Or stop the server, and replace the two new folders with them.
+- Runs of the work folder's own flows are still recorded in its `target/flow-runs`, which `wvlet flow` shares. A start of the server doesn't act on these records.
 
 ## Running queries remotely
 
@@ -221,7 +235,7 @@ wvlet queue reset batch --server https://wvlet.example.com
 
 ## Job history
 
-Every query, native-protocol statement, and flow run the server runs is a job, recorded in a job store in the folder `jobsDir` (default: `.wvlet/jobs` in the server's work folder). Unlike the query list, which keeps finished queries for an hour, the job history survives restarts.
+Every query, native-protocol statement, and flow run the server runs is a job, recorded in a job store in the folder `jobsDir` (default: in the [server's state](#server-state)). Unlike the query list, which keeps finished queries for an hour, the job history survives restarts.
 
 - A job has the query's id, a kind (`query`, `statement`, `flow_run`, or [`task`](#commands-on-machines)), an owner, a [queue](#queues), and a state: `QUEUED`, `RUNNING`, then `FINISHED`, `FAILED`, or `CANCELED`. The first job of a flow run has the run's id, and resuming a run is a new job.
 - When the server restarts, the queries and statements it was running or had queued are marked `FAILED` with `SERVER_RESTARTED`. They are not run again: clients submit them again. Only [long queries on a cluster](../engines/wvlet-engine-cluster.md#restart-the-server) can go on. Flow runs that were waiting keep waiting and run after the restart. One that was running is marked `LOST`; resume it to go on from the stages that succeeded. Tasks on machines are not affected.
@@ -230,7 +244,7 @@ Every query, native-protocol statement, and flow run the server runs is a job, r
 - The query list, the history, and the logs show a statement such as `create secret` or `alter user ... set password = '...'` with `***` in place of the secret. Retrying such a job is refused, as its full text isn't kept: submit it again. The server finds secrets by the names before them, such as `password`, `token`, or `secret_key`, so it can miss one with another name.
 - Finished jobs are deleted after `jobRetention` (default: `90d`). The history database frees their space about 7 days later.
 - A program that writes every few seconds can fill the history. Give it a user of its own, and list it in `unrecordedUsers`: its queries and statements are then recorded only when they fail or are canceled, in the history and in the query event log, and only once they end. The query list shows them while they wait and run, and can cancel them; `wvlet job` can't. The access audit log still has them.
-- The history is also an L-Store database at `<jobs-dir>/wvlet_server`, with tables `jobs` (one row per job), `job_events` (one row per state change), `job_stages` (one row per cluster stage of a finished job), `job_tasks` (what each task asked for, its machine, and its exit code), and `job_labels` (the [names and labels](#names-and-labels) of tasks), updated every few seconds. A server admin can query it: `import database '.wvlet/jobs/wvlet_server' as wvlet_server`, then `from wvlet_server.jobs where state = 'FAILED'`. It holds every user's jobs, so don't grant it to others unless they may see them all.
+- The history is also an L-Store database at `<jobs-dir>/wvlet_server`, with tables `jobs` (one row per job), `job_events` (one row per state change), `job_stages` (one row per cluster stage of a finished job), `job_tasks` (what each task asked for, its machine, and its exit code), and `job_labels` (the [names and labels](#names-and-labels) of tasks), updated every few seconds. A server admin can query it: `import database '<jobs-dir>/wvlet_server' as wvlet_server`, then `from wvlet_server.jobs where state = 'FAILED'`. It holds every user's jobs, so don't grant it to others unless they may see them all.
 - Back up `jobsDir` with the server's other state. A server that can't read the store (one written by a release with another store format) moves it to `<jobs-dir>/unreadable-<time>/` and starts an empty one.
 
 A newer release upgrades the store when it opens it. An older release can't read it afterwards, so keep a copy of `jobsDir` if you may go back.
