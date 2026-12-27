@@ -5,7 +5,7 @@
 ## HTTP server
 
 - [`WvletServer`](../wvlet-server/src/main/scala/wvlet/lang/server/WvletServer.scala) runs on uni's built-in HTTP server (`Http.server`), with one virtual thread per connection. A handler may block, and concurrent handlers have no cap: only queries are bounded, by admission. uni picks another backend if one is on the classpath, so don't add `uni-netty`.
-- It listens on 127.0.0.1 and answers only loopback `Host` names, unless `--host` names another address; then uni accepts any `Host`, since every request needs a token. Bodies are read and decompressed before the bearer token is checked, so both sizes are capped (`MaxRequestBodyBytes`). `WvletServerHttpTest` is the gate of this exposure: `./sbt "server/testOnly *WvletServerHttpTest *WvletServerAuthTest *WvletServerIdentityTest *WvletServerAuthConfigTest"`.
+- It listens on 127.0.0.1 and answers only loopback `Host` names, unless `--host` names another address; then uni accepts any `Host`, since every request needs a token. `--allowed-host` adds the names a proxy passes on. It needs authenticators, since the proxy opens the server to others, and it refuses `*`, so that the check against DNS rebinding can't be switched off. Bodies are read and decompressed before the bearer token is checked, so both sizes are capped (`MaxRequestBodyBytes`). `WvletServerHttpTest` is the gate of this exposure: `./sbt "server/testOnly *WvletServerHttpTest *WvletServerAllowedHostTest *WvletServerAuthTest *WvletServerIdentityTest *WvletServerAuthConfigTest"`.
 
 ## Identity
 
