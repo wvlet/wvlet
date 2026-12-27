@@ -182,7 +182,7 @@ class TrinoQueryHandle(
       cancel()
       throw QueryCancel.cancelled()
     val uri  = lastNextUri.get
-    val req  = Trino.withTrinoHeaders(Request(method = HttpMethod.GET, uri = uri), config, audit)
+    val req  = Trino.pageRequest(HttpMethod.GET, uri, config, audit)
     val resp = Trino.sendOrThrow(client, req)
     val json = Trino.parseBody(resp)
     Trino.checkError(json)
@@ -218,11 +218,7 @@ class TrinoQueryHandle(
   protected def sendCancelRequest(uri: String): Unit =
     val cancelClient = Http.client.withBaseUri(config.baseUri).newSyncClient
     try
-      val req = Trino.withTrinoHeaders(
-        Request(method = HttpMethod.DELETE, uri = uri),
-        config,
-        audit
-      )
+      val req  = Trino.pageRequest(HttpMethod.DELETE, uri, config, audit)
       val resp = cancelClient.send(req)
       if !resp.status.isSuccessful then
         warn(

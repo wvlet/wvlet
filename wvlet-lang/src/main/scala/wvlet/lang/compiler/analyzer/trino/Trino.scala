@@ -109,6 +109,49 @@ object Trino extends LogSupport:
     authorizationHeader(config).foldLeft(withSchema)((r, v) => r.setHeader("Authorization", v))
 
   /**
+    * A request for the `nextUri` that a response named. Over HTTPS or with a token, it must be on
+    * the server that the query was sent to: credentials and rows must not go to another host, or
+    * over plain HTTP, because a response says so
+    */
+  private[trino] def pageRequest(
+      method: HttpMethod,
+      uri: String,
+      config: TrinoConfig,
+      audit: Option[QueryAudit]
+  ): Request =
+    val isGuarded  = config.useHttps || config.token.exists(_.nonEmpty)
+    val isRelative = uri.startsWith("/") && !uri.startsWith("//") && !uri.contains('\\')
+    if isGuarded && !isRelative then
+      val origin = originOf(uri)
+      if origin.isEmpty || origin != originOf(config.baseUri) then
+        throw StatusCode
+          .QUERY_EXECUTION_FAILURE
+          .newException(
+            s"Trino at ${config.baseUri} continues the query at ${origin.getOrElse(
+                "an address that can't be read"
+              )}, and Wvlet doesn't send credentials there. If a proxy handles HTTPS for Trino, " +
+              "let it pass the Host and X-Forwarded-Proto headers, and set " +
+              "http-server.process-forwarded=true in Trino"
+          )
+    withTrinoHeaders(Request(method = method, uri = uri), config, audit)
+
+  // Refuses user info and backslashes, which can hide the real host
+  private val AbsoluteUri =
+    """([A-Za-z]+)://(\[[0-9A-Fa-f:.]+\]|[^/?#@:\\\s]+)(?::(\d{1,5}))?(?:[/?#][\s\S]*)?""".r
+
+  /** `scheme://host:port` in lower case, with the default port filled in */
+  private def originOf(uri: String): Option[String] =
+    uri match
+      case AbsoluteUri(scheme, host, port) =>
+        val s = scheme.toLowerCase
+        Option(port)
+          .map(_.toInt)
+          .orElse(Map("http" -> 80, "https" -> 443).get(s))
+          .map(p => s"${s}://${host.toLowerCase}:${p}")
+      case _ =>
+        None
+
+  /**
     * The `Authorization` header for the configured credentials: `Bearer <token>` for token auth,
     * `Basic <base64(user:password)>` for password auth. Password credentials require HTTPS — Trino
     * coordinators reject them over insecure connections, so failing here gives a clearer error than

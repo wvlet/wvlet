@@ -1,5 +1,6 @@
 package wvlet.lang.compiler.analyzer.trino
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.model.DataType
@@ -151,6 +152,66 @@ class TrinoQueryHandleTest extends UniTest:
   test("should send no client tags outside a server query") {
     val req = Trino.withTrinoHeaders(Trino.startRequest("select 1"), trinoConfig)
     req.hasHeader("X-Trino-Client-Tags") shouldBe false
+  }
+
+  // The requests sent when the first response of `config`'s server names `nextUri`
+  private def follow(config: TrinoConfig, nextUri: String): (Option[String], List[Request]) =
+    val client = FakePagingClient(Map(nextUri -> """{"id":"q1","stats":{"state":"FINISHED"}}"""))
+    val handle =
+      new TrinoQueryHandle(client, config, QueryProgressMonitor.noOp):
+        override protected def sendCancelRequest(uri: String): Unit = ()
+    handle.consume(page(s"""{"id":"q1","nextUri":"${nextUri}","stats":{"state":"RUNNING"}}"""))
+    val error =
+      try
+        handle.await()
+        None
+      catch
+        case e: WvletLangException =>
+          Some(e.getMessage)
+    (error, client.requests)
+
+  private val https = TrinoConfig(host = "trino.example.com", port = 443, useHttps = true)
+
+  test("should send credentials only to the server that the query was sent to") {
+    val password  = https.withUser("u").withPassword("pw")
+    val token     = https.withToken("tk")
+    val plain     = TrinoConfig(host = "trino.example.com", port = 8080).withToken("tk")
+    val elsewhere = List(
+      "https://other.example.com/v1/statement/q1/1",
+      "https://trino.example.com:8443/v1/statement/q1/1",
+      "https://trino.example.com.other.org/v1/statement/q1/1",
+      "https://trino.example.com@other.org/v1/statement/q1/1",
+      "https://other.org\\\\@trino.example.com/v1/statement/q1/1",
+      "http://trino.example.com/v1/statement/q1/1",
+      "http://trino.example.com:443/v1/statement/q1/1",
+      "//other.example.com/v1/statement/q1/1",
+      "/\\\\other.example.com/v1/statement/q1/1",
+      "ftp://trino.example.com/1"
+    )
+    for
+      config <- List(password, token, plain, https)
+      uri    <- elsewhere
+    do
+      val (error, requests) = follow(config, uri)
+      if requests.nonEmpty || !error.exists(_.contains("doesn't send credentials there")) then
+        fail(s"${uri} was asked for with ${config.baseUri}: ${error}")
+  }
+
+  test("should follow the pages of the server that the query was sent to") {
+    val config = https.withToken("tk")
+    List(
+      "https://trino.example.com/v1/statement/q1/1",
+      "https://TRINO.example.com:443/v1/statement/q1/1?a=b@c",
+      "/v1/statement/q1/1"
+    ).foreach { uri =>
+      val (error, requests) = follow(config, uri)
+      error shouldBe None
+      requests.map(_.uri) shouldBe List(uri)
+      requests.head.header("Authorization") shouldBe Some("Bearer tk")
+    }
+    // Without credentials, a plain server may name another host, as before
+    val open = TrinoConfig(host = "localhost", port = 8080)
+    follow(open, "http://127.0.0.1:8080/v1/statement/q1/1")._2.size shouldBe 1
   }
 
 end TrinoQueryHandleTest
