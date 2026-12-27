@@ -124,6 +124,12 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
     */
   def cachesCatalogInFiles: Boolean = true
 
+  /**
+    * Whether rows copied into the current database of this engine leave this machine, as in a
+    * warehouse
+    */
+  def isHostedElsewhere: Boolean = true
+
   def withQueryScope(scope: QueryScope): this.type =
     queryScope = scope
     this

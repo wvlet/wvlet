@@ -132,4 +132,39 @@ class DuckDBConnectorTest extends WvletDITest:
       intercept[WvletLangException](duckdb.queryJsonRows("select 1")).getMessage shouldContain
         s"Failed to initialize DuckDB at ${file}: "
 
+  test("should tell a database of this machine from one that is hosted elsewhere") {
+    Seq(
+      None,
+      Some("/data/x.duckdb"),
+      Some("x.duckdb"),
+      Some("C:\\data\\x.duckdb"),
+      Some(":memory:x")
+    ).foreach { path =>
+      path -> DuckDBConnector.isHostedElsewhere(path, "duckdb") shouldBe path -> false
+    }
+    DuckDBConnector.isHostedElsewhere(Some("/data/x.sqlite"), "sqlite") shouldBe false
+    Seq(
+      Some("md:sales")                  -> "motherduck",
+      None                              -> "motherduck",
+      Some("https://example.com/x")     -> "duckdb",
+      Some("s3://bucket/x.duckdb")      -> "duckdb",
+      Some("\\\\host\\share\\x.duckdb") -> "duckdb",
+      Some("host=db dbname=x")          -> "postgres",
+      Some("meta.ducklake")             -> "ducklake"
+    ).foreach { (path, tpe) =>
+      (path, tpe, DuckDBConnector.isHostedElsewhere(path, tpe)) shouldBe (path, tpe, true)
+    }
+    val dir = java.nio.file.Files.createTempDirectory("duckdb-local")
+    Seq(None, Some(dir.resolve("a.duckdb").toString)).foreach { path =>
+      val c = DuckDBConnector(WorkEnv("."), path = path)
+      try
+        c.isHostedElsewhere shouldBe false
+        c.execute(s"attach '${dir.resolve(s"b${path.size}.duckdb")}' as b")
+        c.execute("use b")
+        c.isHostedElsewhere shouldBe false
+      finally
+        c.close()
+    }
+  }
+
 end DuckDBConnectorTest

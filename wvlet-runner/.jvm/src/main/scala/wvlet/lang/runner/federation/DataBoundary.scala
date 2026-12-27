@@ -13,9 +13,11 @@
  */
 package wvlet.lang.runner.federation
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.connector.DBConnector
 import wvlet.lang.model.plan.CallTool
 import wvlet.lang.model.plan.EmptyRelation
 import wvlet.lang.model.plan.LogicalPlan
@@ -32,7 +34,8 @@ import wvlet.lang.model.plan.Values
   *   - `values` of the query may go anywhere.
   *   - Rows of engine tables, imported databases, and files go only to a connector whose properties
   *     set `acceptLocalRows: true`.
-  *   - Rows of another connector leave it only when its own properties set `shipRows: true`.
+  *   - Rows of another connector leave it only when its own properties set `shipRows: true`. Tables
+  *     that a statement on DuckDB copies there need it only when that database is hosted elsewhere.
   */
 class DataBoundary(connectors: Seq[ConnectorConfig]):
   import DataBoundary.*
@@ -61,6 +64,20 @@ class DataBoundary(connectors: Seq[ConnectorConfig]):
   def permitsAll(input: LogicalPlan, to: String, ownersOf: Relation => List[RowOwner])(using
       Context
   ): Boolean = leaves(input).forall(ownersOf(_).forall(permits(_, to)))
+
+  /**
+    * Fails when `table` of connector `from` may not be copied into the database of `to`, where the
+    * statement runs. A database on this machine takes every copy
+    */
+  def checkCopy(table: String, from: String, to: DBConnector, toName: String): Unit =
+    if !permits(RowOwner.Connector(from), toName) && to.isHostedElsewhere then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${from}.${table} would be copied into the database of ${toName}, which is hosted " +
+            s"elsewhere: set `${ShipRows}: true` in the properties of connector ${from} to allow it, " +
+            "or run the query on the wvlet engine"
+        )
 
   /** The local inputs of `plan` (engine tables, imported databases, files) kept from `to` */
   def localInputsKept(plan: LogicalPlan, to: String, ownersOf: Relation => List[RowOwner])(using

@@ -396,6 +396,12 @@ class QueryExecutor(
                     keyedOf(source, sourceName, t.name.name).map((_, txn, access) => (txn, access))
                   )
                 case None =>
+                  dataBoundary.checkCopy(
+                    t.name.name,
+                    sourceName,
+                    activeDBConnector,
+                    activeEngine.name
+                  )
                   keyedOf(source, sourceName, t.name.name) match
                     case Some((table, txn, access)) =>
                       if copyTxns.add(txn) then

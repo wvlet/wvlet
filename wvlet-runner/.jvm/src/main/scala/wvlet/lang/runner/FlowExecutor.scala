@@ -1914,6 +1914,10 @@ class FlowExecutor(
               )
           val stagingTable = stagedTables.getOrElseUpdate(
             (sourceName, t.name.fullName), {
+              engine match
+                case d: DBStageEngine =>
+                  dataBoundary.checkCopy(t.name.name, sourceName, d.db, engineName)
+                case _ =>
               val staging = nextStagingTable()
               materializeForeignTable(resolveConnector(sourceName), t, staging, engine, engineName)
               staging

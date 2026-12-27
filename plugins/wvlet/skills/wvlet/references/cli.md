@@ -159,7 +159,8 @@ SQL sent to each connector with its estimated rows. Connector `properties` tune 
   so rows of engine tables, imported databases, and files are sent only to a connector with
   `"acceptLocalRows": true`, and another connector's rows only with its `"shipRows": true`. `values`
   of the query are always sent. Without them the engine joins, with the same rows. Don't turn them
-  on without asking the user.
+  on without asking the user. A statement or flow stage on DuckDB that copies another connector's
+  table needs that connector's `shipRows` only when the DuckDB is hosted elsewhere (such as `md:`).
 - `stagingSchema` / `copyMaxRows`: where Trino and Snowflake take temporary copies of a pinned
   model's larger inputs (`model m in td = ...`).
 

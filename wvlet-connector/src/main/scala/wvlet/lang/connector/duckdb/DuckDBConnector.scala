@@ -171,6 +171,15 @@ class DuckDBConnector(
         Option.when(rs.next())(rs.getString(1))
       }
 
+  // Asks DuckDB, as a statement may have attached another database and switched to it
+  override def isHostedElsewhere: Boolean =
+    path.exists(DuckDBConnector.isRemotePath) ||
+      runQuery(
+        "select path, type from duckdb_databases() where database_name = current_database()"
+      ) { rs =>
+        !rs.next() || DuckDBConnector.isHostedElsewhere(Option(rs.getString(1)), rs.getString(2))
+      }
+
   override def close(): Unit =
     if closed.compareAndSet(false, true) then
       // Ensure the connection is prepared
@@ -278,6 +287,19 @@ end DuckDBConnector
 object DuckDBConnector:
   /** Default scale factor of the generated TPC-H/TPC-DS demo data (small enough for tests) */
   val defaultScaleFactor: Double = 0.01
+
+  // Such as md:, https://, s3://, or ducklake:, but not the drive of C:\\
+  private val Scheme = "^[A-Za-z][A-Za-z0-9+.-]+:".r
+
+  private[lang] def isRemotePath(path: String): Boolean =
+    Scheme.findPrefixOf(path).isDefined || path.startsWith("\\\\")
+
+  /**
+    * Whether a database that `duckdb_databases()` lists is outside this machine, or may be, as one
+    * of an extension that connects to a server
+    */
+  private[lang] def isHostedElsewhere(path: Option[String], databaseType: String): Boolean =
+    path.exists(isRemotePath) || !Set("duckdb", "sqlite").contains(databaseType)
 
   /**
     * Whether a DuckDB error message reports that a server answered 403. Messages also quote paths
