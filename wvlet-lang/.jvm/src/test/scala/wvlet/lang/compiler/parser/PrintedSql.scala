@@ -96,8 +96,10 @@ object PrintedSql:
     printed match
       case Left(p) =>
         p
-      // SqlParser rejects ||, which joins the lines of a text
-      case Right(text) if readable.contains(db) && !text.contains("|| chr(10)") =>
+      // SqlParser rejects ||, which joins the lines of a text, and COMMENT ON
+      case Right(text)
+          if readable.contains(db) && !text.contains("|| chr(10)") &&
+            !text.contains("comment on table") =>
         try
           val again = planOf(text)
           // DuckDB and Trino read these from their catalogs

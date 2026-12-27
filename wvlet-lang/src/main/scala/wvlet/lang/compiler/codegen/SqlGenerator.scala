@@ -2170,10 +2170,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                 text(s"${n}")
               case Percentage(p) if dbType == DBType.DuckDB =>
                 // DuckDB: TABLESAMPLE BERNOULLI(5%) - percentage with % sign
-                text(s"${p.toString.stripSuffix(".0")}%")
+                text(s"${plainNumber(p)}%")
               case Percentage(p) =>
                 // Default for other databases (including Trino) - percentage without % sign
-                text(p.toString.stripSuffix(".0"))
+                text(plainNumber(p))
               case PercentageExpr(e) =>
                 expr(e)
 
@@ -3527,6 +3527,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   /** The type in SQL. Its name can be any text in backquotes, which must not run as SQL */
   private def typeName(t: DataType): String = checkedType(t).sqlExpr
 
+  /** Without an exponent, which databases don't read in every place */
+  private def plainNumber(d: Double): String =
+    BigDecimal(d).bigDecimal.stripTrailingZeros.toPlainString
+
   private def isStructType(t: DataType): Boolean =
     t.typeName.name.equalsIgnoreCase("row") || t.typeName.name.equalsIgnoreCase("struct")
 
@@ -3616,7 +3620,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private def checkedType(t: DataType): DataType =
     if !SqlGenerator.isTypeName(t.typeName.name) then
       syntaxError(s"Invalid type name: ${t.typeName.name}")
-    t.typeParams.foreach(checkedType)
+    val isEnum = t.typeName.name.equalsIgnoreCase("enum")
+    t.typeParams
+      .filterNot(p => isEnum && p.typeName.name.matches("'([^']|'')*'"))
+      .foreach(checkedType)
     t
 
   private def intervalLiteral(i: IntervalLiteral): String =
@@ -3714,6 +3721,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     def input(side: Relation, other: Relation): Doc =
       val names = outerNames ++ SqlGenerator.namesIn(other)
       side match
+        case c: Join if c.joinType == ImplicitJoin && j.joinType != ImplicitJoin =>
+          // `a, b right join c` would join b and c first
+          val cross = c.copy(joinType = CrossJoin)
+          cross.copyMetadataFrom(c)
+          input(cross, other)
         case nested: Join =>
           selectAll(joinedInputs(nested, names), SQLBlock())(using InFromClause)
         case _ =>
@@ -3723,7 +3735,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     val rightInput = input(j.right, j.left)
     // Without a condition that follows, only parentheses keep the inputs of a nested join together
     val r =
-      if isNatural && j.right.isInstanceOf[Join] then
+      if (
+          isNatural || j.joinType == CrossJoin
+        ) && j.right.isInstanceOf[Join]
+      then
         paren(rightInput)
       else
         rightInput
@@ -4794,7 +4809,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             )
             text("json_object") + paren(wl(cl(params), modifiers))
       case a: ArrayAccess =>
-        operand(a.arrayExpr, SqlPrecedence.Atom) + text("[") + expr(a.index) + text("]")
+        val array =
+          a.arrayExpr match
+            case j: JsonLiteral if dbType == DBType.DuckDB =>
+              // `'...'::JSON[1]` would be an array type
+              paren(expr(j))
+            case e =>
+              operand(e, SqlPrecedence.Atom)
+        array + text("[") + expr(a.index) + text("]")
       case c: CaseExpr =>
         wl(
           wl("case", c.target.map(expr)),
@@ -4965,7 +4987,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                   )
                 )
               )
-            )
+            ),
+            c.position
+              .map { p =>
+                if dbType == DBType.DuckDB then
+                  notSupported("The position of a column")
+                text(p.toLowerCase.takeWhile(_ != ' ') + p.dropWhile(_ != ' '))
+              }
           ).flatten
 
         if columnAttributes.nonEmpty then
@@ -4984,6 +5012,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         text(s"$$${i.index}")
       case n: NamedParameter =>
         text(s"$$${n.name}")
+      case w: WhenClause =>
+        // Without its CASE, in the names of columns
+        wl("when", expr(w.condition), "then", expr(w.result))
       case other =>
         unsupportedNode(s"Expression ${other.nodeName}", other.span)
 

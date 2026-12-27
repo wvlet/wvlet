@@ -44,9 +44,9 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
         s.nextToken().token match
           case SqlToken.EOF | SqlToken.ERROR =>
             false
-          case SqlToken.L_PAREN | SqlToken.L_BRACKET =>
+          case SqlToken.L_PAREN | SqlToken.L_BRACKET | SqlToken.L_BRACE =>
             loop(depth + 1)
-          case SqlToken.R_PAREN | SqlToken.R_BRACKET =>
+          case SqlToken.R_PAREN | SqlToken.R_BRACKET | SqlToken.R_BRACE =>
             if depth == 0 then
               false
             else

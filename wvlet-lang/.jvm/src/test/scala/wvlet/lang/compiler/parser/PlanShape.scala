@@ -56,19 +56,22 @@ object PlanShape:
       case n: NotRLike =>
         write(Not(RLike(n.left, n.right, NoSpan), NoSpan), out)
       case i: IntervalLiteral if i.end.isEmpty =>
-        // Printed as the text that DuckDB reads, `interval '-1 day'`
+        // Printed as the text that DuckDB reads, `interval '-1 day'`, which has whole days
         val sign =
           if i.sign == Sign.Negative then
             "-"
           else
             ""
-        out ++= interval(s"${sign}${i.value} ${i.startField}")
+        val text = s"${sign}${i.value} ${i.startField}"
+        out ++= interval(DurationText.of(i).fold(text)(_.toString))
       case Cast(s: StringLiteral, DataType.DurationType, false, _) =>
         out ++= interval(s.unquotedValue)
       case j: JsonLiteral =>
         out ++= "json '" ++= j.value ++= "'"
       case Cast(s: StringLiteral, DataType.JsonType, false, _) =>
         out ++= "json '" ++= s.unquotedValue ++= "'"
+      case g @ GenericLiteral(DataType.JsonType, _, _) =>
+        out ++= "json '" ++= g.value.unquotedValue ++= "'"
       case r: RLike =>
         // DuckDB has only the function
         out ++= "regexp_matches("
@@ -89,12 +92,29 @@ object PlanShape:
       case f: FunctionApply if f.args.size == 2 && isCallOf(f, "trim") =>
         // `trim(x, chars)` is `trim(chars from x)`
         val from = f.args.head.copy(name = Some(Name.termName("from")))
-        write(f.copy(args = List(f.args.last, from)), out)
+        write(("trim", List((None, f.args.last.value), (from.name, from.value))), out)
+      case f: FunctionApply if isTrim(f) =>
+        val args = f
+          .args
+          .map(a =>
+            a.value match
+              case i: UnquotedIdentifier
+                  if (a eq f.args.head) && trimSides.contains(i.unquotedValue.toLowerCase) =>
+                (a.name, i.unquotedValue.toLowerCase)
+              case e =>
+                (a.name, e)
+          )
+        write(("trim", args), out)
       case i: IfExpr =>
         write((i.cond, i.onTrue, i.onFalse), out)
       case f: FunctionApply if f.args.size == 3 && isCallOf(f, "if") =>
         write((f.args(0).value, f.args(1).value, f.args(2).value), out)
-      case Join(JoinType.ImplicitJoin, _, _, NoJoinCriteria, false, _) =>
+      case Filter(Conditions(source, inner), cond, _) =>
+        // `where a` on the result of `where b`, as after a semi join
+        write(Filter(source, And(inner, cond, NoSpan), NoSpan), out)
+      case CrossThenJoin(j) =>
+        write(j, out)
+      case Join(JoinType.ImplicitJoin | JoinType.CrossJoin, _, _, NoJoinCriteria, false, _) =>
         out ++= "CommaJoin("
         write(commaJoined(x.asInstanceOf[Relation]), out)
         out ++= ")"
@@ -102,7 +122,7 @@ object PlanShape:
         out ++= Try(BigDecimal(d.value).toString).getOrElse(d.value)
       case g: UnresolvedGroupingKey =>
         write(g.child, out)
-      case f: FunctionApply if f.args.nonEmpty && isCallOf(f, "map") =>
+      case f: FunctionApply if isCallOf(f, "map") =>
         val args  = f.args.map(_.value)
         val pairs =
           args match
@@ -117,6 +137,10 @@ object PlanShape:
           if inner.alias.leafName == alias.leafName =>
         // `(select * from x as a) as a` is `x as a`
         write(inner, out)
+      case AliasedRelation(FilteredTable(filter, table), alias, None, _)
+          if table.name.leafName == alias.leafName =>
+        // How a semi join is printed
+        write(filter, out)
       case Project(child, List(SingleColumn(_, w: Wildcard, _)), _)
           if !child.isInstanceOf[EmptyRelation] =>
         // `select * from (x)` is x
@@ -160,7 +184,7 @@ object PlanShape:
   /** The inputs of a comma join, however they nest */
   private def commaJoined(r: Relation): List[Relation] =
     r match
-      case Join(JoinType.ImplicitJoin, l, r, NoJoinCriteria, false, _) =>
+      case Join(JoinType.ImplicitJoin | JoinType.CrossJoin, l, r, NoJoinCriteria, false, _) =>
         commaJoined(l) ++ commaJoined(r)
       case b: BracedRelation =>
         commaJoined(b.child)
@@ -178,6 +202,51 @@ object PlanShape:
         case _ =>
           false
     )
+
+  private object Conditions:
+    @scala.annotation.tailrec
+    def unapply(r: Relation): Option[(Relation, Expression)] =
+      r match
+        case b: BracedRelation =>
+          unapply(b.child)
+        case Project(child: BracedRelation, List(SingleColumn(_, _: Wildcard, _)), _) =>
+          unapply(child)
+        case Filter(source, cond, _) =>
+          Some((source, cond))
+        case _ =>
+          None
+
+  /** `a, (b left join c)` as `(a, b) left join c`, which has the same rows */
+  private object CrossThenJoin:
+    def unapply(r: Relation): Option[Relation] =
+      r match
+        case x @ Join(JoinType.ImplicitJoin | JoinType.CrossJoin, _, r: Join, NoJoinCriteria, _, _)
+            if (r.joinType == JoinType.InnerJoin || r.joinType == JoinType.LeftOuterJoin) &&
+              !r.cond.isInstanceOf[NaturalJoin] =>
+          Some(r.copy(left = x.copy(right = r.left)))
+        case _ =>
+          None
+
+  private object FilteredTable:
+    def unapply(r: Relation): Option[(Filter, TableRef)] =
+      r match
+        case b: BracedRelation =>
+          unapply(b.child)
+        case Project(child, List(SingleColumn(_, _: Wildcard, _)), _) =>
+          unapply(child)
+        case f @ Filter(t: TableRef, _, _) =>
+          Some((f, t))
+        case _ =>
+          None
+
+  private val trimSides = Set("both", "leading", "trailing")
+
+  private def isTrim(f: FunctionApply): Boolean =
+    f.base match
+      case i: Identifier =>
+        i.unquotedValue.equalsIgnoreCase("trim") && f.window.isEmpty && f.filter.isEmpty
+      case _ =>
+        false
 
   private object Renamed:
     @scala.annotation.tailrec

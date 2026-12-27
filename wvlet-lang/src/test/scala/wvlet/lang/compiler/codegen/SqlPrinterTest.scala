@@ -125,6 +125,43 @@ class SqlPrinterTest extends UniTest:
       "as array(bigint))"
   }
 
+  test("should print the types that only DuckDB has") {
+    print("select cast(a as enum('x', 'y''z')) from t") shouldContain "as enum('x','y''z'))"
+    print("select cast(a as union(x int, y varchar)) from t") shouldContain
+      "as union(x int,y varchar))"
+    print("select a::int < 2 from t") shouldContain "cast(a as int) < 2"
+  }
+
+  test("should join after a comma as databases do") {
+    // `a, b right join c` is `a, (b right join c)`
+    val sql = "select * from a, b right join c on b.x = c.x"
+    print(sql) shouldBe sql
+    val crossed = "select * from a cross join b right join c on b.x = c.x"
+    print(crossed) shouldBe crossed
+    val wvlet = CompilationUnit.fromWvletString("from a, b\nright join c on b.x = c.x")
+    SqlGenerator(CodeFormatterConfig())
+      .print(ParserPhase.parseOnly(wvlet))
+      .replaceAll("\\s+", " ")
+      .trim shouldBe crossed
+    print("select * from a cross join (b full join c on b.x = c.x)") shouldContain
+      "a cross join (b full outer join c on b.x = c.x)"
+  }
+
+  test("should print rows of VALUES that hold an array") {
+    print("select * from (values array[1, 2]) as t(a)") shouldContain "(values ([1, 2])) as t(a)"
+  }
+
+  test("should print a subscript of a JSON value") {
+    print("select json '[1]'[1]") shouldBe "select ('[1]'::JSON)[1]"
+    print("select first(f(x) ignore nulls) over (order by y) from t") shouldContain
+      "(f(x) ignore nulls) over (order by y)"
+  }
+
+  test("should print the position of a new column") {
+    print("alter table t add column a int after \"b c\"", Trino) shouldContain "after \"b c\""
+    failure("alter table t add column a int first") shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
   test("should set the variables of a session in the words of the database") {
     print("alter session set x = 1", Trino) shouldBe "set session x = 1"
     print("alter session set x = 1", Snowflake) shouldBe "alter session set x = 1"
@@ -170,7 +207,11 @@ class SqlPrinterTest extends UniTest:
         "select a from select a from t",
         "select * from (values (1)) as t(a: int)",
         "select cast(a as row(b int, c int c)) from t",
-        "select cast(a as array(1)) from t"
+        "select cast(a as array(1)) from t",
+        "select cast(a as numeric<string>) from t",
+        "select * from map(a, b)",
+        "show tables like not 'a'",
+        "select f(* -> 1) from t"
       )
     do
       failure(sql) shouldBe StatusCode.SYNTAX_ERROR
