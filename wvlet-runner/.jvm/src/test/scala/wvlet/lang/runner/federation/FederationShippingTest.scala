@@ -38,7 +38,8 @@ import scala.util.Try
 /**
   * Small-side shipping: small inputs of joins with a remote part are inlined into the remote query
   * as typed `VALUES`. The engine is active with an imported L-Store database; `duck` holds the fact
-  * table, `west` doesn't let its rows ship, `shared` does, and `tight` inlines at most 10 rows
+  * table, `west` doesn't let its rows ship, `shared` does, and `tight` inlines at most 10 rows.
+  * They accept local rows, and `closed`, `capped`, and `west` keep the default
   */
 class FederationShippingTest extends UniTest:
 
@@ -55,11 +56,14 @@ class FederationShippingTest extends UniTest:
     properties = properties
   )
 
-  private val duck     = duckdb("duck")
+  private val local    = Map[String, Any]("acceptLocalRows" -> true)
+  private val duck     = duckdb("duck", local)
   private val west     = duckdb("west")
   private val shared   = duckdb("shared", Map("shipRows" -> true))
-  private val tight    = duckdb("tight", Map("shipMaxRows" -> 10))
-  private val noCopies = duckdb("no_copies", Map("shipMaxRows" -> 10, "copyMaxRows" -> 50))
+  private val tight    = duckdb("tight", local + ("shipMaxRows" -> 10))
+  private val noCopies = duckdb("no_copies", local ++ Map("shipMaxRows" -> 10, "copyMaxRows" -> 50))
+  private val closed   = duckdb("closed")
+  private val capped   = duckdb("capped", Map("maxRemoteRows" -> 100))
 
   private val profile = Profile(
     "shipping",
@@ -69,7 +73,9 @@ class FederationShippingTest extends UniTest:
       west,
       shared,
       tight,
-      noCopies
+      noCopies,
+      closed,
+      capped
     )
   )
 
@@ -94,7 +100,10 @@ class FederationShippingTest extends UniTest:
     "create table facts as select range as id, range % 100 as k, " +
       "(range % 7)::decimal(10, 2) as amount from range(2000)"
 
-  List(duck, tight, noCopies).foreach(c => provider.getDBConnector(c).execute(facts))
+  List(duck, tight, noCopies, closed, capped).foreach(c =>
+    provider.getDBConnector(c).execute(facts)
+  )
+
   provider
     .getDBConnector(west)
     .execute("create table regions as select * from (values (1, 'north'), (2, 'south')) t(k, r)")
@@ -217,6 +226,136 @@ class FederationShippingTest extends UniTest:
     queries.map(_._1) shouldBe List("shared", "duck")
     queries.last._2 shouldContain "values"
     shipped shouldContain "40"
+  }
+
+  /** The queries that reached a DuckDB connector while `body` ran */
+  private def queriesOf(c: ConnectorConfig)(body: => Unit): List[String] =
+    val db = provider.getDBConnector(c)
+    db.execute("call enable_logging('QueryLog')")
+    try
+      body
+      db.runQuery("select message from duckdb_logs where type = 'QueryLog'") { rs =>
+        val b = List.newBuilder[String]
+        while rs.next() do
+          b += rs.getString(1)
+        b.result()
+      }(using QueryProgressMonitor.noOp)
+    finally
+      db.execute("call disable_logging()")
+      db.execute("call truncate_duckdb_logs()")
+
+  private val csv =
+    val file = java.io.File(s"${dir}/secrets.csv").getAbsoluteFile
+    java.nio.file.Files.writeString(file.toPath, "k,name\n41,alpha\n43,beta\n")
+    file.getPath
+
+  run("from [[41], [43]] as t(k) save to dims.main.picked")
+
+  // Each reads rows of the engine or a file, and matches 40 rows of facts. A statement over DuckDB
+  // and files alone runs whole on DuckDB, so the file is read next to an engine table
+  private def localQueries(c: String): List[(String, String)] = List(
+    "engine table" ->
+      s"from ${c}.facts as f join dims.main.picked as p on f.k = p.k agg _.count as n",
+    "file" -> s"""from ${c}.facts as f
+         |join '${csv}' as s on f.k = s.k
+         |join dims.main.labels as l on s.k = l.k
+         |agg _.count as n""".stripMargin,
+    "values filtered by a table" -> s"""from ${c}.facts as f
+         |join {
+         |  from [[41], [43], [47]] as v(k)
+         |  where v.k in (from dims.main.picked as p select p.k)
+         |} as t on f.k = t.k
+         |agg _.count as n""".stripMargin,
+    "in subquery" -> s"""from ${c}.facts as f
+         |where f.k in (from dims.main.picked as p select p.k)
+         |agg _.count as n""".stripMargin
+  )
+
+  private def holdsKeys(sql: String): Boolean =
+    sql.contains("\"k\" in") || sql.contains("\"k\" between")
+
+  test("should send no local rows or join keys to a connector by default") {
+    localQueries("closed").foreach { (name, q) =>
+      val sent =
+        queriesOf(closed) {
+          run(q).toTSV.linesIterator.toList.last shouldBe "40"
+        }
+      sent.exists(_.contains("facts")) shouldBe true
+      val leaks = sent.filter(q => q.contains("values") || holdsKeys(q))
+      if leaks.nonEmpty then
+        fail(s"${name} reached the connector: ${leaks.mkString("\n")}")
+    }
+  }
+
+  test("should send local rows or join keys to a connector with acceptLocalRows") {
+    localQueries("duck").foreach { (name, q) =>
+      val sent =
+        queriesOf(duck) {
+          run(q).toTSV.linesIterator.toList.last shouldBe "40"
+        }
+      if !sent.exists(q => q.contains("values") || holdsKeys(q)) then
+        fail(s"${name} was not sent: ${sent.mkString("\n")}")
+    }
+  }
+
+  test("should ship values of the query to any connector") {
+    // Next to a table of another connector, whose rows stay
+    val (tsv, queries) = runShipped("""from closed.facts as f
+        |join [[1], [2]] as v(k) on f.k = v.k
+        |join west.regions as r on f.k = r.k
+        |agg _.count as n""".stripMargin)
+    queries.map(_._1).sorted shouldBe List("closed", "west")
+    queries.toMap.apply("closed") shouldContain "values"
+    queries.toMap.apply("west") shouldNotContain "values"
+    tsv shouldContain "40"
+  }
+
+  test("should send another connector's join keys only with its shipRows") {
+    def sent(dims: String): List[String] =
+      queriesOf(closed) {
+        run(s"from closed.facts as f where f.k in (from ${dims} as d select d.k) agg _.count as n")
+          .toTSV shouldContain "40"
+      }
+    sent("west.regions").filter(holdsKeys) shouldBe Nil
+    sent("shared.codes").exists(holdsKeys) shouldBe true
+  }
+
+  test("should fail a pinned model reading local rows without acceptLocalRows, naming it") {
+    for input <- List("dims.main.labels") do
+      val sent =
+        queriesOf(closed) {
+          val e = intercept[WvletLangException] {
+            run(s"""model labeled in closed = {
+              |  from facts as f
+              |  join ${input} as l on f.k = l.k
+              |  select f.id, l.label
+              |}
+              |from labeled""".stripMargin)
+          }
+          e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+          e.getMessage shouldContain input
+          e.getMessage shouldContain "`acceptLocalRows: true`"
+          e.getMessage shouldContain "connector closed"
+        }
+      sent.filter(s => s.contains("values") || s.contains("_wv_copy_")) shouldBe Nil
+  }
+
+  test("should say in explain which local inputs stay, and how to send them") {
+    val text = output(s"explain ${labelTotals.replace("duck.", "closed.")}")
+    text shouldNotContain "-- ships"
+    text shouldContain "-- keeps the rows and join keys of dims.main.labels out of closed"
+    text shouldContain "acceptLocalRows"
+    output(s"explain ${labelTotals}") shouldNotContain "-- keeps"
+  }
+
+  test("should name acceptLocalRows when a kept input makes a connector send too many rows") {
+    val e = intercept[WvletLangException] {
+      run(labelTotals.replace("duck.", "capped."))
+    }
+    e.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+    e.getMessage shouldContain "maxRemoteRows"
+    e.getMessage shouldContain "dims.main.labels"
+    e.getMessage shouldContain "`acceptLocalRows: true`"
   }
 
   test("should join on the engine when an input is over the shipping limits") {

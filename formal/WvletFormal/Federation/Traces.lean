@@ -9,7 +9,8 @@ Tables (column ids in parentheses), with the active connector `left`:
 - `l(a, b)` (0, 1) and `r(c, d)` (2, 3): the `Pushdown` fixture's left and right rows, qualified
   with the connectors `left` and `right`;
 - `m(f)` (5): an unqualified table, so on the active connector `left`;
-- `t(e)` (4): `values` on the engine (the `Pushdown` fixture's third table);
+- `t(e)` (4): `values` in the query (the `Pushdown` fixture's third table);
+- `n(h)` (7): a table of the engine;
 - `s(g)` (6): a table of the source connector `slack`, read by the engine.
 
 `joins` gives, for one conjunct over a join of `l` and `r`, the side it moves to (`side`) and the
@@ -22,7 +23,7 @@ are not pushable, so they split parts of one connector.
 
 `ships` gives, for a statement under small-side shipping (`Ship.lean`), the plan after filter
 movement and shipping (`shipped`), its cut, and its rows (`federateShipping_sound`). Only the
-connector `right` allows `shipRows`, and an input fits with at most `shipMaxRows` rows. `sizes`
+connector `right` allows `shipRows`, only `left` has `acceptLocalRows`, and an input fits with at most `shipMaxRows` rows. `sizes`
 lists the row count of every input the pass looked at, so that a replay can decide `fits` without
 evaluating conditions.
 
@@ -55,6 +56,7 @@ private def d : Term := .col 3
 private def e : Term := .col 4
 private def f : Term := .col 5
 private def g : Term := .col 6
+private def h : Term := .col 7
 private def v (n : Int) : Value := .int n
 
 /-! ### Tables -/
@@ -74,17 +76,20 @@ def Table.rel (t : Table) : Rel :=
 
 def tl : Table := ⟨"l", .connector "left", [0, 1], leftRows⟩
 def tr : Table := ⟨"r", .connector "right", [2, 3], rightRows⟩
-def tt : Table := ⟨"t", .engineLocal, [4], thirdRows⟩
+def tt : Table := ⟨"t", .values, [4], thirdRows⟩
 def tm : Table := ⟨"m", .unqualified, [5], [[v 1], [v 2], [.null]]⟩
 def tsl : Table := ⟨"s", .source "slack", [6], [[v 1], [v 4]]⟩
 
-def tables : List Table := [tl, tr, tm, tt, tsl]
+def tn : Table := ⟨"n", .engineLocal, [7], [[v 1], [v 3]]⟩
+
+def tables : List Table := [tl, tr, tm, tt, tsl, tn]
 
 def leafName : Leaf → String
   | .connector _ => "connector"
   | .unqualified => "unqualified"
   | .source _ => "source"
   | .engineLocal => "engineLocal"
+  | .values => "values"
 
 /-- A statement before planning: tables, filters, and joins. -/
 inductive Q where
@@ -198,7 +203,10 @@ def jstatement (name : String) (q : Q) : String :=
 
 def shipMaxRows : Nat := 3
 
-def shipping : Shipping := ⟨fun n => n == "right", fun rows => rows.length ≤ shipMaxRows⟩
+def shipping : Shipping :=
+  { shipRows := fun n => n == "right"
+    acceptLocalRows := fun s => s == "left"
+    fits := fun rows => rows.length ≤ shipMaxRows }
 
 def shipPlans : List (String × Q) :=
   [ ("ships engine values into the part", .join .inner (.eq a e) (.tbl tl) (.tbl tt))
@@ -216,6 +224,14 @@ def shipPlans : List (String × Q) :=
       .filter [.lt d (int 400)]
         (.join .inner (.eq a e) (.join .inner (.eq a c) (.tbl tl) (.tbl tr)) (.tbl tt)))
   , ("semi join ships its right input", .join .semi (.eq a e) (.tbl tl) (.tbl tt))
+  , ("ships an engine table into a connector with acceptLocalRows",
+      .join .inner (.eq a h) (.tbl tl) (.tbl tn))
+  , ("keeps an engine table from a connector without acceptLocalRows",
+      .join .inner (.eq c h) (.tbl tr) (.tbl tn))
+  , ("ships values into a connector without acceptLocalRows",
+      .join .inner (.eq c e) (.tbl tr) (.tbl tt))
+  , ("keeps values joined with an engine table",
+      .join .inner (.eq c e) (.tbl tr) (.join .inner (.eq e h) (.tbl tt) (.tbl tn)))
   ]
 
 /-- The inputs of a plan's joins, including the inputs of shipments. -/
@@ -415,6 +431,7 @@ def fixture : String :=
            "\n]")
        , ("shipMaxRows", toString shipMaxRows)
        , ("shipRows", jarr [jstr "right"])
+       , ("acceptLocalRows", jarr [jstr "left"])
        , ("ships", "[\n  " ++ ",\n  ".intercalate (shipPlans.map fun (n, q) => jship n q) ++
            "\n]")
        , ("aggregations", "[\n  " ++ ",\n  ".intercalate
