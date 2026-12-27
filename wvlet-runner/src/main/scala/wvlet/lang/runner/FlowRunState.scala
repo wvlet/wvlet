@@ -73,6 +73,8 @@ private[runner] object FlowRunPlan:
   *   When the first attempt started, so retries and sensor polling count toward the stage's time
   * @param waitingSinceMillis
   *   Since when a `wait until` sensor of the running attempt has been polling
+  * @param version
+  *   The L-Store version that the stage's table was committed at, if later stages read it there
   */
 private[runner] case class StageProgress(
     state: StageState = StageState.Pending,
@@ -82,7 +84,8 @@ private[runner] case class StageProgress(
     finishedAtMillis: Option[Long] = None,
     rows: Option[Long] = None,
     waitingSinceMillis: Option[Long] = None,
-    lastPollAtMillis: Option[Long] = None
+    lastPollAtMillis: Option[Long] = None,
+    version: Option[Long] = None
 )
 
 /** What a runner must do for a stage that [[FlowRunState.schedule]] decided on */
@@ -299,6 +302,10 @@ private[runner] case class FlowRunState(
     else
       update(stage)(_.copy(rows = rows))
 
+  /** The stage's table is read at `version` from now on */
+  def committedAt(stage: String, version: Long): FlowRunState =
+    update(stage)(_.copy(version = Some(version)))
+
   // ---- The end of a run
 
   /** Cancel the stages that haven't ended, `except` those whose attempts still wind down */
@@ -359,7 +366,8 @@ private[runner] case class FlowRunState(
           lastPollAtMillis = p.lastPollAtMillis.filter(_ => isRunning),
           startedAtMillis = p.startedAtMillis,
           finishedAtMillis = p.finishedAtMillis,
-          rows = p.rows
+          rows = p.rows,
+          version = p.version
         )
       },
     args = plan.args,
@@ -421,7 +429,8 @@ private[runner] object FlowRunState:
               s.attempts,
               startedAtMillis = s.startedAtMillis,
               finishedAtMillis = s.finishedAtMillis,
-              rows = s.rows
+              rows = s.rows,
+              version = s.version
             )
         }
         .toMap

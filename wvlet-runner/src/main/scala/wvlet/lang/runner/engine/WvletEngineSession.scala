@@ -4098,6 +4098,28 @@ class WvletEngineSession private (
   /** Whether a table of this name is registered (in memory, in the warehouse, or from files) */
   def hasTable(name: String): Boolean = engine.catalog.find(tableKey(name)).isDefined
 
+  /**
+    * The database version of the last change of table `name`'s rows, from which it reads as it is
+    * now. None when it isn't an L-Store table
+    */
+  def storedVersion(name: String): Option[Long] = latestRowChange(name).map(_._1)
+
+  /**
+    * A version to read the rows at that table `name` had at version `written`. It is the latest one
+    * while they are unchanged, since `written` expires
+    */
+  def readableVersion(name: String, written: Long): Long = latestRowChange(name)
+    .collect {
+      case (changed, latest) if changed <= written =>
+        latest
+    }
+    .getOrElse(written)
+
+  // Safe while another thread runs a statement: it doesn't refresh the session
+  private def latestRowChange(name: String): Option[(Long, Long)] =
+    val key = tableKey(name)
+    logOf(key).flatMap(_.latestRowChange(key))
+
   /** The rows of the table from its metadata, or None when the table doesn't know them */
   def rowCount(name: String): Option[Long] = engine
     .catalog

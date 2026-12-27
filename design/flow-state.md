@@ -15,6 +15,7 @@ The npm and Native CLIs have only the file store, `FileFlowRunStore`, whose file
 - Ownership protects the record. Nothing here makes a stage's external effects happen once, and older versions sharing a store don't check it.
 - The file store checks and writes atomically only within one process.
 - `latestExecutedRunOf` ignores skipped runs. `depends on X` compares two of its answers: X's latest run must be a success that ended after the flow's own latest run started (`FlowRunState.unmetDependency`). So `FlowRunRetention` keeps, of each flow, the latest finished run and the latest one that wasn't skipped.
+- A stage's `version` is the L-Store version its table was committed at, recorded only for runs whose [stages run in other processes](jobs.md#flow-stages-in-other-processes). It is optional: a record without it is from an older version or another kind of run.
 - `refreshLease` runs on another thread than `save`, so it may change only the lease.
 - A failed call may have taken effect, so `save` and `claimRunSlot` of one run must be repeatable. The executor repeats only a claim it waits for: a store on a network retries its own requests, and finishes a change even when the calling thread is interrupted (`LogFlowRunStore.request`).
 

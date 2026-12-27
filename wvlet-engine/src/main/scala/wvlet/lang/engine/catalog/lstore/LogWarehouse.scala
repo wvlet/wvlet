@@ -3303,6 +3303,16 @@ class LogWarehouse(
     }
 
   /**
+    * The version that last changed the rows of table `key`, and the latest version, which has the
+    * same rows. It reads the log and leaves the version of this warehouse's statements alone
+    */
+  def latestRowChange(key: String): Option[(Long, Long)] =
+    val view = catalog.latest
+    lookup(view, key).map((id, _) =>
+      (view.change(id).map(_.lastFileChangeSeq).getOrElse(id.seq), view.seq)
+    )
+
+  /**
     * When all rows of table `key` were last written anew, in epoch milliseconds: its creation, or
     * the latest `save to`. Appends, deletes, and compactions don't count. None when that commit
     * expired

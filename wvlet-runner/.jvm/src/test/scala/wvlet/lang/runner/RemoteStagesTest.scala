@@ -1,0 +1,346 @@
+package wvlet.lang.runner
+
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.engine.catalog.lstore.LogDatabases
+import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.lang.model.plan.TableRef
+import wvlet.lang.model.expr.DoubleQuotedIdentifier
+import wvlet.lang.api.Span
+import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.Symbol
+import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.engine.WvletEngineConnector
+import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.ConcurrentLinkedQueue
+import scala.jdk.CollectionConverters.*
+import scala.util.Using
+
+/** A project whose flows send their query stages to `launcher` */
+class RemoteStagesProject(
+    files: Map[String, String],
+    properties: Map[String, Any],
+    schema: Option[String] = None,
+    otherConnectors: Seq[ConnectorConfig] = Nil
+):
+  val dir: Path = Files.createTempDirectory("wvlet-owner").toRealPath()
+
+  files.foreach { (name, text) =>
+    val f = dir.resolve(name)
+    Files.createDirectories(f.getParent)
+    Files.writeString(f, text)
+  }
+
+  val workEnv: WorkEnv = WorkEnv(dir.toString)
+  val profile: Profile = Profile(
+    "test",
+    connectors =
+      Seq(
+        ConnectorConfig("db", "wvlet", default = true, schema = schema, properties = properties)
+      ) ++ otherConnectors
+  )
+
+  lazy val loaded: FlowLoader.LoadedFlows =
+    val l = FlowRunLauncher.loadFlows(dir.toString, workEnv, Some(profile))
+    l.compileResult.reportAllErrors
+    l
+
+  def run(
+      flow: String,
+      launcher: FlowStageLauncher,
+      resumeFrom: Option[FlowRunRecord] = None
+  ): FlowExecutionResult =
+    val (name, args) = FlowRunLauncher.parseFlowCall(flow)
+    Using.resource(store()) { s =>
+      FlowRunLauncher.execute(
+        loaded,
+        name,
+        profile,
+        workEnv,
+        s,
+        resumeFrom = resumeFrom,
+        args = args,
+        run = FlowRunOptions().withStageLauncher(launcher)
+      )
+    }
+
+  def store(): FlowRunStore = FlowRunStore.ofType(FlowRunStore.STORE_TYPE_FILE, workEnv)
+
+  def withSession[A](body: (WvletEngineConnector, Context) => A): A =
+    Using.resource(ConnectorProvider(workEnv)) { provider =>
+      provider.getConnector(profile.defaultEngine) match
+        case w: WvletEngineConnector =>
+          body(w, loaded.compileResult.context.newContext(Symbol.NoSymbol))
+        case other =>
+          throw IllegalStateException(other.toString)
+    }
+
+  /** The rows of a stage's table, each as its values in column order */
+  def rows(result: FlowExecutionResult, stage: String): Seq[Seq[Any]] = withSession { (w, ctx) =>
+    val table = FlowExecutor.stageTableName(result.runId, stage)
+    w.session
+      .execute(TableRef(DoubleQuotedIdentifier(table, Span.NoSpan), Span.NoSpan), 1000)(using ctx)
+      .rows
+      .map(_.values.toSeq)
+      .sortBy(_.toString)
+  }
+
+  /** Replace the table of a stage with one row of (`id`), as a late attempt of it could */
+  def overwrite(runId: String, stage: String, id: Int): Unit = withSession { (w, ctx) =>
+    w.session
+      .replaceTableWithRows(
+        FlowExecutor.stageTableName(runId, stage),
+        Seq("id" -> wvlet.lang.model.DataType.IntType),
+        Seq(Seq(id))
+      )(using ctx)
+  }
+
+end RemoteStagesProject
+
+/** Which stages of a flow leave its process, and what they read, over an in-memory object store */
+class RemoteStagesTest extends UniTest:
+  LogDatabases.setStore("s3://remote-stages", MemoryObjectStore())
+
+  private def newDatabase(): Map[String, Any] = Map(
+    "lstore" -> s"s3://remote-stages/${System.nanoTime()}"
+  )
+
+  /** Runs each task from its JSON in a folder of its own, as another process does */
+  private class Launcher(before: FlowStageTask => Unit = _ => ()) extends FlowStageLauncher:
+    val tasks = ConcurrentLinkedQueue[FlowStageTask]()
+
+    override def run(task: FlowStageTask, heartbeat: () => Unit): FlowStageOutcome =
+      tasks.add(task)
+      before(task)
+      val received = FlowStageTask.fromJson(task.toJson)
+      received shouldBe task
+      FlowStageTask.run(received, Files.createTempDirectory("wvlet-querier").toString)
+
+    def stages: Set[String] = tasks.asScala.map(_.stage).toSet
+
+  private def check(r: FlowExecutionResult): Unit =
+    r.stageResults.flatMap(_.error).map(_.getMessage) shouldBe Nil
+    r.isSuccess shouldBe true
+
+  test("should run the query stages of a flow elsewhere, with its arguments and variables") {
+    val p = RemoteStagesProject(
+      Map(
+        "wvlet.json"        -> """{"name": "p", "vars": {"least": 2}}""",
+        "models/numbers.wv" -> "model numbers = {\n  from [[1], [2], [3], [4]] as t(id)\n}",
+        "flows/f.wv"        -> """flow F(tag: string) = {
+          |  stage big = from numbers | where id >= var.least
+          |  stage gate = from big | route {
+          |    case _.id > 3 -> high
+          |    else -> low
+          |  }
+          |  stage high = from gate | select id, tag as tag
+          |  stage low = from gate | select id, run_date is not null as dated
+          |  stage all = from high as h | join low as l on h.id > l.id | select h.id as a, l.id as b
+          |}""".stripMargin
+      ),
+      newDatabase() + ("binaryAsString" -> true),
+      schema = Some("sales")
+    )
+    val launcher = Launcher()
+    val r        = p.run("F(tag = 'x')", launcher)
+    check(r)
+    launcher.stages shouldBe Set("big", "gate", "high", "low", "all")
+    p.rows(r, "big") shouldBe Seq(Seq(2), Seq(3), Seq(4))
+    p.rows(r, "high") shouldBe Seq(Seq(4, "x"))
+    p.rows(r, "low") shouldBe Seq(Seq(2, true), Seq(3, true))
+    p.rows(r, "all") shouldBe Seq(Seq(4, 2), Seq(4, 3))
+    launcher
+      .tasks
+      .asScala
+      .foreach { t =>
+        t.toJson.contains(p.dir.toString) shouldBe false
+      }
+    // The record has the rows that the other process counted
+    Using.resource(p.store()) { s =>
+      s.get(r.runId).get.stages.map(st => st.name -> st.rows).toMap.apply("big") shouldBe Some(3L)
+    }
+  }
+
+  test("should read the tables of other stages at the versions they committed") {
+    val p = RemoteStagesProject(
+      Map(
+        "f.wv" -> """flow F = {
+          |  stage src = from [[1], [2]] as t(id)
+          |  stage remote = from src | select id + 10 as id
+          |  stage nested = from [[1], [5]] as t(id) | where id in (from src select id)
+          |  stage local = from src | join 'ids.csv' as c on src.id = c.id | select src.id
+          |}""".stripMargin,
+        "ids.csv" -> "id\n1\n2\n99\n"
+      ),
+      newDatabase()
+    )
+    var changed  = false
+    val launcher = Launcher(t =>
+      if t.stage != "src" then
+        p.synchronized {
+          if !changed then
+            changed = true
+            p.overwrite(t.runId, "src", 99)
+        }
+    )
+    val r = p.run("F", launcher)
+    check(r)
+    changed shouldBe true
+    p.rows(r, "src") shouldBe Seq(Seq(99))
+    p.rows(r, "remote") shouldBe Seq(Seq(11), Seq(12))
+    p.rows(r, "nested") shouldBe Seq(Seq(1))
+    p.rows(r, "local") shouldBe Seq(Seq(1), Seq(2))
+    launcher.stages shouldBe Set("src", "remote", "nested")
+  }
+
+  test("should keep the stages here that another process can't run") {
+    val p = RemoteStagesProject(
+      Map(
+        "f.wv" -> """model from_file = {
+          |  from 'ids.csv'
+          |}
+          |flow F = {
+          |  stage src = from [[1], [2]] as t(id)
+          |  stage saved = from src | save to kept
+          |  stage in_model = from from_file | select id
+          |  stage in_subquery = from src | where id in (from 'ids.csv' select id)
+          |  stage last = from in_model | select id
+          |}""".stripMargin,
+        "ids.csv" -> "id\n1\n"
+      ),
+      newDatabase()
+    )
+    val launcher = Launcher()
+    val r        = p.run("F", launcher)
+    check(r)
+    launcher.stages shouldBe Set("src", "last")
+    p.rows(r, "last") shouldBe Seq(Seq(1))
+    p.rows(r, "in_subquery") shouldBe Seq(Seq(1))
+  }
+
+  test("should read reused tables at their recorded versions when a run is resumed") {
+    val p = RemoteStagesProject(
+      Map("f.wv" -> """flow F = {
+          |  stage src = from [[1], [2]] as t(id)
+          |  stage reader = from src | select id
+          |}""".stripMargin),
+      newDatabase()
+    )
+    var fail     = true
+    val launcher = Launcher(t =>
+      if t.stage == "reader" && fail then
+        throw IllegalStateException("lost")
+    )
+    val first = p.run("F", launcher)
+    first.hasError shouldBe true
+    fail = false
+    val record  = Using.resource(p.store())(_.get(first.runId).get)
+    val version = record.stages.find(_.name == "src").get.version
+    version.isDefined shouldBe true
+    p.overwrite(first.runId, "src", 99)
+    val again = p.run("F", launcher, resumeFrom = Some(record))
+    check(again)
+    p.rows(again, "reader") shouldBe Seq(Seq(1), Seq(2))
+    launcher.tasks.asScala.last.inputs.get("src") shouldBe version
+  }
+
+  test("should have no version for a table in memory") {
+    val p = RemoteStagesProject(
+      Map("f.wv" -> "flow F = {\n  stage a = from [[1]] as t(id)\n}"),
+      Map.empty
+    )
+    p.withSession((w, _) => RemoteStages.outcomeOf(w.session, "a") shouldBe None)
+  }
+
+  test("should read unchanged rows at the latest version, as the recorded one expires") {
+    val p = RemoteStagesProject(
+      Map("f.wv" -> "flow F = {\n  stage a = from [[1]] as t(id)\n}"),
+      newDatabase()
+    )
+    val r = p.run("F", Launcher())
+    check(r)
+    val table   = FlowExecutor.stageTableName(r.runId, "a")
+    val version = Using.resource(p.store())(_.get(r.runId).get.stages.head.version.get)
+    p.overwrite("other", "x", 1)
+    p.withSession { (w, _) =>
+      w.session.readableVersion(table, version) > version shouldBe true
+    }
+    p.overwrite(r.runId, "a", 2)
+    p.withSession { (w, _) =>
+      w.session.readableVersion(table, version) shouldBe version
+    }
+  }
+
+  test("should fail before the first stage when the tables are on this host") {
+    val flow = Map("f.wv" -> "flow F = {\n  stage a = from [[1]] as t(id)\n}")
+    for properties <- Seq(
+        Map.empty[String, Any],
+        Map[String, Any]("lstore" -> Files.createTempDirectory("lstore").toString)
+      )
+    do
+      val launcher = Launcher()
+      val e        = intercept[Exception](RemoteStagesProject(flow, properties).run("F", launcher))
+      e.getMessage shouldContain "set the connector's lstore property"
+      launcher.tasks.isEmpty shouldBe true
+  }
+
+  test("should keep every stage here when a setting can't be sent") {
+    val p = RemoteStagesProject(
+      Map("f.wv" -> "flow F = {\n  stage a = from [[1]] as t(id)\n}"),
+      newDatabase() + ("prepareTPCH" -> false)
+    )
+    val launcher = Launcher()
+    check(p.run("F", launcher))
+    launcher.tasks.isEmpty shouldBe true
+  }
+
+  test("should run a stage elsewhere beside one that reads another connector") {
+    val p = RemoteStagesProject(
+      Map("f.wv" -> """flow F = {
+          |  stage src = from [[1], [2]] as t(id)
+          |  stage foreign = from duck.information_schema.schemata | limit 1 | select 1 as id
+          |  stage both = from src | join foreign on src.id = foreign.id | select src.id
+          |}""".stripMargin),
+      newDatabase(),
+      otherConnectors = Seq(ConnectorConfig("duck", "duckdb"))
+    )
+    val launcher = Launcher()
+    val r        = p.run("F", launcher)
+    check(r)
+    launcher.stages shouldBe Set("src", "both")
+    p.rows(r, "both") shouldBe Seq(Seq(1))
+  }
+
+  test("should keep a flow here whose name another flow has") {
+    val p = RemoteStagesProject(
+      Map(
+        "a.wv" -> "flow F = {\n  stage a = from [[1]] as t(id)\n}",
+        "b.wv" -> "flow F = {\n  stage a = from [[2]] as t(id)\n}"
+      ),
+      newDatabase()
+    )
+    val launcher = Launcher()
+    check(p.run("F", launcher))
+    launcher.tasks.isEmpty shouldBe true
+  }
+
+  test("should refuse source files outside the work folder") {
+    val task = FlowStageTask(
+      "r",
+      "F",
+      "a",
+      1,
+      runTime = "2026-01-01 00:00:00",
+      sources = Map("../f.wv" -> ""),
+      engine = FlowStageEngineSpec("db")
+    )
+    intercept[Exception](
+      FlowStageTask.run(task, Files.createTempDirectory("wvlet-querier").toString)
+    ).getMessage shouldContain "inside the project"
+  }
+
+end RemoteStagesTest

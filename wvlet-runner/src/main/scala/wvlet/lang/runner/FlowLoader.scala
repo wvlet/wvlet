@@ -140,7 +140,7 @@ object FlowLoader:
     * will run them, the in-process wvlet engine types the data files they read. Runs of the result
     * execute as `principal`, each stage checked against its grants in `accessControl` when it runs.
     * `compileWith` gives the compiler what only some platforms have, such as the tables of the
-    * profile's other connectors
+    * profile's other connectors. `variables` replace the defaults of the project's variables
     */
   def loadFlows(
       workFolder: String,
@@ -148,12 +148,13 @@ object FlowLoader:
       profile: Option[Profile] = None,
       principal: Principal = Principal.admin,
       accessControl: AccessControl = AccessControl.allowAll,
-      compileWith: CompileWith = CompileWith.default
+      compileWith: CompileWith = CompileWith.default,
+      variables: Map[String, String] = Map.empty
   ): LoadedFlows =
     val compiler = Compiler(
-      CompilerOptions(sourceFolders = List(workFolder), workEnv = workEnv).withSchemaFiles(
-        profile.toList.flatMap(_.schemaFiles)
-      )
+      CompilerOptions(sourceFolders = List(workFolder), workEnv = workEnv)
+        .withSchemaFiles(profile.toList.flatMap(_.schemaFiles))
+        .withVariableValues(variables)
     )
     compiler.setAccessControl(principal, accessControl)
     val engine = profile.map(_.defaultEngine).filter(WvletEngineSession.isInProcess)
