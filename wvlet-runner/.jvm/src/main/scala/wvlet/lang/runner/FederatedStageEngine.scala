@@ -16,8 +16,10 @@ package wvlet.lang.runner
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.connector.CancellableStatement
 import wvlet.lang.connector.Connector
 import wvlet.lang.connector.DBConnector
 import wvlet.lang.model.DataType.NamedType
@@ -106,11 +108,22 @@ private[runner] class DBStageEngine(val db: DBConnector)
 
   override protected def execute(sql: String): Unit = db.execute(sql)
 
-  override protected def executeCancellable(sql: String, hooks: StatementHooks): Unit = db
-    .executeCancellable(sql, hooks.register, hooks.deregister)
+  // The scheduler stops the statement by its hooks, and `QueryCancel.runStoppable` by `onStop`
+  private def stoppable[A](hooks: StatementHooks)(run: (CancellableStatement => Unit) => A): A =
+    @volatile
+    var running: Option[CancellableStatement] = None
+    QueryCancel.onStop(() => running.foreach(_.cancel())) {
+      run { stmt =>
+        running = Some(stmt)
+        hooks.register(stmt)
+      }
+    }
 
-  override protected def queryColumns(sql: String, hooks: StatementHooks): List[String] = db
-    .queryColumnsCancellable(sql, hooks.register, hooks.deregister)
+  override protected def executeCancellable(sql: String, hooks: StatementHooks): Unit =
+    stoppable(hooks)(db.executeCancellable(sql, _, hooks.deregister))
+
+  override protected def queryColumns(sql: String, hooks: StatementHooks): List[String] =
+    stoppable(hooks)(db.queryColumnsCancellable(sql, _, hooks.deregister))
 
   override protected def queryJsonRows(sql: String): List[String] = db.queryJsonRows(sql)
 
@@ -142,7 +155,9 @@ private[runner] class DBActivationSource(val db: DBConnector) extends Activation
     if db.dbType.supportSaveAsFile then
       db.withSession { conn =>
         Using.resource(conn.createStatement()) { stmt =>
-          stmt.execute(FlowStageEngine.copyToFileSQL(table, path, format))
+          QueryCancel.onStop(() => stmt.cancel())(
+            stmt.execute(FlowStageEngine.copyToFileSQL(table, path, format))
+          )
         }
       }
     else

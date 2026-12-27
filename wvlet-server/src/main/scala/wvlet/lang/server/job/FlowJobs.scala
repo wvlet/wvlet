@@ -49,6 +49,7 @@ import wvlet.uni.util.ULID
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.RejectedExecutionException
+import scala.concurrent.duration.FiniteDuration
 import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
@@ -78,6 +79,8 @@ object StageCluster:
   *   runs the commands of `sh"..."` stages for the user of a run, if the server has machines
   * @param pools
   *   runs the query stages of runs whose queue targets a pool
+  * @param maxStatementTime
+  *   how long a statement of a stage may run
   */
 class FlowJobs(
     store: JobStore,
@@ -86,7 +89,8 @@ class FlowJobs(
     threadManager: ThreadManager,
     cluster: StageCluster = StageCluster.none,
     val commands: Principal => Option[CommandRunner] = _ => None,
-    pools: StagePools = StagePools.none
+    pools: StagePools = StagePools.none,
+    maxStatementTime: Option[FiniteDuration] = None
 ) extends AutoCloseable
     with LogSupport:
   import FlowJobs.*
@@ -329,7 +333,7 @@ class FlowJobs(
             endOf(
               run.body(
                 p => stagesOf(job, p),
-                FlowRunOptions(cluster = clusterOf(job))
+                FlowRunOptions(cluster = clusterOf(job), maxStatementTime = maxStatementTime)
                   .withWaitForRunSlot(isQueued)
                   .withIsCancelRequested(() => run.cancelRequested)
                   .withStageSlots(stageSlotsOf(job))

@@ -363,7 +363,7 @@ private[runner] class WvletStageEngine(session: WvletEngineSession) extends Flow
   override def dbType: DBType = DBType.Wvlet
 
   // Parallel stages share one session; its catalog and writer aren't made for concurrent writes
-  private def locked[A](body: => A): A = session.synchronized(body)
+  private def locked[A](body: => A): A = StatementClock.locked(session)(body)
 
   // A no-op handle keeps the attempt counted as alive while the statement runs
   private def withHooks[A](hooks: StatementHooks)(body: => A): A =

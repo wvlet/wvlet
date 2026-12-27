@@ -35,6 +35,7 @@ import java.time.Instant
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
 /** `sh"..."` stages with a runner that records the commands instead of running them */
@@ -148,7 +149,8 @@ class FlowShellTest extends UniTest:
       store: Option[FlowRunStore] = None,
       items: ItemStore = InMemoryItemStore(),
       resumeFrom: Option[FlowRunRecord] = None,
-      onStart: FlowExecutor => Unit = _ => ()
+      onStart: FlowExecutor => Unit = _ => (),
+      maxStatementTime: Option[FiniteDuration] = None
   ): FlowExecutionResult =
     val (flow, ctx) = compile(wv)
     val executor    = FlowExecutor(
@@ -156,7 +158,8 @@ class FlowShellTest extends UniTest:
       workEnv,
       registry = store,
       itemStore = Some(items),
-      commandRunner = Some(machine)
+      commandRunner = Some(machine),
+      maxStatementTime = maxStatementTime
     )
     onStart(executor)
     executor.execute(flow, resumeFrom = resumeFrom, args = args)(using ctx)
@@ -330,6 +333,23 @@ class FlowShellTest extends UniTest:
     failure("[['a', 'x'], ['a', 'y']]")._1.getMessage shouldContain
       "two different commands for the key 'a'"
     failure("[['a', 'x'], ['b', '$(id)']]")._1.getMessage shouldContain "'$'"
+  }
+
+  test("start no command when the query of its values runs too long, and leave an empty table") {
+    val m = FakeMachine()
+    val r = run(
+      """flow f = {
+        |  stage a = from sql"select max(x.range * y.range) as k from range(1000000) x, range(1000000) y"
+        |    | for each _.k sh"run ${_.k}"
+        |  stage failures if a.failed = from a | where state != 'succeeded'
+        |}""".stripMargin,
+      m,
+      maxStatementTime = Some(1.second)
+    )
+    m.texts shouldBe Nil
+    errorOf(r, "a").getMessage shouldContain "maxQueryRunTime"
+    r.stageResult("failures").map(_.state) shouldBe Some(StageState.Success)
+    rows(r.runId, "a") shouldBe Nil
   }
 
   test("not repeat a command that the user may not run") {

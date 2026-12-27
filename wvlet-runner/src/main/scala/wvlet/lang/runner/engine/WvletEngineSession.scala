@@ -118,6 +118,7 @@ import wvlet.lang.runner.BuiltTable
 import wvlet.lang.runner.ConsumedRows
 import wvlet.lang.runner.ResultSink
 import wvlet.lang.runner.SpooledRows
+import wvlet.lang.runner.StatementClock
 import wvlet.lang.runner.StreamedRows
 import wvlet.lang.runner.TableRows
 import wvlet.uni.json.JSON
@@ -780,10 +781,11 @@ class WvletEngineSession private (
     * finishes, which also closes a source that is `AutoCloseable`. Holds the session lock, so
     * stages staging in parallel can register their tables
     */
-  def registerTemporary(table: TableSource): Unit = synchronized {
-    temporaries += table.name.toLowerCase
-    engine.catalog.register(table)
-  }
+  def registerTemporary(table: TableSource): Unit =
+    StatementClock.locked(this) {
+      temporaries += table.name.toLowerCase
+      engine.catalog.register(table)
+    }
 
   /** Drop a table registered with [[registerTemporary]]; a missing table is ignored */
   def dropTemporary(name: String): Unit =
