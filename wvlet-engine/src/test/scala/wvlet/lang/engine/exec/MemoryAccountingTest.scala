@@ -541,6 +541,10 @@ class MemoryAccountingTest extends UniTest:
     shared.add(10)
     shared.bytes shouldBe 100L
     b.reserveIfRoom(1) shouldBe false
+    // Refused by the task's own limit, so it leaves the shared one as it was
+    val small = SharedMemoryLimit(100)
+    pool.newQuery(10, Some(small)).reserveIfRoom(11) shouldBe false
+    small.bytes shouldBe 0L
     intercept[WvletLangException](b.reserve(1)).statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
     b.close()
     shared.bytes shouldBe 70L

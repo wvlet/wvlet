@@ -188,6 +188,13 @@ final class SharedMemoryLimit(val limitBytes: Long):
 
   private[exec] def room: Long = limitBytes - held.get()
 
+  /** Add `bytes` unless they would pass the limit */
+  private[exec] def tryAdd(bytes: Long): Boolean =
+    var now = held.get()
+    while now <= limitBytes - bytes && !held.compareAndSet(now, now + bytes) do
+      now = held.get()
+    now <= limitBytes - bytes
+
   private[exec] def check(): Unit =
     val now = held.get()
     if now > limitBytes then
@@ -435,11 +442,11 @@ final class MemoryContext private[exec] (
       val kept = r.unspillable.get()
       var now  = r.reserved.get()
       var done = false
-      var room = true
+      var room = r.shared == null || r.shared.tryAdd(bytes)
+      val held = room && r.shared != null
       while room && !done do
         room =
-          now + kept <= r.limitBytes - bytes && pool.reservedBytes <= pool.capacityBytes - bytes &&
-            (r.shared == null || r.shared.room >= bytes)
+          now + kept <= r.limitBytes - bytes && pool.reservedBytes <= pool.capacityBytes - bytes
         if room then
           done = r.reserved.compareAndSet(now, now + bytes)
           if !done then
@@ -449,10 +456,13 @@ final class MemoryContext private[exec] (
         while c.parent != null do
           c.reserved.addAndGet(bytes)
           c = c.parent
-        r.addToPool(bytes)
+        // Already in the shared limit
+        pool.add(bytes)
         var p = r.peak.get()
         while now + kept + bytes > p && !r.peak.compareAndSet(p, now + kept + bytes) do
           p = r.peak.get()
+      else if held then
+        r.shared.add(-bytes)
       done
 
   // Count bytes of this root, or return them; whether the pool is over its capacity

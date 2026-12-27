@@ -444,13 +444,16 @@ class ClusterWorker(
         false
 
   private def heartbeatLoop(): Unit =
+    // Whether the last reply may have been applied in part. The next one names ended queries again
+    var again = false
     try
       while alive do
         val reported = draining
         try
           val reply = coordinator.heartbeat(info.id, load(), reported)
           if alive then
-            reply.endedQueries.foreach(dropQuery)
+            reply.endedQueries.foreach(dropQuery(_, again))
+            again = false
             reply.readers.foreach(setReaders)
             if reply.released then
               wake.synchronized {
@@ -478,13 +481,14 @@ class ClusterWorker(
                   info(s"Worker ${info.id} joined the cluster")
                 else
                   warn(s"Worker ${info.id} was declared lost and registered again")
+          end if
           failures.reset()
         catch
           case e: Exception if !e.isInstanceOf[InterruptedException] =>
             failures.report(s"Worker ${info.id} heartbeat failed: ${e}")(warn(_))
           // A query took the heap: without heartbeats the worker would be lost. Logging allocates
           case _: OutOfMemoryError =>
-            ()
+            again = true
         end try
         wake.synchronized {
           // Tell the coordinator about a drain at once
@@ -494,6 +498,9 @@ class ClusterWorker(
     catch
       case _: InterruptedException =>
         ()
+    end try
+
+  end heartbeatLoop
 
   // When the coordinator last answered that it knows this worker (0: never)
   @volatile
@@ -570,8 +577,8 @@ class ClusterWorker(
     dropped.contains(a.query) || dropped.contains(a.toString)
   )
 
-  private def dropQuery(query: String): Unit =
-    if dropped.synchronized(dropped.add(query)) then
+  private def dropQuery(query: String, again: Boolean): Unit =
+    if dropped.synchronized(dropped.add(query)) || again then
       sharedSources.foreach(_.drop(query))
       sharedBlooms.keySet().removeIf(_._1 == query)
       queryMemory.remove(query)
