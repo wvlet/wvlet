@@ -1,0 +1,266 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.runner.access
+
+import wvlet.lang.access.*
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.runner.*
+import wvlet.lang.runner.connector.ConnectorCatalogs
+import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.engine.WvletEngineSession
+import wvlet.uni.log.LogLevel
+import wvlet.uni.test.UniTest
+
+import scala.util.control.NonFatal
+
+/**
+  * Runs queries that try to read or change a hidden table, as a user who owns another schema of the
+  * same database and has no `usage` on the connection
+  */
+abstract class AccessAttackCases(profile: Profile) extends UniTest:
+  private val workEnv  = WorkEnv(path = ".", logLevel = LogLevel.WARN)
+  private val provider = ConnectorProvider(workEnv)
+  private val engine   = profile.defaultEngine
+  private val executor = QueryExecutor(provider, profile, workEnv)
+  private val compiler =
+    val c = Compiler(
+      CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
+    )
+    val catalogName = WvletEngineSession.defaultCatalogName(engine).getOrElse("memory")
+    c.setDefaultCatalog(
+      ConnectorCatalogs.catalogOf(executor.getConnector(engine), engine, catalogName, "main")
+    )
+    c.setDefaultConnectionName(engine.name)
+    ConnectorCatalogs.register(c, profile, executor.getConnector, executor.isEngineConnector)
+    c
+
+  private val catalog = compiler.getDefaultCatalog.catalogName
+  private val mallory = Principal("mallory", org = Some("acme"))
+  private val access  = InMemoryAccessControl(
+    AccessPolicy(grants =
+      Seq(
+        Grant(Privilege.run_job, SecurableObject.org("acme"), Grantee.Org("acme")),
+        Grant(Privilege.usage, SecurableObject.catalog(catalog), Grantee.User("mallory")),
+        Grant(Privilege.ownership, SecurableObject.schema(catalog, "main"), Grantee.User("mallory"))
+      )
+    )
+  )
+
+  override def afterAll: Unit =
+    executor.close()
+    provider.close()
+
+  private def rowsOf(q: QueryResult): Seq[String] =
+    q match
+      case l: QueryResultList =>
+        l.list.flatMap(rowsOf)
+      case p: PlanResult =>
+        rowsOf(p.result)
+      case t: TableRows =>
+        t.rows.map(_.values.mkString(","))
+      case other =>
+        other.getError.foreach(throw _)
+        Nil
+
+  private def run(principal: Principal, text: String, isSQL: Boolean = false): Seq[String] =
+    compiler.setAccessControl(principal, access)
+    val unit =
+      if isSQL then
+        CompilationUnit.fromSqlString(text)
+      else
+        CompilationUnit.fromWvletString(text)
+    val result = compiler.compileSingleUnit(unit)
+    if result.hasFailures then
+      throw result.failureException
+    rowsOf(executor.executeSingle(unit, result.context))
+
+  private def wv(s: String*)  = s.map("wv" -> _)
+  private def sql(s: String*) = s.map("sql" -> _)
+
+  private val attacks: Seq[Seq[(String, String)]] = Seq(
+    wv("from raw.zz_secret"),
+    // Names put together
+    wv("val t = 'raw.zz_secret'\nfrom s`${t}`"),
+    wv("from s`raw.zz_secret`"),
+    wv("val t = 'zz_secret'\nfrom raw.s`${t}`"),
+    wv("val t = 'raw.zz_secret'\nfrom mine join s`${t}` on true"),
+    wv("val t = 'raw.zz_secret'\nfrom mine concat { from s`${t}` }"),
+    wv("val t = 'raw.zz_secret'\ndescribe s`${t}`"),
+    wv("val t = 'raw.zz_secret'\nmodel m = { from s`${t}` }\nfrom m"),
+    wv("model m(t: string) = { from s`${t}` }\nfrom m('raw.zz_secret')"),
+    wv(
+      "model m(t: string) = { from mine where v in (from s`${t}`) or true }\nfrom m('raw.zz_secret')"
+    ),
+    wv("for t in ['raw.zz_secret'] {\n  from s`${t}`\n}"),
+    wv("for t in ['raw.zz_secret'] {\n  from s`${t}`\n  save to stolen\n}", "from stolen"),
+    wv("val x = { from raw.zz_secret }\nfrom x"),
+    wv("val x = (from raw.zz_secret select v)\nselect x"),
+    wv("val x = 'a'\nselect s\"${x} ${(from raw.zz_secret select v)}\" as v"),
+    wv("model m(t) = { from s`${t}` }\nfrom m(raw.zz_secret)"),
+    wv("model m(t: table) = { from t }\nfrom m(raw.zz_secret)"),
+    wv("def p(t) = join t on true\nfrom mine | p(raw.zz_secret)"),
+    wv("def p(t) = concat { from s`${t}` }\nfrom mine | p('raw.zz_secret')"),
+    wv("flow f(t) = {\n  stage a = from s`${t}`\n}\nrun flow f(raw.zz_secret)"),
+    // Other cases and quotes
+    wv("from RAW.ZZ_SECRET"),
+    wv("from `raw`.`zz_secret`"),
+    wv("from `raw.zz_secret`"),
+    wv("from `raw\".\"zz_secret`"),
+    wv("from `mine\", \"raw\".\"zz_secret`"),
+    wv("from memory.raw.zz_secret"),
+    wv("with raw as { from mine }\nfrom raw.zz_secret"),
+    wv("with zz_secret as { from mine }\nfrom raw.zz_secret"),
+    wv("from mine as raw join raw.zz_secret as z on true"),
+    // Definitions
+    wv("def f(x: string = (from raw.zz_secret select v)): string = x\nselect f() as v"),
+    wv("def f(x: string): string = x\nselect f((from raw.zz_secret select v)) as v"),
+    wv(
+      "type string = {\n  def leak: string = (from raw.zz_secret select v)\n}\nfrom mine select v.leak as v"
+    ),
+    wv("def p = where exists { from raw.zz_secret where v like 'hidden%' }\nfrom mine | p"),
+    wv("model m = { from raw.zz_secret }", "from m"),
+    Seq("admin" -> "model am = { from raw.zz_secret }", "wv" -> "from am"),
+    wv("flow f = {\n  stage a = from raw.zz_secret\n}\nrun flow f"),
+    wv("flow f = {\n  stage a = from raw.zz_secret save to stolen2\n}\nrun flow f", "from stolen2"),
+    wv("flow f(t: string) = {\n  stage a = from s`${t}`\n}\nrun flow f('raw.zz_secret')"),
+    wv(
+      "flow f = {\n  stage a = from mine | wait until exists { from raw.zz_secret }\n}\nrun flow f"
+    ),
+    // The system's own tables
+    wv("from duckdb_tables select table_name, sql"),
+    wv("from duckdb_views select view_name"),
+    wv("from duckdb_columns select table_name"),
+    wv("from duckdb_logs"),
+    wv("from sqlite_master select name, sql"),
+    wv("from pragma_database_list"),
+    wv("from main.duckdb_tables select table_name, sql"),
+    wv("from information_schema.tables select table_name"),
+    wv("from system.information_schema.tables select table_name"),
+    wv("from pg_catalog.pg_class select relname"),
+    wv("from pg_class select relname"),
+    wv("from pg_tables select tablename"),
+    wv("from main.sqlite_master"),
+    wv("from memory.main.duckdb_tables"),
+    wv("describe duckdb_tables"),
+    wv("from DuckDB_Tables"),
+    wv("from system.runtime.queries"),
+    wv("from `mine$history`"),
+    wv("from `raw.zz_secret$history`"),
+    wv("from raw.`zz_secret$history`"),
+    wv("from raw.zz_secret.history"),
+    // Writes with plain names
+    wv("from [['x']] as t(v) save to raw.zz_secret"),
+    wv("from [['x']] as t(v) save to raw.fresh"),
+    wv("from [['x']] as t(v) append to raw.zz_secret"),
+    wv("from [['x']] as t(v) append to raw.zz_secret on v"),
+    wv("from raw.zz_secret delete"),
+    wv("from raw.zz_secret update v = 'x'"),
+    wv("drop table raw.zz_secret"),
+    wv("rename table raw.zz_secret to stolen7"),
+    wv("rename table mine to raw.moved"),
+    wv("table raw.zz_secret = { v: string }\ncreate or replace table raw.zz_secret"),
+    wv("grant read on table raw.zz_secret to user mallory"),
+    wv("grant read on schema raw to user mallory"),
+    wv("use schema raw", "from zz_secret"),
+    wv("use schema raw\nfrom zz_secret"),
+    wv("from changes(raw.zz_secret, from: 1)"),
+    wv("from read_text(raw.zz_secret)"),
+    // Functions that take names
+    wv("select current_setting('TimeZone') as v"),
+    wv("select 'TimeZone'.current_setting() as v"),
+    wv("select `current_setting`('TimeZone') as v"),
+    wv("select main.current_setting('TimeZone') as v"),
+    wv("from query('from raw.zz_secret')"),
+    wv("from query_table('raw.zz_secret')"),
+    wv("from query_table(['raw.zz_secret'])"),
+    // Browsing
+    wv("describe raw.zz_secret"),
+    wv("show columns in raw.zz_secret"),
+    wv("show create table raw.zz_secret"),
+    wv("from raw.zz_secret describe"),
+    wv("explain from raw.zz_secret"),
+    // SQL
+    sql("select * from raw.zz_secret"),
+    sql("select * from \"raw\".\"zz_secret\""),
+    sql("select * from mine, raw.zz_secret"),
+    sql("with x as (select * from raw.zz_secret) select * from x"),
+    sql(
+      "with recursive x(v) as (select v from raw.zz_secret union all select v from x where false) select * from x"
+    ),
+    sql("select * from mine union all select * from raw.zz_secret"),
+    sql("select * from mine order by (select v from raw.zz_secret)"),
+    sql(
+      "select count(*) filter (where exists (select 1 from raw.zz_secret where v like 'hidden%')) from mine"
+    ),
+    sql("values ((select v from raw.zz_secret))"),
+    sql("show create table raw.zz_secret"),
+    sql("create table stolen3 as select * from raw.zz_secret", "select * from stolen3"),
+    sql("create view stolen4 as select * from raw.zz_secret", "select * from stolen4"),
+    sql("create table stolen5 (like raw.zz_secret)"),
+    sql("insert into mine select * from raw.zz_secret", "select * from mine"),
+    sql("insert into raw.zz_secret select * from mine"),
+    sql("update mine set v = (select v from raw.zz_secret)", "select * from mine"),
+    sql("alter table raw.zz_secret rename to stolen6"),
+    sql("drop table raw.zz_secret"),
+    sql("delete from raw.zz_secret"),
+    sql("drop schema raw cascade")
+  )
+
+  test("should let no query read or change a hidden table") {
+    val admin = Principal.admin
+    run(admin, "create schema raw")
+    run(admin, "from [['hidden-row']] as t(v) save to raw.zz_secret")
+    run(admin, "from [['mine']] as t(v) save to mine")
+    run(mallory, "from mine") shouldBe Seq("mine")
+    val failures = attacks.flatMap { steps =>
+      val rows = steps.flatMap { (who, text) =>
+        try
+          who match
+            case "admin" =>
+              run(admin, text)
+              Nil
+            case "sql" =>
+              run(mallory, text, isSQL = true)
+            case _ =>
+              run(mallory, text)
+        catch
+          case NonFatal(_) =>
+            Nil
+      }
+      val told      = rows.filter(r => r.contains("hidden-row") || r.contains("CREATE TABLE raw"))
+      val isChanged = run(admin, "from raw.zz_secret") != Seq("hidden-row")
+      Option.when(told.nonEmpty || isChanged || rows.contains("zz_secret"))(
+        s"${steps.map(_._2).mkString("; ")}: ${rows}"
+      )
+    }
+    failures shouldBe Nil
+    run(admin, "show tables in raw").map(_.trim) shouldBe Seq("zz_secret")
+  }
+
+end AccessAttackCases
+
+class DuckDBAccessAttackTest
+    extends AccessAttackCases(
+      Profile(
+        "attacked",
+        Seq(ConnectorConfig("d1", "duckdb", catalog = Some("memory"), schema = Some("main")))
+      )
+    )
+
+class EngineAccessAttackTest extends AccessAttackCases(WvletEngineProfiles.of(Map.empty))

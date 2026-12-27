@@ -395,6 +395,23 @@ object AccessCheck extends Phase("access-check"):
     val n = name.toLowerCase
     n != "pg_typeof" && (unchecked.contains(n) || uncheckedPrefixes.exists(n.startsWith))
 
+  // Views that a database adds to every schema. They list the objects of all schemas, and
+  // PostgreSQL's pg_stats even values of their rows
+  private def isSystemView(name: String, dbType: DBType): Boolean =
+    val prefixes =
+      dbType match
+        case DBType.DuckDB =>
+          Seq("duckdb_", "sqlite_", "pragma_", "pg_")
+        case DBType.SQLite =>
+          Seq("sqlite_", "pragma_")
+        case DBType.PostgreSQL =>
+          Seq("pg_")
+        case DBType.Redshift =>
+          Seq("pg_", "stl_", "stv_", "svl_", "svv_", "svcs_", "sys_")
+        case _ =>
+          Nil
+    prefixes.exists(name.toLowerCase.startsWith)
+
   private class Checker(using ctx: Context):
     private val g         = ctx.global
     private val principal = g.principal
@@ -764,6 +781,11 @@ object AccessCheck extends Phase("access-check"):
       else
         requireClearName(r.name, 3)
         requireSettledSchema(r.name.fullName, r.span)
+        // The catalogs would know a table of the user with such a name
+        if partsOf(r.name).lastOption.exists(isSystemView(_, engineOf(r.name))) then
+          connectionsOf(r.name).foreach(c =>
+            require(SecurableObject.connection(c), Privilege.usage, r.span)
+          )
         readObject(targetTable(r.name)._2, tableNameOf(r.name), r.span, connectionsOf(r.name))
 
     /** Check the statements of a unit: definitions leniently, the rest strictly */
