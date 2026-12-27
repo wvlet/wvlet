@@ -1055,7 +1055,12 @@ case class DoubleLiteral(value: Double, override val stringValue: String, span: 
         .stripSuffix("f")
         .stripSuffix("F")
     else
-      value.toString
+      val number = value.toString
+      // Hive's 3d and 3f
+      if stringValue.lastOption.exists("dDfF".contains(_)) && !number.contains("E") then
+        s"${number}e0"
+      else
+        number
 
 case class LongLiteral(value: Long, override val stringValue: String, span: Span)
     extends Literal

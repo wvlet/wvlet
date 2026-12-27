@@ -55,6 +55,17 @@ object DataTypeParser extends LogSupport:
     .parse()
 
   /**
+    * The type that all of `str` names, or None if some of it is left over, as `int` of `a int` is
+    */
+  def parseWhole(str: String): Option[DataType] =
+    val scanner = WvletScanner(SourceFile.fromWvletString(str))
+    scala
+      .util
+      .Try(DataTypeParser(scanner).parse())
+      .toOption
+      .filter(_ => scanner.lookAhead().token == WvletToken.EOF)
+
+  /**
     * The type of a result column that a SQL engine reports, where a struct is a record, as in the
     * results of the Wvlet engine
     */

@@ -1,0 +1,146 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.compiler.codegen
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.DBType.*
+import wvlet.lang.compiler.parser.ParserPhase
+import wvlet.uni.test.UniTest
+
+/** Printed SQL says what the text said. `ParserFuzzTest` checks the same with random texts */
+class SqlPrinterTest extends UniTest:
+
+  private def print(sql: String, dbType: DBType = DuckDB): String =
+    SqlGenerator(CodeFormatterConfig(sqlDBType = dbType))
+      .print(ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql)))
+      .replaceAll("\\s+", " ")
+      .trim
+
+  private def failure(sql: String, dbType: DBType = DuckDB): StatusCode =
+    intercept[WvletLangException] {
+      print(sql, dbType)
+    }.statusCode
+
+  test("should print WITH before or in an INSERT") {
+    val sql = "with a as (select 1 as x) insert into t select * from a"
+    for db <- List(DuckDB, Trino, Snowflake) do
+      print(sql, db) shouldBe "insert into t with a as ( select 1 as x ) select * from a"
+    print(sql, Hive) shouldBe "with a as ( select 1 as x ) insert into t select * from a"
+    // No table to read
+    print("with a as (select 1 as x) insert into t select *") shouldContain "insert into t"
+  }
+
+  test("should print INSERT OVERWRITE for the databases that have it") {
+    val sql = "insert overwrite table t select a from s distribute by a"
+    print(sql, Hive) shouldBe "insert overwrite table t select a from s distribute by a"
+    print(sql, Snowflake) shouldBe "insert overwrite into t select a from s"
+    failure(sql, DuckDB) shouldBe StatusCode.NOT_IMPLEMENTED
+    failure(sql, Trino) shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
+  test("should print statements that used to be a comment") {
+    for sql <- List(
+        "update t set a = 1, b = c where d = 2",
+        "use a.b",
+        "explain analyze select 1",
+        "prepare q as select 1",
+        "set session x = 1"
+      )
+    do
+      print(sql) shouldBe sql
+    print("prepare q from select 1", Trino) shouldBe "prepare q from select 1"
+    print("deallocate prepare q", Trino) shouldBe "deallocate prepare q"
+    failure("merge into t using s on t.a = s.a when matched then update set a = 1") shouldBe
+      StatusCode.NOT_IMPLEMENTED
+  }
+
+  test("should print recursive CTEs") {
+    print("with recursive a as (select 1 as n) select * from a") shouldContain "with recursive a as"
+  }
+
+  test("should print every clause of a table definition") {
+    print("create or replace table t as select 1 as a") shouldContain "create or replace table t"
+    val withFormat = "create table t(a int) with (\"format\" = 'ORC')"
+    print(withFormat, Trino) shouldBe withFormat
+    failure(withFormat, Snowflake) shouldBe StatusCode.NOT_IMPLEMENTED
+    for sql <- List(
+        "alter table t add column if not exists a int",
+        "alter table t drop column if exists a",
+        "alter table t rename column if exists a to b"
+      )
+    do
+      print(sql) shouldBe sql
+  }
+
+  test("should print a braced VALUES once") {
+    // Printed the select list twice, which counted 1 row
+    print("select count(*) from (values (1), (2))") shouldBe
+      "select count(*) from (values (1), (2))"
+  }
+
+  test("should print nested types in the words of the database") {
+    val sql = "select cast(a as array<map<string, array<int>>>) from t"
+    print(sql) shouldContain "as map(string,int[])[])"
+    print(sql, Trino) shouldContain "as array(map(varchar,array(int))))"
+    print(sql, Hive) shouldContain "as array<map<string,array<int>>>)"
+    print("select cast(a as row(\"x y\" int, z array(int))) from t") shouldContain
+      "as struct(\"x y\" int, z int[]))"
+  }
+
+  test("should read and print lambdas with quoted names") {
+    print("select filter(a, \"time\" -> \"time\" > 1) from t") shouldContain
+      "lambda \"time\": \"time\" > 1"
+    print("select filter(a, lambda \"time\": \"time\" > 1) from t", Trino) shouldContain
+      "\"time\" -> \"time\" > 1"
+    failure("select f(() -> 1)") shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
+  test("should print a lateral view without column names") {
+    print("select id from o lateral view explode(items) i", Hive) shouldBe
+      "select id from o lateral view explode(items) i"
+    print("select id from o lateral view explode(items) i as x", Hive) shouldContain "i as x"
+  }
+
+  test("should print the clauses of function calls") {
+    print("select json_object(key 'a' value 1, key 'b' value 2)", Trino) shouldContain
+      "KEY 'a' VALUE 1, KEY 'b' VALUE 2"
+    failure("select json_object(key 'a' value b absent on null) from t") shouldBe
+      StatusCode.NOT_IMPLEMENTED
+    print("select f(a, b) as (x, y) from t", Hive) shouldContain "f(a, b) as (x, y)"
+    print("select 3d") shouldBe "select 3.0e0"
+    print("select - ?") shouldBe "select - ?"
+  }
+
+  test("should reject a map with a key but no value") {
+    failure("select map(a) from t") shouldBe StatusCode.INVALID_ARGUMENT
+  }
+
+  test("should reject SQL that would print as another query") {
+    for sql <- List(
+        "select a, b from t group by a b",
+        "select a from t group by",
+        "select a, count(*) from t group by all",
+        "select a from select a from t",
+        "select * from (values (1)) as t(a: int)",
+        "select cast(a as row(b int, c int c)) from t",
+        "select cast(a as array(1)) from t"
+      )
+    do
+      failure(sql) shouldBe StatusCode.SYNTAX_ERROR
+  }
+
+end SqlPrinterTest
