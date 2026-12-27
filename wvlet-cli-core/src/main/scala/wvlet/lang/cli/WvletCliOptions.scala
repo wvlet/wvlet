@@ -129,7 +129,10 @@ case class WvletCliCompileOption(
         "Target engine: wvlet (in-process engine, the default for run), duckdb (the default for compile), trino, ..."
     )
     targetDBType: Option[String] = None,
-    @option(prefix = "-p,--profile", description = "Profile name from ~/.wvlet/profiles.json")
+    @option(
+      prefix = "-p,--profile",
+      description = "Profile name from profiles.json in WVLET_HOME (default: ~/.wvlet)"
+    )
     profile: Option[String] = None,
     @option(prefix = "--catalog", description = "Context database catalog to use")
     catalog: Option[String] = None,

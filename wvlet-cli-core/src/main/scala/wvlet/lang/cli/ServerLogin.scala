@@ -97,6 +97,8 @@ class ServerLogin(credentialsDir: => String):
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(s"The identity provider ${config.issuer} has no device sign-in")
+    // Before the user signs in, since the tokens would be lost
+    FileSystem.createDirectoryIfNotExists(credentialsDir)
     val device = LoginCompat.await(oauth.deviceLogin(scopes = config.scopes))
     show(
       device
@@ -109,7 +111,6 @@ class ServerLogin(credentialsDir: => String):
       throw StatusCode
         .UNAUTHENTICATED
         .newException("The identity provider returned no ID token; is the openid scope allowed?")
-    FileSystem.createDirectoryIfNotExists(credentialsDir)
     val saved = SavedClient(config.issuer, clientId, oauth.tokenEndpoint)
     FileSystem.writeString(clientFile(baseUri), Weaver.of[SavedClient].toJson(saved))
     storeOf(saved, baseUri).save(tokens)

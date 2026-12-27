@@ -266,7 +266,7 @@ def isolated(work, bin_dir):
     """An environment without the user's settings, whose home, caches, and drivers are in the work folder"""
     home = str(work / "home")
     return {
-        **{k: v for k, v in os.environ.items() if not k.startswith(("DBT_", "XDG_", "UV_"))},
+        **{k: v for k, v in os.environ.items() if not k.startswith(("DBT_", "XDG_", "UV_", "WVLET_HOME"))},
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "HOME": home, "JAVA_OPTS": f"-Duser.home={home}",
         "DBT_SEND_ANONYMOUS_USAGE_STATS": "false", "DBT_ENGINE_SEND_ANONYMOUS_USAGE_STATS": "false",

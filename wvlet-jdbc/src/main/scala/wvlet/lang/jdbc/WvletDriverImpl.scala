@@ -224,7 +224,7 @@ class WvletDriverImpl private[jdbc] (findProfile: String => Option[Profile]) ext
     token.description = "jdbc:wvlet://host only: the server's bearer token or API key"
     val profile = DriverPropertyInfo("profile", null)
     profile.description =
-      "The profile to run queries with, from ~/.wvlet/profiles.json, or the server's"
+      "The profile to run queries with, from profiles.json in WVLET_HOME (default: ~/.wvlet), or the server's"
     val ssl = DriverPropertyInfo("ssl", null)
     ssl.description =
       "jdbc:wvlet://host only: connect with HTTPS. By default true, except for this machine"

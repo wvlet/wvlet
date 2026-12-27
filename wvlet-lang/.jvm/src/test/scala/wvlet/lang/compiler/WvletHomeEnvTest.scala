@@ -45,7 +45,7 @@ class WvletHomeEnvTest extends UniTest:
       "-cp",
       classpath,
       "wvlet.lang.compiler.WvletHomeEnvTest"
-    ).redirectErrorStream(true)
+    ).redirectError(ProcessBuilder.Redirect.INHERIT)
     Seq(WvletHome.EnvName, "WVLET_DRIVER_DIR").foreach(pb.environment().remove(_))
     env.foreach((k, v) => pb.environment().put(k, v))
     val p   = pb.start()
