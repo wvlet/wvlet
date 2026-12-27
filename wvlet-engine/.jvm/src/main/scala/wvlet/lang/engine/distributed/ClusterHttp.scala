@@ -305,7 +305,7 @@ final class CoordinatorServer(
       params: Map[String, String],
       body: Array[Byte]
   ): Reply =
-    def in[A](f: DataInputStream => A): A = read(body)(f)
+    def in[A](f: WireInput.Message => A): A = read(body)(f)
     path match
       case IndexedSeq("cluster", "register") =>
         val r = in(readRegistration)

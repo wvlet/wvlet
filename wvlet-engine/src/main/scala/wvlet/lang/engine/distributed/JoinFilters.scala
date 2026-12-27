@@ -311,7 +311,7 @@ object KeyBloom:
   end unpack
 
   /** A filter as [[KeyBloom.write]] wrote it */
-  def read(in: java.io.DataInputStream): KeyBloom =
+  def read(in: WireInput.Message): KeyBloom =
     val n   = in.readInt()
     val set = in.readInt()
     // Few set words can make a large filter, but none larger than writers make
@@ -319,6 +319,7 @@ object KeyBloom:
       WireInput.damaged(s"a filter of ${n} words")
     if set != Packed && set < 0 then
       WireInput.checkCount(n, 8, in.available())
+    in.expand(n * 8L)
     val words = new Array[Long](n)
     if set == Packed then
       unpack(words, WireInput.bytes(in))

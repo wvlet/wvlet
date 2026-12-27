@@ -24,6 +24,7 @@ import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.lstore.ColumnStats
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.exec.SpillBlocks
+import wvlet.lang.engine.exec.WireInput
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.vector.*
@@ -32,14 +33,13 @@ import wvlet.lang.api.WvletLangException
 import wvlet.uni.cloud.iceberg.IcebergColumnMetrics
 import wvlet.uni.cloud.iceberg.IcebergDataFile
 
-import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.nio.ByteBuffer
 
 /** What the processes of a cluster send to each other */
 class ClusterWireFuzzTest extends ReaderFuzzTest:
 
-  private val readers = IndexedSeq[DataInputStream => Any](
+  private val readers = IndexedSeq[WireInput.Message => Any](
     ClusterWire.readLease,
     ClusterWire.readFiles,
     ClusterWire.readRegistration,
@@ -172,8 +172,8 @@ class ClusterWireFuzzTest extends ReaderFuzzTest:
     )
   )
 
-  // A filter of the most words is made for a few set ones, which writers do too
-  private val largestBloom = KeyBloom.LargeMaxWords * 8L
+  // Filters of the most words are made for a few set ones, which writers do too
+  private val largestBloom = 16 * KeyBloom.LargeMaxWords * 8L
 
   private def read(m: Array[Byte]): Unit =
     if m.nonEmpty then
@@ -182,6 +182,12 @@ class ClusterWireFuzzTest extends ReaderFuzzTest:
 
   test("should read the messages that the fuzz tests change") {
     messages.foreach(read)
+  }
+
+  test("should limit the memory that all key filters of a message take") {
+    val m = WireInput.Message(Array.empty)
+    (1 to 16).foreach(_ => m.expand(KeyBloom.LargeMaxWords * 8L))
+    intercept[WvletLangException](m.expand(8)).getMessage shouldContain "take more than"
   }
 
   test("should end any message of a cluster in a value or an error") {
@@ -218,7 +224,7 @@ class ClusterWireFuzzTest extends ReaderFuzzTest:
     val seed = FragmentCodec.encode(plan)
     FragmentCodec.decode(seed).explain shouldBe plan.explain
     fuzz("plan-fragment").withSeedBytes(seed) { b =>
-      bounded(b, more = largestBloom)(FragmentCodec.decode(b))
+      bounded(b, more = largestBloom)(FragmentCodec.decode(b, blooms = _ => sparse))
     }
   }
 

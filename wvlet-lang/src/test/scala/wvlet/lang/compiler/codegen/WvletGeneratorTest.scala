@@ -58,6 +58,13 @@ class WvletGeneratorTest extends UniTest:
       print(printed).replaceAll("\\s+", " ") shouldBe printed
   }
 
+  test("should keep the pipe between a merge and a join") {
+    for join <- Seq("join d on x", "cross join d") do
+      val printed = print(s"flow c = {\n  stage t = merge r | ${join}\n}")
+      printed shouldContain s"merge r | ${join}"
+      print(printed) shouldBe printed
+  }
+
   test("should quote names that start an operator, but not after a dot") {
     val wv      = "from t as `agg`\nselect `add`, `agg`.test, x as `model`"
     val printed = print(wv)
