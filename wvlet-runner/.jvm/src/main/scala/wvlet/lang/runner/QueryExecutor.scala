@@ -346,6 +346,9 @@ class QueryExecutor(
       case t @ TableScan(_, _, _, _, Some(src), _) =>
         scans((src, t.name.name)) += 1
     }
+    val copied = scans.keys.filter(_._1 != activeEngine.name)
+    if copied.nonEmpty && activeEngineSession.isEmpty then
+      dataBoundary.checkCopies(copied, activeDBConnector, activeEngine.name)
     val keyedTxns = scala.collection.mutable.Map.empty[String, SharedKeyedTransaction]
     def keyedOf(source: Connector, src: String, table: String) = source
       .keyedTables

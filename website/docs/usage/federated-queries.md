@@ -227,7 +227,7 @@ A warehouse can run a join with data from elsewhere only when it gets that data.
 }
 ```
 
-Without the setting, a join gives the same rows: the Wvlet engine runs it, and the warehouse returns more rows. A [pinned model](#run-part-of-a-query-in-a-warehouse-as-written) that reads such an input fails, and the error names the setting. DuckDB connectors follow the same rule, since a DuckDB database may be shared or hosted. The exception is a query or flow stage that you run on DuckDB itself: it copies the tables it reads from Slack, and in a flow from any connector, into that database.
+Without the setting, a join gives the same rows: the Wvlet engine runs it, and the warehouse returns more rows. A [pinned model](#run-part-of-a-query-in-a-warehouse-as-written) that reads such an input fails, and the error names the setting. DuckDB connectors follow the same rule, since a DuckDB database may be shared or hosted. A query that you run on DuckDB itself copies the tables it reads from Slack into that database, and a flow stage on DuckDB those of any connector. For a DuckDB database on your machine, in memory or in a file, this needs no setting. For one that is hosted elsewhere, such as MotherDuck (`md:`), a DuckLake, or an attached PostgreSQL database, the copied connector must set `"shipRows": true`, or the query fails.
 
 `explain` shows what may be sent (`-- ships <input> into <connector>`) and which local inputs stay (`-- keeps …`).
 

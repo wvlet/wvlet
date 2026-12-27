@@ -97,7 +97,7 @@ private[runner] object FederatedStageEngine:
 end FederatedStageEngine
 
 /** Stages as SQL statements on a [[DBConnector]] */
-private[runner] class DBStageEngine(db: DBConnector)
+private[runner] class DBStageEngine(val db: DBConnector)
     extends SqlStageEngine
     with FederatedStageEngine:
   override def dbType: DBType = db.dbType
