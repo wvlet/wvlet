@@ -16,6 +16,7 @@ package wvlet.lang.runner
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -33,24 +34,27 @@ private[runner] class RunTimeLimit(
     timer: ScheduledExecutorService,
     limit: Option[FiniteDuration],
     stage: String
-)(onExpired: WvletLangException => Unit):
+)(onExpired: WvletLangException => Unit)
+    extends StatementClock:
   private var task: Option[ScheduledFuture[?]] = None
   private var isExpired                        = false
 
   /** Whether the time was over before the statement ended */
   def hasExpired: Boolean = synchronized(isExpired)
 
-  /** Starts the time, unless it runs already */
-  def start(): Unit = synchronized {
-    if task.isEmpty && !isExpired then
-      task = limit.map { d =>
-        val expire: Runnable = () => expired()
-        timer.schedule(expire, d.toMillis, TimeUnit.MILLISECONDS)
-      }
+  override def start(): Unit = synchronized {
+    try
+      if task.isEmpty && !isExpired then
+        task = limit.map { d =>
+          val expire: Runnable = () => expired()
+          timer.schedule(expire, d.toMillis, TimeUnit.MILLISECONDS)
+        }
+    catch
+      case _: RejectedExecutionException =>
+      // The run has ended, and stops its stages by itself
   }
 
-  /** Stops the time, which the next start sets back to zero */
-  def pause(): Unit = synchronized {
+  override def pause(): Unit = synchronized {
     task.foreach(_.cancel(false))
     task = None
   }
@@ -60,7 +64,7 @@ private[runner] class RunTimeLimit(
     start()
     val result =
       try
-        Right(body)
+        Right(StatementClock.run(this)(body))
       catch
         case e: Throwable =>
           Left(e)
