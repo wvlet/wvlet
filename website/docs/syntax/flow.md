@@ -160,6 +160,7 @@ run flow customer_pipeline(segment = 'premium', min_score = 50)
 - A missing required argument, an unknown argument name, or a mistyped literal is reported before any stage executes.
 - Inside stage bodies, a parameter name shadows a column of the same name, so pick parameter names that do not collide with the columns you query. Table and stage names (`from`, `merge` sources, route targets, and `->` jump targets) are never treated as parameter references.
 - Flow identity is by name only: `concurrency:` limits and cross-flow dependencies (`depends on X`, `if X.failed`) treat every run of a flow the same, regardless of the arguments it was run with.
+- Don't pass secrets as arguments: they are kept with the run, so that it can be resumed. Lists of runs show `***` for an argument with a name such as `token` or `password`. See [the job history of a server](../usage/remote-server.md#job-history) for safer ways.
 
 ### Run time: run_time and run_date {#run-time-run_time-and-run_date}
 
@@ -582,7 +583,7 @@ How commands run:
 - `timeout` is the time a command may run, from its start on the machine. Waiting for a free machine doesn't count.
 - Canceling the run stops its commands. When the server restarts, running commands go on, and resuming the run waits for them instead of starting them again. Resuming also runs failed commands again, but never those that succeeded.
 - All values are read before the first command starts. If one is `null` or can't be passed, or if two rows with the same key have different commands, the stage fails and no command runs.
-- Commands, with their values, are kept in the job history. One that seems to hold a password or a token is refused.
+- Commands, with their values, are kept in the job history. One that seems to hold a password or a token is refused, and so is one with the value of a flow parameter that has such a name.
 
 To pass data to later stages, a command writes text to the file `$WVLET_OUTPUT`. It becomes the `output` of its row. With JSON lines, for example, a flow can query the numbers of a benchmark:
 

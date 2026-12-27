@@ -257,7 +257,94 @@ class StatementSecretsServerTest extends UniTest:
     files.foreach(f => checkHidden(f.toString, textOf(f)))
   }
 
-  private def checkHidden(what: String, answer: Any): Unit =
+  Seq("duckdb", "wvlet").foreach { engine =>
+    test(s"should show and log no secret argument of a flow run on ${engine}") {
+      val dir      = Files.createTempDirectory("argument-secrets").toRealPath()
+      val harmless = "Hm4-harmless-Value-17"
+      val number   = "9372184655"
+      // A plan has the values without their names, and the engine quotes them in the errors
+      Files.writeString(
+        dir.resolve("a.wv"),
+        """flow daily(token: string, api_key: long, word: string) = {
+          |  stage plain = from [["a"]] as t(x) select token as v, api_key as n, word as w
+          |  stage bad_token = from [["a"]] as t(x) select token::int as v
+          |  stage bad_word = from [["a"]] as t(x) select word::int as v
+          |}
+          |""".stripMargin
+      )
+      def check(what: String, answer: Any): Unit =
+        checkHidden(what, answer)
+        checkHidden(what, answer, number)
+      val profile =
+        if engine == "duckdb" then
+          duckdb
+        else
+          Profile(
+            name = "test",
+            connectors = Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true))
+          )
+      val log =
+        logged(dir.resolve("captured.log")) {
+          WvletServer
+            .testDesign(
+              WvletServerConfig(
+                workDir = dir.toString,
+                jobsDir = Some(dir.resolve("jobs").toString)
+              )
+            )
+            .bindInstance[Profile](profile)
+            .withSession { session =>
+              val uri = s"http://localhost:${session.build[HttpServer].localPort}"
+              val rpc = WvletServerClient.newRPCClient(uri, None)
+              try
+                def awaitFailed(runId: String, jobId: String): Unit =
+                  val deadline     = System.currentTimeMillis() + 60000
+                  def job: JobInfo = rpc.JobApi.getJob(JobRequest(jobId))
+                  while !job.state.isFinished && System.currentTimeMillis() < deadline do
+                    Thread.sleep(50)
+                  job.state shouldBe JobState.FAILED
+                  job.toString shouldContain harmless
+                  check("job", job)
+                  val run = rpc.FlowApi.getRun(FlowRunRequest(runId))
+                  run.run.flowCall shouldContain s"word = '${harmless}'"
+                  run.run.flowCall shouldContain "token = ***"
+                  check("run", run)
+                  run.stages.map(s => s.name -> s.state).toMap shouldBe
+                    Map("plain" -> "success", "bad_token" -> "failed", "bad_word" -> "failed")
+
+                Seq(
+                  s"daily(token = '${secret}', api_key = ${number}, word = '${harmless}')",
+                  s"daily('${secret}', ${number}, '${harmless}')"
+                ).foreach { call =>
+                  val started = rpc.FlowApi.startRun(FlowStartRequest(call))
+                  check("answer", started)
+                  awaitFailed(started.runId, started.jobId.get)
+                  val resumed = rpc.JobApi.retryJob(JobRetryRequest(started.jobId.get))
+                  awaitFailed(started.runId, resumed.jobId)
+                }
+                // Calls that no flow accepts
+                Seq(
+                  s"daily(token = '${secret}', other = 1)",
+                  s"daily(token = '${secret}' 1)",
+                  s"nightly(token = '${secret}')",
+                  s"from x where token = '${secret}'"
+                ).foreach { call =>
+                  val e = intercept[Exception](rpc.FlowApi.startRun(FlowStartRequest(call)))
+                  check("refusal", e)
+                }
+                check("runs", rpc.FlowApi.listRuns(FlowRunListRequest(stageRunsPerFlow = 9)))
+                check("jobs", rpc.JobApi.listJobs(JobListRequest()))
+              finally
+                rpc.close()
+              end try
+            }
+        }
+      log shouldContain harmless
+      check("log", log)
+    }
+  }
+
+  private def checkHidden(what: String, answer: Any, secret: String = secret): Unit =
     val text = answer.toString
     // Also a part of it
     val parts = secret.sliding(8).toSeq

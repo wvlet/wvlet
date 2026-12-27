@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.v1.flow.StageState
 
 /**
@@ -131,13 +132,19 @@ case class FlowRunRecord(
 
   /**
     * The flow call form of the run reconstructed from the recorded arguments, e.g. `F(segment =
-    * 'a')`. Arguments are listed in name order for a deterministic rendering
+    * 'a')`. Arguments are listed in name order for a deterministic rendering. It is for display:
+    * the value of an argument whose name marks a secret, such as `token`, is `***`
     */
   def flowCallForm: String =
     if args.isEmpty then
       flowName
     else
-      s"${flowName}(${args.toList.sortBy(_._1).map((k, v) => s"${k} = ${v}").mkString(", ")})"
+      s"${flowName}(${StatementSecrets
+          .redactArgs(args)
+          .toList
+          .sortBy(_._1)
+          .map((k, v) => s"${k} = ${v}")
+          .mkString(", ")})"
 
 end FlowRunRecord
 

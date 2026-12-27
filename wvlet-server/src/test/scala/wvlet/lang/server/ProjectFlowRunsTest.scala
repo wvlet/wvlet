@@ -896,4 +896,40 @@ class ProjectFlowRunsTest extends UniTest:
     }
   }
 
+  test("give a secret argument to a run that waited across a restart, and to a resumed one") {
+    val work   = Files.createTempDirectory("wvlet-project-runs-arguments")
+    val queues = QueueConfig.parse("""{"queues": {"batch": {"maxRunning": 1}},
+        |  "selectors": [{"kind": "flow_run", "queue": "batch"}]}""".stripMargin)
+    val flow =
+      """flow daily(token: string) = {
+        |  stage raw = from [["a"]] as t(x) where token = 'kept-Value'
+        |}
+        |""".stripMargin
+    val runIds =
+      withPolicyEnv(AccessControl.allowAll, queues, work) { env =>
+        deploy(env, Map("f.wv" -> flow))
+        env.occupy("batch")
+        def start() =
+          env
+            .api
+            .startRun(FlowStartRequest("daily(token = 'kept-Value')", Some("sales")), admin)
+            .runId
+        val waiting  = start()
+        val canceled = start()
+        env.api.cancelRun(FlowRunRequest(canceled), admin).accepted shouldBe true
+        env.api.getRun(FlowRunRequest(waiting), admin).run.flowCall shouldBe "daily(token = ***)"
+        List(waiting, canceled)
+      }
+    withPolicyEnv(AccessControl.allowAll, queues, work) { env =>
+      val resumed = env.api.resumeRun(FlowRunRequest(runIds(1)), admin).jobId.get
+      List(runIds.head, resumed).foreach(awaitJob(env, _).state shouldBe JobState.FINISHED)
+      runIds.foreach { id =>
+        val run = env.api.getRun(FlowRunRequest(id), admin)
+        run.run.flowCall shouldBe "daily(token = ***)"
+        // The stage has a row only with the real value
+        run.stages.map(_.rows) shouldBe List(Some(1L))
+      }
+    }
+  }
+
 end ProjectFlowRunsTest
