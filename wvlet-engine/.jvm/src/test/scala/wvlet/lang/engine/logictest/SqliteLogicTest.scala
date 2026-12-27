@@ -110,7 +110,7 @@ abstract class SqliteLogicSuite(
           var found        = 0
           SltRunner(dialect).run(file, files.text(name), Some(line)) { r =>
             found += 1
-            println(s"${at}: ${r.outcome.label}: ${r.outcome.detail}\n${r.sql}")
+            info(s"${at}: ${r.outcome.label}: ${r.outcome.detail}\n${r.sql}")
           }
           found shouldBe 1
       case None =>

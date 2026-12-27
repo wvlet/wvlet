@@ -13,6 +13,8 @@
  */
 package wvlet.lang.compiler.parser
 
+import wvlet.uni.log.LogSupport
+
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -21,7 +23,7 @@ import java.nio.file.Path
   * [[WvletToken]]. The list sits between marker comments in [[targetPath]]; running this object
   * rewrites it.
   */
-object SkillKeywordGenerator:
+object SkillKeywordGenerator extends LogSupport:
   val skillDir     = "plugins/wvlet/skills/wvlet"
   val targetPath   = s"${skillDir}/references/syntax.md"
   val regenCommand =
@@ -69,6 +71,6 @@ object SkillKeywordGenerator:
     val path = Path.of(targetPath)
     val text = Files.readString(path)
     Files.writeString(path, updated(text))
-    println(s"Updated ${targetPath}")
+    info(s"Updated ${targetPath}")
 
 end SkillKeywordGenerator

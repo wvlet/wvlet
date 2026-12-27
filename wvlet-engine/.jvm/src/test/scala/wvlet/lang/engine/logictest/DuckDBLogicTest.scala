@@ -104,7 +104,7 @@ class DuckDBLogicTest extends UniTest:
           Some(line)
         ) { r =>
           found += 1
-          println(s"${at}: ${r.outcome.label}: ${r.outcome.detail}\n${r.sql}")
+          info(s"${at}: ${r.outcome.label}: ${r.outcome.detail}\n${r.sql}")
         }
         // A line of a loop runs several times
         found >= 1 shouldBe true

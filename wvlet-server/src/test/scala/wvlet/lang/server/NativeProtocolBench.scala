@@ -116,7 +116,7 @@ class NativeProtocolBench extends WvletDITest:
     if !enabled then
       ignore("Set WVLET_NATIVE_PROTOCOL_BENCH=1 to run the native protocol benchmark")
     val rt = Runtime.getRuntime
-    println(
+    info(
       s"host: ${java.net.InetAddress.getLocalHost.getHostName}, ${rt
           .availableProcessors()} cores, " +
         s"max heap ${rt.maxMemory() / (1L << 20)} MB, java ${System.getProperty("java.version")}"
@@ -145,7 +145,7 @@ class NativeProtocolBench extends WvletDITest:
                   .getOrElse("")
                   .take(120)})"
         }
-        println(f"rows=${rows}%,d ${name}%-20s ms: ${times.mkString(", ")}")
+        info(f"rows=${rows}%,d ${name}%-20s ms: ${times.mkString(", ")}")
   }
 
 end NativeProtocolBench
