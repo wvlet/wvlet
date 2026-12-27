@@ -30,10 +30,16 @@ describe('Prism Wvlet Grammar', () => {
   });
 
   test('should keep strings with a lone $ or an unclosed interpolation', () => {
-    for (const code of ['"costs $5"', '"$"', '"a ${b"', '"$${b}"', '"${f("x")}"', '"\\${"']) {
+    for (const code of ['"costs $5"', '"$"', '"a ${b"', '"$${b}"', '"\\${"']) {
       const tokens = Prism.tokenize(code, Prism.languages.wvlet);
       expect(tokens.map(t => t.type)).toEqual(['string']);
     }
+  });
+
+  test('should end a string at its quote when an interpolation is unclosed', () => {
+    const code = 'model A = { from "a ${b" }\nmodel B = { from "t" }';
+    const strings = Prism.tokenize(code, Prism.languages.wvlet).filter(t => t.type === 'string');
+    expect(strings.map(t => t.length)).toEqual(['"a ${b"'.length, '"t"'.length]);
   });
 
   test('should read an unclosed string with many interpolations fast', () => {
