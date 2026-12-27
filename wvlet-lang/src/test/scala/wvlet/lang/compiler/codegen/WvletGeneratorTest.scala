@@ -2,6 +2,8 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.uni.test.UniTest
 import wvlet.lang.compiler.parser.ParserPhase
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 
 class WvletGeneratorTest extends UniTest:
@@ -94,7 +96,11 @@ class WvletGeneratorTest extends UniTest:
         "def - : int = native",
         "def `->`(a:int): int = native",
         "def f(`my arg`:int): int = `my arg` + 1",
-        "def f in duckdb, trino =\n  where x"
+        "def f in duckdb, trino =\n  where x",
+        "def f(x: $t): int",
+        "def f(x:`my type`, y:array[`my type`]): `my type`",
+        "def f(x:`a.b`, y:`select`, z:\"a`b\"): `my type`[int]",
+        "def f =\n  where a = 8 join u"
       )
     do
       print(f).trim shouldBe f
@@ -116,6 +122,77 @@ class WvletGeneratorTest extends UniTest:
     print(print("from s as d debug {}")) shouldContain "debug"
     val concat = print("from t debug { concat { from u } }").replaceAll("\\s+", " ")
     concat shouldContain "debug { concat { from u } }"
+  }
+
+  test("should print a name with a dot in quotes") {
+    print("select as \"`\"").trim shouldBe "select as \"`\""
+    print("select map {\"b.c\": 2}").trim shouldBe "select map {`b.c`: 2}"
+    print("from t select t.\"a.b\"").replaceAll("\\s+", " ").trim shouldBe "from t select t.`a.b`"
+  }
+
+  test("should print a comma only between the sources of a query") {
+    val printed = print("flow c = { stage e = from p e, e, r save to a }").replaceAll(" +", " ")
+    printed shouldContain "cross join e cross join r | save to a"
+  }
+
+  test("should keep the from of a stage that joins a select") {
+    for body <- Seq("from select 1 join a", "from select 1 join a save to x") do
+      val printed = print(s"flow f = { stage a = from t stage b = ${body} }").replaceAll(" +", " ")
+      printed shouldContain "stage b = from select 1"
+      print(printed).replaceAll(" +", " ") shouldBe printed
+  }
+
+  test("should print a cast of a window function in parentheses") {
+    val printed = print("from t select (rank() over (order by a))::string")
+    print(printed) shouldBe printed
+  }
+
+  test("should keep a backtick in an interpolated name") {
+    val printed = print("select as s`a\\`b`")
+    printed.trim shouldBe "select as s`a\\`b`"
+    intercept[WvletLangException](print("select as s`a` 'b'")).statusCode shouldBe
+      StatusCode.SYNTAX_ERROR
+  }
+
+  test("should end a partial query before a query") {
+    for query <- Seq("select d", "from t", "select d\nsave to p", "transaction {\n  from t\n}") do
+      val printed = print(s"def n =\n  where f;\n${query}")
+      printed shouldContain ";"
+      print(printed) shouldBe printed
+    print("def n =\n  where f\nval x = 1") shouldNotContain ";"
+  }
+
+  test("should keep the inputs of a stage") {
+    for body <- Seq("from { from a }", "{ from a }", "select 1 concat { from a }") do
+      val printed = print(s"flow f = { stage b = ${body} }").replaceAll("\\s+", " ")
+      printed shouldContain s"stage b = ${body.take(4)}"
+      print(printed).replaceAll("\\s+", " ") shouldBe printed
+  }
+
+  test("should keep the from of a stage that concatenates queries") {
+    val printed = print("flow f = { stage s = from { select 1 } concat { from c } }")
+    printed shouldContain "stage s = from {"
+    print(printed) shouldBe printed
+  }
+
+  test("should keep a star apart from a cast") {
+    for q <- Seq("from t select (*)::string", "from t select (t.*)::string") do
+      print(print(q)).replaceAll("\\s+", " ").trim shouldBe q
+  }
+
+  test("should print the columns of a val, and names in the quotes they need") {
+    for q <- Seq(
+        "val t(id, `my col`: array[int]) = [[1, [2]]]",
+        "val `a b`: int = 1",
+        "type `a b` = { `c d`: int }",
+        "from f(`a b` => 1)",
+        "model `a b` = { from t }",
+        "from t sample reservoir (59999990%)"
+      )
+    do
+      val printed = print(q)
+      print(printed) shouldBe printed
+      printed.replaceAll("[\\s]+", "").replace(".0%", "%") shouldBe q.replaceAll("\\s+", "")
   }
 
   test("should keep a sign apart from a comment") {

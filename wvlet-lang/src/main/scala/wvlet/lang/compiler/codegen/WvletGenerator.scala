@@ -58,6 +58,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           head match
             case q: Relation =>
               (d + linebreak + ";" + linebreak) / concatStmts(tail)
+            case p: PartialQueryDef
+                if tail.head.isInstanceOf[Relation | Update | TransactionBlock] =>
+              // The steps of the definition would go on with the query
+              (d + linebreak + ";" + linebreak) / concatStmts(tail)
             case _ =>
               d + linebreak + concatStmts(tail)
     end concatStmts
@@ -678,10 +682,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               )
         }
       case j: Join =>
-        // The steps of `debug { ... }` have no source of their own
-        val hasSource = !j.left.isInstanceOf[EmptyRelation]
-        val left      =
-          if sc.inFromClause || !hasSource then
+        val hasLeft = !j.left.isInstanceOf[EmptyRelation]
+        val left    =
+          if sc.inFromClause || hasNoSource(j.left) then
             relation(j.left)
           else
             relationWithFrom(j.left)
@@ -703,7 +706,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             case _: FlowMerge =>
               // Only a pipe continues the names of a merge with a step
               ws + text("|") + ws
-            case _ if !hasSource =>
+            case _ if !hasLeft =>
               empty
             case _ =>
               wsOrNL
@@ -720,7 +723,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               separator + asof + text("full join")
             case JoinType.CrossJoin =>
               separator + asof + text("cross join")
-            case JoinType.ImplicitJoin if hasSource && endsWithSource(j.left) =>
+            case JoinType.ImplicitJoin if endsWithSource(j.left) =>
               text(",")
             case JoinType.ImplicitJoin =>
               separator + text("cross join")
@@ -816,7 +819,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               case SamplingSize.Rows(n) =>
                 text(n.toString)
               case SamplingSize.Percentage(p) =>
-                text(s"${p}%")
+                text(s"${BigDecimal(p).bigDecimal.toPlainString}%")
               case SamplingSize.PercentageExpr(e) =>
                 expr(e)
           s.method match
@@ -1072,7 +1075,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         val body   = s
           .body
           .map {
-            case b: Save =>
+            case b if s.inputRefs.nonEmpty || b.isInstanceOf[Save] || hasStepsOnBraces(b) =>
+              // A stage reads the stages it depends on only from a body that starts with `from`
               relationWithFrom(b)
             case b =>
               relation(b)
@@ -1081,7 +1085,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           .getOrElse(empty)
         code(s) {
           // depends-on follows the body in the grammar (stage x = <body> depends on y)
-          group(wl("stage", text(s.name.name), trigger, config, engine, "=", body, deps))
+          group(wl("stage", fieldName(s.name.name), trigger, config, engine, "=", body, deps))
         }
       case r: FlowRoute =>
         val prev     = relation(r.child)
@@ -1133,7 +1137,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             a.params
               .map {
                 case f: FunctionArg if f.name.isDefined =>
-                  wl(text(f.name.get.name), "=", expr(f.value))
+                  wl(fieldName(f.name.get.name), "=", expr(f.value))
                 case p =>
                   expr(p)
               }
@@ -1222,17 +1226,27 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           val alias     = i.alias.map(a => wl("as", expr(a)))
           group(wl("import", importRef, alias))
         case v: ValDef =>
-          val name             = v.name.name
-          val body             = expr(v.expr)
+          val name             = fieldName(v.name.name)
           val nameAndType: Doc =
-            if v.dataType.isUnknownType then
-              text(name)
-            else
-              text(name) + ": " + v.dataType.typeName.toString
-          group(wl("val", nameAndType, "=", body))
+            v.dataType match
+              case s: DataType.SchemaType =>
+                val columns = s
+                  .columnTypes
+                  .map { c =>
+                    if c.dataType.isUnknownType then
+                      fieldName(c.name.name)
+                    else
+                      columnType(c.name.name, c.dataType)
+                  }
+                name + paren(cl(columns))
+              case t if t.isUnknownType =>
+                name
+              case t =>
+                name + ": " + t.typeName.toString
+          group(wl("val", nameAndType, "=", expr(v.expr)))
         case m: ModelDef =>
           val modelName =
-            text(m.name.fullName) + {
+            fieldName(m.name.fullName) + {
               if m.params.isEmpty then
                 None
               else
@@ -1291,10 +1305,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           t.likeSource match
             case Some(source) =>
               // `table <name> like <source>` carries no body of its own
-              group(wl(keyword, text(t.name.name), defContexts, "like", expr(source)))
+              group(wl(keyword, fieldName(t.name.name), defContexts, "like", expr(source)))
             case None =>
               val head = group(
-                wl(keyword, text(t.name.name) + typeParams, defContexts, parent, sep)
+                wl(keyword, fieldName(t.name.name) + typeParams, defContexts, parent, sep)
               )
               if t.elems.isEmpty && !t.isTableDef then
                 head
@@ -1337,7 +1351,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               empty
             else
               wl("with", "{") + nest(linebreak + configItems(f.config)) + linebreak + "}"
-          group(wl("flow", text(f.name.name), dependency, params, config, "= {")) +
+          group(wl("flow", fieldName(f.name.name), dependency, params, config, "= {")) +
             nest(linebreak + lines(f.stages.map(s => relation(s)))) + linebreak + "}"
         case t: ShowQuery =>
           group(wl("show", "query", expr(t.name)))
@@ -1452,6 +1466,36 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     else
       operand(e)
 
+  /** Whether a relation is only steps, as in `debug { ... }` and in a partial query */
+  @scala.annotation.tailrec
+  private def hasNoSource(r: LogicalPlan): Boolean =
+    r match
+      case _: EmptyRelation =>
+        true
+      case _: BracedRelation | _: AliasedRelation =>
+        false
+      case u: UnaryRelation =>
+        hasNoSource(u.child)
+      case j: Join =>
+        hasNoSource(j.left)
+      case s: SetOperation =>
+        hasNoSource(s.children.head)
+      case _ =>
+        false
+
+  /** Whether a relation starts with a query in braces that steps follow, which needs a `from` */
+  @scala.annotation.tailrec
+  private def hasStepsOnBraces(r: LogicalPlan): Boolean =
+    r match
+      case _: BracedRelation | _: AliasedRelation =>
+        false
+      case u: UnaryRelation =>
+        u.child.isInstanceOf[BracedRelation] || hasStepsOnBraces(u.child)
+      case s: SetOperation =>
+        s.children.head.isInstanceOf[BracedRelation] || hasStepsOnBraces(s.children.head)
+      case _ =>
+        false
+
   /** Whether a relation is printed as a source and the steps on it */
   private def isPipeline(r: Relation): Boolean =
     r match
@@ -1473,9 +1517,11 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             false
           case NoJoinCriteria =>
             // Its right side is printed last
-            endsWithSource(j.right)
+            endsWithSource(j.left) && endsWithSource(j.right)
           case _ =>
-            true
+            endsWithSource(j.left)
+      case _: EmptyRelation =>
+        false
       case _: LeafPlan | _: AliasedRelation | _: BracedRelation | _: Unnest =>
         true
       case _ =>
@@ -1709,7 +1755,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               expr(f.value)
           f.name match
             case Some(name) =>
-              wl(text(name.name), text("="), v)
+              wl(fieldName(name.name), text("="), v)
             case None =>
               v
         case w: Window =>
@@ -1796,7 +1842,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             .parts
             .map {
               case s: StringPart =>
-                text(s.value)
+                text(s.value.replace("`", "\\`").replace("${", "\\${"))
               case e =>
                 text("${") + expr(e) + text("}")
             }
@@ -1959,7 +2005,19 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           expr(GenericLiteral(DataType.DurationType, s, s.span))
         case c: Cast =>
           // `::` cast keeps type parameters (e.g. decimal[7,2]), which `.to_xxx` cannot express
-          tightOperand(c.child) + text("::") + text(c.castType.wvExpr)
+          val value =
+            c.child match
+              // `*::` would read as one operator
+              case _: Wildcard | DotRef(_, _: Wildcard, _, _) =>
+                paren(expr(c.child))
+              // Nothing may follow the window of a function
+              case f: FunctionApply if f.window.nonEmpty =>
+                paren(expr(f))
+              case w: WindowApply =>
+                paren(expr(w))
+              case child =>
+                tightOperand(child)
+          value + text("::") + text(c.castType.wvExpr)
         case a: AtTimeZone =>
           receiver(a.expr) + text(".atTimeZone") + paren(expr(a.timezone))
         case c: Collate =>
@@ -1993,10 +2051,14 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
                 expr(k)
           wl(key + ":", expr(s.value))
         case d: DefArg =>
-          wl(
-            fieldName(d.name.name) + ":" + DataType.declarationOf(d.givenDataType),
-            d.defaultValue.map(x => wl("=", expr(x)))
-          )
+          val tpe = DataType.declarationOf(d.givenDataType)
+          // `:$` would read as one operator
+          val colon =
+            if tpe.startsWith("$") then
+              ": "
+            else
+              ":"
+          wl(fieldName(d.name.name) + colon + tpe, d.defaultValue.map(x => wl("=", expr(x))))
         case f: FieldDef =>
           group(
             wl(
@@ -2108,8 +2170,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     if NameExpr.isPlainName(name) && !NameExpr.isWvletReserved(name) then
       text(name)
     else
-      val quote = "`\"'".find(q => !name.contains(q)).getOrElse('`')
-      text(s"${quote}${name}${quote}")
+      text(NameExpr.quotedInWvlet(name))
 
   /** Starts with `from`, as in `from { ... }`, where a brace or `select` can't start the query */
   private def relationWithFrom(r: Relation)(using sc: SyntaxContext): Doc =
@@ -2126,6 +2187,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           lacksFrom(q.body)
         case s: SetOperation =>
           lacksFrom(s.children.head)
+        case j: Join =>
+          // The join prints it for other sources
+          hasNoSource(j.left)
         case _ =>
           false
     if lacksFrom(r) then

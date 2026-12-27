@@ -211,6 +211,11 @@ object NameExpr:
   /** Whether the name is made only of letters, digits, and underscores */
   def isPlainName(s: String): Boolean = s.matches("[_a-zA-Z][_a-zA-Z0-9]*")
 
+  /** The name in the first kind of quotes that it doesn't have in it */
+  def quotedInWvlet(s: String): String =
+    val quote = "`\"'".find(q => !s.contains(q)).getOrElse('`')
+    s"${quote}${s}${quote}"
+
   /** Whether the name is written in double quotes, with those inside it doubled */
   def isQuotedName(s: String): Boolean =
     s.length >= 2 && s.startsWith("\"") && s.endsWith("\"") &&
@@ -324,6 +329,19 @@ case class DoubleQuotedIdentifier(override val unquotedValue: String, span: Span
       quote(unquotedValue)
     else
       super.toSQLAttributeName(quote)
+
+  // `a.b` in quotes is one name, not the field b of a
+  override def toWvletAttributeName: String =
+    if unquotedValue.exists(c => c == '.' || c == '`') then
+      NameExpr.quotedInWvlet(unquotedValue)
+    else
+      super.toWvletAttributeName
+
+  override def toWvletMemberName: String =
+    if unquotedValue.exists(c => c == '.' || c == '`') then
+      NameExpr.quotedInWvlet(unquotedValue)
+    else
+      super.toWvletMemberName
 
 /**
   * Backquote is used for table or column names that conflicts with reserved words
