@@ -3724,7 +3724,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   private def checkedType(t: DataType): DataType =
     // A number is only a parameter, as in decimal(10,2)
-    if t.typeName.name == "_" || t.typeName.name.headOption.forall(_.isDigit) then
+    val name    = t.typeName.name
+    val isValid = name
+      .dropWhile(_ == '_')
+      .headOption
+      .exists(c => c.isLetter || c.isDigit && name.startsWith("_"))
+    if !isValid && !t.isUnknownType then
       syntaxError(s"Invalid type name: '${t.typeName.name}'")
     checkedNames(t)
 
@@ -4496,6 +4501,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             f.window.map(w => wl(result, expr(w))).getOrElse(result)
 
           case baseId: Identifier if baseId.unquotedValue.toLowerCase == "map" =>
+            if f.window.nonEmpty || f.filter.nonEmpty then
+              syntaxError("map takes no OVER or FILTER")
             // Normalize MAP constructor across dialects and argument styles
             val args = f.args.map(_.value)
             args match

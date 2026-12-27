@@ -4706,10 +4706,21 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               unexpected(t, s"${kind.toUpperCase} JOIN USING needs a name for each side")
             )
             val (l, r) = (qualifierOf(left), qualifierOf(right))
+            // A comment at the name would print once for each place of the same node
+            def copyOf(k: NameExpr): NameExpr =
+              k match
+                case u: UnquotedIdentifier =>
+                  u.copy()
+                case d: DoubleQuotedIdentifier =>
+                  d.copy()
+                case b: BackQuotedIdentifier =>
+                  b.copy()
+                case other =>
+                  other
             keys
               .map[Expression] { k =>
                 Eq(
-                  DotRef(r, k, DataType.UnknownType, k.span),
+                  DotRef(r, copyOf(k), DataType.UnknownType, k.span),
                   DotRef(l, k, DataType.UnknownType, k.span),
                   k.span
                 )

@@ -327,6 +327,9 @@ object PlanShape:
         // SqlParser keeps the fields of `row(a int)` as text
         val text = s"${g.typeName.name}(${g.typeParams.map(_.typeName.name).mkString(", ")})"
         DataTypeParser.parseWhole(text).filter(_ != g).map(typeOf).getOrElse(text)
+      case DataType.DurationType =>
+        // SQL has it as INTERVAL
+        "interval"
       case t if t.typeParams.nonEmpty =>
         s"${t.typeName.name.toLowerCase.replace("struct", "row")}(${t
             .typeParams
