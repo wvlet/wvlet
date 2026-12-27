@@ -26,14 +26,15 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
 /**
   * Starts each cluster worker in a container of its own on AWS ECS.
   *
-  *   - A worker that the cluster releases ends by itself, and its container with it. `StopTask` is
-  *     for those that failed, and for a server that stops.
+  *   - A worker that the cluster releases ends by itself, and its container with it. The `StopTask`
+  *     that follows a release, a failure, or the stop of the server makes sure of it.
   *   - The requests show the coordinator's URL and the worker's id to whoever may describe the
   *     containers, and never the cluster token: the task definition has it as a secret.
   *   - `startedBy` names the coordinator's URL. The starter stops containers with it that it
@@ -101,7 +102,7 @@ class EcsWorkerStarter(
           e match
             case s: EcsStartException if s.isUnsure =>
               // It may run after all. ECS shows it after a while
-              nextSweep = nextSweep.min(nowMillis + lookMillis * 3)
+              sweepBy(nowMillis + lookMillis * 3)
             case _ =>
 
     // Without a name yet, `launch` stops it
@@ -120,8 +121,9 @@ class EcsWorkerStarter(
   private val workers = ConcurrentHashMap[String, Worker]()
 
   // A server that starts may have left some before
-  @volatile
-  private var nextSweep = nowMillis
+  private val nextSweep = AtomicLong(nowMillis)
+
+  private def sweepBy(millis: Long): Unit = nextSweep.accumulateAndGet(millis, _ min _)
 
   private val calls = Executors.newFixedThreadPool(
     ConcurrentStarts,
@@ -154,9 +156,16 @@ class EcsWorkerStarter(
         .flatMap(w => w.running.map(_ -> w))
         .grouped(EcsApi.MaxDescribed)
         .foreach(page => check(page.toMap))
-      if nowMillis >= nextSweep then
-        sweep()
-        nextSweep = nowMillis + sweepMillis
+      val now = nowMillis
+      if now >= nextSweep.get() then
+        // First, as a start that fails meanwhile may ask for an earlier one
+        nextSweep.set(now + sweepMillis)
+        try
+          sweep()
+        catch
+          case NonFatal(e) =>
+            sweepBy(now)
+            throw e
     catch
       case NonFatal(e) =>
         // It says nothing about the containers

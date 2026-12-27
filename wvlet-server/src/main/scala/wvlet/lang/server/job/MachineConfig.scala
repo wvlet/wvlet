@@ -18,15 +18,11 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.server.QueryManagerConfig
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
-import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONLong
-import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
-
-import scala.util.control.NonFatal
 
 /**
   * The machines that may run tasks, from the file of `--machines`. Without one, the server takes no

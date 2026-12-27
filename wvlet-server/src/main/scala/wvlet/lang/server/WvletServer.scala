@@ -370,7 +370,7 @@ case class WvletServerConfig(
       )
     }
 
-  private def serverWorkersConfig(isTls: Boolean): Option[ServerWorkersConfig] =
+  private def serverWorkersConfig(isTls: => Boolean): Option[ServerWorkersConfig] =
     def bad(msg: String) = throw StatusCode.INVALID_ARGUMENT.newException(msg)
     if clusterWorkers.isDefined && clusterPort.isEmpty then
       bad("--cluster-workers needs a cluster: start the server with --cluster-port too")

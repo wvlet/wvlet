@@ -803,6 +803,8 @@ class WvletServerClusterTest extends UniTest:
       intercept[WvletLangException](c.serverClusterConfig(Some(ClusterToken(token)), tls))
         .getMessage
     errorOf(c.copy(clusterWorkers = None)) shouldContain "needs --cluster-workers"
+    // A server without a cluster doesn't read its TLS settings, which may be incomplete
+    WvletServerConfig().serverClusterConfig(None, fail("not needed")) shouldBe None
     errorOf(c.copy(clusterWorkerMemory = Some("2GB"))) shouldContain "The task definition sets"
     errorOf(c.copy(clusterHost = "127.0.0.1")) shouldContain "can't reach --cluster-host 127.0.0.1"
     errorOf(c.copy(clusterWorkerLauncher = Some("no.json"))) shouldContain "not found: no.json"
