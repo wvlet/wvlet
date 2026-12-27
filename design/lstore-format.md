@@ -235,6 +235,7 @@ An OLTP store (`wvlet-oltp`) publishes tables into L-Store through a subscriber 
 ## Types
 
 - Column types are the strings `boolean`, `int` / `integer`, `long` / `bigint`, `double` / `float` / `real`, `string` / `varchar`, `date`, `timestamp` (no time zone, UTC wall time), `timestamptz`, `decimal(p,s)`, `binary`, `null`, and `any` (`LogWarehouse.ptypeOf`). Writers write the engine's names (`PType.name`). An unknown type fails the read of its table.
+- The scale of `decimal(p,s)` is 0 to 2048 (`PType.MaxDecimalScale`). Readers treat a larger one as an unknown type, since a few bytes would then stand for numbers of any length, and writers refuse it. The scale may be over 38 or over the precision: the column of an added file with `decimal(50,45)` is `decimal(38,45)`.
 - Allowed widenings: `int` / `integer` to `long` / `bigint` / `double`; `long` / `bigint` to `double`; `float` / `real` to `double`. Any other type change makes a new column (a nil id).
 - Lists, structs, and maps (feature `nested_columns`) are named by their parts, with exactly this spacing (`NestedTypeNames`):
 
@@ -244,7 +245,7 @@ field  = '"' name '"' " " type        (a " in the name is doubled)
 type   = nested | a column type above except any | "time"
 ```
 
-  For example, `decimal(9,2)[]` and `struct("x" int, "Y z" map(string, long[]))`. A map's key is a scalar. Struct field names are case-sensitive, and `"` always quotes them. `time` (microseconds since midnight) is a type only inside a nested one. A nested type widens to no other type, so any change inside one makes a new column. Writers store a nested type that data files can't hold (a part of type `any` or `interval`, a struct without fields, a nested map key) as `any`.
+  For example, `decimal(9,2)[]` and `struct("x" int, "Y z" map(string, long[]))`. A map's key is a scalar. Struct field names are case-sensitive, and `"` always quotes them. `time` (microseconds since midnight) is a type only inside a nested one. A nested type widens to no other type, so any change inside one makes a new column. Writers store a nested type that data files can't hold (a part of type `any` or `interval`, a struct without fields, a nested map key, a decimal scale over 2048) as `any`.
 - Data files: see Data files below.
 
 ## Data files

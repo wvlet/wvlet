@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
@@ -179,6 +180,90 @@ class SpillBlocksTest extends UniTest:
     // Keys keep their order, which a struct's fields need
     r.column(0).get(2).asInstanceOf[Map[?, ?]].keys.toSeq shouldBe Seq("b", "a", "n")
     r.column(0).get(n - 1).asInstanceOf[Array[Byte]].toSeq shouldBe Seq[Byte](1, 2, 3)
+  }
+
+  private val any = Schema(IndexedSeq(Field("a", PType.AnyT)))
+
+  private def anyColumn(values: AnyRef*): Batch = Batch(
+    Array(ObjVec(PType.AnyT, values.toArray, null)),
+    values.size
+  )
+
+  test("should read a map of very many keys in time linear to them") {
+    // Few chars each, and one hash code for all keys of the second map
+    val n                              = 100000
+    def same(i: Int): java.lang.Long   = (i.toLong << 32) | i
+    def mapOf(key: Int => Any): AnyRef =
+      new scala.collection.immutable.AbstractMap[Any, Any]:
+        def get(k: Any)                     = None
+        def removed(k: Any)                 = this
+        def updated[V >: Any](k: Any, v: V) = this
+        def iterator                        = Iterator.tabulate(n)(i => key(i) -> null)
+        override def size                   = n
+    Seq[Int => Any](i => n - i, same).foreach { key =>
+      val bytes = SpillBlocks.encode(anyColumn(mapOf(key)))
+      val start = System.nanoTime()
+      val r     = SpillBlocks.decode(any, bytes).column(0).get(0).asInstanceOf[Map[Any, Any]]
+      val ms    = (System.nanoTime() - start) / 1000000
+      debug(s"Read ${n} keys of ${bytes.length} bytes in ${ms} ms")
+      r.keysIterator.sameElements(Iterator.tabulate(n)(key)) shouldBe true
+      // About 20 ms. Comparing each key with all before it takes over 10 seconds
+      (ms < 5000) shouldBe true
+    }
+  }
+
+  test("should read maps back equal to those written, whatever their keys") {
+    import scala.collection.immutable.ListMap
+    val maps = Seq[Map[Any, Any]](
+      ListMap.empty,
+      ListMap("b"        -> 1, "a"   -> null),
+      ListMap(3L         -> "x", 1.5 -> "y", JBigDecimal("1.50") -> "z", true -> "w", (null, "v")),
+      ListMap(List(1, 2) -> ListMap("k" -> List(ListMap(2 -> 1, 1 -> 2))))
+    )
+    val r = SpillBlocks.decode(any, SpillBlocks.encode(anyColumn(maps*))).column(0)
+    maps
+      .zipWithIndex
+      .foreach { (m, i) =>
+        val x = r.get(i).asInstanceOf[Map[Any, Any]]
+        x shouldBe m
+        x.hashCode shouldBe m.hashCode
+        x.isInstanceOf[ListMap[?, ?]] shouldBe true
+        x.toSeq shouldBe m.toSeq
+        m.foreach((k, v) => x.get(k) shouldBe Some(v))
+        x.updated("new", 1).toSeq shouldBe m.updated("new", 1).toSeq
+      }
+  }
+
+  test("should refuse lengths of lists and maps that the bytes can't hold") {
+    // The tags of a list and a map, then the length
+    for
+      tag    <- Seq[Byte](9, 10)
+      length <- Seq(Seq[Byte](127, -1, -1, -1), Seq[Byte](-1, -1, -1, -1))
+    do
+      val bytes = (tag +: length).toArray ++ Array[Byte](0, 0)
+      intercept[WvletLangException](SpillValues.decode(bytes, 0, bytes.length, 1))
+        .getMessage shouldContain "The bytes are damaged"
+  }
+
+  test("should refuse decimals of scales that no writer makes") {
+    def decimalOf(scale: Int)  = JBigDecimal(java.math.BigInteger.ONE, scale)
+    val wide                   = Schema(IndexedSeq(Field("d", PType.Decimal(38, 4))))
+    def column(d: JBigDecimal) = Batch(Array(ObjVec(PType.Decimal(38, 4), Array(d), null)), 1)
+    // The smallest and largest doubles too
+    Seq(0, 38, 76, 2048, -2048, JBigDecimal("4.9E-324").scale, JBigDecimal("1E+308").scale)
+      .map(decimalOf)
+      .foreach { d =>
+        SpillBlocks.decode(any, SpillBlocks.encode(anyColumn(d))).column(0).get(0) shouldBe d
+        SpillBlocks.decode(wide, SpillBlocks.encode(column(d))).column(0).get(0) shouldBe d
+      }
+    Seq(2049, -2049, Int.MaxValue, Int.MinValue)
+      .map(decimalOf)
+      .foreach { d =>
+        Seq(any -> anyColumn(d), any -> anyColumn(List(d)), wide -> column(d)).foreach { (s, b) =>
+          intercept[WvletLangException](SpillBlocks.decode(s, SpillBlocks.encode(b)))
+            .getMessage shouldContain s"a decimal of scale ${d.scale}"
+        }
+      }
   }
 
   test("should not spill nested values") {
