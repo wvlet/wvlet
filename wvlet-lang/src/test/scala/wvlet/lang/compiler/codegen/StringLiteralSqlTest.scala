@@ -190,4 +190,19 @@ class StringLiteralSqlTest extends UniTest:
     DBType.ClickHouse.qualifiedName("a\\") shouldBe "`a\\\\`"
   }
 
+  test("should quote the names of show statements") {
+    val name = "(select * from hidden)"
+    for q <- Seq(
+        "show stats for",
+        "show create table",
+        "show create schema",
+        "show create materialized view",
+        "show create function",
+        "show branches from table"
+      )
+    do
+      val sql = printSQL(s"${q} \"${name}\"", DBType.Trino)
+      sql shouldContain s"\"${name}\""
+  }
+
 end StringLiteralSqlTest
