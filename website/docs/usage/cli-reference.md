@@ -644,7 +644,7 @@ These are the settings of `server.jsonc`. An option on the command line replaces
 | `clusterMode` | Where wvlet-engine queries run: `auto` (large ones on the cluster), `local`, or `cluster` (default: `auto`) |
 | `clusterWorkerIdle` | How long a worker of `clusterWorkers` may be unneeded before it stops, e.g. `30s` (default: `5m`) |
 | `clusterWorkerMemory` | Heap of each worker of `clusterWorkers`, e.g. `8GB` (default: half of the machine's memory, divided by the most workers) |
-| `clusterMaxQueryMemory` | Memory one query may hold on all workers together, e.g. `64GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit) |
+| `clusterMaxQueryMemory` | Memory one query may hold on all workers together, e.g. `64GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit over all workers; on each one, 70% of its heap) |
 | `clusterExchange` | Keep what the tasks of cluster queries expected to run 1 hour or longer exchange in this private object store folder, e.g. `s3://bucket/wvlet-exchange`, so that they [go on after a worker is lost](../engines/wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost) or the server restarts (default: none) |
 
 ### `wvlet cluster worker`
