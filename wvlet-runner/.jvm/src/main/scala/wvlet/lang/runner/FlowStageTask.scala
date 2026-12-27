@@ -43,6 +43,7 @@ case class FlowStageEngineSpec(
     schema: Option[String] = None,
     properties: Map[String, String] = Map.empty
 ):
+  /** The profile entry that opens the same database */
   def toConnectorConfig: ConnectorConfig = ConnectorConfig(
     name = name,
     `type` = WvletEngineSession.connectorType,
@@ -60,7 +61,7 @@ case class FlowStageEngineSpec(
   * @param args
   *   The resolved arguments of the flow, as [[FlowRunRecord.args]] has them
   * @param runTime
-  *   The logical run time as `yyyy-MM-dd HH:mm:ss` in the time zone of the flow
+  *   The logical run time that the owner bound to `run_time`, as `yyyy-MM-dd HH:mm:ss`
   * @param sources
   *   The text of the project's source files and `wvlet.json`, by path relative to its folder
   * @param variables
@@ -80,11 +81,14 @@ case class FlowStageTask(
     engine: FlowStageEngineSpec,
     inputs: Map[String, Long] = Map.empty
 ):
+  /** The text that [[FlowStageTask.fromJson]] reads */
   def toJson: String = FlowStageTask.weaver.toJson(this)
 
+/** Reads and runs stage tasks */
 object FlowStageTask:
   private val weaver = Weaver.of[FlowStageTask]
 
+  /** The task of [[FlowStageTask.toJson]] */
   def fromJson(json: String): FlowStageTask = weaver.fromJson(json)
 
   /**
@@ -147,7 +151,13 @@ object FlowStageTask:
           val table     = tableOf(task.stage)
           given Context = stageContext
           w.session.scratch(w.session.createTableAs(table, query))
-          RemoteStages.outcomeOf(w.session, table)
+          RemoteStages
+            .outcomeOf(w.session, table)
+            .getOrElse(
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(s"Connector '${config.name}' of a stage task needs lstore")
+            )
         case other =>
           throw StatusCode
             .UNEXPECTED_STATE
@@ -185,11 +195,14 @@ end FlowStageTask
   *   The rows of the table, when its metadata tells them
   */
 case class FlowStageOutcome(version: Long, rows: Option[Long] = None):
+  /** The text that [[FlowStageOutcome.fromJson]] reads */
   def toJson: String = FlowStageOutcome.weaver.toJson(this)
 
+/** Reads the outcomes that other processes send */
 object FlowStageOutcome:
   private val weaver = Weaver.of[FlowStageOutcome]
 
+  /** The outcome of [[FlowStageOutcome.toJson]] */
   def fromJson(json: String): FlowStageOutcome = weaver.fromJson(json)
 
 /** Runs stage tasks in other processes */

@@ -97,7 +97,7 @@ With a `FlowStageLauncher` (`FlowRunOptions.stageLauncher`), the query stages of
 - [`RemoteStages.whyNot`](../wvlet-runner/.jvm/src/main/scala/wvlet/lang/runner/RemoteStages.scala) keeps a stage in the owner when another process would run it differently: local files, other connectors, user-defined functions, activities, and commands. It looks at the query with its models expanded. A new plan node that reads something of this host needs a case there.
 - `save to` and `append to` stages stay in the owner, since an attempt that is lost after its commit would write twice.
 - Under an access policy or a restricted remote access, every stage stays in the owner: the other process checks neither.
-- Readers of a stage's table read it at the version its last attempt committed, in the owner too, so a late attempt changes nothing for them. The run record keeps the version for a resumed run.
+- Readers of a stage's table read it at the version its last attempt committed, in the owner too, so a late attempt changes nothing for them. The run record keeps the version for a resumed run, which reads unchanged rows at the latest version instead, since old versions expire. An activation of the stage itself still reads the latest rows.
 - Gate: `./sbt "runnerJVM/testOnly *RemoteStagesTest"`, and `S3CompatibleFlowStagesTest` with 4 processes at once on [an S3 API](testing.md#l-store-on-an-s3-api).
 
 ## Queue rules

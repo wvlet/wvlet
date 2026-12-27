@@ -248,6 +248,33 @@ class RemoteStagesTest extends UniTest:
     launcher.tasks.asScala.last.inputs.get("src") shouldBe version
   }
 
+  test("should have no version for a table in memory") {
+    val p = RemoteStagesProject(
+      Map("f.wv" -> "flow F = {\n  stage a = from [[1]] as t(id)\n}"),
+      Map.empty
+    )
+    p.withSession((w, _) => RemoteStages.outcomeOf(w.session, "a") shouldBe None)
+  }
+
+  test("should read unchanged rows at the latest version, as the recorded one expires") {
+    val p = RemoteStagesProject(
+      Map("f.wv" -> "flow F = {\n  stage a = from [[1]] as t(id)\n}"),
+      newDatabase()
+    )
+    val r = p.run("F", Launcher())
+    check(r)
+    val table   = FlowExecutor.stageTableName(r.runId, "a")
+    val version = Using.resource(p.store())(_.get(r.runId).get.stages.head.version.get)
+    p.overwrite("other", "x", 1)
+    p.withSession { (w, _) =>
+      w.session.readableVersion(table, version) > version shouldBe true
+    }
+    p.overwrite(r.runId, "a", 2)
+    p.withSession { (w, _) =>
+      w.session.readableVersion(table, version) shouldBe version
+    }
+  }
+
   test("should fail before the first stage when the tables are on this host") {
     val flow = Map("f.wv" -> "flow F = {\n  stage a = from [[1]] as t(id)\n}")
     for properties <- Seq(

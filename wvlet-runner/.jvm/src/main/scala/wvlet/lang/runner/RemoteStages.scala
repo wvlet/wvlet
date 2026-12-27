@@ -67,7 +67,7 @@ private[runner] class RemoteStages(
 
   /** Fail when some of the stages would leave this process and can't share its tables */
   def checkStorage(stages: List[LoweredStage]): Unit =
-    val shared = engine.properties.get("lstore").exists(p => RemoteAccess.isRemote(p.toString))
+    val shared = engine.properties.get("lstore").exists(p => isShared(p.toString))
     if whyNone.isEmpty && !shared then
       stages
         .find(whyNotOf(_).isEmpty)
@@ -198,22 +198,19 @@ private[runner] object RemoteStages:
   // Table functions whose rows depend only on their arguments. Others may read files
   private val pureTableFunctions = Set("unnest", "generate_series", "range", "sequence")
 
+  // A file:// URI names a file of this host
+  private def isShared(path: String): Boolean =
+    RemoteAccess.isRemote(path) && !path.toLowerCase.startsWith("file:")
+
   /** Whether `path` names a file inside the folder it is relative to */
   def isRelative(path: String): Boolean =
     path.nonEmpty && !SourceIO.isAbsolutePath(path) && !path.contains("://") &&
       !path.split("[/\\\\]").contains("..")
 
-  /** What table `table` of `session` holds now */
-  def outcomeOf(session: WvletEngineSession, table: String): FlowStageOutcome = FlowStageOutcome(
-    session
-      .storedVersion(table)
-      .getOrElse(
-        throw StatusCode
-          .TABLE_NOT_FOUND
-          .newException(s"Table ${table} is not in an L-Store database")
-      ),
-    session.rowCount(table)
-  )
+  /** What table `table` of `session` holds now. None when it isn't in an L-Store database */
+  def outcomeOf(session: WvletEngineSession, table: String): Option[FlowStageOutcome] = session
+    .storedVersion(table)
+    .map(FlowStageOutcome(_, session.rowCount(table)))
 
   /** `query`, reading each table of `versions` at its version */
   def pinned(query: Relation, versions: Map[String, Long]): Relation =
@@ -238,7 +235,7 @@ private[runner] object RemoteStages:
     var why: Option[String]         = None
     def found(reason: String): Unit = why = why.orElse(Some(reason))
     def file(path: String): Unit    =
-      if !RemoteAccess.isRemote(path) then
+      if !isShared(path) then
         found(s"it reads the local file ${path}")
     def visit(plan: LogicalPlan): Unit =
       plan.traverse {

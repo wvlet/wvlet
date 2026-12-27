@@ -597,7 +597,7 @@ class FlowExecutor(
         case (Some(r), w: WvletEngineConnector)
             if r.whyNone.isEmpty && engineNameFor(ls) == defaultEngineName &&
               !stageTests.contains(ls.name) && !ls.body.exists(_.isInstanceOf[Save]) =>
-          Some(RemoteStages.outcomeOf(w.session, tableFor(ls.name)))
+          RemoteStages.outcomeOf(w.session, tableFor(ls.name))
         case _ =>
           None
 
@@ -775,10 +775,7 @@ class FlowExecutor(
                               plan,
                               ls.name,
                               attemptKey._2,
-                              FlowExecutor.timestampOf(
-                                runTimeMillis,
-                                FlowScheduleConfig.fromFlow(flow).zoneId
-                              ),
+                              FlowBindings.runTimeOf(bindings),
                               inputs,
                               () => beat(attemptKey)
                             )
@@ -842,8 +839,14 @@ class FlowExecutor(
         .version
         .orElse(storedOutcome(ls).map(_.version))
         .foreach { version =>
-          stageVersions.put(ls.name, version)
           flowRun = flowRun.committedAt(ls.name, version)
+          val readable =
+            connector match
+              case w: WvletEngineConnector if remoteStages.isDefined =>
+                w.session.readableVersion(tableFor(ls.name), version)
+              case _ =>
+                version
+          stageVersions.put(ls.name, readable)
         }
     var cancellationDone = false
 
