@@ -72,56 +72,98 @@ object StatementSecrets:
       else
         val out = StringBuilder()
         var pos = 0
-        found.foreach { (from, until) =>
-          out.append(text.substring(pos, from)).append(Hidden)
-          pos = until
+        found.foreach { r =>
+          out.append(text.substring(pos, r.from)).append(Hidden)
+          pos = r.until
         }
         out.append(text.substring(pos)).toString
 
-  /** The secrets that [[redact]] hides in `text`, to [[hide]] them in what is said about it */
-  def valuesIn(text: String): Seq[String] =
+  /** The secrets that [[redact]] hides in `text`, to hide them in what is said about it */
+  def valuesIn(text: String): Values =
     if text == null then
-      Nil
+      Values(Nil)
     else
-      Scanner(text)
-        .secrets()
-        .flatMap { (from, until) =>
-          val value    = text.substring(from, until)
-          val literals = Scanner(value).literals()
-          if literals.isEmpty then
-            Seq(value)
-          else
-            literals
-        }
-        .flatMap(v => Seq(v, v.replace("''", "'"), v.replace("\\", "")))
-        .filter(_.length >= MinLength)
-        .distinct
+      Values(
+        Scanner(text)
+          .secrets()
+          .flatMap { r =>
+            val value = text.substring(r.from, r.until)
+            r.kind match
+              case RangeKind.Literal =>
+                Seq(value)
+              case RangeKind.Unquoted =>
+                // Others may end the value earlier
+                Seq(value, value.takeWhile(!";,&)".contains(_)))
+              case RangeKind.Code =>
+                val literals = Scanner(value).literals()
+                if literals.isEmpty then
+                  Seq(value)
+                else
+                  literals
+          }
+          .flatMap(v => Seq(v, v.replace("''", "'"), v.replace("\\", "")))
+          .distinct
+      )
 
-  /** `message` without `values`, also where it quotes only a part of one */
-  def hide(message: String, values: Seq[String]): String =
-    if message == null then
-      message
-    else
-      val (short, long) = values.partition(_.length < PartLength)
-      val text          = hideParts(message, long.flatMap(_.sliding(PartLength)).toSet)
-      short.foldLeft(text)(_.replace(_, Hidden))
+  /** Secrets of a query. Those that are too short to look for are left out */
+  final class Values(values: Seq[String]):
+    private val kept = values.filter(_.length >= MinLength)
 
-  private def hideParts(text: String, parts: Set[String]): String =
-    def isPart(from: Int): Boolean =
-      from + PartLength <= text.length && parts.contains(text.substring(from, from + PartLength))
-    val out = StringBuilder()
-    var pos = 0
-    var i   = 0
-    while i + PartLength <= text.length do
-      if isPart(i) then
-        out.append(text.substring(pos, i)).append(Hidden)
-        while isPart(i + 1) do
-          i += 1
-        i += PartLength
-        pos = i
+    // The sorted hashes of what to hide, by length. A user may write very many values
+    private lazy val parts: Array[Array[Int]] =
+      val hashes = Array.fill(PartLength + 1)(Array.newBuilder[Int])
+      kept.foreach { v =>
+        val length = math.min(v.length, PartLength)
+        (0 to v.length - length).foreach(i => hashes(length) += hashOf(v, i, length))
+      }
+      hashes.map(_.result().distinct.sorted)
+
+    /** Whether the query has no secret to look for */
+    def isEmpty: Boolean = kept.isEmpty
+
+    /** `message` without the secrets, also where it quotes only a part of one */
+    def hide(message: String): String =
+      if message == null || isEmpty then
+        message
       else
+        val out = StringBuilder()
+        var pos = 0
+        var i   = 0
+        while i < message.length do
+          var end = i + lengthAt(message, i)
+          if end == i then
+            i += 1
+          else
+            out.append(message.substring(pos, i)).append(Hidden)
+            while i < end do
+              i += 1
+              end = math.max(end, i + lengthAt(message, i))
+            pos = end
+        out.append(message.substring(pos)).toString
+
+    // How much of a secret is at `from`, or 0
+    private def lengthAt(text: String, from: Int): Int =
+      var length = PartLength
+      while length >= MinLength && (
+          parts(length).isEmpty || from + length > text.length ||
+            java.util.Arrays.binarySearch(parts(length), hashOf(text, from, length)) < 0
+        )
+      do
+        length -= 1
+      if length < MinLength then
+        0
+      else
+        length
+
+    private def hashOf(text: String, from: Int, length: Int): Int =
+      var h = 0
+      var i = from
+      while i < from + length do
+        h = h * 31 + text.charAt(i)
         i += 1
-    out.append(text.substring(pos)).toString
+      h
+
+  end Values
 
   private def isSecretName(word: String): Boolean =
     word.length <= LongestName && {
@@ -136,9 +178,20 @@ object StatementSecrets:
   /** The content of a string literal, and where the text goes on after it */
   private case class Literal(from: Int, until: Int, end: Int)
 
+  private enum RangeKind:
+    // The content of a string
+    case Literal
+    // A value in a connection string
+    case Unquoted
+    // Options or arguments, which hold strings
+    case Code
+
+  /** A range of the text to hide */
+  private case class SecretRange(from: Int, until: Int, kind: RangeKind)
+
   private final class Scanner(text: String):
     private val n     = text.length
-    private val found = Vector.newBuilder[(Int, Int)]
+    private val found = Vector.newBuilder[SecretRange]
     // The quote of the string that the position is in, or 0
     private var quote: Char = 0
     // Only words that may come between `create` and `secret` came since a `create`
@@ -147,7 +200,7 @@ object StatementSecrets:
     private var byWithin = 0
 
     /** The ranges to hide, in order */
-    def secrets(): Seq[(Int, Int)] =
+    def secrets(): Seq[SecretRange] =
       var i          = 0
       var commentEnd = 0
       while i < n do
@@ -212,7 +265,7 @@ object StatementSecrets:
           -1
       if options >= 0 then
         val close = closing(options)
-        hide(options + 1, close)
+        hide(options + 1, close, RangeKind.Code)
         quote = 0
         close
       else if identifies || isSecretName(word) then
@@ -275,6 +328,11 @@ object StatementSecrets:
         -1
       else if quote != 0 && isDoubled(i) then
         hideDoubled(i)
+      else if text.charAt(i) == quote && joinedLiteral(i + 1).isDefined then
+        // 'password=' || '...'
+        val joined = joinedLiteral(i + 1).get
+        quote = 0
+        hideLiterals(joined)
       else
         literalAfterPrefix(i) match
           case Some(l) =>
@@ -297,8 +355,15 @@ object StatementSecrets:
           n
         else
           close
-      hide(i + 2, until)
+      hide(i + 2, until, RangeKind.Literal)
       math.min(n, until + 2)
+
+    // The literal that an operator or the next argument adds to the string that ends at `end`
+    private def joinedLiteral(end: Int): Option[Literal] =
+      val i = afterSpace(end)
+      Seq("||", "+", ",")
+        .find(text.startsWith(_, i))
+        .flatMap(o => literalAfterPrefix(afterSpace(i + o.length)))
 
     // `first`, and the literals that are joined to it
     private def hideLiterals(first: Literal): Int =
@@ -306,7 +371,7 @@ object StatementSecrets:
       var next = Option(first)
       while next.isDefined do
         l = next.get
-        hide(l.from, l.until)
+        hide(l.from, l.until, RangeKind.Literal)
         val after = afterSpace(l.end)
         next =
           if text.startsWith("||", after) then
@@ -326,16 +391,21 @@ object StatementSecrets:
       val open = wordEnd(i)
       if open < n && text.charAt(open) == '(' && hasString(open) then
         val close = closing(open)
-        hide(open + 1, close)
+        hide(open + 1, close, RangeKind.Code)
         quote = 0
         close
       else if quote != 0 && op == "=" then
         var until = i
         while until < n && !text.charAt(until).isWhitespace &&
-          "'\"`;,&)".indexOf(text.charAt(until)) < 0
+          (text.charAt(until) != quote || isDoubled(until))
         do
-          until += 1
-        hide(i, until)
+          until += (
+            if isDoubled(until) then
+              2
+            else
+              1
+          )
+        hide(i, until, RangeKind.Unquoted)
         until
       else
         -1
@@ -380,9 +450,9 @@ object StatementSecrets:
       else
         close
 
-    private def hide(from: Int, until: Int): Unit =
+    private def hide(from: Int, until: Int, kind: RangeKind): Unit =
       if until > from && text.substring(from, until) != Hidden then
-        found += ((from, until))
+        found += SecretRange(from, until, kind)
 
     // E'...', N'...', U&'...'
     private def literalAfterPrefix(i: Int): Option[Literal] =
@@ -477,7 +547,9 @@ object StatementSecrets:
         last = i
         while i < n && text.charAt(i).isWhitespace do
           i += 1
-        i = afterComment(i)
+        // Each name in a comment looks from there
+        if i < from + MaxGap then
+          i = afterComment(i)
       i
 
   end Scanner

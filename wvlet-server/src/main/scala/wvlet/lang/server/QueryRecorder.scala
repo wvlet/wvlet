@@ -26,7 +26,7 @@ import wvlet.lang.compiler.query.QueryProgressMonitor
 class QueryRecorder(
     placedBy: Option[String] = None,
     durable: (String, Option[Int]) => Boolean = (_, _) => false,
-    secrets: Seq[String] = Nil
+    secrets: StatementSecrets.Values = StatementSecrets.Values(Nil)
 ) extends QueryProgressMonitor:
   // The row limit of the script's last query, once it starts
   private var lastQuery = Option.empty[Option[Int]]
@@ -41,10 +41,10 @@ class QueryRecorder(
   private var droppedPeak = 0L
 
   /** Whether the query's text holds secrets, which a message about it may quote in any way */
-  def hasSecrets: Boolean = secrets.nonEmpty
+  def hasSecrets: Boolean = !secrets.isEmpty
 
   /** SQL, a plan, or a message of the query, as others see it */
-  def shown(text: String): String = StatementSecrets.hide(UrlRedaction.redact(text), secrets)
+  def shown(text: String): String = secrets.hide(UrlRedaction.redact(text))
 
   override def reportProgress(metric: QueryMetric): Unit = {}
 

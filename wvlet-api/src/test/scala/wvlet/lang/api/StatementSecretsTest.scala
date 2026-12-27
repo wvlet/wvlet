@@ -45,6 +45,14 @@ class StatementSecretsTest extends UniTest:
       "attach 'host=h password=s3cret-x user=u' as p" -> "attach 'host=h password=*** user=u' as p",
       "attach 'host=h password=''s3cret -x'' user=u' as p" ->
         "attach 'host=h password=''***'' user=u' as p",
+      "attach 'host=h password=ab&s3,c;r)et user=u' as p" ->
+        "attach 'host=h password=*** user=u' as p",
+      "attach 'host=h password=it''s3cret-x' as p"      -> "attach 'host=h password=***' as p",
+      "attach 'host=h password=' || 's3cret-x' as p, b" ->
+        "attach 'host=h password=' || '***' as p, b",
+      "attach concat('host=h password=', 's3cret-x') as p" ->
+        "attach concat('host=h password=', '***') as p",
+      "can't run: set password = 's3cret-x'" -> "can't run: set password = '***'",
       "copy into t credentials = (aws_key_id='k' aws_secret_key='s3cret-x')" ->
         "copy into t credentials = (***)",
       "from f(api_key: \"s3cret-x\", n: 1)"          -> "from f(api_key: \"***\", n: 1)",
@@ -82,11 +90,19 @@ class StatementSecretsTest extends UniTest:
     val values = StatementSecrets.valuesIn(
       "create secret (type s3, key_id 'AKIA-key', secret 'a-long-secret''s-value'); set password='pw12'"
     )
-    def shown(m: String): String = StatementSecrets.hide(m, values)
+    def shown(m: String): String = values.hide(m)
     shown("near \"a-long-secret's-value\": pw12") shouldBe "near \"***\": ***"
     shown("LINE 1: ...ong-secret's-val...") shouldBe "LINE 1: ...***..."
     shown("no such table: orders") shouldBe "no such table: orders"
-    StatementSecrets.valuesIn("select 1 where a = 'b'") shouldBe Nil
+    StatementSecrets.valuesIn("select 1 where a = 'b'").isEmpty shouldBe true
+    Seq(
+      "alter user u password 'it''s-long-secret'"  -> "it's-long-secret",
+      "alter user u password 'a\"long-secret\"b'"  -> "a\"long-secret\"b",
+      "attach 'password=' || 'joined-secret' as p" -> "joined-secret",
+      "attach 'password=pw12;Server=h' as p"       -> "pw12"
+    ).foreach { (statement, secret) =>
+      StatementSecrets.valuesIn(statement).hide(s"near ${secret} !") shouldBe "near *** !"
+    }
   }
 
   test("should take time linear in the text") {
@@ -98,7 +114,10 @@ class StatementSecretsTest extends UniTest:
       "password = $a",
       "create secret (",
       "identified by ",
-      "password=x' "
+      "password=x' ",
+      "--password\n",
+      "--password 'x'\n",
+      "password=' || 'x"
     ).foreach { part =>
       val text  = part * 100000
       val start = System.nanoTime()
@@ -107,6 +126,18 @@ class StatementSecretsTest extends UniTest:
       if millis > 10000 then
         fail(s"${part}: ${millis} ms")
     }
+  }
+
+  test("should hide very many secrets in little time") {
+    val text = (1 to 50000)
+      .map(i => s"token = 'a${i}' or token = 'long-value-${i}'")
+      .mkString(" or ")
+    val start  = System.nanoTime()
+    val values = StatementSecrets.valuesIn(text)
+    (1 to 5).foreach(_ => values.hide(text) shouldNotContain "a49999")
+    val millis = (System.nanoTime() - start) / 1000000
+    if millis > 30000 then
+      fail(s"${millis} ms")
   }
 
 end StatementSecretsTest
