@@ -99,6 +99,12 @@ case class WvletServerConfig(
         "Address to listen on. Other than loopback, it needs --oidc-issuer or --api-keys. default:127.0.0.1"
     )
     host: String = "127.0.0.1",
+    @option(
+      prefix = "--allowed-host",
+      description =
+        "Also answer requests for this host name, such as wvlet.example.com, which a proxy passes on. *.example.com allows every name under it. Repeatable. default: only localhost, or any name with another --host"
+    )
+    allowedHosts: Seq[String] = Nil,
     @option(prefix = "-w", description = "Working directory")
     workDir: String = ".",
     @option(prefix = "--profile", description = "Profile to use")
@@ -549,6 +555,15 @@ case class WvletServerConfig(
           s"Listening on ${host} needs --oidc-issuer or --api-keys, so requests carry a user. " +
             "--auth-token alone gives every holder admin access"
         )
+    allowedHosts.foreach(WvletServerConfig.checkAllowedHost)
+    // Whoever reaches the proxy would be the admin
+    if allowedHosts.nonEmpty && authenticators.isEmpty then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "--allowed-host needs --auth-token, --api-keys, or --oidc-issuer: everyone who reaches " +
+            "the server through a proxy would be its admin"
+        )
     // Without a token, a web page open in a browser on this host could send commands to the port
     if machines.isDefined && authenticators.isEmpty then
       throw StatusCode
@@ -576,6 +591,17 @@ case class WvletServerConfig(
 end WvletServerConfig
 
 object WvletServerConfig:
+  /** Refuses what isn't a host name, since it would never match, or would match every name */
+  private def checkAllowedHost(name: String): Unit =
+    val label = "[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?"
+    if !name.matches(s"(\\*\\.)?${label}(\\.${label})*") then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"--allowed-host ${name} is not a host name. Use one such as wvlet.example.com, " +
+            "without https:// and without a port"
+        )
+
   /**
     * Checks that no query can read the job log at `uri`, which holds every user's statements: no
     * `--allow-remote` prefix may cover it or be inside it, and DuckDB may not open files with the
@@ -910,16 +936,24 @@ object WvletServer extends LogSupport:
   private[server] def httpServerConfig(
       port: Int,
       handler: RxHttpHandler,
-      host: String = "127.0.0.1"
-  ): HttpServerConfig = Http
-    .server
-    .withName("wvlet-ui")
-    .withHost(host)
-    .withPort(port)
-    .withRxHandler(handler)
-    // Bodies are read and decompressed before the token is checked, so both sizes are capped
-    .withMaxContentLength(MaxRequestBodyBytes)
-    .withMaxDecompressedRequestSize(MaxRequestBodyBytes)
+      host: String = "127.0.0.1",
+      allowedHosts: Seq[String] = Nil
+  ): HttpServerConfig =
+    val server = Http
+      .server
+      .withName("wvlet-ui")
+      .withHost(host)
+      .withPort(port)
+      .withRxHandler(handler)
+      // Bodies are read and decompressed before the token is checked, so both sizes are capped
+      .withMaxContentLength(MaxRequestBodyBytes)
+      .withMaxDecompressedRequestSize(MaxRequestBodyBytes)
+    if allowedHosts.isEmpty then
+      server
+    else
+      // Setting names replaces uni's default, the loopback names
+      val loopback = server.withHost("127.0.0.1").effectiveAllowedHosts
+      server.withAllowedHosts((loopback ++ allowedHosts)*)
 
   def startServer(config: WvletServerConfig): Unit =
     requireJdk()
@@ -1357,7 +1391,12 @@ object WvletServer extends LogSupport:
           ),
           resolvedConf.loginConfig
         )
-        httpServerConfig(port, ServerMetrics.withHealth(handler), resolvedConf.host).start()
+        httpServerConfig(
+          port,
+          ServerMetrics.withHealth(handler),
+          resolvedConf.host,
+          resolvedConf.allowedHosts
+        ).start()
       }
       .onShutdown(_.stop())
 

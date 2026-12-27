@@ -99,12 +99,12 @@ Write the server's options:
 
 ```bash
 sudo tee /etc/wvlet/wvlet.env > /dev/null <<'EOF'
-WVLET_SERVER_OPTS=--profile default --api-keys /etc/wvlet/api-keys.json --access-policy /var/lib/wvlet/access.json
+WVLET_SERVER_OPTS=--profile default --allowed-host wvlet.example.com --api-keys /etc/wvlet/api-keys.json --access-policy /var/lib/wvlet/access.json
 JAVA_OPTS=-XX:MaxRAMPercentage=70
 EOF
 ```
 
-`JAVA_OPTS` lets the server use 70% of the host's memory. Without it, the server uses a quarter.
+`--allowed-host` is the name under which your users will reach the server, through the proxy of [step 5](#5-add-https). `JAVA_OPTS` lets the server use 70% of the host's memory. Without it, the server uses a quarter.
 
 Let only the service read these files. It also needs to write `access.json`, because `grant` and `revoke` statements change it:
 
@@ -158,9 +158,7 @@ The server speaks plain HTTP and, by default, only to its own host. Put a revers
 
 ```text title='/etc/caddy/Caddyfile'
 wvlet.example.com {
-  reverse_proxy 127.0.0.1:9090 {
-    header_up Host {upstream_hostport}
-  }
+  reverse_proxy 127.0.0.1:9090
 }
 ```
 
@@ -169,7 +167,9 @@ sudo systemctl reload caddy
 curl https://wvlet.example.com/ready
 ```
 
-On a private network, where Caddy can't get a public certificate, add your own with a `tls <cert file> <key file>` line. Another proxy works too: forward every path to `127.0.0.1:9090`, with that address as the `Host` header. The server answers `403 Host not allowed` to requests for any other host name, since it listens only to its own host.
+On a private network, where Caddy can't get a public certificate, add your own with a `tls <cert file> <key file>` line. Another proxy works too: forward every path to `127.0.0.1:9090`.
+
+If you get `403 Host not allowed`, the server doesn't know the name in the URL. Add it with `--allowed-host`, or let the proxy send `127.0.0.1:9090` as the `Host` header.
 
 :::danger
 Never put a proxy in front of a server without authentication (`--api-keys` or `--oidc-issuer`). Such a server treats every request as the admin's, including all that come through the proxy.
