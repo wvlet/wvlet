@@ -627,6 +627,7 @@ These are the settings of `server.jsonc`. An option on the command line replaces
 |---------|-------------|
 | `port`, `host`, `profile`, `catalog`, `schema`, `maxRunningQueries`, `maxQueryMemory`, `memoryPoolSize`, `duckdbExternalAccess`, `allowDriverInstall`, `clusterPort`, `clusterWorkers` | As the options above. `duckdbExternalAccess` and `allowDriverInstall` are `true` or `false` |
 | `allowedHosts`, `allowRemote` | Lists of what `--allowed-host` and `--allow-remote` take. With the option, the list doesn't apply |
+| `allowWebhooks` | URLs that flows may post rows to with `activate('webhook', ...)` and hooks, e.g. `["https://hooks.example.com/wvlet/"]` (default: none). See [Webhooks](./remote-server.md#webhooks) |
 | `authentication` | `"none"` lets everyone who reaches the server use it as an admin. See [Without users](./remote-server.md#without-users) |
 | `oidcIssuer`, `oidcAudience` | Accept tokens of this OpenID Connect provider issued for this audience |
 | `oidcClientId`, `oidcCliClientId` | Public clients for [signing in](./remote-server.md#signing-in) on the web UI and with `wvlet login` |

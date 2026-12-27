@@ -576,6 +576,27 @@ wvlet server --allow-remote s3://bucket/sales/ --allow-remote https://data.examp
 - `--duckdb-external-access` lifts this for every user of the server, who can then open any file and URL that the server can. Copying tables of a source connector (such as Slack) into DuckDB and writing files from flow stages on DuckDB need it.
 - Trino and Snowflake read files with their own access, not the server's, so these options don't apply to what raw SQL and table functions name there. Restrict it in that engine, and grant `usage` on the connection (see [Access control](#access-control)) only to users who may use it. A server shared by users you don't trust needs an access policy.
 
+## Webhooks
+
+A flow on the server can send rows out with [`activate('webhook', ...)`](../syntax/flow.md#delivering-results-with-activate) and with `on_failure:`, `on_success:`, and `on_finish:` hooks. The server posts only to the URLs you list, and to none by default, for admins too:
+
+```jsonc title='~/.wvlet/server/server.jsonc'
+{
+  "allowWebhooks": [
+    "https://hooks.example.com/wvlet/",       // Everything under it
+    "https://chat.example.com/hooks/a1b2c3",  // Only this URL
+    "http://10.0.0.5:8080/alerts"             // http needs an IP address or localhost
+  ]
+}
+```
+
+- A URL that ends with `/` allows everything under it. Any other allows only itself, with its query string.
+- Use `https` for a host name. Over plain `http`, a changed DNS entry could lead the rows to another machine.
+- Redirects aren't followed: list the URL that takes the rows.
+- A stage that posts anywhere else fails with `PERMISSION_DENIED`, and a hook is skipped with a warning in the server's log. Restart the server after changing the list.
+
+Flows that you run with `wvlet run` or `wvlet flow` on your own machine can post anywhere.
+
 ## Access control
 
 With an `access.json` in its [settings folder](#server-settings), the server checks every query against the grants in this file: who may see and read which catalogs, schemas, and tables, and who may send raw SQL to a connection.

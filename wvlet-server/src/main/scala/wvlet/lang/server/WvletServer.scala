@@ -14,6 +14,7 @@ import wvlet.lang.catalog.{ConnectorConfig, Profile}
 import wvlet.lang.compiler.OS
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.JdbcDriver
+import wvlet.lang.runner.WebhookTargets
 import wvlet.lang.runner.engine.Accelerators
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.distributed.ClusterTls
@@ -130,6 +131,7 @@ case class WvletServerConfig(
     lowMemoryKillerDelay: Option[String] = None,
     maxQueryRunTime: Option[String] = None,
     allowRemote: Seq[String] = Nil,
+    allowWebhooks: Seq[String] = Nil,
     duckdbExternalAccess: Boolean = false,
     allowDriverInstall: Boolean = false,
     accessPolicy: Option[String] = None,
@@ -268,6 +270,9 @@ case class WvletServerConfig(
 
   /** What the server's queries may read remotely: only the paths under `--allow-remote` */
   def remoteAccessPolicy: RemoteAccessPolicy = RemoteAccessPolicy.allowPrefixes(allowRemote)
+
+  /** Where the flows of the server may post rows: only to the URLs of `allowWebhooks` */
+  def webhookTargets: WebhookTargets = WebhookTargets.listed(allowWebhooks)
 
   /** The folder of the daily query event logs (`query-events-yyyy-MM-dd.jsonl`) */
   def queryEventLogFolder: String = s"${workEnv.targetFolder}/logs"
@@ -1134,6 +1139,7 @@ object WvletServer extends LogSupport:
     // Before anything can run a query or open a connector's tables. A server's queries come from
     // others, so this is never undone for the life of the process
     RemoteAccess.setProcessPolicy(config.remoteAccessPolicy)
+    WebhookTargets.setProcess(config.webhookTargets)
     DuckDBFileAccess.setProcessAllowed(config.duckdbExternalAccess)
     if config.duckdbExternalAccess then
       warn(
@@ -1147,6 +1153,8 @@ object WvletServer extends LogSupport:
     Accelerators.setEnabledByDefault(false)
     if config.allowRemote.nonEmpty then
       info(s"Queries may read remote files under: ${config.remoteAccessPolicy}")
+    if config.allowWebhooks.nonEmpty then
+      info(s"Flows may post webhooks to: ${config.webhookTargets}")
     // Bind the actual port that was acquired so downstream consumers of
     // WvletServerConfig observe the same port the HTTP server is listening on.
     val port         = unusedPortFrom(config.port)

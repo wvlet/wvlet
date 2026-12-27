@@ -35,4 +35,5 @@ object WebhookActivationSink:
   private lazy val defaultHttpClient: HttpClient = HttpClient
     .newBuilder()
     .connectTimeout(Duration.ofSeconds(10))
+    .followRedirects(HttpClient.Redirect.NEVER)
     .build()

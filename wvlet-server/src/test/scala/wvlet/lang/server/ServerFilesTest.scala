@@ -90,6 +90,7 @@ class ServerFilesTest extends UniTest:
     "lowMemoryKillerDelay"  -> "\"off\"",
     "maxQueryRunTime"       -> "\"12h\"",
     "allowRemote"           -> """["s3://bucket/sales/"]""",
+    "allowWebhooks"         -> """["https://hooks.example.com/wvlet/"]""",
     "duckdbExternalAccess"  -> "true",
     "allowDriverInstall"    -> "true",
     "projectsDir"           -> "\"/data/projects\"",

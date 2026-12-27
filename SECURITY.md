@@ -101,7 +101,7 @@ Rows of the user's tables must not reach another system unless the user or the o
 - **Count every form of a row.** Join keys, literals in generated SQL, samples, statistics such as minimum and maximum values, error messages, and logs all carry table data. Another system may keep them in its query history.
 - **A path between systems respects [the data boundary](website/docs/usage/federated-queries.md#the-data-boundary).** A feature that sends rows to another connector goes through it, and `explain` shows what may be sent, and where. See [small-side shipping](design/federation.md#small-side-shipping).
 - **Never send table data or query text to Wvlet's maintainers.** [Activity logs](design/principles.md#activity-logs) hold both, so they stay in the storage of whoever runs Wvlet.
-- **A new sink or connector states what it sends, where, and who may use it.** On a server, check the user's grants on the target, since the request goes out with the server's network access.
+- **A new sink or connector states what it sends, where, and who may use it.** On a server, check the user's grants on the target, since the request goes out with the server's network access. Webhooks go only to the URLs that [the operator lists](website/docs/usage/remote-server.md#webhooks), none by default.
 
 ### Memory exhaustion
 

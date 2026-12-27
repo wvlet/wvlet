@@ -513,7 +513,7 @@ stage gate = from new_events | agg _.count as cnt | wait until _.cnt > 1000
 `activate('<target>', param = value, ...)` delivers the materialized stage output to an external target. Two sinks are built in:
 
 - `activate('file', path = 'out.csv')` exports to a local file. The format comes from the path extension or a `format` parameter (csv, parquet, or json). On DuckDB the file is written directly with `COPY TO`, and the wvlet engine writes it with its file writers; on engines without local file output (e.g. Trino) the stage output is streamed page by page into the wvlet engine's file writers, so large results export without holding all rows in memory.
-- `activate('webhook', url = 'https://...')` posts the rows to an HTTP endpoint as a JSON array, or as newline-delimited JSON with `format = 'ndjson'`. At most `max_rows` rows (1000 by default) are sent.
+- `activate('webhook', url = 'https://...')` posts the rows to an HTTP endpoint as a JSON array, or as newline-delimited JSON with `format = 'ndjson'`. At most `max_rows` rows (1000 by default) are sent. A redirect isn't followed. On a server, the operator must [allow the URL](../usage/remote-server.md#webhooks).
 
 Parameters are named with `=`, as in function calls. The spelling `path: 'out.csv'` works, too.
 
@@ -693,7 +693,7 @@ Runs are managed with `wvlet flow session` subcommands:
 A server runs the flows of [deployed projects](./model-pipelines.md#deploy). With an [access policy](../usage/remote-server.md#access-control), each run executes as the project's `runAs` user (else the user who deployed the active revision) and is checked when each stage runs:
 
 - Each stage needs `run_job` on the user's org, `usage` on the connection of `stage s in <connector>`, and the grants its body needs: `read` for the tables it reads (in `wait until` sensors too), and for `save to` and `append to`, `write` or `append` on a table that exists, or `create` on the schema of a new one. A table exists from its first run on, so a flow that saves it again needs `write` too.
-- `activate('file', ...)` needs a server admin, `activate('webhook', ...)` needs nothing more, and any other target needs `usage` on the connection of its name. The same rules apply to `on_failure:`, `on_success:`, and `on_finish:` hooks, which skip a denied target with a warning.
+- `activate('file', ...)` needs a server admin, `activate('webhook', ...)` needs no grant, but the URL must be one that the server [allows](../usage/remote-server.md#webhooks), and any other target needs `usage` on the connection of its name. The same rules apply to `on_failure:`, `on_success:`, and `on_finish:` hooks, which skip a denied target with a warning.
 - Only admins can read the run-scoped `__wv_flow_*` tables by name, whatever the grants on their schema. To share a stage's rows, save them to a table.
 - Grants to groups apply when the access policy lists the user in the group; groups from the identity provider don't reach these runs.
 - A denied stage fails with `PERMISSION_DENIED`, without retries, and the error stays in the run's history. Revoking a grant stops the next stage that needs it.
