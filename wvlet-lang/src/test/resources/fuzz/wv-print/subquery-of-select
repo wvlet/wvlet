@@ -1,0 +1,1 @@
+from t where a = { from { select 1 } }

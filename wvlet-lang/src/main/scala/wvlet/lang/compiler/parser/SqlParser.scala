@@ -135,21 +135,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     var start: TokenData[SqlToken] = null
     val stmts                      = List.newBuilder[LogicalPlan]
     val errors                     =
-      readStatements(maxErrors, lastOffset) {
+      readStatements(maxErrors) {
         val t = scanner.lookAhead()
         if start == null then
           start = t
-        try
-          readStatement(stmts)
-        catch
-          case _: StackOverflowError =>
-            // The thread's stack can run out before maxExpressionDepth
-            throw StatusCode
-              .SYNTAX_ERROR
-              .newException(
-                "Max expression depth limit exceeded: the expression is nested too deeply to parse",
-                unit.sourceFile.sourceLocationAt(t.offset)
-              )
+        readStatement(stmts)
       }
     val span =
       if start == null then
@@ -162,7 +152,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   end parse
 
-  private def lastOffset: Int =
+  override protected def lastTokenOffset: Int =
     if lastToken == null then
       -1
     else
@@ -188,7 +178,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     scanner = newScanner(t.offset + 1)
     windowReferences = None
     queryArgumentAllowed = false
-    expressionDepth = 0
 
   // The comments before the text that `scanner` reads, last one first
   private var skippedComments: List[TokenData[SqlToken]] = Nil
@@ -1700,7 +1689,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   end delete
 
-  def query(): Relation =
+  def query(): Relation = nested(queryBody())
+
+  private def queryBody(): Relation =
     val t = scanner.lookAhead()
     t.token match
       case SqlToken.WITH =>
@@ -1711,7 +1702,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case _ =>
         queryTail(queryRest(setOperand()))
 
-  end query
+  end queryBody
 
   /** An input of a set operation: a SELECT or VALUES without ORDER BY / LIMIT, or (query) */
   private def setOperand(): Relation =
@@ -1737,26 +1728,31 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   end setOperand
 
   def selectItems(): List[Attribute] =
+    val items = List.newBuilder[Attribute]
+    while canStartSelectItem && {
+        items += selectItem()
+        consumeIfExist(SqlToken.COMMA)
+      }
+    do
+      (
+    )
+    items.result()
+
+  private def canStartSelectItem: Boolean =
     val t = scanner.lookAhead()
     t.token match
       case token if token.isQueryDelimiter =>
-        Nil
+        false
       case t
           if t.tokenType == TokenType.Keyword && !SqlToken.literalStartKeywords.contains(t) &&
             !SqlToken.expressionStartKeywords.contains(t) && !t.isNonReservedKeyword &&
             !keywordFunctionCall =>
-        Nil
+        false
       case _ =>
-        val item = selectItem()
-        scanner.lookAhead().token match
-          case SqlToken.COMMA =>
-            consume(SqlToken.COMMA)
-            item :: selectItems()
-          case _ =>
-            List(item)
+        true
     end match
 
-  end selectItems
+  end canStartSelectItem
 
   def selectItem(): SingleColumn =
     def selectItemWithAlias(item: Expression): SingleColumn =
@@ -1974,34 +1970,33 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       t.token match
         case SqlToken.INTEGER_LITERAL =>
           consumeToken()
-          val n = removeUnderscore(t.str)
           scanner.lookAhead().token match
             case SqlToken.ROWS =>
               consumeToken()
-              SamplingSize.Rows(n.toLong)
+              SamplingSize.Rows(longValue(t))
             case SqlToken.MOD =>
               consumeToken()
-              SamplingSize.Percentage(n.toDouble)
+              SamplingSize.Percentage(doubleValue(t))
             case _ =>
               method match
                 case Some(SamplingMethod.bernoulli | SamplingMethod.system) =>
                   // A number without a unit is a percentage, as in Trino
-                  SamplingSize.Percentage(n.toDouble)
+                  SamplingSize.Percentage(doubleValue(t))
                 case _ =>
-                  SamplingSize.Rows(n.toLong)
+                  SamplingSize.Rows(longValue(t))
         case SqlToken.DOUBLE_LITERAL =>
           consumeToken()
           // % is not required in Trino
           consumeIfExist(SqlToken.MOD)
-          SamplingSize.Percentage(t.str.toDouble)
+          SamplingSize.Percentage(doubleValue(t))
         case SqlToken.FLOAT_LITERAL =>
+          consumeToken()
           // % is not required in Trino
           consumeIfExist(SqlToken.MOD)
-          consumeToken()
-          SamplingSize.Percentage(t.str.toFloat)
+          SamplingSize.Percentage(floatValue(t))
         case SqlToken.DECIMAL_LITERAL =>
           consumeToken()
-          SamplingSize.Percentage(t.str.toDouble)
+          SamplingSize.Percentage(doubleValue(t))
         case _ =>
           // For any other expression (parenthesized, arithmetic, etc.)
           val expr = expression()
@@ -2467,7 +2462,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   private def rowCount(): Option[LongLiteral] =
     def integer(): LongLiteral =
       val n = consume(SqlToken.INTEGER_LITERAL)
-      LongLiteral(n.str.toLong, n.str, n.span)
+      LongLiteral(longValue(n), n.str, n.span)
 
     if consumeIfExist(SqlToken.LIMIT) then
       Option.unless(consumeIfExist(SqlToken.ALL))(integer())
@@ -2493,7 +2488,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         val offset = consume(SqlToken.INTEGER_LITERAL)
         if !consumeIfExist(SqlToken.ROWS) then
           consumeIfExist(SqlToken.ROW)
-        Offset(input, LongLiteral(offset.str.toLong, offset.str, offset.span), spanFrom(t))
+        Offset(input, LongLiteral(longValue(offset), offset.str, offset.span), spanFrom(t))
       case _ =>
         input
 
@@ -2734,7 +2729,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     t.token match
       case SqlToken.EXCLAMATION | SqlToken.NOT =>
         consume(t.token)
-        Not(nestedExpression(notExpression()), spanFrom(t))
+        Not(nested(notExpression()), spanFrom(t))
       case _ =>
         valueExpression()
 
@@ -2968,10 +2963,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     t.token match
       case SqlToken.PLUS =>
         consume(SqlToken.PLUS)
-        ArithmeticUnaryExpr(Sign.Positive, nestedExpression(unaryExpression()), spanFrom(t))
+        ArithmeticUnaryExpr(Sign.Positive, nested(unaryExpression()), spanFrom(t))
       case SqlToken.MINUS =>
         consume(SqlToken.MINUS)
-        ArithmeticUnaryExpr(Sign.Negative, nestedExpression(unaryExpression()), spanFrom(t))
+        ArithmeticUnaryExpr(Sign.Negative, nested(unaryExpression()), spanFrom(t))
       case SqlToken.QUESTION | SqlToken.DOLLAR =>
         queryParameter()
       case _ =>
@@ -3410,22 +3405,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   end jsonPathCall
 
-  def primaryExpression(): Expression = nestedExpression(primaryExpressionBody())
-
-  private var expressionDepth = 0
-
-  /** Reject an expression nested deeper than DuckDB's parser allows, before recursion overflows */
-  private def nestedExpression[A](body: => A): A =
-    expressionDepth += 1
-    try
-      if expressionDepth > SqlParser.maxExpressionDepth then
-        unexpected(
-          scanner.lookAhead(),
-          s"Max expression depth limit of ${SqlParser.maxExpressionDepth} exceeded"
-        )
-      body
-    finally
-      expressionDepth -= 1
+  def primaryExpression(): Expression = nested(primaryExpressionBody())
 
   private def primaryExpressionBody(): Expression =
     def primaryExpressionRest(expr: Expression): Expression =
@@ -3956,7 +3936,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         nextToken.token match
           case SqlToken.INTEGER_LITERAL =>
             val indexToken = consumeToken()
-            val index      = indexToken.str.toInt
+            val index      = intValue(indexToken)
             IndexedParameter(index, spanFrom(t))
           case id if id.isIdentifier =>
             val nameToken = consumeToken()
@@ -4162,16 +4142,13 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case SqlToken.INTEGER_LITERAL =>
         Literal.ofInteger(removeUnderscore(t.str), t.str, spanFrom(t))
       case SqlToken.DOUBLE_LITERAL =>
-        DoubleLiteral(t.str.toDouble, t.str, spanFrom(t))
+        DoubleLiteral(doubleValue(t), t.str, spanFrom(t))
       case SqlToken.FLOAT_LITERAL =>
-        DoubleLiteral(t.str.toFloat, t.str, spanFrom(t))
+        DoubleLiteral(floatValue(t), t.str, spanFrom(t))
       case SqlToken.DECIMAL_LITERAL =>
         DecimalLiteral(removeUnderscore(t.str), t.str, spanFrom(t))
       case SqlToken.EXP_LITERAL =>
-        val value = removeUnderscore(t.str)
-          .toDoubleOption
-          .getOrElse(unexpected(t, "The exponent of a number has no digits"))
-        DoubleLiteral(value, t.str, spanFrom(t))
+        DoubleLiteral(doubleValue(t), t.str, spanFrom(t))
       case SqlToken.SINGLE_QUOTE_STRING =>
         SingleQuoteString(t.str, spanFrom(t))
       case SqlToken.DOUBLE_QUOTE_STRING =>
@@ -4318,7 +4295,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             case SqlToken.COLON =>
               FrameBound.UnboundedPreceding
             case SqlToken.INTEGER_LITERAL =>
-              val n = consume(SqlToken.INTEGER_LITERAL).str.toInt
+              val n = intValue(consume(SqlToken.INTEGER_LITERAL))
               if n == 0 then
                 FrameBound.CurrentRow
               else
@@ -4334,7 +4311,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             case SqlToken.R_BRACKET =>
               FrameBound.UnboundedFollowing
             case SqlToken.INTEGER_LITERAL =>
-              val n = consume(SqlToken.INTEGER_LITERAL).str.toInt
+              val n = intValue(consume(SqlToken.INTEGER_LITERAL))
               if n == 0 then
                 FrameBound.CurrentRow
               else
@@ -4583,7 +4560,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case _ =>
         false
 
-  def relationPrimary(): Relation =
+  def relationPrimary(): Relation = nested(relationPrimaryBody())
+
+  private def relationPrimaryBody(): Relation =
     val t = scanner.lookAhead()
     val r =
       t.token match
@@ -4611,11 +4590,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               n.token match
                 case SqlToken.INTEGER_LITERAL | SqlToken.LONG_LITERAL =>
                   consume(n.token)
-                  TableRef(
-                    name,
-                    spanFrom(t),
-                    Some(TablePin.AtVersion(n.str.stripSuffix("L").stripSuffix("l").toLong))
-                  )
+                  TableRef(name, spanFrom(t), Some(TablePin.AtVersion(longValue(n))))
                 case _ =>
                   expected("an integer", n)
             case _ =>
@@ -4685,7 +4660,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     end r
 
     r
-  end relationPrimary
+  end relationPrimaryBody
 
   def tableAlias(input: Relation): AliasedRelation =
     val t = scanner.lookAhead()
@@ -4953,7 +4928,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           var more      = true
           while more do
             val i = consume(SqlToken.INTEGER_LITERAL)
-            tpeParams += IntConstant(i.str.toInt)
+            tpeParams += IntConstant(intValue(i))
             more = consumeIfExist(SqlToken.COMMA)
           consume(SqlToken.R_PAREN)
           DataType.parseSqlType(name.name, tpeParams.result())
@@ -4977,7 +4952,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           consume(SqlToken.L_PAREN)
           val t = consume(SqlToken.INTEGER_LITERAL)
           consume(SqlToken.R_PAREN)
-          Some(IntConstant(t.str.toInt))
+          Some(IntConstant(intValue(t)))
         case _ =>
           None
 
@@ -5012,7 +4987,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               None
             case SqlToken.INTEGER_LITERAL =>
               val i = consume(SqlToken.INTEGER_LITERAL)
-              Some(IntConstant(i.str.toInt))
+              Some(IntConstant(intValue(i)))
             case _ =>
               // Capture a possibly complex type parameter as raw text, including nested (...) pairs.
               // This allows expressions like ROW(key bigint, value bigint) to be treated as a single parameter.
@@ -5093,7 +5068,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       t0.token match
         case SqlToken.INTEGER_LITERAL =>
           val i = consume(SqlToken.INTEGER_LITERAL)
-          IntConstant(i.str.toInt)
+          IntConstant(intValue(i))
         case _ =>
           // Parse the type name, which might have angle brackets
           val typeName = identifier()
@@ -5101,7 +5076,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           la.token match
             case SqlToken.LT =>
               // This type has its own type parameters
-              val nestedParams = typeParamsWithAngleBrackets()
+              val nestedParams = nested(typeParamsWithAngleBrackets())
               val fullType     = DataType.parseSqlType(typeName.unquotedValue, nestedParams)
               UnresolvedTypeParameter(fullType.toString, None)
             case _ =>
@@ -5315,9 +5290,6 @@ object SqlParser:
 
   // DuckDB's schema of built-in functions (pg_catalog.f() chains over a column pg_catalog)
   private val FunctionSchemas = Set("main")
-
-  /** DuckDB's default `max_expression_depth`: deeper expressions are syntax errors */
-  val maxExpressionDepth: Int = 1000
 
   /**
     * Words that can follow an expression, so that DuckDB doesn't read them as a column alias

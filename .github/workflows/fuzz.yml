@@ -1,0 +1,60 @@
+name: Fuzz tests
+
+# The fuzz tests with fresh seeds and five minutes per target. Pull requests run 1,000 inputs per
+# target with a fixed seed. See design/testing.md.
+# To check a branch: gh workflow run fuzz.yml --ref <branch>
+on:
+  schedule:
+    - cron: '30 19 * * *'
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: 'Seconds per target'
+        default: '300'
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+      - uses: ./.github/actions/sbt-cache
+      - name: Parsers
+        run: ./sbt "langJVM/testOnly *FuzzTest"
+        env:
+          UNI_FUZZ_SECONDS: ${{ inputs.seconds || '300' }}
+          UNI_FUZZ_SEED: ${{ github.run_id }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: fuzz-crashes
+          path: target/fuzz/
+          if-no-files-found: ignore
+  report:
+    name: Report a failure
+    needs: [fuzz]
+    # A dispatched run has someone watching it. A job that timed out is cancelled, not failed
+    if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ github.workflow }}
+          RESULTS: ${{ toJSON(needs) }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: .github/scripts/report-scheduled-failure.sh

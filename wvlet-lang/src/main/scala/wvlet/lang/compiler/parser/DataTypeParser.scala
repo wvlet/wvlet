@@ -220,6 +220,8 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
 
   def parse(): DataType = dataType()
 
+  private var nestingLevel = 0
+
   private def dataType(): DataType =
     val t = scanner.lookAhead()
     t.token match
@@ -236,6 +238,14 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
 
   /** The type that starts with the name `str`, which is consumed */
   private def dataTypeOf(str: String): DataType =
+    nestingLevel += 1
+    if nestingLevel > SyntaxErrorReporter.maxNesting then
+      throw unexpected(s"A type is nested deeper than ${SyntaxErrorReporter.maxNesting} levels")
+    val tpe = dataTypeBody(str)
+    nestingLevel -= 1
+    tpe
+
+  private def dataTypeBody(str: String): DataType =
     val typeName = str.toLowerCase
     val tpe      =
       typeName match
@@ -256,6 +266,11 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
           toDataType(typeName, Nil, sqlNames = sqlNames)
     arraysOf(tpe)
 
+  private def intValue(t: TokenData[WvletToken]): Int = Tokens
+    .removeUnderscore(t.str)
+    .toIntOption
+    .getOrElse(throw unexpected(s"The number ${t.str} is too large"))
+
   /** DuckDB's list and array types of `elem`: integer[], decimal(10,2)[3], struct(k integer)[][] */
   @scala.annotation.tailrec
   private def arraysOf(elem: DataType): DataType =
@@ -275,7 +290,7 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
         case WvletToken.INTEGER_LITERAL =>
           val size = consume(WvletToken.INTEGER_LITERAL)
           consume(WvletToken.R_BRACKET)
-          arraysOf(FixedSizeArrayType(elem, size.str.toInt))
+          arraysOf(FixedSizeArrayType(elem, intValue(size)))
         case _ =>
           throw unexpected(s"Unexpected token ${t}")
 
@@ -339,7 +354,7 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
     t.token match
       case WvletToken.INTEGER_LITERAL =>
         val i = consume(WvletToken.INTEGER_LITERAL)
-        IntConstant(i.str.toInt)
+        IntConstant(intValue(i))
       case s if s.isStringLiteral && t.str.toLowerCase == "null" =>
         // A workaround for MAP("NULL", "NULL") type in duckdb 1.4.0
         consumeToken()

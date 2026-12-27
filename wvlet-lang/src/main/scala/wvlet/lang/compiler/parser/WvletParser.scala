@@ -204,7 +204,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     var packageName: QualifiedName   = EmptyName
     val stmts                        = List.newBuilder[LogicalPlan]
     val errors                       =
-      readStatements(maxErrors, lastOffset) {
+      readStatements(maxErrors) {
         if start == null then
           start = scanner.lookAhead()
           if start.token == WvletToken.PACKAGE then
@@ -223,7 +223,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   end parse
 
-  private def lastOffset: Int =
+  override protected def lastTokenOffset: Int =
     if lastToken == null then
       -1
     else
@@ -279,7 +279,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           val isOpenQuote =
             t.token == WvletToken.ERROR && text.lift(t.offset).exists("'\"`".contains(_)) &&
               !text.startsWith("\"\"\"", t.offset)
-          val nextLine = text.indexOf('\n', t.offset) + 1
+          // Only for an open quote: a long line would be searched again for each token
+          lazy val nextLine = text.indexOf('\n', t.offset) + 1
           if isOpenQuote && nextLine > 0 && nextLine < t.span.end then
             Iterator(t) ++ tokensFrom(nextLine)
           else
@@ -896,7 +897,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         )
       case WvletToken.INTEGER_LITERAL =>
         val numToken = consumeToken()
-        val numValue = numToken.str.replaceAll("_", "").toLong
+        val numValue = longValue(numToken)
         // Check if followed by a duration suffix
         val next = scanner.lookAhead()
         next.token match
@@ -913,7 +914,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case WvletToken.DOUBLE_LITERAL if t.str.matches("[0-9][0-9_]*d") =>
         // The scanner reads a number followed by `d`, such as `1d`, as a double literal
         val numToken = consumeToken()
-        val numValue = numToken.str.stripSuffix("d").replaceAll("_", "").toLong
+        val numValue = longValue(numToken.copy(str = numToken.str.stripSuffix("d")))
         DurationLiteral(numValue, DurationUnit.Days, spanFrom(numToken))
       case _ =>
         expression()
@@ -1233,7 +1234,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         t.sourceLocation
       )
 
-  def statement(): LogicalPlan = node {
+  def statement(): LogicalPlan = nested(statementBody())
+
+  private def statementBody(): LogicalPlan = node {
     val t = scanner.lookAhead()
     t.token match
       case WvletToken.IMPORT if importsDatabase =>
@@ -1345,7 +1348,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           unexpected(t)
     end match
   }
-  end statement
+  end statementBody
 
   /**
     * `advance subscription <name> to version N`: `advance` and `subscription` stay plain
@@ -1369,11 +1372,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         throw StatusCode
           .SYNTAX_ERROR
           .newException(s"Expected a version number, but found '${n.str}'", n.sourceLocation)
-    AdvanceSubscription(
-      name,
-      n.str.stripSuffix("L").stripSuffix("l").replace("_", "").toLong,
-      spanFrom(t)
-    )
+    AdvanceSubscription(name, longValue(n), spanFrom(t))
   }
 
   /**
@@ -2264,9 +2263,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         v.token match
           case WvletToken.INTEGER_LITERAL | WvletToken.LONG_LITERAL =>
             consume(v.token)
-            Some(
-              TablePin.AtVersion(v.str.stripSuffix("L").stripSuffix("l").replace("_", "").toLong)
-            )
+            Some(TablePin.AtVersion(longValue(v)))
           case _ =>
             throw StatusCode
               .SYNTAX_ERROR
@@ -2576,13 +2573,13 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           case WvletToken.R_BRACKET       =>
           case WvletToken.INTEGER_LITERAL =>
             // e.g., decimal[15, 2]
-            args += IntConstant(consume(WvletToken.INTEGER_LITERAL).str.toInt)
+            args += IntConstant(intValue(consume(WvletToken.INTEGER_LITERAL)))
             endOfItem(WvletToken.R_BRACKET)
             nextArg
           case _ =>
             val name = identifier().fullName
             args += {
-              typeArgs(name) match
+              nested(typeArgs(name)) match
                 case Nil =>
                   // A type name or a type parameter, such as `A` in `array[A]`
                   UnresolvedTypeParameter(name, None)
@@ -2630,7 +2627,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             case WvletToken.INTEGER_LITERAL =>
               // e.g., decimal[15, 2]
               val i = consume(WvletToken.INTEGER_LITERAL)
-              params += IntConstant(i.str.toInt)
+              params += IntConstant(intValue(i))
               endOfItem(WvletToken.R_BRACKET)
               nextParam
             case _ =>
@@ -2672,13 +2669,13 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         Nil
 
   def typeElems(): List[TypeElem] =
-    val t = scanner.lookAhead()
-    t.token match
-      case WvletToken.EOF | WvletToken.R_BRACE =>
-        List.empty
-      case _ =>
-        val e = typeElem()
-        e :: typeElems()
+    val elems     = List.newBuilder[TypeElem]
+    def isAtEnd() =
+      val t = scanner.lookAhead().token
+      t == WvletToken.EOF || t == WvletToken.R_BRACE
+    while !isAtEnd() do
+      elems += typeElem()
+    elems.result()
 
   /**
     * {{{
@@ -3423,7 +3420,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           .SYNTAX_ERROR
           .newException(s"${op} statement can't have ${other.nodeName} operator", t.sourceLocation)
 
-  def querySingle(): Relation = node {
+  def querySingle(): Relation = nested(querySingleBody())
+
+  private def querySingleBody(): Relation = node {
     def readRest(input: Relation): Relation = node {
       scanner.lookAhead().token match
         case WvletToken.COMMA =>
@@ -3483,7 +3482,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         (name, columns)
       end alias
 
-      def withExpr(): List[AliasedRelation] =
+      def withExpr(): AliasedRelation =
         val t = scanner.lookAhead()
         t.token match
           case WvletToken.WITH =>
@@ -3492,32 +3491,29 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             consume(WvletToken.AS)
 
             // with query
-            val t2       = scanner.lookAhead()
-            val queryDef =
-              t2.token match
-                case WvletToken.L_BRACE =>
-                  consume(WvletToken.L_BRACE)
-                  val q = queryBody()
-                  consume(WvletToken.R_BRACE)
-                  AliasedRelation(q, name, columns, spanFrom(t2))
-                  // Read next if exists
-                case WvletToken.L_BRACKET =>
-                  val v = arrayValue()
-                  AliasedRelation(v, name, columns, spanFrom(t2))
-                case other =>
-                  unexpected(t2)
-
-            scanner.lookAhead().token match
-              case WvletToken.WITH =>
-                queryDef :: withExpr()
+            val t2 = scanner.lookAhead()
+            t2.token match
+              case WvletToken.L_BRACE =>
+                consume(WvletToken.L_BRACE)
+                val q = queryBody()
+                consume(WvletToken.R_BRACE)
+                AliasedRelation(q, name, columns, spanFrom(t2))
+                // Read next if exists
+              case WvletToken.L_BRACKET =>
+                val v = arrayValue()
+                AliasedRelation(v, name, columns, spanFrom(t2))
               case other =>
-                List(queryDef)
+                unexpected(t2)
           case _ =>
             unexpected(t)
       end withExpr
 
-      val t              = scanner.lookAhead()
-      val withStatements = withExpr()
+      val t    = scanner.lookAhead()
+      val ctes = List.newBuilder[AliasedRelation]
+      ctes += withExpr()
+      while scanner.lookAhead().token == WvletToken.WITH do
+        ctes += withExpr()
+      val withStatements = ctes.result()
       val withSpan       = spanFrom(t)
       val child          = queryBody()
 
@@ -3862,20 +3858,20 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     * a name on the next line applies a query fragment
     */
   private def commaSeparated[A](canStart: WvletToken => Boolean)(item: () => A): List[A] =
-    val t = scanner.lookAhead().token
-    if t == WvletToken.COMMA then
-      consume(WvletToken.COMMA)
-      commaSeparated(canStart)(item)
-    else if t.isQueryDelimiter || !canStart(t) then
-      Nil
-    else
-      val first = item()
-      scanner.lookAhead().token match
-        case WvletToken.COMMA =>
+    val items = List.newBuilder[A]
+    var more  = true
+    while more do
+      val t = scanner.lookAhead().token
+      if t == WvletToken.COMMA then
+        consume(WvletToken.COMMA)
+      else if t.isQueryDelimiter || !canStart(t) then
+        more = false
+      else
+        items += item()
+        more = scanner.lookAhead().token == WvletToken.COMMA
+        if more then
           consume(WvletToken.COMMA)
-          first :: commaSeparated(canStart)(item)
-        case _ =>
-          List(first)
+    items.result()
 
   /** The items of the operator `op`, which needs at least one */
   private def itemsOf[A](op: TokenData[WvletToken])(items: List[A]): List[A] =
@@ -4359,13 +4355,13 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             t2.token match
               case WvletToken.MOD =>
                 consume(WvletToken.MOD)
-                SamplingSize.Percentage(n.str.toDouble)
+                SamplingSize.Percentage(doubleValue(n))
               case _ =>
-                SamplingSize.Rows(n.str.toInt)
+                SamplingSize.Rows(intValue(n))
           case WvletToken.DOUBLE_LITERAL | WvletToken.FLOAT_LITERAL | WvletToken.DECIMAL_LITERAL =>
             val n = consume(t.token)
             consume(WvletToken.MOD)
-            SamplingSize.Percentage(n.str.toDouble)
+            SamplingSize.Percentage(doubleValue(n))
           case _ =>
             expected("a number of rows, or a percentage", t)
       end samplingSize
@@ -4644,15 +4640,16 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     t.token match
       case WvletToken.PLUS =>
         consume(WvletToken.PLUS)
-        ArithmeticUnaryExpr(Sign.Positive, unaryExpression(), spanFrom(t))
+        ArithmeticUnaryExpr(Sign.Positive, nested(unaryExpression()), spanFrom(t))
       case WvletToken.MINUS =>
         consume(WvletToken.MINUS)
-        ArithmeticUnaryExpr(Sign.Negative, unaryExpression(), spanFrom(t))
+        ArithmeticUnaryExpr(Sign.Negative, nested(unaryExpression()), spanFrom(t))
       case _ =>
         primaryExpression()
   }
 
-  def valueExpressionRest(expr: Expression): Expression = node {
+  @scala.annotation.tailrec
+  final def valueExpressionRest(expr: Expression): Expression = node {
     val t = scanner.lookAhead()
     t.token match
       case WvletToken.EQ =>
@@ -4777,7 +4774,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     end match
   }
 
-  def primaryExpression(): Expression = node {
+  def primaryExpression(): Expression = nested(primaryExpressionBody())
+
+  private def primaryExpressionBody(): Expression = node {
     val t                = scanner.lookAhead()
     val expr: Expression =
       t.token match
@@ -4932,22 +4931,16 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       None
 
   def inExprList(): List[Expression] =
-    def rest(): List[Expression] =
-      val t = scanner.lookAhead()
-      t.token match
-        case WvletToken.R_PAREN =>
-          consume(WvletToken.R_PAREN)
-          Nil
-        case WvletToken.COMMA =>
-          consume(WvletToken.COMMA)
-          rest()
-        case _ =>
-          val e = valueExpression()
-          endOfItem(WvletToken.R_PAREN)
-          e :: rest()
-
+    val exprs = List.newBuilder[Expression]
     consume(WvletToken.L_PAREN)
-    rest()
+    while scanner.lookAhead().token != WvletToken.R_PAREN do
+      if scanner.lookAhead().token == WvletToken.COMMA then
+        consume(WvletToken.COMMA)
+      else
+        exprs += valueExpression()
+        endOfItem(WvletToken.R_PAREN)
+    consume(WvletToken.R_PAREN)
+    exprs.result()
 
   def arrayValue(): Values = node {
     val t      = consume(WvletToken.L_BRACKET)
@@ -5112,18 +5105,13 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case WvletToken.INTEGER_LITERAL =>
           Literal.ofInteger(removeUnderscore(t.str), t.str, spanFrom(t))
         case WvletToken.DOUBLE_LITERAL =>
-          DoubleLiteral(t.str.toDouble, t.str, spanFrom(t))
+          DoubleLiteral(doubleValue(t), t.str, spanFrom(t))
         case WvletToken.FLOAT_LITERAL =>
-          DoubleLiteral(t.str.toFloat, t.str, spanFrom(t))
+          DoubleLiteral(floatValue(t), t.str, spanFrom(t))
         case WvletToken.DECIMAL_LITERAL =>
           DecimalLiteral(removeUnderscore(t.str), t.str, spanFrom(t))
         case WvletToken.EXP_LITERAL =>
-          val value = removeUnderscore(t.str)
-            .toDoubleOption
-            .getOrElse {
-              syntaxError("The exponent of a number has no digits", t.span)
-            }
-          DoubleLiteral(value, t.str, spanFrom(t))
+          DoubleLiteral(doubleValue(t), t.str, spanFrom(t))
         case WvletToken.SINGLE_QUOTE_STRING =>
           SingleQuoteString(t.str, spanFrom(t))
         case WvletToken.DOUBLE_QUOTE_STRING =>
@@ -5224,7 +5212,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         syntaxError(s"Expected a name, but found ${quoted(other.span)}", other.span)
   }
 
-  def primaryExpressionRest(expr: Expression): Expression = node {
+  @scala.annotation.tailrec
+  final def primaryExpressionRest(expr: Expression): Expression = node {
     val t = scanner.lookAhead()
     t.token match
       case WvletToken.DOT =>
@@ -5493,19 +5482,15 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   end changesOf
 
   def functionArgs(isNamed: Boolean = false): List[FunctionArg] =
-    val t = scanner.lookAhead()
-    t.token match
-      case WvletToken.R_PAREN =>
-        // ok
-        Nil
-      case _ =>
-        val arg = functionArg(isNamed)
-        scanner.lookAhead().token match
-          case WvletToken.COMMA =>
-            consume(WvletToken.COMMA)
-            arg :: functionArgs(isNamed)
-          case _ =>
-            List(arg)
+    val args = List.newBuilder[FunctionArg]
+    var more = scanner.lookAhead().token != WvletToken.R_PAREN
+    while more do
+      args += functionArg(isNamed)
+      more = scanner.lookAhead().token == WvletToken.COMMA
+      if more then
+        consume(WvletToken.COMMA)
+        more = scanner.lookAhead().token != WvletToken.R_PAREN
+    args.result()
 
   def functionArg(isNamed: Boolean, isDistinct: Boolean = false): FunctionArg = node {
     val t = scanner.lookAhead()

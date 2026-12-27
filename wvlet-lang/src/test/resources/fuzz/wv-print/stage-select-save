@@ -1,0 +1,3 @@
+flow d = {
+  stage u = from select 1 save to d
+}
