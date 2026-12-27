@@ -21,6 +21,10 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import scala.concurrent.duration.FiniteDuration
 
+/** Runs a statement of a stage within the limit of its time */
+private[runner] trait StatementLimit:
+  def apply[A](body: => A): A
+
 /**
   * Bounds how long a statement of a flow stage runs. It calls `onExpired` with the error once the
   * statement has run for `limit`
@@ -32,6 +36,9 @@ private[runner] class RunTimeLimit(
 )(onExpired: WvletLangException => Unit):
   private var task: Option[ScheduledFuture[?]] = None
   private var isExpired                        = false
+
+  /** Whether the time was over before the statement ended */
+  def hasExpired: Boolean = synchronized(isExpired)
 
   /** Starts the time, unless it runs already */
   def start(): Unit = synchronized {
@@ -48,23 +55,32 @@ private[runner] class RunTimeLimit(
     task = None
   }
 
-  /** Runs a statement, which fails if it ended after the limit */
+  /** Runs a statement, which fails with the error of the limit if that has expired */
   def run[A](body: => A): A =
     start()
     val result =
-      try body
-      finally pause()
-    if synchronized(isExpired) then
-      throw error
-    result
+      try
+        Right(body)
+      catch
+        case e: Throwable =>
+          Left(e)
+    pause()
+    result match
+      case Left(e: VirtualMachineError) =>
+        throw e
+      case _ if hasExpired =>
+        throw error
+      case Left(e) =>
+        throw e
+      case Right(r) =>
+        r
 
-  private def expired(): Unit =
-    val isRunning = synchronized {
-      isExpired = task.isDefined
-      isExpired
-    }
-    if isRunning then
+  // Under the lock, so that nothing of `onExpired` comes after `run`
+  private def expired(): Unit = synchronized {
+    if task.isDefined then
+      isExpired = true
       onExpired(error)
+  }
 
   private def error: WvletLangException = StatusCode
     .OPERATION_TIMED_OUT

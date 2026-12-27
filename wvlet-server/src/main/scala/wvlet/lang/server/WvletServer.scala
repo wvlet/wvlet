@@ -999,10 +999,10 @@ object WvletServer extends LogSupport:
     }
 
   // Apart from `design`, whose bytecode is near the JVM's limit for one method
-  private def jobDesign(access: AccessControl): Design = Design
+  private def jobDesign(access: AccessControl, queryConfig: QueryManagerConfig): Design = Design
     .newSilentDesign
     .add(admissionDesign)
-    .add(flowJobDesign(access))
+    .add(flowJobDesign(access, queryConfig))
     .bindSingleton[WorkFolderFlowRuns]
     .bindImpl[JobApi, JobApiImpl]
     .bindImpl[QueueApi, QueueApiImpl]
@@ -1038,7 +1038,7 @@ object WvletServer extends LogSupport:
     }
     .bindSingleton[QueueLimitStore]
 
-  private def flowJobDesign(access: AccessControl): Design = Design
+  private def flowJobDesign(access: AccessControl, queryConfig: QueryManagerConfig): Design = Design
     .newSilentDesign
     // Flow runs share the queues of the queries. Closed first, so that waiting runs stay waiting
     .bindProvider {
@@ -1047,8 +1047,7 @@ object WvletServer extends LogSupport:
           admission: JobAdmission,
           threads: ThreadManager,
           cluster: StageCluster,
-          machines: MachineTasks,
-          conf: WvletServerConfig
+          machines: MachineTasks
       ) =>
         FlowJobs(
           store,
@@ -1058,7 +1057,7 @@ object WvletServer extends LogSupport:
           cluster,
           machines.commandsOf(_, outlivesRun = true),
           MachineStagePools(machines),
-          conf.queryManagerConfig.maxQueryRunTime
+          queryConfig.maxQueryRunTime
         )
     }
     .onShutdown(_.close())
@@ -1187,7 +1186,7 @@ object WvletServer extends LogSupport:
       .add(connectorDesign(cluster))
       .add(queryDesign(resolvedConf, queryConfig, access, audit))
       .add(apiDesign)
-      .add(jobDesign(access))
+      .add(jobDesign(access, queryConfig))
       .add(machineDesign)
       .add(monitorDesign)
       .add(projectDesign(resolvedConf.resolvedProjectsDir, access, authenticators))

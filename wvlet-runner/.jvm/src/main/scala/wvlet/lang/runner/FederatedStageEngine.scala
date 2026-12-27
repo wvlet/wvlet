@@ -16,6 +16,7 @@ package wvlet.lang.runner
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.connector.Connector
@@ -142,7 +143,9 @@ private[runner] class DBActivationSource(val db: DBConnector) extends Activation
     if db.dbType.supportSaveAsFile then
       db.withSession { conn =>
         Using.resource(conn.createStatement()) { stmt =>
-          stmt.execute(FlowStageEngine.copyToFileSQL(table, path, format))
+          QueryCancel.onStop(() => stmt.cancel())(
+            stmt.execute(FlowStageEngine.copyToFileSQL(table, path, format))
+          )
         }
       }
     else

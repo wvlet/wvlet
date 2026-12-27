@@ -575,6 +575,40 @@ class FlowExecutorTest extends UniTest:
       connector.execute("drop table if exists __wv_long_src")
   }
 
+  test("stop the export of a file that runs longer than the limit") {
+    connector.execute(
+      "create or replace view __wv_long_view as select a.range * b.range as v from range(1000000) a, range(1000000) b"
+    )
+    val file = java.nio.file.Files.createTempFile("wv-long", ".csv")
+    @volatile
+    var ended = false
+    val sink  =
+      new ActivationSink:
+        override def name: String                               = "long_file"
+        override def activate(request: ActivationRequest): Unit =
+          try request.source.exportToFile("__wv_long_view", file.toString, "csv")
+          finally ended = true
+    try
+      val (flow, ctx) = compileFlow("""flow LongExportFlow = {
+          |  stage send with { timeout: 60s } = from [[1]] as t(id) | activate('long_file')
+          |}""".stripMargin)
+      val result =
+        FlowExecutor(
+          connector,
+          workEnv,
+          activationSinks = List(sink),
+          maxStatementTime = Some(500.millis)
+        ).execute(flow)(using ctx)
+      result.stageResult("send").flatMap(_.error).get.getMessage shouldContain "maxQueryRunTime"
+      val until = System.currentTimeMillis() + 20000
+      while !ended && System.currentTimeMillis() < until do
+        Thread.sleep(20)
+      ended shouldBe true
+    finally
+      java.nio.file.Files.deleteIfExists(file)
+      connector.execute("drop view if exists __wv_long_view")
+  }
+
   test("let a stage wait longer than the limit of its statements") {
     connector.execute("create or replace table __wv_late as select 1 as x limit 0")
     try
