@@ -42,3 +42,16 @@ class IfExprTypeTest extends UniTest:
   test("should call length on a string produced by if-then-else for DuckDB") {
     generateSQL(query, DBType.DuckDB).replaceAll("\\s+", " ") shouldContain "length(u) as l"
   }
+
+  private val nestedQuery =
+    """from [[1, 'a']] as t(x, s)
+      |select u = if x = 1 then s else (if x = 2 then null else null)
+      |select l = u.length
+      |""".stripMargin
+
+  test("should preserve NullType for nested null-only conditional branches") {
+    val trino = generateSQL(nestedQuery, DBType.Trino).replaceAll("\\s+", " ")
+    trino shouldContain "length(u) as l"
+    trino shouldNotContain "cardinality"
+    generateSQL(nestedQuery, DBType.DuckDB).replaceAll("\\s+", " ") shouldContain "length(u) as l"
+  }

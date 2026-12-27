@@ -550,7 +550,7 @@ object TyperRules:
       val branchTypes = Seq(ifExpr.onTrue.tpe, ifExpr.onFalse.tpe)
       if !branchTypes.contains(NoType) then
         findCommonType(branchTypes) match
-          case _: ErrorType | NoType | NullType =>
+          case _: ErrorType | NoType =>
             ()
           case commonType =>
             ifExpr.tpe = commonType

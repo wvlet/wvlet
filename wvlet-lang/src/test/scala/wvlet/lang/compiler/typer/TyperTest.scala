@@ -610,6 +610,17 @@ class TyperTest extends UniTest:
     )
     TyperRules.exprRules.apply(ifExpr).tpe shouldBe NoType
 
+  test("TyperRules should keep NullType for null-only branches"):
+    given ctx: Context = testContext
+
+    val ifExpr = IfExpr(
+      TrueLiteral(Span.NoSpan),
+      NullLiteral(Span.NoSpan),
+      NullLiteral(Span.NoSpan),
+      Span.NoSpan
+    )
+    TyperRules.exprRules.apply(ifExpr).tpe shouldBe NullType
+
   // ============================================
   // Typer integration tests
   // ============================================
