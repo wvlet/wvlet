@@ -193,11 +193,15 @@ class ProjectFlowRuns(
     }
     (compiled, submit(spec, compiled, principal, queue))
 
-  /** Resume a run of a project with the revision the run recorded, for `principal` */
+  /**
+    * Resume a run of a project with the revision the run recorded, for `principal`. When the
+    * project has another `runAs` by now, the caller must be allowed to set the recorded one again
+    */
   def resumeRun(record: FlowRunRecord, principal: Principal): (CompiledRevision, JobInfo) =
     val project = record.project.get
     authorizeTrigger(record, principal)
-    val compiled  = compile(project, record.revision)
+    val compiled = compile(project, record.revision)
+    projects.authorizeRunAsOf(project, compiled.revision, principal)
     val (_, flow) = invalidRequestOnError(compiled.find(record.flowName))
     (compiled, submit(FlowJobs.resumedRun(flow, record, compiled.principal), compiled, principal))
 
@@ -340,12 +344,11 @@ class ProjectFlowRuns(
         authorizer.authorize(ProjectAccess(project, ProjectAction.Trigger))
         try
           val (_, flow) = c.find(flowName)
-          val owner     = runAsOf(project, c.revision)
           val spec      = FlowJobs
-            .newRun(flow, Nil, owner, runTime = Some(fireTime.toInstant))
+            .newRun(flow, Nil, c.principal, runTime = Some(fireTime.toInstant))
             .copy(project = Some(project), revision = Some(c.revision))
           try
-            jobs.submit(owner, spec)(body(spec, CompiledOnce(() => compileFor(spec))))
+            jobs.submit(c.principal, spec)(body(spec, CompiledOnce(() => compileFor(spec))))
           catch
             case e: WvletLangException if e.statusCode == StatusCode.RESOURCE_EXHAUSTED =>
               warn(s"Skipping scheduled flow ${flowName} of ${project}: ${e.getMessage}")

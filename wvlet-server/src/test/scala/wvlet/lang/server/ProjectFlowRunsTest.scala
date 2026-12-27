@@ -117,7 +117,10 @@ class ProjectFlowRunsTest extends UniTest:
       else
         // Policy projects get their owner from the authorizer, as on a server
         new ProjectAuthorizer:
-          private val grants                                    = GrantProjectAuthorizer(access)
+          private val grants = GrantProjectAuthorizer(
+            access,
+            Map("bob" -> Set(Option("acme"))).withDefaultValue(Set.empty)
+          )
           override def authorize(a: ProjectAccess)              = grants.authorize(a)
           override def projectCreated(p: String, by: Principal) = grants.projectCreated(p, by)
     )
@@ -398,6 +401,45 @@ class ProjectFlowRunsTest extends UniTest:
           .jobs
           .exists(j => j.jobId != "01failedrun" && j.spec.runAsUser == "alice")
       )
+    }
+  }
+
+  test("resume a run of an identity the project has dropped only for who may set it again") {
+    val access = acmePolicy
+    withPolicyEnv(access) { env =>
+      val files                    = Map("orders.wv" -> (orders + flowFile("daily")))
+      def manifest(runAs: String)  = s"""{ "name": "sales", "runAs": "${runAs}" }"""
+      def as(principal: Principal) = RequestAttributes
+        .empty
+        .updated(Authenticator.identity, principal)
+      def failedRun(runId: String, revision: Int): Unit = env
+        .runs
+        .store
+        .save(
+          FlowRunRecord(
+            runId = runId,
+            flowName = "daily",
+            state = FlowRunRecord.STATE_FAILED,
+            startedAtMillis = 100L,
+            finishedAtMillis = Some(200L),
+            project = Some("sales"),
+            revision = Some(revision)
+          )
+        )
+      deploy(env, files, manifest("bob"), principal = alice)
+      deploy(env, files, manifest("alice"), principal = alice)
+      access.grant(
+        Grant(Privilege.trigger, SecurableObject.project("sales"), Grantee.User("carol"))
+      )
+      failedRun("01dropped", 1)
+      failedRun("01current", 2)
+
+      intercept[ServiceException](env.api.resumeRun(FlowRunRequest("01dropped"), as(carol)))
+        .status shouldBe ServiceStatus.PERMISSION_DENIED_U14
+      env.api.resumeRun(FlowRunRequest("01current"), as(carol)).accepted shouldBe true
+      env.api.resumeRun(FlowRunRequest("01dropped"), as(alice)).accepted shouldBe true
+      awaitJob(env, "01current").spec.runAsUser shouldBe "alice"
+      awaitJob(env, "01dropped").spec.runAsUser shouldBe "bob"
     }
   }
 
