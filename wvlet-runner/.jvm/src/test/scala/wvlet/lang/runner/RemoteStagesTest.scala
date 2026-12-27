@@ -80,13 +80,20 @@ class RemoteStagesProject(
     }
 
   /** The rows of a stage's table, each as its values in column order */
-  def rows(result: FlowExecutionResult, stage: String): Seq[Seq[Any]] = withSession { (w, ctx) =>
-    val table = FlowExecutor.stageTableName(result.runId, stage)
-    w.session
-      .execute(TableRef(DoubleQuotedIdentifier(table, Span.NoSpan), Span.NoSpan), 1000)(using ctx)
-      .rows
-      .map(_.values.toSeq)
-      .sortBy(_.toString)
+  def rows(result: FlowExecutionResult, stage: String): Seq[Seq[Any]] = tableRows(
+    FlowExecutor.stageTableName(result.runId, stage)
+  )
+
+  /** The rows of a table, each as its values in column order. None when it doesn't exist */
+  def tableRows(table: String): Seq[Seq[Any]] = withSession { (w, ctx) =>
+    if !w.session.hasTable(table) then
+      Nil
+    else
+      w.session
+        .execute(TableRef(DoubleQuotedIdentifier(table, Span.NoSpan), Span.NoSpan), 1000)(using ctx)
+        .rows
+        .map(_.values.toSeq)
+        .sortBy(_.toString)
   }
 
   /** Replace the table of a stage with one row of (`id`), as a late attempt of it could */
@@ -205,7 +212,7 @@ class RemoteStagesTest extends UniTest:
           |}
           |flow F = {
           |  stage src = from [[1], [2]] as t(id)
-          |  stage saved = from src | save to kept
+          |  stage saved = from src | save to 'kept.parquet'
           |  stage in_model = from from_file | select id
           |  stage in_subquery = from src | where id in (from 'ids.csv' select id)
           |  stage last = from in_model | select id
@@ -253,7 +260,7 @@ class RemoteStagesTest extends UniTest:
       Map("f.wv" -> "flow F = {\n  stage a = from [[1]] as t(id)\n}"),
       Map.empty
     )
-    p.withSession((w, _) => RemoteStages.outcomeOf(w.session, "a") shouldBe None)
+    p.withSession((w, _) => RemoteStages.outcomeOf(w.session, "a", None) shouldBe None)
   }
 
   test("should read unchanged rows at the latest version, as the recorded one expires") {
@@ -273,6 +280,78 @@ class RemoteStagesTest extends UniTest:
     p.withSession { (w, _) =>
       w.session.readableVersion(table, version) shouldBe version
     }
+  }
+
+  private val saving =
+    """flow F = {
+      |  stage src = from [[1, 10], [2, 20]] as t(id, v)
+      |  stage created = from src | append to added
+      |  stage added = from src | append to added depends on created
+      |  stage replaced = from src | save to copied
+      |  stage keyed = from src | select id + 1 as id, v | append to copied on id depends on replaced
+      |}""".stripMargin
+
+  test("should write the rows of each stage once when two attempts run at the same time") {
+    (1 to 5).foreach { _ =>
+      val p        = RemoteStagesProject(Map("f.wv" -> saving), newDatabase())
+      val versions = ConcurrentLinkedQueue[Seq[Long]]()
+      val r        = p.run(
+        "F",
+        (task, _) =>
+          def attempt() = FlowStageTask.run(
+            task,
+            Files.createTempDirectory("wvlet-querier").toString
+          )
+          val other    = java.util.concurrent.CompletableFuture.supplyAsync(() => attempt())
+          val outcomes = Seq(attempt(), other.get(), attempt())
+          versions.add(outcomes.map(_.version))
+          outcomes.head
+      )
+      check(r)
+      versions.size shouldBe 5
+      versions.asScala.foreach(_.distinct.size shouldBe 1)
+      p.tableRows("added") shouldBe Seq(Seq(1, 10), Seq(1, 10), Seq(2, 20), Seq(2, 20))
+      p.tableRows("copied") shouldBe Seq(Seq(1, 10), Seq(2, 10), Seq(3, 20))
+    }
+  }
+
+  test("should not run a stage again whose answer was lost after its commit") {
+    def project(retries: Int) = RemoteStagesProject(
+      Map("f.wv" -> s"""flow F = {
+             |  stage add with { retries: ${retries}, retry_delay: 1ms } = from [[1]] as t(id) | append to kept
+             |}""".stripMargin),
+      newDatabase()
+    )
+    // Commits, and then fails as if its process was lost
+    class Lost extends FlowStageLauncher:
+      var requests = Seq.empty[Option[String]]
+
+      override def run(task: FlowStageTask, heartbeat: () => Unit): FlowStageOutcome =
+        requests :+= task.request
+        FlowStageTask.run(task, Files.createTempDirectory("wvlet-querier").toString)
+        throw IllegalStateException("lost")
+
+    val retried  = project(retries = 2)
+    val launcher = Lost()
+    check(retried.run("F", launcher))
+    launcher.requests.size shouldBe 1
+    retried.tableRows("kept") shouldBe Seq(Seq(1))
+
+    val resumed = project(retries = 0)
+    val first   = resumed.run("F", Lost())
+    first.hasError shouldBe true
+    val record = Using.resource(resumed.store())(_.get(first.runId).get)
+    record.stages.head.request.isDefined shouldBe true
+    val again = Lost()
+    check(resumed.run("F", again, resumeFrom = Some(record)))
+    again.requests shouldBe Nil
+    resumed.tableRows("kept") shouldBe Seq(Seq(1))
+
+    // A new run has a request of its own
+    val next = resumed.run("F", again)
+    again.requests.size shouldBe 1
+    (again.requests.head == record.stages.head.request) shouldBe false
+    resumed.tableRows("kept") shouldBe Seq(Seq(1), Seq(1))
   }
 
   test("should fail before the first stage when the tables are on this host") {

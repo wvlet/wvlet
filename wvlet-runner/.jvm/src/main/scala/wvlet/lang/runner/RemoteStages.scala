@@ -93,8 +93,12 @@ private[runner] class RemoteStages(
       ls.body match
         case None =>
           Some("it has no query")
+        case Some(s: SaveTo) if s.isForTable && s.saveOptions.isEmpty =>
+          None
+        case Some(a: AppendTo) if a.isForTable =>
+          None
         case Some(_: Save) =>
-          Some("it saves to a table of its own")
+          Some("it writes something else than rows of a table")
         case _ =>
           None
 
@@ -155,6 +159,7 @@ private[runner] class RemoteStages(
       attempt: Int,
       runTime: String,
       inputs: Map[String, Long],
+      request: Option[String],
       heartbeat: () => Unit
   ): FlowStageOutcome = launcher.run(
     FlowStageTask(
@@ -172,7 +177,8 @@ private[runner] class RemoteStages(
         engine.schema,
         engine.properties.map((k, v) => k -> v.toString)
       ),
-      inputs = inputs
+      inputs = inputs,
+      request = request
     ),
     heartbeat
   )
@@ -207,9 +213,17 @@ private[runner] object RemoteStages:
     path.nonEmpty && !SourceIO.isAbsolutePath(path) && !path.contains("://") &&
       !path.split("[/\\\\]").contains("..")
 
-  /** What table `table` of `session` holds now. None when it isn't in an L-Store database */
-  def outcomeOf(session: WvletEngineSession, table: String): Option[FlowStageOutcome] = session
-    .storedVersion(table)
+  /**
+    * What the write of `request` committed to table `table`, or else what the table holds now. None
+    * when it isn't in an L-Store database
+    */
+  def outcomeOf(
+      session: WvletEngineSession,
+      table: String,
+      request: Option[String]
+  ): Option[FlowStageOutcome] = request
+    .flatMap(session.committedRequest(table, _))
+    .orElse(session.storedVersion(table))
     .map(FlowStageOutcome(_, session.rowCount(table)))
 
   /** `query`, reading each table of `versions` at its version */
@@ -243,6 +257,8 @@ private[runner] object RemoteStages:
           file(f.path.unquotedValue)
         case f: FileRef =>
           file(f.filePath)
+        case s: Save if otherConnectors.contains(s.targetName.takeWhile(_ != '.')) =>
+          found(s"it writes ${s.targetName} of another connector")
         case t: TableScan if t.connectorName.exists(otherConnectors) =>
           found(s"it reads connector '${t.connectorName.get}'")
         // A name that the compiler couldn't look up in its connector

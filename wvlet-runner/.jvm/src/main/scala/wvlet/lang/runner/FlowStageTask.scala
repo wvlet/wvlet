@@ -68,6 +68,8 @@ case class FlowStageEngineSpec(
   *   The values that replace the defaults of the project's variables
   * @param inputs
   *   The database versions to read the tables of other stages at, by stage name
+  * @param request
+  *   The request id that every attempt of the stage commits under
   */
 case class FlowStageTask(
     runId: String,
@@ -79,7 +81,8 @@ case class FlowStageTask(
     sources: Map[String, String],
     variables: Map[String, String] = Map.empty,
     engine: FlowStageEngineSpec,
-    inputs: Map[String, Long] = Map.empty
+    inputs: Map[String, Long] = Map.empty,
+    request: Option[String] = None
 ):
   /** The text that [[FlowStageTask.fromJson]] reads */
   def toJson: String = FlowStageTask.weaver.toJson(this)
@@ -92,8 +95,9 @@ object FlowStageTask:
   def fromJson(json: String): FlowStageTask = weaver.fromJson(json)
 
   /**
-    * Run the task's query and commit its rows as the stage's table. `workFolder` must be a new or
-    * empty folder, which gets the project's files
+    * Run the task's query and commit its rows as the stage's table, or to the table it saves to.
+    * When an attempt with the same request id has committed, nothing runs. `workFolder` must be a
+    * new or empty folder, which gets the project's files
     */
   def run(task: FlowStageTask, workFolder: String): FlowStageOutcome =
     writeSources(task, workFolder)
@@ -127,14 +131,11 @@ object FlowStageTask:
       )
     val (typed, stageContext) = FlowLoader.typedStage(loaded.typeStage, definition, bindings, stage)
     def tableOf(stage: String): String = FlowRunPlan.stageTableName(task.runId, stage)
-    val body                           =
-      typed.body match
-        case Some(b) if !b.isInstanceOf[Save] =>
-          b
-        case _ =>
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(s"Stage ${task.stage} has no query whose rows become its table")
+    val body                           = typed
+      .body
+      .getOrElse(
+        throw StatusCode.INVALID_ARGUMENT.newException(s"Stage ${task.stage} has no query")
+      )
     val query = RemoteStages.pinned(
       FlowLowering.rewriteStageRefs(
         body,
@@ -148,11 +149,18 @@ object FlowStageTask:
     Control.withResource(ConnectorProvider(workEnv)) { provider =>
       provider.getConnector(config) match
         case w: WvletEngineConnector =>
-          val table     = tableOf(task.stage)
           given Context = stageContext
-          w.session.scratch(w.session.createTableAs(table, query))
+          val table     =
+            query match
+              case save: Save =>
+                w.session.save(save, task.request)
+                save.targetName
+              case _ =>
+                val stageTable = tableOf(task.stage)
+                w.session.scratch(w.session.createTableAs(stageTable, query, task.request))
+                stageTable
           RemoteStages
-            .outcomeOf(w.session, table)
+            .outcomeOf(w.session, table, task.request)
             .getOrElse(
               throw StatusCode
                 .INVALID_ARGUMENT

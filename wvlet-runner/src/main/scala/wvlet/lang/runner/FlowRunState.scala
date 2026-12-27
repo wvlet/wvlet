@@ -19,6 +19,7 @@ import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.model.plan.*
 import wvlet.lang.runner.FlowLowering.LoweredStage
+import wvlet.uni.util.ULID
 
 /**
   * What doesn't change during one execution of a flow run
@@ -75,6 +76,8 @@ private[runner] object FlowRunPlan:
   *   Since when a `wait until` sensor of the running attempt has been polling
   * @param version
   *   The L-Store version that the stage's table was committed at, if later stages read it there
+  * @param request
+  *   The request id of the stage's write, if it goes to L-Store
   */
 private[runner] case class StageProgress(
     state: StageState = StageState.Pending,
@@ -85,7 +88,8 @@ private[runner] case class StageProgress(
     rows: Option[Long] = None,
     waitingSinceMillis: Option[Long] = None,
     lastPollAtMillis: Option[Long] = None,
-    version: Option[Long] = None
+    version: Option[Long] = None,
+    request: Option[String] = None
 )
 
 /** What a runner must do for a stage that [[FlowRunState.schedule]] decided on */
@@ -367,7 +371,8 @@ private[runner] case class FlowRunState(
           startedAtMillis = p.startedAtMillis,
           finishedAtMillis = p.finishedAtMillis,
           rows = p.rows,
-          version = p.version
+          version = p.version,
+          request = p.request
         )
       },
     args = plan.args,
@@ -416,9 +421,19 @@ private[runner] object FlowRunState:
 
   /**
     * The state before the first stage starts. The successful stages of `resumeFrom` keep what they
-    * recorded, and the others get a fresh retry budget
+    * recorded, and the others get a fresh retry budget. Those of `withRequests` also keep their
+    * request id, or get a new one. The record of this state must be saved before the first attempt
     */
-  def start(plan: FlowRunPlan, resumeFrom: Option[FlowRunRecord] = None): FlowRunState =
+  def start(
+      plan: FlowRunPlan,
+      resumeFrom: Option[FlowRunRecord] = None,
+      withRequests: Set[String] = Set.empty
+  ): FlowRunState =
+    val requests =
+      resumeFrom.toList.flatMap(_.stages).flatMap(s => s.request.map(s.name -> _)).toMap
+    def fresh(stage: String) = StageProgress(request =
+      Option.when(withRequests(stage))(requests.getOrElse(stage, ULID.newULIDString))
+    )
     val reused =
       plan
         .reusableStages(resumeFrom)
@@ -430,14 +445,17 @@ private[runner] object FlowRunState:
               startedAtMillis = s.startedAtMillis,
               finishedAtMillis = s.finishedAtMillis,
               rows = s.rows,
-              version = s.version
+              version = s.version,
+              request = s.request
             )
         }
         .toMap
     FlowRunState(
       plan,
-      plan.stages.map(ls => ls.name -> reused.getOrElse(ls.name, StageProgress())).toMap
+      plan.stages.map(ls => ls.name -> reused.getOrElse(ls.name, fresh(ls.name))).toMap
     )
+
+  end start
 
   /** Whether another attempt would fail the same way */
   private def isPermanent(e: Throwable): Boolean =

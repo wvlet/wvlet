@@ -108,6 +108,8 @@ flow daily_events(cutoff: int) = {
 }
 ```
 
+When a stage is retried, or its run is resumed, it runs again from the start. On the wvlet engine with an [L-Store database](../engines/wvlet-engine-lstore.md), its rows are still added once: if an earlier attempt had already committed them, the stage succeeds without running its query again. This holds for `append to` too, as long as the commit is within the database's retention period (7 days by default). A new run of the flow adds its rows again. On other engines, a stage that failed after its `append to` adds its rows twice when it is retried.
+
 On the wvlet engine, `run flow` inside a [`transaction { … }` block](../engines/wvlet-engine-lstore.md#transactions) commits the stages' writes to the L-Store database together with the block. The run's own stage tables aren't part of the commit. A failed stage doesn't fail `run flow`, so check its summary in the block to publish nothing when a stage fails:
 
 ```wvlet
@@ -882,7 +884,7 @@ While a flow runs, the executor periodically refreshes a liveness lease on its r
 - cross-flow dependencies see it as failed (`if X.failed` recovery flows fire; `depends on X` stays unsatisfied)
 - `wvlet flow session list` and `show` mark it as `running (stale)`, `session resume <run_id>` accepts it like a failed run, and `session clean --stale` removes it
 
-A process that was only paused, for example on a sleeping laptop, goes on when it wakes up, unless another process resumed its run, marked it as failed, or deleted it in the meantime. In that case it stops its stages and fails with `FLOW_RUN_LOST`, and the run keeps the state the other process recorded. Statements that had already finished keep their effects, so write stages that can run twice. If two processes resume the same run at once, one of them gets this error.
+A process that was only paused, for example on a sleeping laptop, goes on when it wakes up, unless another process resumed its run, marked it as failed, or deleted it in the meantime. In that case it stops its stages and fails with `FLOW_RUN_LOST`, and the run keeps the state the other process recorded. Statements that had already finished keep their effects, so write stages that can run twice. Stages that write to an L-Store database on the wvlet engine already can: a retried or resumed stage adds its rows once. If two processes resume the same run at once, one of them gets this error.
 
 ### Complete examples
 

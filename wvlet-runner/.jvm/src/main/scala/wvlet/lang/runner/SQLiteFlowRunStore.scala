@@ -71,6 +71,7 @@ class SQLiteFlowRunStore(dbPath: Path) extends SqlFlowRunStore:
         |  finished_at   integer,
         |  row_count     integer,
         |  table_version integer,
+        |  request_id    text,
         |  primary key(run_id, ordinal)
         |)""".stripMargin)
       // Migrate stage tables created before the sensor-liveness and stage-timing columns
@@ -84,6 +85,10 @@ class SQLiteFlowRunStore(dbPath: Path) extends SqlFlowRunStore:
           if !existingStageColumns.contains(column) then
             stmt.execute(s"alter table stages add column ${column} integer")
         }
+      SqlFlowRunStore
+        .optionalStageTexts
+        .filterNot(existingStageColumns.contains)
+        .foreach(column => stmt.execute(s"alter table stages add column ${column} text"))
     }
 
   // A SQLite transaction holds the database's write lock from its first write, even one that

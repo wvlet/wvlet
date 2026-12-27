@@ -3058,9 +3058,10 @@ class WvletEngineSession private (
   /**
     * Run a write statement: `save to <table>`, `append to <table>` (plain and keyed), and `delete`
     * on the session's in-memory tables, which later queries read, and `save to` / `append to` a
-    * data file path
+    * data file path. Attempts of one write to an L-Store table that pass the same `request` add its
+    * rows once ([[RequestId]])
     */
-  def save(save: Save)(using ctx: Context): Unit =
+  def save(save: Save, request: Option[String] = None)(using ctx: Context): Unit =
     save match
       case s: SaveTo if building && synchronized(incrementalBuild).modelOf(s.targetName).nonEmpty =>
         saveIncremental(s, synchronized(incrementalBuild))
@@ -3074,7 +3075,39 @@ class WvletEngineSession private (
         )
         recordDefinition(s.targetName)
       case _ =>
-        saveStatement(save)
+        saveStatement(save, request)
+
+  /** Whether tables of this session without a catalog are in an L-Store database */
+  def hasLogStore: Boolean = warehouse.exists(_.isInstanceOf[LogWarehouse])
+
+  /** The version at which a write of `request` to table `name` committed, if it did */
+  def committedRequest(name: String, request: String): Option[Long] =
+    // Unlocked, as a lookup of the log that leaves this session's tables alone
+    logOf(tableKey(name)).flatMap(_.catalog.committedRequest(request))
+
+  // Runs `write`, whose rows go to table `key` in one commit, as an attempt of `request`
+  private def asRequest(key: String, request: Option[String])(write: => Unit): Unit =
+    request.filter(_ => !inTransaction && !building && logOf(key).isDefined) match
+      case None =>
+        write
+      case Some(id) =>
+        def committed = logOf(key).flatMap(_.catalog.committedRequest(id))
+        if committed.isEmpty then
+          try
+            LogWarehouse.asRequest(id)(write)
+          catch
+            // Another attempt may have won meanwhile, and its rows fail the checks of this one
+            case NonFatal(e) =>
+              val version =
+                try
+                  committed
+                catch
+                  case NonFatal(_) =>
+                    None
+              if version.isEmpty then
+                throw e
+              debug(s"Another attempt wrote ${key} at version ${version.get}: ${e.getMessage}")
+        refreshWarehouse()
 
   // Stages the definition of a model with the files that the open build wrote to its L-Store table.
   // Without new files, as for a snapshot whose source is unchanged, it stays as recorded
@@ -3146,7 +3179,7 @@ class WvletEngineSession private (
   end whyNotOnWorkers
 
   // Runs a save statement
-  private def saveStatement(save: Save)(using ctx: Context): Unit =
+  private def saveStatement(save: Save, request: Option[String] = None)(using ctx: Context): Unit =
     def tableName(s: Save): String = tableKey(s.targetName)
     guarded {
       val bound = GenSQL.bindSaveTarget(pinReads(save))
@@ -3163,56 +3196,63 @@ class WvletEngineSession private (
         whyNotOnWorkers(bound).foreach(why =>
           ctx.queryProgressMonitor.engineQueryPlaced(s"the local engine: ${why}")
         )
-      bound match
-        case s if s.isForTable && saveToHosted(s) =>
-        case s: SaveTo if s.isForFile             =>
-          writer
-            .saveToFile(ctx.dataFilePath(s.targetName), s.child, saveOptionsOf(s), writeEngine)
-            .foreach(registerSchema)
-        case a: AppendTo if a.isForFile && a.columns.isEmpty && a.keyColumns.isEmpty =>
-          writer.appendToFile(ctx.dataFilePath(a.targetName), a.child, writeEngine)
-        case s: SaveTo if s.isForTable =>
-          registerSchema(writer.saveTo(tableName(s), s.child, s.ifNotExists, tableWriteEngine))
-        case a: AppendTo if a.isForTable && a.isMerge =>
-          registerSchema(
-            writer.mergeInto(
-              tableName(a),
-              a.mergeAlias,
-              a.child,
-              a.keyColumns.map(_.leafName),
-              a.mergeClauses
-            )
-          )
-        case a: AppendTo if a.isForTable =>
-          registerSchema(
-            writer.appendTo(
-              tableName(a),
-              a.child,
-              columns = a.columns.map(_.leafName),
-              keys = a.keyColumns.map(_.leafName),
-              writeEngine = tableWriteEngine
-            )
-          )
-        case d: Delete if d.isForTable =>
-          registerSchema(writer.delete(tableName(d), d.child))
-        case u: UpdateColumns if u.isForTable =>
-          // Fails for an in-memory table in a transaction block, which couldn't roll it back
-          writerWarehouse(tableName(u))
-          registerSchema(writer.update(tableName(u), u.child, u.assignments))
-        case v: CreateView =>
-          createView(v)
-        case other =>
-          throw StatusCode
-            .NOT_IMPLEMENTED
-            .newException(
-              s"${other.nodeName} is not supported by the wvlet engine yet " +
-                "(supported: save to, append to, update, and delete on tables, save as view, and " +
-                "save to / append to a file)"
-            )
-      end match
+      // Creating a declared table above is a commit of its own, which an attempt may repeat
+      asRequest(tableName(bound), request.filter(_ => bound.isForTable))(writeRows(bound))
     }
 
   end saveStatement
+
+  private def writeRows(bound: Save)(using ctx: Context): Unit =
+    def tableName(s: Save): String = tableKey(s.targetName)
+    bound match
+      case s if s.isForTable && saveToHosted(s) =>
+      case s: SaveTo if s.isForFile             =>
+        writer
+          .saveToFile(ctx.dataFilePath(s.targetName), s.child, saveOptionsOf(s), writeEngine)
+          .foreach(registerSchema)
+      case a: AppendTo if a.isForFile && a.columns.isEmpty && a.keyColumns.isEmpty =>
+        writer.appendToFile(ctx.dataFilePath(a.targetName), a.child, writeEngine)
+      case s: SaveTo if s.isForTable =>
+        registerSchema(writer.saveTo(tableName(s), s.child, s.ifNotExists, tableWriteEngine))
+      case a: AppendTo if a.isForTable && a.isMerge =>
+        registerSchema(
+          writer.mergeInto(
+            tableName(a),
+            a.mergeAlias,
+            a.child,
+            a.keyColumns.map(_.leafName),
+            a.mergeClauses
+          )
+        )
+      case a: AppendTo if a.isForTable =>
+        registerSchema(
+          writer.appendTo(
+            tableName(a),
+            a.child,
+            columns = a.columns.map(_.leafName),
+            keys = a.keyColumns.map(_.leafName),
+            writeEngine = tableWriteEngine
+          )
+        )
+      case d: Delete if d.isForTable =>
+        registerSchema(writer.delete(tableName(d), d.child))
+      case u: UpdateColumns if u.isForTable =>
+        // Fails for an in-memory table in a transaction block, which couldn't roll it back
+        writerWarehouse(tableName(u))
+        registerSchema(writer.update(tableName(u), u.child, u.assignments))
+      case v: CreateView =>
+        createView(v)
+      case other =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"${other.nodeName} is not supported by the wvlet engine yet " +
+              "(supported: save to, append to, update, and delete on tables, save as view, and " +
+              "save to / append to a file)"
+          )
+    end match
+
+  end writeRows
 
   // Adds a build of a snapshot model to its history, by a keyed append of the versions the build
   // ends and starts. The first build creates the table
@@ -4139,14 +4179,18 @@ class WvletEngineSession private (
     }
 
   /** Create or replace the table with the rows of the query (`create or replace table t as q`) */
-  def createTableAs(name: String, query: Relation)(using ctx: Context): Unit = guarded {
+  def createTableAs(name: String, query: Relation, request: Option[String] = None)(using
+      ctx: Context
+  ): Unit = guarded {
     // The stages of a flow stay on this process unless the run's queue targets the cluster
     val on =
       if ctx.requiredPlacement.contains(QueryPlacement.Cluster) then
         tableWriteEngine
       else
         engine
-    registerSchema(writer.saveTo(tableKey(name), pinReads(query), writeEngine = on))
+    asRequest(tableKey(name), request)(
+      registerSchema(writer.saveTo(tableKey(name), pinReads(query), writeEngine = on))
+    )
   }
 
   /** Drop the table if it exists */

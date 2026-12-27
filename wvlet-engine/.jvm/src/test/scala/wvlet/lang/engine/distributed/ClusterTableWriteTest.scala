@@ -41,6 +41,7 @@ import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
+import wvlet.uni.util.ULID
 
 import java.nio.file.Files
 import java.sql.DriverManager
@@ -488,6 +489,34 @@ class ClusterTableWriteTest extends UniTest:
     target.landed() shouldBe true
     target.publish(target.version(), fs).isInstanceOf[PublishResult.Unknown] shouldBe true
     ids(w) shouldBe Seq(1L)
+  }
+
+  test("should add the files of one of two attempts of a request") {
+    val w                                                               = newWarehouse()
+    val request                                                         = ULID.newULIDString
+    def attempt(writeId: String): (LogTableTarget, () => PublishResult) =
+      val target = LogTableTarget(w, "t", writeId, append = true, request = Some(request))
+      val files  = target
+        .sink(longSchema, IndexedSeq(0))
+        .write(s"${writeId}-0-0-", longSchema, longs(1, 2).iterator)
+      val base = target.version()
+      (target, () => target.publish(base, files))
+    w.replace("t", longSchema, longs(0))
+    val (first, publishFirst)   = attempt("01TESTFIRST")
+    val (second, publishSecond) = attempt("01TESTSECOND")
+    first.landed() shouldBe false
+    publishFirst() shouldBe PublishResult.Committed
+    // Before it sends its commit, the other attempt can already see the first one's
+    second.landed() shouldBe true
+    publishSecond() shouldBe PublishResult.Committed
+    ids(w) shouldBe Seq(0L, 1L, 2L)
+    w.catalog.committedRequest(request) shouldBe Some(w.catalog.head)
+    // Its files belong to no table and stay for garbage collection, not in the first one's way
+    second.files().size shouldBe 1
+    CatalogOrphans.remove(w.catalog, now = System.currentTimeMillis() + 1000, graceMillis = 0)
+    second.files() shouldBe Nil
+    first.files().size shouldBe 1
+    ids(w) shouldBe Seq(0L, 1L, 2L)
   }
 
   test("should find a commit whose answer was lost, and remove its staging record") {

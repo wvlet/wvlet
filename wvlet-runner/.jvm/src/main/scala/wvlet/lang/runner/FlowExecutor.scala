@@ -591,13 +591,27 @@ class FlowExecutor(
     val outcomes      = ConcurrentHashMap[(String, Int), FlowStageOutcome]()
     val stageVersions = ConcurrentHashMap[String, java.lang.Long]()
 
+    // Activities and commands replace a table of their items, which may happen again
+    def writesOnce(ls: FlowLowering.LoweredStage): Boolean =
+      !forBuild && ls.activity.isEmpty && ls.shell.isEmpty && !stageTests.contains(ls.name) &&
+        ls.body.isDefined && engineNameFor(ls) == defaultEngineName &&
+        defaultEngine.supportsRequests
+    val startState = FlowRunState.start(
+      plan,
+      resumeFrom,
+      withRequests = flowStages.filter(writesOnce).map(_.name).toSet
+    )
+    // The request id of each stage that has one, for all of its attempts
+    val requests =
+      flowStages.flatMap(ls => startState.progress(ls.name).request.map(ls.name -> _)).toMap
+
     // What the default engine's stage table holds, when its versions matter
     def storedOutcome(ls: FlowLowering.LoweredStage): Option[FlowStageOutcome] =
       (remoteStages, connector) match
         case (Some(r), w: WvletEngineConnector)
             if r.whyNone.isEmpty && engineNameFor(ls) == defaultEngineName &&
               !stageTests.contains(ls.name) && !ls.body.exists(_.isInstanceOf[Save]) =>
-          RemoteStages.outcomeOf(w.session, tableFor(ls.name))
+          RemoteStages.outcomeOf(w.session, tableFor(ls.name), requests.get(ls.name))
         case _ =>
           None
 
@@ -706,6 +720,17 @@ class FlowExecutor(
             end if
             val (typedStage, typedContext) = typed()
 
+            val request               = requests.get(ls.name)
+            def hasCommitted: Boolean = request.exists { id =>
+              val target =
+                typedStage.body match
+                  case Some(save: Save) =>
+                    save.targetName
+                  case _ =>
+                    table
+              defaultEngine.hasCommitted(target, id)
+            }
+
             def materialize(stage: FlowLowering.LoweredStage): Unit =
               withStageSlot(attemptKey, stage) {
                 materializeStage(
@@ -714,6 +739,7 @@ class FlowExecutor(
                   tableIn(typedContext),
                   routeFilters,
                   pinStages,
+                  request,
                   registerStatement =
                     stmt =>
                       checkMayWrite(attemptKey)
@@ -757,6 +783,8 @@ class FlowExecutor(
                     resumeStart
                   )(using typedContext)
                 activityItems.put(ls.name, items)
+              case (None, None) if hasCommitted =>
+                workEnv.info(s"Stage ${ls.name} has committed its rows in an earlier attempt")
               case (None, None) =>
                 remoteStages match
                   case Some(remote) =>
@@ -777,6 +805,7 @@ class FlowExecutor(
                               attemptKey._2,
                               FlowBindings.runTimeOf(bindings),
                               inputs,
+                              request,
                               () => beat(attemptKey)
                             )
                           }
@@ -828,7 +857,7 @@ class FlowExecutor(
       )
 
     // Owned by this (caller) thread; worker threads only post events to the eventQueue
-    var flowRun = FlowRunState.start(plan, resumeFrom)
+    var flowRun = startState
     // Readers of a reused table get its recorded version. A run of an older version has none: its
     // tables are read as they are now, each looked up once for all its readers
     for
@@ -1693,6 +1722,7 @@ class FlowExecutor(
       tableFor: String => String,
       routeFilters: Map[(String, String), Expression],
       pinStages: Relation => Relation,
+      request: Option[String],
       registerStatement: CancellableStatement => Unit,
       deregisterStatement: () => Unit
   )(using ctx: Context): Unit =
@@ -1702,7 +1732,7 @@ class FlowExecutor(
         throw StatusCode.NOT_IMPLEMENTED.newException(s"Stage ${ls.name} has no executable body")
       )
 
-    val hooks = StatementHooks(registerStatement, deregisterStatement)
+    val hooks = StatementHooks(registerStatement, deregisterStatement, request)
     stageTests.get(ls.name) match
       case Some(test) =>
         test { (query, rowLimit, testContext) =>

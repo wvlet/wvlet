@@ -68,6 +68,7 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String) exte
         |  finished_at   bigint,
         |  row_count     bigint,
         |  table_version bigint,
+        |  request_id    text,
         |  primary key(run_id, ordinal)
         |)""".stripMargin)
     // Migrate tables created before later columns were introduced. Looked up first: even a
@@ -96,6 +97,12 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String) exte
       .foreach { column =>
         stmt.execute(s"alter table stages add column if not exists ${column} bigint")
       }
+    SqlFlowRunStore
+      .optionalStageTexts
+      .filterNot(existingStageColumns.contains)
+      .foreach(column =>
+        stmt.execute(s"alter table stages add column if not exists ${column} text")
+      )
   }
 
   // PostgreSQL evaluates each read against a snapshot, so two concurrent transactions could
