@@ -4464,6 +4464,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       scanner.lookAhead().token match
         case WvletToken.R_BRACE =>
           r
+        case WvletToken.PIPE =>
+          consume(WvletToken.PIPE)
+          loop(r)
         case t if isQueryDelimiter(t) =>
           r
         case _ =>
