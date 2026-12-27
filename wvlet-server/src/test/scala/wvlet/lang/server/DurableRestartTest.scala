@@ -18,6 +18,8 @@ import wvlet.lang.engine.distributed.WorkerLauncher
 import wvlet.lang.runner.connector.WvletStatementClient
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.server.auth.ApiKeyAuthenticator
+import wvlet.uni.cli.launcher.Launcher
+import wvlet.uni.cli.launcher.command
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.io.IO
 import wvlet.uni.test.UniTest
@@ -32,7 +34,22 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
+
+object DurableServerMain:
+  def main(args: Array[String]): Unit = Launcher.of[DurableServerMain].execute(args)
+
+/** `wvlet server` with every cluster query durable, not only those of 1 hour or longer */
+class DurableServerMain(config: WvletServerConfig):
+  @command(description = "Start the server", isDefault = true)
+  def server(): Unit = WvletServer.startServer(
+    config,
+    _.bindInstance[ServerCluster](
+        ServerCluster(config.serverClusterConfig().map(_.withDurableAfter(0.seconds)))
+      )
+      .onShutdown(_.close())
+  )
 
 /** Durable queries of a server process that is stopped in the middle of them and started again */
 class DurableRestartTest extends UniTest:
@@ -110,7 +127,7 @@ class DurableRestartTest extends UniTest:
         s"-Duser.home=${dir}/home",
         "-cp",
         WorkerLauncher.LocalProcess.currentClasspath,
-        "wvlet.lang.server.WvletServerMain",
+        "wvlet.lang.server.DurableServerMain",
         "-w",
         dir.resolve("work").toString,
         "--profile",
@@ -126,9 +143,7 @@ class DurableRestartTest extends UniTest:
         "--cluster-mode",
         "cluster",
         "--cluster-exchange",
-        "s3://restart-test/exchange",
-        "--cluster-durable-after",
-        "0s"
+        "s3://restart-test/exchange"
       ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(serverLog))
       Files.createDirectories(dir.resolve("work"))
       environment.foreach((k, v) => pb.environment().put(k, v))

@@ -632,18 +632,10 @@ class WvletServerClusterTest extends UniTest:
     val durable  = exchange.serverClusterConfig(Some(ClusterToken(token))).get
     durable.exchange.map(_.root) shouldBe Some("s3://bucket/exchange")
     durable.modeOptions.durableMillis shouldBe 3_600_000.0
-    exchange
-      .copy(clusterDurableAfter = Some("30m"))
-      .serverClusterConfig(Some(ClusterToken(token)))
-      .get
-      .modeOptions
-      .durableMillis shouldBe 1_800_000.0
     Seq(
-      exchange.copy(clusterPort = None)                 -> "--cluster-port",
-      c.copy(clusterDurableAfter = Some("30m"))         -> "needs --cluster-exchange",
-      exchange.copy(clusterDurableAfter = Some("long")) -> "Invalid --cluster-durable-after",
-      exchange.copy(allowRemote = Seq("s3://bucket/"))  -> "overlaps --allow-remote",
-      exchange.copy(duckdbExternalAccess = true)        -> "--duckdb-external-access",
+      exchange.copy(clusterPort = None)                         -> "--cluster-port",
+      exchange.copy(allowRemote = Seq("s3://bucket/"))          -> "overlaps --allow-remote",
+      exchange.copy(duckdbExternalAccess = true)                -> "--duckdb-external-access",
       exchange.copy(jobLog = Some("s3://bucket/exchange/jobs")) -> "overlaps --job-log",
       c.copy(clusterExchange = Some("/data/exchange"))          -> "s3://"
     ).foreach { (config, message) =>

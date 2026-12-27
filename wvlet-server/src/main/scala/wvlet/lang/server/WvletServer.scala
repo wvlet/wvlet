@@ -312,15 +312,9 @@ case class WvletServerConfig(
     @option(
       prefix = "--cluster-exchange",
       description =
-        "Keep what the tasks of long cluster queries exchange in this object store folder (e.g. s3://bucket/wvlet-exchange), so that they go on after a worker is lost. Needs a private bucket. default: none"
+        "Keep what the tasks of cluster queries expected to run 1 hour or longer exchange in this object store folder (e.g. s3://bucket/wvlet-exchange), so that they go on after a worker is lost. Needs a private bucket. default: none"
     )
     clusterExchange: Option[String] = None,
-    @option(
-      prefix = "--cluster-durable-after",
-      description =
-        "The expected run time from which a query uses --cluster-exchange (e.g. 30m, 2h). default:1h"
-    )
-    clusterDurableAfter: Option[String] = None,
     @option(
       prefix = "--machines",
       description =
@@ -368,7 +362,6 @@ case class WvletServerConfig(
         mode,
         tls = tls,
         exchange = clusterExchange.map(LogDatabases.operatorFolder),
-        durableAfter = clusterDurableAfter.map(WvletServerConfig.parseDurableAfter),
         workers = workers
       ).withMemoryLimits(
         clusterMaxQueryMemory.map(QueryManagerConfig.parseBytes),
@@ -425,8 +418,6 @@ case class WvletServerConfig(
     def bad(msg: String) = throw StatusCode.INVALID_ARGUMENT.newException(msg)
     if clusterExchange.isDefined && clusterPort.isEmpty then
       bad("--cluster-exchange needs a cluster: start the server with --cluster-port too")
-    if clusterDurableAfter.isDefined && clusterExchange.isEmpty then
-      bad("--cluster-durable-after needs --cluster-exchange, where long queries keep their data")
     clusterExchange.foreach { uri =>
       WvletServerConfig.checkPrivateFolder(
         "--cluster-exchange",
@@ -665,15 +656,6 @@ object WvletServerConfig:
     catch
       case _: IllegalArgumentException =>
         None
-
-  /** A time such as `30m` or `1h`; `0s` for every query on the cluster */
-  def parseDurableAfter(s: String): FiniteDuration = finiteDuration(s)
-    .filter(_.toMillis >= 0)
-    .getOrElse {
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(s"Invalid --cluster-durable-after: ${s} (use e.g. 30m or 1h)")
-    }
 
   /** The limits of `--cluster-workers`, such as `0-4`, or `4` for the same */
   def parseWorkers(s: String): ScalingPolicy =
@@ -956,9 +938,10 @@ object WvletServer extends LogSupport:
       val loopback = server.withHost("127.0.0.1").effectiveAllowedHosts
       server.withAllowedHosts((loopback ++ allowedHosts)*)
 
-  def startServer(config: WvletServerConfig): Unit =
+  /** Runs the server until it is stopped. Tests replace bindings of its design with `customize` */
+  def startServer(config: WvletServerConfig, customize: Design => Design = identity): Unit =
     requireJdk()
-    design(config)
+    customize(design(config))
       .withProductionMode
       .build[HttpServer] { server =>
         info(s"- log file path: ${config.workEnv.logFile}")
