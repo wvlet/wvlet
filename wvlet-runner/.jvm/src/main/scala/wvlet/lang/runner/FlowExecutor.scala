@@ -599,7 +599,8 @@ class FlowExecutor(
     val startState = FlowRunState.start(
       plan,
       resumeFrom,
-      withRequests = flowStages.filter(writesOnce).map(_.name).toSet
+      withRequests = flowStages.filter(writesOnce).map(_.name).toSet,
+      seen = seen
     )
     // The request id of each stage that has one, for all of its attempts
     val requests =
