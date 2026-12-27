@@ -14,8 +14,10 @@
 package wvlet.lang.runner
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.SourceFile
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.model.plan.FlowDef
 import wvlet.uni.test.UniTest
@@ -127,6 +129,37 @@ class FlowRunStateTest extends UniTest:
     val run = startOf("  stage a with { retries: 2 } = from [[1]] as t(x)").schedule(110)._1
     val e   = StatusCode.PERMISSION_DENIED.newException("no")
     run.attemptFailed(stage(run, "a"), 1, e)._2 shouldBe AttemptOutcome.Failed(e)
+  }
+
+  test("should hide the secrets of the flow's text and arguments in a stage's error") {
+    val source = SourceFile.fromWvletString("""from sql"select password: 'in-the-text-1'::int" """)
+    val plan   = planOf("  stage a = from [[1]] as t(x)").copy(
+      args = Map("token" -> "'in-an-argument-2'", "segment" -> "'harmless-3'"),
+      hideSecrets = source.hideSecrets
+    )
+    val run                              = FlowRunState.start(plan).schedule(110)._1
+    def errorOf(e: Throwable): Throwable =
+      run.attemptFailed(stage(run, "a"), 1, e)._2 match
+        case AttemptOutcome.Failed(shown) =>
+          shown
+        case other =>
+          fail(s"Unexpected outcome: ${other}")
+
+    val quoting = StatusCode
+      .PERMISSION_DENIED
+      .newException("near 'in-the-text-1', 'in-an-argument-2', and 'harmless-3'")
+    errorOf(quoting) match
+      case e: WvletLangException =>
+        e.statusCode shouldBe StatusCode.PERMISSION_DENIED
+        e.getMessage shouldContain "near '***', '***', and 'harmless-3'"
+      case other =>
+        fail(s"Unexpected error: ${other}")
+    // A stack trace prints the causes too
+    val wrapped = errorOf(RuntimeException("failed", RuntimeException("near 'in-the-text-1'")))
+    wrapped.getMessage shouldBe "failed"
+    wrapped.getCause shouldBe null
+    val harmless = RuntimeException("near 'harmless-3'")
+    errorOf(harmless) shouldBeTheSameInstanceAs harmless
   }
 
   test("should ignore the late end of a timed-out attempt") {

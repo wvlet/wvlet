@@ -78,7 +78,7 @@ object GenSQL extends Phase("generate-sql"):
               val gen = GenSQL.generateSQLFromRelation(r)(using ctx)
               statements += gen.sql
             case other =>
-              warn(s"Unsupported query type: ${other.pp}")
+              warn(ctx.hideSecrets(s"Unsupported query type: ${other.pp}"))
         case ExecuteSave(save, queryPlan) =>
           statements ++= generateSaveSQL(save, ctx)
         case ExecuteValDef(v) =>
@@ -96,7 +96,11 @@ object GenSQL extends Phase("generate-sql"):
               }
             case None =>
               warn(
-                s"Cannot generate SQL for a for-loop over a non-constant iterable: ${f.iterable.pp}"
+                ctx.hideSecrets(
+                  s"Cannot generate SQL for a for-loop over a non-constant iterable: ${f
+                      .iterable
+                      .pp}"
+                )
               )
         case cmd: ExecuteCommand =>
           cmd.execute match
@@ -112,7 +116,7 @@ object GenSQL extends Phase("generate-sql"):
                   u.sourceLocation
                 )
             case _ =>
-              warn(s"Unsupported command: ${cmd}")
+              warn(ctx.hideSecrets(s"Unsupported command: ${cmd}"))
         case ExecuteDDL(ddl) =>
           statements ++= generateDDLSQL(ddl, ctx)
         case ExecuteTransaction(t, body) =>
@@ -136,7 +140,7 @@ object GenSQL extends Phase("generate-sql"):
         case ExecuteNothing =>
         // ok
         case other =>
-          warn(s"Unsupported execution plan: ${other.pp}")
+          warn(ctx.hideSecrets(s"Unsupported execution plan: ${other.pp}"))
     end loop
 
     val executionPlan =
@@ -195,7 +199,7 @@ object GenSQL extends Phase("generate-sql"):
         withHeader(sql, q.sourceLocation)
       else
         sql
-    trace(s"[plan]\n${expanded.pp}\n[SQL]\n${query}")
+    trace(ctx.hideSecrets(s"[plan]\n${expanded.pp}\n[SQL]\n${query}"))
     GeneratedSQL(query, expanded)
 
   /**

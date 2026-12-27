@@ -13,6 +13,10 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.api.v1.flow.FlowApi.FlowGraphRequest
+import wvlet.lang.api.v1.flow.FlowApi.FlowRunListRequest
+import wvlet.lang.api.v1.flow.FlowApi.FlowRunRequest
+import wvlet.lang.api.v1.flow.FlowApi.FlowStartRequest
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.api.v1.job.JobInfo
@@ -83,16 +87,16 @@ class StatementSecretsServerTest extends UniTest:
     )
   )
 
-  // Log lines of the server and the runner as `body` runs, below the level that is on by default
+  // Log lines of the server, the runner, and the compiler as `body` runs, at every level
   private def logged(file: Path)(body: => Unit): String =
     val handler = SharedAppendLogHandler(
       FileLogHandlerConfig(file.toString).withFormatter(BareFormatter).noRotation
     )
-    val loggers = Seq("wvlet.lang.server", "wvlet.lang.runner").map(Logger(_))
+    val loggers = Seq("server", "runner", "compiler", "engine").map(m => Logger(s"wvlet.lang.${m}"))
     val levels  = loggers.map(_.getLogLevel)
     loggers.foreach { l =>
       l.addHandler(handler)
-      l.setLogLevel(LogLevel.DEBUG)
+      l.setLogLevel(LogLevel.TRACE)
     }
     try
       body
@@ -156,16 +160,119 @@ class StatementSecretsServerTest extends UniTest:
     files.foreach(f => checkHidden(f.toString, String(Files.readAllBytes(f), ISO_8859_1)))
   }
 
+  test("should log no secret of a statement on the wvlet engine") {
+    val dir    = Files.createTempDirectory("engine-secrets").toRealPath()
+    val engine = Profile(
+      name = "test",
+      connectors = Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true))
+    )
+    val log =
+      logged(dir.resolve("captured.log")) {
+        WvletServer
+          .testDesign(
+            WvletServerConfig(workDir = dir.toString, jobsDir = Some(dir.resolve("jobs").toString))
+          )
+          .bindInstance[Profile](engine)
+          .withSession { session =>
+            val uri = s"http://localhost:${session.build[HttpServer].localPort}"
+            val rpc = WvletServerClient.newRPCClient(uri, None)
+            try Seq(
+                s"""from [["a"]] as t(token) where token = '${secret}' select 1 as one""",
+                s"""from [["a"]] as t(password) where password = '${secret}'
+                   |select password, '${secret}'::int as n""".stripMargin,
+                """from [["a"]] as t(word) where word = 'harmless-word'"""
+              ).foreach(run(rpc, uri, _, "wvlet"))
+            finally rpc.close()
+          }
+      }
+    log shouldContain "[physical plan]"
+    log shouldContain "harmless-word"
+    checkHidden("log", log)
+  }
+
+  test("should show, log, and record no secret of a flow whose stages fail") {
+    val dir      = Files.createTempDirectory("flow-secrets").toRealPath()
+    val harmless = "Hm4-harmless-Value-17"
+    // DuckDB quotes the value, without the name before it, in the error of each
+    def flowOf(name: String, column: String, value: String) =
+      s"""flow ${name} = {
+         |  stage cast_error = from sql"select ${column}: '${value}'::int"
+         |  stage syntax_error = from sql"select 1 as ${column} '${value}' 2"
+         |  stage by_model = from ${name}_model
+         |}
+         |model ${name}_model = {
+         |  from sql"select ${column}: '${value}'::int"
+         |}
+         |""".stripMargin
+    Files.writeString(dir.resolve("a.wv"), flowOf("hidden", "password", secret))
+    Files.writeString(dir.resolve("b.wv"), flowOf("control", "word", harmless))
+    val log =
+      logged(dir.resolve("captured.log")) {
+        WvletServer
+          .testDesign(
+            WvletServerConfig(workDir = dir.toString, jobsDir = Some(dir.resolve("jobs").toString))
+          )
+          .bindInstance[Profile](duckdb)
+          .withSession { session =>
+            val uri = s"http://localhost:${session.build[HttpServer].localPort}"
+            val rpc = WvletServerClient.newRPCClient(uri, None)
+            try
+              def runFlow(flow: String): String =
+                val id      = rpc.FlowApi.startRun(FlowStartRequest(flow)).runId
+                def ended() = Try(rpc.FlowApi.getRun(FlowRunRequest(id)))
+                  .toOption
+                  .filter(_.run.state == "failed")
+                val deadline = System.currentTimeMillis() + 60000
+                var run      = ended()
+                while run.isEmpty && System.currentTimeMillis() < deadline do
+                  Thread.sleep(50)
+                  run = ended()
+                val stages = run.getOrElse(fail(s"${flow} didn't fail")).stages
+                stages.map(_.state) shouldBe List("failed", "failed", "failed")
+                stages.map(s => s"${s.name}: ${s.error}").mkString("\n")
+              val shown = runFlow("control")
+              // The errors do quote the value
+              (shown.split(harmless, -1).length > 3) shouldBe true
+              checkHidden("run", runFlow("hidden"))
+              checkHidden("runs", rpc.FlowApi.listRuns(FlowRunListRequest(stageRunsPerFlow = 9)))
+              checkHidden("graph", rpc.FlowApi.getFlowGraph(FlowGraphRequest()))
+              checkHidden("jobs", rpc.JobApi.listJobs(JobListRequest()))
+            finally
+              rpc.close()
+          }
+      }
+    log shouldContain harmless
+    checkHidden("log", log)
+    val files =
+      Files
+        .walk(dir)
+        .filter(f => Files.isRegularFile(f) && !f.toString.endsWith(".wv"))
+        .toList
+        .asScala
+        .toSeq
+    def textOf(f: Path) = String(Files.readAllBytes(f), ISO_8859_1)
+    files.exists(f =>
+      f.getFileName.toString != "captured.log" && textOf(f).contains(harmless)
+    ) shouldBe true
+    files.foreach(f => checkHidden(f.toString, textOf(f)))
+  }
+
   private def checkHidden(what: String, answer: Any): Unit =
     val text = answer.toString
     // Also a part of it
-    secret
-      .sliding(8)
-      .find(text.contains(_))
-      .foreach { part =>
-        val at = text.indexOf(part)
-        fail(s"The ${what} has the secret: ${text.substring((at - 200).max(0), at + 20)}")
-      }
+    val parts = secret.sliding(8).toSeq
+    val lines =
+      text
+        .linesIterator
+        .filter(line => parts.exists(line.contains(_)))
+        .map { line =>
+          val at = parts.map(line.indexOf(_)).filter(_ >= 0).min
+          line.substring((at - 200).max(0), (at + 20).min(line.length))
+        }
+        .distinctBy(_.take(60))
+        .toSeq
+    if lines.nonEmpty then
+      fail(s"The ${what} has the secret:\n${lines.mkString("\n")}")
 
   /** Runs a statement as a client does, and checks all that the server says about it */
   private def run(

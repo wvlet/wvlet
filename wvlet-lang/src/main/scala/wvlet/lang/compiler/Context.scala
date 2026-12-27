@@ -21,6 +21,7 @@ import wvlet.lang.access.Principal
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Catalog.TableName
@@ -402,6 +403,15 @@ case class GlobalContext(compilerOptions: CompilerOptions):
     .map(_.compilationUnit)
     .filter(!_.isEmpty)
 
+  /**
+    * `message`, such as an error or a log line, without the secrets of the texts that were compiled
+    * together
+    */
+  def hideSecrets(message: String): String =
+    getAllCompilationUnits
+      .filterNot(_.isPreset)
+      .foldLeft(UrlRedaction.redact(message))((m, unit) => unit.sourceFile.secretValues.hide(m))
+
 end GlobalContext
 
 /**
@@ -449,6 +459,13 @@ case class Context(
         .exists { ctxUnit =>
           ctxUnit eq compilationUnit
         }
+
+  /** `message` without the secrets of the compiled texts, see [[GlobalContext.hideSecrets]] */
+  def hideSecrets(message: String): String =
+    if global == null then
+      UrlRedaction.redact(message)
+    else
+      global.hideSecrets(message)
 
   def sourceLocationAt(span: Span): SourceLocation = compilationUnit
     .sourceFile

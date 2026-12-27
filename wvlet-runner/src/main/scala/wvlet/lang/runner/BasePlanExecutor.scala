@@ -402,7 +402,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   ): QueryResult =
     workEnv.info(s"Executing ${u.sourceFile.fileName} (${linePosition}, ${querySelection})")
     val targetStatement: LogicalPlan = QuerySelector.selectQuery(u, linePosition, querySelection)
-    trace(s"Selected statement: ${targetStatement}, ${querySelection}")
+    trace(rootContext.hideSecrets(s"Selected statement: ${targetStatement}, ${querySelection}"))
     val ctx = rootContext.withCompilationUnit(u).newContext(Symbol.NoSymbol)
 
     val executionPlan = ExecutionPlanner.plan(u, targetStatement)(using ctx)
@@ -725,7 +725,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         // Update the last result only when there is no error
         if r.isSuccessfulQueryResult then
           // TODO Add a unique name to the last result
-          trace(s"last result is updated:\n${r}")
+          trace(context.hideSecrets(s"last result is updated:\n${r}"))
           lastResult = r
         // log results
         def isMultiline(s: String): Boolean = s.split("\n").size > 1
@@ -733,19 +733,24 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         r match
           case t: TestSuccess =>
             if isMultiline(t.msg) then
-              workEnv.debug(s"Test passed: (${t.loc.locationString})\n${t.msg}")
+              workEnv.debug(
+                context.hideSecrets(s"Test passed: (${t.loc.locationString})\n${t.msg}")
+              )
             else
-              workEnv.debug(s"Test passed: ${t.msg} (${t.loc.locationString})")
+              workEnv.debug(context.hideSecrets(s"Test passed: ${t.msg} (${t.loc.locationString})"))
           case t: TestFailure =>
             failedTests += 1
             if isMultiline(t.msg) then
-              workEnv.error(s"Test failed: (${t.loc.locationString})\n${t.msg}")
+              workEnv.error(
+                context.hideSecrets(s"Test failed: (${t.loc.locationString})\n${t.msg}")
+              )
             else
-              workEnv.error(s"Test failed: ${t.msg} (${t.loc.locationString})")
+              workEnv.error(context.hideSecrets(s"Test failed: ${t.msg} (${t.loc.locationString})"))
           case w: WarningResult =>
             warn(s"${w.msg} (${w.loc.locationString})")
             workEnv.warn(s"Warning: ${w.msg}")
           case _ =>
+      end if
 
       r
     end report
@@ -845,7 +850,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           catch
             case e: Exception if isDataError(e) =>
               // Not reported, as it doesn't fail the run. The test after it checks the error
-              workEnv.debug(s"The query failed as tested: ${e.getMessage}")
+              workEnv.debug(ctx.hideSecrets(s"The query failed as tested: ${e.getMessage}"))
               lastResult = ErrorResult(e)
               QueryResult.empty
         case q: ExecuteQuery =>
@@ -867,7 +872,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           results ++= failures
           debugInput
         case ExecuteTest(test) =>
-          trace(s"run test: ${test.testExpr}")
+          trace(ctx.hideSecrets(s"run test: ${test.testExpr}"))
           report(TestEvaluator.evaluate(test, lastResult, workEnv, displayRowLimit))
         case ExecuteTasks(tasks) =>
           val results = tasks.map { task =>

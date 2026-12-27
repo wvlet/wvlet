@@ -134,7 +134,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
     commentBuffer = commentToken :: commentBuffer
     if config.skipComments then
       if config.debugScanner then
-        debug(s"skipped comment: ${commentToken}")
+        debug(sourceFile.hideSecrets(s"skipped comment: ${commentToken}"))
       isCommentSkipped = true
 
   private var isCommentSkipped = false
@@ -169,7 +169,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
       else
         current.toTokenData(lastCharOffset)
     if config.debugScanner then
-      debug(s"${currentRegion} $t")
+      debug(sourceFile.hideSecrets(s"${currentRegion} ${t}"))
     t
 
   private def readToken(): Unit =
@@ -344,9 +344,11 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
       else
         -1
     trace(
-      s"fetchToken[${current}]: '${String.valueOf(
-          ch
-        )}' charOffset:${charOffset} lastCharOffset:${lastCharOffset}, lineStartOffset:${lineStartOffset}"
+      sourceFile.hideSecrets(
+        s"fetchToken[${current}]: '${String.valueOf(
+            ch
+          )}' charOffset:${charOffset} lastCharOffset:${lastCharOffset}, lineStartOffset:${lineStartOffset}"
+      )
     )
 
   protected def peekAhead(): Unit =

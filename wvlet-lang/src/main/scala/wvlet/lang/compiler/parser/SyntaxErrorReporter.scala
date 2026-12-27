@@ -3,7 +3,6 @@ package wvlet.lang.compiler.parser
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.Span
 import wvlet.lang.api.SyntaxError
-import wvlet.lang.api.UrlRedaction
 import wvlet.lang.compiler.SourceFile
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.SourceCode
@@ -156,7 +155,7 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
   protected def quoted(span: Span, quote: Boolean = true): String =
     val text = textOf(span)
     // Redact before cutting, as the rest of a cut URL doesn't look like a secret
-    val line  = UrlRedaction.redact(text.linesIterator.nextOption().getOrElse(""))
+    val line  = sourceFile.hideSecrets(text.linesIterator.nextOption().getOrElse(""))
     val short =
       if line.length > 40 || text.exists(c => c == '\n' || c == '\r') then
         s"${line.take(40)}..."

@@ -13,7 +13,6 @@
  */
 package wvlet.lang.runner
 
-import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.InMemoryCatalog
@@ -71,14 +70,14 @@ class PlanExecutor(
       // A statement with tests reads its rows in memory
       case (FinalQueryOutput.Spooled(budget, dir), q: Relation, Some(session))
           if !needsExactTotal =>
-        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
         sending(TestedError.Sent.Engine) {
           val rows = session.executeSpooled(session.runProcedures(q), budget, dir)
           spooledResults += rows
           rows
         }
       case (FinalQueryOutput.Streamed, q: Relation, Some(session)) if !needsExactTotal =>
-        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
         sending(TestedError.Sent.Engine) {
           val rows = session.openStream(session.runProcedures(q))
           spooledResults += rows
@@ -86,7 +85,7 @@ class PlanExecutor(
         }
       case (FinalQueryOutput.Consumed(_), q: Relation, Some(session))
           if !needsExactTotal && holdsFinalRows =>
-        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
         sending(TestedError.Sent.Engine) {
           val rows = session.executeSpooled(
             session.runProcedures(q),
@@ -97,7 +96,7 @@ class PlanExecutor(
           rows
         }
       case (FinalQueryOutput.Consumed(sink), q: Relation, Some(session)) if !needsExactTotal =>
-        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
         sending(TestedError.Sent.Engine) {
           session.executeInto(session.runProcedures(q), sink)
         }
@@ -152,14 +151,14 @@ class PlanExecutor(
   private def executeQuery(plan: LogicalPlan, limit: Int)(using context: Context): QueryResult =
     (plan, engineSessionOf(activeConfig)) match
       case (q: Relation, Some(session)) =>
-        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
         sending(TestedError.Sent.Engine) {
           session.execute(session.runProcedures(q), limit, exactTotal = needsExactTotal)
         }
       case (q: Relation, None) =>
         val generatedSQL = GenSQL.generateSQLFromRelation(q)
-        workEnv.info(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
-        debug(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
+        workEnv.info(s"Executing SQL:\n${context.hideSecrets(generatedSQL.sql)}")
+        debug(s"Executing SQL:\n${context.hideSecrets(generatedSQL.sql)}")
         given monitor: QueryProgressMonitor = context.queryProgressMonitor
         sending(TestedError.Sent.Database) {
           TableRows.fromCrossPlatformResult(activeConnector.execute(generatedSQL.sql), limit)
@@ -201,8 +200,8 @@ class PlanExecutor(
     if WvletEngineSession.isInProcess(activeConfig) then
       throw WvletEngineSession.sqlNotSupported(sqls)
     sqls.foreach { sql =>
-      workEnv.info(s"Executing SQL:\n${UrlRedaction.redact(sql)}")
-      debug(s"Executing SQL:\n${UrlRedaction.redact(sql)}")
+      workEnv.info(s"Executing SQL:\n${context.hideSecrets(sql)}")
+      debug(s"Executing SQL:\n${context.hideSecrets(sql)}")
       given monitor: QueryProgressMonitor = context.queryProgressMonitor
       activeConnector.execute(sql)
     }

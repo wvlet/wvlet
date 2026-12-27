@@ -142,12 +142,12 @@ object ExecutionPlanner extends Phase("execution-plan"):
           ExecuteFlow(f)
         case other =>
           if context.isContextCompilationUnit then
-            trace(s"Unsupported logical plan: ${other}")
+            trace(context.hideSecrets(s"Unsupported logical plan: ${other}"))
           ExecutionPlan.empty
 
     val executionPlan = plan(targetPlan, evalQuery = true)
-    trace(s"[Logical plan]:\n${targetPlan.pp}")
-    debug(s"[Execution plan]:\n${executionPlan.pp}")
+    trace(context.hideSecrets(s"[Logical plan]:\n${targetPlan.pp}"))
+    debug(context.hideSecrets(s"[Execution plan]:\n${executionPlan.pp}"))
     executionPlan
 
   end plan

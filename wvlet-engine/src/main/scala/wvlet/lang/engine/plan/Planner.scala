@@ -77,6 +77,8 @@ class Planner(
     else
       ""
 
+  private[plan] def hideSecrets(message: String): String = ctx.hideSecrets(message)
+
   private[engine] def enabled(o: Optimization): Boolean = options.isEnabled(o)
 
   /**

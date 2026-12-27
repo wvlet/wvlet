@@ -506,7 +506,7 @@ class WvletEngine(
     runQuery(r) { (op, memory) =>
       // Printed only when the debug log or a monitor reads it
       lazy val planText = op.explain()
-      debug(s"[physical plan]\n${planText}")
+      debug(ctx.hideSecrets(s"[physical plan]\n${planText}"))
       ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
       EngineResult(op.schema, memory.drain(op))
     }
@@ -528,7 +528,7 @@ class WvletEngine(
       ctx: Context
   ): EngineResult =
     lazy val planText = op.explain()
-    debug(s"[physical plan]\n${planText}")
+    debug(ctx.hideSecrets(s"[physical plan]\n${planText}"))
     ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
     val cap   = countUpTo.map(math.max(_, keep.toLong)).getOrElse(Long.MaxValue)
     val head  = Seq.newBuilder[Batch]
@@ -568,7 +568,7 @@ class WvletEngine(
     try
       runQuery(r) { (op, memory) =>
         lazy val planText = op.explain()
-        debug(s"[physical plan]\n${planText}")
+        debug(ctx.hideSecrets(s"[physical plan]\n${planText}"))
         ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
         val s = SpooledResult.drain(
           op.schema,
@@ -607,7 +607,7 @@ class WvletEngine(
       consume: (Schema, () => Batch | Null) => Unit
   )(op: Operator, memory: MemoryContext)(using ctx: Context): Unit =
     lazy val planText = op.explain()
-    debug(s"[physical plan]\n${planText}")
+    debug(ctx.hideSecrets(s"[physical plan]\n${planText}"))
     ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
     consume(op.schema, () => op.next())
 
@@ -632,7 +632,7 @@ class WvletEngine(
           memory.close()
           throw QueryErrors.of(memory, e)
     lazy val planText = op.explain()
-    debug(s"[physical plan]\n${planText}")
+    debug(ctx.hideSecrets(s"[physical plan]\n${planText}"))
     ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
     val stream = EngineQueryStream(
       op,

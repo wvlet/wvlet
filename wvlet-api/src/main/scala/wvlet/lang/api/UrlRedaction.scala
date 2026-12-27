@@ -86,9 +86,9 @@ object UrlRedaction:
 
   /**
     * Whether the message of `e`, of one of its causes, or of a suppressed exception quotes what
-    * [[redact]] hides
+    * `hide` hides, by default [[redact]]
     */
-  def quotesSecret(e: Throwable): Boolean =
+  def quotesSecret(e: Throwable, hide: String => String = redact): Boolean =
     def quotes(t: Throwable, depth: Int): Boolean =
       t != null && depth < 20 && {
         val line =
@@ -98,7 +98,7 @@ object UrlRedaction:
             case _ =>
               null
         val m = t.getMessage
-        redact(m) != m || redact(line) != line || quotes(t.getCause, depth + 1) ||
+        hide(m) != m || hide(line) != line || quotes(t.getCause, depth + 1) ||
         t.getSuppressed.exists(quotes(_, depth + 1))
       }
     quotes(e, 0)
