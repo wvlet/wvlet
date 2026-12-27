@@ -5077,7 +5077,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     }
 
   def dataType(): DataType =
-    val tpe    = identifier().fullName
+    val tpe    = nameOfType().fullName
     val params = typeArgs(tpe)
     DataTypeParser.parse(tpe, params)
 

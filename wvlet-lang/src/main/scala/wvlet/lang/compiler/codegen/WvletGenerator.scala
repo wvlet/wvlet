@@ -32,6 +32,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     */
   private def mapKeyDoc(k: Expression)(using sc: SyntaxContext): Doc =
     k match
+      case s: StringLiteral if s.unquotedValue.contains('"') =>
+        text(NameExpr.quotedInWvlet(s.unquotedValue))
       case s: SingleQuoteString =>
         text(s"\"${s.unquotedValue}\"")
       case d: DoubleQuoteString =>
@@ -80,8 +82,15 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case f: ForLoop =>
           code(f) {
             val until = f.until.map(u => wl("until", expr(u)(using InStatement))).toList
-            group(wl("for", f.variable.name, "in", expr(f.iterable)(using InStatement), until)) +
-              ws + indentedBrace(concatStmts(f.body))
+            group(
+              wl(
+                "for",
+                fieldName(f.variable.name),
+                "in",
+                expr(f.iterable)(using InStatement),
+                until
+              )
+            ) + ws + indentedBrace(concatStmts(f.body))
           }
         case t: TransactionBlock =>
           code(t) {
@@ -473,13 +482,17 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           case ops =>
             val opDocs = ops.collect {
               case c: AddColumnOp =>
-                wl("add", expr(c.column.columnName) + ":", c.column.columnType.wvExpr)
+                wl(
+                  "add",
+                  expr(c.column.columnName) + ":",
+                  DataType.declarationOf(c.column.columnType)
+                )
               case r: RenameColumnOp =>
                 wl("rename", expr(r.oldName), "as", expr(r.newName))
               case d: DropColumnOp =>
                 wl("exclude", expr(d.column))
               case c: AlterColumnSetDataTypeOp =>
-                wl("cast", expr(c.column), "as", c.dataType.wvExpr)
+                wl("cast", expr(c.column), "as", DataType.declarationOf(c.dataType))
               case c: AlterColumnSetNotNullOp =>
                 wl("set", expr(c.column), "not null")
               case c: AlterColumnDropNotNullOp =>
@@ -1043,7 +1056,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             .args
             .map {
               case f: FunctionArg if f.name.isDefined =>
-                wl(text(s"${f.name.get.name}:"), expr(f.value))
+                wl(fieldName(f.name.get.name) + ":", expr(f.value))
               case a =>
                 expr(a)
             }
@@ -1239,7 +1252,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
                       columnType(c.name.name, c.dataType)
                   }
                 name + paren(cl(columns))
-              case t if t.isUnknownType =>
+              case t if t.isUnknownType || !NameExpr.isPlainName(t.typeName.name) =>
+                // The type of a value such as (1, 1) has no name to print
                 name
               case t =>
                 name + ": " + t.typeName.toString
@@ -1256,7 +1270,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           // Doc-convertible value, so its name string must be passed explicitly
           val nameAndType = m
             .givenRelationType
-            .map(t => modelName + ": " + t.typeName.name)
+            .map(t => modelName + ": " + fieldName(t.typeName.name))
             .getOrElse(modelName)
           val config =
             if m.config.isEmpty then
@@ -1282,7 +1296,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             if t.params.isEmpty then
               empty
             else
-              bracket(cl(t.params.map(_.wvExpr)))
+              bracket(cl(t.params.map(DataType.declarationOf)))
           val defContexts = contexts(t.defContexts)
           val parent      =
             if t.parents.isEmpty then
@@ -1320,7 +1334,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               "extend",
               expr(e.name),
               "as",
-              text(e.traitName.fullName) + bracket(text(e.typeArg.wvExpr)),
+              expr(e.traitName) + bracket(text(DataType.declarationOf(e.typeArg))),
               "= "
             )
           ) + indentedBrace(concat(e.defs.map(d => group(expr(d))), linebreak))
@@ -1829,7 +1843,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case d: DurationLiteral =>
           text(d.stringValue)
         case g: GenericLiteral =>
-          text(s"${g.value.stringValue}:${g.literalType.typeName}")
+          text(s"${g.value.stringValue}:${DataType.declarationOf(g.literalType)}")
         case c: ConfigItem =>
           wl(expr(c.key) + ":", expr(c.value))
         case b: BinaryLiteral =>
@@ -1848,7 +1862,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             }
           p + text("`") + concat(body) + text("`")
         case bq: BackQuotedIdentifier =>
-          text(s"`${bq.unquotedValue}`")
+          text(NameExpr.quotedInWvlet(bq.unquotedValue))
         case w: Wildcard =>
           text(w.toWvletAttributeName)
         case i: Identifier =>
@@ -2017,7 +2031,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
                 paren(expr(w))
               case child =>
                 tightOperand(child)
-          value + text("::") + text(c.castType.wvExpr)
+          value + text("::") + text(DataType.declarationOf(c.castType))
         case a: AtTimeZone =>
           receiver(a.expr) + text(".atTimeZone") + paren(expr(a.timezone))
         case c: Collate =>
@@ -2207,7 +2221,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
       case t: TableScan =>
         pinned(nameExpr(t.name.toExpr), t.pin)
       case r: RawSQL =>
-        expr(r.sqlExpr) + r.connector.map(c => ws + text("in") + ws + text(c)).getOrElse(empty)
+        expr(r.sqlExpr) + r.connector.map(c => ws + text("in") + ws + fieldName(c)).getOrElse(empty)
       case other =>
         expr(e.sqlExpr)
 

@@ -175,6 +175,35 @@ class WvletGeneratorTest extends UniTest:
     print(printed) shouldBe printed
   }
 
+  test("should print the names of types in the quotes they need") {
+    for q <- Seq(
+        "from t select x::`a b`, '1':`a as`",
+        "from t select x::array[`a b`]",
+        "val r = (1, 1)",
+        "select map {`*`: 2}",
+        "model m: `a b` = { from t }"
+      )
+    do
+      val printed = print(q)
+      printed.replaceAll("\\s+", "") shouldBe q.replaceAll("\\s+", "")
+      print(printed) shouldBe printed
+    intercept[WvletLangException](print("select 1::\"\"")).getMessage shouldContain
+      "Expected the name of a type"
+  }
+
+  test("should print names in the quotes they need in statements") {
+    for q <- Seq(
+        "for `a b` in [1] { from t }",
+        "call `a b`(`c d`: 1, `from`: 2)",
+        "from sql\"select 1\" in `a b`",
+        "extend int as `a b`[long] = { def f: int = 1 }"
+      )
+    do
+      val printed = print(q)
+      printed.replaceAll("\\s+", "") shouldContain q.takeWhile(_ != '=').replaceAll("\\s+", "")
+      print(printed) shouldBe printed
+  }
+
   test("should keep a star apart from a cast") {
     for q <- Seq("from t select (*)::string", "from t select (t.*)::string") do
       print(print(q)).replaceAll("\\s+", " ").trim shouldBe q
