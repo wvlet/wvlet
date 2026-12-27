@@ -254,6 +254,45 @@ See [`wvlet job`](./cli-reference.md#wvlet-job) for all options. To run several 
 - A task whose runner stops answering for `leaseSeconds` is `LOST`. It is not run again by itself; retry it.
 - Don't put secrets in a command. Commands are kept in the job history, so one that seems to hold a password or a token is refused. Read it from a file on the machine instead. The check can't recognize every secret.
 
+### Pools
+
+A machine needs a runner that is always up. For a *pool*, the server itself starts a process for each command, as many at a time as you allow, and none runs while there is nothing to do. Add it to the machines file, beside `machines` or in place of them:
+
+```json
+{
+  "pools": {
+    "small": {
+      "launcher": "local",
+      "cpus": 2,
+      "memory": "4GB",
+      "maxRunning": 4,
+      "command": ["sudo", "-n", "-u", "wvlet-task", "python3", "/opt/wvlet/runner.py"],
+      "account": "wvlet-task",
+      "tokenFile": "/etc/wvlet/small.token"
+    }
+  }
+}
+```
+
+```wvlet
+grant run_task on machine 'small' to group developers
+grant serve on machine 'small' to user 'small-runner'
+```
+
+```bash
+wvlet job submit --server https://wvlet.example.com -m small --memory 2GB --follow 'make report'
+```
+
+- `cpus` and `memory` are the largest that one command may ask for, and `maxRunning` is how many commands run at a time. The server doesn't enforce the sizes, so choose them so that the host can hold `maxRunning` such commands.
+- `launcher` is `local`: the processes run on the server's host.
+- `command` starts [`runner.py`](https://github.com/wvlet/wvlet/blob/main/scripts/runner/runner.py) as another user, `account`. The server's own account is refused, since commands could then read the server's keys and job history. For `sudo -n`, allow the server's user to run this command as `account` without a password.
+- `tokenFile` holds the token of a user that has `serve` on the pool and nothing else. Only the server needs to read the file. As on a machine, a command could read the token from the process that runs it.
+- `folder` (default `~`, the home of `account`) is where commands run that name no folder. `server` is the server's URL for the processes (default: its port on `localhost`).
+- Only commands that name the pool (`-m`, or `machine:` of a flow's stage) go there. `--exclusive` isn't possible.
+- A process that doesn't start its command within `launchTimeoutSeconds` (default 300) is given up, and another one is started. After three launches the job fails with the reason (`LAUNCH_FAILED`).
+- However often a launch is repeated, the server lets one process run the command. If that process is killed, the job is `LOST` and isn't run again by itself.
+- Commands go on running when the server restarts, unless your service manager stops all processes of the service with it. For systemd, set `KillMode=process`.
+
 ### Names and labels
 
 A command line rarely tells what a task is for. Give it a name and labels, which `wvlet job list` shows and can filter by:

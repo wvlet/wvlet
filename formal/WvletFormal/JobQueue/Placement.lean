@@ -14,6 +14,9 @@ One that needs a machine alone lets others pass for a while, so that those that 
 before it: tasks that can share, once such a task has each machine they can use. One that can still
 run elsewhere would only make it wait. The time starts when the first one passes it, and once it is
 over, nothing younger starts there.
+
+A pool is a machine of another kind: the server starts a process (a querier) there for each task, as
+large as the pool says. Its tasks share nothing, and only the number of queriers is limited.
 -/
 
 namespace Wvlet.JobQueue.Placement
@@ -23,6 +26,8 @@ structure Machine where
   memory : Nat
   /-- Of the CPUs, those that a benchmark can have for itself. 0 for none -/
   benchCores : Nat := 0
+  /-- For a pool, how many queriers it may have at a time, each with `cpus` and `memory`. 0 for a machine -/
+  queriers : Nat := 0
   deriving Repr
 
 /-- The machines by number, and those whose runner answers now. -/
@@ -62,13 +67,24 @@ def cpusOf (c : Machine) (ts : List Task) : Nat := (ts.map (cpusOn c)).sum
 def memoryOf (ts : List Task) : Nat := (ts.map (·.memory)).sum
 
 /-- Whether tasks `ts` may share machine `c`. -/
-def Fits (c : Machine) (ts : List Task) : Prop :=
+def Shares (c : Machine) (ts : List Task) : Prop :=
   cpusOf c ts ≤ c.cpus ∧ memoryOf ts ≤ c.memory ∧ ((∃ t ∈ ts, t.alone = true) → ts.length ≤ 1) ∧
     (ts.filter (·.bench)).length ≤ 1
+
+/-- Whether a querier of pool `c` can run task `t`. A pool promises no machine alone, and no cores. -/
+def suitsPool (c : Machine) (t : Task) : Bool :=
+  !t.alone && !t.bench && decide (t.cpus ≤ c.cpus) && decide (t.memory ≤ c.memory)
+
+/-- Whether machine or pool `c` may have tasks `ts`. -/
+def Fits (c : Machine) (ts : List Task) : Prop :=
+  if 0 < c.queriers then ts.length ≤ c.queriers ∧ ∀ t ∈ ts, suitsPool c t = true else Shares c ts
 
 /-- Whether machine `m` takes task `t` beside what it runs. -/
 def hasRoom (f : Fleet) (running : List Placed) (t : Task) (m : Nat) : Bool :=
   let here := on m running
+  if 0 < (f.machine m).queriers then
+    suitsPool (f.machine m) t && decide (here.length < (f.machine m).queriers)
+  else
   (here.isEmpty || (!t.alone && here.all (!·.alone))) &&
     decide (cpusOf (f.machine m) here + cpusOn (f.machine m) t ≤ (f.machine m).cpus) &&
     decide (memoryOf here + t.memory ≤ (f.machine m).memory) &&
@@ -76,6 +92,7 @@ def hasRoom (f : Fleet) (running : List Placed) (t : Task) (m : Nat) : Bool :=
 
 /-- Whether task `t` fits on machine `c` when nothing else runs there. -/
 def suits (c : Machine) (t : Task) : Bool :=
+  if 0 < c.queriers then suitsPool c t else
   decide (cpusOn c t ≤ c.cpus) && decide (t.memory ≤ c.memory) &&
     (!t.bench || decide (0 < c.benchCores ∧ t.cpus ≤ c.benchCores))
 
@@ -386,8 +403,12 @@ theorem no_overtaking {f : Fleet} {passed : List (Nat × Nat)} {running : List P
 theorem hasRoom_idle {f : Fleet} {running : List Placed} {t : Task} {m : Nat}
     (hc : m ∈ candidates f t []) (hi : load running m = 0) : hasRoom f running t m = true := by
   have he : on m running = [] := List.eq_nil_of_length_eq_zero hi
-  simp only [candidates, suits, List.mem_filter, Bool.and_eq_true, decide_eq_true_eq] at hc
-  simp [hasRoom, he, cpusOf, memoryOf, hc.2.1.2.1.1, hc.2.1.2.1.2]
+  by_cases hp : 0 < (f.machine m).queriers
+  · simp only [candidates, suits, hp, ite_true, List.mem_filter, Bool.and_eq_true] at hc
+    simp [hasRoom, he, hp, hc.2.1.2]
+  · simp only [candidates, suits, hp, ite_false, List.mem_filter, Bool.and_eq_true,
+      decide_eq_true_eq] at hc
+    simp [hasRoom, he, hp, cpusOf, memoryOf, hc.2.1.2.1.1, hc.2.1.2.1.2]
 
 theorem oldest_has_room {f : Fleet} {running : List Placed} {t : Task} {h : Nat}
     (hh : least running (candidates f t []) = some h) (hi : load running h = 0) :
@@ -479,16 +500,27 @@ private theorem sum_sublist {as bs : List Nat} (h : as.Sublist bs) : as.sum ≤ 
   | cons _ _ ih => simp; omega
   | cons_cons _ _ ih => simp; omega
 
-theorem Fits.sublist {c : Machine} {as bs : List Task} (h : as.Sublist bs) (hf : Fits c bs) :
-    Fits c as := by
+theorem Shares.sublist {c : Machine} {as bs : List Task} (h : as.Sublist bs) (hf : Shares c bs) :
+    Shares c as := by
   refine ⟨Nat.le_trans (sum_sublist (h.map _)) hf.1,
     Nat.le_trans (sum_sublist (h.map _)) hf.2.1, fun ⟨t, ht, ha⟩ => ?_,
     Nat.le_trans (h.filter _).length_le hf.2.2.2⟩
   exact Nat.le_trans h.length_le (hf.2.2.1 ⟨t, h.subset ht, ha⟩)
 
-theorem Fits.add {f : Fleet} {running : List Placed} {t : Task} {m : Nat}
-    (hf : Fits (f.machine m) (on m running)) (h : hasRoom f running t m = true) : Fits (f.machine m) (t :: on m running) := by
-  simp only [hasRoom, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at h
+theorem Fits.sublist {c : Machine} {as bs : List Task} (h : as.Sublist bs) (hf : Fits c bs) :
+    Fits c as := by
+  unfold Fits at *
+  split
+  next hp =>
+    rw [ite_eq_left hp] at hf
+    exact ⟨Nat.le_trans h.length_le hf.1, fun t ht => hf.2 t (h.subset ht)⟩
+  next hp => rw [ite_eq_right hp] at hf; exact hf.sublist h
+
+theorem Shares.add {f : Fleet} {running : List Placed} {t : Task} {m : Nat}
+    (hp : ¬ 0 < (f.machine m).queriers)
+    (hf : Shares (f.machine m) (on m running)) (h : hasRoom f running t m = true) :
+    Shares (f.machine m) (t :: on m running) := by
+  simp only [hasRoom, hp, ite_false, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at h
   obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
   refine ⟨by simp only [cpusOf, List.map_cons, List.sum_cons] at *; omega,
     by simp only [memoryOf, List.map_cons, List.sum_cons] at *; omega, fun ⟨x, hx, ha⟩ => ?_, ?_⟩
@@ -509,19 +541,34 @@ theorem Fits.add {f : Fleet} {running : List Placed} {t : Task} {m : Nat}
     · simp [ha] at hn
     · have := List.all_eq_true.mp hall x hx; simp [ha] at this
 
+theorem Fits.add {f : Fleet} {running : List Placed} {t : Task} {m : Nat}
+    (hf : Fits (f.machine m) (on m running)) (h : hasRoom f running t m = true) :
+    Fits (f.machine m) (t :: on m running) := by
+  unfold Fits at *
+  split
+  next hp =>
+    rw [ite_eq_left hp] at hf
+    simp only [hasRoom, hp, ite_true, Bool.and_eq_true, decide_eq_true_eq] at h
+    refine ⟨by simp only [List.length_cons]; omega, fun x hx => ?_⟩
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact h.1
+    · exact hf.2 x hx
+  next hp => rw [ite_eq_right hp] at hf; exact Shares.add hp hf h
+
 theorem fits_filter {c : Machine} {running : List Placed} {m : Nat} (q : Placed → Bool)
     (h : Fits c (on m running)) : Fits c (on m (running.filter q)) :=
   h.sublist ((List.filter_sublist.filter _).map _)
 
 /--
 Under any interleaving, the tasks of a machine stay within its CPUs and memory, and a task that
-needs the machine alone never shares it. At most one has the benchmark cores.
+needs the machine alone never shares it. At most one has the benchmark cores. A pool never has more
+queriers than it may, and each task fits in one.
 -/
 theorem always_fits {machine : Nat → Machine} {window : Nat} {s : State}
     (h : Reachable machine window s) (m : Nat) :
     Fits (machine m) (on m s.running) := by
   induction h with
-  | init => simp [Fits, on, cpusOf, memoryOf]
+  | init => simp [Fits, Shares, on, cpusOf, memoryOf]
   | step e _ ih =>
     cases e with
     | submit t => exact ih
@@ -557,7 +604,15 @@ theorem beside_bench {machine : Nat → Machine} {window : Nat} {s : State}
     {t : Task} (ht : t ∈ on m s.running) (hb : t.bench = true) :
     (((on m s.running).filter (!·.bench)).map (·.cpus)).sum + (machine m).benchCores ≤
       (machine m).cpus := by
-  have hc := (always_fits h m).1
+  have hf := always_fits h m
+  have hs : Shares (machine m) (on m s.running) := by
+    unfold Fits at hf
+    split at hf
+    next =>
+      have := hf.2 t ht
+      simp [suitsPool, hb] at this
+    next => exact hf
+  have hc := hs.1
   rw [cpusOf, sum_split] at hc
   have h1 : (machine m).benchCores ≤
       (((on m s.running).filter (·.bench)).map (cpusOn (machine m))).sum := by

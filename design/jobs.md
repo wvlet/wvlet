@@ -55,6 +55,22 @@ A task is a shell command (`JobSpec.task`) that runs on a machine outside the se
   - Submit, cancel, retry, and reading a log check the caller's `run_task` (a server admin can also cancel a task whose machine is no longer configured). The owner's is checked again, with the groups stored at submission, when the task is given to a runner and when it starts. A runner needs `serve`, and its reports apply only to tasks of its machine.
   - The server refuses to start with `--machines` and without authentication, on loopback too: there every caller is an admin, and a web page open on the host can post to the port.
   - The command is stored and shown to whoever can see the job, so one in which [`CommandSecrets`](../wvlet-server/src/main/scala/wvlet/lang/server/job/CommandSecrets.scala) finds a secret is refused, not redacted: a redacted command couldn't run after a restart. The match is best effort. The error never quotes the command. The environment is neither sent nor stored.
+
+### Pools
+
+A pool (`pools` in the machines file) has no runner that asks for tasks. The server launches a process for each task, a *querier*, through a [`QuerierLauncher`](../wvlet-server/src/main/scala/wvlet/lang/server/job/QuerierLauncher.scala). Grants, the line, logs, and the reports of the runner are those of a machine. The launch is modeled in `formal/WvletFormal/JobQueue/Launch.lean`: change the model first.
+
+- **A command runs in at most one process**, whatever a launcher does: a launch may start no process, a late one, or several. The first `startTask` of an attempt has the task (`runnerId`), which may ask again, and any other process is refused. After a restart of the server nothing tells who has a running task, since the id isn't stored, so every start is refused then. A machine still accepts a repeated start then, as `leaseTask` gives an attempt to one runner only.
+- A `runnerId` is `<launch id>.<id of the process>`. The part of the process must be made by the process itself: two processes of one launch would else both be let in.
+- The querier gets the ids of the attempt, asks for the task with `fetchTask`, and sends no heartbeat before its start was accepted, since another process may have the task. `leaseTask` is refused on a pool.
+- A launch has `launchTimeoutSeconds` until the start, apart from the lease. One that fails, is late, or whose queriers have all ended (`check`) goes back to its place in the line under a new attempt. After `MaxLaunches` the task is FAILED (`LAUNCH_FAILED`): it never ran. The count starts again with the server. The pool then pauses, up to a minute, so that a broken one isn't hammered.
+- When the querier that has the task ended without a report, the task is LOST `StopMillis` later, when its command has surely been stopped. LOST lets a flow (`retryUncertain`) or a user run it again, so it must not come before. The end of a refused querier says nothing about the task.
+- In the placement, a pool is a machine whose tasks share nothing: `maxRunning` counts, and each task must fit in one querier. A task that names no machine never goes to a pool (`MachineConfig.anyMachine`), as pools may cost money, and `exclusive` is refused there.
+- Launchers are called without the lock of `MachineTasks`, as they may wait for a network. A launcher passes ids and never the command, which process lists and cloud services would show.
+- [`LocalQuerierLauncher`](../wvlet-server/src/main/scala/wvlet/lang/server/job/LocalQuerierLauncher.scala) starts `runner.py --attempt` as a child process. The token is the first line of its stdin, and a line `stop` ends it, since a signal doesn't reach another account's process. The end of stdin means nothing: queriers go on over a restart of the server. For the same reason their own output goes to files (`<jobs-dir>/queriers`), not to a pipe.
+- Commands of a local pool must not run as the server's own account, which could read its keys, the policy, and the job store. The server refuses its own as `account`, and `runner.py` refuses to run as any other than `account`.
+- Gate: `./sbt "server/testOnly *PoolTasksTest *WvletServerPoolTest *JobQueueConformanceTest"`. `WvletServerPoolTest` launches real processes.
+
 ### Benchmark cores
 
 `benchCores` in the machines file (`"5-9,15-19"`) sets cores of a machine apart, and a task asks for them by the machine name `<machine>-bench`. Other tasks run beside it on the remaining cores. What may be timed this way is on the [testing page](testing.md#tests-on-another-machine).

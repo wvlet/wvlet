@@ -15,10 +15,14 @@ package wvlet.lang.server.job
 
 import wvlet.lang.access.AccessAudit
 import wvlet.lang.access.AccessControl
+import wvlet.lang.access.Principal
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.api.v1.job.JobSpec
 import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.api.v1.job.TaskAttempt
+import wvlet.lang.api.v1.job.TaskFinishRequest
+import wvlet.lang.api.v1.job.TaskOutcome
 import wvlet.lang.api.v1.job.TaskSpec
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
@@ -30,15 +34,18 @@ import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
+import wvlet.uni.util.ULID
 
 import java.time.Instant
+import scala.collection.mutable.ListBuffer
 import scala.io.Source
 import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of job admission (formal/WvletFormal/JobQueue, exported by
   * `lake exe job-queue-traces`) against [[JobQueues]], those of the job record against
-  * [[JobStore]], and those of the placement of tasks against [[TaskPlacement]]
+  * [[JobStore]], those of the placement of tasks against [[TaskPlacement]], and those of the
+  * launches of a pool against [[MachineTasks]]
   */
 class JobQueueConformanceTest extends UniTest:
 
@@ -272,7 +279,13 @@ class JobQueueConformanceTest extends UniTest:
           machines
             .zipWithIndex
             .map((m, n) =>
-              n.toString -> MachineCapacity(m.int("cpus"), m.int("memory"), m.int("benchCores"))
+              n.toString ->
+                MachineCapacity(
+                  m.int("cpus"),
+                  m.int("memory"),
+                  m.int("benchCores"),
+                  m.int("queriers")
+                )
             )
             .toMap,
           fixture.int("window"),
@@ -315,7 +328,132 @@ class JobQueueConformanceTest extends UniTest:
                 placement.giveBack(op.int("id").toString)
           }
       }
-    starts shouldBe 758
+    starts shouldBe 716
+  }
+
+  test("a task of a pool is launched, and started once, as in the model") {
+    val runs = fixture.list("launchRuns")
+    runs.size shouldBe 300
+    val base = IOPath.of("target", "job-queue-conformance-test")
+    FileSystem.createDirectoryIfNotExists(base)
+    val store = JobStore.open(
+      JobStoreConfig(FileSystem.createTempDirectory("launches", Some(base)).toString)
+    )
+    val alice = Principal("alice")
+    try runs
+        .zipWithIndex
+        .foreach { (run, i) =>
+          var now      = 1000000L
+          val launcher = FakeLauncher()
+          val config   = MachineConfig(
+            Map("pool" -> MachineCapacity(1, 1L << 30, queriers = 1)),
+            leaseSeconds = 1000000,
+            pools = Map("pool" -> PoolConfig(LocalLauncherConfig(Seq("x"), "x", "x"), 300))
+          )
+          def newTasks() = MachineTasks(
+            store,
+            config,
+            AccessControl.allowAll,
+            AccessAudit.none,
+            () => now,
+            Map("pool" -> launcher),
+            Some(launcher.executor)
+          )
+          var tasks = newTasks()
+          val id    =
+            tasks
+              .submit(TaskSpec("x").withMachine("pool").withMemoryBytes(1), alice, ULID.newULID)
+              .jobId
+          launcher.runAll()
+          val attempts                = ListBuffer(store.get(id).get.attemptId)
+          def attempt(n: Int)         = TaskAttempt(id, attempts(n))
+          def advance(ms: Long): Unit =
+            now += ms
+            tasks.tick()
+            launcher.runAll()
+          def phase: String =
+            val j = store.get(id).get
+            if j.state.isFinished then
+              "ended"
+            else if j.state == JobState.RUNNING then
+              "running"
+            else if tasks.waitingReasons(id).startsWith("a querier of pool is starting") then
+              "launching"
+            else
+              "waiting"
+          Map("run" -> run)
+            .list("run")
+            .map(obj)
+            .zipWithIndex
+            .foreach { (op, k) =>
+              op.str("op") match
+                case "launch" =>
+                  advance(5000)
+                case "start" =>
+                  val accepted = tasks.started(
+                    alice,
+                    "pool",
+                    attempt(op.int("attempt")),
+                    Some(s"p${op.int("process")}.x")
+                  )
+                  (i, k, accepted) shouldBe (i, k, op.bool("accepted"))
+                case "failed" =>
+                  launcher.queriers(attempt(op.int("attempt"))) = LaunchedQueriers(
+                    0,
+                    Map("other" -> "it broke")
+                  )
+                  tasks.checkQueriers()
+                  launcher.queriers.clear()
+                case "expire" =>
+                  // The same tick would launch one that waits, which is a step of its own here
+                  if phase == "waiting" then
+                    now += 301000
+                  else
+                    advance(301000)
+                case "finish" =>
+                  tasks.finished(
+                    alice,
+                    TaskFinishRequest(
+                      "pool",
+                      attempt(op.int("attempt")),
+                      TaskOutcome.EXITED,
+                      Some(0)
+                    )
+                  )
+                case "exited" =>
+                  val wasRunning = phase == "running"
+                  launcher.queriers(attempt(attempts.size - 1)) = LaunchedQueriers(
+                    1,
+                    Map(s"p${op.int("process")}" -> "killed")
+                  )
+                  tasks.checkQueriers()
+                  launcher.queriers.clear()
+                  // Until its command has stopped for sure
+                  if wasRunning then
+                    advance(16000)
+                case "cancel" =>
+                  tasks.cancel(store.get(id).get, alice)
+                case "restart" =>
+                  tasks.close()
+                  tasks = newTasks()
+                  tasks.start()
+              end match
+              val current = store.get(id).get.attemptId
+              if current != attempts.last then
+                attempts += current
+              (i, k, phase, attempts.size - 1) shouldBe (i, k, op.str("phase"), op.int("current"))
+            }
+          // Ends it, as the next run's servers would take it up
+          tasks.withdraw(id, alice)
+          if store.get(id).get.state == JobState.RUNNING then
+            tasks.finished(
+              alice,
+              TaskFinishRequest("pool", attempt(attempts.size - 1), TaskOutcome.CANCELED)
+            )
+          tasks.close()
+        }
+    finally store.close()
+    end try
   }
 
 end JobQueueConformanceTest

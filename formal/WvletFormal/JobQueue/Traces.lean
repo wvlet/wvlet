@@ -2,10 +2,11 @@
 Licensed under the Apache License, Version 2.0.
 
 Conformance traces of the admission model, replayed by `JobQueueConformanceTest` against
-`JobQueues`, of the placement of tasks on machines, replayed against `TaskPlacement`, and of the
-record model, replayed against `JobStore`.
+`JobQueues`, of the placement of tasks on machines, replayed against `TaskPlacement`, of the launches
+of a pool, replayed against `MachineTasks`, and of the record model, replayed against `JobStore`.
 -/
 import WvletFormal.JobQueue.Admission
+import WvletFormal.JobQueue.Launch
 import WvletFormal.JobQueue.Placement
 import WvletFormal.JobQueue.Record
 
@@ -177,9 +178,10 @@ def recordTraces : List String :=
 section
 open Placement
 
-def machines : List Machine := [⟨20, 100, 10⟩, ⟨20, 100, 0⟩, ⟨8, 32, 4⟩]
+/-- The last one is a pool -/
+def machines : List Machine := [⟨20, 100, 10, 0⟩, ⟨20, 100, 0, 0⟩, ⟨8, 32, 4, 0⟩, ⟨8, 32, 0, 2⟩]
 
-def machineOf (m : Nat) : Machine := (machines[m]?).getD ⟨0, 0, 0⟩
+def machineOf (m : Nat) : Machine := (machines[m]?).getD ⟨0, 0, 0, 0⟩
 
 private def jnats (ns : List Nat) : String := jarr (ns.map toString)
 
@@ -209,7 +211,7 @@ def randomTaskOp (r : Nat) (s : Placement.State) (next now : Nat) : String × Pl
       memory := [1, 8, 16, 30, 60, 100][c1 / 8 % 6]!
       alone := c1 / 48 % 4 == 0
       bench := c1 / 48 % 4 == 1
-      machines := [[0], [1], [2], [0, 1], [1, 0], [0, 1, 2]][c2 % 6]! }
+      machines := [[0], [1], [2], [0, 1], [1, 0], [0, 1, 2], [3], [3], [2, 3]][c2 % 9]! }
     (jobj [("op", jstr "submit"), ("id", toString next), ("cpus", toString t.cpus),
       ("memory", toString t.memory), ("alone", jbool t.alone),
       ("bench", jbool t.bench), ("machines", jnats t.machines)],
@@ -241,7 +243,54 @@ def taskRuns : List String :=
 
 def machineJson (m : Machine) : String :=
   jobj [("cpus", toString m.cpus), ("memory", toString m.memory),
-    ("benchCores", toString m.benchCores)]
+    ("benchCores", toString m.benchCores), ("queriers", toString m.queriers)]
+
+end
+
+/-! ## Launches of a pool -/
+
+section
+open Launch
+
+def launchConfig : Launch.Config := { timeout := 300, maxLaunches := 3 }
+
+def phaseName : Phase → String
+  | .waiting => "waiting"
+  | .launching _ => "launching"
+  | .running => "running"
+  | .ended => "ended"
+
+/-- One operation chosen by `r`, by one of three processes and any attempt up to the current one. -/
+def randomLaunchOp (r now : Nat) (s : Launch.State) : List (String × String) × Launch.State × Nat :=
+  let r1 := nextRandom r
+  let a := r1 / 65536 % (s.attempt + 1)
+  let p := nextRandom r1 / 65536 % 3
+  -- Mostly of the current attempt
+  let a := if r1 / 65536 / 64 % 3 == 0 then a else s.attempt
+  match r / 65536 % 15 with
+  | 0 | 1 | 2 | 3 =>
+    let (accepted, s') := Launch.start a p s
+    ([("op", jstr "start"), ("attempt", toString a), ("process", toString p),
+      ("accepted", jbool accepted)], s', now)
+  | 4 | 5 | 6 => ([("op", jstr "failed"), ("attempt", toString a)], Launch.failed launchConfig a s, now)
+  | 7 => ([("op", jstr "expire")], Launch.expire launchConfig (now + 301) s, now + 301)
+  | 8 => ([("op", jstr "finish"), ("attempt", toString a)], Launch.finish a s, now)
+  | 9 => ([("op", jstr "cancel")], Launch.cancel s, now)
+  | 14 => ([("op", jstr "exited"), ("process", toString p)], Launch.exited p s, now)
+  | 10 | 11 => ([("op", jstr "restart")], Launch.restart s, now)
+  | _ => ([("op", jstr "launch")], Launch.launch launchConfig (now + 5) s, now + 5)
+
+def randomLaunchRun : Nat → Nat → Nat → Launch.State → List String
+  | 0, _, _, _ => []
+  | n + 1, r, now, s =>
+    let (op, s', now') := randomLaunchOp r now s
+    jobj (op ++ [("phase", jstr (phaseName s'.phase)), ("current", toString s'.attempt)]) ::
+      randomLaunchRun n (nextRandom (nextRandom (nextRandom r))) now' s'
+
+/-- A task that was just submitted to a pool with room is launched at once. -/
+def launchRuns : List String :=
+  (List.range 300).map fun i =>
+    jarr (randomLaunchRun 14 (nextRandom (i * 104729 + 7)) 0 (Launch.launch launchConfig 0 {}))
 
 end
 
@@ -252,6 +301,7 @@ def fixture : String :=
     ",\n  " ++ jstr "records" ++ ": " ++ jlines recordTraces ++
     ",\n  " ++ jstr "machines" ++ ": " ++ jarr (machines.map machineJson) ++
     ",\n  " ++ jstr "window" ++ ": " ++ toString window ++
-    ",\n  " ++ jstr "taskRuns" ++ ": " ++ jlines taskRuns ++ "\n}\n"
+    ",\n  " ++ jstr "taskRuns" ++ ": " ++ jlines taskRuns ++
+    ",\n  " ++ jstr "launchRuns" ++ ": " ++ jlines launchRuns ++ "\n}\n"
 
 end Wvlet.JobQueue.Traces
