@@ -18,8 +18,8 @@ runs:
       if: ${{ inputs.platform == 'js' }}
       with:
         node-version: '24'
-        cache: pnpm
-        cache-dependency-path: ./pnpm-lock.yaml
+        # No pnpm cache: it would be saved after the job ran code under test, for every job of main
+        package-manager-cache: false
     - name: Install what Scala.js tests load
       if: ${{ inputs.platform == 'js' }}
       shell: bash

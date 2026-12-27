@@ -168,7 +168,7 @@ model OrderSummary = {
     // Theme switcher
     function changeTheme(theme) {
       const link = document.querySelector('link[href*="prism"]');
-      link.href = `https://cdn.jsdelivr.net/npm/prismjs@1/themes/${theme}.min.css`;
+      link.href = `https://cdn.jsdelivr.net/npm/prismjs@1/themes/${encodeURIComponent(theme)}.min.css`;
     }
   </script>
 </body>

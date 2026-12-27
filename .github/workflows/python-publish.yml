@@ -17,6 +17,10 @@ on:
   schedule:
     - cron: '0 0 * * 0'
 
+permissions:
+  contents: read
+  actions: read # finds and downloads the packages of a native.yml run
+
 jobs:
   build-wheels:
     name: Build Python wheels

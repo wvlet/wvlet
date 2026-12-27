@@ -48,7 +48,7 @@ Prism.languages.wvlet = {
 	// Regular strings with interpolation
 	'string': [
 		{
-			pattern: /"(?:\\.|[^"\\]|\$\{[^}]*\})*"/,
+			pattern: /"(?:\\.|[^"\\$]|\$\{[^}]*\}|\$(?!\{[^}]*\}))*"/,
 			greedy: true,
 			inside: {
 				'interpolation': {

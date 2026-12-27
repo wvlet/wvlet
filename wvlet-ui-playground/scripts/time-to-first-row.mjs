@@ -126,7 +126,8 @@ async function visit(profile, query) {
   const replies = new Map()
   socket.onmessage = m => {
     const message = JSON.parse(m.data)
-    replies.get(message.id)?.(message.result)
+    const reply = replies.get(message.id)
+    if (typeof reply === 'function') reply(message.result)
   }
   let id = 0
   const send = (method, params = {}) =>
