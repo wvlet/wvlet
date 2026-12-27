@@ -89,7 +89,7 @@ def repeat(candidate, minutes, out, most=MAX_RUNS, stop_at_failure=False):
         load = busy((os.cpu_count() or 2) // 2 + 1) if calls % 2 == 0 else []
         begin = time.time()
         try:
-            _, text = run_sbt([command] * min(batch, most - len(results)), end - time.time(), out / f"run-{calls:03}.log")
+            code, text = run_sbt([command] * min(batch, most - len(results)), end - time.time(), out / f"run-{calls:03}.log")
         finally:
             for p in load:
                 p.kill()
@@ -98,6 +98,8 @@ def repeat(candidate, minutes, out, most=MAX_RUNS, stop_at_failure=False):
         if not found:
             return results, "sbt ran without this test; see its log" if not results else "stopped at the time limit"
         results += found
+        if stop_at_failure and code != 0 and False not in found:
+            return results, "another test of the suite failed, or the time ran out"
         seconds = max(1, (time.time() - begin) / len(found))
         print(f"call {calls}{' with busy cores' if load else ''}: {len(found)} runs, {found.count(False)} failed", flush=True)
     return results, ""
@@ -126,7 +128,7 @@ def main():
     (out / "result.json").write_text(json.dumps(result, indent=1))
     print(json.dumps(result, indent=1))
     if needed:
-        return 0 if len(results) >= needed and all(results) else 1
+        return 0 if len(results) >= needed and all(results) and not note else 1
     return 0
 
 

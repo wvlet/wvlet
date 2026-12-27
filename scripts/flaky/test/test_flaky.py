@@ -57,6 +57,18 @@ class LogTest(unittest.TestCase):
         self.assertEqual((f["suite"], f["test"], f["module"]),
                          ("wvlet.lang.server.DurableRestartTest", "should give the rows, without repeating tasks", "server"))
 
+    def test_native_frames_and_unknown_suites(self):
+        # Native's frames have no file, and a failure without a frame of a failed suite has no owner
+        frames, none = ci_logs.parse(log(
+            "[info] wvlet.lang.XTest:", "[error]   x should build it: null (1ms)",
+            "[error] \tat wvlet.uni.test.UniTest.run(Unknown Source)", "[error] \tat wvlet.lang.cli.BuildTest$$Lambda$9.apply(Unknown Source)",
+            "[info] wvlet.lang.OtherTest:", "[error]   x should stop: null (1ms)",
+            "[error] Test summary (2 test tasks failed):", "[error]   cliCoreNative / Test / testOnly",
+            "[error]         wvlet.lang.cli.BuildTest     FAIL", "[error]         wvlet.lang.cli.StopTest     FAIL"))["failures"]
+        self.assertEqual((frames["suite"], none["suite"]), ("wvlet.lang.cli.BuildTest", ""))
+        detect.name_suites([none, {**none, "suite": "wvlet.lang.cli.StopTest", "module": "cliCoreNative"}])
+        self.assertEqual((none["suite"], none["module"]), ("wvlet.lang.cli.StopTest", "cliCoreNative"))
+
     def test_name_with_colons(self):
         self.assertEqual(ci_logs.strip_name("website:docs:flow.md:761: Expected <a: b> but got <c> (F.scala:187) (243ms)")[0],
                          "website:docs:flow.md:761")
@@ -77,7 +89,7 @@ class VerdictTest(unittest.TestCase):
         """p passed, f failed, ? unknown: one run each on a commit of its own. A digit names the commit"""
         words = {"p": "passed", "f": "failed", "?": "unknown"}
         parts = results.split()
-        return detect.judge({}, [{"sha": r[1:] or f"c{i}", "result": words[r[0]], "at": ""} for i, r in enumerate(parts)])[0]
+        return detect.judge([{"workflow": "CI", "job": "j", "sha": r[1:] or f"c{i}", "result": words[r[0]], "at": ""} for i, r in enumerate(parts)])[0]
 
     def test_history(self):
         for results, verdict in {
@@ -87,6 +99,13 @@ class VerdictTest(unittest.TestCase):
             "p1 f2 p2": "same-commit", "f1 f2 p2 p3": "same-commit",
         }.items():
             self.assertEqual(self.judge(results), verdict, results)
+
+    def test_jobs_are_judged_alone(self):
+        def of(job, *results):
+            return [{"workflow": "CI", "job": job, "sha": str(i), "result": r} for i, r in enumerate(results)]
+        self.assertEqual(detect.judge(of("JVM", "passed", "failed", "passed") + of("JS", "passed", "failed", "passed"))[0], "suspect")
+        self.assertEqual(detect.judge(of("JVM", "passed", "failed", "passed") + of("JS", "passed", "passed", "passed"))[0], "suspect")
+        self.assertEqual(detect.judge(of("JVM", "passed", "failed", "passed") + of("JS", "failed", "failed"))[0], "regression")
 
     def test_failed_jobs_without_a_failed_test(self):
         for line, verdict in {
@@ -110,7 +129,7 @@ class VerdictTest(unittest.TestCase):
         class Logs:
             def parse(self, job_id):
                 return {"passed": {TEST} if job_id == 3 else set()}
-        history = [{"job_id": i, "result": r, "sha": str(i), "at": ""} for i, r in enumerate(["passed", "passed", "failed", "passed"])]
+        history = [{"workflow": "CI", "job": "j", "job_id": i, "result": r, "sha": str(i), "at": ""} for i, r in enumerate(["passed", "passed", "failed", "passed"])]
         test = {"test": TEST, "history": history}
         detect.confirm([test], Logs())
         self.assertEqual([h["result"] for h in history], ["unknown", "unknown", "failed", "passed"])
@@ -120,22 +139,26 @@ class VerdictTest(unittest.TestCase):
         def pull(ref=detect.BRANCH + "abc", repo=detect.REPO, **more):
             return {"number": 1, "state": "closed", "merged_at": None, "closed_at": None, "files": [],
                     "head": {"ref": ref, "repo": {"full_name": repo}}, **more}
-        blocked = lambda *pulls, **attempts: bool(detect.in_the_way(test, pulls, attempts))
+        blocked = lambda *pulls, repair=False, **attempts: bool(detect.in_the_way(test, pulls, attempts, repair))
         self.assertFalse(blocked())
         self.assertTrue(blocked(pull(state="open")))
         self.assertTrue(blocked(pull("fix/by-hand", state="open", files=["wvlet-x/T.scala"])))
         self.assertTrue(blocked(pull(closed_at="2026-12-25T11:00:00Z")))
         self.assertFalse(blocked(pull(merged_at="2026-12-25T09:00:00Z", closed_at="2026-12-25T09:00:00Z")))
         self.assertFalse(blocked(pull(repo="someone/wvlet", state="open")))
-        self.assertTrue(blocked(abc="2026-12-25T11:00:00Z"))
-        self.assertFalse(blocked(abc="2026-12-25T09:00:00Z"))
+        after, before = "2026-12-25T11:00:00Z", "2026-12-25T09:00:00Z"
+        self.assertTrue(blocked(abc={"not-reproduced": after}, repair=True))
+        self.assertFalse(blocked(abc={"not-reproduced": before}))
+        self.assertTrue(blocked(abc={"flaky": after}))
+        self.assertFalse(blocked(abc={"flaky": after}, repair=True))
+        self.assertTrue(blocked(abc={"flaky": after, "repair": after}, repair=True))
 
     def test_rank(self):
-        def test(key, verdict="suspect", failures=1, changes=(), blocked=""):
-            return {"key": key, "verdict": verdict, "failures": [{"at": key}] * failures, "changes": changes, "blocked": blocked}
+        def test(key, verdict="suspect", failures=1, changes=(), blocked="", crowd=1):
+            return {"key": key, "verdict": verdict, "failures": [{"at": key, "crowd": crowd}] * failures, "changes": changes, "blocked": blocked}
         tests = [test("1"), test("2", changes=["x"], failures=5), test("3", failures=2), test("4", "same-commit"),
-                 test("5", "regression"), test("6", blocked="x"), test("7", "insufficient"), test("8")]
-        self.assertEqual([t["key"] for t in detect.rank(tests, 5)], ["4", "3", "8", "1", "2"])
+                 test("5", "regression"), test("6", blocked="x"), test("7", "insufficient"), test("8"), test("9", crowd=9)]
+        self.assertEqual([t["key"] for t in detect.rank(tests, 6)], ["4", "3", "8", "1", "9", "2"])
 
     def test_the_report_keeps_its_table(self):
         test = {"suite": "a.B", "test": "x | y ` z\n| new", "verdict": "suspect", "reason": "r", "blocked": "", "failures": []}
@@ -166,11 +189,11 @@ class ReproduceTest(unittest.TestCase):
     def test_repeat(self):
         candidate = {"module": "engineJVM", "suite": SUITE, "test": TEST, "failures": [{"suite_seconds": 1}]}
         ok, bad = f"[info]   + {TEST} (1ms)", f"[error]   - {TEST}: Expected <1> but got <2> (1ms)"
-        def results(outputs, **options):
+        def results(outputs, code=0, **options):
             outputs = iter(outputs)
             old = reproduce.run_sbt, reproduce.busy
             # The first call compiles
-            reproduce.run_sbt = lambda commands, limit, file: (0, log(*next(outputs)[:len(commands)]) if "testOnly" in commands[0] else "")
+            reproduce.run_sbt = lambda commands, limit, file: (code if "testOnly" in commands[0] else 0, log(*next(outputs)[:len(commands)]) if "testOnly" in commands[0] else "")
             reproduce.busy = lambda cores: []
             try:
                 return reproduce.repeat(candidate, 5, Path("."), **options)[0]
@@ -180,6 +203,8 @@ class ReproduceTest(unittest.TestCase):
         self.assertEqual(results([[bad]] * 9), [False] * reproduce.GIVE_UP)
         self.assertEqual(results([[ok, bad]] * 9, most=9, stop_at_failure=True), [True, False])
         self.assertEqual(results([[]]), [])
+        # Another test of the suite failed: the fix isn't checked
+        self.assertEqual(results([[ok, ok]] * 9, code=1, most=9, stop_at_failure=True), [True, True])
 
 
 FILE = "wvlet-engine/.jvm/src/test/scala/wvlet/lang/engine/catalog/SmallReadsTest.scala"
@@ -203,7 +228,11 @@ class RepairTest(unittest.TestCase):
         for lines in (["-    n > 1 shouldBe true"], ["-    n > 1 shouldBe true", "+    n > 0 shouldBe true"],
                       ['-  test("a") {', '+  test("a", Flaky) {'], ["+  ignore(\"slow\")"], ["+  pending"], ["+    Thread.sleep(1000)"],
                       ["+    retry(3) {"], ["+    case _: Throwable => ()"], ['+    if sys.env.contains("CI") then'],
-                      ["+  val key = \"sk-ant-abc\""], [" same"]):
+                      ["+  val key = \"sk-ant-abc\""], [" same"],
+                      ["     x shouldBe", "-      List(1, 2)", "+      List(1)"], ["+    /*", "     x shouldBe 1", "+    */"],
+                      ["+    if false then"], ["+    return"], ["+    catch case e: AssertionError => ()"], ["+    Try {"],
+                      ["+    val n = 1;\fThread.sleep(1)"], ["+    val n = 1;\rThread.sleep(1)"], ['+    log(" // "); Thread.sleep(1000)'],
+                      ["   val knownGaps = Set(", '+    "q1",']):
             self.assertTrue(self.refused(patch(*lines)), lines)
 
     def test_refuses_other_files(self):

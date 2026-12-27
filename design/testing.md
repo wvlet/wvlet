@@ -270,12 +270,12 @@ The wvlet org's Free plan runs at most 20 GitHub-hosted jobs (5 macOS) at once, 
 | --- | --- |
 | Find (`detect.py`) | The run tested a push to, or a schedule of, `develop` or `main`. Cancelled runs count for nothing. The test failed in single runs, and passed in the next one ("suspect"), or passed and failed on one commit ("same-commit"). |
 | Reproduce (`reproduce.py`) | The test both passes and fails on one commit of `develop`. Every second call runs with busy cores. If it always fails, it is a regression; if it never fails, the evidence isn't enough. |
-| Repair (`repair.md`) | The agent names a cause, and `repair.py check` accepts the patch: existing Scala files of `wvlet-*` only, no assertion or test changed or removed, no `Flaky`, skip, retry, sleep, or swallowed exception, no floors or known differences, and at most 5 files and 200 lines. |
+| Repair (`repair.md`) | The agent names a cause, and `repair.py check` accepts the patch: existing Scala files of `wvlet-*` only, no assertion or test changed or removed, no `Flaky`, skip, retry, sleep, or swallowed exception, nothing near floors or known differences, and at most 5 files and 200 lines. It reads text only, so the reviewer still looks for a weakened test. |
 | Check the fix | The test passes as many times in a row as chance would allow in 1 of 20 cases at its old rate of failures. |
 | Propose | A draft PR with the failures, the counts, the commands, and the cause. Full CI starts on the branch, without the "Scala Native" job. A maintainer checks the cause, marks the PR ready, and merges it. |
 
 - The other verdicts are never tried: "regression" (failed in 2 or more runs in a row), "build", "infrastructure", "unexplained" (a job failed without a failed test, such as a mistake in a workflow's script), and "insufficient" (no later run yet).
-- No repair starts for a test while an open PR changes its file, or when the last attempt or repair PR is newer than its last failure.
+- No test is tried while an open PR changes its file, or when a repair, a repair PR, or a reproduction that found nothing is newer than its last failure. One that was shown to be flaky stays first in line for a repair.
 - **What each job may do.** Logs are data: a name from one goes into a command only after `ci_logs.safe_*`. The jobs that run code of the repository have no secret and a read-only token. The agent's job has the agent's credential, and the agent has no shell and no network. The job that writes runs only git, `gh`, and the check of the patch, whose digest comes from the agent's job. Keep these apart when you change the workflow.
 - The evidence (the report, each run's log, the patch, the diagnosis) is in the run's artifacts for 90 days, also when no PR is opened.
 - The tests of "L-Store on S3" can't be reproduced by it, as they need an S3 server.

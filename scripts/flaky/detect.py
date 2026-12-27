@@ -28,15 +28,19 @@ BRANCH = "fix/flaky-"  # of the pull requests of this automation
 # A job that only sums up others
 SUMMARY_JOBS = re.compile(r"CI passed$|Report a failure$")
 CANDIDATES = ("suspect", "same-commit")
+CROWD = 3  # more tests that fail in one job hint at a broken commit
 
 
 def gh(path, *options, text=False):
     for wait in (2, 10, None):
-        done = subprocess.run(["gh", "api", "--method", "GET", *options, f"repos/{REPO}/{path}"], capture_output=True, timeout=120)
-        if done.returncode == 0:
-            body = done.stdout.decode(errors="replace")
-            return body if text else json.loads(body)
-        error = done.stderr.decode(errors="replace").strip()
+        try:
+            done = subprocess.run(["gh", "api", "--method", "GET", *options, f"repos/{REPO}/{path}"], capture_output=True, timeout=120)
+            if done.returncode == 0:
+                body = done.stdout.decode(errors="replace")
+                return body if text else json.loads(body)
+            error = done.stderr.decode(errors="replace").strip()
+        except subprocess.TimeoutExpired:
+            error = "no answer in time"
         if wait is None or "HTTP 404" in error or "HTTP 410" in error:
             raise RuntimeError(f"{path}: {error[-300:]}")
         time.sleep(wait)
@@ -103,7 +107,17 @@ def job_verdict(job, parsed):
     return "unexplained", parsed["evidence"] or f"step \"{failed_step(job)}\" failed, but no test did"
 
 
-def judge(failure, history):
+def judge(history):
+    """(verdict, reason) of one test, from the jobs in which it failed. Each job is judged alone: a test may
+    fail on one platform and pass on another"""
+    jobs = collections.defaultdict(list)
+    for h in history:
+        jobs[h["workflow"], h["job"]].append(h)
+    order = ("regression", "same-commit", "suspect", "insufficient")
+    return min((judge_job(h) for h in jobs.values()), key=lambda v: order.index(v[0]))
+
+
+def judge_job(history):
     """(verdict, reason) of one test in one job.
 
     `history` has the results of the job on the trusted branches, oldest first: {"sha", "result":
@@ -159,10 +173,11 @@ def analyze(runs, jobs, logs, workers=16):
     broken = [(r, j) for r, j in rows if j["conclusion"] in ("failure", "timed_out", "cancelled")]
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         parsed = dict(zip([j["id"] for _, j in broken], pool.map(lambda x: logs.parse(x[1]["id"]), broken)))
+    name_suites([f for p in parsed.values() for f in p["failures"]])
     tests, others = {}, []
     for run, job in broken:
-        about = {"run": run["id"], "attempt": job["run_attempt"], "job": job["name"], "job_id": job["id"], "sha": run["head_sha"],
-                 "at": job["completed_at"] or run["created_at"], "url": job["html_url"]}
+        about = {"run": run["id"], "attempt": job["run_attempt"], "workflow": run["name"], "job": job["name"], "job_id": job["id"], "sha": run["head_sha"],
+                 "at": job["completed_at"] or run["created_at"], "url": job["html_url"], "crowd": len(parsed[job["id"]]["failures"])}
         for f in parsed[job["id"]]["failures"]:
             key = key_of(f["suite"], f["test"])
             test = tests.setdefault(key, {"key": key, "suite": f["suite"], "test": f["test"], "failures": []})
@@ -171,13 +186,24 @@ def analyze(runs, jobs, logs, workers=16):
             verdict, reason = job_verdict(job, parsed[job["id"]])
             others.append({**about, "verdict": verdict, "reason": reason})
     for test in tests.values():
-        places = {f["job"] for f in test["failures"]}
+        places = {(f["workflow"], f["job"]) for f in test["failures"]}
         test["history"] = [
-            {"sha": r["head_sha"], "run": r["id"], "job": j["name"], "job_id": j["id"], "at": j["completed_at"],
+            {"sha": r["head_sha"], "run": r["id"], "workflow": r["name"], "job": j["name"], "job_id": j["id"], "at": j["completed_at"],
              "result": result_of(test, j, parsed)}
-            for r, j in rows if j["name"] in places and j["conclusion"] != "skipped"]
+            for r, j in rows if (r["name"], j["name"]) in places and j["conclusion"] != "skipped"]
         test["history"].sort(key=lambda h: h["at"] or "")
     return tests, others
+
+
+def name_suites(failures):
+    """Takes the suite of a failure whose log doesn't tell it from another failure of a test of that name"""
+    known = collections.defaultdict(set)
+    for f in failures:
+        known[f["test"]].add((f["suite"], f["module"]) if f["suite"] else None)
+    for f in failures:
+        found = known[f["test"]] - {None}
+        if not f["suite"] and len(found) == 1:
+            f["suite"], f["module"] = next(iter(found))
 
 
 def result_of(test, job, parsed):
@@ -195,7 +221,7 @@ def sides(test):
     for i, h in enumerate(history):
         if h["result"] == "failed":
             for side in (history[:i][::-1], history[i + 1:]):
-                yield [n for n in side if n["result"] == "passed"]
+                yield [n for n in side if n["result"] == "passed" and (n["workflow"], n["job"]) == (h["workflow"], h["job"])]
 
 
 def confirm(tests, logs, workers=16):
@@ -230,8 +256,8 @@ def source_of(suite, repo):
     return files[0] if len(files) == 1 else ""
 
 
-def in_the_way(test, pulls, attempts):
-    """Why no repair of the test may start now, or "" """
+def in_the_way(test, pulls, attempts, repair):
+    """Why no reproduction or repair of the test may start now, or "" """
     last = max(f["at"] for f in test["failures"])
     for p in pulls:
         ours = p["head"]["ref"] == BRANCH + test["key"] and (p["head"].get("repo") or {}).get("full_name") == REPO
@@ -239,17 +265,23 @@ def in_the_way(test, pulls, attempts):
             return f"#{p['number']} is open"
         if ours and p["state"] == "closed" and last <= (p["merged_at"] or p["closed_at"]):
             return f"#{p['number']} was {'merged' if p['merged_at'] else 'closed'} after its last failure"
-    if attempts.get(test["key"], "") > last:
-        return "it was tried after its last failure"
+    tried = {what for what, at in attempts.get(test["key"], {}).items() if at > last}
+    if "repair" in tried:
+        return "a repair was tried after its last failure"
+    test["known"] = "flaky" in tried
+    # What was shown to be flaky waits for its repair
+    if tried and not (repair and test["known"]):
+        return f"it was run again after its last failure: {', '.join(sorted(tried))}"
     return ""
 
 
 def rank(tests, limit):
-    """The tests to reproduce: those with the best evidence first, then those that fail most and latest.
-    A test whose file changed since comes last, as it may be fixed"""
+    """The tests to reproduce, best evidence first. A test whose file changed since comes last, as it may be
+    fixed, and before it one that failed only among many others, as a broken commit does"""
     ready = [t for t in tests if t["verdict"] in CANDIDATES and not t["blocked"]]
     ready.sort(key=lambda t: max(f["at"] for f in t["failures"]), reverse=True)
-    ready.sort(key=lambda t: (t["verdict"] != "same-commit", bool(t["changes"]), -len(t["failures"])))
+    ready.sort(key=lambda t: (not t.get("known"), bool(t["changes"]), min(f["crowd"] for f in t["failures"]) > CROWD,
+                              t["verdict"] != "same-commit", -len(t["failures"])))
     return ready[:limit]
 
 
@@ -280,14 +312,24 @@ def fetch_pulls():
     return pulls + [p for p in closed if p["head"]["ref"].startswith(BRANCH)]
 
 
-def fetch_attempts():
-    """key -> when the last reproduction of the test ended, from the artifacts it left"""
-    found = {}
-    for a in pages("actions/artifacts", "artifacts", limit=300):
-        match = re.fullmatch(r"flaky-reproduction-([0-9a-f]{10})", a["name"])
-        if match and not a["expired"]:
-            found[match[1]] = max(found.get(match[1], ""), a["created_at"])
-    return found
+def fetch_attempts(days):
+    """key -> {"flaky" | "regression" | "not-reproduced" | "repair": when}, from the names of the artifacts of
+    this workflow. One that ended without a result left none"""
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%d")
+    try:
+        runs = pages("actions/workflows/flaky-tests.yml/runs", "workflow_runs", limit=100, created=f">={since}")
+    except RuntimeError as e:
+        if "HTTP 404" in str(e):  # until the workflow is on main
+            return {}
+        raise
+    found = collections.defaultdict(dict)
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        for artifacts in pool.map(lambda r: pages(f"actions/runs/{r['id']}/artifacts", "artifacts"), runs):
+            for a in artifacts:
+                if match := re.fullmatch(r"flaky-(?:reproduction-)?(repair|flaky|regression|not-reproduced)-([0-9a-f]{10})", a["name"]):
+                    tries = found[match[2]]
+                    tries[match[1]] = max(tries.get(match[1], ""), a["created_at"])
+    return dict(found)
 
 
 def report(tests, others, chosen, runs):
@@ -296,7 +338,8 @@ def report(tests, others, chosen, runs):
     out = [f"{len(runs)} finished runs of develop and main, {len(tests)} tests failed.", ""]
     if tests:
         out += ["| Verdict | Test | Why | Failures |", "| --- | --- | --- | --- |"]
-    for t in sorted(tests, key=lambda t: (t["verdict"], t["suite"])):
+    order = {"same-commit": 0, "suspect": 1, "insufficient": 2, "regression": 3}
+    for t in sorted(tests, key=lambda t: (order.get(t["verdict"], 4), t["suite"], t["test"])):
         why = t["reason"] + (f"; not tried now: {t['blocked']}" if t["blocked"] and t["verdict"] in CANDIDATES else "")
         links = " ".join(f"[{f['run']}]({f['url']})" for f in t["failures"][:5])
         out.append(f"| {t['verdict']} | {code(t['suite'].rsplit('.', 1)[-1] + ': ' + t['test'])} | {why} | {links} |")
@@ -312,6 +355,7 @@ def main():
     parser.add_argument("--days", type=int, default=7)
     parser.add_argument("--run", type=int, action="append", help="say only what failed in this run; also a run that isn't trusted")
     parser.add_argument("--candidates", type=int, default=2, help="how many tests to reproduce at most")
+    parser.add_argument("--repair", action="store_true", help="a repair follows: take tests again that were shown to be flaky")
     parser.add_argument("--key", help="reproduce this test, also when it was tried before")
     parser.add_argument("--out", type=Path, default=Path("target/flaky"))
     options = parser.parse_args()
@@ -330,13 +374,13 @@ def main():
     tests, others = analyze(runs, jobs, logs)
     # What failed on a branch that isn't trusted is only shown, never reproduced or repaired
     foreign, foreign_others = analyze([r for r in asked if r["id"] in untrusted], jobs, logs)
-    pulls, attempts = fetch_pulls(), fetch_attempts()
+    pulls, attempts = fetch_pulls(), fetch_attempts(options.days)
     # Only for tests that would be tried: each log is a download of about 2 MB
-    confirm([t for t in tests.values() if judge(t, t["history"])[0] in CANDIDATES], logs)
+    confirm([t for t in tests.values() if judge(t["history"])[0] in CANDIDATES], logs)
     for t in tests.values():
-        t["verdict"], t["reason"] = judge(t, t["history"])
+        t["verdict"], t["reason"] = judge(t["history"])
         t["changes"] = changed_since(t, repo)
-        t["blocked"] = can_run(t) or ("" if t["key"] == options.key else in_the_way(t, pulls, attempts))
+        t["blocked"] = can_run(t) or ("" if t["key"] == options.key else in_the_way(t, pulls, attempts, options.repair))
         if t["changes"]:
             t["reason"] += f"; its file changed since ({len(t['changes'])} commits)"
     for key, t in foreign.items():

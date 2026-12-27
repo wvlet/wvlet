@@ -7,6 +7,7 @@ STAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z ")
 FAILED = re.compile(r"^\[error\]   ([-x]) (?!\()(.+)$")
 PASSED = re.compile(r"^\[info\]   \+ (.+?)(?: \((?:\d+(?:\.\d+)?)(?:ns|us|µs|ms|s|m|min)\))?$")
 SOURCE = re.compile(r"\((\w+)\.scala:(\d+)\)")
+FRAME = re.compile(r"^\[error\]\s+at [\w.]*?\.([A-Z]\w*)[.$]")  # Scala Native's have no file
 SUITE = re.compile(r"^\[info\] ([\w.$]+\.(\w+)):$")
 TASK = re.compile(r"^\[error\]\s+(\w+) / (?:Test / )?test\w*$")
 SUMMARY = re.compile(r"^\[error\]\s+([\w.$]+)\s+(FAIL|ERROR)$")
@@ -71,16 +72,18 @@ def parse(text):
             name, message = strip_name(found[2])
             # Suites run side by side, so the last header may be of another one. The place of the
             # failure and the summary tell whose test it is
-            places = SOURCE.findall(line)
-            for later in lines[i + 1:i + 40] if not places else ():
+            places, near = SOURCE.findall(line), []
+            for later in lines[i + 1:i + 40]:
                 if not later.startswith("[error]") or FAILED.match(later):
                     break
-                places += SOURCE.findall(later)
-            named = [by_simple[p[0]] for p in places if p[0] in by_simple]
+                near += [p[0] for p in SOURCE.findall(later)] + FRAME.findall(later)
+            named = [by_simple[n] for n in [p[0] for p in places] + near if n in by_simple]
             if named:
                 owner = named[0]
             elif len(modules) == 1:
                 owner = next(iter(modules))
+            elif modules:
+                owner = suite if suite in modules else ""  # rather none than a wrong one
             else:
                 owner = suite or ""
             place = next((f"{f}.scala:{n}" for f, n in places if owner.endswith("." + f)), "")
