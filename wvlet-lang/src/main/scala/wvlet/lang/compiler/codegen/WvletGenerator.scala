@@ -626,7 +626,12 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           .NOT_IMPLEMENTED
           .newException("GROUP BY DISTINCT over grouping sets can't be converted to Wvlet")
       case g: GroupBy =>
-        unary(g, "group by", g.groupingKeys)
+        g.child match
+          case p: Pivot if p.groupingKeys.isEmpty =>
+            // Without the pipe, these would be the keys of the pivot
+            unary(g, "| group by", g.groupingKeys)
+          case _ =>
+            unary(g, "group by", g.groupingKeys)
       case a: Agg =>
         unary(a, "agg", a.aggExprs)
       case f: Filter =>
@@ -701,12 +706,15 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             relation(j.left)
           else
             relationWithFrom(j.left)
+        // Braces would hide the names of the tables in a nested join
         val right =
-          if isPipeline(j.right) then
+          if !isPipeline(j.right) || j.cond == NoJoinCriteria && joinsOneByOne(j.right) then
+            relation(j.right)(using InFromClause)
+          else if j.cond != NoJoinCriteria && endsBeforeOn(j.right) then
+            relationWithFrom(j.right)(using InStatement)
+          else
             // Its steps would apply to the join
             codeBlock(relation(j.right)(using InSubQuery))
-          else
-            relation(j.right)(using InFromClause)
 
         val asof: Option[Doc] =
           if j.asof then
@@ -860,11 +868,11 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
       case p: Pivot =>
         val prev      = relation(p.child)
         val pivotKeys = p.pivotKeys.map(expr)
-        // TODO Add grouping keys
-        // val groupingKeys = cs(p.groupingKeys.map(expr))
+        val groupBy   =
+          Option.when(p.groupingKeys.nonEmpty)(wl("group by", cl(p.groupingKeys.map(expr))))
         val pivot =
           code(p) {
-            group(wl("pivot", "on", cl(pivotKeys)))
+            group(wl("pivot", "on", cl(pivotKeys), groupBy))
           }
         val t = prev / pivot
         t
@@ -1087,6 +1095,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         val engine = s.engine.map(e => wl("in", expr(e))).getOrElse(empty)
         val body   = s
           .body
+          .map(crossJoins)
           .map {
             case b if s.inputRefs.nonEmpty || b.isInstanceOf[Save] || hasStepsOnBraces(b) =>
               // A stage reads the stages it depends on only from a body that starts with `from`
@@ -1388,7 +1397,11 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               else
                 None
               ,
-              render(e.child)
+              e.child match
+                case d: Delete =>
+                  relation(d)(using InStatement)
+                case child =>
+                  render(child)
             )
           )
         case p: PrivilegeCommand =>
@@ -1510,6 +1523,58 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
       case _ =>
         false
 
+  /** Comma joins as cross joins, since a stage can't have steps after a comma */
+  private def crossJoins(r: Relation): Relation = r
+    .transform {
+      case j: Join if j.joinType == JoinType.ImplicitJoin =>
+        val cross = j.copy(joinType = JoinType.CrossJoin)
+        cross.copyMetadataFrom(j)
+        cross
+    }
+    .asInstanceOf[Relation]
+
+  /**
+    * Whether joining the inputs of `r` one by one to the left side of a cross join gives the same
+    * rows as joining `r`
+    */
+  private def joinsOneByOne(r: Relation): Boolean =
+    r match
+      case q: Query =>
+        joinsOneByOne(q.child)
+      case j: Join =>
+        val keepsRows =
+          j.joinType != JoinType.RightOuterJoin && j.joinType != JoinType.FullOuterJoin
+        // The columns of `on k` could be ambiguous with the left side
+        val keepsKeys =
+          j.cond match
+            case NoJoinCriteria | _: JoinOn | _: JoinOnEq =>
+              true
+            case _ =>
+              false
+        keepsRows && keepsKeys && joinsOneByOne(j.left)
+      case _ =>
+        !isPipeline(r)
+
+  /** Whether `on` after a nested join belongs to the outer join */
+  private def endsBeforeOn(r: Relation): Boolean =
+    r match
+      case q: Query =>
+        endsBeforeOn(q.child)
+      case j: Join if j.cond != NoJoinCriteria =>
+        true
+      case j: Join =>
+        (j.joinType == JoinType.CrossJoin || j.joinType == JoinType.ImplicitJoin) &&
+        (!isNestedJoin(j.right) || endsBeforeOn(j.right))
+      case _ =>
+        false
+
+  private def isNestedJoin(r: Relation): Boolean =
+    r match
+      case q: Query =>
+        isNestedJoin(q.child)
+      case _ =>
+        r.isInstanceOf[Join]
+
   /** Whether a relation is printed as a source and the steps on it */
   private def isPipeline(r: Relation): Boolean =
     r match
@@ -1517,7 +1582,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         false
       case q: Query =>
         isPipeline(q.child)
-      case _: UnaryRelation | _: SetOperation =>
+      case _: UnaryRelation | _: SetOperation | _: Join =>
         true
       case _ =>
         false
@@ -1691,10 +1756,15 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           val key = notAssignment(g.child)
           // The list of grouping keys ends at a keyword, such as `case`, `not`, or `null`
           val firstWord = formatter.render(0, key).takeWhile(c => c.isLetterOrDigit || c == '_')
-          if WvletToken.keywords.exists(_.str == firstWord) then
-            paren(key)
+          val item      =
+            if WvletToken.keywords.exists(_.str == firstWord) then
+              paren(key)
+            else
+              key
+          if g.name.isEmpty || g.name == g.child then
+            item
           else
-            key
+            wl(item, "as", g.name.toWvletAttributeName)
         case trim: FunctionApply if sqlTrim(trim) ne trim =>
           expr(sqlTrim(trim))
         case f: FunctionApply =>
@@ -1843,7 +1913,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case d: DurationLiteral =>
           text(d.stringValue)
         case g: GenericLiteral =>
-          text(s"${g.value.stringValue}:${DataType.declarationOf(g.literalType)}")
+          text(s"${g.value.stringValue}:") + typeAfterColon(g.literalType)
         case c: ConfigItem =>
           wl(expr(c.key) + ":", expr(c.value))
         case b: BinaryLiteral =>
@@ -1876,7 +1946,14 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case a: Alias =>
           wl(expr(a.expr), "as", expr(a.nameExpr))
         case s: SingleColumn =>
-          val left    = notAssignment(s.expr)
+          val item      = notAssignment(s.expr)
+          val firstWord = formatter.render(0, item).takeWhile(_.isLetter)
+          val left      =
+            if firstWord == WvletToken.THIS.str then
+              // The list of columns would end before `this`
+              paren(item)
+            else
+              item
           val leftStr = formatter.render(0, left)
           if s.nameExpr.isEmpty then
             left
@@ -2031,7 +2108,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
                 paren(expr(w))
               case child =>
                 tightOperand(child)
-          value + text("::") + text(DataType.declarationOf(c.castType))
+          value + text("::") + typeAfterColon(c.castType)
         case a: AtTimeZone =>
           receiver(a.expr) + text(".atTimeZone") + paren(expr(a.timezone))
         case c: Collate =>
@@ -2065,14 +2142,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
                 expr(k)
           wl(key + ":", expr(s.value))
         case d: DefArg =>
-          val tpe = DataType.declarationOf(d.givenDataType)
-          // `:$` would read as one operator
-          val colon =
-            if tpe.startsWith("$") then
-              ": "
-            else
-              ":"
-          wl(fieldName(d.name.name) + colon + tpe, d.defaultValue.map(x => wl("=", expr(x))))
+          wl(
+            fieldName(d.name.name) + ":" + typeAfterColon(d.givenDataType),
+            d.defaultValue.map(x => wl("=", expr(x)))
+          )
         case f: FieldDef =>
           group(
             wl(
@@ -2173,6 +2246,14 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
   private def scriptPath(path: String): String =
     val file = ctx.compilationUnit.relativeFilePath
     path.stripPrefix(file.substring(0, file.lastIndexOf('/') + 1))
+
+  private def typeAfterColon(t: DataType): Doc =
+    val tpe = DataType.declarationOf(t)
+    if tpe.startsWith("$") then
+      // `:$` would read as one operator
+      ws + text(tpe)
+    else
+      text(tpe)
 
   private def columnType(name: String, tpe: DataType): Doc =
     fieldName(name) + text(s": ${DataType.declarationOf(tpe)}")
