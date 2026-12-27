@@ -10,7 +10,7 @@ import wvlet.lang.api.v1.flow.FlowApi
 import wvlet.lang.api.v1.frontend.{FileApi, FrontendApi, FrontendRPC}
 import wvlet.lang.api.v1.project.ProjectApi
 import wvlet.lang.api.v1.task.TaskApi
-import wvlet.lang.catalog.Profile
+import wvlet.lang.catalog.{ConnectorConfig, Profile}
 import wvlet.lang.compiler.OS
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.JdbcDriver
@@ -882,8 +882,7 @@ object WvletServer extends LogSupport:
         handler.handle(request)
 
   /** Whether `host` is a loopback address, which only this machine can reach */
-  def isLoopback(host: String): Boolean =
-    host == "localhost" || host == "::1" || host == "[::1]" || host.startsWith("127.")
+  def isLoopback(host: String): Boolean = ConnectorConfig.isLoopbackHost(host)
 
   // Wrap an RPC handler with a static-content fallback. uni's path matcher doesn't support
   // airframe's "/*splat" pattern, so we cannot register a catch-all controller endpoint.

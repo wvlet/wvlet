@@ -482,4 +482,33 @@ class ProfileTest extends UniTest:
       )
   }
 
+  test("fail on an unknown profile and list the known ones") {
+    val content =
+      """{"profiles": [
+        |  {"name": "production", "connectors": [{"name": "d", "type": "duckdb"}]},
+        |  {"name": "local", "connectors": [{"name": "d", "type": "duckdb"}]}
+        |]}""".stripMargin
+    withConfigDir("profiles.json", content) { dir =>
+      Profile.requireProfile("local", dir).name shouldBe "local"
+      val e = intercept[WvletLangException](Profile.requireProfile("prodution", dir))
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.message shouldContain "No profile 'prodution'"
+      e.message shouldContain "production, local"
+    }
+  }
+
+  test("fail on a profile name without a profile file") {
+    val e = intercept[WvletLangException](Profile.requireProfile("p", "target/no-such-folder"))
+    e.message shouldContain "doesn't exist"
+  }
+
+  test("tell loopback hosts by their spelling") {
+    List("localhost", "127.0.0.1", "127.1.2.3", "::1", "[::1]").foreach { h =>
+      ConnectorConfig.isLoopbackHost(h) shouldBe true
+    }
+    List("wvlet.example.com", "127.example.com", "localhost.example.com", "10.0.0.1").foreach { h =>
+      ConnectorConfig.isLoopbackHost(h) shouldBe false
+    }
+  }
+
 end ProfileTest

@@ -205,7 +205,9 @@ class WvletStatementClient(
   private def connectionFailure(req: Request, cause: Throwable): WvletLangException = StatusCode
     .INTERNAL_ERROR
     .newException(
-      s"Request to ${baseUri}${req.path} failed: ${cause}",
+      s"Request to ${baseUri}${req.path} failed: ${cause}${WvletStatementClient.httpsHint(
+          baseUri
+        )}",
       WvletStatementClient.ConnectionFailure(cause)
     )
 
@@ -222,6 +224,14 @@ private[connector] case class BatchAnswer(
 )
 
 object WvletStatementClient:
+  // A server speaks plain HTTP unless a proxy adds HTTPS, which clients expect beyond this machine
+  private[connector] def httpsHint(baseUri: String): String =
+    if baseUri.startsWith("https:") then
+      ". If this server has no HTTPS and you trust the network, use --no-https, " +
+        "\"useHttps\": false in the profile, or ssl=false in a JDBC URL"
+    else
+      ""
+
   /** The cause of a request that got no answer: the connection failed or closed mid-response */
   private[connector] class ConnectionFailure(cause: Throwable) extends Exception(cause)
 
