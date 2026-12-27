@@ -20,6 +20,9 @@ class CrossSiteRequestsTest extends UniTest:
     refuses("Wvlet.test:443", "Origin" -> "https://wvlet.TEST") shouldBe false
     refuses("wvlet.test:80", "Origin" -> "http://wvlet.test") shouldBe false
     refuses("[::1]:9090", "Origin" -> "http://[::1]:9090") shouldBe false
+    refuses("my_server:9090", "Origin" -> "http://my_server:9090") shouldBe false
+    refuses("my_server:9090", "Origin" -> "http://my_server") shouldBe true
+    refuses("my_server:9090", "Origin" -> "null") shouldBe true
     refuses("wvlet.test:9090", "Origin" -> "http://wvlet.test") shouldBe true
     refuses("wvlet.test", "Origin" -> "https://evil-wvlet.test") shouldBe true
     refuses("wvlet.test", "Origin" -> "") shouldBe true
@@ -30,6 +33,8 @@ class CrossSiteRequestsTest extends UniTest:
     refuses(host, "Origin" -> "https://wvlet.example.com") shouldBe false
     refuses(host, "Origin" -> "http://Wvlet.example.com:8443") shouldBe false
     refuses(host, "Origin" -> "https://a.internal.example") shouldBe false
+    refuses(host, "Origin" -> "https://a_b.internal.example:8443") shouldBe false
+    refuses(host, "Origin" -> "https://wvlet.example.com@evil.example") shouldBe true
     refuses(host, "Origin" -> "https://internal.example") shouldBe true
     refuses(host, "Origin" -> "https://evilinternal.example") shouldBe true
     refuses(host, "Origin" -> "https://wvlet.example.com.evil.example") shouldBe true

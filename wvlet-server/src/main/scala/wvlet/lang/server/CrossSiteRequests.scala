@@ -60,10 +60,11 @@ object CrossSiteRequests:
         request.header("Origin").exists(o => !isOwn(o, request.header("Host"), allowedHosts))
 
   private def isOwn(origin: String, host: Option[String], allowedHosts: Seq[String]): Boolean =
-    // `null` and other origins without a host are nobody's
+    // `null` and other origins without an authority are nobody's. Not getHost: it is null for a
+    // name with an underscore
     Try(URI(origin))
       .toOption
-      .filter(_.getHost != null)
+      .filter(u => u.getScheme != null && u.getRawAuthority != null)
       .exists { uri =>
         val scheme                                        = uri.getScheme.toLowerCase(Locale.ROOT)
         def withoutDefaultPort(authority: String): String =
@@ -76,7 +77,7 @@ object CrossSiteRequests:
             case _ =>
               a
         host.exists(h => withoutDefaultPort(h) == withoutDefaultPort(uri.getRawAuthority)) ||
-        allowedHosts.exists(matches(_, uri.getHost))
+        allowedHosts.exists(matches(_, uri.getRawAuthority.replaceFirst(":\\d+$", "")))
       }
 
   // `*.example.com` allows every name under it, as in uni's check of the Host
