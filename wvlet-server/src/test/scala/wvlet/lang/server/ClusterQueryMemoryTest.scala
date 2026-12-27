@@ -68,11 +68,14 @@ class ClusterQueryMemoryTest extends UniTest:
       .bindInstance[Profile](Profile.defaultWvletProfile)
       .withSession { session =>
         val service = session.build[QueryService]
-        Seq("lineitem", "orders").foreach { t =>
-          val q = s"from tpch.sf1.${t} save to '${data}/${t}/' with format: 'parquet'"
-          run(service, q).errors shouldBe Nil
-          // Four times the rows, in row groups that the heap has room to decode
-          val files = data.resolve(t).toFile.listFiles.filter(_.getName.endsWith(".parquet"))
+        Seq("lineitem" -> "l_orderkey", "orders" -> "o_orderkey").foreach { (t, key) =>
+          val dir = Files.createDirectory(data.resolve(t))
+          // Four times the rows. Nothing counts what a scan decodes, so each row group is small
+          for i <- 0 until 8 do
+            val q = s"from tpch.sf1.${t} where ${key} % 8 = ${i} save to '${dir}/p${i}.parquet'"
+            run(service, q).errors shouldBe Nil
+          val files = dir.toFile.listFiles.filter(_.getName.endsWith(".parquet"))
+          files.length shouldBe 8
           for
             f <- files
             i <- 1 to 3
