@@ -15,8 +15,8 @@ package wvlet.lang.compiler
 
 /**
   * Where the queries of a session on the in-process wvlet engine run when its process has a cluster
-  * (`use device cluster`, `wvlet server --cluster-mode`): chosen for each query by its input size,
-  * on this process, or on the cluster
+  * (`use device cluster`, `clusterMode` of `wvlet server`): chosen for each query by its input
+  * size, on this process, or on the cluster
   */
 enum QueryPlacement:
   case Auto

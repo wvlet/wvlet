@@ -140,28 +140,17 @@ class QueueConfigTest extends UniTest:
       Set("batch/beta", "users/bob", "default")
   }
 
-  test("should find the queues file beside the access policy unless one is given") {
-    val dir = IOPath.of("target", "queue-config-test")
-    FileSystem.createDirectoryIfNotExists(dir)
-    val beside = dir / QueueConfig.FileName
-    val other  = dir / "other.jsonc"
-    FileSystem.deleteIfExists(beside)
-    FileSystem.writeString(other, """{"queues": {"other": {}}}""", WriteMode.Create)
+  test("should read the queues file of the server, and fail when it is missing") {
+    val file = IOPath.of("target", "queue-config-test", "queues.jsonc")
+    FileSystem.createDirectoryIfNotExists(file.parent.get)
+    FileSystem.writeString(file, """{"queues": {"other": {}}}""", WriteMode.Create)
 
     def queuesOf(c: WvletServerConfig) =
       c.loadQueueConfig().queues.keySet.map(_.toString) - "default"
-    val policy = WvletServerConfig(accessPolicy = Some((dir / "access.json").path))
     queuesOf(WvletServerConfig()) shouldBe Set.empty
-    queuesOf(policy) shouldBe Set.empty
-    queuesOf(WvletServerConfig(accessPolicy = Some("custom:policy"))) shouldBe Set.empty
-
-    FileSystem.writeString(beside, """{"queues": {"beside": {}}}""", WriteMode.Create)
-    queuesOf(policy) shouldBe Set("beside")
-    queuesOf(policy.copy(accessPolicy = policy.accessPolicy.map(p => s"file:${p}"))) shouldBe
-      Set("beside")
-    queuesOf(policy.copy(queues = Some(other.path))) shouldBe Set("other")
+    queuesOf(WvletServerConfig(queues = Some(file.path))) shouldBe Set("other")
     intercept[WvletLangException](
-      queuesOf(policy.copy(queues = Some((dir / "missing.jsonc").path)))
+      queuesOf(WvletServerConfig(queues = Some("target/queue-config-test/missing.jsonc")))
     ).statusCode shouldBe StatusCode.FILE_NOT_FOUND
   }
 

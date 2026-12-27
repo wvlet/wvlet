@@ -15,6 +15,6 @@ object WvletServerMain:
   * 'wvlet' command line interface
   * @param opts
   */
-class WvletServerMain(serverConfig: WvletServerConfig) extends LogSupport:
+class WvletServerMain(options: WvletServerOptions) extends LogSupport:
   @command(description = "Start the wvlet server and its web UI", isDefault = true)
-  def server(): Unit = WvletServer.startServer(serverConfig)
+  def server(): Unit = WvletServer.startServer(options)

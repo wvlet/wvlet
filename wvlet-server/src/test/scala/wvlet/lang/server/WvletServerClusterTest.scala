@@ -636,7 +636,7 @@ class WvletServerClusterTest extends UniTest:
       exchange.copy(clusterPort = None)                         -> "--cluster-port",
       exchange.copy(allowRemote = Seq("s3://bucket/"))          -> "overlaps --allow-remote",
       exchange.copy(duckdbExternalAccess = true)                -> "--duckdb-external-access",
-      exchange.copy(jobLog = Some("s3://bucket/exchange/jobs")) -> "overlaps --job-log",
+      exchange.copy(jobLog = Some("s3://bucket/exchange/jobs")) -> "overlaps jobLog",
       c.copy(clusterExchange = Some("/data/exchange"))          -> "s3://"
     ).foreach { (config, message) =>
       val e = intercept[WvletLangException] {
@@ -761,7 +761,7 @@ class WvletServerClusterTest extends UniTest:
       c.copy(clusterWorkers = Some("0"))                            -> "Invalid --cluster-workers",
       c.copy(clusterWorkers = Some("4-1"))                          -> "Invalid --cluster-workers",
       c.copy(clusterWorkers = Some("many"))                         -> "Invalid --cluster-workers",
-      c.copy(clusterWorkerIdle = Some("long")) -> "Invalid --cluster-worker-idle"
+      c.copy(clusterWorkerIdle = Some("long"))                      -> "Invalid clusterWorkerIdle"
     ).foreach { (config, message) =>
       intercept[WvletLangException] {
         config.serverClusterConfig(Some(ClusterToken(token)))
@@ -798,7 +798,7 @@ class WvletServerClusterTest extends UniTest:
     // A server without a cluster doesn't read its TLS settings, which may be incomplete
     WvletServerConfig().serverClusterConfig(None, fail("not needed")) shouldBe None
     errorOf(c.copy(clusterWorkerMemory = Some("2GB"))) shouldContain "The task definition sets"
-    errorOf(c.copy(clusterHost = "127.0.0.1")) shouldContain "can't reach --cluster-host 127.0.0.1"
+    errorOf(c.copy(clusterHost = "127.0.0.1")) shouldContain "can't reach clusterHost 127.0.0.1"
     errorOf(c.copy(clusterWorkerLauncher = Some("no.json"))) shouldContain "not found: no.json"
     errorOf(c, Some(ClusterTlsConfig("cert.pem", "key.pem"))) shouldContain "speaks https"
   }

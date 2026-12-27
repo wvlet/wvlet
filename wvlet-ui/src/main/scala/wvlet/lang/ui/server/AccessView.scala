@@ -869,11 +869,11 @@ object AccessView:
     cls -> "wv-access__empty",
     h2("No access policy"),
     p(
-      "This server runs without --access-policy: everyone who can reach it reads and writes everything, and there are no grants to show."
+      "This server runs without an access policy: everyone who can reach it reads and writes everything, and there are no grants to show."
     ),
     p(
       cls -> "wv-muted",
-      "Start the server with --access-policy access.json to check queries against grants. ",
+      "Add access.json to the server's settings folder to check queries against grants. ",
       a(
         href   -> "https://wvlet.org/wvlet/docs/usage/remote-server#access-control",
         target -> "_blank",

@@ -28,7 +28,7 @@ import scala.util.control.NonFatal
   */
 private[server] class ConfigReader(file: String):
   def fail(msg: String): Nothing =
-    throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid ${file}: ${msg}")
+    throw StatusCode.INVALID_ARGUMENT.newException(ConfigReader.visible(s"Invalid ${file}: ${msg}"))
 
   /** The fields of the object that `text` holds */
   def parse(text: String, known: Set[String]): Map[String, JSONValue] =
@@ -77,3 +77,15 @@ private[server] class ConfigReader(file: String):
         fail(s"${what} must be a list of names")
 
 end ConfigReader
+
+private[server] object ConfigReader:
+  /**
+    * `text` with its control and formatting characters as `\uXXXX`. The author of a file may use
+    * them to hide or fake a message on the reader's terminal
+    */
+  def visible(text: String): String = text.flatMap { c =>
+    if c.isControl || c.getType == Character.FORMAT || c == '\u2028' || c == '\u2029' then
+      f"\\u${c.toInt}%04x"
+    else
+      c.toString
+  }

@@ -18,7 +18,7 @@ import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.GpuPlugin
 import wvlet.lang.server.WvletServer
-import wvlet.lang.server.WvletServerConfig
+import wvlet.lang.server.WvletServerOptions
 
 import java.nio.file.Files
 
@@ -157,9 +157,9 @@ class WvletMain(opts: WvletCliGlobalOption) extends WvletCliCommands:
   end installComponent
 
   @command(description = "Start the wvlet server and its web UI")
-  def server(serverConfig: WvletServerConfig): Unit =
+  def server(options: WvletServerOptions): Unit =
     handleError(WvletServer.requireJdk())
-    WvletServer.startServer(serverConfig)
+    WvletServer.startServer(options)
 
   private def handleError[U](body: => U): U =
     try

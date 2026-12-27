@@ -72,7 +72,10 @@ object Authenticator:
 
 end Authenticator
 
-/** The server's shared token (`--auth-token`), whose holders are the admin, as before identities */
+/**
+  * The server's shared token (`WVLET_SERVER_TOKEN`), whose holders are the admin, as before
+  * identities
+  */
 case class StaticTokenAuthenticator(token: String) extends Authenticator:
   private val expected = Authenticator.utf8(token)
 

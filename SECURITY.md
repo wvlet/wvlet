@@ -74,6 +74,7 @@ Wvlet runs text that others wrote: queries from users and agents, project files,
 ### Remote code execution
 
 - **Running code takes an explicit permission from the operator, never from query text.** The server runs no user-defined functions: `udf.enabled` is off there, and nothing in a session or a query may turn it on. See [the UDF policy](design/udf.md#policy).
+- **A server takes no settings from its work folder.** The folder may be a cloned project. The operator's files are in the [server's folder](design/server.md#server-files) of `WVLET_HOME`, and with that folder a server without authentication doesn't start.
 - **Shell commands need a grant of their own.** `run_task` on a machine isn't implied by any other grant. See [tasks on machines](design/jobs.md#tasks-on-machines).
 - **A new way to start a process or load code gets a security review.** This includes extensions, plugins, and drivers. Leave it off in the server by default.
 

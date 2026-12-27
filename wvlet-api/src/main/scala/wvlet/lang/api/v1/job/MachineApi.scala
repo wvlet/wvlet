@@ -218,7 +218,9 @@ case class TaskFinishResponse(accepted: Boolean)
   * The `attributes` are filled by the server with the caller's identity; clients leave them out
   */
 trait MachineApi:
-  /** The machines the caller may run tasks on or serve. Empty on a server without `--machines` */
+  /**
+    * The machines the caller may run tasks on or serve. Empty on a server without `machines.jsonc`
+    */
   def listMachines(attributes: RequestAttributes = RequestAttributes.empty): MachineList
 
   /** Waits for a task of a machine, which one runner serves at a time */

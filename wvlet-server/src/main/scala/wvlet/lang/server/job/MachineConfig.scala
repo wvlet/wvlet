@@ -25,8 +25,7 @@ import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 
 /**
-  * The machines that may run tasks, from the file of `--machines`. Without one, the server takes no
-  * tasks.
+  * The machines that may run tasks, from `machines.jsonc`. Without one, the server takes no tasks.
   *
   * @param machines
   *   what the tasks of each machine may use together

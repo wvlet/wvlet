@@ -75,7 +75,7 @@ The table is for a store on `SegmentCommitLog`. The other logs also keep records
 
 ## Log on an object store
 
-[`ObjectCommitLog`](../wvlet-oltp/src/main/scala/wvlet/lang/oltp/ObjectCommitLog.scala) commits a group with one conditional create of `log/<seq>` on S3, GCS, or Azure, through the `Committer` and `Follower` of `wvlet-lstore`. It needs no log nodes. The job store uses it with `--job-log` ([jobs](jobs.md#storage)); the `oltp` connector doesn't.
+[`ObjectCommitLog`](../wvlet-oltp/src/main/scala/wvlet/lang/oltp/ObjectCommitLog.scala) commits a group with one conditional create of `log/<seq>` on S3, GCS, or Azure, through the `Committer` and `Follower` of `wvlet-lstore`. It needs no log nodes. The job store uses it with `jobLog` ([jobs](jobs.md#storage)); the `oltp` connector doesn't.
 
 - Layout 1: `format.json` (`version`, the log's `id`, and `content`, which names the consumer and its row format), created once, and `log/<seq>`, a `LogBatch` holding one transaction with one operation: a claim (tag 1: writer id) or an append (tag 2: writer id, first version, record count, `TxnRecordCodec` bytes in base64). A change to the layout bumps `LayoutVersion`; a log of another layout or content is refused and left as it is.
 - Opening commits a claim. An append commits only while its writer's claim is the newest and its first version follows the last one, checked again after each lost race. So the newest writer owns the log, and an older one fails with `LOG_FENCED`. There is no lease and no clock.

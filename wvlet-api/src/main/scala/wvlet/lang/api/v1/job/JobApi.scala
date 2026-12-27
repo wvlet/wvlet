@@ -365,7 +365,7 @@ trait JobApi:
 
   /**
     * Run a command on a machine, once one has room. Needs `run_task` on the machine, as cancelling
-    * and retrying the task do. Fails with NOT_IMPLEMENTED on a server without `--machines`
+    * and retrying the task do. Fails with NOT_IMPLEMENTED on a server without `machines.jsonc`
     */
   def submitTask(
       request: TaskSubmitRequest,

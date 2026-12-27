@@ -36,7 +36,6 @@ import wvlet.lang.server.auth.{
   StaticTokenAuthenticator
 }
 import wvlet.uni.auth.AuthFilter
-import wvlet.uni.cli.launcher.option
 import wvlet.uni.control.Control.withResource
 import wvlet.uni.io.IO
 import wvlet.uni.io.FileSystem
@@ -90,237 +89,66 @@ import scala.concurrent.duration.FiniteDuration
 import scala.util.Try
 import scala.util.control.NonFatal
 
+/**
+  * Everything a server is configured with: the files of [[ServerFiles]], and the
+  * [[WvletServerOptions]] of the command line over them
+  *
+  * @param apiKeys
+  *   the path of the API keys, as `accessPolicy`, `queues`, `machines`, and `clusterWorkerLauncher`
+  *   are the paths of their files
+  * @param authenticationNone
+  *   whether the settings say that everyone who reaches the server is its admin
+  * @param settingsFolder
+  *   the folder of the server's files, if there is one. Such a server is meant to know its users
+  */
 case class WvletServerConfig(
-    @option(prefix = "--port", description = "Server port. default:9090")
     port: Int = 9090,
-    @option(
-      prefix = "--host",
-      description =
-        "Address to listen on. Other than loopback, it needs --oidc-issuer or --api-keys. default:127.0.0.1"
-    )
     host: String = "127.0.0.1",
-    @option(
-      prefix = "--allowed-host",
-      description =
-        "Also answer requests for this host name, such as wvlet.example.com, which a proxy passes on. *.example.com allows every name under it. Repeatable. default: only localhost, or any name with another --host"
-    )
     allowedHosts: Seq[String] = Nil,
-    @option(prefix = "-w", description = "Working directory")
     workDir: String = ".",
-    @option(prefix = "-p,--profile", description = "Profile to use")
     profile: Option[String] = None,
-    @option(prefix = "--catalog", description = "Context database catalog to use")
     catalog: Option[String] = None,
-    @option(prefix = "--schema", description = "Context database schema to use")
     schema: Option[String] = None,
-    @option(prefix = "--open", description = "Open the web UI in a browser (macOS)")
     openBrowser: Boolean = false,
-    @option(
-      prefix = "--quit-immediately",
-      description = "Quit the server immediately after starting. Only for boot testing"
-    )
     quitImmediately: Boolean = false,
-    @option(
-      prefix = "--tpch",
-      description = "Load small demo TPC-H tables (scale factor 0.01, or tpchScaleFactor)"
-    )
     prepareTPCH: Boolean = false,
-    @option(
-      prefix = "--auth-token",
-      description =
-        "Require this bearer token on RPC requests. Prefer the WVLET_SERVER_TOKEN environment variable to keep the secret out of the process list"
-    )
     authToken: Option[String] = None,
-    @option(
-      prefix = "--api-keys",
-      description =
-        "Accept the API keys in this file (api-keys.json, SHA-256 hashes), each with its user, groups, and org"
-    )
     apiKeys: Option[String] = None,
-    @option(
-      prefix = "--oidc-issuer",
-      description =
-        "Accept ID or access tokens (JWTs) of this OpenID Connect issuer, exactly as tokens carry it in iss"
-    )
     oidcIssuer: Option[String] = None,
-    @option(
-      prefix = "--oidc-audience",
-      description = "The audience (aud) OIDC tokens must carry, usually the client id"
-    )
     oidcAudience: Option[String] = None,
-    @option(
-      prefix = "--oidc-client-id",
-      description =
-        "The public OAuth client (no secret) of browser sign-in; its ID tokens are accepted"
-    )
     oidcClientId: Option[String] = None,
-    @option(
-      prefix = "--oidc-cli-client-id",
-      description =
-        "The public OAuth client of `wvlet login` (device flow). default: --oidc-client-id"
-    )
     oidcCliClientId: Option[String] = None,
-    @option(
-      prefix = "--oidc-user-claim",
-      description = "The token claim naming the user; sub if a token lacks it. default:email"
-    )
     oidcUserClaim: String = "email",
-    @option(
-      prefix = "--oidc-groups-claim",
-      description = "The token claim listing the user's groups. default:groups"
-    )
     oidcGroupsClaim: String = "groups",
-    @option(prefix = "--oidc-org-claim", description = "The token claim naming the user's org")
     oidcOrgClaim: Option[String] = None,
-    @option(prefix = "--oidc-org", description = "The org of users whose tokens name none")
     oidcOrg: Option[String] = None,
-    @option(
-      prefix = "--max-running-queries",
-      description = "Queries running at once; others wait in the queue. default: half the CPUs"
-    )
     maxRunningQueries: Option[Int] = None,
-    @option(
-      prefix = "--max-queued-queries",
-      description = "Queries waiting to run; submissions past it are rejected. default:1000"
-    )
     maxQueuedQueries: Option[Int] = None,
-    @option(
-      prefix = "--queues",
-      description =
-        "Job queues and the rules that choose one for each query (queues.jsonc). default: the queues.jsonc beside --access-policy if there is one, else a single queue"
-    )
     queues: Option[String] = None,
-    @option(
-      prefix = "--max-query-memory",
-      description =
-        "Memory one wvlet-engine query may hold (e.g. 2GB) before it fails. default: no limit"
-    )
     maxQueryMemory: Option[String] = None,
-    @option(
-      prefix = "--memory-pool-size",
-      description =
-        "Memory wvlet-engine queries may hold together (e.g. 8GB) before queued queries wait. default: 70% of the heap"
-    )
     memoryPoolSize: Option[String] = None,
-    @option(
-      prefix = "--low-memory-killer-delay",
-      description =
-        "How long wvlet-engine queries may stay over the memory pool size before the largest one fails (e.g. 10s, or off). default: 5s"
-    )
     lowMemoryKillerDelay: Option[String] = None,
-    @option(
-      prefix = "--allow-remote",
-      description =
-        "Let queries read remote files under this prefix (e.g. s3://bucket/sales/ or https://data.example.com/). Repeatable. default: none"
-    )
     allowRemote: Seq[String] = Nil,
-    @option(
-      prefix = "--duckdb-external-access",
-      description =
-        "Let queries on DuckDB connectors open local and remote files, attach databases, and load extensions, with the server's access. default: off"
-    )
     duckdbExternalAccess: Boolean = false,
-    @option(
-      prefix = "--allow-driver-install",
-      description =
-        "Let queries install a missing JDBC driver (duckdb, snowflake) on first use. default: off"
-    )
     allowDriverInstall: Boolean = false,
-    @option(
-      prefix = "--access-policy",
-      description =
-        "Check each query against the grants in this access policy file (access.json). default: none, every query may touch everything"
-    )
     accessPolicy: Option[String] = None,
-    @option(
-      prefix = "--projects-dir",
-      description =
-        "Folder of deployed project revisions (durable server state). default: <work>/.wvlet/projects"
-    )
     projectsDir: Option[String] = None,
-    @option(
-      prefix = "--jobs-dir",
-      description =
-        "Folder of the job store and its job history database (durable server state). default: <work>/.wvlet/jobs"
-    )
     jobsDir: Option[String] = None,
-    @option(
-      prefix = "--job-retention",
-      description = "How long finished jobs stay in the job history (e.g. 30d, 12h). default:90d"
-    )
     jobRetention: Option[String] = None,
-    @option(
-      prefix = "--unrecorded-user",
-      description =
-        "Keep the successful queries and statements of this user out of the job history and the query event log, e.g. of a program that writes every few seconds. Repeatable. Needs --api-keys or --oidc-issuer. default: none"
-    )
     unrecordedUsers: Seq[String] = Nil,
-    @option(
-      prefix = "--job-log",
-      description =
-        "Record jobs in a log under this object store folder (e.g. s3://bucket/wvlet-jobs) instead of --jobs-dir. One server at a time; needs a private bucket. default: none"
-    )
     jobLog: Option[String] = None,
-    @option(
-      prefix = "--cluster-port",
-      description =
-        "Coordinate a cluster: `wvlet cluster worker` processes join on this port with the token in WVLET_CLUSTER_TOKEN or the file WVLET_CLUSTER_TOKEN_FILE. default: no cluster"
-    )
     clusterPort: Option[Int] = None,
-    @option(
-      prefix = "--cluster-host",
-      description =
-        "Address the cluster port listens on; workers on other hosts need one they can reach (e.g. 0.0.0.0). default:127.0.0.1"
-    )
     clusterHost: String = "127.0.0.1",
-    @option(
-      prefix = "--cluster-mode",
-      description =
-        "Where wvlet-engine queries run: auto (large ones on the cluster), local, or cluster. default:auto"
-    )
     clusterMode: String = "auto",
-    @option(
-      prefix = "--cluster-workers",
-      description =
-        "Start and stop cluster workers, on this machine or with --cluster-worker-launcher elsewhere, as queries need them: at least and at most this many, e.g. 0-4. default: none, workers are started by hand"
-    )
     clusterWorkers: Option[String] = None,
-    @option(
-      prefix = "--cluster-worker-idle",
-      description =
-        "How long a worker of --cluster-workers may be unneeded before it stops (e.g. 30s, 10m). default:5m"
-    )
     clusterWorkerIdle: Option[String] = None,
-    @option(
-      prefix = "--cluster-worker-memory",
-      description =
-        "Heap of each worker of --cluster-workers (e.g. 8GB). default: half of the machine's memory, divided by the most workers"
-    )
     clusterWorkerMemory: Option[String] = None,
-    @option(
-      prefix = "--cluster-worker-launcher",
-      description =
-        "Start the workers of --cluster-workers as containers on AWS ECS, with the settings in this JSON file. default: as processes on this machine"
-    )
     clusterWorkerLauncher: Option[String] = None,
-    @option(
-      prefix = "--cluster-max-query-memory",
-      description =
-        "Memory one query may hold on all cluster workers together (e.g. 64GB) before it fails. default: no limit"
-    )
     clusterMaxQueryMemory: Option[String] = None,
-    @option(
-      prefix = "--cluster-exchange",
-      description =
-        "Keep what the tasks of cluster queries expected to run 1 hour or longer exchange in this object store folder (e.g. s3://bucket/wvlet-exchange), so that they go on after a worker is lost. Needs a private bucket. default: none"
-    )
     clusterExchange: Option[String] = None,
-    @option(
-      prefix = "--machines",
-      description =
-        "Run commands of users on the machines in this file (machines.jsonc), under a runner on each machine. Needs --auth-token, --api-keys, or --oidc-issuer. default: none, the server runs no commands"
-    )
-    machines: Option[String] = None
+    machines: Option[String] = None,
+    authenticationNone: Boolean = false,
+    settingsFolder: Option[String] = None
 ):
   lazy val workEnv: WorkEnv = WorkEnv(path = workDir)
 
@@ -374,19 +202,19 @@ case class WvletServerConfig(
     if clusterWorkers.isDefined && clusterPort.isEmpty then
       bad("--cluster-workers needs a cluster: start the server with --cluster-port too")
     if clusterWorkers.isEmpty && (clusterWorkerIdle.isDefined || clusterWorkerMemory.isDefined) then
-      bad("--cluster-worker-idle and --cluster-worker-memory need --cluster-workers")
+      bad("clusterWorkerIdle and clusterWorkerMemory need --cluster-workers")
     if clusterWorkers.isEmpty && clusterWorkerLauncher.isDefined then
-      bad("--cluster-worker-launcher needs --cluster-workers")
+      bad("workers.jsonc needs --cluster-workers")
     if clusterWorkerLauncher.isDefined && clusterWorkerMemory.isDefined then
       bad(
-        "--cluster-worker-memory is for workers on this machine. The task definition sets the " +
-          "memory of those that --cluster-worker-launcher starts"
+        "clusterWorkerMemory is for workers on this machine. The task definition sets the " +
+          "memory of those that workers.jsonc starts"
       )
     val ecs = clusterWorkerLauncher.map(EcsWorkerConfig.load)
     ecs.foreach { c =>
       if ServerCluster.isLoopback(clusterHost) then
         bad(
-          s"Workers on ECS can't reach --cluster-host ${clusterHost}. Use an address of this host " +
+          s"Workers on ECS can't reach clusterHost ${clusterHost}. Use an address of this host " +
             "in their network, or 0.0.0.0"
         )
       if ClusterTls.isHttps(c.ecs.server) != isTls then
@@ -417,10 +245,10 @@ case class WvletServerConfig(
   private def checkClusterExchange(): Unit =
     def bad(msg: String) = throw StatusCode.INVALID_ARGUMENT.newException(msg)
     if clusterExchange.isDefined && clusterPort.isEmpty then
-      bad("--cluster-exchange needs a cluster: start the server with --cluster-port too")
+      bad("clusterExchange needs a cluster: start the server with --cluster-port too")
     clusterExchange.foreach { uri =>
       WvletServerConfig.checkPrivateFolder(
-        "--cluster-exchange",
+        "clusterExchange",
         uri,
         "intermediate rows",
         allowRemote,
@@ -428,9 +256,7 @@ case class WvletServerConfig(
       )
       jobLog
         .filter(WvletServerConfig.overlaps(uri, _))
-        .foreach(log =>
-          bad(s"--cluster-exchange ${uri} overlaps --job-log ${log}. Use two folders")
-        )
+        .foreach(log => bad(s"clusterExchange ${uri} overlaps jobLog ${log}. Use two folders"))
     }
 
   /** What the server's queries may read remotely: only the paths under `--allow-remote` */
@@ -447,24 +273,10 @@ case class WvletServerConfig(
     .map(AccessControlRegistry.load)
     .getOrElse(AccessControl.allowAll)
 
-  /**
-    * The server's queues: from `--queues`, else from a `queues.jsonc` beside the access policy,
-    * else one `default` queue. An invalid file stops the server
-    */
-  def loadQueueConfig(): QueueConfig = queues
-    .orElse(
-      accessPolicy
-        .map(p =>
-          IOPath.parse(p.stripPrefix("file:")).parent.getOrElse(IOPath.of(".")) /
-            QueueConfig.FileName
-        )
-        .filter(FileSystem.exists)
-        .map(_.path)
-    )
-    .map(QueueConfig.load)
-    .getOrElse(QueueConfig.default)
+  /** The server's queues: from `queues.jsonc`, else one `default` queue. An invalid file fails */
+  def loadQueueConfig(): QueueConfig = queues.fold(QueueConfig.default)(QueueConfig.load)
 
-  /** The machines that run tasks; none without `--machines` */
+  /** The machines that run tasks; none without `machines.jsonc` */
   def loadMachineConfig(): MachineConfig = machines.fold(MachineConfig.none)(MachineConfig.load)
 
   /** The folder of the projects deployed with `wvlet deploy` */
@@ -488,7 +300,7 @@ case class WvletServerConfig(
   /** The effective bearer token: the explicit option, else the WVLET_SERVER_TOKEN env variable */
   def resolvedAuthToken: Option[String] = authToken.orElse(sys.env.get("WVLET_SERVER_TOKEN"))
 
-  /** The audiences accepted in OIDC tokens: `--oidc-audience` and the sign-in clients */
+  /** The audiences accepted in OIDC tokens: `oidcAudience` and the sign-in clients */
   def oidcAudiences: Seq[String] =
     (oidcAudience.toSeq ++ oidcClientId.toSeq ++ oidcCliClientId.toSeq).distinct
 
@@ -524,7 +336,7 @@ case class WvletServerConfig(
         throw StatusCode
           .INVALID_ARGUMENT
           .newException(
-            "--oidc-issuer needs --oidc-audience or --oidc-client-id, the client id tokens are " +
+            "oidcIssuer needs oidcAudience or oidcClientId, the client id tokens are " +
               "issued for"
           )
       OidcAuthenticator(issuer, oidcAudiences, oidcClaimMapping)
@@ -539,12 +351,31 @@ case class WvletServerConfig(
     */
   def checkAuthentication(authenticators: Seq[Authenticator], access: AccessControl): Unit =
     val identifies = authenticators.exists(_.identifiesUsers)
+    if authenticationNone && (authenticators.nonEmpty || !access.isAllowAll) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "\"authentication\": \"none\" makes everyone the admin, but the server has keys, a token, " +
+            "an issuer, or an access policy. Remove the setting or the others"
+        )
+    // Files that are gone must not turn a server with users into an open one
+    if authenticators.isEmpty && !authenticationNone then
+      settingsFolder.foreach { folder =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"The server has a settings folder, ${folder}, but no api-keys.json there, no " +
+              "oidcIssuer in server.jsonc, and no WVLET_SERVER_TOKEN: everyone who reaches it would " +
+              "be its admin. Put back what is missing, or set \"authentication\": \"none\" in " +
+              "server.jsonc if that is what you want"
+          )
+      }
     if !WvletServer.isLoopback(host) && !identifies then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          s"Listening on ${host} needs --oidc-issuer or --api-keys, so requests carry a user. " +
-            "--auth-token alone gives every holder admin access"
+          s"Listening on ${host} needs oidcIssuer or api-keys.json, so requests carry a user. " +
+            "WVLET_SERVER_TOKEN alone gives every holder admin access"
         )
     allowedHosts.foreach(WvletServerConfig.checkAllowedHost)
     // Whoever reaches the proxy would be the admin
@@ -552,7 +383,7 @@ case class WvletServerConfig(
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          "--allowed-host needs --auth-token, --api-keys, or --oidc-issuer: everyone who reaches " +
+          "--allowed-host needs WVLET_SERVER_TOKEN, api-keys.json, or oidcIssuer: everyone who reaches " +
             "the server through a proxy would be its admin"
         )
     // Without a token, every user and program of this host could send commands to the port
@@ -560,20 +391,20 @@ case class WvletServerConfig(
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          "--machines needs --auth-token, --api-keys, or --oidc-issuer: whoever reaches this port " +
+          "machines.jsonc needs WVLET_SERVER_TOKEN, api-keys.json, or oidcIssuer: whoever reaches this port " +
             "could run commands on the machines"
         )
     if unrecordedUsers.nonEmpty && !identifies then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          "--unrecorded-user needs --api-keys or --oidc-issuer: without them, requests carry no user"
+          "unrecordedUsers needs api-keys.json or oidcIssuer: without them, requests carry no user"
         )
     if identifies && access.isAllowAll then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          "--oidc-issuer and --api-keys need --access-policy: without grants, every user could " +
+          "oidcIssuer and api-keys.json need access.json: without grants, every user could " +
             "read and change everything"
         )
 
@@ -602,7 +433,7 @@ object WvletServerConfig:
       uri: String,
       allowRemote: Seq[String],
       duckdbExternalAccess: Boolean
-  ): Unit = checkPrivateFolder("--job-log", uri, "jobs", allowRemote, duckdbExternalAccess)
+  ): Unit = checkPrivateFolder("jobLog", uri, "jobs", allowRemote, duckdbExternalAccess)
 
   /** [[checkJobLog]] for the folder of any `option`, which holds the `data` of all users */
   private[server] def checkPrivateFolder(
@@ -681,7 +512,7 @@ object WvletServerConfig:
     .getOrElse {
       throw StatusCode
         .INVALID_ARGUMENT
-        .newException(s"Invalid --cluster-worker-idle: ${s} (use e.g. 30s or 10m)")
+        .newException(s"Invalid clusterWorkerIdle: ${s} (use e.g. 30s or 10m)")
     }
 
   /** A positive retention such as `90d` or `12h` */
@@ -937,9 +768,13 @@ object WvletServer extends LogSupport:
       val loopback = server.withHost("127.0.0.1").effectiveAllowedHosts
       server.withAllowedHosts((loopback ++ allowedHosts)*)
 
-  /** Runs the server until it is stopped. Tests replace bindings of its design with `customize` */
-  def startServer(config: WvletServerConfig, customize: Design => Design = identity): Unit =
+  /** Runs the server until it is stopped, with the user's [[ServerFiles]] and these options */
+  def startServer(options: WvletServerOptions): Unit =
     requireJdk()
+    run(ServerFiles.ofUser().load(options))
+
+  /** Runs the server until it is stopped. Tests replace bindings of its design with `customize` */
+  private[server] def run(config: WvletServerConfig, customize: Design => Design = identity): Unit =
     customize(design(config))
       .withProductionMode
       .build[HttpServer] { server =>

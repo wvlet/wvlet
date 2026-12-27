@@ -137,13 +137,13 @@ class WvletServerMachineConfigTest extends UniTest:
     )
     val e = intercept[WvletLangException](check(WvletServerConfig(machines = machines)))
     e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
-    e.getMessage shouldContain "--machines"
+    e.getMessage shouldContain "machines.jsonc needs"
     check(WvletServerConfig(machines = machines, authToken = Some("t")))
 
     // Everyone who has the one token is the same admin
     intercept[WvletLangException](
       check(WvletServerConfig(unrecordedUsers = Seq("collector"), authToken = Some("t")))
-    ).getMessage shouldContain "--unrecorded-user"
+    ).getMessage shouldContain "unrecordedUsers"
   }
 
 end WvletServerMachineConfigTest

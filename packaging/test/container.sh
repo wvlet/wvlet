@@ -23,13 +23,15 @@ docker run --rm -e JAVA_OPTS="-XX:AOTMode=on" "${image}" run "from [[1]] as t(x)
 
 export WVLET_API_KEY=container-test
 hash=$(printf %s "${WVLET_API_KEY}" | sha256sum | cut -d' ' -f1)
-echo "{\"keys\": [{\"sha256\": \"${hash}\", \"user\": \"test\", \"admin\": true}]}" > "${work}/api-keys.json"
-echo "{}" > "${work}/access.json"
-chmod 755 "${work}" && chmod 644 "${work}"/*.json
+mkdir "${work}/server"
+echo "{\"keys\": [{\"sha256\": \"${hash}\", \"user\": \"test\", \"admin\": true}]}" > "${work}/server/api-keys.json"
+echo "{}" > "${work}/server/access.json"
+echo '{"host": "0.0.0.0", "clusterHost": "0.0.0.0", "clusterPort": 9091}' > "${work}/server/server.jsonc"
+chmod 755 "${work}" "${work}/server" && chmod 644 "${work}"/server/*
 docker network create "${net}" > /dev/null
 run() { docker run -d --network "${net}" -e WVLET_CLUSTER_TOKEN=container-test --name "$@" > /dev/null; }
-run wvlet-test-server -p 127.0.0.1:19090:9090 -v "${work}:/etc/wvlet:ro" \
-  "${image}" server --host 0.0.0.0 --api-keys /etc/wvlet/api-keys.json --access-policy /etc/wvlet/access.json --cluster-port 9091 --cluster-host 0.0.0.0
+run wvlet-test-server -p 127.0.0.1:19090:9090 -v "${work}:/etc/wvlet:ro" -e WVLET_HOME=/etc/wvlet \
+  "${image}" server
 for w in wvlet-test-w1 wvlet-test-w2; do
   run "${w}" "${image}" cluster worker --coordinator http://wvlet-test-server:9091 --advertise "${w}"
 done
