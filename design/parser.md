@@ -9,6 +9,13 @@
 - Operator characters that are no operator, such as `==`, are an `UNKNOWN_SYMBOL` token, which no rule of the grammar accepts. They are names only in quotes. A new operator needs its own token.
 - The items of a list in brackets need a comma between them: call `endOfItem` (Wvlet) or `missingComma` after each item. Two commas in a row are an error, and a comma at either end of the list is not.
 
+## Limits
+
+- Expressions, queries, statement blocks, and types nest at most 1000 levels (`SyntaxErrorReporter.maxNesting`, DuckDB's default). Wrap a new rule that can hold itself in `nested(...)`. A thread's stack may run out before that: the JVM recovers with the same kind of syntax error, but Scala Native can't.
+- Read a list or a chain, such as columns, `a.b.c`, or comments, in a loop, not with a call per item, so that a long query isn't an error.
+- Convert the text of a number with `intValue`, `longValue`, or `doubleValue` of `SyntaxErrorReporter`: `toInt` throws an exception that isn't a syntax error.
+- The work after an error must stay linear in the length of the text, also when it is a single line.
+
 ## Reading on after an error
 
 - `ParserPhase.parseIntact` returns the statements without a syntax error, and every error. It is for editors only, as its plan lacks statements: the outline, completion, hover, definition, and diagnostics use it, the ones that compile through `CompilationUnit.ofEditor`. Both entry points run the same code, so their first error is the same.
@@ -35,3 +42,4 @@
 - `SyntaxErrorCatalogTest` holds the full message of common mistakes in `spec/syntax-errors/`. Add an entry for a new kind of mistake, and read the diff when a message changes.
 - `SyntaxErrorRecoveryTest` breaks one token of texts under `spec/`: no crash, the same first error as `parseOnly`, and at most 3 errors in 95% of them. PRs run a sample. After a change to where reading goes on, run all files with `WVLET_PARSER_MUTATIONS=all`.
 - `LexicalErrorTest` has a case per lexical error, in both languages, strict and being typed.
+- `ParserFuzzTest` checks that any text ends in a plan or a syntax error. See [testing](testing.md#fuzz-tests).

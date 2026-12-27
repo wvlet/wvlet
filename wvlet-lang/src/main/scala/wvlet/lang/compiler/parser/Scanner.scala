@@ -135,6 +135,16 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
     if config.skipComments then
       if config.debugScanner then
         debug(s"skipped comment: ${commentToken}")
+      isCommentSkipped = true
+
+  private var isCommentSkipped = false
+
+  /** Fetch the next token after any comments to skip, in a loop, as a text may have thousands */
+  protected def fetchTokenAfterComments(): Unit =
+    isCommentSkipped = false
+    fetchToken()
+    while isCommentSkipped do
+      isCommentSkipped = false
       fetchToken()
 
   /**

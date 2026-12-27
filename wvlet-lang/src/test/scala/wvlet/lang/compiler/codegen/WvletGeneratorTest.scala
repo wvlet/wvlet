@@ -521,4 +521,24 @@ class WvletGeneratorTest extends UniTest:
     print(printed) shouldBe printed
   }
 
+  test("should keep the comments and the quotes of option keys") {
+    val saved = print("from t\nsave to 'x.parquet' with\n  -- codec\n  compression: 'zstd'")
+    saved shouldContain "-- codec"
+    print(saved) shouldContain "-- codec"
+
+    val put = print("put 'a' to docs with `my key`: 'x'")
+    put shouldContain "`my key`: 'x'"
+    print(put) shouldBe put
+  }
+
+  test("should print a set operation in an expression so that it parses again") {
+    val flow = print("from t where a = { from { select 1 } concat { select 2 } }")
+    flow shouldContain "{ from { select 1 } concat"
+    print(flow) shouldContain "concat"
+    for op <- Seq("union", "union all", "except", "intersect") do
+      val printed = fromSql(s"select * from t where a = (select 1 ${op} select 2)")
+      printed shouldContain "{ from"
+      print(printed) shouldContain "{ from"
+  }
+
 end WvletGeneratorTest
