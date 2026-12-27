@@ -75,7 +75,7 @@ Drivers are kept per version, so upgrading `wvlet` keeps the ones you have, and 
 | Environment variable | Effect |
 | --- | --- |
 | `WVLET_NO_DRIVER_INSTALL=1` | Don't download on first use: a query that needs a missing driver fails with how to install it. `wvlet install` still works |
-| `WVLET_DRIVER_DIR` | Where drivers are installed (default: `~/.wvlet/drivers`) |
+| `WVLET_DRIVER_DIR` | Where drivers are installed (default: `~/.wvlet/drivers`, or `drivers` in [`WVLET_HOME`](cli-reference.md#environment-variables)) |
 | `WVLET_MAVEN_REPO` | A Maven Central mirror to download from (default: `https://repo1.maven.org/maven2`) |
 
 Without network access, copy the driver jar of the pinned version (`wvlet install` lists it) into `~/.wvlet/drivers/<artifact>/<version>/`, or into the `lib` folder of the portable package. A `wvlet server` installs no driver on first use unless started with `--allow-driver-install`, since its queries come from others.

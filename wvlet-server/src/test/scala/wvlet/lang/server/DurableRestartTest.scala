@@ -10,6 +10,7 @@ import wvlet.lang.api.v1.query.QueryListRequest
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
+import wvlet.lang.compiler.WvletHome
 import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.distributed.ClusterWorkerConfig
 import wvlet.lang.engine.distributed.LaunchedWorker
@@ -148,6 +149,7 @@ class DurableRestartTest extends UniTest:
       Files.createDirectories(dir.resolve("work"))
       environment.foreach((k, v) => pb.environment().put(k, v))
       pb.environment().put(ClusterToken.Env, token)
+      pb.environment().put(WvletHome.EnvName, s"${dir}/home/.wvlet")
       server = pb.start()
       eventually(s"the server; see ${serverLog}") {
         if !server.isAlive then

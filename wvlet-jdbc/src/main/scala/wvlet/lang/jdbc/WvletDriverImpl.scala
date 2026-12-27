@@ -16,6 +16,7 @@ package wvlet.lang.jdbc
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.{ConnectorConfig, Profile}
+import wvlet.lang.compiler.WvletHome
 import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.lang.runner.connector.WvletStatementClient
@@ -193,7 +194,7 @@ class WvletDriverImpl private[jdbc] (findProfile: String => Option[Profile]) ext
   private def openWithProfile(baseDir: String, name: String): WvletEmbed =
     try
       val profile = findProfile(name).getOrElse(
-        throw SQLException(s"No profile '${name}' in ~/.wvlet/profiles.json", "08001")
+        throw SQLException(s"No profile '${name}' in ${WvletHome.pathOf("profiles.json")}", "08001")
       )
       WvletEmbed.open(baseDir, profile)
     catch
@@ -223,7 +224,7 @@ class WvletDriverImpl private[jdbc] (findProfile: String => Option[Profile]) ext
     token.description = "jdbc:wvlet://host only: the server's bearer token or API key"
     val profile = DriverPropertyInfo("profile", null)
     profile.description =
-      "The profile to run queries with, from ~/.wvlet/profiles.json, or the server's"
+      "The profile to run queries with, from profiles.json in WVLET_HOME (default: ~/.wvlet), or the server's"
     val ssl = DriverPropertyInfo("ssl", null)
     ssl.description =
       "jdbc:wvlet://host only: connect with HTTPS. By default true, except for this machine"

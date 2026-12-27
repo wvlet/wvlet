@@ -125,7 +125,7 @@ if [ "${java_feature%%.*}" -ge 25 ]; then
   awk 'BEGIN { for (i = 0; i < 500000; i++)
     printf "{\"k\":%d,\"price\":%d.%02d,\"item\":{\"name\":\"item-%d\",\"flag\":%s}}\n", i,
       i % 900, i % 100, i % 97, i % 3 ? "true" : "false" }' > "${training}/aot-training.jsonl"
-  (cd "${training}" && JAVA_HOME=/nonexistent \
+  (cd "${training}" && JAVA_HOME=/nonexistent WVLET_HOME="${training}/home/.wvlet" \
     JAVA_OPTS="-Duser.home=${training}/home -XX:AOTCacheOutput=${aot_cache}" \
     "${pack}/bin/wvlet" run -f aot-training.wv) > "${training}/log" 2>&1 || {
     cat "${training}/log" >&2
@@ -149,6 +149,9 @@ if [ $# -eq 3 ]; then
     strip "${native}"
   fi
   # Both CLIs must give the same results, and the launcher must have run the one it was asked to
+  mkdir -p "${work}/wvlet-home"
+  echo '{"profiles": [{"name": "moved", "connectors": [{"name": "wvlet", "type": "wvlet"}]}]}' \
+    > "${work}/wvlet-home/profiles.json"
   for mode in debug off; do
     mkdir -p "${work}/native-${mode}"
     (
@@ -159,15 +162,18 @@ if [ $# -eq 3 ]; then
       cd shop
       "${pack}/bin/wvlet" build > build.log
       "${pack}/bin/wvlet" run --format csv 'from daily_revenue' > ../rows.csv
+      # Its profile is only in WVLET_HOME
+      WVLET_HOME="${work}/wvlet-home" "${pack}/bin/wvlet" run --profile moved --format csv \
+        'from [[1]] as t(x)' >> ../rows.csv
     ) 2> "${work}/native-${mode}.log" || {
       cat "${work}/native-${mode}.log" >&2
       echo "error: init, build, or run failed with WVLET_NATIVE=${mode}" >&2
       exit 1
     }
   done
-  if [ "$(grep -c '^wvlet: running natively$' "${work}/native-debug.log")" != 3 ]; then
+  if [ "$(grep -c '^wvlet: running natively$' "${work}/native-debug.log")" != 4 ]; then
     cat "${work}/native-debug.log" >&2
-    echo "error: the launcher did not run init, build, and run natively" >&2
+    echo "error: the launcher did not run init, build, and both runs natively" >&2
     exit 1
   fi
   if [ ! -s "${work}/native-off/rows.csv" ] ||

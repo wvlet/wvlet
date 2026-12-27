@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import {
   CHECK_INTERVAL_MS,
   compareVersions,
+  defaultCachePath,
   installKind,
   isStale,
   isUpdateCheckDisabled,
@@ -85,6 +86,15 @@ describe("isUpdateCheckDisabled", () => {
 });
 
 describe("cache file", () => {
+  it("is in WVLET_HOME, or in ~/.wvlet without one", () => {
+    const base = path.resolve(path.sep, "srv", "wvlet");
+    const inHome = path.join(os.homedir(), ".wvlet", "update-check.json");
+    assert.equal(defaultCachePath({ WVLET_HOME: base }), path.join(base, "update-check.json"));
+    assert.equal(defaultCachePath({}), inHome);
+    assert.equal(defaultCachePath({ WVLET_HOME: " " }), inHome);
+    assert.equal(defaultCachePath({ WVLET_HOME: "conf" }), undefined);
+  });
+
   it("round-trips and tolerates a corrupt file", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wvlet-update-"));
     const cachePath = path.join(dir, "nested", "update-check.json");

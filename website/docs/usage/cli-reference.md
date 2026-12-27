@@ -638,7 +638,8 @@ wvlet cluster worker --coordinator http://<server>:9091
 ### Profile Configuration
 
 Create profiles in `~/.wvlet/profiles.json` (parsed as JSONC: comments and trailing
-commas are allowed, and `${ENV_VAR}` references are expanded from the environment).
+commas are allowed, and `${ENV_VAR}` references are expanded from the environment). Set `WVLET_HOME` to keep this file, and the others of
+`~/.wvlet`, in another folder.
 A profile describes a working environment with one or more named connectors; the
 connector marked `"default": true` (or the first one) is the engine queries run on:
 
@@ -683,8 +684,9 @@ wvlet run -f query.wv --profile production
 
 | Variable | Description |
 |----------|-------------|
+| `WVLET_HOME` | The folder of your `profiles.json`, sign-ins, JDBC drivers, and plugins, in place of `~/.wvlet`. An absolute path |
 | `WVLET_NO_DRIVER_INSTALL` | Set to `1` to stop downloading a missing JDBC driver on first use |
-| `WVLET_DRIVER_DIR` | Where JDBC drivers are installed (default: ~/.wvlet/drivers) |
+| `WVLET_DRIVER_DIR` | Where JDBC drivers are installed (default: `drivers` in `WVLET_HOME`) |
 | `WVLET_MAVEN_REPO` | Maven Central mirror for JDBC driver downloads |
 | `WVLET_FEDERATION_DISABLED` | Comma-separated steps of [federated queries](federated-queries-reference.md#turn-steps-off) to turn off, e.g. `federation_ship_small_side` |
 

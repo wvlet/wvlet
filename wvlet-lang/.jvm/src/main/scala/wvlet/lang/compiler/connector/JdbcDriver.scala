@@ -15,6 +15,7 @@ package wvlet.lang.compiler.connector
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.WvletHome
 
 import java.net.URLClassLoader
 import java.nio.file.Files
@@ -108,13 +109,13 @@ object JdbcDriver:
 
   def find(name: String): Option[JdbcDriver] = all.find(_.name.equalsIgnoreCase(name))
 
-  /** `WVLET_DRIVER_DIR`, or `~/.wvlet/drivers` */
+  /** `WVLET_DRIVER_DIR`, or `drivers` in [[WvletHome]] */
   def driverDir: Path = sys
     .env
     .get("WVLET_DRIVER_DIR")
     .filter(_.nonEmpty)
     .map(Paths.get(_))
-    .getOrElse(Paths.get(sys.props("user.home"), ".wvlet", "drivers"))
+    .getOrElse(Paths.get(WvletHome.pathOf("drivers")))
 
   /** `WVLET_MAVEN_REPO` (a Maven Central mirror), or Maven Central */
   def repositoryUrl: String = sys
