@@ -76,6 +76,32 @@ class LogObjectFileSplitTest extends UniTest:
     w.checkNow().issues shouldBe Nil
   }
 
+  test("should end a file soon after its size limit") {
+    val root  = s"s3://file-split/${System.nanoTime()}"
+    val limit = 8L << 20
+    val w     =
+      new LogWarehouse(
+        root,
+        LogWarehouse.create(root),
+        dataFileBytes = Some(limit),
+        rowGroupRows = Some(100000)
+      )
+    // 32 MB that don't compress
+    val rows   = 4000000
+    val random = scala.util.Random(1)
+    val values = Array.fill(rows)(random.nextLong())
+    w.replace(
+      "t",
+      schema,
+      Seq(Batch(Array(Vec.fromValues(PType.Int64, values.toIndexedSeq)), rows)),
+      Map.empty
+    )
+    val fs = files(w)
+    fs.filter(_.bytes >= 2 * limit) shouldBe Nil
+    fs.map(_.rows).sum shouldBe rows.toLong
+    (ids(w) == values.toSeq) shouldBe true
+  }
+
   test("should write one file below the default size") {
     val w = newWarehouse(None)
     w.replace("t", schema, longs(0, Rows), Map.empty)
