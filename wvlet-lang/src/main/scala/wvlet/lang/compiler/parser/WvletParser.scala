@@ -4863,14 +4863,16 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           t2.token match
             case WvletToken.L_BRACKET if mayRows =>
               rowBag(lt)
-            case WvletToken.R_BRACE if mayRows =>
-              throw StatusCode.SYNTAX_ERROR.newException("Use [] for no rows", lt.sourceLocation)
             case WvletToken.FROM =>
               val q = queryBody()
               consume(WvletToken.R_BRACE)
               SubQueryExpression(q, t2.span)
             case _ =>
-              struct(lt)
+              val value = struct(lt)
+              // Also `{,}`
+              if mayRows && value.fields.isEmpty then
+                throw StatusCode.SYNTAX_ERROR.newException("Use [] for no rows", lt.sourceLocation)
+              value
         case WvletToken.L_PAREN =>
           consume(WvletToken.L_PAREN)
           val exprs = List.newBuilder[Expression]

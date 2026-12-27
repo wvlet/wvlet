@@ -260,6 +260,11 @@ class WvletGeneratorTest extends UniTest:
     print(stage) shouldBe stage
   }
 
+  test("should refuse braces without rows in a test") {
+    for q <- Seq("from t test _ should be {}", "from t test _ should be {,}") do
+      intercept[WvletLangException](print(q)).getMessage shouldContain "Use [] for no rows"
+  }
+
   test("should explain a delete") {
     val q = "explain from t where a = 1 delete"
     print(q).replaceAll("\\s+", " ").trim shouldBe q
