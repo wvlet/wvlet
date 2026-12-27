@@ -58,6 +58,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           head match
             case q: Relation =>
               (d + linebreak + ";" + linebreak) / concatStmts(tail)
+            case p: PartialQueryDef if tail.head.isInstanceOf[Relation | Update] =>
+              // The steps of the definition would go on with the query
+              (d + linebreak + ";" + linebreak) / concatStmts(tail)
             case _ =>
               d + linebreak + concatStmts(tail)
     end concatStmts
@@ -1073,11 +1076,13 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           .map {
             case b: Save =>
               relationWithFrom(b)
-            case b if joinsSelect(b) =>
+            case b: BracedRelation =>
+              relation(b)
+            case b if isSourcelessSelect(b) =>
+              relation(b)
+            case b =>
               // A stage reads the stages it depends on only from a body that starts with `from`
               relationWithFrom(b)
-            case b =>
-              relation(b)
           }
           .map(flattenWithPipes)
           .getOrElse(empty)
@@ -1481,18 +1486,16 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
       case _ =>
         false
 
-  /** Whether a relation starts with a join on a `select` without a source */
+  /** Whether a relation is a `select` without a source, and steps on it */
   @scala.annotation.tailrec
-  private def joinsSelect(r: LogicalPlan): Boolean =
+  private def isSourcelessSelect(r: LogicalPlan): Boolean =
     r match
-      case j: Join =>
-        hasNoSource(j.left)
+      case _: EmptyRelation =>
+        true
       case _: BracedRelation | _: AliasedRelation =>
         false
       case u: UnaryRelation =>
-        joinsSelect(u.child)
-      case s: SetOperation =>
-        joinsSelect(s.children.head)
+        isSourcelessSelect(u.child)
       case _ =>
         false
 
@@ -2170,8 +2173,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     if NameExpr.isPlainName(name) && !NameExpr.isWvletReserved(name) then
       text(name)
     else
-      val quote = "`\"'".find(q => !name.contains(q)).getOrElse('`')
-      text(s"${quote}${name}${quote}")
+      text(NameExpr.quotedInWvlet(name))
 
   /** Starts with `from`, as in `from { ... }`, where a brace or `select` can't start the query */
   private def relationWithFrom(r: Relation)(using sc: SyntaxContext): Doc =

@@ -124,6 +124,7 @@ class WvletGeneratorTest extends UniTest:
   }
 
   test("should print a name with a dot in quotes") {
+    print("select as \"`\"").trim shouldBe "select as \"`\""
     print("select map {\"b.c\": 2}").trim shouldBe "select map {`b.c`: 2}"
     print("from t select t.\"a.b\"").replaceAll("\\s+", " ").trim shouldBe "from t select t.`a.b`"
   }
@@ -150,6 +151,20 @@ class WvletGeneratorTest extends UniTest:
     printed.trim shouldBe "select as s`a\\`b`"
     intercept[WvletLangException](print("select as s`a` 'b'")).statusCode shouldBe
       StatusCode.SYNTAX_ERROR
+  }
+
+  test("should end a partial query before a query") {
+    for query <- Seq("select d", "from t", "select d\nsave to p") do
+      val printed = print(s"def n =\n  where f;\n${query}")
+      printed shouldContain ";"
+      print(printed) shouldBe printed
+    print("def n =\n  where f\nval x = 1") shouldNotContain ";"
+  }
+
+  test("should keep the from of a stage that concatenates queries") {
+    val printed = print("flow f = { stage s = from { select 1 } concat { from c } }")
+    printed shouldContain "stage s = from {"
+    print(printed) shouldBe printed
   }
 
   test("should keep a star apart from a cast") {
