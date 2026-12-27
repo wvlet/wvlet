@@ -586,6 +586,7 @@ wvlet server [options]
 | `--oidc-issuer <url>`, `--oidc-audience <aud>` | Accept tokens of this OpenID Connect provider issued for this audience |
 | `--oidc-user-claim`, `--oidc-groups-claim`, `--oidc-org-claim <claim>`, `--oidc-org <org>` | Map token claims to the user (default `email`), groups (default `groups`), and org |
 | `--host <address>` | Address to listen on (default: `127.0.0.1`); other addresses need `--api-keys` or `--oidc-issuer` |
+| `--allowed-host <name>` | Also answer requests for this host name, such as `wvlet.example.com`, which a proxy in front of the server passes on. `*.example.com` allows every name under it. Repeatable. By default, a server on `127.0.0.1` answers only `localhost` and loopback addresses, and others get `403 Host not allowed`. With another `--host`, it answers every name unless you set this option. Needs `--auth-token`, `--api-keys`, or `--oidc-issuer` |
 | `--max-running-queries <n>` | Queries running at once; others wait in the queue (default: half the CPUs) |
 | `--max-queued-queries <n>` | Queries waiting to run; submissions past it fail with `RESOURCE_EXHAUSTED` (default: 1000). See [Remote Wvlet Server](./remote-server.md#query-queue-and-logs) |
 | `--queues <file>` | Job queues with their limits, and the rules that choose one for each query (default: the `queues.jsonc` beside `--access-policy` if there is one, else a single queue). See [Queues](./remote-server.md#queues) |

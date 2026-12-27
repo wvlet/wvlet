@@ -14,8 +14,10 @@
 package wvlet.lang.server
 
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.access.AccessControl
 import wvlet.lang.test.WvletDITest
-import wvlet.uni.http.HttpServer
+import wvlet.uni.http.{HttpServer, Response}
+import wvlet.uni.rx.Rx
 
 import java.io.{ByteArrayOutputStream, IOException}
 import java.net.{InetSocketAddress, NetworkInterface, Socket}
@@ -145,3 +147,57 @@ class WvletServerHttpTest extends WvletDITest:
   }
 
 end WvletServerHttpTest
+
+/** A server on loopback with `--allowed-host`, as behind a proxy */
+class WvletServerAllowedHostTest extends WvletDITest:
+  private val config = WvletServerConfig(
+    authToken = Some("test-secret-token"),
+    allowedHosts = Seq("wvlet.example.com", "*.internal.example")
+  )
+
+  initDesign:
+    _.add(WvletServer.testDesign(config))
+
+  private def status(host: String): Int =
+    Using.resource(Socket("127.0.0.1", dep[HttpServer].localPort)) { socket =>
+      socket.setSoTimeout(10000)
+      val request = Seq("GET /ready HTTP/1.1", s"Host: ${host}", "Connection: close")
+      socket.getOutputStream.write(request.mkString("", "\r\n", "\r\n\r\n").getBytes(ISO_8859_1))
+      String(socket.getInputStream.readAllBytes(), ISO_8859_1).split(" ")(1).toInt
+    }
+
+  test("answer the allowed host names beside loopback, and no other") {
+    for host <- Seq(
+        "wvlet.example.com",
+        "WVLET.example.com:443",
+        "a.internal.example",
+        "localhost:1"
+      )
+    do
+      (host, status(host)) shouldBe (host, 200)
+    for host <- Seq("evil.example", "x.wvlet.example.com", "internal.example", "10.0.0.5") do
+      (host, status(host)) shouldBe (host, 403)
+  }
+
+  test("limit a server on another address to loopback and the names it is given") {
+    def hosts(names: String*) =
+      WvletServer
+        .httpServerConfig(0, _ => Rx.single(Response.ok), "0.0.0.0", names)
+        .effectiveAllowedHosts
+    hosts() shouldBe Seq("*")
+    hosts("wvlet.example.com").contains("*") shouldBe false
+    hosts("wvlet.example.com").toSet.intersect(Set("localhost", "wvlet.example.com")).size shouldBe
+      2
+  }
+
+  test("need authentication and names") {
+    def errorOf(c: WvletServerConfig): String =
+      intercept[WvletLangException](
+        c.checkAuthentication(c.loadAuthenticators(), AccessControl.allowAll)
+      ).getMessage
+    errorOf(config.copy(authToken = None)) shouldContain "--allowed-host needs --auth-token"
+    for name <- Seq("*", "*.", "https://wvlet.example.com", "wvlet.example.com:443", "a b", "") do
+      errorOf(config.copy(allowedHosts = Seq(name))) shouldContain "is not a host name"
+  }
+
+end WvletServerAllowedHostTest
