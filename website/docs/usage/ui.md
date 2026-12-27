@@ -96,7 +96,7 @@ usage: server
  --tpch               Load small demo TPC-H tables (scale factor 0.01, or tpchScaleFactor)
  --auth-token:[AUTHTOKEN]  Require this bearer token on RPC requests
  --max-running-queries:[MAXRUNNINGQUERIES]  Queries running at once; others wait in the queue. default: half the CPUs
- --max-query-memory:[MAXQUERYMEMORY]  Memory one wvlet-engine query may hold (e.g. 2GB) before it fails. default: no limit
+ --max-query-memory:[MAXQUERYMEMORY]  Memory one wvlet-engine query may hold (e.g. 2GB) before it fails. default: the memory pool's size
  --memory-pool-size:[MEMORYPOOLSIZE]  Memory wvlet-engine queries may hold together (e.g. 8GB) before queued queries wait. default: 70% of the heap
  --allow-remote:[ALLOWREMOTE]  Let queries read remote files under this prefix (e.g. s3://bucket/sales/ or https://data.example.com/). Repeatable. default: none
  --duckdb-external-access       Let queries on DuckDB connectors open local and remote files, attach databases, and load extensions, with the server's access. default: off

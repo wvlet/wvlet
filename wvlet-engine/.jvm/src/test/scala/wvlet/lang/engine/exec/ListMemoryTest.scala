@@ -15,7 +15,7 @@ package wvlet.lang.engine.exec
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.engine.expr.ColRef
+import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
@@ -126,17 +126,18 @@ class ListMemoryTest extends UniTest:
     packKeys = true
   )
 
+  private def peakOf(limit: Long)(run: => Unit): Long =
+    val q = MemoryPool().newQuery(limit)
+    try
+      MemoryContext.withCurrent(q)(run)
+      q.peakBytes
+    finally
+      q.close()
+
   test("should reserve the embeddings of a sort and a join, and fail them at the limit") {
-    val rows                                    = 8 * 2048
-    val input                                   = batches(8, 2048)
-    val bytes                                   = rows * 4L * dimension
-    def peakOf(limit: Long)(run: => Unit): Long =
-      val q = MemoryPool().newQuery(limit)
-      try
-        MemoryContext.withCurrent(q)(run)
-        q.peakBytes
-      finally
-        q.close()
+    val rows    = 8 * 2048
+    val input   = batches(8, 2048)
+    val bytes   = rows * 4L * dimension
     val holders = Seq[(String, () => Unit)](
       "sort" -> (() => sorted(input).drain()),
       "join" -> (() => built(input).ensureBuilt())
@@ -147,6 +148,71 @@ class ListMemoryTest extends UniTest:
       (name, peak >= bytes && peak < 1.3 * bytes) shouldBe (name, true)
       intercept[WvletLangException](peakOf(bytes / 2)(run())).statusCode shouldBe
         StatusCode.RESOURCE_EXHAUSTED
+  }
+
+  test("should reserve the values that aggregates, set operations, and as-of joins keep") {
+    val in = Schema(IndexedSeq(Field("id", PType.Int64), Field("s", PType.Str)))
+    // Texts of 100 characters, each once
+    def texts(from: Int): Seq[Batch] = (0 until 8).map { b =>
+      val ids = Array.tabulate(1000)(i => (from + b * 1000 + i).toLong)
+      Batch(
+        Array[Vec](LongVec(PType.Int64, ids, null), StrVec(ids.map(id => f"${id}%0100d"), null)),
+        1000
+      )
+    }
+    val chars = 8 * 1000 * 100L
+    val id    = ColRef(0, PType.Int64, "id")
+    val text  = ColRef(1, PType.Str, "s")
+
+    def agg(call: AggCall): Operator = HashAggOp(
+      BatchesOp(in, texts(0)),
+      IndexedSeq.empty,
+      IndexedSeq(call),
+      Schema(IndexedSeq(Field("x", call.ptype)))
+    )
+    val list      = AggCall("array_agg", Seq(text), false, None, PType.ListT(PType.Str))
+    val ascending = Seq(SortDir(ascending = true, nullsFirst = false))
+    val holders   = Seq[(String, () => Operator)](
+      "array_agg"          -> (() => agg(list)),
+      "ordered array_agg"  -> (() => agg(list.copy(args = Seq(text, id), order = ascending))),
+      "distinct array_agg" -> (() => agg(list.copy(distinct = true))),
+      "string_agg"         -> (() => agg(AggCall("string_agg", Seq(text), false, None, PType.Str))),
+      "mode"               -> (() => agg(AggCall("mode", Seq(text), false, None, PType.Str))),
+      "quantile"           -> (
+        () =>
+          agg(
+            AggCall("quantile_disc", Seq(text, Const(0.5, PType.Float64)), false, None, PType.Str)
+          )
+      ),
+      "except" ->
+        (() => SetOpOp(BatchesOp(in, texts(0)), BatchesOp(in, texts(9000)), false, false, in)),
+      "except all" ->
+        (() => SetOpOp(BatchesOp(in, texts(0)), BatchesOp(in, texts(9000)), false, true, in)),
+      "as-of join" -> (
+        () =>
+          AsOfJoinOp(
+            BatchesOp(in, texts(0)),
+            BatchesOp(in, texts(0)),
+            IndexedSeq(text),
+            IndexedSeq(text),
+            id,
+            id,
+            AsOfOp.Ge,
+            JoinKind.Inner,
+            Schema(in.fields ++ in.fields)
+          )
+      )
+    )
+    for (name, make) <- holders do
+      val peak = peakOf(Long.MaxValue)(make().drain())
+      debug(f"${name}: ${peak.toDouble / chars}%.2f times the text")
+      (name, peak >= chars && peak < 8 * chars) shouldBe (name, true)
+      intercept[WvletLangException](peakOf(chars)(make().drain())).statusCode shouldBe
+        StatusCode.RESOURCE_EXHAUSTED
+    // A state of a fixed size per group counts by the groups alone
+    (
+      peakOf(Long.MaxValue)(agg(AggCall("max", Seq(text), false, None, PType.Str)).drain()) < 1000L
+    ) shouldBe true
   }
 
 end ListMemoryTest

@@ -36,6 +36,12 @@ abstract class Accumulator:
     */
   def updateSelected(groups: Array[Int], n: Int, src: Vec, sel: Array[Int]): Boolean = false
 
+  /**
+    * The estimated bytes of the input values that this keeps. 0 for a state of a fixed size per
+    * group, which its holder counts by the groups
+    */
+  def heldBytes: Long = 0L
+
   protected var capacity: Int = 0
 
   /** Make room for group ids below numGroups */
@@ -665,7 +671,12 @@ object Aggregates:
             val x = sums(g)
             val y = u(i)
             val z = x + y
-            if ((x ^ z) & (y ^ z)) < 0 then
+            if (
+                (
+                  x ^ z
+                ) & (y ^ z)
+              ) < 0
+            then
               spill(g, y)
             else
               sums(g) = z
@@ -677,6 +688,8 @@ object Aggregates:
               else
                 big(g).add(add)
         i += 1
+
+    end update
 
     private def atScale(t: PType): Boolean =
       t match
@@ -700,7 +713,12 @@ object Aggregates:
               val x = sums(g)
               val y = u(k)
               val z = x + y
-              if ((x ^ z) & (y ^ z)) < 0 then
+              if (
+                  (
+                    x ^ z
+                  ) & (y ^ z)
+                ) < 0
+              then
                 spill(g, y)
               else
                 sums(g) = z
@@ -946,7 +964,10 @@ object Aggregates:
                 seen(g) = true
               else
                 val c = ValueOps.compare(x, objs(g))
-                if (isMax && c > 0) || (!isMax && c < 0) then
+                if (
+                    isMax && c > 0
+                  ) || (!isMax && c < 0)
+                then
                   objs(g) = x
             i += 1
       end match
@@ -1040,6 +1061,11 @@ object Aggregates:
       System.arraycopy(values, 0, o, 0, values.length)
       values = o
 
+  /** An aggregate that keeps every value, or every distinct one, of a group */
+  abstract class CollectingAccumulator extends ObjAccumulator:
+    protected var held: Long     = 0L
+    override def heldBytes: Long = held
+
   /** The first value of each group, or with `skipNulls` its first non-NULL value */
   final class First(val ptype: PType, skipNulls: Boolean) extends ObjAccumulator:
     private var seen: Array[Boolean]               = new Array[Boolean](0)
@@ -1125,7 +1151,7 @@ object Aggregates:
 
     def result(numGroups: Int): Vec = Vec.fromValues(PType.Bool, values.take(numGroups).toSeq)
 
-  final class StringAgg extends ObjAccumulator:
+  final class StringAgg extends CollectingAccumulator:
     def ptype: PType                                               = PType.Str
     def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
       val v   = args(0)
@@ -1142,7 +1168,9 @@ object Aggregates:
           val g = groups(i)
           values(g) match
             case null =>
-              val sb = StringBuilder(ValueOps.toStr(x, v.ptype))
+              val s  = ValueOps.toStr(x, v.ptype)
+              val sb = StringBuilder(s)
+              held += StringAgg.BytesPerChar * s.length
               values(g) = sb
             case sb: StringBuilder =>
               val s =
@@ -1150,9 +1178,13 @@ object Aggregates:
                   ","
                 else
                   ValueOps.toStr(sep.get(i))
+              val before = sb.length
               sb.append(s).append(ValueOps.toStr(x, v.ptype))
+              held += StringAgg.BytesPerChar * (sb.length - before)
             case _ =>
         i += 1
+
+    end update
 
     def result(numGroups: Int): Vec = Vec.fromValues(
       PType.Str,
@@ -1169,9 +1201,18 @@ object Aggregates:
 
   end StringAgg
 
-  final class ListAgg(val ptype: PType) extends ObjAccumulator:
+  private object StringAgg:
+    // The text, and the copy that growing or reading its buffer makes, twice as long at most
+    val BytesPerChar = 3L
+
+  private object ListAgg:
+    // A buffer's reference to a value, with its spare room, and the node of the list it becomes
+    val BytesPerValue = 36L
+
+  final class ListAgg(val ptype: PType) extends CollectingAccumulator:
     def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
       val v = args(0)
+      held += ListAgg.BytesPerValue * n + MemoryContext.boxedBytes(v)
       var i = 0
       while i < n do
         val g = groups(i)
@@ -1198,11 +1239,15 @@ object Aggregates:
         )
     )
 
+  // An entry of a map from values to counts: its node, slot, and boxed count
+  private val CountedEntryBytes = 80L
+
   /** The count of each value, as a map sorted by value as DuckDB's */
-  final class Histogram(val ptype: PType) extends ObjAccumulator:
+  final class Histogram(val ptype: PType) extends CollectingAccumulator:
     def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
-      val v = args(0)
-      var i = 0
+      val v     = args(0)
+      var added = 0L
+      var i     = 0
       while i < n do
         val x = v.get(i)
         if x != null then
@@ -1224,8 +1269,13 @@ object Aggregates:
                 Histogram.NaNKey
               case _ =>
                 x
+          val before = m.size
           m(k) = m.getOrElse(k, 0L) + 1
+          added += m.size - before
         i += 1
+      held += added * (CountedEntryBytes + MemoryContext.boxedBytes(v) / math.max(1, n))
+
+    end update
 
     def result(numGroups: Int): Vec = Vec.fromValues(
       ptype,
@@ -1492,9 +1542,19 @@ object Aggregates:
         if m2 <= 0 then
           null
         else
-          (c - 1) *
-            ((c + 1) * m4 / (m2 * m2) - 3 * (c - 1)) /
-            ((c - 2) * (c - 3))
+          (
+            c - 1
+          ) *
+            (
+              (
+                c + 1
+              ) * m4 / (m2 * m2) - 3 * (c - 1)
+            ) /
+            (
+              (
+                c - 2
+              ) * (c - 3)
+            )
 
     private def skewness(g: Int): Any =
       val c = n(g).toDouble
@@ -1607,12 +1667,14 @@ object Aggregates:
       fixed: Option[Double],
       continuous: Boolean,
       descending: Boolean = false
-  ) extends ObjAccumulator:
+  ) extends CollectingAccumulator:
     private var fraction: Option[Double]                           = fixed
     def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
       val v = args(0)
       if fraction.isEmpty && args.length > 1 && args(1).size > 0 then
         fraction = Option(args(1).get(0)).map(ValueOps.toDouble)
+      // The references of the buffer, with its spare room, and of its sorted copy
+      held += 24L * n + MemoryContext.boxedBytes(v)
       var i = 0
       while i < n do
         val x = v.get(i)
@@ -1639,7 +1701,10 @@ object Aggregates:
             b.addNull()
           case buf: mutable.ArrayBuffer[Any] @unchecked =>
             val sorted =
-              if (signed < 0) != descending then
+              if (
+                  signed < 0
+                ) != descending
+              then
                 buf.sortWith((x, y) => ValueOps.compare(x, y) > 0)
               else
                 buf.sortWith((x, y) => ValueOps.compare(x, y) < 0)
@@ -1653,9 +1718,11 @@ object Aggregates:
               else
                 val hv = sorted(lo + 1).asInstanceOf[Long]
                 b.add(
-                  (BigDecimal(lv) + (BigDecimal(hv) - BigDecimal(lv)) * (pos - lo))
-                    .setScale(0, BigDecimal.RoundingMode.HALF_UP)
-                    .toLong
+                  (
+                    BigDecimal(lv) + (
+                      BigDecimal(hv) - BigDecimal(lv)
+                    ) * (pos - lo)
+                  ).setScale(0, BigDecimal.RoundingMode.HALF_UP).toLong
                 )
             else if continuous && ptype == PType.Float64 then
               val pos = q * (sorted.size - 1)
@@ -1663,13 +1730,18 @@ object Aggregates:
               val hi  = math.ceil(pos).toInt
               val lv  = ValueOps.toDouble(sorted(lo))
               val hv  = ValueOps.toDouble(sorted(hi))
-              b.add(lv + (hv - lv) * (pos - lo))
+              b.add(
+                lv + (
+                  hv - lv
+                ) * (pos - lo)
+              )
             else if continuous && ptype.isInstanceOf[PType.Decimal] then
               val d = ptype.asInstanceOf[PType.Decimal]
               b.add(DecimalQuantile.at(sorted, q * (sorted.size - 1), d))
             else
               val idx = math.max(0, math.ceil(q * sorted.size).toInt - 1)
               b.add(sorted(math.min(idx, sorted.size - 1)))
+            end if
           case _ =>
             b.addNull()
         end match
@@ -1681,10 +1753,11 @@ object Aggregates:
 
   end Quantile
 
-  final class Mode(val ptype: PType) extends ObjAccumulator:
+  final class Mode(val ptype: PType) extends CollectingAccumulator:
     def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
-      val v = args(0)
-      var i = 0
+      val v     = args(0)
+      var added = 0L
+      var i     = 0
       while i < n do
         val x = v.get(i)
         if x != null then
@@ -1699,8 +1772,11 @@ object Aggregates:
                 m
               case _ =>
                 null
+          val before = m.size
           m(x) = m.getOrElse(x, 0L) + 1
+          added += m.size - before
         i += 1
+      held += added * (CountedEntryBytes + MemoryContext.boxedBytes(v) / math.max(1, n))
 
     def result(numGroups: Int): Vec = Vec.fromValues(
       ptype,
@@ -1730,13 +1806,18 @@ final class OrderedAccumulator(inner: Accumulator, valueTypes: Seq[PType], order
     extends Accumulator:
   private val numValues = valueTypes.size
   private var rows      = new Array[mutable.ArrayBuffer[Array[Any]]](0)
+  private var held      = 0L
   def ptype: PType      = inner.ptype
+
+  override def heldBytes: Long = held + inner.heldBytes
 
   protected def grow(newCap: Int): Unit =
     inner.ensureGroups(newCap)
     rows = java.util.Arrays.copyOf(rows, newCap)
 
   def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
+    // A row's array, the buffer's reference to it, and its values
+    held += n * (32L + 8L * args.length + MemoryContext.boxedRowBytes(args, n))
     var i = 0
     while i < n do
       val g = groups(i)
@@ -1797,6 +1878,8 @@ end OrderedAccumulator
 /** Feeds each distinct (group, argument values) once into the inner accumulator */
 final class DistinctAccumulator(inner: Accumulator) extends Accumulator:
   private val seen                                               = mutable.HashSet.empty[Any]
+  private var held                                               = 0L
+  override def heldBytes: Long                                   = held + inner.heldBytes
   def ptype: PType                                               = inner.ptype
   protected def grow(newCap: Int): Unit                          = inner.ensureGroups(newCap)
   def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
@@ -1814,6 +1897,7 @@ final class DistinctAccumulator(inner: Accumulator) extends Accumulator:
         k += 1
       i += 1
     if k > 0 then
+      held += k * (DistinctAccumulator.EntryBytes + MemoryContext.boxedRowBytes(args, n))
       val gs = new Array[Int](k)
       var j  = 0
       while j < k do
@@ -1822,3 +1906,9 @@ final class DistinctAccumulator(inner: Accumulator) extends Accumulator:
       inner.update(gs, k, args.map(_.gather(keep, k)))
 
   def result(numGroups: Int): Vec = inner.result(numGroups)
+
+end DistinctAccumulator
+
+object DistinctAccumulator:
+  // A seen key around its values: the set's node and slot, the pair, and its boxed group id
+  private val EntryBytes = 80L

@@ -21,7 +21,7 @@ import scala.concurrent.duration.*
   *   70% of the maximum heap
   * @param maxQueryMemory
   *   Bytes one in-process engine query may hold before it fails with RESOURCE_EXHAUSTED; None for
-  *   no limit
+  *   the size of the memory pool
   * @param lowMemoryKillerDelay
   *   How long the memory pool may stay over its capacity, with more than one query running, before
   *   the query holding the most memory fails with RESOURCE_EXHAUSTED; None never kills
@@ -79,11 +79,13 @@ case class QueryManagerConfig(
   def withResultRowCap(rows: Int): QueryManagerConfig              = copy(resultRowCap = rows)
 
   /** The memory pool these limits describe, for the server's engines and admission */
-  def newMemoryPool(): MemoryPool = MemoryPool(
-    capacityBytes = memoryPoolSize.getOrElse(QueryManagerConfig.defaultMemoryPoolSize),
-    queryLimitBytes = maxQueryMemory.getOrElse(Long.MaxValue),
-    killDelay = lowMemoryKillerDelay
-  )
+  def newMemoryPool(): MemoryPool =
+    val capacity = memoryPoolSize.getOrElse(QueryManagerConfig.defaultMemoryPoolSize)
+    MemoryPool(
+      capacityBytes = capacity,
+      queryLimitBytes = maxQueryMemory.getOrElse(capacity),
+      killDelay = lowMemoryKillerDelay
+    )
 
 end QueryManagerConfig
 

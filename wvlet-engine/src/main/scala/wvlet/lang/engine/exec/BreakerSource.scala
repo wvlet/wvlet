@@ -29,10 +29,33 @@ class BreakerSource(val op: Operator, val name: String) extends TableSource:
 
   private var drained: IndexedSeq[Batch] = null
   private var closed                     = false
+  // The query's memory budget, captured where the source is planned, and the groups held in it
+  private val memory    = MemoryContext.current
+  private var heldBytes = 0L
+
+  private def releasesGroups(o: Operator): Boolean =
+    o match
+      case a: PartitionedAggOp =>
+        a.releasesGroups
+      case p: ProjectOp =>
+        releasesGroups(p.child)
+      case _ =>
+        false
 
   private def batches: IndexedSeq[Batch] =
     if drained == null then
-      drained = op.drain().toIndexedSeq.filter(_.size > 0)
+      val kept = IndexedSeq.newBuilder[Batch]
+      var b    = op.next()
+      while b != null do
+        if b.size > 0 then
+          val c = b.compact()
+          if releasesGroups(op) then
+            val bytes = MemoryContext.estimatedBytes(c)
+            heldBytes += bytes
+            memory.holdUnspillable(bytes)
+          kept += c
+        b = op.next()
+      drained = kept.result()
     drained
 
   protected def selector(spec: ScanSpec): Batch => Batch =
@@ -69,6 +92,8 @@ class BreakerSource(val op: Operator, val name: String) extends TableSource:
     if !closed then
       closed = true
       drained = null
+      memory.returnUnspillable(heldBytes)
+      heldBytes = 0L
       op.close()
 
 end BreakerSource

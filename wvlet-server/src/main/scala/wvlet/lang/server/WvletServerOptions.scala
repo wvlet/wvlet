@@ -55,7 +55,7 @@ case class WvletServerOptions(
     @option(
       prefix = "--max-query-memory",
       description =
-        "Memory one wvlet-engine query may hold (e.g. 2GB) before it fails. default: no limit"
+        "Memory one wvlet-engine query may hold (e.g. 2GB) before it fails. default: the memory pool's size"
     )
     maxQueryMemory: Option[String] = None,
     @option(

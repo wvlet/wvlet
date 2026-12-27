@@ -186,6 +186,8 @@ final class MemoryContext private[exec] (
     private val parent: MemoryContext = null
 ) extends QueryMemoryUsage:
   private val reserved = AtomicLong(0L)
+  // Bytes held apart from the reservations (the root's): [[holdUnspillable]]
+  private val unspillable = AtomicLong(0L)
   // The query's context: limits, kills, and closing are the root's
   private val root: MemoryContext =
     if parent == null then
@@ -220,7 +222,27 @@ final class MemoryContext private[exec] (
   def isTracking: Boolean = pool != null
 
   /** Bytes this query holds */
-  def reservedBytes: Long = reserved.get()
+  def reservedBytes: Long = reserved.get() + unspillable.get()
+
+  /**
+    * Count `bytes` that the query keeps and nothing can spill against its limit and the pool, but
+    * not against its spill threshold: spilling the other holders sooner frees none of them, and
+    * would slow the query down. Returned when the query closes, or by [[returnUnspillable]]
+    */
+  private[exec] def holdUnspillable(bytes: Long): Unit =
+    if pool != null then
+      root.checkKilled()
+      root.unspillable.addAndGet(bytes)
+      root.counted(bytes)
+
+  /** Return bytes of [[holdUnspillable]]. A no-op after the query closed */
+  private[exec] def returnUnspillable(bytes: Long): Unit =
+    if pool != null then
+      root.synchronized {
+        if !root.closed then
+          root.unspillable.addAndGet(-bytes)
+          pool.add(-bytes)
+      }
 
   /**
     * Reserve `bytes` for a structure about to be allocated or just received. Throws
@@ -335,7 +357,7 @@ final class MemoryContext private[exec] (
     if pool == null then
       Long.MaxValue
     else
-      math.min(root.limitBytes - root.reserved.get(), pool.capacityBytes - pool.reservedBytes)
+      math.min(root.limitBytes - root.reservedBytes, pool.capacityBytes - pool.reservedBytes)
 
   /**
     * Reserve `bytes` unless the query would pass its limit or the pool its capacity: false then,
@@ -347,11 +369,13 @@ final class MemoryContext private[exec] (
       true
     else
       val r    = root
+      val kept = r.unspillable.get()
       var now  = r.reserved.get()
       var done = false
       var room = true
       while room && !done do
-        room = now <= r.limitBytes - bytes && pool.reservedBytes <= pool.capacityBytes - bytes
+        room =
+          now + kept <= r.limitBytes - bytes && pool.reservedBytes <= pool.capacityBytes - bytes
         if room then
           done = r.reserved.compareAndSet(now, now + bytes)
           if !done then
@@ -363,12 +387,17 @@ final class MemoryContext private[exec] (
           c = c.parent
         pool.add(bytes)
         var p = r.peak.get()
-        while now + bytes > p && !r.peak.compareAndSet(p, now + bytes) do
+        while now + kept + bytes > p && !r.peak.compareAndSet(p, now + kept + bytes) do
           p = r.peak.get()
       done
 
   private def add(bytes: Long): Unit =
-    val total = reserved.addAndGet(bytes)
+    reserved.addAndGet(bytes)
+    counted(bytes)
+
+  // Add `bytes`, just counted in this query, to the pool, and fail the query past its limit
+  private def counted(bytes: Long): Unit =
+    val total = reservedBytes
     var p     = peak.get()
     while total > p && !peak.compareAndSet(p, total) do
       p = peak.get()
@@ -381,7 +410,8 @@ final class MemoryContext private[exec] (
         .newException(
           s"Query exceeded its memory limit of ${MemoryContext.mb(
               limitBytes
-            )} (reserved ${MemoryContext.mb(total)})"
+            )} (reserved ${MemoryContext.mb(total)}). Read or keep fewer rows, or raise the " +
+            "limit (maxQueryMemory of a server)"
         )
 
   /** Whether the pool's low-memory killer chose this query */
@@ -486,7 +516,7 @@ final class MemoryContext private[exec] (
       else
         val s = synchronized {
           closed = true
-          val r = reserved.getAndSet(0L)
+          val r = reserved.getAndSet(0L) + unspillable.getAndSet(0L)
           pool.add(-r)
           space
         }
@@ -695,6 +725,38 @@ object MemoryContext:
     values + nulls
 
   end estimatedBytes
+
+  /**
+    * The estimated bytes of a vector's values as objects of their own, as [[Vec.get]] returns them,
+    * without the references to them: what a holder of single values keeps. Strings of a dictionary,
+    * or that another holder counts, take nothing more
+    */
+  private[exec] def boxedBytes(v: Vec): Long =
+    val n = v.size.toLong
+    v match
+      case s: StrVec =>
+        if s.holdsEntries || s.hasCodes || s.sharesStrings then
+          0L
+        else if s.bytesView != null then
+          n * StringOverhead + estimatedBytes(s)
+        else
+          n * sampledStringBytes(s)
+      case o: ObjVec =>
+        estimatedBytes(o)
+      case _ =>
+        v.ptype match
+          case PType.Bool =>
+            0L
+          case _: PType.Decimal =>
+            56L * n
+          case _ =>
+            16L * n
+
+  /** [[boxedBytes]] of one row of `cols`, each of `n` rows, on average */
+  private[exec] def boxedRowBytes(cols: Array[Vec], n: Int): Long =
+    var total = 0L
+    cols.foreach(c => total += boxedBytes(c))
+    total / math.max(1, n)
 
   private def objectBytes(o: ObjVec): Long =
     val n     = o.size
