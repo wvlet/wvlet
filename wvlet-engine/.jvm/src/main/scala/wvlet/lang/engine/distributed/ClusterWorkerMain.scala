@@ -23,6 +23,8 @@ import wvlet.uni.log.LogSupport
 import sun.misc.Signal
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -181,10 +183,20 @@ object ClusterWorkerMain extends LogSupport:
                     .FileEnv}"
               )
           }
-    val worker = start(config, token, ClusterTlsConfig.fromEnv().map(ClusterTls(_)))
+    val spool  = newSpoolFolder(config.spoolDir)
+    val worker =
+      try
+        start(config, token, spool, ClusterTlsConfig.fromEnv().map(ClusterTls(_)))
+      catch
+        case e: Throwable =>
+          LocalWorkerStarter.delete(spool)
+          throw e
     println(s"wvlet-worker ${worker.info.id} ${worker.info.address}")
     System.out.flush()
-    sys.addShutdownHook(worker.close())
+    sys.addShutdownHook {
+      try worker.close()
+      finally LocalWorkerStarter.delete(spool)
+    }
     Seq("TERM", "INT").foreach(drainOn(_, worker, config))
     worker.setOnReleased { () =>
       if stopping.compareAndSet(false, true) then
@@ -260,17 +272,14 @@ object ClusterWorkerMain extends LogSupport:
   def start(
       config: ClusterWorkerConfig,
       token: ClusterToken,
-      tls: Option[ClusterTls] = None
+      spool: File,
+      tls: Option[ClusterTls]
   ): HttpClusterWorker =
     val id      = config.resolvedId
     val engine  = WvletEngine()
     val options = ClusterOptions()
       .withSlots(config.slots.getOrElse(defaultSlots(engine.optimizer)))
       .withHeartbeatMillis(config.heartbeatMillis)
-    val spool = config
-      .spoolDir
-      .map(File(_))
-      .orElse(Some(File(System.getProperty("java.io.tmpdir"), s"wvlet-spool-${id}")))
     val worker = HttpClusterWorker(
       id,
       engine,
@@ -283,7 +292,7 @@ object ClusterWorkerMain extends LogSupport:
         .getOrElse(ClusterWorkerConfig.localHostName),
       token,
       options,
-      spool,
+      Some(spool),
       tls
     )
     config
@@ -298,6 +307,15 @@ object ClusterWorkerMain extends LogSupport:
     worker
 
   end start
+
+  /**
+    * A new folder in `parent`, or in the system's temporary folder, that only this user can read:
+    * spilled pages hold rows of queries, and other users of the machine can guess a fixed name
+    */
+  private[distributed] def newSpoolFolder(parent: Option[String]): File =
+    val dir = Path.of(parent.getOrElse(System.getProperty("java.io.tmpdir")))
+    Files.createDirectories(dir)
+    Files.createTempDirectory(dir, "wvlet-spool-").toFile
 
   /** A worker's slots when none are set: as a coordinator resolves them for this host */
   def defaultSlots(optimizer: OptimizerOptions): Int =

@@ -625,10 +625,14 @@ object RelationRefResolver extends ContextLogSupport:
         None
     file.map { path =>
       val relationType =
-        context
-          .global
-          .fileSchemaCache
-          .getOrElseUpdate(path)(DuckDBAnalyzer.guessSchema(path, Some(dataFile)))
+        if DataFilePath.isRemote(path) && !context.global.compilerOptions.typeRemoteFiles then
+          // DuckDB may open the path, on a host that the author of the text chose
+          EmptyRelationType
+        else
+          context
+            .global
+            .fileSchemaCache
+            .getOrElseUpdate(path)(DuckDBAnalyzer.guessSchema(path, Some(dataFile)))
       FileScan(SingleQuoteString(path, f.span), relationType, relationType.fields, f.span)
     }
 

@@ -14,6 +14,7 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.lang.engine.RangeServer
@@ -213,6 +214,45 @@ class RemoteFileTypesTest extends UniTest:
       requestsOf("c.parquet") shouldBe 0
     finally
       session.close()
+  }
+
+  test("send no request when compiling, also if a project has a folder named as the URL") {
+    val url = put("d.csv", "n\n1\n".getBytes, "d1")
+    // In the current folder, as when `wvlet compile` runs in the project's folder
+    val local   = Path.of(url.replace("//", "/"))
+    val parents = Iterator.iterate(local.getParent)(_.getParent).takeWhile(_ != null).toSeq
+    parents.exists(Files.exists(_)) shouldBe false
+    try
+      Files.createDirectories(local.getParent)
+      Files.writeString(local, "n\n1\n")
+      val c = Compiler(
+        CompilerOptions(
+          sourceFolders = Nil,
+          workEnv = WorkEnv(newFolder().toString),
+          dbType = DBType.DuckDB
+        )
+      )
+      c.compileSingleUnit(CompilationUnit.fromWvletString(s"from '${url}'"))
+      requestsOf("d.csv") shouldBe 0
+    finally
+      (local +: parents).foreach(Files.deleteIfExists(_))
+  }
+
+  test("inline a definition over a remote file whose columns are unknown") {
+    val c = Compiler(
+      CompilerOptions(
+        sourceFolders = Nil,
+        workEnv = WorkEnv(newFolder().toString),
+        dbType = DBType.DuckDB
+      )
+    )
+    val unit = CompilationUnit.fromWvletString(
+      s"def rate = 0.1\nfrom '${server.url}/e.csv'\nselect price * rate as r"
+    )
+    val result = c.compileSingleUnit(unit)
+    result.reportAllErrors
+    GenSQL.generateSQL(unit)(using result.context.withCompilationUnit(unit)) shouldContain "0.1"
+    requestsOf("e.csv") shouldBe 0
   }
 
   private def runFlow(loaded: FlowRunLauncher.LoadedFlows, name: String, workEnv: WorkEnv) =
