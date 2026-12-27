@@ -54,19 +54,22 @@ class DataBoundary(connectors: Seq[ConnectorConfig]):
       case RowOwner.Unknown =>
         false
 
-  /** Whether every row `input` reads may be written into the queries of connector `to` */
-  def permitsAll(input: LogicalPlan, to: String, ownerOf: Relation => RowOwner)(using
+  /**
+    * Whether every row `input` reads may be written into the queries of connector `to`. A leaf has
+    * several owners when it is a pinned model that inputs of other sites were sent to
+    */
+  def permitsAll(input: LogicalPlan, to: String, ownersOf: Relation => List[RowOwner])(using
       Context
-  ): Boolean = leaves(input).forall(r => permits(ownerOf(r), to))
+  ): Boolean = leaves(input).forall(ownersOf(_).forall(permits(_, to)))
 
   /** The local inputs of `plan` (engine tables, imported databases, files) kept from `to` */
-  def localInputsKept(plan: LogicalPlan, to: String, ownerOf: Relation => RowOwner)(using
+  def localInputsKept(plan: LogicalPlan, to: String, ownersOf: Relation => List[RowOwner])(using
       Context
   ): List[Relation] =
     if allows(to, AcceptLocalRows) then
       Nil
     else
-      leaves(plan).filter(r => ownerOf(r) == RowOwner.Engine)
+      leaves(plan).filter(ownersOf(_).contains(RowOwner.Engine))
 
 end DataBoundary
 

@@ -1972,7 +1972,8 @@ class FlowExecutor(
     else
       val sites   = FederationParts.sitesOf(leafSite, site => sqlConnector(site).get.dbType)
       val options = FederationOptions.fromSystem()
-      // A name without a connector is a table of the stage's engine, such as an earlier stage's
+      // A name without a connector is a table of the stage's engine. An earlier stage's result is
+      // one too, wherever its rows came from, as a saved table would be
       def ownerOf(r: Relation): DataBoundary.RowOwner =
         DataBoundary.ownerOf(r) {
           case t: TableScan =>
@@ -1997,7 +1998,7 @@ class FlowExecutor(
             part.fields,
             estimate,
             options.isEnabled(FederationOption.ParquetTransport),
-            sendsKeys = dataBoundary.permitsAll(body, part.site, ownerOf)
+            sendsKeys = dataBoundary.permitsAll(body, part.site, r => List(ownerOf(r)))
           )
           workEnv.info(
             s"Stage ${stageName} reads from ${part.site} as ${staging} when scanned:\n${UrlRedaction

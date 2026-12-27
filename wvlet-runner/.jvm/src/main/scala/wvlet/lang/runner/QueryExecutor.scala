@@ -792,6 +792,7 @@ class QueryExecutor(
     */
   private def saveWithRemoteParts(save: Save)(using context: Context): QueryResult =
     val mark    = copies.size
+    val owners  = pinnedInputOwners.size
     val limited = limitsRemoteRows
     limitsRemoteRows = false
     try
@@ -802,6 +803,7 @@ class QueryExecutor(
     finally
       limitsRemoteRows = limited
       dropCopies(mark)
+      pinnedInputOwners.takeInPlace(owners)
 
   // A join that runs in one part returns the columns of the same name under distinct names, which
   // must not become the names of the saved columns
@@ -1645,23 +1647,20 @@ class QueryExecutor(
         case r: Relation if replacements.containsKey(r) =>
           replacements.get(r)
       }
-      val sql = GenSQL.generateFragmentSQL(shipped.asInstanceOf[Relation], dialectOf(site))
-      AliasedRelation(
-        RawSQL(
-          InterpolatedString(
-            UnquotedIdentifier("sql", m.span),
-            List(StringPart(s"(${sql})", m.span)),
-            DataType.UnknownType,
-            false,
-            m.span
-          ),
-          m.span,
-          Some(name)
+      val sql   = GenSQL.generateFragmentSQL(shipped.asInstanceOf[Relation], dialectOf(site))
+      val query = RawSQL(
+        InterpolatedString(
+          UnquotedIdentifier("sql", m.span),
+          List(StringPart(s"(${sql})", m.span)),
+          DataType.UnknownType,
+          false,
+          m.span
         ),
-        UnquotedIdentifier(m.name.name, m.span),
-        None,
-        m.span
+        m.span,
+        Some(name)
       )
+      pinnedInputOwners += query -> pinnedOwnersOf(inputs)
+      AliasedRelation(query, UnquotedIdentifier(m.name.name, m.span), None, m.span)
     end if
 
   end shipModelInputs
@@ -1865,15 +1864,40 @@ class QueryExecutor(
         connector.filter(n => !connectorConfig(n).exists(WvletEngineSession.isInProcess))
       }
 
+  /**
+    * The owners of the rows sent into each pinned model's query of the running statement. The query
+    * may return them, so they don't go on to another connector just because the model's one does
+    */
+  private val pinnedInputOwners = scala
+    .collection
+    .mutable
+    .ListBuffer
+    .empty[(RawSQL, List[RowOwner])]
+
+  /** Whose rows a leaf may hold: its own, and those of the inputs sent to a pinned model */
+  private def rowOwnersOf(r: Relation)(using Context): List[RowOwner] =
+    val sent =
+      r match
+        case m: ModelScan if m.connector.isDefined =>
+          pinnedOwnersOf(modelInputs(m, siteOf(connectorConfig(m.connector.get).get))._2)
+        case s: RawSQL =>
+          pinnedInputOwners.filter(_._1 == s).flatMap(_._2).toList
+        case _ =>
+          Nil
+    rowOwnerOf(r) :: sent
+
+  private def pinnedOwnersOf(inputs: List[(Relation, String)])(using Context): List[RowOwner] =
+    inputs.flatMap((r, _) => rowOwnersOf(r)).distinct
+
   /** Whether every row `input` reads may be written into the queries of a site */
   private def mayShip(site: String, input: LogicalPlan)(using Context): Boolean = dataBoundary
-    .permitsAll(input, site, rowOwnerOf(_))
+    .permitsAll(input, site, rowOwnersOf(_))
 
   /**
     * The names of a statement's local inputs whose rows and join keys stay out of a site's queries
     */
   private def localInputsKept(plan: LogicalPlan, site: String)(using Context): List[String] =
-    dataBoundary.localInputsKept(plan, site, rowOwnerOf(_)).map(inputName).distinct
+    dataBoundary.localInputsKept(plan, site, rowOwnersOf(_)).map(inputName).distinct
 
   /** The inline limits of a site: `shipMaxRows` and `shipMaxBytes` of its connector */
   private def shipLimits(site: String): (Int, Int) = (
@@ -1959,6 +1983,8 @@ class QueryExecutor(
         s"'${f.filePath}'"
       case f: FileRef =>
         s"'${f.filePath}'"
+      case m: ModelScan =>
+        s"model ${m.name.name}"
       case s: RawSQL =>
         "sql\"...\"" + s.connector.map(c => s" in ${c}").getOrElse("")
       case other =>
@@ -2416,13 +2442,15 @@ class QueryExecutor(
         super.executeCommand(other)
 
   override protected def executeQuery(plan0: LogicalPlan)(using context: Context): QueryResult =
-    val mark = copies.size
+    val mark   = copies.size
+    val owners = pinnedInputOwners.size
     if mark == 0 then
       lastCopyTables = Nil
     try
       executeQueryOnSites(plan0)
     finally
       dropCopies(mark)
+      pinnedInputOwners.takeInPlace(owners)
       if UdfCalls.inPlan(plan0) then
         stopScriptFunctions()
 

@@ -123,6 +123,9 @@ Everything else stays on the engine: floating-point comparisons (NaN), `char` co
   - Rows of a source connector (Slack) or another SQL connector go only when that connector's `properties` set `shipRows: true`.
   - `values` of the query go anywhere: they are query text already.
   - A leaf of any other kind counts as the engine's, and rows of flow runs and tool calls never go.
+  - A pinned model's result counts as rows of its connector and of every input sent into it, so local rows don't go on to a third connector because the model's one sets `shipRows`.
+  - A saved table or an earlier flow stage's result on the engine is an engine table, wherever its rows came from.
+  - Not covered: tables of source connectors that a statement running whole on an active DuckDB copies there, and every other connector's table that a flow stage on DuckDB copies.
   - DuckDB connectors are no exception, as their database may be shared or hosted. A DuckDB part that reads a local file by itself sends nothing.
   - `explain` prints `-- ships <input> into <connector>` for every input that may ship, with the part's SQL as it would run, and `-- keeps the rows and join keys of <input> out of <connector>'s queries` for local inputs without the opt-in. The errors of `maxRemoteRows` and of pinned models name the setting.
 - **The size check** is made at run time from the evaluated rows: at most `shipMaxRows` rows (default 1,000) per input, and `shipMaxBytes` bytes of SQL text (default 262,144) for all inputs inlined into one connector's queries of a statement, properties of the receiving connector. An input that already holds inlined rows doesn't ship again. Over either, or with a column type that has no literal (below), the input isn't shipped and the engine joins it. TD Trino rejects query text over 1,000,000 characters (measured 2026-12-03); Snowflake documents 1 MB.

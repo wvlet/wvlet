@@ -62,6 +62,7 @@ class FederationShippingTest extends UniTest:
   private val shared   = duckdb("shared", Map("shipRows" -> true))
   private val tight    = duckdb("tight", local + ("shipMaxRows" -> 10))
   private val noCopies = duckdb("no_copies", local ++ Map("shipMaxRows" -> 10, "copyMaxRows" -> 50))
+  private val relay    = duckdb("relay", local + ("shipRows" -> true))
   private val closed   = duckdb("closed")
   private val capped   = duckdb("capped", Map("maxRemoteRows" -> 100))
 
@@ -74,6 +75,7 @@ class FederationShippingTest extends UniTest:
       shared,
       tight,
       noCopies,
+      relay,
       closed,
       capped
     )
@@ -320,24 +322,35 @@ class FederationShippingTest extends UniTest:
     sent("shared.codes").exists(holdsKeys) shouldBe true
   }
 
+  test("should not pass local rows sent to a pinned model on to a third connector") {
+    def sentTo(c: ConnectorConfig): List[String] =
+      val q =
+        s"""model relayed in relay = { from dims.main.picked as p select p.k }
+           |from ${c.name}.facts as f join relayed as m on f.k = m.k agg _.count as n""".stripMargin
+      queriesOf(c)(run(q).toTSV shouldContain "40").filter(s =>
+        s.contains("values") || holdsKeys(s)
+      )
+    sentTo(closed) shouldBe Nil
+    sentTo(duck).nonEmpty shouldBe true
+  }
+
   test("should fail a pinned model reading local rows without acceptLocalRows, naming it") {
-    for input <- List("dims.main.labels") do
-      val sent =
-        queriesOf(closed) {
-          val e = intercept[WvletLangException] {
-            run(s"""model labeled in closed = {
-              |  from facts as f
-              |  join ${input} as l on f.k = l.k
-              |  select f.id, l.label
-              |}
-              |from labeled""".stripMargin)
-          }
-          e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
-          e.getMessage shouldContain input
-          e.getMessage shouldContain "`acceptLocalRows: true`"
-          e.getMessage shouldContain "connector closed"
+    val sent =
+      queriesOf(closed) {
+        val e = intercept[WvletLangException] {
+          run("""model labeled in closed = {
+            |  from facts as f
+            |  join dims.main.labels as l on f.k = l.k
+            |  select f.id, l.label
+            |}
+            |from labeled""".stripMargin)
         }
-      sent.filter(s => s.contains("values") || s.contains("_wv_copy_")) shouldBe Nil
+        e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+        e.getMessage shouldContain "dims.main.labels"
+        e.getMessage shouldContain "`acceptLocalRows: true`"
+        e.getMessage shouldContain "connector closed"
+      }
+    sent.filter(s => s.contains("values") || s.contains("_wv_copy_")) shouldBe Nil
   }
 
   test("should say in explain which local inputs stay, and how to send them") {
