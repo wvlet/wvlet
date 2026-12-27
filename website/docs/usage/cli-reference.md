@@ -588,7 +588,7 @@ wvlet server [options]
 | `--host <address>` | Address to listen on (default: `127.0.0.1`); other addresses need [users](./remote-server.md#users-and-sign-in) |
 | `--allowed-host <name>` | Also answer requests for this host name, such as `wvlet.example.com`, which a proxy in front of the server passes on. `*.example.com` allows every name under it. Repeatable. By default, a server on `127.0.0.1` answers only `localhost` and loopback addresses, and others get `403 Host not allowed`. With another `--host`, it answers every name unless you set this option. Needs `WVLET_SERVER_TOKEN` or [users](./remote-server.md#users-and-sign-in) |
 | `--max-running-queries <n>` | Queries running at once; others wait in the queue (default: half the CPUs) |
-| `--max-query-memory <size>` | Memory one wvlet-engine query may hold, e.g. `2GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit) |
+| `--max-query-memory <size>` | Memory one wvlet-engine query may hold, e.g. `2GB`, before it fails with `RESOURCE_EXHAUSTED` (default: the size of the memory pool) |
 | `--memory-pool-size <size>` | Memory wvlet-engine queries may hold together before queued queries wait (default: 70% of the heap) |
 | `--allow-remote <prefix>` | Let queries read remote files under this prefix, e.g. `s3://bucket/sales/` or `https://data.example.com/`. Repeatable (default: nothing remote). See [Remote files](./remote-server.md#remote-files) |
 | `--duckdb-external-access` | Let queries on DuckDB connectors open local and remote files, attach databases, and load extensions, with the server's access (default: off). See [Remote files](./remote-server.md#remote-files) |

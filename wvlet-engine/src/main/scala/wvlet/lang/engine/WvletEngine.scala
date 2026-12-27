@@ -476,7 +476,7 @@ class WvletEngine(
 
   /** The bytes a query holds before its operators spill */
   private[engine] def querySpillThresholdBytes: Long = math.min(
-    queryMemoryLimit.getOrElse(memoryPool.queryLimitBytes),
+    SpillThreshold.belowLimit(queryMemoryLimit.getOrElse(memoryPool.queryLimitBytes)),
     spillThreshold.getOrElse(defaultSpillThreshold)
   )
 

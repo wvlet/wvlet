@@ -49,7 +49,11 @@ class SpillThresholdTest extends UniTest:
       val on  = threshold(OptimizerOptions())
       val off = threshold(OptimizerOptions().withDisabled(Optimization.SpillHeadroom))
       on shouldBe math.min(off, SpillCompat.headroomThresholdBytes(TaskRunner.default.parallelism))
-      off shouldBe math.min(MemoryPool.process.queryLimitBytes, SpillCompat.defaultThresholdBytes)
+      off shouldBe
+        math.min(
+          SpillThreshold.belowLimit(MemoryPool.process.queryLimitBytes),
+          SpillCompat.defaultThresholdBytes
+        )
       (on < off) shouldBe true
   }
 

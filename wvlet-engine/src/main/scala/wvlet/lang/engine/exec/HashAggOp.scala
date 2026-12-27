@@ -392,6 +392,8 @@ class HashAggOp(
       accs.foreach(_.ensureGroups(presize))
     var zeros: Array[Int] = Array.emptyIntArray
     var rows              = 0L
+    // The reserved bytes of the values that aggregates such as `list` keep
+    var heldValues = 0L
     // Whether grouping stopped before the input ended: the rest of it passes through
     var stopped = false
     while b != null do
@@ -416,6 +418,10 @@ class HashAggOp(
           table.numGroups
       groupMemory.ensure(numGroups)
       update(accs, groups, numGroups, b)
+      val held = accs.map(_.heldBytes).sum
+      if held > heldValues then
+        memory.reserve(held - heldValues)
+        heldValues = held
       rows += b.size
       stopped = adaptive && skip.shouldStop(rows, table.numGroups)
       b =

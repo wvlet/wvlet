@@ -24,9 +24,9 @@ import scala.collection.mutable
   * of `runner`: the input is cut into chunks of about `chunkBytes`, and each task hashes, gathers,
   * and encodes one chunk's rows per partition. The caller appends the encoded blocks to the
   * partitions' files in chunk order, so a partition's rows keep the input order. At most
-  * `runner.parallelism` chunks are in flight, their rows reserved until their blocks are written.
-  * Used by one thread; [[finish]] and [[abort]] wait for every task, so no task runs after the
-  * query's spill files close.
+  * `runner.parallelism` chunks are in flight, their rows reserved until their blocks are written,
+  * and fewer when the query is close to its memory limit. Used by one thread; [[finish]] and
+  * [[abort]] wait for every task, so no task runs after the query's spill files close.
   *
   * With `countCopies` (`count_agg_routing`), a chunk in flight is reserved for what its task holds
   * at once: its rows, their gathered copy, and the encoded blocks, at the largest ratio of encoded
@@ -66,10 +66,17 @@ final class AggSpillRouter(
   private var chunkMemory = memory.child()
   private var chunkSize   = 0L
 
+  // Reserve for the current chunk. Short of room below the query's limit, write the chunks in flight
+  // first, which returns theirs
+  private def reserve(bytes: Long): Unit =
+    while inFlight.nonEmpty && memory.roomToLimit < bytes do
+      write()
+    chunkMemory.reserve(bytes)
+
   /** Add the rows of `b` (routed once its chunk is full) */
   def add(b: Batch): Unit =
     val bytes = MemoryContext.estimatedBytes(b)
-    chunkMemory.reserve(bytes)
+    reserve(bytes)
     chunk += b
     chunkSize += bytes
     if chunkSize >= chunkBytes then
@@ -81,7 +88,7 @@ final class AggSpillRouter(
         write()
       if countCopies then
         // The copy and the blocks the task makes, on top of the rows reserved as they came
-        chunkMemory.reserve(((footprint - 1) * chunkSize).toLong)
+        reserve(((footprint - 1) * chunkSize).toLong)
       val bs = chunk.toIndexedSeq
       val h  = runner.submit(() =>
         AggSpillRouter.route(schema, keys, longDecimalKeys, bs, seed, space.latin1Strings, partials)
@@ -235,7 +242,7 @@ object AggSpill:
     * The groups of every partition in `files`. `aggregatePartition` runs one partition's rows under
     * the given context (in parallel when its wave holds it alone); `split` re-partitions a file
     * needing more than half the spill threshold (at `depth` 0 only; deeper, such a partition runs
-    * anyway and meets the query's limit)
+    * anyway and meets the query's limit). `onRelease` runs after a wave's reservations return
     */
   def aggregate(
       files: IndexedSeq[SpillFile],
@@ -243,7 +250,8 @@ object AggSpill:
       runner: TaskRunner,
       depth: Int,
       split: SpillFile => IndexedSeq[SpillFile],
-      aggregatePartition: (Seq[Batch], MemoryContext, Boolean) => Seq[Batch]
+      aggregatePartition: (Seq[Batch], MemoryContext, Boolean) => Seq[Batch],
+      onRelease: () => Unit = () => ()
   ): Iterator[Batch] =
     new Iterator[Batch]:
       private var queue                     = files.toList
@@ -254,6 +262,7 @@ object AggSpill:
         if waveMemory != null then
           waveMemory.release()
           waveMemory = null
+          onRelease()
 
       def hasNext: Boolean =
         while !current.hasNext && queue.nonEmpty do
@@ -276,8 +285,11 @@ object AggSpill:
       private def nextWave(): Iterator[Batch] =
         // At least a quarter of the threshold per wave, even when other holders took the rest:
         // waves of one partition each would run the aggregation on one thread
-        val headroom = math.max(memory.spillHeadroom, memory.spillThresholdBytes / 4)
-        val head     = queue.head
+        val headroom = math.max(
+          memory.spillHeadroom,
+          math.min(memory.spillThresholdBytes / 4, memory.roomToLimit)
+        )
+        val head = queue.head
         if tooLarge(head) then
           queue = queue.tail
           filesSplit.incrementAndGet()
@@ -287,7 +299,8 @@ object AggSpill:
             runner,
             depth + 1,
             split,
-            aggregatePartition
+            aggregatePartition,
+            onRelease
           )
         val wave  = mutable.ArrayBuffer(head)
         var bytes = need(head)

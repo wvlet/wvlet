@@ -166,6 +166,7 @@ class QueryManagerTest extends UniTest:
   test("kill the largest query when the pool stays over its capacity without new reservations") {
     val pool = QueryManagerConfig()
       .withMemoryPoolSize(100)
+      .withMaxQueryMemory(1000)
       .withLowMemoryKillerDelay(300.millis)
       .newMemoryPool()
     // Over the capacity, but not yet for the delay: only the service's timer can kill
@@ -215,6 +216,13 @@ class QueryManagerTest extends UniTest:
     val pool = QueryManagerConfig().withMemoryPoolSize(1024).withMaxQueryMemory(64).newMemoryPool()
     pool.capacityBytes shouldBe 1024L
     pool.newQuery().limitBytes shouldBe 64L
+  }
+
+  test("limit a query to the memory pool's size by default") {
+    val pool = QueryManagerConfig().newMemoryPool()
+    pool.capacityBytes shouldBe QueryManagerConfig.defaultMemoryPoolSize
+    pool.queryLimitBytes shouldBe pool.capacityBytes
+    QueryManagerConfig().withMemoryPoolSize(1024).newMemoryPool().queryLimitBytes shouldBe 1024L
   }
 
   test("reject submissions past the queue limit") {
