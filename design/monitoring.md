@@ -37,7 +37,7 @@ Then run `scripts/monitor/collect.py config.json`, with a configuration like [`c
 
 ### On a server that stays
 
-`scripts/monitor/server.py config.json --package wvlet-cli.tar.gz` installs a package built with `./sbt cli/packArchiveTgz` on the `host` of the configuration, and the CI collector on this Mac. The settings of the server are in `home/.wvlet/server/` of its folder, which each install replaces. Run it again with a newer package to update, with `--scripts` to update only the scripts and settings, and with `--remove` to stop everything and keep the data. Install the samplers first (above).
+`scripts/monitor/server.py config.json --package wvlet-cli.tar.gz` installs a package built with `./sbt cli/packArchiveTgz` on the `host` of the configuration, and the CI collector on this Mac. The settings of the server are in `home/.wvlet/server/` of its folder, which each install replaces. Run it again with a newer package to update, with `--scripts` to update only the scripts and settings, and with `--remove` to stop everything and keep the data. Install the samplers first (above). The install refuses a build that doesn't read `home/.wvlet/server/`, since its server would start without keys. It looks for the class `ServerFiles` in the jars of the package, or of the installed build with `--scripts`, before it stops or changes anything.
 
 - **Host:** a folder in the home folder with the server, the data, and the collector of the machines, started by the user's crontab. `java_home` is a JDK 25. `ssh_from_host` is how the host reaches a machine (empty for itself).
 - **Loopback only:** nothing listens beyond the host's loopback address. Without the job queue (below) no key is needed, so every program that can reach that address is an admin of the server. Use it only where no one else has an account, and see [remote servers](../website/docs/usage/remote-server.md) otherwise.
@@ -45,7 +45,7 @@ Then run `scripts/monitor/collect.py config.json`, with a configuration like [`c
 - **A machine with `"import": true`** (set for all of them here) first records what its installed sampler kept, each time the collector connects to it.
 - **Next to benchmarks:** the server has the lowest priority, 2 threads, and 1 GB of heap. With the job queue, successful statements of the collectors are not recorded (`unrecordedUsers`), and `job_retention` is 30 days. Without it there are no users, every statement is a job, and `job_retention` is a day.
 - The schema file is replaced by an update. Tables can be added, never changed.
-- **Going back:** an update with `--package` stops the server and copies its data and job history to `backups/<time>` in the folder, and keeps the last two copies. An older server may not read what a newer one wrote.
+- **Going back:** an update with `--package` stops the server and copies its data and job history to `backups/<time>` in the folder, and keeps the last two copies. An older server may not read what a newer one wrote, and one from before `home/.wvlet/server/` is refused.
 
 #### With the job queue
 

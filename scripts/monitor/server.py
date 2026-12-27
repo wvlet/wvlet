@@ -13,6 +13,7 @@ commands for it, asks for a key, and a runner per machine runs beside it. See de
 """
 import argparse
 import hashlib
+import io
 import json
 import os
 import plistlib
@@ -22,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import zipfile
 from pathlib import Path
 
 from collect import ssh
@@ -31,6 +33,9 @@ SCRIPTS = Path(__file__).resolve().parent
 RUNNER = SCRIPTS.parent / "runner/runner.py"
 MARK = "# wvlet-server-for-monitor"
 SERVER_FILES = "home/.wvlet/server"  # where the server looks for its settings, by fixed names
+SERVER_FILES_CLASS = "wvlet/lang/server/ServerFiles.class"  # reads them. Builds without it ignore the folder
+OLD_BUILD = ("doesn't read the server's settings and keys, so it would start without keys. "
+             "Nothing was changed. Pass --package with a newer build")
 AGENTS = Path.home() / "Library/LaunchAgents"
 LOCAL = Path.home() / ".local/share/wvlet-monitor"
 LABEL = "org.xerial.wvlet-monitor"
@@ -158,9 +163,26 @@ def crontab_lines(folder, runners=()):
     return [*start, f"7 * * * * cd {shlex.quote(folder)} && find {logs} -name 'query-events-*' -mtime +{30 if runners else 2} -delete {MARK}"]
 
 
+def reads_server_files(package):
+    """Whether the server in a package (.tar.gz) reads its files"""
+    with tarfile.open(package) as tar:
+        return any(SERVER_FILES_CLASS in zipfile.ZipFile(io.BytesIO(tar.extractfile(file).read())).namelist()
+                   for file in tar if file.isfile() and Path(file.name).match("lib/wvlet*.jar"))
+
+
+def check_current(folder):
+    """Shell that stops when the installed build doesn't read the server's files"""
+    check = ("import pathlib, sys, zipfile; sys.exit(not any(sys.argv[2] in zipfile.ZipFile(jar).namelist() "
+             "for jar in pathlib.Path(sys.argv[1]).glob('current/lib/wvlet*.jar')))")
+    return f"""python3 -c {shlex.quote(check)} {shlex.quote(folder)} {SERVER_FILES_CLASS} || {{
+  echo {shlex.quote(f"The build in {folder}/current {OLD_BUILD}")} >&2; exit 1; }}
+"""
+
+
 def install_script(folder, package, runners=()):
     """Shell that reads the files from stdin. The programs stop only after the new files are there, and cron starts them"""
     lines = "\n".join(crontab_lines(folder, runners))
+    check = "" if package else check_current(folder)
     folder = shlex.quote(folder)
     unpack = ""
     if package:
@@ -176,8 +198,8 @@ echo "The data before the update: $PWD/$backup"
 ls -d backups/* | head -n -2 | xargs -r rm -r
 """ if package else ""
     link = ('ln -sfn "packages/$package" current; '
-            'find packages -mindepth 1 -maxdepth 1 ! -name "$package" -exec rm -r {} +') if package else "test -d current"
-    return edit_crontab(MARK) + STOP + f"""mkdir -p {folder}; cd {folder}
+            'find packages -mindepth 1 -maxdepth 1 ! -name "$package" -exec rm -r {} +') if package else ""
+    return edit_crontab(MARK) + check + STOP + f"""mkdir -p {folder}; cd {folder}
 rm -rf new; mkdir -p new work home/.wvlet; tar -xf - -C new
 {unpack}trap 'crontab "$old"; rm -f "$old" "$new"' EXIT  # what ran before starts again if a step fails
 crontab "$new"
@@ -270,13 +292,17 @@ def main():
         subprocess.run(ssh(host, "bash", "-c", remove_script(host["folder"])), check=True)
         print(f"removed. The data is still in {host['folder']}")
         return
+    if args.package and not reads_server_files(args.package):
+        sys.exit(f"The build in {args.package} {OLD_BUILD}")
     key_folder = Path(args.config).resolve().parent / "keys"
     runners = [f"runner-{m['name']}" for m in queued(config)]
     files, package = host_files(config, make_keys(key_folder) if runners else None), None
     if args.package:
         package = args.package.name.removesuffix(".tar.gz")
         files["package.tar.gz"] = args.package.read_bytes()
-    subprocess.run(ssh(host, "bash", "-c", install_script(host["folder"], package, runners)), input=archive(files), check=True)
+    done = subprocess.run(ssh(host, "bash", "-c", install_script(host["folder"], package, runners)), input=archive(files))
+    if done.returncode != 0:
+        sys.exit(done.returncode)  # the machine or ssh said why
     if "github" in config:
         install_agents(config, key_folder / "collector" if runners else None)
     if runners and args.package:

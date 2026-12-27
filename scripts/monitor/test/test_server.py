@@ -1,11 +1,15 @@
 """Run with: python3 -m unittest discover scripts/monitor/test"""
 import hashlib
+import io
 import json
+import os
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -84,6 +88,76 @@ class ServerTest(unittest.TestCase):
     def test_this_mac_listens_on_loopback_only(self):
         tunnel = server.agents(CONFIG)["org.xerial.wvlet-monitor-tunnel"]["ProgramArguments"]
         self.assertIn("127.0.0.1:9191:127.0.0.1:9191", tunnel)
+
+
+def jar(*classes):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as file:
+        for name in classes:
+            file.writestr(name, "")
+    return out.getvalue()
+
+
+OLD_JAR, NEW_JAR = jar("wvlet/lang/server/WvletServer.class"), jar(server.SERVER_FILES_CLASS)
+
+
+class OldBuildTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+
+    def test_the_class_that_tells_a_new_build_is_in_the_source(self):
+        source = server.SCRIPTS.parent.parent / "wvlet-server/src/main/scala" / server.SERVER_FILES_CLASS
+        self.assertIn("object ServerFiles", source.with_suffix(".scala").read_text())
+
+    def package(self, content):
+        path = self.home / "wvlet-cli-1.tar.gz"
+        with tarfile.open(path, "w:gz") as tar:
+            for name, data in {"bin/wvlet": b"", "lib/other.jar": b"not read", "lib/wvlet-server_3-1.jar": content}.items():
+                info = tarfile.TarInfo(f"wvlet-cli-1/{name}")
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        return path
+
+    def test_an_old_package_is_refused_before_anything_runs(self):
+        self.assertTrue(server.reads_server_files(self.package(NEW_JAR)))
+        config = self.home / "config.json"
+        config.write_text(json.dumps(CONFIG))
+        with mock.patch.object(sys, "argv", ["server.py", str(config), "--package", str(self.package(OLD_JAR))]), \
+                mock.patch.object(server.subprocess, "run") as run, self.assertRaises(SystemExit) as stopped:
+            server.main()
+        self.assertIn("Pass --package with a newer build", str(stopped.exception))
+        run.assert_not_called()
+        self.assertFalse((self.home / "keys").exists())
+
+    def test_an_old_installed_build_is_refused_before_the_host_changes(self):
+        lib = self.home / "wvlet server/packages/1/lib"
+        lib.mkdir(parents=True)
+        (self.home / "wvlet server/current").symlink_to("packages/1")
+        calls = self.home / "calls"
+        for name in ("crontab", "flock", "kill", "tar"):
+            command = self.home / "bin" / name
+            command.parent.mkdir(exist_ok=True)
+            command.write_text(f'#!/bin/bash\necho "{name} $*" >> "$HOME/calls"\n')
+            command.chmod(0o755)
+        env = {**os.environ, "HOME": str(self.home), "PATH": f"{self.home / 'bin'}:{os.environ['PATH']}"}
+
+        def run(script):
+            return subprocess.run(["bash", "-c", script], env=env, cwd=self.home, input=b"", capture_output=True)
+
+        for content in (None, OLD_JAR):
+            if content:
+                (lib / "wvlet-server_3-1.jar").write_bytes(content)
+            before = sorted(self.home.rglob("*"))
+            done = run(server.install_script("wvlet server", None))
+            self.assertEqual(done.returncode, 1)
+            self.assertIn(b"Pass --package with a newer build", done.stderr)
+            self.assertEqual(calls.read_text(), "crontab -l\n")  # only read
+            calls.unlink()
+            self.assertEqual(sorted(self.home.rglob("*")), before)
+        (lib / "wvlet-server_3-1.jar").write_bytes(NEW_JAR)
+        self.assertEqual(run(server.check_current("wvlet server")).returncode, 0)
 
 
 class CatchUpTest(unittest.TestCase):
