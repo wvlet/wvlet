@@ -329,11 +329,11 @@ With the launcher `ecs`, each command runs in a container of its own on [AWS ECS
 ```
 
 - `container` is the name of the container with `runner.py` in the task definition, and `taskDefinition` a family, `family:revision`, or an ARN.
-- `server` is the server's URL as the containers reach it. It must be `https`. The server never connects to a container.
+- `server` is the server's URL as the containers reach it. It must be `https`, through a [proxy](server-setup.md#5-add-https). If the certificate isn't from a public authority, add yours to the image. The server never connects to a container.
 - Containers get no public IP address, so their subnets need another way to the server, to the image, and to what the commands use: VPC endpoints or a NAT gateway. `"publicIp": true` gives them an address.
 - `launchType` is `FARGATE` by default. `capacityProvider`, such as `FARGATE_SPOT`, replaces it. When AWS takes a Spot container back, its job is `LOST`.
 - `launchTimeoutSeconds` (default 300) includes the time to start the container and to load the image.
-- If a container can't start, or dies while its command runs, the job's error has the reason that ECS gives, such as `OutOfMemoryError`.
+- If a container can't start, or dies while its command runs, the job's error has the reason that ECS gives. A command that needs more memory than the container has is usually killed alone, and its job fails with exit code 137.
 - **Whoever has `run_task` on the pool can use the task definition's IAM role**, since commands run with it. Give that role only what these people may do.
 - Each container gets a code that works once, in its environment, and exchanges it for a token of its own. Everyone in the AWS account who may call `ecs:DescribeTasks` can read the code, and it may show up in CloudTrail. If someone else uses it first, the container is refused. The job is then launched again, or ends as `LOST` if the other one had started it, and its error says that someone else may have read the code. The server can't tell if the other one also reported the end of the job before the container came up, so keep `ecs:DescribeTasks` to people you trust with the pool. The command itself is never sent to ECS.
 
@@ -372,6 +372,7 @@ With the launcher `lambda`, each command runs in an [AWS Lambda](https://docs.aw
 | | Lambda | ECS |
 | --- | --- | --- |
 | Use it for | many short commands, which should start at once | long or large commands |
+| Time to start | a few seconds | about 20 seconds on Fargate |
 | Longest command | a minute less than the function's timeout, which is 30 minutes at most | none |
 | Memory | up to 10 GB | that of the task definition |
 | Files | `/tmp`, up to 10 GB, kept for later commands | the container's own |
@@ -433,14 +434,17 @@ A flow with many independent stages is limited by the server's CPUs and memory. 
 
 The processes share only the tables, so the server's profile must keep them in an L-Store database on an object store:
 
-```yaml
-profiles:
-  - name: prod
-    connector:
-      - name: main
-        type: wvlet
-        default: true
-        lstore: s3://my-bucket/warehouse
+```json title='~/.wvlet/profiles.json'
+{
+  "profiles": [
+    {
+      "name": "prod",
+      "connectors": [
+        { "name": "main", "type": "wvlet", "default": true, "properties": { "lstore": "s3://my-bucket/warehouse" } }
+      ]
+    }
+  ]
+}
 ```
 
 Prepare where the pool's processes run, which is its `account` on the server's host, or the image and the role of the task or function on AWS:

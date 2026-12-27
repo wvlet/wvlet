@@ -79,6 +79,17 @@ A pool (`pools` in the machines file) has no runner that asks for tasks. The ser
 - `runner.py --lambda` reports success for every event, as Lambda repeats failed ones. The querier stops its command `DEADLINE_MARGIN` before the function's deadline and reports TIMED_OUT. `LambdaLauncherConfig.ReservedSeconds` must stay larger than that margin: tasks with a time limit that doesn't fit are refused at submission (`LauncherConfig.maxTaskSeconds`).
 - [`AwsApi`](../wvlet-server/src/main/scala/wvlet/lang/server/job/AwsApi.scala) signs with uni's `SigV4` and never repeats a call by itself: only the caller knows whether it may.
 - Gate: `./sbt "server/testOnly *PoolTasksTest *WvletServerPoolTest *EcsQuerierLauncherTest *LambdaQuerierLauncherTest *JobQueueConformanceTest"`. `WvletServerPoolTest` launches real processes, those of the AWS pools through `FakeEcs` and `FakeLambda`. No test calls AWS.
+- Checked by hand on AWS on 2026-12-26 (us-east-1, Arm, a subnet without internet, images of 190 MB in ECR). A flow of 4 stages, a join, and a `save to` over TPC-H SF1 on S3 gave DuckDB's rows on both launchers:
+
+  | | ECS on Fargate (2 vCPU, 8 GB) | Lambda (4 GB) |
+  | --- | --- | --- |
+  | The flow | 106 s | 43 s |
+  | From launch to running | median 21 s, 16 to 29 s (24 containers) | about 2 s |
+  | Cancel a running command | 3 s | 5 s |
+
+  - The IAM policies in the docs suffice. A repeated `RunTask` with one `clientToken` started one container, and `ListTasks` by `startedBy` showed it at once.
+  - A container stopped from outside: LOST with ECS's `stoppedReason` within 45 s. A command out of memory: exit code 137, since `runner.py` survives it.
+  - An event sent to Lambda twice ran its command once. A command that ran into the function's end was TIMED_OUT, not LOST. `runner.py --lambda` needs no AWS client library.
 
 ### Benchmark cores
 
