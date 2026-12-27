@@ -39,14 +39,14 @@ class WvletGeneratorTest extends UniTest:
       val printed = print(q)
       printed.linesIterator.next() shouldContain q.stripSuffix(" from t")
       printed.contains("analyze") shouldBe q.contains("analyze")
-      print(printed).replaceAll(" +", " ") shouldBe printed
+      print(printed) shouldBe printed
   }
 
   test("should print a comma join after a list as a join, not as one more item") {
     for step <- Seq("pivot on r", "select a", "order by a", "group by a", "exclude a", "limit 1") do
       val printed = print(s"from t ${step}\n| , u")
       printed shouldContain "cross join u"
-      print(printed).replaceAll(" +", " ") shouldBe printed
+      print(printed) shouldBe printed
     print("from t, u as x, {from v} select 1").replaceAll("\\s+", " ") shouldContain
       "from t, u as x , {"
   }
@@ -62,14 +62,14 @@ class WvletGeneratorTest extends UniTest:
     for step <- Seq("join d on x", "cross join d", "concat { from d }", "except { from d }") do
       val printed = print(s"flow c = {\n  stage t = merge r | ${step}\n}")
       printed.replaceAll("\\s+", " ") shouldContain s"merge r | ${step.takeWhile(_ != '{')}"
-      print(printed).replaceAll(" +", " ") shouldBe printed
+      print(printed) shouldBe printed
   }
 
   test("should not add braces to the query of a set operation") {
     for q <- Seq("from t\nconcat { from d }", "from t\nexcept { from d select a }") do
       val printed = print(q)
       printed.count(_ == '{') shouldBe 1
-      print(printed).replaceAll(" +", " ") shouldBe printed
+      print(printed) shouldBe printed
   }
 
   test("should print function definitions") {
@@ -153,7 +153,7 @@ class WvletGeneratorTest extends UniTest:
       )
     do
       val printed = print(q)
-      print(printed).replaceAll(" +", " ") shouldBe printed
+      print(printed) shouldBe printed
       printed.replaceAll("[\\s]+", "").replace(".0%", "%") shouldBe q.replaceAll("\\s+", "")
   }
 
@@ -305,7 +305,7 @@ class WvletGeneratorTest extends UniTest:
     do
       val printed = fromSql(sql)
       printed shouldContain expected
-      print(printed).replaceAll(" +", " ") shouldBe printed
+      print(printed) shouldBe printed
   }
 
   test("should read braces inside the holes of templates") {
@@ -320,7 +320,7 @@ class WvletGeneratorTest extends UniTest:
       val printed = print(q)
       printed shouldContain "as x"
       printed.trim.endsWith("y") shouldBe true
-      print(printed).replaceAll(" +", " ") shouldBe printed
+      print(printed) shouldBe printed
   }
 
   test("should not convert a TRY_CAST to a type that has no common name") {
