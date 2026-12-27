@@ -28,6 +28,7 @@ import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.exec.Uninterruptible
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.SpillCompat
 import wvlet.lang.engine.exec.TaskRunner
@@ -1394,22 +1395,20 @@ class ClusterCoordinator(
   // End a durable query and delete its objects. False if another coordinator took it over, or if
   // the store can't tell now
   private def end(query: String, ending: QueryEnding): Boolean =
-    // A cancelled query's thread is interrupted, which would fail the requests
-    val interrupted = Thread.interrupted()
-    try
-      val ended = ending.end()
-      if ended then
-        deleteObjects(query)
-      ended
-    catch
-      case e: Exception =>
-        warn(s"Failed to end query ${query} in the exchange store: ${e}")
-        if cleaner.isDefined then
-          unended.add(query -> ending)
-        false
-    finally
-      if interrupted then
-        Thread.currentThread().interrupt()
+    // The query's thread may be interrupted at any time, which would fail the requests
+    Uninterruptible {
+      try
+        val ended = ending.end()
+        if ended then
+          deleteObjects(query)
+        ended
+      catch
+        case e: Exception =>
+          warn(s"Failed to end query ${query} in the exchange store: ${e}")
+          if cleaner.isDefined then
+            unended.add(query -> ending)
+          false
+    }
 
   // Queries to end once the exchange store answers again
   private val unended = java.util.concurrent.ConcurrentLinkedQueue[(String, QueryEnding)]()

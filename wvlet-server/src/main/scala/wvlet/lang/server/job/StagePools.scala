@@ -19,13 +19,13 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.api.v1.job.TaskSpec
+import wvlet.lang.engine.exec.Uninterruptible
 import wvlet.lang.runner.FlowStageFile
 import wvlet.lang.runner.FlowStageLauncher
 import wvlet.lang.runner.FlowStageOutcome
 import wvlet.lang.runner.FlowStageProgress
 import wvlet.lang.runner.FlowStageTask
 import wvlet.lang.runner.activity.CommandOrigin
-import wvlet.lang.runner.activity.Uninterruptible
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 

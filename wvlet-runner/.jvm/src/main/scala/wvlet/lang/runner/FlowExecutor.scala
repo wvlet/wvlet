@@ -29,6 +29,7 @@ import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.transform.FlowCheck
 import wvlet.lang.compiler.transform.FlowParams
 import wvlet.lang.compiler.transform.ShellStage
+import wvlet.lang.engine.exec.Uninterruptible
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -50,7 +51,6 @@ import wvlet.lang.runner.activity.CommandOrigin
 import wvlet.lang.runner.activity.StageCommand
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.activity.TaskQueueActivityExecutor
-import wvlet.lang.runner.activity.Uninterruptible
 import wvlet.lang.runner.connector.RemoteEstimate
 import wvlet.lang.runner.connector.RemotePartStats
 import wvlet.lang.runner.connector.SourceTableStaging

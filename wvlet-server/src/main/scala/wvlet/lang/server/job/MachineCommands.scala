@@ -23,6 +23,7 @@ import wvlet.lang.compiler.transform.ShellNeeds
 import wvlet.lang.compiler.transform.ShellStage
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.parser.ParserPhase
+import wvlet.lang.engine.exec.Uninterruptible
 import wvlet.lang.model.expr.StringLiteral
 import wvlet.lang.model.plan.FlowShell
 import wvlet.lang.model.plan.StageDef
@@ -34,7 +35,6 @@ import wvlet.lang.runner.activity.CommandOrigin
 import wvlet.lang.runner.activity.CommandOutcome
 import wvlet.lang.runner.activity.CommandRunner
 import wvlet.lang.runner.activity.StageCommand
-import wvlet.lang.runner.activity.Uninterruptible
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 

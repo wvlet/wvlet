@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner.activity
 
+import wvlet.lang.engine.exec.Uninterruptible
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 
