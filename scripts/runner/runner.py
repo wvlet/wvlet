@@ -969,7 +969,7 @@ def main():
     parser.add_argument("--ssh", metavar="HOST", help="run the commands there over ssh. The token stays here, out of "
                                                       "their reach. --lock and --folder are paths there")
     parser.add_argument("--token-file", help="a file with the token, instead of WVLET_SERVER_TOKEN")
-    querier = parser.add_argument_group("one task of a pool", "The server passes these, and a one-time code as a line of stdin")
+    querier = parser.add_argument_group("one task of a pool", "The server passes these, and a one-time code as a line of stdin or as WVLET_LAUNCH_CODE")
     querier.add_argument("--attempt", metavar="JOB/ATTEMPT", help="run this task, and end")
     querier.add_argument("--runner-id", help="how the server knows this launch")
     querier.add_argument("--account", help="refuse to run as another user than this one")
@@ -985,7 +985,9 @@ def main():
     if args.token_file:
         token = Path(args.token_file).read_text().strip()
     else:
-        token = read_line() if args.attempt else os.environ.get("WVLET_SERVER_TOKEN")
+        # In a container, the code can't come by stdin. Neither may reach a command
+        code = os.environ.pop("WVLET_LAUNCH_CODE", None)
+        token = (code or read_line()) if args.attempt else os.environ.get("WVLET_SERVER_TOKEN")
     lock, folder = args.lock, args.folder
     if not args.ssh:
         if lock:

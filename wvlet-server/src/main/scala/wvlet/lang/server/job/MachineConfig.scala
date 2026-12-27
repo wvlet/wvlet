@@ -20,6 +20,7 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
+import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
@@ -127,6 +128,60 @@ case class LocalLauncherConfig(
 object LocalLauncherConfig:
   val Kind: String = "local"
 
+/**
+  * Starts queriers as containers on AWS ECS, in the network mode `awsvpc`.
+  *
+  * @param taskDefinition
+  *   its family, with or without a revision, or its ARN
+  * @param container
+  *   the container in it that runs `runner.py` as its entry point
+  * @param server
+  *   the URL of this server, as the containers reach it
+  * @param capacityProvider
+  *   such as `FARGATE_SPOT`, in place of `launchType`
+  * @param publicIp
+  *   whether the containers get a public address
+  * @param folder
+  *   where commands run that name no folder
+  * @param endpoint
+  *   the URL of the ECS API, if it isn't the region's
+  */
+case class EcsLauncherConfig(
+    region: String,
+    cluster: String,
+    taskDefinition: String,
+    container: String,
+    subnets: Seq[String],
+    server: String,
+    securityGroups: Seq[String] = Nil,
+    launchType: String = "FARGATE",
+    capacityProvider: Option[String] = None,
+    publicIp: Boolean = false,
+    folder: String = "~",
+    endpoint: Option[String] = None
+) extends LauncherConfig:
+  override def kind: String = EcsLauncherConfig.Kind
+
+  def withRegion(region: String): EcsLauncherConfig           = copy(region = region)
+  def withCluster(cluster: String): EcsLauncherConfig         = copy(cluster = cluster)
+  def withTaskDefinition(name: String): EcsLauncherConfig     = copy(taskDefinition = name)
+  def withContainer(name: String): EcsLauncherConfig          = copy(container = name)
+  def withSubnets(ids: Seq[String]): EcsLauncherConfig        = copy(subnets = ids)
+  def withServer(url: String): EcsLauncherConfig              = copy(server = url)
+  def withSecurityGroups(ids: Seq[String]): EcsLauncherConfig = copy(securityGroups = ids)
+  def withLaunchType(launchType: String): EcsLauncherConfig   = copy(launchType = launchType)
+  def withCapacityProvider(name: String): EcsLauncherConfig   = copy(capacityProvider = Some(name))
+  def noCapacityProvider(): EcsLauncherConfig                 = copy(capacityProvider = None)
+  def withPublicIp(publicIp: Boolean): EcsLauncherConfig      = copy(publicIp = publicIp)
+  def withFolder(folder: String): EcsLauncherConfig           = copy(folder = folder)
+  def withEndpoint(url: String): EcsLauncherConfig            = copy(endpoint = Some(url))
+  def noEndpoint(): EcsLauncherConfig                         = copy(endpoint = None)
+
+end EcsLauncherConfig
+
+object EcsLauncherConfig:
+  val Kind: String = "ecs"
+
 object MachineConfig:
   /** No machines: the server takes no tasks */
   val none: MachineConfig = MachineConfig()
@@ -161,10 +216,25 @@ object MachineConfig:
     "memory",
     "maxRunning",
     "launchTimeoutSeconds",
-    "command",
-    "account",
     "folder",
     "server"
+  )
+
+  private val launcherKeys = Map(
+    LocalLauncherConfig.Kind -> Set("command", "account"),
+    EcsLauncherConfig.Kind   ->
+      Set(
+        "region",
+        "cluster",
+        "taskDefinition",
+        "container",
+        "subnets",
+        "securityGroups",
+        "launchType",
+        "capacityProvider",
+        "publicIp",
+        "endpoint"
+      )
   )
 
   // Names of other targets of jobs
@@ -278,11 +348,57 @@ object MachineConfig:
       .foreach { name =>
         fail(s"'${name}' is the name of another machine's benchmark cores")
       }
-    def launcherOf(what: String, m: Map[String, JSONValue]): LauncherConfig =
+    def kindOf(what: String, m: Map[String, JSONValue]): String =
       m.get("launcher") match
-        case Some(JSONString(LocalLauncherConfig.Kind)) =>
-          def need(key: String): JSONValue = m.getOrElse(key, fail(s"${what} has no ${key}"))
-          val command                      =
+        case Some(JSONString(k)) if launcherKeys.contains(k) =>
+          k
+        case _ =>
+          val kinds = launcherKeys.keys.toSeq.sorted.map(k => s"\"${k}\"")
+          fail(s"launcher of ${what} must be ${kinds.mkString(" or ")}")
+
+    def launcherOf(what: String, m: Map[String, JSONValue]): LauncherConfig =
+      def need(key: String): JSONValue          = m.getOrElse(key, fail(s"${what} has no ${key}"))
+      def text(key: String): String             = textOf(need(key), s"${key} of ${what}")
+      def optional(key: String): Option[String] = m.get(key).map(textOf(_, s"${key} of ${what}"))
+      def texts(key: String): Seq[String]       =
+        need(key) match
+          case JSONArray(vs) if vs.nonEmpty =>
+            vs.map(textOf(_, s"each of ${key} of ${what}"))
+          case _ =>
+            fail(s"${key} of ${what} must be a list of names")
+      kindOf(what, m) match
+        case EcsLauncherConfig.Kind =>
+          val server = text("server").stripSuffix("/")
+          // Whoever can change the traffic could run commands there. runner.py refuses it too
+          if !server.startsWith("https://") && !server.startsWith("http://localhost:") then
+            fail(s"server of ${what} must be an https URL that the containers can reach")
+          EcsLauncherConfig(
+            text("region"),
+            text("cluster"),
+            text("taskDefinition"),
+            text("container"),
+            texts("subnets"),
+            server,
+            if m.contains("securityGroups") then
+              texts("securityGroups")
+            else
+              Nil
+            ,
+            optional("launchType").getOrElse("FARGATE"),
+            optional("capacityProvider"),
+            m.get("publicIp") match
+              case None =>
+                false
+              case Some(JSONBoolean(b)) =>
+                b
+              case _ =>
+                fail(s"publicIp of ${what} must be true or false")
+            ,
+            optional("folder").getOrElse("~"),
+            optional("endpoint")
+          )
+        case _ =>
+          val command =
             need("command") match
               case JSONArray(parts) if parts.nonEmpty =>
                 parts.map(textOf(_, s"each part of command of ${what}"))
@@ -297,15 +413,16 @@ object MachineConfig:
             m.get("folder").fold("~")(textOf(_, s"folder of ${what}")),
             m.get("server").map(textOf(_, s"server of ${what}"))
           )
-        case _ =>
-          fail(s"launcher of ${what} must be \"${LocalLauncherConfig.Kind}\"")
+      end match
+    end launcherOf
 
     val pools = section("pools").map { (name, body) =>
       val what = s"pool '${name}'"
       checkName(name)
       if machines.contains(name) then
         fail(s"'${name}' is both a machine and a pool")
-      val m        = fields(body, what, poolKeys)
+      val kind     = kindOf(what, fields(body, what, Set.empty))
+      val m        = fields(body, what, poolKeys ++ launcherKeys(kind))
       val capacity = MachineCapacity(
         int(m.get("cpus"), s"cpus of ${what}", MaxPoolSize),
         bytes(m.get("memory"), s"memory of ${what}"),

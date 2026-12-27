@@ -152,22 +152,28 @@ class MachineTasks(
         .filter(_.kind == JobKind.TASK)
         .sortBy(j => (j.createdAt, j.jobId))
         .foreach { j =>
-          val live = Live(j, j.spec.task.get)
+          val live     = Live(j, j.spec.task.get)
+          val launched = store.launchOf(j.jobId, j.attemptId)
           tasks += j.jobId -> live
+          launched.foreach(l =>
+            launchers.get(l.pool).foreach(_.resume(attemptOf(live), l.launchId, l.container))
+          )
           if live.isRunning then
             placement.adopt(j.jobId, needsOf(live.task), j.target)
             live.isDelivered = true
             live.leaseUntil = clock() + leaseMillis
-            store
-              .launchOf(j.jobId, j.attemptId)
-              .foreach { l =>
-                live.holder = l.querier
-                if l.isContested then
-                  contested(live)
-              }
+            launched.foreach { l =>
+              live.holder = l.querier
+              if l.isContested then
+                contested(live)
+            }
           else
             // A runner may have got it from the previous server, and must not start it
+            val before = attemptOf(live)
             newAttempt(live)
+            launched
+              .flatMap(l => launchers.get(l.pool))
+              .foreach(l => inBackground(l.stop(before, hasReported = false)))
             placement.submit(j.jobId, needsOf(live.task))
         }
     }
@@ -195,6 +201,7 @@ class MachineTasks(
       lock.notifyAll()
     }
     launchThreads.foreach(_.shutdown())
+    launchers.values.foreach(_.close())
 
   private[job] def tick(): Unit =
     try

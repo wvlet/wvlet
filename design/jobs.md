@@ -72,7 +72,10 @@ A pool (`pools` in the machines file) has no runner that asks for tasks. The ser
 - Launchers are called without the lock of `MachineTasks`, as they may wait for a network. A launcher passes ids and never the command, which process lists and cloud services would show.
 - [`LocalQuerierLauncher`](../wvlet-server/src/main/scala/wvlet/lang/server/job/LocalQuerierLauncher.scala) starts `runner.py --attempt` as a child process. Its code is the first line of its stdin, and a line `stop` ends it, since a signal doesn't reach another account's process. The end of stdin means nothing: queriers go on over a restart of the server. For the same reason their own output goes to files (`<jobs-dir>/queriers`), not to a pipe.
 - Commands of a local pool must not run as the server's own account, which could read its keys, the policy, and the job store. The server refuses its own as `account`, and `runner.py` refuses to run as any other than `account`.
-- Gate: `./sbt "server/testOnly *PoolTasksTest *WvletServerPoolTest *JobQueueConformanceTest"`. `WvletServerPoolTest` launches real processes.
+- [`EcsQuerierLauncher`](../wvlet-server/src/main/scala/wvlet/lang/server/job/EcsQuerierLauncher.scala) starts a container per launch. The launch id is the `clientToken`, so a repeated `RunTask` starts one container, and part of `startedBy`, which finds the container when the answer never came or the server ended before it stored the name (`resume`). It stops only containers it can name this way. A failed call says nothing about a container, and a container that ECS doesn't show is taken for ended only after `UnseenMillis`. `assignPublicIp` is always sent.
+- The code is in the overrides, as `WVLET_LAUNCH_CODE`, which `runner.py` removes before it runs the command. An error of AWS may quote the request, so the launcher takes the code out of its messages.
+- [`AwsJsonApi`](../wvlet-server/src/main/scala/wvlet/lang/server/job/AwsJsonApi.scala) signs with uni's `SigV4` and never repeats a call by itself: only the caller knows whether it may.
+- Gate: `./sbt "server/testOnly *PoolTasksTest *WvletServerPoolTest *EcsQuerierLauncherTest *JobQueueConformanceTest"`. `WvletServerPoolTest` launches real processes, those of the ECS pool through `FakeEcs`. No test calls AWS.
 
 ### Benchmark cores
 

@@ -16,8 +16,11 @@ package wvlet.lang.server
 import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.api.v1.job.*
 import wvlet.lang.runner.connector.WvletServerClient
+import wvlet.lang.server.job.FakeEcs
 import wvlet.lang.server.job.MachineConfig
 import wvlet.lang.server.job.QuerierLaunchers
+import wvlet.uni.cloud.AwsCredentials
+import wvlet.uni.cloud.AwsCredentialsProvider
 import wvlet.uni.http.HttpServer
 import wvlet.uni.test.UniTest
 
@@ -48,8 +51,10 @@ class WvletServerPoolTest extends UniTest:
     * @param launch
     *   the script that stands for the pool's `command`. `$n` is the number of the launch, and
     *   `$run` runs the querier
+    * @param ecs
+    *   what starts the queriers instead of the script
     */
-  private class Env(dir: Path, launch: String, launchSeconds: Int):
+  private class Env(dir: Path, launch: String, launchSeconds: Int, ecs: Option[FakeEcs] = None):
     private val port       = Using.resource(ServerSocket(0))(_.getLocalPort)
     private var stopServer = () => ()
     Files.writeString(
@@ -62,10 +67,19 @@ class WvletServerPoolTest extends UniTest:
          |""".stripMargin
     )
 
+    private val launcher =
+      ecs match
+        case Some(c) =>
+          s""""launcher": "ecs", "region": "us-east-1", "cluster": "c", "taskDefinition": "q",
+           |  "container": "querier", "subnets": ["subnet-1"], "endpoint": "${c.endpoint}",
+           |  "server": "http://localhost:${port}"""".stripMargin
+        case None =>
+          s""""launcher": "local", "command": ["bash", "${file("launch.sh")}"],
+           |  "account": "${sys.props("user.name")}"""".stripMargin
+
     Files.writeString(
       file("machines.jsonc"),
-      s"""{"pools": {"pool": {"launcher": "local", "cpus": 1, "memory": "1GB", "maxRunning": 2,
-         |  "command": ["bash", "${file("launch.sh")}"], "account": "${sys.props("user.name")}",
+      s"""{"pools": {"pool": {${launcher}, "cpus": 1, "memory": "1GB", "maxRunning": 2,
          |  "folder": "${dir}",
          |  "launchTimeoutSeconds": ${launchSeconds}}}, "leaseSeconds": 20}""".stripMargin
     )
@@ -96,7 +110,8 @@ class WvletServerPoolTest extends UniTest:
               machines,
               s"http://localhost:${port}",
               file("jobs").toString,
-              ownAccount = ""
+              ownAccount = "",
+              AwsCredentialsProvider.static(AwsCredentials("AKID", "SECRET"))
             )
           )
           .newSession
@@ -169,6 +184,74 @@ class WvletServerPoolTest extends UniTest:
     finally
       env.stop()
       (1 to 4).flatMap(n => env.processOf(s"querier${n}.pid")).foreach(_.destroy())
+
+  /** Containers of [[FakeEcs]] that are processes on this host */
+  private def withEcs(body: (Env, FakeEcs) => Unit): Unit =
+    Using.resource(FakeEcs()) { ecs =>
+      val dir       = Files.createTempDirectory(base, "ecs")
+      val processes = java.util.concurrent.ConcurrentHashMap[String, Process]()
+      ecs.onStart =
+        c =>
+          val b = ProcessBuilder((Seq("python3", script.toString) ++ c.command)*)
+          c.environment.foreach(b.environment.put(_, _))
+          b.redirectErrorStream(true).redirectOutput(dir.resolve("out").toFile)
+          val p = b.start()
+          p.getOutputStream.close()
+          processes.put(c.arn, p)
+          p.onExit
+            .thenAccept(p =>
+              ecs.end(
+                c.arn,
+                FakeEcs.Stopped("Essential container in task exited", exitCode = Some(p.exitValue))
+              )
+            )
+      ecs.onStop = arn => Option(processes.get(arn)).foreach(_.destroy())
+      val env = Env(dir, "", 60, Some(ecs))
+      try
+        env.start()
+        body(env, ecs)
+      finally
+        env.stop()
+        processes.values.forEach(_.destroy())
+    }
+
+  test("should run tasks in containers, whose commands can't see the code") {
+    withEcs { (e, ecs) =>
+      val ids = Seq(e.submit("echo \"[$WVLET_LAUNCH_CODE]\""), e.submit("exit 3"))
+      e.awaitState(ids(0), JobState.FINISHED)
+      e.log(ids(0)) shouldBe "[]\n"
+      e.awaitState(ids(1), JobState.FAILED).exitCode shouldBe Some(3)
+      e.await("the end of the containers")(ecs.running.isEmpty)
+      ecs.all.size shouldBe 2
+    }
+  }
+
+  test("should end a task as LOST with the reason of ECS when its container dies") {
+    withEcs { (e, ecs) =>
+      val id = e.submit("echo x >> runs; sleep 300")
+      e.await("the start")(e.read("runs").nonEmpty)
+      val oom = "OutOfMemoryError: Container killed due to memory usage"
+      ecs.end(ecs.all.head.arn, FakeEcs.Stopped("Task failed", containerReason = Some(oom)))
+      ecs.onStop(ecs.all.head.arn)
+      val job = e.awaitState(id, JobState.LOST)
+      job.error.get shouldContain oom
+      (e.read("runs"), ecs.all.size) shouldBe ("x\n", 1)
+    }
+  }
+
+  test("should stop the container of a canceled task, also after a restart of the server") {
+    withEcs { (e, ecs) =>
+      val id = e.submit("echo x >> runs; sleep 300")
+      e.await("the start")(e.read("runs").nonEmpty)
+      e.stop()
+      e.start()
+      e.job(id).state shouldBe JobState.RUNNING
+      e.cancel(id)
+      e.awaitState(id, JobState.CANCELED)
+      e.await("the end of the container")(ecs.running.isEmpty)
+      (e.read("runs"), ecs.all.size) shouldBe ("x\n", 1)
+    }
+  }
 
   test("should run tasks in queriers that come and go with them") {
     withEnv() { e =>
