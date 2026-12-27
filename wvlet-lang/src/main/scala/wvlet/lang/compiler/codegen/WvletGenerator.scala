@@ -1178,8 +1178,16 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
 
   private def unsupportedNode(nodeType: String, span: Span): Doc =
     val loc = ctx.sourceLocationAt(span)
-    // A comment ends with the line, so the rest of a text with line breaks would be read as code
-    val msg = s"Unsupported ${nodeType} (${loc})".replaceAll("\\s*[\\r\\n]\\s*", " ")
+    // A comment ends with the line, so the rest of a text with line breaks would be read as code.
+    // Other control characters may not be in a comment
+    val msg = s"Unsupported ${nodeType} (${loc})"
+      .replaceAll("\\s*[\\r\\n]\\s*", " ")
+      .map(c =>
+        if c < ' ' then
+          ' '
+        else
+          c
+      )
     warn(msg)
     text(s"-- ${msg}")
 
