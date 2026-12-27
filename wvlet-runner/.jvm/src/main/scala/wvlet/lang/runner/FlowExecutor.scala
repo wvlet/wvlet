@@ -53,6 +53,7 @@ import wvlet.lang.runner.activity.Uninterruptible
 import wvlet.lang.runner.connector.RemoteEstimate
 import wvlet.lang.runner.connector.RemotePartStats
 import wvlet.lang.runner.connector.SourceTableStaging
+import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.federation.FederationOption
 import wvlet.lang.runner.federation.FederationOptions
 import wvlet.lang.runner.federation.FederationParts
@@ -226,7 +227,9 @@ class FlowExecutor(
     // The stages that check rows and write none, by name
     stageTests: Map[String, StageTest] = Map.empty,
     forBuild: Boolean = false,
-    rerunsOnSameUpstream: Boolean = false
+    rerunsOnSameUpstream: Boolean = false,
+    // Runs the query stages that can leave this process in others
+    remoteStages: Option[RemoteStages] = None
 ) extends LogSupport:
 
   // Activity items share the task queue's store, so queue dispatch and batch admission see the
@@ -482,6 +485,10 @@ class FlowExecutor(
     val jumpTargetFlows = FlowPreflight.jumpTargetsOf(flowStages)
     FlowPreflight.checkActivationTargets(flow :: jumpTargetFlows.values.toList, activationSinks)
     FlowPreflight.checkStageEngines(flowStages, engineNameFor)
+    remoteStages.foreach { r =>
+      r.checkStorage(flowStages)
+      r.whyNone.foreach(why => workEnv.info(s"Every stage runs in this process: ${why}"))
+    }
 
     // Stages materialize into run-scoped tables so that concurrent runs and real tables with the
     // same name never collide
@@ -579,6 +586,26 @@ class FlowExecutor(
       Option(heartbeatChecks.remove(key)).foreach(_.cancel(false))
       lastBeats.remove(key)
 
+    // With remote stages, what each attempt committed, and the version that readers of a stage's
+    // table read. Only the scheduler thread writes the versions, before it starts a reader
+    val outcomes      = ConcurrentHashMap[(String, Int), FlowStageOutcome]()
+    val stageVersions = ConcurrentHashMap[String, java.lang.Long]()
+
+    // What the default engine's stage table holds, when its versions matter
+    def storedOutcome(ls: FlowLowering.LoweredStage): Option[FlowStageOutcome] =
+      (remoteStages, connector) match
+        case (Some(r), w: WvletEngineConnector)
+            if r.whyNone.isEmpty && engineNameFor(ls) == defaultEngineName &&
+              !stageTests.contains(ls.name) && !ls.body.exists(_.isInstanceOf[Save]) =>
+          Some(RemoteStages.outcomeOf(w.session, tableFor(ls.name)))
+        case _ =>
+          None
+
+    def pinStages(query: Relation): Relation = RemoteStages.pinned(
+      query,
+      stageVersions.asScala.map((stage, version) => tableFor(stage) -> version.longValue).toMap
+    )
+
     // Items of the activity stages that ran, whose tables hold one row per item. Written by workers
     val activityItems = ConcurrentHashMap[String, Long]()
 
@@ -663,7 +690,7 @@ class FlowExecutor(
                       routeFilters,
                       ls.name
                     )
-                    engine.hasRows(poll)(using typedContext)
+                    engine.hasRows(pinStages(poll))(using typedContext)
                   val interval = stageConfigs(ls.name).pollIntervalMillis.max(1L)
                   workEnv.info(s"Stage ${ls.name} waits until its sensor condition holds")
                   beat(attemptKey)
@@ -686,6 +713,7 @@ class FlowExecutor(
                   stageNames,
                   tableIn(typedContext),
                   routeFilters,
+                  pinStages,
                   registerStatement =
                     stmt =>
                       checkMayWrite(attemptKey)
@@ -730,8 +758,41 @@ class FlowExecutor(
                   )(using typedContext)
                 activityItems.put(ls.name, items)
               case (None, None) =>
-                materialize(typedStage)
+                remoteStages match
+                  case Some(remote) =>
+                    remote.whyNot(typedStage, stageNames)(using typedContext) match
+                      case None =>
+                        val inputs =
+                          ls.stage
+                            .inputRefs
+                            .map(_.fullName)
+                            .distinct
+                            .flatMap(s => Option(stageVersions.get(s)).map(s -> _.longValue))
+                            .toMap
+                        val outcome =
+                          withStageSlot(attemptKey, typedStage) {
+                            remote.run(
+                              plan,
+                              ls.name,
+                              attemptKey._2,
+                              FlowExecutor.timestampOf(
+                                runTimeMillis,
+                                FlowScheduleConfig.fromFlow(flow).zoneId
+                              ),
+                              inputs,
+                              () => beat(attemptKey)
+                            )
+                          }
+                        outcomes.put(attemptKey, outcome)
+                      case Some(why) =>
+                        if remote.whyNone.isEmpty then
+                          workEnv.info(s"Stage ${ls.name} runs in this process: ${why}")
+                        materialize(typedStage)
+                  case None =>
+                    materialize(typedStage)
             end match
+            if !outcomes.containsKey(attemptKey) then
+              storedOutcome(ls).foreach(outcomes.put(attemptKey, _))
             // Deliver the materialized output to activation sinks. A sink exception fails the
             // attempt and follows the stage's retry policy
             ls.activateTargets
@@ -770,7 +831,20 @@ class FlowExecutor(
       )
 
     // Owned by this (caller) thread; worker threads only post events to the eventQueue
-    var flowRun          = FlowRunState.start(plan, resumeFrom)
+    var flowRun = FlowRunState.start(plan, resumeFrom)
+    // Readers of a reused table get its recorded version. A run of an older version has none: its
+    // tables are read as they are now, each looked up once for all its readers
+    for
+      reused <- reusedStages;
+      ls     <- flowStages.find(_.name == reused.name)
+    do
+      reused
+        .version
+        .orElse(storedOutcome(ls).map(_.version))
+        .foreach { version =>
+          stageVersions.put(ls.name, version)
+          flowRun = flowRun.committedAt(ls.name, version)
+        }
     var cancellationDone = false
 
     val threadFactory =
@@ -794,8 +868,11 @@ class FlowExecutor(
     var pendingCounts                                  = 0
     def countRows(ls: FlowLowering.LoweredStage): Unit =
       if registry.isDefined then
+        val committed = Option(outcomes.get((ls.name, flowRun.progress(ls.name).attempts)))
         if activityItems.containsKey(ls.name) then
           flowRun = flowRun.rowsCounted(ls.name, Some(activityItems.get(ls.name)))
+        else if committed.isDefined then
+          flowRun = flowRun.rowsCounted(ls.name, committed.flatMap(_.rows))
         else
           pendingCounts += 1
           countPool.submit(
@@ -1208,6 +1285,10 @@ class FlowExecutor(
                 flowRun = next
                 outcome match
                   case AttemptOutcome.Succeeded =>
+                    Option(outcomes.get((name, attempt))).foreach { o =>
+                      stageVersions.put(name, o.version)
+                      flowRun = flowRun.committedAt(name, o.version)
+                    }
                     countRows(s)
                   case AttemptOutcome.Failed(e) =>
                     val message = s"Stage ${name} failed after ${attempt} attempts: ${e.getMessage}"
@@ -1608,6 +1689,7 @@ class FlowExecutor(
       stageNames: Set[String],
       tableFor: String => String,
       routeFilters: Map[(String, String), Expression],
+      pinStages: Relation => Relation,
       registerStatement: CancellableStatement => Unit,
       deregisterStatement: () => Unit
   )(using ctx: Context): Unit =
@@ -1625,12 +1707,8 @@ class FlowExecutor(
           withForeignTables(ls, query, tableFor)(_.query(_, rowLimit))
         }
       case None =>
-        val executable = FlowLowering.rewriteStageRefs(
-          body,
-          ls.name,
-          stageNames,
-          tableFor,
-          routeFilters
+        val executable = pinStages(
+          FlowLowering.rewriteStageRefs(body, ls.name, stageNames, tableFor, routeFilters)
         )
         withForeignTables(ls, executable, tableFor) {
           case (stageEngine, save: Save) =>

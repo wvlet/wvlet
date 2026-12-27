@@ -29,6 +29,9 @@ import wvlet.lang.api.v1.flow.StageState
   *   polling count toward the stage's time
   * @param rows
   *   The rows of the materialized stage table, when the stage engine can count them cheaply
+  * @param version
+  *   The L-Store version that the stage table was committed at, for a run whose stages run in other
+  *   processes. Later stages read the table at it, after a resume too
   */
 case class StageRunRecord(
     name: String,
@@ -40,7 +43,8 @@ case class StageRunRecord(
     lastPollAtMillis: Option[Long] = None,
     startedAtMillis: Option[Long] = None,
     finishedAtMillis: Option[Long] = None,
-    rows: Option[Long] = None
+    rows: Option[Long] = None,
+    version: Option[Long] = None
 )
 
 /**

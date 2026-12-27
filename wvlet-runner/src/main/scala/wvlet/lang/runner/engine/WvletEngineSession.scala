@@ -4098,6 +4098,15 @@ class WvletEngineSession private (
   /** Whether a table of this name is registered (in memory, in the warehouse, or from files) */
   def hasTable(name: String): Boolean = engine.catalog.find(tableKey(name)).isDefined
 
+  /**
+    * The database version of the last change of table `name`'s rows, from which it reads as it is
+    * now. None when it isn't an L-Store table
+    */
+  def storedVersion(name: String): Option[Long] =
+    refreshWarehouse()
+    val key = tableKey(name)
+    logOf(key).flatMap(_.tableState(key)).map(_.lastFileChange)
+
   /** The rows of the table from its metadata, or None when the table doesn't know them */
   def rowCount(name: String): Option[Long] = engine
     .catalog

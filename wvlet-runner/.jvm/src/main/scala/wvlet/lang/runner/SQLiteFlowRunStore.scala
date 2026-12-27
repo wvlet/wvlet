@@ -70,6 +70,7 @@ class SQLiteFlowRunStore(dbPath: Path) extends SqlFlowRunStore:
         |  started_at    integer,
         |  finished_at   integer,
         |  row_count     integer,
+        |  table_version integer,
         |  primary key(run_id, ordinal)
         |)""".stripMargin)
       // Migrate stage tables created before the sensor-liveness and stage-timing columns
