@@ -17,7 +17,7 @@ set -euo pipefail
 MODULES="java.base,java.desktop,java.logging,java.management,java.naming,java.net.http"
 MODULES="${MODULES},java.security.jgss,java.sql,java.transaction.xa,java.xml"
 MODULES="${MODULES},jdk.unsupported,jdk.charsets,jdk.zipfs"
-MODULES="${MODULES},java.rmi,jdk.httpserver,jdk.jfr"
+MODULES="${MODULES},java.rmi,jdk.httpserver,jdk.jfr,jdk.management"
 # kafka-clients (wvlet-kafka, the `--sink kafka://` of wvlet changes) authenticates with SASL
 MODULES="${MODULES},java.security.sasl"
 
