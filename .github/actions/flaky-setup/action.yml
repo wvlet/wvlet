@@ -18,7 +18,7 @@ runs:
       if: ${{ inputs.platform == 'js' }}
       with:
         node-version: '24'
-        # No pnpm cache: it would be saved after the job ran code under test, for every job of main
+        # The workflow can't save caches (cache-mode), and few of its runs need pnpm
         package-manager-cache: false
     - name: Install what Scala.js tests load
       if: ${{ inputs.platform == 'js' }}

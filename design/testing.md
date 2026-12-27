@@ -279,6 +279,15 @@ The wvlet org's Free plan runs at most 20 GitHub-hosted jobs (5 macOS) at once, 
 - A matrix lists only the entries that run (see `native.yml`'s "Plan platforms" step). A job with every step skipped still takes a runner.
 - Only full-matrix `native.yml` runs upload libwvlet packages (`libwvlet-*`, `verified-*`, kept 7 days). The Python workflows take the newest `verified-*` from main; see [Python wheels](releasing.md#python-wheels).
 
+## Code scanning
+
+GitHub's CodeQL scans `main` and PRs into it (the default setup, in the repository's settings). It doesn't scan `develop` or PRs into it, and CodeQL can't read Scala.
+
+- `code-scan.yml` scans PRs into `develop` and `topic/<name>` with the same queries, when they change workflows, JavaScript, TypeScript, HTML, Python, or C. It fails on any finding, so `develop` stays without one. It isn't a required check: auto-merge doesn't wait for it, so wait for it yourself before merging.
+- By hand: `scripts/code-scan`, about half a minute.
+- Fix the cause of a finding. For a false alarm, add its rule and file to `false_alarms` in the script, with the reason, and dismiss the alert with the same reason once it shows on `main`.
+- A workflow that runs code of another branch than its own, such as `develop`'s in a scheduled run of `main`, sets `cache-mode: read`. Otherwise that code can save a cache that `main`'s jobs restore. CodeQL and actionlint 1.7.12 don't know the key: CodeQL still reports the job, and actionlint calls the key unexpected.
+
 ## Flaky tests
 
 `flaky-tests.yml` finds tests that fail on `develop` or `main` without a cause in the change, runs them again, and proposes a fix of one as a draft PR into `develop`. It never merges, and never quarantines or skips a test. The scripts are in `scripts/flaky/`.
@@ -296,7 +305,7 @@ The wvlet org's Free plan runs at most 20 GitHub-hosted jobs (5 macOS) at once, 
 
 - The other verdicts are never tried: "regression" (failed in 2 or more runs in a row), "build", "infrastructure", "unexplained" (a job failed without a failed test, such as a mistake in a workflow's script), and "insufficient" (no later run yet).
 - No test is tried while an open PR changes its file, or when a repair, a repair PR, or a reproduction that found no flake is newer than its last failure. One that was shown to be flaky stays first in line for a repair.
-- **What each job may do.** Logs are data: a name from one goes into a command only after `ci_logs.safe_*`. The jobs that run code of the repository have no secret and a read-only token. The agent's job has the agent's credential, and the agent has no shell and no network. The job that writes runs only git, `gh`, and the check of the patch, whose digest comes from the agent's job. Keep these apart when you change the workflow.
+- **What each job may do.** Logs are data: a name from one goes into a command only after `ci_logs.safe_*`. The jobs that run code of the repository have no secret, a read-only token, and no right to save a cache. The agent's job has the agent's credential, and the agent has no shell and no network. The job that writes runs only git, `gh`, and the check of the patch, whose digest comes from the agent's job. Keep these apart when you change the workflow.
 - The evidence (the report, each run's log, the patch, the diagnosis) is in the run's artifacts for 90 days, also when no PR is opened.
 - The tests of "L-Store on S3" can't be reproduced by it, as they need an S3 server.
 - To see what it says about a run: `python3 scripts/flaky/detect.py --run <id>`. A run of a PR is only shown, never tried. To reproduce by hand: `python3 scripts/flaky/reproduce.py target/flaky/candidate-<key>.json`.

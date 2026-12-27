@@ -21,6 +21,10 @@ on:
 
 permissions: {}
 
+# The jobs run code of develop, and a patch of the agent, in runs of main. With a token that can
+# write, that code could save a cache that main's jobs restore. actionlint doesn't know this key yet
+cache-mode: read
+
 concurrency:
   group: ${{ github.workflow }}
 
