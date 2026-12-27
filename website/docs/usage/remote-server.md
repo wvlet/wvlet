@@ -285,6 +285,7 @@ wvlet job submit --server https://wvlet.example.com -m small --memory 2GB --foll
 - `launcher` is `local`: the processes run on the server's host.
 - `command` starts [`runner.py`](https://github.com/wvlet/wvlet/blob/main/scripts/runner/runner.py) as another user, `account`. The server's own account is refused, since commands could then read the server's keys and job history. For `sudo -n`, allow the server's user to run this command as `account` without a password.
 - A pool needs no token from you, and no `serve` grant. The server gives each process a token of its own, which can only report on that one command and stops working when the command ends.
+- Commands that run at the same time in one pool share `account`, so one may read the files, and on some hosts the memory, of another's processes, their tokens included. Give people who don't trust each other pools with different accounts.
 - `folder` (default `~`, the home of `account`) is where commands run that name no folder. `server` is the server's URL for the processes (default: its port on `localhost`).
 - Only commands that name the pool (`-m`, or `machine:` of a flow's stage) go there. `--exclusive` isn't possible.
 - A process that doesn't start its command within `launchTimeoutSeconds` (default 300) is given up, and another one is started. After three launches the job fails with the reason (`LAUNCH_FAILED`).
