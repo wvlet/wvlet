@@ -1,5 +1,15 @@
 package wvlet.lang.runner
 
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.AccessPolicy
+import wvlet.lang.access.Grant
+import wvlet.lang.access.Grantee
+import wvlet.lang.access.InMemoryAccessControl
+import wvlet.lang.access.Principal
+import wvlet.lang.access.Privilege
+import wvlet.lang.access.SecurableObject
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
@@ -26,7 +36,9 @@ class RemoteStagesProject(
     files: Map[String, String],
     properties: Map[String, Any],
     schema: Option[String] = None,
-    otherConnectors: Seq[ConnectorConfig] = Nil
+    otherConnectors: Seq[ConnectorConfig] = Nil,
+    principal: Principal = Principal.admin,
+    accessControl: AccessControl = AccessControl.allowAll
 ):
   val dir: Path = Files.createTempDirectory("wvlet-owner").toRealPath()
 
@@ -46,7 +58,13 @@ class RemoteStagesProject(
   )
 
   lazy val loaded: FlowLoader.LoadedFlows =
-    val l = FlowRunLauncher.loadFlows(dir.toString, workEnv, Some(profile))
+    val l = FlowRunLauncher.loadFlows(
+      dir.toString,
+      workEnv,
+      Some(profile),
+      principal,
+      accessControl
+    )
     l.compileResult.reportAllErrors
     l
 
@@ -110,6 +128,19 @@ class RemoteStagesProject(
 
 end RemoteStagesProject
 
+trait TestStageLauncher extends FlowStageLauncher:
+  override def name: String                  = "the test"
+  override def allowsOwner: Boolean          = true
+  override def parallelism: Int              = 4
+  override def cancel(request: String): Unit = ()
+
+object TestStageLauncher:
+  def apply(body: FlowStageTask => FlowStageOutcome): FlowStageLauncher =
+    new TestStageLauncher:
+      override def run(task: FlowStageTask, progress: FlowStageProgress): FlowStageOutcome = body(
+        task
+      )
+
 /** Which stages of a flow leave its process, and what they read, over an in-memory object store */
 class RemoteStagesTest extends UniTest:
   LogDatabases.setStore("s3://remote-stages", MemoryObjectStore())
@@ -119,10 +150,10 @@ class RemoteStagesTest extends UniTest:
   )
 
   /** Runs each task from its JSON in a folder of its own, as another process does */
-  private class Launcher(before: FlowStageTask => Unit = _ => ()) extends FlowStageLauncher:
+  private class Launcher(before: FlowStageTask => Unit = _ => ()) extends TestStageLauncher:
     val tasks = ConcurrentLinkedQueue[FlowStageTask]()
 
-    override def run(task: FlowStageTask, heartbeat: () => Unit): FlowStageOutcome =
+    override def run(task: FlowStageTask, progress: FlowStageProgress): FlowStageOutcome =
       tasks.add(task)
       before(task)
       val received = FlowStageTask.fromJson(task.toJson)
@@ -130,6 +161,10 @@ class RemoteStagesTest extends UniTest:
       FlowStageTask.run(received, Files.createTempDirectory("wvlet-querier").toString)
 
     def stages: Set[String] = tasks.asScala.map(_.stage).toSet
+
+  /** Stages that can't leave fail */
+  private class OnlyThere extends Launcher:
+    override def allowsOwner: Boolean = false
 
   private def check(r: FlowExecutionResult): Unit =
     r.stageResults.flatMap(_.error).map(_.getMessage) shouldBe Nil
@@ -299,7 +334,7 @@ class RemoteStagesTest extends UniTest:
       val versions = ConcurrentLinkedQueue[Seq[Long]]()
       val r        = p.run(
         "F",
-        (task, _) =>
+        TestStageLauncher { task =>
           def attempt() = FlowStageTask.run(
             task,
             Files.createTempDirectory("wvlet-querier").toString
@@ -308,6 +343,7 @@ class RemoteStagesTest extends UniTest:
           val outcomes = Seq(attempt(), other.get(), attempt())
           versions.add(outcomes.map(_.version))
           outcomes.head
+        }
       )
       check(r)
       versions.size shouldBe 5
@@ -329,9 +365,10 @@ class RemoteStagesTest extends UniTest:
     )
     p.run(
       "F",
-      (task, _) =>
+      TestStageLauncher { task =>
         sent = Some(task)
         FlowStageOutcome(0)
+      }
     )
     // The default storage of flows, which stays in this process, but takes the same path
     val folder = Files.createTempDirectory("lstore").toRealPath().toString
@@ -356,10 +393,10 @@ class RemoteStagesTest extends UniTest:
       newDatabase()
     )
     // Commits, and then fails as if its process was lost
-    class Lost extends FlowStageLauncher:
+    class Lost extends TestStageLauncher:
       var requests = Seq.empty[Option[String]]
 
-      override def run(task: FlowStageTask, heartbeat: () => Unit): FlowStageOutcome =
+      override def run(task: FlowStageTask, progress: FlowStageProgress): FlowStageOutcome =
         requests :+= task.request
         FlowStageTask.run(task, Files.createTempDirectory("wvlet-querier").toString)
         throw IllegalStateException("lost")
@@ -417,10 +454,152 @@ class RemoteStagesTest extends UniTest:
         Map[String, Any]("lstore" -> Files.createTempDirectory("lstore").toString)
       )
     do
-      val launcher = Launcher()
+      val launcher = OnlyThere()
       val e        = intercept[Exception](RemoteStagesProject(flow, properties).run("F", launcher))
-      e.getMessage shouldContain "set the connector's lstore property"
+      e.getMessage shouldContain "Stage a can't run on the test"
+      e.getMessage shouldContain "set its lstore property"
       launcher.tasks.isEmpty shouldBe true
+  }
+
+  test("should fail a stage that another process can't run, unless it may run here") {
+    val file = Files.createTempFile("wvlet", ".csv")
+    Files.writeString(file, "id\n1\n")
+    val p = RemoteStagesProject(
+      Map("f.wv" -> s"""flow F = {
+             |  stage a = from [[1]] as t(id)
+             |  stage b = from '${file}'
+             |  stage c = from a | add id + 1 as next
+             |}""".stripMargin),
+      newDatabase()
+    )
+    val launcher = OnlyThere()
+    val r        = p.run("F", launcher)
+    r.stageResults.map(s => s.name -> s.state.stateName) shouldBe
+      List("a" -> "success", "b" -> "failed", "c" -> "success")
+    r.stageResults(1).error.get.getMessage shouldContain "it reads the local file"
+    launcher.stages shouldBe Set("a", "c")
+    check(p.run("F", Launcher()))
+  }
+
+  test("should give another process only the grants that the stage used") {
+    val database = newDatabase()
+    val admin    = RemoteStagesProject(
+      Map("f.wv" -> """flow Setup = {
+            |  stage a = from [[1]] as t(id) | save to visible
+            |  stage b = from [[2]] as t(id) | save to other
+            |  stage c = from [[3]] as t(id) | save to hidden
+            |}""".stripMargin),
+      database
+    )
+    check(admin.run("Setup", Launcher()))
+    val catalog             = admin.loaded.compileResult.context.catalog.catalogName
+    val alice               = Principal("alice", org = Some("acme"))
+    def table(name: String) = SecurableObject.table(catalog, "main", name)
+    def grant(p: Privilege, o: SecurableObject) = Grant(p, o, Grantee.User("alice"))
+    val policy                                  = InMemoryAccessControl(
+      AccessPolicy(grants =
+        Seq(
+          grant(Privilege.usage, SecurableObject.catalog(catalog)),
+          grant(Privilege.usage, SecurableObject.schema(catalog, "main")),
+          grant(Privilege.create, SecurableObject.schema(catalog, "main")),
+          grant(Privilege.read, table("visible")),
+          grant(Privilege.read, table("other")),
+          grant(Privilege.run_job, SecurableObject.org("acme"))
+        )
+      )
+    )
+    val p = RemoteStagesProject(
+      Map("f.wv" -> """flow F = {
+            |  stage a = from visible
+            |  stage b = from a | add id + 1 as next
+            |}
+            |flow G = {
+            |  stage a = from hidden
+            |}
+            |flow H = {
+            |  stage a = from [[1]] as t(id) | append to added
+            |  stage b = from [[2]] as t(id) | append to added depends on a
+            |}""".stripMargin),
+      database,
+      principal = alice,
+      accessControl = policy
+    )
+    val launcher = OnlyThere()
+    val r        = p.run("F", launcher)
+    check(r)
+    p.rows(r, "b") shouldBe Seq(Seq(1, 2))
+    val tasks                      = launcher.tasks.asScala.toSeq.sortBy(_.stage)
+    def grantsOf(t: FlowStageTask) =
+      t.access.get.grants.map(g => s"${g.privilege} on ${g.on}").toSet
+    val grants = tasks.map(grantsOf)
+    grants.head shouldContain s"read on table ${catalog}.main.visible"
+    grants.flatten.exists(_.contains("other")) shouldBe false
+    grants(1) shouldBe Set("run_job on org acme")
+
+    val adding = OnlyThere()
+    check(p.run("H", adding))
+    admin.tableRows("added") shouldBe Seq(Seq(1), Seq(2))
+    // Its grants cover the table that the first one may have created before it looks
+    adding
+      .tasks
+      .asScala
+      .toSeq
+      .map(t => grantsOf(t))
+      .foreach {
+        _ shouldContain s"append on table ${catalog}.main.added"
+      }
+
+    // Refused here, before anything is launched
+    val denied = OnlyThere()
+    p.run("G", denied).hasError shouldBe true
+    denied.tasks.isEmpty shouldBe true
+
+    // The other process refuses what the check here didn't allow, whatever the task says
+    val changed = tasks
+      .head
+      .copy(
+        sources = tasks.head.sources.map((f, text) => f -> text.replace("visible", "other")),
+        request = None
+      )
+    val e = intercept[WvletLangException](
+      FlowStageTask.run(changed, Files.createTempDirectory("wvlet-querier").toString)
+    )
+    e.getMessage shouldContain "other"
+    Set(StatusCode.PERMISSION_DENIED, StatusCode.TABLE_NOT_FOUND) shouldContain e.statusCode
+
+    // Nor can it read the tables of other runs
+    val spied = tasks
+      .head
+      .copy(
+        sources = tasks
+          .head
+          .sources
+          .map((f, text) =>
+            f ->
+              text.replace("from visible", s"from `${FlowExecutor.stageTableName(r.runId, "b")}`")
+          ),
+        runId = "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        request = None
+      )
+    intercept[WvletLangException](
+      FlowStageTask.run(spied, Files.createTempDirectory("wvlet-querier").toString)
+    )
+  }
+
+  test("should refuse a task of another version of Wvlet") {
+    val p = RemoteStagesProject(
+      Map("f.wv" -> "flow F = {\n  stage a = from [[1]] as t(id)\n}"),
+      newDatabase()
+    )
+    val launcher = Launcher()
+    check(p.run("F", launcher))
+    val e = intercept[WvletLangException](
+      FlowStageTask.run(
+        launcher.tasks.peek().copy(wvletVersion = "0.0.1"),
+        Files.createTempDirectory("wvlet-querier").toString
+      )
+    )
+    e.getMessage shouldContain "comes from Wvlet 0.0.1"
   }
 
   test("should keep every stage here when a setting can't be sent") {

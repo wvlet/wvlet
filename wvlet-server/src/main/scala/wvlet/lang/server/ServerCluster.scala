@@ -36,6 +36,7 @@ import wvlet.lang.engine.distributed.WorkerScaler
 import wvlet.lang.engine.distributed.WorkerStarter
 import wvlet.lang.server.job.JobResource
 import wvlet.lang.server.job.QueueConfig
+import wvlet.lang.server.job.QueueTarget
 import wvlet.uni.log.LogSupport
 
 import java.io.File
@@ -240,7 +241,7 @@ class ServerCluster(config: Option[ServerClusterConfig]) extends AutoCloseable w
     queues
       .targets
       .collectFirst {
-        case (queue, QueryPlacement.Cluster) if config.isEmpty =>
+        case (queue, QueueTarget.Placement(QueryPlacement.Cluster)) if config.isEmpty =>
           queue
       }
       .foreach { queue =>

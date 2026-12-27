@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.access.AccessNeeds
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Grant
 import wvlet.lang.access.Grantee
@@ -163,10 +164,17 @@ object AccessCheck extends Phase("access-check"):
     * Check a stage of a flow run before it runs, as the context's principal: `usage` on the
     * connection it runs in, its body strictly (reads, `wait until` sensors, saves), then `run_job`.
     * Names of the flow's stages read its own run tables. A no-op without a policy
+    *
+    * @return
+    *   the privileges that the stage needed, all of which the principal has
     */
-  def checkStage(stage: StageDef, stageNames: Set[String])(using ctx: Context): Unit =
+  def checkStage(stage: StageDef, stageNames: Set[String])(using ctx: Context): AccessNeeds =
     if ctx.global.isAccessControlled then
-      Checker().checkStage(stage, stageNames)
+      val checker = Checker()
+      checker.checkStage(stage, stageNames)
+      checker.needs
+    else
+      AccessNeeds()
 
   /**
     * Check an activation or notification target of a flow run, as the context's principal: a `file`
@@ -345,10 +353,14 @@ object AccessCheck extends Phase("access-check"):
         case other =>
           require(SecurableObject.connection(other), Privilege.usage, span)
 
+    /** What the strict checks so far asked for */
+    var needs: AccessNeeds = AccessNeeds()
+
     private def require(obj: SecurableObject, privilege: Privilege, span: Span): Boolean =
       val allowed = ac.check(principal, obj, privilege)
       if !lenient then
         g.accessAudit.decided(principal, obj, privilege, allowed)
+        needs = needs.copy(privileges = needs.privileges + (obj -> privilege))
       if allowed then
         true
       else if lenient then
@@ -366,6 +378,8 @@ object AccessCheck extends Phase("access-check"):
         }
 
     private def requireAdmin(what: String, span: Span): Unit =
+      if !lenient then
+        needs = needs.copy(isAdmin = true)
       if !g.isAdmin && !lenient then
         throw StatusCode
           .PERMISSION_DENIED
@@ -772,6 +786,9 @@ object AccessCheck extends Phase("access-check"):
                 require(t, privilege, span)
               else
                 require(SecurableObject.schema(c, s), Privilege.create, span)
+                // Another stage may create it before the process of this one looks
+                if !lenient then
+                  needs = needs.copy(privileges = needs.privileges + (t -> privilege))
             case _ =>
 
     private def writeTarget(target: TableOrFileName, privilege: Privilege, span: Span): Unit =

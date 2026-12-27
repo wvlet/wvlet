@@ -177,6 +177,17 @@ case class AccessPolicy(
 
 end AccessPolicy
 
+/**
+  * What a statement may do because its check passed
+  *
+  * @param isAdmin
+  *   whether it does something that only admins may
+  */
+case class AccessNeeds(
+    privileges: Set[(SecurableObject, Privilege)] = Set.empty,
+    isAdmin: Boolean = false
+)
+
 /** An [[AccessControl]] over a policy held in memory, for embedding and tests */
 class InMemoryAccessControl(initial: AccessPolicy) extends AccessControl:
   @volatile

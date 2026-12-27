@@ -22,6 +22,7 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
+import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONDouble
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONObject
@@ -105,6 +106,20 @@ case class QueueSelector(
 
 end QueueSelector
 
+/** Where a queue sends what the Wvlet engine runs for its jobs */
+enum QueueTarget:
+  /** Queries and stages run on the server or its cluster */
+  case Placement(placement: QueryPlacement)
+
+  /**
+    * The query stages of flow runs each run on a querier of the pool `name`. Queries aren't
+    * affected
+    *
+    * @param serverFallback
+    *   whether stages that can't run there run on the server. They fail otherwise
+    */
+  case Pool(name: String, serverFallback: Boolean)
+
 /**
   * The server's queues and the rules that choose one for each job, from `queues.jsonc`. The first
   * matching rule wins, and a job no rule matches goes to `default`, which always exists.
@@ -119,7 +134,7 @@ end QueueSelector
   * @param maxCpuLoad
   *   the load per CPU ([[CpuMonitor]]) from which no more jobs start in the server's process
   * @param targets
-  *   where the queues that set a `target` run their queries on the Wvlet engine
+  *   where the queues that set a `target` run what the Wvlet engine runs
   */
 case class QueueConfig(
     queues: Map[QueuePath, QueueLimits] = Map(QueuePath.default -> QueueLimits()),
@@ -127,7 +142,7 @@ case class QueueConfig(
     isConfigured: Boolean = false,
     engines: Map[String, Int] = Map.empty,
     maxCpuLoad: Option[Double] = None,
-    targets: Map[QueuePath, QueryPlacement] = Map.empty
+    targets: Map[QueuePath, QueueTarget] = Map.empty
 ):
   import QueueConfig.*
 
@@ -145,6 +160,20 @@ case class QueueConfig(
       }
       .headOption
 
+  /** This, unless a queue targets a pool that `machines` doesn't have */
+  def checkedPools(machines: MachineConfig): QueueConfig =
+    targets.foreach {
+      case (queue, QueueTarget.Pool(name, _)) if !machines.isPool(name) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"The target of queue '${queue}' is ${name}, which is no pool of the machines file. " +
+              "Queues don't move queries to other engines"
+          )
+      case _ =>
+    }
+    this
+
   /** Whether jobs can wait in `path`: a queue of this configuration without queues inside it */
   def isLeaf(path: QueuePath): Boolean =
     !path.isRoot &&
@@ -156,11 +185,22 @@ case class QueueConfig(
     .getOrElse(QueueLimits())
 
   /**
-    * Where the queries of a queue's jobs must run on the Wvlet engine: the target of the queue, or
-    * of the nearest one above it that sets one. None leaves the choice to the session and the
-    * server
+    * Where the queries of a queue's jobs must run on the Wvlet engine. None leaves the choice to
+    * the session and the server
     */
-  def placementOf(path: QueuePath): Option[QueryPlacement] = path
+  def placementOf(path: QueuePath): Option[QueryPlacement] = targetOf(path).collect {
+    case QueueTarget.Placement(p) if p != QueryPlacement.Auto =>
+      p
+  }
+
+  /** The pool that runs the query stages of the flow runs of a queue, if there is one */
+  def poolOf(path: QueuePath): Option[QueueTarget.Pool] = targetOf(path).collect {
+    case p: QueueTarget.Pool =>
+      p
+  }
+
+  // The target of the queue, or of the nearest one above it that sets one
+  private def targetOf(path: QueuePath): Option[QueueTarget] = path
     .names
     .inits
     .takeWhile(_.nonEmpty)
@@ -172,7 +212,6 @@ case class QueueConfig(
     }
     .flatMap(targets.get)
     .nextOption()
-    .filter(_ != QueryPlacement.Auto)
 
   /**
     * The queue a job goes to: the first rule's, or `requested` when some rule would send the job
@@ -221,7 +260,16 @@ object QueueConfig extends LogSupport:
   /** One `default` queue, limited by the server's options alone */
   val default: QueueConfig = QueueConfig()
 
-  private val queueKeys = Set("maxRunning", "maxQueued", "weight", "priority", "target", "queues")
+  private val queueKeys = Set(
+    "maxRunning",
+    "maxQueued",
+    "weight",
+    "priority",
+    "target",
+    "serverFallback",
+    "queues"
+  )
+
   private val selectorKeys = Set(
     "queue",
     "user",
@@ -316,26 +364,38 @@ object QueueConfig extends LogSupport:
         case _ =>
           fail("queues must be an object of queues by name")
 
-    def readTargets(v: JSONValue, parent: QueuePath): Seq[(QueuePath, QueryPlacement)] =
+    def readTargets(v: JSONValue, parent: QueuePath): Seq[(QueuePath, QueueTarget)] =
       v match
         case o: JSONObject =>
           o.v
             .flatMap { (name, body) =>
-              val queue  = parent / name
-              val m      = fields(body, s"queue '${queue}'", queueKeys)
+              val queue    = parent / name
+              val m        = fields(body, s"queue '${queue}'", queueKeys)
+              val fallback = m
+                .get("serverFallback")
+                .map {
+                  case JSONBoolean(b) =>
+                    b
+                  case _ =>
+                    fail(s"serverFallback of queue '${queue}' must be true or false")
+                }
               val target = m
                 .get("target")
                 .map {
                   case JSONString(t) if QueryPlacement.values.exists(_.label == t) =>
-                    queue -> QueryPlacement.of(t).get
+                    queue -> QueueTarget.Placement(QueryPlacement.of(t).get)
+                  case JSONString(pool) if pool.nonEmpty =>
+                    queue -> QueueTarget.Pool(pool, fallback.getOrElse(false))
                   case _ =>
                     fail(
                       s"target of queue '${queue}' must be ${QueryPlacement
                           .values
                           .map(p => s"\"${p.label}\"")
-                          .mkString(" or ")}. Queues don't move queries to other engines"
+                          .mkString(", ")}, or a pool of the machines file"
                     )
                 }
+              if fallback.isDefined && !target.exists(_._2.isInstanceOf[QueueTarget.Pool]) then
+                fail(s"serverFallback of queue '${queue}' needs a pool as its target")
               target.toSeq ++ m.get("queues").toSeq.flatMap(readTargets(_, queue))
             }
             .toSeq

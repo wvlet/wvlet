@@ -42,6 +42,7 @@ import wvlet.lang.server.job.JobEngine
 import wvlet.lang.server.job.JobResource
 import wvlet.lang.server.job.JobOrigin
 import wvlet.lang.server.job.QueueConfig
+import wvlet.lang.server.job.QueueTarget
 import wvlet.lang.server.job.QueueLimits
 import wvlet.lang.server.job.QueuePath
 import wvlet.uni.io.FileSystem
@@ -244,7 +245,7 @@ class QueryService(
   private lazy val hasClusterQueues: Boolean = queueConfig
     .targets
     .valuesIterator
-    .contains(QueryPlacement.Cluster)
+    .contains(QueueTarget.Placement(QueryPlacement.Cluster))
 
   sessions.checkEngines(queueConfig.engines.keys)
 

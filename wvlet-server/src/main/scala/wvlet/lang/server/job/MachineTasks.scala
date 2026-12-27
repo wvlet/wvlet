@@ -1016,6 +1016,20 @@ class MachineTasks(
     r
   )
 
+  /** The end of what a task printed, for the server itself */
+  def logEndOf(jobId: String): String = logs.read(jobId, None, LogEndBytes).text
+
+  /** The longest time limit that a task of a pool may have */
+  def longestTimeLimitOf(pool: String): Long =
+    config
+      .pools
+      .get(pool)
+      .flatMap(_.launcher.maxTaskSeconds)
+      .fold(MaxTimeLimitSeconds)(_.min(MaxTimeLimitSeconds))
+
+  /** What one task may use on a machine or pool */
+  def capacityOf(machine: String): MachineCapacity = config.machines(machine)
+
   /** What a task wrote to `$WVLET_OUTPUT` */
   def outputOf(jobId: String): Option[String] = Some(outputs.readAll(jobId)).filter(_.nonEmpty)
 
@@ -1311,6 +1325,7 @@ object MachineTasks:
   private val LogSweepMinutes     = 10L
   private val TickMillis          = 1000L
   private val MaxWaiting          = 1000
+  private val LogEndBytes         = 64 * 1024
   private val MaxCommandLength    = 16 * 1024
   private val MaxErrorLength      = 2000
   private val MaxTimeLimitSeconds = 7 * 86400L

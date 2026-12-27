@@ -34,6 +34,7 @@ import wvlet.lang.runner.FlowRunRetention
 import wvlet.lang.runner.FlowRunStore
 import wvlet.lang.runner.FlowScheduleConfig
 import wvlet.lang.runner.FlowScheduler
+import wvlet.lang.runner.FlowStageTask
 import wvlet.lang.runner.ModelBuildLauncher
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.runner.FlowExecutionResult
@@ -367,6 +368,12 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
       end match
     }
   end session
+
+  @command(description = "Run one stage of a server's flow run. Queriers of pools use it")
+  def stage(
+      @argument(description = "Where the task is, as the server wrote it")
+      file: String
+  ): Unit = FlowStageTask.runCommand(file, sys.env.get("WVLET_OUTPUT"))
 
   @command(description = "Start the scheduler daemon that runs flows on their cron schedules")
   def scheduler(

@@ -260,7 +260,7 @@ class ProjectFlowRuns(
     job
 
   private def body(spec: JobSpec, compiled: CompiledOnce[CompiledRevision]): FlowJobs.Body =
-    options =>
+    (stages, options) =>
       // A dedicated store instance: the run outlives the call that started it
       Control.withResource(FlowRunStore.inFolder(runsFolder)) { runStore =>
         FlowJobs.execute(
@@ -273,7 +273,8 @@ class ProjectFlowRuns(
           runStore,
           taskQueue,
           options.copy(project = spec.project, revision = spec.revision),
-          jobs.commands
+          jobs.commands,
+          stages
         )
       }
 

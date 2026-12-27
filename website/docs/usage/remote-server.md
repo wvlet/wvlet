@@ -114,7 +114,8 @@ A queue has these settings, all optional:
 | `maxQueued` | Queries waiting in the queue and the queues inside it; submissions past it fail with `RESOURCE_EXHAUSTED` (default: no limit of its own) |
 | `weight` | Share of free slots against the queues beside it (default: 1). It takes effect when at least two slots are shared |
 | `priority` | Queues with a higher priority go first, even if the others never get a turn (default: 0). Prefer `weight` unless that is what you want |
-| `target` | On a server with a [cluster](../engines/wvlet-engine-cluster.md), where the queue's jobs run: `cluster`, `local` (the server), or `auto` (default: that of the queue above, else `auto`). See [Send a queue to the cluster](../engines/wvlet-engine-cluster.md#send-a-queue-to-the-cluster) |
+| `target` | On a server with a [cluster](../engines/wvlet-engine-cluster.md), where the queue's jobs run: `cluster`, `local` (the server), or `auto` (default: that of the queue above, else `auto`). See [Send a queue to the cluster](../engines/wvlet-engine-cluster.md#send-a-queue-to-the-cluster). Or the name of a pool, which [runs the stages of flows](#run-the-stages-of-flows-on-a-pool) |
+| `serverFallback` | With a pool as the `target`: `true` runs the stages that can't run on the pool on the server. By default, they fail |
 | `queues` | Queues inside this one. Name one `${user}` or `${org}` to create a queue per user or org. A queue beside it, such as `"acme": {"maxRunning": 5}`, sets the limits of that one user or org (org names in lowercase) |
 
 - `--max-running-queries` and `--max-queued-queries` still limit all queues together. A queue's unused share goes to the others.
@@ -414,6 +415,50 @@ wvlet job submit --server https://wvlet.example.com -m short --memory 2GB --time
 - The event of a launch holds a code that works once, and never the command. If you set up a dead-letter queue or a destination for the function's events, whoever reads that can see the code. If someone else uses it first, the function is refused, and the server can't tell this from a launch that was delivered twice. If the job then fails to start or is lost, its error says that another process used the code too.
 
 The server needs the right `lambda:InvokeFunction` on the function's ARN (with a `qualifier`, on the ARN that ends with `:<qualifier>`), and finds its credentials as for ECS.
+
+### Run the stages of flows on a pool
+
+A flow with many independent stages is limited by the server's CPUs and memory. A queue can send the query stages of its flow runs to a pool instead. Each stage then gets a process of its own, and as many run at a time as the pool's `maxRunning` allows. Name the pool as the queue's `target` in the [queues file](#queues):
+
+```json
+{
+  "queues": {
+    "flows": {"target": "small"}
+  },
+  "selectors": [
+    {"kind": "flow_run", "queue": "flows"}
+  ]
+}
+```
+
+The processes share only the tables, so the server's profile must keep them in an L-Store database on an object store:
+
+```yaml
+profiles:
+  - name: prod
+    connector:
+      - name: main
+        type: wvlet
+        default: true
+        lstore: s3://my-bucket/warehouse
+```
+
+Prepare where the pool's processes run, which is its `account` on the server's host, or the image and the role of the task or function on AWS:
+
+- The JVM `wvlet` must be on its `PATH`, not the npm one, in the same version as the server's. A stage fails if the versions differ.
+- It needs its own credentials for the bucket, such as `~/.aws/credentials`, or the role on AWS. The server passes on neither its credentials nor its environment. They must allow reading and writing `lstore`, and a folder beside it with the same name and `.stages` at the end, which holds the text of the stages while they run.
+- Each user whose flows run there needs `run_task` on the pool.
+
+How stages run there:
+
+- The server checks each stage against the grants of the flow's user before it starts a process, and the process may do only what the stage needs. The outer limit is what the account's credentials or the role can reach, so give each pool credentials for its own data only.
+- If a process is killed, its stage starts again in another one, and its rows are still added once. So Spot containers suit stages.
+- The stages that already run go on when the server restarts. Resuming the run waits for them.
+- `retries`, `timeout`, and canceling work as on the server. Waiting for a process doesn't count toward `timeout`. A stage can run for 7 days at most, and on [Lambda](#pools-on-aws-lambda) for a minute less than the function's timeout. Set the pool's `memory` to what a stage needs, since each gets all of it.
+- A stage can't run there if it reads or writes files on the server's host, uses another connector (`in trino`), calls a user-defined function, contains raw SQL (`sql"..."`), or runs `delete` or `update`. It fails with the reason. With `"serverFallback": true` on the queue, it runs on the server.
+- [`sh"..."` stages](../syntax/flow.md#shell-commands-with-sh) go where their `machine:` says. Sensors and activations run on the server.
+- Queries that aren't part of a flow run where they would without the target.
+- The server doesn't start if its machines file has no pool of that name.
 
 ### Names and labels
 
