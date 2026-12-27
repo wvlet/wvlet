@@ -72,4 +72,18 @@ class PlanShapeTest extends UniTest:
       (defs, recursive != shapeOf(s"with ${defs} select * from t")) shouldBe (defs, isRecursive)
   }
 
+  test("should apply AT TIME ZONE before the operators after it") {
+    def shape(item: String): String = shapeOf(s"select ${item} from t")
+    for (sql, meaning) <- Seq(
+        "a at time zone 'UTC' + b"                       -> "(a at time zone 'UTC') + b",
+        "a at time zone 'UTC' not rlike 'c'"             -> "(a at time zone 'UTC') not rlike 'c'",
+        "a at time zone 'UTC' = b"                       -> "(a at time zone 'UTC') = b",
+        "a at time zone 'UTC' at time zone 'Asia/Tokyo'" ->
+          "(a at time zone 'UTC') at time zone 'Asia/Tokyo'",
+        "a at time zone -b * c" -> "(a at time zone (-b)) * c"
+      )
+    do
+      (sql, shape(sql)) shouldBe (sql, shape(meaning))
+  }
+
 end PlanShapeTest

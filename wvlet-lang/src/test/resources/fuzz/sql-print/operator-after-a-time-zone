@@ -1,0 +1,1 @@
+select a at time zone 'UTC' not rlike 'c', b at time zone 'UTC' at time zone 'Asia/Tokyo' + c
