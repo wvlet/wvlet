@@ -19,6 +19,7 @@ Wvlet runs text that others wrote: queries from users and agents, project files,
 - **A value never becomes code.** Pass it as a parameter or as a literal of the plan. When generated text must hold it, escape it for the language and dialect that will read it, with the shared function for that target, and add a test with a hostile value. Don't concatenate or write another quoting function.
 - **Names are values too.** Quote identifiers, paths, and options that come from a query, a catalog, or a file.
 - **Refuse what can't be escaped safely.** Shell stages do this: a value reaches the command as [a variable, never as script text](website/docs/syntax/flow.md).
+- **A query's comments don't go into its SQL.** Engines disagree on where a comment ends. Wvlet's own comments, such as the header, go through `SqlComment.line`.
 - **`sql"..."` is code that its author vouches for.** It needs `usage` on the connection, since Wvlet checks no tables inside it. Never build its text from input.
 
 ### Remote code execution

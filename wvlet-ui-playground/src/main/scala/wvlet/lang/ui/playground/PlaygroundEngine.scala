@@ -441,20 +441,11 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
         .newContext(Symbol.NoSymbol)
       val selected = QuerySelector.selectQuery(unit, position, selection)
       // Drop the `-- wvlet version=..., src=...` header line of each statement
-      val lines =
-        GenSQL
-          .generateSQL(unit, targetPlan = Some(selected))
-          .linesIterator
-          .filterNot(_.startsWith("-- wvlet version="))
-          .toSeq
-      // In a notebook, the cell markers and text cells above a statement are comments that attach
-      // to it; they are not part of the query
-      val sql =
-        if text.contains("-- %%") then
-          PlaygroundEngine.dropNotebookComments(lines)
-        else
-          lines
-      sql.mkString("\n")
+      GenSQL
+        .generateSQL(unit, targetPlan = Some(selected))
+        .linesIterator
+        .filterNot(_.startsWith("-- wvlet version="))
+        .mkString("\n")
     finally
       compiler.releaseUnit(unit)
 
@@ -581,23 +572,6 @@ object PlaygroundEngine:
   /** What a URL in a query may be */
   val readableUrls: String =
     "The playground reads URLs of Parquet, JSON, and CSV files, and of an Iceberg table's folder or metadata file (https://…/metadata/….metadata.json)."
-
-  /**
-    * The leading comment lines of a statement without the notebook's own: cell markers and text
-    * cells. A query cell's comments right above its statement stay
-    */
-  def dropNotebookComments(lines: Seq[String]): Seq[String] =
-    val head   = lines.takeWhile(_.trim.startsWith("--"))
-    var inText = false
-    val kept   = head.filter { l =>
-      val t = l.trim
-      if t.startsWith("-- %%") then
-        inText = t.startsWith("-- %% [markdown]")
-        false
-      else
-        !inText
-    }
-    kept ++ lines.drop(head.size)
 
   val defaultScaleFactor: Double = 0.01
   val defaultRowLimit: Int       = 1000
