@@ -184,6 +184,25 @@ class ParserFuzzTest extends UniTest:
             fail(s"${e.getMessage}\nin the printed text:\n${printed}")
       }
 
+  test("should print SQL so that it reads as the same query") {
+    fuzzString("sql-print")
+      .withSeeds(sqlSpecs*)
+      .withDictionary(dictionary(sqlSpecs)*) { s =>
+        PrintedSql.problemOf(s) match
+          case PrintedSql.Problem(kind, detail) =>
+            fail(s"${kind}\nin the printed text:\n${detail}")
+          case _ =>
+      }
+  }
+
+  test("should print the SQL specs so that they read as the same queries") {
+    val results = sqlSpecs.map(PrintedSql.problemOf)
+    results.collect { case p: PrintedSql.Problem =>
+      s"${p.kind}\n${p.detail}"
+    } shouldBe Nil
+    results.count(_ == PrintedSql.Fine) >= 230 shouldBe true
+  }
+
   /** Runs on a stack as small as that of a server's thread. The result is an error, or null */
   private def errorOf(text: String, unit: String => CompilationUnit): Throwable =
     var error: Throwable = null

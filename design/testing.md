@@ -79,7 +79,8 @@ Every `FlowRunStore` test extends `FlowRunStoreSuite` and every `ItemStore` test
 
 Fuzz tests change texts and bytes at random with uni-test. Each is named `*FuzzTest`, which `fuzz.yml` runs, except the one of statement requests in `StatementHandlerTest`.
 
-- **Parsers** (`ParserFuzzTest`): any text must end in a plan or a syntax error, within 2 seconds, and a `.wv` text that parses must print as one that parses again. The seeds are the texts under `spec/`. Generated SQL isn't read back.
+- **Parsers** (`ParserFuzzTest`): any text must end in a plan or a syntax error, within 2 seconds, and a `.wv` text that parses must print as one that parses again. SQL that parses must print for DuckDB, Trino, Snowflake, and Hive without a crash, and the text for DuckDB and Trino must read as the same query. The seeds are the texts under `spec/`.
+- **Printed SQL** (`PrintedSql`): `PlanShape` writes a plan without positions, comments, quotes, and parentheses, and the shapes before and after printing must be equal. When a dialect needs another form of the same query, such as `trim(x from y)` for `trim(y, x)`, teach `PlanShape` that the two are the same. Text for Snowflake and Hive isn't read back, as `SqlParser` doesn't read their escapes.
 - **Files and messages** (`ReaderFuzzTest` and its subclasses): any bytes must end in a value or a `WvletLangException`, within 2 seconds, without allocating more than 8 MiB and 512 bytes for each byte read. The seeds are the golden databases under `spec/lstore` and values that the writers encode. Tests make checksums right after a change, since a checksum otherwise hides the reader behind it.
 - A new codec or file format gets a target there. Its reader checks each length against the bytes that are left before it allocates: `WireInput` in the engine, `TxnRecordCodec.readCount` in the OLTP engine.
 

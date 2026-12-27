@@ -1016,8 +1016,9 @@ object GenSQL extends Phase("generate-sql"):
           .flatMap(SqlGenerator.inlineTableCommentSQL(context.dbType, _))
           .map(" " + _)
           .getOrElse("")
-        val ctasSQL = withHeader(
-          s"${ctasCmd} ${sqlName(c.targetName)}${comment} as\n${baseSQL.sql}",
+        val properties = sqlGeneratorFor(context.dbType).printTableProperties(c.properties)
+        val ctasSQL    = withHeader(
+          s"${ctasCmd} ${sqlName(c.targetName)}${comment}${properties} as\n${baseSQL.sql}",
           c.sourceLocation
         )
         statements += ctasSQL

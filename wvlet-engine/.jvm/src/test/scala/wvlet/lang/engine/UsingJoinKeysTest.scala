@@ -131,12 +131,11 @@ class UsingJoinKeysTest extends UniTest:
     }.getMessage shouldContain "both inputs have"
   }
 
-  test("reject a NATURAL join after a comma and another join") {
-    intercept[WvletLangException] {
-      FlowRows.engineSql(
-        cte + "select * from u, t join v on t.b = v.b natural join (select 1 as id) as w"
-      )
-    }.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  test("match a NATURAL join after a comma and another join with the tables after the comma") {
+    val sql =
+      cte +
+        "select u.id, t.id, c from u, t join v on t.b = v.b natural join (select 2 as id, 7 as c) as w order by 1"
+    FlowRows.engineSql(sql) shouldBe FlowRows.duckdb(sql)
   }
 
   test("convert a NATURAL join to a join on the common columns, or fail without them") {

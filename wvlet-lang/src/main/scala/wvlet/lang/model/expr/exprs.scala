@@ -203,6 +203,8 @@ object NameExpr:
   private val groupingOperationNames = Set("grouping", "rollup", "cube")
   private val sqlKeywords            = SqlToken.keywords.map(_.str).toSet -- groupingOperationNames
 
+  private val sqlUpperKeywords = sqlKeywords.map(_.toUpperCase)
+
   private val wvletReservedWords =
     WvletToken.keywords.filter(_.isReservedKeyword).map(_.str).toSet + WvletToken.UNDERSCORE.str
 
@@ -233,7 +235,8 @@ object NameExpr:
       BackQuotedIdentifier(s, DataType.UnknownType, span)
 
   def requiresQuotation(s: String): Boolean =
-    !s.matches("^[\\*_a-zA-Z][_a-zA-Z0-9\\*\\.]*$") || sqlKeywords.contains(s)
+    !s.matches("^[\\*_a-zA-Z][_a-zA-Z0-9\\*\\.]*$") || sqlKeywords.contains(s) || s == "_" ||
+      sqlUpperKeywords.contains(s)
 
 end NameExpr
 
@@ -1055,7 +1058,12 @@ case class DoubleLiteral(value: Double, override val stringValue: String, span: 
         .stripSuffix("f")
         .stripSuffix("F")
     else
-      value.toString
+      val number = value.toString
+      // Hive's 3d and 3f
+      if stringValue.lastOption.exists("dDfF".contains(_)) && !number.contains("E") then
+        s"${number}e0"
+      else
+        number
 
 case class LongLiteral(value: Long, override val stringValue: String, span: Span)
     extends Literal
@@ -1368,6 +1376,12 @@ case class SchemaProperty(key: NameExpr, value: Expression, span: Span) extends 
 
 sealed trait TableElement extends Expression
 
+/** Where a new column goes among those of its table */
+enum ColumnPosition:
+  case First
+  case Last
+  case After(column: NameExpr)
+
 case class ColumnDef(
     columnName: NameExpr,
     columnType: DataType,
@@ -1376,7 +1390,7 @@ case class ColumnDef(
     comment: Option[String] = None,
     defaultValue: Option[Expression] = None,
     properties: List[(NameExpr, Expression)] = Nil,
-    position: Option[String] = None, // FIRST, LAST, or AFTER column_name
+    position: Option[ColumnPosition] = None,
     // Key constraints (#1997), declared as soft words in table-declaration field position
     primaryKey: Boolean = false,
     unique: Boolean = false

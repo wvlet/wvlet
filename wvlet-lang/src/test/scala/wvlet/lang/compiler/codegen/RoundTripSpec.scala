@@ -13,8 +13,11 @@ import wvlet.lang.compiler.transform.RewriteExpr
   *   - print the query using the LogicalPlan
   *   - parse the printed query again
   */
-abstract class RoundTripSpec(path: String, ignoredSpec: Map[String, String] = Map.empty)
-    extends UniTest:
+abstract class RoundTripSpec(
+    path: String,
+    ignoredSpec: Map[String, String] = Map.empty,
+    dbTypes: Map[String, DBType] = Map.empty
+) extends UniTest:
 
   for unit <- CompilationUnit.fromPath(path) do
     val specName = unit.relativeFilePath.replaceAll("/", ":")
@@ -27,7 +30,7 @@ abstract class RoundTripSpec(path: String, ignoredSpec: Map[String, String] = Ma
       val rewrittenPlan = RewriteExpr.rewriteOnly(unresolvedPlan)
       debug(rewrittenPlan.pp)
 
-      val config = CodeFormatterConfig()
+      val config = CodeFormatterConfig(sqlDBType = dbTypes.getOrElse(unit.fileName, DBType.DuckDB))
       val g      =
         if unit.isSQL then
           SqlGenerator(config)
@@ -67,7 +70,9 @@ class RoundTripSpecTPCDS extends RoundTripSpec("spec/tpcds")
 class RoundTripSpecSqlBasic
     extends RoundTripSpec(
       "spec/sql/basic",
-      ignoredSpec = Map("tablesample-unsupported.sql" -> "Sampling forms that are not parsed yet")
+      ignoredSpec = Map("tablesample-unsupported.sql" -> "Sampling forms that are not parsed yet"),
+      // DuckDB has no ABSENT ON NULL
+      dbTypes = Map("json-object-trino.sql" -> DBType.Trino)
     )
 
 class RoundTripSpecSqlTPCH extends RoundTripSpec("spec/sql/tpc-h")

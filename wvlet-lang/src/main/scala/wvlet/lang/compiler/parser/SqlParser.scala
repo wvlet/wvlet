@@ -239,8 +239,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     token match
       case SqlToken.CAST | SqlToken.TRY_CAST | SqlToken.CASE | SqlToken.EXISTS | SqlToken.TRIM |
           SqlToken.EXTRACT | SqlToken.MAP | SqlToken.ARRAY | SqlToken.DATE | SqlToken.TIME |
-          SqlToken.TIMESTAMP | SqlToken.DECIMAL | SqlToken.JSON | SqlToken.INTERVAL | SqlToken
-            .NOT =>
+          SqlToken.TIMESTAMP | SqlToken.DECIMAL | SqlToken.JSON | SqlToken.INTERVAL | SqlToken.NOT |
+          SqlToken.NULL | SqlToken.TRUE | SqlToken.FALSE =>
         true
       case _ =>
         keywordFunctionCall
@@ -478,11 +478,17 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           case SqlToken.ALL =>
             consume(SqlToken.ALL)
             AlterVariable(alterType, true, EmptyName, None, spanFrom(t))
+          case SqlToken.SESSION
+              if alterType == AlterType.DEFAULT && scanner.peekTokens(2).last.isIdentifier =>
+            // RESET SESSION of DuckDB and Trino
+            consume(SqlToken.SESSION)
+            AlterVariable(AlterType.SESSION, false, qualifiedName(), None, spanFrom(t))
           case _ =>
             val id = qualifiedName()
             AlterVariable(alterType, false, id, None, spanFrom(t))
       case other =>
         unexpected(t2)
+    end match
 
   end alterStatement
 
@@ -763,7 +769,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   private def parseEscapeClause(): Option[Expression] =
     if scanner.lookAhead().token == SqlToken.ESCAPE then
       consume(SqlToken.ESCAPE)
-      Some(valueExpression())
+      Some(additiveExpression())
     else
       None
 
@@ -780,7 +786,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       Option[String],
       Option[Expression],
       List[(NameExpr, Expression)],
-      Option[String]
+      Option[ColumnPosition]
   ) =
     @scala.annotation.tailrec
     def loop(
@@ -788,8 +794,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         comment: Option[String],
         defaultValue: Option[Expression],
         properties: List[(NameExpr, Expression)],
-        position: Option[String]
-    ): (Boolean, Option[String], Option[Expression], List[(NameExpr, Expression)], Option[String]) =
+        position: Option[ColumnPosition]
+    ): (
+        Boolean,
+        Option[String],
+        Option[Expression],
+        List[(NameExpr, Expression)],
+        Option[ColumnPosition]
+    ) =
       scanner.lookAhead().token match
         case SqlToken.NOT =>
           consume(SqlToken.NOT)
@@ -817,14 +829,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           loop(notNull, comment, defaultValue, newProperties, position)
         case SqlToken.FIRST =>
           consume(SqlToken.FIRST)
-          loop(notNull, comment, defaultValue, properties, Some("FIRST"))
+          loop(notNull, comment, defaultValue, properties, Some(ColumnPosition.First))
         case SqlToken.LAST =>
           consume(SqlToken.LAST)
-          loop(notNull, comment, defaultValue, properties, Some("LAST"))
+          loop(notNull, comment, defaultValue, properties, Some(ColumnPosition.Last))
         case SqlToken.AFTER =>
           consume(SqlToken.AFTER)
           val afterColumn = identifier()
-          loop(notNull, comment, defaultValue, properties, Some(s"AFTER ${afterColumn.fullName}"))
+          loop(notNull, comment, defaultValue, properties, Some(ColumnPosition.After(afterColumn)))
         case _ =>
           (notNull, comment, defaultValue, properties, position)
     end loop
@@ -968,6 +980,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         query()
       case SqlToken.VALUES =>
         values()
+      case SqlToken.INSERT =>
+        insert()
       case SqlToken.CREATE | SqlToken.UPDATE =>
         update()
       case SqlToken.MERGE =>
@@ -1890,6 +1904,15 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         undefinedWindow(name)
     name
 
+  /** SQL prints map and trim in forms of their own, which can't be a table */
+  private def refuseScalarFunction(name: NameExpr): Unit =
+    if Set("map", "trim").contains(name.fullName.toLowerCase) then
+      unexpected(name, s"${name.fullName} makes a value, not a table")
+
+  private def refuseWildcard(e: Expression, holder: String): Unit =
+    if e.isInstanceOf[Wildcard] then
+      unexpected(e, s"${holder} takes no *")
+
   private def undefinedWindow(name: NameExpr): Nothing = unexpected(
     name,
     s"window ${name.leafName} is not defined in the WINDOW clause of this SELECT"
@@ -1996,6 +2019,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           SamplingSize.Percentage(floatValue(t))
         case SqlToken.DECIMAL_LITERAL =>
           consumeToken()
+          consumeIfExist(SqlToken.MOD)
           SamplingSize.Percentage(doubleValue(t))
         case _ =>
           // For any other expression (parenthesized, arithmetic, etc.)
@@ -2071,6 +2095,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
     // Parse the generator function (e.g., explode(word2freq))
     val funcName = identifier()
+    refuseScalarFunction(funcName)
     consume(SqlToken.L_PAREN)
     val args = expressionList()
     consume(SqlToken.R_PAREN)
@@ -2106,6 +2131,84 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   end parseLateralViewRest
 
+  /**
+    * The comma join of `left` and `right` with the joins that follow, which bind tighter than the
+    * comma. That decides the columns that NATURAL, USING, and names without a table read, and the
+    * unmatched rows of a RIGHT or FULL join. Other joins give the same rows after the comma join,
+    * which builds a left-deep plan
+    */
+  private def joinAfterComma(left: Relation, right: Relation): Relation =
+    def comma(r: Relation): Relation = Join(
+      JoinType.ImplicitJoin,
+      left,
+      r,
+      NoJoinCriteria,
+      asof = false,
+      spanFrom(r.span)
+    )
+
+    // Whether the condition reads the same columns next to the tables before the comma
+    def namesTables(e: Expression): Boolean =
+      e match
+        case _: DotRef =>
+          true
+        case _: Identifier | _: SubQueryExpression =>
+          false
+        case f: FunctionApply =>
+          // In `k.lower()`, k is a column
+          val ownsMethod =
+            f.base match
+              case DotRef(q, _, _, _) =>
+                namesTables(q)
+              case _ =>
+                true
+          ownsMethod && f.args.forall(namesTables)
+        case other =>
+          other.children.forall(namesTables)
+
+    def semiJoinCondition(e: Expression): Option[Expression] =
+      e match
+        case Not(x, _) =>
+          semiJoinCondition(x)
+        case Exists(SubQueryExpression(Project(Filter(_, cond, _), _, _), _), _) =>
+          Some(cond)
+        case _ =>
+          None
+
+    @scala.annotation.tailrec
+    def loop(joined: Relation, leftDeep: Option[Relation]): Relation =
+      val next: Option[Relation] =
+        scanner.lookAhead().token match
+          case SqlToken.LEFT | SqlToken.RIGHT | SqlToken.INNER | SqlToken.FULL | SqlToken.CROSS |
+              SqlToken.ASOF | SqlToken.JOIN | SqlToken.NATURAL =>
+            Some(join(joined))
+          case SqlToken.IDENTIFIER =>
+            joinKindWord.filterNot(_ == "positional").map(kind => semiOrAntiJoin(joined, kind))
+          case _ =>
+            None
+      next match
+        case None =>
+          leftDeep.getOrElse(comma(joined))
+        case Some(j: Join) =>
+          val sameRows =
+            (j.joinType, j.cond) match
+              case (JoinType.InnerJoin | JoinType.LeftOuterJoin, on: JoinOn) =>
+                namesTables(on.expr)
+              case (JoinType.CrossJoin, _) =>
+                true
+              case _ =>
+                false
+          loop(j, leftDeep.filter(_ => sameRows).map(l => j.copy(left = l)))
+        case Some(f: Filter) =>
+          val sameRows = semiJoinCondition(f.filterExpr).exists(namesTables)
+          loop(f, leftDeep.filter(_ => sameRows).map(l => f.copy(child = l)))
+        case Some(other) =>
+          loop(other, None)
+
+    loop(right, Some(comma(right)))
+
+  end joinAfterComma
+
   private def relationRest(r: Relation): Relation =
     val t = scanner.lookAhead()
     t.token match
@@ -2134,14 +2237,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           relationRest(Lateral(subQuery, spanFrom(lateralToken)))
       case SqlToken.COMMA =>
         consume(SqlToken.COMMA)
-        // Note: Parsing the rest as a new relation is important to build a left-deep plan
-        var next = relation()
-        // JOIN binds tighter than a comma, which decides the columns that a NATURAL join matches
-        while scanner.lookAhead().token == SqlToken.NATURAL do
-          next = join(next)
-        relationRest(
-          Join(JoinType.ImplicitJoin, r, next, NoJoinCriteria, asof = false, spanFrom(next.span))
-        )
+        relationRest(joinAfterComma(r, relation()))
       case SqlToken.LEFT | SqlToken.RIGHT | SqlToken.INNER | SqlToken.FULL | SqlToken.CROSS |
           SqlToken.ASOF | SqlToken.JOIN | SqlToken.NATURAL =>
         relationRest(join(r))
@@ -2201,8 +2297,13 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         consume(SqlToken.GROUP)
         consume(SqlToken.BY)
         val distinct = consumeIfExist(SqlToken.DISTINCT)
-        val items    = reading("'GROUP BY'")(groupByItemList())
-        val hasSets  = items.exists {
+        val first    = scanner.lookAhead()
+        if first.token == SqlToken.ALL then
+          unexpected(first, "GROUP BY ALL isn't supported. List the grouping keys")
+        val items = reading("'GROUP BY'")(groupByItemList())
+        if items.isEmpty then
+          expected("a grouping key", first)
+        val hasSets = items.exists {
           case _: GroupingSets | _: Cube | _: Rollup =>
             true
           case _ =>
@@ -2211,6 +2312,15 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         GroupBy(input, items, spanFrom(t), distinct = distinct && hasSets, isSql = true)
       case _ =>
         input
+
+  /** A key that starts with a name. A name after it isn't its alias, but a key without a comma */
+  private def groupingKey(): UnresolvedGroupingKey =
+    val t = scanner.lookAhead()
+    expression() match
+      case i: Identifier =>
+        UnresolvedGroupingKey(i, i, spanFrom(t))
+      case e =>
+        UnresolvedGroupingKey(NameExpr.EmptyName, e, spanFrom(t))
 
   def groupByItemList(): List[GroupingKey] =
     def moreGroupByItems(): List[GroupingKey] =
@@ -2256,8 +2366,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         consume(SqlToken.R_PAREN)
         keys ++ moreGroupByItems()
       case id if id.isIdentifier =>
-        val item = selectItem()
-        val key  = UnresolvedGroupingKey(item.nameExpr, item.expr, spanFrom(t))
+        val key = groupingKey()
         key :: moreGroupByItems()
       case token if token.tokenType == TokenType.Keyword && !canStartExpression(token) =>
         Nil
@@ -2302,8 +2411,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     val key =
       t.token match
         case id if id.isIdentifier =>
-          val item = selectItem()
-          UnresolvedGroupingKey(item.nameExpr, item.expr, spanFrom(t))
+          groupingKey()
         case _ =>
           // expression only
           val e = expression()
@@ -2361,6 +2469,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   /** The number of columns a SELECT returns, when it has no `*` or other item of many columns */
   private def outputColumns(r: Relation): Option[Int] =
+    def isMap(f: FunctionApply): Boolean =
+      f.base match
+        case n: NameExpr =>
+          n.fullName.equalsIgnoreCase("map")
+        case _ =>
+          false
     def single(a: Attribute): Boolean =
       a match
         case SingleColumn(_, e, _) =>
@@ -2369,6 +2483,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               false
             case n: NameExpr =>
               n.leafName != "*"
+            case f: FunctionApply if isMap(f) =>
+              true
             case _: FunctionApply =>
               // COLUMNS(*) and unnest can return many columns
               false
@@ -2502,7 +2618,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           consume(SqlToken.R_PAREN)
           ArrayConstructor(values, spanFrom(t))
         case _ =>
-          expression()
+          expression() match
+            case a: ArrayConstructor =>
+              // A row with an array. An array alone would be a row with its elements
+              ArrayConstructor(List(a), a.span)
+            case e =>
+              e
 
     def valueList(): List[Expression] =
       @tailrec
@@ -2538,7 +2659,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
     def likePattern(): Option[Expression] =
       if consumeIfExist(SqlToken.LIKE) then
-        Some(expression())
+        val t = scanner.lookAhead()
+        expression() match
+          case s: StringLiteral =>
+            Some(s)
+          case _ =>
+            unexpected(t, "LIKE of SHOW takes a text")
       else
         None
 
@@ -2978,7 +3104,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       commaSeparated(SqlToken.R_PAREN) {
         // `x IN (SELECT ...)`
         queryArgumentAllowed = scanner.lookAhead().token.isQueryStart
-        setOperationRest(valueExpression())
+        setOperationRest(expression())
       }
     consume(SqlToken.R_PAREN)
     items
@@ -3407,6 +3533,15 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   def primaryExpression(): Expression = nested(primaryExpressionBody())
 
+  private def hasWindow(e: Expression): Boolean =
+    e match
+      case f: FunctionApply =>
+        f.window.isDefined
+      case _: WindowApply =>
+        true
+      case _ =>
+        false
+
   private def primaryExpressionBody(): Expression =
     def primaryExpressionRest(expr: Expression): Expression =
       val t = scanner.lookAhead()
@@ -3426,17 +3561,30 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                   // As DuckDB: the schema of built-in functions comes before a column of its name
                   case i: (UnquotedIdentifier | DoubleQuotedIdentifier)
                       if SqlParser.FunctionSchemas(i.leafName.toLowerCase) =>
+                    if SqlParser.isReservedAlone(next) then
+                      unexpected(next, s"${next.leafName} is not the name of a function")
                     next
                   case _ =>
                     DotRef(expr, next, DataType.UnknownType, spanFrom(t))
               val p    = consume(SqlToken.L_PAREN)
               val args = functionArgs()
+              // As DuckDB writes them: s.f(x IGNORE NULLS) OVER (...)
+              val treatmentToken = scanner.lookAhead()
+              val nullTreatment  = parseNullTreatment()
               consume(SqlToken.R_PAREN)
               val w = window()
               val f = FunctionApply(sel, args, w, None, None, spanFrom(t))
-              primaryExpressionRest(f)
+              if nullTreatment.isEmpty then
+                primaryExpressionRest(f)
+              else if w.isEmpty then
+                unexpected(treatmentToken, "IGNORE or RESPECT NULLS needs an OVER clause")
+              else
+                primaryExpressionRest(
+                  WindowApply(f.copy(window = None), w.get, nullTreatment, spanFrom(t))
+                )
             case _ =>
               primaryExpressionRest(DotRef(expr, next, DataType.UnknownType, spanFrom(t)))
+          end match
         case SqlToken.L_PAREN =>
           def functionApply(functionName: Expression) =
             consume(SqlToken.L_PAREN)
@@ -3499,9 +3647,16 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                   parsedArgs
 
               // Trino style: first_value(x) IGNORE NULLS OVER (...)
-              val outer         = scanner.lookAhead()
+              val outer = scanner.lookAhead()
+              // In `f(g(x) IGNORE NULLS)`, the words belong to f
+              val endsArgument  = scanner.peekTokens(3).lastOption.contains(SqlToken.R_PAREN)
               val nullTreatment =
-                parseNullTreatment() match
+                (
+                  if endsArgument then
+                    None
+                  else
+                    parseNullTreatment()
+                ) match
                   case Some(_) if innerNullTreatment.isDefined =>
                     unexpected(outer, "IGNORE or RESPECT NULLS is given twice")
                   case other =>
@@ -3512,6 +3667,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               // Check for FILTER clause after function arguments
               val filter =
                 if scanner.lookAhead().token == SqlToken.FILTER then
+                  if w.isDefined && scanner.peekTokens(2).last == SqlToken.L_PAREN then
+                    unexpected(scanner.lookAhead(), "FILTER comes before OVER")
                   consume(SqlToken.FILTER)
                   consume(SqlToken.L_PAREN)
                   consume(SqlToken.WHERE)
@@ -3552,13 +3709,15 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           val index = expression()
           consume(SqlToken.R_BRACKET)
           primaryExpressionRest(ArrayAccess(expr, index, spanFrom(t)))
-        case SqlToken.R_ARROW if expr.isIdentifier =>
+        case SqlToken.R_ARROW if expr.isIdentifier && !expr.isInstanceOf[Wildcard] =>
           consume(SqlToken.R_ARROW)
           // In Trino, lambda bodies are full expressions (e.g., x IS NOT NULL, x + y)
           val body = expression()
           primaryExpressionRest(
             LambdaExpr(args = List(expr.asInstanceOf[Identifier]), body, spanFrom(t))
           )
+        case SqlToken.OVER if hasWindow(expr) =>
+          unexpected(t, "A call takes only one OVER clause")
         case SqlToken.OVER =>
           window() match
             case Some(w) =>
@@ -3569,6 +3728,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             if scanner.peekTokens(3) == List(t.token, SqlToken.NULLS, SqlToken.OVER) =>
           // Trino style IGNORE/RESPECT NULLS OVER (...). Without OVER, as inside a call's
           // parentheses, the caller reads the words
+          if hasWindow(expr) then
+            unexpected(t, "A call takes only one OVER clause")
           val nullTreatment = parseNullTreatment().get
           WindowApply(expr, window().get, Some(nullTreatment), spanFrom(t))
         case SqlToken.DOUBLE_COLON =>
@@ -3603,8 +3764,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               // A national string is a plain one
               primaryExpressionRest(literal())
             case identifier: Identifier =>
-              val lit            = literal()
-              val dataType       = DataType.parse(identifier.unquotedValue)
+              val lit      = literal()
+              val dataType = DataType.parse(identifier.unquotedValue)
+              val typeName = identifier.unquotedValue.toLowerCase
+              if nestedTypeNames.contains(typeName) || !NameExpr.isPlainName(typeName) ||
+                typeName == "null" ||
+                NameExpr.isKeyword(typeName) && !DataType.isKnownTypeName(typeName)
+              then
+                unexpected(identifier, s"${identifier.unquotedValue} takes no text literal")
               val genericLiteral = GenericLiteral(dataType, lit, identifier.span.extendTo(lit.span))
               primaryExpressionRest(genericLiteral)
             case _ =>
@@ -3799,7 +3966,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                 case _ =>
                   // Not a lambda, just empty parentheses - should not happen in normal SQL
                   ParenthesizedExpression(NullLiteral(spanFrom(t2)), spanFrom(t))
-            case id if id.isIdentifier || id == SqlToken.UNDERSCORE =>
+            case id
+                if id.isIdentifier || id == SqlToken.UNDERSCORE ||
+                  id == SqlToken.DOUBLE_QUOTE_STRING =>
               val exprs = List.newBuilder[Expression]
 
               // true if the expression is a list of identifiers
@@ -3911,7 +4080,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     val t      = scanner.lookAhead()
     val lambda = identifier()
     scanner.lookAhead().token match
-      case id if id.isIdentifier || id == SqlToken.UNDERSCORE =>
+      case id
+          if id.isIdentifier || id == SqlToken.UNDERSCORE || id == SqlToken.DOUBLE_QUOTE_STRING =>
         val args = List.newBuilder[Identifier]
         args += identifier()
         while scanner.lookAhead().token == SqlToken.COMMA do
@@ -3940,6 +4110,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             IndexedParameter(index, spanFrom(t))
           case id if id.isIdentifier =>
             val nameToken = consumeToken()
+            if !NameExpr.isPlainName(nameToken.str) then
+              unexpected(nameToken, "The name of a parameter has only ASCII letters, digits, and _")
             // Named parameter for prepared statements (e.g., $name_param)
             NamedParameter(nameToken.str, spanFrom(t))
           case _ =>
@@ -3963,6 +4135,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           (consume(SqlToken.L_BRACKET), SqlToken.R_BRACKET)
 
     val elements = commaSeparated(endToken)(expression())
+    elements.foreach(refuseWildcard(_, "An array"))
     consume(endToken)
     ArrayConstructor(elements, spanFrom(startToken))
 
@@ -3992,6 +4165,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                   other
             consume(SqlToken.COLON)
             val value = expression()
+            refuseWildcard(key, "A map")
+            refuseWildcard(value, "A map")
             entries += MapEntry(key, value, spanFrom(t))
             endOfItem(SqlToken.R_BRACE)
             nextEntry
@@ -4012,6 +4187,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         var continueParsing = true
         while continueParsing do
           val e = expression()
+          refuseWildcard(e, "map")
           args += FunctionArg(None, e, isDistinct = false, orderBy = Nil, spanFrom(t))
           if scanner.lookAhead().token == SqlToken.COMMA then
             consume(SqlToken.COMMA)
@@ -4566,10 +4742,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     val t = scanner.lookAhead()
     val r =
       t.token match
-        case id if id.isIdentifier =>
+        case id if id.isIdentifier || id == SqlToken.DOUBLE_QUOTE_STRING =>
           val name = qualifiedName()
           scanner.lookAhead().token match
             case SqlToken.L_PAREN =>
+              refuseScalarFunction(name)
               consume(SqlToken.L_PAREN)
               val args = functionArgs(isNamed = true)
               consume(SqlToken.R_PAREN)
@@ -4596,9 +4773,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             case _ =>
               TableRef(name, spanFrom(t))
           end match
-        case SqlToken.DOUBLE_QUOTE_STRING =>
-          val name = qualifiedName()
-          TableRef(name, spanFrom(t))
         case SqlToken.SINGLE_QUOTE_STRING =>
           // A data file, as in DuckDB: from 'data.parquet'
           consume(SqlToken.SINGLE_QUOTE_STRING)
@@ -4653,7 +4827,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           // `from values ... order by x` sorts the enclosing query
           values()
         case q if q.isQueryStart =>
-          query()
+          unexpected(t, "A subquery needs parentheses")
         case _ =>
           expected("a table, a function, or a subquery", t)
       end match
@@ -4869,17 +5043,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         endOfItem(SqlToken.R_PAREN)
         e :: namedTypes()
 
-  def namedType(): NamedType =
-    val id   = identifier()
-    val name = id.toTermName
-    scanner.lookAhead().token match
-      case SqlToken.COLON =>
-        consume(SqlToken.COLON)
-        val tpeName   = identifier().fullName
-        val tpeParams = typeParams()
-        NamedType(name, DataType.parseSqlType(tpeName, tpeParams))
-      case _ =>
-        NamedType(name, DataType.UnknownType)
+  def namedType(): NamedType = NamedType(identifier().toTermName, DataType.UnknownType)
 
   def typeName(): DataType =
     // DuckDB's list and array types: INT[], VARCHAR[3], INT[][]. Brackets after a type are
@@ -4933,16 +5097,52 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           consume(SqlToken.R_PAREN)
           DataType.parseSqlType(name.name, tpeParams.result())
         case SqlToken.L_PAREN =>
-          val tpeParams = typeParams()
+          val tpeParams = typeParams(structTypeNames.contains(name.name.toLowerCase))
+          if !name.name.equalsIgnoreCase("enum") &&
+            tpeParams.exists(_.typeName.name.startsWith("'"))
+          then
+            unexpected(id, s"${name.name} takes no text as its type parameter")
+          checkElementTypes(id, tpeParams)
           DataType.parseSqlType(name.name, tpeParams)
-        case SqlToken.LT =>
-          // Support Hive-style array<T>, map<K,V> syntax with angle brackets
+        case SqlToken.LT if hiveTypeNames.contains(name.name.toLowerCase) =>
+          // Hive's array<T> and map<K,V>. After other types, `<` compares: `a::int < b`
           val tpeParams = typeParamsWithAngleBrackets()
+          checkElementTypes(id, tpeParams)
           DataType.parseSqlType(name.name, tpeParams)
         case _ =>
           DataType.parse(name.name)
+    end if
 
   end baseTypeName
+
+  private def checkTypeParameter(param: String, isStruct: Boolean, t: TokenData[SqlToken]): Unit =
+    val asType =
+      if isStruct then
+        s"row(${param})"
+      else
+        param
+    val isValid = DataTypeParser.parseWhole(asType).exists(!isStruct || _.typeParams.size == 1)
+    if !isValid then
+      unexpected(t, s"Invalid type parameter: ${param}")
+
+  /** An array or a map holds types, not numbers, and as many as it takes */
+  private def checkElementTypes(name: Identifier, params: List[TypeParameter]): Unit =
+    val size =
+      name.unquotedValue.toLowerCase match
+        case "array" =>
+          Some(1)
+        case "map" =>
+          Some(2)
+        case _ =>
+          None
+    if integerTypeParams.contains(name.unquotedValue.toLowerCase) &&
+      !params.forall(_.isInstanceOf[IntConstant])
+    then
+      unexpected(name, s"${name.unquotedValue} takes only numbers as its type parameters")
+    size.foreach { n =>
+      if params.size != n || params.exists(_.isInstanceOf[IntConstant]) then
+        unexpected(name, s"${name.unquotedValue} takes ${n} type parameter(s)")
+    }
 
   def parseTimestampType(): DataType =
     // Check for optional precision parameter like timestamp(3)
@@ -4969,7 +5169,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
     TimestampType(TimestampField.TIMESTAMP, withTimeZone, precision)
 
-  def typeParams(): List[TypeParameter] =
+  /**
+    * @param isStruct
+    *   whether a parameter is a field, which has a name before its type
+    */
+  def typeParams(isStruct: Boolean): List[TypeParameter] =
     scanner.lookAhead().token match
       case SqlToken.L_PAREN =>
         consume(SqlToken.L_PAREN)
@@ -4994,25 +5198,43 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               val sb            = new StringBuilder
               var parenDepth    = 0
               var continueParam = true
+              // Whether each open parenthesis has the values of an enum
+              var inEnum   = List.empty[Boolean]
+              var lastWord = ""
 
               def appendTokenText(tok: TokenData[SqlToken]): Unit =
                 // Minimal spacing rules to reconstruct a parsable type string
                 tok.token match
-                  case SqlToken.L_PAREN | SqlToken.L_BRACKET =>
+                  case SqlToken.L_PAREN =>
+                    inEnum = lastWord.equalsIgnoreCase("enum") :: inEnum
                     sb.append(tok.str)
-                  case SqlToken.R_PAREN | SqlToken.R_BRACKET =>
+                  case SqlToken.R_PAREN =>
+                    inEnum = inEnum.drop(1)
+                    sb.append(tok.str)
+                  case SqlToken.L_BRACKET | SqlToken.R_BRACKET =>
                     sb.append(tok.str)
                   case SqlToken.COMMA =>
                     sb.append(", ")
-                  case _ =>
+                  case token =>
                     if sb.nonEmpty then
                       val last = sb.last
                       if last != ' ' && last != '(' && last != '[' && last != ':' then
                         sb.append(' ')
-                    sb.append(tok.str)
+                    if token == SqlToken.DOUBLE_QUOTE_STRING then
+                      // The name of a field
+                      sb.append('"').append(tok.str).append('"')
+                    else if token == SqlToken.SINGLE_QUOTE_STRING then
+                      if sb.nonEmpty && !inEnum.headOption.contains(true) then
+                        unexpected(tok, "A type takes no text")
+                      // A value of ENUM('a', 'b')
+                      sb.append('\'').append(tok.str.replace("'", "''")).append('\'')
+                    else
+                      sb.append(tok.str)
+                lastWord = tok.str
 
               // Consume the first token of the parameter
               appendTokenText(consumeToken())
+              val isEnumValue = t0.token == SqlToken.SINGLE_QUOTE_STRING
 
               while continueParam do
                 val la = scanner.lookAhead()
@@ -5032,10 +5254,20 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                     continueParam = false
                   case SqlToken.EOF =>
                     unexpected(la, "The parentheses of the type don't close")
+                  case SqlToken.SELECT | SqlToken.FROM | SqlToken.IS =>
+                    unexpected(
+                      la,
+                      "The parentheses of the type don't close, or hold a query or condition"
+                    )
+                  case _ if isEnumValue =>
+                    unexpected(la, "A value of an enum is one text")
                   case _ =>
                     appendTokenText(consumeToken())
 
-              Some(UnresolvedTypeParameter(sb.result().trim, None))
+              val param = sb.result().trim
+              if !isEnumValue then
+                checkTypeParameter(param, isStruct, t0)
+              Some(UnresolvedTypeParameter(param, None))
           end match
         end readOneParam
 
@@ -5074,13 +5306,19 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           val typeName = identifier()
           val la       = scanner.lookAhead()
           la.token match
-            case SqlToken.LT =>
+            case SqlToken.LT if hiveTypeNames.contains(typeName.unquotedValue.toLowerCase) =>
               // This type has its own type parameters
               val nestedParams = nested(typeParamsWithAngleBrackets())
-              val fullType     = DataType.parseSqlType(typeName.unquotedValue, nestedParams)
-              UnresolvedTypeParameter(fullType.toString, None)
+              checkElementTypes(typeName, nestedParams)
+              val fullType = DataType.parseSqlType(typeName.unquotedValue, nestedParams)
+              val param    = fullType.sqlExpr
+              checkTypeParameter(param, isStruct = false, t0)
+              UnresolvedTypeParameter(param, None)
             case _ =>
               // Simple type without parameters
+              if SqlParser.isReservedAlone(typeName) then
+                unexpected(typeName, s"${typeName.unquotedValue} is not the name of a type")
+              checkTypeParameter(typeName.unquotedValue, isStruct = false, t0)
               UnresolvedTypeParameter(typeName.unquotedValue, None)
       end match
     end readOneParam
@@ -5286,7 +5524,26 @@ object SqlParser:
     SqlToken.WITH
   )
 
+  private val structTypeNames = Set("row", "struct", "union")
+  private val nestedTypeNames = Set("array", "map", "row", "struct")
+  private val hiveTypeNames   = nestedTypeNames + "uniontype"
+
   private val integerTypeParams = Set("decimal", "numeric", "varchar", "char", "character")
+
+  private val functionKeywords = Set(SqlToken.LEFT, SqlToken.RIGHT, SqlToken.UNNEST)
+
+  /** Whether `name` is a word that can't name a function without quotes or a schema */
+  private def isReservedAlone(name: NameExpr): Boolean =
+    name match
+      case u: UnquotedIdentifier =>
+        SqlToken
+          .keywords
+          .exists(k =>
+            k.isReservedKeyword && !functionKeywords.contains(k) &&
+              k.str.equalsIgnoreCase(u.unquotedValue)
+          )
+      case _ =>
+        false
 
   // DuckDB's schema of built-in functions (pg_catalog.f() chains over a column pg_catalog)
   private val FunctionSchemas = Set("main")
