@@ -149,6 +149,22 @@ With a `FlowStageLauncher` (`FlowRunOptions.stageLauncher`), the query stages of
 - A stage on a pool takes no slot of the server ([queue rules](#queue-rules)), and the run has a thread for each that can run (`FlowStageLauncher.parallelism`): only the pool's `maxRunning` bounds them.
 - Gate: `./sbt "server/testOnly *StagePoolsTest *QueueConfigTest"`, and `S3CompatibleFlowPoolTest`, with real queriers of which two are killed after their commit.
 
+#### Throughput of a pool
+
+4 queriers finish the same independent stages 3.59x as fast as 1, and 2 queriers 2.00x (2026-12-26, [`flow-pool.py`](../scripts/bench/flow-pool.py)).
+
+| 16 stages | 1 querier | 2 queriers | 4 queriers |
+| --- | --- | --- | --- |
+| TPC-H SF10: each groups 1/16 of the orders of `lineitem` (60M rows) and saves about 940K rows | 77.3 s (73.0-79.3) | 38.6 s (35.3-39.4), 2.00x | 21.5 s (19.9-22.2), 3.59x |
+| One row each | 31.3 s (31.0-31.7) | 16.1 s (14.3-17.9), 1.95x | 8.7 s (8.4-9.0), 3.60x |
+
+- Medians and ranges of 5 rounds in rotating order (2 for the stages of one row), after one that isn't counted. The rows of every run with data were the same as DuckDB's.
+- One DGX Spark (aarch64), used by nothing else. Each querier had 2 cores of 3.9 GHz and a heap of 4 GB, with an AOT cache as in a release. The server and the S3 server (versitygw, over loopback) had other cores of the same machine. They all share its memory, and the S3 server its disk, so this says nothing about the latency or bandwidth of AWS.
+- **Start-up.** `wvlet` starts 0.1 s after its launch. With 4 queriers, the next one is launched about 0.02 s after one ends. The process of a stage of one row takes 1.3 s in a new database and 1.8 s in the counted rounds: it starts a JVM, opens the database, and commits. So a pool pays off for stages of several seconds.
+- **What is missing to 4x:** 2.2 s. About 0.6 s are stages that take 4.9 s instead of 4.7 s, and 0.1 s slower launches. The rest wasn't measured; stages that don't end together at the end of a run would look like this.
+- **Commits.** One was refused and repeated in all runs with 4 queriers, although 4 stages commit to one log.
+- **Requests.** A stage with data sent 280 S3 requests in a nearly new database and 1,200 after about 420 commits. Each querier opens the database and reads the commits since the last root, one request each, and there is a root only every 512 commits. Nearly half of the requests are for commits that don't exist yet, as the end of the log is searched in windows that double. With 1 querier, the process of a stage took 4.1 s at first and 4.8 s at the end.
+
 ## Queue rules
 
 - [`QueueConfig`](../wvlet-server/src/main/scala/wvlet/lang/server/job/QueueConfig.scala) reads `queues.jsonc` (`--queues`, else beside `--access-policy`) at start. A mistake stops the server, unknown keys included: a dropped limit or condition would make a queue wider than its author meant.
