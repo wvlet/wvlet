@@ -184,12 +184,14 @@ The server itself runs every other write: to partitioned Iceberg tables, folders
 
 Queries that run at the same time share the slots evenly: a free slot goes to the query with the fewest running tasks. A short query still waits for a running task to end before it gets its first slot.
 
+A query that holds more than 70% of a worker's heap there fails. It isn't a setting: to run such a query, give the workers more memory. Most queries write to disk well before that. Those that can't, such as `array_agg` over a whole large table, are the ones that reach it.
+
 Two server settings also protect the workers' memory:
 
 - `clusterMaxQueryMemory` (default: no limit) fails a query once it holds more than that on all workers together. Workers write to disk by the size of their own heap, not by this limit, so set it well above what your largest queries need. `maxQueryMemory` limits only what a query holds in the server process.
-- `lowMemoryKillerDelay` (default `5s`) applies when queries hold more than 70% of a worker's heap for that long. The query that holds the most on such workers then fails, so that the others can finish. A query that runs alone isn't stopped. `memoryPoolSize` doesn't change the 70%.
+- `lowMemoryKillerDelay` (default `5s`) applies when queries hold more than 70% of a worker's heap for that long. The query that holds the most on such workers then fails, so that the others can finish. A query that runs alone isn't stopped by this setting. `memoryPoolSize` doesn't change the 70%.
 
-Both errors are `RESOURCE_EXHAUSTED`. The server checks what workers report with each heartbeat, so it can miss a short peak.
+All these errors are `RESOURCE_EXHAUSTED`. For the two settings, the server checks what workers report with each heartbeat, so it can miss a short peak.
 
 The server returns a query's rows after its last task ends. It keeps up to 64 MB of the result in memory and the rest in a temporary file, so a result can be larger than the server's memory, but the server's disk needs room for it.
 

@@ -65,9 +65,15 @@ final class MemoryPool(
   /** Queries the low-memory killer has killed */
   def killedQueries: Long = kills.get()
 
-  /** A context for one query, failing it past `limitBytes` */
-  def newQuery(limitBytes: Long = queryLimitBytes): MemoryContext =
-    val c = MemoryContext(this, limitBytes)
+  /**
+    * A context for one query, failing it past `limitBytes`, or past what `shared` leaves when it is
+    * one of several contexts of the query
+    */
+  def newQuery(
+      limitBytes: Long = queryLimitBytes,
+      shared: Option[SharedMemoryLimit] = None
+  ): MemoryContext =
+    val c = MemoryContext(this, limitBytes, shared = shared.orNull)
     synchronized {
       open += c
       openCount = open.size
@@ -167,6 +173,43 @@ object MemoryPool:
   def setProcessPool(pool: MemoryPool): Unit = processPool = pool
 
 /**
+  * One limit for all the contexts of a query in this process: the tasks of a cluster worker, and
+  * the output pages it buffers ([[add]]). A context that reserves past it fails with
+  * RESOURCE_EXHAUSTED
+  */
+final class SharedMemoryLimit(val limitBytes: Long):
+  private val held = AtomicLong(0L)
+
+  /** Bytes the query holds in all of its contexts and pages */
+  def bytes: Long = held.get()
+
+  /** Add (or with a negative value, return) bytes; fails nothing by itself */
+  def add(delta: Long): Unit = held.addAndGet(delta)
+
+  private[exec] def room: Long = limitBytes - held.get()
+
+  /** Add `bytes` unless they would pass the limit */
+  private[exec] def tryAdd(bytes: Long): Boolean =
+    var now = held.get()
+    while now <= limitBytes - bytes && !held.compareAndSet(now, now + bytes) do
+      now = held.get()
+    now <= limitBytes - bytes
+
+  private[exec] def check(): Unit =
+    val now = held.get()
+    if now > limitBytes then
+      throw StatusCode
+        .RESOURCE_EXHAUSTED
+        .newException(
+          s"Query exceeded the memory limit of ${MemoryContext.mb(
+              limitBytes
+            )} that one query has on a cluster worker (reserved ${MemoryContext.mb(now)}). Read " +
+            "or keep fewer rows, or give the workers more heap"
+        )
+
+end SharedMemoryLimit
+
+/**
   * The bytes one query holds in its large in-memory structures (join build tables, buffered
   * results), reserved from a [[MemoryPool]]. A reservation past `limitBytes` fails the query with
   * RESOURCE_EXHAUSTED. Reservations are kept until [[close]], which returns them all to the pool:
@@ -183,7 +226,9 @@ object MemoryPool:
 final class MemoryContext private[exec] (
     pool: MemoryPool,
     val limitBytes: Long,
-    private val parent: MemoryContext = null
+    private val parent: MemoryContext = null,
+    // The limit over all contexts of the query (the root's); null for none
+    private val shared: SharedMemoryLimit = null
 ) extends QueryMemoryUsage:
   private val reserved = AtomicLong(0L)
   // Bytes held apart from the reservations (the root's): [[holdUnspillable]]
@@ -242,7 +287,7 @@ final class MemoryContext private[exec] (
       root.synchronized {
         if !root.closed then
           root.unspillable.addAndGet(-bytes)
-          pool.add(-bytes)
+          root.addToPool(-bytes)
       }
 
   /**
@@ -283,13 +328,25 @@ final class MemoryContext private[exec] (
   // [[holdUnspillable]] leaves of the limit
   private def spillAt: Long =
     val kept = unspillable.get()
-    if kept == 0L then
-      spillThreshold
+    val own  =
+      if kept == 0L then
+        spillThreshold
+      else
+        math.min(spillThreshold, limitBytes - kept)
+    if shared == null then
+      own
     else
-      math.min(spillThreshold, limitBytes - kept)
+      // What the query's other contexts and pages leave
+      math.min(own, reserved.get() + shared.room)
 
   /** The bytes the query can still reserve below its own limit */
-  private[exec] def roomToLimit: Long = root.limitBytes - root.reservedBytes
+  private[exec] def roomToLimit: Long =
+    val r   = root
+    val own = r.limitBytes - r.reservedBytes
+    if r.shared == null then
+      own
+    else
+      math.min(own, r.shared.room)
 
   /** The bytes the query can still reserve before it reaches its spill threshold */
   def spillHeadroom: Long =
@@ -385,7 +442,8 @@ final class MemoryContext private[exec] (
       val kept = r.unspillable.get()
       var now  = r.reserved.get()
       var done = false
-      var room = true
+      var room = r.shared == null || r.shared.tryAdd(bytes)
+      val held = room && r.shared != null
       while room && !done do
         room =
           now + kept <= r.limitBytes - bytes && pool.reservedBytes <= pool.capacityBytes - bytes
@@ -398,11 +456,20 @@ final class MemoryContext private[exec] (
         while c.parent != null do
           c.reserved.addAndGet(bytes)
           c = c.parent
+        // Already in the shared limit
         pool.add(bytes)
         var p = r.peak.get()
         while now + kept + bytes > p && !r.peak.compareAndSet(p, now + kept + bytes) do
           p = r.peak.get()
+      else if held then
+        r.shared.add(-bytes)
       done
+
+  // Count bytes of this root, or return them; whether the pool is over its capacity
+  private def addToPool(bytes: Long): Boolean =
+    if shared != null then
+      shared.add(bytes)
+    pool.add(bytes)
 
   private def add(bytes: Long): Unit =
     reserved.addAndGet(bytes)
@@ -414,7 +481,7 @@ final class MemoryContext private[exec] (
     var p     = peak.get()
     while total > p && !peak.compareAndSet(p, total) do
       p = peak.get()
-    if pool.add(bytes) then
+    if addToPool(bytes) then
       pool.killLargestIfStillOver()
       checkKilled()
     if total > limitBytes then
@@ -426,6 +493,8 @@ final class MemoryContext private[exec] (
             )} (reserved ${MemoryContext.mb(total)}). Read or keep fewer rows, or raise the " +
             "limit (maxQueryMemory of a server)"
         )
+    if shared != null && bytes > 0 then
+      shared.check()
 
   /** Whether the pool's low-memory killer chose this query */
   def isKilled: Boolean = root.killedMessage != null
@@ -517,7 +586,7 @@ final class MemoryContext private[exec] (
             while c != null do
               c.reserved.addAndGet(-r)
               if c.parent == null then
-                pool.add(-r)
+                c.addToPool(-r)
               c = c.parent
         }
 
@@ -530,7 +599,7 @@ final class MemoryContext private[exec] (
         val s = synchronized {
           closed = true
           val r = reserved.getAndSet(0L) + unspillable.getAndSet(0L)
-          pool.add(-r)
+          addToPool(-r)
           space
         }
         // The spill files go with the query, on success, failure, or kill
