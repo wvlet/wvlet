@@ -315,6 +315,37 @@ class RemoteStagesTest extends UniTest:
     }
   }
 
+  test("should write rows once to a schema whose database the first attempt creates") {
+    var sent = Option.empty[FlowStageTask]
+    val p    = RemoteStagesProject(
+      Map("f.wv" -> "flow F = {\n  stage add = from [[1]] as t(id) | append to marts.kept\n}"),
+      newDatabase()
+    )
+    def run(task: FlowStageTask) = FlowStageTask.run(
+      task,
+      Files.createTempDirectory("wvlet-querier").toString
+    )
+    p.run(
+      "F",
+      (task, _) =>
+        sent = Some(task)
+        FlowStageOutcome(0)
+    )
+    // The default storage of flows, which stays in this process, but takes the same path
+    val folder = Files.createTempDirectory("lstore").toRealPath().toString
+    val task   = sent
+      .get
+      .copy(engine = sent.get.engine.copy(properties = Map("lstoreSchemas" -> folder)))
+    val first = run(task)
+    first.rows shouldBe None
+    run(task) shouldBe first
+    val stored = RemoteStagesProject(
+      Map("f.wv"          -> "flow F = {\n  stage a = from [[1]] as t(id)\n}"),
+      Map("lstoreSchemas" -> folder)
+    )
+    stored.tableRows("marts.kept") shouldBe Seq(Seq(1))
+  }
+
   test("should not run a stage again whose answer was lost after its commit") {
     def project(retries: Int) = RemoteStagesProject(
       Map("f.wv" -> s"""flow F = {

@@ -150,22 +150,23 @@ object FlowStageTask:
       provider.getConnector(config) match
         case w: WvletEngineConnector =>
           given Context = stageContext
-          val table     =
+          val outcome   =
             query match
               case save: Save =>
                 w.session.save(save, task.request)
-                save.targetName
+                // The table may hold rows that the stage didn't write
+                RemoteStages
+                  .outcomeOf(w.session, save.targetName, task.request)
+                  .map(_.copy(rows = None))
               case _ =>
-                val stageTable = tableOf(task.stage)
-                w.session.scratch(w.session.createTableAs(stageTable, query, task.request))
-                stageTable
-          RemoteStages
-            .outcomeOf(w.session, table, task.request)
-            .getOrElse(
-              throw StatusCode
-                .INVALID_ARGUMENT
-                .newException(s"Connector '${config.name}' of a stage task needs lstore")
-            )
+                val table = tableOf(task.stage)
+                w.session.scratch(w.session.createTableAs(table, query, task.request))
+                RemoteStages.outcomeOf(w.session, table, task.request)
+          outcome.getOrElse(
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"Connector '${config.name}' of a stage task needs lstore")
+          )
         case other =>
           throw StatusCode
             .UNEXPECTED_STATE
@@ -200,7 +201,7 @@ end FlowStageTask
   * @param version
   *   The database version that holds the stage's table
   * @param rows
-  *   The rows of the table, when its metadata tells them
+  *   The rows of the stage's own table, when its metadata tells them
   */
 case class FlowStageOutcome(version: Long, rows: Option[Long] = None):
   /** The text that [[FlowStageOutcome.fromJson]] reads */

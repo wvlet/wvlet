@@ -3077,8 +3077,8 @@ class WvletEngineSession private (
       case _ =>
         saveStatement(save, request)
 
-  /** Whether tables of this session without a catalog are in an L-Store database */
-  def hasLogStore: Boolean = warehouse.exists(_.isInstanceOf[LogWarehouse])
+  /** Whether this session writes some tables to an L-Store database */
+  def hasLogStore: Boolean = schemaDatabaseRoot.isDefined || logWarehouses.nonEmpty
 
   /** The version at which a write of `request` to table `name` committed, if it did */
   def committedRequest(name: String, request: String): Option[Long] =
@@ -3087,12 +3087,15 @@ class WvletEngineSession private (
 
   // Runs `write`, whose rows go to table `key` in one commit, as an attempt of `request`
   private def asRequest(key: String, request: Option[String])(write: => Unit): Unit =
-    request.filter(_ => !inTransaction && !building && logOf(key).isDefined) match
+    request.filter(_ => !inTransaction && !building) match
       case None =>
         write
       case Some(id) =>
+        // None too while the database of the key's schema doesn't exist: the write creates it
         def committed = logOf(key).flatMap(_.catalog.committedRequest(id))
-        if committed.isEmpty then
+        if committed.isDefined then
+          refreshWarehouse()
+        else
           try
             LogWarehouse.asRequest(id)(write)
           catch
@@ -3107,7 +3110,7 @@ class WvletEngineSession private (
               if version.isEmpty then
                 throw e
               debug(s"Another attempt wrote ${key} at version ${version.get}: ${e.getMessage}")
-        refreshWarehouse()
+              refreshWarehouse()
 
   // Stages the definition of a model with the files that the open build wrote to its L-Store table.
   // Without new files, as for a snapshot whose source is unchanged, it stays as recorded
