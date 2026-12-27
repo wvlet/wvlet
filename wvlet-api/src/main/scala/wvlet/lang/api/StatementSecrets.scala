@@ -198,6 +198,8 @@ object StatementSecrets:
     private var inCreate = false
     // How many words may still come before the `by` of `identified by`
     private var byWithin = 0
+    // Up to where only words follow a `create secret`, so that many of them don't read the same words
+    private var wordsUntil = 0
 
     /** The ranges to hide, in order */
     def secrets(): Seq[SecretRange] =
@@ -277,17 +279,22 @@ object StatementSecrets:
 
     // The parenthesis of the options in `create secret name (...)`
     private def optionsAfter(from: Int): Int =
-      var i    = from
-      var open = -1
+      var i         = math.max(from, wordsUntil)
+      var open      = -1
+      var onlyWords = true
       while open < 0 && i < n && i < from + MaxGap do
         val c = text.charAt(i)
         if c == '(' then
           open = i
         else if isQuote(c) && c != quote then
+          onlyWords = false
           i = literalAt(i).fold(n)(_.end)
         else if isWordChar(c) || c.isWhitespace then
           i += 1
+          if onlyWords then
+            wordsUntil = i
         else
+          onlyWords = false
           val next = afterComment(i)
           i =
             if next > i then
