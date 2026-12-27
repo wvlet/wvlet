@@ -36,6 +36,9 @@ class FakeLauncher extends QuerierLauncher:
     while synchronized(queue.nonEmpty) do
       synchronized(queue.dequeue()).run()
 
+  /** Whether others can read the codes */
+  var showsCode = false
+
   override def launch(launch: QuerierLaunch): Option[String] =
     problem.foreach(p => throw IllegalStateException(p))
     launched += launch.attempt

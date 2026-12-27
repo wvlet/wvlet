@@ -29,9 +29,9 @@ import scala.jdk.CollectionConverters.*
 /**
   * Starts queriers as child processes of the server.
   *
-  *   - A querier gets its token as the first line of its stdin. A second line `stop` ends it: a
-  *     signal wouldn't reach a process of another account. The end of stdin means nothing, since
-  *     queriers go on when the server restarts.
+  *   - A querier gets the code of its launch as the first line of its stdin. A second line `stop`
+  *     ends it: a signal wouldn't reach a process of another account. The end of stdin means
+  *     nothing, since queriers go on when the server restarts.
   *   - What it prints goes to a file in `dir`, as a pipe would break with the server.
   */
 class LocalQuerierLauncher(
@@ -56,6 +56,9 @@ class LocalQuerierLauncher(
 
   // Queriers print the beginning of their command
   FileSystem.setPermissions(folder, PermSet("rwx------"))
+
+  // Only the child reads its stdin
+  override def showsCode: Boolean = false
 
   override def launch(launch: QuerierLaunch): Option[String] =
     val attempt = launch.attempt
@@ -96,7 +99,7 @@ class LocalQuerierLauncher(
           throw e
     val child = Child(launch.id, process, output)
     children.merge(attempt, Vector(child), _ ++ _)
-    tell(child, launch.token)
+    tell(child, launch.code)
     None
 
   end launch

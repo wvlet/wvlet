@@ -761,13 +761,23 @@ class JobStoreTest extends UniTest:
           JobWrite.Launch(launch),
           JobWrite.Start("t", "t-a1", t0, Some("pool"), Some("l1.p")),
           JobWrite.Launched("t", "t-a1", "c1"),
-          JobWrite.Launch(launch)
+          JobWrite.Launch(launch),
+          JobWrite.Claim("t", "t-a1", "h1"),
+          JobWrite.Claim("t", "t-a1", "h2"),
+          JobWrite.Contest("t", "t-a1")
         )
-      ) shouldBe Seq(true, false, true, true, true, false)
+      ) shouldBe Seq(true, false, true, true, true, false, true, false, true)
     }
     withStore(config) { s =>
       s.launchOf("t", "t-a1") shouldBe
-        Some(launch.copy(container = Some("c1"), querier = Some("l1.p")))
+        Some(
+          launch.copy(
+            tokenHash = Some("h1"),
+            container = Some("c1"),
+            querier = Some("l1.p"),
+            isContested = true
+          )
+        )
       s.write(Seq(JobWrite.Finish("t", "t-a1", JobState.FINISHED, t0)))
       s.sweep(t0.plus(Duration.ofDays(400))) shouldBe 1
       s.launchOf("t", "t-a1") shouldBe None

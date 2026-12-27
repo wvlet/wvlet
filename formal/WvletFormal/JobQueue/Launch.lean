@@ -8,6 +8,9 @@ A request to launch can be lost, arrive late, or arrive twice, so any number of 
 attempt, and each asks the server before it runs the command. The server stores which process it let
 go on, with the start of the task, so it knows that one after a restart too. How often it launched a
 task is only in memory.
+
+A launched process gets a code that it uses once, to claim the launch. Where others can read the code, a
+second process that shows it means that the first may be a stranger, so the launch is given up.
 -/
 
 namespace Wvlet.JobQueue.Launch
@@ -25,6 +28,8 @@ structure State where
   attempt : Nat := 0
   /-- How often the task was launched since the server started -/
   launches : Nat := 0
+  /-- The process that used the code of the current launch -/
+  claimed : Option Nat := none
   /-- The process that has the task, once one started it -/
   holder : Option Nat := none
   /-- The processes that were told to run the command, over all attempts and restarts -/
@@ -36,6 +41,8 @@ structure Config where
   timeout : Nat
   /-- How often a task is launched until it fails -/
   maxLaunches : Nat
+  /-- Whether others can read the code of a launch -/
+  exposed : Bool := false
 
 /-- Requests a process for a task that waits, once the pool has room (`Placement`). -/
 def launch (c : Config) (now : Nat) (s : State) : State :=
@@ -44,13 +51,16 @@ def launch (c : Config) (now : Nat) (s : State) : State :=
   else s
 
 /--
-Process `p` wants to run the command under attempt `a`. The first one of a launch that is still
+Process `p` wants to run the command under attempt `a`. The one that claimed a launch that is still
 expected may. It may ask again, since the answer can be lost. All others are refused.
 -/
 def start (a p : Nat) (s : State) : Bool × State :=
   if s.attempt = a then
     match s.phase with
-    | .launching _ => (true, { s with phase := .running, holder := some p, ran := p :: s.ran })
+    | .launching _ =>
+      if s.claimed = some p then
+        (true, { s with phase := .running, holder := some p, ran := p :: s.ran })
+      else (false, s)
     | .running => if s.holder = some p then (true, { s with ran := p :: s.ran }) else (false, s)
     | _ => (false, s)
   else (false, s)
@@ -60,10 +70,25 @@ def failed (c : Config) (a : Nat) (s : State) : State :=
   match s.phase with
   | .launching _ =>
     if s.attempt = a then
-      if s.launches < c.maxLaunches then { s with phase := .waiting, attempt := s.attempt + 1 }
+      if s.launches < c.maxLaunches then { s with phase := .waiting, attempt := s.attempt + 1, claimed := none }
       else { s with phase := .ended }
     else s
   | _ => s
+
+/--
+Process `p` shows the code of attempt `a`. The first one has the launch, and may show it again, since
+the answer can be lost.
+-/
+def claim (c : Config) (a p : Nat) (s : State) : Bool × State :=
+  if s.attempt = a then
+    match s.phase with
+    | .launching _ =>
+      if s.claimed = none then (true, { s with claimed := some p })
+      else if s.claimed = some p then (true, s)
+      else (false, if c.exposed then failed c a s else s)
+    | .running => (decide (s.claimed = some p), s)
+    | _ => (false, s)
+  else (false, s)
 
 /-- A launch whose process didn't start the task in time counts as failed. -/
 def expire (c : Config) (now : Nat) (s : State) : State :=
@@ -89,11 +114,12 @@ def cancel (s : State) : State := if s.phase = .running then s else { s with pha
 def restart (s : State) : State :=
   match s.phase with
   | .waiting | .launching _ =>
-    { s with phase := .waiting, attempt := s.attempt + 1, launches := 0, holder := none }
+    { s with phase := .waiting, attempt := s.attempt + 1, launches := 0, claimed := none, holder := none }
   | _ => { s with launches := 0 }
 
 inductive Event where
   | launch (now : Nat)
+  | claim (attempt process : Nat)
   | start (attempt process : Nat)
   | failed (attempt : Nat)
   | expire (now : Nat)
@@ -104,6 +130,7 @@ inductive Event where
 
 def Event.apply (c : Config) : Event → State → State
   | .launch now, s => Launch.launch c now s
+  | .claim a p, s => (Launch.claim c a p s).2
   | .start a p, s => (Launch.start a p s).2
   | .failed a, s => Launch.failed c a s
   | .expire now, s => Launch.expire c now s
@@ -142,12 +169,32 @@ theorem inv {c : Config} {s : State} (h : Reachable c s) : Inv s := by
       split
       next hw => simp [Inv, ih.2.1 (Or.inl hw)]
       next => exact ih
+    | claim a p =>
+      simp only [Event.apply, claim]
+      split
+      next =>
+        split
+        next d hd =>
+          have he : s.ran = [] := ih.2.1 (Or.inr ⟨d, hd⟩)
+          split
+          · simp [Inv, he]
+          · split
+            · exact ih
+            · split
+              · exact failed_inv ih
+              · exact ih
+        next => exact ih
+        next => exact ih
+      next => exact ih
     | start a p =>
       simp only [Event.apply, start]
       split
       next =>
         split
-        next d hd => simp [Inv, ih.2.1 (Or.inr ⟨d, hd⟩)]
+        next d hd =>
+          split
+          · simp [Inv, ih.2.1 (Or.inr ⟨d, hd⟩)]
+          · exact ih
         next hr =>
           split
           next hp =>
@@ -218,10 +265,56 @@ theorem accepted_ran {a p : Nat} {s : State} (h : (start a p s).1 = true) :
   next ha =>
     simp only [ha, ite_true]
     split at h
-    next => simp
+    next => split at h <;> simp_all
     next => split at h <;> simp_all
     next => cases h
   next => cases h
+
+/-- Only the process that used the code of the launch can start the task. -/
+theorem start_claimed {a p d : Nat} {s : State} (hl : s.phase = .launching d)
+    (h : (start a p s).1 = true) : s.claimed = some p := by
+  unfold start at h
+  simp only [hl] at h
+  split at h
+  · split at h
+    · assumption
+    · cases h
+  · cases h
+
+/-- Once a process used the code, no other one can, whatever the state is. -/
+theorem claimed_once {c : Config} {a p q : Nat} {s : State} (h : s.claimed = some q) (hn : p ≠ q) :
+    (claim c a p s).1 = false := by
+  have h' : ¬ q = p := fun e => hn e.symm
+  simp only [claim, h, Option.some.injEq, h', reduceCtorEq, ite_false, decide_false]
+  split
+  · split <;> rfl
+  · rfl
+
+/-- The process that used the code may show it again. -/
+theorem claim_repeat {c : Config} {a p : Nat} {s : State} (h : (claim c a p s).1 = true) :
+    (claim c a p (claim c a p s).2).1 = true := by
+  unfold claim at *
+  split at h
+  next ha =>
+    split at h
+    next d hd =>
+      split at h
+      next hc => simp [ha, hd, hc]
+      next hc =>
+        split at h
+        next hp => simp [ha, hd, hp]
+        next => cases h
+    next hr => simp_all
+    next => cases h
+  next => cases h
+
+/-- Where others can read the code, a second use of it takes the launch from the first process. -/
+theorem contested_fences {c : Config} {p q r d : Nat} {s : State} (he : c.exposed = true)
+    (hl : s.phase = .launching d) (hc : s.claimed = some q) (hn : p ≠ q) :
+    (start s.attempt r (claim c s.attempt p s).2).1 = false := by
+  have h' : ¬ q = p := fun e => hn e.symm
+  simp only [claim, hl, hc, he, Option.some.injEq, h', reduceCtorEq, ite_true, ite_false, failed]
+  split <;> simp [start]
 
 /-- A process of an earlier launch is refused, and changes nothing. -/
 theorem late_refused {a p : Nat} {s : State} (h : s.attempt ≠ a) : start a p s = (false, s) := by
@@ -241,7 +334,7 @@ theorem repeat_accepted {a p : Nat} {s : State} (h : (start a p s).1 = true) :
   next ha =>
     simp only [ha, ite_true]
     split at h
-    next => simp
+    next => split at h <;> simp_all
     next hr => split at h <;> simp_all
     next => cases h
   next => cases h
@@ -290,11 +383,27 @@ theorem launches_bounded {c : Config} (hc : 0 < c.maxLaunches) {s : State} (h : 
       split
       next hw => exact ⟨ih.2 hw, by simp⟩
       next => exact ih
+    | claim a p =>
+      simp only [Event.apply, claim]
+      split
+      · split
+        · split
+          · exact ⟨ih.1, ih.2⟩
+          · split
+            · exact ih
+            · split
+              · exact hf a s ih
+              · exact ih
+        · exact ih
+        · exact ih
+      · exact ih
     | start a p =>
       simp only [Event.apply, start]
       split
       · split
-        · exact ⟨ih.1, by simp⟩
+        · split
+          · exact ⟨ih.1, by simp⟩
+          · exact ih
         · split
           · exact ih
           · exact ih

@@ -41,9 +41,10 @@ import java.nio.charset.StandardCharsets.US_ASCII
 import scala.collection.mutable
 import scala.util.control.NonFatal
 
-/**
-  * A caller that showed the token of a launch: it speaks for that attempt of the pool, and no other
-  */
+/** A caller that showed the code of a launch: it may claim that launch, and do nothing else */
+case class LaunchCode(pool: String, attempt: TaskAttempt)
+
+/** A process that claimed a launch: it speaks for that attempt of the pool, and no other */
 case class LaunchedQuerier(pool: String, attempt: TaskAttempt)
 
 /**
@@ -104,6 +105,9 @@ class MachineTasks(
     var failure  = Option.empty[String]
     var isGone   = Option.empty[String]
 
+    // Whether a second process showed the code of its launch, so that the first may be a stranger
+    var isContested = false
+
     def isRunning: Boolean = job.state == JobState.RUNNING
 
   // Guards all below
@@ -154,7 +158,12 @@ class MachineTasks(
             placement.adopt(j.jobId, needsOf(live.task), j.target)
             live.isDelivered = true
             live.leaseUntil = clock() + leaseMillis
-            live.holder = store.launchOf(j.jobId, j.attemptId).flatMap(_.querier)
+            store
+              .launchOf(j.jobId, j.attemptId)
+              .foreach { l =>
+                live.holder = l.querier
+                live.isContested = l.isContested
+              }
           else
             // A runner may have got it from the previous server, and must not start it
             newAttempt(live)
@@ -284,26 +293,78 @@ class MachineTasks(
     report(p, allowed, allowed = true, to)
     allowed
 
-  /** The querier that `token` was made for, until its attempt is over */
-  def querierOf(token: String): Option[LaunchedQuerier] =
+  /** Whom the bearer token of a request stands for, if it is of a launch that isn't over */
+  def launchedCaller(token: String): Option[LaunchedQuerier | LaunchCode] =
     token match
       case s"wvq_${jobId}_${attemptId}_${_}" =>
         store
           .launchOf(jobId, attemptId)
-          .filter(l =>
-            MessageDigest.isEqual(l.tokenHash.getBytes(US_ASCII), hashOf(token).getBytes(US_ASCII))
-          )
-          .filter(_ =>
-            store.get(jobId).exists(j => j.attemptId == attemptId && !j.state.isFinished)
-          )
+          .filter(_.tokenHash.exists(isHashOf(_, token)) && isOpenAttempt(jobId, attemptId))
           .map(l => LaunchedQuerier(l.pool, TaskAttempt(jobId, attemptId)))
+      case s"wvc_${jobId}_${attemptId}_${_}" =>
+        store
+          .launchOf(jobId, attemptId)
+          .filter(l => isHashOf(l.codeHash, token))
+          .filter { l =>
+            val isOpen = isOpenAttempt(jobId, attemptId)
+            if !isOpen then
+              warn(s"The code of a launch of task ${jobId} on ${l.pool} was used after it was over")
+            isOpen
+          }
+          .map(l => LaunchCode(l.pool, TaskAttempt(jobId, attemptId)))
       case _ =>
         None
 
-  private def newToken(a: TaskAttempt): String =
+  private def isHashOf(hash: String, secret: String): Boolean = MessageDigest.isEqual(
+    hash.getBytes(US_ASCII),
+    ApiKeyAuthenticator.sha256Hex(secret).getBytes(US_ASCII)
+  )
+
+  private def isOpenAttempt(jobId: String, attemptId: String): Boolean = store
+    .get(jobId)
+    .exists(j => j.attemptId == attemptId && !j.state.isFinished)
+
+  private def newCode(a: TaskAttempt): String =
     val secret = new Array[Byte](32)
     random.nextBytes(secret)
-    s"wvq_${a.jobId}_${a.attemptId}_${HexFormat.of().formatHex(secret)}"
+    s"wvc_${a.jobId}_${a.attemptId}_${HexFormat.of().formatHex(secret)}"
+
+  /**
+    * Gives a launch to the first process that shows its code, with the token that the process made.
+    * That one may ask again, and any other is refused
+    */
+  def claim(code: LaunchCode, r: LaunchClaimRequest): LaunchClaimResponse =
+    def refused(why: String) = LaunchClaimResponse(false, Some(why))
+    requireEnabled()
+    if !r.tokenHash.matches("[0-9a-f]{64}") then
+      throw StatusCode.INVALID_ARGUMENT.newException("tokenHash must be a SHA-256 in hex")
+    val a = code.attempt
+    lock.synchronized {
+      val found =
+        for
+          t <- held(code.pool, a)
+          l <- store.launchOf(a.jobId, a.attemptId)
+        yield (t, l)
+      found match
+        case Some((_, l)) if l.tokenHash.contains(r.tokenHash) =>
+          LaunchClaimResponse(true)
+        case Some((t, l)) if l.tokenHash.isDefined =>
+          if launchers(code.pool).showsCode then
+            warn(s"Two processes showed the code of a launch of task ${a.jobId} on ${code.pool}")
+            if t.isRunning then
+              store.write(Seq(JobWrite.Contest(a.jobId, a.attemptId)))
+              t.isContested = true
+            else
+              launchFailed(code.pool, a, CodeTaken)
+          refused(CodeTaken)
+        case Some((t, _)) if !t.isRunning && clock() <= t.leaseUntil =>
+          store.write(Seq(JobWrite.Claim(a.jobId, a.attemptId, r.tokenHash)))
+          LaunchClaimResponse(true)
+        case _ =>
+          refused("The launch is over: its querier had to start the task earlier")
+    }
+
+  end claim
 
   // Fails unless `caller` may speak for a machine about these attempts. A pool's tasks are run only
   // by the processes that were launched for them, and each of those has one attempt
@@ -674,13 +735,13 @@ class MachineTasks(
     t.leaseUntil = clock() + seconds * 1000
     inBackground {
       val launcher = launchers(pool)
-      val request  = QuerierLaunch(attempt, ULID.newULIDString, newToken(attempt), seconds)
+      val request  = QuerierLaunch(attempt, ULID.newULIDString, newCode(attempt), seconds)
       val record   = TaskLaunch(
         attempt.jobId,
         attempt.attemptId,
         request.id,
         pool,
-        hashOf(request.token),
+        ApiKeyAuthenticator.sha256Hex(request.code),
         now
       )
       try
@@ -986,7 +1047,13 @@ class MachineTasks(
               case TaskOutcome.NOT_STARTED =>
                 val text = "The runner could not start the command"
                 (JobState.FAILED, Some(StatusCode.TASK_FAILED), said.orElse(Some(text)))
-          val applied = end(t, state, code, error, r.exitCode)
+          val applied =
+            if t.isContested then
+              // The report may be a stranger's
+              val text = s"${CodeTaken}, so the result can't be trusted"
+              end(t, JobState.LOST, Some(StatusCode.RUNNER_LOST), Some(text))
+            else
+              end(t, state, code, error, r.exitCode)
           dispatch()
           applied
         }
@@ -1164,7 +1231,8 @@ object MachineTasks:
     "The command seems to hold a secret, which the job history would keep. Have the command read " +
       "it from a file on the machine, or from a variable set there"
 
-  private def hashOf(token: String): String = ApiKeyAuthenticator.sha256Hex(token)
+  private[job] val CodeTaken: String =
+    "Two processes used the one-time code of this launch. Someone else may have read it"
 
   /** The longest time a call waits */
   val MaxPollMillis: Long = 5000L

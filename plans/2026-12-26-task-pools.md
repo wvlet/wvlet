@@ -61,7 +61,7 @@ Lane: Standard (new user-facing setting). The direction was approved with the go
 - A querier that exits before it started its task fails the launch at once, with the end of its output as the reason. One that exits after that without a report makes the task LOST 15 s later, when its command has surely been stopped, not after the lease.
 - Queriers outlive a server restart, as runners do, and go on reporting. Their own output goes to a file, since a pipe would break then.
 
-- In a second PR: the job store keeps which process has a task, so that it may repeat its start after a restart too, and the server makes a token per launch, good for that attempt until it is over.
+- In a second PR: the job store keeps which process has a task, so that it may repeat its start after a restart too, and each launch has a one-time code, which the querier exchanges for a token of its own, good for that attempt until it is over.
 
 Tests use real processes: duplicate launches, kills, slow starts, and a restart during a launch.
 

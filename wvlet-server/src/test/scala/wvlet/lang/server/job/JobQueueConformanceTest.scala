@@ -24,6 +24,8 @@ import wvlet.lang.api.v1.job.TaskAttempt
 import wvlet.lang.api.v1.job.TaskFinishRequest
 import wvlet.lang.api.v1.job.TaskOutcome
 import wvlet.lang.api.v1.job.TaskSpec
+import wvlet.lang.api.v1.job.LaunchClaimRequest
+import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
@@ -348,7 +350,9 @@ class JobQueueConformanceTest extends UniTest:
         .foreach { (run, i) =>
           var now      = 1000000L
           val launcher = FakeLauncher()
-          val config   = MachineConfig(
+          // As `launchConfig` in Traces.lean
+          launcher.showsCode = i % 2 == 1
+          val config = MachineConfig(
             Map("pool" -> MachineCapacity(1, 1L << 30, queriers = 1)),
             leaseSeconds = 1000000,
             pools = Map("pool" -> PoolConfig(LocalLauncherConfig(Seq("x"), "x"), 300))
@@ -368,9 +372,10 @@ class JobQueueConformanceTest extends UniTest:
               .submit(TaskSpec("x").withMachine("pool").withMemoryBytes(1), alice, ULID.newULID)
               .jobId
           launcher.runAll()
-          val attempts                = ListBuffer(store.get(id).get.attemptId)
-          def attempt(n: Int)         = TaskAttempt(id, attempts(n))
-          def advance(ms: Long): Unit =
+          val attempts                              = ListBuffer(store.get(id).get.attemptId)
+          def tokenOf(a: TaskAttempt, process: Int) = s"wvq_${a.jobId}_${a.attemptId}_${process}"
+          def attempt(n: Int)                       = TaskAttempt(id, attempts(n))
+          def advance(ms: Long): Unit               =
             now += ms
             tasks.tick()
             launcher.runAll()
@@ -392,14 +397,26 @@ class JobQueueConformanceTest extends UniTest:
               op.str("op") match
                 case "launch" =>
                   advance(5000)
+                case "claim" =>
+                  val a        = attempt(op.int("attempt"))
+                  val hash     = ApiKeyAuthenticator.sha256Hex(tokenOf(a, op.int("process")))
+                  val accepted = launcher
+                    .requests
+                    .find(_.attempt == a)
+                    .flatMap(l => tasks.launchedCaller(l.code))
+                    .collect { case c: LaunchCode =>
+                      c
+                    }
+                    .exists(tasks.claim(_, LaunchClaimRequest(hash)).accepted)
+                  (i, k, accepted) shouldBe (i, k, op.bool("accepted"))
                 case "start" =>
                   val a        = attempt(op.int("attempt"))
-                  val accepted = tasks.started(
-                    LaunchedQuerier("pool", a),
-                    "pool",
-                    a,
-                    Some(s"p${op.int("process")}.x")
-                  )
+                  val accepted = tasks
+                    .launchedCaller(tokenOf(a, op.int("process")))
+                    .collect { case q: LaunchedQuerier =>
+                      q
+                    }
+                    .exists(tasks.started(_, "pool", a, Some(s"p${op.int("process")}.x")))
                   (i, k, accepted) shouldBe (i, k, op.bool("accepted"))
                 case "failed" =>
                   launcher.queriers(attempt(op.int("attempt"))) = LaunchedQueriers(

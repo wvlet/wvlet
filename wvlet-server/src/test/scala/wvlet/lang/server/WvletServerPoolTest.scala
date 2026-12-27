@@ -271,21 +271,28 @@ class WvletServerPoolTest extends UniTest:
     }
   }
 
-  test("should let the token of a launch do nothing but run its task") {
+  test("should let the code of a launch do nothing but claim it, once") {
     val keeps =
-      """read token; echo "$token" > token
-        |echo "$token" | $run >> out 2>&1""".stripMargin
+      """read code; echo "$code" > code
+        |echo "$code" | $run >> out 2>&1""".stripMargin
     withEnv(keeps) { e =>
       val api = "wvlet.lang.api.v1.job"
       val id  = e.submit("echo x >> runs; until [ -e go ]; do sleep 0.1; done")
       e.await("the start")(e.read("runs").nonEmpty)
-      val token   = e.read("token").trim
-      val attempt = s"""{"jobId": "${id}", "attemptId": "${e.job(id).attemptId}"}"""
-      val beat    =
+      // The querier used it already
+      val code      = e.read("code").trim
+      val attemptId = e.job(id).attemptId
+      val attempt   = s"""{"jobId": "${id}", "attemptId": "${attemptId}"}"""
+      val claim     = s"""{"request": {"request": {"tokenHash": "${"0" * 64}"}}}"""
+      val beat      =
         s"""{"request": {"request": {"machine": "pool", "attempts": [${attempt}],
            | "waitsForMachine": []}}}""".stripMargin
-      e.statusOf(s"${api}.MachineApi/heartbeat", token, beat) shouldBe 200
+      e.statusOf(s"${api}.MachineApi/claimLaunch", code, claim) shouldBe 200
+      // Its answer was a refusal
+      e.statusOf(s"${api}.MachineApi/heartbeat", s"wvq_${id}_${attemptId}_0", beat) shouldBe 401
+      e.statusOf(s"${api}.MachineApi/claimLaunch", Token, claim) shouldBe 403
       for path <- Seq(
+          s"${api}.MachineApi/heartbeat",
           s"${api}.MachineApi/leaseTask",
           s"${api}.MachineApi/listMachines",
           s"${api}.JobApi/submitTask",
@@ -294,11 +301,12 @@ class WvletServerPoolTest extends UniTest:
           "metrics"
         )
       do
-        (path, e.statusOf(path, token)) shouldBe (path, 403)
-      e.statusOf(s"${api}.MachineApi/heartbeat", token.dropRight(4) + "0000", beat) shouldBe 401
+        (path, e.statusOf(path, code)) shouldBe (path, 403)
+      e.statusOf(s"${api}.MachineApi/claimLaunch", s"${code}0", claim) shouldBe 401
       Files.writeString(e.file("go"), "")
       e.awaitState(id, JobState.FINISHED)
-      e.statusOf(s"${api}.MachineApi/heartbeat", token, beat) shouldBe 401
+      e.statusOf(s"${api}.MachineApi/claimLaunch", code, claim) shouldBe 401
+      e.log(id) shouldBe ""
     }
   }
 

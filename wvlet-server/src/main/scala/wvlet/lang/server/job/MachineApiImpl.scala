@@ -35,6 +35,19 @@ class MachineApiImpl(tasks: MachineTasks) extends MachineApi:
       attributes: RequestAttributes
   ): TaskLeaseResponse = answer(tasks.lease(principalOf(attributes), request))
 
+  override def claimLaunch(
+      request: LaunchClaimRequest,
+      attributes: RequestAttributes
+  ): LaunchClaimResponse =
+    val code = attributes
+      .get(launchCode)
+      .getOrElse(
+        throw ServiceStatus
+          .PERMISSION_DENIED_U14
+          .newException("Only the code of a launch can claim it")
+      )
+    answer(tasks.claim(code, request))
+
   override def fetchTask(
       request: TaskFetchRequest,
       attributes: RequestAttributes
@@ -70,6 +83,11 @@ end MachineApiImpl
 object MachineApiImpl:
   /** The querier that the token of a request was made for. Such a request has no principal */
   val querier: RequestAttribute[LaunchedQuerier] = RequestAttribute("wvlet.querier")
+
+  /** The launch whose code a request shows. It may only call `claimLaunch` */
+  val launchCode: RequestAttribute[LaunchCode] = RequestAttribute("wvlet.launchCode")
+
+  val claimPath: String = s"/${classOf[MachineApi].getName}/claimLaunch"
 
   /** All that a querier may call. Everything else needs a user */
   val querierPaths: Set[String] = Set(

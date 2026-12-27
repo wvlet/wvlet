@@ -46,6 +46,7 @@ import wvlet.lang.server.job.JobAdmission
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.api.v1.job.QueueApi
 import wvlet.lang.api.v1.job.MachineApi
+import wvlet.lang.server.job.LaunchCode
 import wvlet.lang.server.job.LaunchedQuerier
 import wvlet.lang.server.job.MachineApiImpl
 import wvlet.lang.server.job.MachineConfig
@@ -716,23 +717,26 @@ object WvletServer extends LogSupport:
           }
 
   /**
-    * Lets the queriers of pools in with the tokens of their launches, to the calls about their own
-    * task. Other requests go to `users`
+    * Lets the queriers of pools in with the code of their launch, to claim it, and then with their
+    * token, to the calls about their own task. Other requests go to `users`
     */
   private[server] def withQueriers(
       users: RxHttpHandler,
       rpc: RxHttpHandler,
-      querierOf: String => Option[LaunchedQuerier]
+      callerOf: String => Option[LaunchedQuerier | LaunchCode]
   ): RxHttpHandler =
     request =>
-      val querier =
+      val caller =
         request.headerValues(HttpHeader.Authorization) match
           case Seq(s"Bearer ${token}") =>
-            querierOf(token)
+            callerOf(token)
           case _ =>
             None
-      querier match
-        case Some(q)
+      caller match
+        case Some(c: LaunchCode)
+            if request.method == HttpMethod.POST && request.path == MachineApiImpl.claimPath =>
+          rpc.handle(request.withAttribute(MachineApiImpl.launchCode, c))
+        case Some(q: LaunchedQuerier)
             if request.method == HttpMethod.POST &&
               MachineApiImpl.querierPaths.contains(request.path) =>
           rpc.handle(request.withAttribute(MachineApiImpl.querier, q))
@@ -740,7 +744,7 @@ object WvletServer extends LogSupport:
           Rx.single(
             ServiceStatus
               .PERMISSION_DENIED_U14
-              .newException("The token of a launch is only for running its task")
+              .newException("The code and the token of a launch are only for running its task")
               .toResponse
           )
         case None =>
@@ -1235,7 +1239,7 @@ object WvletServer extends LogSupport:
           withQueriers(
             withStaticFallback(withAuthentication(api, authenticators), staticApi),
             rpc,
-            session.build[MachineTasks].querierOf
+            session.build[MachineTasks].launchedCaller
           ),
           resolvedConf.loginConfig
         )

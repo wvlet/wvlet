@@ -107,6 +107,12 @@ enum JobWrite:
   /** Records a launch, before it is requested, for the current attempt of a QUEUED job only */
   case Launch(launch: TaskLaunch)
 
+  /** Records the token of the process that used the code of a launch, for the first one only */
+  case Claim(jobId: String, attemptId: String, tokenHash: String)
+
+  /** Records that another process showed the code of a launch too */
+  case Contest(jobId: String, attemptId: String)
+
   /** Records what runs the querier of a launch: a container of a cloud service */
   case Launched(jobId: String, attemptId: String, container: String)
 
@@ -166,22 +172,28 @@ case class JobTask(jobId: String, machine: Option[String], task: TaskSpec, exitC
 /**
   * The launch of a querier for one attempt of a pool's task. It isn't mirrored.
   *
+  * @param codeHash
+  *   the SHA-256 of the code that its querier claims it with, in hex
   * @param tokenHash
-  *   the SHA-256 of the token that its querier shows, in hex
+  *   the SHA-256 of the token of the process that claimed it
   * @param container
   *   what runs the querier, as its launcher names it
   * @param querier
   *   the `runnerId` of the process that started the task
+  * @param isContested
+  *   whether another process showed the code after the first one had claimed the launch
   */
 case class TaskLaunch(
     jobId: String,
     attemptId: String,
     launchId: String,
     pool: String,
-    tokenHash: String,
+    codeHash: String,
     launchedAt: Instant,
+    tokenHash: Option[String] = None,
     container: Option[String] = None,
-    querier: Option[String] = None
+    querier: Option[String] = None,
+    isContested: Boolean = false
 )
 
 /** The name of a task, under [[TaskLabels.NameKey]], or one of its labels, as in `job_labels` */
@@ -303,6 +315,11 @@ class JobStore private (
         if applies then
           putLaunch(tx, launch)
         applies
+      case JobWrite.Claim(jobId, attemptId, tokenHash) =>
+        readLaunch(tx, jobId, attemptId).exists(_.tokenHash.isEmpty) &&
+        updateLaunch(tx, jobId, attemptId)(_.copy(tokenHash = Some(tokenHash)))
+      case JobWrite.Contest(jobId, attemptId) =>
+        updateLaunch(tx, jobId, attemptId)(_.copy(isContested = true))
       case JobWrite.Launched(jobId, attemptId, container) =>
         updateLaunch(tx, jobId, attemptId)(_.copy(container = Some(container)))
       case JobWrite.Resume(jobId, attemptId, newAttemptId, at) =>

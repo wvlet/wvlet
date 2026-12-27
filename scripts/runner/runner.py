@@ -12,10 +12,12 @@ https://wvlet.org/wvlet/docs/usage/remote-server#commands-on-machines
 import argparse
 import codecs
 import fcntl
+import hashlib
 import http.client
 import json
 import os
 import pwd
+import secrets
 import select
 import shlex
 import shutil
@@ -922,6 +924,14 @@ class Querier(Runner):
         signal.signal(signal.SIGTERM, self.on_signal)
         signal.signal(signal.SIGINT, self.on_signal)
         threading.Thread(target=self.listen, daemon=True).start()
+        # The code this process came with is good once, and others may have read it. So it registers a
+        # token of its own with it, which only this process knows
+        token = f"wvq_{self.attempt['jobId']}_{self.attempt['attemptId']}_{secrets.token_hex(32)}"
+        claim = self.server.insist(
+            "claimLaunch", {"tokenHash": hashlib.sha256(token.encode()).hexdigest()}, self.may_start)
+        if not claim or not claim["accepted"]:
+            sys.exit((claim or {}).get("reason") or "The launch of this process is over, or the server didn't answer")
+        self.server.token = token
         answer = self.server.insist("fetchTask", {"machine": self.machine, "attempt": self.attempt}, self.may_start)
         leased = answer and answer.get("task")
         if not leased:
@@ -959,7 +969,7 @@ def main():
     parser.add_argument("--ssh", metavar="HOST", help="run the commands there over ssh. The token stays here, out of "
                                                       "their reach. --lock and --folder are paths there")
     parser.add_argument("--token-file", help="a file with the token, instead of WVLET_SERVER_TOKEN")
-    querier = parser.add_argument_group("one task of a pool", "The server passes these, and a token as a line of stdin")
+    querier = parser.add_argument_group("one task of a pool", "The server passes these, and a one-time code as a line of stdin")
     querier.add_argument("--attempt", metavar="JOB/ATTEMPT", help="run this task, and end")
     querier.add_argument("--runner-id", help="how the server knows this launch")
     querier.add_argument("--account", help="refuse to run as another user than this one")
