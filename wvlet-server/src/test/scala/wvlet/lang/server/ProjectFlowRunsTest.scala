@@ -499,6 +499,52 @@ class ProjectFlowRunsTest extends UniTest:
     }
   }
 
+  test("need write or append on a table that an earlier run of the project saved") {
+    val work = Files.createTempDirectory("wvlet-project-runs-work")
+    for engine <- Seq(
+        // Without storage of its own, the project gets databases in its folder
+        ConnectorConfig("wvlet", "wvlet", default = true),
+        ConnectorConfig(
+          "wvlet",
+          "wvlet",
+          default = true,
+          properties = Map("lstore" -> work.resolve("lstore").toString)
+        ),
+        ConnectorConfig(
+          "duck",
+          "duckdb",
+          default = true,
+          properties = Map("path" -> work.resolve("flows.db").toString)
+        )
+      )
+    do
+      val access                                   = acmePolicy
+      def grant(p: Privilege, on: SecurableObject) = access.grant(
+        Grant(p, on, Grantee.User("carol"))
+      )
+      withPolicyEnv(access, profile = Profile("p", Seq(engine))) { env =>
+        deploy(
+          env,
+          Map("f.wv" -> """flow replace = { stage a = from [[1]] as t(id) | save to kept }
+                |flow add = { stage a = from [[2]] as t(id) | append to kept }""".stripMargin),
+          principal = carol
+        )
+        def run(flow: String): FlowRunDetail = awaitTerminal(
+          env,
+          env.api.startRun(FlowStartRequest(flow, Some("sales")), admin).runId
+        )
+        grant(Privilege.usage, SecurableObject.catalog("memory"))
+        grant(Privilege.create, SecurableObject.schema("memory", "main"))
+        stageErrors(run("replace")) shouldBe ""
+        val table = "on table memory.main.kept"
+        stageErrors(run("replace")) shouldContain s"has no write privilege ${table}"
+        stageErrors(run("add")) shouldContain s"has no append privilege ${table}"
+        grant(Privilege.write, SecurableObject.table("memory", "main", "kept"))
+        stageErrors(run("replace")) shouldBe ""
+      }
+    end for
+  }
+
   test("read a table of another connector with the grants of the project's principal") {
     val work = Files.createTempDirectory("wvlet-project-runs-work")
     val shop = ConnectorConfig(

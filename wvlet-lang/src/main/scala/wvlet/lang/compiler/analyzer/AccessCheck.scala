@@ -29,6 +29,7 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Phase
+import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.SyntaxTreeNode
@@ -137,16 +138,36 @@ object AccessCheck extends Phase("access-check"):
     * connection it runs in, its body strictly (reads, `wait until` sensors, saves), then `run_job`.
     * Names of the flow's stages read its own run tables. A no-op without a policy
     *
+    * @param targetExists
+    *   Whether the table that a save of the stage names exists now on the engine that runs it. The
+    *   catalogs that the flow was compiled with don't know: they may be empty, or older
+    * @param hasSaved
+    *   Whether the stage's save has committed in an earlier attempt, so that it won't run
     * @return
     *   the privileges that the stage needed, all of which the principal has
     */
-  def checkStage(stage: StageDef, stageNames: Set[String])(using ctx: Context): AccessNeeds =
+  def checkStage(
+      stage: StageDef,
+      stageNames: Set[String],
+      targetExists: String => Boolean,
+      hasSaved: Boolean = false
+  )(using ctx: Context): AccessNeeds =
     if ctx.global.isAccessControlled then
       val checker = Checker()
-      checker.checkStage(stage, stageNames)
+      checker.checkStage(stage, stageNames, targetExists, hasSaved)
       checker.needs
     else
       AccessNeeds()
+
+  /**
+    * Check the target of a stage's save again right before the write, as a table that was new in
+    * [[checkStage]] may exist by now. A no-op without a policy
+    */
+  def checkStageSave(stage: StageDef, save: Save, targetExists: String => Boolean)(using
+      ctx: Context
+  ): Unit =
+    if ctx.global.isAccessControlled then
+      Checker().checkStageSave(stage, save, targetExists)
 
   /**
     * Check an activation or notification target of a flow run, as the context's principal: a `file`
@@ -307,9 +328,19 @@ object AccessCheck extends Phase("access-check"):
     private var switchedConnections = Set.empty[String]
     // The stages of the flow whose stage is being checked: their names read run tables
     private var flowStages = Set.empty[String]
+    // The engine's answer to whether a save's target exists, for a stage that is about to run
+    private var stageTargetExists = Option.empty[String => Boolean]
+    private var hasSaved          = false
 
-    def checkStage(stage: StageDef, stageNames: Set[String]): Unit =
+    def checkStage(
+        stage: StageDef,
+        stageNames: Set[String],
+        targetExists: String => Boolean,
+        hasSaved: Boolean
+    ): Unit =
       flowStages = stageNames
+      stageTargetExists = Some(targetExists)
+      this.hasSaved = hasSaved
       stage
         .engine
         .foreach { e =>
@@ -318,6 +349,11 @@ object AccessCheck extends Phase("access-check"):
         }
       stage.body.foreach(visit)
       requireRunJob(stage.span)
+
+    def checkStageSave(stage: StageDef, save: Save, targetExists: String => Boolean): Unit =
+      pinnedConnection = stage.engine.map(_.leafName)
+      stageTargetExists = Some(targetExists)
+      checkSave(save)
 
     def checkSink(target: String, params: Map[String, String], span: Span): Unit =
       target match
@@ -782,9 +818,16 @@ object AccessCheck extends Phase("access-check"):
         p.startsWith
       )
 
-    private def checkSave(s: Save): Unit =
+    private def checkSave(save: Save): Unit =
+      // The arguments of a flow run may be parts of the name
+      val s =
+        if stageTargetExists.isDefined then
+          GenSQL.bindSaveTarget(save)
+        else
+          save
       s match
-        case s: SaveTo =>
+        case _ if hasSaved =>
+        case s: SaveTo     =>
           saveTarget(s.target, Privilege.write, s.span)
         case s: SaveSnapshot =>
           // Reads the current versions to compare with
@@ -825,6 +868,9 @@ object AccessCheck extends Phase("access-check"):
         case other =>
           // delete, update, upsert, merge, insert overwrite
           writeTarget(other.target, Privilege.write, other.span)
+      end match
+
+    end checkSave
 
     // A save to an existing table needs `privilege` on it; to a new one, `create` on its schema
     private def saveTarget(target: TableOrFileName, privilege: Privilege, span: Span): Unit =
@@ -833,17 +879,25 @@ object AccessCheck extends Phase("access-check"):
           checkPath(l.unquotedValue, span)
         case q: QualifiedName if q.nameParts.size > 3 =>
           requireAdmin(s"write ${q.fullName}", span)
+        case _: BackquoteInterpolatedIdentifier if stageTargetExists.isDefined =>
+          requireAdmin("write a table whose name isn't known before the stage runs", span)
         case q: QualifiedName =>
           val (cat, obj) = targetOf(q)
           obj match
             case t @ SecurableObject.Table(c, s, name) =>
+              val schema                                = SecurableObject.schema(c, s)
+              def has(o: SecurableObject, p: Privilege) = ac.check(principal, o, p)
+              // Without either privilege the save is denied anyway, so the engine isn't asked
+              def existsNow = stageTargetExists.exists(exists =>
+                (has(t, privilege) || has(schema, Privilege.create)) && exists(q.fullName)
+              )
               // A table in a catalog the compiler can't look into may exist: check it as existing
-              if cat.forall(_.findTable(s, name).isDefined) then
+              if cat.forall(_.findTable(s, name).isDefined) || existsNow then
                 require(t, privilege, span)
               else
-                require(SecurableObject.schema(c, s), Privilege.create, span)
+                require(schema, Privilege.create, span)
                 // Another stage may create it before the process of this one looks
-                if !lenient then
+                if !lenient && has(t, privilege) then
                   needs = needs.copy(privileges = needs.privileges + (t -> privilege))
             case _ =>
 

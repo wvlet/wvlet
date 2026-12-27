@@ -26,6 +26,7 @@ import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
@@ -230,20 +231,18 @@ object FlowStageTask:
           val target    =
             query match
               case save: Save =>
-                save.targetName
+                GenSQL.bindSaveTarget(save).targetName
               case _ =>
                 tableOf(task.stage)
           // Not when the rows are there: what is checked depends on whether the target exists
           if !task.request.exists(w.session.committedRequest(target, _).isDefined) then
-            AccessCheck.checkStage(stage.stage, lowered.stageNames)
+            AccessCheck.checkStage(stage.stage, lowered.stageNames, w.session.hasTableNow)
           val outcome =
             query match
               case save: Save =>
                 w.session.save(save, task.request)
                 // The table may hold rows that the stage didn't write
-                RemoteStages
-                  .outcomeOf(w.session, save.targetName, task.request)
-                  .map(_.copy(rows = None))
+                RemoteStages.outcomeOf(w.session, target, task.request).map(_.copy(rows = None))
               case _ =>
                 val table = tableOf(task.stage)
                 w.session.scratch(w.session.createTableAs(table, query, task.request))

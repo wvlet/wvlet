@@ -17,6 +17,7 @@ import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.analyzer.TableBindings
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.connector.CancellableStatement
 import wvlet.lang.model.DataType
@@ -42,11 +43,15 @@ import scala.util.control.NonFatal
   *
   * @param request
   *   The request id of the stage: of the attempts that pass it, one adds the rows
+  * @param beforeSave
+  *   Called right before a save writes, by the in-process engine in the lock of the write. Fails
+  *   when the stage may not change the target
   */
 private[runner] case class StatementHooks(
     register: CancellableStatement => Unit,
     deregister: () => Unit,
-    request: Option[String] = None
+    request: Option[String] = None,
+    beforeSave: () => Unit = () => ()
 )
 
 /**
@@ -93,6 +98,12 @@ private[runner] trait FlowStageEngine:
 
   /** Whether the table exists and is readable */
   def tableExists(table: String): Boolean
+
+  /**
+    * Whether the table that a save statement names exists now, for the access check. Unlike
+    * [[tableExists]], fails when the engine can't tell
+    */
+  def targetExists(target: String)(using Context): Boolean
 
   /**
     * The rows of the table when the engine can tell them without scanning it (table metadata), or
@@ -163,9 +174,10 @@ private[runner] abstract class SqlStageEngine extends FlowStageEngine with LogSu
     debug(s"Materializing ${table}:\n${ddl}")
     executeCancellable(ddl, hooks)
 
-  override def save(save: Save, hooks: StatementHooks)(using ctx: Context): Unit = GenSQL
-    .generateSaveSQL(save, ctx, Some(queryColumns(_, hooks)))
-    .foreach { stmt =>
+  override def save(save: Save, hooks: StatementHooks)(using ctx: Context): Unit =
+    val statements = GenSQL.generateSaveSQL(save, ctx, Some(queryColumns(_, hooks)))
+    hooks.beforeSave()
+    statements.foreach { stmt =>
       debug(s"Saving:\n${stmt}")
       executeCancellable(stmt, hooks)
     }
@@ -286,7 +298,61 @@ private[runner] abstract class SqlStageEngine extends FlowStageEngine with LogSu
         debug(s"${table} is not readable: ${e.getMessage}")
         false
 
+  // `append to t` writes the default schema's t, and `save to t` that of the engine's session
+  override def targetExists(target: String)(using ctx: Context): Boolean =
+    val names =
+      TableBindings.declarationFor(target).flatMap(_.boundName).map(_.fullName) match
+        case Some(bound) =>
+          List(bound)
+        case None if target.contains('.') =>
+          List(target)
+        case None =>
+          List(target, s"${ctx.defaultSchema}.${target}")
+    names.exists { name =>
+      try
+        execute(s"select 1 from ${dbType.qualifiedName(name)} limit 0")
+        true
+      catch
+        case NonFatal(e) if SqlStageEngine.isMissing(e) =>
+          // A view whose own tables are missing fails in the same way
+          isListed(name)
+    }
+
+  // Whether the engine lists a table or view of this name, readable or not
+  private def isListed(name: String): Boolean =
+    def text(part: String) = dbType.stringLiteral(part.stripPrefix("\"").stripSuffix("\""))
+    val parts              = name.split("\\.").toList
+    val schema             =
+      parts.dropRight(1).lastOption match
+        case Some(s) =>
+          text(s)
+        case None if dbType == DBType.Trino =>
+          "current_schema"
+        case None =>
+          "current_schema()"
+    val catalog = parts.dropRight(2).map(p => s"${dbType.namePart(p)}.").mkString
+    try
+      queryJsonRows(s"""select 1 as "n" from ${catalog}information_schema.tables
+           |where lower(table_name) = lower(${text(parts.last)})
+           |and lower(table_schema) = lower(${schema}) limit 1""".stripMargin).nonEmpty
+    catch
+      case NonFatal(e) if SqlStageEngine.isMissing(e) =>
+        false
+
 end SqlStageEngine
+
+private[runner] object SqlStageEngine:
+  // Not any "not found", which may be of a host or an HTTP path
+  private val missing =
+    "(?is)does not exist|\\b(table|view|schema|catalog)\\b.*not found|not found: (table|dataset)".r
+
+  /** Whether a statement failed because a table, or its schema or catalog, doesn't exist */
+  def isMissing(e: Throwable): Boolean = Iterator
+    .iterate(e)(_.getCause)
+    .takeWhile(_ != null)
+    .take(10)
+    .flatMap(t => Option(t.getMessage))
+    .exists(missing.findFirstIn(_).isDefined)
 
 /**
   * Stages as Wvlet plans on the in-process wvlet engine. Statements run one at a time on the
@@ -317,7 +383,10 @@ private[runner] class WvletStageEngine(session: WvletEngineSession) extends Flow
   )
 
   override def save(save: Save, hooks: StatementHooks)(using Context): Unit = locked(
-    withHooks(hooks)(session.save(save, hooks.request))
+    withHooks(hooks) {
+      hooks.beforeSave()
+      session.save(save, hooks.request)
+    }
   )
 
   override def supportsRequests: Boolean = session.hasLogStore
@@ -354,6 +423,10 @@ private[runner] class WvletStageEngine(session: WvletEngineSession) extends Flow
   )
 
   override def tableExists(table: String): Boolean = locked(session.hasTable(table))
+
+  override def targetExists(target: String)(using Context): Boolean = locked(
+    session.hasTableNow(target)
+  )
 
   // Without the session lock: the catalog guards its own lookups, and waiting for another stage's
   // statement here would delay a finished stage, possibly past its timeout

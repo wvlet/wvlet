@@ -68,9 +68,19 @@ class RemoteStagesProject(
     l.compileResult.reportAllErrors
     l
 
+  /** Run every stage in this process */
+  def runHere(flow: String): FlowExecutionResult = runWith(flow, None)
+
   def run(
       flow: String,
       launcher: FlowStageLauncher,
+      resumeFrom: Option[FlowRunRecord] = None,
+      runId: Option[String] = None
+  ): FlowExecutionResult = runWith(flow, Some(launcher), resumeFrom, runId)
+
+  private def runWith(
+      flow: String,
+      launcher: Option[FlowStageLauncher],
       resumeFrom: Option[FlowRunRecord] = None,
       runId: Option[String] = None
   ): FlowExecutionResult =
@@ -84,7 +94,7 @@ class RemoteStagesProject(
         s,
         resumeFrom = resumeFrom,
         args = args,
-        run = FlowRunOptions(runId = runId).withStageLauncher(launcher)
+        run = FlowRunOptions(runId = runId, stageLauncher = launcher)
       )
     }
 
@@ -493,7 +503,6 @@ class RemoteStagesTest extends UniTest:
     )
     check(admin.run("Setup", Launcher()))
     val catalog             = admin.loaded.compileResult.context.catalog.catalogName
-    val alice               = Principal("alice", org = Some("acme"))
     def table(name: String) = SecurableObject.table(catalog, "main", name)
     def grant(p: Privilege, o: SecurableObject) = Grant(p, o, Grantee.User("alice"))
     val policy                                  = InMemoryAccessControl(
@@ -504,6 +513,7 @@ class RemoteStagesTest extends UniTest:
           grant(Privilege.create, SecurableObject.schema(catalog, "main")),
           grant(Privilege.read, table("visible")),
           grant(Privilege.read, table("other")),
+          grant(Privilege.append, table("added")),
           grant(Privilege.run_job, SecurableObject.org("acme"))
         )
       )
@@ -584,6 +594,165 @@ class RemoteStagesTest extends UniTest:
     intercept[WvletLangException](
       FlowStageTask.run(spied, Files.createTempDirectory("wvlet-querier").toString)
     )
+  }
+
+  private val alice = Principal("alice", org = Some("acme"))
+
+  // What alice may do in schema `main` of the catalog of flows, besides what `more` grants
+  private def alicesPolicy(more: (Privilege, String)*): InMemoryAccessControl =
+    def grant(p: Privilege, o: SecurableObject) = Grant(p, o, Grantee.User("alice"))
+    InMemoryAccessControl(
+      AccessPolicy(grants =
+        Seq(
+          grant(Privilege.usage, SecurableObject.catalog("memory")),
+          grant(Privilege.create, SecurableObject.schema("memory", "main")),
+          grant(Privilege.run_job, SecurableObject.org("acme"))
+        ) ++ more.map((p, t) => grant(p, SecurableObject.table("memory", "main", t)))
+      )
+    )
+
+  private val writes =
+    """flow Setup = {
+      |  stage a = from [[1]] as t(id) | save to kept
+      |}
+      |flow Append = {
+      |  stage a = from [[2]] as t(id) | append to kept
+      |}
+      |flow Replace = {
+      |  stage a = from [[3]] as t(id) | save to kept
+      |}
+      |flow Keyed = {
+      |  stage a = from [[1]] as t(id) | append to kept on id
+      |}
+      |flow Named(name: string) = {
+      |  stage a = from [[4]] as t(id) | append to s`${name}`
+      |}
+      |flow Create = {
+      |  stage a = from [[5]] as t(id) | save to made
+      |}
+      |flow Twice = {
+      |  stage a = from [[6]] as t(id) | append to twice
+      |  stage b = from [[7]] as t(id) | append to twice depends on a
+      |}
+      |flow Waits = {
+      |  stage a = from [[8]] as t(id) | append to late
+      |  stage b = from [[9]] as t(id) | wait(2s) | append to late
+      |}""".stripMargin
+
+  private def deniedStages(r: FlowExecutionResult): Seq[String] = r
+    .stageResults
+    .collect {
+      case s
+          if s
+            .error
+            .exists {
+              case e: WvletLangException =>
+                e.statusCode == StatusCode.PERMISSION_DENIED
+              case _ =>
+                false
+            } =>
+        s.name
+    }
+
+  // In this process with each kind of storage, and in another one
+  for (place, isRemote, newStorage) <- Seq[(String, Boolean, () => Map[String, Any])](
+      ("in this process", false, () => newDatabase()),
+      (
+        "in this process with a database per schema",
+        false,
+        () => Map("lstoreSchemas" -> Files.createTempDirectory("lstore").toRealPath().toString)
+      ),
+      ("in another process", true, () => newDatabase())
+    )
+  do
+    test(s"should need write or append on a table that a stage changes ${place}") {
+      val storage = newStorage()
+      val admin   = RemoteStagesProject(Map("f.wv" -> writes), storage)
+      check(admin.runHere("Setup"))
+      def run(flow: String, more: (Privilege, String)*): FlowExecutionResult =
+        val p = RemoteStagesProject(
+          Map("f.wv" -> writes),
+          storage,
+          principal = alice,
+          accessControl = alicesPolicy(more*)
+        )
+        if isRemote then
+          p.run(flow, OnlyThere())
+        else
+          p.runHere(flow)
+
+      for flow <- Seq("Append", "Replace", "Keyed", "Named(name = 'kept')") do
+        flow -> deniedStages(run(flow)) shouldBe flow -> Seq("a")
+      admin.tableRows("kept") shouldBe Seq(Seq(1))
+      // append isn't enough to replace rows
+      deniedStages(run("Replace", Privilege.append -> "kept")) shouldBe Seq("a")
+      deniedStages(run("Keyed", Privilege.append -> "kept")) shouldBe Seq("a")
+
+      check(run("Append", Privilege.append -> "kept"))
+      check(run("Named(name = 'kept')", Privilege.append -> "kept"))
+      admin.tableRows("kept") shouldBe Seq(Seq(1), Seq(2), Seq(4))
+      check(run("Replace", Privilege.write -> "kept"))
+      admin.tableRows("kept") shouldBe Seq(Seq(3))
+
+      // create on the schema is enough for a new table, once
+      check(run("Create"))
+      deniedStages(run("Create")) shouldBe Seq("a")
+      admin.tableRows("made") shouldBe Seq(Seq(5))
+      // Also when an earlier stage of the run made the table
+      deniedStages(run("Twice")) shouldBe Seq("b")
+      admin.tableRows("twice") shouldBe Seq(Seq(6))
+      // The table was new when the stage began to wait
+      deniedStages(run("Waits")) shouldBe Seq("b")
+      admin.tableRows("late") shouldBe Seq(Seq(8))
+    }
+
+  end for
+
+  test("should let only one of the stages that run at the same time create a table") {
+    val storage = newDatabase()
+    val stages  = (1 to 4).map(i => s"  stage s${i} = from [[${i}]] as t(id) | append to made")
+    val p       = RemoteStagesProject(
+      Map("f.wv" -> stages.mkString("flow F = {\n", "\n", "\n}")),
+      storage,
+      principal = alice,
+      accessControl = alicesPolicy()
+    )
+    val r = p.runHere("F")
+    deniedStages(r).size shouldBe 3
+    RemoteStagesProject(Map("f.wv" -> writes), storage).tableRows("made").size shouldBe 1
+  }
+
+  test("should refuse a task whose table was made after the check of its owner") {
+    val database = newDatabase()
+    val admin    = RemoteStagesProject(Map("f.wv" -> writes), database)
+    val p        = RemoteStagesProject(
+      Map("f.wv" -> writes),
+      database,
+      principal = alice,
+      accessControl = alicesPolicy()
+    )
+    val r = p.run("Append", Launcher(_ => check(admin.runHere("Setup"))))
+    deniedStages(r) shouldBe Seq("a")
+    admin.tableRows("kept") shouldBe Seq(Seq(1))
+  }
+
+  test("should not check the write of a stage again that has committed") {
+    val database = newDatabase()
+    val p        = RemoteStagesProject(
+      Map("f.wv" -> """flow F = {
+          |  stage add with { retries: 2, retry_delay: 1ms } = from [[1]] as t(id) | append to kept
+          |}""".stripMargin),
+      database,
+      principal = alice,
+      accessControl = alicesPolicy()
+    )
+    // Commits, and then fails as if its answer was lost
+    val losing = TestStageLauncher { task =>
+      FlowStageTask.run(task, Files.createTempDirectory("wvlet-querier").toString)
+      throw IllegalStateException("lost")
+    }
+    check(p.run("F", losing))
+    RemoteStagesProject(Map("f.wv" -> writes), database).tableRows("kept") shouldBe Seq(Seq(1))
   }
 
   test("should refuse a task of another version of Wvlet") {
