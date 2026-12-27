@@ -314,7 +314,10 @@ object DataType extends LogSupport:
       case VarArgType(elem) =>
         s"${declarationOf(elem)}*"
       case other if other.typeParams.nonEmpty =>
-        s"${other.typeName}[${other.typeParams.map(declarationOf).mkString(",")}]"
+        s"${quotedTypeName(other.typeName.name)}[${other
+            .typeParams
+            .map(declarationOf)
+            .mkString(",")}]"
       case UnresolvedType(name) =>
         quotedTypeName(name)
       case UnresolvedTypeParameter(name, None) =>
@@ -325,10 +328,13 @@ object DataType extends LogSupport:
         other.wvExpr
 
   private def quotedTypeName(name: String): String =
-    if name.forall(c => c.isLetterOrDigit || c == '_' || c == '$' || c == '.') then
+    // SQL types with arguments may be held as text, such as `varchar(10)`
+    val isTypeText = name.exists(c => c == '(' || c == '<')
+    val isPlain    = NameExpr.isPlainName(name) && !NameExpr.isWvletReserved(name)
+    if isPlain || isTypeText || name.startsWith("$") then
       name
     else
-      s"`${name}`"
+      NameExpr.quotedInWvlet(name)
 
   /** Whether `t` is a struct with named fields, or holds one */
   def hasNamedField(t: DataType): Boolean = t

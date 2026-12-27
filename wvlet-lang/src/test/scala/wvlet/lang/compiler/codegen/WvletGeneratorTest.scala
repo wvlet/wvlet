@@ -99,6 +99,7 @@ class WvletGeneratorTest extends UniTest:
         "def f in duckdb, trino =\n  where x",
         "def f(x: $t): int",
         "def f(x:`my type`, y:array[`my type`]): `my type`",
+        "def f(x:`a.b`, y:`select`, z:\"a`b\"): `my type`[int]",
         "def f =\n  where a = 8 join u"
       )
     do
@@ -154,11 +155,18 @@ class WvletGeneratorTest extends UniTest:
   }
 
   test("should end a partial query before a query") {
-    for query <- Seq("select d", "from t", "select d\nsave to p") do
+    for query <- Seq("select d", "from t", "select d\nsave to p", "transaction {\n  from t\n}") do
       val printed = print(s"def n =\n  where f;\n${query}")
       printed shouldContain ";"
       print(printed) shouldBe printed
     print("def n =\n  where f\nval x = 1") shouldNotContain ";"
+  }
+
+  test("should keep the inputs of a stage") {
+    for body <- Seq("from { from a }", "{ from a }", "select 1 concat { from a }") do
+      val printed = print(s"flow f = { stage b = ${body} }").replaceAll("\\s+", " ")
+      printed shouldContain s"stage b = ${body.take(4)}"
+      print(printed).replaceAll("\\s+", " ") shouldBe printed
   }
 
   test("should keep the from of a stage that concatenates queries") {

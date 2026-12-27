@@ -58,7 +58,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           head match
             case q: Relation =>
               (d + linebreak + ";" + linebreak) / concatStmts(tail)
-            case p: PartialQueryDef if tail.head.isInstanceOf[Relation | Update] =>
+            case p: PartialQueryDef
+                if tail.head.isInstanceOf[Relation | Update | TransactionBlock] =>
               // The steps of the definition would go on with the query
               (d + linebreak + ";" + linebreak) / concatStmts(tail)
             case _ =>
@@ -1074,15 +1075,11 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         val body   = s
           .body
           .map {
-            case b: Save =>
-              relationWithFrom(b)
-            case b: BracedRelation =>
-              relation(b)
-            case b if isSourcelessSelect(b) =>
-              relation(b)
-            case b =>
+            case b if s.inputRefs.nonEmpty || b.isInstanceOf[Save] || hasStepsOnBraces(b) =>
               // A stage reads the stages it depends on only from a body that starts with `from`
               relationWithFrom(b)
+            case b =>
+              relation(b)
           }
           .map(flattenWithPipes)
           .getOrElse(empty)
@@ -1486,16 +1483,16 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
       case _ =>
         false
 
-  /** Whether a relation is a `select` without a source, and steps on it */
+  /** Whether a relation starts with a query in braces that steps follow, which needs a `from` */
   @scala.annotation.tailrec
-  private def isSourcelessSelect(r: LogicalPlan): Boolean =
+  private def hasStepsOnBraces(r: LogicalPlan): Boolean =
     r match
-      case _: EmptyRelation =>
-        true
       case _: BracedRelation | _: AliasedRelation =>
         false
       case u: UnaryRelation =>
-        isSourcelessSelect(u.child)
+        u.child.isInstanceOf[BracedRelation] || hasStepsOnBraces(u.child)
+      case s: SetOperation =>
+        s.children.head.isInstanceOf[BracedRelation] || hasStepsOnBraces(s.children.head)
       case _ =>
         false
 
