@@ -43,11 +43,15 @@ import scala.util.control.NonFatal
   *
   * @param request
   *   The request id of the stage: of the attempts that pass it, one adds the rows
+  * @param beforeSave
+  *   Called right before a save writes, by the in-process engine in the lock of the write. Fails
+  *   when the stage may not change the target
   */
 private[runner] case class StatementHooks(
     register: CancellableStatement => Unit,
     deregister: () => Unit,
-    request: Option[String] = None
+    request: Option[String] = None,
+    beforeSave: () => Unit = () => ()
 )
 
 /**
@@ -170,9 +174,10 @@ private[runner] abstract class SqlStageEngine extends FlowStageEngine with LogSu
     debug(s"Materializing ${table}:\n${ddl}")
     executeCancellable(ddl, hooks)
 
-  override def save(save: Save, hooks: StatementHooks)(using ctx: Context): Unit = GenSQL
-    .generateSaveSQL(save, ctx, Some(queryColumns(_, hooks)))
-    .foreach { stmt =>
+  override def save(save: Save, hooks: StatementHooks)(using ctx: Context): Unit =
+    val statements = GenSQL.generateSaveSQL(save, ctx, Some(queryColumns(_, hooks)))
+    hooks.beforeSave()
+    statements.foreach { stmt =>
       debug(s"Saving:\n${stmt}")
       executeCancellable(stmt, hooks)
     }
@@ -309,8 +314,30 @@ private[runner] abstract class SqlStageEngine extends FlowStageEngine with LogSu
         true
       catch
         case NonFatal(e) if SqlStageEngine.isMissing(e) =>
-          false
+          // A view whose own tables are missing fails in the same way
+          isListed(name)
     }
+
+  // Whether the engine lists a table or view of this name, readable or not
+  private def isListed(name: String): Boolean =
+    def text(part: String) = dbType.stringLiteral(part.stripPrefix("\"").stripSuffix("\""))
+    val parts              = name.split("\\.").toList
+    val schema             =
+      parts.dropRight(1).lastOption match
+        case Some(s) =>
+          text(s)
+        case None if dbType == DBType.Trino =>
+          "current_schema"
+        case None =>
+          "current_schema()"
+    val catalog = parts.dropRight(2).map(p => s"${dbType.namePart(p)}.").mkString
+    try
+      queryJsonRows(s"""select 1 as "n" from ${catalog}information_schema.tables
+           |where lower(table_name) = lower(${text(parts.last)})
+           |and lower(table_schema) = lower(${schema}) limit 1""".stripMargin).nonEmpty
+    catch
+      case NonFatal(e) if SqlStageEngine.isMissing(e) =>
+        false
 
 end SqlStageEngine
 
@@ -356,7 +383,10 @@ private[runner] class WvletStageEngine(session: WvletEngineSession) extends Flow
   )
 
   override def save(save: Save, hooks: StatementHooks)(using Context): Unit = locked(
-    withHooks(hooks)(session.save(save, hooks.request))
+    withHooks(hooks) {
+      hooks.beforeSave()
+      session.save(save, hooks.request)
+    }
   )
 
   override def supportsRequests: Boolean = session.hasLogStore

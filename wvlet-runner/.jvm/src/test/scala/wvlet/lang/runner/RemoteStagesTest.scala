@@ -708,6 +708,20 @@ class RemoteStagesTest extends UniTest:
 
   end for
 
+  test("should let only one of the stages that run at the same time create a table") {
+    val storage = newDatabase()
+    val stages  = (1 to 4).map(i => s"  stage s${i} = from [[${i}]] as t(id) | append to made")
+    val p       = RemoteStagesProject(
+      Map("f.wv" -> stages.mkString("flow F = {\n", "\n", "\n}")),
+      storage,
+      principal = alice,
+      accessControl = alicesPolicy()
+    )
+    val r = p.runHere("F")
+    deniedStages(r).size shouldBe 3
+    RemoteStagesProject(Map("f.wv" -> writes), storage).tableRows("made").size shouldBe 1
+  }
+
   test("should refuse a task whose table was made after the check of its owner") {
     val database = newDatabase()
     val admin    = RemoteStagesProject(Map("f.wv" -> writes), database)

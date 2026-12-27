@@ -188,6 +188,16 @@ object AccessCheck extends Phase("access-check"):
       AccessNeeds()
 
   /**
+    * Check the target of a stage's save again right before the write, as a table that was new in
+    * [[checkStage]] may exist by now. A no-op without a policy
+    */
+  def checkStageSave(stage: StageDef, save: Save, targetExists: String => Boolean)(using
+      ctx: Context
+  ): Unit =
+    if ctx.global.isAccessControlled then
+      Checker().checkStageSave(stage, save, targetExists)
+
+  /**
     * Check an activation or notification target of a flow run, as the context's principal: a `file`
     * sink needs an admin, `webhook` sends what the run read, and any other target (a profile
     * connector or an installed sink) needs `usage` on the connection of its name. A no-op without a
@@ -364,6 +374,11 @@ object AccessCheck extends Phase("access-check"):
         }
       stage.body.foreach(visit)
       requireRunJob(stage.span)
+
+    def checkStageSave(stage: StageDef, save: Save, targetExists: String => Boolean): Unit =
+      pinnedConnection = stage.engine.map(_.leafName)
+      stageTargetExists = Some(targetExists)
+      checkSave(save)
 
     def checkSink(target: String, params: Map[String, String], span: Span): Unit =
       target match

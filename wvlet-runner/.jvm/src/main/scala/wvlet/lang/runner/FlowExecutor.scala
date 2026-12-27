@@ -779,6 +779,16 @@ class FlowExecutor(
                   routeFilters,
                   pinStages(_)(using typedContext),
                   request,
+                  beforeSave =
+                    () =>
+                      // Another attempt may have committed the rows, and then nothing is written
+                      if ctx.global.isAccessControlled && !hasCommitted then
+                        ls.body
+                          .foreach {
+                            case s: Save =>
+                              AccessCheck.checkStageSave(ls.stage, s, engineFor(ls).targetExists(_))
+                            case _ =>
+                          },
                   registerStatement =
                     stmt =>
                       checkMayWrite(attemptKey)
@@ -1773,6 +1783,7 @@ class FlowExecutor(
       routeFilters: Map[(String, String), Expression],
       pinStages: Relation => Relation,
       request: Option[String],
+      beforeSave: () => Unit,
       registerStatement: CancellableStatement => Unit,
       deregisterStatement: () => Unit
   )(using ctx: Context): Unit =
@@ -1782,7 +1793,7 @@ class FlowExecutor(
         throw StatusCode.NOT_IMPLEMENTED.newException(s"Stage ${ls.name} has no executable body")
       )
 
-    val hooks = StatementHooks(registerStatement, deregisterStatement, request)
+    val hooks = StatementHooks(registerStatement, deregisterStatement, request, beforeSave)
     stageTests.get(ls.name) match
       case Some(test) =>
         test { (query, rowLimit, testContext) =>

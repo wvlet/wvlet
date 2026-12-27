@@ -129,6 +129,24 @@ class FlowStageEngineTest extends UniTest:
       }
     }
 
+  test("DuckDB: should find a target that is a view of a missing table") {
+    if !DuckDB.canExecute then
+      ignore("DuckDB execution is not available on this platform")
+    val connector = DuckDBSqlConnector.withNewSession()
+    try
+      val engine = SqlConnectorStageEngine(DBType.DuckDB, connector)
+      // A given is lazy, and the view needs the table
+      val ctx                    = runStages(engine, "  stage a = from [[1]] as t(x) save to base")
+      given Context              = ctx
+      given QueryProgressMonitor = QueryProgressMonitor.noOp
+      connector.execute("create view v as select * from base")
+      connector.execute("drop table base")
+      Seq("v", "main.v").foreach(engine.targetExists(_) shouldBe true)
+      Seq("base", "main.base").foreach(engine.targetExists(_) shouldBe false)
+    finally
+      connector.close()
+  }
+
   test("DuckDB: should fail when it can't tell whether the target of a save exists") {
     if !DuckDB.canExecute then
       ignore("DuckDB execution is not available on this platform")
