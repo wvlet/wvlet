@@ -200,8 +200,8 @@ class ProjectFlowRuns(
   def resumeRun(record: FlowRunRecord, principal: Principal): (CompiledRevision, JobInfo) =
     val project = record.project.get
     authorizeTrigger(record, principal)
-    val compiled = compile(project, record.revision)
-    projects.authorizeRunAsOf(project, compiled.revision, principal)
+    record.revision.foreach(projects.authorizeRunAsOf(project, _, principal))
+    val compiled  = compile(project, record.revision)
     val (_, flow) = invalidRequestOnError(compiled.find(record.flowName))
     (compiled, submit(FlowJobs.resumedRun(flow, record, compiled.principal), compiled, principal))
 
