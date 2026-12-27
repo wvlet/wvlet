@@ -31,6 +31,7 @@ import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.distributed.ClusterOptions
+import wvlet.lang.engine.distributed.ClusterTlsConfig
 import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.distributed.ClusterWorkerConfig
 import wvlet.lang.engine.distributed.ExecutionMode
@@ -774,6 +775,40 @@ class WvletServerClusterTest extends UniTest:
         config.serverClusterConfig(Some(ClusterToken(token)))
       }.getMessage shouldContain message
     }
+  }
+
+  test("should read the launcher of the workers, and check that they reach the cluster") {
+    val file = File("target/server-cluster/launcher.json")
+    file.getParentFile.mkdirs()
+    java
+      .nio
+      .file
+      .Files
+      .writeString(
+        file.toPath,
+        """{"launcher": "ecs", "region": "us-east-1", "cluster": "c", "taskDefinition": "w",
+          "container": "wvlet", "subnets": ["subnet-1"], "cpus": 4,
+          "coordinator": "http://10.0.1.5:9091", "launchTimeoutSeconds": 240}"""
+      )
+    val c = WvletServerConfig(
+      clusterPort = Some(9091),
+      clusterHost = "0.0.0.0",
+      clusterWorkers = Some("0-8"),
+      clusterWorkerLauncher = Some(file.getPath)
+    )
+    val workers = c.serverClusterConfig(Some(ClusterToken(token)), None).flatMap(_.workers).get
+    workers.starter.isDefined shouldBe true
+    workers.times.startTimeoutMillis shouldBe 240_000L
+    def errorOf(c: WvletServerConfig, tls: Option[ClusterTlsConfig] = None) =
+      intercept[WvletLangException](c.serverClusterConfig(Some(ClusterToken(token)), tls))
+        .getMessage
+    errorOf(c.copy(clusterWorkers = None)) shouldContain "needs --cluster-workers"
+    // A server without a cluster doesn't read its TLS settings, which may be incomplete
+    WvletServerConfig().serverClusterConfig(None, fail("not needed")) shouldBe None
+    errorOf(c.copy(clusterWorkerMemory = Some("2GB"))) shouldContain "The task definition sets"
+    errorOf(c.copy(clusterHost = "127.0.0.1")) shouldContain "can't reach --cluster-host 127.0.0.1"
+    errorOf(c.copy(clusterWorkerLauncher = Some("no.json"))) shouldContain "not found: no.json"
+    errorOf(c, Some(ClusterTlsConfig("cert.pem", "key.pem"))) shouldContain "speaks https"
   }
 
 end WvletServerClusterTest

@@ -162,6 +162,9 @@ class HttpClusterWorker(
       server.close()
       throw e
 
+  /** Whether the coordinator answers its heartbeats */
+  def isConnected: Boolean = worker.isConnected
+
   /** Page bytes spilled because consumers didn't take them in time */
   def spilledBytes: Long = worker.spilledBytes.get()
 

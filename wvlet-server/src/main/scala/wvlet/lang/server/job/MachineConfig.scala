@@ -18,15 +18,11 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.server.QueryManagerConfig
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
-import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONLong
-import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
-
-import scala.util.control.NonFatal
 
 /**
   * The machines that may run tasks, from the file of `--machines`. Without one, the server takes no
@@ -306,31 +302,10 @@ object MachineConfig:
 
   /** Parses the text of a machines file, naming `path` in errors */
   def parse(text: String, path: String = "machines.jsonc"): MachineConfig =
-    def fail(msg: String): Nothing =
-      throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid machines file ${path}: ${msg}")
+    val read = ConfigReader(s"machines file ${path}")
+    import read.*
 
-    def fields(v: JSONValue, what: String, known: Set[String]): Map[String, JSONValue] =
-      v match
-        case o: JSONObject =>
-          val names = o.v.map(_._1)
-          names
-            .find(k => known.nonEmpty && !known.contains(k))
-            .foreach { k =>
-              fail(s"unknown key '${k}' in ${what} (known: ${known.toSeq.sorted.mkString(", ")})")
-            }
-          names.diff(names.distinct).headOption.foreach(k => fail(s"'${k}' repeats in ${what}"))
-          o.v.toMap
-        case _ =>
-          fail(s"${what} must be an object")
-
-    val top =
-      try
-        fields(JSON.parse(text), "the file", Set("machines", "pools", "logs", "leaseSeconds"))
-      catch
-        case e: WvletLangException =>
-          throw e
-        case NonFatal(e) =>
-          fail(s"malformed JSON (${e.getMessage})")
+    val top = read.parse(text, Set("machines", "pools", "logs", "leaseSeconds"))
     def bytes(v: Option[JSONValue], what: String): Long =
       v match
         case Some(JSONString(s)) =>
@@ -344,20 +319,6 @@ object MachineConfig:
 
     def section(key: String): Map[String, JSONValue] =
       top.get(key).fold(Map.empty)(fields(_, key, Set.empty))
-
-    def int(v: Option[JSONValue], what: String, max: Long): Int =
-      v match
-        case Some(JSONLong(n)) if n >= 1 && n <= max =>
-          n.toInt
-        case _ =>
-          fail(s"${what} must be an integer within 1 and ${max}")
-
-    def textOf(v: JSONValue, what: String): String =
-      v match
-        case JSONString(s) if s.trim.nonEmpty =>
-          s
-        case _ =>
-          fail(s"${what} must be a text")
 
     def checkName(name: String): Unit =
       if !name.matches("[a-z0-9][a-z0-9_-]*") || reserved.contains(name) then
@@ -417,13 +378,8 @@ object MachineConfig:
       def need(key: String): JSONValue          = m.getOrElse(key, fail(s"${what} has no ${key}"))
       def text(key: String): String             = textOf(need(key), s"${key} of ${what}")
       def optional(key: String): Option[String] = m.get(key).map(textOf(_, s"${key} of ${what}"))
-      def texts(key: String): Seq[String]       =
-        need(key) match
-          case JSONArray(vs) if vs.nonEmpty =>
-            vs.map(textOf(_, s"each of ${key} of ${what}"))
-          case _ =>
-            fail(s"${key} of ${what} must be a list of names")
-      def remoteServer: String =
+      def texts(key: String): Seq[String]       = textsOf(need(key), s"${key} of ${what}")
+      def remoteServer: String                  =
         val server = text("server").stripSuffix("/")
         // Whoever can change the traffic could run commands there. runner.py refuses it too
         if !server.startsWith("https://") && !server.startsWith("http://localhost:") then
