@@ -541,6 +541,35 @@ class AccessCheckTest extends UniTest:
     messages.distinct.size shouldBe 1
   }
 
+  test("should need usage on the connection for the views that DuckDB adds to every schema") {
+    for name <- Seq("duckdb_tables", "analytics.sqlite_master", "PG_Class", "pragma_database_list")
+    do
+      failure(newCompiler(alice), s"from ${name}").statusCode shouldBe StatusCode.PERMISSION_DENIED
+      sqlOf(newCompiler(Principal.admin), s"from ${name}") shouldContain name.split('.').last
+    // Declaring a table with the name doesn't make it one of the user's
+    failure(
+      newCompiler(alice),
+      "table duckdb_tables = {\n  table_name: string\n  sql: string\n}\nfrom duckdb_tables"
+    ).statusCode shouldBe StatusCode.PERMISSION_DENIED
+    val ac = InMemoryAccessControl(policy)
+    ac.grant(grantOf("usage on connection sales to user alice"))
+    sqlOf(newCompiler(alice, ac), "from duckdb_tables") shouldContain "duckdb_tables"
+    // A table of the user is no such view
+    val ac2      = InMemoryAccessControl(policy)
+    val compiler = newCompiler(alice, ac2)
+    compiler
+      .getDefaultCatalog
+      .createTable(
+        Catalog.TableDef(
+          TableName(Some("sales"), Some("analytics"), "pg_import"),
+          Seq(Catalog.TableColumn("id", DataType.LongType))
+        ),
+        Catalog.CreateMode.FAIL_IF_EXISTS
+      )
+    sqlOf(compiler, "from pg_import") shouldContain "pg_import"
+    sqlOf(compiler, "from PG_Import") shouldContain "PG_Import"
+  }
+
   test("should refuse a table name that DuckDB reads as a file") {
     for name <- Seq("`data/x.parquet`", "`x.parquet`", "analytics.parquet", "`data/*`") do
       failure(newCompiler(alice), s"from ${name}").statusCode shouldBe StatusCode.PERMISSION_DENIED

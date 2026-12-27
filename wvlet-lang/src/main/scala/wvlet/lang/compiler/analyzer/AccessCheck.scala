@@ -403,6 +403,24 @@ object AccessCheck extends Phase("access-check"):
     val n = name.toLowerCase
     n != "pg_typeof" && (unchecked.contains(n) || uncheckedPrefixes.exists(n.startsWith))
 
+  // Views that a database adds to every schema. They list the objects of all schemas, and
+  // PostgreSQL's pg_stats even values of their rows
+  private def isSystemView(name: String, dbType: DBType): Boolean =
+    val prefixes =
+      dbType match
+        // A generic connector runs on DuckDB
+        case DBType.DuckDB | DBType.Generic =>
+          Seq("duckdb_", "sqlite_", "pragma_", "pg_")
+        case DBType.SQLite =>
+          Seq("sqlite_", "pragma_")
+        case DBType.PostgreSQL =>
+          Seq("pg_")
+        case DBType.Redshift =>
+          Seq("pg_", "stl_", "stv_", "svl_", "svv_", "svcs_", "sys_")
+        case _ =>
+          Nil
+    prefixes.exists(name.toLowerCase.startsWith)
+
   private class Checker(using ctx: Context):
     private val g         = ctx.global
     private val principal = g.principal
@@ -611,6 +629,20 @@ object AccessCheck extends Phase("access-check"):
               )
           }
 
+    // A script may declare a table with the name of such a view, so only the catalog tells
+    private def requireNoSystemView(
+        obj: SecurableObject,
+        catalog: Option[Catalog],
+        dbType: DBType,
+        connections: Set[String],
+        span: Span
+    ): Unit =
+      obj match
+        case SecurableObject.Table(_, schema, name)
+            if isSystemView(name, dbType) && !catalog.exists(tableExists(_, schema, name)) =>
+          connections.foreach(c => require(SecurableObject.connection(c), Privilege.usage, span))
+        case _ =>
+
     private def readTable(s: TableScan): Unit =
       val obj         = qualify(s.name)
       val connections =
@@ -623,6 +655,12 @@ object AccessCheck extends Phase("access-check"):
             requireSettledSchema(s.name.fullName, s.span)
             requireSettledConnection(s.name.fullName, s.span)
             activeConnections
+      val catalog = s
+        .connectorName
+        .flatMap(ctx.connectorCatalog)
+        .map(_.catalog)
+        .getOrElse(ctx.catalog)
+      requireNoSystemView(obj, Some(catalog), catalog.dbType, connections, s.span)
       readObject(obj, s.name, s.span, connections)
 
     private def activeConnections: Set[String] =
@@ -774,7 +812,10 @@ object AccessCheck extends Phase("access-check"):
       else
         requireClearName(r.name, 3)
         requireSettledSchema(r.name.fullName, r.span)
-        readObject(targetTable(r.name)._2, tableNameOf(r.name), r.span, connectionsOf(r.name))
+        val (catalog, obj) = targetTable(r.name)
+        val connections    = connectionsOf(r.name)
+        requireNoSystemView(obj, catalog, engineOf(r.name), connections, r.span)
+        readObject(obj, tableNameOf(r.name), r.span, connections)
 
     /** Check the statements of a unit: definitions leniently, the rest strictly */
     def checkStatements(plan: LogicalPlan): Unit =
