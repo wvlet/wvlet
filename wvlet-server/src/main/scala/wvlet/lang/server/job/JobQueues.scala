@@ -236,8 +236,9 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
     * if their engine didn't lack a resource, by what it lacks
     */
   def heldBackBy(capacity: EngineCapacity): Map[JobResource, Int] =
-    val taken    = mutable.HashMap.empty[Node, Int].withDefaultValue(0)
-    val sessions = mutable.HashSet.empty[Any]
+    // By the resource too: a job that waits for one doesn't hold back those that wait for another
+    val taken    = mutable.HashMap.empty[(JobResource, Node), Int].withDefaultValue(0)
+    val sessions = mutable.HashSet.empty[(JobResource, Any)]
     val counts   = mutable.HashMap.empty[JobResource, Int].withDefaultValue(0)
     waitingJobs
       .valuesIterator
@@ -246,10 +247,12 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
       .foreach { e =>
         waitOf(e.jobId, capacity) match
           case Some(JobWait.Lacks(r))
-              if !sessions.contains(e.session) &&
-                e.leaf.upward.forall(n => n.limits.maxRunning.forall(n.running + taken(n) < _)) =>
-            sessions += e.session
-            e.leaf.upward.foreach(taken(_) += 1)
+              if !sessions.contains(r -> e.session) &&
+                e.leaf
+                  .upward
+                  .forall(n => n.limits.maxRunning.forall(n.running + taken(r -> n) < _)) =>
+            sessions += r -> e.session
+            e.leaf.upward.foreach(n => taken(r -> n) += 1)
             counts(r) += 1
           case _ =>
       }

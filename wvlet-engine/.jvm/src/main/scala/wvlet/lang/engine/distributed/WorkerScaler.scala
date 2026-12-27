@@ -179,12 +179,18 @@ final class WorkerScaler(
       isShortOfMemory = jobs.shortOfMemory > 0,
       live = live
     )
-    val isIdle = policy.minWorkers == 0 && policy.needed(demand) == 0
-    if failures > 0 && isIdle && now - lastFailureMillis > times.forgetMillis then
-      // The next query tries again, instead of failing for what went wrong long ago
-      failedStarts = 0
-      earlyEnds = 0
-      history = ScalingHistory()
+    if failures > 0 && now - lastFailureMillis > times.forgetMillis then
+      val isIdle = policy.minWorkers == 0 && policy.needed(demand) == 0
+      // Without those that joined just now, which may end like the others
+      val steady = found.count((w, s) =>
+        s == State.Live && w.joinedMillis.exists(now - _ > times.steadyMillis)
+      )
+      if isIdle || current.wanted <= steady then
+        // The next query tries again, instead of failing for what went wrong long ago
+        failedStarts = 0
+        earlyEnds = 0
+      if isIdle then
+        history = ScalingHistory()
     val (wanted, next) = policy.decide(history, demand, now)
     history = next
     val leaving = count(State.Leaving)

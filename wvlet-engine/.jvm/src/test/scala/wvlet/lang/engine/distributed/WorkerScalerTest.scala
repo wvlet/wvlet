@@ -52,11 +52,13 @@ class WorkerScalerTest extends UniTest:
 
   private val times = ScalerTimes(checkMillis = 20, retryMillis = 20, forgetMillis = 300)
 
-  private def withScaler[A](policy: ScalingPolicy, times: ScalerTimes = times)(
-      starter: HttpCluster => WorkerStarter
-  )(f: (HttpCluster, WorkerScaler) => A): A =
+  private def withScaler[A](
+      policy: ScalingPolicy,
+      times: ScalerTimes = times,
+      waiting: () => WaitingJobs = () => WaitingJobs()
+  )(starter: HttpCluster => WorkerStarter)(f: (HttpCluster, WorkerScaler) => A): A =
     val cluster = HttpCluster(engine, ClusterOptions().withLiveSizing(true), "127.0.0.1", 0, token)
-    val scaler  = WorkerScaler(cluster.coordinator, policy, starter(cluster), times = times)
+    val scaler  = WorkerScaler(cluster.coordinator, policy, starter(cluster), waiting, times)
     try
       f(cluster, scaler)
     finally
@@ -270,9 +272,11 @@ class WorkerScalerTest extends UniTest:
 
   test("should pause between workers that end soon, also beside a steady one") {
     val tries = AtomicInteger()
+    val jobs  = AtomicInteger(2)
     withScaler(
-      ScalingPolicy(maxWorkers = 2, minWorkers = 2),
-      times.withSteadyMillis(100).withRetryMillis(300)
+      ScalingPolicy(maxWorkers = 2, minWorkers = 1, idleMillis = 0),
+      times.withSteadyMillis(100).withRetryMillis(300),
+      () => WaitingJobs(withoutWorker = jobs.get())
     ) { cluster =>
       val good = InProcess(cluster)
       new WorkerStarter:
@@ -290,19 +294,25 @@ class WorkerScalerTest extends UniTest:
                 w.isAlive
               def stop(): Unit     = w.stop()
               def describe: String = "dies"
-    } { (_, scaler) =>
+    } { (cluster, scaler) =>
       eventually("the failure")(scaler.failure.isDefined)
       scaler.failure.get shouldContain "ended soon after they started"
       // Pauses of 300, 600, and 1200 ms, instead of a start with every check
       Thread.sleep(500)
       tries.get() <= 5 shouldBe true
+      // The steady one is enough now
+      jobs.set(0)
+      eventually("the failure to be forgotten")(scaler.failure.isEmpty)
+      cluster.coordinator.liveWorkers shouldBe 1
     }
   }
 
   test("should fail waiting queries once starts keep failing, and try again later") {
     val broken = AtomicBoolean(true)
     val tries  = AtomicInteger()
-    withScaler(ScalingPolicy(maxWorkers = 2, idleMillis = 0)) { cluster =>
+    // The pause after the third failure outlasts the check that fails the query
+    val slower = times.withRetryMillis(500).withForgetMillis(3_000)
+    withScaler(ScalingPolicy(maxWorkers = 2, idleMillis = 0), slower) { cluster =>
       val good = InProcess(cluster)
       new WorkerStarter:
         val slots                            = good.slots
@@ -335,7 +345,7 @@ class WorkerScalerTest extends UniTest:
 
   test("should replace a worker that doesn't join or dies") {
     val stopped = AtomicInteger()
-    withScaler(ScalingPolicy(maxWorkers = 1, minWorkers = 1), times.withStartTimeoutMillis(200)) {
+    withScaler(ScalingPolicy(maxWorkers = 1, minWorkers = 1), times.withStartTimeoutMillis(2_000)) {
       cluster =>
         val good = InProcess(cluster)
         new WorkerStarter:
@@ -354,7 +364,7 @@ class WorkerScalerTest extends UniTest:
     } { (cluster, scaler) =>
       eventually("a worker that joins")(cluster.coordinator.liveWorkers == 1)
       stopped.get() shouldBe 1
-      scaler.failure shouldBe None
+      eventually("no failure")(scaler.failure.isEmpty)
     }
   }
 

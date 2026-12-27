@@ -131,6 +131,21 @@ class JobAdmissionTest extends UniTest:
     admission.heldBack shouldBe Map.empty
   }
 
+  test("should count jobs without a worker behind older jobs that wait for the CPU") {
+    val admission = JobAdmission(
+      QueueLimits(Some(2), Some(100)),
+      QueueConfig.parse("{}"),
+      shortage = () => Map(JobResource.Workers -> "no worker", JobResource.Cpu -> "busy")
+    )
+    def submit(id: String, session: String, engine: JobEngine): Unit =
+      admission.submit(id, QueuePath.parse("q"), session, engine = engine)(() => ()) shouldBe None
+      admission.ready(id)
+    // One runs even on a busy machine
+    (1 to 4).foreach(i => submit(s"l${i}", s"l${i}", JobEngine.Local))
+    submit("c", "l4", JobEngine.Cluster)
+    admission.heldBack.get(JobResource.Workers) shouldBe Some(1)
+  }
+
   test("should tell why a job waits, and start it once its limit is raised") {
     val e                      = Env(maxRunning = 4)
     def reason(id: String)     = e.admission.waitingReason(id)
