@@ -476,7 +476,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               case WvletToken.L_PAREN =>
                 Some(rowType(name.leafName))
               case _ =>
-                val id = identifier()
+                val id = nameOfType()
                 val tp = typeArgs(id.fullName)
                 Some(DataTypeParser.parse(id.fullName, tp))
           case _ =>
@@ -1801,7 +1801,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         scanner.lookAhead().token match
           case WvletToken.L_BRACKET =>
             consume(WvletToken.L_BRACKET)
-            val id = identifier()
+            val id = nameOfType()
             val tp = typeArgs(id.fullName)
             consume(WvletToken.R_BRACKET)
             DataTypeParser.parse(id.fullName, tp)
@@ -2575,7 +2575,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             endOfItem(WvletToken.R_BRACKET)
             nextArg
           case _ =>
-            val name = identifier().fullName
+            val name = nameOfType().fullName
             args += {
               nested(typeArgs(name)) match
                 case Nil =>
@@ -2594,6 +2594,12 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       result
     end if
   end typeArgs
+
+  private def nameOfType(): NameExpr =
+    val name = identifier()
+    if name.fullName.isEmpty then
+      syntaxError("Expected the name of a type, but found an empty name", name.span)
+    name
 
   private def emptyTypeArgs(typeName: String, bracket: TokenData[WvletToken]): Nothing =
     val msg =
@@ -2777,7 +2783,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     scanner.lookAhead().token match
       case WvletToken.COLON =>
         consume(WvletToken.COLON)
-        val tpeName   = identifier().fullName
+        val tpeName   = nameOfType().fullName
         val tpeParams = typeArgs(tpeName)
         NamedType(name, DataTypeParser.parse(tpeName, tpeParams))
       case _ =>
@@ -2815,7 +2821,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         scanner.lookAhead().token match
           case WvletToken.COLON =>
             consume(WvletToken.COLON)
-            val id = identifier()
+            val id = nameOfType()
             val tp = typeArgs(id.fullName)
             Some(DataTypeParser.parse(id.fullName, tp))
           case _ =>
@@ -2893,7 +2899,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   def defArg(): DefArg = node {
     val name = identifier()
     consume(WvletToken.COLON)
-    val tpe      = identifier()
+    val tpe      = nameOfType()
     val tpeArgs  = typeArgs(tpe.fullName)
     val isVarArg =
       scanner.lookAhead().token match
@@ -3066,8 +3072,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           scanner.lookAhead().token match
             case WvletToken.COLON =>
               consume(WvletToken.COLON)
-              val typeName = identifier()
-              Some(DataTypeParser.parseWvlet(typeName.fullName))
+              Some(DataTypeParser.parseWvlet(nameOfType().fullName))
             case _ =>
               None
         else
@@ -5188,10 +5193,6 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
     while scanner.lookAhead().token == WvletToken.STRING_PART do
       nextPart()
-    if scanner.lookAhead().token.isStringLiteral then
-      val part = consumeToken()
-      parts += StringPart(part.str, part.span)
-
     BackquoteInterpolatedIdentifier(
       prefixNode,
       parts.result(),

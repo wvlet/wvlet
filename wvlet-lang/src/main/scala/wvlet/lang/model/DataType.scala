@@ -315,8 +315,20 @@ object DataType extends LogSupport:
         s"${declarationOf(elem)}*"
       case other if other.typeParams.nonEmpty =>
         s"${other.typeName}[${other.typeParams.map(declarationOf).mkString(",")}]"
+      case UnresolvedType(name) =>
+        quotedTypeName(name)
+      case UnresolvedTypeParameter(name, None) =>
+        quotedTypeName(name)
+      case GenericType(name, Nil) =>
+        quotedTypeName(name.name)
       case other =>
         other.wvExpr
+
+  private def quotedTypeName(name: String): String =
+    if name.forall(c => c.isLetterOrDigit || c == '_' || c == '$' || c == '.') then
+      name
+    else
+      s"`${name}`"
 
   /** Whether `t` is a struct with named fields, or holds one */
   def hasNamedField(t: DataType): Boolean = t

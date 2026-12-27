@@ -2,6 +2,8 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.uni.test.UniTest
 import wvlet.lang.compiler.parser.ParserPhase
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 
 class WvletGeneratorTest extends UniTest:
@@ -96,6 +98,7 @@ class WvletGeneratorTest extends UniTest:
         "def f(`my arg`:int): int = `my arg` + 1",
         "def f in duckdb, trino =\n  where x",
         "def f(x: $t): int",
+        "def f(x:`my type`, y:array[`my type`]): `my type`",
         "def f =\n  where a = 8 join u"
       )
     do
@@ -135,6 +138,18 @@ class WvletGeneratorTest extends UniTest:
       val printed = print(s"flow f = { stage a = from t stage b = ${body} }").replaceAll(" +", " ")
       printed shouldContain "stage b = from select 1"
       print(printed).replaceAll(" +", " ") shouldBe printed
+  }
+
+  test("should print a cast of a window function in parentheses") {
+    val printed = print("from t select (rank() over (order by a))::string")
+    print(printed) shouldBe printed
+  }
+
+  test("should keep a backtick in an interpolated name") {
+    val printed = print("select as s`a\\`b`")
+    printed.trim shouldBe "select as s`a\\`b`"
+    intercept[WvletLangException](print("select as s`a` 'b'")).statusCode shouldBe
+      StatusCode.SYNTAX_ERROR
   }
 
   test("should keep a star apart from a cast") {

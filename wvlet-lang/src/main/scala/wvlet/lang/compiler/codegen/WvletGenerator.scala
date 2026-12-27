@@ -1842,7 +1842,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             .parts
             .map {
               case s: StringPart =>
-                text(s.value)
+                text(s.value.replace("`", "\\`").replace("${", "\\${"))
               case e =>
                 text("${") + expr(e) + text("}")
             }
@@ -2010,6 +2010,11 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               // `*::` would read as one operator
               case _: Wildcard | DotRef(_, _: Wildcard, _, _) =>
                 paren(expr(c.child))
+              // Nothing may follow the window of a function
+              case f: FunctionApply if f.window.nonEmpty =>
+                paren(expr(f))
+              case w: WindowApply =>
+                paren(expr(w))
               case child =>
                 tightOperand(child)
           value + text("::") + text(c.castType.wvExpr)
