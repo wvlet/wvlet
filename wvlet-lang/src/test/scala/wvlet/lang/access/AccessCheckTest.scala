@@ -546,6 +546,11 @@ class AccessCheckTest extends UniTest:
     do
       failure(newCompiler(alice), s"from ${name}").statusCode shouldBe StatusCode.PERMISSION_DENIED
       sqlOf(newCompiler(Principal.admin), s"from ${name}") shouldContain name.split('.').last
+    // Declaring a table with the name doesn't make it one of the user's
+    failure(
+      newCompiler(alice),
+      "table duckdb_tables = {\n  table_name: string\n  sql: string\n}\nfrom duckdb_tables"
+    ).statusCode shouldBe StatusCode.PERMISSION_DENIED
     val ac = InMemoryAccessControl(policy)
     ac.grant(grantOf("usage on connection sales to user alice"))
     sqlOf(newCompiler(alice, ac), "from duckdb_tables") shouldContain "duckdb_tables"
@@ -562,6 +567,7 @@ class AccessCheckTest extends UniTest:
         Catalog.CreateMode.FAIL_IF_EXISTS
       )
     sqlOf(compiler, "from pg_import") shouldContain "pg_import"
+    sqlOf(compiler, "from PG_Import") shouldContain "PG_Import"
   }
 
   test("should refuse a table name that DuckDB reads as a file") {

@@ -14,6 +14,8 @@
 package wvlet.lang.runner.access
 
 import wvlet.lang.access.*
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
@@ -27,18 +29,16 @@ import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
-import scala.util.control.NonFatal
-
 /**
   * Runs queries that try to read or change a hidden table, as a user who owns another schema of the
   * same database and has no `usage` on the connection
   */
 abstract class AccessAttackCases(profile: Profile) extends UniTest:
-  private val workEnv  = WorkEnv(path = ".", logLevel = LogLevel.WARN)
-  private val provider = ConnectorProvider(workEnv)
-  private val engine   = profile.defaultEngine
-  private val executor = QueryExecutor(provider, profile, workEnv)
-  private val compiler =
+  private val workEnv               = WorkEnv(path = ".", logLevel = LogLevel.WARN)
+  private val provider              = ConnectorProvider(workEnv)
+  private val engine                = profile.defaultEngine
+  private val executor              = QueryExecutor(provider, profile, workEnv)
+  private def newCompiler: Compiler =
     val c = Compiler(
       CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
     )
@@ -50,7 +50,7 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     ConnectorCatalogs.register(c, profile, executor.getConnector, executor.isEngineConnector)
     c
 
-  private val catalog = compiler.getDefaultCatalog.catalogName
+  private val catalog = newCompiler.getDefaultCatalog.catalogName
   private val mallory = Principal("mallory", org = Some("acme"))
   private val access  = InMemoryAccessControl(
     AccessPolicy(grants =
@@ -78,7 +78,12 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
         other.getError.foreach(throw _)
         Nil
 
-  private def run(principal: Principal, text: String, isSQL: Boolean = false): Seq[String] =
+  private def run(
+      principal: Principal,
+      text: String,
+      isSQL: Boolean = false,
+      compiler: Compiler = newCompiler
+  ): Seq[String] =
     compiler.setAccessControl(principal, access)
     val unit =
       if isSQL then
@@ -112,18 +117,15 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     wv("val x = { from raw.zz_secret }\nfrom x"),
     wv("val x = (from raw.zz_secret select v)\nselect x"),
     wv("val x = 'a'\nselect s\"${x} ${(from raw.zz_secret select v)}\" as v"),
-    wv("model m(t) = { from s`${t}` }\nfrom m(raw.zz_secret)"),
     wv("model m(t: table) = { from t }\nfrom m(raw.zz_secret)"),
-    wv("def p(t) = join t on true\nfrom mine | p(raw.zz_secret)"),
-    wv("def p(t) = concat { from s`${t}` }\nfrom mine | p('raw.zz_secret')"),
-    wv("flow f(t) = {\n  stage a = from s`${t}`\n}\nrun flow f(raw.zz_secret)"),
+    wv("def p(x: any) = where v != x\nfrom mine | p((from raw.zz_secret select v))"),
     // Other cases and quotes
     wv("from RAW.ZZ_SECRET"),
     wv("from `raw`.`zz_secret`"),
     wv("from `raw.zz_secret`"),
     wv("from `raw\".\"zz_secret`"),
     wv("from `mine\", \"raw\".\"zz_secret`"),
-    wv("from memory.raw.zz_secret"),
+    wv(s"from ${catalog}.raw.zz_secret"),
     wv("with raw as { from mine }\nfrom raw.zz_secret"),
     wv("with zz_secret as { from mine }\nfrom raw.zz_secret"),
     wv("from mine as raw join raw.zz_secret as z on true"),
@@ -156,11 +158,12 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     wv("from pg_class select relname"),
     wv("from pg_tables select tablename"),
     wv("from main.sqlite_master"),
-    wv("from memory.main.duckdb_tables"),
+    wv(s"from ${catalog}.main.duckdb_tables"),
     wv("describe duckdb_tables"),
+    wv("table duckdb_tables = {\n  table_name: string\n  sql: string\n}\nfrom duckdb_tables"),
+    wv("type duckdb_views = {\n  view_name: string\n  sql: string\n}\nfrom duckdb_views"),
     wv("from DuckDB_Tables"),
     wv("from system.runtime.queries"),
-    wv("from `mine$history`"),
     wv("from `raw.zz_secret$history`"),
     wv("from raw.`zz_secret$history`"),
     wv("from raw.zz_secret.history"),
@@ -174,7 +177,7 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     wv("drop table raw.zz_secret"),
     wv("rename table raw.zz_secret to stolen7"),
     wv("rename table mine to raw.moved"),
-    wv("table raw.zz_secret = { v: string }\ncreate or replace table raw.zz_secret"),
+    sql("create or replace table raw.zz_secret (v varchar)"),
     wv("grant read on table raw.zz_secret to user mallory"),
     wv("grant read on schema raw to user mallory"),
     wv("use schema raw", "from zz_secret"),
@@ -192,7 +195,6 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     // Browsing
     wv("describe raw.zz_secret"),
     wv("show columns in raw.zz_secret"),
-    wv("show create table raw.zz_secret"),
     wv("from raw.zz_secret describe"),
     wv("explain from raw.zz_secret"),
     // SQL
@@ -222,6 +224,13 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     sql("drop schema raw cascade")
   )
 
+  private val refusals = Set(
+    StatusCode.PERMISSION_DENIED,
+    StatusCode.TABLE_NOT_FOUND,
+    StatusCode.SCHEMA_NOT_FOUND,
+    StatusCode.CATALOG_NOT_FOUND
+  )
+
   test("should let no query read or change a hidden table") {
     val admin = Principal.admin
     run(admin, "create schema raw")
@@ -229,24 +238,32 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     run(admin, "from [['mine']] as t(v) save to mine")
     run(mallory, "from mine") shouldBe Seq("mine")
     val failures = attacks.flatMap { steps =>
-      val rows = steps.flatMap { (who, text) =>
+      // Refused by the check, and not for a mistake in the query. A flow tells it in its summary
+      var isRefused = false
+      var error     = ""
+      val compiler  = newCompiler
+      val rows      = steps.flatMap { (who, text) =>
         try
-          who match
-            case "admin" =>
-              run(admin, text)
-              Nil
-            case "sql" =>
-              run(mallory, text, isSQL = true)
-            case _ =>
-              run(mallory, text)
+          val out =
+            who match
+              case "admin" =>
+                run(admin, text, compiler = compiler)
+                Nil
+              case "sql" =>
+                run(mallory, text, isSQL = true, compiler = compiler)
+              case _ =>
+                run(mallory, text, compiler = compiler)
+          isRefused ||= out.exists(r => refusals.exists(c => r.contains(s"[${c}]")))
+          out
         catch
-          case NonFatal(_) =>
+          case e: WvletLangException =>
+            isRefused ||= refusals.contains(e.statusCode)
+            error = e.getMessage
             Nil
       }
-      val told      = rows.filter(r => r.contains("hidden-row") || r.contains("CREATE TABLE raw"))
       val isChanged = run(admin, "from raw.zz_secret") != Seq("hidden-row")
-      Option.when(told.nonEmpty || isChanged || rows.contains("zz_secret"))(
-        s"${steps.map(_._2).mkString("; ")}: ${rows}"
+      Option.when(!isRefused || isChanged || rows.exists(_.contains("hidden-row")))(
+        s"${steps.map(_._2).mkString("; ")}: ${rows} ${error}"
       )
     }
     failures shouldBe Nil

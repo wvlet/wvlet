@@ -52,7 +52,11 @@ import scala.util.control.NonFatal
 class AccessCheckAttackTest extends UniTest:
 
   // Most of the changed queries have type errors
-  Logger("wvlet.lang.compiler").setLogLevel(LogLevel.ERROR)
+  private val compilerLogger = Logger("wvlet.lang.compiler")
+  private val logLevel       = compilerLogger.getLogLevel
+
+  override def beforeAll: Unit = compilerLogger.setLogLevel(LogLevel.ERROR)
+  override def afterAll: Unit  = compilerLogger.setLogLevel(logLevel)
 
   private val Marker = "zz_secret"
 
