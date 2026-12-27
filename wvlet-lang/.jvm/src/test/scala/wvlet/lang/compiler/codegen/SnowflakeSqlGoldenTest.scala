@@ -19,6 +19,7 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
+import wvlet.uni.log.LogSupport
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -77,7 +78,7 @@ end SnowflakeSqlGoldenTest
   * Writes the golden Snowflake SQL of the stdlib specs: `./sbt "langJVM/Test/runMain ..."` (see
   * [[regenCommand]])
   */
-object SnowflakeSqlGolden:
+object SnowflakeSqlGolden extends LogSupport:
   val regenCommand: String =
     """./sbt "langJVM/Test/runMain wvlet.lang.compiler.codegen.SnowflakeSqlGolden""""
 
@@ -144,6 +145,6 @@ object SnowflakeSqlGolden:
     files.foreach { (file, sql) =>
       Files.writeString(goldenDir.resolve(file), sql)
     }
-    println(s"Wrote ${files.size} files to ${goldenDir}")
+    info(s"Wrote ${files.size} files to ${goldenDir}")
 
 end SnowflakeSqlGolden

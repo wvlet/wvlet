@@ -50,6 +50,7 @@
 - Tests extend `wvlet.uni.test.UniTest` (`shouldBe`, `shouldContain`, `shouldBeTheSameInstanceAs`, `intercept[...]`, `shouldMatch`). Importing `wvlet.airspec.AirSpec` in wvlet-lang fails to compile; copy a neighboring test's imports.
 - Test files end with `Test.scala` or `Spec.scala`. Name tests in plain English: `"should parse JSON with nested objects"`, not `"testParseJSON"`.
 - Avoid mocks; they break when internals change.
+- Log with `LogSupport` (`debug`, `info`, `warn`), which `UniTest` already mixes in, not `println`. Keep `println` only for output that is read from stdout: a child process that a test or script parses, or the report of a benchmark or simulator run from the command line (`main`).
 - Cover new features and bug fixes. Add `.wv` cases under `spec/` when a behavior is easier to show as a query; SQL specs use `VALUES` instead of tables that do not exist.
 - Use `shouldContain "(keyword)"` to check a string fragment.
 - Requirements: JDK 24+ (JDK 25+ for server and Trino connector tests), Node.js 22+, sbt from `project/build.properties`.
