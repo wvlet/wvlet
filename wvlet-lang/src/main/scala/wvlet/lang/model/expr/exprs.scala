@@ -325,6 +325,13 @@ case class DoubleQuotedIdentifier(override val unquotedValue: String, span: Span
     else
       super.toSQLAttributeName(quote)
 
+  // `a.b` in quotes is one name, not the field b of a
+  override def toWvletAttributeName: String =
+    if unquotedValue.contains('.') then
+      s"`${unquotedValue}`"
+    else
+      super.toWvletAttributeName
+
 /**
   * Backquote is used for table or column names that conflicts with reserved words
   * @param unquotedValue

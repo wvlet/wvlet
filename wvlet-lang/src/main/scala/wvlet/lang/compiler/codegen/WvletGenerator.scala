@@ -719,7 +719,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               separator + asof + text("full join")
             case JoinType.CrossJoin =>
               separator + asof + text("cross join")
-            case JoinType.ImplicitJoin if hasLeft && endsWithSource(j.left) =>
+            case JoinType.ImplicitJoin if endsWithSource(j.left) =>
               text(",")
             case JoinType.ImplicitJoin =>
               separator + text("cross join")
@@ -1456,14 +1456,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     * has no parentheses of its own. A sign in parentheses also keeps `--` from starting a comment
     */
   private def tightOperand(e: Expression)(using sc: SyntaxContext): Doc =
-    e match
-      // `*::` would read as one operator
-      case _: Wildcard | DotRef(_, _: Wildcard, _, _) =>
-        paren(expr(e))
-      case _ if SqlPrecedence.of(e) < SqlPrecedence.Atom =>
-        paren(expr(e))
-      case _ =>
-        operand(e)
+    if SqlPrecedence.of(e) < SqlPrecedence.Atom then
+      paren(expr(e))
+    else
+      operand(e)
 
   /** Whether a relation is only steps, as in `debug { ... }` and in a partial query */
   @scala.annotation.tailrec
@@ -1503,9 +1499,11 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             false
           case NoJoinCriteria =>
             // Its right side is printed last
-            endsWithSource(j.right)
+            endsWithSource(j.left) && endsWithSource(j.right)
           case _ =>
-            true
+            endsWithSource(j.left)
+      case _: EmptyRelation =>
+        false
       case _: LeafPlan | _: AliasedRelation | _: BracedRelation | _: Unnest =>
         true
       case _ =>
@@ -1989,7 +1987,14 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           expr(GenericLiteral(DataType.DurationType, s, s.span))
         case c: Cast =>
           // `::` cast keeps type parameters (e.g. decimal[7,2]), which `.to_xxx` cannot express
-          tightOperand(c.child) + text("::") + text(c.castType.wvExpr)
+          val value =
+            c.child match
+              // `*::` would read as one operator
+              case _: Wildcard | DotRef(_, _: Wildcard, _, _) =>
+                paren(expr(c.child))
+              case child =>
+                tightOperand(child)
+          value + text("::") + text(c.castType.wvExpr)
         case a: AtTimeZone =>
           receiver(a.expr) + text(".atTimeZone") + paren(expr(a.timezone))
         case c: Collate =>

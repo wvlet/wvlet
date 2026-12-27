@@ -120,6 +120,15 @@ class WvletGeneratorTest extends UniTest:
     concat shouldContain "debug { concat { from u } }"
   }
 
+  test("should print a name with a dot in quotes") {
+    print("select map {\"b.c\": 2}").trim shouldBe "select map {`b.c`: 2}"
+  }
+
+  test("should print a comma only between the sources of a query") {
+    val printed = print("flow c = { stage e = from p e, e, r save to a }").replaceAll(" +", " ")
+    printed shouldContain "cross join e cross join r | save to a"
+  }
+
   test("should keep a star apart from a cast") {
     for q <- Seq("from t select (*)::string", "from t select (t.*)::string") do
       print(print(q)).replaceAll("\\s+", " ").trim shouldBe q
