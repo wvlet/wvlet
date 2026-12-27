@@ -179,6 +179,7 @@ class WvletGeneratorTest extends UniTest:
     for q <- Seq(
         "from t select x::`a b`, '1':`a as`",
         "from t select x::array[`a b`]",
+        "from t select '1':`(`",
         "val r = (1, 1)",
         "select map {`*`: 2}",
         "model m: `a b` = { from t }"
@@ -194,13 +195,14 @@ class WvletGeneratorTest extends UniTest:
   test("should print names in the quotes they need in statements") {
     for q <- Seq(
         "for `a b` in [1] { from t }",
+        "from t(distinct f => 1)",
         "call `a b`(`c d`: 1, `from`: 2)",
         "from sql\"select 1\" in `a b`",
         "extend int as `a b`[long] = { def f: int = 1 }"
       )
     do
       val printed = print(q)
-      printed.replaceAll("\\s+", "") shouldContain q.takeWhile(_ != '=').replaceAll("\\s+", "")
+      printed.replaceAll("\\s+", "") shouldContain q.takeWhile(_ != '{').replaceAll("\\s+", "")
       print(printed) shouldBe printed
   }
 

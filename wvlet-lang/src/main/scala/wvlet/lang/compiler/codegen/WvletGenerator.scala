@@ -1632,7 +1632,12 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
   private def callArg(a: FunctionArg)(using sc: SyntaxContext): Doc =
     (a.name, a.value) match
       case (Some(n), v) =>
-        wl(text(NameExpr.fromString(n.name).toWvletAttributeName), text("=>"), expr(a.withoutName))
+        wl(
+          Option.when(a.isDistinct)(text("distinct")),
+          text(NameExpr.fromString(n.name).toWvletAttributeName),
+          text("=>"),
+          expr(a.withoutName.copy(isDistinct = false))
+        )
       case (None, v) if a.paramName.isEmpty && isAssignment(v) =>
         expr(a.copy(value = ParenthesizedExpression(a.value, a.value.span)))
       case _ =>
@@ -1762,16 +1767,11 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               ctx.sourceLocationAt(j.span)
             )
         case f: FunctionArg =>
-          val v =
-            if f.isDistinct then
-              wl("distinct", expr(f.value))
-            else
-              expr(f.value)
-          f.name match
-            case Some(name) =>
-              wl(fieldName(name.name), text("="), v)
-            case None =>
-              v
+          wl(
+            Option.when(f.isDistinct)(text("distinct")),
+            f.name.map(n => fieldName(n.name) + ws + text("=")),
+            expr(f.value)
+          )
         case w: Window =>
           val s = List.newBuilder[Doc]
           if w.partitionBy.nonEmpty then
