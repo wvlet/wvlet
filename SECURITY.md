@@ -10,7 +10,7 @@ This repository has no private reporting channel yet. Don't post the details of 
 
 ## Principles for contributors
 
-Wvlet runs text that others wrote: queries from users and agents, project files, and values from tables. Assume that any of it is hostile, above all on a shared server. The first concerns are injection, remote code execution, the access boundary, data leaks, and memory exhaustion. A change that breaks a rule below is a security bug, even if every test passes. The linked page owns each contract and its tests.
+Wvlet runs text that others wrote: queries from users and agents, project files, and values from tables. Assume that any of it is hostile, above all on a shared server. The first concerns are injection, remote code execution, the access boundary, data leaks, unintended data flows, and memory exhaustion. A change that breaks a rule below is a security bug, even if every test passes. The linked page owns each contract and its tests.
 
 ### Injection
 
@@ -39,6 +39,16 @@ Wvlet runs text that others wrote: queries from users and agents, project files,
 - **Never commit credentials.** Refer to an environment variable as `${VAR_NAME}` in a profile, as [`AGENTS.md`](AGENTS.md#workflow) requires.
 - **Keep secrets out of what Wvlet shows, logs, and sends.** Redact URLs in messages, and name a credential instead of [carrying its value](design/connectors.md#rules) in settings or plan fragments.
 - **Query text and logs are data.** Only the people who may see a query may see its text, errors, plan, and history. Metrics hold [counts only](design/server.md#monitoring).
+
+### Unintended data flows
+
+Rows of the user's tables must not reach another system unless the user or the operator meant them to.
+
+- **Sending rows out takes a decision that someone can see.** It is a statement or a flow step that names the target, or a setting of the operator. An optimization, a retry, a fallback, or an error report must never be the reason that rows reach a new system.
+- **Count every form of a row.** Join keys, literals in generated SQL, samples, statistics such as minimum and maximum values, error messages, and logs all carry table data. Another system may keep them in its query history.
+- **A path between systems respects [the data boundary](website/docs/usage/federated-queries.md#the-data-boundary).** A feature that sends rows to another connector goes through it, and `explain` shows what may be sent, and where. See [small-side shipping](design/federation.md#small-side-shipping).
+- **Never send table data or query text to Wvlet's maintainers.** [Activity logs](design/principles.md#activity-logs) hold both, so they stay in the storage of whoever runs Wvlet.
+- **A new sink or connector states what it sends, where, and who may use it.** On a server, check the user's grants on the target, since the request goes out with the server's network access.
 
 ### Memory exhaustion
 
