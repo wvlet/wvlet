@@ -231,6 +231,30 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
         }
     }
 
+  /**
+    * The jobs that could run side by side, within the limits of their queues and one per session,
+    * if their engine didn't lack a resource, by what it lacks
+    */
+  def heldBackBy(capacity: EngineCapacity): Map[JobResource, Int] =
+    val taken    = mutable.HashMap.empty[Node, Int].withDefaultValue(0)
+    val sessions = mutable.HashSet.empty[Any]
+    val counts   = mutable.HashMap.empty[JobResource, Int].withDefaultValue(0)
+    waitingJobs
+      .valuesIterator
+      .toSeq
+      .sortBy(_.seq)
+      .foreach { e =>
+        waitOf(e.jobId, capacity) match
+          case Some(JobWait.Lacks(r))
+              if !sessions.contains(e.session) &&
+                e.leaf.upward.forall(n => n.limits.maxRunning.forall(n.running + taken(n) < _)) =>
+            sessions += e.session
+            e.leaf.upward.foreach(taken(_) += 1)
+            counts(r) += 1
+          case _ =>
+      }
+    counts.toMap
+
   /** The [[ready]] job that has waited longest in each queue, those below it included */
   def longestWaiting: Map[QueuePath, String] =
     waitingJobs

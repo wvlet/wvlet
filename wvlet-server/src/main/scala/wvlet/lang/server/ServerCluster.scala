@@ -23,15 +23,50 @@ import wvlet.lang.engine.distributed.ClusterOptions
 import wvlet.lang.engine.distributed.ClusterTls
 import wvlet.lang.engine.distributed.ClusterTlsConfig
 import wvlet.lang.engine.distributed.ClusterToken
+import wvlet.lang.engine.distributed.ClusterWorkerConfig
 import wvlet.lang.engine.distributed.ExchangeStore
 import wvlet.lang.engine.distributed.ExecutionMode
 import wvlet.lang.engine.distributed.HttpCluster
+import wvlet.lang.engine.distributed.LocalWorkerStarter
 import wvlet.lang.engine.distributed.ModeOptions
+import wvlet.lang.engine.distributed.ScalerTimes
+import wvlet.lang.engine.distributed.ScalingPolicy
+import wvlet.lang.engine.distributed.WaitingJobs
+import wvlet.lang.engine.distributed.WorkerScaler
+import wvlet.lang.engine.distributed.WorkerStarter
 import wvlet.lang.server.job.JobResource
 import wvlet.lang.server.job.QueueConfig
 import wvlet.uni.log.LogSupport
 
+import java.io.File
+import java.net.InetAddress
+
 import scala.concurrent.duration.FiniteDuration
+
+/**
+  * The workers that a server starts and stops by itself.
+  *
+  * @param dir
+  *   the folder of the logs and spools of workers on this host
+  * @param heapBytes
+  *   the heap of each; None for its part of half the machine's memory
+  * @param starter
+  *   what starts them, for the port that the cluster listens on; None for processes on this host
+  */
+case class ServerWorkersConfig(
+    policy: ScalingPolicy,
+    dir: String,
+    heapBytes: Option[Long] = None,
+    starter: Option[Int => WorkerStarter] = None,
+    times: ScalerTimes = ScalerTimes()
+):
+  def withPolicy(p: ScalingPolicy): ServerWorkersConfig         = copy(policy = p)
+  def withDir(dir: String): ServerWorkersConfig                 = copy(dir = dir)
+  def withHeapBytes(n: Long): ServerWorkersConfig               = copy(heapBytes = Some(n))
+  def noHeapBytes(): ServerWorkersConfig                        = copy(heapBytes = None)
+  def withStarter(f: Int => WorkerStarter): ServerWorkersConfig = copy(starter = Some(f))
+  def noStarter(): ServerWorkersConfig                          = copy(starter = None)
+  def withTimes(t: ScalerTimes): ServerWorkersConfig            = copy(times = t)
 
 /**
   * The cluster a server coordinates.
@@ -45,6 +80,8 @@ import scala.concurrent.duration.FiniteDuration
   * @param exchange
   *   A folder of an object store. With it, a query expected to run for `durableAfter` or longer
   *   keeps the output of its finished tasks there, so that it goes on after a worker is lost
+  * @param workers
+  *   The workers this server starts and stops; None if operators do
   */
 case class ServerClusterConfig(
     host: String,
@@ -54,7 +91,8 @@ case class ServerClusterConfig(
     options: ClusterOptions = ClusterOptions().withLiveSizing(true),
     tls: Option[ClusterTlsConfig] = None,
     exchange: Option[ObjectDatabase] = None,
-    durableAfter: Option[FiniteDuration] = None
+    durableAfter: Option[FiniteDuration] = None,
+    workers: Option[ServerWorkersConfig] = None
 ):
   def withHost(host: String): ServerClusterConfig               = copy(host = host)
   def withPort(port: Int): ServerClusterConfig                  = copy(port = port)
@@ -70,6 +108,9 @@ case class ServerClusterConfig(
   def noExchange(): ServerClusterConfig                        = copy(exchange = None)
   def withDurableAfter(d: FiniteDuration): ServerClusterConfig = copy(durableAfter = Some(d))
   def noDurableAfter(): ServerClusterConfig                    = copy(durableAfter = None)
+
+  def withWorkers(w: ServerWorkersConfig): ServerClusterConfig = copy(workers = Some(w))
+  def noWorkers(): ServerClusterConfig                         = copy(workers = None)
 
   /** Where queries run, and from what expected time on they are durable */
   def modeOptions: ModeOptions =
@@ -119,6 +160,39 @@ class ServerCluster(config: Option[ServerClusterConfig]) extends AutoCloseable w
   @volatile
   private var running: Option[(HttpCluster, ClusterAccelerator)] = None
 
+  @volatile
+  private var scaler: Option[WorkerScaler] = None
+
+  @volatile
+  private var waiting: () => WaitingJobs = () => WaitingJobs()
+
+  /** Tell the cluster which jobs wait for its workers, so that it starts some */
+  def watchWaiting(jobs: () => WaitingJobs): Unit = waiting = jobs
+
+  // Workers on this host reach the cluster at the address it listens on
+  private def localWorkers(
+      c: ServerClusterConfig,
+      w: ServerWorkersConfig,
+      scheme: String,
+      port: Int
+  ): WorkerStarter =
+    val address    = InetAddress.getByName(c.host)
+    val isLoopback = address.isLoopbackAddress
+    val host       =
+      if address.isAnyLocalAddress then
+        ClusterWorkerConfig.localHostName
+      else if c.host.contains(":") then
+        s"[${c.host}]"
+      else
+        c.host
+    val base   = ClusterWorkerConfig(s"${scheme}://${host}:${port}").withHost(c.host)
+    val config =
+      if isLoopback then
+        base.withAdvertisedHost(host)
+      else
+        base
+    LocalWorkerStarter(config, c.token, File(w.dir), w.policy.maxWorkers, w.heapBytes)
+
   def start(): Unit = synchronized {
     if running.isEmpty then
       config.foreach { c =>
@@ -140,6 +214,18 @@ class ServerCluster(config: Option[ServerClusterConfig]) extends AutoCloseable w
           else
             "http"
         info(s"Cluster workers join at ${scheme}://${c.host}:${cluster.boundPort}")
+        scaler = c
+          .workers
+          .map { w =>
+            val port    = cluster.boundPort
+            val starter = w.starter.fold(localWorkers(c, w, scheme, port))(_(port))
+            info(
+              s"The server keeps ${w.policy.minWorkers} to ${w
+                  .policy
+                  .maxWorkers} workers of ${starter.slots} slots, as its queries need them"
+            )
+            WorkerScaler(cluster.coordinator, w.policy, starter, () => waiting(), w.times)
+          }
         exchange.foreach(e =>
           info(
             f"Queries expected to run for ${c.modeOptions.durableMillis /
@@ -175,7 +261,9 @@ class ServerCluster(config: Option[ServerClusterConfig]) extends AutoCloseable w
 
   /** The workers and tasks of the running cluster */
   def status: Option[WorkerCluster] = cluster.map(
-    _.coordinator.status(config.flatMap(_.mode).fold("auto")(ServerClusterConfig.modeName))
+    _.coordinator
+      .status(config.flatMap(_.mode).fold("auto")(ServerClusterConfig.modeName))
+      .copy(scaling = scaler.map(_.status))
   )
 
   /** What the workers lack for another job of the cluster, each with the reason to show for it */
@@ -185,7 +273,14 @@ class ServerCluster(config: Option[ServerClusterConfig]) extends AutoCloseable w
       Map.empty
     // One that hasn't started yet has no worker either
     else if coordinator.forall(_.liveWorkers == 0) then
-      Map(JobResource.Workers -> "the cluster has no live worker")
+      config.flatMap(_.workers) match
+        // Its jobs start, and fail with the reason
+        case Some(_) if scaler.exists(_.failure.isDefined) =>
+          Map.empty
+        case Some(_) =>
+          Map(JobResource.Workers -> "a cluster worker is starting")
+        case None =>
+          Map(JobResource.Workers -> "the cluster has no live worker")
     else if coordinator.exists(_.isShortOfMemory) then
       Map(JobResource.WorkerMemory -> "the cluster's workers are short of memory")
     else
@@ -198,7 +293,10 @@ class ServerCluster(config: Option[ServerClusterConfig]) extends AutoCloseable w
   }
 
   override def close(): Unit = synchronized {
+    // First, so that no query starts over as its workers end
     running.foreach(_._1.close())
+    scaler.foreach(_.close())
+    scaler = None
     running = None
   }
 
