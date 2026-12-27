@@ -6,7 +6,9 @@ Security fixes go into the next release, so use the [latest release](https://git
 
 ## Reporting a vulnerability
 
-This repository has no private reporting channel yet. Don't post the details of a vulnerability in a public issue, pull request, or discussion.
+[Report it privately on GitHub](https://github.com/wvlet/wvlet/security/advisories/new). Only you and the maintainers can see the report. Don't post the details in a public issue, pull request, or discussion before a fix is released.
+
+Include the Wvlet version, the database or engine, and the shortest query or steps that show the problem.
 
 ## Principles for contributors
 
