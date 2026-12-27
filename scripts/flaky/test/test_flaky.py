@@ -150,6 +150,8 @@ class VerdictTest(unittest.TestCase):
         self.assertTrue(blocked(abc={"not-reproduced": after}, repair=True))
         self.assertFalse(blocked(abc={"not-reproduced": before}))
         self.assertTrue(blocked(abc={"flaky": after}))
+        self.assertTrue(blocked(abc={"gone": after}))
+        self.assertFalse(blocked(abc={"not-run": after}))
         self.assertFalse(blocked(abc={"flaky": after}, repair=True))
         self.assertTrue(blocked(abc={"flaky": after, "repair": after}, repair=True))
 
@@ -196,13 +198,16 @@ class ReproduceTest(unittest.TestCase):
             reproduce.run_sbt = lambda commands, limit, file: (code if "testOnly" in commands[0] else 0, log(*next(outputs)[:len(commands)]) if "testOnly" in commands[0] else "")
             reproduce.busy = lambda cores: []
             try:
-                return reproduce.repeat(candidate, 5, Path("."), **options)[0]
+                found, self.note = reproduce.repeat(candidate, 5, Path("."), **options)
+                return found
             finally:
                 reproduce.run_sbt, reproduce.busy = old
         self.assertEqual(results([[ok, bad], [ok] * 25], most=6), [True, False, True, True, True, True])
         self.assertEqual(results([[bad]] * 9), [False] * reproduce.GIVE_UP)
         self.assertEqual(results([[ok, bad]] * 9, most=9, stop_at_failure=True), [True, False])
-        self.assertEqual(results([[]]), [])
+        self.assertEqual((results([[]]), self.note), ([], reproduce.GONE))
+        self.assertEqual(results([[]], code=1), [])
+        self.assertNotEqual(self.note, reproduce.GONE)
         # Another test of the suite failed: the fix isn't checked
         self.assertEqual(results([[ok, ok]] * 9, code=1, most=9, stop_at_failure=True), [True, True])
 

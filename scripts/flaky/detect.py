@@ -269,6 +269,8 @@ def in_the_way(test, pulls, attempts, repair):
     if "repair" in tried:
         return "a repair was tried after its last failure"
     test["known"] = "flaky" in tried
+    test["unrun"] = "not-run" in tried  # again, but after the others
+    tried -= {"not-run"}
     # What was shown to be flaky waits for its repair
     if tried and not (repair and test["known"]):
         return f"it was run again after its last failure: {', '.join(sorted(tried))}"
@@ -280,7 +282,7 @@ def rank(tests, limit):
     fixed, and before it one that failed only among many others, as a broken commit does"""
     ready = [t for t in tests if t["verdict"] in CANDIDATES and not t["blocked"]]
     ready.sort(key=lambda t: max(f["at"] for f in t["failures"]), reverse=True)
-    ready.sort(key=lambda t: (not t.get("known"), bool(t["changes"]), min(f["crowd"] for f in t["failures"]) > CROWD,
+    ready.sort(key=lambda t: (bool(t.get("unrun")), not t.get("known"), bool(t["changes"]), min(f["crowd"] for f in t["failures"]) > CROWD,
                               t["verdict"] != "same-commit", -len(t["failures"])))
     return ready[:limit]
 
@@ -313,8 +315,8 @@ def fetch_pulls():
 
 
 def fetch_attempts(days):
-    """key -> {"flaky" | "regression" | "not-reproduced" | "repair": when}, from the names of the artifacts of
-    this workflow. One that ended without a result left none"""
+    """key -> {"flaky" | "regression" | "not-reproduced" | "gone" | "not-run" | "repair": when}, from the names of the artifacts of
+    this workflow."""
     since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%d")
     try:
         runs = pages("actions/workflows/flaky-tests.yml/runs", "workflow_runs", limit=100, created=f">={since}")
@@ -326,7 +328,7 @@ def fetch_attempts(days):
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         for artifacts in pool.map(lambda r: pages(f"actions/runs/{r['id']}/artifacts", "artifacts"), runs):
             for a in artifacts:
-                if match := re.fullmatch(r"flaky-(?:reproduction-)?(repair|flaky|regression|not-reproduced)-([0-9a-f]{10})", a["name"]):
+                if match := re.fullmatch(r"flaky-(?:reproduction-)?(repair|flaky|regression|not-reproduced|gone|not-run)-([0-9a-f]{10})", a["name"]):
                     tries = found[match[2]]
                     tries[match[1]] = max(tries.get(match[1], ""), a["created_at"])
     return dict(found)

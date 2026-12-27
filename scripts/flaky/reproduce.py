@@ -19,6 +19,7 @@ import ci_logs
 
 MAX_RUNS = 200
 LONG_SUITE = 20  # seconds. Of a longer suite, only the test runs
+GONE = "the suite passes, and has no test of this name any more"
 GIVE_UP = 5  # failures from the start, without a run that passed
 
 
@@ -95,6 +96,8 @@ def repeat(candidate, minutes, out, most=MAX_RUNS, stop_at_failure=False):
                 p.kill()
                 p.wait()
         found = count(text, candidate["test"])
+        if not found and not results and code == 0:
+            return results, GONE
         if not found:
             return results, "sbt ran without this test; see its log" if not results else "stopped at the time limit"
         results += found
@@ -124,7 +127,7 @@ def main():
     results, note = repeat(candidate, options.minutes, out, needed or MAX_RUNS, bool(needed))
     commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     result = {"key": candidate["key"], "commit": commit, "command": f"./sbt '{test_command(candidate)}'", "runs": len(results),
-              "failed": results.count(False), "verdict": verdict(results), "note": note, "needed": needed}
+              "failed": results.count(False), "verdict": "gone" if note == GONE else verdict(results), "note": note, "needed": needed}
     (out / "result.json").write_text(json.dumps(result, indent=1))
     print(json.dumps(result, indent=1))
     if needed:

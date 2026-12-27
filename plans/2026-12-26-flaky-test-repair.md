@@ -26,3 +26,4 @@
 - **claude-code-action with a shell**, which could compile and iterate: then code under test runs beside the agent's credential.
 - **Rerun failed jobs on every push**: it hides flakes, and takes runners at the busiest time.
 - **Trust the history alone**: a commit that breaks a test and one that fixes it look like a flake.
+- **Scala instead of Python**: the maintainer chose Python for now, as for the other scripts in `scripts/`. The check of the patch also runs in the job that can write, where sbt would run build code of the repository.

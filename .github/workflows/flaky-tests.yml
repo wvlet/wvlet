@@ -123,6 +123,7 @@ jobs:
             flaky) echo "found=flaky" ;;
             regression) echo "found=regression" ;;
             "not reproduced") echo "found=not-reproduced" ;;
+            gone) echo "found=gone" ;;
             *) echo "found=not-run" ;;
           esac >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
