@@ -230,8 +230,18 @@ class WvletJdbcTest extends UniTest:
 
   test("should cancel a running statement from another thread") {
     withConnection() { c =>
-      val s    = c.createStatement()
-      val call = java.util.concurrent.CompletableFuture.runAsync(() => s.executeQuery(slow))
+      val s = c.createStatement()
+      // Other suites of this JVM can fill the common pool, and a cancel before the start does nothing
+      val call = java
+        .util
+        .concurrent
+        .CompletableFuture
+        .runAsync(() => s.executeQuery(slow), r => Thread(r, "cancelled-query").start())
+      val connection = c.unwrap(classOf[WvletConnection])
+      val deadline   = System.nanoTime() + 30_000_000_000L
+      while !connection.isRunning(s) && System.nanoTime() < deadline do
+        Thread.sleep(10)
+      connection.isRunning(s) shouldBe true
       Thread.sleep(500)
       s.cancel()
       val e = intercept[java.util.concurrent.ExecutionException](

@@ -148,6 +148,11 @@ class WvletConnection(
 
   end running
 
+  /** Whether a text of statement `owner` is running, so that a cancel reaches it */
+  private[jdbc] def isRunning(owner: AnyRef): Boolean = cancelLock.synchronized {
+    runner eq owner
+  }
+
   /** Cancel the text of statement `owner` if it is running */
   private[jdbc] def cancel(owner: AnyRef | Null): Unit = cancelLock.synchronized {
     if owner != null && (runner eq owner) then
