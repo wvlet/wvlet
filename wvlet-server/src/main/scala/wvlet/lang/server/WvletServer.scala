@@ -1047,7 +1047,8 @@ object WvletServer extends LogSupport:
           admission: JobAdmission,
           threads: ThreadManager,
           cluster: StageCluster,
-          machines: MachineTasks
+          machines: MachineTasks,
+          conf: WvletServerConfig
       ) =>
         FlowJobs(
           store,
@@ -1056,7 +1057,8 @@ object WvletServer extends LogSupport:
           threads,
           cluster,
           machines.commandsOf(_, outlivesRun = true),
-          MachineStagePools(machines)
+          MachineStagePools(machines),
+          conf.queryManagerConfig.maxQueryRunTime
         )
     }
     .onShutdown(_.close())

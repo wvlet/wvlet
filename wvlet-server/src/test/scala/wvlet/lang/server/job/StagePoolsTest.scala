@@ -51,6 +51,7 @@ import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
+import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
 /** Flow runs of a queue that targets a pool, whose queriers are threads of this test */
@@ -84,7 +85,8 @@ class StagePoolsTest extends UniTest:
       target: String,
       lstore: Option[String],
       launcher: LauncherConfig,
-      queueText: Option[String]
+      queueText: Option[String],
+      maxStatementTime: Option[FiniteDuration]
   ):
     private val work    = Files.createTempDirectory("wvlet-stage-pools")
     private val root    = lstore.getOrElse(s"s3://stage-pools/${System.nanoTime()}")
@@ -218,7 +220,8 @@ class StagePoolsTest extends UniTest:
         access,
         threads,
         commands = tasks.commandsOf(_, outlivesRun = true),
-        pools = MachineStagePools(tasks)
+        pools = MachineStagePools(tasks),
+        maxStatementTime = maxStatementTime
       )
 
       val flows = WorkFolderFlowRuns(workEnv, profile, queue, jobs)
@@ -301,13 +304,14 @@ class StagePoolsTest extends UniTest:
       target: String = "",
       lstore: Option[String] = None,
       launcher: LauncherConfig = LocalLauncherConfig(Seq("x"), "x", "x"),
-      queues: Option[String] = None
+      queues: Option[String] = None,
+      maxStatementTime: Option[FiniteDuration] = None
   )(body: Env => Unit): Unit =
     // Servers of other tests leave theirs
     val policy = RemoteAccess.policy
     RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(Seq("s3://stage-pools/")))
     try
-      val e = Env(flow, target, lstore, launcher, queues)
+      val e = Env(flow, target, lstore, launcher, queues, maxStatementTime)
       try body(e)
       finally e.close()
     finally
@@ -395,6 +399,15 @@ class StagePoolsTest extends UniTest:
       e.fates.put("a", List(Fate.Waits))
       val id = e.start()
       e.awaitRun(id).stages.head.error.get shouldContain "timed out"
+      e.await("the cancel")(e.tasksOf(id).forall(_.cancelRequestedAt.isDefined))
+    }
+  }
+
+  test("should stop the task of a stage whose statement runs too long, without its wait to start") {
+    withEnv(one, maxStatementTime = Some(1.second)) { e =>
+      e.fates.put("a", List(Fate.Waits))
+      val id = e.start()
+      e.awaitRun(id).stages.head.error.get shouldContain "longer than the limit of 1 second"
       e.await("the cancel")(e.tasksOf(id).forall(_.cancelRequestedAt.isDefined))
     }
   }

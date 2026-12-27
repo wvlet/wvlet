@@ -43,6 +43,7 @@ import wvlet.uni.log.LogSupport
 
 import java.time.ZonedDateTime
 import scala.collection.mutable
+import scala.concurrent.duration.FiniteDuration
 
 /**
   * Compiles the flows of a work folder and executes (or resumes) them with profile-selected
@@ -221,7 +222,8 @@ object FlowRunLauncher extends LogSupport:
         stageTests = stageTests,
         forBuild = oneTransaction,
         remoteStages = run.stageLauncher.map(RemoteStages(_, compileResult, profile)),
-        dataBoundary = DataBoundary(profile.connectors)
+        dataBoundary = DataBoundary(profile.connectors),
+        maxStatementTime = run.maxStatementTime
       )
       val result =
         try
@@ -271,6 +273,8 @@ end FlowRunLauncher
   * @param stageLauncher
   *   Runs query stages in other processes, which share the tables through an L-Store database on an
   *   object store; None to run them here
+  * @param maxStatementTime
+  *   How long a statement of a stage may run; None for no limit
   */
 case class FlowRunOptions(
     runTime: Option[ZonedDateTime] = None,
@@ -283,8 +287,11 @@ case class FlowRunOptions(
     stageSlots: StageSlots = StageSlots.unlimited,
     cluster: Option[PlanAccelerator] = None,
     commandRunner: Option[CommandRunner] = None,
-    stageLauncher: Option[FlowStageLauncher] = None
+    stageLauncher: Option[FlowStageLauncher] = None,
+    maxStatementTime: Option[FiniteDuration] = None
 ):
+  def withMaxStatementTime(d: FiniteDuration): FlowRunOptions = copy(maxStatementTime = Some(d))
+  def noMaxStatementTime(): FlowRunOptions                    = copy(maxStatementTime = None)
   def withStageLauncher(l: FlowStageLauncher): FlowRunOptions = copy(stageLauncher = Some(l))
   def noStageLauncher(): FlowRunOptions                       = copy(stageLauncher = None)
   def withCommandRunner(r: CommandRunner): FlowRunOptions     = copy(commandRunner = Some(r))

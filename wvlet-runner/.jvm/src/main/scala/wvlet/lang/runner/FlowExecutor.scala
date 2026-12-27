@@ -23,6 +23,7 @@ import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.FlowSymbolInfo
+import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.codegen.GenSQL
@@ -67,9 +68,11 @@ import java.time.ZonedDateTime
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import scala.collection.mutable
+import scala.concurrent.duration.FiniteDuration
 import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
@@ -200,6 +203,9 @@ trait FlowStageRunner:
   * @param rerunsOnSameUpstream
   *   Whether a flow that `depends on` another may run again without a new success of it, as each
   *   window of a backfill does
+  * @param maxStatementTime
+  *   How long a statement of a stage, a poll of a sensor, or a delivery may run before its attempt
+  *   fails like one over its `timeout:`. The time a stage waits between them doesn't count
   */
 class FlowExecutor(
     connector: Connector,
@@ -233,7 +239,8 @@ class FlowExecutor(
     // Runs the query stages that can leave this process in others
     remoteStages: Option[RemoteStages] = None,
     // Which rows a stage may write into another connector's queries. By default none
-    dataBoundary: DataBoundary = DataBoundary(Nil)
+    dataBoundary: DataBoundary = DataBoundary(Nil),
+    maxStatementTime: Option[FiniteDuration] = None
 ) extends LogSupport:
 
   // Activity items share the task queue's store, so queue dispatch and batch admission see the
@@ -530,6 +537,32 @@ class FlowExecutor(
 
     val slotWaits = ConcurrentHashMap[(String, Int), StageSlots.Wait]()
 
+    val threadFactory =
+      new ThreadFactory:
+        override def newThread(r: Runnable): Thread =
+          val t = Thread(r, s"wvlet-flow-${flow.name.name}")
+          t.setDaemon(true)
+          t
+
+    val timer = ScheduledThreadPoolExecutor(1, threadFactory)
+    // A sensor sets a limit at each poll, for days
+    timer.setRemoveOnCancelPolicy(true)
+
+    // `stop` stops the statement, which the interrupt of a timed-out attempt may not do
+    def runTimeLimit(ls: FlowLowering.LoweredStage, attempt: Int)(stop: () => Unit): RunTimeLimit =
+      RunTimeLimit(timer, maxStatementTime, ls.name) { e =>
+        stop()
+        eventQueue.put(AttemptResult(ls, attempt, Some(e), timedOut = true))
+      }
+
+    def withinRunTime[A](key: (String, Int), ls: FlowLowering.LoweredStage)(body: => A): A =
+      if maxStatementTime.isEmpty then
+        body
+      else
+        QueryCancel.runStoppable { stop =>
+          runTimeLimit(ls, key._2)(stop).run(body)
+        }
+
     def withStageSlot[A](key: (String, Int), stage: FlowLowering.LoweredStage)(body: => A): A =
       val wait = slotWaits.computeIfAbsent(key, _ => StageSlots.Wait())
       wait.begin()
@@ -539,18 +572,20 @@ class FlowExecutor(
         finally
           beat(key)
           wait.end()
-      try body
+      try withinRunTime(key, stage)(body)
       finally slot.close()
 
     // Where the wait for a process is one like the wait for a slot
-    def progressOf(key: (String, Int)): FlowStageProgress =
+    def progressOf(key: (String, Int), limit: RunTimeLimit): FlowStageProgress =
       val launch = slotWaits.computeIfAbsent(key, _ => StageSlots.Wait())
       new FlowStageProgress:
         override def isWaiting(): Unit =
+          limit.pause()
           if !launch.isWaiting then
             launch.begin()
         override def isRunning(): Unit =
           beat(key)
+          limit.start()
           if launch.isWaiting then
             launch.end()
         override def isStopped: Boolean = stoppedAttempts.contains(key)
@@ -859,22 +894,26 @@ class FlowExecutor(
                             .flatMap(s => Option(stageVersions.get(s)).map(s -> _.longValue))
                             .toMap
                         // Without a slot, as it takes neither memory nor CPUs of this process
-                        val outcome = remote.run(
-                          plan,
-                          ls.name,
-                          attemptKey._2,
-                          FlowBindings.runTimeOf(bindings),
-                          inputs,
-                          request,
-                          accessNeeds,
-                          progressOf(attemptKey)
-                        )
+                        val limit   = runTimeLimit(ls, attemptKey._2)(() => ())
+                        val outcome =
+                          try remote.run(
+                              plan,
+                              ls.name,
+                              attemptKey._2,
+                              FlowBindings.runTimeOf(bindings),
+                              inputs,
+                              request,
+                              accessNeeds,
+                              progressOf(attemptKey, limit)
+                            )
+                          finally limit.pause()
                         outcomes.put(attemptKey, outcome)
                       case Some(why) =>
                         remote.runsHere(ls.name, why)
                         if remote.whyNone.isEmpty then
                           workEnv.info(s"Stage ${ls.name} runs in this process: ${why}")
                         materialize(typedStage)
+                    end match
                   case None =>
                     materialize(typedStage)
             end match
@@ -891,15 +930,17 @@ class FlowExecutor(
                       s"[activate] stage ${ls
                           .name}: delivering materialized output ${table} to '${spec.target}'"
                     )
-                    sink.activate(
-                      ActivationRequest(
-                        spec.target,
-                        spec.params,
-                        ls.name,
-                        table,
-                        defaultEngine.activationSource
+                    withinRunTime(attemptKey, ls) {
+                      sink.activate(
+                        ActivationRequest(
+                          spec.target,
+                          spec.params,
+                          ls.name,
+                          table,
+                          defaultEngine.activationSource
+                        )
                       )
-                    )
+                    }
                   case None =>
                     workEnv.info(
                       s"[activate] stage ${ls.name}: sending materialized output ${table} to '${spec
@@ -940,17 +981,9 @@ class FlowExecutor(
         }
     var cancellationDone = false
 
-    val threadFactory =
-      new ThreadFactory:
-        override def newThread(r: Runnable): Thread =
-          val t = Thread(r, s"wvlet-flow-${flow.name.name}")
-          t.setDaemon(true)
-          t
-
     // A stage in another process keeps a thread that waits for it
     val parallelism = config.maxParallelism.max(1) + remoteStages.map(_.parallelism).getOrElse(0)
     val workerPool  = Executors.newFixedThreadPool(parallelism, threadFactory)
-    val timer       = Executors.newSingleThreadScheduledExecutor(threadFactory)
 
     // Rows are counted after a stage has been reported as successful, on a thread of their own: a
     // slow or hung count neither fails nor delays a stage, nor takes a worker from another one

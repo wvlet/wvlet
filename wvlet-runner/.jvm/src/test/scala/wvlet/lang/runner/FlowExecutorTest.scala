@@ -29,6 +29,7 @@ import wvlet.uni.test.UniTest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import scala.collection.mutable.ListBuffer
+import scala.concurrent.duration.*
 
 /**
   * Tests for the stage execution model of FlowExecutor using DuckDB
@@ -535,6 +536,67 @@ class FlowExecutorTest extends UniTest:
       result.stageResult("fast").get.state shouldBe StageState.Success
     finally
       connector.execute("drop table if exists __wv_slow_cross_src")
+  }
+
+  private def runWithStatementLimit(wv: String, limit: FiniteDuration): FlowExecutionResult =
+    val (flow, ctx) = compileFlow(wv)
+    FlowExecutor(
+      connector,
+      workEnv,
+      FlowExecutorConfig(maxParallelism = 1),
+      maxStatementTime = Some(limit)
+    ).execute(flow)(using ctx)
+
+  test("stop a statement and a sensor poll that run longer than the limit") {
+    connector.execute(
+      "create or replace table __wv_long_src as select range as id from range(1000000)"
+    )
+    try
+      // Each takes hours in DuckDB, which an interrupt doesn't stop, and holds the only worker.
+      // DuckDB would skip the scan for a condition that its statistics can decide
+      val pairs = "from __wv_long_src as a cross join __wv_long_src as b"
+      Seq(
+        s"${pairs} | select max(a.id * b.id) as m",
+        s"${pairs} | select a.id * b.id * 2 as m | wait until _.m % 2 = 1"
+      ).foreach { body =>
+        val result = runWithStatementLimit(
+          s"""flow LimitedFlow = {
+             |  stage slow with { timeout: 30s } = ${body}
+             |  stage fast = from [[1]] as t(id)
+             |}""".stripMargin,
+          500.millis
+        )
+        val slow = result.stageResult("slow").get
+        slow.state shouldBe StageState.Failed
+        slow.error.get.getMessage shouldContain "longer than the limit of 500 milliseconds"
+        result.stageResult("fast").get.state shouldBe StageState.Success
+      }
+    finally
+      connector.execute("drop table if exists __wv_long_src")
+  }
+
+  test("let a stage wait longer than the limit of its statements") {
+    connector.execute("create or replace table __wv_late as select 1 as x limit 0")
+    try
+      val feeder = Thread { () =>
+        Thread.sleep(3000)
+        connector.execute("insert into __wv_late values (10)")
+        ()
+      }
+      feeder.setDaemon(true)
+      feeder.start()
+      val startedAt = System.currentTimeMillis()
+      val result    = runWithStatementLimit(
+        """flow WaitingFlow = {
+          |  stage gate with { poll_interval: 100ms } = from __wv_late | wait until _.x > 5
+          |  stage later = from gate | wait(2500ms)
+          |}""".stripMargin,
+        2.seconds
+      )
+      result.stageResults.flatMap(_.error) shouldBe Nil
+      (System.currentTimeMillis() - startedAt) >= 5000 shouldBe true
+    finally
+      connector.execute("drop table if exists __wv_late")
   }
 
   test("retry timed-out attempts until retries are exhausted") {
