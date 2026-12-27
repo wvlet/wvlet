@@ -656,7 +656,7 @@ private class PreviewEngines(profile: Profile, workEnv: WorkEnv) extends AutoClo
         )
       catalog
         .findTable(TableName.parse(name), schema)
-        .map(_ => columnsOfSQL(s"select * from ${name}"))
+        .map(_ => columnsOfSQL(s"select * from ${config.dbType.qualifiedName(name)}"))
 
     override def withRowsOf[A](
         q: Relation
