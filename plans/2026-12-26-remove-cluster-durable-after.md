@@ -16,7 +16,7 @@
 Lane: Express. The user approved the direction and the merge on 2026-12-26.
 
 - Remove the option without a replacement: no environment variable, system property, or hidden option.
-- `ServerClusterConfig.withDurableAfter` stays for tests in the same process.
+- `ServerClusterConfig.withDurableAfter` stays, for tests only.
 - The restart test starts a main class of its own in `src/test`. It parses the same options and runs the same `WvletServer.startServer`, which now lets a caller replace bindings of the design. Only the cluster's limit differs, so SIGKILL and SIGTERM still hit the real server.
 - The benchmark section keeps the option in its setup, as the measured commits have it, and says that it was removed later.
 
