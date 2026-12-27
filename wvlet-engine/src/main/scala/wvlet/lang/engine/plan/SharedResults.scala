@@ -14,7 +14,6 @@
 package wvlet.lang.engine.plan
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.UrlRedaction
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
@@ -60,7 +59,7 @@ trait SharedResults:
     private var computed: SharedRows = null
 
     private val result = ComputeOnce { () =>
-      debug(UrlRedaction.redact(s"Materializing a shared result:\n${op.explain()}"))
+      debug(hideSecrets(s"Materializing a shared result:\n${op.explain()}"))
       val r = SharedRows.drain(holder, op, spill, spillRunner)
       computed = r
       r

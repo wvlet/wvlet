@@ -410,7 +410,7 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   def hideSecrets(message: String): String =
     getAllCompilationUnits
       .filterNot(_.isPreset)
-      .foldLeft(UrlRedaction.redact(message))((m, unit) => unit.sourceFile.hideSecrets(m))
+      .foldLeft(UrlRedaction.redact(message))((m, unit) => unit.sourceFile.secretValues.hide(m))
 
 end GlobalContext
 

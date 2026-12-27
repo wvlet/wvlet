@@ -46,4 +46,23 @@ class SourceFileTest extends UniTest:
     }
   }
 
+  test("should hide the secrets of the text that a reload brings") {
+    var text = "select password: 'the-first-value'"
+    val file =
+      new VirtualFile:
+        override def name: String                 = "a.wv"
+        override def path: String                 = "a.wv"
+        override def exists: Boolean              = true
+        override def isDirectory: Boolean         = false
+        override def listFiles: List[VirtualFile] = Nil
+        override def lastUpdatedAt: Long          = 0L
+        override def contentString: String        = text
+    val src = SourceFile(file)
+    src.hideSecrets("near 'the-first-value'") shouldBe "near '***'"
+    src.hideSecrets("near 'harmless-value'") shouldBe "near 'harmless-value'"
+    text = "select password: 'another-secret'"
+    src.reload()
+    src.hideSecrets("near 'another-secret'") shouldBe "near '***'"
+  }
+
 end SourceFileTest

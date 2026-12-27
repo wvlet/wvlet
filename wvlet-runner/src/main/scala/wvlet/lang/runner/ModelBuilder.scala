@@ -13,7 +13,6 @@
  */
 package wvlet.lang.runner
 
-import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.ConnectorConfig
@@ -139,7 +138,7 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv, recordsRun: Boolean = fal
         GenSQL
           .generateSaveSQL(save, ctx, Option.when(m.spec.isSnapshot)(columnsOf))
           .foreach { sql =>
-            workEnv.info(s"Building ${m.name}:\n${UrlRedaction.redact(sql)}")
+            workEnv.info(s"Building ${m.name}:\n${ctx.hideSecrets(sql)}")
             connector.execute(sql)
           }
 

@@ -66,9 +66,9 @@ class SourceFile(val file: VirtualFile):
   private var content: IArray[Char]   = IArray.emptyCharIArray
   private var lineIndexes: Array[Int] = Array.emptyIntArray
 
-  // Found when a message about the text first needs them
+  // Found when a message about the text first needs them, with the text that they are from
   @volatile
-  private var secrets: Option[StatementSecrets.Values] = None
+  private var secrets: Option[(IArray[Char], StatementSecrets.Values)] = None
 
   // The file's time before its text was read
   private var loadedVersion: Long = 0L
@@ -91,20 +91,24 @@ class SourceFile(val file: VirtualFile):
     * `message`, such as an error or a log line, without the secrets that this file's text holds,
     * also where it quotes one without the name before it
     */
-  def hideSecrets(message: String): String =
-    val values = secrets.getOrElse {
-      val found = StatementSecrets.valuesIn(getContentAsString)
-      secrets = Some(found)
-      found
-    }
-    values.hide(UrlRedaction.redact(message))
+  def hideSecrets(message: String): String = secretValues.hide(UrlRedaction.redact(message))
+
+  /** The secrets that the text holds, to hide them in messages about it */
+  private[compiler] def secretValues: StatementSecrets.Values =
+    val text = getContent
+    secrets match
+      case Some((of, values)) if of.asInstanceOf[AnyRef] eq text.asInstanceOf[AnyRef] =>
+        values
+      case _ =>
+        val values = StatementSecrets.valuesIn(text.mkString)
+        secrets = Some((text, values))
+        values
 
   private def loadContent: IArray[Char] =
     try
       loadedVersion = lastUpdatedAt
       content = file.content
       lineIndexes = computeLineIndexes
-      secrets = None
       content
     catch
       case e: Exception if e.getClass.getName.contains("FileNotFound") =>

@@ -2338,10 +2338,13 @@ class QueryExecutor(
       onSite(FederationSplit.engine)(executeOnActive(cut))
     }
 
-  private def logParts(parts: Seq[RegisteredPart]): Unit = parts.foreach { p =>
-    workEnv.info(
-      s"Reading from ${p.part.site} (${p.estimate().describe}):\n${UrlRedaction.redact(p.part.sql)}"
-    )
+  private def logParts(parts: Seq[RegisteredPart])(using context: Context): Unit = parts.foreach {
+    p =>
+      workEnv.info(
+        s"Reading from ${p.part.site} (${p.estimate().describe}):\n${context.hideSecrets(
+            p.part.sql
+          )}"
+      )
   }
 
   /** The `explain` lines of a statement's federation, if it leaves the active connector */
