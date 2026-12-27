@@ -253,6 +253,18 @@ class WvletGeneratorTest extends UniTest:
     print(printed) shouldBe printed
   }
 
+  test("should accept pipes between the steps of debug") {
+    val lines = print("from t\ndebug {\n  where a = 1\n  limit 3\n}")
+    print("from t | debug { where a = 1 | limit 3 }") shouldBe lines
+    val stage = print("flow f = { stage s = from t | debug { where a = 1 | limit 3 } }")
+    print(stage) shouldBe stage
+  }
+
+  test("should refuse braces without rows in a test") {
+    for q <- Seq("from t test _ should be {}", "from t test _ should be {,}") do
+      intercept[WvletLangException](print(q)).getMessage shouldContain "Use [] for no rows"
+  }
+
   test("should explain a delete") {
     val q = "explain from t where a = 1 delete"
     print(q).replaceAll("\\s+", " ").trim shouldBe q

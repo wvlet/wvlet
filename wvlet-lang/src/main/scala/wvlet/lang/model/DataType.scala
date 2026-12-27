@@ -328,7 +328,8 @@ object DataType extends LogSupport:
         other.wvExpr
 
   private def quotedTypeName(name: String): String =
-    if NameExpr.isPlainName(name) && !NameExpr.isWvletReserved(name) || name.startsWith("$") then
+    val isTypeVariable = name.startsWith("$") && NameExpr.isPlainName(name.drop(1))
+    if isTypeVariable || NameExpr.isPlainName(name) && !NameExpr.isWvletReserved(name) then
       name
     else
       // Also a SQL type held as text, such as `row(id bigint)`, which reads back as the same text
