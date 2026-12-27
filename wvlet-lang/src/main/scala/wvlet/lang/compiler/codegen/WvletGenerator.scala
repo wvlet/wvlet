@@ -1073,6 +1073,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           .map {
             case b: Save =>
               relationWithFrom(b)
+            case b if joinsSelect(b) =>
+              // A stage reads the stages it depends on only from a body that starts with `from`
+              relationWithFrom(b)
             case b =>
               relation(b)
           }
@@ -1475,6 +1478,21 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         hasNoSource(j.left)
       case s: SetOperation =>
         hasNoSource(s.children.head)
+      case _ =>
+        false
+
+  /** Whether a relation starts with a join on a `select` without a source */
+  @scala.annotation.tailrec
+  private def joinsSelect(r: LogicalPlan): Boolean =
+    r match
+      case j: Join =>
+        hasNoSource(j.left)
+      case _: BracedRelation | _: AliasedRelation =>
+        false
+      case u: UnaryRelation =>
+        joinsSelect(u.child)
+      case s: SetOperation =>
+        joinsSelect(s.children.head)
       case _ =>
         false
 
@@ -2165,6 +2183,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           lacksFrom(q.body)
         case s: SetOperation =>
           lacksFrom(s.children.head)
+        case j: Join =>
+          // The join prints it for other sources
+          hasNoSource(j.left)
         case _ =>
           false
     if lacksFrom(r) then
