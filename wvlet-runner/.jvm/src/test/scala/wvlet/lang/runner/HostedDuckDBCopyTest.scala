@@ -42,7 +42,7 @@ class HostedDuckDBCopyTest extends UniTest:
           override def isHostedElsewhere: Boolean = config.name == "db"
       connector.withName(config.name)
 
-  private class Env(isHosted: Boolean, shipRows: Boolean) extends AutoCloseable:
+  private class Env(isHosted: Boolean, shipRows: Set[String]) extends AutoCloseable:
     private val duckdb = ConnectorConfig(name = "db", `type` = "duckdb", default = true)
 
     private val app = ConnectorConfig(
@@ -50,13 +50,13 @@ class HostedDuckDBCopyTest extends UniTest:
       `type` = "oltp",
       properties =
         Map("ddl" -> "create table accounts (id bigint primary key, name text);") ++
-          Option.when(shipRows)("shipRows" -> true)
+          Option.when(shipRows("app"))("shipRows" -> true)
     )
 
     private val other = ConnectorConfig(
       name = "other",
       `type` = "duckdb",
-      properties = Option.when(shipRows)("shipRows" -> true).toMap
+      properties = Option.when(shipRows("other"))("shipRows" -> true).toMap
     )
 
     private val profile  = Profile(name = "dev", connectors = Seq(duckdb, app, other))
@@ -112,7 +112,7 @@ class HostedDuckDBCopyTest extends UniTest:
 
   end Env
 
-  private def withEnv(isHosted: Boolean, shipRows: Boolean)(body: Env => Unit): Unit =
+  private def withEnv(isHosted: Boolean, shipRows: Set[String])(body: Env => Unit): Unit =
     val env = Env(isHosted, shipRows)
     try body(env)
     finally env.close()
@@ -121,7 +121,7 @@ class HostedDuckDBCopyTest extends UniTest:
   private val flow  = "flow f = {\n  stage a = from other.events\n}\nrun flow f"
 
   test("should refuse to copy tables into a DuckDB that is hosted elsewhere") {
-    withEnv(isHosted = true, shipRows = false) { env =>
+    withEnv(isHosted = true, shipRows = Set.empty) { env =>
       Seq(query -> "app.accounts", flow -> "other.events").foreach { (statement, table) =>
         val message =
           try
@@ -141,8 +141,26 @@ class HostedDuckDBCopyTest extends UniTest:
     }
   }
 
+  test("should refuse before the first copy when only some connectors allow it") {
+    withEnv(isHosted = true, shipRows = Set("other")) { env =>
+      val stages =
+        env
+          .run("""flow f = {
+            |  stage a = from other.events where id in (from app.accounts select id)
+            |}
+            |run flow f""".stripMargin)
+          .toTSV
+      stages shouldContain "app.accounts would be copied into the database of db"
+      stages shouldNotContain "other.events would be copied"
+      env
+        .db
+        .queryJsonRows("select table_name from duckdb_tables()")
+        .filter(_.contains("__src")) shouldBe Nil
+    }
+  }
+
   test("should copy them when their connector allows it, or into a DuckDB of this machine") {
-    for (isHosted, shipRows) <- Seq(true -> true, false -> false) do
+    for (isHosted, shipRows) <- Seq(true -> Set("app", "other"), false -> Set.empty[String]) do
       withEnv(isHosted, shipRows) { env =>
         env.run(query).toTSV shouldContain "alice"
         val stages = env.run(flow).toTSV

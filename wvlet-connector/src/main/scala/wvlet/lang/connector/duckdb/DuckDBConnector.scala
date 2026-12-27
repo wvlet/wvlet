@@ -175,7 +175,9 @@ class DuckDBConnector(
   override def isHostedElsewhere: Boolean =
     path.exists(DuckDBConnector.isRemotePath) ||
       runQuery(
-        "select path, type from duckdb_databases() where database_name = current_database()"
+        // current_database() spells the name as `use` did, whatever the case
+        "select path, type from duckdb_databases() " +
+          "where lower(database_name) = lower(current_database())"
       ) { rs =>
         !rs.next() || DuckDBConnector.isHostedElsewhere(Option(rs.getString(1)), rs.getString(2))
       }

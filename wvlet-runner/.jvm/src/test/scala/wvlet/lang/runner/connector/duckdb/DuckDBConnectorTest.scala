@@ -160,7 +160,7 @@ class DuckDBConnectorTest extends WvletDITest:
       try
         c.isHostedElsewhere shouldBe false
         c.execute(s"attach '${dir.resolve(s"b${path.size}.duckdb")}' as b")
-        c.execute("use b")
+        c.execute("use B")
         c.isHostedElsewhere shouldBe false
       finally
         c.close()

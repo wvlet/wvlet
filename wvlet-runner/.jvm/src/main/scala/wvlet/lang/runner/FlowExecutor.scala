@@ -1898,6 +1898,17 @@ class FlowExecutor(
       else
         body
 
+    engine match
+      case d: DBStageEngine =>
+        val copied = mutable.LinkedHashSet.empty[(String, String)]
+        withParts.traverse {
+          case t @ TableScan(_, _, _, _, Some(sourceName), _) if sourceName != engineName =>
+            copied += sourceName -> t.name.name
+        }
+        dataBoundary.checkCopies(copied, d.db, engineName)
+      case _ =>
+      // The wvlet engine runs on this machine
+
     // One staging copy per distinct (connector, table), even when referenced multiple times
     val stagedTables = mutable.Map.empty[(String, String), String]
     withParts
@@ -1914,10 +1925,6 @@ class FlowExecutor(
               )
           val stagingTable = stagedTables.getOrElseUpdate(
             (sourceName, t.name.fullName), {
-              engine match
-                case d: DBStageEngine =>
-                  dataBoundary.checkCopy(t.name.name, sourceName, d.db, engineName)
-                case _ =>
               val staging = nextStagingTable()
               materializeForeignTable(resolveConnector(sourceName), t, staging, engine, engineName)
               staging

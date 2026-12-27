@@ -16,6 +16,7 @@ package wvlet.lang.runner.federation
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.connector.DBConnector
 import wvlet.lang.model.plan.CallTool
@@ -66,11 +67,14 @@ class DataBoundary(connectors: Seq[ConnectorConfig]):
   ): Boolean = leaves(input).forall(ownersOf(_).forall(permits(_, to)))
 
   /**
-    * Fails when `table` of connector `from` may not be copied into the database of `to`, where the
-    * statement runs. A database on this machine takes every copy
+    * Fails when one of the `tables`, named by connector and table, may not be copied into the
+    * database of `to`, where the statement runs. To be called before the first copy. A database on
+    * this machine takes every copy, and engines other than DuckDB take none
     */
-  def checkCopy(table: String, from: String, to: DBConnector, toName: String): Unit =
-    if !permits(RowOwner.Connector(from), toName) && to.isHostedElsewhere then
+  def checkCopies(tables: Iterable[(String, String)], to: DBConnector, toName: String): Unit =
+    val kept = tables.find((from, _) => !permits(RowOwner.Connector(from), toName))
+    if to.dbType == DBType.DuckDB && kept.isDefined && to.isHostedElsewhere then
+      val (from, table) = kept.get
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
