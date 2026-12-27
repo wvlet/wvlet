@@ -235,10 +235,49 @@ class WvletGeneratorTest extends UniTest:
       print(printed) shouldBe printed
   }
 
-  test("should keep the sides of nested joins, and explain a delete") {
-    for q <- Seq("from c join { from t join u on k } on j", "explain from t where a = 1 delete") do
+  test("should print the names of grouping keys") {
+    for q <- Seq(
+        "from t pivot on a group by upper(b) as k agg d.sum",
+        "from t group by upper(b) as k, c agg d.sum",
+        "from t select (this) as x"
+      )
+    do
       print(q).replaceAll("\\s+", " ").trim shouldBe q
-    print("from c join from t join u on k and u on k") shouldContain "{"
+  }
+
+  test("should keep a nested join in a flow stage") {
+    val printed = print(
+      "flow f = { stage s = from a join from b join c on b.x = c.x on a.x = b.x where a.y = 1 }"
+    )
+    printed.replaceAll("\\s+", " ") shouldContain "join from b join c on b.x = c.x on a.x = b.x"
+    print(printed) shouldBe printed
+  }
+
+  test("should explain a delete") {
+    val q = "explain from t where a = 1 delete"
+    print(q).replaceAll("\\s+", " ").trim shouldBe q
+  }
+
+  test("should keep the sides of nested joins, and the names of their tables") {
+    def fromSQL(sql: String): String =
+      WvletGenerator()
+        .print(ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql)))
+        .replaceAll("\\s+", " ")
+        .trim
+    val bc = "(b join c on b.x = c.x)"
+    for (sql, expected) <- Seq(
+        s"a left join ${bc} on a.x = b.x" ->
+          "from a left join from b join c on b.x = c.x on a.x = b.x",
+        "a join (b cross join c) on a.x = b.x" -> "from a join from b cross join c on a.x = b.x",
+        "a cross join (b cross join c)"        -> "from a cross join b cross join c",
+        s"a cross join ${bc}"                  -> "from a cross join b join c on b.x = c.x",
+        "a cross join (b full join c on b.x = c.x)" ->
+          "from a cross join { from b full join c on b.x = c.x }"
+      )
+    do
+      val printed = fromSQL(s"select * from ${sql}")
+      printed shouldContain expected
+      print(printed).replaceAll("\\s+", " ").trim shouldBe printed
   }
 
   test("should keep a star apart from a cast") {

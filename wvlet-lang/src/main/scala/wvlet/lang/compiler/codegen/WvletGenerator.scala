@@ -706,12 +706,15 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             relation(j.left)
           else
             relationWithFrom(j.left)
+        // Braces would hide the names of the tables in a nested join
         val right =
-          if isPipeline(j.right) then
+          if !isPipeline(j.right) || j.cond == NoJoinCriteria && joinsOneByOne(j.right) then
+            relation(j.right)(using InFromClause)
+          else if j.cond != NoJoinCriteria && endsBeforeOn(j.right) then
+            relationWithFrom(j.right)(using InStatement)
+          else
             // Its steps would apply to the join
             codeBlock(relation(j.right)(using InSubQuery))
-          else
-            relation(j.right)(using InFromClause)
 
         val asof: Option[Doc] =
           if j.asof then
@@ -1530,6 +1533,48 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     }
     .asInstanceOf[Relation]
 
+  /**
+    * Whether joining the inputs of `r` one by one to the left side of a cross join gives the same
+    * rows as joining `r`
+    */
+  private def joinsOneByOne(r: Relation): Boolean =
+    r match
+      case q: Query =>
+        joinsOneByOne(q.child)
+      case j: Join =>
+        val keepsRows =
+          j.joinType != JoinType.RightOuterJoin && j.joinType != JoinType.FullOuterJoin
+        // The columns of `on k` could be ambiguous with the left side
+        val keepsKeys =
+          j.cond match
+            case NoJoinCriteria | _: JoinOn | _: JoinOnEq =>
+              true
+            case _ =>
+              false
+        keepsRows && keepsKeys && joinsOneByOne(j.left)
+      case _ =>
+        !isPipeline(r)
+
+  /** Whether `on` after a nested join belongs to the outer join */
+  private def endsBeforeOn(r: Relation): Boolean =
+    r match
+      case q: Query =>
+        endsBeforeOn(q.child)
+      case j: Join if j.cond != NoJoinCriteria =>
+        true
+      case j: Join =>
+        (j.joinType == JoinType.CrossJoin || j.joinType == JoinType.ImplicitJoin) &&
+        (!isNestedJoin(j.right) || endsBeforeOn(j.right))
+      case _ =>
+        false
+
+  private def isNestedJoin(r: Relation): Boolean =
+    r match
+      case q: Query =>
+        isNestedJoin(q.child)
+      case _ =>
+        r.isInstanceOf[Join]
+
   /** Whether a relation is printed as a source and the steps on it */
   private def isPipeline(r: Relation): Boolean =
     r match
@@ -1711,10 +1756,15 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           val key = notAssignment(g.child)
           // The list of grouping keys ends at a keyword, such as `case`, `not`, or `null`
           val firstWord = formatter.render(0, key).takeWhile(c => c.isLetterOrDigit || c == '_')
-          if WvletToken.keywords.exists(_.str == firstWord) then
-            paren(key)
+          val item      =
+            if WvletToken.keywords.exists(_.str == firstWord) then
+              paren(key)
+            else
+              key
+          if g.name.isEmpty || g.name == g.child then
+            item
           else
-            key
+            wl(item, "as", g.name.toWvletAttributeName)
         case trim: FunctionApply if sqlTrim(trim) ne trim =>
           expr(sqlTrim(trim))
         case f: FunctionApply =>
@@ -1896,7 +1946,14 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case a: Alias =>
           wl(expr(a.expr), "as", expr(a.nameExpr))
         case s: SingleColumn =>
-          val left    = notAssignment(s.expr)
+          val item      = notAssignment(s.expr)
+          val firstWord = formatter.render(0, item).takeWhile(_.isLetter)
+          val left      =
+            if firstWord == WvletToken.THIS.str then
+              // The list of columns would end before `this`
+              paren(item)
+            else
+              item
           val leftStr = formatter.render(0, left)
           if s.nameExpr.isEmpty then
             left
