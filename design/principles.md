@@ -1,6 +1,6 @@
 # Design principles
 
-Use this page to settle how Wvlet should behave for the people and agents who use it: its syntax, errors, CLI, REPL, activity logs, UI, and docs. [`PRODUCT.md`](../PRODUCT.md) settles what to build. For the contracts of the code, start from [the index](README.md).
+Use this page to settle how Wvlet should behave for the people and agents who use it: its syntax, errors, defaults, CLI, REPL, activity logs, UI, and docs. [`PRODUCT.md`](../PRODUCT.md) settles what to build. For the contracts of the code, start from [the index](README.md).
 
 ## Syntax
 
@@ -15,6 +15,14 @@ Use this page to settle how Wvlet should behave for the people and agents who us
 - Write for the author of the query, in the tokens they typed. Compiler names belong in the debug log.
 - Suggest a fix only when it compiles, and give no hint when more than one fits. See [messages](parser.md#messages).
 - Find a mistake before running anything when the compiler can know it, as a build does for [missing source columns](../website/docs/syntax/model-pipelines.md#source-columns).
+
+## Defaults
+
+- A command without options does what most users want, and does it well. If the docs tell most people to add an option, its value should be the default.
+- Before adding an option, try to choose the value: from the machine, the data, the project, or the profile. Add the option only when users need different values and Wvlet can't tell which.
+- Put what stays the same between runs in `wvlet.json` or the profile, so that nobody repeats it on each command line.
+- Safety comes before convenience. The default never widens access, sends data out, or runs others' code, and those choices stay explicit. Limits that protect the system are on by default. See [`SECURITY.md`](../SECURITY.md#principles-for-contributors).
+- When a default can't work, fail with a message that says what to set.
 
 ## CLI and REPL
 

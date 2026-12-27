@@ -4,7 +4,7 @@ Area contracts and the gates that guard them. Start with [`ARCHITECTURE.md`](../
 
 | Reference | Owns |
 | --- | --- |
-| [Design principles](principles.md) | How syntax, errors, the CLI and REPL, activity logs, the UI, and docs should behave for their users |
+| [Design principles](principles.md) | How syntax, errors, defaults, the CLI and REPL, activity logs, the UI, and docs should behave for their users |
 | [Formal verification](formal-verification.md) | Lean models, conformance fixtures, which code change regenerates which fixture |
 | [Scanners and parsers](parser.md) | Strict parsing, scans of text being typed, the wording and look of syntax errors |
 | [Engine](engine.md) | Runtime IR, optimizer toggles, conformance against DuckDB, golden plans, coverage ratchets, benchmarks |
