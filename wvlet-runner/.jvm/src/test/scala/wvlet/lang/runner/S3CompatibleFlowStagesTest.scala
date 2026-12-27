@@ -20,12 +20,12 @@ class S3CompatibleFlowStagesTest extends UniTest:
 
   /** A new process for each task. The `together` stages get theirs only once all of them run */
   private class ProcessLauncher(together: Set[String], before: FlowStageTask => Unit)
-      extends FlowStageLauncher:
+      extends TestStageLauncher:
     val tasks           = ConcurrentLinkedQueue[FlowStageTask]()
     val pids            = ConcurrentLinkedQueue[Long]()
     private val barrier = CyclicBarrier(together.size)
 
-    override def run(task: FlowStageTask, heartbeat: () => Unit): FlowStageOutcome =
+    override def run(task: FlowStageTask, progress: FlowStageProgress): FlowStageOutcome =
       val dir = Files.createTempDirectory("wvlet-querier").toRealPath()
       val log = dir.resolve("log").toFile
       val p   = FlowStageProcess.start(dir, log)

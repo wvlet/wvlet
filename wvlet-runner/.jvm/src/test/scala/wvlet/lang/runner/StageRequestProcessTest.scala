@@ -27,9 +27,10 @@ class StageRequestProcessTest extends UniTest:
       Map("lstore" -> s"s3://stage-requests/${System.nanoTime()}")
     ).run(
       "F",
-      (task, _) =>
+      TestStageLauncher { task =>
         sent = Some(task)
         FlowStageTask.run(task, Files.createTempDirectory("wvlet-querier").toString)
+      }
     )
     val task = sent.get
     task.request.isDefined shouldBe true

@@ -13,6 +13,16 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.BuildInfo
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.AccessNeeds
+import wvlet.lang.access.AccessPolicyFile
+import wvlet.lang.access.GrantEntry
+import wvlet.lang.access.Grantee
+import wvlet.lang.access.InMemoryAccessControl
+import wvlet.lang.access.Principal
+import wvlet.lang.access.Privilege
+import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
@@ -20,6 +30,9 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.WvletProject
+import wvlet.lang.compiler.analyzer.AccessCheck
+import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.transform.FlowParams
 import wvlet.lang.model.plan.Save
 import wvlet.lang.runner.connector.ConnectorProvider
@@ -55,6 +68,42 @@ case class FlowStageEngineSpec(
   )
 
 /**
+  * What the process of a [[FlowStageTask]] may do: only what the stage needed when the run's owner
+  * checked it
+  *
+  * @param org
+  *   The org whose jobs the stage is one of
+  * @param grants
+  *   The grants of `user`, in the words of an access policy file
+  */
+case class FlowStageAccess(user: String, org: String, grants: Seq[GrantEntry]):
+  def principal: Principal = Principal(user, org = Some(org))
+
+  def accessControl: AccessControl = InMemoryAccessControl(
+    AccessPolicyFile(grants = grants).toPolicy
+  )
+
+object FlowStageAccess:
+  // For an admin without an org, who needs none to start jobs
+  private val NoOrg = "wvlet"
+
+  def apply(principal: Principal, needs: AccessNeeds): FlowStageAccess =
+    val org    = principal.org.getOrElse(NoOrg)
+    val runJob = SecurableObject.org(org) -> Privilege.run_job
+    // A table is found only in a catalog and a schema that are visible
+    val containers = needs.privileges.flatMap(_._1.ancestors).map(_ -> Privilege.usage)
+    FlowStageAccess(
+      principal.user,
+      org,
+      (needs.privileges ++ containers + runJob)
+        .toSeq
+        .map((obj, privilege) =>
+          GrantEntry(privilege.toString, obj.toString, Grantee.User(principal.user).toString)
+        )
+        .sortBy(_.toString)
+    )
+
+/**
   * One query stage of a flow run, for a process that shares no disk with the run's owner. It holds
   * the text of the project, not a plan, and no path of the owner's host
   *
@@ -70,6 +119,12 @@ case class FlowStageEngineSpec(
   *   The database versions to read the tables of other stages at, by stage name
   * @param request
   *   The request id that every attempt of the stage commits under
+  * @param access
+  *   What the stage may do; None without an access policy
+  * @param remotePaths
+  *   The prefixes of the remote files that the process may read; None for all of them
+  * @param wvletVersion
+  *   The version of the owner. Another one may compile the project to another query
   */
 case class FlowStageTask(
     runId: String,
@@ -82,7 +137,10 @@ case class FlowStageTask(
     variables: Map[String, String] = Map.empty,
     engine: FlowStageEngineSpec,
     inputs: Map[String, Long] = Map.empty,
-    request: Option[String] = None
+    request: Option[String] = None,
+    access: Option[FlowStageAccess] = None,
+    remotePaths: Option[Seq[String]] = None,
+    wvletVersion: String = BuildInfo.version
 ):
   /** The text that [[FlowStageTask.fromJson]] reads */
   def toJson: String = FlowStageTask.weaver.toJson(this)
@@ -97,9 +155,21 @@ object FlowStageTask:
   /**
     * Run the task's query and commit its rows as the stage's table, or to the table it saves to.
     * When an attempt with the same request id has committed, nothing runs. `workFolder` must be a
-    * new or empty folder, which gets the project's files
+    * new or empty folder, which gets the project's files. The process must have the remote access
+    * policy of the task ([[runAlone]])
     */
   def run(task: FlowStageTask, workFolder: String): FlowStageOutcome =
+    if task.wvletVersion != BuildInfo.version then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Stage ${task.stage} comes from Wvlet ${task.wvletVersion}, and this process is Wvlet " +
+            s"${BuildInfo.version}: install the version of the server on its queriers"
+        )
+    if RemoteStages.remotePathsOf(RemoteAccess.policy) != task.remotePaths then
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException("This process may read other remote paths than its stage")
     writeSources(task, workFolder)
     val workEnv = WorkEnv(workFolder)
     val config  = task.engine.toConnectorConfig
@@ -109,7 +179,9 @@ object FlowStageTask:
       workEnv,
       Some(profile),
       compileWith = connector.ConnectorCatalogs.compileWith(profile, workEnv),
-      variables = task.variables
+      variables = task.variables,
+      principal = task.access.fold(Principal.admin)(_.principal),
+      accessControl = task.access.fold(AccessControl.allowAll)(_.accessControl)
     )
     val (unit, definition) = loaded.find(task.flowName)
     given ctx: Context     = loaded
@@ -130,27 +202,41 @@ object FlowStageTask:
           .newException(s"Flow ${task.flowName} has no stage ${task.stage}")
       )
     val (typed, stageContext) = FlowLoader.typedStage(loaded.typeStage, definition, bindings, stage)
-    def tableOf(stage: String): String = FlowRunPlan.stageTableName(task.runId, stage)
-    val body                           = typed
+    // Of this run alone: the names of other runs' tables stay refused
+    def tableOf(stage: String): String =
+      val table = FlowRunPlan.stageTableName(task.runId, stage)
+      AccessCheck.allowOwnTable(table)(using stageContext)
+      table
+    val body = typed
       .body
       .getOrElse(
         throw StatusCode.INVALID_ARGUMENT.newException(s"Stage ${task.stage} has no query")
       )
-    val query = RemoteStages.pinned(
-      FlowLowering.rewriteStageRefs(
-        body,
-        task.stage,
-        lowered.stageNames,
-        tableOf,
-        lowered.routeFilters
-      ),
-      task.inputs.map((name, version) => tableOf(name) -> version)
-    )
+    val query =
+      RemoteStages.pinned(
+        FlowLowering.rewriteStageRefs(
+          body,
+          task.stage,
+          lowered.stageNames,
+          tableOf,
+          lowered.routeFilters
+        ),
+        task.inputs.map((name, version) => tableOf(name) -> version)
+      )(using stageContext)
     Control.withResource(ConnectorProvider(workEnv)) { provider =>
       provider.getConnector(config) match
         case w: WvletEngineConnector =>
           given Context = stageContext
-          val outcome   =
+          val target    =
+            query match
+              case save: Save =>
+                save.targetName
+              case _ =>
+                tableOf(task.stage)
+          // Not when the rows are there: what is checked depends on whether the target exists
+          if !task.request.exists(w.session.committedRequest(target, _).isDefined) then
+            AccessCheck.checkStage(stage.stage, lowered.stageNames)
+          val outcome =
             query match
               case save: Save =>
                 w.session.save(save, task.request)
@@ -174,6 +260,49 @@ object FlowStageTask:
     }
 
   end run
+
+  // Starts the line that tells the server why a task failed
+  private val ErrorPrefix = "wvlet-stage-error: "
+
+  /** The line that a failed task ends its output with */
+  def errorLine(e: Throwable): String =
+    ErrorPrefix + Option(e.getMessage).getOrElse(e.toString).linesIterator.mkString(" ")
+
+  /** Why a task failed, from its output */
+  def errorIn(output: String): Option[String] = output
+    .linesIterator
+    .filter(_.startsWith(ErrorPrefix))
+    .toSeq
+    .lastOption
+    .map(_.stripPrefix(ErrorPrefix))
+
+  /** [[run]] for a process that runs nothing else, which gets the remote access of the task */
+  def runAlone(task: FlowStageTask, workFolder: String): FlowStageOutcome =
+    task
+      .remotePaths
+      .foreach(paths => RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(paths)))
+    run(task, workFolder)
+
+  /**
+    * What `wvlet flow stage` does: run the task of a [[FlowStageFile]] in this process, and write
+    * its outcome to the file `output`, or print it
+    */
+  def runCommand(file: String, output: Option[String]): Unit =
+    val folder = FileSystem.createTempDirectory("wvlet-stage")
+    try
+      val outcome = runAlone(FlowStageFile.fromJson(file).read(), folder.path).toJson
+      output match
+        case Some(path) =>
+          FileSystem.writeString(IOPath.parse(path), outcome)
+        case None =>
+          println(outcome)
+    catch
+      case e: Throwable =>
+        // The last line of the output, where the server looks for it
+        System.err.println(errorLine(e))
+        throw e
+    finally
+      FileSystem.deleteRecursively(folder)
 
   private def writeSources(task: FlowStageTask, workFolder: String): Unit =
     val root = IOPath.parse(workFolder)
@@ -214,10 +343,33 @@ object FlowStageOutcome:
   /** The outcome of [[FlowStageOutcome.toJson]] */
   def fromJson(json: String): FlowStageOutcome = weaver.fromJson(json)
 
+/** What a launcher and the owner of a run tell each other while a stage task is on its way */
+trait FlowStageProgress:
+  /** The task waits for a process. The wait doesn't count toward the timeout of the stage */
+  def isWaiting(): Unit
+
+  /** The task runs, and is known to be alive */
+  def isRunning(): Unit
+
+  /**
+    * Whether nobody wants the task any more. After an interruption without this the run may be
+    * resumed, and then asks for the same request again
+    */
+  def isStopped: Boolean
+
 /** Runs stage tasks in other processes */
 trait FlowStageLauncher:
-  /**
-    * Run `task` and wait for its result, calling `heartbeat` while it is known to be alive. The
-    * thread is interrupted to stop the task
-    */
-  def run(task: FlowStageTask, heartbeat: () => Unit): FlowStageOutcome
+  /** Where the tasks run, for messages, such as `pool small` */
+  def name: String
+
+  /** Whether stages that can't leave the owner's process run there, or else fail */
+  def allowsOwner: Boolean
+
+  /** How many tasks can run at once */
+  def parallelism: Int
+
+  /** Run `task` and wait for its result. The thread is interrupted to end the wait */
+  def run(task: FlowStageTask, progress: FlowStageProgress): FlowStageOutcome
+
+  /** Stop what a process before this one left running for `request` */
+  def cancel(request: String): Unit

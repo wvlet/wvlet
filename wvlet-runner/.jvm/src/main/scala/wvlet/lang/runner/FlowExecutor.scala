@@ -486,7 +486,7 @@ class FlowExecutor(
     FlowPreflight.checkActivationTargets(flow :: jumpTargetFlows.values.toList, activationSinks)
     FlowPreflight.checkStageEngines(flowStages, engineNameFor)
     remoteStages.foreach { r =>
-      r.checkStorage(flowStages)
+      r.check(flowStages)
       r.whyNone.foreach(why => workEnv.info(s"Every stage runs in this process: ${why}"))
     }
 
@@ -538,6 +538,19 @@ class FlowExecutor(
       try body
       finally slot.close()
 
+    // Where the wait for a process is one like the wait for a slot
+    def progressOf(key: (String, Int)): FlowStageProgress =
+      val launch = slotWaits.computeIfAbsent(key, _ => StageSlots.Wait())
+      new FlowStageProgress:
+        override def isWaiting(): Unit =
+          if !launch.isWaiting then
+            launch.begin()
+        override def isRunning(): Unit =
+          beat(key)
+          if launch.isWaiting then
+            launch.end()
+        override def isStopped: Boolean = stoppedAttempts.contains(key)
+
     // Stop an in-flight attempt: cancel its SQL statement server-side (best-effort) and
     // interrupt its worker thread so that the worker slot is freed immediately
     def cancelAttempt(key: (String, Int)): Unit =
@@ -575,6 +588,16 @@ class FlowExecutor(
           catch
             case NonFatal(e) =>
               warn(s"Failed to stop the command of ${item.itemKey}: ${e.getMessage}")
+        for
+          remote  <- remoteStages
+          stage   <- resumeFrom.get.stages
+          request <- stage.request
+        do
+          try
+            Uninterruptible(remote.cancel(request))
+          catch
+            case NonFatal(e) =>
+              warn(s"Failed to stop the task of stage ${stage.name}: ${e.getMessage}")
       draining
 
     def inFlightAttempts: Set[(String, Int)] =
@@ -616,7 +639,7 @@ class FlowExecutor(
         case _ =>
           None
 
-    def pinStages(query: Relation): Relation = RemoteStages.pinned(
+    def pinStages(query: Relation)(using Context): Relation = RemoteStages.pinned(
       query,
       stageVersions.asScala.map((stage, version) => tableFor(stage) -> version.longValue).toMap
     )
@@ -669,7 +692,7 @@ class FlowExecutor(
               (stage, typedContext.withRequiredPlacement(ctx.requiredPlacement))
 
             // Checked when the stage runs, so a revoked grant stops the next stage
-            AccessCheck.checkStage(ls.stage, stageNames)
+            val accessNeeds = AccessCheck.checkStage(ls.stage, stageNames)
             ls.activateTargets
               .foreach(spec => AccessCheck.checkSink(spec.target, spec.params, ls.stage.span))
             if ls.shell.isDefined && commandRunner.isEmpty then
@@ -705,7 +728,7 @@ class FlowExecutor(
                       routeFilters,
                       ls.name
                     )
-                    engine.hasRows(pinStages(poll))(using typedContext)
+                    engine.hasRows(pinStages(poll)(using typedContext))(using typedContext)
                   val interval = stageConfigs(ls.name).pollIntervalMillis.max(1L)
                   workEnv.info(s"Stage ${ls.name} waits until its sensor condition holds")
                   beat(attemptKey)
@@ -739,7 +762,7 @@ class FlowExecutor(
                   stageNames,
                   tableIn(typedContext),
                   routeFilters,
-                  pinStages,
+                  pinStages(_)(using typedContext),
                   request,
                   registerStatement =
                     stmt =>
@@ -789,7 +812,16 @@ class FlowExecutor(
               case (None, None) =>
                 remoteStages match
                   case Some(remote) =>
-                    remote.whyNot(plan.flowName, typedStage)(using typedContext) match
+                    def query = FlowLowering.rewriteStageRefs(
+                      typedStage.body.get,
+                      ls.name,
+                      stageNames,
+                      tableIn(typedContext),
+                      routeFilters
+                    )
+                    remote.whyNot(plan.flowName, typedStage, query, accessNeeds)(using
+                      typedContext
+                    ) match
                       case None =>
                         val inputs =
                           ls.stage
@@ -798,20 +830,20 @@ class FlowExecutor(
                             .distinct
                             .flatMap(s => Option(stageVersions.get(s)).map(s -> _.longValue))
                             .toMap
-                        val outcome =
-                          withStageSlot(attemptKey, typedStage) {
-                            remote.run(
-                              plan,
-                              ls.name,
-                              attemptKey._2,
-                              FlowBindings.runTimeOf(bindings),
-                              inputs,
-                              request,
-                              () => beat(attemptKey)
-                            )
-                          }
+                        // Without a slot, as it takes neither memory nor CPUs of this process
+                        val outcome = remote.run(
+                          plan,
+                          ls.name,
+                          attemptKey._2,
+                          FlowBindings.runTimeOf(bindings),
+                          inputs,
+                          request,
+                          accessNeeds,
+                          progressOf(attemptKey)
+                        )
                         outcomes.put(attemptKey, outcome)
                       case Some(why) =>
+                        remote.runsHere(ls.name, why)
                         if remote.whyNone.isEmpty then
                           workEnv.info(s"Stage ${ls.name} runs in this process: ${why}")
                         materialize(typedStage)
@@ -887,8 +919,10 @@ class FlowExecutor(
           t.setDaemon(true)
           t
 
-    val workerPool = Executors.newFixedThreadPool(config.maxParallelism.max(1), threadFactory)
-    val timer      = Executors.newSingleThreadScheduledExecutor(threadFactory)
+    // A stage in another process keeps a thread that waits for it
+    val parallelism = config.maxParallelism.max(1) + remoteStages.map(_.parallelism).getOrElse(0)
+    val workerPool  = Executors.newFixedThreadPool(parallelism, threadFactory)
+    val timer       = Executors.newSingleThreadScheduledExecutor(threadFactory)
 
     // Rows are counted after a stage has been reported as successful, on a thread of their own: a
     // slow or hung count neither fails nor delays a stage, nor takes a worker from another one

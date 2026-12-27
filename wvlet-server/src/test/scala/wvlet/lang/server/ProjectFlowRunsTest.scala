@@ -602,7 +602,7 @@ class ProjectFlowRunsTest extends UniTest:
       val broken =
         env
           .jobs
-          .submit(Principal.admin, spec.copy(flowRunId = Some("broken")))(_ =>
+          .submit(Principal.admin, spec.copy(flowRunId = Some("broken")))((_, _) =>
             throw StackOverflowError()
           )
       awaitJob(env, broken.jobId).state shouldBe JobState.FAILED

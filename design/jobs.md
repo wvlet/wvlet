@@ -114,16 +114,27 @@ A pool (`pools` in the machines file) has no runner that asks for tasks. The ser
 
 ### Flow stages in other processes
 
-With a `FlowStageLauncher` (`FlowRunOptions.stageLauncher`), the query stages of a run execute in processes that share no disk with the run's owner. Nothing in the server sets one yet. The stages pass their tables through the database of the default connector's `lstore`, which must be on an object store: otherwise the run fails before its first stage.
+With a `FlowStageLauncher` (`FlowRunOptions.stageLauncher`), the query stages of a run execute in processes that share no disk with the run's owner. The server sets one for a run whose queue has a pool as its `target` ([below](#stages-on-a-pool)). The stages pass their tables through the database of the default connector's `lstore`, which must be on an object store: otherwise the run fails before its first stage.
 
 - The owner keeps the scheduling, retries, timeouts, sensors, activations, and the run record. A [`FlowStageTask`](../wvlet-runner/.jvm/src/main/scala/wvlet/lang/runner/FlowStageTask.scala) moves only the query that makes a stage's table, and answers with the committed version and a row count.
 - A task holds the text of the project, not a plan, so that no path of the owner's host reaches the other process, which compiles it again. Both must run the same version of Wvlet.
 - `RemoteStages.sharedProperties` is an allow list of the connector's properties. Never add one that may hold a credential or a local path. With any other property set, every stage stays in the owner, rather than run with other settings.
 - [`RemoteStages.whyNot`](../wvlet-runner/.jvm/src/main/scala/wvlet/lang/runner/RemoteStages.scala) keeps a stage in the owner when another process would run it differently: local files, other connectors, user-defined functions, activities, and commands. It looks at the query with its models expanded. A new plan node that reads something of this host needs a case there.
 - Every attempt of a stage passes the stage's [request id](flow-state.md#contract), so a task that is lost after its commit, or that two processes run, adds its rows once. An attempt that finds the request committed answers with that version and runs nothing. So `save to` and `append to` a table can move too. Other writes (files, views, `delete`, `update`) stay in the owner.
-- Under an access policy or a restricted remote access, every stage stays in the owner: the other process checks neither.
+- **Access.** The owner checks the stage as the run's principal before the launch. `AccessCheck.checkStage` returns what the check used (`AccessNeeds`), and the task carries only those grants and the remote paths that the owner allows. The other process compiles and runs the stage as that user under a policy of these grants alone, never as an admin, so text that would reach anything else is refused there too. A stage that needs an admin's rights beyond grants stays in the owner. Of a table that a save creates, the task gets the privilege of a later save too, as another stage may create it first. This holds the query to the check, not the process: whoever controls the process can use its credentials.
+- A launcher's `allowsOwner` says what becomes of a stage that must stay in the owner: it runs there, or it fails with the reason. What is known before the first stage fails the run then.
 - Readers of a stage's table read it at the version its request committed, in the owner too. The run record keeps the version for a resumed run, which reads unchanged rows at the latest version instead, since old versions expire.
 - Gate: `./sbt "runnerJVM/testOnly *RemoteStagesTest *StageRequestProcessTest"`, where the second kills processes around the commit, and `S3CompatibleFlowStagesTest` with 4 processes at once on [an S3 API](testing.md#l-store-on-an-s3-api).
+
+#### Stages on a pool
+
+- [`MachineStagePools`](../wvlet-server/src/main/scala/wvlet/lang/server/job/StagePools.scala) submits each stage as a task of the pool, owned by the run's principal, who needs `run_task` on it. Its command is `wvlet flow stage '<reference>'`, and its answer goes to `$WVLET_OUTPUT`.
+- The task itself doesn't fit in a command, and commands stay in the job history. [`FlowStageFile`](../wvlet-runner/.jvm/src/main/scala/wvlet/lang/runner/FlowStageFile.scala) writes it to `<lstore>.stages/<task id>.json`, beside the database and never in it, and the command holds its place and SHA-256, which the querier checks. The owner deletes the file when the task ends; a crash at that moment leaves it.
+- The task ids of a stage follow from its request id and a counter (`MachineStagePools.taskId`). A run that starts again after a restart of the server therefore finds the task that the one before left, and waits for it instead of launching another.
+- A stage whose querier is LOST runs again, up to twice per attempt, because its request id makes that safe. Commands of `sh` stages have no such id, and never do.
+- The task's own time limit is the longest that the pool allows (7 days, less on Lambda), since the run enforces the stage's `timeout`. A cancel or a timeout withdraws the task. A stopping server doesn't. Waiting for a querier doesn't count toward the stage's `timeout`.
+- A stage on a pool takes no slot of the server ([queue rules](#queue-rules)), and the run has a thread for each that can run (`FlowStageLauncher.parallelism`): only the pool's `maxRunning` bounds them.
+- Gate: `./sbt "server/testOnly *StagePoolsTest *QueueConfigTest"`, and `S3CompatibleFlowPoolTest`, with real queriers of which two are killed after their commit.
 
 ## Queue rules
 
@@ -135,6 +146,7 @@ With a `FlowStageLauncher` (`FlowRunOptions.stageLauncher`), the query stages of
   - Stages of a flow run are offered to the cluster only when the run's queue has the target `cluster` (`FlowRunOptions.cluster`, which sets the required placement; `WvletEngineSession.createTableAs`, which writes the stages' tables, uses the cluster for that placement only).
   - A target isn't an isolation boundary: what workers can't run runs on the server, and DuckDB and remote engines ignore it. It isn't a connector either: a queue never moves a query to another one, whose tables and dialect differ.
   - A server without a cluster refuses to start with a queue whose target is `cluster` (`ServerCluster.checked`). Gate: `./sbt "server/testOnly *WvletServerClusterTest *QueueConfigTest"`.
+- A `target` that is no placement names a pool, for the query stages of flow runs only (`QueueConfig.poolOf`); queries run as without a target. `serverFallback` is that launcher's `allowsOwner`. A server whose machines file lacks the pool doesn't start (`QueueConfig.checkedPools`).
 - `QueueApi` shows a non-admin the queues their jobs may go to and the ones above. Another user's or org's on-demand queue answers NOT_FOUND.
 - Gate: `./sbt "server/testOnly *QueueConfigTest *JobQueuesTest *QueryManagerTest"`.
 

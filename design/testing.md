@@ -47,6 +47,7 @@ Every `FlowRunStore` test extends `FlowRunStoreSuite` and every `ItemStore` test
 
 - CI's "L-Store on S3" job runs it against [versitygw](https://github.com/versity/versitygw) (an S3 gateway over a local folder, pinned by version and SHA-256 in `test.yml`) when L-Store, the build, or the workflow changes. It fails if the test skips. MinIO no longer publishes binaries or images.
 - Locally: start a versitygw release binary with `ROOT_ACCESS_KEY=k ROOT_SECRET_KEY=s versitygw --port 127.0.0.1:7070 posix <dir>` and `mkdir <dir>/lstore-test`, then run `AWS_ACCESS_KEY_ID=k AWS_SECRET_ACCESS_KEY=s AWS_REGION=us-east-1 WVLET_LSTORE_S3_TEST=s3://lstore-test/ci WVLET_LSTORE_S3_ENDPOINT=http://127.0.0.1:7070 ./sbt "engineJVM/testOnly *S3CompatibleStoreTest"` (unset `AWS_PROFILE`).
+- The job also runs the flow stages of the runner (`S3CompatibleFlowStagesTest`) and of the server's pools (`S3CompatibleFlowPoolTest`, which starts `runner.py` processes and takes about 45 s: the server waits 20 s to call a killed querier lost).
 - Timing and real AWS buckets are `ObjectStoreProbeTest`'s; see [the engine page](engine.md).
 
 ## Verification modes

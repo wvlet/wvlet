@@ -13,12 +13,14 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.access.AccessNeeds
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompileResult
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.WvletProject
+import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
@@ -53,35 +55,39 @@ private[runner] class RemoteStages(
     val others = engine.properties.keySet -- sharedProperties
     if !WvletEngineSession.isInProcess(engine) then
       Some(s"connector '${engine.name}' is not the in-process wvlet engine")
-    else if compileResult.context.global.isAccessControlled then
-      Some("other processes don't check the access policy")
-    else if RemoteAccess.policy != RemoteAccessPolicy.Open then
-      Some("other processes don't know the remote paths this one may read")
     else if others.nonEmpty then
       Some(
         s"connector '${engine.name}' sets ${others.toSeq.sorted.mkString(", ")}, which other " +
           "processes don't get"
       )
+    else if !engine
+        .properties
+        .get("lstore")
+        .exists(p => isShared(p.toString) && isFolder(p.toString))
+    then
+      Some(
+        s"the tables of connector '${engine.name}' are on this host: set its lstore property to " +
+          "a folder of an object store, such as s3://bucket/path"
+      )
     else
       None
 
-  /** Fail when some of the stages would leave this process and can't share its tables */
-  def checkStorage(stages: List[LoweredStage]): Unit =
-    val shared = engine.properties.get("lstore").exists(p => isShared(p.toString))
-    if whyNone.isEmpty && !shared then
+  /** Fail if a stage can't run anywhere, as far as it is known before the first one runs */
+  def check(stages: List[LoweredStage]): Unit =
+    if !launcher.allowsOwner then
       stages
-        .find(whyNotOf(_).isEmpty)
-        .foreach { ls =>
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              s"Stage ${ls
-                  .name} runs in another process, which can't read the tables of connector " +
-                s"'${engine
-                    .name}' on this host: set the connector's lstore property to a folder of " +
-                "an object store, such as s3://bucket/path"
-            )
-        }
+        .filter(ls => ls.activity.isEmpty && ls.shell.isEmpty && ls.body.isDefined)
+        .foreach(ls => whyNone.orElse(whyNotOf(ls)).foreach(refuse(ls.name, _)))
+
+  /** Let the stage run in this process, unless the launcher doesn't allow that */
+  def runsHere(stage: String, why: String): Unit =
+    if !launcher.allowsOwner then
+      refuse(stage, why)
+
+  private def refuse(stage: String, why: String): Nothing =
+    throw StatusCode
+      .INVALID_ARGUMENT
+      .newException(s"Stage ${stage} can't run on ${launcher.name}: ${why}")
 
   // By the kind of stage alone, without looking into its query
   private def whyNotOf(ls: LoweredStage): Option[String] =
@@ -102,15 +108,21 @@ private[runner] class RemoteStages(
         case _ =>
           None
 
-  /** Why the stage must run in this process, or None when another one can run it */
-  def whyNot(flowName: String, ls: LoweredStage)(using ctx: Context): Option[String] = whyNone
+  /** How many stages can run in other processes at once */
+  def parallelism: Int = launcher.parallelism
+
+  /**
+    * Why the stage must run in this process, or None when another one can run it. `query` is its
+    * query, which reads the run's tables of other stages
+    */
+  def whyNot(flowName: String, ls: LoweredStage, query: => Relation, needs: AccessNeeds)(using
+      ctx: Context
+  ): Option[String] = whyNone
     .orElse(whyNotOf(ls))
     .orElse(Option.when(repeatedFlows.contains(flowName))(s"several flows are named ${flowName}"))
+    .orElse(Option.when(needs.isAdmin)("it does something that only admins may"))
     .orElse(sources.left.toOption)
-    .orElse {
-      // References to stages aren't tables yet, and expanding leaves them as they are
-      whyNotQuery(GenSQL.expand(ls.body.get, ctx), otherConnectors)
-    }
+    .orElse(whyNotQuery(GenSQL.expand(query, ctx), otherConnectors))
 
   // The other process finds the flow by its name alone
   private lazy val repeatedFlows: Set[String] =
@@ -160,8 +172,9 @@ private[runner] class RemoteStages(
       runTime: String,
       inputs: Map[String, Long],
       request: Option[String],
-      heartbeat: () => Unit
-  ): FlowStageOutcome = launcher.run(
+      needs: AccessNeeds,
+      progress: FlowStageProgress
+  )(using ctx: Context): FlowStageOutcome = launcher.run(
     FlowStageTask(
       runId = plan.runId,
       flowName = plan.flowName,
@@ -178,14 +191,28 @@ private[runner] class RemoteStages(
         engine.properties.map((k, v) => k -> v.toString)
       ),
       inputs = inputs,
-      request = request
+      request = request,
+      access =
+        Option.when(ctx.global.isAccessControlled)(FlowStageAccess(ctx.global.principal, needs)),
+      remotePaths = remotePathsOf(RemoteAccess.policy)
     ),
-    heartbeat
+    progress
   )
+
+  /** Stop what a process before this one left running for `request` */
+  def cancel(request: String): Unit = launcher.cancel(request)
 
 end RemoteStages
 
 private[runner] object RemoteStages:
+  /** The remote paths that a policy allows; None for all */
+  def remotePathsOf(policy: RemoteAccessPolicy): Option[Seq[String]] =
+    policy match
+      case p: RemoteAccessPolicy.AllowPrefixes =>
+        Some(p.paths)
+      case RemoteAccessPolicy.Open =>
+        None
+
   /**
     * The connector properties that another process gets. Never add one that may hold a credential
     * or a path of this host
@@ -208,6 +235,9 @@ private[runner] object RemoteStages:
   private def isShared(path: String): Boolean =
     RemoteAccess.isRemote(path) && !path.toLowerCase.startsWith("file:")
 
+  // A bucket has no folder beside it for the tasks
+  private def isFolder(path: String): Boolean = path.matches("[^:]+://[^/]+/+[^/].*")
+
   /** Whether `path` names a file inside the folder it is relative to */
   def isRelative(path: String): Boolean =
     path.nonEmpty && !SourceIO.isAbsolutePath(path) && !path.contains("://") &&
@@ -226,8 +256,10 @@ private[runner] object RemoteStages:
     .orElse(session.storedVersion(table))
     .map(FlowStageOutcome(_, session.rowCount(table)))
 
-  /** `query`, reading each table of `versions` at its version */
-  def pinned(query: Relation, versions: Map[String, Long]): Relation =
+  /** `query`, reading each table of `versions`, which the run made itself, at its version */
+  def pinned(query: Relation, versions: Map[String, Long])(using Context): Relation =
+    // As the session names the version of a table
+    versions.foreach((table, version) => AccessCheck.allowOwnTable(s"${table}@${version}"))
     def pin(plan: LogicalPlan): LogicalPlan = plan
       .transformUp {
         case t: TableRef if t.pin.isEmpty && versions.contains(t.name.fullName) =>

@@ -53,6 +53,7 @@ import wvlet.lang.server.job.LaunchCode
 import wvlet.lang.server.job.LaunchedQuerier
 import wvlet.lang.server.job.MachineApiImpl
 import wvlet.lang.server.job.MachineConfig
+import wvlet.lang.server.job.MachineStagePools
 import wvlet.lang.server.job.MachineTasks
 import wvlet.lang.server.job.QuerierLaunchers
 import wvlet.lang.api.v1.monitor.MonitorApi
@@ -1070,7 +1071,9 @@ object WvletServer extends LogSupport:
           // Disposable: a restarted server has no query to serve them for
           IOPath.of(resolvedConf.workEnv.targetFolder, "results"),
           Some(audit),
-          cluster.checked(resolvedConf.loadQueueConfig()),
+          cluster.checked(
+            resolvedConf.loadQueueConfig().checkedPools(resolvedConf.loadMachineConfig())
+          ),
           () => cluster.shortage,
           Option.when(cluster.hasExchange)(
             ClusterDurableQueries(cluster, access, Some(audit), resolvedConf.unrecordedUsers.toSet)
@@ -1143,7 +1146,8 @@ object WvletServer extends LogSupport:
           access,
           threads,
           cluster,
-          machines.commandsOf(_, outlivesRun = true)
+          machines.commandsOf(_, outlivesRun = true),
+          MachineStagePools(machines)
         )
     }
     .onShutdown(_.close())
