@@ -122,6 +122,8 @@ class AccessCheckAttackTest extends UniTest:
   // Fields of plans whose names are columns, aliases, options, or statements. AccessAttackTest runs
   // the ones that pass a table on as an argument. The runner sends no EXECUTE to a database
   private val columnFields = Set(
+    "AddColumnsToRelation.newColumns",
+    "Agg.aggExprs",
     "Agg.keys",
     "AliasedRelation.alias",
     "AlterTable.operations",
@@ -152,6 +154,8 @@ class AccessCheckAttackTest extends UniTest:
     "Pivot.groupingKeys",
     "Pivot.pivotKeys",
     "PrepareStatement.name",
+    "PrependColumnsToRelation.newColumns",
+    "Project.selectItems",
     "RunFlow.args",
     "Sample.keys",
     "SelectAsAlias.target",

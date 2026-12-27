@@ -101,6 +101,8 @@ class SqlBlockFoldingTest extends UniTest:
   test("nest an order by under a group by or a select distinct") {
     selects(wvletToSQL("from t order by x group by k")) shouldBe 2
     selects(wvletToSQL("from t order by x select distinct a")) shouldBe 2
+    // ORDER BY of a SELECT DISTINCT takes only selected expressions
+    selects(wvletToSQL("from t select distinct a order by random()")) shouldBe 2
     // ORDER BY after the projection stays in the block
     selects(wvletToSQL("from t select a order by a")) shouldBe 1
   }

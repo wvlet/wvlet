@@ -16,11 +16,6 @@ package wvlet.lang.compiler.parser
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.codegen.CodeFormatterConfig
-import wvlet.lang.compiler.codegen.WvletGenerator
-import wvlet.lang.compiler.transform.RewriteExpr
-import wvlet.uni.log.LogLevel
-import wvlet.uni.log.Logger
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -40,12 +35,12 @@ class ParserFuzzTest extends UniTest:
     .withSlowInputMillis(2000)
     .withCorpusDir("wvlet-lang/src/test/resources/fuzz")
 
-  private def specs(extension: String): List[String] =
+  private def specs(extension: String, maxSize: Long = 3000): List[String] =
     val files = Files.walk(Path.of("spec"))
     try files
         .iterator()
         .asScala
-        .filter(p => p.toString.endsWith(extension) && Files.size(p) < 3000)
+        .filter(p => p.toString.endsWith(extension) && Files.size(p) < maxSize)
         .toList
         .sorted
         .map(p => Files.readString(p))
@@ -156,51 +151,60 @@ class ParserFuzzTest extends UniTest:
       }
   }
 
-  private def print(text: String): String = WvletGenerator(CodeFormatterConfig()).print(
-    RewriteExpr.rewriteOnly(ParserPhase.parseOnly(CompilationUnit.fromWvletString(text)))
-  )
+  private def failOn(result: PrintedSql.Result): Unit =
+    result match
+      case PrintedSql.Problem(kind, detail) =>
+        fail(s"${kind}\nin the printed text:\n${detail}")
+      case _ =>
 
-  test("should print a .wv text so that it parses again") {
-    // Warns of what it can't print
-    val printerLog = Logger.of[WvletGenerator]
-    val level      = printerLog.getLogLevel
-    printerLog.setLogLevel(LogLevel.ERROR)
-    try printsReadableText()
-    finally printerLog.setLogLevel(level)
-  }
-
-  private def printsReadableText(): Unit =
+  test("should print a .wv text so that it reads as the same query, with its comments") {
     fuzzString("wv-print")
       .withSeeds(wvSpecs*)
-      .withDictionary(dictionary(wvSpecs)*)
-      .withExpectedCases {
-        case e if isSyntaxError(e) =>
-      } { s =>
-        val printed = print(s)
-        try
-          ParserPhase.parseOnly(CompilationUnit.fromWvletString(printed))
-        catch
-          case e: WvletLangException =>
-            fail(s"${e.getMessage}\nin the printed text:\n${printed}")
+      .withDictionary(dictionary(wvSpecs)*) { s =>
+        failOn(PrintedWvlet.problemOf(CompilationUnit.fromWvletString(s)))
       }
+  }
+
+  test("should convert SQL to Wvlet that reads as the same query, with its comments") {
+    fuzzString("sql-convert")
+      .withSeeds(sqlSpecs*)
+      .withDictionary(dictionary(sqlSpecs)*) { s =>
+        failOn(PrintedWvlet.problemOf(CompilationUnit.fromSqlString(s)))
+      }
+  }
 
   test("should print SQL so that it reads as the same query") {
     fuzzString("sql-print")
       .withSeeds(sqlSpecs*)
       .withDictionary(dictionary(sqlSpecs)*) { s =>
-        PrintedSql.problemOf(s) match
-          case PrintedSql.Problem(kind, detail) =>
-            fail(s"${kind}\nin the printed text:\n${detail}")
-          case _ =>
+        failOn(PrintedSql.problemOf(s))
       }
   }
 
-  test("should print the SQL specs so that they read as the same queries") {
-    val results = sqlSpecs.map(PrintedSql.problemOf)
+  private def printsSpecs(extension: String, atLeast: Int)(
+      problemOf: String => PrintedSql.Result
+  ): Unit =
+    val results = specs(extension, maxSize = Long.MaxValue).map(problemOf)
     results.collect { case p: PrintedSql.Problem =>
       s"${p.kind}\n${p.detail}"
     } shouldBe Nil
-    results.count(_ == PrintedSql.Fine) >= 230 shouldBe true
+    // The others are rejected, or have no form in Wvlet
+    results.count(_ == PrintedSql.Fine) >= atLeast shouldBe true
+
+  test("should print the SQL specs so that they read as the same queries") {
+    printsSpecs(".sql", atLeast = 230)(PrintedSql.problemOf)
+  }
+
+  test("should format the .wv specs so that they read as the same queries, and the same twice") {
+    printsSpecs(".wv", atLeast = 650) { s =>
+      PrintedWvlet.problemOf(CompilationUnit.fromWvletString(s), isStrict = true)
+    }
+  }
+
+  test("should convert the SQL specs to Wvlet that reads as the same queries") {
+    printsSpecs(".sql", atLeast = 225) { s =>
+      PrintedWvlet.problemOf(CompilationUnit.fromSqlString(s))
+    }
   }
 
   /** Runs on a stack as small as that of a server's thread. The result is an error, or null */

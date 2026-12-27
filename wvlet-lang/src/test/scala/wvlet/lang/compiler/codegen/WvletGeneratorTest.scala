@@ -1,5 +1,8 @@
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.parser.WvletParser
+import wvlet.lang.compiler.transform.RewriteExpr
 import wvlet.uni.test.UniTest
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.api.StatusCode
@@ -126,7 +129,7 @@ class WvletGeneratorTest extends UniTest:
 
   test("should print a name with a dot in quotes") {
     print("select as \"`\"").trim shouldBe "select as \"`\""
-    print("select map {\"b.c\": 2}").trim shouldBe "select map {`b.c`: 2}"
+    print("select map {\"b.c\": 2}").trim shouldBe "select map {\"b.c\": 2}"
     print("from t select t.\"a.b\"").replaceAll("\\s+", " ").trim shouldBe "from t select t.`a.b`"
   }
 
@@ -321,8 +324,8 @@ class WvletGeneratorTest extends UniTest:
 
   test("should keep a sign apart from a comment") {
     val printed = print("select\n- -- one\n1, 2")
-    printed shouldContain "- -- one"
-    print(printed) shouldContain "-1, 2"
+    printed.replaceAll("\\s+", " ") shouldContain "- -- one 1"
+    print(printed) shouldBe printed
   }
 
   test("should quote names that start an operator, but not after a dot") {
@@ -343,9 +346,9 @@ class WvletGeneratorTest extends UniTest:
     print("from t select exactly, x as exactly2 where exactly = 1") shouldContain "exactly"
   }
 
-  private def fromSql(sql: String): String = WvletGenerator().print(
-    ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
-  )
+  private def fromSql(sql: String): String =
+    val plan = ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
+    WvletGenerator(fromSQL = true).print(plan)
 
   test("should keep the files that SQL reads") {
     fromSql("select a from 'x.parquet'") shouldContain "from 'x.parquet'"
@@ -823,6 +826,174 @@ class WvletGeneratorTest extends UniTest:
       val printed = fromSql(s"select * from t where a = (select 1 ${op} select 2)")
       printed shouldContain "{ from"
       print(printed) shouldContain "{ from"
+  }
+
+  test("should print nested queries with the braces that they have") {
+    for wv <- Seq(
+        "from {\nfrom t\n} as a join b on a.x = b.x",
+        "from t\nconcat { from u }",
+        "{ from t select a }\nconcat { from u }"
+      )
+    do
+      val printed = print(wv)
+      printed.count(_ == '{') shouldBe wv.count(_ == '{')
+      print(printed) shouldBe printed
+  }
+
+  test("should keep what a formatted text says") {
+    print("from t as x(a: int, b)") shouldContain "x(a: int, b)"
+    // Without `;`, the select would be a part of the explained query
+    print("explain\nfrom t\n;\nselect 1") shouldContain ";"
+    // Without quotes, the key would be a column
+    print("select map {\"a\": 1, b: 2}") shouldContain "map {\"a\": 1, b: 2}"
+    print("from t select a | -> f") shouldContain "a | -> f"
+    print("from t | group by | count") shouldContain "| count"
+    print("from t | f(a => 1)") shouldContain "f(a => 1)"
+    // `x = y` would name the argument
+    print("from t | f(x is y)") shouldContain "f((x = y))"
+    print("flow f = {\n  stage a = from t | group by ;\n  stage b = from a\n}") shouldContain ";"
+    print("flow f = {\n  stage a = b as c\n}") shouldContain "stage a = b as c"
+    // `apply` would be a key
+    print("from t | group by | f | agg _.count as n") shouldContain "| f"
+    print("flow f = {\n  stage a = b\n}") shouldContain "stage a = b"
+    print("from t where (a like 'x' escape '!') like 'y'") shouldContain
+      "(a like 'x' escape '!') like 'y'"
+  }
+
+  test("should convert SQL that needs other words in Wvlet") {
+    fromSql("select 1 where x = 1") shouldContain "from [[1]]\nwhere x = 1"
+    fromSql("select a in (select 1 where x = 1) from t") shouldContain "from [[1]]"
+    fromSql("select decimal '1.50'") shouldContain "'1.50':decimal[3,2]"
+    fromSql("select json '{\"a\": 1}'") shouldContain ":json"
+    fromSql("select (json '{}')['a']") shouldContain "('{}':json)['a']"
+    fromSql("select * from t, unnest(a = 1) as u(b)") shouldContain "unnest((a = 1))"
+    fromSql("select (a like 'x' escape b) = c") shouldContain "(a like 'x' escape b) = c"
+    // The + of Wvlet would join the text
+    fromSql("select '1' + 1") shouldContain "sql\"(${'1'} + ${1})\""
+    fromSql("select not not a") shouldContain "not (not a)"
+    fromSql("select a = null, date\n-- c\n'2025-01-01' -- c") shouldContain "-- c\n-- c\n"
+    // `with` would start the options of the schema
+    fromSql("drop schema s; with a as (select 1) select * from a") shouldContain ";\n"
+    fromSql("select * group by a") shouldContain "from [[1]]"
+    fromSql("select 10 // 3") shouldContain "sql\"(${10} // ${3})\""
+    fromSql("select cast(x as timestamp(3) with time zone)") shouldContain "with time zone"
+    fromSql("select a in (1, x and y)") shouldContain "(x and y)"
+    fromSql("select * from (values (1), (f(2))) t") shouldContain "[[1], [f(2)]]"
+    fromSql("select map(array[1 + 1], array[2])") shouldContain "`map`([1 + 1], [2])"
+    fromSql("select map {1: 'a'}") shouldContain "`map`([1], ['a'])"
+    fromSql("select map {'k': 1}") shouldContain "map {\"k\": 1}"
+    for sql <- Seq("map {\"k\": 1}", "map([\"k\"], [1])") do
+      fromSql(s"select ${sql}") shouldContain "map {`k`: 1}"
+    fromSql("select (with a as (select 1) select * from a)") shouldContain "{ from {"
+    fromSql("select * from \"count\"") shouldContain "from `count`"
+    fromSql("----- note\nselect a from t") shouldContain "\n-- note\n"
+  }
+
+  test("should run SQL statements that Wvlet has no form of, with their comments") {
+    for sql <- Seq(
+        "prepare p from select 1",
+        "describe input p",
+        "explain (type distributed) select 1",
+        "create view v as select 1",
+        "alter table t add column if not exists a int",
+        "create table t with (a = 1)"
+      )
+    do
+      val printed = fromSql(s"-- why\n${sql}")
+      printed shouldContain "-- why"
+      printed shouldContain "execute sql"
+  }
+
+  test("should refuse SQL that would lose a part in Wvlet") {
+    for sql <- Seq(
+        "select sum(a) filter (where b) from t",
+        "select lag(a) ignore nulls over (order by b) from t",
+        "select a from t group by grouping sets ((a), ())",
+        "select a from t lateral view explode(b) u as a",
+        "select a from t order by a limit 3 offset 8"
+      )
+    do
+      val e = intercept[WvletLangException](fromSql(sql))
+      e.getMessage shouldContain "can't be converted to Wvlet"
+      e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
+  test("should convert a ruler of dashes to a comment of one line") {
+    for ruler <- Seq("-" * 6, "-" * 8, "-" * 20, "-------- Section --------", "--- x ---") do
+      val printed = fromSql(s"${ruler}\nselect a from t")
+      printed.linesIterator.count(_.startsWith("-- ")) shouldBe 1
+      printed shouldContain "select a"
+      print(printed) shouldBe printed
+  }
+
+  test("should run an explained statement that Wvlet has no form of with all its comments") {
+    val printed = fromSql("explain\n-- a\n-- b\ncreate view v as select 1")
+    printed shouldContain "execute sql"
+    printed shouldContain "-- a"
+    printed shouldContain "-- b"
+    print(printed) shouldContain "execute sql"
+  }
+
+  test("should keep what an ORDER BY of SQL reads") {
+    // SQL sorts by the input column, a flow by the computed one
+    for sql <- Seq(
+        "select -a as a from t order by a + 1 limit 1",
+        "select distinct -a as a from t order by a + 1",
+        "select sum(a) as a from t group by b order by sum(a) + 1",
+        "select cast(a as varchar) as a from t order by cast(a as integer)",
+        // The key of the join is not u.b
+        "select u.b as b from t left join u using (b) order by b + 0"
+      )
+    do
+      intercept[WvletLangException](fromSql(sql)).statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    fromSql("select sum(a) as a from t group by b order by sum(a) desc") shouldContain
+      "order by a desc"
+    fromSql("select -a as a from t order by a") shouldContain "order by a"
+    fromSql("select a from t order by a + 1") shouldContain "order by a + 1"
+    fromSql("select SUM(a) as a from t group by b order by sum(a)") shouldContain "order by a"
+    // These select the input's column, and `sum` is also the name of a function
+    for (sql, key) <- Seq(
+        "select u.a, o.b from u join o on u.id = o.id order by lower(a)" -> "lower(a)",
+        "select o.a as a from orders o order by a * 2"                   -> "a * 2",
+        "select b, sum(a) as sum from t group by b order by sum(a) / b"  -> "sum(a) / b"
+      )
+    do
+      fromSql(sql) shouldContain s"order by ${key}"
+  }
+
+  test("should keep what an argument passes") {
+    // For a parameter x, `x is null` would pass true or false
+    print("from t select f(x = null)") shouldContain "f(x = null)"
+    print("from t select f(x is null)") shouldContain "f(x is null)"
+    print("run flow F(a: string = 'x', 3)") shouldContain "(a = (string = 'x'), 3)"
+  }
+
+  test("should not turn the table of a stage into another stage") {
+    val stage = "stage b = f({from a}, 1)"
+    print(s"flow c = {\n  ${stage}\n}") shouldNotContain "from f("
+    print("flow c = {\n  stage b = from f({from a}, 1)\n}") shouldContain "from f("
+  }
+
+  test("should convert EXPLAIN of a statement, and a lambda next to an operator") {
+    fromSql("explain create schema s") shouldContain "execute sql"
+    fromSql("select f(a, x -> x is null - c) from t").replace("`", "") shouldContain
+      "((x) -> x is null) - c"
+  }
+
+  test("should keep json texts, columns named like this_1, and the inputs of a stage") {
+    print("from json\"[1]\"") shouldContain "from json\"[1]\""
+    print("from t select this_1") shouldContain "select this_1"
+    print("from t select a, (this)") shouldContain "(this)"
+    val rows = "[[{from a}]] as t(id)"
+    print(s"flow c = {\n  stage b = ${rows}\n}") shouldNotContain "= from"
+    print(s"flow c = {\n  stage b = from ${rows}\n}") shouldContain "= from"
+  }
+
+  test("should add to an s string as to any other text") {
+    val unit = CompilationUnit.fromWvletString("from t select s\"id\" + a, s\"${b}\" + a")
+    val plan = RewriteExpr.rewriteOnly(WvletParser(unit).parse())
+    val sql  = SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.DuckDB)).print(plan)
+    sql shouldNotContain "+"
   }
 
 end WvletGeneratorTest

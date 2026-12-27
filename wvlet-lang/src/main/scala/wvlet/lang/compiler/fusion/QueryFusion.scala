@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.fusion
 
+import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.fusion.ColumnRefs.ident
@@ -38,7 +39,9 @@ enum FusionKind:
   * @param rewritten
   *   the query reading the model: `from <model> | where <restore filter> | ...`
   */
-case class FusedQuery(block: QueryBlock, rewritten: Query)
+case class FusedQuery(block: QueryBlock, rewritten: Query):
+  /** The rewritten query as Wvlet */
+  def print: String = block.source.printed(rewritten)
 
 /**
   * A model that computes the shared work of several queries
@@ -66,6 +69,11 @@ case class FusedModel(
 ):
   /** The model definition */
   def modelDef: ModelDef = ModelDef(TableName(name), Nil, None, body, NoSpan)
+
+  /** The model definition as Wvlet */
+  def printModel: String = WvletGenerator(fromSQL =
+    queries.exists(_.block.source.textAdditionLanguage.contains(true))
+  ).print(modelDef)
 
 /**
   * Query fusion (Bruno et al., "Computation Reuse via Fusion in Amazon Athena", ICDE 2022): queries

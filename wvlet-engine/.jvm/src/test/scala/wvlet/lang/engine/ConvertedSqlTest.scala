@@ -37,7 +37,7 @@ class ConvertedSqlTest extends UniTest:
 
   private val u = "(values (1, 10, 7), (2, 5, 8), (3, 3, 9)) u(a, b, c)"
 
-  private def toFlow(sql: String): String = WvletGenerator().print(
+  private def toFlow(sql: String): String = WvletGenerator(fromSQL = true).print(
     ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
   )
 
@@ -145,6 +145,13 @@ class ConvertedSqlTest extends UniTest:
     "SELECT c FROM t JOIN u ON t.a IS NOT DISTINCT FROM u.a",
     "SELECT a FROM t ORDER BY a IS DISTINCT FROM b, a",
     "SELECT coalesce(a, 100) + coalesce(b, 1000) + coalesce(a, 10000) IS DISTINCT FROM coalesce(b, 100000) + coalesce(a, 1000000) + coalesce(b, 10000000) FROM t",
+    // An expression in ORDER BY reads the input, not the column of the same name in the SELECT
+    "SELECT -b AS b, a FROM t ORDER BY t.b + 0, a",
+    "SELECT sum(a) AS a, b FROM t GROUP BY b ORDER BY SUM(a) DESC, b",
+    "SELECT b, sum(a) AS sum FROM t GROUP BY b ORDER BY sum(a) / b, b",
+    "SELECT u.a, u.b FROM t JOIN u ON t.a = u.a ORDER BY -c",
+    "SELECT u.b AS b FROM t JOIN u ON t.a = u.a ORDER BY -u.b",
+    "SELECT u.b AS b, t.a FROM t JOIN u ON t.a <> u.a ORDER BY t.b + 0 NULLS LAST, t.a, u.b",
     // TRY_CAST
     "SELECT TRY_CAST(d AS INTEGER) FROM t",
     "SELECT TRY_CAST(d AS BIGINT) FROM t",

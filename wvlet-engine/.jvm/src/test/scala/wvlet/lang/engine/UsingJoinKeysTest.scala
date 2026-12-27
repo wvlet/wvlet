@@ -139,7 +139,7 @@ class UsingJoinKeysTest extends UniTest:
   }
 
   test("convert a NATURAL join to a join on the common columns, or fail without them") {
-    def toFlow(sql: String): String = WvletGenerator().print(
+    def toFlow(sql: String): String = WvletGenerator(fromSQL = true).print(
       ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
     )
     intercept[WvletLangException](toFlow("select * from t natural join u")).statusCode shouldBe

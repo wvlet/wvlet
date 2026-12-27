@@ -301,4 +301,62 @@ class SqlPrinterTest extends UniTest:
       failure(sql) shouldBe StatusCode.SYNTAX_ERROR
   }
 
+  test("should put a method that prints as an operator in parentheses next to an operator") {
+    print("select a.in(1) = b from t") shouldContain "(a in (1)) = b"
+    print("select a between 1 and b.in(2) from t") shouldContain "and (b in (2))"
+  }
+
+  test("should read NULL as a key of json_object, and as its clause before ON") {
+    print("select json_object(null, 1)") shouldContain "json_object(null, 1)"
+    print("select json_object('a', 1 null on null)", Trino).toLowerCase shouldContain "null on null"
+  }
+
+  test("should keep the names of fields inside a type that isn't known") {
+    print("select cast(a as f(row(b int, c varchar))) from t") shouldContain "b int, c varchar"
+  }
+
+  test("should say that a sample of a number of rows is not a percentage") {
+    print("select * from t tablesample bernoulli (10 rows)") shouldContain "bernoulli (10 rows)"
+  }
+
+  test("should refuse * as the name of a query, an alias, or a parameter") {
+    for sql <- Seq(
+        "with * as (select 1) select 1",
+        "select * from (select 1) as *(a)",
+        "select f(a, (p, *) -> p) from t"
+      )
+    do
+      failure(sql) shouldBe StatusCode.SYNTAX_ERROR
+  }
+
+  test("should group by a subquery that selects several columns") {
+    print("select a from t group by (select max(b), c from u), a").replace(" )", ")") shouldContain
+      "from u), a"
+  }
+
+  test("should refuse a quoted name that is no name of a type, and a window of extract") {
+    for sql <- Seq(
+        "select 1::\"su[m\"(1)",
+        "select 1::\"3um\"(1)",
+        "select a::\"\"()",
+        "create table t(a 154)",
+        "select null::_()",
+        "create table * (a) as select 1",
+        "select extract(minute from a) over (order by b) from t"
+      )
+    do
+      failure(sql) shouldBe StatusCode.SYNTAX_ERROR
+    print("select a::int[3], b::varchar[] from t") shouldContain "int[3]"
+  }
+
+  test("should call a function of a schema in FROM") {
+    print("select * from s.in(10)") shouldContain "s.\"in\"(10)"
+    print("select a::decimal(10, 2) from t") shouldContain "decimal(10,2)"
+  }
+
+  test("should trim a column named leading") {
+    print("select trim(Leading, 'x') from t", DBType.Trino) shouldContain "trim('x' from Leading)"
+    print("select trim(leading 'x' from a) from t") shouldContain "trim(LEADING 'x' from a)"
+  }
+
 end SqlPrinterTest

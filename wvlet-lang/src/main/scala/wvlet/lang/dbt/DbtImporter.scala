@@ -736,7 +736,7 @@ object DbtImporter extends LogSupport:
     private def convertSql(sql: String): Either[String, String] =
       try
         val plan    = ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
-        val printed = WvletGenerator().print(plan).trim
+        val printed = WvletGenerator(fromSQL = true).print(plan).trim
         if printed.isEmpty then
           Left("the SQL has no query")
         else

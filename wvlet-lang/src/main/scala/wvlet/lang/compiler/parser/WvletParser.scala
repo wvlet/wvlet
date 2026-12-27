@@ -4194,9 +4194,10 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     .exists(_.token == WvletToken.IS)
 
   def selectItem(): SingleColumn = node {
+    val t = scanner.lookAhead()
+
     def selectItemWithAlias(item: Expression): SingleColumn =
-      val t = scanner.lookAhead()
-      t.token match
+      scanner.lookAhead().token match
         case WvletToken.AS =>
           consume(WvletToken.AS)
           val alias = identifier()
@@ -4209,7 +4210,6 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             case _ =>
               SingleColumn(EmptyName, item, spanFrom(t))
 
-    val t = scanner.lookAhead()
     t.token match
       case id if id.isIdentifier =>
         val isTest          = startsWithIs()
@@ -5169,7 +5169,12 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       InterpolatedString(
         prefixNode,
         parts.result(),
-        DataType.UnknownType,
+        // The others are SQL, JSON, and commands
+        if prefix.str == "s" then
+          DataType.StringType
+        else
+          DataType.UnknownType
+        ,
         isTripleQuote = isTripleQuote,
         spanFrom(prefix)
       )
