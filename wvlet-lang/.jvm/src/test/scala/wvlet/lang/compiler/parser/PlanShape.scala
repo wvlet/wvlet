@@ -142,15 +142,22 @@ object PlanShape:
         before :+ item
     }
 
+  /** `select * from t where c` and `select * from t as a where c`, with the name of the table */
   private object FilteredTable:
-    def unapply(r: Relation): Option[(Filter, TableRef)] =
+    def unapply(r: Relation): Option[(Filter, String)] =
       r match
         case b: BracedRelation =>
           unapply(b.child)
         case Project(child, List(SingleColumn(_, _: Wildcard, _)), _) =>
           unapply(child)
-        case f @ Filter(t: TableRef, _, _) =>
-          Some((f, t))
+        case f: Filter =>
+          filtered(f) match
+            case t: TableRef =>
+              Some((f, t.name.leafName))
+            case a: AliasedRelation =>
+              Some((f, a.alias.leafName))
+            case _ =>
+              None
         case _ =>
           None
 
@@ -628,8 +635,7 @@ private class PlanShape:
           if inner.alias.leafName == alias.leafName =>
         // `(select * from x as a) as a` is `x as a`
         write(inner, out)
-      case AliasedRelation(FilteredTable(filter, table), alias, None, _)
-          if table.name.leafName == alias.leafName =>
+      case AliasedRelation(FilteredTable(filter, name), alias, None, _) if name == alias.leafName =>
         // How a semi join is printed
         write(filter, out)
       case Project(child, List(SingleColumn(_, w: Wildcard, _)), _)

@@ -263,7 +263,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
       case Some(columns) =>
         val cols = cl(
           columns.map { c =>
-            val column = text(NameExpr.quotedName(c.name.name).toWvletAttributeName)
+            val column = ownName(NameExpr.quotedName(c.name.name, a.span))
             c.dataType match
               case DataType.UnknownType =>
                 column
@@ -869,7 +869,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
               )
         }
       case j @ Join(_, _, r: Join, NoJoinCriteria, false, _)
-          if r.joinType == JoinType.ImplicitJoin && isCrossJoin(j) && !endsWithSource(j.left) =>
+          if r.joinType == JoinType.ImplicitJoin &&
+            (isCrossJoin(j) || j.joinType == JoinType.InnerJoin) &&
+            !endsWithSource(j.copy(right = r.left)) =>
         // Its text, `cross join a, b`, joins one by one
         val left = j.copy(right = r.left)
         left.copyMetadataFrom(j)
@@ -938,7 +940,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
             case n: NaturalJoin =>
               j.naturalKeys match
                 case Some(keys) if keys.nonEmpty =>
-                  val names = keys.map(k => text(NameExpr.quotedName(k).toWvletAttributeName))
+                  val names = keys.map(k => ownName(NameExpr.quotedName(k, n.span)))
                   Some(wl("on", cl(names)))
                 case _ =>
                   throw StatusCode
@@ -2288,12 +2290,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
                 text("${") + expr(e) + text("}")
             }
           p + text("`") + concat(body) + text("`")
-        case bq: BackQuotedIdentifier =>
-          text(NameExpr.quotedInWvlet(bq.unquotedValue))
         case w: Wildcard =>
           text(w.toWvletAttributeName)
         case i: Identifier =>
-          text(i.toWvletAttributeName)
+          ownName(i)
         case s: SortItem =>
           wl(
             operand(s.sortKey),
@@ -2565,13 +2565,33 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
       case b: BackquoteInterpolatedIdentifier =>
         expr(b)
       case other =>
-        text(e.toWvletAttributeName)
+        ownName(other)
+
+  /**
+    * A name where Wvlet reads one only as a word or in backquotes. The other quotes of a name with
+    * a backquote, as in `t."a`b"`, would make it a text or a file here
+    */
+  private def ownName(e: NameExpr): Doc =
+    val name =
+      e match
+        case b: BackQuotedIdentifier =>
+          NameExpr.quotedInWvlet(b.unquotedValue)
+        case _ =>
+          e.toWvletAttributeName
+    if fromSQL && e.leafName.contains('`') then
+      unsupportedNode(s"The name ${e.leafName}, which has a backquote,", e.span)
+    text(name)
 
   /** A name after a dot, where Wvlet accepts its keywords as they are */
   private def memberName(e: NameExpr)(using sc: SyntaxContext): Doc =
     e match
       case _: UnquotedIdentifier | _: DoubleQuotedIdentifier | _: ResolvedIdentifier =>
         text(e.toWvletMemberName)
+      case b: BackQuotedIdentifier if b.comments.isEmpty && b.postComments.isEmpty =>
+        text(NameExpr.quotedInWvlet(b.unquotedValue))
+      case b: BackQuotedIdentifier =>
+        // `.--` would read as an operator
+        ws + code(b)(text(NameExpr.quotedInWvlet(b.unquotedValue)))
       case other if other.comments.nonEmpty || other.postComments.nonEmpty =>
         // `.--` would read as an operator
         ws + expr(other)
@@ -2653,11 +2673,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
       text(NameExpr.quotedInWvlet(name))
 
   /** A relation to print in braces, without those of its own */
-  @scala.annotation.tailrec
   private def subquery(r: Relation): Doc =
     r match
-      case b: BracedRelation if b.comments.isEmpty && b.postComments.isEmpty =>
-        subquery(b.child)
+      case b: BracedRelation =>
+        code(b)(subquery(b.child))
       case _ =>
         relation(r)(using InStatement)
 
@@ -2701,12 +2720,20 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
       case _ =>
         nameExpr(e)
 
+  /** Whether Wvlet reads the call as one of the files of a workspace, such as `files(docs)` */
+  private def readsWorkspace(t: TableFunctionCall): Boolean =
+    WvletGenerator.workspaceFunctions.contains(t.name.fullName.toLowerCase) &&
+      t.args.headOption.exists(a => a.name.isEmpty && a.value.isInstanceOf[QualifiedName])
+
   private def tableInput(e: TableInput)(using sc: SyntaxContext): Doc =
     e match
       case t: TableRef =>
         pinned(sourceName(t.name), t.pin)
       case t: TableScan =>
         pinned(sourceName(t.name.toExpr), t.pin)
+      case t: TableFunctionCall if readsWorkspace(t) =>
+        // Wvlet would read the files of a workspace with this name
+        unsupportedNode(s"${t.name.fullName} of a column", t.span)
       case t: TableFunctionCall =>
         sourceName(t.name) + paren(cl(t.args.map(callArg)))
       case r: RawSQL =>
@@ -2793,6 +2820,8 @@ object WvletGenerator:
   private[compiler] def isTextAddition(e: ArithmeticBinaryExpr): Boolean =
     e.exprType == BinaryExprType.Add &&
       (e.left.dataType == DataType.StringType || e.right.dataType == DataType.StringType)
+
+  private val workspaceFunctions = Set("files", "read_text", "read_bytes", "blame")
 
   /** The operators and keywords that a definition may use as its name without quotes */
   private val unquotedFunctionNames: Set[String] =

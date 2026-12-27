@@ -1,0 +1,60 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.compiler.parser
+
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.uni.test.UniTest
+
+class PlanShapeTest extends UniTest:
+
+  private def shapeOf(sql: String): String = PlanShape.of(
+    ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
+  )
+
+  private val exists = "exists (select 1 from r where l.x = r.x)"
+
+  test("should read a semi join beside other tables as the filter that it prints") {
+    for (table, on) <- Seq("t as l" -> "l.x = c.x", "t as l(x, y)" -> "l.x = c.x", "l" -> "true") do
+      shapeOf(s"select * from ${table} semi join r on l.x = r.x left join c on ${on}") shouldBe
+        shapeOf(s"select * from (select * from ${table} where ${exists}) as l left join c on ${on}")
+    shapeOf("select * from a, b, t as l semi join r on l.x = y anti join s on l.x = z, d") shouldBe
+      shapeOf(
+        "select * from a, b, (select * from t as l where exists (select 1 from r where l.x = y) " +
+          "and not exists (select 1 from s where l.x = z)) as l, d"
+      )
+  }
+
+  test("should tell a semi join from queries that are not the same") {
+    val semiJoin = shapeOf("select * from t as l semi join r on l.x = r.x left join c on l.x = c.x")
+    def joined(l: String): String = s"select * from ${l} left join c on l.x = c.x"
+    semiJoin shouldBe shapeOf(joined(s"(select * from t as l where ${exists}) as l"))
+    for other <- Seq(
+        joined("t as l"),
+        joined(s"(select * from t as l where not ${exists}) as l"),
+        joined(s"(select * from u as l where ${exists}) as l"),
+        joined(s"(select * from t as l where ${exists}) as m"),
+        joined(s"(select * from t as l where ${exists}) as l(x, y)"),
+        joined(s"(select * from t as l(y, x) where ${exists}) as l"),
+        joined(s"(select x from t as l where ${exists}) as l"),
+        joined(s"(select distinct * from t as l where ${exists}) as l"),
+        joined(s"(select * from t as l where ${exists} limit 1) as l"),
+        joined(s"(select * from t as l, u where ${exists}) as l"),
+        joined(s"(select * from t as l where ${exists} and l.y > 1) as l"),
+        s"${joined("t as l")} where ${exists}"
+      )
+    do
+      (other, shapeOf(other)) shouldNotBe (other, semiJoin)
+  }
+
+end PlanShapeTest

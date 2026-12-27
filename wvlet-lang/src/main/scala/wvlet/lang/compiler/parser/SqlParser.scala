@@ -4709,6 +4709,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             // A comment at the name would print once for each place of the same node
             def copyOf(k: NameExpr): NameExpr =
               k match
+                case DotRef(q: NameExpr, name, tpe, span) =>
+                  DotRef(copyOf(q), copyOf(name), tpe, span)
                 case u: UnquotedIdentifier =>
                   u.copy()
                 case d: DoubleQuotedIdentifier =>
@@ -4720,8 +4722,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             keys
               .map[Expression] { k =>
                 Eq(
-                  DotRef(r, copyOf(k), DataType.UnknownType, k.span),
-                  DotRef(l, k, DataType.UnknownType, k.span),
+                  DotRef(copyOf(r), copyOf(k), DataType.UnknownType, k.span),
+                  DotRef(copyOf(l), k, DataType.UnknownType, k.span),
                   k.span
                 )
               }

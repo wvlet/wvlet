@@ -2294,7 +2294,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                 child,
                 "tablesample",
                 text(samplingMethod.toString),
-                paren(text(percentage.toString.stripSuffix(".0")))
+                paren(percentage)
               )
             )
         end body

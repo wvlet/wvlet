@@ -34,7 +34,7 @@ object PrintedWvlet:
     .flatMap(n => n.comments ++ n.postComments)
     // The name of `select id` is also its expression
     .distinctBy(_.span)
-    .map(_.str.dropWhile(c => c == '-' || c.isWhitespace).trim)
+    .map(_.str.dropWhile(c => c == '-' || c <= ' ' || c.isWhitespace).trim)
     .filter(_.nonEmpty)
     .sorted
     .mkString("\n")

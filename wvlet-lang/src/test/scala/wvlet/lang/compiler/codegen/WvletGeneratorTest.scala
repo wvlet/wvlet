@@ -225,6 +225,20 @@ class WvletGeneratorTest extends UniTest:
   test("should print a name with a backtick in other quotes") {
     val unit = CompilationUnit.fromSqlString("select a as \"x`y\" from t")
     WvletGenerator().print(ParserPhase.parseOnly(unit)) shouldContain "as \"x`y\""
+    fromSql("select t.\"x`y\" from t") shouldContain "t.\"x`y\""
+  }
+
+  test("should refuse a name with a backtick where its quotes would make it a text or a file") {
+    for sql <- Seq(
+        "select \"x`y\" from t",
+        "select a from t where \"x`y\" = 1",
+        "select a from \"x`y\"",
+        "select a from t as \"x`y\"",
+        "select a from t join u using (\"x`y\")",
+        "select a from (values (1)) as t(\"x`y\")"
+      )
+    do
+      intercept[WvletLangException](fromSql(sql)).statusCode shouldBe StatusCode.NOT_IMPLEMENTED
   }
 
   test("should print the keys of a pivot") {
@@ -1029,6 +1043,35 @@ class WvletGeneratorTest extends UniTest:
     intercept[WvletLangException] {
       fromSql("create table \"\"\"a\" as select 1")
     }.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
+  test("should print a comment at the table of a semi join once") {
+    for table <- Seq("t as\nl", "\ns.l") do
+      val wv = fromSql(
+        s"select a from ${table} anti join (-- the table\nselect a from u) as r using (a)"
+      )
+      wv.split("-- the table", -1).length shouldBe 2
+  }
+
+  test("should add no braces to a query with a comment") {
+    val printed = print("from {\n  -- one\n  from { from a } as b\n  select x\n} as c")
+    printed shouldContain "-- one"
+    printed shouldNotContain "{ from a }"
+    print(printed) shouldBe printed
+  }
+
+  test("should refuse a function of SQL that would read the files of a workspace") {
+    for f <- Seq("files", "read_text", "read_bytes", "blame") do
+      intercept[WvletLangException](fromSql(s"select a from ${f}(b)")).statusCode shouldBe
+        StatusCode.NOT_IMPLEMENTED
+    fromSql("select a from read_text('x.md')") shouldContain "read_text('x.md')"
+  }
+
+  test("should print a comma after a nested join as a cross join") {
+    for join <- Seq("join", "cross join") do
+      val printed = print(s"from s ${join} from t join u on k and d, n").replaceAll("\\s+", " ")
+      printed shouldContain "cross join n"
+      print(printed).replaceAll("\\s+", " ") shouldBe printed
   }
 
 end WvletGeneratorTest
