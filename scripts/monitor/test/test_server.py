@@ -50,6 +50,34 @@ class ServerTest(unittest.TestCase):
             self.assertFalse(line.endswith(install.MARK))
             self.assertNotIn("%", line)
 
+    def test_projects_and_jobs_are_in_the_folder_that_an_update_backs_up(self):
+        served = json.loads(server.host_files(CONFIG)[f"{server.SERVER_FILES}/server.jsonc"])
+        folder = f"$HOME/{CONFIG['host']['folder']}"
+        self.assertEqual((served["projectsDir"], served["jobsDir"]),
+                         (f"{folder}/work/.wvlet/projects", f"{folder}/work/.wvlet/jobs"))
+        script = server.install_script("a", "wvlet 1")
+        self.assertIn("for d in data work; do", script)
+        self.assertIn(f'sed -i "s|\\$HOME|$HOME|g" new/{server.SERVER_FILES}/server.jsonc', script)
+
+    def test_an_update_keeps_the_items_of_flows_once(self):
+        with tempfile.TemporaryDirectory() as name:
+            old, new = Path(name) / server.OLD_ITEMS, Path(name) / server.STATE / "jobs/items.db"
+
+            def keep():
+                subprocess.run(["bash", "-euc", server.KEEP_ITEMS], cwd=name, check=True)
+
+            keep()
+            self.assertFalse(new.exists())
+            old.parent.mkdir(parents=True)
+            old.write_text("1")
+            old.with_name("items.db-wal").write_text("2")
+            keep()
+            self.assertEqual((new.read_text(), new.with_name("items.db-wal").read_text()), ("1", "2"))
+            self.assertFalse(new.with_name("items.db-shm").exists())
+            new.write_text("3")
+            keep()
+            self.assertEqual(new.read_text(), "3")
+
     def test_queue_files_hold_hashes_and_each_key_has_only_its_grants(self):
         machines = [{"name": "a", "ssh": "a.example", "ssh_from_host": "", "tasks": {"cpus": 4, "memory": "8GB"}},
                     {"name": "b", "ssh": "b.example", "ssh_from_host": "b-in", "locks": ["/l 1", "/l2"], "tasks": {"cpus": 2, "memory": "4GB"}},

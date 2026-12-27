@@ -89,6 +89,7 @@ docker run --rm ghcr.io/wvlet/wvlet:<version> version
 ```
 
 - A server reads its files from `~/.wvlet/server/`. To keep them on the host, mount a folder that has `server/` in it, and name it: `-v /srv/wvlet-config:/etc/wvlet -e WVLET_HOME=/etc/wvlet`. User 1000 must be able to read the files, and to write `access.json` for `grant` to work.
+- A server keeps deployed projects and its job history in the [`server-state` folder](../usage/remote-server.md#server-state) of the same place, `~/.wvlet` or `WVLET_HOME`. Mount a disk there to keep them when the container is replaced. If the server can't write to that folder, name others on a disk with `projectsDir` and `jobsDir` in `server.jsonc`: it doesn't start otherwise.
 - A process uses up to 75% of its container's memory limit as Java heap. If you set `JAVA_OPTS`, add `-XX:MaxRAMPercentage=75` or an `-Xmx` to it, since it replaces the image's own.
 - Mount a disk at `/tmp`, where operators and results that don't fit in memory go.
 - Give a stopped worker time to finish its tasks: `docker stop -t 330`.

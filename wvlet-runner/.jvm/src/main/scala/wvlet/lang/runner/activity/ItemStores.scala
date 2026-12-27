@@ -36,11 +36,23 @@ object ItemStores:
     workEnv
   )
 
+  /** The item store in the given folder, of the type WVLET_ITEM_STORE selects */
+  def inFolder(dir: Path): ItemStore = ofType(
+    sys.env.getOrElse(STORE_TYPE_ENV, STORE_TYPE_SQLITE),
+    dir
+  )
+
   /** Create an item store of the given type (sqlite or memory) under the work environment */
-  def ofType(storeType: String, workEnv: WorkEnv): ItemStore =
+  def ofType(storeType: String, workEnv: WorkEnv): ItemStore = ofType(
+    storeType,
+    Path.of(workEnv.targetFolder, "flow-runs")
+  )
+
+  /** Create an item store of the given type (sqlite or memory) in the given folder */
+  def ofType(storeType: String, dir: Path): ItemStore =
     storeType match
       case STORE_TYPE_SQLITE =>
-        SQLiteItemStore(Path.of(workEnv.targetFolder, "flow-runs", "items.db"))
+        SQLiteItemStore(dir.resolve("items.db"))
       case STORE_TYPE_MEMORY =>
         InMemoryItemStore()
       case other =>

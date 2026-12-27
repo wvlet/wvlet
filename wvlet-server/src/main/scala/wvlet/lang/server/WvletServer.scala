@@ -85,6 +85,7 @@ import wvlet.uni.log.LogSupport
 import wvlet.uni.weaver.Weaver
 import wvlet.uni.rx.Rx
 
+import java.nio.file.Path
 import scala.concurrent.duration.Duration
 import scala.concurrent.duration.FiniteDuration
 import scala.util.Try
@@ -293,12 +294,13 @@ case class WvletServerConfig(
 
   /** The folder of the projects deployed with `wvlet deploy` */
   def resolvedProjectsDir: String = projectsDir.getOrElse(
-    // Not under targetFolder: without .wv files it is a cache folder, and target/ is disposable
-    s"${workDir.stripSuffix("/")}/.wvlet/projects"
+    s"${ServerState.folderOf(workDir)}/${ServerState.Projects}"
   )
 
-  /** The folder of the job store */
-  def resolvedJobsDir: String = jobsDir.getOrElse(s"${workDir.stripSuffix("/")}/.wvlet/jobs")
+  /** The folder of the job store and of the activity items of flows */
+  def resolvedJobsDir: String = jobsDir.getOrElse(
+    s"${ServerState.folderOf(workDir)}/${ServerState.Jobs}"
+  )
 
   /** Where the job store lives and how long it keeps finished jobs */
   def jobStoreConfig: JobStoreConfig =
@@ -787,7 +789,9 @@ object WvletServer extends LogSupport:
 
   /** Runs the server until it is stopped. Tests replace bindings of its design with `customize` */
   private[server] def run(config: WvletServerConfig, customize: Design => Design = identity): Unit =
-    customize(design(config))
+    val serverDesign = customize(design(config))
+    ServerState.prepare(config)
+    serverDesign
       .withProductionMode
       .build[HttpServer] { server =>
         info(s"- log file path: ${config.workEnv.logFile}")
@@ -1185,9 +1189,10 @@ object WvletServer extends LogSupport:
       .add(machineDesign)
       .add(monitorDesign)
       .add(projectDesign(resolvedConf.resolvedProjectsDir, access, authenticators))
-      // Durable by default: queued and in-flight attempts survive a server restart
-      .bindProvider[WorkEnv, TaskQueue] { (workEnv: WorkEnv) =>
-        val queue = TaskQueue(ItemStores.forWorkEnv(workEnv))
+      // Durable by default: queued and in-flight attempts survive a server restart. They are in the
+      // folder of the jobs, which the job store has locked, since a start offers them to workers
+      .bindProvider[JobStore, TaskQueue] { (jobs: JobStore) =>
+        val queue = TaskQueue(ItemStores.inFolder(Path.of(jobs.config.dir)))
         queue.startLeaseSweeper(WvletServer.LeaseSweepIntervalMillis)
         queue
       }
@@ -1241,10 +1246,10 @@ object WvletServer extends LogSupport:
 
   end design
 
-  private def newTestJobsDir(): String =
-    val base = IOPath.of("target", "test-jobs")
+  private def newTestDir(name: String): String =
+    val base = IOPath.of("target", s"test-${name}")
     FileSystem.createDirectoryIfNotExists(base)
-    FileSystem.createTempDirectory("jobs", Some(base)).toString
+    FileSystem.createTempDirectory(name, Some(base)).toString
 
   // Bind port = 0 so the design's unusedPortFrom helper acquires whichever local
   // port the OS hands back — same effect the dropped airframe IOUtil.unusedPort had.
@@ -1254,7 +1259,8 @@ object WvletServer extends LogSupport:
     config.copy(
       port = 0,
       // One job store per server: a store folder is locked by the server that opens it
-      jobsDir = config.jobsDir.orElse(Some(newTestJobsDir()))
+      jobsDir = config.jobsDir.orElse(Some(newTestDir(ServerState.Jobs))),
+      projectsDir = config.projectsDir.orElse(Some(newTestDir(ServerState.Projects)))
     )
   ).bindProvider { (server: HttpServer) =>
     // Force the JVM HTTP channel factory before constructing the client.

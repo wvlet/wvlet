@@ -33,6 +33,8 @@ SCRIPTS = Path(__file__).resolve().parent
 RUNNER = SCRIPTS.parent / "runner/runner.py"
 MARK = "# wvlet-server-for-monitor"
 SERVER_FILES = "home/.wvlet/server"  # where the server looks for its settings, by fixed names
+STATE = "work/.wvlet"  # the server's projects and jobs, in a folder that an update backs up
+OLD_ITEMS = "home/.cache/wvlet/target/flow-runs/items.db"  # where builds before `server-state` kept the flows' items
 SERVER_FILES_CLASS = "wvlet/lang/server/ServerFiles.class"  # reads them. Builds without it ignore the folder
 OLD_BUILD = ("doesn't read the server's settings and keys, so it would start without keys. "
              "Nothing was changed. Pass --package with a newer build")
@@ -64,6 +66,12 @@ RUNNER_KEY = """mkdir -p keys; [ -s keys/runner ] || head -c 32 /dev/urandom | b
 sed -i "s/RUNNER_SHA256/$(sha256sum < keys/runner | cut -d' ' -f1)/" new/home/.wvlet/server/api-keys.json
 """
 KEYS = ("admin", "submit", "collector")  # made on this Mac
+# Resumed flow runs need the items of their earlier attempts
+KEEP_ITEMS = f"""if [ -f {OLD_ITEMS} ] && [ ! -f {STATE}/jobs/items.db ]; then
+  mkdir -p {STATE}/jobs
+  for s in -wal -shm ""; do [ ! -f {OLD_ITEMS}$s ] || cp -p {OLD_ITEMS}$s {STATE}/jobs/items.db$s; done
+fi
+"""
 # A process that holds its lock is the one that wrote the pid
 STOP = """stop() { flock -n $1.lock true || kill $(cat $1.pid) || true; for i in $(seq 120); do flock -n $1.lock true && return; sleep 0.5; done
   echo "$1 doesn't stop" >&2; exit 1; }
@@ -138,6 +146,7 @@ def host_files(config, keys=None):
     if keys:
         settings["token_file"] = "keys/collector"
     server = {"host": "127.0.0.1", "port": host["port"], "profile": "monitor", "maxRunningQueries": 4,
+              "projectsDir": f"{folder}/{STATE}/projects", "jobsDir": f"{folder}/{STATE}/jobs",
               "jobRetention": host.get("job_retention", "30d" if keys else "1d"),
               # Without a queue, everyone with an account on the host is an admin (see the README)
               **({"unrecordedUsers": ["collector"]} if keys else {"authentication": "none"})}
@@ -196,7 +205,7 @@ rm new/package.tar.gz; test -d "packages/$package/lib"
 for d in data work; do [ ! -d $d ] || cp -a $d $backup/; done; readlink current > $backup/package || true
 echo "The data before the update: $PWD/$backup"
 ls -d backups/* | head -n -2 | xargs -r rm -r
-""" if package else ""
+""" + KEEP_ITEMS if package else ""
     link = ('ln -sfn "packages/$package" current; '
             'find packages -mindepth 1 -maxdepth 1 ! -name "$package" -exec rm -r {} +') if package else ""
     return edit_crontab(MARK) + check + STOP + f"""mkdir -p {folder}; cd {folder}
@@ -206,6 +215,7 @@ crontab "$new"
 stop collector; stop server
 {DRAIN}{keep}{link}
 sed "s|\\$HOME|$HOME|g" new/profiles.json > home/.wvlet/profiles.json; rm new/profiles.json
+sed -i "s|\\$HOME|$HOME|g" new/{SERVER_FILES}/server.jsonc
 {RUNNER_KEY if runners else ""}rm -rf {SERVER_FILES}; cp -r new/. .; rm -r new
 for f in server collector; do [ ! -f $f.log ] || mv $f.log $f.log.old; done
 printf '%s\\n' {shlex.quote(lines)} >> "$new"; crontab "$new"
