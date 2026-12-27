@@ -1,5 +1,6 @@
 package wvlet.lang.runner
 
+import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
@@ -52,7 +53,8 @@ class RemoteStagesProject(
   def run(
       flow: String,
       launcher: FlowStageLauncher,
-      resumeFrom: Option[FlowRunRecord] = None
+      resumeFrom: Option[FlowRunRecord] = None,
+      runId: Option[String] = None
   ): FlowExecutionResult =
     val (name, args) = FlowRunLauncher.parseFlowCall(flow)
     Using.resource(store()) { s =>
@@ -64,7 +66,7 @@ class RemoteStagesProject(
         s,
         resumeFrom = resumeFrom,
         args = args,
-        run = FlowRunOptions().withStageLauncher(launcher)
+        run = FlowRunOptions(runId = runId).withStageLauncher(launcher)
       )
     }
 
@@ -383,6 +385,29 @@ class RemoteStagesTest extends UniTest:
     again.requests.size shouldBe 1
     (again.requests.head == record.stages.head.request) shouldBe false
     resumed.tableRows("kept") shouldBe Seq(Seq(1), Seq(1))
+  }
+
+  test("should write once when a run starts again whose process was lost in its first stage") {
+    val p = RemoteStagesProject(
+      Map("f.wv" -> "flow F = {\n  stage add = from [[1]] as t(id) | append to kept\n}"),
+      newDatabase()
+    )
+    val first = p.run("F", Launcher())
+    check(first)
+    Using.resource(p.store()) { s =>
+      // The record of the start, which is saved again only when a stage ends
+      val r = s.get(first.runId).get
+      s.save(
+        r.copy(stages =
+          r.stages
+            .map(st =>
+              StageRunRecord(st.name, StageState.Pending.stateName, 0, request = st.request)
+            )
+        )
+      )
+    }
+    check(p.run("F", Launcher(), runId = Some(first.runId)))
+    p.tableRows("kept") shouldBe Seq(Seq(1))
   }
 
   test("should fail before the first stage when the tables are on this host") {

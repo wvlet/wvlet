@@ -423,14 +423,25 @@ private[runner] object FlowRunState:
     * The state before the first stage starts. The successful stages of `resumeFrom` keep what they
     * recorded, and the others get a fresh retry budget. Those of `withRequests` also keep their
     * request id, or get a new one. The record of this state must be saved before the first attempt
+    *
+    * @param seen
+    *   the record that the run has, if any. A process that was lost in the first stages leaves one
+    *   in which nothing has started, so its run isn't resumed but starts again, and may already
+    *   have written
     */
   def start(
       plan: FlowRunPlan,
       resumeFrom: Option[FlowRunRecord] = None,
-      withRequests: Set[String] = Set.empty
+      withRequests: Set[String] = Set.empty,
+      seen: Option[FlowRunRecord] = None
   ): FlowRunState =
     val requests =
-      resumeFrom.toList.flatMap(_.stages).flatMap(s => s.request.map(s.name -> _)).toMap
+      resumeFrom
+        .orElse(seen)
+        .toList
+        .flatMap(_.stages)
+        .flatMap(s => s.request.map(s.name -> _))
+        .toMap
     def fresh(stage: String) = StageProgress(request =
       Option.when(withRequests(stage))(requests.getOrElse(stage, ULID.newULIDString))
     )
