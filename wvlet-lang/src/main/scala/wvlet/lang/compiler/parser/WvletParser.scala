@@ -447,9 +447,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         t.token match
           case id if id.isIdentifier =>
             identifier()
-          case WvletToken.PLUS | WvletToken.MINUS | WvletToken.STAR | WvletToken.DIV | WvletToken
-                .MOD | WvletToken.AMP | WvletToken.EQ | WvletToken.NEQ | WvletToken.LT | WvletToken
-                .LTEQ | WvletToken.GT | WvletToken.GTEQ =>
+          case s if WvletToken.functionNameSymbols.contains(s) =>
             // symbols
             consume(t.token)
             UnquotedIdentifier(t.str, spanFrom(t))
@@ -2792,9 +2790,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         t.token match
           case id if id.isIdentifier =>
             identifier()
-          case WvletToken.PLUS | WvletToken.MINUS | WvletToken.STAR | WvletToken.DIV | WvletToken
-                .MOD | WvletToken.AMP | WvletToken.EQ | WvletToken.NEQ | WvletToken.LT | WvletToken
-                .LTEQ | WvletToken.GT | WvletToken.GTEQ =>
+          case s if WvletToken.functionNameSymbols.contains(s) =>
             // symbols
             consume(t.token)
             UnquotedIdentifier(t.str, spanFrom(t))

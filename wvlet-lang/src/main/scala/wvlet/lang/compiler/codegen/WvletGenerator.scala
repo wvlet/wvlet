@@ -1269,7 +1269,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               empty
             else
               bracket(cl(t.params.map(_.wvExpr)))
-          val defContexts = wl(t.defContexts.map(x => wl("in", expr(x.contextType))))
+          val defContexts = contexts(t.defContexts)
           val parent      =
             if t.parents.isEmpty then
               None
@@ -1316,8 +1316,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               empty
             else
               paren(cl(p.params.map(x => expr(x))))
-          val defContexts = wl(p.defContexts.map(x => wl("in", expr(x.contextType))))
-          group(wl("def", text(p.name.name) + params, defContexts, "=")) +
+          group(wl("def", functionName(p.name.name) + params, contexts(p.defContexts), "=")) +
             nest(linebreak + relation(p.body))
         case f: FlowDef =>
           val dependency =
@@ -1383,7 +1382,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             )
           )
         case f: TopLevelFunctionDef =>
-          functionDef(f.functionDef)
+          expr(f.functionDef)
         case other =>
           unsupportedNode(s"statement ${other.nodeName}", other.span)
     }
@@ -1995,7 +1994,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           wl(key + ":", expr(s.value))
         case d: DefArg =>
           wl(
-            d.name.name + ":" + DataType.declarationOf(d.givenDataType),
+            fieldName(d.name.name) + ":" + DataType.declarationOf(d.givenDataType),
             d.defaultValue.map(x => wl("=", expr(x)))
           )
         case f: FieldDef =>
@@ -2046,19 +2045,12 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         expr(other)
 
   private def functionDef(f: FunctionDef)(using sc: SyntaxContext): Doc =
-    // Operators and keywords can be names of functions as they are
-    val name =
-      if WvletGenerator.functionNames.contains(f.name.name) then
-        text(f.name.name)
-      else
-        fieldName(f.name.name)
+    val name = functionName(f.name.name)
     val args =
       if f.args.isEmpty then
         empty
       else
         paren(cl(f.args.map(a => expr(a))))
-    val contexts =
-      Option.when(f.defContexts.nonEmpty)(wl("in", cl(f.defContexts.map(c => expr(c.contextType)))))
     val returns = f
       .retType
       .map {
@@ -2073,15 +2065,33 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
       .expr
       .map {
         case n: NativeExpression =>
-          wl("= native", n.script.map(p => expr(StringLiteral.fromString(scriptPath(p), n.span))))
+          val script = n.script.map(p => expr(StringLiteral.fromString(scriptPath(p), n.span)))
+          wl("=", code(n)(wl("native", script)))
         case e =>
           wl("=", expr(e))
       }
-    code(f) {
-      group(wl(wl("def", name + args, contexts) + returns, body))
-    }
+    val head = wl("def", name + args, contexts(f.defContexts))
+    // `-:` would read as one operator
+    val gap =
+      if returns.nonEmpty && f.args.isEmpty && f.defContexts.isEmpty &&
+        WvletToken.functionNameSymbols.exists(_.str == f.name.name)
+      then
+        ws
+      else
+        empty
+    group(wl(head + gap + returns, body))
 
   end functionDef
+
+  /** The name of a definition, which may be an operator or a keyword without quotes */
+  private def functionName(name: String): Doc =
+    if WvletGenerator.unquotedFunctionNames.contains(name) then
+      text(name)
+    else
+      fieldName(name)
+
+  private def contexts(defContexts: List[DefContext])(using sc: SyntaxContext): Option[Doc] =
+    Option.when(defContexts.nonEmpty)(wl("in", cl(defContexts.map(c => expr(c.contextType)))))
 
   /** The path of a script as its file declares it: from the folder of the file */
   private def scriptPath(path: String): String =
@@ -2213,4 +2223,5 @@ end WvletGenerator
 
 object WvletGenerator:
   /** The operators and keywords that a definition may use as its name without quotes */
-  private val functionNames: Set[String] = WvletToken.allKeywordAndSymbol.map(_.str).toSet
+  private val unquotedFunctionNames: Set[String] =
+    (WvletToken.keywords ++ WvletToken.functionNameSymbols).map(_.str).toSet

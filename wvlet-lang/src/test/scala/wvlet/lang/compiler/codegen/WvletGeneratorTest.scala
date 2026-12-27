@@ -89,6 +89,26 @@ class WvletGeneratorTest extends UniTest:
       print(inTrait) shouldBe inTrait
   }
 
+  test("should print the names and contexts of definitions so that they read back") {
+    for f <- Seq(
+        "def - : int = native",
+        "def `->`(a:int): int = native",
+        "def f(`my arg`:int): int = `my arg` + 1",
+        "def f in duckdb, trino =\n  where x"
+      )
+    do
+      print(f).trim shouldBe f
+  }
+
+  test("should print each comment of a function definition once") {
+    val printed = print(
+      "trait m = {\n  -- doc\n  def to_int: int =\n    -- in the engine\n    native\n}\n-- top\ndef g: int = 1"
+    )
+    for text <- Seq("-- doc", "-- in the engine", "-- top") do
+      printed.split(text, -1).length shouldBe 2
+    print(printed) shouldBe printed
+  }
+
   test("should print only the steps of debug, on its input") {
     val printed = print("from t select a debug { join u on b limit 3 }").replaceAll("\\s+", " ")
     printed shouldContain "debug { join u on b limit 3 }"
