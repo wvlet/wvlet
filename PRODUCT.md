@@ -14,6 +14,7 @@ Wvlet is a flow-style query language with a columnar engine built in. The same q
 ## Principles
 
 - **Flow order over SQL familiarity.** Wvlet is [a new language, not a SQL dialect](website/docs/development/design.md#minor-design-choices), so "SQL writes it this way" doesn't settle a syntax question. SQL input and generated SQL do follow SQL.
+- **A better syntax over compatibility, for now.** Wvlet's own syntax may change outright, without a deprecation period or the old form beside it, so existing queries may need an edit. Update the specs, docs, and bundled skill in the same PR.
 - **The same rows on every engine, or an error.** Once a flow form has a meaning, every target returns the same rows. A target that can't express it fails, even when an approximate translation would run. See [SQL semantics](design/sql-semantics.md#rules-in-order).
 - **Correct rows over speed.** A faster plan never justifies a wrong result. DuckDB decides what a SQL query means only when the reference engines disagree; [the order of the rules](design/sql-semantics.md#rules-in-order) matters.
 - **One portable function name over each engine's own.** Standard functions are named for Wvlet, not copied from an engine's catalog, although that makes porting functions slower. See [the naming decision](adr/2026-11-23-stdlib-function-naming.md).
@@ -22,6 +23,7 @@ Wvlet is a flow-style query language with a columnar engine built in. The same q
 - **Agents are users.** A syntax or CLI change isn't finished until the agent guide and the bundled skill teach it. See [agent docs](design/agent-docs.md).
 - **A failed build must not look like a finished one.** On the Wvlet engine, a failed build or data test publishes nothing. SQL engines write each model as it is built, so don't promise this for every target. See [when a build fails](website/docs/syntax/model-pipelines.md#when-a-build-fails).
 - **Activity that isn't recorded can't be improved.** Query logs, usage logs, and telemetry are part of a feature, not a later addition: without them, nobody can analyze or optimize the system. Accept their storage and upkeep cost. Collect them in [L-Store](website/docs/engines/wvlet-engine-lstore.md), so that Wvlet queries its own history. See [activity logs](design/principles.md#activity-logs).
+- **Safe pipelines over a fast start.** A pipeline spends its time in its queries, so a second of startup matters little. Put checks before a build, previews of an edit, and correct rows first, in the work and in comparisons with other tools.
 - **Report what can't be converted.** A migration tool leaves a visible TODO instead of guessing, although the converted project then needs manual work. See [dbt import](design/dbt-import.md#contract).
 
 ## Non-goals
