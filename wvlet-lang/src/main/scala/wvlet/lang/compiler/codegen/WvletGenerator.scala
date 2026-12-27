@@ -767,8 +767,17 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             case head :: tail =>
               val hd = relation(head)
               // The operator and its input stay on one line, as a stage reads a new line as a pipe
-              val tl = tail.map(x => text(op) + ws + indentedBrace(relation(x)))
-              hd :: tl
+              val tl = tail.map {
+                case b: BracedRelation =>
+                  text(op) + ws + relation(b)
+                case x =>
+                  text(op) + ws + indentedBrace(relation(x))
+              }
+              head match
+                case _: FlowMerge =>
+                  hd :: (text("|") + ws + tl.head) :: tl.tail
+                case _ =>
+                  hd :: tl
         code(s) {
           lines(rels)
         }
