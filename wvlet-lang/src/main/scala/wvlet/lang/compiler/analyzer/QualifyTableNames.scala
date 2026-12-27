@@ -53,6 +53,13 @@ object QualifyTableNames extends Phase("qualify-table-names"):
       )
     unit
 
+  /** The same for the names of a statement that are known only as it runs */
+  def atRun(statement: LogicalPlan)(using ctx: Context): LogicalPlan =
+    if isNeeded then
+      qualify(statement, ctx.global.chosenCatalog.toList :+ ctx.defaultSchema, onlyTargets = true)
+    else
+      statement
+
   // The show statements that name a table
   private val tableShows = Set(
     ShowType.createTable,
@@ -64,7 +71,9 @@ object QualifyTableNames extends Phase("qualify-table-names"):
     ShowType.log
   )
 
-  private def qualify(plan: LogicalPlan, chosen: List[String])(using ctx: Context): LogicalPlan =
+  private def qualify(plan: LogicalPlan, chosen: List[String], onlyTargets: Boolean = false)(using
+      ctx: Context
+  ): LogicalPlan =
     // A catalog, if chosen, and a schema. Empty after a `use` whose names stay as they are
     var qualifier = chosen
     // The names that the enclosing query, flow, or definition gives its own relations and parameters
@@ -275,6 +284,10 @@ object QualifyTableNames extends Phase("qualify-table-names"):
             rewrite(s)
 
     plan match
+      case d @ (_: Delete | _: UpdateColumns) if onlyTargets =>
+        rewrite(d)
+      case p if onlyTargets =>
+        withMetadataOf(p, rule.applyOrElse(p, identity[LogicalPlan]))
       case p: PackageDef =>
         p.mapChildrenOutermost(statement)
       case other =>

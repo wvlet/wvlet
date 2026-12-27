@@ -21,6 +21,7 @@ import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.compiler.analyzer.AccessCheck
+import wvlet.lang.compiler.analyzer.QualifyTableNames
 import wvlet.lang.compiler.analyzer.EngineFunctionValidator
 import wvlet.lang.compiler.analyzer.GroupedRows
 import wvlet.lang.compiler.*
@@ -295,6 +296,25 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
 
   protected def executeSave(save: Save)(using Context): QueryResult =
     throw notSupported("save statements")
+
+  /**
+    * The statement with the values of its interpolated names, such as of a loop variable. The
+    * access check couldn't see them before, so the statement to run is checked by its real names
+    */
+  private def withKnownNames[P <: LogicalPlan](statement: P)(using Context): P =
+    if !GenSQL.hasUnboundName(statement) then
+      statement
+    else
+      val bound = QualifyTableNames.atRun(GenSQL.bindNames(statement))
+      if GenSQL.hasUnboundName(bound) then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            "Can't tell a name in this statement: its parts must be constants, vals, or loop variables",
+            statement.sourceLocation
+          )
+      AccessCheck.checkNamesAtRun(bound)
+      bound.asInstanceOf[P]
 
   private def checkDatabaseAlias(ddl: TopLevelStatement)(using Context): Unit =
     val alias =
@@ -830,10 +850,11 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
               QueryResult.empty
         case q: ExecuteQuery =>
           processQuery(q)
-        case ExecuteSave(save, queryPlan) =>
+        case ExecuteSave(unbound, queryPlan) =>
+          val save = withKnownNames(unbound)
           if activeEngineSession.isEmpty then
             // Before the queries of its tests run
-            GenSQL.checkTarget(GenSQL.bindSaveTarget(save))
+            GenSQL.checkTarget(save)
           // Evaluate test/debug if exists, which report their own results
           process(queryPlan)
           report(withOpenedTables(save)(executeSave))
@@ -856,7 +877,8 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         case ExecuteCommand(e) =>
           // Command produces no QueryResult other than errors
           report(executeCommand(e))
-        case ExecuteDDL(ddl) =>
+        case ExecuteDDL(unbound) =>
+          val ddl = withKnownNames(unbound)
           checkDatabaseAlias(ddl)
           report(executeDDL(ddl))
         case ExecuteFlow(flow) =>
