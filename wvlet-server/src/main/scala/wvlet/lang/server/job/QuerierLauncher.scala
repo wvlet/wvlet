@@ -53,8 +53,8 @@ case class LaunchedQueriers(alive: Int, ended: Map[String, String] = Map.empty)
   */
 trait QuerierLauncher extends AutoCloseable:
   /**
-    * Whether others can read the code of a launch on its way to the querier. Then a second process
-    * that shows it means that the first one may be a stranger, and the launch is given up
+    * Whether a second process that shows the code of a launch means that the first one may be a
+    * stranger, who read it on its way to the querier. Then the launch is given up
     */
   def showsCode: Boolean
 
@@ -146,6 +146,8 @@ object QuerierLaunchers:
           pool.launcher match
             case c: EcsLauncherConfig =>
               EcsQuerierLauncher(name, c, credentials)
+            case c: LambdaLauncherConfig =>
+              LambdaQuerierLauncher(name, c, credentials)
             case c: LocalLauncherConfig =>
               if c.account == ownAccount then
                 throw StatusCode

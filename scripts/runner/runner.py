@@ -41,6 +41,7 @@ STOP_GRACE = 10  # seconds between SIGTERM and SIGKILL
 PULSE = 10  # seconds between the signs of life for a supervisor
 SILENCE = 60  # seconds without one after which it stops its command
 REPORT_PATIENCE = 1800  # seconds that a querier goes on trying to report to a server that is away
+DEADLINE_MARGIN = STOP_GRACE + 15  # seconds before the end of a Lambda function that its command is stopped
 LOG_REQUEST = 40 * 1024  # bytes of JSON. The server reads requests of up to 64 KB
 LOG_TAIL = 256 * 1024  # bytes kept of the end of an output that is too long
 LOG_DELAY = 1.0  # seconds, so that lines are sent together
@@ -706,7 +707,8 @@ class Task:
         say(f"{self.id}: started")
         sender = threading.Thread(target=self.send_output, daemon=True)
         sender.start()
-        timer = threading.Timer(self.spec["timeLimitSeconds"], self.stop, ["TIMED_OUT"])
+        limit, left = self.spec["timeLimitSeconds"], self.runner.seconds_left()
+        timer = threading.Timer(max(min(limit, left), 0), self.stop, ["TIMED_OUT"])
         timer.daemon = True
         timer.start()
         self.tell("go")
@@ -745,6 +747,8 @@ class Task:
         code = int(rest) if kind == "exit" else None
         if self.stop_reason:
             outcome, error = self.stop_reason, None
+            if outcome == "TIMED_OUT" and left < limit:
+                error = "Stopped shortly before the end of the Lambda function that it ran in"
         elif kind == "exit":
             outcome, error = "EXITED", output.get("error")
         else:
@@ -775,6 +779,10 @@ class Runner:
 
     def may_start(self):
         return True
+
+    def seconds_left(self):
+        """How long a command may still run, whatever its own time limit is"""
+        return float("inf")
 
     def reported(self):
         """The tasks for a heartbeat"""
@@ -884,17 +892,21 @@ class Querier(Runner):
     """Runs the one task that the server launched this process for, and ends. Another process may have been
     launched for the same attempt, and the server lets one of them start it"""
 
-    def __init__(self, server, pool, attempt, runner_id, launch_seconds, folder):
+    def __init__(self, server, pool, attempt, runner_id, launch_seconds, folder, deadline):
         super().__init__(server, pool, None, folder, None)
         job, _, attempt_id = attempt.partition("/")
         self.attempt = {"jobId": job, "attemptId": attempt_id}
         # Of two processes from one launch, each has an id of its own
         self.id = f"{runner_id or 'querier'}.{self.id}"
         self.start_until = time.monotonic() + launch_seconds
+        self.deadline = deadline  # of the Lambda function, in milliseconds since 1970
         self.stopped = threading.Event()
 
+    def seconds_left(self):
+        return self.deadline / 1000 - time.time() - DEADLINE_MARGIN if self.deadline else float("inf")
+
     def may_start(self):
-        return time.monotonic() < self.start_until and not self.stopped.is_set()
+        return time.monotonic() < self.start_until and self.seconds_left() > 0 and not self.stopped.is_set()
 
     def reported(self):
         # Before the start, another process may have the attempt, which this one must not keep alive
@@ -949,6 +961,28 @@ class Querier(Runner):
             sys.exit("The task didn't start here")
 
 
+def serve_lambda():
+    """The runtime of an AWS Lambda function: runs a querier for each event. An error would make Lambda send the event
+    again, so it never reports one. The server sees whether the task ran"""
+    api = f"http://{os.environ['AWS_LAMBDA_RUNTIME_API']}/2018-06-01/runtime/invocation/"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    while True:
+        with opener.open(api + "next") as answer:  # waits for an event
+            headers, body = answer.headers, answer.read()
+        try:
+            event = json.loads(body)
+            subprocess.run(
+                [sys.executable, os.path.abspath(__file__), *event["arguments"],
+                 "--deadline", headers["Lambda-Runtime-Deadline-Ms"]],
+                env={**os.environ, "WVLET_LAUNCH_CODE": event["code"]}, stdin=subprocess.DEVNULL)
+        except (ValueError, KeyError, TypeError, OSError) as e:
+            say("Not an event of a wvlet server:", type(e).__name__)  # it may hold a code
+        echo = {k: headers[k] for k in ["Lambda-Runtime-Invocation-Id"] if headers[k]}
+        request = urllib.request.Request(api + headers["Lambda-Runtime-Aws-Request-Id"] + "/response", b"null", echo)
+        with opener.open(request) as answer:
+            answer.read()
+
+
 def read_line():
     """A line of stdin, and nothing after it, which another reader gets"""
     line = bytearray()
@@ -960,6 +994,8 @@ def read_line():
 def main():
     if sys.argv[1:2] == ["--supervise"]:
         return supervise()
+    if sys.argv[1:2] == ["--lambda"]:
+        return serve_lambda()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--server", required=True, help="URL of the wvlet server")
     parser.add_argument("--machine", required=True, help="the name of this machine in the server's machines file")
@@ -974,6 +1010,7 @@ def main():
     querier.add_argument("--runner-id", help="how the server knows this launch")
     querier.add_argument("--account", help="refuse to run as another user than this one")
     querier.add_argument("--launch-seconds", type=int, default=300, help="how long the task may take to start")
+    querier.add_argument("--deadline", type=int, metavar="MILLIS", help="when the Lambda function ends")
     args = parser.parse_args()
     if args.account and pwd.getpwuid(os.getuid()).pw_name != args.account:
         sys.exit(f"This runs as {pwd.getpwuid(os.getuid()).pw_name}, and the pool wants {args.account}")
@@ -1000,7 +1037,7 @@ def main():
         except PermissionError:
             pass  # it leads a group already
         return Querier(Server(args.server, token), args.machine, args.attempt, args.runner_id, args.launch_seconds,
-                       folder).run()
+                       folder, args.deadline).run()
     if args.ssh:
         check = "import os, sys; [open(os.path.expanduser(f), 'a').close() for f in sys.argv[1:]]"
         command = shlex.join(["python3", "-c", check, *([lock] if lock else [])])

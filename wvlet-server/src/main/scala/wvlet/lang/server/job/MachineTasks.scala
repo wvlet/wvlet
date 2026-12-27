@@ -108,6 +108,9 @@ class MachineTasks(
     // Whether a second process showed the code of its launch, so that the first may be a stranger
     var isContested = false
 
+    // Whether a second process showed the code, where that is no reason to end the task
+    var isCodeReused = false
+
     def isRunning: Boolean = job.state == JobState.RUNNING
 
   // Guards all below
@@ -371,6 +374,8 @@ class MachineTasks(
               contested(t)
             else
               launchFailed(code.pool, a, CodeTaken)
+          else
+            t.isCodeReused = true
           refused(CodeTaken)
         case Some((t, _)) if !t.isRunning && clock() <= t.leaseUntil =>
           store.write(Seq(JobWrite.Claim(a.jobId, a.attemptId, r.tokenHash)))
@@ -517,6 +522,15 @@ class MachineTasks(
       )
     if task.timeLimitSeconds < 1 || task.timeLimitSeconds > MaxTimeLimitSeconds then
       refuse(s"The time limit must be within 1 second and ${MaxTimeLimitSeconds / 86400} days")
+    // Those without a limit of their own can run it
+    val limits = machines.map(config.pools.get(_).flatMap(_.launcher.maxTaskSeconds))
+    if limits.nonEmpty && limits.forall(_.exists(_ < task.timeLimitSeconds)) then
+      refuse(
+        s"${machines.mkString(" and ")} runs commands for ${limits
+            .flatten
+            .max} s at most, and the " +
+          s"time limit of this one is ${task.timeLimitSeconds} s. Give it a shorter one"
+      )
     if needsOf(task).bench && task.cpus > config.machines(machines.head).benchCores then
       refuse(
         s"${task.machine.get} has ${config.machines(machines.head).benchCores} CPUs, " +
@@ -1140,6 +1154,7 @@ class MachineTasks(
     reload(t)
     t.isDelivered = false
     t.waitsForMachine = false
+    t.isCodeReused = false
 
   // The runner that had it can't start it any more
   private def giveBack(t: Live): Unit =
@@ -1170,19 +1185,29 @@ class MachineTasks(
                 s"${CodeTaken}, so its result can't be trusted"
               else
                 t.isGone
-                  .fold(s"The runner of ${machine} stopped answering while the task ran")(why =>
-                    s"The querier of ${machine} ended while the task ran: ${why}"
-                  )
+                  .fold(
+                    s"The runner of ${machine} stopped answering while the task ran${reuseOf(t)}"
+                  )(why => s"The querier of ${machine} ended while the task ran: ${why}")
             )
           )
         else if isPool(machine) then
           val seconds = config.pools(machine).launchSeconds
-          launchFailed(machine, attemptOf(t), s"it did not start the task within ${seconds} s")
+          launchFailed(
+            machine,
+            attemptOf(t),
+            s"it did not start the task within ${seconds} s${reuseOf(t)}"
+          )
         else
           giveBack(t)
       }
 
   end expire
+
+  private def reuseOf(t: Live): String =
+    if t.isCodeReused then
+      ". Another process also used its code, which can happen when a launch is delivered twice"
+    else
+      ""
 
   // The machines each task may use now, checking a grant once however many tasks need it
   private def usableMachines(): String => Seq[String] =

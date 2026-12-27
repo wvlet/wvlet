@@ -99,6 +99,9 @@ sealed trait LauncherConfig:
   /** Its name in the machines file */
   def kind: String
 
+  /** The longest time limit of a task, if the launcher has one of its own */
+  def maxTaskSeconds: Option[Long] = None
+
 /**
   * Starts queriers as processes on the server's host.
   *
@@ -182,6 +185,58 @@ end EcsLauncherConfig
 object EcsLauncherConfig:
   val Kind: String = "ecs"
 
+/**
+  * Starts queriers as invocations of an AWS Lambda function.
+  *
+  * @param function
+  *   its name
+  * @param timeoutSeconds
+  *   the timeout that the function is set up with
+  * @param server
+  *   the URL of this server, as the function reaches it
+  * @param qualifier
+  *   a version or an alias of the function
+  * @param folder
+  *   where commands run that name no folder
+  * @param endpoint
+  *   the URL of the Lambda API, if it isn't the region's
+  */
+case class LambdaLauncherConfig(
+    region: String,
+    function: String,
+    timeoutSeconds: Long,
+    server: String,
+    qualifier: Option[String] = None,
+    folder: String = "/tmp",
+    endpoint: Option[String] = None
+) extends LauncherConfig:
+  override def kind: String = LambdaLauncherConfig.Kind
+
+  override def maxTaskSeconds: Option[Long] = Some(
+    timeoutSeconds - LambdaLauncherConfig.ReservedSeconds
+  )
+
+  def withRegion(region: String): LambdaLauncherConfig        = copy(region = region)
+  def withFunction(name: String): LambdaLauncherConfig        = copy(function = name)
+  def withTimeoutSeconds(seconds: Long): LambdaLauncherConfig = copy(timeoutSeconds = seconds)
+  def withServer(url: String): LambdaLauncherConfig           = copy(server = url)
+  def withQualifier(qualifier: String): LambdaLauncherConfig  = copy(qualifier = Some(qualifier))
+  def noQualifier(): LambdaLauncherConfig                     = copy(qualifier = None)
+  def withFolder(folder: String): LambdaLauncherConfig        = copy(folder = folder)
+  def withEndpoint(url: String): LambdaLauncherConfig         = copy(endpoint = Some(url))
+  def noEndpoint(): LambdaLauncherConfig                      = copy(endpoint = None)
+
+end LambdaLauncherConfig
+
+object LambdaLauncherConfig:
+  val Kind: String = "lambda"
+
+  /**
+    * What a function needs besides the command: `runner.py` stops it 25 s before the deadline
+    * (`DEADLINE_MARGIN`), and the start takes a while
+    */
+  val ReservedSeconds: Long = 60
+
 object MachineConfig:
   /** No machines: the server takes no tasks */
   val none: MachineConfig = MachineConfig()
@@ -234,7 +289,9 @@ object MachineConfig:
         "capacityProvider",
         "publicIp",
         "endpoint"
-      )
+      ),
+    LambdaLauncherConfig.Kind ->
+      Set("region", "function", "qualifier", "timeoutSeconds", "endpoint")
   )
 
   // Names of other targets of jobs
@@ -366,19 +423,43 @@ object MachineConfig:
             vs.map(textOf(_, s"each of ${key} of ${what}"))
           case _ =>
             fail(s"${key} of ${what} must be a list of names")
+      def remoteServer: String =
+        val server = text("server").stripSuffix("/")
+        // Whoever can change the traffic could run commands there. runner.py refuses it too
+        if !server.startsWith("https://") && !server.startsWith("http://localhost:") then
+          fail(s"server of ${what} must be an https URL that the queriers can reach")
+        server
       kindOf(what, m) match
+        case LambdaLauncherConfig.Kind =>
+          val function = text("function")
+          if !function.matches("[A-Za-z0-9_-]+") then
+            fail(s"function of ${what} must be the name of a Lambda function, not its ARN")
+          val timeout =
+            need("timeoutSeconds") match
+              case JSONLong(n) if n > LambdaLauncherConfig.ReservedSeconds =>
+                n
+              case _ =>
+                fail(
+                  s"timeoutSeconds of ${what} must be the function's timeout, and longer than " +
+                    s"${LambdaLauncherConfig.ReservedSeconds} s"
+                )
+          LambdaLauncherConfig(
+            text("region"),
+            function,
+            timeout,
+            remoteServer,
+            optional("qualifier"),
+            optional("folder").getOrElse("/tmp"),
+            optional("endpoint")
+          )
         case EcsLauncherConfig.Kind =>
-          val server = text("server").stripSuffix("/")
-          // Whoever can change the traffic could run commands there. runner.py refuses it too
-          if !server.startsWith("https://") && !server.startsWith("http://localhost:") then
-            fail(s"server of ${what} must be an https URL that the containers can reach")
           EcsLauncherConfig(
             text("region"),
             text("cluster"),
             text("taskDefinition"),
             text("container"),
             texts("subnets"),
-            server,
+            remoteServer,
             if m.contains("securityGroups") then
               texts("securityGroups")
             else

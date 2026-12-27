@@ -17,6 +17,7 @@ import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.api.v1.job.*
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.server.job.FakeEcs
+import wvlet.lang.server.job.FakeLambda
 import wvlet.lang.server.job.MachineConfig
 import wvlet.lang.server.job.QuerierLaunchers
 import wvlet.uni.cloud.AwsCredentials
@@ -51,10 +52,10 @@ class WvletServerPoolTest extends UniTest:
     * @param launch
     *   the script that stands for the pool's `command`. `$n` is the number of the launch, and
     *   `$run` runs the querier
-    * @param ecs
-    *   what starts the queriers instead of the script
+    * @param pool
+    *   the settings of a pool that doesn't use the script. `$server` is the URL of the server
     */
-  private class Env(dir: Path, launch: String, launchSeconds: Int, ecs: Option[FakeEcs] = None):
+  private class Env(dir: Path, launch: String, launchSeconds: Int, pool: Option[String] = None):
     private val port       = Using.resource(ServerSocket(0))(_.getLocalPort)
     private var stopServer = () => ()
     Files.writeString(
@@ -67,15 +68,10 @@ class WvletServerPoolTest extends UniTest:
          |""".stripMargin
     )
 
-    private val launcher =
-      ecs match
-        case Some(c) =>
-          s""""launcher": "ecs", "region": "us-east-1", "cluster": "c", "taskDefinition": "q",
-           |  "container": "querier", "subnets": ["subnet-1"], "endpoint": "${c.endpoint}",
-           |  "server": "http://localhost:${port}"""".stripMargin
-        case None =>
-          s""""launcher": "local", "command": ["bash", "${file("launch.sh")}"],
-           |  "account": "${sys.props("user.name")}"""".stripMargin
+    private val launcher = pool
+      .map(_.replace("$server", s"http://localhost:${port}"))
+      .getOrElse(s""""launcher": "local", "command": ["bash", "${file("launch.sh")}"],
+           |  "account": "${sys.props("user.name")}"""".stripMargin)
 
     Files.writeString(
       file("machines.jsonc"),
@@ -128,10 +124,15 @@ class WvletServerPoolTest extends UniTest:
       try body(client)
       finally client.close()
 
-    def submit(command: String): String = rpc(
+    def submit(command: String, timeLimitSeconds: Long = 600): String = rpc(
       _.JobApi
         .submitTask(
-          TaskSubmitRequest(TaskSpec(command).withMachine("pool").withMemoryBytes(1L << 29))
+          TaskSubmitRequest(
+            TaskSpec(command)
+              .withMachine("pool")
+              .withMemoryBytes(1L << 29)
+              .withTimeLimitSeconds(timeLimitSeconds)
+          )
         )
         .jobId
     )
@@ -206,7 +207,14 @@ class WvletServerPoolTest extends UniTest:
               )
             )
       ecs.onStop = arn => Option(processes.get(arn)).foreach(_.destroy())
-      val env = Env(dir, "", 60, Some(ecs))
+      val env = Env(
+        dir,
+        "",
+        60,
+        Some(s""""launcher": "ecs", "region": "us-east-1", "cluster": "c", "taskDefinition": "q",
+           |  "container": "querier", "subnets": ["subnet-1"], "endpoint": "${ecs.endpoint}",
+           |  "server": "$$server"""".stripMargin)
+      )
       try
         env.start()
         body(env, ecs)
@@ -250,6 +258,84 @@ class WvletServerPoolTest extends UniTest:
       e.awaitState(id, JobState.CANCELED)
       e.await("the end of the container")(ecs.running.isEmpty)
       (e.read("runs"), ecs.all.size) shouldBe ("x\n", 1)
+    }
+  }
+
+  /** Environments of a function of [[FakeLambda]] that are processes on this host */
+  private def withLambda(timeoutSeconds: Int = 900, environments: Int = 1)(
+      body: (Env, FakeLambda) => Unit
+  ): Unit =
+    Using.resource(FakeLambda(timeoutSeconds)) { lambda =>
+      val dir      = Files.createTempDirectory(base, "lambda")
+      val runtimes = (1 to environments).map { n =>
+        val b = ProcessBuilder("python3", script.toString, "--lambda")
+        b.environment.put("AWS_LAMBDA_RUNTIME_API", lambda.address)
+        b.redirectErrorStream(true).redirectOutput(dir.resolve(s"out${n}").toFile).start()
+      }
+      val env = Env(
+        dir,
+        "",
+        60,
+        Some(s""""launcher": "lambda", "region": "us-east-1", "function": "tasks",
+           |  "timeoutSeconds": 900, "endpoint": "${lambda.endpoint}",
+           |  "server": "$$server"""".stripMargin)
+      )
+      try
+        env.start()
+        body(env, lambda)
+      finally
+        env.stop()
+        runtimes.foreach(_.destroy())
+    }
+
+  test("should run tasks in a function, one after the other in its environment") {
+    withLambda() { (e, lambda) =>
+      lambda.send("no event of a server")
+      val ids = Seq(e.submit("echo \"[$WVLET_LAUNCH_CODE]\""), e.submit("exit 3"))
+      e.awaitState(ids(0), JobState.FINISHED)
+      e.log(ids(0)) shouldBe "[]\n"
+      e.awaitState(ids(1), JobState.FAILED).exitCode shouldBe Some(3)
+      e.await("the answers")(lambda.finished.size == 3)
+      lambda.invocations.size shouldBe 2
+      e.read("out1").contains("wvc_") shouldBe false
+    }
+  }
+
+  test("should run a command once when its event arrives twice") {
+    withLambda(environments = 2) { (e, lambda) =>
+      lambda.deliveries = 2
+      val id = e.submit("echo x >> runs; until [ -e go ]; do sleep 0.1; done")
+      // The second one ends first
+      e.await("the refusal")(lambda.finished.size == 1)
+      e.await("the start")(e.read("runs").nonEmpty)
+      Files.writeString(e.file("go"), "")
+      e.awaitState(id, JobState.FINISHED)
+      e.await("the answers")(lambda.finished.size == 2)
+      (e.read("runs"), lambda.invocations.size) shouldBe ("x\n", 1)
+    }
+  }
+
+  test("should stop a command before the end of the function, and refuse one that can't fit") {
+    // 25 s of it are reserved
+    withLambda(timeoutSeconds = 30) { (e, lambda) =>
+      val message = intercept[Exception](e.submit("true", timeLimitSeconds = 841)).getMessage
+      message shouldContain "pool runs commands for 840 s at most"
+      val id  = e.submit("echo x >> runs; sleep 300")
+      val job = e.awaitState(id, JobState.FAILED)
+      job.statusCode shouldBe Some("OPERATION_TIMED_OUT")
+      job.error.get shouldContain "before the end of the Lambda function"
+      (e.read("runs"), lambda.invocations.size) shouldBe ("x\n", 1)
+    }
+  }
+
+  test("should stop a canceled command in a function") {
+    withLambda() { (e, lambda) =>
+      val id = e.submit("echo $$ > command.pid; sleep 300")
+      e.await("the start")(e.processOf("command.pid").isDefined)
+      e.cancel(id)
+      e.awaitState(id, JobState.CANCELED)
+      e.processOf("command.pid") shouldBe None
+      e.await("the answer")(lambda.finished.size == 1)
     }
   }
 

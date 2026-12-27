@@ -147,6 +147,24 @@ class PoolTasksTest extends UniTest:
     }
   }
 
+  test("should tell of a second use of the code where it isn't a reason to end the task") {
+    withEnv { e =>
+      val a = e.attempt(e.submit())
+      e.claim(a, 1).accepted shouldBe true
+      e.claim(a, 2).accepted shouldBe false
+      e.pass(121)
+      e.tasks.waitingReasons(a.jobId) shouldContain "Another process also used its code"
+      e.pass(2)
+      val b = e.attempt(a.jobId)
+      e.claim(b, 1).accepted shouldBe true
+      e.start(b, "q.1") shouldBe true
+      e.claim(b, 2).accepted shouldBe false
+      e.job(a.jobId).state shouldBe JobState.RUNNING
+      e.finish(b) shouldBe true
+      e.job(a.jobId).state shouldBe JobState.FINISHED
+    }
+  }
+
   test("should sweep up queriers of launches that are over, and no others") {
     withEnv { e =>
       val Seq(done, running) = Seq.fill(2)(e.attempt(e.submit()))

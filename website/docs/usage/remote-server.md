@@ -282,7 +282,7 @@ wvlet job submit --server https://wvlet.example.com -m small --memory 2GB --foll
 ```
 
 - `cpus` and `memory` are the largest that one command may ask for, and `maxRunning` is how many commands run at a time. The server doesn't enforce the sizes, so choose them so that the host can hold `maxRunning` such commands.
-- `launcher` is `local`: the processes run on the server's host. For containers on AWS, see [Pools on AWS ECS](#pools-on-aws-ecs).
+- `launcher` is `local`: the processes run on the server's host. For containers on AWS, see [Pools on AWS ECS](#pools-on-aws-ecs) and [Pools on AWS Lambda](#pools-on-aws-lambda).
 - `command` starts [`runner.py`](https://github.com/wvlet/wvlet/blob/main/scripts/runner/runner.py) as another user, `account`. The server's own account is refused, since commands could then read the server's keys and job history. For `sudo -n`, allow the server's user to run this command as `account` without a password.
 - A pool needs no token from you, and no `serve` grant. Each process gets a code that works once, and exchanges it for a token that can only report on that one command and stops working when the command ends.
 - Commands that run at the same time in one pool share `account`, so one may read the files, and on some hosts the memory, of another's processes, their tokens included. Give people who don't trust each other pools with different accounts.
@@ -363,6 +363,57 @@ The server finds its AWS credentials as the AWS CLI does: in environment variabl
   ]
 }
 ```
+
+### Pools on AWS Lambda
+
+With the launcher `lambda`, each command runs in an [AWS Lambda](https://docs.aws.amazon.com/lambda/latest/dg/welcome.html) function.
+
+| | Lambda | ECS |
+| --- | --- | --- |
+| Use it for | many short commands, which should start at once | long or large commands |
+| Longest command | a minute less than the function's timeout, which is 30 minutes at most | none |
+| Memory | up to 10 GB | that of the task definition |
+| Files | `/tmp`, up to 10 GB, kept for later commands | the container's own |
+| To set up | a function | a cluster, a task definition, and subnets |
+
+Workers of a cluster can't run on Lambda, since other workers must reach them.
+
+1. Build the image as for [ECS](#pools-on-aws-ecs), with `CMD ["--lambda"]` after its entry point.
+2. Create a function from it. Set its timeout, its memory, and the size of `/tmp`. Set its retry attempts for asynchronous invocations to 0.
+3. Add the pool to the machines file, with the function's timeout and size:
+
+```json
+{
+  "pools": {
+    "short": {
+      "launcher": "lambda",
+      "cpus": 1,
+      "memory": "4GB",
+      "maxRunning": 50,
+      "region": "us-east-1",
+      "function": "wvlet-task",
+      "timeoutSeconds": 900,
+      "server": "https://wvlet.example.com"
+    }
+  }
+}
+```
+
+```bash
+wvlet job submit --server https://wvlet.example.com -m short --memory 2GB --time-limit 10m 'make report'
+```
+
+- **Name a time limit.** A command without one may run for an hour, which no function can, so it is refused. The longest one is `timeoutSeconds` less 60 seconds.
+- A command that still runs 25 seconds before the end of the function is stopped, and its job fails as timed out.
+- `function` is the function's name, and `qualifier` a version or an alias of it. `folder` (default `/tmp`) is where commands run that name no folder.
+- A function outside a VPC reaches the internet by itself. One in a VPC needs a NAT gateway or VPC endpoints to reach the server.
+- Lambda may deliver a launch twice. The second one runs nothing.
+- AWS doesn't tell the server how a launch went. If the function can't start, the job is launched again after `launchTimeoutSeconds`, and fails after three launches. The reason is in the function's log.
+- **Give a pool only to people who trust each other.** Lambda runs later commands in the same environment, one after the other. So a command can read what an earlier one left in `/tmp`, and a process it leaves behind could watch later ones. Commands also have the rights of the function's IAM role.
+- **Whoever may invoke the function can run commands with that role**, without the server.
+- The event of a launch holds a code that works once, and never the command. If you set up a dead-letter queue or a destination for the function's events, whoever reads that can see the code. If someone else uses it first, the function is refused, and the server can't tell this from a launch that was delivered twice. If the job then fails to start or is lost, its error says that another process used the code too.
+
+The server needs the right `lambda:InvokeFunction` on the function's ARN, and finds its credentials as for ECS.
 
 ### Names and labels
 

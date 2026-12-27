@@ -340,7 +340,8 @@ class EcsQuerierLauncherTest extends UniTest:
     errorOf(s"""${pool}, "publicIp": "no"""") shouldContain "must be true or false"
     // Of the other kind of pool
     errorOf(s"""${pool}, "account": "x"""") shouldContain "unknown key 'account'"
-    errorOf(pool.replace("\"ecs\"", "\"k8s\"")) shouldContain "must be \"ecs\" or \"local\""
+    errorOf(pool.replace("\"ecs\"", "\"k8s\"")) shouldContain
+      "must be \"ecs\" or \"lambda\" or \"local\""
   }
 
 end EcsQuerierLauncherTest

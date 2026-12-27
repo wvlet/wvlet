@@ -170,19 +170,7 @@ class EcsQuerierLauncher(
       )
   )
 
-  // The same call again after a pause, if it may succeed then
-  private def repeating[A](call: => A): A =
-    var result  = Option.empty[A]
-    var attempt = 1
-    while result.isEmpty do
-      try
-        result = Some(call)
-      catch
-        case e: AwsApiException if e.canRetry && attempt < MaxAttempts =>
-          debug(s"Calling ECS for ${pool} again: ${e.code}")
-          Thread.sleep((pauseMillis << (attempt - 1)) + (Math.random() * pauseMillis).toLong)
-          attempt += 1
-    result.get
+  private def repeating[A](call: => A): A = AwsApi.repeating(pauseMillis)(call)
 
   override def resume(attempt: TaskAttempt, launchId: String, container: Option[String]): Unit =
     launches.put(attempt, Launched(launchId, clock(), container, isResumed = true))
@@ -375,7 +363,6 @@ end EcsQuerierLauncher
 object EcsQuerierLauncher:
   private val GivenUp = "The wvlet server gave its launch up"
 
-  private val MaxAttempts  = 5
   private val FindAttempts = 3
 
   // The limit of DescribeTasks
