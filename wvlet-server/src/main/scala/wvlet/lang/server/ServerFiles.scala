@@ -234,6 +234,7 @@ object ServerFiles:
     ),
     Setting("maxQueryRunTime", (c, v) => c.copy(maxQueryRunTime = Some(v.parsedBy(parseRunTime)))),
     Setting("allowRemote", (c, v) => c.copy(allowRemote = v.texts)),
+    Setting("allowWebhooks", (c, v) => c.copy(allowWebhooks = v.texts)),
     Setting("duckdbExternalAccess", (c, v) => c.copy(duckdbExternalAccess = v.flag)),
     Setting("allowDriverInstall", (c, v) => c.copy(allowDriverInstall = v.flag)),
     Setting("projectsDir", (c, v) => c.copy(projectsDir = Some(v.path))),

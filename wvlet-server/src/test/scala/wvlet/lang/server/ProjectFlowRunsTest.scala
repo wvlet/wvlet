@@ -11,6 +11,8 @@ import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.server.auth.Authenticator
+import com.sun.net.httpserver.HttpServer
+import wvlet.lang.runner.WebhookTargets
 import wvlet.uni.control.Control
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceException
@@ -37,11 +39,15 @@ import wvlet.lang.server.job.QueuePath
 import wvlet.uni.http.ServiceStatus
 import wvlet.uni.test.UniTest
 
+import java.net.InetSocketAddress
+import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
 import java.time.ZonedDateTime
+import java.util.concurrent.ConcurrentLinkedQueue
 import scala.collection.mutable
+import scala.jdk.CollectionConverters.*
 
 /** Runs and schedules of deployed projects' flows, from the revisions they compile */
 class ProjectFlowRunsTest extends UniTest:
@@ -341,6 +347,77 @@ class ProjectFlowRunsTest extends UniTest:
       // A denial is not retried
       denied.stages.map(_.attempts).max shouldBe 1
     }
+  }
+
+  test("post webhooks of a non-admin's flow only to the URLs that the operator lists") {
+    val received = ConcurrentLinkedQueue[(String, String)]()
+    val listener = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    val url      = s"http://127.0.0.1:${listener.getAddress.getPort}"
+    listener.createContext(
+      "/",
+      exchange =>
+        val path   = exchange.getRequestURI.getPath
+        received.add(path -> String(exchange.getRequestBody.readAllBytes(), UTF_8))
+        val status =
+          if path == "/open/moved" then
+            exchange.getResponseHeaders.add("Location", s"${url}/private/hook")
+            307
+          else
+            200
+        exchange.sendResponseHeaders(status, -1)
+        exchange.close()
+    )
+    listener.start()
+    val before = WebhookTargets.process
+
+    def run(env: Env, flow: String): FlowRunDetail =
+      val started = env.api.startRun(FlowStartRequest(flow, Some("sales")), admin)
+      val detail  = awaitTerminal(env, started.runId)
+      // The job ends after the hooks of its run
+      awaitCondition(env.job(started.runId).state.isFinished)
+      detail
+    try
+      withPolicyEnv(acmePolicy) { env =>
+        def flow(name: String, path: String): String =
+          s"""flow ${name} = {
+             |  stage send = from orders | activate('webhook', url = '${url}${path}')
+             |}
+             |""".stripMargin
+        val hooked =
+          s"""flow hooked with { on_success: activate('webhook', url = '${url}/open/done') } = {
+             |  stage total = from orders | agg _.count
+             |}
+             |""".stripMargin
+        val flows =
+          flow("sends", "/open/hook") + flow("strays", "/private/hook") +
+            flow("moves", "/open/moved") + hooked
+        deploy(env, Map("orders.wv" -> (orders + flows)), principal = carol)
+
+        WebhookTargets.setProcess(WvletServerConfig().webhookTargets)
+        val refused = run(env, "sends")
+        refused.run.state shouldBe FlowRunRecord.STATE_FAILED
+        stageErrors(refused) shouldContain "allowWebhooks"
+        // A denial is not retried, and a denied hook doesn't change the run
+        refused.stages.map(_.attempts).max shouldBe 1
+        run(env, "hooked").run.state shouldBe FlowRunRecord.STATE_SUCCESS
+        received.asScala.toList shouldBe Nil
+
+        WebhookTargets.setProcess(
+          WvletServerConfig(allowWebhooks = Seq(s"${url}/open/")).webhookTargets
+        )
+        run(env, "sends").run.state shouldBe FlowRunRecord.STATE_SUCCESS
+        received.asScala.map(_._1).toList shouldBe List("/open/hook")
+        received.peek()._2 shouldContain "\"amount\":20"
+        stageErrors(run(env, "strays")) shouldContain "allowWebhooks"
+        stageErrors(run(env, "moves")) shouldContain "status 307"
+        run(env, "hooked").run.state shouldBe FlowRunRecord.STATE_SUCCESS
+        received.asScala.exists(_._1 == "/open/done") shouldBe true
+        received.asScala.exists(_._1.startsWith("/private")) shouldBe false
+      }
+    finally
+      WebhookTargets.setProcess(before)
+      listener.stop(0)
+    end try
   }
 
   test("keep running a project's flows as its deployer after its ownership moves to an admin") {
