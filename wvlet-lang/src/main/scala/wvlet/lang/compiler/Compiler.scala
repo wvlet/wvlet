@@ -20,6 +20,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.compiler.analyzer.AccessCheck
+import wvlet.lang.compiler.analyzer.QualifyTableNames
 import wvlet.lang.compiler.analyzer.EmptyTypeResolver
 import wvlet.lang.compiler.analyzer.EngineFunctionValidator
 import wvlet.lang.compiler.analyzer.ModelDependencyAnalyzer
@@ -70,6 +71,7 @@ object Compiler extends LogSupport:
     SymbolLabeler, // Assign unique Symbol to each LogicalPlan and Expression nodes, a and assign a lazy DataType
     RemoveUnusedQueries(), // Exclude unused compilation units (e.g., out of scope queries) from the following phases
     Typer,                   // Assign a concrete DataType to each LogicalPlan and Expression nodes
+    QualifyTableNames,       // Write the schema that use schema chose into names without one
     AccessCheck,             // Check the principal's grants on what each statement touches
     EngineFunctionValidator, // Reject calls the target engine does not bind (wvlet engine only)
     SQLValidator(),          // Validate SQL-specific patterns and emit warnings
@@ -233,6 +235,14 @@ class Compiler(
   )
 
   def setDefaultSchema(schema: String): Unit = globalContext.defaultSchema = schema
+
+  /** Choose the schema of names without one, and the catalog, as `use` does */
+  def useSchema(schema: String, catalog: Option[String] = None): Unit =
+    globalContext.useSchema(schema)
+    globalContext.chosenCatalog = catalog
+
+  /** The schema where the connection looks up a name without a schema, if not the default one */
+  def setConnectionSchema(schema: String): Unit = globalContext.connectionSchema = Some(schema)
 
   /**
     * Release a transient compilation unit (e.g. an in-memory LSP document snapshot) from this

@@ -51,7 +51,7 @@ object ConnectorCatalogs extends LogSupport:
       .connectors
       .filterNot(_.isHostedCatalog)
       .foreach { conn =>
-        val connSchema                               = conn.schema.getOrElse("main")
+        val connSchema                               = conn.schema.getOrElse(conn.connectionSchema)
         val catalogName                              = catalogNameOf(conn)
         def lazyCatalogOf(name: String): LazyCatalog =
           def build(): Catalog = catalogOf(connectorOf(conn), conn, name, connSchema)

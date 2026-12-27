@@ -44,6 +44,19 @@ case class ConnectorConfig(
 ):
   def dbType: DBType = DBType.fromString(`type`)
 
+  /** The schema where the connection looks up a name without a schema */
+  def connectionSchema: String =
+    dbType match
+      case DBType.DuckDB =>
+        // A connection starts in main, whatever the profile says
+        "main"
+      case DBType.Trino =>
+        schema.getOrElse("default")
+      case DBType.Snowflake =>
+        schema.getOrElse("PUBLIC")
+      case _ =>
+        schema.getOrElse("main")
+
   /**
     * Whether this is a catalog that a service hosts, such as an Iceberg REST catalog. It runs no
     * query: the profile's in-process wvlet engine reads its tables

@@ -295,7 +295,7 @@ class QueryExecutor(
               s"Invalid connector reference: ${parts.mkString(".")}. " +
                 "Expected format: <connector>, <connector>.<schema>, or <connector>.<catalog>.<schema>"
             )
-    val schema  = schemaName.getOrElse("main")
+    val schema  = schemaName.getOrElse(config.connectionSchema)
     val catalog = catalogName
       .orElse(WvletEngineSession.defaultCatalogName(config))
       .getOrElse(
@@ -313,7 +313,7 @@ class QueryExecutor(
     val newCatalog = ConnectorCatalogs.catalogOf(connectorOf(config), config, catalog, schema)
     activeEngine = config
     context.global.defaultCatalog = newCatalog
-    context.global.defaultSchema = schema
+    context.global.useConnection(config, parts.tail.dropRight(1).headOption, parts.tail.lastOption)
     // Raw SQL and names without a connector prefix now reach this connection
     context.global.defaultConnectionName = Some(config.name)
     workEnv.info(s"Switched to connector: ${connectorName}")

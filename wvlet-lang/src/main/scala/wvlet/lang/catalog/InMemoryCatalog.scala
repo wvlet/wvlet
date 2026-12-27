@@ -27,6 +27,8 @@ class InMemoryCatalog(
     functions: Seq[SQLFunction],
     catalogDBType: DBType = DBType.InMemory
 ) extends Catalog:
+
+  override def currentDatabase: Option[String] = None
   // schemaName name -> DatabaseHolder
   private val schemas = collection.mutable.Map.empty[String, SchemaHolder]
 

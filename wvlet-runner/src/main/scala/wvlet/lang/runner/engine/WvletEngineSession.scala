@@ -639,7 +639,7 @@ class WvletEngineSession private (
             // A missing table is created from its declaration
             .orElse(
               TableBindings
-                .declarationFor(a.targetName)
+                .declarationAtRun(a.targetName)
                 .map(d => unconstrained(h, tableSpecOf(a.targetName, d.columns)))
             )
           val names = a.columns.map(_.leafName)
@@ -3207,7 +3207,7 @@ class WvletEngineSession private (
             if a.isForTable && !a.isMerge && hostedOf(a.targetName).isEmpty &&
               engine.catalog.find(tableName(a)).isEmpty =>
           TableBindings
-            .declarationFor(a.targetName)
+            .declarationAtRun(a.targetName)
             .foreach(d => writer.createTable(tableName(a), tableSpecOf(a.targetName, d.columns)))
         case _ =>
       if cluster.isDefined then

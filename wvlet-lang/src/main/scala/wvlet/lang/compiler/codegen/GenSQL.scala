@@ -314,14 +314,17 @@ object GenSQL extends Phase("generate-sql"):
   private def writeTargetOf(targetName: String)(using
       context: Context
   ): (TableName, List[ColumnDef]) =
-    val decl = TableBindings.declarationFor(targetName)
+    val decl = TableBindings.declarationAtRun(targetName)
     val cols = decl.map(_.columns).getOrElse(Nil)
     decl.flatMap(_.boundName) match
       case Some(bound) =>
         (bound, cols)
       case None =>
         val tbl = TableName.parse(targetName)
-        (TableName(tbl.catalog, Some(tbl.schema.getOrElse(context.defaultSchema)), tbl.name), cols)
+        (
+          TableName(tbl.catalog, Some(tbl.schema.getOrElse(context.connectionSchema)), tbl.name),
+          cols
+        )
 
   /**
     * SQL for appending into a table that does not exist yet. When a `table` shape declaration is in
@@ -953,7 +956,7 @@ object GenSQL extends Phase("generate-sql"):
         // A binding-matched `table ... in <catalog>.<schema>` declaration redirects the save
         // target to its bound location; other names keep their written spelling
         val targetName = TableBindings
-          .declarationFor(s.targetName)(using context)
+          .declarationAtRun(s.targetName)(using context)
           .flatMap(_.boundName)
           .map(_.fullName)
           .getOrElse(s.targetName)

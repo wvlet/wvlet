@@ -22,6 +22,7 @@ import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Catalog
+import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.InMemoryCatalog
 import wvlet.lang.compiler.analyzer.DataFilePath
@@ -122,6 +123,43 @@ case class GlobalContext(compilerOptions: CompilerOptions):
 
   var defaultCatalog: Catalog = loadCatalog(compilerOptions)
   var defaultSchema: String   = compilerOptions.schema.getOrElse("main")
+
+  /**
+    * The schema where the connection looks up a name without a schema, when it isn't
+    * `defaultSchema`: `use schema` doesn't reach the connection, which other sessions may share
+    */
+  var connectionSchema: Option[String] = None
+
+  /** The schema that a `use` statement chose */
+  var chosenSchema: Option[String] = None
+
+  /** The catalog that `use <connector>.<catalog>.<schema>` chose, when it isn't the connection's */
+  var chosenCatalog: Option[String] = None
+
+  /** Take names without a schema for tables of `schema`, as `use schema` asks for */
+  def useSchema(schema: String): Unit =
+    connectionSchema = connectionSchema.orElse(Some(defaultSchema))
+    defaultSchema = schema
+    chosenSchema = Some(schema)
+
+  /** Forget the chosen schema, as the engine switched to another database */
+  def useDatabase(): Unit =
+    chosenCatalog = None
+    if chosenSchema.isDefined then
+      connectionSchema.foreach(defaultSchema = _)
+      chosenSchema = None
+
+  /** Follow `use <connector>`, with the catalog and the schema written after its name */
+  def useConnection(
+      config: ConnectorConfig,
+      catalog: Option[String],
+      schema: Option[String]
+  ): Unit =
+    defaultSchema = schema.orElse(config.schema).getOrElse(config.connectionSchema)
+    connectionSchema = Some(config.connectionSchema)
+    chosenSchema = schema
+    chosenCatalog = catalog.filterNot(c => config.catalog.exists(_.equalsIgnoreCase(c)))
+
   // Set by `use device auto|local|cluster`; None: as the process's cluster is configured
   var queryPlacement: Option[QueryPlacement] = None
 
@@ -461,6 +499,12 @@ case class Context(
 
   def defaultSchema: String = pinnedCatalog.map(_.defaultSchema).getOrElse(global.defaultSchema)
 
+  /** The schema where the connection itself looks up a name that has none in the SQL */
+  def connectionSchema: String = pinnedCatalog
+    .map(_.connectionSchema)
+    .orElse(global.connectionSchema)
+    .getOrElse(global.defaultSchema)
+
   def workEnv: WorkEnv = global.workEnv
 
   def withDebugRun(isDebug: Boolean): Context = this.copy(isDebugRun = isDebug)
@@ -695,6 +739,13 @@ case class ConnectorCatalogEntry(
     isHosted: Boolean = false,
     isDefault: Boolean = false
 ):
+  /** The schema where the connector looks up a name without a schema */
+  def connectionSchema: String =
+    if catalog.dbType == DBType.DuckDB then
+      "main"
+    else
+      defaultSchema
+
   // Non-primary catalogs are cached per name so repeated 4-part resolutions reuse one Catalog
   // instance (and its lazily fetched metadata) instead of rebuilding it on every reference
   private val resolvedCatalogs = ConcurrentHashMap[String, Catalog]()
