@@ -118,6 +118,11 @@ class WvletGeneratorTest extends UniTest:
     concat shouldContain "debug { concat { from u } }"
   }
 
+  test("should keep a star apart from a cast") {
+    for q <- Seq("from t select (*)::string", "from t select (t.*)::string") do
+      print(print(q)).replaceAll("\\s+", " ").trim shouldBe q
+  }
+
   test("should keep a sign apart from a comment") {
     val printed = print("select\n- -- one\n1, 2")
     printed shouldContain "- -- one"

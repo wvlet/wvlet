@@ -1447,10 +1447,14 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     * has no parentheses of its own. A sign in parentheses also keeps `--` from starting a comment
     */
   private def tightOperand(e: Expression)(using sc: SyntaxContext): Doc =
-    if SqlPrecedence.of(e) < SqlPrecedence.Atom then
-      paren(expr(e))
-    else
-      operand(e)
+    e match
+      // `*::` would read as one operator
+      case _: Wildcard | DotRef(_, _: Wildcard, _, _) =>
+        paren(expr(e))
+      case _ if SqlPrecedence.of(e) < SqlPrecedence.Atom =>
+        paren(expr(e))
+      case _ =>
+        operand(e)
 
   /** Whether a relation is printed as a source and the steps on it */
   private def isPipeline(r: Relation): Boolean =
