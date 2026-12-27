@@ -265,6 +265,13 @@ class WvletGeneratorTest extends UniTest:
       intercept[WvletLangException](print(q)).getMessage shouldContain "Use [] for no rows"
   }
 
+  test("should quote names that are an underscore") {
+    for q <- Seq("from `_` as `_` select `_`, a as `_`", "from t select _.a, `_`.a") do
+      print(q).replaceAll("\\s+", " ").trim shouldBe q
+    val unit = CompilationUnit.fromSqlString("select \"_\" from t")
+    WvletGenerator().print(ParserPhase.parseOnly(unit)) shouldContain "select `_`"
+  }
+
   test("should explain a delete") {
     val q = "explain from t where a = 1 delete"
     print(q).replaceAll("\\s+", " ").trim shouldBe q

@@ -203,9 +203,10 @@ object NameExpr:
   private val groupingOperationNames = Set("grouping", "rollup", "cube")
   private val sqlKeywords            = SqlToken.keywords.map(_.str).toSet -- groupingOperationNames
 
-  private val wvletReservedWords = WvletToken.keywords.filter(_.isReservedKeyword).map(_.str).toSet
+  private val wvletReservedWords =
+    WvletToken.keywords.filter(_.isReservedKeyword).map(_.str).toSet + WvletToken.UNDERSCORE.str
 
-  /** Whether the name is a reserved word of Wvlet, which are all in lower case */
+  /** Whether the name is `_` or a reserved word of Wvlet, which are all in lower case */
   def isWvletReserved(s: String): Boolean = wvletReservedWords.contains(s)
 
   /** Whether the name is made only of letters, digits, and underscores */
@@ -252,6 +253,7 @@ case class ContextInputRef(givenDataType: DataType, span: Span)
     with Identifier:
   override protected def structuralType: DataType = givenDataType
   override def unquotedValue: String              = "_"
+  override def toWvletAttributeName: String       = unquotedValue
 
 /**
   * Name with qualifier
@@ -276,6 +278,13 @@ case class DotRef(qualifier: Expression, name: NameExpr, givenDataType: DataType
         q.nameParts ++ name.nameParts
       case _ =>
         List(qualifier.toString) ++ name.nameParts
+
+  override def toWvletAttributeName: String =
+    qualifier match
+      case q: NameExpr =>
+        s"${q.toWvletAttributeName}.${name.toWvletMemberName}"
+      case _ =>
+        super.toWvletAttributeName
 
   override def toString: String          = s"DotRef(${qualifier}:${qualifier.dataType},${name})"
   override def children: Seq[Expression] = Seq(qualifier)
