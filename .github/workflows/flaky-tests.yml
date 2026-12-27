@@ -1,0 +1,306 @@
+name: Flaky tests
+
+# Finds tests of develop and main that may be flaky, runs them again, and proposes a fix of one as a
+# draft pull request. It never merges. See "Flaky tests" in design/testing.md
+#
+# The repository variable FLAKY_TESTS turns the schedule on: "report" finds and reproduces, "repair"
+# also starts the agent and opens pull requests. Without it, the schedule does nothing.
+on:
+  schedule:
+    - cron: '23 12 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: What to do. A repair runs only from main
+        type: choice
+        options: [report, repair]
+        default: report
+      key:
+        description: The key of one test, from an earlier report. Empty for those with the best evidence
+        default: ''
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+
+defaults:
+  run:
+    shell: bash # with pipefail
+
+env:
+  DAYS: 7
+  CANDIDATES: 2
+  MINUTES: 15
+  OPEN_REPAIRS: 2
+
+jobs:
+  detect:
+    name: Find suspects
+    if: ${{ github.event_name != 'schedule' || vars.FLAKY_TESTS == 'report' || vars.FLAKY_TESTS == 'repair' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.detect.outputs.sha }}
+      candidates: ${{ steps.detect.outputs.candidates }}
+      repair: ${{ steps.detect.outputs.repair }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The schedule runs the workflow of main on the code of develop
+          ref: ${{ github.ref == 'refs/heads/main' && 'develop' || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read the runs of CI
+        id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ inputs.key }}
+          MODE: ${{ inputs.mode || vars.FLAKY_TESTS }}
+          ON_MAIN: ${{ github.ref == 'refs/heads/main' }}
+        run: |
+          again=()
+          if [ "$MODE" = repair ] && [ "$ON_MAIN" = true ]; then again=(--repair); fi
+          python3 scripts/flaky/detect.py --days "$DAYS" --candidates "$CANDIDATES" "${again[@]}" ${KEY:+--key "$KEY"} --out target/flaky
+          cat target/flaky/report.md >> "$GITHUB_STEP_SUMMARY"
+          open=$(jq .open_repairs target/flaky/matrix.json)
+          repair=false
+          if [ "${#again[@]}" -gt 0 ] && [ "$open" -lt "$OPEN_REPAIRS" ]; then repair=true; fi
+          {
+            echo "sha=$(git rev-parse HEAD)"
+            echo "candidates=$(jq -c .candidates target/flaky/matrix.json)"
+            echo "repair=$repair"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flaky-report
+          path: |
+            target/flaky/*.json
+            target/flaky/report.md
+          retention-days: 90
+
+  # Runs code of the repository, so it has no secret, and a token that can only read
+  reproduce:
+    name: Reproduce ${{ matrix.key }}
+    needs: detect
+    if: ${{ needs.detect.outputs.candidates != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.detect.outputs.candidates) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.detect.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: flaky-report
+          path: target/flaky
+      - uses: ./.github/actions/flaky-setup
+        with:
+          platform: ${{ matrix.platform }}
+      - name: Run the test many times
+        id: run
+        env:
+          KEY: ${{ matrix.key }}
+          JVM_OPTS: -Xmx4g
+          GC_MAXIMUM_HEAP_SIZE: 2g
+        run: |
+          python3 scripts/flaky/reproduce.py "target/flaky/candidate-$KEY.json" --minutes "$MINUTES" --out target/flaky
+          jq -r '"\(.verdict): \(.failed) of \(.runs) runs failed. \(.note)\n\n    \(.command)"' \
+            target/flaky/reproduce/result.json >> "$GITHUB_STEP_SUMMARY"
+          # The name of the artifact tells later runs what was found
+          case "$(jq -r .verdict target/flaky/reproduce/result.json)" in
+            flaky) echo "found=flaky" ;;
+            regression) echo "found=regression" ;;
+            "not reproduced") echo "found=not-reproduced" ;;
+            gone) echo "found=gone" ;;
+            *) echo "found=not-run" ;;
+          esac >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flaky-reproduction-${{ steps.run.outputs.found }}-${{ matrix.key }}
+          path: target/flaky/reproduce
+          retention-days: 90
+
+  # Has the credential of the agent, so it runs no code of the repository: the agent can read and
+  # edit files, and has no shell and no network
+  repair:
+    name: Look for the cause
+    needs: [detect, reproduce]
+    if: ${{ !cancelled() && needs.detect.outputs.repair == 'true' && needs.reproduce.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      key: ${{ steps.choose.outputs.key }}
+      platform: ${{ steps.choose.outputs.platform }}
+      digest: ${{ steps.patch.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.detect.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: target/flaky-artifacts
+          pattern: flaky-re*
+      - name: Choose the first test that passed and failed on this commit
+        id: choose
+        env:
+          CANDIDATES_JSON: ${{ needs.detect.outputs.candidates }}
+        run: |
+          mkdir -p target/flaky
+          for key in $(jq -r '.[].key' <<< "$CANDIDATES_JSON"); do
+            result="target/flaky-artifacts/flaky-reproduction-flaky-$key/result.json"
+            if [ -f "$result" ] && jq -e '.verdict == "flaky" and .failed > 0 and .failed < .runs' "$result" > /dev/null; then
+              cp "target/flaky-artifacts/flaky-report/candidate-$key.json" target/flaky/candidate.json
+              cp "$result" target/flaky/before.json
+              cp -r "target/flaky-artifacts/flaky-reproduction-flaky-$key" target/flaky/runs
+              echo "key=$key" >> "$GITHUB_OUTPUT"
+              jq -r '"platform=" + .platform' target/flaky/candidate.json >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "No test passed and failed on this commit, so there is nothing to repair" >> "$GITHUB_STEP_SUMMARY"
+      - name: Ask the agent
+        if: ${{ steps.choose.outputs.key != '' }}
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          prompt: Read scripts/flaky/repair.md in this checkout and do what it says.
+          claude_args: |
+            --max-turns 60
+            --allowedTools "Read(./**),Grep,Glob,Edit(./wvlet-*/**),Edit(./target/flaky/diagnosis.md)"
+            --disallowedTools "Bash,WebFetch,WebSearch,Task,Read(//proc/**),Read(./.git/**),Edit(./.git/**)"
+      - name: Check the patch
+        id: patch
+        if: ${{ steps.choose.outputs.key != '' }}
+        run: |
+          # First, as what is uploaded is public
+          git -c core.fsmonitor=false diff --no-ext-diff --no-textconv > target/flaky/repair.patch
+          if ! python3 scripts/flaky/repair.py scan target/flaky/repair.patch target/flaky/diagnosis.md; then
+            rm -f target/flaky/repair.patch target/flaky/diagnosis.md
+            exit 1
+          fi
+          if [ ! -s target/flaky/repair.patch ] || [ ! -s target/flaky/diagnosis.md ]; then
+            echo "The agent proposes no fix" >> "$GITHUB_STEP_SUMMARY"
+          elif python3 scripts/flaky/repair.py check target/flaky/repair.patch | tee target/flaky/check.txt; [ "${PIPESTATUS[0]}" = 0 ]; then
+            echo "digest=$(sha256sum target/flaky/repair.patch | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          else
+            { echo "The patch breaks a rule, so no pull request is opened:"; echo; sed 's/^/    /' target/flaky/check.txt; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: ${{ steps.choose.outputs.key != '' }}
+        with:
+          name: flaky-repair-${{ steps.choose.outputs.key }}
+          path: |
+            target/flaky/candidate.json
+            target/flaky/before.json
+            target/flaky/repair.patch
+            target/flaky/diagnosis.md
+            target/flaky/check.txt
+          retention-days: 90
+
+  # Runs the patched code, so it has no secret either
+  check:
+    name: Check the fix
+    needs: [detect, repair]
+    if: ${{ !cancelled() && needs.repair.outputs.digest != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.detect.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: flaky-repair-${{ needs.repair.outputs.key }}
+          path: target/flaky
+      - uses: ./.github/actions/flaky-setup
+        with:
+          platform: ${{ needs.repair.outputs.platform }}
+      - name: Run the test as often as its old rate of failures needs
+        env:
+          JVM_OPTS: -Xmx4g
+          GC_MAXIMUM_HEAP_SIZE: 2g
+        run: |
+          git apply target/flaky/repair.patch
+          python3 scripts/flaky/reproduce.py target/flaky/candidate.json --minutes 40 \
+            --must-pass target/flaky/before.json --out target/flaky
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: flaky-check
+          path: target/flaky/check
+          retention-days: 90
+
+  # Can write, so it runs nothing but git, gh, and the check of the patch from develop
+  propose:
+    name: Open a draft pull request
+    needs: [detect, repair, check]
+    if: ${{ !cancelled() && needs.check.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write # starts full CI on the branch
+    steps:
+      # A pull request opened with GITHUB_TOKEN would start no check
+      - name: Generate token
+        uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          app-id: ${{ vars.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.detect.outputs.sha }}
+          token: ${{ steps.app-token.outputs.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: flaky-repair-${{ needs.repair.outputs.key }}
+          path: target/flaky
+      - uses: actions/download-artifact@v8
+        with:
+          name: flaky-check
+          path: target/flaky-check
+      - name: Open the pull request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          CI_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.repair.outputs.digest }}
+          BRANCH: fix/flaky-${{ needs.repair.outputs.key }}
+          BOT: ${{ steps.app-token.outputs.app-slug }}[bot]
+        run: |
+          echo "$DIGEST  target/flaky/repair.patch" | sha256sum -c -
+          python3 scripts/flaky/repair.py check target/flaky/repair.patch
+          cp target/flaky-check/result.json target/flaky/after.json
+          python3 scripts/flaky/repair.py body target/flaky
+          git config user.name "$BOT"
+          git config user.email "$BOT@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git apply --index target/flaky/repair.patch
+          git commit -q -F target/flaky/title.txt
+          # Fails when the branch exists: an earlier repair is someone's to look at
+          git push origin "HEAD:refs/heads/$BRANCH"
+          gh pr create --draft --base develop --head "$BRANCH" --title "$(cat target/flaky/title.txt)" \
+            --body-file target/flaky/body.md | tee -a "$GITHUB_STEP_SUMMARY"
+          # A pull request into develop is only compiled. This runs the tests
+          GH_TOKEN="$CI_TOKEN" gh workflow run test.yml --ref "$BRANCH"
