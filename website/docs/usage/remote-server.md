@@ -447,13 +447,14 @@ Prepare where the pool's processes run, which is its `account` on the server's h
 
 - The JVM `wvlet` must be on its `PATH`, not the npm one, in the same version as the server's. A stage fails if the versions differ.
 - It needs its own credentials for the bucket, such as `~/.aws/credentials`, or the role on AWS. The server passes on neither its credentials nor its environment. They must allow reading and writing `lstore`, and a folder beside it with the same name and `.stages` at the end, which holds the text of the stages while they run.
-- Each user whose flows run there needs `run_task` on the pool.
+
+Users need no grant on the pool for this: the queue is the permission. The queues file decides whose flows go there, with `user`, `org`, or `group` in a [selector](#queues), and a user can't pick a queue that no selector gives them. The flows of a deployed project run as its owner, so a selector must also give the owner a queue with this target, whoever starts the run. Shell commands on the pool, from `wvlet job submit` or an `sh"..."` stage, still need `run_task`. So does the output of a stage's process, but the run itself shows why a stage failed.
 
 How stages run there:
 
 - The server checks each stage against the grants of the flow's user before it starts a process, and the process may do only what the stage needs. The outer limit is what the account's credentials or the role can reach, so give each pool credentials for its own data only.
 - If a process is killed, its stage starts again in another one, and its rows are still added once. So Spot containers suit stages.
-- The stages that already run go on when the server restarts. Resuming the run waits for them.
+- The stages that already run go on when the server restarts. Resuming the run waits for them, and starts those that were still waiting.
 - `retries`, `timeout`, and canceling work as on the server. Waiting for a process doesn't count toward `timeout`. A stage can run for 7 days at most, and on [Lambda](#pools-on-aws-lambda) for a minute less than the function's timeout. Set the pool's `memory` to what a stage needs, since each gets all of it.
 - A stage can't run there if it reads or writes files on the server's host, uses another connector (`in trino`), calls a user-defined function, contains raw SQL (`sql"..."`), or runs `delete` or `update`. It fails with the reason. With `"serverFallback": true` on the queue, it runs on the server.
 - [`sh"..."` stages](../syntax/flow.md#shell-commands-with-sh) go where their `machine:` says. Sensors and activations run on the server.

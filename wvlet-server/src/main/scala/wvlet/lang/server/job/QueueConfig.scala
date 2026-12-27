@@ -213,6 +213,15 @@ case class QueueConfig(
     .flatMap(targets.get)
     .nextOption()
 
+  // The queues that some rule would send the job to
+  private def queuesOf(origin: JobOrigin): Seq[QueuePath] =
+    selectors.flatMap(_.queueOf(origin)) :+ QueuePath.default
+
+  /** Whether one of the queues that the job may use targets the pool */
+  def mayTarget(origin: JobOrigin, pool: QueueTarget.Pool): Boolean = queuesOf(origin).exists(
+    poolOf(_).exists(_.name == pool.name)
+  )
+
   /**
     * The queue a job goes to: the first rule's, or `requested` when some rule would send the job
     * there
@@ -221,7 +230,7 @@ case class QueueConfig(
     *   PERMISSION_DENIED when no rule sends the job to the requested queue
     */
   def select(origin: JobOrigin, requested: Option[String] = None): QueuePath =
-    val allowed = selectors.flatMap(_.queueOf(origin)) :+ QueuePath.default
+    val allowed = queuesOf(origin)
     requested match
       case None =>
         allowed.head

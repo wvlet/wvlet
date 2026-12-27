@@ -296,6 +296,21 @@ class FlowJobs(
     else
       None
 
+  // The queue of the job is that of who started the run, at the time they did. `runAs`, whose
+  // stages these are, may be another user, or have lost the queue since
+  private def stagesOf(job: JobInfo, runAs: Principal): Option[FlowStageLauncher] = admission
+    .config
+    .poolOf(QueuePath.parse(job.queue))
+    .map { pool =>
+      val origin = JobOrigin(
+        runAs,
+        access.groupsOf(runAs),
+        JobKind.FLOW_RUN,
+        project = job.spec.project
+      )
+      pools.launcherOf(runAs, pool, isPermitted = admission.config.mayTarget(origin, pool))
+    }
+
   private def launch(run: Run): Unit =
     run.started = true
     try
@@ -313,8 +328,7 @@ class FlowJobs(
           try
             endOf(
               run.body(
-                p =>
-                  admission.config.poolOf(QueuePath.parse(job.queue)).map(pools.launcherOf(p, _)),
+                p => stagesOf(job, p),
                 FlowRunOptions(cluster = clusterOf(job))
                   .withWaitForRunSlot(isQueued)
                   .withIsCancelRequested(() => run.cancelRequested)
