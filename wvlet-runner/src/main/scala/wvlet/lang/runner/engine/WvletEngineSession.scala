@@ -4141,6 +4141,18 @@ class WvletEngineSession private (
   /** Whether a table of this name is registered (in memory, in the warehouse, or from files) */
   def hasTable(name: String): Boolean = engine.catalog.find(tableKey(name)).isDefined
 
+  /** [[hasTable]] after reading what others committed, and with the tables of hosted catalogs */
+  def hasTableNow(name: String): Boolean =
+    val key = tableKey(name)
+    hostedOf(key) match
+      case Some((h, schema, table)) =>
+        hostedCatalog(h.name).tableExists(schema, table)
+      case None =>
+        // Opens the database of the key's schema, which another process may have created
+        logOf(key)
+        refreshWarehouse()
+        engine.catalog.find(key).isDefined
+
   /**
     * The database version of the last change of table `name`'s rows, from which it reads as it is
     * now. None when it isn't an L-Store table

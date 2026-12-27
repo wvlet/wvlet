@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.access.AccessNeeds
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
@@ -691,8 +692,27 @@ class FlowExecutor(
               val (stage, typedContext) = FlowLoader.typedStage(typeStage, definition, bindings, ls)
               (stage, typedContext.withRequiredPlacement(ctx.requiredPlacement))
 
+            val request               = requests.get(ls.name)
+            def hasCommitted: Boolean = request.exists { id =>
+              val target =
+                ls.body match
+                  case Some(save: Save) =>
+                    GenSQL.bindSaveTarget(save).targetName
+                  case _ =>
+                    table
+              defaultEngine.hasCommitted(target, id)
+            }
+            // The rows of an earlier attempt, which this one won't write again
+            val committedBefore = ctx.global.isAccessControlled && hasCommitted
+
             // Checked when the stage runs, so a revoked grant stops the next stage
-            val accessNeeds = AccessCheck.checkStage(ls.stage, stageNames)
+            def checkAccess(): AccessNeeds = AccessCheck.checkStage(
+              ls.stage,
+              stageNames,
+              engineFor(ls).targetExists(_),
+              hasSaved = committedBefore
+            )
+            val needsAtStart = checkAccess()
             ls.activateTargets
               .foreach(spec => AccessCheck.checkSink(spec.target, spec.params, ls.stage.span))
             if ls.shell.isDefined && commandRunner.isEmpty then
@@ -742,18 +762,13 @@ class FlowExecutor(
               // All sensors passed: the stage now does real work, no longer waiting
               eventQueue.put(SensorCleared(ls.name))
             end if
+            // The table that the stage saves to may have been created during the wait
+            val accessNeeds =
+              if ls.waitMillis.isDefined || ls.waitUntil.nonEmpty then
+                checkAccess()
+              else
+                needsAtStart
             val (typedStage, typedContext) = typed()
-
-            val request               = requests.get(ls.name)
-            def hasCommitted: Boolean = request.exists { id =>
-              val target =
-                typedStage.body match
-                  case Some(save: Save) =>
-                    save.targetName
-                  case _ =>
-                    table
-              defaultEngine.hasCommitted(target, id)
-            }
 
             def materialize(stage: FlowLowering.LoweredStage): Unit =
               withStageSlot(attemptKey, stage) {
@@ -807,7 +822,7 @@ class FlowExecutor(
                     resumeStart
                   )(using typedContext)
                 activityItems.put(ls.name, items)
-              case (None, None) if hasCommitted =>
+              case (None, None) if committedBefore || hasCommitted =>
                 workEnv.info(s"Stage ${ls.name} has committed its rows in an earlier attempt")
               case (None, None) =>
                 remoteStages match

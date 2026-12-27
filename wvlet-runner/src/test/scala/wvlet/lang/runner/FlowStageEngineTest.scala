@@ -116,6 +116,29 @@ class FlowStageEngineTest extends UniTest:
     try f(dir.resolve(name))
     finally FileSystem.deleteRecursively(dir)
 
+  for (name, withEngine) <- Seq[(String, (FlowStageEngine => Unit) => Unit)](
+      "wvlet"  -> (withWvlet(_)),
+      "DuckDB" -> (withDuckDB(_))
+    )
+  do
+    test(s"${name}: should tell whether the target of a save exists") {
+      withEngine { engine =>
+        given Context = runStages(engine, "  stage a = from [[1]] as t(x) save to made")
+        Seq("made", "main.made", "MADE").foreach(engine.targetExists(_) shouldBe true)
+        Seq("other", "main.other", "nowhere.made").foreach(engine.targetExists(_) shouldBe false)
+      }
+    }
+
+  test("DuckDB: should fail when it can't tell whether the target of a save exists") {
+    if !DuckDB.canExecute then
+      ignore("DuckDB execution is not available on this platform")
+    val connector = DuckDBSqlConnector.withNewSession()
+    val engine    = SqlConnectorStageEngine(DBType.DuckDB, connector)
+    given Context = stagesOf(DBType.DuckDB, "  stage a = from [[1]] as t(x)")._2
+    connector.close()
+    intercept[Exception](engine.targetExists("made"))
+  }
+
   // What every engine does the same
   private def contract(name: String, withEngine: (FlowStageEngine => Unit) => Unit): Unit =
     test(s"${name}: should read stages, count their rows, and drop them") {
