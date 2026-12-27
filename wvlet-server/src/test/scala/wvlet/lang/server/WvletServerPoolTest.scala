@@ -328,6 +328,38 @@ class WvletServerPoolTest extends UniTest:
     }
   }
 
+  test("should report before the end of the function when something holds the output open") {
+    withLambda(timeoutSeconds = 30) { (e, lambda) =>
+      val holder =
+        "import os, time; os.setsid(); " +
+          "[print(i, flush=True) or time.sleep(0.3) for i in range(150)]"
+      val id = e.submit(s"python3 -c '${holder}' & sleep 300")
+      e.awaitState(id, JobState.FAILED).statusCode shouldBe Some("OPERATION_TIMED_OUT")
+      e.await("the answer")(lambda.finished.size == 1)
+      lambda.millisLeft.values.head > 2000 shouldBe true
+      e.log(id) shouldContain "0\n1\n2\n"
+    }
+  }
+
+  test("should leave out output that there is no time to send, and say so") {
+    val check =
+      s"""import sys; sys.path.insert(0, "${script.getParent}")
+         |import runner
+         |o = runner.Output(10**8)
+         |o.add("a" * 100000)
+         |offset, text = o.next()
+         |o.close()
+         |o.abandon()
+         |o.acknowledge(len(text))
+         |print(offset, len(text), o.next()[1].strip())
+         |""".stripMargin
+    val p    = ProcessBuilder("python3", "-B", "-c", check).redirectErrorStream(true).start()
+    val said = String(p.getInputStream.readAllBytes)
+    said shouldContain "bytes of output are left out here, as there was no time to send them"
+    val Array(offset, sent, leftOut) = said.split("[ \\[]+").take(3).map(_.toInt)
+    (offset, sent + leftOut) shouldBe (0, 100000)
+  }
+
   test("should stop a canceled command in a function") {
     withLambda() { (e, lambda) =>
       val id = e.submit("echo $$ > command.pid; sleep 300")

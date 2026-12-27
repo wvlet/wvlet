@@ -48,6 +48,9 @@ class FakeLambda(timeoutSeconds: Int = 900) extends AutoCloseable:
   /** The ids of the deliveries that the runtime has finished */
   val finished = mutable.ListBuffer.empty[String]
 
+  /** How long before the deadlines, by the ids of the deliveries */
+  val millisLeft = mutable.HashMap.empty[String, Long]
+
   /** How often an event is delivered */
   @volatile
   var deliveries = 1
@@ -90,10 +93,14 @@ class FakeLambda(timeoutSeconds: Int = 900) extends AutoCloseable:
           x.getResponseHeaders.add("Lambda-Runtime-Aws-Request-Id", id)
           x.getResponseHeaders.add("Lambda-Runtime-Invocation-Id", s"attempt-${id}")
           x.getResponseHeaders.add("Lambda-Runtime-Deadline-Ms", deadline.toString)
+          synchronized(millisLeft(id) = deadline)
           reply(x, 200, event)
         case s"/2018-06-01/runtime/invocation/${id}/response" =>
           require(x.getRequestHeaders.getFirst("Lambda-Runtime-Invocation-Id") == s"attempt-${id}")
-          synchronized(finished += id)
+          synchronized {
+            millisLeft(id) -= System.currentTimeMillis()
+            finished += id
+          }
           reply(x, 202, "{}")
       end match
     catch

@@ -42,6 +42,7 @@ PULSE = 10  # seconds between the signs of life for a supervisor
 SILENCE = 60  # seconds without one after which it stops its command
 REPORT_PATIENCE = 1800  # seconds that a querier goes on trying to report to a server that is away
 DEADLINE_MARGIN = STOP_GRACE + 15  # seconds before the end of a Lambda function that its command is stopped
+REPORT_MARGIN = 8  # seconds before it that the output not sent yet is given up, so that the report is in time
 LOG_REQUEST = 40 * 1024  # bytes of JSON. The server reads requests of up to 64 KB
 LOG_TAIL = 256 * 1024  # bytes kept of the end of an output that is too long
 LOG_DELAY = 1.0  # seconds, so that lines are sent together
@@ -518,6 +519,7 @@ class Output:
         self.sent = 0  # the offset of `head` in the log
         self.left_out = 0
         self.closed = False
+        self.asked = 0  # bytes of `head` that a request may hold
 
     def add(self, text):
         data = text.encode()
@@ -552,6 +554,14 @@ class Output:
             self.tail.clear()
             self.changed.notify_all()
 
+    def abandon(self):
+        """Leaves out what no request holds yet"""
+        with self.changed:
+            rest = len(self.head) - self.asked
+            if rest > 0:
+                del self.head[self.asked:]
+                self.head += f"\n[{rest} bytes of output are left out here, as there was no time to send them]\n".encode()
+
     def next(self):
         """(offset, text) to send next, or None at the end"""
         with self.changed:
@@ -566,6 +576,7 @@ class Output:
                 text = self.head[:n].decode()
                 # Control characters and others take up to 6 bytes in JSON
                 if len(json.dumps(text)) <= LOG_REQUEST:
+                    self.asked = n
                     return self.sent, text
                 n = max(n // 2, 4)
 
@@ -735,14 +746,21 @@ class Task:
             self.stop("UNKNOWN")
         # Something the command started may have left its group and still hold the output, and with
         # it the ssh connection
-        until, size = time.monotonic() + 30, -1
+        until, size = time.monotonic() + min(30, self.runner.seconds_to_report()), -1
         while reader.is_alive() and self.received != size and time.monotonic() < until:
             size = self.received
-            reader.join(2)
+            reader.join(max(min(2, until - time.monotonic()), 0))
         self.supervisor.kill()
         self.supervisor.wait()
         self.output.close()
-        sender.join()
+        seconds = self.runner.seconds_to_report()
+        if seconds < float("inf"):
+            sender.join(max(seconds, 0))
+            if sender.is_alive():
+                self.output.abandon()
+                sender.join(REPORT_MARGIN / 2)
+        else:
+            sender.join()
         kind, _, rest = result.partition(" ")
         code = int(rest) if kind == "exit" else None
         if self.stop_reason:
@@ -783,6 +801,10 @@ class Runner:
     def seconds_left(self):
         """How long a command may still run, whatever its own time limit is"""
         return float("inf")
+
+    def seconds_to_report(self):
+        """How long the output of a command that ended may keep its report waiting"""
+        return self.seconds_left() + DEADLINE_MARGIN - REPORT_MARGIN
 
     def reported(self):
         """The tasks for a heartbeat"""

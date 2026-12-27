@@ -404,7 +404,7 @@ wvlet job submit --server https://wvlet.example.com -m short --memory 2GB --time
 ```
 
 - **Name a time limit.** A command without one may run for an hour, which no function can, so it is refused. The longest one is `timeoutSeconds` less 60 seconds.
-- A command that still runs 25 seconds before the end of the function is stopped, and its job fails as timed out.
+- A command that still runs 25 seconds before the end of the function is stopped, and its job fails as timed out. If much of its output isn't sent by then, the end of the log is left out.
 - `function` is the function's name, and `qualifier` a version or an alias of it. `folder` (default `/tmp`) is where commands run that name no folder.
 - A function outside a VPC reaches the internet by itself. One in a VPC needs a NAT gateway or VPC endpoints to reach the server.
 - Lambda may deliver a launch twice. The second one runs nothing.
@@ -413,7 +413,7 @@ wvlet job submit --server https://wvlet.example.com -m short --memory 2GB --time
 - **Whoever may invoke the function can run commands with that role**, without the server.
 - The event of a launch holds a code that works once, and never the command. If you set up a dead-letter queue or a destination for the function's events, whoever reads that can see the code. If someone else uses it first, the function is refused, and the server can't tell this from a launch that was delivered twice. If the job then fails to start or is lost, its error says that another process used the code too.
 
-The server needs the right `lambda:InvokeFunction` on the function's ARN, and finds its credentials as for ECS.
+The server needs the right `lambda:InvokeFunction` on the function's ARN (with a `qualifier`, on the ARN that ends with `:<qualifier>`), and finds its credentials as for ECS.
 
 ### Names and labels
 
