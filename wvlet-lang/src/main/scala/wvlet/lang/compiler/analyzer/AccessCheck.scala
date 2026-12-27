@@ -91,6 +91,14 @@ object AccessCheck extends Phase("access-check"):
     if ctx.global.isAccessControlled then
       Checker().checkStatements(statement)
 
+  /**
+    * Check the names that a statement changes, once its interpolated ones are known. A no-op
+    * without a policy
+    */
+  def checkNamesAtRun(statement: LogicalPlan)(using ctx: Context): Unit =
+    if ctx.global.isAccessControlled then
+      Checker().checkNames(statement)
+
   /** The table a resolved scan reads, qualified with the context's catalog and schema */
   def qualify(name: TableName)(using ctx: Context): SecurableObject =
     val parts = name.qName
@@ -689,13 +697,15 @@ object AccessCheck extends Phase("access-check"):
         throw notFound(obj, span)
 
     // A quoted part with a dot, or more parts than a table has, may reach another object than the
-    // one checked: the runner splits names at dots. Only a hosted catalog has nested namespaces
+    // one checked: the runner splits names at dots. Only a hosted catalog has nested namespaces. The
+    // SQL drops double quotes around a part, so that it would name another object too
     private def requireClearName(q: NameExpr, maxParts: Int): Unit =
       val parts                     = partsOf(q)
       def isHosted(catalog: String) = ctx.connectorCatalog(catalog).exists(_.isHosted)
       val dotted                    = parts.zipWithIndex.filter(_._1.contains('.')).map(_._2)
       val isClear                   =
-        parts.size <= maxParts && (dotted.isEmpty || dotted == List(1) && isHosted(parts.head))
+        parts.size <= maxParts && !parts.exists(NameExpr.isQuotedName) &&
+          (dotted.isEmpty || dotted == List(1) && isHosted(parts.head))
       if !isClear then
         requireAdmin(s"use the name ${q.fullName}", q.span)
 
@@ -840,9 +850,29 @@ object AccessCheck extends Phase("access-check"):
           visitChildren(e)
       }
 
+    private def isNamedAtRun(statement: LogicalPlan): Boolean =
+      stageTargetExists.isEmpty && GenSQL.hasUnboundName(statement)
+
+    // The other reads were checked with the script
+    def checkNames(statement: LogicalPlan): Unit =
+      statement match
+        case s: Save if !s.isInstanceOf[Delete] && !s.isInstanceOf[UpdateColumns] =>
+          checkSave(s)
+        case other =>
+          visit(other)
+
     // Check one node; returns whether to descend into its children
     private def checkNode(p: LogicalPlan): Boolean =
       p match
+        // checkNamesAtRun checks the names, as their values may be known only then. A delete and an
+        // update read the table they change
+        case d @ (_: Delete | _: UpdateColumns) if isNamedAtRun(d) =>
+          false
+        case s @ (_: Update | _: DDL) if isNamedAtRun(s) =>
+          true
+        case s: Show if GenSQL.hasUnboundName(s) =>
+          requireAdmin("show an object whose name has values in it", s.span)
+          false
         case s: TableScan =>
           readTable(s)
           false
@@ -1038,8 +1068,10 @@ object AccessCheck extends Phase("access-check"):
         else
           save
       s match
-        case _ if hasSaved =>
-        case s: SaveTo     =>
+        case _ if hasSaved                                                =>
+        case s if stageTargetExists.isDefined && GenSQL.hasUnboundName(s) =>
+          requireAdmin("write a table whose name isn't known before the stage runs", s.span)
+        case s: SaveTo =>
           saveTarget(s.target, Privilege.write, s.span)
         case s: SaveSnapshot =>
           // Reads the current versions to compare with
@@ -1091,8 +1123,6 @@ object AccessCheck extends Phase("access-check"):
           checkPath(l.unquotedValue, span)
         case q: QualifiedName if q.nameParts.size > 3 =>
           requireAdmin(s"write ${q.fullName}", span)
-        case _: BackquoteInterpolatedIdentifier if stageTargetExists.isDefined =>
-          requireAdmin("write a table whose name isn't known before the stage runs", span)
         case q: QualifiedName =>
           val (cat, obj) = targetOf(q)
           obj match

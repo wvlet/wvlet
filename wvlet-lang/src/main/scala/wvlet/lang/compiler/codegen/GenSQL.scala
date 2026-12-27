@@ -820,39 +820,127 @@ object GenSQL extends Phase("generate-sql"):
     iterCtx
 
   /**
-    * Evaluate a backquote-interpolated save target (e.g. save to s`tbl_${d}`) with the val and
-    * loop-variable bindings of the current context
-    */
-  /**
     * Resolve an interpolated save target (``save to s`t_${name}` ``) with the values bound in the
     * context (e.g. for-loop variables)
     */
-  def bindSaveTarget(save: Save)(using ctx: Context): Save =
-    def bind(target: TableOrFileName): TableOrFileName =
-      target match
-        case b: BackquoteInterpolatedIdentifier =>
-          b.transformUpExpression(contextBindingRule(Set.empty)) match
-            case q: QualifiedName =>
-              q
-            case _ =>
-              target
-        case _ =>
-          target
+  def bindSaveTarget(save: Save)(using ctx: Context): Save = bindNames(save).asInstanceOf[Save]
 
-    val bound =
-      save match
-        case s: SaveTo =>
-          s.copy(target = bind(s.target))
-        case a: AppendTo =>
-          a.copy(target = bind(a.target))
-        case s: SaveSnapshot =>
-          s.copy(target = bind(s.target))
-        case other =>
+  /**
+    * Resolve the interpolated names of a statement that changes data: the target of a save, a
+    * delete, an update, or a truncate, and every name of a DDL statement
+    */
+  def bindNames(statement: LogicalPlan)(using ctx: Context): LogicalPlan =
+    val bind: PartialFunction[Expression, Expression] = { case b: BackquoteInterpolatedIdentifier =>
+      // Not its prefix, which a val named s would replace
+      val parts = b.parts.map(_.transformUpExpression(contextBindingRule(Set.empty)))
+      PreprocessLocalExpr.EvalBackquoteInterpolation.transformExpression(b.copy(parts = parts), ctx)
+    }
+    def bound[E <: Expression](e: E): E = e.transformUpExpression(bind).asInstanceOf[E]
+    // The value may be a name with a schema, whose parts are quoted one by one
+    def boundName(e: Expression): Expression =
+      (e, bound(e)) match
+        case (_: BackquoteInterpolatedIdentifier, i: BackQuotedIdentifier) =>
+          val parts = i.unquotedValue.split("\\.", -1).toList
+          if parts.exists(_.isEmpty) then
+            i
+          else
+            parts
+              .map(p => BackQuotedIdentifier(p, DataType.UnknownType, i.span): NameExpr)
+              .reduceLeft((a, b) => DotRef(a, b, DataType.UnknownType, i.span))
+        case (_, other) =>
           other
-    bound.copyMetadataFrom(save)
-    bound
+    // A delete and an update name their table in what they read
+    def boundTable(r: Relation): Relation = r
+      .transform { case t: TableRef =>
+        t.copy(name = boundName(t.name).asInstanceOf[QualifiedName])
+      }
+      .asInstanceOf[Relation]
 
-  end bindSaveTarget
+    statement match
+      case d: Delete =>
+        val copied = d.copy(
+          child = boundTable(d.child),
+          target = boundName(d.target).asInstanceOf[TableOrFileName]
+        )
+        copied.copyMetadataFrom(d)
+        copied
+      case u: UpdateColumns =>
+        val copied = u.copy(
+          child = boundTable(u.child),
+          target = boundName(u.target).asInstanceOf[TableOrFileName],
+          assignments = u.assignments.map(bound)
+        )
+        copied.copyMetadataFrom(u)
+        copied
+      case u: Update =>
+        u.transformChildExpressions {
+          case e if e eq u.target =>
+            boundName(e)
+        }
+      case a: AlterTable =>
+        // The operations aren't expressions
+        val operations = a
+          .operations
+          .map {
+            case o: RenameTableOp =>
+              o.copy(newName = boundName(o.newName).asInstanceOf[NameExpr])
+            case o: RenameColumnOp =>
+              o.copy(oldName = bound(o.oldName), newName = bound(o.newName))
+            case o: AddColumnOp =>
+              o.copy(column = bound(o.column))
+            case o: DropColumnOp =>
+              o.copy(column = bound(o.column))
+            case o: AlterColumnSetDataTypeOp =>
+              o.copy(column = bound(o.column))
+            case o: AlterColumnDropNotNullOp =>
+              o.copy(column = bound(o.column))
+            case o: AlterColumnSetDefaultOp =>
+              o.copy(column = bound(o.column))
+            case o: AlterColumnDropDefaultOp =>
+              o.copy(column = bound(o.column))
+            case o: AlterColumnSetNotNullOp =>
+              o.copy(column = bound(o.column))
+            case other =>
+              other
+          }
+        val copied = a.copy(
+          table = boundName(a.table).asInstanceOf[NameExpr],
+          operations = operations
+        )
+        copied.copyMetadataFrom(a)
+        copied
+      case d: DDL =>
+        d.transformChildExpressions { case e =>
+          boundName(e)
+        }
+      case other =>
+        other
+    end match
+
+  end bindNames
+
+  /** Whether a name that [[bindNames]] resolves is still unknown */
+  def hasUnboundName(statement: LogicalPlan): Boolean =
+    // Every field, as the children of a node leave out some, such as the last part of a name
+    def isUnbound(x: Any): Boolean =
+      x match
+        case _: BackquoteInterpolatedIdentifier =>
+          true
+        case s: Iterable[?] =>
+          s.exists(isUnbound)
+        case p: Product =>
+          p.productIterator.exists(isUnbound)
+        case _ =>
+          false
+    statement match
+      case u: Update =>
+        isUnbound(u.target)
+      case d: DDL =>
+        d.productIterator.exists(isUnbound)
+      case s: Show =>
+        isUnbound(s.inExpr)
+      case _ =>
+        false
 
   /**
     * Fails for a statement that changes a hosted catalog, which only the wvlet engine writes: a SQL
