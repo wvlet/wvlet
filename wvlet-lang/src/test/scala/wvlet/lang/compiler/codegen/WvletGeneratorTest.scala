@@ -206,6 +206,24 @@ class WvletGeneratorTest extends UniTest:
       print(printed) shouldBe printed
   }
 
+  test("should keep the nested types of a converted SQL query") {
+    for tpe <- Seq(
+        "row(id bigint, name varchar)",
+        "timestamp(3) with time zone",
+        "row(p decimal(10, 2))"
+      )
+    do
+      val unit = CompilationUnit.fromSqlString(s"select cast(x as array(${tpe})) from t")
+      val wv   = WvletGenerator().print(ParserPhase.parseOnly(unit))
+      wv shouldContain s"array[`${tpe}`]"
+      print(wv) shouldBe wv
+  }
+
+  test("should print a name with a backtick in other quotes") {
+    val unit = CompilationUnit.fromSqlString("select a as \"x`y\" from t")
+    WvletGenerator().print(ParserPhase.parseOnly(unit)) shouldContain "as \"x`y\""
+  }
+
   test("should keep a star apart from a cast") {
     for q <- Seq("from t select (*)::string", "from t select (t.*)::string") do
       print(print(q)).replaceAll("\\s+", " ").trim shouldBe q

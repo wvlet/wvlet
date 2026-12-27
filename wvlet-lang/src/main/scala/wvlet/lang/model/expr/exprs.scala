@@ -371,7 +371,7 @@ case class BackQuotedIdentifier(
     if NameExpr.isPlainName(unquotedValue) then
       super.toWvletAttributeName
     else
-      s"`${unquotedValue}`"
+      NameExpr.quotedInWvlet(unquotedValue)
 
 case class BackquoteInterpolatedIdentifier(
     prefix: NameExpr,

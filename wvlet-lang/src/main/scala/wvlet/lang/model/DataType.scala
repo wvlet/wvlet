@@ -331,12 +331,8 @@ object DataType extends LogSupport:
     if NameExpr.isPlainName(name) && !NameExpr.isWvletReserved(name) || name.startsWith("$") then
       name
     else
-      // A SQL type with arguments may be held as text, such as `varchar(10)`
-      unapply(name).filter(_.typeParams.nonEmpty) match
-        case Some(t) =>
-          declarationOf(t)
-        case None =>
-          NameExpr.quotedInWvlet(name)
+      // Also a SQL type held as text, such as `row(id bigint)`, which reads back as the same text
+      NameExpr.quotedInWvlet(name)
 
   /** Whether `t` is a struct with named fields, or holds one */
   def hasNamedField(t: DataType): Boolean = t
