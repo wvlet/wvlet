@@ -111,10 +111,10 @@ With a `FlowStageLauncher` (`FlowRunOptions.stageLauncher`), the query stages of
 - A task holds the text of the project, not a plan, so that no path of the owner's host reaches the other process, which compiles it again. Both must run the same version of Wvlet.
 - `RemoteStages.sharedProperties` is an allow list of the connector's properties. Never add one that may hold a credential or a local path. With any other property set, every stage stays in the owner, rather than run with other settings.
 - [`RemoteStages.whyNot`](../wvlet-runner/.jvm/src/main/scala/wvlet/lang/runner/RemoteStages.scala) keeps a stage in the owner when another process would run it differently: local files, other connectors, user-defined functions, activities, and commands. It looks at the query with its models expanded. A new plan node that reads something of this host needs a case there.
-- `save to` and `append to` stages stay in the owner, since an attempt that is lost after its commit would write twice.
+- Every attempt of a stage passes the stage's [request id](flow-state.md#contract), so a task that is lost after its commit, or that two processes run, adds its rows once. An attempt that finds the request committed answers with that version and runs nothing. So `save to` and `append to` a table can move too. Other writes (files, views, `delete`, `update`) stay in the owner.
 - Under an access policy or a restricted remote access, every stage stays in the owner: the other process checks neither.
-- Readers of a stage's table read it at the version its last attempt committed, in the owner too, so a late attempt changes nothing for them. The run record keeps the version for a resumed run, which reads unchanged rows at the latest version instead, since old versions expire. An activation of the stage itself still reads the latest rows.
-- Gate: `./sbt "runnerJVM/testOnly *RemoteStagesTest"`, and `S3CompatibleFlowStagesTest` with 4 processes at once on [an S3 API](testing.md#l-store-on-an-s3-api).
+- Readers of a stage's table read it at the version its request committed, in the owner too. The run record keeps the version for a resumed run, which reads unchanged rows at the latest version instead, since old versions expire.
+- Gate: `./sbt "runnerJVM/testOnly *RemoteStagesTest *StageRequestProcessTest"`, where the second kills processes around the commit, and `S3CompatibleFlowStagesTest` with 4 processes at once on [an S3 API](testing.md#l-store-on-an-s3-api).
 
 ## Queue rules
 

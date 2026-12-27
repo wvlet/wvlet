@@ -39,10 +39,14 @@ import scala.util.control.NonFatal
 /**
   * Hooks registering the running statement of a stage attempt, so that the scheduler can cancel it
   * on a timeout and count it as alive for heartbeats
+  *
+  * @param request
+  *   The request id of the stage: of the attempts that pass it, one adds the rows
   */
 private[runner] case class StatementHooks(
     register: CancellableStatement => Unit,
-    deregister: () => Unit
+    deregister: () => Unit,
+    request: Option[String] = None
 )
 
 /**
@@ -60,6 +64,12 @@ private[runner] trait FlowStageEngine:
 
   /** Run a save statement (`save to`, `append to`, `save as view`, ...) */
   def save(save: Save, hooks: StatementHooks)(using Context): Unit
+
+  /** Whether writes with a request id ([[StatementHooks.request]]) commit at most once here */
+  def supportsRequests: Boolean = false
+
+  /** Whether an attempt with this request id has written table `table` */
+  def hasCommitted(table: String, request: String): Boolean = false
 
   /** Drop the table if it exists */
   def dropTable(table: String): Unit
@@ -300,11 +310,18 @@ private[runner] class WvletStageEngine(session: WvletEngineSession) extends Flow
 
   override def createTableAs(table: String, query: Relation, hooks: StatementHooks)(using
       Context
-  ): Unit = locked(withHooks(hooks)(session.scratch(session.createTableAs(table, query))))
+  ): Unit = locked(
+    withHooks(hooks)(session.scratch(session.createTableAs(table, query, hooks.request)))
+  )
 
   override def save(save: Save, hooks: StatementHooks)(using Context): Unit = locked(
-    withHooks(hooks)(session.save(save))
+    withHooks(hooks)(session.save(save, hooks.request))
   )
+
+  override def supportsRequests: Boolean = session.hasLogStore
+
+  override def hasCommitted(table: String, request: String): Boolean =
+    session.committedRequest(table, request).isDefined
 
   override def dropTable(table: String): Unit = locked(session.scratch(session.dropTable(table)))
 

@@ -216,6 +216,7 @@ A table id is `[seq, tx, ord]`: the version, transaction index in the batch, and
 - **Scope.** The rule covers one log. A branch counts the requests its parent committed up to its fork, and after it each branch counts its own.
 - The caller makes the id once and saves it before the first attempt. An id is a ULID or a UUIDv7, whose 128 bits are written as a ULID; `RequestId` refuses any other text. In particular it refuses a name, since a name reused by mistake would drop the second write without an error. Content isn't compared either: attempts of one request differ in file names and row order.
 - `staging/<attempt_id>` holds the transaction with its request id, so an attempt that another process resumes keeps it. A build that predates request ids would resume it under its attempt id.
+- `LogWarehouse.asRequest` runs one statement as an attempt, and the first commit it makes outside a transaction block is the request's; `beginRequest` is for a block. A statement that writes rows in two commits must use a block, since its first commit alone would count as all of its work. Neither the engine nor flows write `TransactionMetadata`.
 - A transaction with a request id can't hold `PutFiles` yet: an entry's object must be named by the `tx_id`, and garbage collection keeps an open transaction's objects by its attempt id.
 
 ## Mirrored tables

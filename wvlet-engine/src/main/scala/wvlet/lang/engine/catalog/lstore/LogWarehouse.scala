@@ -2169,14 +2169,25 @@ class LogWarehouse(
         tx.overlay
       case None =>
         LogWarehouse.checkMayCommitAlone(key)
-        val tx = catalog.begin()
-        try
-          body(tx, catalog.at(tx.base))
-        catch
-          case e: Throwable =>
-            tx.discard()
-            throw e
-        val seq = committedSeq(tx, s"the change of table ${key}")
+        // Maintenance, which leaves the pin alone, isn't the work of a request
+        val request = LogWarehouse.openRequest.filter(_ => advancePin)
+        val tx      = catalog.begin(requestId = request)
+        // Checked after the base is read: a base with the request's commit is never worked on
+        val seq =
+          request.flatMap(catalog.committedRequest) match
+            case Some(committed) =>
+              tx.discard()
+              committed
+            case None =>
+              try
+                body(tx, catalog.at(tx.base))
+              catch
+                case e: Throwable =>
+                  tx.discard()
+                  throw e
+              committedSeq(tx, s"the change of table ${key}")
+        if request.isDefined then
+          LogWarehouse.closeRequest()
         if advancePin then
           advancePinTo(seq, key)
         catalog.at(seq)
@@ -3754,7 +3765,16 @@ class LogWarehouse(
       properties: Map[String, String],
       mustBeNew: Boolean,
       reads: () => Seq[TableRead]
-  ): TableTarget = LogTableTarget(this, key, writeId, append, properties, mustBeNew, reads)
+  ): TableTarget = LogTableTarget(
+    this,
+    key,
+    writeId,
+    append,
+    properties,
+    mustBeNew,
+    reads,
+    LogWarehouse.openRequest
+  )
 
   /** Table `key` after a write to it committed as version `seq` outside a transaction block */
   private[lstore] def tableAfter(key: String, seq: Long): WarehouseTable =
@@ -4244,6 +4264,28 @@ object LogWarehouse:
     stagesOnly.set(true)
     try body
     finally stagesOnly.set(before)
+
+  // The request that the next commit of this thread outside a transaction block is for
+  private val request =
+    new ThreadLocal[Option[String]]:
+      override def initialValue(): Option[String] = None
+
+  /**
+    * Runs `body`, a statement whose rows this thread writes in one commit outside a transaction
+    * block, as an attempt of `requestId` ([[RequestId]]): when another attempt has committed, that
+    * commit adds nothing. Later commits, as of maintenance, aren't part of the request. A statement
+    * that writes rows in two commits must not run in here, since the first alone would count as all
+    * of its work
+    */
+  def asRequest[A](requestId: String)(body: => A): A =
+    val before = request.get()
+    request.set(Some(requestId))
+    try body
+    finally request.set(before)
+
+  private[lstore] def openRequest: Option[String] = request.get()
+
+  private[lstore] def closeRequest(): Unit = request.set(None)
 
   private def checkMayCommitAlone(key: String): Unit =
     if stagesOnly.get() then

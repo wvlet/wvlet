@@ -275,7 +275,11 @@ class SequentialFlowRunner(
       plan: FlowRunPlan,
       schedule: FlowScheduleConfig
   )(using ctx: Context):
-    private var state                      = FlowRunState.start(plan)
+    private var state = FlowRunState.start(
+      plan,
+      withRequests = plan.stages.filter(engineOf(_).supportsRequests).map(_.name).toSet
+    )
+
     private val attempts                   = mutable.ListBuffer.empty[Attempt]
     private var cancelled                  = false
     private var timedOut                   = false
@@ -520,9 +524,13 @@ class SequentialFlowRunner(
         lowered.routeFilters
       ) match
         case save: Save =>
-          engineOf(ls).save(save, NoHooks)
+          engineOf(ls).save(save, hooksOf(ls))
         case query =>
-          engineOf(ls).createTableAs(plan.tableOf(ls.name), query, NoHooks)
+          engineOf(ls).createTableAs(plan.tableOf(ls.name), query, hooksOf(ls))
+
+    private def hooksOf(ls: LoweredStage): StatementHooks = NoHooks.copy(request =
+      state.progress(ls.name).request
+    )
 
     private def activate(a: Attempt)(using Context): Unit = a
       .stage

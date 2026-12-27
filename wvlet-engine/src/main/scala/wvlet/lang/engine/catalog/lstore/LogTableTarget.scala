@@ -43,8 +43,9 @@ private[lstore] case class LogTableLayout(folder: String, columns: IndexedSeq[(I
 
 /**
   * An L-Store table that the tasks of a query write files to, committed as the one transaction
-  * `writeId` (`design/distributed.md`, L-Store tables). `reads` gives the table versions the query
-  * read, once it ran
+  * `writeId`, or that of `request` when given (`design/distributed.md`, L-Store tables). The files
+  * are named by `writeId`, which differs between the attempts of a request. `reads` gives the table
+  * versions the query read, once it ran
   */
 class LogTableTarget(
     warehouse: LogWarehouse,
@@ -53,7 +54,8 @@ class LogTableTarget(
     append: Boolean,
     properties: Map[String, String] = Map.empty,
     mustBeNew: Boolean = false,
-    reads: () => Seq[TableRead] = () => Nil
+    reads: () => Seq[TableRead] = () => Nil,
+    request: Option[String] = None
 ) extends TableTarget:
   private val catalog                                          = warehouse.catalog
   private var planned: Option[(LogTableWrite, LogTableLayout)] = None
@@ -90,7 +92,7 @@ class LogTableTarget(
       // The first request may still land, and a second one would then add the files twice
       PublishResult.Unknown(s"transaction ${writeId} isn't in the log yet")
     else
-      val tx = StagedChanges.at(catalog, writeId, base)
+      val tx = StagedChanges.at(catalog, writeId, base, request)
       try
         val (write, layout) = planned.get
         val (now, addFiles) = warehouse.stageWrite(tx, write, reads())
@@ -106,7 +108,7 @@ class LogTableTarget(
         recorded = true
         tx.commit() match
           case CommitResult.Committed(seq) =>
-            committed = Some(seq)
+            landedAt(seq)
             recorded = false
             PublishResult.Committed
           case CommitResult.Conflict(reason) =>
@@ -129,8 +131,16 @@ class LogTableTarget(
       end try
 
   def landed(): Boolean =
-    committed = catalog.latest.commit(writeId).map(_.seq)
+    request
+      .fold(catalog.latest.commit(writeId).map(_.seq))(catalog.committedRequest)
+      .foreach(landedAt)
     committed.isDefined
+
+  // By this attempt, or by another one of the request, whose files the table then has
+  private def landedAt(seq: Long): Unit =
+    committed = Some(seq)
+    if request.isDefined then
+      LogWarehouse.closeRequest()
 
   override def close(): Unit =
     if recorded then

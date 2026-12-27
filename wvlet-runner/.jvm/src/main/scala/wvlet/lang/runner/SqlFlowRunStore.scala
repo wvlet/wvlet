@@ -129,7 +129,7 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
     }
     Using.resource(
       conn.prepareStatement(
-        "insert into stages(run_id, ordinal, name, state, attempts, error, table_name, waiting_since, last_poll_at, started_at, finished_at, row_count, table_version) values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "insert into stages(run_id, ordinal, name, state, attempts, error, table_name, waiting_since, last_poll_at, started_at, finished_at, row_count, table_version, request_id) values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
       )
     ) { ps =>
       def setLongOpt(index: Int, value: Option[Long]): Unit =
@@ -155,6 +155,7 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
           setLongOpt(11, s.finishedAtMillis)
           setLongOpt(12, s.rows)
           setLongOpt(13, s.version)
+          ps.setString(14, s.request.orNull)
           ps.addBatch()
         }
       ps.executeBatch()
@@ -280,7 +281,8 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
     Using.resource(conn.prepareStatement(s"""select r.run_id, r.flow_name, r.state, r.started_at,
           |  r.finished_at, r.lease_expires_at, r.args, r.run_time, r.project, r.revision,
           |  s.name, s.state, s.attempts, s.error, s.table_name, s.waiting_since, s.last_poll_at,
-          |  s.started_at, s.finished_at, s.row_count, r.owner, s.table_version
+          |  s.started_at, s.finished_at, s.row_count, r.owner, s.table_version,
+          |  s.request_id
           |from runs r left join stages s on r.run_id = s.run_id
           |${where}
           |order by r.started_at desc, r.run_id desc, s.ordinal""".stripMargin)) { ps =>
@@ -329,7 +331,8 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
     startedAtMillis = longOpt(rs, 18),
     finishedAtMillis = longOpt(rs, 19),
     rows = longOpt(rs, 20),
-    version = longOpt(rs, 22)
+    version = longOpt(rs, 22),
+    request = Option(rs.getString(23))
   )
 
 end SqlFlowRunStore
@@ -351,6 +354,9 @@ object SqlFlowRunStore:
     "row_count",
     "table_version"
   )
+
+  /** As [[optionalStageColumns]], but of text */
+  private[runner] val optionalStageTexts: List[String] = List("request_id")
 
   private val runColumns =
     "run_id, flow_name, state, started_at, finished_at, lease_expires_at, args, run_time, project, revision, owner"

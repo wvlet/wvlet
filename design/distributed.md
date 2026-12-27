@@ -223,7 +223,7 @@ The contract for `save to`, CTAS, and `append to` whose result is written by clu
 
 ### L-Store tables
 
-`LogTableTarget` is a table of an [L-Store](lstore-format.md) database, in a folder that every host shares or on an object store. The write id is the id of the one transaction that commits it.
+`LogTableTarget` is a table of an [L-Store](lstore-format.md) database, in a folder that every host shares or on an object store. The write id is the id of the one transaction that commits it, unless the statement runs under a [request id](lstore-format.md#request-ids): then that is the transaction's id, and the write id, new in each attempt, only names the attempt's staging record and files. Two attempts at once would otherwise overwrite each other's files. The files of the attempt that lost stay for `call remove_orphans()`.
 
 - Tasks put their files into the table's folder, `data/<table>/<tx id>-<task>-<attempt>-<part>.parquet`. The lease names the database as a scan of its tables does: the region, endpoint, and AWS profile, never credentials.
 - Files carry column ids, and the folder of a new table is named by its transaction. So the coordinator first stages the table's changes in a trial (`StagedChanges.trial`), which stores nothing, to learn the folder and the ids.

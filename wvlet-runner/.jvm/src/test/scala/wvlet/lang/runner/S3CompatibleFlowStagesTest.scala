@@ -5,10 +5,7 @@ import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.uni.test.UniTest
 import wvlet.uni.util.ULID
 
-import java.io.File
-import java.net.URLClassLoader
 import java.nio.file.Files
-import java.nio.file.Path
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.TimeUnit
@@ -21,18 +18,6 @@ import scala.jdk.CollectionConverters.*
   */
 class S3CompatibleFlowStagesTest extends UniTest:
 
-  // sbt loads test classes through a URLClassLoader, so java.class.path alone misses them
-  private def testClassPath: String =
-    val urls =
-      Iterator
-        .iterate(getClass.getClassLoader)(_.getParent)
-        .takeWhile(_ != null)
-        .collect { case u: URLClassLoader =>
-          u.getURLs.toSeq.map(url => Path.of(url.toURI).toString)
-        }
-        .flatten
-    (urls.toSeq :+ sys.props("java.class.path")).mkString(File.pathSeparator)
-
   /** A new process for each task. The `together` stages get theirs only once all of them run */
   private class ProcessLauncher(together: Set[String], before: FlowStageTask => Unit)
       extends FlowStageLauncher:
@@ -43,17 +28,7 @@ class S3CompatibleFlowStagesTest extends UniTest:
     override def run(task: FlowStageTask, heartbeat: () => Unit): FlowStageOutcome =
       val dir = Files.createTempDirectory("wvlet-querier").toRealPath()
       val log = dir.resolve("log").toFile
-      val p   = ProcessBuilder(
-        Path.of(sys.props("java.home"), "bin", "java").toString,
-        "-Xmx512m",
-        "--add-modules",
-        "jdk.incubator.vector",
-        s"-Duser.home=${dir}",
-        "-cp",
-        testClassPath,
-        "wvlet.lang.runner.FlowStageProcess",
-        dir.resolve("work").toString
-      ).directory(dir.toFile).redirectError(log).start()
+      val p   = FlowStageProcess.start(dir, log)
       try
         val out = p.inputReader()
         out.readLine() shouldBe "ready"
@@ -145,10 +120,3 @@ class S3CompatibleFlowStagesTest extends UniTest:
   }
 
 end S3CompatibleFlowStagesTest
-
-/** A process of [[S3CompatibleFlowStagesTest]]: runs the task of its standard input in a folder */
-object FlowStageProcess:
-  def main(args: Array[String]): Unit =
-    println("ready")
-    val task = FlowStageTask.fromJson(String(System.in.readAllBytes(), "UTF-8"))
-    println(FlowStageTask.run(task, args.head).toJson)

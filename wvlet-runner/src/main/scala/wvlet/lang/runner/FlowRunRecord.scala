@@ -32,6 +32,9 @@ import wvlet.lang.api.v1.flow.StageState
   * @param version
   *   The L-Store version that the stage table was committed at, for a run whose stages run in other
   *   processes. Later stages read the table at it, after a resume too
+  * @param request
+  *   The request id that every attempt of the stage writes its rows under, in this execution of the
+  *   run and in those that resume it, so that they are in L-Store once
   */
 case class StageRunRecord(
     name: String,
@@ -44,7 +47,8 @@ case class StageRunRecord(
     startedAtMillis: Option[Long] = None,
     finishedAtMillis: Option[Long] = None,
     rows: Option[Long] = None,
-    version: Option[Long] = None
+    version: Option[Long] = None,
+    request: Option[String] = None
 )
 
 /**
