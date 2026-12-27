@@ -6,6 +6,7 @@ Use this page to settle how Wvlet should behave for the people and agents who us
 
 - The [Design Philosophy](../website/docs/development/design.md) page owns the syntax rules. Check a new operator against it before writing the parser.
 - Give every prefix of a query a result of its own, so that a reader can stop at any line and look at the rows. `group by` without `agg` [follows this rule](../website/docs/development/design.md#minor-design-choices).
+- Ask for a schema [only where one is needed](../website/docs/development/design.md#require-fixed-schema-only-when-necessary), such as when writing to a table or file, so that a query keeps working when its source gains a column.
 - Prefer a new statement over a new API call for data operations. The language bindings stay at [open, query, and close](embedding.md#api), so that a feature works the same from every language.
 - Choose function names by the order in [the naming decision](../adr/2026-11-23-stdlib-function-naming.md#choosing-a-name).
 
