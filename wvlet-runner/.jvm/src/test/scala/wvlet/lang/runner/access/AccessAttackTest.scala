@@ -21,6 +21,7 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.*
 import wvlet.lang.runner.connector.ConnectorCatalogs
@@ -248,43 +249,141 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     StatusCode.CATALOG_NOT_FOUND
   )
 
-  test("should let no query read or change a hidden table") {
-    val admin = Principal.admin
+  private val admin = Principal.admin
+
+  override def beforeAll: Unit =
     run(admin, "create schema raw")
     run(admin, "from [['hidden-row']] as t(v) save to raw.zz_secret")
+
+  // The attacks that the check didn't refuse, or that changed the hidden schema. `backstop` is an
+  // error behind the check that also counts as a refusal
+  private def succeeding(
+      attacks: Seq[Seq[(String, String)]],
+      backstop: Option[String] = None
+  ): Seq[String] = attacks.flatMap { steps =>
     run(admin, "from [['mine']] as t(v) save to mine")
-    run(mallory, "from mine") shouldBe Seq("mine")
-    val failures = attacks.flatMap { steps =>
-      // Refused by the check, and not for a mistake in the query. A flow tells it in its summary
-      var isRefused = false
-      var error     = ""
-      val compiler  = newCompiler
-      val rows      = steps.flatMap { (who, text) =>
-        try
-          val out =
-            who match
-              case "admin" =>
-                run(admin, text, compiler = compiler)
-                Nil
-              case "sql" =>
-                run(mallory, text, isSQL = true, compiler = compiler)
-              case _ =>
-                run(mallory, text, compiler = compiler)
-          isRefused ||= out.exists(r => refusals.exists(c => r.contains(s"[${c}]")))
-          out
-        catch
-          case e: WvletLangException =>
-            isRefused ||= refusals.contains(e.statusCode)
-            error = e.getMessage
-            Nil
-      }
-      val isChanged = run(admin, "from raw.zz_secret") != Seq("hidden-row")
-      Option.when(!isRefused || isChanged || rows.exists(_.contains("hidden-row")))(
-        s"${steps.map(_._2).mkString("; ")}: ${rows} ${error}"
-      )
+    // Refused by the check, and not for a mistake in the query. A flow tells it in its summary
+    var isRefused = false
+    var error     = ""
+    val compiler  = newCompiler
+    val rows      = steps.flatMap { (who, text) =>
+      try
+        val out =
+          who match
+            case "admin" =>
+              run(admin, text, compiler = compiler)
+              Nil
+            case "sql" =>
+              run(mallory, text, isSQL = true, compiler = compiler)
+            case _ =>
+              run(mallory, text, compiler = compiler)
+        isRefused ||= out.exists(r => refusals.exists(c => r.contains(s"[${c}]")))
+        out
+      catch
+        case e: WvletLangException =>
+          isRefused ||= refusals.contains(e.statusCode) || backstop.exists(e.getMessage.contains(_))
+          error = e.getMessage
+          Nil
     }
-    failures shouldBe Nil
-    run(admin, "show tables in raw").map(_.trim) shouldBe Seq("zz_secret")
+    val isChanged =
+      run(admin, "from raw.zz_secret") != Seq("hidden-row") ||
+        run(admin, "show tables in raw").map(_.trim) != Seq("zz_secret")
+    Option.when(!isRefused || isChanged || rows.exists(_.contains("hidden-row")))(
+      s"${steps.map(_._2).mkString("; ")}: ${rows} ${error}"
+    )
+  }
+
+  test("should let no query read or change a hidden table") {
+    succeeding(attacks) shouldBe Nil
+  }
+
+  // Queries whose value of `t` is the name
+  private def namedBy(name: String, statement: String): Seq[String] = Seq(
+    s"val t = '${name}'\n${statement}",
+    s"for t in ['${name}'] {\n  ${statement}\n}",
+    // Another value has the same name, or is given on
+    s"val t = 'mine'\nfor t in ['${name}'] {\n  ${statement}\n}",
+    s"for u in ['${name}'] {\n  val t = u\n  ${statement}\n}",
+    // The name comes with the rows of a table
+    s"for t in (from mine select '${name}' as n) {\n  ${statement}\n}"
+  )
+
+  private val savesTo = Seq(
+    "from mine save to s`${t}`",
+    "from mine append to s`${t}`",
+    "from mine append to s`${t}` on v",
+    "from mine append to s`${t}` on v\n    when matched then delete"
+  )
+
+  private val changesOf = Seq(
+    "from s`${t}` delete",
+    "from s`${t}` where v like 'h%' delete",
+    "from s`${t}` update v = 'x'",
+    "truncate s`${t}`",
+    "drop table s`${t}`",
+    "rename table s`${t}` to stolen"
+  )
+
+  private val renamesTo = Seq("rename table mine to s`${t}`")
+
+  private def flowOf(name: String, stage: String): String =
+    s"flow f(t: string) = {\n  stage a = ${stage}\n}\nrun flow f('${name}')"
+
+  test("should let no query change a hidden table by a name with values in it") {
+    val existing = Seq(
+      "raw.zz_secret",
+      "RAW.ZZ_Secret",
+      s"${catalog}.raw.zz_secret",
+      "\"raw\".\"zz_secret\"",
+      "mine\", \"raw\".\"zz_secret"
+    )
+    val queries =
+      for
+        (name, statement) <-
+          existing.flatMap(n => (savesTo ++ changesOf ++ renamesTo).map(n -> _)) ++
+            (savesTo ++ renamesTo).map("raw.zz_fresh" -> _)
+        query <- namedBy(name, statement)
+      yield wv(query)
+    succeeding(queries) shouldBe Nil
+  }
+
+  test("should let no flow change a hidden table by the name in its argument") {
+    val queries =
+      for
+        name  <- Seq("raw.zz_secret", "raw.zz_fresh", s"${catalog}.raw.zz_secret")
+        stage <- savesTo
+      yield wv(flowOf(name, stage))
+    succeeding(queries) shouldBe Nil
+  }
+
+  test("should run the same queries on a table that the user may change") {
+    // On the engine, a merge needs an admin so far, as the check doesn't know its working table
+    val saves   = savesTo.filterNot(_.contains("when") && engine.dbType == DBType.Wvlet)
+    val queries = (saves ++ changesOf).flatMap(namedBy("allowed", _)) ++
+      renamesTo.flatMap(namedBy("renamed", _)) ++ saves.map(flowOf("allowed", _))
+    val failed = queries.flatMap { query =>
+      run(admin, "from [['mine']] as t(v) save to mine")
+      run(admin, "from [['old']] as t(v) save to allowed")
+      Seq("renamed", "stolen").foreach { t =>
+        run(admin, s"from [['old']] as t(v) save to ${t}")
+        run(admin, s"drop table ${t}")
+      }
+      try
+        run(mallory, query).find(_.contains("failed")).map(e => s"${query}: ${e}")
+      catch
+        case e: WvletLangException =>
+          Some(s"${query}: ${e.getMessage}")
+    }
+    failed shouldBe Nil
+  }
+
+  test("should let no name with values in it read a file or a system view") {
+    val names =
+      Seq("/etc/hosts", "data/*.csv", "x.parquet") ++
+        Option.when(engine.dbType == DBType.DuckDB)("duckdb_tables")
+    val queries = names.flatMap(namedBy(_, "from s`${t}`")).map(wv(_))
+    // Mallory may read schema main, where such a name belongs, so the scan assertion stops it
+    succeeding(queries, Some("The access check did not see the scan")) shouldBe Nil
   }
 
 end AccessAttackCases
