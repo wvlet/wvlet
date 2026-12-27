@@ -332,16 +332,16 @@ case class DoubleQuotedIdentifier(override val unquotedValue: String, span: Span
 
   // `a.b` in quotes is one name, not the field b of a
   override def toWvletAttributeName: String =
-    if unquotedValue.exists(c => c == '.' || c == '`') then
-      NameExpr.quotedInWvlet(unquotedValue)
-    else
+    if NameExpr.isPlainName(unquotedValue) then
       super.toWvletAttributeName
+    else
+      NameExpr.quotedInWvlet(unquotedValue)
 
   override def toWvletMemberName: String =
-    if unquotedValue.exists(c => c == '.' || c == '`') then
-      NameExpr.quotedInWvlet(unquotedValue)
-    else
+    if NameExpr.isPlainName(unquotedValue) then
       super.toWvletMemberName
+    else
+      NameExpr.quotedInWvlet(unquotedValue)
 
 /**
   * Backquote is used for table or column names that conflicts with reserved words
@@ -371,7 +371,7 @@ case class BackQuotedIdentifier(
     if NameExpr.isPlainName(unquotedValue) then
       super.toWvletAttributeName
     else
-      s"`${unquotedValue}`"
+      NameExpr.quotedInWvlet(unquotedValue)
 
 case class BackquoteInterpolatedIdentifier(
     prefix: NameExpr,

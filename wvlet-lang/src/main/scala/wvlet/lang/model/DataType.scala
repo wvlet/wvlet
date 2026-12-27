@@ -328,12 +328,10 @@ object DataType extends LogSupport:
         other.wvExpr
 
   private def quotedTypeName(name: String): String =
-    // SQL types with arguments may be held as text, such as `varchar(10)`
-    val isTypeText = name.exists(c => c == '(' || c == '<')
-    val isPlain    = NameExpr.isPlainName(name) && !NameExpr.isWvletReserved(name)
-    if isPlain || isTypeText || name.startsWith("$") then
+    if NameExpr.isPlainName(name) && !NameExpr.isWvletReserved(name) || name.startsWith("$") then
       name
     else
+      // Also a SQL type held as text, such as `row(id bigint)`, which reads back as the same text
       NameExpr.quotedInWvlet(name)
 
   /** Whether `t` is a struct with named fields, or holds one */
