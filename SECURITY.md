@@ -10,16 +10,40 @@ This repository has no private reporting channel yet. Don't post the details of 
 
 ## Principles for contributors
 
-A change that breaks one of these is a security bug, even if every test passes. The linked page owns the contract and its tests.
+Wvlet runs text that others wrote: queries from users and agents, project files, and values from tables. Assume that any of it is hostile, above all on a shared server. The first concerns are injection, remote code execution, the access boundary, data leaks, and memory exhaustion. A change that breaks a rule below is a security bug, even if every test passes. The linked page owns each contract and its tests.
+
+### Injection
+
+- **A value never becomes code.** Pass it as a parameter or as a literal of the plan. When generated text must hold it, escape it for the language and dialect that will read it, with the shared function for that target, and add a test with a hostile value. Don't concatenate or write another quoting function.
+- **Names are values too.** Quote identifiers, paths, and options that come from a query, a catalog, or a file.
+- **Refuse what can't be escaped safely.** Shell stages do this: a value reaches the command as [a variable, never as script text](website/docs/syntax/flow.md).
+- **`sql"..."` is code that its author vouches for.** It needs `usage` on the connection, since Wvlet checks no tables inside it. Never build its text from input.
+
+### Remote code execution
+
+- **Running code takes an explicit permission from the operator, never from query text.** The server runs no user-defined functions: `udf.enabled` is off there, and nothing in a session or a query may turn it on. See [the UDF policy](design/udf.md#policy).
+- **Shell commands need a grant of their own.** `run_task` on a machine isn't implied by any other grant. See [tasks on machines](design/jobs.md#tasks-on-machines).
+- **A new way to start a process or load code gets a security review.** This includes extensions, plugins, and drivers. Leave it off in the server by default.
+
+### Access boundary
 
 - **A configured policy fails closed.** When the policy file is missing or invalid at startup, refuse to start. When a later edit is invalid, keep the last good policy. Never fall back to allow-all. See [access control](design/access-control.md#contracts).
 - **With no policy configured, everything is allowed and the check does nothing.** Local and embedded use depend on this, so don't add work or partial checks to that path. It isn't a safe default for a shared server, which [refuses to start](design/server.md#identity) on a non-loopback address without user authentication and a policy.
 - **An admin's queries compile to the same SQL with and without a policy.** A check that rewrites a plan for an admin is a bug.
+- **Every new way to read or write data needs an access check.** Add the plan node to `AccessCheck` as [described here](design/access-control.md#adding-a-plan-node). The SQL that is sent must read only what was checked, so an injection is also a way around the policy.
+- **The server's own access isn't the user's.** It reads remote locations only under the prefixes its operator allows, and code that opens a remote or local file for a query must [respect that](design/server.md#remote-access).
+
+### Data leaks
+
 - **Hidden means absent.** An object that the user has no `usage` on must look the same as one that doesn't exist, in errors and in listings. `information_schema` is [a known gap](design/access-control.md#not-yet).
-- **Every new way to read or write data needs an access check.** Add the plan node to `AccessCheck` as [described here](design/access-control.md#adding-a-plan-node).
-- **The server runs no user-defined functions.** `udf.enabled` is off there, and nothing in a session or a query may turn it on. See [the UDF policy](design/udf.md#policy).
-- **The server treats every query as someone else's.** It reads remote locations only under the prefixes its operator allows, and code that opens a remote or local file for a query must [respect that](design/server.md#remote-access).
 - **Never commit credentials.** Refer to an environment variable as `${VAR_NAME}` in a profile, as [`AGENTS.md`](AGENTS.md#workflow) requires.
 - **Keep secrets out of what Wvlet shows, logs, and sends.** Redact URLs in messages, and name a credential instead of [carrying its value](design/connectors.md#rules) in settings or plan fragments.
+- **Query text and logs are data.** Only the people who may see a query may see its text, errors, plan, and history. Metrics hold [counts only](design/server.md#monitoring).
+
+### Memory exhaustion
+
+- **One query must not take down the server.** An operator that holds rows in proportion to the data [counts them](design/engine-memory.md#counting), then spills or fails with `RESOURCE_EXHAUSTED`.
+- **Bound every input before reading it.** Request bodies, decompressed sizes, nesting depth, and results all need a limit, above all [before authentication](design/server.md#http-server).
+- **A shared server sets its limits.** There is no memory limit per query [by default](design/server.md#limits), so its operator should set `--max-query-memory`.
 
 For what users can restrict, see [UDF security](website/docs/syntax/udf-security.md) and [server setup](website/docs/usage/server-setup.md).
