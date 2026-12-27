@@ -17,8 +17,18 @@ permissions:
 
 jobs:
   fuzz:
-    name: Fuzz
+    name: Fuzz ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: parsers
+            tests: langJVM/testOnly *FuzzTest
+          - name: engine
+            tests: engineJVM/testOnly *FuzzTest
+          - name: oltp-and-results
+            tests: oltpJVM/testOnly *FuzzTest;runnerJVM/testOnly *FuzzTest
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
@@ -27,16 +37,19 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
       - uses: ./.github/actions/sbt-cache
-      - name: Parsers
-        run: ./sbt "langJVM/testOnly *FuzzTest"
+      - name: Fuzz
+        run: ./sbt "$TESTS"
         env:
+          TESTS: ${{ matrix.tests }}
           UNI_FUZZ_SECONDS: ${{ inputs.seconds || '300' }}
           UNI_FUZZ_SEED: ${{ github.run_id }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: fuzz-crashes
-          path: target/fuzz/
+          name: fuzz-crashes-${{ matrix.name }}
+          path: |
+            target/fuzz/
+            wvlet-oltp/.jvm/target/fuzz/
           if-no-files-found: ignore
   report:
     name: Report a failure

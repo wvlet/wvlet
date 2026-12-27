@@ -82,30 +82,29 @@ object ReplicaWire:
   end encodeRequest
 
   def decodeRequest(a: Array[Byte]): CommitRequest =
-    val b              = ByteBuffer.wrap(a)
-    def bytes(): Bytes =
-      val x = new Array[Byte](b.getInt())
-      b.get(x)
-      Bytes.wrap(x)
-    def opt(): Option[Bytes] =
-      if b.get() == 0 then
-        None
-      else
-        Some(bytes())
-    val iso    = Isolation.fromOrdinal(b.get().toInt)
-    val rv     = b.getLong()
-    val points = IndexedSeq.fill(b.getInt())(bytes())
-    val ranges =
-      IndexedSeq.fill(b.getInt()) {
-        val from = bytes()
-        KeyRange(from, opt())
-      }
-    val writes =
-      IndexedSeq.fill(b.getInt()) {
-        val k = bytes()
-        Write(k, opt())
-      }
-    CommitRequest(iso, rv, points, ranges, writes)
+    TxnRecordCodec.reading("A commit request") {
+      val b                    = ByteBuffer.wrap(a)
+      def bytes(): Bytes       = Bytes.wrap(TxnRecordCodec.readBytes(b))
+      def opt(): Option[Bytes] =
+        if b.get() == 0 then
+          None
+        else
+          Some(bytes())
+      val iso    = Isolation.fromOrdinal(b.get().toInt)
+      val rv     = b.getLong()
+      val points = IndexedSeq.fill(TxnRecordCodec.readCount(b, 4))(bytes())
+      val ranges =
+        IndexedSeq.fill(TxnRecordCodec.readCount(b, 5)) {
+          val from = bytes()
+          KeyRange(from, opt())
+        }
+      val writes =
+        IndexedSeq.fill(TxnRecordCodec.readCount(b, 5)) {
+          val k = bytes()
+          Write(k, opt())
+        }
+      CommitRequest(iso, rv, points, ranges, writes)
+    }
 
 end ReplicaWire
 

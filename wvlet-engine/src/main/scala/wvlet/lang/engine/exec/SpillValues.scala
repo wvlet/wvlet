@@ -59,7 +59,8 @@ object SpillValues:
 
   /** `n` values from the `length` bytes of `bytes` at `offset`, written by [[encode]] */
   def decode(bytes: Array[Byte], offset: Int, length: Int, n: Int): Array[AnyRef] =
-    val in  = DataInputStream(ByteArrayInputStream(bytes, offset, length))
+    val in = DataInputStream(ByteArrayInputStream(bytes, offset, length))
+    WireInput.checkCount(n, 1, in.available())
     val out = new Array[AnyRef](n)
     var i   = 0
     while i < n do
@@ -153,24 +154,14 @@ object SpillValues:
       case VByte =>
         in.readByte()
       case VString =>
-        val n     = in.readInt()
-        val chars = new Array[Char](n)
-        var i     = 0
-        while i < n do
-          chars(i) = in.readChar()
-          i += 1
-        String(chars)
+        WireInput.string(in)
       case VBigDec =>
         val scale = in.readInt()
-        val u     = new Array[Byte](in.readInt())
-        in.readFully(u)
-        JBigDecimal(BigInteger(u), scale)
+        JBigDecimal(BigInteger(WireInput.bytes(in)), scale)
       case VInterval =>
         Interval(in.readInt(), in.readInt(), in.readLong())
       case VBytes =>
-        val b = new Array[Byte](in.readInt())
-        in.readFully(b)
-        b
+        WireInput.bytes(in)
       case VMap =>
         val n = in.readInt()
         val b = ListMap.newBuilder[Any, Any]

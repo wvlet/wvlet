@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.lstore.JsonRecord
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.lstore.LogBranch
@@ -374,12 +375,19 @@ object RetentionRecord:
           LogId(seq, tx.toInt, ord.toInt)
         case _ =>
           throw invalid
-    val m        = obj(JSON.parse(String(bytes, StandardCharsets.UTF_8)))
-    val p        = obj(m.getOrElse("policy", throw invalid))
-    val policy   = RetentionPolicy(num(p("days")), num(p("versions")).toInt, num(p("dropped_days")))
+    val m                = obj(JsonRecord.parse("retention record", bytes))
+    val p                = obj(m.getOrElse("policy", throw invalid))
+    def limit(k: String) = num(p.getOrElse(k, throw invalid))
+    val policy           =
+      try
+        RetentionPolicy(limit("days"), limit("versions").toInt, limit("dropped_days"))
+      catch
+        case _: IllegalArgumentException =>
+          throw invalid
     val branches = obj(m.getOrElse("branches", throw invalid)).map { (k, v) =>
-      val b      = obj(v)
-      val tables =
+      val b                 = obj(v)
+      def number(k: String) = num(b.getOrElse(k, throw invalid)).toLong
+      val tables            =
         b.get("tables") match
           case Some(JSONArray(rows)) =>
             rows
@@ -392,13 +400,7 @@ object RetentionRecord:
               .toMap
           case _ =>
             throw invalid
-      k ->
-        BranchFloor(
-          num(b("floor")).toLong,
-          tables,
-          num(b("retired_bytes")).toLong,
-          num(b("retired_files")).toLong
-        )
+      k -> BranchFloor(number("floor"), tables, number("retired_bytes"), number("retired_files"))
     }
     RetentionRecord(policy, branches)
 

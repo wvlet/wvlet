@@ -178,7 +178,14 @@ object LogBatchCodec:
         p.packArrayHeader(elems.size)
         elems.foreach(packValue(p, _))
 
-  private[lstore] def unpackValue(u: Unpacker): LogValue =
+  // Writers nest a few levels. Each level of a damaged or crafted value would take stack
+  private val maxDepth = 200
+
+  private[lstore] def unpackValue(u: Unpacker): LogValue = unpackValue(u, 0)
+
+  private def unpackValue(u: Unpacker, depth: Int): LogValue =
+    if depth > maxDepth then
+      throw corrupted(s"a value nests deeper than ${maxDepth} levels")
     u.getNextValueType match
       case ValueType.NIL =>
         u.unpackNil
@@ -192,7 +199,7 @@ object LogBatchCodec:
       case ValueType.STRING =>
         LogValue.StringValue(u.unpackString)
       case ValueType.ARRAY =>
-        LogValue.ArrayValue(unpackSeq(u)(unpackValue(u)))
+        LogValue.ArrayValue(unpackSeq(u)(unpackValue(u, depth + 1)))
       case other =>
         throw StatusCode
           .UNSUPPORTED_LOG_FORMAT

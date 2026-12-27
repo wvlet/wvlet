@@ -47,11 +47,18 @@ abstract class PagedRun(val name: String, cache: BlockCache) extends VersionedSo
         name,
         fetch(fileSize - BlockRun.footerBytes, BlockRun.footerBytes)
       )
-      if footer.root.offset + footer.root.length > fileSize then
+      if footer.root.offset > fileSize - footer.root.length then
         throw StatusCode.CORRUPTED_DATA_FILE.newException(s"Sorted run ${name}: bad footer")
       r = BlockRun.decodeRoot(name, footer, fetch(footer.root.offset, footer.root.length))
       loaded = r
     r
+
+  private def fetch(r: BlockRun.BlockRef): Array[Byte] =
+    if r.offset < 0 || r.length < 0 || r.offset > fileSize - r.length then
+      throw StatusCode
+        .CORRUPTED_DATA_FILE
+        .newException(s"Sorted run ${name}: a block at ${r.offset} is outside of the file")
+    fetch(r.offset, r.length)
 
   private def leafCount: Int =
     if root.onlyLeaf.isDefined then
@@ -65,7 +72,7 @@ abstract class PagedRun(val name: String, cache: BlockCache) extends VersionedSo
         l
       case None =>
         val r = root.leaves.ref(i)
-        cache.get(id, r.offset, r.length)(BlockRun.decodeLeaf(name, r, fetch(r.offset, r.length)))
+        cache.get(id, r.offset, r.length)(BlockRun.decodeLeaf(name, r, fetch(r)))
 
   /** The leaf that covers `key`, or -1 when the key is before the run's first one */
   private def leafOf(key: Bytes): Int =
@@ -75,9 +82,7 @@ abstract class PagedRun(val name: String, cache: BlockCache) extends VersionedSo
       root.leaves.lastAtOrBefore(key)
 
   private def block(r: BlockRun.BlockRef, scanned: Boolean = false): BlockRun.Block =
-    cache.get(id, r.offset, r.length, scanned)(
-      BlockRun.decodeBlock(name, r, fetch(r.offset, r.length))
-    )
+    cache.get(id, r.offset, r.length, scanned)(BlockRun.decodeBlock(name, r, fetch(r)))
 
   override def get(key: Bytes, v: Long): Option[Versioned] =
     val l = leafOf(key)
@@ -164,7 +169,7 @@ abstract class PagedRun(val name: String, cache: BlockCache) extends VersionedSo
     .onlyLeaf
     .getOrElse {
       val r = root.leaves.ref(i)
-      BlockRun.decodeLeaf(name, r, fetch(r.offset, r.length))
+      BlockRun.decodeLeaf(name, r, fetch(r))
     }
 
   // Groups adjacent blocks into reads of at most `PagedRun.stretchBytes`, or one block

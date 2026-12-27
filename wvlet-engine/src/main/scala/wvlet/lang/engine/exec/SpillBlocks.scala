@@ -55,7 +55,7 @@ object SpillBlocks:
     * leading bytes, left zero for the caller's header
     */
   def encode(b: Batch, latin1Strings: Boolean = true, reserve: Int = 0): Array[Byte] =
-    val cols = b.columns.map(dedup)
+    val cols = b.columns.map(c => dedup(withNulls(c)))
     // Bytes made before the block: the Latin-1 bytes of a column's strings, the values of an any
     // column, or null
     val pre = cols.map {
@@ -88,12 +88,21 @@ object SpillBlocks:
 
   /** The batch of `schema` written by [[encode]] as the `length` bytes of `bytes` from `offset` */
   def decode(schema: Schema, bytes: Array[Byte], offset: Int, length: Int): Batch =
-    val buf = ByteBuffer.wrap(bytes, offset, length)
-    val n   = buf.getInt()
-    val nc  = buf.getInt()
-    require(nc == schema.size, s"A spill block of ${nc} columns read as ${schema.size}")
-    val cols = Array.tabulate[Vec](nc)(c => getColumn(buf, schema(c).ptype, n))
-    Batch(cols, n)
+    WireInput.reading("A block of rows") {
+      val buf = ByteBuffer.wrap(bytes, offset, length)
+      val n   = buf.getInt()
+      val nc  = buf.getInt()
+      require(nc == schema.size, s"A spill block of ${nc} columns read as ${schema.size}")
+      val cols = Array.tabulate[Vec](nc)(c => getColumn(buf, schema(c).ptype, n))
+      Batch(cols, n)
+    }
+
+  // Rows of the null type take a byte each, so that a block's size bounds what reading it takes
+  private def withNulls(v: Vec): Vec =
+    if v.ptype == PType.Null && v.nulls == null then
+      Vec.nullVec(PType.Null, v.size)
+    else
+      v
 
   /**
     * A plain string vector whose values repeat (at most half distinct) as entries and codes, so the
@@ -402,7 +411,7 @@ object SpillBlocks:
   end putStrings
 
   private def getStrings(buf: ByteBuffer, n: Int, latin1: Boolean): Array[String] =
-    val lens = new Array[Int](n)
+    val lens = new Array[Int](WireInput.checkCount(n, 4, buf.remaining()))
     buf.asIntBuffer().get(lens)
     skip(buf, 4L * n)
     if latin1 then
@@ -419,6 +428,8 @@ object SpillBlocks:
       if lens(i) > 0 then
         total += lens(i)
       i += 1
+    if total * 2 > buf.remaining() then
+      WireInput.damaged(s"${total} chars with ${buf.remaining()} bytes left")
     val chars = new Array[Char](total.toInt)
     buf.asCharBuffer().get(chars)
     skip(buf, 2L * total)
@@ -436,7 +447,9 @@ object SpillBlocks:
   end getStrings
 
   private def getColumn(buf: ByteBuffer, t: PType, n: Int): Vec =
-    val tag   = buf.get().toInt
+    val tag = buf.get().toInt
+    // A row takes at least a byte in every kind of column
+    WireInput.checkCount(n, 1, buf.remaining())
     val nulls =
       if buf.get() == 0 then
         null
@@ -498,7 +511,7 @@ object SpillBlocks:
         while i < n do
           val len = buf.getInt()
           if len >= 0 then
-            val b = new Array[Byte](len)
+            val b = new Array[Byte](WireInput.checkCount(len, 1, buf.remaining()))
             buf.get(b)
             a(i) = Blob.wrap(b)
           i += 1
@@ -515,7 +528,7 @@ object SpillBlocks:
           val scale = buf.getInt()
           val len   = buf.getInt()
           if len >= 0 then
-            val u = new Array[Byte](len)
+            val u = new Array[Byte](WireInput.checkCount(len, 1, buf.remaining()))
             buf.get(u)
             a(i) = JBigDecimal(BigInteger(u), scale)
           i += 1
