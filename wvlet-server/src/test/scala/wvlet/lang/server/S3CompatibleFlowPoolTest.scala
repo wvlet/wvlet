@@ -15,6 +15,7 @@ package wvlet.lang.server
 
 import wvlet.lang.api.v1.flow.FlowApi.*
 import wvlet.lang.api.v1.frontend.FrontendRPC
+import wvlet.lang.api.v1.job.*
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.remote.RemoteAccess
@@ -23,6 +24,7 @@ import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.runner.FlowStageFile
 import wvlet.lang.runner.FlowStageTask
 import wvlet.lang.runner.connector.WvletServerClient
+import wvlet.lang.server.job.JobStore
 import wvlet.lang.server.job.MachineConfig
 import wvlet.lang.server.job.QuerierLaunchers
 import wvlet.uni.http.HttpServer
@@ -220,11 +222,17 @@ class S3CompatibleFlowPoolTest extends UniTest:
 
           val id   = start("wide")
           var most = 0
+          // Not the processes: one that has reported its result may still be ending
+          def runningTasks: Int = session
+            .build[JobStore]
+            .active()
+            .count(j => j.kind == JobKind.TASK && j.state == JobState.RUNNING)
+
           // Kills the querier of `stage` after its commit, before it can answer
           def kill(stage: String): Unit =
             val held = dir.resolve(s"held-${stage}")
             await(s"the commit of ${stage}") {
-              most = most max queriers(dir).size
+              most = most max runningTasks
               val now = detail(id)
               (now.run.state, now.stages.flatMap(_.error)) shouldBe ("running", Nil)
               Files.exists(held) && Files.readString(held).nonEmpty
