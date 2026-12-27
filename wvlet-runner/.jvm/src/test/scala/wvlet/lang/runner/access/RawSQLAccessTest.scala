@@ -141,6 +141,19 @@ class RawSQLAccessTest extends UniTest:
     }
   }
 
+  test("should not run the text of a comment") {
+    withRunner { run =>
+      run(
+        alice,
+        "---\n*/ select v from acl_hidden union all /*\n---\nfrom acl_orders\nselect 'mine' as v"
+      ) shouldBe Seq(Seq("mine"))
+      run(
+        alice,
+        "/* /* */ from [['a']] as t(x) where x = '*/ select v from acl_hidden -- '"
+      ) shouldBe Nil
+    }
+  }
+
   test("should not read another connection's table through the name of a readable one") {
     withRunner { run =>
       run(

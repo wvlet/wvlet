@@ -175,7 +175,7 @@ object GenSQL extends Phase("generate-sql"):
       val src =
         if !ctx.compilationUnit.sourceFile.isEmpty then
           header += s"src=${sourceLocation.lineLocationString}"
-      s"""${HeaderPrefix}${header.result().mkString(", ")}"""
+      SqlComment.line(s"wvlet ${header.result().mkString(", ")}")
 
     s"${headerComment}\n${sql}"
 
@@ -660,7 +660,8 @@ object GenSQL extends Phase("generate-sql"):
     val query = generateSQLFromRelation(s.child, addHeader = false).sql
     outputColumnNamesOf(s.child).orElse(describe.map(_(query))) match
       case None =>
-        List(s"-- The build compares these rows with the history in ${s.targetName}\n${query}")
+        val note = s"The build compares these rows with the history in ${s.targetName}"
+        List(s"${SqlComment.line(note)}\n${query}")
       case Some(columns) =>
         SnapshotModel.checkColumns(s.model, columns, s.key, s.config).foreach(e => throw invalid(e))
         val stored = describe.flatMap { d =>
