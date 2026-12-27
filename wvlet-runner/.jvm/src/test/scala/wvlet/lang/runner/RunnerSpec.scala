@@ -199,10 +199,10 @@ class RunnerSpecSqlBasic
     extends RunnerSpec(
       "spec/sql/basic",
       ignoredSpec = Map(
-        "at-alias.sql"                 -> "Testing parser for AT as an alias - DuckDB reserves AT",
-        "create-table-with-trino.sql"  -> "DuckDB has no properties of tables",
-        "json-object-trino.sql"        -> "DuckDB's JSON_OBJECT has no ABSENT ON NULL or UNIQUE KEYS",
-        "show-create-view.sql"         -> "SHOW CREATE VIEW execution not yet fully supported",
+        "at-alias.sql"                -> "Testing parser for AT as an alias - DuckDB reserves AT",
+        "create-table-with-trino.sql" -> "DuckDB has no properties of tables",
+        "json-object-trino.sql" -> "DuckDB's JSON_OBJECT has no ABSENT ON NULL or UNIQUE KEYS",
+        "show-create-view.sql"  -> "SHOW CREATE VIEW execution not yet fully supported",
         "date-time-function-calls.sql" ->
           "Testing parser for date/time/timestamp functions - DuckDB lacks these functions",
         "nested-parentheses-tablesample.sql" -> "Handle engine specific samplign percentage",
