@@ -416,6 +416,17 @@ object PartitionSets:
   // there, its row number in the file, and the ids of the columns with statistics columns
   private def scan[K](pf: ParquetFile, predicate: Seq[ColumnRange], stats: Boolean = true)(
       f: (ColumnBatch, Int, Int, Seq[Int]) => (K, PartitionRow)
+  ): IndexedSeq[(K, PartitionRow)] =
+    try
+      scanRows(pf, predicate, stats)(f)
+    catch
+      case e @ (_: NoSuchElementException | _: IndexOutOfBoundsException | _: ClassCastException) =>
+        throw StatusCode
+          .CORRUPTED_LOG_RECORD
+          .newException(s"A partition set can't be read: ${e.getMessage}", e)
+
+  private def scanRows[K](pf: ParquetFile, predicate: Seq[ColumnRange], stats: Boolean)(
+      f: (ColumnBatch, Int, Int, Seq[Int]) => (K, PartitionRow)
   ): IndexedSeq[(K, PartitionRow)] = pf.synchronized:
     val names     = pf.schema.fields.map(_.name).toSet
     val hasFormat = names.contains(FormatColumn)

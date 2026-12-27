@@ -175,7 +175,7 @@ object LogBranches:
 
   private def decode(name: String, bytes: Array[Byte]): LogBranch =
     val text = String(bytes, StandardCharsets.UTF_8)
-    JSON.parse(text) match
+    JsonRecord.parse(s"branch.json of branch ${name}", text) match
       case JSONObject(entries) =>
         val m = entries.toMap
         (m.get("id"), m.get("parent"), m.get("parent_id"), m.get("fork_version")) match

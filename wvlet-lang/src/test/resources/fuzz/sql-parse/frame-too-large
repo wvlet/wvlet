@@ -1,0 +1,1 @@
+select sum(a) over (rows between 99999999999999999999 preceding and current row) from t

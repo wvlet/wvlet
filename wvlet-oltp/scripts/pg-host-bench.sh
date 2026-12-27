@@ -179,7 +179,7 @@ server_start() { # isolation; serves the store at ${work}/o1-store as the oltp c
   {"name": "wvlet", "type": "wvlet", "default": true},
   {"name": "o1", "type": "oltp", "properties": {"schema": "${work}/o1-store.sql", "path": "${work}/o1-store", "isolation": "$1"}}]}]}
 JSON
-  "${JAVA}" ${JVM_OPTS} -Duser.home="${work}/home" -cp "$(cat "${SERVER_CLASSPATH:-${out}/classpath-server}")" \
+  WVLET_HOME="${work}/home/.wvlet" "${JAVA}" ${JVM_OPTS} -Duser.home="${work}/home" -cp "$(cat "${SERVER_CLASSPATH:-${out}/classpath-server}")" \
     wvlet.lang.server.WvletServerMain --port "${SERVER_PORT}" -w "${work}/server" --profile o1 \
     > "${work}/server.log" 2>&1 &
   server_pid=$!

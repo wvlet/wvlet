@@ -42,6 +42,36 @@ class WvletGeneratorTest extends UniTest:
       print(printed) shouldBe printed
   }
 
+  test("should print a comma join after a list as a join, not as one more item") {
+    for step <- Seq("pivot on r", "select a", "order by a", "group by a", "exclude a", "limit 1") do
+      val printed = print(s"from t ${step}\n| , u")
+      printed shouldContain "cross join u"
+      print(printed) shouldBe printed
+    print("from t, u as x, {from v} select 1").replaceAll("\\s+", " ") shouldContain
+      "from t, u as x , {"
+  }
+
+  test("should print a query on the right side of a join in braces") {
+    for join <- Seq("from t, ", "from t join ", "from t cross join ") do
+      val printed = print(s"${join}from v select a").replaceAll("\\s+", " ")
+      printed.trim shouldBe s"${join}{ from v select a }"
+      print(printed).replaceAll("\\s+", " ") shouldBe printed
+  }
+
+  test("should keep the pipe between a merge and a step that reads another query") {
+    for step <- Seq("join d on x", "cross join d", "concat { from d }", "except { from d }") do
+      val printed = print(s"flow c = {\n  stage t = merge r | ${step}\n}")
+      printed.replaceAll("\\s+", " ") shouldContain s"merge r | ${step.takeWhile(_ != '{')}"
+      print(printed) shouldBe printed
+  }
+
+  test("should not add braces to the query of a set operation") {
+    for q <- Seq("from t\nconcat { from d }", "from t\nexcept { from d select a }") do
+      val printed = print(q)
+      printed.count(_ == '{') shouldBe 1
+      print(printed) shouldBe printed
+  }
+
   test("should quote names that start an operator, but not after a dot") {
     val wv      = "from t as `agg`\nselect `add`, `agg`.test, x as `model`"
     val printed = print(wv)
@@ -77,6 +107,7 @@ class WvletGeneratorTest extends UniTest:
         "select * from t cross join unnest(t.xs)"         -> "cross join unnest(t.xs)",
         "select * from unnest(array[1, 2]) as t(x)"       -> "unnest([1, 2]) as t(x)",
         "select * from unnest(array[1, 2])"               -> "unnest([1, 2])",
+        "select * from unnest(array[1, 2]), b"            -> "unnest([1, 2]), b",
         "select * from a where x in (select y from unnest(array[1, 2]) as t(y))" ->
           "unnest([1, 2]) as t(y)"
       )
@@ -519,6 +550,26 @@ class WvletGeneratorTest extends UniTest:
     printed shouldContain "ts:array[timestamptz]"
     printed.linesIterator.map(_.trim).contains("b:array") shouldBe true
     print(printed) shouldBe printed
+  }
+
+  test("should keep the comments and the quotes of option keys") {
+    val saved = print("from t\nsave to 'x.parquet' with\n  -- codec\n  compression: 'zstd'")
+    saved shouldContain "-- codec"
+    print(saved) shouldContain "-- codec"
+
+    val put = print("put 'a' to docs with `my key`: 'x'")
+    put shouldContain "`my key`: 'x'"
+    print(put) shouldBe put
+  }
+
+  test("should print a set operation in an expression so that it parses again") {
+    val flow = print("from t where a = { from { select 1 } concat { select 2 } }")
+    flow shouldContain "{ from { select 1 } concat"
+    print(flow) shouldContain "concat"
+    for op <- Seq("union", "union all", "except", "intersect") do
+      val printed = fromSql(s"select * from t where a = (select 1 ${op} select 2)")
+      printed shouldContain "{ from"
+      print(printed) shouldContain "{ from"
   }
 
 end WvletGeneratorTest

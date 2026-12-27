@@ -19,6 +19,7 @@ import com.sun.net.httpserver.HttpsConfigurator
 import com.sun.net.httpserver.HttpsServer
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.exec.WireInput
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.uni.log.LogSupport
 
@@ -304,7 +305,7 @@ final class CoordinatorServer(
       params: Map[String, String],
       body: Array[Byte]
   ): Reply =
-    def in[A](f: DataInputStream => A): A = read(body)(f)
+    def in[A](f: WireInput.Message => A): A = read(body)(f)
     path match
       case IndexedSeq("cluster", "register") =>
         val r = in(readRegistration)
@@ -651,7 +652,9 @@ final class HttpPageTransport(token: ClusterToken, waitMillis: Long, tls: Option
             ClusterWire.write(ClusterWire.writeInts(_, buckets)),
             30_000
           )
-          ClusterWire.read(bytes)(in => IndexedSeq.fill(in.readInt())(ClusterWire.readFetch(in)))
+          ClusterWire.read(bytes)(in =>
+            IndexedSeq.fill(WireInput.count(in))(ClusterWire.readFetch(in))
+          )
         catch
           // The stream's own fetch finds out what happened
           case e: Exception if !e.isInstanceOf[InterruptedException] =>

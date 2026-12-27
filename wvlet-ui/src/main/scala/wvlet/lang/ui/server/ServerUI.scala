@@ -381,7 +381,7 @@ class ServerUI(conn: ServerConnection) extends Polling:
                   h2("This server requires a token"),
                   p(
                     cls -> "wv-muted",
-                    "Enter the server's --auth-token (or WVLET_SERVER_TOKEN), or an API key. It is kept in this tab only."
+                    "Enter the server's WVLET_SERVER_TOKEN, or an API key. It is kept in this tab only."
                   ),
                   tokenBox,
                   if provider.nonEmpty then

@@ -108,7 +108,9 @@ object AccessControl:
   /** The error of `grant`, `revoke`, and `show grants` when no access policy is configured */
   def noPolicyError: WvletLangException = StatusCode
     .NOT_IMPLEMENTED
-    .newException("No access policy is configured; start the server with --access-policy")
+    .newException(
+      "No access policy is configured; a server reads it from access.json in its settings folder"
+    )
 
 /**
   * Grants with their admins and group memberships, evaluated in memory. No deny rules, so a check

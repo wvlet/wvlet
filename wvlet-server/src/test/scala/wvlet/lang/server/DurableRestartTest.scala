@@ -10,6 +10,7 @@ import wvlet.lang.api.v1.query.QueryListRequest
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
+import wvlet.lang.compiler.WvletHome
 import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.distributed.ClusterWorkerConfig
 import wvlet.lang.engine.distributed.LaunchedWorker
@@ -41,15 +42,17 @@ object DurableServerMain:
   def main(args: Array[String]): Unit = Launcher.of[DurableServerMain].execute(args)
 
 /** `wvlet server` with every cluster query durable, not only those of 1 hour or longer */
-class DurableServerMain(config: WvletServerConfig):
+class DurableServerMain(options: WvletServerOptions):
   @command(description = "Start the server", isDefault = true)
-  def server(): Unit = WvletServer.startServer(
-    config,
-    _.bindInstance[ServerCluster](
-        ServerCluster(config.serverClusterConfig().map(_.withDurableAfter(0.seconds)))
-      )
-      .onShutdown(_.close())
-  )
+  def server(): Unit =
+    val config = ServerFiles.ofUser().load(options)
+    WvletServer.run(
+      config,
+      _.bindInstance[ServerCluster](
+          ServerCluster(config.serverClusterConfig().map(_.withDurableAfter(0.seconds)))
+        )
+        .onShutdown(_.close())
+    )
 
 /** Durable queries of a server process that is stopped in the middle of them and started again */
 class DurableRestartTest extends UniTest:
@@ -84,8 +87,8 @@ class DurableRestartTest extends UniTest:
       Files.createDirectories(p.getParent)
       Files.writeString(p, content).toString
 
-    private val keys = write(
-      "api-keys.json",
+    write(
+      "home/.wvlet/server/api-keys.json",
       Seq((alice, "alice", false), (bob, "bob", false), (root, "root", true))
         .map { (k, user, admin) =>
           val sha = ApiKeyAuthenticator.sha256Hex(k)
@@ -96,7 +99,7 @@ class DurableRestartTest extends UniTest:
 
     /** Let alice read these tables, and nobody else any */
     def grantAlice(tables: String*): Unit = write(
-      "access.json",
+      "home/.wvlet/server/access.json",
       (
         Seq("run_job on org acme", "usage on catalog wvlet", "usage on schema wvlet.main").map {
           case s"${privilege} on ${obj}" =>
@@ -109,6 +112,11 @@ class DurableRestartTest extends UniTest:
     )
 
     grantAlice("items", "orders")
+    write(
+      "home/.wvlet/server/server.jsonc",
+      """{"clusterMode": "cluster", "clusterExchange": "s3://restart-test/exchange"}"""
+    )
+
     write(
       "home/.wvlet/profiles.json",
       s"""{"profiles": [{"name": "local", "connectors": [
@@ -134,20 +142,13 @@ class DurableRestartTest extends UniTest:
         "local",
         "--port",
         port.toString,
-        "--api-keys",
-        keys,
-        "--access-policy",
-        dir.resolve("access.json").toString,
         "--cluster-port",
-        clusterPort.toString,
-        "--cluster-mode",
-        "cluster",
-        "--cluster-exchange",
-        "s3://restart-test/exchange"
+        clusterPort.toString
       ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(serverLog))
       Files.createDirectories(dir.resolve("work"))
       environment.foreach((k, v) => pb.environment().put(k, v))
       pb.environment().put(ClusterToken.Env, token)
+      pb.environment().put(WvletHome.EnvName, s"${dir}/home/.wvlet")
       server = pb.start()
       eventually(s"the server; see ${serverLog}") {
         if !server.isAlive then

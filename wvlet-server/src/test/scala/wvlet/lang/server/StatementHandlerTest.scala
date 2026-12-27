@@ -368,4 +368,24 @@ class StatementHandlerTest extends UniTest:
     }
   }
 
+  test("should answer any request that isn't one with the client's error") {
+    // A valid request would run a changed query
+    def isRequest(body: String): Boolean = scala.util.Try(requestCodec.fromJson(body)).isSuccess
+    val body                             = requestCodec.toJson(
+      StatementRequest("select 1", language = Some("sql"), waitMillis = Some(10L))
+    )
+    fuzzString("statement-body")
+      .withSeed(1)
+      .withSeeds(body) { b =>
+        if !isRequest(b) then
+          post(P.BasePath, b).statusCode shouldBe 400
+      }
+    fuzzString("statement-path")
+      .withSeed(1)
+      .withSeeds("/q1/s1/batch/0", "/q1/s1/cancel") { p =>
+        val status = post(s"${P.BasePath}/x${p}", "{").statusCode
+        (status >= 400 && status < 500) shouldBe true
+      }
+  }
+
 end StatementHandlerTest

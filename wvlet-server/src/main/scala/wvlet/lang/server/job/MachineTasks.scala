@@ -466,7 +466,7 @@ class MachineTasks(
     if !config.isEnabled then
       throw StatusCode
         .NOT_IMPLEMENTED
-        .newException("This server runs no tasks on machines. Start it with --machines")
+        .newException("This server runs no tasks on machines. It needs a machines.jsonc")
 
   /**
     * Puts a task of `owner` in the line. The same `requestId` of the same owner starts one task,

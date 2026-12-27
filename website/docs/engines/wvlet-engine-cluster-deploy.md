@@ -14,17 +14,18 @@ description: "Run a Wvlet cluster as systemd services, in containers, or on Kube
 
 In all of them, a worker that is stopped finishes its tasks before it exits, so restarting workers doesn't fail queries. Every host or container must run the same version of Wvlet, and see the data files at the same path.
 
-For data in an object store, give the server and every worker credentials for it, and start the server with `--allow-remote <prefix>`, such as `--allow-remote s3://my-bucket/data/`. A server reads no [remote files](../usage/remote-server.md#remote-files) otherwise.
+For data in an object store, give the server and every worker credentials for it, and allow the server to read it with `"allowRemote": ["s3://my-bucket/data/"]` in `server.jsonc`. A server reads no [remote files](../usage/remote-server.md#remote-files) otherwise.
 
-## Sign-in files
+## Server files
 
-A server that listens beyond its own host needs users. This creates an admin with an API key, for any of the setups below:
+The server reads its [settings](../usage/remote-server.md#server-settings) from files with fixed names. These let it listen beyond its own host, for users and for workers. Such a server needs users, so this also creates an admin with an API key:
 
 ```bash
 KEY=$(openssl rand -base64 32)   # the admin signs in with this; keep it
 HASH=$(printf %s "$KEY" | shasum -a 256 | cut -d' ' -f1)
 echo "{\"keys\": [{\"sha256\": \"$HASH\", \"user\": \"admin\", \"admin\": true}]}" > api-keys.json
 echo '{}' > access.json
+echo '{ "host": "0.0.0.0", "clusterHost": "0.0.0.0", "clusterPort": 9091 }' > server.jsonc
 openssl rand -hex 32 > cluster-token
 ```
 
@@ -42,14 +43,18 @@ On each host:
    sudo useradd --system --home-dir /var/lib/wvlet wvlet
    ```
 
-2. Copy `cluster-token` to `/etc/wvlet/`, and on the server's host also `api-keys.json` and `access.json`.
+2. Copy `cluster-token` to `/etc/wvlet/`. On the server's host, also install the server's files:
+
+   ```bash
+   sudo install -d -m 700 -o wvlet -g wvlet /var/lib/wvlet /var/lib/wvlet/.wvlet /var/lib/wvlet/.wvlet/server
+   sudo install -m 600 -o wvlet -g wvlet server.jsonc api-keys.json access.json /var/lib/wvlet/.wvlet/server/
+   ```
 
 3. Write the settings to `/etc/wvlet/wvlet.env`. `<server>` is the server's host name:
 
    ```bash title='/etc/wvlet/wvlet.env'
    WVLET_CLUSTER_TOKEN_FILE=/etc/wvlet/cluster-token
    WVLET_COORDINATOR=http://<server>:9091
-   WVLET_SERVER_OPTS=--host 0.0.0.0 --api-keys /etc/wvlet/api-keys.json --access-policy /etc/wvlet/access.json
    WVLET_WORKER_OPTS=
    JAVA_OPTS=-XX:MaxRAMPercentage=70
    ```
@@ -58,7 +63,7 @@ On each host:
 
    Without `JAVA_OPTS`, a process uses a quarter of the host's memory. If the server and a worker share a host, give each a smaller share.
 
-4. Let only the service read the files:
+4. Let only the service read these files:
 
    ```bash
    sudo chown root:wvlet /etc/wvlet/* && sudo chmod 640 /etc/wvlet/*
@@ -83,6 +88,7 @@ Open port 9091 on the server's host to the workers, and port 9092 on the workers
 docker run --rm ghcr.io/wvlet/wvlet:<version> version
 ```
 
+- A server reads its files from `~/.wvlet/server/`. To keep them on the host, mount a folder that has `server/` in it, and name it: `-v /srv/wvlet-config:/etc/wvlet -e WVLET_HOME=/etc/wvlet`. User 1000 must be able to read the files, and to write `access.json` for `grant` to work.
 - A process uses up to 75% of its container's memory limit as Java heap. If you set `JAVA_OPTS`, add `-XX:MaxRAMPercentage=75` or an `-Xmx` to it, since it replaces the image's own.
 - Mount a disk at `/tmp`, where operators and results that don't fit in memory go.
 - Give a stopped worker time to finish its tasks: `docker stop -t 330`.
@@ -92,7 +98,7 @@ docker run --rm ghcr.io/wvlet/wvlet:<version> version
 
 [`cluster.yaml`](https://github.com/wvlet/wvlet/blob/main/packaging/kubernetes/cluster.yaml) is an example with one server and three workers.
 
-1. Create the secrets from the [sign-in files](#sign-in-files):
+1. Create the secrets from the [server files](#server-files):
 
    ```bash
    kubectl create secret generic wvlet-cluster-token --from-file=token=cluster-token
@@ -100,6 +106,8 @@ docker run --rm ghcr.io/wvlet/wvlet:<version> version
    ```
 
 2. Download the example, set the version, and adjust the CPU, memory, and storage. Mount your data in both StatefulSets, at the same path, unless it is in an object store.
+
+   The settings of `server.jsonc` are in the ConfigMap `wvlet-server` of the example. Add yours there. The server's pod has it and the secret `wvlet-access` in the folder `/etc/wvlet/server`, which the server can't write: change who may do what in the secret, since `grant` and `revoke` fail. To use a profile, mount its `profiles.json` as `/etc/wvlet/profiles.json`.
 
    ```bash
    curl -fsSLO https://raw.githubusercontent.com/wvlet/wvlet/main/packaging/kubernetes/cluster.yaml
@@ -129,7 +137,7 @@ docker run --rm ghcr.io/wvlet/wvlet:<version> version
 
 The server can start its workers as containers on [AWS ECS](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/Welcome.html) when queries need them, and stop them afterwards. Large queries then get many CPUs, and you pay for no worker while none runs. The server itself runs anywhere in the same private network, such as on an EC2 instance set up with [systemd](#systemd).
 
-1. Store the content of [`cluster-token`](#sign-in-files) in AWS Secrets Manager:
+1. Store the content of [`cluster-token`](#server-files) in AWS Secrets Manager:
 
    ```bash
    aws secretsmanager create-secret --name wvlet-cluster-token --secret-string "$(cat cluster-token)"
@@ -175,9 +183,9 @@ The server can start its workers as containers on [AWS ECS](https://docs.aws.ama
    - The task role reads your data, such as `s3:GetObject` and `s3:ListBucket` on its bucket.
    - `ephemeralStorage` holds what doesn't fit in memory.
 
-3. Describe where the workers run in a file on the server's host:
+3. Describe where the workers run in a file beside the server's `server.jsonc`:
 
-   ```json title='workers.json'
+   ```json title='/var/lib/wvlet/.wvlet/server/workers.jsonc'
    {
      "launcher": "ecs",
      "region": "us-east-1",
@@ -193,10 +201,16 @@ The server can start its workers as containers on [AWS ECS](https://docs.aws.ama
 
    `cpus` is the number of vCPUs in the task definition, and `coordinator` the server's private address with its cluster port. The [other settings](#settings-of-the-workers-on-ecs) are optional.
 
-4. Start the server with this file and the most workers you want. With systemd, add these options to `WVLET_SERVER_OPTS`:
+4. Set the most workers you want, and restart the server:
 
-   ```bash
-   wvlet server --cluster-port 9091 --cluster-host 0.0.0.0 --cluster-workers 0-8 --cluster-worker-launcher workers.json --allow-remote s3://my-bucket/data/
+   ```jsonc title='/var/lib/wvlet/.wvlet/server/server.jsonc'
+   {
+     "host": "0.0.0.0",
+     "clusterHost": "0.0.0.0",
+     "clusterPort": 9091,
+     "clusterWorkers": "0-8",
+     "allowRemote": ["s3://my-bucket/data/"]
+   }
    ```
 
    The server needs the [same AWS rights as for a pool](../usage/remote-server.md#pools-on-aws-ecs), for the task definition `wvlet-worker`.
@@ -207,7 +221,7 @@ The server can start its workers as containers on [AWS ECS](https://docs.aws.ama
 
 **The token** is never sent to ECS. Everyone in the AWS account who may call `ecs:DescribeTasks` can see the server's address and the workers' ids, but not the token. To change the token, change the secret and the server's file, and restart the server.
 
-**Stopping**: a worker that no query needs for 5 minutes leaves, and its container ends. No query fails or starts over because of it. If ECS stops a container for another reason, such as a Spot interruption, its worker has 110 seconds to finish its tasks, since Fargate kills a container after 120 seconds at most. If a query still needs it then, the tasks run again on other workers, or the query starts over. With [`--cluster-exchange`](wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost), long queries keep their finished tasks.
+**Stopping**: a worker that no query needs for 5 minutes leaves, and its container ends. No query fails or starts over because of it. If ECS stops a container for another reason, such as a Spot interruption, its worker has 110 seconds to finish its tasks, since Fargate kills a container after 120 seconds at most. If a query still needs it then, the tasks run again on other workers, or the query starts over. With [`clusterExchange`](wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost), long queries keep their finished tasks.
 
 **When the server stops**, it stops its workers. If it crashes, they end by themselves after 5 minutes. If a server starts at the same `coordinator` address before that, it stops them and starts its own. It doesn't touch other ECS tasks, but two servers must not use the same address in one ECS cluster.
 
@@ -232,7 +246,7 @@ The server can start its workers as containers on [AWS ECS](https://docs.aws.ama
 
 ## Upgrade
 
-Workers join only a server of their own version, so upgrade both together: first the server, then the workers. The queries that are running when the server restarts fail. Until the first new worker joins, queries run on the server. With `--cluster-mode cluster` they wait for a worker, for up to 60 seconds.
+Workers join only a server of their own version, so upgrade both together: first the server, then the workers. The queries that are running when the server restarts fail. Until the first new worker joins, queries run on the server. With `"clusterMode": "cluster"` they wait for a worker, for up to 60 seconds.
 
 With systemd, replace the package while the service is stopped. Remove the old one first, or the files of both versions mix:
 

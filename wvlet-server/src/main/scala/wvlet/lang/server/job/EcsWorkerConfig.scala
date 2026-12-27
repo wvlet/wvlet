@@ -21,8 +21,7 @@ import java.net.URI
 import scala.util.Try
 
 /**
-  * How the server starts its cluster workers as containers on AWS ECS, from the file of
-  * `--cluster-worker-launcher`.
+  * How the server starts its cluster workers as containers on AWS ECS, from `workers.jsonc`.
   *
   * @param ecs
   *   what to start and where. Its `server` is the coordinator's URL, as the containers reach it

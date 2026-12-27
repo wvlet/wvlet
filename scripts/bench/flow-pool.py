@@ -38,7 +38,7 @@ ENDPOINT, DB = f"http://127.0.0.1:{S3PORT}", "s3://bench/db"
 JAVA = f"{o.jdk}/bin/java"
 CP = ":".join(sorted(glob.glob(f"{os.path.abspath(o.pack)}/lib/*.jar")))
 KEYS = {"AWS_ACCESS_KEY_ID": "flowbench", "AWS_SECRET_ACCESS_KEY": "flowbenchlocal", "AWS_REGION": "us-east-1"}
-ENV = {**os.environ, **KEYS, "JAVA_HOME": o.jdk}
+ENV = {**os.environ, **KEYS, "JAVA_HOME": o.jdk, "WVLET_HOME": f"{D}/home/.wvlet"}
 AOT = f"{D}/wvlet.aot"
 
 

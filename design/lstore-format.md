@@ -104,6 +104,7 @@ condition, operation = [tag (int), field...]
 
 - The CRC32 (IEEE, as uni's `CRC32`) covers the magic and the body. A record that is too short or fails the CRC is `CORRUPTED_LOG_RECORD`; bad magic, an unknown envelope version, a transaction that isn't five fields, or an unknown tag is `UNSUPPORTED_LOG_FORMAT`. Trailing bytes are corrupt.
 - Field values are MessagePack nil, boolean, integer (64-bit), float (64-bit), UTF-8 string, or array. Writers pack integers in their shortest form and `reads` with sorted keys, so equal batches encode to equal bytes.
+- A reader refuses a value with arrays nested deeper than 200 levels as `CORRUPTED_LOG_RECORD`. Writers nest a few.
 - `tx_id` is unique per transaction; a transaction whose `tx_id` is already committed is rejected, which makes retries idempotent.
 - `time_millis` is the committer's wall clock in epoch milliseconds, but at least the previous batch's time + 1 in the same log, so times strictly increase along a log (a branch continues from its fork's time). Replay never reads a clock.
 - Seqs are dense from 1, or from the oldest kept batch of a truncated log (see Log truncation). A branch reads its parent's `log/<seq>` up to its `fork_version` and its own after it.

@@ -77,6 +77,32 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
 
   protected def exitConstruct(outer: Int): Unit = depth = outer
 
+  private var nestingLevel = 0
+
+  /**
+    * Read a part that may hold another of its kind, such as an expression in parentheses. Rejects
+    * what is nested deeper than DuckDB's parser allows, before recursion overflows the stack: Scala
+    * Native can't recover from that
+    */
+  protected inline def nested[A](inline body: A): A =
+    enterNesting()
+    try body
+    finally exitNesting()
+
+  protected def enterNesting(): Unit =
+    nestingLevel += 1
+    if nestingLevel > SyntaxErrorReporter.maxNesting then
+      // The caller's finally doesn't cover this call
+      nestingLevel -= 1
+      failTooDeep(s"Max expression depth limit of ${SyntaxErrorReporter.maxNesting} exceeded")
+
+  protected def exitNesting(): Unit = nestingLevel -= 1
+
+  private def failTooDeep(message: String): Nothing = syntaxError(
+    message,
+    Span.at(lastTokenOffset.max(0))
+  )
+
   private def innermost: String =
     if depth == 0 then
       ""
@@ -163,6 +189,35 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
   protected def expected(what: String, t: TokenData[Token])(using SourceCode): Nothing = failAt(
     t,
     s"Expected ${what}"
+  )
+
+  /** The value of the integer at `t`, which may have digit separators and the suffix `L` */
+  protected def longValue(t: TokenData[Token])(using SourceCode): Long = digitsOf(t)
+    .toLongOption
+    .getOrElse(syntaxError("The number is too large", t.span))
+
+  protected def intValue(t: TokenData[Token])(using SourceCode): Int = digitsOf(t)
+    .toIntOption
+    .getOrElse(syntaxError("The number is too large", t.span))
+
+  private def digitsOf(t: TokenData[Token]): String = Tokens
+    .removeUnderscore(t.str)
+    .stripSuffix("L")
+    .stripSuffix("l")
+
+  /** The value of the number at `t`. The scanner takes `1e`, `1ed`, and `1e+` for numbers */
+  protected def doubleValue(t: TokenData[Token])(using SourceCode): Double = Tokens
+    .removeUnderscore(t.str)
+    .toDoubleOption
+    .getOrElse(noExponent(t))
+
+  /** The value of the number at `t`, rounded to a 32-bit float */
+  protected def floatValue(t: TokenData[Token])(using SourceCode): Double =
+    Tokens.removeUnderscore(t.str).toFloatOption.getOrElse(noExponent(t)).toDouble
+
+  private def noExponent(t: TokenData[Token])(using SourceCode): Nothing = syntaxError(
+    "The exponent of a number has no digits",
+    t.span
   )
 
   /** Fail at `t`, which doesn't fit here */
@@ -348,6 +403,9 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
       syntaxError(msg, t.span, innermost, hintOf(before, t, expectation))
   end failAt
 
+  /** The offset of the last token read, or -1 */
+  protected def lastTokenOffset: Int
+
   /** The tokens at which reading can go on after an error in a statement before them */
   protected def statementStarts: IndexedSeq[TokenData[Token]]
 
@@ -363,32 +421,36 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
     *
     * @param maxErrors
     *   stop after this many errors
-    * @param lastOffset
-    *   the offset of the last token read
     * @return
     *   the errors in the order of the text
     */
-  protected def readStatements(maxErrors: Int, lastOffset: => Int)(
-      readNext: => Boolean
-  ): List[Throwable] =
+  protected def readStatements(maxErrors: Int)(readNext: => Boolean): List[Throwable] =
     val errors    = List.newBuilder[Throwable]
     var numErrors = 0
     var continues = true
     while continues do
       continues =
         try
-          readNext
+          try
+            readNext
+          catch
+            case _: StackOverflowError =>
+              // The thread's stack can run out before maxNesting
+              failTooDeep(
+                "Max expression depth limit exceeded: the expression is nested too deeply to parse"
+              )
         catch
           case NonFatal(e) =>
             errors += e
             numErrors += 1
             // Never go on at the same place, or a statement that fails at its first token would be
             // read forever
-            val from = lastOffset.max(resumedAt)
+            val from = lastTokenOffset.max(resumedAt)
             safePoints.find(_.offset > from).filter(_ => numErrors < maxErrors) match
               case Some(t) =>
                 resumedAt = t.offset
                 depth = 0
+                nestingLevel = 0
                 resumeAt(t)
                 true
               case None =>
@@ -397,3 +459,10 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
   end readStatements
 
 end SyntaxErrorReporter
+
+object SyntaxErrorReporter:
+  /**
+    * The deepest nesting of expressions, queries, statement blocks, and types: DuckDB's default
+    * `max_expression_depth`
+    */
+  val maxNesting: Int = 1000

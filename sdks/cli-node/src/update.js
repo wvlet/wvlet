@@ -1,7 +1,7 @@
 // Update notice and `wvlet upgrade` for the npm distribution of the wvlet CLI.
 //
 // The notice never blocks a command on the network: it is printed from a cached "latest
-// version" in ~/.wvlet/update-check.json, and a stale cache (older than a day) is refreshed by
+// version" in update-check.json of WVLET_HOME (~/.wvlet by default), and a stale cache (older than a day) is refreshed by
 // a detached background process (refresh.js) for the next run.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -15,8 +15,10 @@ export const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-export function defaultCachePath() {
-  return path.join(os.homedir(), ".wvlet", "update-check.json");
+/** The cache in WVLET_HOME, or undefined when that is a relative path, which the CLI refuses. */
+export function defaultCachePath(env = process.env) {
+  const home = env.WVLET_HOME?.trim() ? env.WVLET_HOME : path.join(os.homedir(), ".wvlet");
+  return path.isAbsolute(home) ? path.join(home, "update-check.json") : undefined;
 }
 
 /** The installed @wvlet/cli version, read fresh from disk (so it reflects a just-run upgrade). */
@@ -120,7 +122,7 @@ export function updateNotice(current, latest) {
  */
 export function checkForUpdate({ cachePath = defaultCachePath(), now = Date.now() } = {}) {
   const current = installedVersion();
-  if (isUpdateCheckDisabled({ version: current })) return undefined;
+  if (!cachePath || isUpdateCheckDisabled({ version: current })) return undefined;
   const cache = readCache(cachePath);
   if (isStale(cache, now)) {
     // Record the attempt first so concurrent runs don't each spawn a refresh

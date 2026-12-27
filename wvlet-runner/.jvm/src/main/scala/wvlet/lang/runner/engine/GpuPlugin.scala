@@ -14,6 +14,7 @@
 package wvlet.lang.runner.engine
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.WvletHome
 import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.compiler.connector.VerifiedDownload
 import wvlet.lang.engine.runtime.PlanAccelerator
@@ -41,13 +42,13 @@ import scala.util.control.NonFatal
 object GpuPlugin extends LogSupport:
   val name: String = "gpu"
 
-  /** `WVLET_PLUGIN_DIR`, or `~/.wvlet/plugins` */
+  /** `WVLET_PLUGIN_DIR`, or `plugins` in [[WvletHome]] */
   def pluginRoot: Path = sys
     .env
     .get("WVLET_PLUGIN_DIR")
     .filter(_.nonEmpty)
     .map(Paths.get(_))
-    .getOrElse(Paths.get(sys.props("user.home"), ".wvlet", "plugins"))
+    .getOrElse(Paths.get(WvletHome.pathOf("plugins")))
 
   /** Where `wvlet install gpu` puts the cudf jar */
   def dir: Path = pluginRoot.resolve(name)

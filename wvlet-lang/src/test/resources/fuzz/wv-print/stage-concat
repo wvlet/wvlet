@@ -1,0 +1,3 @@
+flow n = {
+  stage n = from d concat { from c }
+}

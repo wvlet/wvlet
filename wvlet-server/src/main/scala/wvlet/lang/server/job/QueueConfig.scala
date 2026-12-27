@@ -254,9 +254,6 @@ case class QueueConfig(
 end QueueConfig
 
 object QueueConfig extends LogSupport:
-  /** The file name looked for beside the access policy */
-  val FileName: String = "queues.jsonc"
-
   /** The name of a queue created for each user */
   val UserQueue: String = "${user}"
 
@@ -306,7 +303,7 @@ object QueueConfig extends LogSupport:
     config
 
   /** Parses the text of a queues file, naming `path` in errors */
-  def parse(text: String, path: String = FileName): QueueConfig =
+  def parse(text: String, path: String = "queues.jsonc"): QueueConfig =
     def fail(msg: String): Nothing =
       throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid queues file ${path}: ${msg}")
 

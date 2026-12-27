@@ -43,6 +43,7 @@ import wvlet.lang.engine.exec.NearestSpec
 import wvlet.lang.engine.exec.SortDir
 import wvlet.lang.engine.exec.SpillBlocks
 import wvlet.lang.engine.exec.SpillValues
+import wvlet.lang.engine.exec.WireInput
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.runtime.CommonSubexpressions.SharedRef
@@ -65,7 +66,7 @@ private[distributed] class FragmentReader(
 ):
   import FragmentTags as T
 
-  private val in = DataInputStream(ByteArrayInputStream(bytes))
+  private val in = WireInput.Message(bytes)
 
   def header(): Unit =
     val magic = in.readInt()
@@ -84,20 +85,10 @@ private[distributed] class FragmentReader(
   private def long(): Long        = in.readLong()
   private def bool(): Boolean     = in.readBoolean()
   private def double(): Double    = in.readDouble()
-  private def blob(): Array[Byte] =
-    val b = new Array[Byte](int())
-    in.readFully(b)
-    b
+  private def blob(): Array[Byte] = WireInput.bytes(in)
+  private def str(): String       = WireInput.string(in)
 
-  private def str(): String =
-    val chars = new Array[Char](int())
-    var i     = 0
-    while i < chars.length do
-      chars(i) = in.readChar()
-      i += 1
-    String(chars)
-
-  private def seq[A](f: => A): IndexedSeq[A] = IndexedSeq.fill(int())(f)
+  private def seq[A](f: => A): IndexedSeq[A] = IndexedSeq.fill(WireInput.count(in))(f)
 
   private def opt[A](f: => A): Option[A] =
     if bool() then
@@ -107,11 +98,7 @@ private[distributed] class FragmentReader(
 
   private def local[A](): A = locals.get(int()).asInstanceOf[A]
 
-  def schema(): Schema = Schema(
-    IndexedSeq.fill(int())(
-      Field(str(), ptype(), List.fill(int())(str()), bool(), Option.when(bool())(str()))
-    )
-  )
+  def schema(): Schema = Schema(seq(Field(str(), ptype(), seq(str()).toList, bool(), opt(str()))))
 
   def ptype(): PType =
     int() match
@@ -120,8 +107,7 @@ private[distributed] class FragmentReader(
       case T.TList =>
         PType.ListT(ptype())
       case T.TStruct =>
-        val n = int()
-        PType.StructT(List.fill(n)(str() -> ptype()))
+        PType.StructT(seq(str() -> ptype()).toList)
       case T.TMap =>
         val k = ptype()
         PType.MapT(k, ptype())
@@ -157,7 +143,8 @@ private[distributed] class FragmentReader(
   private def source(): TableSource =
     int() match
       case T.Descriptor =>
-        SourceDescriptor.open(descriptor(), files)
+        val d = descriptor()
+        WireInput.outside(SourceDescriptor.open(d, files))
       case T.LocalSource =>
         local()
       case tag =>
@@ -258,22 +245,23 @@ private[distributed] class FragmentReader(
     val metadata = opt(str())
     var path     = ""
     var time     = 0L
-    val files    =
-      IndexedSeq.fill(int()) {
-        val shared = varint().toInt
-        val n      = varint().toInt
-        val sb     = StringBuilder()
-        sb.append(path.substring(0, shared))
-        var i = 0
-        while i < n do
-          sb.append(varint().toChar)
-          i += 1
-        path = sb.toString
-        val size = varint()
-        val z    = varint()
-        time += (z >>> 1) ^ -(z & 1)
-        path -> FileVersion(size, time)
-      }
+    val lengths  = WireInput.SharedText(bytes.length)
+    val files    = seq {
+      val shared = varint().toInt
+      val n      = varint().toInt
+      val sb     = StringBuilder()
+      lengths.add(shared)
+      sb.append(path.substring(0, shared))
+      var i = 0
+      while i < n do
+        sb.append(varint().toChar)
+        i += 1
+      path = sb.toString
+      val size = varint()
+      val z    = varint()
+      time += (z >>> 1) ^ -(z & 1)
+      path -> FileVersion(size, time)
+    }
     LocalVersions(files, metadata)
 
   private def fileVersion(): FileVersion = FileVersion(long(), long())
@@ -556,7 +544,8 @@ private[distributed] class FragmentReader(
         InKeyBloom(child, KeyBloom.read(in))
       case T.InKeyBloomRef =>
         val child = expr()
-        InKeyBloom(child, blooms(long()))
+        val id    = long()
+        InKeyBloom(child, WireInput.outside(blooms(id)))
       case T.LocalExpr =>
         local()
       case tag =>

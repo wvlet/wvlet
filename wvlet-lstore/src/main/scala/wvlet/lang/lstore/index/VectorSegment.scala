@@ -117,7 +117,7 @@ object VectorSegment:
       out.write(footer(settings, infos.result()))
     }
 
-  private def footer(
+  private[index] def footer(
       settings: VectorIndexSettings,
       chunks: IndexedSeq[VectorChunkInfo]
   ): Array[Byte] =
@@ -191,6 +191,11 @@ object VectorSegment:
             .readRange(path, size - TrailerSize - length, length)
             .getOrElse(throw corrupted(s"${path} is gone"))
       val (settings, chunks) = decode(path, body)
+      if chunks.exists(c =>
+          c.offset < 0 || c.offset > size - c.headBytes || c.clusters > c.headBytes / 8
+        )
+      then
+        throw corrupted(s"${path} has a chunk outside of its file")
       VectorSegment(storage, path, settings, chunks)
 
   private def decode(
@@ -274,7 +279,10 @@ class VectorChunk private[index] (
       throw corrupted(s"${path} has a wrong checksum")
     val in     = ByteReader(bytes)
     def rows() =
-      val out = new Array[Int](in.varint())
+      val n = in.varint()
+      if n < 0 || n > bytes.length - in.at then
+        throw corrupted(s"${path} has a head of ${n} rows in ${bytes.length} bytes")
+      val out = new Array[Int](n)
       var row = -1
       var i   = 0
       while i < out.length do
@@ -289,10 +297,14 @@ class VectorChunk private[index] (
     var c         = 0
     while c < clusterCount do
       starts(c + 1) = starts(c) + in.fixed(4)
+      if starts(c + 1) < starts(c) || starts(c + 1) > rowCount then
+        throw corrupted(s"${path} has a cluster outside of its rows")
       checksums(c) = in.fixed(4)
       c += 1
     val centroids = in.floats(clusterCount * dimension)
     Head(exact, last, starts, checksums, centroids)
+
+  end head
 
   private def read(offset: Long, length: Int): Array[Byte] =
     val bytes = storage

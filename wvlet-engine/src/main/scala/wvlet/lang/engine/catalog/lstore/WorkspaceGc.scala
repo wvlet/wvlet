@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.lstore.JsonRecord
 import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.LogStorage
 import wvlet.uni.json.JSON
@@ -49,7 +50,7 @@ object WorkspaceMark:
           x
         case _ =>
           throw invalid
-    JSON.parse(text) match
+    JsonRecord.parse("workspace mark", text) match
       case JSONObject(fields) =>
         val m     = fields.toMap
         val heads =
