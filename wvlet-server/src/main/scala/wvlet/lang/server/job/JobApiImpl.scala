@@ -89,6 +89,8 @@ class JobApiImpl(
       (job.state == JobState.RUNNING && job.kind == JobKind.FLOW_RUN)
     then
       job.copy(waitingReason = admission.waitingReason(job.jobId))
+    else if job.state == JobState.RUNNING then
+      job.copy(waitingReason = queries.workerWaitOf(job.jobId))
     else
       job
 

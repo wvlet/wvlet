@@ -18,6 +18,8 @@ import wvlet.lang.runner.engine.Accelerators
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.distributed.ClusterTlsConfig
 import wvlet.lang.engine.distributed.ClusterToken
+import wvlet.lang.engine.distributed.ScalingPolicy
+import wvlet.lang.engine.distributed.WaitingJobs
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.runner.activity.{ItemStores, TaskQueue}
 import wvlet.lang.runner.connector.ConnectorProvider
@@ -42,6 +44,7 @@ import wvlet.lang.api.v1.job.JobApi
 import wvlet.lang.server.job.JobApiImpl
 import wvlet.lang.server.job.FlowJobs
 import wvlet.lang.server.job.JobRecorder
+import wvlet.lang.server.job.JobResource
 import wvlet.lang.server.job.JobAdmission
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.api.v1.job.QueueApi
@@ -266,6 +269,24 @@ case class WvletServerConfig(
     )
     clusterMode: String = "auto",
     @option(
+      prefix = "--cluster-workers",
+      description =
+        "Start and stop cluster workers on this machine as queries need them: at least and at most this many, e.g. 0-4. default: none, workers are started by hand"
+    )
+    clusterWorkers: Option[String] = None,
+    @option(
+      prefix = "--cluster-worker-idle",
+      description =
+        "How long a worker of --cluster-workers may be unneeded before it stops (e.g. 30s, 10m). default:5m"
+    )
+    clusterWorkerIdle: Option[String] = None,
+    @option(
+      prefix = "--cluster-worker-memory",
+      description =
+        "Heap of each worker of --cluster-workers (e.g. 8GB). default: half of the machine's memory, divided by the most workers"
+    )
+    clusterWorkerMemory: Option[String] = None,
+    @option(
       prefix = "--cluster-max-query-memory",
       description =
         "Memory one query may hold on all cluster workers together (e.g. 64GB) before it fails. default: no limit"
@@ -312,7 +333,8 @@ case class WvletServerConfig(
       token: => Option[ClusterToken] = ClusterToken.fromEnv(),
       tls: => Option[ClusterTlsConfig] = ClusterTlsConfig.fromEnv()
   ): Option[ServerClusterConfig] =
-    val mode = ServerClusterConfig.parseMode(clusterMode)
+    val mode    = ServerClusterConfig.parseMode(clusterMode)
+    val workers = serverWorkersConfig
     checkClusterExchange()
     clusterPort.map { port =>
       ServerClusterConfig(
@@ -329,10 +351,28 @@ case class WvletServerConfig(
         mode,
         tls = tls,
         exchange = clusterExchange.map(LogDatabases.operatorFolder),
-        durableAfter = clusterDurableAfter.map(WvletServerConfig.parseDurableAfter)
+        durableAfter = clusterDurableAfter.map(WvletServerConfig.parseDurableAfter),
+        workers = workers
       ).withMemoryLimits(
         clusterMaxQueryMemory.map(QueryManagerConfig.parseBytes),
         queryManagerConfig.lowMemoryKillerDelay
+      )
+    }
+
+  private def serverWorkersConfig: Option[ServerWorkersConfig] =
+    def bad(msg: String) = throw StatusCode.INVALID_ARGUMENT.newException(msg)
+    if clusterWorkers.isDefined && clusterPort.isEmpty then
+      bad("--cluster-workers needs a cluster: start the server with --cluster-port too")
+    if clusterWorkers.isEmpty && (clusterWorkerIdle.isDefined || clusterWorkerMemory.isDefined) then
+      bad("--cluster-worker-idle and --cluster-worker-memory need --cluster-workers")
+    clusterWorkers.map { s =>
+      val policy = WvletServerConfig.parseWorkers(s)
+      ServerWorkersConfig(
+        clusterWorkerIdle.fold(policy)(d =>
+          policy.withIdleMillis(WvletServerConfig.parseWorkerIdle(d).toMillis)
+        ),
+        s"${workEnv.targetFolder}/cluster-workers",
+        clusterWorkerMemory.map(QueryManagerConfig.parseBytes)
       )
     }
 
@@ -568,6 +608,33 @@ object WvletServerConfig:
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"Invalid --cluster-durable-after: ${s} (use e.g. 30m or 1h)")
+    }
+
+  /** The limits of `--cluster-workers`, such as `0-4`, or `4` for the same */
+  def parseWorkers(s: String): ScalingPolicy =
+    val limits =
+      s.split("-", -1).map(_.trim.toIntOption) match
+        case Array(Some(max)) =>
+          Some(0 -> max)
+        case Array(Some(min), Some(max)) =>
+          Some(min -> max)
+        case _ =>
+          None
+    limits
+      .filter((min, max) => 0 <= min && min <= max && max > 0)
+      .map((min, max) => ScalingPolicy(maxWorkers = max, minWorkers = min))
+      .getOrElse {
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Invalid --cluster-workers: ${s} (use e.g. 0-4 or 1-8)")
+      }
+
+  def parseWorkerIdle(s: String): FiniteDuration = finiteDuration(s)
+    .filter(_.toMillis >= 0)
+    .getOrElse {
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Invalid --cluster-worker-idle: ${s} (use e.g. 30s or 10m)")
     }
 
   /** A positive retention such as `90d` or `12h` */
@@ -948,7 +1015,7 @@ object WvletServer extends LogSupport:
         val memoryPool = queryConfig.newMemoryPool()
         MemoryPool.setProcessPool(memoryPool)
         info(s"Engine memory: ${memoryPool}")
-        QueryService(
+        val queries = QueryService(
           sessions,
           queryConfig,
           QueryEventListener.all(
@@ -973,6 +1040,14 @@ object WvletServer extends LogSupport:
             ClusterDurableQueries(cluster, access, Some(audit), resolvedConf.unrecordedUsers.toSet)
           )
         )
+        cluster.watchWaiting { () =>
+          val waits = queries.admission.heldBack
+          WaitingJobs(
+            withoutWorker = waits.getOrElse(JobResource.Workers, 0),
+            shortOfMemory = waits.getOrElse(JobResource.WorkerMemory, 0)
+          )
+        }
+        queries
     }
 
   // Apart from `design`, whose bytecode is near the JVM's limit for one method

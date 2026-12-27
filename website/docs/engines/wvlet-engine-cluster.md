@@ -49,6 +49,26 @@ To try it on one machine, leave out `--cluster-host` and start two workers in ot
 By default, the cluster port and the workers' ports use plain HTTP. The token keeps strangers out, but data and the token cross the network unencrypted. On a network you don't trust, [encrypt the connections](#encrypt-the-connections).
 :::
 
+## Let the server start the workers
+
+Instead of starting workers by hand, tell the server how many it may run on its own machine. It starts them when queries need them and stops them when none does:
+
+```bash
+export WVLET_CLUSTER_TOKEN=$(openssl rand -hex 32)
+wvlet server --cluster-port 9091 --cluster-mode cluster --cluster-workers 0-4
+```
+
+- **Limits**: `0-4` keeps no worker while nothing runs, and at most four. `1-4` always keeps one, so that the first query doesn't wait for a start.
+- **Starting**: a query that needs a worker waits while one starts, a few seconds, and `wvlet job show <id>` says so. More workers start while running queries have more tasks than slots, or while jobs of a [queue](#send-a-queue-to-the-cluster) wait for a worker.
+- **Stopping**: a worker that wasn't needed for 5 minutes stops, once no query needs its output. No query fails or starts over because of it. Change the time with `--cluster-worker-idle`, such as `30s`.
+- **Size**: the workers share the machine. Each gets a quarter of the CPUs here, as there are at most four, and a quarter of half the memory. Set the heap of each with `--cluster-worker-memory`, such as `8GB`.
+- **Which queries**: with `--cluster-mode auto`, no query is sent to such workers, because they have no more CPUs than the server itself. Use `--cluster-mode cluster`, `use device cluster`, or a queue whose target is `cluster`. This keeps heavy queries out of the server's process.
+- **Workers on other hosts** can join too, and the server starts fewer of its own then.
+
+The Cluster view of the web UI, `getClusterInfo`, and `/metrics` (`wvlet_cluster_workers_wanted`, `_starting`) show how many workers the server wants and has. The logs of the last 20 workers are in the `cluster-workers` folder of the server's target folder.
+
+If you [change the token](#change-the-token) while the cluster runs, restart the server too: its workers keep the token they started with.
+
 ## Choose where queries run
 
 `--cluster-mode` applies to every query that clients send to the server and that runs on the Wvlet engine. Flow runs stay on the server, unless their [queue](#send-a-queue-to-the-cluster) sends them to the cluster.
@@ -271,6 +291,7 @@ Before you start the next step, check that the file has changed on every host, a
 ## Troubleshooting
 
 - **`No cluster worker is connected`**: with `--cluster-mode cluster`, a query fails after 60 seconds without a worker. Start one, or use `auto`.
+- **`No cluster worker is connected: the server couldn't start one`**: the workers of `--cluster-workers` ended or didn't join, three times in a row. The server's log names the log file of each. The server keeps trying, and later queries work once a worker starts.
 - **`The server can't reach worker … at http://…`**: the worker can't join until the server reaches it at that address. Set `--advertise` on the worker to a host name or address that the server and the other workers can reach, and check the firewall. The worker keeps trying, so it joins by itself once a DNS name or firewall rule is in place.
 - **`Worker … got no pages from worker … at http://…`**: the server reaches that worker, but another worker, or the server for the result, has failed to for a minute. Check the name and the firewall from the host in the message.
 - **`Worker … runs wvlet X, but the coordinator runs Y`**: install the same version on every host.

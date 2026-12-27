@@ -236,6 +236,11 @@ class QueryService(
         Map.empty
     cluster ++ memory ++ cpu
 
+  /** Why a running query makes no progress, if the cluster has no worker for it yet */
+  def workerWaitOf(queryId: String): Option[String] = Option(submittedMap.get(queryId))
+    .filter(_.recorder.clusterQueries.exists(_.running))
+    .flatMap(_ => clusterShortage().get(JobResource.Workers))
+
   private lazy val hasClusterQueues: Boolean = queueConfig
     .targets
     .valuesIterator

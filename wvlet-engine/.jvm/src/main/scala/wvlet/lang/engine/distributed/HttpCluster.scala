@@ -49,7 +49,7 @@ class HttpCluster(
 
   override def threads: Int =
     if options.liveSizing then
-      coordinator.liveThreads
+      coordinator.reachableThreads
     else
       super.threads
 
@@ -173,6 +173,9 @@ class HttpClusterWorker(
 
   /** Leave the cluster without disturbing its queries ([[ClusterWorker.drain]]) */
   def drain(timeoutMillis: Long): Boolean = worker.drain(timeoutMillis)
+
+  /** Call `f` when the coordinator had this worker leave ([[ClusterCoordinator.retire]]) */
+  def setOnReleased(f: () => Unit): Unit = worker.onReleased = f
 
   /** Stop leasing and serving, as if the process died (for tests) */
   def kill(): Unit =

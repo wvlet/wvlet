@@ -179,6 +179,12 @@ object ClusterWorkerMain extends LogSupport:
     System.out.flush()
     sys.addShutdownHook(worker.close())
     Seq("TERM", "INT").foreach(drainOn(_, worker, config))
+    worker.setOnReleased { () =>
+      if stopping.compareAndSet(false, true) then
+        info(s"Worker ${worker.info.id} left the cluster, which needs fewer workers now")
+        // Not on the heartbeat's thread, which the exit stops
+        Thread(() => System.exit(0), "wvlet-worker-exit").start()
+    }
     Thread.currentThread().join()
 
   end main

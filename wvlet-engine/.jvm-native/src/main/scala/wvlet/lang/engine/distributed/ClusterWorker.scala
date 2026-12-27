@@ -357,6 +357,10 @@ class ClusterWorker(
     }
     released
 
+  /** Called when the coordinator released this worker without a [[drain]] here, maybe repeatedly */
+  @volatile
+  var onReleased: () => Unit = () => ()
+
   // Guards `draining` and `released`, and ends the heartbeat's sleep when they change
   private val wake = Object()
 
@@ -439,6 +443,9 @@ class ClusterWorker(
                 released = true
                 wake.notifyAll()
               }
+              if !draining then
+                // The coordinator chose it to leave
+                onReleased()
             if reply.known then
               lastContact = System.currentTimeMillis()
             else

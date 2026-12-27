@@ -131,6 +131,12 @@ object ServerMetrics:
             "wvlet_cluster_workers_suspended",
             "Workers that get no tasks because queries kept failing on them"
           )(one(live.count(_.status == ClusterWorkerStatus.SUSPENDED)))
+          .gauge("wvlet_cluster_workers_wanted", "Workers the server wants, if it starts them")(
+            c.scaling.map(s => one(s.wanted)).toSeq*
+          )
+          .gauge("wvlet_cluster_workers_starting", "Workers that haven't joined yet")(
+            c.scaling.map(s => one(s.starting)).toSeq*
+          )
           .gauge("wvlet_cluster_queries_running", "Queries running on the cluster")(
             one(c.runningQueries)
           )
