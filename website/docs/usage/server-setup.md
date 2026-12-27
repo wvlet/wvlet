@@ -158,7 +158,9 @@ The server speaks plain HTTP and, by default, only to its own host. Put a revers
 
 ```text title='/etc/caddy/Caddyfile'
 wvlet.example.com {
-  reverse_proxy 127.0.0.1:9090
+  reverse_proxy 127.0.0.1:9090 {
+    header_up Host {upstream_hostport}
+  }
 }
 ```
 
@@ -167,7 +169,7 @@ sudo systemctl reload caddy
 curl https://wvlet.example.com/ready
 ```
 
-On a private network, where Caddy can't get a public certificate, add your own with a `tls <cert file> <key file>` line. Another proxy works too: forward every path to `127.0.0.1:9090`.
+On a private network, where Caddy can't get a public certificate, add your own with a `tls <cert file> <key file>` line. Another proxy works too: forward every path to `127.0.0.1:9090`, with that address as the `Host` header. The server answers `403 Host not allowed` to requests for any other host name, since it listens only to its own host.
 
 :::danger
 Never put a proxy in front of a server without authentication (`--api-keys` or `--oidc-issuer`). Such a server treats every request as the admin's, including all that come through the proxy.
