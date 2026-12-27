@@ -2155,7 +2155,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case _: Identifier | _: SubQueryExpression =>
           false
         case f: FunctionApply =>
-          f.args.forall(namesTables)
+          // In `k.lower()`, k is a column
+          val ownsMethod =
+            f.base match
+              case DotRef(q, _, _, _) =>
+                namesTables(q)
+              case _ =>
+                true
+          ownsMethod && f.args.forall(namesTables)
         case other =>
           other.children.forall(namesTables)
 

@@ -164,6 +164,7 @@ class SqlPrinterTest extends UniTest:
   test("should match the columns of USING after a comma with its own table only") {
     print("select * from a, b join c using (x)") shouldContain "from a, b join c using (x)"
     print("select * from a, b join c on k = c.id") shouldContain "from a, b join c on k = c.id"
+    print("select * from a, b join c on k.lower() = c.id") shouldContain "from a, b join c on"
   }
 
   test("should join tightly after a comma around a semi join") {
