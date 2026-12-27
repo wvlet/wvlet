@@ -16,6 +16,7 @@ package wvlet.lang.engine.exec
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 
+import java.io.ByteArrayInputStream
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.UTFDataFormatException
@@ -29,6 +30,19 @@ private[engine] object WireInput:
   /** The failure of a reader that found damaged bytes */
   def damaged(why: String): Nothing =
     throw StatusCode.CORRUPTED_EXCHANGE_PAGE.newException(s"The bytes are damaged: ${why}")
+
+  // More than a stage has, as one takes 128 MB at most and a stage few of that size
+  private val MaxExpandedBytes = 16L * 128 * 1024 * 1024
+
+  /** A message whose parts may take more memory than their bytes, within a limit for all of them */
+  final class Message(bytes: Array[Byte]) extends DataInputStream(ByteArrayInputStream(bytes)):
+    private var expanded = 0L
+
+    /** Counts a part that takes `size` bytes of memory */
+    def expand(size: Long): Unit =
+      expanded += size
+      if expanded > MaxExpandedBytes then
+        damaged(s"its parts take more than ${MaxExpandedBytes} bytes")
 
   /** Checks that `n` elements of at least `minBytes` each fit in the `rest` bytes that follow */
   def checkCount(n: Int, minBytes: Int, rest: Int): Int =

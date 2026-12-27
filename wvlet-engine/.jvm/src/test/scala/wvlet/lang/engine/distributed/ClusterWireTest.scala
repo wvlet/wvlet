@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.engine.exec.WireInput
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.StoreAccess
@@ -32,7 +33,7 @@ import wvlet.uni.test.UniTest
 class ClusterWireTest extends UniTest:
   private def roundTrip[A](
       write: (java.io.DataOutputStream, A) => Unit,
-      read: java.io.DataInputStream => A
+      read: WireInput.Message => A
   )(a: A): A = ClusterWire.read(ClusterWire.write(write(_, a)))(read)
 
   test("should send a task lease") {

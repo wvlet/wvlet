@@ -696,22 +696,30 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           else
             None
 
+        val separator =
+          j.left match
+            case _: FlowMerge =>
+              // Only a pipe continues the names of a merge with a step
+              ws + text("|") + ws
+            case _ =>
+              wsOrNL
+
         val joinType =
           j.joinType match
             case JoinType.InnerJoin =>
-              wsOrNL + asof + text("join")
+              separator + asof + text("join")
             case JoinType.LeftOuterJoin =>
-              wsOrNL + asof + text("left join")
+              separator + asof + text("left join")
             case JoinType.RightOuterJoin =>
-              wsOrNL + asof + text("right join")
+              separator + asof + text("right join")
             case JoinType.FullOuterJoin =>
-              wsOrNL + asof + text("full join")
+              separator + asof + text("full join")
             case JoinType.CrossJoin =>
-              wsOrNL + asof + text("cross join")
+              separator + asof + text("cross join")
             case JoinType.ImplicitJoin if endsWithSource(j.left) =>
               text(",")
             case JoinType.ImplicitJoin =>
-              wsOrNL + text("cross join")
+              separator + text("cross join")
 
         val cond =
           j.cond match
@@ -759,8 +767,17 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             case head :: tail =>
               val hd = relation(head)
               // The operator and its input stay on one line, as a stage reads a new line as a pipe
-              val tl = tail.map(x => text(op) + ws + indentedBrace(relation(x)))
-              hd :: tl
+              val tl = tail.map {
+                case b: BracedRelation =>
+                  text(op) + ws + relation(b)
+                case x =>
+                  text(op) + ws + indentedBrace(relation(x))
+              }
+              head match
+                case _: FlowMerge =>
+                  hd :: (text("|") + ws + tl.head) :: tl.tail
+                case _ =>
+                  hd :: tl
         code(s) {
           lines(rels)
         }

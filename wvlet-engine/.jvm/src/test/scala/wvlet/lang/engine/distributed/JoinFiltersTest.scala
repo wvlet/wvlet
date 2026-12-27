@@ -15,6 +15,7 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.engine.exec.WireInput
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.expr.*
@@ -254,9 +255,7 @@ class JoinFiltersTest extends UniTest:
       val bytes = java.io.ByteArrayOutputStream()
       b.write(java.io.DataOutputStream(bytes), packed)
       bytes.toByteArray
-    def read(a: Array[Byte]): KeyBloom = KeyBloom.read(
-      java.io.DataInputStream(java.io.ByteArrayInputStream(a))
-    )
+    def read(a: Array[Byte]): KeyBloom          = KeyBloom.read(WireInput.Message(a))
     val r                                       = scala.util.Random(7)
     def ofKeys(words: Int, keys: Int): KeyBloom =
       val b = KeyBloom.empty(words)

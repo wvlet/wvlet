@@ -66,7 +66,7 @@ private[distributed] class FragmentReader(
 ):
   import FragmentTags as T
 
-  private val in = DataInputStream(ByteArrayInputStream(bytes))
+  private val in = WireInput.Message(bytes)
 
   def header(): Unit =
     val magic = in.readInt()

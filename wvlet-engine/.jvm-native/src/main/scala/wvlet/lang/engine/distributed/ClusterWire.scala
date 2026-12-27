@@ -41,9 +41,9 @@ object ClusterWire:
     bytes.toByteArray
 
   /** Read a message written by [[write]] with `f` */
-  def read[A](bytes: Array[Byte])(f: DataInputStream => A): A =
+  def read[A](bytes: Array[Byte])(f: WireInput.Message => A): A =
     WireInput.reading("A message of the cluster") {
-      val in = DataInputStream(ByteArrayInputStream(bytes))
+      val in = WireInput.Message(bytes)
       val v  = in.readInt()
       if v != Version then
         throw StatusCode
@@ -338,7 +338,7 @@ object ClusterWire:
         writeKeys(out, Some(k), packed)
       }
 
-  def readKeyColumns(in: DataInputStream): Map[Int, KeyStats] =
+  def readKeyColumns(in: WireInput.Message): Map[Int, KeyStats] =
     Seq
       .fill(WireInput.count(in)) {
         val c = in.readInt()
@@ -346,7 +346,7 @@ object ClusterWire:
       }
       .toMap
 
-  def readKeys(in: DataInputStream): Option[KeyStats] =
+  def readKeys(in: WireInput.Message): Option[KeyStats] =
     Option.when(in.readBoolean()) {
       val min  = in.readLong()
       val max  = in.readLong()
