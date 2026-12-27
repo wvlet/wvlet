@@ -2388,28 +2388,28 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case s: Show if s.showType == ShowType.createTable =>
         dbType match
           case DBType.Trino =>
-            val tableName = s.inExpr.nameParts.mkString(".")
+            val tableName = sqlName(s.inExpr)
             selectExpr(wl("show create table", tableName))
           case _ =>
             notSupported("SHOW CREATE TABLE")
       case s: Show if s.showType == ShowType.createSchema =>
         dbType match
           case DBType.Trino =>
-            val schemaName = s.inExpr.nameParts.mkString(".")
+            val schemaName = sqlName(s.inExpr)
             selectExpr(wl("show create schema", schemaName))
           case _ =>
             notSupported("SHOW CREATE SCHEMA")
       case s: Show if s.showType == ShowType.createMaterializedView =>
         dbType match
           case DBType.Trino =>
-            val viewName = s.inExpr.nameParts.mkString(".")
+            val viewName = sqlName(s.inExpr)
             selectExpr(wl("show create materialized view", viewName))
           case _ =>
             notSupported("SHOW CREATE MATERIALIZED VIEW")
       case s: Show if s.showType == ShowType.createFunction =>
         dbType match
           case DBType.Trino =>
-            val functionName = s.inExpr.nameParts.mkString(".")
+            val functionName = sqlName(s.inExpr)
             selectExpr(wl("show create function", functionName))
           case _ =>
             notSupported("SHOW CREATE FUNCTION")
@@ -2418,7 +2418,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           case DBType.Trino =>
             val sql =
               if s.inExpr != EmptyName then
-                val objectName = s.inExpr.nameParts.mkString(".")
+                val objectName = sqlName(s.inExpr)
                 wl("show grants on", objectName)
               else
                 wl("show grants")
@@ -2428,7 +2428,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case s: Show if s.showType == ShowType.stats =>
         dbType match
           case DBType.Trino =>
-            val tableName = s.inExpr.nameParts.mkString(".")
+            val tableName = sqlName(s.inExpr)
             selectExpr(wl("show stats for", tableName))
           case _ =>
             notSupported("SHOW STATS FOR")
@@ -2443,7 +2443,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           case DBType.Trino =>
             val sql =
               if s.inExpr != EmptyName then
-                val tableName = s.inExpr.nameParts.mkString(".")
+                val tableName = sqlName(s.inExpr)
                 wl("show branches from table", tableName)
               else
                 wl("show branches")
@@ -2455,7 +2455,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           case DBType.Trino =>
             val sql =
               if s.inExpr != EmptyName then
-                val catalog = s.inExpr.nameParts.mkString(".")
+                val catalog = sqlName(s.inExpr)
                 wl("show current roles from", catalog)
               else
                 wl("show current roles")
@@ -2467,7 +2467,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           case DBType.Trino =>
             val sql =
               if s.inExpr != EmptyName then
-                val catalog = s.inExpr.nameParts.mkString(".")
+                val catalog = sqlName(s.inExpr)
                 wl("show role grants from", catalog)
               else
                 wl("show role grants")
