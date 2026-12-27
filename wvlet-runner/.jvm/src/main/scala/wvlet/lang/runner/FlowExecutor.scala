@@ -15,6 +15,7 @@ package wvlet.lang.runner
 
 import wvlet.lang.access.AccessNeeds
 import wvlet.lang.api.Span
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.flow.StageState
@@ -402,20 +403,24 @@ class FlowExecutor(
       newRunId: Option[String] = None,
       callerAudit: Option[QueryAudit] = None
   )(using ctx: Context): FlowExecutionResult =
-    val runId = resumeFrom.map(_.runId).orElse(newRunId).getOrElse(ULID.newULIDString)
-    QueryAudit.withCurrent(callerAudit.orElse(auditUser.map(QueryAudit(_, runId)))) {
-      runInternal(
-        flow,
-        definition,
-        bindings,
-        resumeFrom,
-        jumpDepth,
-        runArgs,
-        runTimeMillis,
-        runId,
-        callerAudit
-      )
-    }
+    val runId   = resumeFrom.map(_.runId).orElse(newRunId).getOrElse(ULID.newULIDString)
+    val secrets = StatementSecrets.valuesInArgs(runArgs)
+    ctx.global.addSecrets(secrets)
+    try
+      QueryAudit.withCurrent(callerAudit.orElse(auditUser.map(QueryAudit(_, runId)))) {
+        runInternal(
+          flow,
+          definition,
+          bindings,
+          resumeFrom,
+          jumpDepth,
+          runArgs,
+          runTimeMillis,
+          runId,
+          callerAudit
+        )
+      }
+    finally ctx.global.removeSecrets(secrets)
 
   private def runInternal(
       flow: FlowDef,
@@ -1801,6 +1806,11 @@ class FlowExecutor(
           (texts.head, texts.tail)
         else
           (ls.name, texts)
+      if ctx.global.hasAddedSecret(command.textOf(filled)) then
+        fail(
+          s"The command of stage ${ls.name} has the value of a flow argument whose name marks a " +
+            "secret, and commands are kept in the job history. Read it from a file on the machine"
+        )
       key ->
         StageCommand(
           command.render(filled),

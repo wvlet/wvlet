@@ -101,12 +101,51 @@ object StatementSecrets:
                 else
                   literals
           }
-          .flatMap(v => Seq(v, v.replace("''", "'"), v.replace("\\", "")))
+          .flatMap(unescaped)
           .distinct
       )
 
+  /**
+    * The arguments of a flow, literals by name, as others may see them. One with a secret becomes a
+    * bare `***`, which is no literal, so that a call copied from an answer fails instead of running
+    * with it
+    */
+  def redactArgs(args: Map[String, String]): Map[String, String] = args.map { (name, value) =>
+    name -> (
+      if isSecretArg(name, value) || UrlRedaction.redact(value) != value then
+        Hidden
+      else
+        value
+    )
+  }
+
+  /** The secrets in the arguments of a flow, to hide them in what is said about the run */
+  def valuesInArgs(args: Map[String, String]): Values = Values(
+    args
+      .toSeq
+      .flatMap { (name, value) =>
+        if isSecretArg(name, value) then
+          val literals = Scanner(value).literals()
+          if literals.isEmpty then
+            // A number
+            Seq(value)
+          else
+            literals.flatMap(unescaped)
+        else
+          valuesIn(value).all
+      }
+  )
+
+  // A string as an engine may quote it
+  private def unescaped(v: String): Seq[String] = Seq(v, v.replace("''", "'"), v.replace("\\", ""))
+
+  private def isSecretArg(name: String, value: String): Boolean =
+    isSecretName(name.toLowerCase) && !Set("true", "false", "null").contains(value.toLowerCase)
+
   /** Secrets of a query. Those that are too short to look for are left out */
   final class Values(values: Seq[String]):
+    private[StatementSecrets] def all: Seq[String] = values
+
     private val kept = values.filter(_.length >= MinLength)
 
     // The sorted hashes of what to hide, by length. A user may write very many values
@@ -120,6 +159,9 @@ object StatementSecrets:
 
     /** Whether the query has no secret to look for */
     def isEmpty: Boolean = kept.isEmpty
+
+    /** Whether `text` has one of the secrets as a whole */
+    def isIn(text: String): Boolean = kept.exists(text.contains(_))
 
     /** `message` without the secrets, also where it quotes only a part of one */
     def hide(message: String): String =

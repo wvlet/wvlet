@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.flow.StageState
@@ -117,6 +118,8 @@ class SequentialFlowRunner(
     val paramBindings = FlowParams.bind(definition, args)
     val bindings      =
       FlowBindings.runTimeBindings(LocalTime.format(startedAt, schedule.timezone)) ++ paramBindings
+    val runArgs = FlowBindings.renderBindings(paramBindings)
+    ctx.global.addSecrets(StatementSecrets.valuesInArgs(runArgs))
     val flow    = FlowParams.substitute(definition, bindings)
     val lowered = FlowLowering.lower(flow)
     val owner   = ULID.newULIDString
@@ -125,7 +128,7 @@ class SequentialFlowRunner(
       flow.name.name,
       lowered.stages,
       startedAt,
-      args = FlowBindings.renderBindings(paramBindings),
+      args = runArgs,
       runTimeMillis = Some(startedAt),
       owner = Some(owner),
       hideSecrets = ctx.hideSecrets

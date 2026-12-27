@@ -201,6 +201,23 @@ class FlowShellTest extends UniTest:
       r.stageResult("b").map(_.state) shouldBe Some(StageState.Success)
   }
 
+  test("refuse a command with the value of a secret argument") {
+    val m                     = FakeMachine()
+    def result(param: String) = run(
+      s"""flow f(${param}: string) = {
+         |  stage a = sh"./upload $${${param}}"
+         |}""".stripMargin,
+      m,
+      args = args("f('kept-Value')")
+    )
+    val message = errorOf(result("token"), "a").getMessage
+    message shouldContain "marks a secret"
+    message.contains("kept-Value") shouldBe false
+    m.texts shouldBe Nil
+    result("name").isSuccess shouldBe true
+    m.texts shouldBe List("./upload kept-Value")
+  }
+
   test("run a command per key, and return its rows") {
     for c <- List(duckdb, engine) do
       val m = FakeMachine()

@@ -47,9 +47,7 @@ private[runner] case class FlowRunPlan(
     owner: Option[String] = None,
     hideSecrets: String => String = UrlRedaction.redact
 ):
-  private lazy val argSecrets = StatementSecrets.valuesIn(
-    args.map((name, value) => s"${name} = ${value}").mkString("\n")
-  )
+  private lazy val argSecrets = StatementSecrets.valuesInArgs(args)
 
   private def shown(message: String): String = argSecrets.hide(hideSecrets(message))
 

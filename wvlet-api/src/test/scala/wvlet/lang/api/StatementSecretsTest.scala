@@ -86,6 +86,24 @@ class StatementSecretsTest extends UniTest:
     StatementSecrets.redact(null) shouldBe null
   }
 
+  test("should hide the arguments of a flow whose names mark secrets") {
+    val args = Map(
+      "token"     -> "'s3cret-x'",
+      "apiKey"    -> "9372184655",
+      "has_token" -> "true",
+      "dsn"       -> "'host=h password=pw-1234'",
+      "secret"    -> "['it''s-one', 'two-2']",
+      "segment"   -> "'a'",
+      "day"       -> "20261227"
+    )
+    StatementSecrets.redactArgs(args) shouldBe
+      args ++ Map("token" -> "***", "apiKey" -> "***", "dsn" -> "***", "secret" -> "***")
+    StatementSecrets
+      .valuesInArgs(args)
+      .hide("s3cret-x, 9372184655, pw-1234, it's-one, two-2, true, h, a, 20261227") shouldBe
+      "***, ***, ***, ***, ***, true, h, a, 20261227"
+  }
+
   test("should hide a statement's secrets in a message about it, also in part") {
     val values = StatementSecrets.valuesIn(
       "create secret (type s3, key_id 'AKIA-key', secret 'a-long-secret''s-value'); set password='pw12'"

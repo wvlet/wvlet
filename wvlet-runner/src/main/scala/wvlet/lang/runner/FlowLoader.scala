@@ -15,7 +15,9 @@ package wvlet.lang.runner
 
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Principal
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.CompileResult
@@ -119,7 +121,8 @@ object FlowLoader:
     */
   def parseFlowCall(input: String): (String, List[FunctionArg]) =
     val unit = CompilationUnit.fromWvletString(s"run flow ${input}")
-    val plan = ParserPhase.parseOnly(unit)
+    // Logs no tokens: which of the values are secrets isn't known before the flow is
+    val plan = ParserPhase.parseOnly(unit, isContextUnit = false)
     var parsed: Option[(String, List[FunctionArg])] = None
     plan.traverse { case q: Query =>
       q.child match
@@ -131,7 +134,9 @@ object FlowLoader:
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          s"Invalid flow reference '${input}': expected a flow name or a flow call like \"F(param = 'value')\""
+          s"Invalid flow reference '${UrlRedaction.redact(
+              input
+            )}': expected a flow name or a flow call like \"F(param = 'value')\""
         )
     )
 
@@ -182,6 +187,10 @@ object FlowLoader:
       stage: LoweredStage
   )(using ctx: Context): (LoweredStage, Context) = typeStage(definition, stage.name)
     .flatMap { (f, typedContext) =>
+      // Compiled for this stage only
+      typedContext
+        .global
+        .addSecrets(StatementSecrets.valuesInArgs(FlowBindings.renderBindings(bindings)))
       FlowLowering
         .lower(FlowParams.substitute(f, bindings))
         .stages
