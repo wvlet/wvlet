@@ -19,6 +19,7 @@ import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.pipeline.BuildModel
@@ -42,11 +43,15 @@ import scala.util.control.NonFatal
   * [[SqlConnectorProvider]] as `wvlet run`.
   *
   * Compared with the JVM build on the flow executor: models run one at a time, `timeout` is not
-  * enforced (a query on Node.js can't be interrupted), no run record is written, and a model can't
-  * read a model built on another engine. `retries`, `retry_delay`, `backoff`, and `max_retry_delay`
-  * apply as on the JVM, and a failed model skips its downstream models.
+  * enforced (a query on Node.js can't be interrupted), and a model can't read a model built on
+  * another engine. With `recordsRun`, `wvlet flow session` shows the build as it shows one of the
+  * JVM, and cancelling it there stops it before its next model. `retries`, `retry_delay`,
+  * `backoff`, and `max_retry_delay` apply as on the JVM, and a failed model skips its downstream
+  * models.
   */
-class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable with LogSupport:
+class ModelBuilder(profile: Profile, workEnv: WorkEnv, recordsRun: Boolean = false)
+    extends AutoCloseable
+    with LogSupport:
 
   private val connectorProvider = SqlConnectorProvider(profile)
 
@@ -136,6 +141,31 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
             connector.execute(sql)
           }
 
+  /** The rows of a model's table, when its engine knows them without a scan */
+  private def rowsOf(m: BuildModel)(using ctx: Context): Option[Long] =
+    val config = engineOf(m)
+    try
+      engineSessionOf(config) match
+        case _ if m.spec.isView =>
+          None
+        case Some(session) =>
+          session.rowCount(m.targetName)
+        case None if config.dbType == DBType.DuckDB || config.dbType == DBType.Snowflake =>
+          given QueryProgressMonitor = ctx.queryProgressMonitor
+          val sql                    = s"select count(*) as n from ${m.targetName}"
+          TableRows
+            .fromCrossPlatformResult(connectorProvider.getConnector(config).execute(sql), 1)
+            .rows
+            .headOption
+            .flatMap(_.values.headOption)
+            .flatMap(_.toString.toLongOption)
+        case None =>
+          None
+    catch
+      case NonFatal(e) =>
+        debug(s"Failed to count the rows of ${m.name}: ${e.getMessage}")
+        None
+
   /** Run a data test on the engine of its models */
   private def runTest(test: ModelTest, run: ModelTestRun): StageResult =
     val config = test
@@ -166,13 +196,24 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
     val config = StageExecutionConfig.fromConfigItems(m.spec.stageConfig)
     if config.timeoutMillis.isDefined then
       warn(s"timeout of model ${m.name} is not enforced by this wvlet CLI; use the JVM CLI for it")
+    val startedAt                   = System.currentTimeMillis()
     var attempt                     = 0
     var result: Option[StageResult] = None
     while result.isEmpty do
       attempt += 1
       try
         buildModel(m, plan)
-        result = Some(StageResult(m.name, StageState.Success, attempt, table = Some(m.targetName)))
+        val elapsed = System.currentTimeMillis() - startedAt
+        result = Some(
+          StageResult(
+            m.name,
+            StageState.Success,
+            attempt,
+            table = Some(m.targetName),
+            rows = rowsOf(m)(using plan.context),
+            elapsedMillis = Some(elapsed)
+          )
+        )
       catch
         case NonFatal(e) =>
           if attempt <= config.retries then
@@ -185,6 +226,8 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
           else
             result = Some(StageResult(m.name, StageState.Failed, attempt, error = Some(e)))
     result.get
+
+  end buildWithRetries
 
   /**
     * Build the selected models of the plan in build order. Fails before building anything when an
@@ -208,16 +251,40 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
     building = true
     incremental = contextMicros.foldLeft(plan.incrementalBuild(fullRefresh))(_.withContextMicros(_))
     engineSessions.keys.toSeq.foreach(engineSessionOf)
-    val result =
-      try
-        buildModels(plan, tests)
-      catch
-        case e: Throwable =>
-          finishBuild(commit = false)
-          throw e
-    val actions = staged.toSeq.flatMap(_.buildActions).toMap
-    finishBuild(commit = !result.hasError)
-    plan.withTestResults(plan.withRefreshActions(result, actions, engineOf), tests)
+    val runId    = ULID.newULIDString
+    val recorder =
+      Option.when(recordsRun)(
+        BuildRunRecorder(
+          FlowRunFiles(FlowRunFiles.folderOf(workEnv)),
+          ModelBuildPlanner.BuildFlowName,
+          runId,
+          plan
+            .steps
+            .map {
+              case m: BuildModel =>
+                m.name
+              case t: ModelTest =>
+                t.name
+            }
+        )
+      )
+    var succeeded = false
+    try
+      val result =
+        try
+          buildModels(plan, tests, runId, recorder)
+        catch
+          case e: Throwable =>
+            finishBuild(commit = false)
+            throw e
+      val actions = staged.toSeq.flatMap(_.buildActions).toMap
+      finishBuild(commit = !result.hasError)
+      succeeded = !result.hasError
+      plan.withTestResults(plan.withRefreshActions(result, actions, engineOf), tests)
+    finally
+      recorder.foreach(_.finish(succeeded))
+
+  end build
 
   private def finishBuild(commit: Boolean): Unit =
     building = false
@@ -225,17 +292,36 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
     staged.clear()
     WvletEngineSession.finishBuilds(sessions, commit)
 
-  private def buildModels(plan: ModelBuildPlan, tests: ModelTestRun): FlowExecutionResult =
-    val runId = ULID.newULIDString
+  private def buildModels(
+      plan: ModelBuildPlan,
+      tests: ModelTestRun,
+      runId: String,
+      recorder: Option[BuildRunRecorder]
+  ): FlowExecutionResult =
     workEnv.info(s"Building ${plan.selected.size} models (run: ${runId})")
     // The models that aren't built and the tests that didn't pass
-    val failed = mutable.Set.empty[String]
+    val failed                                              = mutable.Set.empty[String]
+    def cancelled(name: String, attempts: Int): StageResult =
+      val r = StageResult.cancelledInBuild(name, attempts)
+      recorder.foreach(_.finished(r))
+      r
     def step(name: String, after: List[String])(body: => StageResult): StageResult =
       val r =
         if after.exists(failed.contains) then
-          StageResult(name, StageState.Skipped, attempts = 0)
+          val skipped = StageResult(name, StageState.Skipped, attempts = 0)
+          recorder.foreach(_.finished(skipped))
+          skipped
+        else if recorder.exists(_.isCancelRequested) then
+          cancelled(name, attempts = 0)
         else
-          body
+          recorder.foreach(_.started(name))
+          val done = body
+          // A request made while the last step ran must stop the commit too
+          if done.state == StageState.Success && recorder.exists(_.isCancelRequested) then
+            cancelled(name, done.attempts)
+          else
+            recorder.foreach(_.finished(done))
+            done
       if r.state != StageState.Success then
         failed += name
       r
@@ -250,6 +336,8 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
           step(t.name, t.upstreams.map(_.name))(runTest(t, tests))
       }
     FlowExecutionResult(ModelBuildPlanner.BuildFlowName, runId, results)
+
+  end buildModels
 
   override def close(): Unit =
     engineSessions.values.foreach(_.close())

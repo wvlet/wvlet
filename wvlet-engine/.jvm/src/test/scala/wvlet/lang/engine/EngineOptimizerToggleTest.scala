@@ -366,6 +366,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // EngineVectorDistanceTest checks that the flag reaches the scans and that the results match
     // boxed lists
     Optimization.FlatFloatLists -> "Changes how scans hold lists of floats, not the plan",
+    // EngineScanRowFiltersTest checks the plans and the results
+    Optimization.ListScanRowFilters -> "TPC-H and TPC-DS tables have no list columns",
     // EngineLazyDictionaryStringsTest checks that the flag reaches the scans and that the
     // entries-backed vectors give the same strings
     Optimization.LazyDictionaryStrings ->
@@ -388,6 +390,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // FusedAccumulatorsTest that the column-major fold gives the same counts and sums
     Optimization.ColumnMajorFusedSums ->
       "Changes the order in which fused hash aggregations fold their sums, not the plan",
+    // EngineAdaptivePartialAggsTest checks that the flag reaches the partial aggregates
+    Optimization.PatientPartialAggs ->
+      "Changes when partial aggregates stop grouping, not the plan",
     // EngineAdaptivePartialAggsTest checks that the flag reaches the partial aggregates, and
     // PartialAggSkipTest that one-row partial results give the same groups
     Optimization.OneRowPartials ->

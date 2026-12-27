@@ -23,6 +23,9 @@ Iceberg export names the path.
   with an unkept file's table, a clone's parent being its ancestor. A root forgets a dropped table,
   and so its ancestors, before its files. No table it knows shares such a file's path unless a
   restore added the file, so the pass takes only those as any table's.
+- `forgotten_unread`: a pass may leave the sets of forgotten tables unread. A root forgets a table
+  only after a pass deleted its files, unless an export or another branch still named them, and
+  passes read the sets again when one of those is gone.
 
 A table may also hold files outside the database (`outside`), which a pass treats as pinned: it
 never deletes one (`outside_never_deleted`). Any commit may add such a path again, after a removal
@@ -206,6 +209,17 @@ theorem forgotten_restored {marks : Nat → Prop} {anc : Nat → Nat → Prop} (
   rcases (ho r hr rfl).2 with heq | hm
   · exact absurd (heq ▸ hok) hrt
   · exact hm
+
+/-- Leaving out rows that no version keeps, such as those of forgotten tables, never makes a pass
+delete more: what it still deletes, a pass over all rows deletes too. -/
+theorem forgotten_unread (rows : List Row) (kept : Row → Prop) (pinned : Nat → Prop)
+    (left : Row → Bool) (hf : ∀ r ∈ rows, left r = true → ¬ kept r) (p : Nat)
+    (h : Deleted (rows.filter (fun r => !left r)) kept pinned p) : Deleted rows kept pinned p := by
+  obtain ⟨⟨r, hr, hp⟩, hk, hx⟩ := h
+  refine ⟨⟨r, (List.mem_filter.mp hr).1, hp⟩, fun k hkm hkp => ?_, hx⟩
+  cases hl : left k with
+  | true => exact hf k hkm hl
+  | false => exact hk k (List.mem_filter.mpr ⟨hkm, by simp [hl]⟩) hkp
 
 /-- No pass deletes a file outside the database, whatever lists it and whichever sets it read. -/
 theorem outside_never_deleted (outside : Nat → Prop) (rows : List Row) (kept : Row → Prop)

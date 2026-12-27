@@ -224,6 +224,29 @@ class JobStoreTest extends UniTest:
     }
   }
 
+  test("should go on with a kept query over a restart, and refuse reports of its old attempt") {
+    val config = newConfig()
+    withStore(config) { s =>
+      s.write(Seq("kept", "other").map(id => JobWrite.Create(job(id))))
+      s.write(Seq("kept", "other").map(id => JobWrite.Start(id, s"${id}-a1", t0)))
+    }
+    withStore(config) { s =>
+      s.recover(t0.plusSeconds(10), keep = _.jobId == "kept") shouldBe 1
+      s.get("other").get.state shouldBe JobState.FAILED
+      s.write(
+        Seq(
+          JobWrite.Resume("kept", "kept-a1", "a2", t0.plusSeconds(11)),
+          JobWrite.Finish("kept", "kept-a1", JobState.FAILED, t0.plusSeconds(12)),
+          JobWrite.Resume("other", "other-a1", "a2", t0.plusSeconds(12))
+        )
+      ) shouldBe Seq(true, false, false)
+      val j = s.get("kept").get
+      (j.state, j.attemptId, j.startedAt) shouldBe (JobState.RUNNING, "a2", Some(t0))
+      s.write(Seq(JobWrite.Finish("kept", "a2", JobState.FINISHED, t0.plusSeconds(13)))) shouldBe
+        Seq(true)
+    }
+  }
+
   test("should keep waiting flow runs over a restart, and mark the ones that ran as lost") {
     val config = newConfig()
     withStore(config) { s =>

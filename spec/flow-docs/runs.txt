@@ -1,0 +1,258 @@
+# my_pipeline
+my_pipeline.src: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+my_pipeline.filtered: success, 1 rows
+  {"id":1,"name":"a"}
+
+# my_pipeline (2)
+my_pipeline.extract: success, 1 rows
+  {"name":"Ann","email":"ann@example.com","active":true}
+my_pipeline.transform: success, 1 rows
+  {"name":"Ann","email":"ann@example.com"}
+my_pipeline.load: success
+
+# my_pipeline (3)
+my_pipeline.a: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+my_pipeline.b: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+my_pipeline.c: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+
+# my_pipeline (4)
+my_pipeline.source_a: success, 1 rows
+  {"user_id":1,"event_time":"2026-01-01"}
+my_pipeline.source_b: success, 1 rows
+  {"user_id":2,"event_time":"2026-01-02"}
+my_pipeline.merged: success, 2 rows
+  {"user_id":1,"event_time":"2026-01-01"}
+  {"user_id":2,"event_time":"2026-01-02"}
+my_pipeline.output: success, 2 rows
+  {"user_id":1}
+  {"user_id":2}
+
+# my_pipeline (5)
+my_pipeline.fresh: success, 2 rows
+  {"id":1}
+  {"id":2}
+my_pipeline.archived: success, 1 rows
+  {"id":3}
+my_pipeline.merged: success, 3 rows
+  {"id":1}
+  {"id":2}
+  {"id":3}
+
+# daily_events
+daily_events.batch: success, 2 rows
+  {"event_id":1,"arrival_min":10}
+  {"event_id":2,"arrival_min":80}
+daily_events.known: success, 1 rows
+  {"event_id":1}
+daily_events.fresh: success, 1 rows
+  {"event_id":2,"arrival_min":80}
+daily_events.publish: success
+
+# my_pipeline (6)
+my_pipeline.src: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+my_pipeline.filtered: success, 1 rows
+  {"id":1,"name":"a"}
+
+# customer_pipeline
+customer_pipeline.entry: success, 1 rows
+  {"user_id":1,"name":"Ann","email":"ann@example.com","age":30,"active":true,"segment_id":"premium","score":80}
+customer_pipeline.output: success, 1 rows
+  {"name":"Ann","email":"ann@example.com"}
+
+# daily_sales
+daily_sales.src: success, 0 rows
+daily_sales.report: success, 0 rows
+
+# data_pipeline
+data_pipeline.extract: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+data_pipeline.load: success
+
+# resilient_pipeline
+resilient_pipeline.primary: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+resilient_pipeline.fallback: skipped
+
+# pipeline_with_cleanup
+pipeline_with_cleanup.process: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+pipeline_with_cleanup.cleanup: success
+
+# complex_triggers
+complex_triggers.a: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+complex_triggers.b: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+complex_triggers.c: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+complex_triggers.alert: skipped
+complex_triggers.summary: success, 2 rows
+  {"message":"complete"}
+  {"message":"complete"}
+complex_triggers.d: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+
+# reporting
+daily_etl.extract: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+daily_etl.transform: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+daily_etl.load: success
+reporting.generate: success, 1 rows
+  {"customers":2}
+reporting.publish: success
+
+# recovery, cleanup
+daily_etl.extract: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+daily_etl.transform: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+daily_etl.load: success
+recovery.alert: skipped
+recovery.log: skipped
+cleanup.archive: success
+
+# nightly_etl
+nightly_etl.extract: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+nightly_etl.load: success
+
+# scheduled_flow
+scheduled_flow.extract: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+
+# parameterized_flow
+parameterized_flow.entry: success, 1 rows
+  {"user_id":1,"name":"Ann","email":"ann@example.com","age":30,"active":true,"segment_id":"premium","score":80}
+
+# analytics
+ingestion.load: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+analytics.analyze: success, 1 rows
+  {"total":2}
+
+# hourly_metrics
+hourly_metrics.metrics: success, 1 rows
+  {"total":2}
+
+# conditional_flow
+conditional_flow.check: success, 2 rows
+  {"user_id":1,"name":"Ann","email":"ann@example.com","age":30,"active":true,"segment_id":"premium","score":80}
+  {"user_id":2,"name":"Bob","email":"bob@example.com","age":10,"active":false,"segment_id":"basic","score":20}
+conditional_flow.adult: success, 1 rows
+  {"name":"Ann","category":"adult"}
+conditional_flow.minor: success, 1 rows
+  {"name":"Bob","category":"minor"}
+
+# notification_flow
+notification_flow.entry: success, 2 rows
+  {"user_id":1,"name":"Ann","email":"ann@example.com","age":30,"active":true,"segment_id":"premium","score":80}
+  {"user_id":2,"name":"Bob","email":"bob@example.com","age":10,"active":false,"segment_id":"basic","score":20}
+notification_flow.parallel: success, 2 rows
+  {"user_id":1,"name":"Ann","email":"ann@example.com","age":30,"active":true,"segment_id":"premium","score":80}
+  {"user_id":2,"name":"Bob","email":"bob@example.com","age":10,"active":false,"segment_id":"basic","score":20}
+notification_flow.email: success, 2 rows
+  {"user_id":1,"name":"Ann","email":"ann@example.com","age":30,"active":true,"segment_id":"premium","score":80}
+  {"user_id":2,"name":"Bob","email":"bob@example.com","age":10,"active":false,"segment_id":"basic","score":20}
+notification_flow.sms: success, 2 rows
+  {"user_id":1,"name":"Ann","email":"ann@example.com","age":30,"active":true,"segment_id":"premium","score":80}
+  {"user_id":2,"name":"Bob","email":"bob@example.com","age":10,"active":false,"segment_id":"basic","score":20}
+
+# load_orders
+load_orders.landing: success, 1 rows
+  {"table_name":"orders","status":"ready"}
+load_orders.gate: success, 1 rows
+  {"table_name":"orders","status":"ready"}
+load_orders.load: success
+
+# fragment
+fragment.entry: success, 2 rows
+  {"user_id":1,"name":"Ann","email":"ann@example.com","age":30,"active":true,"segment_id":"premium","score":80}
+  {"user_id":2,"name":"Bob","email":"bob@example.com","age":10,"active":false,"segment_id":"basic","score":20}
+fragment.send: success, 2 rows
+  {"user_id":1,"name":"Ann","email":"ann@example.com","age":30,"active":true,"segment_id":"premium","score":80}
+  {"user_id":2,"name":"Bob","email":"bob@example.com","age":10,"active":false,"segment_id":"basic","score":20}
+fragment.gate: success, 1 rows
+  {"cnt":1001}
+
+# main_flow, RetentionFlow
+main_flow.check: success, 2 rows
+  {"user_id":1,"name":"Ann","email":"ann@example.com","age":30,"active":true,"segment_id":"premium","score":80}
+  {"user_id":2,"name":"Bob","email":"bob@example.com","age":10,"active":false,"segment_id":"basic","score":20}
+main_flow.active_path: success, 1 rows
+  {"user_id":1,"name":"Ann","email":"ann@example.com","age":30,"active":true,"segment_id":"premium","score":80}
+main_flow.inactive_path: success, 1 rows
+  {"user_id":2,"name":"Bob","email":"bob@example.com","age":10,"active":false,"segment_id":"basic","score":20}
+RetentionFlow.inactive: success, 1 rows
+  {"user_id":2,"name":"Bob","email":"bob@example.com","age":10,"active":false,"segment_id":"basic","score":20}
+
+# fragment (2)
+fragment.entry: success, 2 rows
+  {"user_id":1,"name":"Ann","email":"ann@example.com","age":30,"active":true,"segment_id":"premium","score":80}
+  {"user_id":2,"name":"Bob","email":"bob@example.com","age":10,"active":false,"segment_id":"basic","score":20}
+fragment.send: success, 2 rows
+  {"user_id":1,"name":"Ann","email":"ann@example.com","age":30,"active":true,"segment_id":"premium","score":80}
+  {"user_id":2,"name":"Bob","email":"bob@example.com","age":10,"active":false,"segment_id":"basic","score":20}
+fragment.done: success, 2 rows
+  {"user_id":1,"name":"Ann","email":"ann@example.com","age":30,"active":true,"segment_id":"premium","score":80}
+  {"user_id":2,"name":"Bob","email":"bob@example.com","age":10,"active":false,"segment_id":"basic","score":20}
+
+# daily_etl
+daily_etl.extract: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+daily_etl.transform: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+daily_etl.load: success
+
+# duration_example
+duration_example.work: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+
+# daily_etl, daily_reporting, etl_recovery
+daily_etl.refresh_customers: success
+daily_etl.refresh_orders: success
+daily_etl.alert: skipped
+daily_etl.cleanup: success, 2 rows
+  {"message":"cleanup complete"}
+  {"message":"cleanup complete"}
+daily_reporting.report: success, 1 rows
+  {"orders":1}
+etl_recovery.notify: skipped
+
+# resilient_pipeline (2)
+resilient_pipeline.primary: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+resilient_pipeline.fallback: skipped
+resilient_pipeline.transform: success, 2 rows
+  {"id":1,"name":"a"}
+  {"id":2,"name":"b"}
+resilient_pipeline.notify: success, 1 rows
+  {"message":"pipeline complete"}

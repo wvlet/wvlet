@@ -370,3 +370,6 @@ trait WritingOperator extends Operator:
     * `commit`. Throws [[WriteFolderMissing]] when a worker doesn't see the sink's folder
     */
   def writeRows(sink: WriteSink, commit: WriteCommit): Unit
+
+  /** Where [[writeRows]] runs, if not where the query's rows would be computed */
+  def writePlacement: Option[String] = None

@@ -21,4 +21,5 @@ Scan[web_sales](columns=ws_ship_date_sk,ws_ship_addr_sk,ws_web_site_sk,ws_order_
 ↓ HashAgg(keys=[], aggs=[agg:count(#0), agg:sum(#1), agg:sum(#2)]) -> [__final_0:long, __final_1:decimal(38,2), __final_2:decimal(38,2)]
 ↓ Project(#0, #1, #2) -> [agg:count(distinct #17):long, agg:sum(#28):decimal(38,2), agg:sum(#33):decimal(38,2)]
 ↓ Project(#0, #1, #2) -> [order count:long, total shipping cost:decimal(38,2), total net profit:decimal(38,2)]
+↓ TopRows(#0, limit=100) -> [order count:long, total shipping cost:decimal(38,2), total net profit:decimal(38,2)]
 ↓ Sort[parallelism=N](#0, limit=100) -> [order count:long, total shipping cost:decimal(38,2), total net profit:decimal(38,2)]

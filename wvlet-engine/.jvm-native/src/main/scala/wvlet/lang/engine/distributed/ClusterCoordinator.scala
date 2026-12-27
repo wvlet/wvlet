@@ -25,6 +25,7 @@ import wvlet.lang.api.v1.query.ClusterTask
 import wvlet.lang.api.v1.query.ClusterTaskStatus
 import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.MemoryContext
@@ -35,6 +36,7 @@ import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.runtime.Stats
 import wvlet.lang.engine.vector.*
+import wvlet.uni.cloud.storage.StorageException
 import wvlet.uni.log.LogSupport
 
 import java.util.concurrent.atomic.AtomicLong
@@ -74,7 +76,8 @@ import scala.collection.mutable
   * `localSpoolBytes` per attempt to `exchangeStore` when one is set. A query runs at its plan's
   * durability ([[ClusterPlan.withDurability]]) or else `durability`. With `stageByStage` (for
   * `durable` queries), a stage's tasks are queued only once every stage it reads committed: for
-  * jobs larger than the cluster, consumers never hold slots waiting for producers. With
+  * jobs larger than the cluster, consumers never hold slots waiting for producers, and as nothing
+  * reads a stage before it committed, a lost worker costs only its running tasks. With
   * `taskTimings` (for benchmarks), the coordinator keeps the last query's task times
   * ([[ClusterCoordinator.lastQueryTimings]]). With `liveSizing` (for a cluster whose workers join
   * and leave, as a server's), each query's slots, tasks, and buckets come from the workers live
@@ -685,15 +688,13 @@ class ClusterCoordinator(
   def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit =
     runWith(plan.withDurability(ExchangeDurability.None), None, cancel, Some(write))(_.awaitFiles())
 
-  /**
-    * Resume `query`, which a coordinator that stopped ran under `durable` in the same exchange
-    * store, and return its rows. Tasks that committed don't run again, and re-planning decisions
-    * recorded in the journal hold. When it must run again, it runs as a new query
-    */
-  def resume(query: String): IndexedSeq[Batch] =
+  /** The plan of `query` in its journal, which [[resume]] runs. Fails if the query can't resume */
+  def journaledPlan(query: String): ClusterPlan =
     require(options.exchangeStore.isDefined, "Only a durable query can resume")
     val journal = store.journal(query)
-    val plan    = journal
+    if journal.isEnded then
+      throw ClusterCoordinator.alreadyEnded(query)
+    journal
       .recorded(ClusterCoordinator.PlanRecord)
       .map(b => ClusterWire.read(b)(ClusterWire.readPlan))
       .getOrElse(
@@ -701,11 +702,39 @@ class ClusterCoordinator(
           .QUERY_EXECUTION_FAILURE
           .newException(s"Query ${query} has no journaled plan to resume")
       )
-    stats.resumedQueries.incrementAndGet()
-    stats.sweptObjects.addAndGet(journal.sweep())
-    val r = run(plan.withDurability(ExchangeDurability.Durable), Some(query), ClusterCancel())
+      .withDurability(ExchangeDurability.Durable)
+
+  /** Resume `query` as below, and return its rows */
+  def resume(query: String): IndexedSeq[Batch] =
+    val r = resume(query, journaledPlan(query), ClusterCancel())
     try r.batches.toIndexedSeq
     finally r.close()
+
+  /**
+    * Resume `query`, which a coordinator that stopped ran under `durable` in the same exchange
+    * store, with its [[journaledPlan]], and return its rows. Tasks that committed don't run again,
+    * and re-planning decisions recorded in the journal hold. When it must run again, it runs as a
+    * new query. A coordinator that still runs it can't end it any more
+    */
+  def resume(query: String, plan: ClusterPlan, cancel: ClusterCancel): SpooledResult =
+    stats.resumedQueries.incrementAndGet()
+    try
+      stats.sweptObjects.addAndGet(store.journal(query).sweep())
+    catch
+      // The purge deletes them too
+      case e: StorageException =>
+        warn(s"Failed to delete the abandoned outputs of query ${query}: ${e.getMessage}")
+    run(plan, Some(query), cancel)
+
+  /** Say that `query`, which waits to be resumed here, is still needed */
+  def keep(query: String): Unit = store.journal(query).markAlive()
+
+  /** End `query`, which a coordinator that stopped ran, and delete what it wrote */
+  def discard(query: String): Unit =
+    val journal = store.journal(query)
+    // None: it ended, but its objects may be left
+    if journal.claimEpoch().forall(journal.claimEnd) then
+      deleteObjects(query)
 
   private def run(
       plan: ClusterPlan,
@@ -747,10 +776,12 @@ class ClusterCoordinator(
           ,
           asked,
           blamed.map(_._1),
-          write
+          write,
+          cancel.progress
         )
         val number  = attempt
         val earlier = failedIds
+        var isOver  = false
         cancel.progress.follow(() => snapshot(run, number, earlier))
         cancel.onCancel(() => run.fail(ClusterCancel.cancelled(), retry = false))
         try
@@ -759,6 +790,9 @@ class ClusterCoordinator(
           if run.usedAvoided then
             blamed = None
         catch
+          // The other coordinator deletes what this run reads, once it is done
+          case _: RetryQuery if isReplaced(run) =>
+            throw ClusterCoordinator.replaced(run.id)
           case e: RetryQuery if attempt < options.queryAttempts =>
             warn(s"Running query ${run.id} again: ${e.getMessage}")
             stats.queryRetries.incrementAndGet()
@@ -775,7 +809,19 @@ class ClusterCoordinator(
               .newException(s"The distributed query failed ${attempt} times: ${e.getMessage}", e)
         finally
           cancel.progress.end(snapshot(run, number, earlier).stopped)
-          finish(run)
+          isOver = finish(run)
+        // Another coordinator may give the rows of a run that didn't end here
+        if result.isEmpty && !isOver then
+          throw (
+            if isReplaced(run) then
+              ClusterCoordinator.replaced(run.id)
+            else
+              StatusCode
+                .QUERY_EXECUTION_FAILURE
+                .newException(
+                  s"Query ${run.id} can't start over, as it couldn't be ended in the exchange store"
+                )
+          )
       end while
       // It worked without that worker, so the worker was at fault
       blamed.foreach((w, cause) => lock.synchronized(strike(w, cause)))
@@ -871,11 +917,15 @@ class ClusterCoordinator(
     )
   }
 
-  /** Stop as if the process died: running queries fail and keep their exchange objects (tests) */
+  /** Stop as if the process died: running queries keep their exchange objects (tests) */
   def crash(): Unit =
     crashed = true
     close()
 
+  /**
+    * Stop. The running queries fail here, but a durable one in a store that outlives this process
+    * keeps its objects, so that a restarted server can resume it
+    */
   def close(): Unit =
     closed = true
     lock.synchronized {
@@ -885,6 +935,7 @@ class ClusterCoordinator(
       lock.notifyAll()
     }
     monitor.interrupt()
+    cleaner.foreach(_.close())
 
   /** Workers that take new tasks */
   def liveWorkers: Int = lock.synchronized(liveStates.size)
@@ -918,23 +969,28 @@ class ClusterCoordinator(
 
   // CoordinatorApi
 
-  def register(r: WorkerRegistration): Unit =
+  def register(r: WorkerRegistration): Option[ObjectDatabase] =
     r.checkBuild()
-    lock.synchronized {
-      // A process restarted under the same id or address: the earlier one's attempts are gone
-      workers
-        .values
-        .toSeq
-        .filter(w => !w.gone && (w.info.id == r.worker.id || w.info.address == r.worker.address))
-        .foreach { w =>
-          if holdsNeeded(w) then
-            workerLost(w)
-          else
-            w.lost = true
-        }
-      workers(r.worker.id) = WorkerState(r)
-      lock.notifyAll()
-    }
+    val location = options.exchangeStore.flatMap(_.location)
+    if location == r.exchange then
+      join(r)
+    location
+
+  private def join(r: WorkerRegistration): Unit = lock.synchronized {
+    // A process restarted under the same id or address: the earlier one's attempts are gone
+    workers
+      .values
+      .toSeq
+      .filter(w => !w.gone && (w.info.id == r.worker.id || w.info.address == r.worker.address))
+      .foreach { w =>
+        if holdsNeeded(w) then
+          workerLost(w)
+        else
+          w.lost = true
+      }
+    workers(r.worker.id) = WorkerState(r)
+    lock.notifyAll()
+  }
 
   def heartbeat(worker: String, load: WorkerLoad, draining: Boolean): HeartbeatReply = lock
     .synchronized {
@@ -1189,7 +1245,8 @@ class ClusterCoordinator(
       resumeId: Option[String],
       asked: Long,
       avoid: Option[WorkerState],
-      write: Option[ClusterWrite]
+      write: Option[ClusterWrite],
+      progress: ClusterProgress
   ): QueryRun =
     val id  = resumeId.getOrElse(s"${idPrefix}${querySeq.incrementAndGet()}")
     val run = QueryRun(id, plan, resumed = resumeId.isDefined, asked, avoid, write)
@@ -1197,7 +1254,10 @@ class ClusterCoordinator(
     if run.durable && resumeId.isEmpty then
       ClusterCoordinator
         .journaled(plan)
-        .foreach(b => store.journal(id).record(ClusterCoordinator.PlanRecord, b))
+        .foreach { b =>
+          store.journal(id).record(ClusterCoordinator.PlanRecord, b)
+          run.isKept = progress.startedDurable(id)
+        }
     lock.synchronized {
       if closed then
         throw StatusCode.QUERY_CANCELLED.newException("The cluster is closed")
@@ -1208,7 +1268,8 @@ class ClusterCoordinator(
     }
     run
 
-  private def finish(run: QueryRun): Unit =
+  // Whether nobody else can go on with the run
+  private def finish(run: QueryRun): Boolean =
     lock.synchronized {
       if options.taskTimings && run.resultWasRead then
         timings = Some(run.timings(liveStates.map(_.slots).sum))
@@ -1224,12 +1285,76 @@ class ClusterCoordinator(
         ended -= ended.head
       lock.notifyAll()
     }
-    if run.durable && !crashed then
-      try
-        store.journal(run.id).purge()
-      catch
-        case e: Exception =>
-          warn(s"Failed to delete the exchange objects of query ${run.id}: ${e}")
+    // One that a server goes on with after a restart stays as it is
+    val stays = crashed || (closed && cleaner.isDefined && run.isKept)
+    run.ending.forall(e => !stays && end(run.id, e))
+
+  // End a durable query and delete its objects. False if another coordinator took it over, or if
+  // the store can't tell now
+  private def end(query: String, ending: QueryEnding): Boolean =
+    // A cancelled query's thread is interrupted, which would fail the requests
+    val interrupted = Thread.interrupted()
+    try
+      val ended = ending.end()
+      if ended then
+        deleteObjects(query)
+      ended
+    catch
+      case e: Exception =>
+        warn(s"Failed to end query ${query} in the exchange store: ${e}")
+        if cleaner.isDefined then
+          unended.add(query -> ending)
+        false
+    finally
+      if interrupted then
+        Thread.currentThread().interrupt()
+
+  // Queries to end once the exchange store answers again
+  private val unended = java.util.concurrent.ConcurrentLinkedQueue[(String, QueryEnding)]()
+
+  private def endLate(): Unit = (0 until unended.size).foreach(_ =>
+    Option(unended.poll()).foreach(end(_, _))
+  )
+
+  // Of a durable query that ended
+  private def deleteObjects(query: String): Unit =
+    cleaner match
+      case Some(c) =>
+        c.queryEnded(query)
+      case None =>
+        val journal = store.journal(query)
+        journal.purge()
+        journal.deleteEpochs()
+
+  private def isReplaced(run: QueryRun): Boolean =
+    try
+      run.ending.exists(_.isReplaced)
+    catch
+      case e: StorageException =>
+        warn(s"Can't tell whether another server took over query ${run.id}: ${e.getMessage}")
+        false
+
+  // Stops the queries that another coordinator took over, as it runs their tasks too
+  private def stopReplaced(): Unit =
+    val durable = lock.synchronized(runs.filter(r => r.durable && !r.isDone).toSeq)
+    durable.filter(isReplaced).foreach(r => r.fail(ClusterCoordinator.replaced(r.id), false))
+
+  // Only for a store shared with other processes, which may be far away and hold leftovers
+  private val cleaner: Option[ExchangeCleaner] = options
+    .exchangeStore
+    .filter(_.location.isDefined)
+    .map(s =>
+      ExchangeCleaner(
+        s,
+        () => lock.synchronized(runs.iterator.filter(_.durable).map(_.id).toSet),
+        check =
+          () =>
+            endLate()
+            stopReplaced()
+      )
+    )
+
+  cleaner.foreach(_.start())
 
   /** A failure after which the query runs again */
   private class RetryQuery(msg: String, cause: Throwable = null) extends Exception(msg, cause)
@@ -1441,9 +1566,20 @@ class ClusterCoordinator(
     if durable && options.exchangeStore.isEmpty then
       throw StatusCode.INVALID_ARGUMENT.newException("A durable query needs an exchange store")
 
+    // Whether nothing reads a stage before all of it committed
+    private val byStage: Boolean = options.stageByStage && durable
+
     private val journal: Option[QueryJournal] = Option.when(durable)(store.journal(id))
     // This run's epoch: its attempt numbers differ from any an earlier coordinator gave
-    private val epoch: Int = journal.map(_.claimEpoch()).getOrElse(0)
+    private val epoch: Int =
+      journal.fold(0)(_.claimEpoch(resumed).getOrElse(throw ClusterCoordinator.alreadyEnded(id)))
+
+    /** Of a durable run */
+    val ending: Option[QueryEnding] = journal.map(QueryEnding(_, epoch))
+
+    /** Whether a server that restarts goes on with this run */
+    @volatile
+    var isKept: Boolean = resumed
 
     val startedMillis: Long            = System.currentTimeMillis()
     def stages: StagePlan              = plan.stages
@@ -1771,7 +1907,11 @@ class ClusterCoordinator(
     /** Whether some consumer may have read pages of `stage`: a task reading it was leased */
     def consumersLeased(stage: Int): Boolean =
       val cs = stages.consumersOf(stage)
-      cs.isEmpty || cs.exists((c, _) => tasks(c.id).exists(_.attempts > 0))
+      if cs.isEmpty then
+        // The result is read once the root stage committed
+        !byStage
+      else
+        cs.exists((c, _) => tasks(c.id).exists(_.attempts > 0))
 
     private def outputStats(stage: Int): StageOutputStats =
       val ts = tasks(stage).toIndexedSeq.map(_.stats)
@@ -1860,7 +2000,7 @@ class ClusterCoordinator(
           .foreach { s =>
             if !queued(s.id) && !held(s.id) && !deferred(s.id) &&
               s.inputs.forall(i => queued(i.stage)) &&
-              (!(options.stageByStage && durable) || s.inputs.forall(i => committed(i.stage))) &&
+              (!byStage || s.inputs.forall(i => committed(i.stage))) &&
               !(mergesStages && mayMerge(s.id) && decidesMerge(s.id, false))
             then
               queued += s.id
@@ -2323,8 +2463,9 @@ class ClusterCoordinator(
     /** Read the root stage's rows, in task order */
     def readResult(): SpooledResult =
       // The root's task count is known once it is queued (re-planning may change it)
+      def ready = queued(stages.root.id) && (!byStage || committed(stages.root.id))
       lock.synchronized {
-        while !queued(stages.root.id) && failure == null && !closed do
+        while !ready && failure == null && !closed do
           lock.wait(options.heartbeatMillis)
       }
       check()
@@ -2373,6 +2514,9 @@ class ClusterCoordinator(
               lock.wait(options.heartbeatMillis)
           }
           check()
+          // A coordinator that took the query over gives the rows to the reader
+          if closed || !ending.forall(_.end()) then
+            throw ClusterCoordinator.replaced(id)
         else
           // A worker reports a task after its last page, so the result can be here first
           val until = System.currentTimeMillis() + ClusterCoordinator.LastReportMillis
@@ -2657,6 +2801,14 @@ object ClusterCoordinator:
 
   /** The consumer id of task `task` of `stage` */
   def consumerId(stage: Int, task: Int): String = s"${stage}.${task}"
+
+  private def replaced(query: String): WvletLangException = StatusCode
+    .QUERY_CANCELLED
+    .newException(s"Another server goes on with query ${query}")
+
+  private def alreadyEnded(query: String): WvletLangException = StatusCode
+    .QUERY_EXECUTION_FAILURE
+    .newException(s"Query ${query} had ended, and its result was not stored")
 
   /** The journal record of a durable query's plan, and the folder of its decisions */
   final val PlanRecord      = "plan"

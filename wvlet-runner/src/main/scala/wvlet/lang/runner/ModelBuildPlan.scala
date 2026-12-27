@@ -49,11 +49,14 @@ import wvlet.lang.model.expr.UnquotedIdentifier
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.StageDef
 import wvlet.lang.compiler.typer.ColumnNotFound
+import wvlet.lang.compiler.udf.UdfCalls
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.runner.engine.WvletEngineSession
+import wvlet.uni.log.LogSupport
 
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
   * The models of a work folder, planned for `wvlet build`. Shared by the JVM build (which runs the
@@ -73,6 +76,9 @@ import scala.collection.mutable
   *   Whether the in-process engine types the files that the models read
   * @param tests
   *   The data tests to run on the built rows
+  * @param columnErrors
+  *   The models and tests that read a column their input doesn't have, in a plan that keeps these
+  *   errors for a preview
   */
 case class ModelBuildPlan(
     unit: CompilationUnit,
@@ -82,7 +88,8 @@ case class ModelBuildPlan(
     flow: FlowDef,
     unitOf: Map[String, CompilationUnit],
     typesFiles: Boolean,
-    tests: List[ModelTest] = Nil
+    tests: List[ModelTest] = Nil,
+    columnErrors: List[ModelColumnError] = Nil
 ):
   private lazy val gates: Map[String, List[ModelTest]] = ModelTests.gates(tests, graph, selected)
 
@@ -164,7 +171,8 @@ case class ModelBuildPlan(
             r.copy(
               isTest = true,
               table = None,
-              action = run.warningOf(r.name).map(m => s"warning: ${m}")
+              action = run.warningOf(r.name).map(m => s"warning: ${m}"),
+              rows = run.rowsOf(r.name)
             )
           case r =>
             r
@@ -211,6 +219,16 @@ case class ModelBuildPlan(
       .filterNot(names.contains)
       .flatMap(graph.get)
 
+  /** The models that read a selected model, directly or through others, but aren't selected */
+  def downstreamOfSelection: List[BuildModel] =
+    if selected.isEmpty then
+      Nil
+    else
+      val names = selected.map(_.name).toSet
+      graph.buildOrder(
+        graph.select(selected.map(m => s"${m.name}+")).filterNot(m => names.contains(m.name))
+      )
+
   /** The SQL statements of each selected model, in build order */
   def sqlStatements: List[(BuildModel, List[String])] = sqlStatementsOf(selected)
 
@@ -221,22 +239,25 @@ case class ModelBuildPlan(
     }
 
   /**
-    * The selected `incremental` models, each with the fingerprint of its build statements, and
-    * whether `--full-refresh` rebuilds them
+    * The fingerprint of every selected model whose definition is known, the `incremental` ones
+    * among them, and whether `--full-refresh` rebuilds those
     */
   def incrementalBuild(fullRefresh: Boolean): IncrementalBuild =
     given Context = context
-    val models    = sqlStatementsOf(selected.filter(_.spec.isIncremental)).map {
-      case (m, statements) =>
-        val key = ModelKeys.keyOf(m.model)
-        // A changed key changes how the table is applied: rebuild it
-        val fingerprint = IncrementalState.fingerprintOf(
-          statements ++ Option.when(key.nonEmpty)(s"key: ${key.mkString(", ")}")
-        )
+    val models    = selected
+      .filter(_.spec.isIncremental)
+      .map { m =>
+        val fingerprint = ModelBuildPlan.fingerprintOf(m, graph)
+        val key         = ModelKeys.keyOf(m.model)
         val hasReaders = graph.downstreams(m.name).exists(graph.get(_).exists(_.spec.isIncremental))
         m.targetName -> IncrementalModel(m.name, m.targetName, fingerprint, key, hasReaders)
-    }
-    IncrementalBuild(models.toMap, fullRefresh)
+      }
+    IncrementalBuild(
+      models.toMap,
+      fullRefresh,
+      definitions =
+        selected.flatMap(m => ModelBuildPlan.definitionOf(m, graph).map(m.targetName -> _)).toMap
+    )
 
   /**
     * The action a build would take for each selected `incremental` model, by model name, without
@@ -261,7 +282,13 @@ case class ModelBuildPlan(
             val config  = ModelBuildPlan.engineOf(profile, m)
             val session =
               Option.when(WvletEngineSession.isInProcess(config))(
-                sessions.getOrElseUpdate(config, WvletEngineSession(config, workEnv.path))
+                sessions.getOrElseUpdate(
+                  config,
+                  WvletEngineSession(
+                    BuildSourceCatalog.withExistingStorage(config, workEnv.path),
+                    workEnv.path
+                  )
+                )
               )
             val action = build
               .modelOf(m.targetName)
@@ -369,7 +396,44 @@ case class ModelBuildPlan(
 
 end ModelBuildPlan
 
-object ModelBuildPlan:
+/**
+  * A missing column that a model or a data test reads
+  *
+  * @param name
+  *   The materialized model whose query, or a model inlined into it, reads the column, or the test
+  */
+case class ModelColumnError(name: String, isTest: Boolean, error: WvletLangException)
+
+object ModelBuildPlan extends LogSupport:
+
+  /**
+    * The fingerprint of the definition of model `m`, which a build records with its table. None
+    * when it isn't known: the statements of a model that calls a user-defined function don't hold
+    * the function's code, and some models of the wvlet engine have no SQL
+    */
+  def definitionOf(m: BuildModel, graph: ModelGraph)(using ctx: Context): Option[String] =
+    try
+      // Expanded, as a model that takes arguments may call one
+      val query = GenSQL.expand(ModelBuildPlanner.saveStatement(m, graph).inputRelation, ctx)
+      Option.unless(UdfCalls.inPlan(query))(fingerprintOf(m, graph))
+    catch
+      case NonFatal(e) =>
+        debug(s"The definition of ${m.name} isn't known: ${e.getMessage}")
+        None
+
+  /** The fingerprint of the statements that build model `m`, which an incremental model records */
+  def fingerprintOf(m: BuildModel, graph: ModelGraph)(using ctx: Context): String =
+    val key = ModelKeys.keyOf(m.model)
+    // The same whether the command runs in the project folder or is given it
+    val portable = ctx.withProjectPaths(true)
+    // A changed key changes how the table is applied: rebuild it
+    IncrementalState.fingerprintOf(
+      GenSQL
+        .generateSaveSQL(ModelBuildPlanner.saveStatement(m, graph), portable)
+        .map(GenSQL.withoutHeader) ++ Option.when(key.nonEmpty)(s"key: ${key.mkString(", ")}") ++
+        // Not in the statements when the query's columns aren't known
+        Option.when(m.spec.isSnapshot)(s"snapshot: ${m.spec.snapshot}")
+    )
 
   /** The connector of `profile` that model `m` is built on: its `engine:`, or the default engine */
   def engineOf(profile: Profile, m: BuildModel): ConnectorConfig = m
@@ -390,7 +454,7 @@ object ModelBuildPlan:
   /**
     * Compile the work folder and plan a build of the selected models on `profile`, whose default
     * engine types the tables and files they read. A selected model that reads a column its source
-    * doesn't have fails here, before anything runs
+    * doesn't have fails here, before anything runs, unless the plan keeps these errors
     */
   def planOn(
       profile: Profile,
@@ -398,7 +462,8 @@ object ModelBuildPlan:
       workEnv: WorkEnv,
       selectors: List[String],
       runsTests: Boolean = true,
-      variables: Map[String, String] = Map.empty
+      variables: Map[String, String] = Map.empty,
+      keepsColumnErrors: Boolean = false
   ): ModelBuildPlan =
     val engine = profile.defaultEngine
     BuildSourceCatalog.withCatalogOf(profile, workEnv) { sources =>
@@ -414,7 +479,8 @@ object ModelBuildPlan:
         defaultSchema = engine.schema,
         defaultEngine = Some(engine.name),
         runsTests = runsTests,
-        variables = variables
+        variables = variables,
+        keepsColumnErrors = keepsColumnErrors
       )
     }
 
@@ -422,7 +488,9 @@ object ModelBuildPlan:
     * Compile the work folder and plan a build of the selected models. `sources` types the tables
     * that they read, and without it, the wvlet engine types the data files they read when it runs
     * `inProcess`, rather than on a remote server, with its `binaryAsString`. The plan has the data
-    * tests of the models when it `runsTests`. `variables` replace the project's defaults
+    * tests of the models when it `runsTests`. `variables` replace the project's defaults. A missing
+    * column is an error, or with `keepsColumnErrors`, one of the plan's `columnErrors`, which then
+    * include those of the models downstream of the selection
     */
   def plan(
       workFolder: String,
@@ -436,7 +504,8 @@ object ModelBuildPlan:
       defaultSchema: Option[String] = None,
       defaultEngine: Option[String] = None,
       runsTests: Boolean = true,
-      variables: Map[String, String] = Map.empty
+      variables: Map[String, String] = Map.empty,
+      keepsColumnErrors: Boolean = false
   ): ModelBuildPlan =
     // Compile for the profile's engine, so the generated DDL (e.g. create or replace) fits it
     val compiler = Compiler(
@@ -450,11 +519,7 @@ object ModelBuildPlan:
     val typesFiles = inProcess && dbType == DBType.Wvlet
     sources match
       case Some(catalog) =>
-        // The units are parsed before the typer looks up the first table
-        lazy val targets = targetsOf(compiler)
-        compiler.setDefaultCatalog(
-          BuildSourceCatalog(catalog, t => targets.contains(relationOf(t, compiler)))
-        )
+        setSourceCatalog(compiler, catalog)
       case None if typesFiles =>
         WvletEngineSession.typeFilesWithEngine(compiler, workEnv.path, binaryAsString)
       case None =>
@@ -468,20 +533,47 @@ object ModelBuildPlan:
     val planned = of(
       compiled.copy(units = compiled.units.filterNot(_.isFailed)),
       selectors,
-      typesFiles
+      typesFiles,
+      keepsColumnErrors
     )
     if runsTests then
-      planned.copy(tests =
-        testsOf(planned, workFolder, selectsAll = selectors.isEmpty, defaultEngine, failedTests)
+      val (tests, errors) = testsOf(
+        planned,
+        workFolder,
+        selectsAll = selectors.isEmpty,
+        defaultEngine,
+        failedTests
       )
+      if !keepsColumnErrors then
+        errors.headOption.foreach(e => throw e.error)
+      planned.copy(tests = tests, columnErrors = planned.columnErrors ++ errors)
     else
       planned
 
   end plan
 
   /**
+    * Every model that compiles in the source folders of `options`, planned with the types that a
+    * build uses, from the default engine's catalog `sources`. For comparing definitions, not for
+    * building: a file that fails to compile is left out
+    */
+  private[runner] def definitionsOn(options: CompilerOptions, sources: Catalog): ModelBuildPlan =
+    val compiler = Compiler(
+      options.withTypeRemoteFiles(false).withFailOnTypeErrors(false).withLogDiagnostics(false)
+    )
+    setSourceCatalog(compiler, sources)
+    val compiled = compiler.compile()
+    of(
+      compiled.copy(units = compiled.units.filterNot(_.isFailed)),
+      selectors = Nil,
+      typesFiles = false,
+      keepsColumnErrors = true
+    )
+
+  /**
     * The data tests to run with a plan: those naming a selected model, or one inlined there.
-    * Without selectors, also those of the ephemeral models and views that no built model reads
+    * Without selectors, also those of the ephemeral models and views that no built model reads.
+    * Returned with the missing columns that the tests read
     */
   private def testsOf(
       plan: ModelBuildPlan,
@@ -489,7 +581,7 @@ object ModelBuildPlan:
       selectsAll: Boolean,
       defaultEngine: Option[String],
       failedUnits: List[CompilationUnit]
-  ): List[ModelTest] =
+  ): (List[ModelTest], List[ModelColumnError]) =
     given Context                                         = plan.context
     val graph                                             = plan.graph
     def place(unit: CompilationUnit)(r: Relation): String =
@@ -522,9 +614,13 @@ object ModelBuildPlan:
       defaultEngine
     )
     // The default engine's catalog typed them all
-    queries
+    val errors = queries
       .filter(_.engines.headOption.contains(None))
-      .foreach(t => checkColumns(t.unit, t.statement.span, s"test ${t.name}"))
+      .flatMap(t =>
+        columnErrorOf(t.unit, t.statement.span, s"test ${t.name}").map(
+          ModelColumnError(t.name, isTest = true, _)
+        )
+      )
     val constraints     = models.flatMap(ModelTests.constraintsOf)
     val constraintTests =
       if constraints.isEmpty then
@@ -538,7 +634,7 @@ object ModelBuildPlan:
           graph,
           defaultEngine
         )
-    constraintTests ++ queries
+    (constraintTests ++ queries, errors)
 
   end testsOf
 
@@ -548,6 +644,18 @@ object ModelBuildPlan:
     t.schema.getOrElse(compiler.getDefaultSchema).toLowerCase,
     t.name.toLowerCase
   )
+
+  /**
+    * Let `compiler` type the source tables of its models with the default engine's `catalog`, as a
+    * build does: the tables that the models persist to stay unknown. The definition of a model is
+    * the same only when it is compiled with the same types
+    */
+  private[lang] def setSourceCatalog(compiler: Compiler, catalog: Catalog): Unit =
+    // The units are parsed before the typer looks up the first table
+    lazy val targets = targetsOf(compiler)
+    compiler.setDefaultCatalog(
+      BuildSourceCatalog(catalog, t => targets.contains(relationOf(t, compiler)))
+    )
 
   /** The relations that the models of the parsed units persist to on the default engine */
   private def targetsOf(compiler: Compiler): Set[(String, String, String)] =
@@ -571,40 +679,40 @@ object ModelBuildPlan:
     targets.result()
 
   /**
-    * Fail when a model to build, or one inlined into it, reads a column that its input doesn't
-    * have. Models of another connector are skipped, as the default engine's catalog typed them
+    * The columns that `models`, or the models inlined into them, read but their input doesn't have.
+    * Models of another connector are skipped, as the default engine's catalog typed them
     */
-  private def checkColumns(
+  private def columnErrorsOf(
       graph: ModelGraph,
-      selected: List[BuildModel],
+      models: List[BuildModel],
       unitOf: Map[String, CompilationUnit]
-  )(using Context): Unit =
-    val inlined = selected
-      .filter(_.spec.engine.isEmpty)
-      .map(_.model)
-      .flatMap(m => m :: graph.inlinedInto(m))
-      .distinctBy(_.name.name)
-    inlined.foreach(m =>
-      unitOf.get(m.name.name).foreach(checkColumns(_, m.span, s"model ${m.name.name}"))
-    )
+  )(using Context): List[ModelColumnError] =
+    for
+      m    <- models.filter(_.spec.engine.isEmpty)
+      d    <- m.model :: graph.inlinedInto(m.model)
+      unit <- unitOf.get(d.name.name)
+      e    <- columnErrorOf(unit, d.span, s"model ${d.name.name}")
+    yield ModelColumnError(m.name, isTest = false, e)
 
-  /** Fail when the part `span` of a unit, called `name`, reads a column that its input lacks */
-  private def checkColumns(unit: CompilationUnit, span: Span, name: String)(using Context): Unit =
-    unit
-      .typerErrors
-      .collectFirst {
-        case e: ColumnNotFound if span.start <= e.span.start && e.span.start < span.end =>
-          val ctx = summon[Context].withCompilationUnit(unit)
-          throw StatusCode
-            .COLUMN_NOT_FOUND
-            .newException(s"${name}: ${e.message}", e.sourceLocation(using ctx))
-      }
+  /** The error when the part `span` of a unit, called `name`, reads a column its input lacks */
+  private def columnErrorOf(unit: CompilationUnit, span: Span, name: String)(using
+      Context
+  ): Option[WvletLangException] = unit
+    .typerErrors
+    .collectFirst {
+      case e: ColumnNotFound if span.start <= e.span.start && e.span.start < span.end =>
+        val ctx = summon[Context].withCompilationUnit(unit)
+        StatusCode
+          .COLUMN_NOT_FOUND
+          .newException(s"${name}: ${e.message}", e.sourceLocation(using ctx))
+    }
 
   /** Plan a build of the selected models of a compiled work folder */
   private def of(
       compileResult: CompileResult,
       selectors: List[String],
-      typesFiles: Boolean
+      typesFiles: Boolean,
+      keepsColumnErrors: Boolean = false
   ): ModelBuildPlan =
     val options      = compileResult.compiler.compilerOptions
     val inlinesViews = options.dbType == DBType.Wvlet
@@ -662,8 +770,9 @@ object ModelBuildPlan:
       }
     val selected = graph.buildOrder(graph.select(selectors))
     val unitOf   = allModels.map((u, m) => m.name.name -> u).toMap
-    checkColumns(graph, selected, unitOf)
-    ModelBuildPlan(
+    if !keepsColumnErrors then
+      columnErrorsOf(graph, selected, unitOf).headOption.foreach(e => throw e.error)
+    val planned = ModelBuildPlan(
       unit,
       compileResult,
       graph,
@@ -672,6 +781,12 @@ object ModelBuildPlan:
       unitOf = unitOf,
       typesFiles = typesFiles
     )
+    if keepsColumnErrors then
+      planned.copy(columnErrors =
+        columnErrorsOf(graph, selected ++ planned.downstreamOfSelection, unitOf)
+      )
+    else
+      planned
 
   end of
 
@@ -726,5 +841,32 @@ object ModelBuildPlan:
   def withBuildStorage(profile: Profile, workFolder: String): Profile = profile.withDefaultLStore(
     SourceIO.absolutePath(WorkEnv(workFolder).lstoreFolder)
   )
+
+  /**
+    * `profile` for queries of the project at `workFolder`, which see the tables that a build with
+    * the same options wrote. The `target` of `wvlet.json` applies below `catalog` and `schema`, and
+    * the default storage of builds is read, but not written, when it exists
+    */
+  def withBuiltTables(
+      profile: Profile,
+      workFolder: String,
+      catalog: Option[String],
+      schema: Option[String]
+  ): Profile =
+    val engine      = profile.defaultEngine
+    val isInProcess = WvletEngineSession.isInProcess(engine)
+    if !isInProcess && engine.dbType != DBType.DuckDB then
+      profile
+    else
+      val project = WvletProject.discover(workFolder)
+      val target  = profile.withEngineOverrides(
+        catalog.orElse(project.targetCatalog),
+        schema.orElse(project.targetSchema)
+      )
+      val env = WorkEnv(project.root)
+      if isInProcess && SourceIO.existsFile(env.lstoreFolder) && env.hasWvletFiles then
+        target.withDefaultLStore(SourceIO.absolutePath(env.lstoreFolder), readOnly = true)
+      else
+        target
 
 end ModelBuildPlan

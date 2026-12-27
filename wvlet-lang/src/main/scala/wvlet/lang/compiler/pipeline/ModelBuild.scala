@@ -21,6 +21,7 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.analyzer.TableBindings
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.compiler.transform.FlowCheck
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -86,6 +87,7 @@ case class ModelBuildSpec(
   def isIncremental: Boolean = materialization == Materialization.Incremental
 
   def isSnapshot: Boolean = materialization == Materialization.Snapshot
+  def isView: Boolean     = materialization == Materialization.View
 
   /** The relation name the model is persisted to */
   def targetName(modelName: String): String =
@@ -114,8 +116,8 @@ object ModelBuildSpec:
     .newException(s"model ${m.name.name}: ${msg}", ctx.sourceLocationAt(span))
 
   /**
-    * Validate the `with { }` config of a model. Unknown keys, unknown materializations, and
-    * materialized models with parameters are compile errors
+    * Validate the `with { }` config of a model. Unknown keys, values of the wrong type, unknown
+    * materializations, and materialized models with parameters are compile errors
     */
   def of(m: ModelDef)(using ctx: Context): ModelBuildSpec =
     def nameValue(item: ConfigItem): String =
@@ -196,6 +198,7 @@ object ModelBuildSpec:
                   )
             )
           case k if stageKeys.contains(k) =>
+            FlowCheck.checkStageSetting(item)
             stageConfig += item
           case k =>
             throw invalid(

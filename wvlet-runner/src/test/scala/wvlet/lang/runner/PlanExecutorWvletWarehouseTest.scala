@@ -332,6 +332,90 @@ class PlanExecutorWvletWarehouseTest extends WarehouseCases("warehouse"):
     )
   }
 
+  for (statement, columns, rows) <- Seq(
+      ("from t\nsave to t", "'id', 'name', 'extra'", "[1, 'a', 10], [2, 'b', 20]"),
+      ("from t\nselect *\nsave to t", "'id', 'name', 'extra'", "[1, 'a', 10], [2, 'b', 20]"),
+      ("from t\nwhere id = 1\ndelete", "'id', 'name', 'extra'", "[2, 'b', 20]"),
+      (
+        "append to t on id { from [[1, 'z']] as s(id, name) }",
+        "'id', 'name', 'extra'",
+        "[1, 'z', 10], [2, 'b', 20]"
+      ),
+      (
+        "append to t on id when matched then update name = 'z' { from [[1]] as s(id) }",
+        "'id', 'name', 'extra'",
+        "[1, 'z', 10], [2, 'b', 20]"
+      ),
+      (
+        "append to t { from [[3, 'c']] as s(id, name) }",
+        "'id', 'name', 'extra'",
+        "[1, 'a', 10], [2, 'b', 20], [3, 'c', null]"
+      ),
+      (
+        "reshape t { add more: int }",
+        "'id', 'name', 'extra', 'more'",
+        "[1, 'a', 10, null], [2, 'b', 20, null]"
+      )
+    )
+  do
+    test(s"keep a column that another session added: ${statement.replace('\n', ' ')}") {
+      val w = newWarehouse()
+      run(w, "from [[1, 'a'], [2, 'b']] as t(id, name)\nsave to t")
+      inSession(w) { q =>
+        q("from t\ntest _.columns should be ['id', 'name']")
+        run(
+          w,
+          """reshape t { add extra: int }
+            |append to t on id {
+            |  from [[1, 'a', 10], [2, 'b', 20]] as s(id, name, extra)
+            |}""".stripMargin
+        )
+        q(statement)
+      }
+      run(
+        w,
+        s"""from t
+           |order by id
+           |test _.columns should be [${columns}]
+           |test _.rows should be [${rows}]""".stripMargin
+      )
+    }
+
+  end for
+
+  test("save a folder to itself again and again, with the rows and columns others add") {
+    val w     = newWarehouse()
+    val path  = s"'${w}/main/t'"
+    val saves = Seq(
+      s"from ${path}\nsave to ${path} with format: 'iceberg'",
+      s"from t\nsave to ${path} with format: 'iceberg'",
+      s"from ${path}\nsave to t"
+    )
+    run(w, "from [[1, 'a']] as t(id, name)\nsave to t")
+    inSession(w) { q =>
+      saves.foreach(q)
+      run(
+        w,
+        "reshape t { add extra: int }\nappend to t { from [[2, 'b', 20]] as s(id, name, extra) }"
+      )
+      saves.foreach(q)
+      saves.foreach { save =>
+        run(w, "append to t { from [[3, 'c', 30]] as s(id, name, extra) }")
+        q(save)
+        run(w, "from t\nwhere id = 3\ndelete")
+        q(save)
+      }
+      q(s"from ${path}\nadd id + 1 as next\nsave to ${path} with format: 'iceberg'")
+    }
+    run(
+      w,
+      """from t
+        |order by id
+        |test _.columns should be ['id', 'name', 'extra', 'next']
+        |test _.rows should be [[1, 'a', null, 2], [2, 'b', 20, 3]]""".stripMargin
+    )
+  }
+
   test("append without the constraints another session dropped") {
     val w = newWarehouse()
     run(

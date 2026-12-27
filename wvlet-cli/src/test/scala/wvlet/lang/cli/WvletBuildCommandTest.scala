@@ -236,6 +236,36 @@ class WvletBuildCommandTest extends UniTest:
       Set("q_src", "q_marts")
   }
 
+  test("fail a cancelled build, and say that it was cancelled") {
+    import wvlet.lang.compiler.WorkEnv
+    import wvlet.lang.runner.FlowRunRegistry
+    val dir = Files.createTempDirectory("wvlet-build-cancelled")
+    Files.writeString(
+      dir.resolve("models.wv"),
+      """model slow with { materialized: 'table', timeout: 60s } = {
+        |  from range(0, 200000) as a(x)
+        |  join range(0, 200000) as b(y) on (x * y) % 7 = 3 and x + y > 5
+        |  agg _.count as n
+        |}
+        |""".stripMargin
+    )
+    val runs      = FlowRunRegistry.forWorkEnv(WorkEnv(dir.toString))
+    val canceller = Thread { () =>
+      val deadline = System.currentTimeMillis() + 60000
+      while runs.list().isEmpty && System.currentTimeMillis() < deadline do
+        Thread.sleep(10)
+      runs.list().foreach(r => WvletMain.main(s"flow session cancel ${r.runId} -w ${dir}"))
+    }
+    canceller.setDaemon(true)
+    canceller.start()
+    val e = intercept[WvletLangException] {
+      WvletMain.main(s"build -w ${dir}")
+    }
+    e.statusCode shouldBe StatusCode.QUERY_CANCELLED
+    e.getMessage shouldContain "The build was cancelled"
+    runs.list().map(_.state) shouldBe List("cancelled")
+  }
+
   test("report an unknown model in a selection") {
     val e = intercept[WvletLangException] {
       WvletMain.main(s"build -s no_such_model -w ${projectDir}")

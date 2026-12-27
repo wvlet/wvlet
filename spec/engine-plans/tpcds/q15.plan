@@ -15,4 +15,5 @@ Scan[catalog_sales](columns=cs_sold_date_sk,cs_bill_customer_sk,cs_sales_price j
 ↓ PartitionedAgg[parallelism=N](keys=[#0], aggs=[agg:sum(#1)]) -> [ca_zip:string, __final_0:decimal(38,2)]
 ↓ Project(#0, #1) -> [ca_zip:string, agg:sum(#21):decimal(38,2)]
 ↓ Project(#0, #1) -> [ca_zip:string, sum(cs_sales_price):decimal(38,2)]
+↓ TopRows(#0, limit=100) -> [ca_zip:string, sum(cs_sales_price):decimal(38,2)]
 ↓ Sort[parallelism=N](#0, limit=100) -> [ca_zip:string, sum(cs_sales_price):decimal(38,2)]

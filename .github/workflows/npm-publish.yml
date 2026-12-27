@@ -67,6 +67,9 @@ jobs:
       - name: Run tests
         run: pnpm --filter @wvlet/wvlet run test:ci
 
+      - name: Install the packed package and import it
+        run: pnpm --filter @wvlet/wvlet run test:package
+
       - name: Set version from tag
         if: github.event_name == 'push'
         working-directory: sdks/typescript

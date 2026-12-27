@@ -19,6 +19,8 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.InMemoryCatalog
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.Context
+import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
@@ -204,6 +206,16 @@ class PlanExecutor(
       given monitor: QueryProgressMonitor = context.queryProgressMonitor
       activeConnector.execute(sql)
     }
+
+  override protected def activeDefaultEngine: Option[ConnectorConfig] = Some(activeConfig).filter(
+    _ == defaultProfile.defaultEngine
+  )
+
+  override protected def columnsOf(table: TableName)(using Context): Option[SchemaType] =
+    BuildSourceCatalog
+      .SqlTableCatalog(activeConfig, () => activeConnector)
+      .findTable(table, "main")
+      .map(_.schemaType)
 
   override protected def activeEngineSession: Option[WvletEngineSession] = engineSessionOf(
     activeConfig

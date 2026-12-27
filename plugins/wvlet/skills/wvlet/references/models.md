@@ -42,11 +42,17 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
 ```
 
 - `materialized:` is `ephemeral` (default, inlined), `view`, `table`, `incremental`, or `snapshot`. Other
-  keys: `schema`, `alias`, `engine`, `test_severity`, `retries`, `timeout`.
+  keys: `schema`, `alias`, `engine`, `test_severity`, `retries: 2`, `timeout: 5m` (a
+  duration without quotes; `'5m'` is an error).
 - The wvlet engine (the default of `wvlet build`) stores no views: it inlines `view` models into the
   models that read them. `-t duckdb` or another connector creates real views.
 - `wvlet build` builds all; `-s m` one model, `-s m+` downstream, `-s +m` upstream;
-  `--dry-run` prints the order, SQL, and incremental actions.
+  `--dry-run` builds nothing and shows what an edit changes from the last build: columns per model
+  (`+` added, `-` removed, `~` retyped), what is downstream, incremental actions, and every model and
+  test that a missing column breaks. Run it after each edit; `--sql` adds the SQL. A model reads
+  `definition changed` or `definition unchanged`, or `same columns` where the last build's definition
+  isn't known (DuckDB, Trino, a table written by something else). Add `--rows` to run the queries and
+  compare rows by the model's `primary key` (or as whole rows without one).
 - An `incremental` model is skipped (`no data`) while its definition and its source tables in
   the build's L-Store databases (one per schema under `target/lstore`) are unchanged. When a
   source changed, a model that only scans, filters, projects, `concat`s, and inner- or left-joins
@@ -77,11 +83,15 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   and queries with `test` that name a model, in any project file such as `tests/orders.wv`. A
   failure skips the downstream models, fails the build, and publishes no L-Store table.
   `test_severity: 'warn'` in `with { }` only warns; `--skip-tests` skips them.
+  Under each failed test, `See the rows: wvlet run ...` is a command that shows all its rows: run it.
 - Variables: `"vars": {"min_amount": 10, "start": "2026-01-01"}` in `wvlet.json` declares typed
   defaults. Read them as `var.min_amount` or `var.start.to_date`, and set them for one command with
   `--var min_amount=100` on `build`, `run`, or `compile`. An unknown name is an error.
-- Outside `wvlet build` (in `wvlet run`, the REPL, tests) models are inlined, so a query never
-  reads an unbuilt or stale table.
+- After `wvlet build`, `wvlet run "from m"` and the REPL read the built table with no import or
+  profile, and say so on stderr: `Read built table m (built 3 min ago)`. A model that isn't built, or
+  was edited since, runs from its definition over its built upstreams. `definition unknown` in that
+  line means that an edit may have been missed; a build on the wvlet engine records it. `--inline` runs every model
+  from its definition. `wvlet compile`, flows, and spec tests always inline.
 - A dependency cycle among materialized models is an error.
 - `wvlet.json` (JSONC, can be `{}`) marks a project root, whose nested folders (`models/staging/`,
   `models/marts/`) are all read; without it only folders with a source file in each parent, and
@@ -89,7 +99,7 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   "prod", "schema": "finance"}}` (all keys optional; `runAs` is for servers). Without `-w`,
   `wvlet build` and `wvlet flow` use the nearest folder at or above the current one holding it.
   `target` is the default catalog/schema to write into (not the engine of `-t`); `--catalog` /
-  `--schema` override it. `wvlet run`, `compile`, and the REPL ignore it. `wvlet deploy` uploads
+  `--schema` override it. `wvlet run` and the REPL find the built tables with it. `wvlet deploy` uploads
   a named project to a wvlet server as a revision; the server runs its `schedule:` flows from the
   active revision, `wvlet project run <flow>` starts one, and a rollback switches them (see cli.md).
 - `wvlet model extract <query files or folders> [-o <folder>] [--verify]` proposes shared models

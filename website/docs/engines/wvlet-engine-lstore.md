@@ -549,7 +549,7 @@ transaction {
 
 - Statements in the block read the database as of the version the block started on, plus the block's own writes. Other sessions see none of them until the block ends.
 - A failed `test` or an error discards every write of the block. This is the write-audit-publish pattern: put the checks at the end of the block.
-- If another session commits a conflicting change first, for example a `save to` of the same table, the block runs again on the new version, up to 3 times, before it reports `COMMIT_CONFLICT`. An `append to` conflicts only with a dropped table or a change of the table's columns. A `delete` or a keyed `append to` conflicts with a concurrent append only when the appended files can hold rows it changes, by their column statistics.
+- If another session commits a conflicting change first, for example a `save to` of the same table, the block runs again on the new version, up to 3 times, before it reports `COMMIT_CONFLICT`. A plain `append to` conflicts only with a dropped table, a change of the table's columns, or new rows that may have the same [declared unique key](../syntax/table-management.md#column-constraints), even when its query [reads the same table](../syntax/table-management.md#append-from-same-table). A `delete` or a keyed `append to` conflicts with a concurrent append only when the appended files can hold rows it changes, by their column statistics.
 - A block writes to one L-Store database, and blocks don't nest. `import database '<path>'`, `create database`, `use database x` (or `use x`), and `create snapshot` can't run inside a block.
 
 - `run flow` in a block commits the `save to` and `append to` writes of the flow's stages with the block. See [Writing Tables from a Stage](../syntax/flow.md#writing-tables-from-a-stage).
@@ -648,7 +648,7 @@ A statement whose data files would take more than 64 KB of catalog rows lists th
 
 ### Compact the catalog {#compaction}
 
-A database compacts its catalog by itself after a write once the statistics written since the last root take more than 4 MB of the log. Each compaction writes a root, which later opens of the database start from. To compact now, for example after a bulk load or before handing a database to readers, call `compact_catalog` on the database:
+A database compacts its catalog by itself after a write once the statistics written since the last root take more than 4 MB of the log, or once more than 512 log entries (one for a commit, or for several that were committed together) follow that root. Each compaction writes a root, which later opens of the database start from. To compact now, for example after a bulk load or before handing a database to readers, call `compact_catalog` on the database:
 
 ```wvlet
 call compact_catalog()          -- the current database (after use prod)
@@ -769,7 +769,7 @@ call expire()                                           -- expire now (call prod
 call remove_orphans()                                   -- remove only the garbage (see below)
 ```
 
-`call expire()` returns one row whose `content` gives the oldest version still readable and, per table, the versions expired and the files and bytes deleted, then the garbage removed, such as `{"floor":120,"tables":[{"table":"orders","versions":3,"files":3,"bytes":5120}],"partition_sets":0,"orphan_files":2,"orphan_bytes":4096,"staging":1,"branches":0,"log_batches_deleted":40}`. A table's own policy counts that table's versions and is stored as table properties (`retention.days`, `retention.versions`). `days: 'inf'` is for one table or workspace, not the database: it keeps every version since the table or workspace was created, and its dropped copies show no `restorable_until`. `days: 0` keeps only the last versions. From the shell, `wvlet catalog expire <database path>` does the same and prints a table of what it deleted.
+`call expire()` returns one row whose `content` gives the oldest version still readable and, per table, the versions expired and the files and bytes deleted, then the garbage removed, such as `{"floor":120,"tables":[{"table":"orders","versions":3,"files":3,"bytes":5120}],"partition_sets":0,"orphan_files":2,"orphan_bytes":4096,"staging":1,"branches":0,"log_batches_deleted":40}`. A table's own policy counts that table's versions and is stored as table properties (`retention.days`, `retention.versions`). `days: 'inf'` is for one table or workspace, not the database: it keeps every version since the table or workspace was created, and its dropped copies show no `restorable_until`. `days: 0` keeps only the last versions. From the shell, `wvlet catalog expire <database path>` does the same and prints a table of what it deleted. When a `create branch` stopped halfway and the version it started from has expired, or the branch it started from was dropped, the output also names the branch in `unusable_branches`: remove it with `drop branch <name>`.
 
 Expiry can't be undone. Reading an expired version, with `at version` or `create table … clone … at version`, fails with `VERSION_EXPIRED` and names the oldest readable version. A long-running reader that holds a version past the window can lose its files, so keep the window longer than your longest query or job, or create a snapshot for a version you need later.
 

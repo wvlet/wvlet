@@ -46,7 +46,7 @@ object BranchUsage:
         .map(r => r.path -> r.bytes)
         .toMap
     val keeps = branches.map((b, h) =>
-      (b, h, CatalogExpiry.kept(b, floors(b.branchId), h, Some(sets)))
+      (b, h, CatalogExpiry.kept(b, floors(b.branchId), h, Some(sets.leavingOut(ExpiredSets(b)))))
     )
     val holders = keeps.iterator.flatMap(_._3).toSeq.groupMapReduce(identity)(_ => 1)(_ + _)
     val forks   = c.onBranch(LogBranches.Main).branches.map(b => b.name -> b).toMap

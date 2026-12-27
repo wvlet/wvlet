@@ -4,6 +4,8 @@
 
 [`ARCHITECTURE.md`](ARCHITECTURE.md) is the system map: module map and the compiler, engine, and runner pipelines. [`design/`](design/README.md) holds one page per area with its contracts and gates; [`adr/`](adr/README.md) records decisions. Read the owning design page before changing an area. If a documented contract or gate changes, revise its page in the same PR using [`design/AGENTS.md`](design/AGENTS.md).
 
+[`PRODUCT.md`](PRODUCT.md), [`design/principles.md`](design/principles.md), and [`SECURITY.md`](SECURITY.md) hold the principles that settle product, design, and security decisions.
+
 ## Commands
 
 - `./sbt` opens the sbt shell. `./sbt compile`, `./sbt test`.
@@ -24,7 +26,7 @@
 - **Commit messages** start with `feature:`, `fix:`, `internal:` (not user-facing), or `doc:`, and say why, not what: `feature: Add XXX to improve user experience`, not `feature: Add XXX class`.
 - **PRs:** `gh pr create --base develop`, or `--base main` for a docs-only change, following `.github/pull_request_template.md`, with linked issues (`Fixes #123`) and screenshots for UI changes. Fix format, compile, and test failures that CI reports. Read review comments with `gh api repos/wvlet/wvlet/pulls/<n>/comments` and check status with `gh pr checks <n>`. After merging, update the related issues. `Fixes #123` closes an issue only when the commit reaches main.
 - **Docs-only changes go to `main`:** a PR that changes only `website/` and describes what `main` already does targets `main`, which deploys the site. Docs of a feature that is still on `develop` go to `develop`, with the feature.
-- **develop and main:** a PR into `develop` runs only the format and JVM compile check, so run the tests of what you changed before merging (`scripts/remote-test --full` when a test host is set up). Full CI then tests `develop`, and `main` moves to a commit that passed. When CI fails on `develop`, fixing it comes first: fix it within about 30 minutes, or revert the PR that caused it. Use a shared `topic/<name>` branch only for a series that would leave `develop` broken or half-finished between its PRs. See [develop and main](design/testing.md#develop-and-main).
+- **develop and main:** a PR into `develop` runs only the format and JVM compile check, so run the tests of what you changed before merging (`scripts/remote-test --full` when a test host is set up). Full CI then tests `develop`, and `promote-main.yml` moves `main` to a commit that passed. When CI fails on `develop`, fixing it comes first: fix it within about 30 minutes, or revert the PR that caused it. Use a shared `topic/<name>` branch only for a series that would leave `develop` broken or half-finished between its PRs. See [develop and main](design/testing.md#develop-and-main).
 - **Never merge a PR or enable auto-merge without the user's explicit approval.** Ask after CI passes and reviews are addressed.
 - **Before committing:** compilation passes for src/main, src/test, and Scala.js, and the code is formatted.
 - **Plans** go in `plans/YYYY-MM-DD-(topic).md`. **ADRs and comments:** none by default. Reasons, alternatives, and measurements go in the PR description, and contracts in `design/`. Add a one- or two-line comment only when an editor would otherwise make a specific mistake that a name, type, or test can't prevent. Write an ADR only for a decision that passes the test in [`adr/README.md`](adr/README.md), and don't edit it after merge.

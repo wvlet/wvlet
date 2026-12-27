@@ -49,10 +49,7 @@ abstract class Phase(
         completedUnits += unit
       else
         try
-          logger.trace(s"Running phase ${name} on ${unit.sourceFile.relativeFilePath}")
-          val sourceContext = context.withCompilationUnit(unit)
-          completedUnits += run(unit, sourceContext)
-          unit.setFinished(this)
+          completedUnits += runOnUnit(unit, context)
         catch
           case _: StackOverflowError =>
             unit.setFailed(
@@ -69,6 +66,13 @@ abstract class Phase(
     refineUnits(completedUnits.result())
 
   end runOn
+
+  /** Run this phase on one more unit, without starting the phase again. Throws what it throws */
+  private[compiler] def runOnUnit(unit: CompilationUnit, context: Context): CompilationUnit =
+    logger.trace(s"Running phase ${name} on ${unit.sourceFile.relativeFilePath}")
+    val completed = run(unit, context.withCompilationUnit(unit))
+    unit.setFinished(this)
+    completed
 
   def run(unit: CompilationUnit, context: Context): CompilationUnit
 

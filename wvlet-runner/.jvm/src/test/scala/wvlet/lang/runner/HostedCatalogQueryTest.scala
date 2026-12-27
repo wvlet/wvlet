@@ -37,6 +37,10 @@ import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.hosted.FakeIcebergRest
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.uni.cloud.iceberg.IcebergRestCatalog
+import wvlet.uni.cloud.iceberg.IcebergRestConfig
+import wvlet.uni.cloud.iceberg.IcebergTableId
+import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
@@ -290,6 +294,17 @@ class HostedCatalogQueryTest extends UniTest:
       r.close()
       fake.vend = vend
 
+  // Deletes a row of lake.sales.t by a delete file, so that its data file stays in the table
+  private def deleteElsewhere(id: Long): Unit =
+    val vend = fake.vend
+    fake.vend = true
+    val c = IcebergRestCatalog(IcebergRestConfig().withUri(fake.uri).withVendedCredentials)
+    try
+      c.deleteRows(IcebergTableId.of("sales", "t"), ParquetFilter.col("id") === id) shouldBe 1L
+    finally
+      c.close()
+      fake.vend = vend
+
   test("should not lose a row that another writer appends while a table is saved to itself") {
     val s3  = S3Settings().withRegion("us-east-1").withEndpoint(fake.s3.url).withPathStyle(true)
     val own = lake.copy(properties =
@@ -318,6 +333,13 @@ class HostedCatalogQueryTest extends UniTest:
           // The commit itself loses the race: it keeps the row
           fake.beforeCommit = () => appendElsewhere("3, 'c'")
           r.rows("from lake.sales.t where id > 1\nsave to lake.sales.t")
+          ids shouldBe Seq(2, 3)
+          // It would bring back a row that another engine deletes
+          r.rows("from [[1, 'a'], [2, 'b'], [3, 'c']] as t(id, name)\nsave to lake.sales.t")
+          fake.beforeCommit = () => deleteElsewhere(1)
+          fails(StatusCode.COMMIT_CONFLICT)(r.rows("from lake.sales.t\nsave to lake.sales.t"))
+          ids shouldBe Seq(2, 3)
+          r.rows("from lake.sales.t\nsave to lake.sales.t")
           ids shouldBe Seq(2, 3)
 
           // The row comes while the query reads the table's files

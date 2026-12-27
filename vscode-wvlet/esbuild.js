@@ -32,27 +32,6 @@ if (!fs.existsSync(compilerBundle)) {
   process.exit(1);
 }
 
-// The Scala.js compiler bundle (sdks/typescript/lib/main.js) statically imports
-// `koffi`, the native FFI used only by the DuckDB query connector. The language
-// server never executes queries, and the query runner executes only on the
-// in-process engine, so that binding is never referenced. Bundling
-// koffi as CJS breaks it (its `createRequire(import.meta.url)` resolves to
-// undefined, and its native `.node` addons cannot be inlined). Replace koffi
-// with an empty stub so the bundle stays self-contained and side-effect free.
-const stubKoffiPlugin = {
-  name: 'stub-koffi',
-  setup(build) {
-    build.onResolve({ filter: /^koffi$/ }, () => ({
-      path: 'koffi',
-      namespace: 'stub-koffi',
-    }));
-    build.onLoad({ filter: /.*/, namespace: 'stub-koffi' }, () => ({
-      contents: 'export default {};',
-      loader: 'js',
-    }));
-  },
-};
-
 /** @type {import('esbuild').BuildOptions} */
 const extensionConfig = {
   entryPoints: ['src/extension.ts'],
@@ -65,6 +44,10 @@ const extensionConfig = {
   sourcemap: true,
 };
 
+// The compiler loads koffi, DuckDB's native binding, relative to import.meta.url, which is empty in
+// a CJS bundle. Neither the language server nor the query runner uses DuckDB
+const logOverride = { 'empty-import-meta': 'silent' };
+
 /** @type {import('esbuild').BuildOptions} */
 const serverConfig = {
   entryPoints: ['src/server.ts'],
@@ -74,7 +57,7 @@ const serverConfig = {
   platform: 'node',
   target: 'node18',
   sourcemap: true,
-  plugins: [stubKoffiPlugin],
+  logOverride,
 };
 
 // The query runner's process and its worker thread, which loads the engine
@@ -86,7 +69,7 @@ const runnerConfig = {
   format: 'cjs',
   platform: 'node',
   target: 'node22',
-  plugins: [stubKoffiPlugin],
+  logOverride,
 };
 
 async function build() {

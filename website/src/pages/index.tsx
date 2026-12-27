@@ -226,6 +226,9 @@ function HomepageHero(): React.ReactNode {
           <Link className={clsx(styles.btn, styles.btnGhost)} to="/docs/">
             Read the docs
           </Link>
+          <Link className={clsx(styles.btn, styles.btnGhost)} to="/docs/book/">
+            Read the book
+          </Link>
           <span className={styles.star}>
             <GitHubButton
               href="https://github.com/wvlet/wvlet"

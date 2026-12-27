@@ -41,6 +41,9 @@ private[catalog] trait FolderFiles:
 
   def estimatedRows: Option[Long]
   def columnRange(column: String): Option[(Long, Long)]
+
+  /** [[TableSource.realRange]]; None for a table format */
+  def realRange(column: String): Option[(Double, Double)] = None
   def partRanges(column: String): Option[IndexedSeq[ColumnPartRange]]
 
   /** [[TableSource.exactRange]]; None when deletes or manifests' looser bounds may make it wrong */

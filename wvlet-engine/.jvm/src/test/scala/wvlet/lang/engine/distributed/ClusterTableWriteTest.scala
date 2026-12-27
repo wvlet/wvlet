@@ -228,6 +228,15 @@ class ClusterTableWriteTest extends UniTest:
         s.w.table("t").schema.names shouldBe Seq("id", "k", "name")
         s.save(copy)
         rows(s.w) shouldBe local._2
+        // Other positions, and another type, than the table's columns have
+        s.save(s"from '${source}' select name, k.to_string as k, id")
+        val cs = Seq("id", "k", "name")
+        s.w.refresh()
+        s.w
+          .table("t")
+          .scan(ScanSpec(columns = Some(cs)))
+          .flatMap(b => Iterator.range(0, b.size).map(b.row(_).toSeq))
+          .find(_.head == 9L) shouldBe Some(Seq(9L, "2", "n9"))
       },
       optimizer = keepBuckets
     )

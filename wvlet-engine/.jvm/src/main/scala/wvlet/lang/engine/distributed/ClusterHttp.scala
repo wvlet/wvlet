@@ -19,6 +19,7 @@ import com.sun.net.httpserver.HttpsConfigurator
 import com.sun.net.httpserver.HttpsServer
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.uni.log.LogSupport
 
 import java.io.DataInputStream
@@ -310,9 +311,9 @@ final class CoordinatorServer(
         try
           r.checkBuild()
           checkReachable(r.worker)
-          api.register(r)
+          val exchange = api.register(r)
           refused.remove(r.worker.id)
-          Reply.ok(_ => ())
+          Reply.ok(writeFolder(_, exchange))
         catch
           // Its heartbeats ask again every second
           case e: WvletLangException if e.statusCode == StatusCode.WORKER_UNREACHABLE =>
@@ -444,7 +445,8 @@ final class HttpCoordinatorClient(
       reply: DataInputStream => A
   ): A = read(send(name, waitMillis)(f))(reply)
 
-  def register(r: WorkerRegistration): Unit = call("register")(writeRegistration(_, r))(_ => ())
+  def register(r: WorkerRegistration): Option[ObjectDatabase] =
+    call("register")(writeRegistration(_, r))(readFolder)
 
   def heartbeat(worker: String, load: WorkerLoad, draining: Boolean): HeartbeatReply =
     read(

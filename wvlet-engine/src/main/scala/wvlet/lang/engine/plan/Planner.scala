@@ -1017,8 +1017,8 @@ class Planner(
         withFolderFiles(table)
 
   /** The source of a file path */
-  private[engine] def fileSource(path: String): TableSource = withFolderFiles(
-    sources
+  private[engine] def fileSource(path: String): TableSource =
+    val source = sources
       .fileSource(path)
       .getOrElse {
         throw StatusCode
@@ -1028,7 +1028,8 @@ class Planner(
               "JSON files, and folders of Parquet files"
           )
       }
-  )
+    tableListener(source)
+    withFolderFiles(source)
 
   /**
     * `s`, reading a Parquet folder through uni's dataset reader unless `folder_file_scans` is on,

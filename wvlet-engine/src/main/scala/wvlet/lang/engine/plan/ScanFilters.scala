@@ -93,9 +93,14 @@ object ScanFilters:
     * doesn't translate. Unlike [[toParquet]], no conjunct is dropped. NULLs agree with the engine:
     * the translation has no negation, and a row is kept only when the filter is TRUE.
     * `columnName(i)` is the Parquet column name of input position i, or None when the source can't
-    * filter rows by that column exactly
+    * filter rows by that column exactly. `realName(i)` is that of a floating-point column, whose
+    * `<`, `<=`, and `=` are exact too: they are FALSE for NaN in both, while `>` and `>=` aren't
     */
-  def exact(cond: VExpr, columnName: Int => Option[String]): Option[ParquetFilter] =
+  def exact(
+      cond: VExpr,
+      columnName: Int => Option[String],
+      realName: Int => Option[String] = _ => None
+  ): Option[ParquetFilter] =
     def go(e: VExpr): Option[ParquetFilter] =
       e match
         case AndExpr(a, b) =>
@@ -111,6 +116,10 @@ object ScanFilters:
         // A boolean column as a condition
         case c: ColRef if c.ptype == PType.Bool =>
           columnName(c.index).map(ParquetFilter.col(_) === true)
+        case Compare(op, c: ColRef, k: Const) if c.ptype == PType.Float64 =>
+          realName(c.index).flatMap(compare(_, c.ptype, op, k, numeric = true))
+        case Compare(op, k: Const, c: ColRef) if c.ptype == PType.Float64 =>
+          realName(c.index).flatMap(compare(_, c.ptype, flip(op), k, numeric = true))
         // Without `numeric`: its floating-point and decimal leaves are implied, not exact
         case _ =>
           toParquet(e, columnName, numeric = false)
@@ -122,19 +131,21 @@ object ScanFilters:
     * the rows still kept. Conjuncts over the same column are estimated together and stay adjacent
     * ([[selectivity]]); on a tie, conjuncts over a numeric column come before strings, which cost
     * more to decode. `columnName(i)` is the source column name of input position i. With `values`,
-    * string conjuncts are estimated from the source's sampled values ([[selectivity]])
+    * string conjuncts are estimated from the source's sampled values ([[selectivity]]). `ofLists`
+    * is that of [[estimatedSelectivity]]
     */
   def ordered(
       conds: Seq[(VExpr, ParquetFilter)],
       source: TableSource,
       columnName: Int => String,
-      values: Boolean = false
+      values: Boolean = false,
+      ofLists: Boolean = false
   ): ParquetFilter = byColumns(conds)(_._1)
     .toSeq
     .zipWithIndex
     .sortBy { case ((cols, members), pos) =>
       val strings = cols.size != 1 || members.exists(m => refType(m._1).contains(PType.Str))
-      (selectivity(cols, members.map(_._1), source, columnName, values), strings, pos)
+      (passing(cols, members.map(_._1), source, columnName, values, ofLists), strings, pos)
     }
     .flatMap(_._1._2.map(_._2))
     .reduce(_ && _)
@@ -147,20 +158,97 @@ object ScanFilters:
   final val MaxRowFilterSelectivity = 0.15
 
   /**
+    * [[MaxRowFilterSelectivity]] of a scan that reads a list column (`list_scan_row_filters`): just
+    * enough for a condition without an estimate. Filter-first decode passes over the pages of a
+    * list without a matching row, but an exact `nearest` that keeps half of the rows is slower
+    */
+  val MaxListRowFilterSelectivity: Double = CardinalityEstimator.DefaultSelectivity
+
+  /**
     * The estimated fraction of rows passing all `conds` together (conjuncts over the same input
     * positions estimated together by [[selectivity]], independent otherwise). `columnName(i)` is
     * the source column name of input position i. With `values`, string conjuncts are estimated from
-    * the source's sampled values ([[selectivity]])
+    * the source's sampled values ([[selectivity]]). With `ofLists`, for a scan that reads a list
+    * column, comparisons of a floating-point column are measured against its
+    * [[TableSource.realRange]], and IS NOT NULL keeps every row
     */
   def estimatedSelectivity(
       conds: Seq[VExpr],
       source: TableSource,
       columnName: Int => String,
-      values: Boolean = false
+      values: Boolean = false,
+      ofLists: Boolean = false
   ): Double =
     byColumns(conds)(identity)
-      .map((cols, members) => selectivity(cols, members, source, columnName, values))
+      .map((cols, members) => passing(cols, members, source, columnName, values, ofLists))
       .product
+
+  /** [[estimatedSelectivity]] of `conds`, which all read the input positions `cols` */
+  private def passing(
+      cols: Set[Int],
+      conds: Seq[VExpr],
+      source: TableSource,
+      columnName: Int => String,
+      values: Boolean,
+      ofLists: Boolean
+  ): Double =
+    if !ofLists || cols.size != 1 then
+      selectivity(cols, conds, source, columnName, values)
+    else
+      val tests = conds.filter {
+        case IsNullExpr(_: ColRef, negate, _) =>
+          !negate
+        case _ =>
+          true
+      }
+      if tests.isEmpty then
+        1.0
+      else
+        realSelectivity(tests, source.realRange(columnName(cols.head))).getOrElse(
+          selectivity(cols, tests, source, columnName, values)
+        )
+
+  /**
+    * The part of `range` in which `conds`, comparisons of one floating-point column with literals,
+    * are all TRUE. None for other conditions, or without a finite range
+    */
+  private def realSelectivity(
+      conds: Seq[VExpr],
+      range: => Option[(Double, Double)]
+  ): Option[Double] =
+    val bounds = conds.map {
+      case Compare(op, c: ColRef, k: Const) if c.ptype == PType.Float64 && k.value != null =>
+        Some((op, ValueOps.toDouble(k.value)))
+      case Compare(op, k: Const, c: ColRef) if c.ptype == PType.Float64 && k.value != null =>
+        Some((flip(op), ValueOps.toDouble(k.value)))
+      case _ =>
+        None
+    }
+    if !bounds.forall(_.exists((op, k) => op != CmpOp.Ne && !k.isNaN)) then
+      None
+    else
+      range
+        .filter((min, max) => java.lang.Double.isFinite(max - min))
+        .map { (min, max) =>
+          var lo = min
+          var hi = max
+          bounds
+            .flatten
+            .foreach { (op, k) =>
+              if op != CmpOp.Lt && op != CmpOp.Le then
+                lo = math.max(lo, k)
+              if op != CmpOp.Gt && op != CmpOp.Ge then
+                hi = math.min(hi, k)
+            }
+          if hi < lo then
+            0.0
+          else if max == min then
+            1.0
+          else
+            (hi - lo) / (max - min)
+        }
+
+  end realSelectivity
 
   /**
     * The fraction of rows for which `cond` is TRUE, from the sampled values ([[ValueCounts]]) of

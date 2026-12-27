@@ -57,6 +57,15 @@ class AccessAuditLog(folder: Option[String], val capacity: Int = AccessAuditLog.
     try body
     finally scope.set(prev)
 
+  /** What the query of this thread was allowed so far; None outside [[withQuery]] */
+  def allowedSoFar: Option[Set[(SecurableObject, Privilege)]] = Option(scope.get()).map(
+    _.seen
+      .collect { case (obj, privilege, true) =>
+        (obj, privilege)
+      }
+      .toSet
+  )
+
   override def decided(
       principal: Principal,
       obj: SecurableObject,

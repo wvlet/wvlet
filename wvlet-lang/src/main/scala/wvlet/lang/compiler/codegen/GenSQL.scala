@@ -159,6 +159,15 @@ object GenSQL extends Phase("generate-sql"):
 
   end generateSQL
 
+  private val HeaderPrefix = "-- wvlet "
+
+  /** `sql` without the comment that names the wvlet version and the statement's source line */
+  def withoutHeader(sql: String): String =
+    if sql.startsWith(HeaderPrefix) then
+      sql.dropWhile(_ != '\n').stripPrefix("\n")
+    else
+      sql
+
   private def withHeader(sql: String, sourceLocation: SourceLocation)(using ctx: Context): String =
     def headerComment: String =
       val header = Seq.newBuilder[String]
@@ -166,7 +175,7 @@ object GenSQL extends Phase("generate-sql"):
       val src =
         if !ctx.compilationUnit.sourceFile.isEmpty then
           header += s"src=${sourceLocation.lineLocationString}"
-      s"""-- wvlet ${header.result().mkString(", ")}"""
+      s"""${HeaderPrefix}${header.result().mkString(", ")}"""
 
     s"${headerComment}\n${sql}"
 
@@ -1287,22 +1296,27 @@ object GenSQL extends Phase("generate-sql"):
   private def inlineModel(m: ModelScan)(using ctx: Context): Option[Relation] =
     lookupType(Name.termName(m.name.name), ctx) match
       case Some(sym) =>
-        expandModelScan(m, sym) match
-          case same if same eq m =>
-            // Not a model definition: leave the scan as is
-            None
-          case rel =>
-            // Finally resolve types again. A parameter that stands for a model (from tbl) names
-            // the model only now, so expand the models it reads
-            val typed   = Typer.resolveRelation(rel)
-            var hasScan = false
-            typed.traverse { case _: ModelScan =>
-              hasScan = true
-            }
-            if hasScan then
-              Some(expandAllModels(typed))
-            else
-              Some(typed)
+        ctx
+          .global
+          .builtModelOf(m, sym)
+          .orElse {
+            expandModelScan(m, sym) match
+              case same if same eq m =>
+                // Not a model definition: leave the scan as is
+                None
+              case rel =>
+                // Finally resolve types again. A parameter that stands for a model (from tbl) names
+                // the model only now, so expand the models it reads
+                val typed   = Typer.resolveRelation(rel)
+                var hasScan = false
+                typed.traverse { case _: ModelScan =>
+                  hasScan = true
+                }
+                if hasScan then
+                  Some(expandAllModels(typed))
+                else
+                  Some(typed)
+          }
       case None =>
         warn(s"unknown model: ${m.name}")
         None

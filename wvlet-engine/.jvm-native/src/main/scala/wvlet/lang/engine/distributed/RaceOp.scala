@@ -45,6 +45,8 @@ class RaceOp(local: Operator, val remote: ClusterOp) extends WritingOperator wit
 
   override def name: String = "Race"
 
+  override def writePlacement: Option[String] = remote.writePlacement
+
   // Only one side can commit files, so a write has no race
   def writeRows(sink: WriteSink, commit: WriteCommit): Unit = remote.writeRows(sink, commit)
 

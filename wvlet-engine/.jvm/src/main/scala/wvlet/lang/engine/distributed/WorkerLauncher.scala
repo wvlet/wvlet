@@ -48,11 +48,15 @@ trait WorkerLauncher:
   /** The command line that runs `ClusterWorkerMain` with `args` */
   protected def command(args: Seq[String]): Seq[String]
 
+  /** Environment variables to add to the process's */
+  protected def environment: Map[String, String] = Map.empty
+
   protected def start(config: ClusterWorkerConfig, token: String, log: File): LaunchedWorker =
     Option(log.getParentFile).foreach(_.mkdirs())
     val pb = ProcessBuilder(command(config.args :+ ClusterWorkerConfig.TokenFromStdin)*)
       .redirectErrorStream(true)
       .redirectOutput(ProcessBuilder.Redirect.appendTo(log))
+    environment.foreach((k, v) => pb.environment().put(k, v))
     val p = pb.start()
     p.getOutputStream.write(s"${token}\n".getBytes(StandardCharsets.UTF_8))
     p.getOutputStream.flush()
@@ -62,7 +66,8 @@ object WorkerLauncher:
   /** Workers as child JVMs of this process, on its own classpath (tests and single-host runs) */
   final class LocalProcess(
       classpath: String = LocalProcess.currentClasspath,
-      jvmOptions: Seq[String] = Seq.empty
+      jvmOptions: Seq[String] = Seq.empty,
+      override protected val environment: Map[String, String] = Map.empty
   ) extends WorkerLauncher:
     private val java = ProcessHandle
       .current()

@@ -352,6 +352,13 @@ enum Optimization(val name: String):
   case ParallelNearest extends Optimization("parallel_nearest")
 
   /**
+    * Below a sort with a small limit, rows that can't be among the first ones are dropped as they
+    * are read, by the tasks of a scan when there are some, so that the sort doesn't hold its whole
+    * input ([[wvlet.lang.engine.exec.TopRowsOp]])
+    */
+  case TopRowsBeforeSort extends Optimization("top_rows_before_sort")
+
+  /**
     * `nearest` over an L-Store table with a vector index of the column and metric searches the
     * index of the files that have one, which may miss some of the nearest rows. Off, or with
     * `exact = true`, it compares all rows ([[wvlet.lang.engine.exec.NearestIndexOp]])
@@ -876,7 +883,8 @@ enum Optimization(val name: String):
 
   /**
     * After a write to an L-Store table, once the inline `AddFiles` rows applied since the last root
-    * take more than `LogWarehouse.compactionBytes` of the log, the catalog writes a root that moves
+    * take more than `LogWarehouse.compactionBytes` of the log, or more than
+    * `LogWarehouse.compactionBatches` log batches follow it, the catalog writes a root that moves
     * their column statistics into root partition sets (`root/<seq>`). Not a commit, and no query
     * result changes; pruning then reads the statistics by row group. Off, writes never compact
     * (roots others wrote are still used)
@@ -1009,6 +1017,14 @@ enum Optimization(val name: String):
     * TPC-DS q09's `ss_quantity between` ranges 20% each)
     */
   case SelectiveScanRowFilters extends Optimization("selective_scan_row_filters")
+
+  /**
+    * With `scan_row_filters`, the exact conjuncts of a scan that reads a list column move into its
+    * row filter when they are estimated to keep at most [[ScanFilters.MaxListRowFilterSelectivity]]
+    * of its rows, and `<`, `<=`, and `=` on its floating-point columns count as exact. uni passes
+    * over the pages of a list column without a row to keep
+    */
+  case ListScanRowFilters extends Optimization("list_scan_row_filters")
 
   /**
     * With `scan_join_row_filters`, the per-row join filters in a probe scan's row filter are
@@ -1614,6 +1630,13 @@ enum Optimization(val name: String):
     * comparing it; q4h's string min and max, about 9% building and comparing Strings
     */
   case ByteMinMax extends Optimization("byte_min_max")
+
+  /**
+    * Partial aggregates that saw no key twice, and expect few enough groups for a scan part to
+    * repeat them, see as many rows as groups before they stop grouping (`adaptive_partial_aggs`).
+    * Rows sorted by the key repeat none at first, so a short part stopped every part (TPC-DS q22)
+    */
+  case PatientPartialAggs extends Optimization("patient_partial_aggs")
 
   // --- Physical: windows -----------------------------------------------------------------------
 

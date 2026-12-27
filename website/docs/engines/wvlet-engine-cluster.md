@@ -161,12 +161,43 @@ Both errors are `RESOURCE_EXHAUSTED`. The server checks what workers report with
 
 The server returns a query's rows after its last task ends. It keeps up to 64 MB of the result in memory and the rest in a temporary file, so a result can be larger than the server's memory, but the server's disk needs room for it.
 
+## Keep long queries going when a worker is lost
+
+By default, a query may start over when a worker is lost, which hurts most for a query that ran for an hour. Give the server a folder on S3, Google Cloud Storage, or Azure Blob Storage, and long queries keep the output of their finished tasks there. After a worker is lost, only the tasks it was running start again. The queries also [go on after a restart of the server](#restart-the-server).
+
+```bash
+wvlet server --cluster-port 9091 --cluster-host 0.0.0.0 --cluster-exchange s3://my-private-bucket/wvlet-exchange
+```
+
+- **Which queries**: those expected to run for 1 hour or longer on the cluster. A shorter one starts over when a worker is lost, and fails when the server restarts. The estimate comes from the size of the input and the number of workers' threads, so it can be far off for queries with large joins. Change the limit with `--cluster-durable-after`, such as `2h`, or `0s` for every query on the cluster. Set it lower, such as `10m`, if you often lose workers, for example on spot instances.
+- **Credentials**: the server and each worker sign in with their own, and need to read, list, create, and delete objects in the folder. Workers learn the folder from the server and need no option. The server doesn't start without access to it, and a worker doesn't join: the error says what it can't do.
+- **Make the bucket private.** The folder holds rows of all users' queries while they run. Queries can't read it, and the server doesn't start when an `--allow-remote` prefix or `--job-log` overlaps it, or with `--duckdb-external-access`.
+- **Cost**: such a query writes everything its tasks exchange to the object store, and a stage starts only when the ones it reads are done, so it takes longer than without the folder: 1.2 to 2.4 times as long in our tests (five queries with large joins on 1 TB, two hosts, and an S3 server on one of them).
+- **Cleanup**: the server deletes a query's objects when it ends. What a crashed server left is deleted after a day by any server that uses the folder. Don't expire objects sooner than your longest query with a lifecycle rule.
+- **Not covered**: statements that write tables or files start over, and so does a query that ran into a [faulty worker](#a-worker-keeps-failing).
+
+A query's **Engine plan** says `durability durable` if it uses the folder.
+
 ## Add and remove workers
 
 - **Add** a worker at any time. The next query uses it.
 - **Remove** a worker with Ctrl-C or `SIGTERM` (`kill <pid>`), which systemd and Kubernetes send too. It takes no new tasks, finishes the running ones, and exits once no query needs their output, so no query fails or starts over. Stop it a second time to exit at once.
 - **Restart workers one at a time**, for example to upgrade the host: start the new worker, then stop the old one. If you set `--id`, give the new one another id. The last worker of a cluster also finishes the queries that are already running.
-- **Restart the server**, and the workers join again by themselves. Its running queries fail.
+- **Restart the server**, and the workers join again by themselves. Its running queries fail with `SERVER_RESTARTED`, except those [described below](#restart-the-server).
+
+### Restart the server
+
+A query whose **Engine plan** says `durability durable` goes on after the server is restarted, or crashes and starts again. It keeps its query id, runs only the tasks that hadn't finished, and returns its rows to the client that waits for them. The `wvlet` CLI asks for them again for up to a minute while the server is away. After that, look for the query in the web UI: its result is kept for whoever could see the query before.
+
+Start the server with the same `--cluster-exchange`, `--jobs-dir`, and `--cluster-port`. A query fails with `SERVER_RESTARTED`, and the error says why, when:
+
+- its user may no longer read all of its tables, as the [access policy](../usage/remote-server.md#access-control) is checked again
+- the server runs another version of Wvlet: let long queries finish before you upgrade
+- a file it reads changed in the meantime
+- its script has other queries, or writes something
+- the server already restarted several times while it ran, as the query may be what stops the server
+
+Queries that wait in a queue, or run without the folder, fail as before. If a query had just finished, its result may be lost with the server's memory.
 
 Workers take these options:
 
@@ -180,7 +211,7 @@ Workers take these options:
 
 A stopping worker waits up to 5 minutes; change that with `--drain-seconds`. Give the process manager at least as long before it kills the process: `TimeoutStopSec` in systemd (90 seconds by default) or `terminationGracePeriodSeconds` in Kubernetes (30 seconds by default).
 
-If a worker's process dies without draining, the server notices within a few seconds. If its host stops answering, that takes 10 seconds, and a process that is only paused, for example by a long garbage collection, gets 30. The tasks of a lost worker start again on the others, and some queries start over.
+If a worker's process dies without draining, the server notices within a few seconds. If its host stops answering, that takes 10 seconds, and a process that is only paused, for example by a long garbage collection, gets 30. The tasks of a lost worker start again on the others, and some queries start over, unless they [keep their data on an object store](#keep-long-queries-going-when-a-worker-is-lost).
 
 ### A worker keeps failing
 

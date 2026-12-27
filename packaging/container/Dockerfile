@@ -5,7 +5,9 @@ ARG BASE=debian:trixie-slim
 FROM --platform=$BUILDPLATFORM ${BASE} AS unpack
 ARG TARGETARCH
 ADD wvlet-cli-${TARGETARCH}.tar.gz /unpack/
+# The image sets JAVA_OPTS, so every command runs on the JVM
 RUN mv /unpack/wvlet-cli-* /opt/wvlet \
+  && rm -f /opt/wvlet/runtime/bin/wvlet-native \
   && useradd --uid 1000 --user-group --create-home wvlet \
   && mkdir /work
 

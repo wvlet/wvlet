@@ -276,6 +276,37 @@ class RemoteFileTypesTest extends UniTest:
     waited.stageResults.flatMap(_.error).foreach(e => throw e)
   }
 
+  test("type a stage's remote file along with a table of another connector") {
+    val url = put("with_table.parquet", numbers, "w1")
+    val dir = newFolder()
+    Files.writeString(
+      dir.resolve("f.wv"),
+      s"""flow both = {
+         |  stage a = from duck.main.names as d | join '${url}' as f on d.n = f.n
+         |    select f.n.sqrt as r, f.s.upper as u, d.name
+         |    save to both_out
+         |}""".stripMargin
+    )
+    val workEnv = WorkEnv(dir.toString, logLevel = LogLevel.WARN)
+    val duck    = ConnectorConfig(
+      name = "duck",
+      `type` = "duckdb",
+      properties = Map("path" -> dir.resolve("app.db").toString)
+    )
+    val both = storedIn(workEnv).copy(connectors = storedIn(workEnv).connectors :+ duck)
+    Control.withResource(ConnectorProvider(workEnv)) {
+      _.getDBConnector(duck).execute("create table names as select 16 as n, 'x' as name")
+    }
+    val loaded = FlowRunLauncher.loadFlows(dir.toString, workEnv, Some(both))
+    val result =
+      Control.withResource(FlowRunStore.forWorkEnv(workEnv)) { store =>
+        FlowRunLauncher.execute(loaded, "both", both, workEnv, store)
+      }
+    result.stageResults.flatMap(_.error).foreach(e => throw e)
+    given Context = loaded.compileResult.context
+    rowsOf("both_out", workEnv) shouldBe Seq(Seq(4.0, "AB", "x"))
+  }
+
   test("run a flow of remote files as a user who isn't an admin") {
     val url = put("as_user.parquet", numbers, "f1")
     val dir = newFolder()

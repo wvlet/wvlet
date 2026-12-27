@@ -16,6 +16,7 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.MemoryContext
@@ -254,11 +255,53 @@ class ClusterWorker(
   /** Attempts running here or holding output, for tests that check a cancelled query left none */
   def liveAttempts: Int = running.size + outputs.size
 
-  private val registration = WorkerRegistration(
+  @volatile
+  private var registration = WorkerRegistration(
     info,
     slots = options.taskSlots,
     threads = options.workerThreads.getOrElse(TaskRunner.default.parallelism)
   )
+
+  // The options', or the one at the location the coordinator names
+  @volatile
+  private var exchangeStore: Option[ExchangeStore] = options.exchangeStore
+
+  // The location this process couldn't use, when, and why. Heartbeats ask to join again much sooner
+  // than an operator can change that
+  private var refusedExchange = Option.empty[(ObjectDatabase, Long, Throwable)]
+
+  private def openExchange(location: ObjectDatabase): ExchangeStore =
+    val now = System.currentTimeMillis()
+    refusedExchange.foreach { (l, at, e) =>
+      if l == location && now - at < ClusterWorker.ExchangeRetryMillis then
+        throw e
+    }
+    try
+      val opened = ExchangeStore.open(location)
+      opened.check(s"Worker ${info.id}")
+      refusedExchange = None
+      opened
+    catch
+      case e: WvletLangException =>
+        refusedExchange = Some((location, now, e))
+        throw e
+
+  /**
+    * Join the cluster, first opening the location of its exchanges with this process's own
+    * credentials. Fails when they don't give access to it
+    */
+  private def join(): Unit =
+    var location = coordinator.register(registration)
+    // The coordinator may restart with another location in between
+    while location != registration.exchange && alive do
+      location match
+        case Some(l) =>
+          exchangeStore = Some(openExchange(l))
+          registration = registration.withExchange(l)
+        case None =>
+          exchangeStore = options.exchangeStore
+          registration = registration.noExchange()
+      location = coordinator.register(registration)
 
   // A coordinator that is down fails every heartbeat and lease until it is back
   private val failures      = RepeatedFailure()
@@ -267,7 +310,7 @@ class ClusterWorker(
   /** Register with the coordinator and start leasing tasks */
   def start(): Unit =
     try
-      coordinator.register(registration)
+      join()
       lastContact = System.currentTimeMillis()
     catch
       case e: java.io.IOException =>
@@ -402,11 +445,13 @@ class ClusterWorker(
               // Declared lost: every attempt here was given to another worker
               running.keys.asScala.foreach(a => dropAttempt(a))
               outputs.keys.asScala.foreach(a => dropAttempt(a))
+              // A coordinator that stopped may have said that a query ended which this one resumes
+              forgetDroppedQueries()
               if draining then
                 // Nothing here is needed anymore: `drain` ends
                 lastContact = 0L
               else
-                coordinator.register(registration)
+                join()
                 if lastContact == 0L then
                   info(s"Worker ${info.id} joined the cluster")
                 else
@@ -415,6 +460,7 @@ class ClusterWorker(
         catch
           case e: Exception if !e.isInstanceOf[InterruptedException] =>
             failures.report(s"Worker ${info.id} heartbeat failed: ${e}")(warn(_))
+        end try
         wake.synchronized {
           // Tell the coordinator about a drain at once
           if draining == reported then
@@ -505,6 +551,11 @@ class ClusterWorker(
       sharedBlooms.keySet().removeIf(_._1 == query)
       (running.keys.asScala ++ outputs.keys.asScala).filter(_.query == query).foreach(dropAttempt)
 
+  // Their attempts stay dropped, whose ids no later coordinator uses
+  private def forgetDroppedQueries(): Unit = dropped.synchronized(
+    dropped.removeIf(id => !id.contains('/'))
+  )
+
   private def dropAttempt(a: AttemptId): Unit =
     dropped.synchronized(dropped.add(a.toString))
     Option(running.get(a)).foreach(_.stop())
@@ -519,7 +570,8 @@ class ClusterWorker(
   private def run(lease: TaskLease): Unit =
     val a       = lease.attempt
     val durable = lease.durability == ExchangeDurability.Durable
-    if durable && options.exchangeStore.isEmpty then
+    val store   = exchangeStore
+    if durable && store.isEmpty then
       val e = wvlet
         .lang
         .api
@@ -528,11 +580,9 @@ class ClusterWorker(
         .newException(s"Worker ${info.id} has no exchange store for durable task ${a}")
       coordinator.fail(info.id, a, e, TaskFailure.Environment)
       return
-    val objectTier = options
-      .exchangeStore
-      .map(st =>
-        SpoolTier("object", Long.MaxValue, () => st.spool(a.producer, a.attempt): ExchangeSpool)
-      )
+    val objectTier = store.map(st =>
+      SpoolTier("object", Long.MaxValue, () => st.spool(a.producer, a.attempt): ExchangeSpool)
+    )
     // Under `durable`, the object store every page is written behind to. Otherwise pages that
     // consumers don't take in time spill to local disk, then the object store, so the producer
     // never waits
@@ -592,7 +642,7 @@ class ClusterWorker(
         )
       if durable then
         // The marker may name another attempt: the coordinator reads it either way
-        buffer.commit(a.attempt, options.exchangeStore.get.markers)
+        buffer.commit(a.attempt, store.get.markers)
       else
         spool.foreach(sp => spilledBytes.addAndGet(sp.bytesWritten))
       val keyStats = keys.flatMap((c, k) => k.result.map(c -> _)).toMap
@@ -682,7 +732,7 @@ class ClusterWorker(
         check = () => rt.check(),
         reader = s"Worker ${info.id}",
         unreachableMillis = options.leaseMillis * LocatingProducers.UnreachableLeases,
-        store = options.exchangeStore,
+        store = exchangeStore,
         waitForLost = !split
       ),
       stats.fetchNanos,
@@ -844,5 +894,8 @@ private class TimedProducers(producers: ExchangeProducers, nanos: AtomicLong, he
       override def done(): Unit = f.done()
 
 object ClusterWorker:
+  /** How long a worker that can't use the exchange location waits before it tries again */
+  final val ExchangeRetryMillis: Long = 30_000
+
   /** How many dropped queries and attempts a worker remembers, to answer *unknown attempt* */
   final val DroppedKept = 4096

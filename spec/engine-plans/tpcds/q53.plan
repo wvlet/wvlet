@@ -21,5 +21,6 @@
 ↓ Project(#0, #1, #2) -> [i_manufact_id:long, sum_sales:decimal(38,2), avg_quarterly_sales:double]
 ↓ Project(#0, #1, #2) -> [i_manufact_id:long, sum_sales:decimal(38,2), avg_quarterly_sales:double]
 ↓ Project(#0, #1, #2) -> [i_manufact_id:long, sum_sales:decimal(38,2), avg_quarterly_sales:double]
+↓ TopRows(#2, #1, #0, limit=100) -> [i_manufact_id:long, sum_sales:decimal(38,2), avg_quarterly_sales:double]
 ↓ Morsel[parallelism=N] -> [i_manufact_id:long, sum_sales:decimal(38,2), avg_quarterly_sales:double]
 ↓ Sort[parallelism=N](#2, #1, #0, limit=100) -> [i_manufact_id:long, sum_sales:decimal(38,2), avg_quarterly_sales:double]

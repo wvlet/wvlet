@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner.connector
 
+import java.util.concurrent.atomic.AtomicBoolean
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.StatementProtocol as P
@@ -64,6 +65,8 @@ import scala.util.control.NonFatal
   *   a tag that the server's queue rules can match
   * @param source
   *   the name of the client program, which the queue rules can match too
+  * @param reconnectMillis
+  *   how long a fetch asks again while the server doesn't answer, e.g. as it restarts
   */
 class WvletStatementClient(
     baseUri: String,
@@ -74,7 +77,8 @@ class WvletStatementClient(
     fetchWaitMillis: Long = WvletStatementClient.DefaultFetchWaitMillis,
     queue: Option[String] = None,
     clientTag: Option[String] = None,
-    source: Option[String] = None
+    source: Option[String] = None,
+    reconnectMillis: Long = WvletStatementClient.DefaultReconnectMillis
 ) extends AutoCloseable
     with LogSupport:
 
@@ -94,6 +98,9 @@ class WvletStatementClient(
       .withMaxResponseBytes(Int.MaxValue)
       .noRetry
       .newSyncClient
+
+  // Whether the user was told that the server doesn't answer
+  private val unreachable = AtomicBoolean()
 
   private val requestCodec = Weaver.of[StatementRequest]
 
@@ -133,6 +140,7 @@ class WvletStatementClient(
   private[connector] def fetch(queryId: String, slug: String, index: Int): BatchAnswer =
     var answer: BatchAnswer = null
     var failures            = 0
+    var firstFailure        = 0L
     while answer == null do
       val resp =
         try
@@ -142,19 +150,32 @@ class WvletStatementClient(
               .addQueryParam(P.WaitParam, fetchWaitMillis.toString)
           )
         catch
-          // A fetch reads a stored batch, so it is safe to send again, e.g. after the server
-          // closed a pooled keep-alive connection under it
+          // A fetch reads a stored batch, so it is safe to send again: after the server closed a
+          // pooled keep-alive connection under it, or restarted, which a long query may survive
           case e: WvletLangException
               if e.getCause.isInstanceOf[WvletStatementClient.ConnectionFailure] &&
-                failures < WvletStatementClient.MaxFetchRetries =>
+                (failures == 0 || System.currentTimeMillis() - firstFailure < reconnectMillis) =>
+            if failures == 0 then
+              firstFailure = System.currentTimeMillis()
             failures += 1
+            // Of all batches asked for at once, one says so
+            if failures == WvletStatementClient.QuietRetries &&
+              unreachable.compareAndSet(false, true)
+            then
+              info(s"The server doesn't answer. Asking again for up to ${reconnectMillis / 1000} s")
             debug(s"Retrying batch ${index} of query ${queryId}: ${e.getMessage}")
-            Sleep.sleepMillis(100L * failures)
+            Sleep.sleepMillis((100L * failures).min(1000L))
             null
-      // 202: the batch isn't there yet; ask again
-      if resp != null && resp.statusCode != 202 then
-        answer = WvletStatementClient.answerOf(resp, index)
+      if resp != null then
+        failures = 0
+        unreachable.set(false)
+        // 202: the batch isn't there yet; ask again
+        if resp.statusCode != 202 then
+          answer = WvletStatementClient.answerOf(resp, index)
+    end while
     answer
+
+  end fetch
 
   private[connector] def post(path: String): Unit = send(Request.post(path))
 
@@ -204,7 +225,11 @@ object WvletStatementClient:
   /** The cause of a request that got no answer: the connection failed or closed mid-response */
   private[connector] class ConnectionFailure(cause: Throwable) extends Exception(cause)
 
-  private[connector] val MaxFetchRetries = 3
+  // Failures before the user is told; a pooled connection that closed is the first
+  private val QuietRetries = 4
+
+  /** Long enough for a server to restart */
+  val DefaultReconnectMillis: Long = 60_000
 
   val DefaultPrefetch: Int         = 4
   val DefaultWaitMillis: Long      = 1000L

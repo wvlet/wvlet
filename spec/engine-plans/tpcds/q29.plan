@@ -39,5 +39,6 @@
 ↙ HashJoin[Inner](#2 = #2) -> [i_item_id:string, i_item_desc:string, s_store_sk_rep:long, agg:sum(#38):long, agg:sum(#61):long, agg:sum(#117):long, s_store_id:string, s_store_name:string, s_store_sk_rep:long]
 ↓ Project(#0, #1, #6, #7, #3, #4, #5) -> [i_item_id:string, i_item_desc:string, s_store_id:string, s_store_name:string, agg:sum(#38):long, agg:sum(#61):long, agg:sum(#117):long]
 ↓ Project(#0, #1, #2, #3, #4, #5, #6) -> [i_item_id:string, i_item_desc:string, s_store_id:string, s_store_name:string, store_sales_quantity:long, store_returns_quantity:long, catalog_sales_quantity:long]
+↓ TopRows(#0, #1, #2, #3, limit=100) -> [i_item_id:string, i_item_desc:string, s_store_id:string, s_store_name:string, store_sales_quantity:long, store_returns_quantity:long, catalog_sales_quantity:long]
 ↓ Morsel[parallelism=N] -> [i_item_id:string, i_item_desc:string, s_store_id:string, s_store_name:string, store_sales_quantity:long, store_returns_quantity:long, catalog_sales_quantity:long]
 ↓ Sort[parallelism=N](#0, #1, #2, #3, limit=100) -> [i_item_id:string, i_item_desc:string, s_store_id:string, s_store_name:string, store_sales_quantity:long, store_returns_quantity:long, catalog_sales_quantity:long]

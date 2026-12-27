@@ -27,6 +27,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.catalog.InsertedKeys
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.S3Settings
@@ -98,10 +99,11 @@ class EmptyLogTable(
   * `AttachPartitionSet` pointer.
   *
   * Once the inline `AddFiles` rows applied since the catalog's last root take more than
-  * `compactionBytes` of the log, [[compactIfDue]] writes a root that moves their statistics into
-  * root partition sets ([[LogCatalog.compact]]). Once writes retire more than `expiryBytes` of data
-  * files, or more than `expiryFiles` files, since the last expiry, [[expireIfDue]] deletes the
-  * files no retained version reads ([[LogCatalog.expire]]).
+  * `compactionBytes` of the log, or more than `compactionBatches` log batches follow that root,
+  * [[compactIfDue]] writes a root that moves their statistics into root partition sets
+  * ([[LogCatalog.compact]]). Once writes retire more than `expiryBytes` of data files, or more than
+  * `expiryFiles` files, since the last expiry, [[expireIfDue]] deletes the files no retained
+  * version reads ([[LogCatalog.expire]]).
   *
   * A write starts another data file once one has `dataFileBytes`: by default
   * [[DatabaseSink.DefaultFileBytes]] on an object store, where a file is held in memory until it is
@@ -120,7 +122,8 @@ class LogWarehouse(
     val expiryFiles: Long = LogWarehouse.DefaultExpiryFiles,
     dataFileBytes: Option[Long] = None,
     rowGroupRows: Option[Int] = None,
-    footerBytes: Option[Long] = None
+    footerBytes: Option[Long] = None,
+    val compactionBatches: Long = LogWarehouse.DefaultCompactionBatches
 ) extends Warehouse
     with LogSupport:
   private val maxDataFileBytes: Long = dataFileBytes.getOrElse(
@@ -167,7 +170,8 @@ class LogWarehouse(
         expiryBytes,
         expiryFiles,
         dataFileBytes,
-        rowGroupRows
+        rowGroupRows,
+        compactionBatches = compactionBatches
       )
     w.blockTables = blockTables
     w
@@ -2029,6 +2033,19 @@ class LogWarehouse(
   ): Seq[DataFile] = writeChunks(tx, t, schema, batches.iterator, maxDataFileBytes)
 
   /**
+    * [[writeFiles]] of all the table's columns, which `schema` may have in another order than the
+    * table. The files get the table's order, as reads without column maps need
+    */
+  private def writeInTableOrder(
+      tx: StagedChanges,
+      t: LogId,
+      schema: Schema,
+      batches: Seq[Batch]
+  ): Seq[DataFile] =
+    val order = LogWarehouse.tableOrder(columnIds(tx.overlay.schema(tx.overlayId(t)), schema))
+    writeFiles(tx, t, Schema(order.map(schema.fields)), batches.map(_.select(order.toArray)))
+
+  /**
     * [[writeFiles]] of the rows `chunks` yields, starting another file once one has `fileBytes`.
     * Each chunk is encoded as it comes, so only one chunk, the encoder's buffers, and on an object
     * store the file being written are in memory
@@ -2151,6 +2168,7 @@ class LogWarehouse(
         body(tx, tx.overlay)
         tx.overlay
       case None =>
+        LogWarehouse.checkMayCommitAlone(key)
         val tx = catalog.begin()
         try
           body(tx, catalog.at(tx.base))
@@ -2238,13 +2256,24 @@ class LogWarehouse(
 
   /**
     * Compacts the catalog when the inline rows since its last root take more than
-    * [[compactionBytes]] of the log, outside a transaction block. Returns the new root, if any
+    * [[compactionBytes]] of the log, or more than [[compactionBatches]] log batches follow it,
+    * outside a transaction block. Returns the new root, if any
     */
   def compactIfDue(): Option[CatalogRoot] =
-    if inTransaction || catalog.inlineBytes <= compactionBytes then
+    if inTransaction || !isCompactionDue(catalog) then
       None
     else
       catalog.compact()
+
+  // Several writers of small commits see the same batches: whoever comes after the first adopts its
+  // root, or finds it adopted by another thread, instead of writing one more
+  private def isCompactionDue(c: LogCatalog): Boolean =
+    def tooManyBatches = c.tailBatches > compactionBatches
+    c.inlineBytes > compactionBytes ||
+    tooManyBatches && {
+      c.followRoot()
+      tooManyBatches
+    }
 
   /**
     * Compacts branch catalog `c` as [[compactIfDue]] does, after a committed write by a client
@@ -2254,7 +2283,7 @@ class LogWarehouse(
     */
   def compactAfterWrite(c: LogCatalog = catalog): Unit =
     try
-      if !inTransaction && c.inlineBytes > compactionBytes then
+      if !inTransaction && isCompactionDue(c) then
         c.compact()
     catch
       case NonFatal(e) =>
@@ -2271,7 +2300,15 @@ class LogWarehouse(
         .newException("compact can't run inside a transaction block: call it after the block")
     val c      = catalog
     val before = c.root
+    val head   = c.head
     c.compact(stateHash = true) match
+      case r if r.forall(_.seq < head) && head > 0 =>
+        throw StatusCode
+          .UNEXPECTED_STATE
+          .newException(
+            s"The catalog wasn't compacted at version ${head}: files of its latest root are gone, " +
+              "or the compaction was suspended for long. Try again, or open the database again"
+          )
       case None =>
         LogWarehouse.Compaction(None, Nil)
       case Some(r) =>
@@ -3265,12 +3302,60 @@ class LogWarehouse(
       )
     }
 
+  /**
+    * When all rows of table `key` were last written anew, in epoch milliseconds: its creation, or
+    * the latest `save to`. Appends, deletes, and compactions don't count. None when that commit
+    * expired
+    */
+  def rowsReplacedAt(key: String): Option[Long] =
+    val view = catalog.at(pinnedSeq)
+    lookup(view, key).flatMap { (id, _) =>
+      view
+        .changeSeqs(id)
+        .toSeq
+        .sorted(using Ordering[Long].reverse)
+        .iterator
+        .flatMap(view.commitsAt)
+        .collectFirst {
+          case c if c.kind.split(",").exists(op => op == "create_table" || op == "retire_all") =>
+            c.timeMillis
+        }
+    }
+
+  /** The time of the oldest commit that expiry kept, in epoch milliseconds */
+  def oldestCommitAt: Option[Long] = catalog.at(pinnedSeq).commits.map(_._2.timeMillis).minOption
+
   /** The properties of table `key` as of version `seq`, None when it didn't exist then */
   def propertiesAt(key: String, seq: Long): Option[Map[String, String]] =
     if seq < 0 || seq > catalog.head then
       None
     else
       lookup(catalog.at(seq), key).map(_._2.properties)
+
+  /**
+    * Whether the write that last changed the files of table `key` also set `property` to its
+    * current value, and the table's columns are still those of that write. A restore, a clone, and
+    * a merge bring files and properties of several writes, so they don't count. False when the log
+    * no longer tells, as the version before that write has expired
+    */
+  def isSetWithLastFiles(key: String, property: String): Boolean =
+    val now = catalog.latest
+    lookup(now, key).exists { (id, row) =>
+      val seq     = now.change(id).map(_.lastFileChangeSeq).getOrElse(id.seq)
+      val value   = row.properties.get(property)
+      def isWrite =
+        now.commitsAt(seq) match
+          case Seq(c) =>
+            !c.kind.split(",").exists(LogWarehouse.CombiningOperations.contains)
+          case _ =>
+            false
+      value.isDefined && seq > 0 && seq - 1 >= now.horizon && isWrite &&
+      catalog
+        .at(seq)
+        .table(id)
+        .exists(t => t.schemaVersion == row.schemaVersion && t.properties.get(property) == value) &&
+      catalog.at(seq - 1).table(id).flatMap(_.properties.get(property)) != value
+    }
 
   /** The bytes of the data files of table `key` that the next statement reads */
   def tableBytes(key: String): Long = bytesIn(current, key)
@@ -3542,7 +3627,7 @@ class LogWarehouse(
     committed(key) { (tx, view) =>
       val since = readAt(view, key, reads)
       val s     = stageTable(tx, view, key, schema, properties, mustBeNew, reserved)
-      stageRows(tx, s, writeFiles(tx, s.table, schema, batches), since)
+      stageRows(tx, s, writeInTableOrder(tx, s.table, schema, batches), since)
     }
 
   // A table as a write stages it before its files: `created`, or else to be replaced
@@ -3710,7 +3795,8 @@ class LogWarehouse(
       schema: Schema,
       batches: Seq[Batch],
       filter: Option[ParquetFilter],
-      reads: Seq[TableRead]
+      reads: Seq[TableRead],
+      inserted: Option[InsertedKeys]
   ): WarehouseTable = appendUnique(key, schema, batches, Seq(filter), reads)
 
   override def appendUnique(
@@ -3820,7 +3906,8 @@ class LogWarehouse(
       files: Seq[String],
       batches: Seq[Batch],
       filter: Option[ParquetFilter],
-      reads: Seq[TableRead]
+      reads: Seq[TableRead],
+      inserted: Option[InsertedKeys]
   ): WarehouseTable =
     if files.isEmpty then
       table(key)
@@ -4038,7 +4125,7 @@ class LogWarehouse(
         val untyped = cols.exists(c => !LogWarehouse.isTyped(c.dataType))
         if rewriteFiles || newTyped || untyped || view.files(id).isEmpty then
           val schema = Schema(cols.map(c => Field(c.name, LogWarehouse.ptypeOf(c.dataType))))
-          val files  = writeFiles(tx, t, schema, rows())
+          val files  = writeInTableOrder(tx, t, schema, rows())
           tx.replace(
             t,
             filesOp(tx, t, row.schemaVersion + 1, files),
@@ -4134,6 +4221,31 @@ class LogWarehouse(
 end LogWarehouse
 
 object LogWarehouse:
+  private val stagesOnly =
+    new ThreadLocal[Boolean]:
+      override def initialValue(): Boolean = false
+
+  /**
+    * Runs `body`, whose writes on this thread only stage in open transactions: a write that finds
+    * none, as its transaction has ended meanwhile, fails instead of committing by itself
+    */
+  def stagingOnly[A](body: => A): A =
+    val before = stagesOnly.get()
+    stagesOnly.set(true)
+    try body
+    finally stagesOnly.set(before)
+
+  private def checkMayCommitAlone(key: String): Unit =
+    if stagesOnly.get() then
+      throw StatusCode
+        .QUERY_CANCELLED
+        .newException(s"Cannot change table ${key}: the build that this write belongs to has ended")
+
+  /** The positions of columns with the ids `ids`, in the order the table has them */
+  private[lstore] def tableOrder(ids: IndexedSeq[Option[Int]]): IndexedSeq[Int] = ids
+    .indices
+    .sortBy(i => ids(i).getOrElse(Int.MaxValue))
+
   /** How many of a table's newest files a write asks at a time whether they have a segment */
   val IndexLookback: Int = 32
 
@@ -4178,6 +4290,9 @@ object LogWarehouse:
           Base
         case other =>
           throw StatusCode.INVALID_ARGUMENT.newException(s"Unknown side of a merge: ${other}")
+
+  // The operations that give a table the files and properties of several earlier writes
+  private val CombiningOperations = Set("restore_table", "clone_table", "merge_from")
 
   /**
     * The catalog state of a table
@@ -4276,6 +4391,9 @@ object LogWarehouse:
 
   /** The inline `AddFiles` log bytes since the last root that make a write compact */
   val DefaultCompactionBytes: Long = 4L * 1024 * 1024
+
+  /** The log batches since the last root that make a write compact */
+  val DefaultCompactionBatches: Long = 512L
 
   /** The L-Store catalog at `root`, created when it holds none */
   def apply(

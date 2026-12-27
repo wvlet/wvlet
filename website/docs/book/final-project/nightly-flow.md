@@ -6,7 +6,7 @@ title: "Writing the Report Every Night"
 
 # Writing the Report Every Night
 
-The last step is a flow, as in [Chapter 15](../flows/index.md). It runs the queries of the models on the raw files, and writes the report to a file that a spreadsheet can open. It doesn't read or change the tables of the build, so run `wvlet build` when you want to update those. The npm package of Wvlet can't run flows, so use one of the other packages from [Installation](../../usage/install.md). Create the flow:
+The last step is a flow, as in [Chapter 15](../flows/index.md). It runs the queries of the models on the raw files, and writes the report to a file that a spreadsheet can open. It doesn't read or change the tables of the build, so run `wvlet build` when you want to update those. The npm package of Wvlet runs the flow, but its scheduler needs one of the other packages from [Installation](../../usage/install.md). Create the flow:
 
 ```wvlet title="nightly.wv"
 flow nightly with {

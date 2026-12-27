@@ -17,10 +17,13 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.cloud.storage.StorageException
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.ConcurrentHashMap
@@ -176,6 +179,142 @@ class LocalClusterDurableTest extends UniTest:
     resume("", off, on)
   }
 
+  test("should leave a query to the coordinator that took it over") {
+    val store = MemoryObjectStore()
+    val e     = engine()
+    val first = LocalCluster(e, options(store))
+    val query = AtomicReference[String]()
+    val seen  = java.util.concurrent.atomic.AtomicInteger()
+    first.setOnAttemptStart { (a, _) =>
+      if seen.incrementAndGet() == 6 && query.compareAndSet(null, a.query) then
+        QueryJournal(store, root, a.query).claimEpoch() shouldBe Some(1)
+    }
+    try
+      val failed = intercept[Exception](rows(e.withAccelerator(ClusterAccelerator(first)), "q3"))
+      failed.getMessage shouldContain "Another server goes on"
+      first.stats.queryRetries.get() shouldBe 0L
+    finally
+      first.close()
+    val second = LocalCluster(engine(), options(store))
+    try
+      second.coordinator.resume(query.get).map(_.size).sum > 0 shouldBe true
+      second.stats.restoredTasks.get() > 0 shouldBe true
+      objects(store) shouldBe Nil
+    finally
+      second.close()
+  }
+
+  test("should not start a query over when it can't tell whether another coordinator runs it") {
+    val store   = MemoryObjectStore()
+    val cluster = LocalCluster(engine(), options(store))
+    val queries = ConcurrentHashMap.newKeySet[String]()
+    val seen    = java.util.concurrent.atomic.AtomicInteger()
+    cluster.setOnAttemptStart { (a, _) =>
+      queries.add(a.query)
+      if seen.incrementAndGet() == 6 then
+        QueryJournal(store, root, a.query).claimEpoch() shouldBe Some(1)
+        store.beforeRequest =
+          (op, uri) =>
+            if op == "list" && uri.key.contains("/_epochs/") then
+              throw StorageException("ServiceUnavailable", "try later", Some(503))
+        // Another worker might do it
+        throw IllegalStateException("the task failed")
+    }
+    try
+      intercept[Exception](rows(engine().withAccelerator(ClusterAccelerator(cluster)), "q3"))
+      seen.get() >= 6 shouldBe true
+      queries.size shouldBe 1
+    finally
+      store.beforeRequest = (_, _) => ()
+      cluster.close()
+  }
+
+  test("should resume a query on workers that its last coordinator told to drop it") {
+    val store     = MemoryObjectStore()
+    val e         = engine()
+    val o         = options(store).withWorkers(1)
+    var worker    = Option.empty[ClusterWorker]
+    val transport =
+      new PageTransport:
+        def fetcher(w: WorkerInfo, task: ProducerTask, attempt: Int, consumer: String) =
+          PageTransport.direct(
+            worker.get.output,
+            AttemptId(task.query, task.stage, task.task, attempt),
+            consumer,
+            o.heartbeatMillis,
+            1
+          )
+    val first = ClusterCoordinator(e, o, transport)
+    val api   = SwitchedCoordinator(first)
+    val w     = ClusterWorker(WorkerInfo("w0", "local/w0"), e, api, transport, o)
+    worker = Some(w)
+    val seen = java.util.concurrent.atomic.AtomicInteger()
+    w.onTaskStart =
+      a =>
+        if seen.incrementAndGet() == 6 then
+          first.crash()
+    w.start()
+    val second = ClusterCoordinator(e, o, transport)
+    try
+      val cluster =
+        new QueryCluster:
+          def stats: ClusterStats                                          = first.stats
+          def optimizer: OptimizerOptions                                  = e.optimizer
+          def options: ClusterOptions                                      = first.options
+          def prepare(plan: RuntimePlan): ClusterPlan                      = first.prepare(plan)
+          def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = first.run(plan, cancel)
+          def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = first
+            .write(plan, write, cancel)
+      intercept[Exception](rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3"))
+      val query    = objects(store).head.key.split('/')(1)
+      val deadline = System.currentTimeMillis() + 10_000
+      while !api.ended.contains(query) && System.currentTimeMillis() < deadline do
+        Thread.sleep(5)
+      api.ended.contains(query) shouldBe true
+      api.to = second
+      val resumed = java
+        .util
+        .concurrent
+        .CompletableFuture
+        .supplyAsync(() => second.resume(query).map(_.size).sum)
+      resumed.get(30, java.util.concurrent.TimeUnit.SECONDS) > 0 shouldBe true
+    finally
+      w.close()
+      second.close()
+  }
+
+  test("should delete what a query wrote when it isn't resumed") {
+    val store = MemoryObjectStore()
+    val e     = engine()
+    val first = LocalCluster(e, options(store))
+    val query = AtomicReference[String]()
+    first.setOnAttemptStart { (a, _) =>
+      if query.compareAndSet(null, a.query) then
+        first.crash()
+    }
+    intercept[Exception](rows(e.withAccelerator(ClusterAccelerator(first)), "q3"))
+    eventuallyStable(store)
+    objects(store).nonEmpty shouldBe true
+    val second = LocalCluster(engine(), options(store))
+    try
+      second.coordinator.discard(query.get)
+      objects(store) shouldBe Nil
+      intercept[Exception](second.coordinator.resume(query.get)).getMessage shouldContain
+        "no journaled plan"
+    finally
+      second.close()
+  }
+
+  // Tasks past their last check when the workers stopped may still commit
+  private def eventuallyStable(store: MemoryObjectStore): Unit =
+    var listed = objects(store).size
+    var stable = false
+    while !stable do
+      Thread.sleep(100)
+      val n = objects(store).size
+      stable = n == listed
+      listed = n
+
   // Crash the coordinator of `run`'s query at the start of its `crashAt`th attempt, and resume it on another, which reads back the
   // `decision` the first one recorded
   private def resumes(
@@ -199,14 +338,7 @@ class LocalClusterDurableTest extends UniTest:
     }
     if query.get == null then
       throw failed
-    // Tasks past their last check when the workers stopped may still commit
-    var listed = objects(store).size
-    var stable = false
-    while !stable do
-      Thread.sleep(100)
-      val n = objects(store).size
-      stable = n == listed
-      listed = n
+    eventuallyStable(store)
     val committed =
       objects(store)
         .map(_.key)
@@ -299,6 +431,46 @@ class LocalClusterDurableTest extends UniTest:
     staged shouldBe Nil
   }
 
+  test("should run only the lost task again in any stage, stage by stage") {
+    val local = rows(engine(), "q3")
+    // Those that run: joins, aggregations, and the last stage, whose rows this process reads
+    val stages =
+      val ran     = ConcurrentHashMap.newKeySet[Int]()
+      val e       = engine()
+      val cluster = LocalCluster(e, options(MemoryObjectStore()).withStageByStage(true))
+      try
+        cluster.setOnAttemptStart((a, _) => ran.add(a.stage))
+        rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3") shouldBe local
+      finally
+        cluster.close()
+      ran.asScala.toSeq.sorted
+    stages.size > 3 shouldBe true
+    stages.foreach { stage =>
+      val store   = MemoryObjectStore()
+      val e       = engine()
+      val cluster = LocalCluster(
+        e,
+        options(store).withWorkers(3).withStageByStage(true).withLeaseMillis(300)
+      )
+      try
+        val starts = ConcurrentHashMap[String, Integer]()
+        val killed = AtomicReference[String]()
+        cluster.setOnAttemptStart { (a, worker) =>
+          val task = s"${a.stage}/${a.task}"
+          starts.merge(task, 1, Integer.sum)
+          if a.stage == stage && killed.compareAndSet(null, task) then
+            cluster.killWorker(worker)
+        }
+        rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3") shouldBe local
+        cluster.stats.lostWorkers.get() shouldBe 1L
+        cluster.stats.queryRetries.get() shouldBe 0L
+        starts.asScala.filter(_._2 > 1).keySet.toSet shouldBe Set(killed.get())
+        objects(store) shouldBe Nil
+      finally
+        cluster.close()
+    }
+  }
+
   test("should need durable exchanges for a stage-by-stage schedule") {
     intercept[IllegalArgumentException] {
       LocalCluster(engine(), ClusterOptions().withStageByStage(true))
@@ -306,3 +478,39 @@ class LocalClusterDurableTest extends UniTest:
   }
 
 end LocalClusterDurableTest
+
+/** The coordinator at one address, which another process replaces */
+private class SwitchedCoordinator(
+    @volatile
+    var to: CoordinatorApi
+) extends CoordinatorApi:
+  /** The queries that a coordinator told workers to drop */
+  val ended = ConcurrentHashMap.newKeySet[String]()
+
+  def register(r: WorkerRegistration) = to.register(r)
+  def heartbeat(worker: String, load: WorkerLoad, draining: Boolean): HeartbeatReply =
+    val r = to.heartbeat(worker, load, draining)
+    r.endedQueries.foreach(ended.add)
+    r
+
+  def lease(worker: String, leafOnly: Boolean, waitMillis: Long) = to.lease(
+    worker,
+    leafOnly,
+    waitMillis
+  )
+
+  def locate(task: ProducerTask, avoid: Int, waitMillis: Long) = to.locate(task, avoid, waitMillis)
+  def complete(
+      worker: String,
+      attempt: AttemptId,
+      stats: IndexedSeq[BucketStats],
+      keys: Map[Int, KeyStats],
+      files: Seq[WrittenFile]
+  ): Unit = to.complete(worker, attempt, stats, keys, files)
+
+  def fail(worker: String, attempt: AttemptId, error: Throwable, cause: TaskFailure): Unit = to
+    .fail(worker, attempt, error, cause)
+
+  def bloom(query: String, id: Long): Array[Byte] = to.bloom(query, id)
+
+end SwitchedCoordinator

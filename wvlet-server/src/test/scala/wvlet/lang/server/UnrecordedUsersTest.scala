@@ -11,6 +11,7 @@ class UnrecordedUsersTest extends UniTest:
   private def eventsOf(user: Option[String], status: QueryStatus): Seq[QueryEvent] = QueryEventType
     .values
     .toSeq
+    .filter(_ != QueryEventType.RESUMED)
     .map { t =>
       QueryEvent(
         eventType = t,
@@ -42,6 +43,17 @@ class UnrecordedUsersTest extends UniTest:
     sent(Some("collector"), QueryStatus.CANCELED) shouldBe false
     sent(Some("alice"), QueryStatus.FINISHED) shouldBe false
     sent(None, QueryStatus.FINISHED) shouldBe false
+  }
+
+  test("should pass on the end of a query that goes on after a restart") {
+    val passed   = mutable.ListBuffer.empty[QueryEvent]
+    val listener = UnrecordedUsers(Set("collector"), e => passed += e)
+    val events   = eventsOf(Some("collector"), QueryStatus.FINISHED).filter(
+      _.eventType != QueryEventType.CREATED
+    )
+    val all = events.head.copy(eventType = QueryEventType.RESUMED) +: events
+    all.foreach(listener.onEvent)
+    passed.toSeq shouldBe all
   }
 
 end UnrecordedUsersTest

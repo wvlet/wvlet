@@ -41,6 +41,8 @@ import scala.util.control.NonFatal
   *   page results wider than the terminal with `pager` instead of cutting them
   * @param pager
   *   shows a text with a pager; returns false when no pager could be launched
+  * @param readsBuiltModels
+  *   read the tables of models that `wvlet build` persisted instead of running their queries
   */
 class PlanScriptRunner(
     workEnv: WorkEnv,
@@ -48,7 +50,8 @@ class PlanScriptRunner(
     interactive: Boolean,
     resultLimit: Int = 40,
     maxColWidth: Int = 150,
-    pager: String => Boolean = _ => false
+    pager: String => Boolean = _ => false,
+    readsBuiltModels: Boolean = false
 ) extends ScriptRunner
     with LogSupport:
 
@@ -72,7 +75,7 @@ class PlanScriptRunner(
     workEnv,
     rowLimit = resultLimit,
     initialEngineSessions = engineSession.map(engine -> _).toMap
-  ).setGroupPreview(true)
+  ).setGroupPreview(true).setReadsBuiltModels(readsBuiltModels)
 
   private val compiler =
     val c = Compiler(

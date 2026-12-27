@@ -42,5 +42,6 @@
 ↓ Project(#0, #1, #2, #3, #4, #5, #6, #7) -> [i_category:string, i_class:string, i_brand:string, s_store_name:string, s_company_name:string, d_moy:long, sum_sales:decimal(38,2), avg_monthly_sales:double]
 ↓ Project(#0, #1, #2, #3, #4, #5, #6, #7) -> [i_category:string, i_class:string, i_brand:string, s_store_name:string, s_company_name:string, d_moy:long, sum_sales:decimal(38,2), avg_monthly_sales:double]
 ↓ Project(#0, #1, #2, #3, #4, #5, #6, #7) -> [i_category:string, i_class:string, i_brand:string, s_store_name:string, s_company_name:string, d_moy:long, sum_sales:decimal(38,2), avg_monthly_sales:double]
+↓ TopRows((#6-#7), #3, #0, #1, #2, #4, #5, #6, #7, limit=100) -> [i_category:string, i_class:string, i_brand:string, s_store_name:string, s_company_name:string, d_moy:long, sum_sales:decimal(38,2), avg_monthly_sales:double]
 ↓ Morsel[parallelism=N] -> [i_category:string, i_class:string, i_brand:string, s_store_name:string, s_company_name:string, d_moy:long, sum_sales:decimal(38,2), avg_monthly_sales:double]
 ↓ Sort[parallelism=N]((#6-#7), #3, #0, #1, #2, #4, #5, #6, #7, limit=100) -> [i_category:string, i_class:string, i_brand:string, s_store_name:string, s_company_name:string, d_moy:long, sum_sales:decimal(38,2), avg_monthly_sales:double]

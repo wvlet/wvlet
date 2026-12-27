@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.runtime.RuntimePlan
@@ -84,6 +85,18 @@ object FragmentCodec:
     val r = FragmentReader(bytes, LocalObjects.none)
     r.header()
     r.writtenFiles()
+
+  /** A folder of an object store and how to reach it, without credentials */
+  def encodeFolder(d: ObjectDatabase): Array[Byte] =
+    val w = FragmentWriter(LocalObjects.none)
+    w.header()
+    w.database(d)
+    w.result
+
+  def decodeFolder(bytes: Array[Byte]): ObjectDatabase =
+    val r = FragmentReader(bytes, LocalObjects.none)
+    r.header()
+    r.database()
 
   /** For fragments with no Bloom filter written as an id */
   val noBlooms: Long => KeyBloom =

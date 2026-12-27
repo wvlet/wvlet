@@ -57,23 +57,25 @@ final class BucketedSource(val inner: TableSource, val column: String, val bucke
           .newException(s"${name} is not bucketed by ${column} for a bucketed scan")
       }
 
-  override def canSplit: Boolean                                 = true
-  override def supportsFilter: Boolean                           = inner.supportsFilter
-  override def canFilterOn(column: String): Boolean              = inner.canFilterOn(column)
-  override def supportsRowFilter: Boolean                        = inner.supportsRowFilter
-  override def canRowFilterOn(column: String): Boolean           = inner.canRowFilterOn(column)
-  override def takesKeyFilters: Boolean                          = inner.takesKeyFilters
-  override def takesKeyRanges: Boolean                           = inner.takesKeyRanges
-  override def takesStringKeys(column: String): Boolean          = inner.takesStringKeys(column)
-  override def supportsKeySetRowGroups: Boolean                  = inner.supportsKeySetRowGroups
-  override def columnRange(column: String): Option[(Long, Long)] = inner.columnRange(column)
-  override def estimatedRows: Option[Long]                       = inner.estimatedRows
-  override def estimatedDistinct(column: String): Option[Double] = inner.estimatedDistinct(column)
-  override def valueCounts(column: String): Option[ValueCounts]  = inner.valueCounts(column)
-  override def keyRunLength(column: String): Option[Double]      = inner.keyRunLength(column)
-  override def uniqueKeys: Seq[Seq[String]]                      = inner.uniqueKeys
-  override def noNulls(column: String): Boolean                  = inner.noNulls(column)
-  override def bucketCount(column: String): Option[Int]          = inner.bucketCount(column)
+  override def canSplit: Boolean                                   = true
+  override def supportsFilter: Boolean                             = inner.supportsFilter
+  override def canFilterOn(column: String): Boolean                = inner.canFilterOn(column)
+  override def supportsRowFilter: Boolean                          = inner.supportsRowFilter
+  override def canRowFilterOn(column: String): Boolean             = inner.canRowFilterOn(column)
+  override def canCompareRealsOn(column: String): Boolean          = inner.canCompareRealsOn(column)
+  override def takesKeyFilters: Boolean                            = inner.takesKeyFilters
+  override def takesKeyRanges: Boolean                             = inner.takesKeyRanges
+  override def takesStringKeys(column: String): Boolean            = inner.takesStringKeys(column)
+  override def supportsKeySetRowGroups: Boolean                    = inner.supportsKeySetRowGroups
+  override def columnRange(column: String): Option[(Long, Long)]   = inner.columnRange(column)
+  override def realRange(column: String): Option[(Double, Double)] = inner.realRange(column)
+  override def estimatedRows: Option[Long]                         = inner.estimatedRows
+  override def estimatedDistinct(column: String): Option[Double]   = inner.estimatedDistinct(column)
+  override def valueCounts(column: String): Option[ValueCounts]    = inner.valueCounts(column)
+  override def keyRunLength(column: String): Option[Double]        = inner.keyRunLength(column)
+  override def uniqueKeys: Seq[Seq[String]]                        = inner.uniqueKeys
+  override def noNulls(column: String): Boolean                    = inner.noNulls(column)
+  override def bucketCount(column: String): Option[Int]            = inner.bucketCount(column)
   override def bucketSplits(spec: ScanSpec, column: String): Option[ScanSplits] = inner
     .bucketSplits(spec, column)
 

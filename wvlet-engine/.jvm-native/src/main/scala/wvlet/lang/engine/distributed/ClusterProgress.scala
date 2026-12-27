@@ -31,6 +31,18 @@ final class ClusterProgress:
 
   private[distributed] def follow(query: () => ClusterQuery): Unit = read = () => Some(query())
 
+  @volatile
+  private var durable: String => Boolean = _ => false
+
+  /**
+    * Call `f` with the id of each durable run of the query that a restarted coordinator can resume,
+    * once its plan is in the journal and before its tasks start. `f` says whether one will: the
+    * exchanges of other runs are deleted when this coordinator stops
+    */
+  def onDurableStart(f: String => Boolean): Unit = durable = f
+
+  private[distributed] def startedDurable(query: String): Boolean = durable(query)
+
   private[distributed] def end(query: ClusterQuery): Unit =
     val last = Some(query)
     read = () => last

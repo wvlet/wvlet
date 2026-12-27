@@ -49,5 +49,6 @@ Scan[item](columns=i_item_sk,i_product_name join_filter=i_item_sk) -> [i_item_sk
   ↓ Morsel[parallelism=N] -> [rnk:long, i_product_name:string]
 ↙ HashJoin[Inner](#0 = #0) -> [rnk:long, i_product_name:string, rnk:long, i_product_name:string]
 ↓ Project(#0, #1, #3) -> [rnk:long, best_performing:string, worst_performing:string]
+↓ TopRows(#0, limit=100) -> [rnk:long, best_performing:string, worst_performing:string]
 ↓ Morsel[parallelism=N] -> [rnk:long, best_performing:string, worst_performing:string]
 ↓ Sort[parallelism=N](#0, limit=100) -> [rnk:long, best_performing:string, worst_performing:string]

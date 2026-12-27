@@ -137,7 +137,7 @@ object LogTableFiles:
     else if older then
       LogFileFormat.default.olderPart(name, location, file, columns)
     else
-      LogFileFormat.default.part(name, file)
+      LogFileFormat.default.part(name, file, columns)
 
   /** The properties of a table that declare indexes */
   private[lstore] def indexesOf(properties: Map[String, String]): Map[String, String] =

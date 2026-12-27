@@ -133,7 +133,7 @@ class NestedLoopJoinOp(
     if finished then
       return null
     if build == null then
-      build = memory.materialize(right)
+      build = memory.materialize(right).held
       if kind == JoinKind.Right || kind == JoinKind.Full then
         buildMatched = new Array[Boolean](build.size)
       lazyIndex =

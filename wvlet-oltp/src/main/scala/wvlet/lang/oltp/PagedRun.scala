@@ -35,6 +35,9 @@ abstract class PagedRun(val name: String, cache: BlockCache) extends VersionedSo
   /** The `length` bytes at `offset` */
   protected def fetch(offset: Long, length: Int): Array[Byte]
 
+  /** Whether a full buffer keeps every block that a scan fetched */
+  protected def keepsScannedBlocks: Boolean = false
+
   protected def root: BlockRun.Root =
     var r = loaded
     if r == null then
@@ -71,8 +74,10 @@ abstract class PagedRun(val name: String, cache: BlockCache) extends VersionedSo
     else
       root.leaves.lastAtOrBefore(key)
 
-  private def block(r: BlockRun.BlockRef): BlockRun.Block =
-    cache.get(id, r.offset, r.length)(BlockRun.decodeBlock(name, r, fetch(r.offset, r.length)))
+  private def block(r: BlockRun.BlockRef, scanned: Boolean = false): BlockRun.Block =
+    cache.get(id, r.offset, r.length, scanned)(
+      BlockRun.decodeBlock(name, r, fetch(r.offset, r.length))
+    )
 
   override def get(key: Bytes, v: Long): Option[Versioned] =
     val l = leafOf(key)
@@ -110,7 +115,7 @@ abstract class PagedRun(val name: String, cache: BlockCache) extends VersionedSo
       }
       .takeWhile((refs, i) => until.forall(u => refs.key(i) < u))
       .flatMap { (refs, i) =>
-        val b = block(refs.ref(i))
+        val b = block(refs.ref(i), scanned = !keepsScannedBlocks)
         b.entriesFrom(b.lowerBound(from, Long.MaxValue))
       }
       .takeWhile(e => until.forall(e.key < _))
@@ -184,6 +189,9 @@ object PagedRun:
 class RemoteRun(val ref: RunRef, store: ObjectStore, uri: ObjectUri, cache: BlockCache)
     extends PagedRun(ref.name, cache):
   override protected def fileSize: Long = ref.size
+
+  // Fetching a block again costs a request to the object store
+  override protected def keepsScannedBlocks: Boolean = true
 
   // A collected run reads as an expired version, never as damaged data
   override protected def fetch(offset: Long, length: Int): Array[Byte] =

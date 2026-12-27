@@ -4,7 +4,9 @@
 # PATH. Run it on the target platform: the runtime is linked from the JDK that runs this script.
 # See design/releasing.md.
 #
-# Usage: add-jlink-runtime.sh <wvlet-cli-<version>.tar.gz> <output.tar.gz>
+# Usage: add-jlink-runtime.sh <wvlet-cli-<version>.tar.gz> <output.tar.gz> [<native wvlet>]
+# With the binary that cliCoreNative/nativeLinkReleaseFast links from the same commit, the launcher
+# runs `wvlet build`, `run`, and `init` natively when it can.
 # The JDK is taken from JAVA_HOME, or from the java on PATH.
 set -euo pipefail
 
@@ -19,8 +21,8 @@ MODULES="${MODULES},java.rmi,jdk.httpserver,jdk.jfr"
 # kafka-clients (wvlet-kafka, the `--sink kafka://` of wvlet changes) authenticates with SASL
 MODULES="${MODULES},java.security.sasl"
 
-if [ $# -ne 2 ]; then
-  echo "usage: $0 <wvlet-cli-<version>.tar.gz> <output.tar.gz>" >&2
+if [ $# -lt 2 ] || [ $# -gt 3 ]; then
+  echo "usage: $0 <wvlet-cli-<version>.tar.gz> <output.tar.gz> [<native wvlet>]" >&2
   exit 2
 fi
 input=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -135,6 +137,49 @@ if [ "${java_feature%%.*}" -ge 25 ]; then
     echo "error: the AOT training run wrote no ${aot_cache}" >&2
     exit 1
   fi
+fi
+
+if [ $# -eq 3 ]; then
+  native="${pack}/runtime/bin/wvlet-native"
+  cp "$3" "${native}"
+  if [ "$(uname)" = Darwin ]; then
+    strip -x "${native}"
+    codesign --sign - --force "${native}"
+  else
+    strip "${native}"
+  fi
+  # Both CLIs must give the same results, and the launcher must have run the one it was asked to
+  for mode in debug off; do
+    mkdir -p "${work}/native-${mode}"
+    (
+      cd "${work}/native-${mode}"
+      export WVLET_NATIVE="${mode}" JAVA_HOME=/nonexistent
+      unset JAVA_OPTS JVM_OPTS
+      "${pack}/bin/wvlet" init shop > /dev/null
+      cd shop
+      "${pack}/bin/wvlet" build > build.log
+      "${pack}/bin/wvlet" run --format csv 'from daily_revenue' > ../rows.csv
+    ) 2> "${work}/native-${mode}.log" || {
+      cat "${work}/native-${mode}.log" >&2
+      echo "error: init, build, or run failed with WVLET_NATIVE=${mode}" >&2
+      exit 1
+    }
+  done
+  if [ "$(grep -c '^wvlet: running natively$' "${work}/native-debug.log")" != 3 ]; then
+    cat "${work}/native-debug.log" >&2
+    echo "error: the launcher did not run init, build, and run natively" >&2
+    exit 1
+  fi
+  if [ ! -s "${work}/native-off/rows.csv" ] ||
+    ! diff "${work}/native-debug/rows.csv" "${work}/native-off/rows.csv" >&2; then
+    echo "error: the native binary and the JVM give different rows" >&2
+    exit 1
+  fi
+  if [ "$("${native}" version)" != "$("${pack}/bin/wvlet" version)" ]; then
+    echo "error: $("${native}" version) (native) is not $("${pack}/bin/wvlet" version)" >&2
+    exit 1
+  fi
+  echo "Native binary: $(du -h "${native}" | cut -f1)"
 fi
 
 # COPYFILE_DISABLE keeps macOS tar from adding ._* AppleDouble entries

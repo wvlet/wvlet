@@ -15,6 +15,7 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
@@ -211,7 +212,7 @@ end ClusterReachabilityTest
 /** Passes every call to `api`, after `onRegister` for a registration */
 private class ForwardingCoordinator(api: CoordinatorApi)(onRegister: WorkerRegistration => Unit)
     extends CoordinatorApi:
-  def register(r: WorkerRegistration): Unit =
+  def register(r: WorkerRegistration): Option[ObjectDatabase] =
     onRegister(r)
     api.register(r)
 

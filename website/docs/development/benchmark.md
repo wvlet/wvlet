@@ -127,7 +127,7 @@ engine-bench formats --data nulls-30 --rows 100000 --rows-per-file 100,1000,1000
 engine-bench formats --formats parquet-snappy-4mb,parquet-snappy-32mb,parquet-snappy --ops 'read all,range' --threads 1,8
 ```
 
-- MPC1 compresses with gzip and Parquet with Snappy by default, so `--formats` also has Parquet with gzip and both formats without compression: compare those pairs to see the format's own effect. A Parquet format with `-<n>mb`, such as `parquet-snappy-4mb`, has row groups of `n` MB of encoded data instead of Uni's default of 128 MB.
+- MPC1 compresses with gzip and Parquet with Snappy by default, so `--formats` also has Parquet with gzip and both formats without compression: compare those pairs to see the format's own effect. A Parquet format with `-<n>mb`, such as `parquet-snappy-4mb`, has row groups of `n` MB of encoded data instead of the 128 MB of the files that Wvlet writes.
 - MPC1 has no decimal or date type. Both formats store decimals as doubles and dates as 64-bit days.
 - `--data` names other rows, all made from `lineitem`: `unsorted` (shuffled), `nulls-<n>` (`n` percent of the values of every column but the key), `wide-<n>` (`n` columns, repeating those of `lineitem`), and `nested` (a row per order, with a list of its part keys and a list of structs of its items). Uni has typed MPC1 readers for flat columns only, so nested ones are read as MessagePack values.
 - Before the timed rounds, the files of every format must return the source's values, and every timed read must return the same checksum, or the command fails.

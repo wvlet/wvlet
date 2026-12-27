@@ -242,13 +242,16 @@ class WindowOp(
     * of about `topNChunkRows` input rows keep their own top rows in tasks of `runner` while the
     * next chunk is read. A row outside its chunk's top is outside the top of the whole input, as
     * the rows ranked before it in the chunk are ranked before it in the input too. Once a chunk
-    * keeps most of its rows (many small partitions), the later chunks are kept whole
+    * keeps most of its rows (many small partitions), the later chunks are kept whole. At most
+    * `runner.parallelism` chunks wait or run in tasks: beyond that this thread ranks the chunk
+    * itself, so that an input faster than a busy runner doesn't pile up in memory
     */
   private def topInput(t: WindowOp.TopN): Batch =
-    val c       = calls.head
-    val tasks   = Seq.newBuilder[TaskRunner.Handle[Seq[Batch]]]
-    val pending = Seq.newBuilder[Batch]
-    var rows    = 0
+    val c        = calls.head
+    val tasks    = Seq.newBuilder[TaskRunner.Handle[Seq[Batch]]]
+    val pending  = Seq.newBuilder[Batch]
+    var rows     = 0
+    val inFlight = java.util.concurrent.atomic.AtomicInteger()
     // Set by the chunk tasks
     val pruning                             = java.util.concurrent.atomic.AtomicBoolean(true)
     def keep(chunk: Seq[Batch]): Seq[Batch] =
@@ -270,7 +273,15 @@ class WindowOp(
       val chunk = pending.result()
       pending.clear()
       rows = 0
-      tasks += runner.submit(() => keep(chunk))
+      if inFlight.get() >= runner.parallelism then
+        tasks += TaskRunner.Sequential.submit(() => keep(chunk))
+      else
+        inFlight.incrementAndGet()
+        tasks +=
+          runner.submit { () =>
+            try keep(chunk)
+            finally inFlight.decrementAndGet()
+          }
     var b = child.next()
     while b != null do
       if b.size > 0 then

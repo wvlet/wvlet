@@ -1,4 +1,9 @@
 changelog:
+  exclude:
+    authors:
+      # The pull requests of promote-main.yml, whose commits have their own
+      - 'github-actions'
+      - 'github-actions[bot]'
   categories:
     - title: '🔥 Breaking Changes'
       labels:

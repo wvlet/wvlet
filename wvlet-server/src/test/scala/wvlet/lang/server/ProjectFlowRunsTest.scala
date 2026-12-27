@@ -2,13 +2,16 @@ package wvlet.lang.server
 
 import wvlet.lang.access.*
 import wvlet.lang.api.v1.flow.FlowApi.*
+import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FlowRunRecord
 import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.TaskQueue
+import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.server.auth.Authenticator
+import wvlet.uni.control.Control
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceException
 import wvlet.lang.access.AccessAudit
@@ -99,7 +102,8 @@ class ProjectFlowRunsTest extends UniTest:
   private def withPolicyEnv[U](
       access: AccessControl,
       queues: QueueConfig = QueueConfig.default,
-      work: Path = Files.createTempDirectory("wvlet-project-runs-work")
+      work: Path = Files.createTempDirectory("wvlet-project-runs-work"),
+      profile: Profile = Profile.defaultDuckDBProfile
   )(body: Env => U): U =
     // A .wv file keeps the work folder's target/ in the temp folder
     Files.writeString(work.resolve("local.wv"), orders + flowFile("local_flow"))
@@ -116,7 +120,6 @@ class ProjectFlowRunsTest extends UniTest:
           override def authorize(a: ProjectAccess)              = grants.authorize(a)
           override def projectCreated(p: String, by: Principal) = grants.projectCreated(p, by)
     )
-    val profile = Profile.defaultDuckDBProfile
     val threads = ThreadManager()
     val queue   = TaskQueue(InMemoryItemStore())
     val store   = JobStore.open(JobStoreConfig(work.resolve(".wvlet/jobs").toString))
@@ -370,6 +373,47 @@ class ProjectFlowRunsTest extends UniTest:
       )
       stageErrors(saved) shouldBe ""
       saved.run.state shouldBe FlowRunRecord.STATE_SUCCESS
+    }
+  }
+
+  test("read a table of another connector with the grants of the project's principal") {
+    val work = Files.createTempDirectory("wvlet-project-runs-work")
+    val shop = ConnectorConfig(
+      name = "shop",
+      `type` = "duckdb",
+      properties = Map("path" -> work.resolve("shop.db").toString)
+    )
+    val engine = ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true)
+    Control.withResource(ConnectorProvider(WorkEnv(work.toString))) {
+      _.getDBConnector(shop).execute("create table items as select 1 as id")
+    }
+    val access = acmePolicy
+    withPolicyEnv(access, work = work, profile = Profile("shops", Seq(engine, shop))) { env =>
+      deploy(
+        env,
+        Map("f.wv" -> "flow read = { stage a = from shop.main.items }"),
+        principal = carol
+      )
+      def run() = awaitTerminal(
+        env,
+        env.api.startRun(FlowStartRequest("read", Some("sales")), admin).runId
+      )
+      run().run.state shouldBe FlowRunRecord.STATE_FAILED
+      access.grantAll(
+        Seq(
+          Grant(Privilege.usage, SecurableObject.connection("shop"), Grantee.User("carol")),
+          Grant(Privilege.usage, SecurableObject.catalog("shop"), Grantee.User("carol")),
+          Grant(Privilege.usage, SecurableObject.schema("shop", "main"), Grantee.User("carol")),
+          Grant(
+            Privilege.read,
+            SecurableObject.table("shop", "main", "items"),
+            Grantee.User("carol")
+          )
+        )
+      )
+      val granted = run()
+      stageErrors(granted) shouldBe ""
+      granted.run.state shouldBe FlowRunRecord.STATE_SUCCESS
     }
   }
 

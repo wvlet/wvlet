@@ -21,11 +21,16 @@ import scala.util.control.NonFatal
 enum QueryEventType:
   case CREATED
   case STARTED
+
+  /** A query that ran when the server stopped goes on after its restart */
+  case RESUMED
+
   case COMPLETED
 
 /**
   * A query lifecycle event. Every query gets one CREATED and one COMPLETED event; STARTED is
-  * skipped for a query cancelled while queued.
+  * skipped for a query cancelled while queued. A query that goes on after a server restart gets a
+  * RESUMED event each time.
   *
   * @param user
   *   The user the query ran as
@@ -126,13 +131,22 @@ object QueryEventListener:
 
 /**
   * Passes on the events of `users` only for queries that failed or were cancelled, once they ended.
-  * What these users ran successfully, or were running when the server stopped, leaves no event
+  * What these users ran successfully, or were running when the server stopped, leaves no event. A
+  * query that goes on after a restart was recorded before it, and so is its end
   */
 class UnrecordedUsers(users: Set[String], next: QueryEventListener) extends QueryEventListener:
-  private val held = ConcurrentHashMap[String, Seq[QueryEvent]]()
+  private val held    = ConcurrentHashMap[String, Seq[QueryEvent]]()
+  private val resumed = ConcurrentHashMap.newKeySet[String]()
 
   override def onEvent(event: QueryEvent): Unit =
     if !event.user.exists(users.contains) then
+      next.onEvent(event)
+    else if event.eventType == QueryEventType.RESUMED then
+      resumed.add(event.queryId)
+      next.onEvent(event)
+    else if resumed.contains(event.queryId) then
+      if event.eventType == QueryEventType.COMPLETED then
+        resumed.remove(event.queryId)
       next.onEvent(event)
     else if event.eventType != QueryEventType.COMPLETED then
       held.merge(event.queryId, Seq(event), _ ++ _)

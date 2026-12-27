@@ -96,6 +96,12 @@ class IncrementalBuildTest extends UniTest with IncrementalBuildSupport:
         .replace("  from inc_src", "from inc_src")
     )
     actionOf(build(dir, List("inc_counts")), "inc_counts") shouldBe Some("no data")
+    // Nor does moving the model in its file
+    IO.writeString(
+      IO.path(dir, "models.wv"),
+      "-- a comment\n\n" + models.replace("agg _.count as n", "agg _.count as cnt")
+    )
+    actionOf(build(dir, List("inc_counts")), "inc_counts") shouldBe Some("no data")
   }
 
   test("rebuild a model whose table another build wrote since its own build") {

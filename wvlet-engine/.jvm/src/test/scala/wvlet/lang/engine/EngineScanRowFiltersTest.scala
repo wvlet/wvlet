@@ -41,6 +41,7 @@ class EngineScanRowFiltersTest extends UniTest:
   private val off     = on.withOptimizer(options.withDisabled(Optimization.ScanRowFilters))
   private val noJoin  = on.withOptimizer(options.withDisabled(Optimization.ScanJoinRowFilters))
   private val loose   = on.withOptimizer(options.withDisabled(Optimization.SelectiveScanRowFilters))
+  private val noLists = on.withOptimizer(options.withDisabled(Optimization.ListScanRowFilters))
   private val noValues = on.withOptimizer(options.withDisabled(Optimization.StringValueSelectivity))
   private val noImplied = on.withOptimizer(
     options.withDisabled(Optimization.ColumnImpliedRowFilters)
@@ -73,6 +74,32 @@ class EngineScanRowFiltersTest extends UniTest:
              |    case when range % 50 = 7 then 'rare' else 'common' end as tag
              |  from range(1000)
              |) to '${path}' (format parquet, row_group_size 100)""".stripMargin)
+      finally st.close()
+    finally
+      conn.close()
+    path.toString
+
+  /** 5000 rows in row groups of 2048, with lists of 300 doubles and reals of every kind */
+  private lazy val listFile: String =
+    val dir = Paths.get("target/engine-test").toAbsolutePath
+    Files.createDirectories(dir)
+    val path = dir.resolve("scan_list_row_filters.parquet")
+    Files.deleteIfExists(path)
+    Class.forName("org.duckdb.DuckDBDriver")
+    val conn = DriverManager.getConnection("jdbc:duckdb:")
+    try
+      val st = conn.createStatement()
+      try st.execute(s"""copy (
+             |  select
+             |    range::bigint as id,
+             |    case range % 10 when 0 then null when 1 then 'nan'::double when 2 then -0.0::double
+             |      when 3 then 0.0::double when 4 then '-inf'::double when 5 then 'inf'::double
+             |      else (range % 1000) / 1000.0 end as x,
+             |    ((range % 1000) / 1000.0)::float as f,
+             |    case when range % 9 = 0 then null
+             |      else list_transform(range(300), lambda i: (range + i)::double) end as v
+             |  from range(5000)
+             |) to '${path}' (format parquet, row_group_size 2048)""".stripMargin)
       finally st.close()
     finally
       conn.close()
@@ -537,6 +564,51 @@ class EngineScanRowFiltersTest extends UniTest:
       r shouldBe rows(off, q)
       r shouldBe rows(noValues, q)
     }
+  }
+
+  test("filter rows by reals, and by less selective conditions, in a scan of lists") {
+    val conds =
+      Seq("<", "<=", "=").flatMap(op =>
+        Seq("x", "f").flatMap(c =>
+          Seq("0.0", "-0.0", "0.007", "0.2").map(k => s"${c} ${op} ${k}::double")
+        )
+      ) ++ Seq("x < 2.0::double", "id < 1400", "0.007::double >= x", "x < 0.5::double and id > 100")
+    conds.foreach { c =>
+      val q = s"from '${listFile}' where ${c} select id, x, v"
+      explain(on, q) shouldContain "row_filter="
+      explain(noLists, q) shouldNotContain "row_filter="
+      val r = rows(on, q)
+      r shouldBe rows(noLists, q)
+      r shouldBe rows(off, q)
+    }
+    // NaN is above every number in the engine, and in no order in uni
+    Seq("x > 0.5::double", "x >= 0.5::double", "x != 0.5::double").foreach { c =>
+      val q = s"from '${listFile}' where ${c} select id, v"
+      explain(on, q) shouldNotContain "row_filter="
+      rows(on, q) shouldBe rows(off, q)
+    }
+    // Known to keep most rows, by the statistics of f (0 to 0.999) too
+    explain(on, s"from '${listFile}' where f < 0.9::double select id, v") shouldNotContain
+      "row_filter="
+    explain(on, s"from '${listFile}' where id < 4990 select id, v") shouldNotContain "row_filter="
+    explain(on, s"from '${listFile}' where id is not null select id, v") shouldNotContain
+      "row_filter="
+    // A folder's files have statistics too
+    val folder = java.nio.file.Files.createTempDirectory(java.nio.file.Path.of("target"), "lists")
+    Seq("a", "b").foreach(n =>
+      java.nio.file.Files.copy(java.nio.file.Path.of(listFile), folder.resolve(s"${n}.parquet"))
+    )
+    explain(on, s"from '${folder}' where f < 0.9::double select id, v") shouldNotContain
+      "row_filter="
+    explain(on, s"from '${folder}' where f < 0.2::double select id, v") shouldContain "row_filter="
+    // The most selective filter runs first
+    explain(
+      on,
+      s"from '${listFile}' where id < 1400 and f < 0.01::double select id, v"
+    ) shouldContain "row_filter=And(Compare(f,"
+    // Without a list to pass over, a comparison of reals stays in the engine
+    explain(on, s"from '${listFile}' where x < 0.007::double select id") shouldNotContain
+      "row_filter="
   }
 
 end EngineScanRowFiltersTest

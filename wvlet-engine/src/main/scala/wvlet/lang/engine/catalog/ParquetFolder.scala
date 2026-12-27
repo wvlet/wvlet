@@ -274,6 +274,17 @@ private[catalog] final class ParquetFolder(
             .map(rs => (rs.map(_._1).min, rs.map(_._2).max))
     }
 
+  override def realRange(column: String): Option[(Double, Double)] =
+    if listing.keys.contains(column) then
+      None
+    else
+      cached(column, "real range") {
+        fromHolding(column)(_.realRange(_))
+          .flatMap(all)
+          .filter(_.nonEmpty)
+          .map(rs => (rs.map(_._1).min, rs.map(_._2).max))
+      }
+
   /**
     * The row groups of every file, in file order; for a partition key, one part per file of a
     * non-null partition, holding its value. Computed once per listing

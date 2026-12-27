@@ -70,6 +70,14 @@ class JobRecorder(store: JobStore) extends QueryEventListener with LogSupport:
         Option(attempts.get(e.queryId)).map(a =>
           JobWrite.Start(e.queryId, a, e.startedAt.getOrElse(Instant.now()))
         )
+      case QueryEventType.RESUMED =>
+        store
+          .get(e.queryId)
+          .map { job =>
+            val attempt = ULID.newULIDString
+            attempts.put(e.queryId, attempt)
+            JobWrite.Resume(e.queryId, job.attemptId, attempt, Instant.now())
+          }
       case QueryEventType.COMPLETED =>
         Option(attempts.remove(e.queryId)).map { a =>
           val state =

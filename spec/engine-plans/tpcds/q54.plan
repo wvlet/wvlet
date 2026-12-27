@@ -57,5 +57,6 @@
   ↓ Project(#0, #1) -> [SEGMENT:int, agg:count_star():long]
 ↙ Scan[Aggregate]() -> [SEGMENT:int, agg:count_star():long]
 ↓ Project(#0, #1, (#0*lit(50:int))) -> [SEGMENT:int, num_customers:long, segment_base:int]
+↓ TopRows(#0, #1, #2, limit=100) -> [SEGMENT:int, num_customers:long, segment_base:int]
 ↓ Morsel[parallelism=N] -> [SEGMENT:int, num_customers:long, segment_base:int]
 ↓ Sort[parallelism=N](#0, #1, #2, limit=100) -> [SEGMENT:int, num_customers:long, segment_base:int]

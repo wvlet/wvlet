@@ -34,9 +34,17 @@ class ModelTestRun(plan: ModelBuildPlan, workEnv: WorkEnv):
   import ModelTestRun.*
 
   private val warnings = ConcurrentHashMap[String, String]()
+  private val rows     = ConcurrentHashMap[String, Long]()
 
   /** The failures of the tests that only warn, by test name */
   def warningOf(name: String): Option[String] = Option(warnings.get(name))
+
+  /** The rows of the last query of a test that didn't pass */
+  def rowsOf(name: String): Option[Long] =
+    if rows.containsKey(name) then
+      Some(rows.get(name))
+    else
+      None
 
   /**
     * Run the queries of a test with `query`, and check their results. A failed check is an error,
@@ -88,6 +96,10 @@ class ModelTestRun(plan: ModelBuildPlan, workEnv: WorkEnv):
     val failed = failures.result()
     if failed.nonEmpty then
       val message = failed.mkString("; ")
+      last match
+        case r: TableRows =>
+          rows.put(test.name, r.totalRows.toLong)
+        case _ =>
       if test.warnOnly then
         workEnv.warn(s"Test ${test.name}: ${message}")
         warnings.put(test.name, message)

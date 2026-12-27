@@ -247,12 +247,6 @@ const config: Config = {
           label: 'Documentation',
         },
         {
-          type: 'docSidebar',
-          sidebarId: 'bookSidebar',
-          position: 'left',
-          label: 'Book',
-        },
-        {
           to: '/docs/engines/',
           position: 'left',
           label: 'Run Anywhere',
@@ -261,6 +255,12 @@ const config: Config = {
           href: '/docs/syntax/',
           position: 'left',
           label: 'Syntax',
+        },
+        {
+          type: 'docSidebar',
+          sidebarId: 'bookSidebar',
+          position: 'left',
+          label: 'Book',
         },
         {
           to: '/docs/for-ai-agents',

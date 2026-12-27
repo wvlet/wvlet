@@ -1,13 +1,15 @@
 name: Packaging
 
-# Runs the container image, the Kubernetes example, and the systemd units of packaging/ as small
-# clusters. See design/releasing.md
+# Builds the platform packages of the CLI as release.yml does, without publishing them, and runs the
+# container image, the Kubernetes example, and the systemd units of packaging/ as small clusters.
+# See design/releasing.md
 on:
   pull_request:
     paths:
       - 'packaging/**'
       - '.github/workflows/packaging.yml'
       - '.github/scripts/add-jlink-runtime.sh'
+      - '.github/actions/native-cli/**'
   schedule:
     - cron: '0 21 * * 0'
   workflow_dispatch:
@@ -20,6 +22,47 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  platform_packages:
+    name: Package for ${{ matrix.platform }}
+    # The same runners as release.yml
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            runner: macos-15
+          - platform: linux-x64
+            runner: ubuntu-22.04
+          - platform: linux-arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+      - uses: ./.github/actions/sbt-cache
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: ./pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/native-cli
+        id: native
+      - name: Package wvlet-cli
+        run: |
+          JVM_OPTS=-Xmx4g ./sbt cli/packArchiveTgz
+          .github/scripts/add-jlink-runtime.sh wvlet-cli/target/wvlet-cli-*.tar.gz \
+            target/wvlet-cli-${{ matrix.platform }}.tar.gz "${{ steps.native.outputs.path }}"
+      - name: Run on machines with and without the native binary's libraries
+        if: ${{ runner.os == 'Linux' }}
+        run: packaging/test/native-fallback.sh target/wvlet-cli-${{ matrix.platform }}.tar.gz
   cluster:
     name: Clusters from the packages
     runs-on: ubuntu-latest

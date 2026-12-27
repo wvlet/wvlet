@@ -16,11 +16,19 @@ import wvlet.lang.compiler.query.QueryProgressMonitor
   *
   * @param placedBy
   *   what decided where the statements run, for the plans' first line
+  * @param durable
+  *   called when the script's last query runs as the durable cluster query of the given id, with
+  *   the number of rows the script returns (None for all); whether the query was kept for a restart
   */
-class QueryRecorder(placedBy: Option[String] = None) extends QueryProgressMonitor:
-  private var sqls     = Vector.empty[String]
-  private var plans    = Vector.empty[String]
-  private var memories = Vector.empty[QueryMemoryUsage]
+class QueryRecorder(
+    placedBy: Option[String] = None,
+    durable: (String, Option[Int]) => Boolean = (_, _) => false
+) extends QueryProgressMonitor:
+  // The row limit of the script's last query, once it starts
+  private var lastQuery = Option.empty[Option[Int]]
+  private var sqls      = Vector.empty[String]
+  private var plans     = Vector.empty[String]
+  private var memories  = Vector.empty[QueryMemoryUsage]
   // Where the statement that starts next runs
   private var placement = Option.empty[String]
   // The parts that ran on the cluster; these hold no plans once they end
@@ -38,6 +46,14 @@ class QueryRecorder(placedBy: Option[String] = None) extends QueryProgressMonito
   override def engineQueryPlaced(p: String): Unit = synchronized {
     placement = Some(placedBy.fold(p)(why => s"${p}; ${why}"))
   }
+
+  override def lastQueryStarted(rowLimit: Option[Int]): Unit = synchronized {
+    lastQuery = Some(rowLimit)
+  }
+
+  override def durableQueryStarted(id: String): Boolean = synchronized(lastQuery).exists(
+    durable(id, _)
+  )
 
   override def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = synchronized {
     if clusterParts.size < QueryRecorder.MaxStatements then

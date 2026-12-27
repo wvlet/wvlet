@@ -77,6 +77,40 @@ class SortOpTest extends UniTest:
       sorted(Some(l), parallel = true) shouldBe sorted(Some(l), parallel = false)
   }
 
+  test("should sort the top rows of each part to the same rows as all of them") {
+    val doubles = Batch(
+      Array(
+        DoubleVec(Array(2.0, Double.NaN, -0.0, 0.0, 1.0, Double.NaN, 1.0), Array.fill(7)(false)),
+        StrVec(Array.fill(7)("s"), Array(false, false, false, true, false, false, true)),
+        LongVec(PType.Int64, Array.tabulate(7)(_.toLong), null)
+      ),
+      7
+    )
+    val doubleSchema = Schema(Field("k", PType.Float64) +: schema.fields.tail)
+    val doubleKeys   = SortKey(ColRef(0, PType.Float64, "k"), ascending = false, nullsFirst = true)
+    for
+      (s, input, ks) <- Seq(
+        (schema, batches, keys),
+        (schema, batches.reverse, keys.reverse),
+        // Every row is better than those before it, and then none is
+        (schema, batches, Seq(SortKey(ColRef(2, PType.Int64, "id"), false, false))),
+        (schema, batches, Seq(SortKey(ColRef(2, PType.Int64, "id"), true, false))),
+        (doubleSchema, Seq(doubles, doubles, doubles), Seq(doubleKeys, keys(1)))
+      )
+      parts <- Seq(1, 3)
+      limit <- Seq(1, 7, 10, 999, 2048, 20000)
+    do
+      val tops =
+        input
+          .grouped(math.max(1, input.size / parts))
+          .map(p => TopRowsOp(BatchesOp(s, p), ks, limit))
+          .toSeq
+      val kept = tops.map(_.drain())
+      kept.foreach(_.map(_.size).sum <= limit shouldBe true)
+      rows(SortOp(BatchesOp(s, kept.flatten), ks, Some(limit))) shouldBe
+        rows(SortOp(BatchesOp(s, input), ks, Some(limit)))
+  }
+
   test("should merge sorted runs with ties going to the earlier run") {
     val v    = LongVec(PType.Int64, Array(1L, 2L, 2L, 1L, 2L, 3L), null)
     val cmp  = SortOp.comparator(Array(v), Seq(SortKey(ColRef(0, PType.Int64, "v"), true, false)))

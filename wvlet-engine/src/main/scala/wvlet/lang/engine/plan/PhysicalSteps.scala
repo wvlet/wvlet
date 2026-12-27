@@ -78,6 +78,7 @@ trait PhysicalSteps:
     plainStringBytes = enabled(Optimization.PlainStringBytes),
     flatFloatLists = enabled(Optimization.FlatFloatLists),
     selectiveRowFilters = enabled(Optimization.SelectiveScanRowFilters),
+    listScanRowFilters = enabled(Optimization.ListScanRowFilters),
     maskedCaseWhen = enabled(Optimization.MaskedCaseWhen),
     windowSharePartitions = enabled(Optimization.WindowSharePartitions),
     windowTopNStream = enabled(Optimization.WindowTopNStream),
@@ -244,6 +245,7 @@ trait PhysicalSteps:
           breakerBuildsFirst = enabled(Optimization.BreakerBuildsFirst),
           sharedPartials = enabled(Optimization.SharedAggPartials),
           adaptivePartials = enabled(Optimization.AdaptivePartialAggs),
+          patientPartials = enabled(Optimization.PatientPartialAggs),
           setOpJoins = enabled(Optimization.SetOpJoins),
           packAggKeys = enabled(Optimization.PackAggKeys),
           streamPackAggKeys = enabled(Optimization.StreamPackAggKeys),
@@ -264,6 +266,7 @@ trait PhysicalSteps:
           parallelMergeJoin = enabled(Optimization.ParallelMergeJoin),
           boundedMergeOutput = enabled(Optimization.BoundedMergeJoinOutput),
           aboveWindows = enabled(Optimization.ParallelAboveWindows),
+          topRowsBeforeSort = enabled(Optimization.TopRowsBeforeSort),
           configureJoin = configureJoin
         )
       else

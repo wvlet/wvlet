@@ -78,4 +78,5 @@
 ↓ PartitionedAgg[parallelism=N](keys=[#0], aggs=[agg:sum(#1)]) -> [i_manufact_id:long, __final_0:decimal(38,2)]
 ↓ Project(#0, #1) -> [i_manufact_id:long, agg:sum(#1):decimal(38,2)]
 ↓ Project(#0, #1) -> [i_manufact_id:long, total_sales:decimal(38,2)]
+↓ TopRows(#1, limit=100) -> [i_manufact_id:long, total_sales:decimal(38,2)]
 ↓ Sort[parallelism=N](#1, limit=100) -> [i_manufact_id:long, total_sales:decimal(38,2)]

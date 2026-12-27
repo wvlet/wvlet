@@ -46,8 +46,10 @@ trait LogFileFormat:
   /** The source that reads the files of `version` */
   def table(version: LogTableVersion): LogTable
 
-  /** The source of one file that holds the table's columns */
-  def part(name: String, file: DataFile): LogPart
+  /**
+    * The source of one file that holds the table's columns, `columns`, which it lists in that order
+    */
+  def part(name: String, file: DataFile, columns: => Seq[LogColumn]): LogPart
 
   /** The source of one file written at a schema version with other columns than `columns` */
   def olderPart(name: String, location: String, file: DataFile, columns: Seq[LogColumn]): LogPart

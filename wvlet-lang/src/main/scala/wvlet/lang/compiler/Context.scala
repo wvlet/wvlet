@@ -34,6 +34,8 @@ import wvlet.lang.model.Type
 import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.plan.ExtendDef
 import wvlet.lang.model.plan.Import
+import wvlet.lang.model.plan.ModelScan
+import wvlet.lang.model.plan.Relation
 import wvlet.uni.log.LogSupport
 
 import java.util.concurrent.ConcurrentHashMap
@@ -53,8 +55,9 @@ case class TypeClassMapping(definition: ExtendDef, unit: CompilationUnit)
 case class GlobalContext(compilerOptions: CompilerOptions):
   // Used for specifying a context file to lookup queries, types, and models
   private var contextUnit: Option[CompilationUnit] = None
-  private var symbolCount                          = 0
-  private var rootContext: Context                 = null
+  // Atomic, as threads that run a compiled plan may load a file of the standard library
+  private val symbolCount          = java.util.concurrent.atomic.AtomicInteger()
+  private var rootContext: Context = null
 
   // The variables with the text of the manifest they are of
   private var loadedVariables: Option[(String, ProjectVariables)] = None
@@ -105,6 +108,12 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   // Package-level index of the top-level symbols of all compilation units, used for global
   // symbol lookup without scanning every unit (issue #1811)
   val symbolIndex = GlobalSymbolIndex()
+
+  /**
+    * The relation to read in place of a model's query, for a model that `wvlet build` persisted.
+    * None inlines the query. Set only while a statement runs that may read built tables
+    */
+  var builtModelOf: (ModelScan, Symbol) => Option[Relation] = (_, _) => None
 
   // Globally available definitions (Name and Symbols)
   var defs: GlobalDefinitions = scala.compiletime.uninitialized
@@ -292,9 +301,7 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   def setContextUnit(unit: CompilationUnit): Unit         = contextUnit = Some(unit)
   def setContextUnit(unit: Option[CompilationUnit]): Unit = contextUnit = unit
 
-  def newSymbolId: Int =
-    symbolCount += 1
-    symbolCount
+  def newSymbolId: Int = symbolCount.incrementAndGet()
 
   def getFile(name: NameExpr): VirtualFile = files.getOrElseUpdate(name, LocalFile(name.fullName))
 
@@ -371,7 +378,9 @@ case class Context(
     // The connector of a `model <name> in <connector>` body: its tables and dialect
     pinnedCatalog: Option[ConnectorCatalogEntry] = None,
     // Where the queries must run, whatever the session chose: the target of a server's queue
-    requiredPlacement: Option[QueryPlacement] = None
+    requiredPlacement: Option[QueryPlacement] = None,
+    // Print the paths of data files relative to the work folder, in SQL that is compared, not run
+    printsProjectPaths: Boolean = false
 ) extends LogSupport:
   def isGlobalContext: Boolean = compilationUnit.isPreset || owner.isNoSymbol
 
@@ -421,6 +430,17 @@ case class Context(
     )
     .map(global.visibleEntry(connectorName, _))
 
+  /** Whether `name` is a wvlet connector that runs the names it starts: `active`, or the default */
+  def isActiveWvlet(name: String, active: Option[String] = None): Boolean = wvletConnector(name)
+    .exists(e => active.orElse(global.defaultConnectionName).fold(e.isDefault)(_ == name))
+
+  /** Whether `name` is a wvlet connector whose tables the active engine doesn't know */
+  def isOtherWvlet(name: String, active: Option[String] = None): Boolean =
+    wvletConnector(name).isDefined && !isActiveWvlet(name, active)
+
+  private def wvletConnector(name: String): Option[ConnectorCatalogEntry] = connectorCatalog(name)
+    .filter(e => e.site == CatalogSite.Connector && !e.isHosted && e.catalog.dbType == DBType.Wvlet)
+
   /** Whether `name` is a database imported on the in-process wvlet engine */
   def isEngineDatabase(name: String): Boolean = connectorCatalog(name).exists(
     _.site == CatalogSite.Engine
@@ -433,6 +453,10 @@ case class Context(
   def withDebugRun(isDebug: Boolean): Context = this.copy(isDebugRun = isDebug)
   def withQueryProgressMonitor(monitor: QueryProgressMonitor): Context = this.copy(
     queryProgressMonitor = monitor
+  )
+
+  def withProjectPaths(printsProjectPaths: Boolean): Context = this.copy(printsProjectPaths =
+    printsProjectPaths
   )
 
   def withRequiredPlacement(placement: Option[QueryPlacement]): Context = this.copy(
@@ -517,7 +541,8 @@ case class Context(
     queryProgressMonitor = queryProgressMonitor,
     typerState = typerState,
     pinnedCatalog = pinnedCatalog,
-    requiredPlacement = requiredPlacement
+    requiredPlacement = requiredPlacement,
+    printsProjectPaths = printsProjectPaths
   )
 
   def findTermSymbolByName(name: String): Option[Symbol] = findSymbolByName(Name.termName(name))
@@ -556,11 +581,12 @@ case class Context(
         val definingFiles = entries.filterNot(_.unit.isPreset).map(_.fileName).distinct
         if definingFiles.size > 1 then
           global.addDuplicateDefinition(name, definingFiles)
-          warn(
-            s"Duplicate top-level definition of '${name}' in ${definingFiles.mkString(
-                ", "
-              )}; the definition in ${definingFiles.head} is used"
-          )
+          if global.compilerOptions.logDiagnostics then
+            warn(
+              s"Duplicate top-level definition of '${name}' in ${definingFiles.mkString(
+                  ", "
+                )}; the definition in ${definingFiles.head} is used"
+            )
 
     // As a last resort, a name imported by its own name (e.g., import model1) still resolves
     // across all packages, regardless of package visibility
@@ -589,6 +615,19 @@ case class Context(
       relativePath
     else
       s"${global.compilerOptions.workEnv.path}/${relativePath}"
+
+  /**
+    * The path of a data file, as a query has it, relative to the work folder, the same however that
+    * folder was given. A remote URL, or an absolute path outside the folder, is returned as is
+    */
+  def projectPath(path: String): String =
+    if DataFilePath.isRemote(path) then
+      path
+    else if SourceIO.isAbsolutePath(path) then
+      val folder = SourceIO.absolutePath(global.compilerOptions.workEnv.path)
+      SourceIO.absolutePath(path).stripPrefix(s"${folder.stripSuffix("/")}/")
+    else
+      IO.path(path).normalize.path
 
   /**
     * Return a resolved file path or URL
@@ -640,7 +679,8 @@ case class ConnectorCatalogEntry(
     defaultSchema: String,
     catalogProvider: Option[String => Catalog] = None,
     site: CatalogSite = CatalogSite.Connector,
-    isHosted: Boolean = false
+    isHosted: Boolean = false,
+    isDefault: Boolean = false
 ):
   // Non-primary catalogs are cached per name so repeated 4-part resolutions reuse one Catalog
   // instance (and its lazily fetched metadata) instead of rebuilding it on every reference

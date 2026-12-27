@@ -50,4 +50,5 @@
 ↓ Project(#0, #1, #2, #4, #5) -> [gross_margin:double, i_category:string, i_class:string, t_class:int, lochierarchy:int]
 ↓ Window[parallelism=N](win:rank() over(#4,case((#3=lit(0:int))->#1;None);#0;None)) -> [gross_margin:double, i_category:string, i_class:string, t_class:int, lochierarchy:int, __wv_win0:long]
 ↓ Project(#0, #1, #2, #4, #5) -> [gross_margin:double, i_category:string, i_class:string, lochierarchy:int, rank_within_parent:long]
+↓ TopRows(#3 desc, case((#3=lit(0:int))->#1;None), #4, limit=100) -> [gross_margin:double, i_category:string, i_class:string, lochierarchy:int, rank_within_parent:long]
 ↓ Sort[parallelism=N](#3 desc, case((#3=lit(0:int))->#1;None), #4, limit=100) -> [gross_margin:double, i_category:string, i_class:string, lochierarchy:int, rank_within_parent:long]

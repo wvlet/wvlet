@@ -17,23 +17,25 @@ import scala.util.Try
   */
 private[duckdb] class DuckDBApi private (libPath: String):
 
-  private val lib: KoffiLib = Koffi.load(libPath)
+  private val lib: KoffiLib = Koffi.module.load(libPath)
 
   // Declare the duckdb_result struct layout so koffi can size stack allocations correctly
   // when functions take `_Out_ duckdb_result *`. Fields below `internal_data` are all
   // deprecated per duckdb.h, but their slots still have to be present.
-  Koffi.struct(
-    "duckdb_result",
-    js.Dynamic
-      .literal(
-        deprecated_column_count = "uint64_t",
-        deprecated_row_count = "uint64_t",
-        deprecated_rows_changed = "uint64_t",
-        deprecated_columns = "void *",
-        deprecated_error_message = "char *",
-        internal_data = "void *"
-      )
-  )
+  Koffi
+    .module
+    .struct(
+      "duckdb_result",
+      js.Dynamic
+        .literal(
+          deprecated_column_count = "uint64_t",
+          deprecated_row_count = "uint64_t",
+          deprecated_rows_changed = "uint64_t",
+          deprecated_columns = "void *",
+          deprecated_error_message = "char *",
+          internal_data = "void *"
+        )
+    )
 
   // Bound functions. Stored as `js.Function` and invoked via `.call(thisArg, args*)`; output
   // pointers are passed as single-element `js.Array` instances per koffi convention.
@@ -105,10 +107,16 @@ private[duckdb] object DuckDBApi:
 
   /** Cached load attempt — populated lazily on first access. */
   private lazy val cached: Option[DuckDBApi] =
-    if isNode then
+    if isNode && koffiError.isEmpty then
       tryLoad()
     else
       None
+
+  /** Why koffi, the npm package that calls libduckdb, could not be loaded */
+  private lazy val koffiError: Option[String] = Try(Koffi.module)
+    .failed
+    .toOption
+    .map(_.getMessage.linesIterator.nextOption().getOrElse("unknown error"))
 
   // A browser loads no native library, and has no `process`
   private def isNode: Boolean = js.typeOf(js.Dynamic.global.process) != "undefined"
@@ -116,8 +124,19 @@ private[duckdb] object DuckDBApi:
   /** Real [[DuckDBApi]] if libduckdb is loadable on this Node runtime, otherwise `None`. */
   def instance: Option[DuckDBApi] = cached
 
-  /** Error message for when no libduckdb could be loaded */
+  /** Error message for when koffi or libduckdb could not be loaded */
   def notAvailableMessage: String =
+    if !isNode then
+      "DuckDB is not available: it needs Node.js"
+    else
+      koffiError match
+        case Some(reason) =>
+          "DuckDB is not available: the npm package koffi, which loads libduckdb, could not be " +
+            s"loaded (${reason}). Run `npm install koffi`, or reinstall @wvlet/cli"
+        case None =>
+          libduckdbNotAvailable
+
+  private def libduckdbNotAvailable: String =
     "libduckdb is not available. Install DuckDB (e.g. `brew install duckdb`) or set " +
       "WVLET_LIBDUCKDB to the absolute path of libduckdb: " +
       "https://wvlet.org/wvlet/docs/usage/install#npm"

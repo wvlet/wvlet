@@ -38,6 +38,24 @@ wvlet [global options] <command> [command options]
 | `--strict` | Fail compilation on typing errors and on columns that the input is known not to have (`compile`, `to_wvlet`, `run`) |
 | `--var <name>=<value>` | Set a [variable](../syntax/model-pipelines.md#variables) of `wvlet.json` for this command. Repeat it for more |
 
+### Faster `run`, `build`, and `init` {#native-commands}
+
+The Homebrew `wvlet` and the release packages for a platform include a native binary, which starts at once instead of starting a Java runtime. `wvlet run`, `wvlet build`, and `wvlet init` use it by themselves when your project needs nothing that only the Java runtime has. They run on the Java runtime, as every other command does, when one of these applies:
+
+- The profile connects to Trino, DuckDB, Snowflake, or another system, or reads a remote location such as `s3://`.
+- `wvlet run` is given statements that write, such as `save to`.
+- A query reads the generated `tpch` or `tpcds` tables, or has a regular expression with lookaround, back references, or other syntax that only Java supports.
+- The project uses script functions, the GPU plugin, `--run-store`, or a model with an `engine` or a `timeout`.
+- The tables and files of the project are larger than 256 MB. The Java runtime builds independent models in parallel.
+- `JAVA_OPTS` or `JVM_OPTS` is set.
+- The binary can't start: on Linux it needs glibc 2.35 or later and libcurl.
+
+The results are the same either way. To see which one runs, set `WVLET_NATIVE=debug`; to always use the Java runtime, set `WVLET_NATIVE=off`:
+
+```bash
+WVLET_NATIVE=debug wvlet build
+```
+
 ## Commands
 
 ### `wvlet compile`
@@ -330,6 +348,7 @@ wvlet run [options] [query]
 | `--catalog <name>`, `--schema <name>` | Override the default engine's catalog and schema |
 | `--format <type>` | Output format: `box` (default, the first 40 rows; on the wvlet engine, results of more than 10,000 rows are not counted to the end) or `csv` (every row of the last result) |
 | `--host`, `--port`, `--user`, `--https`, `--no-https` | Connect to a Trino coordinator, or with `-t wvlet` to a remote [wvlet server](remote-server.md). Trino uses HTTPS unless you pass `--no-https` or the profile sets `"useHttps": false`; a wvlet server uses HTTP unless you pass `--https`. Passwords and tokens come from the profile only |
+| `--inline` | Run every model from its definition instead of [reading the tables of `wvlet build`](../syntax/model-pipelines.md#query-built-models) |
 | `--timeout <time>` | Stop the run after `500ms`, `30s`, `5m`, or `1h`, and exit with status 1 and `OPERATION_TIMED_OUT` (default: no timeout). It covers compiling and every statement of the run. On the npm `wvlet`, a DuckDB statement is not stopped midway |
 | `-q, --queue <name>`, `--client-tag <tag>` | With `-t wvlet`: the server [queue](./remote-server.md#queues) to wait in, if the server's rules allow it, and a tag its rules can match |
 | `--allow-udf-dir <dir>` | Run [script functions](../syntax/user-defined-functions.md#script-functions) whose files are in this folder (after symlinks). Repeatable (default: none) |
@@ -369,11 +388,21 @@ Start the interactive [REPL](repl.md). A bare `wvlet` on a terminal does the sam
 wvlet repl [-p <profile>] [-t <engine>] [-c <command>] [-f <file>]
 ```
 
-`-c` runs a command and exits, `-f` runs the commands in a file and exits.
+`-c` runs a command and exits, `-f` runs the commands in a file and exits. Like `wvlet run`, it [reads the tables of `wvlet build`](../syntax/model-pipelines.md#query-built-models) unless you pass `--inline`.
+
+### `wvlet init`
+
+Create a small project that `wvlet build` builds as is: raw data as a CSV file, two models with keys, a data test, and a README with the next commands. It needs no profile and no network. See [Model Pipelines](../syntax/model-pipelines.md#start-a-project).
+
+```bash
+wvlet init shop
+```
+
+The folder must be new or empty, apart from a `.git` folder. `wvlet init .` fills the current folder.
 
 ### `wvlet build`
 
-Build materialized models in dependency order. The npm and Native `wvlet` build one model at a time; see [Model Pipelines](../syntax/model-pipelines.md) for what only the JVM CLI does.
+Build materialized models in dependency order. The npm `wvlet` and the [native binary](#native-commands) build one model at a time; see [Model Pipelines](../syntax/model-pipelines.md) for what only the JVM CLI does.
 
 ```bash
 wvlet build [options]
@@ -385,7 +414,9 @@ wvlet build [options]
 |--------|-------------|
 | `-w <folder>` | Project folder with .wv files (default `.`: the nearest folder at or above the current folder that holds a [`wvlet.json`](../syntax/model-pipelines.md#projects), else the current folder) |
 | `-s, --select <selectors>` | Models to build, comma-separated: `m`, `m+` (with downstream), `+m` (with upstream) |
-| `--dry-run` | Print the build order, SQL, and data tests without running anything |
+| `--dry-run` | Build nothing, and show [what a build would change](../syntax/model-pipelines.md#preview): models, columns, and the models and tests that break |
+| `--sql` | With `--dry-run`, also print the SQL of each model |
+| `--rows` | With `--dry-run`, also run the query of each model that is already built, and show the rows that differ from its table |
 | `--skip-tests` | Build without running the models' [data tests](../syntax/model-pipelines.md#data-tests) |
 | `--var <name>=<value>` | Set a [variable](../syntax/model-pipelines.md#variables) of `wvlet.json` for this command. Repeat it for more |
 | `-p, --profile <name>` | Profile to use |
@@ -402,6 +433,27 @@ wvlet build
 # Build a model and everything downstream of it
 wvlet build -s stg_orders+
 ```
+
+When it ends, it prints the table, rows, and time of each model, and a total. Under each [failed data test](../syntax/model-pipelines.md#data-tests) is a command that shows all its failing rows.
+
+### `wvlet flow`
+
+Run and manage the [flows](../syntax/flow.md) defined in the working folder.
+
+```bash
+wvlet flow <subcommand> [options]
+```
+
+| Subcommand | Description |
+|--------|-------------|
+| `run <flow>` | Run a flow and print the state of each stage. Pass arguments as in `"my_flow(segment = 'a')"` |
+| `list`, `show <flow>` | List the flows, or show the plan of one |
+| `session list`, `session show <run_id>` | List past and current runs, or show the stages of one |
+| `session cancel`, `resume`, `clean` | *JVM CLI.* [Stop, resume, or delete runs](../syntax/flow.md#watch-and-manage-runs) |
+| `scheduler` | *JVM CLI.* Run flows on their [cron schedules](../syntax/flow.md#flow-scheduling) |
+| `backfill <flow> --from <date>` | *JVM CLI.* Run a scheduled flow for [each past window](../syntax/flow.md#backfill) |
+
+See [Run a flow](../syntax/flow.md#wvlet-flow-cli) for examples, and [Flows on the npm wvlet](../syntax/flow.md#npm-and-native) for what the npm `wvlet` does differently.
 
 ### `wvlet deploy`
 
@@ -553,6 +605,8 @@ wvlet server [options]
 | `--cluster-host <address>` | Address the cluster port listens on, e.g. `0.0.0.0` for workers on other hosts (default: `127.0.0.1`) |
 | `--cluster-mode <mode>` | Where wvlet-engine queries run: `auto` (large ones on the cluster), `local`, or `cluster` (default: `auto`) |
 | `--cluster-max-query-memory <size>` | Memory one query may hold on all workers together, e.g. `64GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit) |
+| `--cluster-exchange <uri>` | Keep what the tasks of long cluster queries exchange in this private object store folder, e.g. `s3://bucket/wvlet-exchange`, so that they [go on after a worker is lost](../engines/wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost) or the server restarts (default: none) |
+| `--cluster-durable-after <duration>` | Expected run time from which a query uses `--cluster-exchange`, e.g. `30m` (default: `1h`) |
 
 **Examples:**
 

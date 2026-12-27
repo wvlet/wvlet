@@ -13,13 +13,14 @@ wvlet build
 ```
 
 ```bash
-flow build (run: 01manwk8c18er1d4hz5rvv1r9k):
-  stage orders: success (attempts: 1)
-  stage city_totals: success (attempts: 1)
-  stage daily_totals: success (attempts: 1)
+build (run: 01maq3m8sf2ctangnzvdmp4y1n) in target/lstore:
+  main.orders        3 rows  331ms
+  main.city_totals   2 rows  312ms
+  main.daily_totals  2 rows  350ms
+Built 3 models in 2.11s
 ```
 
-The output has a line for each table, which it calls a *stage*. The ID after `run` differs each time.
+The output has a line for each table, with its number of rows and the time that it took. `main` is the group of tables, called a *schema*, that a build uses by default. The ID after `run` and the times differ each time.
 
 The build saved `orders` first, although it is the last model in the file. The other two models read `orders`, so they can't be saved before it. You didn't write this order anywhere. Wvlet gets it from the names of the models that each query reads, for example after `from` or `join`.
 
@@ -27,17 +28,10 @@ The order of the models in a file therefore doesn't matter, and neither does the
 
 ## Reading the Tables
 
-A build puts its tables in a database in the folder `target/lstore/main`. Open it as in [Chapter 11](../storing-tables/databases.md):
-
-```wvlet title="read_totals.wv"
-import database 'target/lstore/main' as built
-
-from built.daily_totals
-order by ordered_on
-```
+After a build, a query on a model reads its saved table:
 
 ```bash
-wvlet run -f read_totals.wv
+wvlet run "from daily_totals order by ordered_on"
 ```
 
 ```bash
@@ -52,9 +46,13 @@ wvlet run -f read_totals.wv
 └─────────────────────────────────┘
 ```
 
-`as built` gives the database a shorter name for this query.
+Before the rows, a line such as `Read built table daily_totals (built 6 s ago)` says that they come from the last build. If you change a model after the build, a query runs the changed model instead, until you build again. To run the queries of all the models on the current data, add `--inline`:
 
-The name decides what you read. `from built.daily_totals` returns the rows of the last build. `from daily_totals` without the database name still runs the query of the model on the current data.
+```bash
+wvlet run --inline "from daily_totals order by ordered_on"
+```
+
+The tables are in a database in the folder `target/lstore/main`, which you can also open as in [Chapter 11](../storing-tables/databases.md).
 
 The folder `target` is for files that a command can create again. You can delete it, and the next build writes all the tables again. You lose only the list of past builds. For tables that you can't compute again, use a database in another folder.
 
@@ -79,11 +77,14 @@ wvlet build
 ```
 
 ```bash
-  stage wrong_dates: failed (attempts: 1): Could not convert '120' to date
-  stage num_dates: skipped (attempts: 0)
+  wrong_dates: failed: Could not convert '120' to date
+    See its SQL: wvlet build --dry-run --sql -s wrong_dates
+  skipped: num_dates
+Build failed: 3 of 5 models built in 2.30s
+Nothing was published: the tables are those of the last successful build
 ```
 
-The build skips `num_dates`, because the table that it reads is missing. It still tries the models that don't read `wrong_dates`, so one run can show several mistakes. A mistake in a skipped model stays hidden until the model runs. The output also has a line with `success` for each of the three other models.
+The build skips `num_dates`, because the table that it reads is missing. It still tries the models that don't read `wrong_dates`, so one run can show several mistakes. A mistake in a skipped model stays hidden until the model runs. The output also has a line for each of the three other models.
 
 The tables of those three models don't change either, because a build makes all its new tables visible together at the end. If you read the tables after a failed build, you therefore get the tables of the last good build, and they all belong to the same run.
 

@@ -169,8 +169,9 @@ model daily_sales with { materialized: 'incremental' } = {
 When rows are appended to `orders`, the build updates the totals of only the days the new paid orders fall on. When `orders` is unchanged, the build skips the model:
 
 ```
-flow build (run: ...):
-  stage daily_sales: success (attempts: 1), incremental (4 changes)
+build (run: ...) in target/lstore:
+  main.daily_sales  120 rows  85ms  incremental (4 changes)
+Built 1 model in 1.32s
 ```
 
 Scans, filters, projections, `concat`, inner joins, aggregations, and `distinct` are refreshed incrementally; other queries are rebuilt, and the build says why. See [Incremental models](./syntax/model-pipelines#incremental-models).

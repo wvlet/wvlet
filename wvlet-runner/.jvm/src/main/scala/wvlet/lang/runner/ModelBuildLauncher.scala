@@ -44,7 +44,7 @@ object ModelBuildLauncher extends LogSupport:
     * its engine (i.e., not built yet)
     */
   def checkUpstreamsBuilt(plan: BuildPlan, connectorFor: BuildModel => Connector): Unit = plan
-    .checkUpstreamsBuilt(m => FlowStageEngine.of(connectorFor(m)).tableExists(m.targetName))
+    .checkUpstreamsBuilt(m => FederatedStageEngine.of(connectorFor(m)).tableExists(m.targetName))
 
   /**
     * Execute a build plan, after checking that unselected upstream models are built. The models
@@ -68,11 +68,11 @@ object ModelBuildLauncher extends LogSupport:
           .engine
           .flatMap(e => profile.connectors.find(_.name == e))
           .map(provider.getConnector)
-          .filter(FlowStageEngine.canRunStages)
+          .filter(FederatedStageEngine.canRunStages)
           .getOrElse(provider.getConnector(profile.defaultEngine))
         checkUpstreamsBuilt(plan, connectorFor)
         plan.withRunnableTests(workEnv)(m =>
-          FlowStageEngine.of(connectorFor(m)).tableExists(m.targetName)
+          FederatedStageEngine.of(connectorFor(m)).tableExists(m.targetName)
         )
       }
     val tests             = ModelTestRun(runnable, workEnv)

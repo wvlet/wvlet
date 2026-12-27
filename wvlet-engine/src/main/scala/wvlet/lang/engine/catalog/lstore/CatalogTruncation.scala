@@ -13,12 +13,15 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogOp.SetHorizon
 import wvlet.lang.lstore.LogBranch
 import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.LogRootCodec
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTruncationMarks
 import wvlet.lang.lstore.RowVersion
+import wvlet.uni.log.LogSupport
 
 /**
   * Log truncation (`design/lstore-format.md`, Log truncation): per branch, commits a horizon at or
@@ -27,7 +30,7 @@ import wvlet.lang.lstore.RowVersion
   * horizon that are older than the grace period. `log/<horizon>` and later batches stay, so the log
   * is never empty and its oldest batch shows where it starts.
   */
-object CatalogTruncation:
+object CatalogTruncation extends LogSupport:
 
   /**
     * Truncates the log of every branch of the database of `c` at time `now`; returns the batches
@@ -44,14 +47,40 @@ object CatalogTruncation:
     val branches = LogBranches.list(c.database, LogCatalog.parallelCalls)
     val catalogs = CatalogExpiry.branchesOf(c, branches)
     val byName   = catalogs.map(b => b.branch -> b).toMap
-    catalogs
-      .map { b =>
-        val readers = descendants(b.branch, branches).flatMap((d, cap) =>
-          byName.get(d.name).map(_ -> cap)
+    val ids      = branches.map(_.id).toSet
+    val prepared = catalogs.flatMap { b =>
+      val readers = descendants(b.branch, branches).flatMap((d, cap) =>
+        byName.get(d.name).map(_ -> cap)
+      )
+      prepare(b, readers, record, now - graceMillis, checks)
+    }
+    if prepared.isEmpty then
+      0
+    else
+      // A branch created since the listing may need the batches. The creator of one that this
+      // listing misses finds the horizons and the roots, which are there by now, when it checks its
+      // fork (`truncation_sees`)
+      val current = LogBranches.list(c.database, LogCatalog.parallelCalls)
+      prepared
+        .filterNot(t =>
+          descendants(t.branch.branch, current).exists((r, cap) =>
+            !ids.contains(r.id) && cap < t.branch.forkStart(cap)
+          )
         )
-        truncateBranch(b, readers, record, now - graceMillis, checks)
-      }
-      .sum
+        .map(delete)
+        .sum
+    end if
+
+  end truncate
+
+  // Batches of `branch` to delete, whose `roots`, its own and one per reader, are in storage
+  private case class Prepared(
+      branch: LogCatalog,
+      readers: Seq[LogCatalog],
+      horizon: Long,
+      roots: Seq[CatalogRoot],
+      batches: Seq[String]
+  )
 
   /**
     * The branches that read the log of `branch`, each with the last version of it they read: the
@@ -91,13 +120,15 @@ object CatalogTruncation:
     val caps = floors(b) ++ readers.flatMap((r, cap) => (cap +: floors(r)) ++ pins(r, cap))
     (caps :+ head).min.max(0L)
 
-  private def truncateBranch(
+  // Commits the horizon of `b` and makes sure of the roots that stand in for the batches below it;
+  // None when no batch may go
+  private def prepare(
       b: LogCatalog,
       readers: Seq[(LogCatalog, Long)],
       record: RetentionRecord,
       cutoff: Long,
       checks: Option[SetChecks]
-  ): Int =
+  ): Option[Prepared] =
     val head   = b.head
     val h      = horizonFor(b, readers, record, head)
     val branch = b.branchInfo
@@ -120,21 +151,33 @@ object CatalogTruncation:
       b.commit(Seq(SetHorizon(h)), author = "wvlet-expire")
     val horizon = b.latest.horizon
     val gone    = deletable(horizon)
-    // The roots that stand in for the batches, None when one is missing
-    lazy val roots =
-      rootFrom(b, horizon, checks).toSeq ++
-        readers.flatMap((r, _) => rootFrom(r, horizon - 1, checks))
-    if gone.isEmpty || roots.size <= readers.size then
-      0
+    if gone.isEmpty then
+      None
     else
-      if roots.exists(_.columnar) then
-        b.requireColumnarRoots()
-      // Before any batch goes, so readers of this log, on any branch, tell the gap from the head
-      (b +: readers.map(_._1)).foreach(r => LogTruncationMarks.put(r.storage, horizon))
-      b.database.deleteAll(gone)
-      gone.size
+      val roots =
+        rootFrom(b, horizon, checks).toSeq ++
+          readers.flatMap((r, _) => readerRoot(r, horizon - 1, checks))
+      Option.when(roots.size > readers.size)(Prepared(b, readers.map(_._1), horizon, roots, gone))
 
-  end truncateBranch
+  end prepare
+
+  private def delete(t: Prepared): Int =
+    if t.roots.exists(_.columnar) then
+      t.branch.requireColumnarRoots()
+    // Before any batch goes, so readers of this log, on any branch, tell the gap from the head
+    (t.branch +: t.readers).foreach(r => LogTruncationMarks.put(r.storage, t.horizon))
+    t.branch.database.deleteAll(t.batches)
+    t.batches.size
+
+  // `rootFrom` of a branch that reads the log. One left by a creation that never finished may have
+  // lost the partition sets a root needs, and then keeps the batches
+  private def readerRoot(r: LogCatalog, seq: Long, checks: Option[SetChecks]): Option[CatalogRoot] =
+    try
+      rootFrom(r, seq, checks)
+    catch
+      case e: WvletLangException if ExpiredSets(r).isLeftover =>
+        warn(s"Unusable branch ${r.branch} keeps the log it starts from: ${e.getMessage}")
+        None
 
   // The latest valid root of branch `b`, when at or above `seq`, writing one at its head if not
   private def rootFrom(b: LogCatalog, seq: Long, checks: Option[SetChecks]): Option[CatalogRoot] =
@@ -143,10 +186,14 @@ object CatalogTruncation:
       .load(b.storage, b.database, Long.MaxValue, intact = p => checks.exists(_.isIntact(p)))
       .map(_._1)
       .filter(_.seq >= seq)
-    val root = found.orElse {
-      b.compact()
-      found
-    }
+    // The latest root is read only when it may do: checking one reads every index it names
+    val root = Option
+      .when(LogRootCodec.hint(b.storage).forall(_ >= seq))(())
+      .flatMap(_ => found)
+      .orElse {
+        b.compact()
+        found
+      }
     root.foreach(r => checks.foreach(_.rootPassed(r)))
     root
 

@@ -8,32 +8,78 @@ title: Model Pipelines
 
 A folder of `.wv` files can work like a [dbt](https://www.getdbt.com/) project. You define [models](data-models.md), mark the ones to persist, and `wvlet build` writes them as tables or views in dependency order. Use it when you want query results kept for dashboards and other tools, or refreshed without recomputing everything. Wvlet works out the dependency graph from model references, so you don't need `ref()` calls or a separate DAG file.
 
-```wvlet
--- staging.wv
-model stg_orders with { materialized: 'table' } = {
-  from raw.orders
-  where status != 'cancelled'
-}
+## Start a project {#start-a-project}
 
--- marts.wv
-model customer_totals with { materialized: 'table', schema: 'marts' } = {
-  from stg_orders
-  group by customer_id
-  agg amount.sum as total
-}
-```
+`wvlet init` creates a small project that builds as is, with no profile and no database to set up:
 
 ```bash
+wvlet init shop
+cd shop
 wvlet build
 ```
 
 ```
-flow build (run: ...):
-  stage stg_orders: success (attempts: 1)
-  stage customer_totals: success (attempts: 1)
+build (run: ...) in target/lstore:
+  main.stg_orders     6 rows  317ms
+  main.daily_revenue  3 rows   63ms
+Built 2 models in 1.59s. Tests: 5 passed
 ```
 
-`customer_totals` reads `stg_orders`, so the build writes `stg_orders` first. A model can read models defined in other `.wv` files of the project folder. This page explains how to choose what each model persists, how the build orders and selects models, how incremental models refresh, and how to organize, deploy, and migrate a project. The [Reference](#reference) at the end lists every config key and option.
+Each line has the table, its rows, and the time it took to build. The row count is left out where the engine doesn't know it without a scan, such as on Trino.
+
+The project has raw data in `data/orders.csv` and two models. `models/staging/stg_orders.wv` cleans the raw rows, and `models/marts/daily_revenue.wv` sums them by day:
+
+```wvlet
+type order_key = {
+  order_id: int primary key
+}
+
+model stg_orders extends order_key with { materialized: 'table' } = {
+  from 'data/orders.csv'
+  select
+    id as order_id,
+    customer,
+    status.lower as status,
+    ordered_at::date as ordered_on,
+    amount::decimal[10,2] as amount
+}
+```
+
+```wvlet
+type day_key = {
+  ordered_on: date primary key
+}
+
+model daily_revenue extends day_key with { materialized: 'table' } = {
+  from stg_orders
+  where status != 'cancelled'
+  group by ordered_on
+  agg _.count as orders, amount.sum as revenue
+}
+```
+
+`daily_revenue` reads `stg_orders`, so the build writes `stg_orders` first. The build then [tests the rows](#data-tests): each `primary key` must be unique and not null, and the query in `tests/orders.wv` must return no rows. To see the result, query the model:
+
+```bash
+wvlet run "from daily_revenue"
+```
+
+```
+┌────────────┬────────┬───────────────┐
+│ ordered_on │ orders │    revenue    │
+│    date    │  long  │ decimal(38,2) │
+├────────────┼────────┼───────────────┤
+│ 2026-01-05 │      2 │        155.50 │
+│ 2026-01-06 │      1 │         64.25 │
+│ 2026-01-07 │      2 │        228.90 │
+├────────────┴────────┴───────────────┤
+│ 3 rows                              │
+└─────────────────────────────────────┘
+```
+
+To make the project yours, replace `data/orders.csv`, or read a table instead of the file, and add a `.wv` file in `models/` for each new model. A model can read models defined in other `.wv` files of the project folder.
+
+This page explains how to choose what each model persists, how the build orders and selects models, how incremental models refresh, and how to organize, deploy, and migrate a project. The [Reference](#reference) at the end lists every config key and option.
 
 ## Mark the models to persist {#materializing-models}
 
@@ -57,7 +103,30 @@ A model reference keeps the model's static type wherever it appears. Wvlet never
 
 - During `wvlet build`, a model that reads a materialized model reads its persisted table or view, as dbt's `ref()` does. This also applies when the read goes through ephemeral models without parameters.
 - A model can also read another model's relation by its table name, such as `from main.orders` in a model with `schema: 'marts'`. The build still runs it after that model, and `-s +m` selects it.
-- Everywhere else (`wvlet run`, the REPL, spec tests), models are inlined as before. Queries therefore never fail on a table that has not been built yet, and never read stale results.
+- `wvlet run` and the REPL read the tables that `wvlet build` wrote; see [Query what you built](#query-built-models).
+- Everywhere else (`wvlet compile`, flows, spec tests), models are inlined.
+
+### Query what you built {#query-built-models}
+
+After `wvlet build`, `wvlet run` and the REPL read built models from their tables, and find the same source tables as the build did, with no import or profile:
+
+```bash
+wvlet run "from daily_revenue"
+```
+
+A line on stderr says which tables the query read and when they were built, so `--format csv` output stays clean:
+
+```
+Read built table daily_revenue (built 3 min ago)
+```
+
+- **A model that isn't built** runs from its definition, over the built tables of the models it reads. A query therefore never fails because a model has no table yet.
+- **A model you edited after its build** also runs from its definition, and the line says so: `Ran daily_revenue from the definition changed since the build`. On the wvlet engine, a build records each model's definition, so formatting isn't an edit. Where [the definition isn't known](#preview), a changed column or a file saved after the build counts as an edit: the model's own file, a file of a model inlined into it, `wvlet.json`, or a file that defines functions, types, or values. The line then says `definition unknown`, since such a check can miss an edit.
+- **Built tables can be older than their sources.** New source rows show up after the next build. When an upstream model was edited, the line says `before stg_orders changed`.
+- **After a failed build** on the wvlet engine, the tables are still those of the last build that passed. To see the new rows that failed a test, pass `--inline`.
+- **To ignore the built tables,** pass `--inline`. Every model then runs from its definition. A run with `--var` does this too, since the tables were built with other values.
+- **Queries don't change the build's tables.** In the default `target/lstore`, `save to` in a query writes a table in memory that lasts until the command or the REPL ends, and `delete` or `drop` of a built table is an error. A profile that sets its own storage can still write there.
+- **On DuckDB**, this works for a profile whose connector sets a database `path`. The file doesn't tell when each table was built, so the line says `build time unknown, definition unknown`, and an edit is noticed only if it is later than the last write to the file. On Trino, Snowflake, and other engines, models are inlined; read a built table by its qualified name.
 
 ### Source columns are checked before a build {#source-columns}
 
@@ -81,24 +150,68 @@ To build part of a project, select models with `-s`:
 # Build every materialized model in dependency order
 wvlet build
 
-# Print the build order, generated SQL, and incremental model actions without running anything
+# Show what a build would change, without building anything
 wvlet build --dry-run
 
 # Rebuild incremental models even when their sources are unchanged
 wvlet build --full-refresh
 
 # Build one model, its downstream models, or its upstream models
-wvlet build -s customer_totals
+wvlet build -s daily_revenue
 wvlet build -s stg_orders+
-wvlet build -s +customer_totals
+wvlet build -s +daily_revenue
 
 # Several selectors, comma-separated
-wvlet build -s stg_orders,customer_totals
+wvlet build -s stg_orders,daily_revenue
 ```
 
 `-s m` builds only `m`, so the materialized models it reads must already be built. If a selection reads a materialized model that has never been built, the build stops before running anything and names the models to build first. `+m` builds them too. See [Selectors](#selectors) for every form.
 
 Materialized models must not form a dependency cycle. That includes a model that reads itself, directly or through ephemeral models. `wvlet build` reports such a cycle as a path (for example `Cyclic model dependency: a -> b -> a`) and builds nothing, even when the selection avoids the cycle.
+
+### Preview the effect of an edit {#preview}
+
+After editing a model, `wvlet build --dry-run` compares the project with the tables of the last build, and writes nothing:
+
+```
+Compared with the last build:
+  stg_orders (table): columns changed
+    + with_tax: decimal(4,2)
+    - status: string
+  open_orders (table): fails to build, downstream of stg_orders
+    Column not found: status (available: order_id, customer_id, amount, with_tax) at open_orders.wv:3:9
+  customer_totals (incremental): definition unchanged, downstream of stg_orders
+    build: full (stg_orders was rebuilt)
+```
+
+- `+`, `-`, and `~` are columns that the build adds, removes, and retypes. The engine plans the edited queries to find them, with the edited upstream models in place of their tables. It reads the columns of tables and files, not their rows. On DuckDB and Trino, it also tells when the order of the columns changes. The wvlet engine adds new and retyped columns last, whatever their place in the query.
+- Every model and test that reads a missing column is listed, and the command fails as the build would. With `-s`, the models downstream of the selection are listed too, since they stay as they are and may break at their next build.
+- On the wvlet engine, a build records the definition of each model with its table, so an edited filter shows as `definition changed` and other models are `definition unchanged`. Formatting, or moving a model in its file, isn't a change. `same columns` means that the definition isn't known, so the query may differ: on DuckDB and Trino, for a table that an earlier version of Wvlet built or something else has written since, and for a model that calls a script function.
+- A [snapshot](#snapshots) whose query no longer has the columns of its history fails here too, as in the build.
+- `--sql` also prints the SQL of each model, in build order.
+
+Add `--rows` to compare rows too, for example to see what an edited filter does:
+
+```
+$ wvlet build --dry-run --rows
+Compared with the last build:
+  stg_orders (table): same columns
+    rows: 6 -> 6: 1 changed, 0 added, 0 removed
+      compared by order_id; read data/orders.csv, stg_orders
+      ~ order_id = 6: status placed -> open
+  daily_revenue (table): same columns
+    rows: 3 -> 2: 1 changed, 0 added, 1 removed
+      compared by ordered_on; read data/orders.csv, daily_revenue
+      ~ ordered_on = 2026-01-07: orders 2 -> 1, revenue 228.90 -> 18.90
+      - ordered_on = 2026-01-06, orders = 1, revenue = 64.25
+```
+
+- Rows are matched by the `primary key` of the declaration that the model [extends](#data-tests). Without a key, whole rows are compared, so a changed row counts as one removed and one added.
+- `--rows` runs the query of each selected model that is already built, and reads its table. This can cost as much as a build, so select models with `-s`. When rows differ, the query runs once more for the examples.
+- Only columns with the same name and type on both sides are compared, and the preview names those whose type changed. The differences include new rows in the sources since the last build, not only the effect of your edit.
+- Rows of [snapshots](#snapshots) aren't compared, since their tables are histories.
+
+- The comparison works on the wvlet engine, DuckDB, and Trino. On other connectors, and for a model that reads one built on another engine, the preview says that it can't compare.
 
 ### Test the built rows {#data-tests}
 
@@ -133,13 +246,16 @@ test _.size should be 0
 ```
 
 ```
-flow build (run: 01manw6pjbacrsh30b8bmyc9p3):
-  stage stg_orders: success (attempts: 1)
-  test stg_orders: order_id primary key: failed: 1 was not equal to 0 (first row: order_id = 1, rows_with_this_value = 2)
-  test stg_orders: order_id not null: success
-  ...
-  stage customer_totals: skipped (attempts: 0)
+build (run: 01manw6pjbacrsh30b8bmyc9p3) in target/lstore:
+  main.stg_orders  7 rows  313ms
+  skipped: daily_revenue
+  test stg_orders: order_id primary key: failed: 1 was not equal to 0 (first row: order_id = 6, rows_with_this_value = 2)
+    See the rows: wvlet run --inline "from stg_orders where order_id is not null group by order_id agg _.count as rows_with_this_value where rows_with_this_value > 1"
+Build failed: 1 of 2 models built in 1.67s. Tests: 2 passed, 1 failed, 2 skipped
+Nothing was published: the tables are those of the last successful build
 ```
+
+Copy the command under a failed test to see all its rows. It has `--inline` when the failed build didn't publish the tested table, so it runs the models again.
 
 - `primary key` checks that the columns are unique together and that none is null. `unique` ignores nulls. In a [snapshot](#snapshots), both look only at the current versions.
 - A test query counts as a data test when it names a model of the project and writes nothing. See [Test syntax](test-syntax.md) for what `test` can check.
@@ -209,7 +325,7 @@ wvlet build --var start_date=2026-06-01 --var min_amount=100
 
 Builds run on the in-process [wvlet engine](../engines/wvlet-engine.md) by default. The built tables persist in [L-Store databases](../engines/wvlet-engine-tables.md#lstore-databases) in the project's `target/lstore` folder, one per schema: `target/lstore/main` for the default schema, and `target/lstore/marts` for models with `schema: 'marts'`. Later builds of a selection find their upstream models there. `--schema dev` builds the default schema's models into `target/lstore/dev`.
 
-The built tables are read by later builds. To query them with `wvlet run` or the REPL, use a profile whose `wvlet` connector sets `lstoreSchemas` to the build's folder. To build on another engine, pass `-t duckdb` or a profile; see [Storage](#storage) for the other storage settings.
+Later builds, `wvlet run`, and the REPL [read the built tables](#query-built-models). To build on another engine, pass `-t duckdb` or a profile; see [Storage](#storage) for the other storage settings.
 
 :::warning
 `target/` is disposable. Models whose history can't be rebuilt, such as [snapshots](#snapshots) and `append to` models, need explicit storage: set `lstore` or `lstoreSchemas` on the profile's `wvlet` connector. `-t duckdb` builds into an in-memory database that is gone when the command ends, so persist DuckDB builds with a profile that sets a database `path`.
@@ -217,7 +333,7 @@ The built tables are read by later builds. To query them with `wvlet run` or the
 
 ### When a build fails
 
-A build commits the tables it writes together at its end, as one version of each database it wrote, so a failed build publishes none of them. A failed [data test](#data-tests) fails the build in the same way. On the JVM CLI:
+A build commits the tables it writes together at its end, as one version of each database it wrote, so a failed build publishes none of them. A failed [data test](#data-tests) fails the build in the same way, and so does cancelling it with `wvlet flow session cancel <run id>`. On the JVM CLI:
 
 - A failed model is retried as its config says (`retries:` and the other [retry keys](#config-keys)).
 - Models downstream of a failure are skipped, and the command exits with a non-zero code.
@@ -240,9 +356,10 @@ model daily_sales with { materialized: 'incremental' } = {
 The rule to remember: after each build, the table equals the model's query over its sources as that build read them. The result is always the same as a full rebuild; incremental refreshes only make it cheaper. The build result shows what each incremental model did:
 
 ```
-flow build (run: ...):
-  stage orders: success (attempts: 1)
-  stage daily_sales: success (attempts: 1), no data
+build (run: ...) in target/lstore:
+  main.orders       1,200 rows  95ms
+  main.daily_sales     31 rows   4ms  no data
+Built 2 models (1 unchanged) in 1.21s
 ```
 
 | Action | Meaning |
@@ -365,7 +482,7 @@ Some models are rebuilt on every build, with the reason shown:
 - Models reading a file, or a table outside the build's storage, such as a database added with `import database` or a table of another connector. Tables of other schemas are followed like the model's own: each schema is a separate L-Store database under `target/lstore`.
 - Models calling a function whose result changes between builds, such as `random()` or `uuid()`, and models using `current_date`, `current_timestamp`, or `now()` anywhere other than in one filter (see [time windows](#time-windows)).
 
-`wvlet build --full-refresh` rebuilds every selected incremental model anyway. `wvlet build --dry-run` prints each incremental model's action next to its SQL. A failed build commits nothing, so every model keeps its previous data and state, and running `wvlet build` again is always safe.
+`wvlet build --full-refresh` rebuilds every selected incremental model anyway. `wvlet build --dry-run` prints each incremental model's action. A failed build commits nothing, so every model keeps its previous data and state, and running `wvlet build` again is always safe.
 
 ## Snapshots
 
@@ -433,7 +550,7 @@ What to expect from builds:
 Set a place for the history before you rely on it: `wvlet build` warns when it goes to the default `target/lstore`, which is disposable, or to an in-memory DuckDB database. Set `lstore` or `lstoreSchemas` on the profile's `wvlet` connector, or a database `path` on a `duckdb` connector.
 :::
 
-Snapshots work on the wvlet engine and DuckDB. On Trino, Snowflake, and other engines, a snapshot model fails with an error that says so. As with every model, `wvlet run` and the REPL inline a snapshot instead of reading its table, so there it returns only the current rows of the source. To query the history, read the table by its qualified name, such as `from main.customer_history`, with the profile you build with.
+Snapshots work on the wvlet engine and DuckDB. On Trino, Snowflake, and other engines, a snapshot model fails with an error that says so. `wvlet run "from customer_history"` [reads the history](#query-built-models) once it is built; with `--inline`, it returns only the current rows of the source.
 
 ## Check that sources are fresh {#source-freshness}
 
@@ -470,7 +587,7 @@ A `wvlet.json` file marks the root of a project and sets where its models and fl
 - `wvlet build` and `wvlet flow` find the project from any subfolder: without `-w` (or with `-w .`), they use the nearest folder at or above the current folder that holds a `wvlet.json`, and put `target/` there. `-w <folder>` names the project folder directly.
 - `target` is not the engine that `-t, --target` picks. It changes the default catalog and schema of the profile: `--catalog` and `--schema` override it, and a model's own `schema:` config still applies to that model. On the wvlet engine, `"schema": "finance"` builds the default schema's models into `target/lstore/finance`.
 - Without a `wvlet.json`, the folder is a project without a name, and the commands work as they did before.
-- `wvlet run`, `wvlet compile`, and the REPL don't read `wvlet.json`; they use `-w`, by default the current folder.
+- `wvlet run` and the REPL read the models of `-w`, by default the current folder, and use `target` to find the [built tables](#query-built-models). `wvlet compile` ignores `target`.
 
 - With a `wvlet.json`, every command that reads the folder, such as `wvlet build`, `flow`, `run`, and `compile`, finds the `.wv` and `.sql` files of all its subfolders at any depth, so dbt's `models/staging` and `models/marts` layout works as is. `spec/`, `target/`, hidden folders, `node_modules`, and nested folders with a `wvlet.json` of their own are skipped.
 - Without one, a subfolder is searched only when the folder above it has a source file, so that starting Wvlet in a large folder stays fast. `models/` is searched too when it holds a `.wv` file and the work folder has no source file itself.
@@ -661,7 +778,7 @@ Save it under the model's name, with its `schema` when it has one. The copy must
 | `deleted_rows` | [Snapshots](#snapshots): `'close'` (default) ends the current version of a row that is gone from the source, and `'ignore'` keeps it |
 | `retries`, `timeout`, `retry_delay`, `backoff`, `max_retry_delay` | Retry and timeout settings for the model's build step, with the same meaning as [stage configuration](flow.md#stage-configuration) |
 
-- Configs are checked at compile time. An unknown key or materialization is an error.
+- Configs are checked at compile time. An unknown key or materialization is an error, and so is a value of another type, such as `timeout: '5m'` instead of `timeout: 5m`.
 - Materializing a model with parameters is an error, because such a model has no single result to persist.
 - Two materialized models on one engine can't persist to the same relation, for example the same `schema` and `alias`.
 
@@ -691,11 +808,11 @@ Separate several selectors with commas. A selector that names no model (for exam
 
 ### JVM, npm, and Native CLIs
 
-On the JVM CLI, a build runs on the flow executor as a flow named `build`, with one stage per model and data test, as [When a build fails](#when-a-build-fails) describes. The npm and Native `wvlet` build the same models into the same `target/lstore`, and print the same result, with these differences:
+On the JVM CLI, a build runs on the flow executor as a flow named `build`, with one stage per model and data test, as [When a build fails](#when-a-build-fails) describes. The npm and Native `wvlet` build the same models into the same `target/lstore`, and print the same result, with these differences. Where the Homebrew `wvlet` [runs natively](../usage/cli-reference.md#native-commands), it uses the JVM for a project with a `timeout`, `--run-store`, another `engine:`, or a connector to another system:
 
 - Models build one at a time, in build order.
 - `retries`, `retry_delay`, `backoff`, and `max_retry_delay` apply, but `timeout` is not enforced (a warning says so), so a slow attempt isn't stopped or retried.
-- Runs aren't recorded, and `--run-store` is an error.
+- The Native `wvlet` records its runs in the default run store, so `wvlet flow session` of the JVM CLI lists them, and `wvlet flow session cancel` stops a build once its current model or test ends, where the JVM CLI stops that model too. The npm `wvlet` records none. `--run-store` is an error on both.
 - A model can't read a model built on another `engine:`; the JVM CLI copies such tables between engines.
 - Engines are the wvlet engine, DuckDB, and Trino; Snowflake and other JDBC connectors need the JVM CLI.
 
@@ -714,10 +831,12 @@ Unknown keys print a warning, so older `wvlet` releases can read manifests that 
 
 | dbt | Wvlet |
 |-----|-------|
+| `dbt init` | [`wvlet init`](#start-a-project), whose project builds with no profile |
 | Models and `ref()` | `model` definitions referenced by name, type-checked at compile time |
 | Materializations: view, table, ephemeral | `with { materialized: ... }` |
 | Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, inner and left join, aggregation, `distinct`, and partitioned window queries, with no `is_incremental()` filters to write. Rows deleted from a source leave the model too, which dbt needs a hook or `--full-refresh` for. Right and full joins, and models with a `with` clause, are rebuilt for now: make each CTE a model of its own to refresh them incrementally. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
 | `dbt build --select` | `wvlet build -s` |
+| `dbt ls --select state:modified+` with a saved manifest | [`wvlet build --dry-run`](#preview) compares with the built tables, column changes included, and `--rows` compares rows. Without `--rows`, an edit that keeps the columns shows only for incremental models |
 | Sources | [`table` declarations](types.md#declaring-table-schemas) bound to `catalog.schema`. [Check freshness](#source-freshness) with a test over the newest load time, in place of `freshness:` and `loaded_at_field` |
 | Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |
 | Snapshots (SCD2) | [`materialized: 'snapshot'`](#snapshots) on a model with a key: `updated_at:` is the timestamp strategy, `compare:` the check strategy, and `deleted_rows:` is `hard_deletes`, with `invalidate` as the default. On the wvlet engine and DuckDB |

@@ -53,7 +53,7 @@ object AggregationResolver extends ContextLogSupport:
     * member, which resolves only to a no-arg variant.
     */
   private def findAggShorthand(
-      aggFunctions: List[Symbol],
+      aggFunctions: => List[Symbol],
       d: DotRef,
       knownArgs: Option[List[FunctionArg]]
   )(using ctx: Context): Option[MethodSymbolInfo] =
@@ -264,7 +264,7 @@ object AggregationResolver extends ContextLogSupport:
     * subtrees would be exponential on deeply nested expressions (e.g. TPC-DS q4 never finishes)
     */
   private def resolveAggregationExpr(
-      aggFunctions: List[Symbol],
+      aggFunctions: => List[Symbol],
       grouped: Boolean,
       e: Expression,
       relations: => Set[String],
@@ -356,7 +356,8 @@ object AggregationResolver extends ContextLogSupport:
     * grouping-key indexes (_1, _2, ...) in select clauses
     */
   def resolveAggregations(q: Relation)(using ctx: Context): Relation =
-    val aggFunctions = aggregationFunctions(ctx)
+    // Lazy, as queries without a method call then need no array functions of the standard library
+    lazy val aggFunctions = aggregationFunctions(ctx)
     q.transformUp { case r: Relation =>
         // A node can be both a GeneralSelection and an AggSelect (e.g. Agg), so apply both
         // rewrites in sequence

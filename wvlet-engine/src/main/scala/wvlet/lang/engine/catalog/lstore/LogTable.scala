@@ -23,6 +23,7 @@ import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.WarehousePart
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.LogValue.DoubleValue
 import wvlet.lang.lstore.LogValue.LongValue
 import wvlet.uni.cloud.parquet.ParquetFilter
 
@@ -254,6 +255,27 @@ trait LogTable extends WarehouseTable:
       fileRanges(column).filter(_.nonEmpty).map(rs => (rs.map(_.min).min, rs.map(_.max).max))
     else
       super.columnRange(column)
+
+  override def realRange(column: String): Option[(Double, Double)] =
+    if catalogStats then
+      this
+        .column(column)
+        .flatMap { c =>
+          // Files of only NULLs don't widen the range
+          val ranges = logFiles
+            .map(f => (f, f.stats.find(_.columnId == c.id)))
+            .collect {
+              case (_, Some(ColumnStats(_, DoubleValue(lo), DoubleValue(hi), _))) =>
+                Some((lo, hi))
+              case (f, stats) if !stats.exists(_.nulls >= f.rows) =>
+                None
+            }
+          Option.when(ranges.nonEmpty && ranges.forall(_.isDefined))(
+            (ranges.flatten.map(_._1).min, ranges.flatten.map(_._2).max)
+          )
+        }
+    else
+      super.realRange(column)
 
   override def partRanges(column: String): Option[IndexedSeq[ColumnPartRange]] =
     if catalogStats then

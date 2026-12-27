@@ -138,6 +138,12 @@ trait TableSource:
   def canRowFilterOn(column: String): Boolean = false
 
   /**
+    * Whether `column` is a floating-point column whose values the source's row filter compares as
+    * the engine does by `<`, `<=`, and `=`
+    */
+  def canCompareRealsOn(column: String): Boolean = false
+
+  /**
     * Whether `scan` uses [[ScanSpec.keyFilters]] over the columns [[canRowFilterOn]] accepts to
     * read fewer rows (a remote query lists the keys in its SQL), so that hash joins above give
     * their probe scans of this source their build keys (`remote_key_filters`, or
@@ -166,6 +172,9 @@ trait TableSource:
     * metadata only, for estimating how many rows a range condition keeps. None when unknown
     */
   def columnRange(column: String): Option[(Long, Long)] = None
+
+  /** The min and max of a floating-point column, for estimates only: some of its rows may be NaN */
+  def realRange(column: String): Option[(Double, Double)] = None
 
   /**
     * The [min, max] range of an integer (or date) column's non-null values in each part of the
@@ -1200,6 +1209,17 @@ class ParquetSource(
         false
     }
 
+  override def canCompareRealsOn(column: String): Boolean = parquetSchema
+    .fields
+    .find(_.name == column)
+    .exists {
+      case p: ParquetField.Primitive =>
+        !p.isRepeated && p.logicalType.isEmpty &&
+        (p.physicalType == PhysicalType.DOUBLE || p.physicalType == PhysicalType.FLOAT)
+      case _ =>
+        false
+    }
+
   // Column statistics of the single file, summed over its row groups, read once per source
   private lazy val fileStatistics: Map[String, ColumnStatistics] =
     try
@@ -1236,6 +1256,26 @@ class ParquetSource(
         folder.flatMap(_.columnRange(column))
       case _ =>
         None
+
+  override def realRange(column: String): Option[(Double, Double)] =
+    def asDouble(v: Any): Option[Double] =
+      v match
+        case d: Double =>
+          Some(d)
+        case f: Float =>
+          Some(f.toDouble)
+        case _ =>
+          None
+    if !canCompareRealsOn(column) then
+      None
+    else if !isSingleFile then
+      folder.flatMap(_.realRange(column))
+    else
+      for
+        s   <- fileStatistics.get(column)
+        min <- s.min.flatMap(asDouble)
+        max <- s.max.flatMap(asDouble)
+      yield (min, max)
 
   // The row groups of the single file, read once per source
   private lazy val rowGroupMeta: IndexedSeq[format.RowGroupMeta] =

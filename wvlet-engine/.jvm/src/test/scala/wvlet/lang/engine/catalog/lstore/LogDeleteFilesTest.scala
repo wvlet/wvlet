@@ -163,6 +163,24 @@ class LogDeleteFilesTest extends UniTest:
     scanned(w.table("t")) shouldBe Seq((1L, 11L), (2L, 21L))
   }
 
+  test("apply the deletes and inserts of a change without keys in one commit") {
+    val w = LogWarehouse(newRoot())
+    w.replace("t", schema, rows((1, 10), (2, 20)))
+    val engine = WvletEngine()
+    engine.catalog.register(w.table("t"))
+    val writer                                          = TableWriter(engine, Some(w))
+    def change(added: (Long, Long), copies: Long): Long =
+      val before = w.catalog.head
+      writer.applyChanges("t", schema, rows(added), Seq((IndexedSeq[Any](1L, 10L), copies)))
+      w.refresh()
+      w.catalog.head - before
+    change((3L, 30L), copies = 1L) shouldBe 1L
+    scanned(w.table("t")) shouldBe Seq((2L, 20L), (3L, 30L))
+    // No copies to delete
+    change((4L, 40L), copies = 0L) shouldBe 1L
+    scanned(w.table("t")) shouldBe Seq((2L, 20L), (3L, 30L), (4L, 40L))
+  }
+
   test("keep delete files in a root and in a reopened warehouse") {
     val root = newRoot()
     val w    = upserted(root)

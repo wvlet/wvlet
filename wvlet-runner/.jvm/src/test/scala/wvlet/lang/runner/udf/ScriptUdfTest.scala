@@ -19,9 +19,11 @@ import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.compiler.udf.UdfPolicy
+import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.ThreadManager
@@ -159,6 +161,32 @@ class ScriptUdfTest extends UniTest:
   private val texts = "from [[1, 'a b'], [2, 'c'], [3, null]] as t(id, text)"
 
   private def lines(r: QueryResult): Seq[String] = r.toTSV.split("\n").toSeq
+
+  test("know no definition of a model that calls a script, whose code isn't in its SQL") {
+    val project = Files.createDirectories(dir.resolve("project"))
+    Files.writeString(
+      project.resolve("models.wv"),
+      s"""def text_len(text: string): long = native '${udf}/text_len.py'
+         |model lengths(t: string) = {
+         |  from [['a']] as t(x)
+         |  select text_len(t) as n
+         |}
+         |model with_script with { materialized: 'table' } = {
+         |  from lengths('abc')
+         |}
+         |model without with { materialized: 'table' } = {
+         |  from [[1]] as t(n)
+         |}
+         |""".stripMargin
+    )
+    val plan = ModelBuildPlan.plan(
+      project.toString,
+      WorkEnv(project.toString, logLevel = LogLevel.WARN),
+      Nil,
+      DBType.Wvlet
+    )
+    plan.incrementalBuild(fullRefresh = false).definitions.keySet shouldBe Set("without")
+  }
 
   test("should call a scalar script function") {
     lines(run(s"${texts} select id, text_len(text) as n order by id")) shouldBe

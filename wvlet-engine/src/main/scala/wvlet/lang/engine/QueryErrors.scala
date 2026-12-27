@@ -59,7 +59,13 @@ object QueryErrors:
         TaskRunner.restoreInterrupt()
         QueryCancel.cancelled()
       case e if isMissingFile(e) =>
-        StatusCode.FILE_NOT_FOUND.newException(s"No such file: ${e.getMessage}", e)
+        StatusCode
+          .FILE_NOT_FOUND
+          .newException(
+            // The message of Scala Native starts with these words itself
+            s"No such file: ${e.getMessage.stripPrefix("No such file ")}",
+            e
+          )
       case _: ParquetException =>
         StatusCode.QUERY_EXECUTION_FAILURE.newException(s"Could not read data: ${e.getMessage}", e)
       // A read, or a write of a spill file or a result

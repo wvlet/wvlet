@@ -23,6 +23,9 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.iceberg.IcebergColumnMetrics
 import wvlet.uni.cloud.iceberg.IcebergDataFile
+import wvlet.lang.engine.catalog.ObjectDatabase
+import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.uni.test.UniTest
 
 /** [[ClusterWire]] messages read back as written */
@@ -153,6 +156,14 @@ class ClusterWireTest extends UniTest:
   test("should send a worker's registration") {
     val r = WorkerRegistration(WorkerInfo("w1", "http://h:1"), slots = 3, threads = 8, build = "x")
     roundTrip(ClusterWire.writeRegistration, ClusterWire.readRegistration)(r) shouldBe r
+    val s3 = S3Settings
+      .default
+      .withRegion("r1")
+      .withEndpoint("http://h:2")
+      .withPathStyle(true)
+      .withResolved(true)
+    val joined = r.withExchange(ObjectDatabase("s3://b/exchange", StoreAccess(s3, Some("p"))))
+    roundTrip(ClusterWire.writeRegistration, ClusterWire.readRegistration)(joined) shouldBe joined
   }
 
   test("should send locations, heartbeats, statistics, and errors") {

@@ -132,6 +132,27 @@ object LogDatabases:
     )
 
   /**
+    * The folder `root` of an object store that the process's operator names at startup, with the
+    * region and endpoint this process resolved, so that other processes reach the same service.
+    * Like [[operatorStorage]], it isn't open to queries. An S3-compatible service is addressed as
+    * `endpoint/bucket/key`, since its host may be an IP address
+    */
+  def operatorFolder(root: String): ObjectDatabase =
+    if !isObjectStore(root) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Not a folder under s3://, gs://, or az://: ${root}")
+    val uri      = objectUri(root)
+    val settings = S3Settings.default.withPathStyle(RemoteS3.environmentEndpoint.isDefined)
+    val access   = accessOf(uri, DatabaseStoreOptions.default, settings)
+    resolved(ObjectDatabase(uri.toString, access))
+
+  /** The store and the URI of `d`, a folder that [[operatorFolder]] described */
+  private[engine] def operatorStore(d: ObjectDatabase): (ObjectStore, ObjectUri) =
+    val uri = objectUri(d.root)
+    (storeFor(uri, d.access), uri)
+
+  /**
     * Read the files of the database `d`, as the process that described them did, without opening
     * its catalog. This process's remote access policy still applies
     */

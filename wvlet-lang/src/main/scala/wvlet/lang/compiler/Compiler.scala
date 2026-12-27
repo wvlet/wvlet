@@ -124,7 +124,9 @@ case class CompilerOptions(
     // The folder whose wvlet.json declares the variables. The first source folder by default
     projectFolder: Option[String] = None,
     // The values that replace the defaults of the project's variables, as text
-    variableValues: Map[String, String] = Map.empty
+    variableValues: Map[String, String] = Map.empty,
+    // Whether to log type errors and duplicate definitions, which the result holds anyway
+    logDiagnostics: Boolean = true
 ):
   def withDBType(dbType: DBType): CompilerOptions = copy(dbType = dbType)
 
@@ -159,6 +161,11 @@ case class CompilerOptions(
     failOnTypeErrors
   )
 
+  /** Set to false to compile again a project whose diagnostics the user has seen */
+  def withLogDiagnostics(logDiagnostics: Boolean): CompilerOptions = copy(logDiagnostics =
+    logDiagnostics
+  )
+
 end CompilerOptions
 
 class Compiler(
@@ -175,6 +182,15 @@ class Compiler(
   // (symbols, resolved trees) tied to this compiler's global context, so sharing them between
   // concurrently running compilers (e.g. per-session compilers on the server) is not safe
   private lazy val presetLibraries: List[CompilationUnit] = CompilationUnit.stdLib
+
+  // Parses a file of the standard library when a name in it is looked up
+  private lazy val stdLibLoader: StdLibLoader =
+    val loader = StdLibLoader(presetLibraries, globalContext.getRootContext)
+    globalContext.symbolIndex.loadPresetsWith(loader.loadDefinitionsOf)
+    loader
+
+  /** Compile the whole standard library with the first query, for tests to compare with */
+  private[lang] def loadWholeStdLib(): Unit = stdLibLoader.loadAll()
 
   // Compilation units in the given source folders (except preset-libraries)
   def localCompilationUnits: List[CompilationUnit] =
@@ -238,12 +254,14 @@ class Compiler(
       name: String,
       catalog: Catalog,
       defaultSchema: String,
-      catalogProvider: Option[String => Catalog] = None
+      catalogProvider: Option[String => Catalog] = None,
+      isDefault: Boolean = false
   ): Unit =
     globalContext.connectorCatalogs(name) = ConnectorCatalogEntry(
       catalog,
       defaultSchema,
-      catalogProvider
+      catalogProvider,
+      isDefault = isDefault
     )
 
   /**
@@ -343,14 +361,25 @@ class Compiler(
     // changed since their registration snapshot (or were reset by a reload) are re-synced
     refinedUnits.foreach { unit =>
       globalContext.getContextOf(unit)
-      globalContext.symbolIndex.refresh(unit)
+      // The loader indexes the standard library, perhaps in another thread right now
+      if !unit.isPreset then
+        globalContext.symbolIndex.refresh(unit)
     }
+    // The loader adds the files of the standard library that the units use
+    val usesStdLib    = refinedUnits.exists(_.isPreset)
+    def withoutStdLib = refinedUnits.filterNot(_.isPreset)
+    if usesStdLib then
+      stdLibLoader.startCompile(contextUnit)
     for
       phaseGroup <- phases
       phase      <- phaseGroup
     do
       debug(s"Running phase ${phase.name}")
+      if usesStdLib then
+        refinedUnits = stdLibLoader.startPhase(phase) ++ withoutStdLib
       refinedUnits = phase.runOn(refinedUnits, rootContext)
+    if usesStdLib then
+      refinedUnits = stdLibLoader.endCompile() ++ withoutStdLib
 
     // Include failed compilation units to the report
     val reportingUnits = refinedUnits.filter(!_.isFailed) ++ units.filter(_.isFailed)
@@ -419,7 +448,8 @@ case class CompileResult(
   def withRemoteTypes(
       unit: CompilationUnit,
       definition: ModelDef | FlowDef | Relation,
-      stage: Option[String] = None
+      stage: Option[String] = None,
+      compileWith: CompileWith = CompileWith.default
   ): Option[(CompileResult, CompilationUnit)] =
     // Also the units without definitions, which `from 'query.wv'` reads
     val others = context.global.getAllCompilationUnits.filterNot(u => u.isPreset || (u eq unit))
@@ -447,11 +477,13 @@ case class CompileResult(
         CompilationUnit(SourceFile(LoadedFile(u.sourceFile.file, text)))
       val typed = copyOf(unit)
       try
-        Some(fresh.compileMultipleUnits(others.map(copyOf), typed) -> typed)
+        val result = compileWith(fresh, () => fresh.compileMultipleUnits(others.map(copyOf), typed))
+        Some(result -> typed)
       catch
         case e: WvletLangException if e.statusCode != StatusCode.QUERY_CANCELLED =>
           debug(s"Can't type the remote files of ${unit.sourceFile.fileName}: ${e.getMessage}")
           None
+    end if
 
   end withRemoteTypes
 
