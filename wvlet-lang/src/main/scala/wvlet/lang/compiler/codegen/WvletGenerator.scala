@@ -678,8 +678,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               )
         }
       case j: Join =>
-        val left =
-          if sc.inFromClause then
+        // The steps of `debug { ... }` have no source of their own
+        val hasSource = !j.left.isInstanceOf[EmptyRelation]
+        val left      =
+          if sc.inFromClause || !hasSource then
             relation(j.left)
           else
             relationWithFrom(j.left)
@@ -701,6 +703,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             case _: FlowMerge =>
               // Only a pipe continues the names of a merge with a step
               ws + text("|") + ws
+            case _ if !hasSource =>
+              empty
             case _ =>
               wsOrNL
 
@@ -716,7 +720,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               separator + asof + text("full join")
             case JoinType.CrossJoin =>
               separator + asof + text("cross join")
-            case JoinType.ImplicitJoin if endsWithSource(j.left) =>
+            case JoinType.ImplicitJoin if hasSource && endsWithSource(j.left) =>
               text(",")
             case JoinType.ImplicitJoin =>
               separator + text("cross join")
@@ -779,7 +783,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
                 case _ =>
                   hd :: tl
         code(s) {
-          lines(rels)
+          lines(rels.filter(_.nonEmpty))
         }
       case d: Dedup =>
         unary(d, "dedup", Nil)
@@ -1378,6 +1382,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               grantee(p.grantee)
             )
           )
+        case f: TopLevelFunctionDef =>
+          functionDef(f.functionDef)
         case other =>
           unsupportedNode(s"statement ${other.nodeName}", other.span)
     }
@@ -1406,6 +1412,35 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         paren(expr(e))
       case _ =>
         expr(e)
+
+  private def signed(sign: String, e: Expression)(using sc: SyntaxContext): Doc =
+    val d = tightOperand(e)
+    if startsWithComment(d) then
+      // `---` starts a doc comment
+      text(sign) + ws + d
+    else
+      text(sign) + d
+
+  @scala.annotation.tailrec
+  private def startsWithComment(d: Doc): Boolean =
+    d match
+      case CodeFormatter.Text(s) =>
+        s.startsWith("--")
+      case CodeFormatter.HList(a, b) =>
+        startsWithComment(
+          if a.length == 0 then
+            b
+          else
+            a
+        )
+      case CodeFormatter.VList(a, _) =>
+        startsWithComment(a)
+      case CodeFormatter.Group(a) =>
+        startsWithComment(a)
+      case CodeFormatter.Nest(a) =>
+        startsWithComment(a)
+      case _ =>
+        false
 
   /**
     * The operand of a sign or of a postfix form (`x::t`, `x.f`, `x[i]`), which bind tighter than
@@ -1717,9 +1752,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             case Sign.NoSign =>
               expr(a.child)
             case Sign.Positive =>
-              text("+") + tightOperand(a.child)
+              signed("+", a.child)
             case Sign.Negative =>
-              text("-") + tightOperand(a.child)
+              signed("-", a.child)
         case l: LikeExpression =>
           // Handle LIKE and NOT LIKE with optional ESCAPE clause
           val escapeClause = l.escape.map(e => ws + text("escape") + ws + expr(e)).getOrElse(empty)
@@ -1974,6 +2009,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               f.body.map(b => wl("=", expr(b)))
             )
           )
+        case f: FunctionDef =>
+          functionDef(f)
+        case _: This =>
+          text("this")
         case e: Extract =>
           // Convert EXTRACT(field FROM expr) to expr.extract(field)
           receiver(e.expr) + text(".extract") + paren(text(s"'${e.interval.toString.toLowerCase}'"))
@@ -2005,6 +2044,52 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         ws + expr(other)
       case other =>
         expr(other)
+
+  private def functionDef(f: FunctionDef)(using sc: SyntaxContext): Doc =
+    // Operators and keywords can be names of functions as they are
+    val name =
+      if WvletGenerator.functionNames.contains(f.name.name) then
+        text(f.name.name)
+      else
+        fieldName(f.name.name)
+    val args =
+      if f.args.isEmpty then
+        empty
+      else
+        paren(cl(f.args.map(a => expr(a))))
+    val contexts =
+      Option.when(f.defContexts.nonEmpty)(wl("in", cl(f.defContexts.map(c => expr(c.contextType)))))
+    val returns = f
+      .retType
+      .map {
+        case s: DataType.SchemaType =>
+          val columns = s.columnTypes.map(c => columnType(c.name.name, c.dataType))
+          text(":") + ws + paren(cl(columns))
+        case t =>
+          text(":") + ws + text(DataType.declarationOf(t))
+      }
+      .getOrElse(empty)
+    val body = f
+      .expr
+      .map {
+        case n: NativeExpression =>
+          wl("= native", n.script.map(p => expr(StringLiteral.fromString(scriptPath(p), n.span))))
+        case e =>
+          wl("=", expr(e))
+      }
+    code(f) {
+      group(wl(wl("def", name + args, contexts) + returns, body))
+    }
+
+  end functionDef
+
+  /** The path of a script as its file declares it: from the folder of the file */
+  private def scriptPath(path: String): String =
+    val file = ctx.compilationUnit.relativeFilePath
+    path.stripPrefix(file.substring(0, file.lastIndexOf('/') + 1))
+
+  private def columnType(name: String, tpe: DataType): Doc =
+    fieldName(name) + text(s": ${DataType.declarationOf(tpe)}")
 
   /**
     * The name of a struct's or table's field or a map's key, in quotes unless it reads as one word
@@ -2125,3 +2210,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     b.result()
 
 end WvletGenerator
+
+object WvletGenerator:
+  /** The operators and keywords that a definition may use as its name without quotes */
+  private val functionNames: Set[String] = WvletToken.allKeywordAndSymbol.map(_.str).toSet
