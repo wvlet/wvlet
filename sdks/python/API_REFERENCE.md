@@ -55,7 +55,7 @@ WvletCompiler(target: Optional[str] = None, wvlet_home: Optional[str] = None)
 
 **Parameters:**
 - `target` (Optional[str]): Default target SQL dialect for this compiler instance
-- `wvlet_home` (Optional[str]): Path to Wvlet home directory (defaults to `~/.wvlet`). Reserved for future functionality such as caching, user catalogs, and local schema management. Currently not used.
+- `wvlet_home` (Optional[str]): Path to Wvlet home directory (defaults to `WVLET_HOME`, or `~/.wvlet`). Reserved for future functionality such as caching, user catalogs, and local schema management. Currently not used.
 
 **Example:**
 ```python
@@ -126,6 +126,14 @@ except CompilationError as e:
 ## Environment Variables
 
 The SDK behavior can be controlled through environment variables:
+
+### `WVLET_HOME`
+
+The base folder of your Wvlet files, for the SDK and the `wvlet` command. Defaults to `~/.wvlet`. It must be an absolute path.
+
+```bash
+export WVLET_HOME=/opt/wvlet
+```
 
 ### `WVLET_LIBRARY_PATH`
 

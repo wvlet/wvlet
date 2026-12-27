@@ -16,6 +16,7 @@ package wvlet.lang.jdbc
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.{ConnectorConfig, Profile}
+import wvlet.lang.compiler.WvletHome
 import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.lang.runner.connector.WvletStatementClient
@@ -193,7 +194,7 @@ class WvletDriverImpl private[jdbc] (findProfile: String => Option[Profile]) ext
   private def openWithProfile(baseDir: String, name: String): WvletEmbed =
     try
       val profile = findProfile(name).getOrElse(
-        throw SQLException(s"No profile '${name}' in ~/.wvlet/profiles.json", "08001")
+        throw SQLException(s"No profile '${name}' in ${WvletHome.pathOf("profiles.json")}", "08001")
       )
       WvletEmbed.open(baseDir, profile)
     catch

@@ -23,7 +23,7 @@ The models show up as views, with their columns and types. Tools query them by n
 
 ## Use a profile
 
-Add `profile=<name>` to reach the [connectors](../connectors/index.md) of a profile in `~/.wvlet/profiles.json` next to the folder's files:
+Add `profile=<name>` to reach the [connectors](../connectors/index.md) of a profile in `~/.wvlet/profiles.json` (or in the folder that the `WVLET_HOME` environment variable names) next to the folder's files:
 
 ```text
 jdbc:wvlet:/path/to/data?profile=dev

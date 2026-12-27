@@ -14,6 +14,7 @@
 package wvlet.lang.server.job
 
 import wvlet.lang.api.v1.job.TaskAttempt
+import wvlet.lang.compiler.WvletHome
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.PermSet
@@ -146,7 +147,7 @@ class LocalQuerierLauncher(
 end LocalQuerierLauncher
 
 object LocalQuerierLauncher:
-  private val KeptVariables = Seq("PATH", "LANG", "LC_ALL")
+  private val KeptVariables = Seq("PATH", "LANG", "LC_ALL", WvletHome.EnvName)
 
   // The end of what a querier printed, for the error of the task
   private val MaxReason = 1000

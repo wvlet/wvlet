@@ -27,6 +27,20 @@ import os
 import json
 
 
+def default_wvlet_home() -> str:
+    """
+    The base folder of the user's Wvlet files: WVLET_HOME, or ~/.wvlet.
+
+    A relative WVLET_HOME fails, as in the wvlet command.
+    """
+    home = os.environ.get("WVLET_HOME", "")
+    if not home.strip():
+        return os.path.join(os.path.expanduser("~"), ".wvlet")
+    if not os.path.isabs(home):
+        raise ValueError(f"WVLET_HOME must be an absolute path, but is '{home}'")
+    return home
+
+
 class CompilationError(Exception):
     """
     Exception raised when a Wvlet query cannot be compiled.
@@ -94,7 +108,7 @@ class WvletCompiler:
             - "trino": Trino/Presto SQL dialect
             - None: Use default SQL dialect
         wvlet_home : str, optional
-            Path to Wvlet home directory. Defaults to ~/.wvlet.
+            Path to Wvlet home directory. Defaults to WVLET_HOME, or ~/.wvlet.
             This parameter is reserved for future functionality such as:
             - Caching compiled queries for performance
             - Storing user-defined catalogs and configurations
@@ -107,7 +121,7 @@ class WvletCompiler:
             If the native library is not available for the current platform.
         """
         self.target = target
-        self.wvlet_home = wvlet_home or os.path.expanduser("~/.wvlet")
+        self.wvlet_home = wvlet_home or default_wvlet_home()
         
         self._lib = require_native_library()
 

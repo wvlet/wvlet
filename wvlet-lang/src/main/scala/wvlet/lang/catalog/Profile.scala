@@ -21,6 +21,7 @@ import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.weaver.Weaver
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.WvletHome
 import wvlet.uni.log.LogSupport
 import wvlet.uni.io.IO
 
@@ -441,8 +442,8 @@ object Profile extends LogSupport:
   def getProfile(profile: String): Option[Profile] = getProfile(profile, defaultConfigDir)
 
   /**
-    * Test-friendly overload that takes an explicit config directory instead of resolving
-    * `${HOME}/.wvlet`. Production code calls the single-arg version.
+    * Test-friendly overload that takes an explicit config directory instead of [[WvletHome]].
+    * Production code calls the single-arg version.
     */
   def getProfile(profile: String, configDir: String): Option[Profile] =
     resolveConfigPath(configDir) match
@@ -460,10 +461,7 @@ object Profile extends LogSupport:
       case None =>
         None
 
-  // Resolves `~/.wvlet` via uni's cross-platform `IO.homeDirectory`. JVM reads
-  // `System.getProperty("user.home")`, Node uses `os.homedir()`, Native uses libc's
-  // `getpwuid`/`HOME` fallback — so the profile config lives in the same place across all three.
-  private def defaultConfigDir: String = s"${IO.homeDirectory}/.wvlet"
+  private def defaultConfigDir: String = WvletHome.path
 
   // Returns the path of the first profile config file found, or None when
   // no config exists at all.
