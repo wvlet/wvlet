@@ -70,7 +70,7 @@ findings=$(for language in "${languages[@]}"; do
     | .locations[0].physicalLocation as $at
     | select("\(.ruleId) \($at.artifactLocation.uri)" | IN($known[]) | not)
     | [.ruleId, $at.artifactLocation.uri, ($at.region.startLine // 1), (.message.text | gsub("\\s+"; " "))]
-    | @tsv' "$out/$language.sarif"
+    | @tsv' "$out/$language.sarif" || exit 2
 done)
 if [ -z "$findings" ]; then
   echo "No finding in: ${languages[*]}"
