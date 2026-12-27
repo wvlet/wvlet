@@ -239,7 +239,7 @@ PRs go to `develop`, except docs-only ones, and `main` is always a commit that p
   - `GITHUB_TOKEN` owns the PR, so its workflows wait for an approval that nobody needs to give. Opened by the app, it would run full CI again, and `auto-merge.yml` would squash it. The app only pushes `main`, since a push with `GITHUB_TOKEN` starts none of `main`'s workflows.
   - It does nothing when no newer commit passed, or while `merge-main.yml` or the CI run after it is still going. An open promotion PR is reused, and one that is a draft, has changes requested, or lacks a required review is left alone. To stop promotions, run `gh workflow disable promote-main.yml`.
   - A failed scheduled run opens the issue "Promote develop failed on main", or comments on the open one. GitHub may refuse a commit that changes workflow files, since the app has no Workflows permission. Then push by hand as below, or grant the app that permission and add `permission-workflows: write` to the token step.
-- To move `main` now, run `gh workflow run promote-main.yml` (`-f dry_run=true` only prints the commit), or push by hand:
+- To move `main` now, run `gh workflow run promote-main.yml` (`-f dry_run=true` only prints the commit), or, if the workflow can't, push by hand. Neither needs the maintainer's approval: the PRs were approved when they were merged into `develop`, and full CI passed on the commit.
 
 ```bash
 git fetch origin
