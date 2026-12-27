@@ -9,6 +9,7 @@ import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.transform.ExpressionEvaluator
+import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.ModelSymbolInfo
@@ -40,6 +41,15 @@ import wvlet.lang.model.plan.SamplingMethod.reservoir
 import scala.collection.immutable.ListMap
 
 object SqlGenerator:
+  /** A name without quotes, in lower case */
+  private object Word:
+    def unapply(e: Expression): Option[String] =
+      e match
+        case u: UnquotedIdentifier =>
+          Some(u.unquotedValue.toLowerCase)
+        case _ =>
+          None
+
   /** Databases that set a table comment with a separate `COMMENT ON TABLE t IS '...'` */
   val commentOnDBTypes: Set[DBType] = Set(
     DBType.DuckDB,
@@ -1001,6 +1011,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     ) ||
       ctx.global.getContextUnit.getOrElse(ctx.compilationUnit).isSQL
 
+  /** The catalog or schema of the session, if the SQL is printed within one */
+  private def defaultOf(name: CompilerOptions => Option[String]): Option[String] =
+    if ctx eq Context.NoContext then
+      None
+    else
+      name(ctx.global.compilerOptions)
+
   def print(e: Expression): String =
     val doc = expr(e)
     formatter.render(0, doc)
@@ -1703,7 +1720,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val insert = group(wl(keywords, expr(i.target), linebreak + rows))
         hiveWithClause(i.child).fold(insert)(_ + linebreak + insert)
       case u: UpdateRows =>
-        val sets = u.assignments.map(a => wl(expr(a.target), "=", expr(a.expr)))
+        val sets = u.assignments.map(a => wl(expr(a.target), "=", writtenValue(a.expr)))
         group(wl("update", expr(u.target), "set", cl(sets), u.cond.map(c => wl("where", expr(c)))))
       case d: Delete =>
         @scala.annotation.tailrec
@@ -2246,9 +2263,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val baseSql: Doc = wl("select", "table_name as name", "from", "information_schema.tables")
         val cond         = List.newBuilder[Expression]
 
-        val opts                    = ctx.global.compilerOptions
-        var catalog: Option[String] = opts.catalog
-        var schema: Option[String]  = opts.schema
+        var catalog: Option[String] = defaultOf(_.catalog)
+        var schema: Option[String]  = defaultOf(_.schema)
 
         s.inExpr match
           case i: Identifier if i.nonEmpty =>
@@ -2297,8 +2313,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           "information_schema.schemata"
         )
         val cond                    = List.newBuilder[Expression]
-        val opts                    = ctx.global.compilerOptions
-        var catalog: Option[String] = opts.catalog
+        var catalog: Option[String] = defaultOf(_.catalog)
 
         s.inExpr match
           case i: Identifier if i.nonEmpty =>
@@ -4172,6 +4187,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         alias.fold(rows)(a => group(wl(rows, "as", tableAliasOf(a, columns))))
 
   /** The rows of a table value, whose alias has the column names `aliased` */
+  /** A value to write, where the word DEFAULT is the default of the column, not a name */
+  private def writtenValue(e: Expression)(using sc: SyntaxContext): Doc =
+    e match
+      case SqlGenerator.Word("default") =>
+        text("default")
+      case _ =>
+        expr(e)
+
   private def values(values: Values, aliased: Option[List[NamedType]] = None)(using
       sc: SyntaxContext
   ): Doc =
@@ -4192,7 +4215,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         .rows
         .map {
           case a: ArrayConstructor =>
-            paren(cl(a.values.map(expr)))
+            paren(cl(a.values.map(writtenValue)))
           case other if dbType == DBType.Hive =>
             paren(expr(other))
           case other =>
@@ -4576,17 +4599,23 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         a.sign match
           case Sign.NoSign =>
             expr(a.child)
-          case Sign.Positive =>
-            text("+") + operand(a.child, SqlPrecedence.Atom)
-          case Sign.Negative =>
+          case sign =>
+            val symbol =
+              if sign == Sign.Positive then
+                "+"
+              else
+                "-"
             a.child match
               case _: Parameter =>
                 // `-?` is one operator to a scanner
-                text("- ") + expr(a.child)
+                text(s"${symbol} ") + expr(a.child)
               case _ =>
-                text("-") + operand(a.child, SqlPrecedence.Atom)
+                text(symbol) + operand(a.child, SqlPrecedence.Atom)
       case l: LikeExpression =>
-        val escapeClause = l.escape.map(e => ws + text("ESCAPE") + ws + expr(e)).getOrElse(empty)
+        val escapeClause = l
+          .escape
+          .map(e => ws + text("ESCAPE") + ws + operand(e, SqlPrecedence.Other))
+          .getOrElse(empty)
         operand(l.left, SqlPrecedence.Other) + ws + text(l.operatorName) + ws +
           operand(l.right, SqlPrecedence.Other) + escapeClause
       case r: RLikeExpression =>
@@ -4659,7 +4688,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case i: Identifier =>
         text(sqlName(i))
       case s: SortItem =>
-        expr(s.sortKey) + s.ordering.map(x => ws + text(x.expr)) +
+        val key: Doc =
+          s.sortKey match
+            case SqlGenerator.Word("all") if dbType == DBType.DuckDB =>
+              // All columns. Wvlet reserves the word, so it isn't a column
+              text("all")
+            case k =>
+              expr(k)
+        key + s.ordering.map(x => ws + text(x.expr)) +
           s.nullOrdering.map(x => ws + text(x.expr))
       case s: SingleColumn =>
         expr(s.expr) match
@@ -4992,7 +5028,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               .map { p =>
                 if dbType == DBType.DuckDB then
                   notSupported("The position of a column")
-                text(p.toLowerCase.takeWhile(_ != ' ') + p.dropWhile(_ != ' '))
+                p match
+                  case ColumnPosition.First =>
+                    text("first")
+                  case ColumnPosition.Last =>
+                    text("last")
+                  case ColumnPosition.After(column) =>
+                    wl("after", expr(column))
               }
           ).flatten
 

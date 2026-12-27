@@ -155,6 +155,49 @@ class SqlPrinterTest extends UniTest:
     print("select \"ORDER\" from \"TABLE\"") shouldBe "select \"ORDER\" from \"TABLE\""
   }
 
+  test("should match the columns of USING after a comma with its own table only") {
+    print("select * from a, b join c using (x)") shouldContain "from a, b join c using (x)"
+  }
+
+  test("should join tightly after a comma around a semi join") {
+    val sql = "select * from a, b semi join c on b.x = c.x right join d on b.x = d.x"
+    // The left side of the right join has only the rows of b
+    print(sql) shouldNotContain "from a, b "
+    print("select * from a, b semi join c on b.x = c.x") shouldContain "from a, b where exists"
+  }
+
+  test("should print the words DEFAULT and ALL that aren't names") {
+    print("insert into t values (DEFAULT, 1), (default, \"default\")") shouldBe
+      "insert into t values (default, 1), (default, \"default\")"
+    print("select * from t order by ALL desc") shouldBe "select * from t order by all desc"
+    print("select * from t order by \"all\"") shouldBe "select * from t order by \"all\""
+  }
+
+  test("should print an enum in another type") {
+    print("select cast(a as struct(k enum('x', 'y''z'))) from t") shouldContain
+      "struct(k enum('x','y''z'))"
+    print("select cast(a as enum('x', 'y')[]) from t") shouldContain "enum('x','y')[]"
+  }
+
+  test("should print a sampling percentage without its leading zero") {
+    print("select * from t tablesample system (.5)") shouldContain "(0.5%)"
+    print("select * from t tablesample system (0.5%)") shouldContain "(0.5%)"
+  }
+
+  test("should print SHOW without the defaults of a session") {
+    print("show tables") shouldBe
+      "select table_name as name from information_schema.tables order by name"
+  }
+
+  test("should read a condition in an IN list") {
+    print("select a in (true, not b) from t") shouldContain "a in (true, not b)"
+  }
+
+  test("should print EXPLAIN of an INSERT") {
+    print("select a from t where a = + ?") shouldContain "+ ?"
+    print("explain insert into t select 1 as a") shouldBe "explain insert into t select 1 as a"
+  }
+
   test("should print rows of VALUES that hold an array") {
     print("select * from (values array[1, 2]) as t(a)") shouldContain "(values ([1, 2])) as t(a)"
   }
@@ -167,6 +210,7 @@ class SqlPrinterTest extends UniTest:
 
   test("should print the position of a new column") {
     print("alter table t add column a int after \"b c\"", Trino) shouldContain "after \"b c\""
+    print("alter table t add column a int after `b c`", Hive) shouldContain "after `b c`"
     failure("alter table t add column a int first") shouldBe StatusCode.NOT_IMPLEMENTED
   }
 
@@ -221,6 +265,11 @@ class SqlPrinterTest extends UniTest:
         "show tables like not 'a'",
         "select f(* -> 1) from t",
         "select map(*, 1) from t",
+        "select cast(a as row(k rlike 'x')) from t",
+        "select \"\" 'x' from t",
+        "select Null 'x' from t",
+        "select * from t lateral view map('a', b) u as c",
+        "select map {'a': *} from t",
         "select array[*, 1] from t",
         "select order 'x' from t",
         "select cast(a as row(k int is null)) from t",

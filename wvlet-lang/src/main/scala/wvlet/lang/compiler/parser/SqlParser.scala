@@ -769,7 +769,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   private def parseEscapeClause(): Option[Expression] =
     if scanner.lookAhead().token == SqlToken.ESCAPE then
       consume(SqlToken.ESCAPE)
-      Some(valueExpression())
+      Some(additiveExpression())
     else
       None
 
@@ -786,7 +786,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       Option[String],
       Option[Expression],
       List[(NameExpr, Expression)],
-      Option[String]
+      Option[ColumnPosition]
   ) =
     @scala.annotation.tailrec
     def loop(
@@ -794,8 +794,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         comment: Option[String],
         defaultValue: Option[Expression],
         properties: List[(NameExpr, Expression)],
-        position: Option[String]
-    ): (Boolean, Option[String], Option[Expression], List[(NameExpr, Expression)], Option[String]) =
+        position: Option[ColumnPosition]
+    ): (
+        Boolean,
+        Option[String],
+        Option[Expression],
+        List[(NameExpr, Expression)],
+        Option[ColumnPosition]
+    ) =
       scanner.lookAhead().token match
         case SqlToken.NOT =>
           consume(SqlToken.NOT)
@@ -823,20 +829,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           loop(notNull, comment, defaultValue, newProperties, position)
         case SqlToken.FIRST =>
           consume(SqlToken.FIRST)
-          loop(notNull, comment, defaultValue, properties, Some("FIRST"))
+          loop(notNull, comment, defaultValue, properties, Some(ColumnPosition.First))
         case SqlToken.LAST =>
           consume(SqlToken.LAST)
-          loop(notNull, comment, defaultValue, properties, Some("LAST"))
+          loop(notNull, comment, defaultValue, properties, Some(ColumnPosition.Last))
         case SqlToken.AFTER =>
           consume(SqlToken.AFTER)
           val afterColumn = identifier()
-          loop(
-            notNull,
-            comment,
-            defaultValue,
-            properties,
-            Some(s"AFTER ${afterColumn.toSQLAttributeName}")
-          )
+          loop(notNull, comment, defaultValue, properties, Some(ColumnPosition.After(afterColumn)))
         case _ =>
           (notNull, comment, defaultValue, properties, position)
     end loop
@@ -980,6 +980,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         query()
       case SqlToken.VALUES =>
         values()
+      case SqlToken.INSERT =>
+        insert()
       case SqlToken.CREATE | SqlToken.UPDATE =>
         update()
       case SqlToken.MERGE =>
@@ -1902,6 +1904,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         undefinedWindow(name)
     name
 
+  /** SQL prints map and trim in forms of their own, which can't be a table */
+  private def refuseScalarFunction(name: NameExpr): Unit =
+    if Set("map", "trim").contains(name.fullName.toLowerCase) then
+      unexpected(name, s"${name.fullName} makes a value, not a table")
+
   private def refuseWildcard(e: Expression, holder: String): Unit =
     if e.isInstanceOf[Wildcard] then
       unexpected(e, s"${holder} takes no *")
@@ -2012,6 +2019,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           SamplingSize.Percentage(floatValue(t))
         case SqlToken.DECIMAL_LITERAL =>
           consumeToken()
+          consumeIfExist(SqlToken.MOD)
           SamplingSize.Percentage(doubleValue(t))
         case _ =>
           // For any other expression (parenthesized, arithmetic, etc.)
@@ -2087,6 +2095,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
     // Parse the generator function (e.g., explode(word2freq))
     val funcName = identifier()
+    refuseScalarFunction(funcName)
     consume(SqlToken.L_PAREN)
     val args = expressionList()
     consume(SqlToken.R_PAREN)
@@ -2124,8 +2133,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   /**
     * The comma join of `left` and `right` with the joins that follow, which bind tighter than the
-    * comma. That decides the columns of a NATURAL join and the unmatched rows of a RIGHT or FULL
-    * one. Other joins give the same rows after the comma join, which builds a left-deep plan
+    * comma. That decides the columns that NATURAL and USING match, and the unmatched rows of a
+    * RIGHT or FULL join. Other joins give the same rows after the comma join, which builds a
+    * left-deep plan
     */
   private def joinAfterComma(left: Relation, right: Relation): Relation =
     def comma(r: Relation): Relation = Join(
@@ -2136,35 +2146,37 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       asof = false,
       spanFrom(r.span)
     )
-    val joins         = List.newBuilder[Join]
-    var next          = right
-    var bindsTighter  = false
-    def token         = scanner.lookAhead().token
-    def startsJoining =
-      token match
-        case SqlToken.LEFT | SqlToken.RIGHT | SqlToken.INNER | SqlToken.FULL | SqlToken.CROSS |
-            SqlToken.ASOF | SqlToken.JOIN | SqlToken.NATURAL =>
-          true
-        case _ =>
-          false
-    while startsJoining do
-      next = join(next)
+
+    @scala.annotation.tailrec
+    def loop(joined: Relation, leftDeep: Option[Relation]): Relation =
+      val next: Option[Relation] =
+        scanner.lookAhead().token match
+          case SqlToken.LEFT | SqlToken.RIGHT | SqlToken.INNER | SqlToken.FULL | SqlToken.CROSS |
+              SqlToken.ASOF | SqlToken.JOIN | SqlToken.NATURAL =>
+            Some(join(joined))
+          case SqlToken.IDENTIFIER =>
+            joinKindWord.filterNot(_ == "positional").map(kind => semiOrAntiJoin(joined, kind))
+          case _ =>
+            None
       next match
-        case j @ Join(
-              JoinType.InnerJoin | JoinType.LeftOuterJoin | JoinType.CrossJoin,
-              _,
-              _,
-              c,
-              _,
-              _
-            ) if !c.isInstanceOf[NaturalJoin] =>
-          joins += j
-        case _ =>
-          bindsTighter = true
-    if bindsTighter then
-      comma(next)
-    else
-      joins.result().foldLeft(comma(right))((l, j) => j.copy(left = l))
+        case None =>
+          leftDeep.getOrElse(comma(joined))
+        case Some(j: Join) =>
+          val sameRows =
+            (j.joinType, j.cond) match
+              case (_, _: NaturalJoin | _: JoinUsing) =>
+                false
+              case (JoinType.InnerJoin | JoinType.LeftOuterJoin | JoinType.CrossJoin, _) =>
+                true
+              case _ =>
+                false
+          loop(j, leftDeep.filter(_ => sameRows).map(l => j.copy(left = l)))
+        case Some(f: Filter) =>
+          loop(f, leftDeep.map(l => f.copy(child = l)))
+        case Some(other) =>
+          loop(other, None)
+
+    loop(right, Some(comma(right)))
 
   end joinAfterComma
 
@@ -3055,7 +3067,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       commaSeparated(SqlToken.R_PAREN) {
         // `x IN (SELECT ...)`
         queryArgumentAllowed = scanner.lookAhead().token.isQueryStart
-        setOperationRest(valueExpression())
+        setOperationRest(expression())
       }
     consume(SqlToken.R_PAREN)
     items
@@ -3700,10 +3712,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               val lit      = literal()
               val dataType = DataType.parse(identifier.unquotedValue)
               val typeName = identifier.unquotedValue.toLowerCase
-              // `order 'x'` is a mistake, and prints a word that no query can start a value with
-              val isKeyword = NameExpr.isKeyword(typeName) || SqlToken.isReservedWord(typeName)
-              if nestedTypeNames.contains(typeName) ||
-                isKeyword && !DataType.isKnownTypeName(typeName)
+              if nestedTypeNames.contains(typeName) || typeName.isEmpty || typeName == "null" ||
+                NameExpr.isKeyword(typeName) && !DataType.isKnownTypeName(typeName)
               then
                 unexpected(identifier, s"${identifier.unquotedValue} takes no text literal")
               val genericLiteral = GenericLiteral(dataType, lit, identifier.span.extendTo(lit.span))
@@ -4097,6 +4107,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                   other
             consume(SqlToken.COLON)
             val value = expression()
+            refuseWildcard(key, "A map")
+            refuseWildcard(value, "A map")
             entries += MapEntry(key, value, spanFrom(t))
             endOfItem(SqlToken.R_BRACE)
             nextEntry
@@ -4675,9 +4687,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case id if id.isIdentifier || id == SqlToken.DOUBLE_QUOTE_STRING =>
           val name = qualifiedName()
           scanner.lookAhead().token match
-            case SqlToken.L_PAREN if Set("map", "trim").contains(name.fullName.toLowerCase) =>
-              unexpected(t, s"${name.fullName} makes a value, not a table")
             case SqlToken.L_PAREN =>
+              refuseScalarFunction(name)
               consume(SqlToken.L_PAREN)
               val args = functionArgs(isNamed = true)
               consume(SqlToken.R_PAREN)
@@ -5143,6 +5154,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                       // The name of a field
                       sb.append('"').append(tok.str).append('"')
                     else if token == SqlToken.SINGLE_QUOTE_STRING then
+                      if sb.nonEmpty && !sb.result().matches("(?i).*\\benum\\s*\\([^()]*") then
+                        unexpected(tok, "A type takes no text")
                       // A value of ENUM('a', 'b')
                       sb.append('\'').append(tok.str.replace("'", "''")).append('\'')
                     else
@@ -5171,7 +5184,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                   case SqlToken.EOF =>
                     unexpected(la, "The parentheses of the type don't close")
                   case SqlToken.SELECT | SqlToken.FROM | SqlToken.IS =>
-                    unexpected(la, "A type takes no query or condition")
+                    unexpected(
+                      la,
+                      "The parentheses of the type don't close, or hold a query or condition"
+                    )
                   case _ if isEnumValue =>
                     unexpected(la, "A value of an enum is one text")
                   case _ =>

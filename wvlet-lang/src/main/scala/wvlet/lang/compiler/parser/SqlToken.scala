@@ -335,11 +335,6 @@ object SqlToken:
   val keywords       = SqlToken.values.filter(_.tokenType == Keyword).toSeq
   val specialSymbols = SqlToken.values.filter(_.tokenType == Op).toSeq
 
-  private lazy val reservedWords = keywords.filter(_.isReservedKeyword).map(_.str).toSet
-
-  /** Whether SQL reserves the word, given in lower case */
-  def isReservedWord(word: String): Boolean = reservedWords.contains(word)
-
   /** Reserved keywords that start an expression, so they can also start a select item */
   val expressionStartKeywords = Set(SqlToken.EXISTS, SqlToken.NOT)
 

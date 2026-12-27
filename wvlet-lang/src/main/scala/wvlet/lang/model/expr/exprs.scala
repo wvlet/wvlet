@@ -1376,6 +1376,12 @@ case class SchemaProperty(key: NameExpr, value: Expression, span: Span) extends 
 
 sealed trait TableElement extends Expression
 
+/** Where a new column goes among those of its table */
+enum ColumnPosition:
+  case First
+  case Last
+  case After(column: NameExpr)
+
 case class ColumnDef(
     columnName: NameExpr,
     columnType: DataType,
@@ -1384,7 +1390,7 @@ case class ColumnDef(
     comment: Option[String] = None,
     defaultValue: Option[Expression] = None,
     properties: List[(NameExpr, Expression)] = Nil,
-    position: Option[String] = None, // FIRST, LAST, or AFTER column_name
+    position: Option[ColumnPosition] = None,
     // Key constraints (#1997), declared as soft words in table-declaration field position
     primaryKey: Boolean = false,
     unique: Boolean = false

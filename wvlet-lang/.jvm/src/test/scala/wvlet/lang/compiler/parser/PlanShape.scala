@@ -47,6 +47,9 @@ object PlanShape:
         write(b.child, out)
       case p: ParenthesizedExpression =>
         write(p.child, out)
+      case Union(l, unbraced(Union(a, b, false, _)), false, _) =>
+        // `l union all (a union all b)`
+        write(Union(Union(l, a, false, NoSpan), b, false, NoSpan), out)
       case h: PartitioningHint =>
         // Only Hive takes the hint, which doesn't change the rows
         write(h.child, out)
@@ -202,6 +205,16 @@ object PlanShape:
         case _ =>
           false
     )
+
+  private object unbraced:
+    def unapply(r: Relation): Some[Relation] =
+      r match
+        case b: BracedRelation =>
+          unapply(b.child)
+        case q: Query =>
+          unapply(q.body)
+        case other =>
+          Some(other)
 
   private object Conditions:
     @scala.annotation.tailrec
