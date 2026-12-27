@@ -555,7 +555,7 @@ case class WvletServerConfig(
           "--allowed-host needs --auth-token, --api-keys, or --oidc-issuer: everyone who reaches " +
             "the server through a proxy would be its admin"
         )
-    // Without a token, a web page open in a browser on this host could send commands to the port
+    // Without a token, every user and program of this host could send commands to the port
     if machines.isDefined && authenticators.isEmpty then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -1376,7 +1376,7 @@ object WvletServer extends LogSupport:
         )
         httpServerConfig(
           port,
-          ServerMetrics.withHealth(handler),
+          ServerMetrics.withHealth(CrossSiteRequests.refuse(handler, resolvedConf.allowedHosts)),
           resolvedConf.host,
           resolvedConf.allowedHosts
         ).start()

@@ -53,7 +53,7 @@ A task is a shell command (`JobSpec.task`) that runs on a machine outside the se
 - Security. Running commands is worth more than running queries, so keep each of these:
   - `run_task` and `serve` apply to the object kind `machine` only, so no grant on an org or a catalog implies them, `ownership` included ([access control](access-control.md)).
   - Submit, cancel, retry, and reading a log check the caller's `run_task` (a server admin can also cancel a task whose machine is no longer configured). The owner's is checked again, with the groups stored at submission, when the task is given to a runner and when it starts. A runner needs `serve`, and its reports apply only to tasks of its machine. The one exception are [query stages of flows](#stages-on-a-pool), for which the queue is the permission.
-  - The server refuses to start with `--machines` and without authentication, on loopback too: there every caller is an admin, and a web page open on the host can post to the port.
+  - The server refuses to start with `--machines` and without authentication, on loopback too: there every caller is an admin, so every user and program of the host could run commands on the machines.
   - The command is stored and shown to whoever can see the job, so one in which [`CommandSecrets`](../wvlet-server/src/main/scala/wvlet/lang/server/job/CommandSecrets.scala) finds a secret is refused, not redacted: a redacted command couldn't run after a restart. The match is best effort. The error never quotes the command. The environment is neither sent nor stored.
 
 ### Pools
