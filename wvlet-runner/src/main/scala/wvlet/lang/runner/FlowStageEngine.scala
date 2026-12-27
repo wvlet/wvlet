@@ -228,8 +228,10 @@ private[runner] abstract class SqlStageEngine extends FlowStageEngine with LogSu
 
   override def rowCount(table: String): Option[Long] = countRowsOf(quoted(table))
 
-  // `save to` writes the name without quotes, which some engines store in upper case
-  override def savedRowCount(target: String): Option[Long] = countRowsOf(target)
+  // `save to` quotes only a name that needs it, as some engines store the others in upper case
+  override def savedRowCount(target: String): Option[Long] = countRowsOf(
+    dbType.qualifiedName(target)
+  )
 
   private def countRowsOf(relation: String): Option[Long] =
     dbType match
@@ -277,7 +279,7 @@ private[runner] abstract class SqlStageEngine extends FlowStageEngine with LogSu
 
   override def tableExists(table: String): Boolean =
     try
-      execute(s"select 1 from ${table} limit 0")
+      execute(s"select 1 from ${dbType.qualifiedName(table)} limit 0")
       true
     catch
       case NonFatal(e) =>

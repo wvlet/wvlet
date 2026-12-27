@@ -48,6 +48,25 @@ object SqlGenerator:
     DBType.Oracle
   )
 
+  /**
+    * Whether `s` stays a type name in SQL: words, and a nested type as SqlParser keeps it, such as
+    * `row(id bigint, name varchar)`, which can't close a parenthesis it didn't open
+    */
+  private def isTypeName(s: String): Boolean =
+    var depth = 0
+    s.forall {
+      case '(' =>
+        depth += 1
+        true
+      case ')' =>
+        depth -= 1
+        depth >= 0
+      case ',' =>
+        depth > 0
+      case c =>
+        c.isLetterOrDigit || "_ .<>[]?*:".contains(c)
+    } && depth == 0
+
   /** `COMMENT ON TABLE t IS '...'` */
   def commentOnTableSQL(dbType: DBType, tableName: String, comment: String): String =
     s"comment on table ${tableName} is ${dbType.stringLiteral(comment)}"
@@ -1493,7 +1512,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             case r: RenameColumnOp =>
               wl("rename", "column", expr(r.oldName), "to", expr(r.newName))
             case c: AlterColumnSetDataTypeOp =>
-              wl("alter", expr(c.column), "type", c.dataType.sqlExpr)
+              wl("alter", expr(c.column), "type", typeName(c.dataType))
             case c: AlterColumnDropNotNullOp =>
               wl("alter", "column", expr(c.column), "drop", "not", "null")
             case c: AlterColumnSetDefaultOp =>
@@ -3377,13 +3396,28 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         dbType.stringLiteral(s.unquotedValue)
 
   private def genericLiteral(g: GenericLiteral): String =
+    val name =
+      if g.literalType == DataType.DurationType then
+        g.literalType.sqlExpr
+      else
+        g.literalType.typeName.name
+    // Words before a value outside parentheses could be any clause
+    if !NameExpr.isPlainName(name) then
+      syntaxError(s"Invalid type name: ${name}")
     g.value match
-      case s: StringLiteral if g.literalType == DataType.DurationType =>
-        s"${g.literalType.sqlExpr} ${stringLiteral(s)}"
       case s: StringLiteral =>
-        s"${g.literalType.typeName} ${stringLiteral(s)}"
-      case _ =>
-        g.sqlExpr
+        s"${name} ${stringLiteral(s)}"
+      case v =>
+        s"${name} ${v.sqlExpr}"
+
+  /** The type in SQL. Its name can be any text in backquotes, which must not run as SQL */
+  private def typeName(t: DataType): String = checkedType(t).sqlExpr
+
+  private def checkedType(t: DataType): DataType =
+    if !SqlGenerator.isTypeName(t.typeName.name) then
+      syntaxError(s"Invalid type name: ${t.typeName.name}")
+    t.typeParams.foreach(checkedType)
+    t
 
   private def intervalLiteral(i: IntervalLiteral): String =
     val sign = Option.when(i.sign != Sign.NoSign)(s"${i.sign.symbol} ").getOrElse("")
@@ -4371,6 +4405,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case l @ (_: DecimalLiteral | _: DoubleLiteral) if l.sqlExpr.startsWith(".") =>
         // Hive has no `.06`
         text(s"0${l.sqlExpr}")
+      case d: DecimalLiteral if d.stringValue.startsWith("DECIMAL ") =>
+        text(s"DECIMAL ${dbType.stringLiteral(d.value)}")
       case g: GenericLiteral if g.literalType == DataType.DurationType =>
         text(
           DurationText
@@ -4498,12 +4534,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             j.returning
               .map { r =>
                 // Trino has no string type
-                val typeName =
+                val returned =
                   if r == DataType.StringType then
                     "varchar"
                   else
-                    r.sqlExpr
-                wl("returning", typeName)
+                    typeName(r)
+                wl("returning", returned)
               },
             Option.when(j.wrapper != JsonWrapper.Without)(text(j.wrapper.sqlExpr)),
             Option.when(j.omitQuotes)(text("omit quotes")),
@@ -4571,8 +4607,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val schema = s
           .fields
           .map { f =>
-            val sqlType = DataType.toSQLType(f.value.dataType, dbType)
-            group(text(f.name) + ws + sqlType)
+            val sqlType = DataType.toSQLType(checkedType(f.value.dataType), dbType)
+            val name    =
+              if NameExpr.isPlainName(f.name) then
+                f.name
+              else
+                dbType.identifierQuote(f.name)
+            group(text(name) + ws + sqlType)
           }
         text("cast") +
           paren(
@@ -4583,7 +4624,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val fields = s
           .fields
           .map { f =>
-            group(text(f.name) + ":" + ws + expr(f.value))
+            // DuckDB and Snowflake take a string as the name of a field
+            val name =
+              if NameExpr.isPlainName(f.name) then
+                f.name
+              else
+                dbType.stringLiteral(f.name)
+            group(text(name) + ":" + ws + expr(f.value))
           }
         brace(cl(fields))
       case m: MapValue =>
@@ -4645,7 +4692,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             case _ =>
               false
         def formatTypeForDB(t: DataType): String =
-          val generic = t.sqlExpr
+          val generic = typeName(t)
           dbType match
             // The generic form drops the time zone. DuckDB takes no precision with one
             case _ if isZonedTimestamp(t) && duckTypes =>
@@ -4697,7 +4744,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               s"COLLATE ${c.collation} has no translation to ${dbType}",
               ctx.sourceLocationAt(c.span)
             )
-        operand(c.child, SqlPrecedence.Atom) + ws + text("COLLATE") + ws + text(c.collation)
+        operand(c.child, SqlPrecedence.Atom) + ws + text("COLLATE") + ws + text(
+          dbType.qualifiedName(c.collation)
+        )
       case a: AtTimeZone =>
         operand(a.expr, SqlPrecedence.Atom) + ws + text("AT") + ws + text("TIME") + ws +
           text("ZONE") + ws + expr(a.timezone)
@@ -4718,7 +4767,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case e: Exists =>
         wl(text("exists"), expr(e.child))
       case c: ColumnDef =>
-        val baseColumn       = wl(expr(c.columnName), text(c.columnType.sqlExpr))
+        val baseColumn       = wl(expr(c.columnName), text(typeName(c.columnType)))
         val columnAttributes =
           List(
             // Add key constraints

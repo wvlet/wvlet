@@ -1,8 +1,14 @@
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.StringQuote
+import wvlet.lang.compiler.Symbol
+import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.parser.WvletParser
 import wvlet.uni.test.UniTest
@@ -106,6 +112,82 @@ class StringLiteralSqlTest extends UniTest:
   test("should escape each line of a text of several lines") {
     val sql = printWvlet("select \"\"\"a\\\nit's\"\"\" as x", DBType.Snowflake)
     sql shouldContain "'a\\\\' || chr(10) || 'it''s'"
+  }
+
+  private def generate(query: String, dbType: DBType): String =
+    val compiler = Compiler(
+      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = dbType)
+    )
+    val unit   = CompilationUnit.fromWvletString(query)
+    val result = compiler.compileSingleUnit(unit)
+    GenSQL.generateSQL(unit)(using
+      result.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
+    )
+
+  private val connected = Seq(DBType.DuckDB, DBType.Trino, DBType.Snowflake)
+
+  test("should escape the text of a decimal literal") {
+    for db <- backslashDBs do
+      printSQL("select decimal 'z\\'", db) shouldContain db.stringLiteral("z\\")
+    printSQL("select decimal 'a''b'", DBType.Trino) shouldContain "DECIMAL 'a''b'"
+    printSQL("select decimal \"1\"\", (select 2) --\"", DBType.Trino) shouldContain
+      "DECIMAL '1\", (select 2) --'"
+    printSQL("select decimal '1.50'", DBType.Snowflake) shouldContain "DECIMAL '1.50'"
+  }
+
+  test("should quote the name of a struct field that isn't a plain name") {
+    val query = "select {`a: 1}, (select 2) --`: 3, b: 4} as x"
+    for db <- Seq(DBType.DuckDB, DBType.Snowflake) do
+      printWvlet(query, db) shouldContain "{'a: 1}, (select 2) --': 3, b: 4}"
+    generate(query, DBType.Trino) shouldContain """row("a: 1}, (select 2) --" bigint, b bigint)"""
+  }
+
+  test("should refuse a type name that isn't a name") {
+    for
+      db <- connected
+      q  <- Seq(
+        "from [[1]] as t(a) select a::`int), (select 1`",
+        "from [[1]] as t(a) select a::`int)--`",
+        "select 1:`x, (select 2) as y, bigint`",
+        "select '1':`x, (select 2) as y, bigint`"
+      )
+    do
+      intercept[WvletLangException](generate(q, db)).statusCode shouldBe StatusCode.SYNTAX_ERROR
+  }
+
+  test("should keep nested type names of SQL") {
+    printSQL("select cast(x as array(row(id bigint, name varchar)))", DBType.Trino) shouldContain
+      "array(ROW(id bigint, name varchar))".toLowerCase
+  }
+
+  test("should quote a write target that isn't a plain name") {
+    val name = "x as select 1 --"
+    val rows = "from [[1]] as t(a)\n"
+    for db <- connected do
+      generate(s"${rows}save to `${name}`", db) shouldContain s"table \"${name}\" as"
+      generate(s"${rows}append to `${name}`", db) shouldContain s".\"${name}\" as"
+      generate(s"from `${name}`\nwhere a = 1\ndelete", db) shouldContain
+        s"delete from \"${name}\"\n"
+      generate(s"${rows}save to s.t1", db) shouldContain "table s.t1 as"
+  }
+
+  test("should create and fill a declared table by the same name") {
+    val sql = generate(
+      "table data = { a: int }\nfrom [[1]] as t(a)\nappend to data",
+      DBType.Snowflake
+    )
+    sql shouldContain "insert into main.data"
+    sql shouldContain "if not exists main.data("
+  }
+
+  test("should write qualified names with quotes only on the parts that need them") {
+    DBType.DuckDB.qualifiedName("c.s.t") shouldBe "c.s.t"
+    DBType.Snowflake.qualifiedName("c.my-s.t") shouldBe "c.\"my-s\".t"
+    DBType.Trino.qualifiedName("\"a b\"") shouldBe "\"a b\""
+    DBType.Trino.qualifiedName("\"a\" b \"c\"") shouldBe "\"\"\"a\"\" b \"\"c\"\"\""
+    DBType.Hive.qualifiedName("\"a`b\"") shouldBe "`a``b`"
+    DBType.DuckDB.namePart("a.b") shouldBe "\"a.b\""
+    DBType.ClickHouse.qualifiedName("a\\") shouldBe "`a\\\\`"
   }
 
 end StringLiteralSqlTest

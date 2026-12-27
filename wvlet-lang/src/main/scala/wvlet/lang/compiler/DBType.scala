@@ -15,6 +15,7 @@ package wvlet.lang.compiler
 
 import wvlet.lang.compiler.SQLDialect.MapSyntax.KeyValue
 import wvlet.lang.model.expr.IdentifierQuote
+import wvlet.lang.model.expr.NameExpr
 
 enum DBType(
     // CREATE OR REPLACE is supported
@@ -61,6 +62,21 @@ enum DBType(
     * quote or a backslash that isn't escaped for the database lets the text run as SQL
     */
   def stringLiteral(s: String): String = stringQuote(s)
+
+  /**
+    * A name such as `catalog.schema.table` in this database, given without quotes. Only the parts
+    * that aren't plain names get quotes, as quotes make a name case-sensitive
+    */
+  def qualifiedName(name: String): String = name.split("\\.", -1).map(namePart).mkString(".")
+
+  /** One part of a [[qualifiedName]], in which a dot is a character as any other */
+  def namePart(part: String): String =
+    if NameExpr.isPlainName(part) then
+      part
+    else if NameExpr.isQuotedName(part) then
+      identifierQuote(part.substring(1, part.length - 1).replace("\"\"", "\""))
+    else
+      identifierQuote(part)
 
   /**
     * True if a subquery's ORDER BY decides the order its rows reach the outer query. SQL lets an
@@ -170,7 +186,13 @@ enum DBType(
         stringQuote = StringQuote.Backslash
       )
 
-  case MySQL      extends DBType(stringQuote = StringQuote.DoubledBackslash)
+  // MySQL reads "x" as a string, too
+  case MySQL
+      extends DBType(
+        identifierQuote = IdentifierQuote.BackQuote,
+        stringQuote = StringQuote.DoubledBackslash
+      )
+
   case PostgreSQL extends DBType
   case SQLite     extends DBType
   case Redshift   extends DBType(supportQualify = true, stringQuote = StringQuote.DoubledBackslash)
@@ -190,7 +212,12 @@ enum DBType(
       )
 
   case ClickHouse
-      extends DBType(supportNaturalJoin = false, stringQuote = StringQuote.DoubledBackslash)
+      extends DBType(
+        supportNaturalJoin = false,
+        // A backslash is an escape in its quoted names, too
+        identifierQuote = IdentifierQuote.BackQuoteWithEscapes,
+        stringQuote = StringQuote.DoubledBackslash
+      )
 
   case Oracle    extends DBType
   case SQLServer extends DBType(supportNaturalJoin = false)

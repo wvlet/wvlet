@@ -420,16 +420,19 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
 
     foundSchemas.result().headOption
 
+  /** The parts of a name, with quotes on those that need them */
+  protected def quoted(parts: String*): String = parts.map(dbType.namePart).mkString(".")
+
   def createSchema(catalog: String, schema: String): TableSchema =
-    executeUpdate(s"""create schema if not exists ${catalog}.${schema}""")
+    executeUpdate(s"create schema if not exists ${quoted(catalog, schema)}")
     TableSchema(Some(catalog), schema)
 
   def dropTable(catalog: String, schema: String, table: String): Unit = executeUpdate(
-    s"""drop table if exists ${catalog}.${schema}.${table}"""
+    s"drop table if exists ${quoted(catalog, schema, table)}"
   )
 
   def dropSchema(catalog: String, schema: String): Unit = executeUpdate(
-    s"""drop schema if exists ${catalog}.${schema}"""
+    s"drop schema if exists ${quoted(catalog, schema)}"
   )
 
   def listFunctions(catalog: String): List[SQLFunction]

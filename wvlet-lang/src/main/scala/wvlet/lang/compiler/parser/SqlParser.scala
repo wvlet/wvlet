@@ -3887,11 +3887,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case SqlToken.DECIMAL =>
           consume(SqlToken.DECIMAL)
           val i = literal()
-          DecimalLiteral(
-            i.stringValue.stripPrefix("'").stripSuffix("'"),
-            s"DECIMAL ${i.stringValue}",
-            spanFrom(t)
-          )
+          DecimalLiteral(i.unquotedValue, s"DECIMAL ${i.stringValue}", spanFrom(t))
         case SqlToken.JSON =>
           consume(SqlToken.JSON)
           val i = literal()

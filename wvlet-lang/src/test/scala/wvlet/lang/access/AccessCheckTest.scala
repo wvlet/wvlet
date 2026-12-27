@@ -127,6 +127,16 @@ class AccessCheckTest extends UniTest:
     e.getMessage shouldContain "sales.raw.events"
   }
 
+  test("should not let the text of a query add SQL that the check doesn't see") {
+    // bob may read daily, but not raw.events
+    val hidden  = "select v from sales.raw.events"
+    val reading = "from daily select"
+    failure(newCompiler(bob), s"${reading} v::`int), (${hidden}`").statusCode shouldBe
+      StatusCode.SYNTAX_ERROR
+    sqlOf(newCompiler(bob), s"${reading} {`a: 1}, (${hidden}) --`: 2} as x") shouldContain
+      s"'a: 1}, (${hidden}) --'"
+  }
+
   test("should check the query of an explain, which explain analyze runs") {
     for wv <- Seq("explain from raw.events", "explain analyze from raw.events") do
       failure(newCompiler(bob), wv).statusCode shouldBe StatusCode.PERMISSION_DENIED

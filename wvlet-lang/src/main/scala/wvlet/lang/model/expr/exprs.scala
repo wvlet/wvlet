@@ -132,7 +132,7 @@ sealed trait NameExpr extends Expression:
     */
   def toSQLAttributeName(quote: IdentifierQuote): String = nameParts
     .map { s =>
-      if s.length >= 2 && s.startsWith("\"") && s.endsWith("\"") then
+      if NameExpr.isQuotedName(s) then
         if quote == IdentifierQuote.DoubleQuote then
           s
         else
@@ -210,6 +210,11 @@ object NameExpr:
 
   /** Whether the name is made only of letters, digits, and underscores */
   def isPlainName(s: String): Boolean = s.matches("[_a-zA-Z][_a-zA-Z0-9]*")
+
+  /** Whether the name is written in double quotes, with those inside it doubled */
+  def isQuotedName(s: String): Boolean =
+    s.length >= 2 && s.startsWith("\"") && s.endsWith("\"") &&
+      !s.substring(1, s.length - 1).replace("\"\"", "").contains('"')
 
   /** Whether the name is a SQL keyword in any case, as in `Order` */
   def isKeyword(s: String): Boolean = sqlKeywords.contains(s.toLowerCase)

@@ -84,7 +84,9 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv, recordsRun: Boolean = fal
       case None =>
         try
           given QueryProgressMonitor = ctx.queryProgressMonitor
-          connectorProvider.getConnector(config).execute(s"select 1 from ${m.targetName} limit 0")
+          connectorProvider
+            .getConnector(config)
+            .execute(s"select 1 from ${config.dbType.qualifiedName(m.targetName)} limit 0")
           true
         catch
           case NonFatal(e) =>
@@ -152,7 +154,7 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv, recordsRun: Boolean = fal
           session.rowCount(m.targetName)
         case None if config.dbType == DBType.DuckDB || config.dbType == DBType.Snowflake =>
           given QueryProgressMonitor = ctx.queryProgressMonitor
-          val sql                    = s"select count(*) as n from ${m.targetName}"
+          val sql = s"select count(*) as n from ${config.dbType.qualifiedName(m.targetName)}"
           TableRows
             .fromCrossPlatformResult(connectorProvider.getConnector(config).execute(sql), 1)
             .rows
