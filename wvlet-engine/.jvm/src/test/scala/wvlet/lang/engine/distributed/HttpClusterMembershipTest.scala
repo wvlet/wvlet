@@ -190,6 +190,8 @@ class HttpClusterMembershipTest extends UniTest:
       try
         started.await(10, TimeUnit.SECONDS) shouldBe true
         eventually(cluster.coordinator.status("auto").workers.head.heapUsedBytes > 0)
+        // The task may start before the query's progress can be read
+        eventually(op.progress.current.isDefined)
         running(op.progress.current.get, cluster.coordinator.status("auto"))
         w1.kill()
         // Otherwise w2 may read from w1 before its lease ends, which runs the whole query again
