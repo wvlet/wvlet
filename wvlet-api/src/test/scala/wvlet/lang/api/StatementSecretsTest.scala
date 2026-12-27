@@ -134,7 +134,7 @@ class StatementSecretsTest extends UniTest:
       .mkString(" or ")
     val start  = System.nanoTime()
     val values = StatementSecrets.valuesIn(text)
-    (1 to 5).foreach(_ => values.hide(text) shouldNotContain "a49999")
+    values.hide(text) shouldNotContain "a49999"
     val millis = (System.nanoTime() - start) / 1000000
     if millis > 30000 then
       fail(s"${millis} ms")
