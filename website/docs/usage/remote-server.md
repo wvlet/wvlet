@@ -282,7 +282,7 @@ wvlet job submit --server https://wvlet.example.com -m small --memory 2GB --foll
 ```
 
 - `cpus` and `memory` are the largest that one command may ask for, and `maxRunning` is how many commands run at a time. The server doesn't enforce the sizes, so choose them so that the host can hold `maxRunning` such commands.
-- `launcher` is `local`: the processes run on the server's host.
+- `launcher` is `local`: the processes run on the server's host. For containers on AWS, see [Pools on AWS ECS](#pools-on-aws-ecs).
 - `command` starts [`runner.py`](https://github.com/wvlet/wvlet/blob/main/scripts/runner/runner.py) as another user, `account`. The server's own account is refused, since commands could then read the server's keys and job history. For `sudo -n`, allow the server's user to run this command as `account` without a password.
 - A pool needs no token from you, and no `serve` grant. Each process gets a code that works once, and exchanges it for a token that can only report on that one command and stops working when the command ends.
 - Commands that run at the same time in one pool share `account`, so one may read the files, and on some hosts the memory, of another's processes, their tokens included. Give people who don't trust each other pools with different accounts.
@@ -291,6 +291,78 @@ wvlet job submit --server https://wvlet.example.com -m small --memory 2GB --foll
 - A process that doesn't start its command within `launchTimeoutSeconds` (default 300) is given up, and another one is started. After three launches the job fails with the reason (`LAUNCH_FAILED`).
 - However often a launch is repeated, the server lets one process run the command. If that process is killed, the job is `LOST` and isn't run again by itself.
 - Commands go on running when the server restarts, unless your service manager stops all processes of the service with it. For systemd, set `KillMode=process`.
+
+### Pools on AWS ECS
+
+With the launcher `ecs`, each command runs in a container of its own on [AWS ECS](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/Welcome.html), so nothing is paid for while there is nothing to do. The container exists only while its command runs.
+
+1. Build an image with Python 3.9 or later, `bash`, what your commands need, and [`runner.py`](https://github.com/wvlet/wvlet/blob/main/scripts/runner/runner.py) as its entry point:
+
+   ```dockerfile
+   FROM python:3.13-slim
+   COPY runner.py /opt/wvlet/runner.py
+   ENTRYPOINT ["python3", "/opt/wvlet/runner.py"]
+   ```
+
+2. Register a task definition with this image, in the network mode `awsvpc`. Set `initProcessEnabled` in its `linuxParameters`, so that processes that commands leave behind are cleaned up. Its CPUs and memory are the size of a container.
+3. Add the pool to the machines file, with the same `cpus` and `memory`:
+
+```json
+{
+  "pools": {
+    "cloud": {
+      "launcher": "ecs",
+      "cpus": 2,
+      "memory": "8GB",
+      "maxRunning": 20,
+      "region": "us-east-1",
+      "cluster": "wvlet",
+      "taskDefinition": "wvlet-task",
+      "container": "runner",
+      "subnets": ["subnet-0123456789abcdef0"],
+      "securityGroups": ["sg-0123456789abcdef0"],
+      "server": "https://wvlet.example.com"
+    }
+  }
+}
+```
+
+- `container` is the name of the container with `runner.py` in the task definition, and `taskDefinition` a family, `family:revision`, or an ARN.
+- `server` is the server's URL as the containers reach it. It must be `https`. The server never connects to a container.
+- Containers get no public IP address, so their subnets need another way to the server, to the image, and to what the commands use: VPC endpoints or a NAT gateway. `"publicIp": true` gives them an address.
+- `launchType` is `FARGATE` by default. `capacityProvider`, such as `FARGATE_SPOT`, replaces it. When AWS takes a Spot container back, its job is `LOST`.
+- `launchTimeoutSeconds` (default 300) includes the time to start the container and to load the image.
+- If a container can't start, or dies while its command runs, the job's error has the reason that ECS gives, such as `OutOfMemoryError`.
+- **Whoever has `run_task` on the pool can use the task definition's IAM role**, since commands run with it. Give that role only what these people may do.
+- Each container gets a code that works once, in its environment, and exchanges it for a token of its own. Everyone in the AWS account who may call `ecs:DescribeTasks` can read the code, and it may show up in CloudTrail. If someone else uses it first, the container is refused. The job is then launched again, or ends as `LOST` if the other one had started it, and its error says that someone else may have read the code. The server can't tell if the other one also reported the end of the job before the container came up, so keep `ecs:DescribeTasks` to people you trust with the pool. The command itself is never sent to ECS.
+
+The server finds its AWS credentials as the AWS CLI does: in environment variables, a profile, or the role of its own container or instance. It needs these rights:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "ecs:RunTask",
+      "Resource": "arn:aws:ecs:us-east-1:123456789012:task-definition/wvlet-task:*",
+      "Condition": { "ArnEquals": { "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/wvlet" } }
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["ecs:StopTask", "ecs:DescribeTasks", "ecs:ListTasks"],
+      "Resource": "*",
+      "Condition": { "ArnEquals": { "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/wvlet" } }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": ["arn:aws:iam::123456789012:role/<task role>", "arn:aws:iam::123456789012:role/<task execution role>"],
+      "Condition": { "StringEquals": { "iam:PassedToService": "ecs-tasks.amazonaws.com" } }
+    }
+  ]
+}
+```
 
 ### Names and labels
 

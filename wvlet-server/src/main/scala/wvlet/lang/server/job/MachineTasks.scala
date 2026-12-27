@@ -141,7 +141,8 @@ class MachineTasks(
       Executors.newVirtualThreadPerTaskExecutor()
     )
 
-  private val isChecking = AtomicBoolean(false)
+  // One look at a time for each pool, as a cloud service may be slow to answer
+  private val isChecking = launchers.map((pool, _) => pool -> AtomicBoolean(false))
   private val random     = SecureRandom()
 
   /** Goes on with the tasks in the store, and starts to watch the runners */
@@ -152,22 +153,28 @@ class MachineTasks(
         .filter(_.kind == JobKind.TASK)
         .sortBy(j => (j.createdAt, j.jobId))
         .foreach { j =>
-          val live = Live(j, j.spec.task.get)
+          val live     = Live(j, j.spec.task.get)
+          val launched = store.launchOf(j.jobId, j.attemptId)
           tasks += j.jobId -> live
+          launched.foreach(l =>
+            launchers.get(l.pool).foreach(_.resume(attemptOf(live), l.launchId, l.container))
+          )
           if live.isRunning then
             placement.adopt(j.jobId, needsOf(live.task), j.target)
             live.isDelivered = true
             live.leaseUntil = clock() + leaseMillis
-            store
-              .launchOf(j.jobId, j.attemptId)
-              .foreach { l =>
-                live.holder = l.querier
-                if l.isContested then
-                  contested(live)
-              }
+            launched.foreach { l =>
+              live.holder = l.querier
+              if l.isContested then
+                contested(live)
+            }
           else
             // A runner may have got it from the previous server, and must not start it
+            val before = attemptOf(live)
             newAttempt(live)
+            launched
+              .flatMap(l => launchers.get(l.pool))
+              .foreach(l => inBackground(l.stop(before, hasReported = false)))
             placement.submit(j.jobId, needsOf(live.task))
         }
     }
@@ -176,11 +183,13 @@ class MachineTasks(
     if launchers.nonEmpty then
       timer.scheduleWithFixedDelay(
         () =>
-          if isChecking.compareAndSet(false, true) then
-            inBackground {
-              try checkQueriers()
-              finally isChecking.set(false)
-            },
+          isChecking.foreach { (pool, flag) =>
+            if flag.compareAndSet(false, true) then
+              inBackground {
+                try checkQueriers(pool)
+                finally flag.set(false)
+              }
+          },
         TickMillis,
         TickMillis,
         TimeUnit.MILLISECONDS
@@ -195,6 +204,7 @@ class MachineTasks(
       lock.notifyAll()
     }
     launchThreads.foreach(_.shutdown())
+    launchers.values.foreach(_.close())
 
   private[job] def tick(): Unit =
     try
@@ -767,6 +777,8 @@ class MachineTasks(
       catch
         case NonFatal(e) =>
           lock.synchronized(launchFailed(pool, attempt, e.getMessage))
+          // Nobody else does it for one that was given up before
+          launcher.stop(attempt, hasReported = false)
     }
 
   end launch
@@ -807,40 +819,44 @@ class MachineTasks(
       val n = before.fold(0)(_.failures) + 1
       pauses(pool) = LaunchPause(n, clock() + (1000L << (n - 1).min(6)).min(MaxPauseMillis), why)
 
-  /** Looks for queriers that ended without a word */
-  private[job] def checkQueriers(): Unit =
-    val launched = lock.synchronized {
+  /** Looks for queriers that ended without a word, and for those that should have */
+  private[job] def checkQueriers(): Unit = launchers.keys.foreach(checkQueriers(_))
+
+  private def checkQueriers(pool: String): Unit =
+    val launcher = launchers(pool)
+    val attempts = lock.synchronized {
       tasks
         .valuesIterator
-        .filter(_.isDelivered)
-        .flatMap(t =>
-          placement.machineOf(t.job.jobId).filter(launchers.contains).map(_ -> attemptOf(t))
-        )
+        .filter(t => t.isDelivered && placement.machineOf(t.job.jobId).contains(pool))
+        .map(attemptOf)
         .toSeq
     }
-    launched
-      .groupMap(_._1)(_._2)
-      .foreach { (pool, attempts) =>
-        val found = launchers(pool).check(attempts)
-        lock.synchronized {
-          for
-            (attempt, queriers) <- found
-            t                   <- held(pool, attempt)
-          do
-            if !t.isRunning then
-              if queriers.alive == 0 then
-                queriers.ended.values.headOption.foreach(launchFailed(pool, attempt, _))
-            else if t.isGone.isEmpty then
-              // The end of one that was refused says nothing about the task
-              t.holder
-                .map(_.takeWhile(_ != '.'))
-                .flatMap(queriers.ended.get)
-                .foreach { why =>
-                  t.isGone = Some(cleaned(why.take(MaxErrorLength)))
-                  t.leaseUntil = t.leaseUntil.min(clock() + StopMillis)
-                }
-        }
+    if attempts.nonEmpty then
+      val found = launcher.check(attempts)
+      lock.synchronized {
+        for
+          (attempt, queriers) <- found
+          t                   <- held(pool, attempt)
+        do
+          if !t.isRunning then
+            if queriers.alive == 0 then
+              queriers.ended.values.headOption.foreach(launchFailed(pool, attempt, _))
+          else if t.isGone.isEmpty then
+            // The end of one that was refused says nothing about the task
+            t.holder
+              .map(_.takeWhile(_ != '.'))
+              .flatMap(queriers.ended.get)
+              .foreach { why =>
+                t.isGone = Some(cleaned(why.take(MaxErrorLength)))
+                t.leaseUntil = t.leaseUntil.min(clock() + StopMillis)
+              }
       }
+    launcher.sweep((a, launchId) =>
+      lock.synchronized(
+        !closed && store.launchOf(a.jobId, a.attemptId).exists(_.launchId == launchId) &&
+          !isOpenAttempt(a.jobId, a.attemptId)
+      )
+    )
 
   end checkQueriers
 

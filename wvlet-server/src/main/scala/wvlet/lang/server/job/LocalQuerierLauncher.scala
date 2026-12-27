@@ -65,22 +65,12 @@ class LocalQuerierLauncher(
     val output  = folder / s"${launch.id}.log"
     val command =
       config.command ++
-        Seq(
-          "--server",
-          config.server.getOrElse(serverUrl),
-          "--machine",
+        QuerierLauncher.arguments(
           pool,
-          "--attempt",
-          s"${attempt.jobId}/${attempt.attemptId}",
-          "--runner-id",
-          launch.id,
-          "--account",
-          config.account,
-          "--launch-seconds",
-          launch.seconds.toString,
-          "--folder",
-          config.folder
-        )
+          config.server.getOrElse(serverUrl),
+          config.folder,
+          launch
+        ) ++ Seq("--account", config.account)
     val builder = ProcessBuilder(command.asJava)
       .directory(File("/"))
       .redirectErrorStream(true)
