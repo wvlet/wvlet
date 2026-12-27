@@ -554,6 +554,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         relation(a)
       case u: UpdateColumns =>
         relation(u)
+      case d: Delete =>
+        relation(d)
       case t: Truncate =>
         code(t) {
           group(wl("truncate", expr(t.target)))

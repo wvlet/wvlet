@@ -478,11 +478,17 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           case SqlToken.ALL =>
             consume(SqlToken.ALL)
             AlterVariable(alterType, true, EmptyName, None, spanFrom(t))
+          case SqlToken.SESSION
+              if alterType == AlterType.DEFAULT && scanner.peekTokens(2).last.isIdentifier =>
+            // RESET SESSION of DuckDB and Trino
+            consume(SqlToken.SESSION)
+            AlterVariable(AlterType.SESSION, false, qualifiedName(), None, spanFrom(t))
           case _ =>
             val id = qualifiedName()
             AlterVariable(alterType, false, id, None, spanFrom(t))
       case other =>
         unexpected(t2)
+    end match
 
   end alterStatement
 

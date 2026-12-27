@@ -68,6 +68,17 @@ class SqlPrinterTest extends UniTest:
       StatusCode.NOT_IMPLEMENTED
   }
 
+  test("should keep the condition of a delete") {
+    val sql = "delete from t where (a = 1 or a = 2) and b = 3"
+    print(sql) shouldBe sql
+    val unit = CompilationUnit.fromWvletString("from t\nwhere a = 1 or a = 2\nwhere b = 3\ndelete")
+    val plan = ParserPhase.parseOnly(unit)
+    SqlGenerator(CodeFormatterConfig()).print(plan).replaceAll("\\s+", " ").trim shouldBe sql
+    // Was `execute sql"delete from t"`
+    WvletGenerator(CodeFormatterConfig()).print(plan).trim shouldBe
+      "from t\nwhere a = 1 or a = 2\nwhere b = 3\ndelete"
+  }
+
   test("should print recursive CTEs") {
     print("with recursive a as (select 1 as n) select * from a") shouldContain "with recursive a as"
   }
@@ -99,6 +110,28 @@ class SqlPrinterTest extends UniTest:
     print(sql, Hive) shouldContain "as array<map<string,array<int>>>)"
     print("select cast(a as row(\"x y\" int, z array(int))) from t") shouldContain
       "as struct(\"x y\" int, z int[]))"
+  }
+
+  test("should keep the names of element types") {
+    print("select cast(a as array(double precision)) from t") shouldContain "as double[])"
+    print("select cast(a as row(x double precision, y character varying(3))) from t") shouldContain
+      "as struct(x double, y varchar(3)))"
+    print("select cast(a as array(time with time zone)) from t") shouldContain
+      "as time with time zone[])"
+    print("select cast(a as array<string>) from t", Trino) shouldContain "as array(varchar))"
+    print("select cast(a as map<string, float>) from t", Trino) shouldContain
+      "as map(varchar,real))"
+    print("select cast(a as array(BIGINT)) from t", Trino).toLowerCase shouldContain
+      "as array(bigint))"
+  }
+
+  test("should set the variables of a session in the words of the database") {
+    print("alter session set x = 1", Trino) shouldBe "set session x = 1"
+    print("alter session set x = 1", Snowflake) shouldBe "alter session set x = 1"
+    print("alter session reset x") shouldBe "reset session x"
+    print("reset session x", Snowflake) shouldBe "alter session unset x"
+    print("reset x") shouldBe "reset x"
+    failure("alter session reset all") shouldBe StatusCode.NOT_IMPLEMENTED
   }
 
   test("should read and print lambdas with quoted names") {

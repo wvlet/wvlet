@@ -1615,20 +1615,26 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         // One ALTER TABLE statement per operation (portable across engines)
         concat(a.operations.map(alterStmt), text(";") + linebreak)
       case a: AlterVariable =>
-        val scope =
-          a.alterType match
-            case AlterType.SYSTEM =>
-              Some("alter system")
-            case _ =>
-              None
+        val isSession   = a.alterType == AlterType.SESSION
+        val isSnowflake = dbType == DBType.Snowflake
+        val scope       =
+          if a.alterType == AlterType.SYSTEM then
+            Some("alter system")
+          else
+            Option.when(isSession && isSnowflake)("alter session")
+        // DuckDB and Trino name the session after the verb
+        val session = Option.when(isSession && !isSnowflake)("session")
         a.value match
           case Some(v) =>
-            val session = Option.when(a.alterType == AlterType.SESSION)("session")
             group(wl(scope, "set", session, expr(a.identifier), "=", expr(v)))
+          case None if a.isReset && isSession =>
+            notSupported("ALTER SESSION RESET ALL")
           case None if a.isReset =>
             wl(scope, "reset", "all")
+          case None if isSession && isSnowflake =>
+            group(wl(scope, "unset", expr(a.identifier)))
           case None =>
-            group(wl(scope, "reset", expr(a.identifier)))
+            group(wl(scope, "reset", session, expr(a.identifier)))
       // Snowflake's zero-copy clone; a pinned clone (AT ...) has no portable spelling
       case c: CloneTable if c.pin.isEmpty =>
         group(wl("create", "table", expr(c.table), "clone", expr(c.source)))
@@ -1700,15 +1706,27 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val sets = u.assignments.map(a => wl(expr(a.target), "=", expr(a.expr)))
         group(wl("update", expr(u.target), "set", cl(sets), u.cond.map(c => wl("where", expr(c)))))
       case d: Delete =>
-        val filteringQuery: Doc =
-          d.child match
+        @scala.annotation.tailrec
+        def conditions(r: LogicalPlan, found: List[Expression]): List[Expression] =
+          r match
             case f: Filter =>
-              wl(maybeNewline + "where", expr(f.filterExpr))
+              conditions(f.child, f.filterExpr :: found)
+            case q: Query =>
+              conditions(q.child, found)
+            case b: BracedRelation =>
+              conditions(b.child, found)
             case _: TableInput =>
-              empty
+              found
             case other =>
               // Without its condition, the statement would delete every row
               unsupportedNode(s"DELETE over ${other.nodeName}", other.span)
+
+        val filteringQuery =
+          conditions(d.child, Nil) match
+            case Nil =>
+              None
+            case conds =>
+              Some(wl(maybeNewline + "where", expr(Expression.concatWithAnd(conds))))
 
         group(wl("delete", "from", expr(d.target), filteringQuery))
 
@@ -3546,12 +3564,18 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     t match
       // The generic form drops the time zone. DuckDB takes no precision with one
       case ts: DataType.TimestampType if ts.withTimeZone && duckTypes =>
-        "timestamp with time zone"
+        s"${ts.field.toString.toLowerCase} with time zone"
       case ts: DataType.TimestampType if ts.withTimeZone =>
         t.toString
       // The parser keeps a nested type as text
       case p: DataType.UnresolvedTypeParameter if p.typeName.name.exists("(<[ ".contains(_)) =>
         DataTypeParser.parseWhole(p.typeName.name).map(castTypeName).getOrElse(generic)
+      case p: DataType.UnresolvedTypeParameter if dbType == DBType.Trino =>
+        DataTypeParser.parseWhole(p.typeName.name) match
+          case Some(named @ (DataType.StringType | DataType.FloatType)) =>
+            castTypeName(named)
+          case _ =>
+            generic
       // DuckDB's list and array types, nested ones too: INT[], VARCHAR[3], INT[][]
       case a: DataType.FixedSizeArrayType if duckTypes =>
         s"${castTypeName(a.elemType)}[${a.size}]"

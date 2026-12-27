@@ -204,7 +204,7 @@ object PlanShape:
       case t: DataType.TimestampType =>
         // DuckDB takes no precision with a time zone
         if t.withTimeZone then
-          "timestamptz"
+          s"${t.field}tz"
         else
           t.toString
       case g: DataType.GenericType

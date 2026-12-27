@@ -257,8 +257,16 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
     tpe
 
   private def dataTypeBody(str: String): DataType =
-    val typeName = str.toLowerCase
-    val tpe      =
+    val typeName =
+      if sqlNames && isSecondWord(str, scanner.lookAhead()) then
+        consumeToken()
+        if str.equalsIgnoreCase("double") then
+          "double"
+        else
+          "varchar"
+      else
+        str.toLowerCase
+    val tpe =
       typeName match
         case "timestamp" =>
           timestampType(TimestampField.TIMESTAMP)
@@ -313,7 +321,7 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
       consumeToken()
       val next       = scanner.lookAhead()
       val startsType = next.token.isStringLiteral || next.token.isIdentifier || next.token.isKeyword
-      if startsType && !isZoneOption(next) then
+      if startsType && !isZoneOption(next) && !(sqlNames && isSecondWord(t.str, next)) then
         NamedType(Name.termName(t.str), dataType())
       else if isQuoted && t.str.equalsIgnoreCase("null") then
         // DuckDB quotes the type of NULL
@@ -322,6 +330,16 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
         dataTypeOf(t.str)
     else
       typeParam()
+
+  /** The rest of `double precision` and `character varying` */
+  private def isSecondWord(first: String, next: TokenData[WvletToken]): Boolean =
+    first.toLowerCase match
+      case "double" =>
+        next.str.equalsIgnoreCase("precision")
+      case "character" | "char" =>
+        next.str.equalsIgnoreCase("varying")
+      case _ =>
+        false
 
   /** The start of `with time zone` or `without time zone` */
   private def isZoneOption(t: TokenData[WvletToken]): Boolean =

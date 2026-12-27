@@ -49,7 +49,14 @@ object PrintedSql:
       .replaceAll("'[^']*'?", "_")
       .replaceAll("[0-9]+", "0")
 
-  private def isUserError(e: Throwable): Boolean =
+  def difference(kind: String, before: String, after: String, text: String): Problem =
+    val i = before.zip(after).indexWhere(_ != _).max(0)
+    Problem(
+      s"${kind} ${gist(before, i)} -> ${gist(after, i)}",
+      s"${text}\n  0: ${before.slice(i - 60, i + 80)}\n  1: ${after.slice(i - 60, i + 80)}"
+    )
+
+  def isUserError(e: Throwable): Boolean =
     e match
       case w: WvletLangException =>
         w.statusCode.isUserError
@@ -105,16 +112,7 @@ object PrintedSql:
           val before = PlanShape.of(plan)
           val after  = PlanShape.of(again)
           if !hasRewrite && before != after then
-            val i = before.zip(after).indexWhere(_ != _).max(0)
-            Some(
-              Problem(
-                s"shape ${db} ${gist(before, i)} -> ${gist(after, i)}",
-                s"${text}\n  0: ${before.slice(i - 60, i + 80)}\n  1: ${after.slice(
-                    i - 60,
-                    i + 80
-                  )}"
-              )
-            )
+            Some(difference(s"shape ${db}", before, after, text))
           else
             None
         catch
