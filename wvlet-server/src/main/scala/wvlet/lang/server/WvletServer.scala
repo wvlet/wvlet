@@ -1376,7 +1376,7 @@ object WvletServer extends LogSupport:
         )
         httpServerConfig(
           port,
-          ServerMetrics.withHealth(handler),
+          ServerMetrics.withHealth(CrossSiteRequests.refuse(handler, resolvedConf.allowedHosts)),
           resolvedConf.host,
           resolvedConf.allowedHosts
         ).start()
