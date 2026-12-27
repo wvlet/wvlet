@@ -57,6 +57,7 @@ case class LaunchedQuerier(pool: String, attempt: TaskAttempt)
   *     what it finds there.
   *   - Everyone needs `run_task` on a machine to run something there, and a runner needs `serve`.
   *     The owner's grant is checked again when its task is given to a runner and when it starts.
+  *     Only the query stages of flows need no grant ([[submitStage]]).
   *   - A task of a pool gets a process of its own, the querier, through a [[QuerierLauncher]]. The
   *     first process that starts an attempt has it, and any other one is refused, so a launch that
   *     arrives late or twice never runs a command again. The rules are modeled in
@@ -91,6 +92,10 @@ class MachineTasks(
       isAdmin = job.ownerAdmin
     )
 
+    // Whether it needs no `run_task`. Kept in memory only, since who submits a command of the same
+    // text must not get this
+    var isStage = false
+
     // Whether a runner was given the task, and until when it has it without another heartbeat
     var isDelivered     = false
     var leaseUntil      = 0L
@@ -112,6 +117,8 @@ class MachineTasks(
     var isCodeReused = false
 
     def isRunning: Boolean = job.state == JobState.RUNNING
+
+  end Live
 
   // Guards all below
   private val lock      = Object()
@@ -155,6 +162,7 @@ class MachineTasks(
         .active()
         .filter(_.kind == JobKind.TASK)
         .sortBy(j => (j.createdAt, j.jobId))
+        .filterNot(cancelWaitingStage)
         .foreach { j =>
           val live     = Live(j, j.spec.task.get)
           val launched = store.launchOf(j.jobId, j.attemptId)
@@ -199,6 +207,29 @@ class MachineTasks(
       )
 
   end start
+
+  // The run that submitted the stage ended with the server, and submits it again when it resumes
+  private def cancelWaitingStage(j: JobInfo): Boolean =
+    val isWaiting =
+      j.state == JobState.QUEUED && MachineStagePools.isStageCommand(j.spec.task.get.command)
+    if isWaiting then
+      val reason =
+        "The server stopped before this flow stage started. It starts again when its run is resumed"
+      store.write(
+        Seq(JobWrite.Finish(j.jobId, j.attemptId, JobState.CANCELED, now, None, Some(reason)))
+      )
+      store
+        .launchOf(j.jobId, j.attemptId)
+        .foreach { l =>
+          launchers
+            .get(l.pool)
+            .foreach { launcher =>
+              val attempt = TaskAttempt(j.jobId, j.attemptId)
+              launcher.resume(attempt, l.launchId, l.container)
+              inBackground(launcher.stop(attempt, hasReported = false))
+            }
+        }
+    isWaiting
 
   override def close(): Unit =
     timer.shutdownNow()
@@ -258,9 +289,8 @@ class MachineTasks(
       requireEnabled()
       machines.toSeq.flatMap(machinesOf).distinct.sorted.foreach(m => requireRunTask(p, Seq(m)))
 
-  private def mayRunOn(p: Principal, task: TaskSpec): Seq[String] = askedFor(task)
-    .filter(config.machines.contains)
-    .filter(isAllowed(p, _, Privilege.run_task))
+  private def mayStartOn(t: Live, machine: String): Boolean =
+    t.isStage || isAllowed(t.owner, machine, Privilege.run_task)
 
   private def isConnected(machine: String): Boolean = lastSeen
     .get(machine)
@@ -448,8 +478,25 @@ class MachineTasks(
       throw StatusCode
         .INVALID_ARGUMENT
         .newException("This server has no machine for tasks that name none. Name a pool")
-    val allowed = requireRunTask(owner, askedFor(task))
-    check(task, allowed)
+    submit(task, owner, requestId, requireRunTask(owner, askedFor(task)), isStage = false)
+
+  /**
+    * [[submit]] of a query stage of a flow, for a pool that a queue of `owner` targets. That queue
+    * is the permission instead of `run_task`, so the command must be the server's own, and the
+    * stage checked against the grants of `owner`
+    */
+  private[job] def submitStage(task: TaskSpec, owner: Principal, requestId: ULID): JobActionResult =
+    requireEnabled()
+    submit(task, owner, requestId, askedFor(task), isStage = true)
+
+  private def submit(
+      task: TaskSpec,
+      owner: Principal,
+      requestId: ULID,
+      machines: Seq[String],
+      isStage: Boolean
+  ): JobActionResult =
+    check(task, machines)
     val id = requestId.toString
     lock.synchronized {
       store.get(id) match
@@ -486,7 +533,9 @@ class MachineTasks(
             createdAt = now
           )
           store.write(Seq(JobWrite.Create(job)))
-          tasks += id -> Live(job, task)
+          val live = Live(job, task)
+          live.isStage = isStage
+          tasks += id -> live
           placement.submit(id, needsOf(task))
           dispatch()
           JobActionResult(id, JobState.QUEUED)
@@ -631,7 +680,7 @@ class MachineTasks(
     wait match
       case TaskWait.NoRunner =>
         val asked   = askedFor(t.task)
-        val allowed = mayRunOn(t.owner, t.task)
+        val allowed = asked.filter(m => config.machines.contains(m) && mayStartOn(t, m))
         val large   = allowed.filter(m => needsOf(t.task).fitsIn(config.machines(m)))
         if !config.isEnabled then
           "the server runs no tasks on machines now"
@@ -928,7 +977,7 @@ class MachineTasks(
           // The answer to the first report was lost, or another process has the task. Of a machine,
           // one runner gets an attempt. Of a pool, several may
           t.holder.fold(!isPool(machine))(h => runnerId.forall(_ == h))
-        else if !isAllowed(t.owner, machine, Privilege.run_task) then
+        else if !mayStartOn(t, machine) then
           report(t.owner, Seq(machine), allowed = false)
           giveBack(t)
           false
@@ -1229,10 +1278,14 @@ class MachineTasks(
     val byOwner   = mutable.HashMap.empty[Principal, Seq[String]]
     jobId =>
       val t       = tasks(jobId)
-      val allowed = byOwner.getOrElseUpdate(
-        t.owner,
-        connected.filter(isAllowed(t.owner, _, Privilege.run_task))
-      )
+      val allowed =
+        if t.isStage then
+          connected
+        else
+          byOwner.getOrElseUpdate(
+            t.owner,
+            connected.filter(isAllowed(t.owner, _, Privilege.run_task))
+          )
       t.task.machine match
         case Some(_) =>
           allowed.filter(askedFor(t.task).contains)

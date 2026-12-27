@@ -15,8 +15,12 @@ package wvlet.lang.server.job
 
 import wvlet.lang.access.AccessAudit
 import wvlet.lang.access.AccessPolicy
+import wvlet.lang.access.Grant
+import wvlet.lang.access.Grantee
 import wvlet.lang.access.InMemoryAccessControl
 import wvlet.lang.access.Principal
+import wvlet.lang.access.Privilege
+import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.job.*
@@ -29,11 +33,14 @@ import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.runner.FlowRunRecord
 import wvlet.lang.runner.FlowRunStore
 import wvlet.lang.runner.FlowStageFile
-import wvlet.lang.runner.FlowStageProgress
 import wvlet.lang.runner.FlowStageTask
 import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.activity.ItemStores
 import wvlet.lang.runner.activity.TaskQueue
+import wvlet.lang.server.GrantProjectAuthorizer
+import wvlet.lang.server.ProjectFlowRuns
+import wvlet.lang.server.ProjectStore
+import wvlet.lang.server.ProjectTestDeploy
 import wvlet.lang.server.WorkFolderFlowRuns
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.test.UniTest
@@ -51,6 +58,13 @@ class StagePoolsTest extends UniTest:
   LogDatabases.setStore("s3://stage-pools", MemoryObjectStore())
 
   private val alice = Principal("alice", isAdmin = true)
+  private val bob   = Principal("bob", org = Some("acme"))
+
+  // None of them on the pool
+  private val bobsGrants = Seq(
+    Grant(Privilege.create, SecurableObject.org("acme"), Grantee.User("bob")),
+    Grant(Privilege.run_job, SecurableObject.org("acme"), Grantee.User("bob"))
+  )
 
   /** What becomes of the querier of a stage */
   private enum Fate:
@@ -65,7 +79,13 @@ class StagePoolsTest extends UniTest:
     val Queriers = 6
 
   /** A server, which can stop and start again. Queriers outlive it, as real ones do */
-  private class Env(flow: String, target: String, lstore: Option[String], launcher: LauncherConfig):
+  private class Env(
+      flow: String,
+      target: String,
+      lstore: Option[String],
+      launcher: LauncherConfig,
+      queueText: Option[String]
+  ):
     private val work    = Files.createTempDirectory("wvlet-stage-pools")
     private val root    = lstore.getOrElse(s"s3://stage-pools/${System.nanoTime()}")
     private val workEnv = WorkEnv(work.toString)
@@ -74,9 +94,11 @@ class StagePoolsTest extends UniTest:
       pools = Map("small" -> PoolConfig(launcher, 60))
     )
 
-    private val queues = QueueConfig
-      .parse(s"""{"queues": {"default": {"target": "small"${target}}}}""")
-      .checkedPools(config)
+    private def queuesOf(text: String) = QueueConfig.parse(text).checkedPools(config)
+
+    private var queues = queuesOf(
+      queueText.getOrElse(s"""{"queues": {"default": {"target": "small"${target}}}}""")
+    )
 
     private val profile = Profile(
       "test",
@@ -94,6 +116,8 @@ class StagePoolsTest extends UniTest:
     val most     = AtomicInteger()
     val running  = AtomicInteger()
     val runs     = FlowRunStore.forWorkEnv(workEnv)
+
+    private val access = InMemoryAccessControl(AccessPolicy(grants = bobsGrants))
 
     @volatile
     var server = Server()
@@ -176,8 +200,7 @@ class StagePoolsTest extends UniTest:
     class Server:
       val store = JobStore.open(JobStoreConfig(work.resolve("jobs").toString))
       store.recover(Instant.now())
-      private val access = InMemoryAccessControl(AccessPolicy())
-      val tasks          = MachineTasks(
+      val tasks = MachineTasks(
         store,
         config,
         access,
@@ -200,9 +223,17 @@ class StagePoolsTest extends UniTest:
 
       val flows = WorkFolderFlowRuns(workEnv, profile, queue, jobs)
 
+      private val authorizer = GrantProjectAuthorizer(access)
+      val projects           = ProjectStore(work.resolve("projects").toString, authorizer)
+      // Flows of the work folder run as an admin, those of a project as its owner
+      val projectRuns = ProjectFlowRuns(projects, authorizer, workEnv, profile, queue, access, jobs)
+
+      jobs.recover(j => projectRuns.bodyOf(j.spec))
+
       def requestCancel(runId: String): Unit = jobs.requestCancel(runId)
 
       def stop(): Unit =
+        projectRuns.close()
         jobs.close()
         threads.close()
         tasks.close()
@@ -212,8 +243,9 @@ class StagePoolsTest extends UniTest:
 
     end Server
 
-    def restart(): Unit =
+    def restart(newQueues: Option[String] = None): Unit =
       server.stop()
+      newQueues.foreach(q => queues = queuesOf(q))
       server = Server()
 
     def close(): Unit =
@@ -222,6 +254,20 @@ class StagePoolsTest extends UniTest:
       runs.close()
 
     def start(): String = FlowJobs.runIdOf(server.flows.startRun("f", alice).spec)
+
+    /** Starts the flow in a project of bob */
+    def startOfBob(queue: Option[String] = None, by: Principal = bob): String =
+      if server.projects.listProjects(alice).isEmpty then
+        ProjectTestDeploy.deploy(
+          server.projects,
+          """{"name": "bobs"}""",
+          Map("flow.wv" -> flow),
+          principal = bob
+        )
+      FlowJobs.runIdOf(server.projectRuns.startRun("bobs", "f", by, queue)._2.spec)
+
+    def record(runId: String): FlowRunRecord =
+      runs.get(runId).orElse(server.projectRuns.store.get(runId)).get
 
     def await(what: String)(cond: => Boolean): Unit =
       val until = System.nanoTime() + 60000000000L
@@ -232,11 +278,9 @@ class StagePoolsTest extends UniTest:
 
     def awaitRun(runId: String): FlowRunRecord =
       await("the end of the run")(server.store.latestJobOfRun(runId).exists(_.state.isFinished))
-      runs.get(runId).get
+      record(runId)
 
-    def tasksOf(runId: String): Seq[JobInfo] = runs
-      .get(runId)
-      .get
+    def tasksOf(runId: String): Seq[JobInfo] = record(runId)
       .stages
       .flatMap(_.request)
       .flatMap(r =>
@@ -256,13 +300,14 @@ class StagePoolsTest extends UniTest:
       flow: String,
       target: String = "",
       lstore: Option[String] = None,
-      launcher: LauncherConfig = LocalLauncherConfig(Seq("x"), "x", "x")
+      launcher: LauncherConfig = LocalLauncherConfig(Seq("x"), "x", "x"),
+      queues: Option[String] = None
   )(body: Env => Unit): Unit =
     // Servers of other tests leave theirs
     val policy = RemoteAccess.policy
     RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(Seq("s3://stage-pools/")))
     try
-      val e = Env(flow, target, lstore, launcher)
+      val e = Env(flow, target, lstore, launcher, queues)
       try body(e)
       finally e.close()
     finally
@@ -367,6 +412,19 @@ class StagePoolsTest extends UniTest:
     }
   }
 
+  test("should delete the file of a stage that waited when the server stopped") {
+    val stages = (1 to 7).map(i => s"  stage s${i} = from [[${i}]] as t(id)")
+    withEnv(s"flow f = {\n${stages.mkString("\n")}\n}") { e =>
+      (1 to 7).foreach(i => e.fates.put(s"s${i}", List(Fate.Waits)))
+      val id = e.start()
+      e.await("the queriers")(e.running.get == Env.Queriers)
+      e.await("the stage that waits")(e.files.size == 7)
+      e.restart()
+      e.server.flows.stopCommands(e.record(id), alice)
+      e.files shouldBe Nil
+    }
+  }
+
   test("should run stages on the server only if the queue allows it") {
     val local = Some(Files.createTempDirectory("lstore").toString)
     withEnv(one, lstore = local) { e =>
@@ -381,25 +439,114 @@ class StagePoolsTest extends UniTest:
     }
   }
 
-  test("should need run_task on the pool") {
+  private def denied(body: => Any): Unit =
+    val e = intercept[WvletLangException](body)
+    e.statusCode shouldBe StatusCode.PERMISSION_DENIED
+    e.getMessage shouldContain "run_task"
+
+  test("should run the stages of users without run_task, but no command of theirs") {
     withEnv(one) { e =>
-      e.awaitRun(e.start()).state shouldBe FlowRunRecord.STATE_SUCCESS
-      val task     = e.received.peek().copy(request = Some(ULID.newULIDString))
-      val launcher = MachineStagePools(e.server.tasks).launcherOf(
-        Principal("bob", org = Some("acme")),
-        QueueTarget.Pool("small", serverFallback = true)
-      )
-      val error = intercept[WvletLangException](launcher.run(task, NoProgress))
-      error.statusCode shouldBe StatusCode.PERMISSION_DENIED
-      error.getMessage shouldContain "run_task"
+      val r = e.awaitRun(e.startOfBob())
+      (states(r), r.stages.flatMap(_.error)) shouldBe (Seq("a success"), Nil)
+      val stage = e.tasksOf(r.runId).head
+      (stage.ownerUser, stage.state) shouldBe ("bob", JobState.FINISHED)
+      denied(e.server.tasks.readLog(stage, bob, TaskLogRequest(stage.jobId)))
+
+      def submit(t: TaskSpec) = e.server.tasks.submit(t, bob, ULID.newULID)
+      denied(submit(TaskSpec("echo hi", machine = Some("small"))))
+      // The text of a command isn't a permission
+      denied(submit(stage.spec.task.get))
+      denied(e.server.tasks.submit(stage.spec.task.get, bob, ULID.fromString(stage.jobId)))
       e.launched.size shouldBe 1
-      e.files shouldBe Nil
     }
   }
 
-  private object NoProgress extends FlowStageProgress:
-    override def isWaiting(): Unit  = ()
-    override def isRunning(): Unit  = ()
-    override def isStopped: Boolean = false
+  test("should not let sh stages use the permission of the queue") {
+    withEnv("flow f = {\n  stage a with { machine: 'small' } = sh\"echo hi\"\n}") { e =>
+      val r = e.awaitRun(e.startOfBob())
+      states(r) shouldBe Seq("a failed")
+      r.stages.flatMap(_.error).mkString shouldContain "run_task"
+      e.launched.size shouldBe 0
+    }
+  }
+
+  test("should not let users reach a pool that none of their queues targets") {
+    val queues = """{
+      "queues": {"etl": {"target": "small"}},
+      "selectors": [{"user": "alice", "queue": "etl"}]
+    }"""
+    withEnv(one, queues = Some(queues)) { e =>
+      states(e.awaitRun(e.startOfBob())) shouldBe Seq("a success")
+      e.launched.size shouldBe 0
+      intercept[WvletLangException](e.startOfBob(queue = Some("etl"))).statusCode shouldBe
+        StatusCode.PERMISSION_DENIED
+      e.awaitRun(e.start())
+      e.launched.size shouldBe 1
+    }
+  }
+
+  test("should not let another user's queue take a project's stages to the pool") {
+    val queues = """{
+      "queues": {"etl": {"target": "small"}},
+      "selectors": [{"user": "alice", "queue": "etl"}]
+    }"""
+    withEnv(one, queues = Some(queues)) { e =>
+      val id = e.startOfBob(by = alice)
+      val r  = e.awaitRun(id)
+      e.server.store.latestJobOfRun(id).get.queue shouldBe "etl"
+      states(r) shouldBe Seq("a failed")
+      r.stages.flatMap(_.error).mkString shouldContain "run_task"
+      e.launched.size shouldBe 0
+    }
+  }
+
+  test("should check the queue again when a run that waited starts after a restart") {
+    def queues(user: String) =
+      s"""{
+      "queues": {"etl": {"target": "small", "maxRunning": 1}},
+      "selectors": [{"user": "${user}", "queue": "etl"}]
+    }"""
+    withEnv(one, queues = Some(queues("bob"))) { e =>
+      e.fates.put("a", List(Fate.Waits))
+      e.startOfBob()
+      e.await("the first run")(e.launched.size == 1)
+      val id = e.startOfBob()
+      e.server.store.latestJobOfRun(id).get.state shouldBe JobState.QUEUED
+      e.restart(Some(queues("carol")))
+      val r = e.awaitRun(id)
+      e.server.store.latestJobOfRun(id).get.queue shouldBe "etl"
+      r.stages.flatMap(_.error).mkString shouldContain "run_task"
+      e.launched.size shouldBe 1
+    }
+  }
+
+  test("should start a stage again that waited when the server stopped") {
+    val stages = (1 to 8).map(i => s"  stage s${i} = from [[${i}]] as t(id)")
+    withEnv(s"flow f = {\n${stages.mkString("\n")}\n}") { e =>
+      (1 to 8).foreach(i => e.fates.put(s"s${i}", List(Fate.Waits)))
+      val id = e.startOfBob()
+      e.await("the queriers")(e.running.get == Env.Queriers)
+      def waiting = e
+        .server
+        .store
+        .active()
+        .filter(j => j.kind == JobKind.TASK && j.state == JobState.QUEUED)
+      e.await("the stages that wait")(waiting.size == 2)
+      val left = waiting.map(_.jobId)
+      e.restart()
+      left.map(e.server.tasks.find(_).get.state).distinct shouldBe Seq(JobState.CANCELED)
+      val store = e.server.projectRuns.store
+      store.refreshLease(id, e.record(id).owner, System.currentTimeMillis() - 1)
+      val job = e.server.projectRuns.resumeRun(e.record(id), bob)._2
+      // Their queriers start when others end, so these wait for the ones left
+      e.await("the stages again")(waiting.size == 2)
+      e.goOn.countDown()
+      e.await("the resumed run")(e.server.store.get(job.jobId).exists(_.state.isFinished))
+      val r = e.record(id)
+      (r.state, r.stages.flatMap(_.error)) shouldBe (FlowRunRecord.STATE_SUCCESS, Nil)
+      e.launched.size shouldBe 8
+      e.files shouldBe Nil
+    }
+  }
 
 end StagePoolsTest

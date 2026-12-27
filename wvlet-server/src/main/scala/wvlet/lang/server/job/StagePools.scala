@@ -36,8 +36,13 @@ import scala.util.control.NonFatal
 
 /** Runs the query stages of flow runs on pools */
 trait StagePools:
-  /** Runs stages on `pool` as tasks of `owner`, the user that the run executes as */
-  def launcherOf(owner: Principal, pool: QueueTarget.Pool): FlowStageLauncher
+  /**
+    * Runs stages on `pool` as tasks of `owner`, the user that the run executes as
+    *
+    * @param isPermitted
+    *   whether a queue of `owner` targets the pool. `owner` needs `run_task` otherwise
+    */
+  def launcherOf(owner: Principal, pool: QueueTarget.Pool, isPermitted: Boolean): FlowStageLauncher
 
   /** Stops the tasks that run or wait for `request` */
   def stop(owner: Principal, request: String): Unit
@@ -46,7 +51,11 @@ object StagePools:
   /** For a server without machines */
   val none: StagePools =
     new StagePools:
-      override def launcherOf(owner: Principal, pool: QueueTarget.Pool): FlowStageLauncher =
+      override def launcherOf(
+          owner: Principal,
+          pool: QueueTarget.Pool,
+          isPermitted: Boolean
+      ): FlowStageLauncher =
         throw StatusCode.INVALID_ARGUMENT.newException(s"This server has no pool ${pool.name}")
 
       override def stop(owner: Principal, request: String): Unit = ()
@@ -71,12 +80,15 @@ class MachineStagePools(tasks: MachineTasks) extends StagePools with LogSupport:
       firstTask(request, n + 1)(accepts)
 
   override def stop(owner: Principal, request: String): Unit =
-    val (_, left) = firstTask(request)(_.forall(!_.state.isFinished))
-    left.foreach { j =>
-      tasks.withdraw(j.jobId, owner)
-      // No run waits for it, which would delete the file
-      j.spec.task.flatMap(t => fileIn(t.command)).foreach(f => deleting(j.jobId)(f.delete()))
-    }
+    val (n, left) = firstTask(request)(_.forall(!_.state.isFinished))
+    left.foreach(j => tasks.withdraw(j.jobId, owner))
+    // No run waits for it, which would delete the file. The last one may have been canceled when
+    // the server started
+    left
+      .orElse(Option.when(n > 0)(taskId(request, n - 1)).flatMap(tasks.find))
+      .foreach { j =>
+        j.spec.task.flatMap(t => fileIn(t.command)).foreach(f => deleting(j.jobId)(f.delete()))
+      }
 
   private def deleting(id: String)(body: => Unit): Unit =
     try
@@ -85,7 +97,11 @@ class MachineStagePools(tasks: MachineTasks) extends StagePools with LogSupport:
       case NonFatal(e) =>
         warn(s"Could not delete the file of task ${id}: ${e.getMessage}")
 
-  override def launcherOf(owner: Principal, pool: QueueTarget.Pool): FlowStageLauncher =
+  override def launcherOf(
+      owner: Principal,
+      pool: QueueTarget.Pool,
+      isPermitted: Boolean
+  ): FlowStageLauncher =
     new FlowStageLauncher:
       override def name: String         = s"pool ${pool.name}"
       override def allowsOwner: Boolean = pool.serverFallback
@@ -109,6 +125,9 @@ class MachineStagePools(tasks: MachineTasks) extends StagePools with LogSupport:
         val id        = taskId(request, n)
         val isOwn     = left.isEmpty
         if isOwn then
+          // One that waited when the server stopped left its file
+          if n > 0 then
+            delete(task, taskId(request, n - 1))
           submit(task, id)
         val job =
           try
@@ -141,7 +160,11 @@ class MachineStagePools(tasks: MachineTasks) extends StagePools with LogSupport:
       private def submit(task: FlowStageTask, id: String): Unit = Uninterruptible {
         val file = FlowStageFile.write(task, id)
         try
-          tasks.submit(specOf(task, file), owner, ULID.fromString(id))
+          val spec = specOf(task, file)
+          if isPermitted then
+            tasks.submitStage(spec, owner, ULID.fromString(id))
+          else
+            tasks.submit(spec, owner, ULID.fromString(id))
         catch
           case e: Throwable =>
             delete(task, id)
@@ -210,11 +233,15 @@ object MachineStagePools:
   private def commandOf(file: FlowStageFile): String =
     s"${Command} '${file.toJson.replace("'", "'\\''")}'"
 
+  /** Whether `command` looks like that of a stage. Anyone may write such a one */
+  private[job] def isStageCommand(command: String): Boolean = command.startsWith(s"${Command} '")
+
   // The file in a text of `commandOf`
   private def fileIn(command: String): Option[FlowStageFile] =
-    val start = s"${Command} '"
-    Option.when(command.startsWith(start))(
-      FlowStageFile.fromJson(command.stripPrefix(start).stripSuffix("'").replace("'\\''", "'"))
+    Option.when(isStageCommand(command))(
+      FlowStageFile.fromJson(
+        command.stripPrefix(s"${Command} '").stripSuffix("'").replace("'\\''", "'")
+      )
     )
 
   private val PollMillis = 100L
@@ -231,3 +258,5 @@ object MachineStagePools:
     ULID
       .fromString(request.take(TimeLength) + hash.take(16).map(b => Digits(b & 31)).mkString)
       .toString
+
+end MachineStagePools
