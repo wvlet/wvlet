@@ -16,9 +16,10 @@ An input ships when:
   left input of an inner, semi, or anti join. The preserved input of a LEFT join stays, so the
   part never drops its rows;
 - `s` runs the join (`joinOk`), so the shipment moves the join into the part;
-- its rows may leave their sites (`ships`, the data boundary): engine tables, `values`, and files
-  always, rows of a source connector or another SQL connector only with that connector's
-  `shipRows`;
+- its rows may go to `s` (`ships`, the data boundary): `values` always, since the query's author wrote
+  them, rows of engine tables, imported databases, and files only when `s` accepts them
+  (`acceptLocalRows`), and rows of a source connector or another SQL connector only with that
+  connector's `shipRows`;
 - its rows fit (`fits`): at most `ShipMaxRows` rows and `ShipMaxBytes` of SQL text, decided from
   the evaluated rows at run time. Rendering rows as dialect literals is outside the model.
 
@@ -32,9 +33,11 @@ namespace Wvlet.Federation
 open Wvlet.Algebra
 
 /-- The shipping rules of a statement: which connectors' rows may ship (the profile's `shipRows`),
-and whether evaluated rows fit the inline limits. -/
+which connectors take the engine's rows (their `acceptLocalRows`), and whether evaluated rows fit the
+inline limits. -/
 structure Shipping where
   shipRows : String → Bool
+  acceptLocalRows : Site → Bool
   fits : Rel → Bool
 
 /-- The join kinds whose right input may ship into the left input's site. -/
@@ -52,25 +55,28 @@ namespace Sites
 
 variable (S : Sites) (sh : Shipping)
 
-/-- The rows of a leaf may leave its site: an engine table, `values`, or a file always; a source
-connector's or another SQL connector's rows only with its `shipRows`. -/
-def leafShips : Leaf → Bool
+/-- The rows of a leaf may go to site `s`: `values` always; an engine table or a file only when `s`
+accepts local rows; a source connector's or another SQL connector's rows only with its `shipRows`. -/
+def leafShips (s : Site) : Leaf → Bool
+  | .values => true
   | .source n => sh.shipRows n
-  | leaf => leafSite S.active leaf == engine || sh.shipRows (leafSite S.active leaf)
+  | leaf =>
+    let o := leafSite S.active leaf
+    if o == engine then sh.acceptLocalRows s else o == s || sh.shipRows o
 
-/-- Every row of the plan may leave its site (the data boundary). -/
-def ships : Plan → Bool
-  | .scan leaf _ => S.leafShips sh leaf
-  | .filter _ c => ships c
-  | .join _ _ _ _ l r => ships l && ships r
+/-- Every row of the plan may go to site `s` (the data boundary). -/
+def ships (s : Site) : Plan → Bool
+  | .scan leaf _ => S.leafShips sh s leaf
+  | .filter _ c => ships s c
+  | .join _ _ _ _ l r => ships s l && ships s r
   | .remote _ _ => false
-  | .ship _ c => ships c
+  | .ship _ c => ships s c
 
-/-- Input `c` may ship into site `s`'s part: it runs whole on another site, its rows may leave
-their sites, and they fit. -/
+/-- Input `c` may ship into site `s`'s part: it runs whole on another site, its rows may go to
+`s`, and they fit. -/
 def canShip (s : Site) (c : Plan) : Bool :=
   match S.label c with
-  | .site o => o != s && S.ships sh c && sh.fits c.eval
+  | .site o => o != s && S.ships sh s c && sh.fits c.eval
   | .mixed => false
 
 /-- The site whose part takes a join's right input, if it ships there. -/
@@ -183,17 +189,18 @@ theorem federateShipping_maximal (t : Plan) (nr : t.NoRemote) :
     S.Maximal (S.federateShipping sh t) :=
   S.cut_maximal _ (S.ship_noRemote sh _ (pushdown_noRemote t nr))
 
-/-! ### Only rows allowed to leave their site ship -/
+/-! ### Only rows allowed to go to a site ship there -/
 
-/-- Every shipment of the plan holds rows that may leave their sites. -/
+/-- Every shipment of the plan holds rows that may go to its site. -/
 def ShipsAllowed : Plan → Prop
   | .scan .. => True
   | .filter _ c => ShipsAllowed c
   | .join _ _ _ _ l r => ShipsAllowed l ∧ ShipsAllowed r
   | .remote _ f => ShipsAllowed f
-  | .ship _ c => S.ships sh c = true ∧ ShipsAllowed c
+  | .ship s c => S.ships sh s c = true ∧ ShipsAllowed c
 
-theorem canShip_ships {s : Site} {c : Plan} (h : S.canShip sh s c = true) : S.ships sh c = true := by
+theorem canShip_ships {s : Site} {c : Plan} (h : S.canShip sh s c = true) :
+    S.ships sh s c = true := by
   unfold canShip at h
   split at h
   · simp only [Bool.and_eq_true] at h
@@ -228,14 +235,20 @@ theorem allowed_shipJoin {k : JoinKind} {L R : List Col} {on : Cond} {l r : Plan
       · cases h
     · exact ⟨hl, hr⟩
 
-/-- Shipping a plan without shipments ships only rows that may leave their sites: a source
-connector's or another SQL connector's rows ship only with its `shipRows`. -/
+/-- Shipping a plan without shipments ships only rows that may go to the receiving site: the engine's
+rows ship only into a connector with `acceptLocalRows`, and a source connector's or another SQL
+connector's rows only with its `shipRows`. -/
 theorem ship_allowed : ∀ t : Plan, S.ShipsAllowed sh t → S.ShipsAllowed sh (S.ship sh t)
   | .filter _ c, h => ship_allowed c h
   | .join .., h => S.allowed_shipJoin sh (ship_allowed _ h.1) (ship_allowed _ h.2)
   | .scan .., h => h
   | .remote .., h => h
   | .ship .., h => h
+
+/-- By default (no connector accepts local rows), a plan reading an engine table doesn't ship. -/
+theorem engineLocal_stays {s : Site} (rows : Rel) (h : sh.acceptLocalRows s = false) :
+    S.canShip sh s (.scan .engineLocal rows) = false := by
+  simp [canShip, label, ships, leafShips, leafSite, h]
 
 end Sites
 

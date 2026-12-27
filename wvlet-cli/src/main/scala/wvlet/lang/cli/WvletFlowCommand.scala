@@ -43,6 +43,7 @@ import wvlet.lang.runner.activity.ItemStores
 import wvlet.lang.runner.ScheduledFlow
 import wvlet.lang.runner.ConnectorActivationSink
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.federation.DataBoundary
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
@@ -225,6 +226,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
                   )
               ),
               defaultEngineName = profile.defaultEngine.name,
+              dataBoundary = DataBoundary(profile.connectors),
               activationSinks =
                 FlowExecutor.defaultActivationSinks ++
                   profile
@@ -470,6 +472,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
                             )
                         ),
                         defaultEngineName = profile.defaultEngine.name,
+                        dataBoundary = DataBoundary(profile.connectors),
                         activationSinks =
                           FlowExecutor.defaultActivationSinks ++
                             profile

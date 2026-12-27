@@ -173,8 +173,10 @@ inductive Leaf where
   | unqualified
   /-- A table of a source connector (Slack): its rows come through `CatalogProvider.scan`. -/
   | source (name : String)
-  /-- An imported database, an engine table, `values`, or a file. -/
+  /-- An imported database, an engine table, or a file: rows of the engine's machine. -/
   | engineLocal
+  /-- `values` written in the query. -/
+  | values
   deriving DecidableEq, Repr
 
 /-- A plan of a federated statement. `remote s f` is a part the cut sends to site `s` whole, and

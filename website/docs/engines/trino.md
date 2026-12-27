@@ -114,7 +114,7 @@ wv>
 
 ## Joining Trino with other data
 
-With Trino and other connectors in one profile, a query can join Trino tables with local files, imported L-Store databases, or other connectors; Trino runs the part over its own tables. A statement reads at most 1,000,000 rows from Trino into the Wvlet engine unless the connector's `properties` set `maxRemoteRows`. See [Federated Queries](../usage/federated-queries.md).
+With Trino and other connectors in one profile, a query can join Trino tables with local files, imported L-Store databases, or other connectors; Trino runs the part over its own tables. Local rows are sent to Trino only when the connector's `properties` set `acceptLocalRows`. A statement reads at most 1,000,000 rows from Trino into the Wvlet engine unless the connector's `properties` set `maxRemoteRows`. See [Federated Queries](../usage/federated-queries.md).
 
 ## Next steps
 

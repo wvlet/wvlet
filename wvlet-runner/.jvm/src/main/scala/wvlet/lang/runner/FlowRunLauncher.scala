@@ -37,6 +37,7 @@ import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
+import wvlet.lang.runner.federation.DataBoundary
 import wvlet.uni.control.Control
 import wvlet.uni.log.LogSupport
 
@@ -219,7 +220,8 @@ object FlowRunLauncher extends LogSupport:
         commandRunner = run.commandRunner,
         stageTests = stageTests,
         forBuild = oneTransaction,
-        remoteStages = run.stageLauncher.map(RemoteStages(_, compileResult, profile))
+        remoteStages = run.stageLauncher.map(RemoteStages(_, compileResult, profile)),
+        dataBoundary = DataBoundary(profile.connectors)
       )
       val result =
         try

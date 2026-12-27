@@ -55,6 +55,7 @@ import wvlet.lang.runner.connector.RemoteEstimate
 import wvlet.lang.runner.connector.RemotePartStats
 import wvlet.lang.runner.connector.SourceTableStaging
 import wvlet.lang.runner.engine.WvletEngineConnector
+import wvlet.lang.runner.federation.DataBoundary
 import wvlet.lang.runner.federation.FederationOption
 import wvlet.lang.runner.federation.FederationOptions
 import wvlet.lang.runner.federation.FederationParts
@@ -230,7 +231,9 @@ class FlowExecutor(
     forBuild: Boolean = false,
     rerunsOnSameUpstream: Boolean = false,
     // Runs the query stages that can leave this process in others
-    remoteStages: Option[RemoteStages] = None
+    remoteStages: Option[RemoteStages] = None,
+    // Which rows a stage may write into another connector's queries. By default none
+    dataBoundary: DataBoundary = DataBoundary(Nil)
 ) extends LogSupport:
 
   // Activity items share the task queue's store, so queue dispatch and batch admission see the
@@ -1969,6 +1972,15 @@ class FlowExecutor(
     else
       val sites   = FederationParts.sitesOf(leafSite, site => sqlConnector(site).get.dbType)
       val options = FederationOptions.fromSystem()
+      // A name without a connector is a table of the stage's engine. An earlier stage's result is
+      // one too, wherever its rows came from, as a saved table would be
+      def ownerOf(r: Relation): DataBoundary.RowOwner =
+        DataBoundary.ownerOf(r) {
+          case t: TableScan =>
+            t.connectorName.filter(_ != engineName)
+          case other =>
+            FederationSplit.pinnedConnector(other).filter(_ != engineName)
+        }
       FederationParts
         .split(body, sites, options) { part =>
           val db       = sqlConnector(part.site).get
@@ -1985,7 +1997,8 @@ class FlowExecutor(
             sql,
             part.fields,
             estimate,
-            options.isEnabled(FederationOption.ParquetTransport)
+            options.isEnabled(FederationOption.ParquetTransport),
+            sendsKeys = dataBoundary.permitsAll(body, part.site, r => List(ownerOf(r)))
           )
           workEnv.info(
             s"Stage ${stageName} reads from ${part.site} as ${staging} when scanned:\n${UrlRedaction

@@ -454,8 +454,18 @@ abstract class FederationConformanceSuite(
         |group by s_name
         |agg qty.sum as qty
         |order by s_name""".stripMargin
-    val parts = partsOf(q)
-    if on(FederationOption.ShipSmallSide) then
+    val parts          = partsOf(q)
+    val takesLocalRows = profile
+      .connectors
+      .exists(c => c.name == "facts" && c.properties.contains(DataBoundary.AcceptLocalRows))
+    if on(FederationOption.ShipSmallSide) && !takesLocalRows then
+      // `dims` ships its rows, and the L-Store table stays on the engine
+      parts.size shouldBe 1
+      parts.head._2 shouldContain "values"
+      parts.head._2 shouldNotContain "region"
+      explain(q) shouldContain
+        "-- keeps the rows and join keys of tpch_ref.main.region out of facts"
+    else if on(FederationOption.ShipSmallSide) then
       parts.size shouldBe 1
       parts.head._2 shouldContain "values"
       parts.head._2 shouldContain "group by"
@@ -634,6 +644,15 @@ class FederationConformanceNoShipSmallSideTest
       FederationOptions().withDisabled(FederationOption.ShipSmallSide)
     )
 
+/** The suite with the default data boundary: no connector takes rows of the L-Store table */
+class FederationConformanceDefaultBoundaryTest
+    extends FederationConformanceSuite(profileOf =
+      connectors =>
+        FederationConformance.defaultProfile(
+          connectors.map(c => c.copy(properties = c.properties - DataBoundary.AcceptLocalRows))
+        )
+    )
+
 /** The suite with limits staying on the engine */
 class FederationConformanceNoLimitPushdownTest
     extends FederationConformanceSuite(options =
@@ -697,7 +716,7 @@ object FederationConformance:
   /** The engine (default), the two connectors holding the split tables, and the oracle */
   val connectors: Seq[ConnectorConfig] = Seq(
     ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true),
-    duckdb("facts"),
+    duckdb("facts", Map(DataBoundary.AcceptLocalRows -> true)),
     // Small `dims` tables ship into `facts` parts (federation_ship_small_side)
     duckdb("dims", Map("shipRows" -> true)),
     duckdb("oracle")

@@ -671,7 +671,7 @@ connector marked `"default": true` (or the first one) is the engine queries run 
 }
 ```
 
-A connector's `properties` also tune queries that read several connectors: `maxRemoteRows`, `shipRows`, `shipMaxRows`, `shipMaxBytes`, `stagingSchema`, and `copyMaxRows` (see [Federated Queries](federated-queries-reference.md#connector-properties)).
+A connector's `properties` also tune queries that read several connectors: `maxRemoteRows`, `acceptLocalRows`, `shipRows`, `shipMaxRows`, `shipMaxBytes`, `stagingSchema`, and `copyMaxRows` (see [Federated Queries](federated-queries-reference.md#connector-properties)).
 
 Use profiles with `--profile` option:
 
