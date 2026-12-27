@@ -87,7 +87,7 @@ $ make rust
 
 Test compiling Wvlet into SQL:
 ```
-$ make rust ARGS='-q "select 1"'
+$ make rust ARGS='compile "select 1"'
 ```
 
 ## Building Native Compiler (wvc)
@@ -101,7 +101,7 @@ sbt:wvlet> wvc/nativeLink
 ```
 
 ```bash
-$ ./wvc/target/scala-3.3.4/wvc -q "select 1"
+$ ./wvc/target/scala-3.3.4/wvc compile "select 1"
 -- wvlet version=2024.9.12, src=01JD5Q1CSBH59S686VS2RGWZE3.wv:1
 select 1
 ```
