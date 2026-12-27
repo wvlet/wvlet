@@ -1059,9 +1059,12 @@ case class DoubleLiteral(value: Double, override val stringValue: String, span: 
         .stripSuffix("F")
     else
       val number = value.toString
-      // Hive's 3d and 3f
-      if stringValue.lastOption.exists("dDfF".contains(_)) && !number.contains("E") then
-        s"${number}e0"
+      // Hive's 3d and 3f. Scala.js writes 3.0 as 3
+      if stringValue.lastOption.exists("dDfF".contains(_)) && !number.toLowerCase.contains("e") then
+        if number.contains(".") then
+          s"${number}e0"
+        else
+          s"${number}.0e0"
       else
         number
 
