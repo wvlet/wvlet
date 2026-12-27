@@ -1,6 +1,7 @@
 package wvlet.lang.cli
 
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.dbt.DbtImporter
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -76,6 +77,26 @@ class WvletImportDbtTest extends UniTest:
     intercept[WvletLangException] {
       WvletMain.main(Array("import", "dbt", project))
     }.getMessage shouldContain "-o <folder>"
+  }
+
+  test("should not read through a link out of the project") {
+    val dir     = Files.createTempDirectory("wvlet-import-dbt-link")
+    val outside = Files.createDirectory(dir.resolve("outside"))
+    Files.writeString(outside.resolve("secret.sql"), "select 'hidden' as x")
+    val project = Files.createDirectories(dir.resolve("project"))
+    Files.writeString(
+      project.resolve("dbt_project.yml"),
+      "name: shop\nseed-paths: [\"linked/sub\"]\n"
+    )
+    Files.createDirectory(project.resolve("models"))
+    Files.writeString(project.resolve("models/m.sql"), "select 1 as id")
+    Files.createSymbolicLink(project.resolve("models/file.sql"), outside.resolve("secret.sql"))
+    Files.createSymbolicLink(project.resolve("models/folder"), outside)
+    Files.writeString(Files.createDirectory(outside.resolve("sub")).resolve("s.csv"), "a\n1\n")
+    Files.createSymbolicLink(project.resolve("linked"), outside)
+    Files.createSymbolicLink(project.resolve("packages.yml"), outside.resolve("secret.sql"))
+    DbtImporter.readProjectFiles(project.toString).keySet shouldBe
+      Set("dbt_project.yml", "models/m.sql")
   }
 
 end WvletImportDbtTest

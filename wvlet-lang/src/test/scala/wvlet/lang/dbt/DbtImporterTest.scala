@@ -1,5 +1,7 @@
 package wvlet.lang.dbt
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.VariableValue
 import wvlet.lang.compiler.WvletProject
@@ -47,6 +49,28 @@ class DbtImporterTest extends UniTest:
     seed shouldContain "as raw_orders(id, amount, ordered_at, note)"
     r.files.keySet shouldContain "dbt_project.wv"
     r.files.keySet shouldContain DbtImporter.reportFile
+  }
+
+  test("should refuse names and folders that lead out of the project or the output folder") {
+    def refused(files: (String, String)*): String =
+      val e = intercept[WvletLangException](convert(files*))
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage
+    for name <- Seq("../../other/models/orders", "a\\\\..\\\\b", "a\\nb") do
+      refused(
+        "models/m.sql"       -> "select 1 as id",
+        "snapshots/snap.yml" -> s"""snapshots:
+             |  - name: "${name}"
+             |    relation: ref('m')
+             |    config:
+             |      strategy: check
+             |      unique_key: id
+             |      check_cols: all
+             |""".stripMargin
+      ) shouldContain "can't name a file"
+    for path <- Seq("../..", "models/../../x", "..") do
+      refused("dbt_project.yml" -> s"name: shop\nmodel-paths: [\"${path}\"]\n") shouldContain
+        "leads out of the project"
   }
 
   test("should take config() over schema.yml and dbt_project.yml") {
