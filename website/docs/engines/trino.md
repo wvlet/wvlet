@@ -58,6 +58,8 @@ Two authentication methods are supported. Values support `${ENV_VAR}` interpolat
 - **Password (basic auth)** — set `"password"` on the connector. Requires HTTPS (the default); Trino coordinators reject password credentials over insecure connections.
 - **Bearer token (JWT / OAuth2)** — set a `"token"` property. Takes the place of a password (setting both is rejected).
 
+If a proxy handles HTTPS for Trino, let the proxy pass the `Host` and `X-Forwarded-Proto` headers, and set `http-server.process-forwarded=true` in Trino. Otherwise Trino names a plain `http://` address for the rest of a result, and Wvlet stops the query rather than send credentials there.
+
 ```jsonc title='~/.wvlet/profiles.json'
 {
   "profiles": [
