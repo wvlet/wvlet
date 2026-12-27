@@ -289,6 +289,13 @@ case class DotRef(qualifier: Expression, name: NameExpr, givenDataType: DataType
       case _ =>
         super.toWvletAttributeName
 
+  override def toSQLAttributeName(quote: IdentifierQuote): String =
+    qualifier match
+      case q: NameExpr =>
+        s"${q.toSQLAttributeName(quote)}.${name.toSQLAttributeName(quote)}"
+      case _ =>
+        super.toSQLAttributeName(quote)
+
   override def toString: String          = s"DotRef(${qualifier}:${qualifier.dataType},${name})"
   override def children: Seq[Expression] = Seq(qualifier)
 

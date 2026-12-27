@@ -2702,10 +2702,10 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         if tp.isEmpty && bracket.token == WvletToken.L_BRACKET then
           emptyTypeArgs(valType.fullName, bracket)
         // Field constraints (#1997) and the `= expr` default trail the type as soft words, in
-        // any order. A constraint word must sit on the same line as its field: type bodies
+        // any order. A constraint word must sit on the same line as its type: type bodies
         // have no separators, so the line check tells a trailing `unique` constraint apart
         // from a next-line field named `unique`
-        val fieldLine                        = src.offsetToLine(t.offset)
+        val fieldLine                        = src.offsetToLine(valType.span.start)
         var primaryKey                       = false
         var unique                           = false
         var notNull                          = false
@@ -5240,7 +5240,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case WvletToken.L_PAREN =>
         expr match
           case n: NameExpr
-              if n.nameParts.size == 1 &&
+              if n.nameParts.size == 1 && !n.isInstanceOf[BackQuotedIdentifier] &&
                 (n.leafName.equalsIgnoreCase("cast") || n.leafName.equalsIgnoreCase("try_cast")) =>
             // SQL-style cast(x as type), the same as x::type
             consume(WvletToken.L_PAREN)

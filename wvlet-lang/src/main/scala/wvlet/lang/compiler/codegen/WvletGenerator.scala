@@ -694,7 +694,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
   /** Generated SQL as it is, so what looks like an interpolation in it stays text */
   private def rawSQL(sql: Doc): Doc =
     val rendered = formatter.format(sql)
-    val body     =
+    if rendered.contains("\"\"\"") then
+      throw StatusCode.NOT_IMPLEMENTED.newException("SQL with \"\"\" can't be converted to Wvlet")
+    val body =
       if rendered.contains("${") then
         lines(rendered.replace("${", "\\${").split("\n", -1).toList.map(text(_)))
       else
@@ -882,8 +884,13 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
           else
             relationWithFrom(j.left)
         // Braces would hide the names of the tables in a nested join
+        val keepsOnlyMatches =
+          j.joinType == JoinType.CrossJoin || j.joinType == JoinType.ImplicitJoin ||
+            j.joinType == JoinType.InnerJoin
         val right =
-          if !isPipeline(j.right) || j.cond == NoJoinCriteria && joinsOneByOne(j.right) then
+          if !isPipeline(j.right) || j.cond == NoJoinCriteria && keepsOnlyMatches &&
+            joinsOneByOne(j.right)
+          then
             relation(j.right)(using InFromClause)
           else if j.cond != NoJoinCriteria && endsBeforeOn(j.right) then
             relationWithFrom(j.right)(using InStatement)
@@ -2160,6 +2167,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
             Option.when(f.isDistinct)(text("distinct")),
             f.name.map(n => fieldName(n.name) + ws + text("=")),
             f.value match
+              case v if f.name.isEmpty && f.paramName.isEmpty =>
+                notAssignment(v)
               // `x = a = b` would compare `x = a` with b
               case c: BinaryExpression
                   if f.name.nonEmpty && !c.isInstanceOf[ArithmeticBinaryExpr] =>
@@ -2429,7 +2438,13 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
           val fields = s
             .fields
             .map { f =>
-              wl(fieldName(f.name) + ":", expr(f.value))
+              val name =
+                if WvletToken.keywords.exists(_.str == f.name) then
+                  // `{count` starts a query
+                  text(NameExpr.quotedInWvlet(f.name))
+                else
+                  fieldName(f.name)
+              wl(name + ":", expr(f.value))
             }
           brace(cl(fields))
         case m: MapValue if !m.entries.forall(e => isMapKey(e.key)) =>

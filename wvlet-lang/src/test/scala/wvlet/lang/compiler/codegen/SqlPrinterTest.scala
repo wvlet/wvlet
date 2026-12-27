@@ -341,6 +341,8 @@ class SqlPrinterTest extends UniTest:
         "select a::\"\"()",
         "create table t(a 154)",
         "select null::_()",
+        "create table t(a int, b\".\"(50))",
+        "select Map() over (order by a) from t",
         "create table * (a) as select 1",
         "select extract(minute from a) over (order by b) from t"
       )
@@ -352,11 +354,17 @@ class SqlPrinterTest extends UniTest:
   test("should call a function of a schema in FROM") {
     print("select * from s.in(10)") shouldContain "s.\"in\"(10)"
     print("select a::decimal(10, 2) from t") shouldContain "decimal(10,2)"
+    print("select a::__status, b::_2d from t") shouldContain "__status"
   }
 
   test("should trim a column named leading") {
     print("select trim(Leading, 'x') from t", DBType.Trino) shouldContain "trim('x' from Leading)"
     print("select trim(leading 'x' from a) from t") shouldContain "trim(LEADING 'x' from a)"
+  }
+
+  test("should quote the table of SHOW STATS") {
+    print("show stats for a.\"b.\"", DBType.Trino) shouldContain "for a.\"b.\""
+    print("show create table a.\"b*c\"", DBType.Trino) shouldContain "table a.\"b*c\""
   }
 
 end SqlPrinterTest

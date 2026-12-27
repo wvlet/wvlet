@@ -996,4 +996,39 @@ class WvletGeneratorTest extends UniTest:
     sql shouldNotContain "+"
   }
 
+  test("should keep a comparison as an argument of a flow, and a function named like cast") {
+    print("run flow F(x is 'a')") shouldContain "((x = 'a'))"
+    print("run flow F(x = 'a')") shouldContain "F(x = 'a')"
+    print("select `CAST`(1)") shouldContain "`CAST`(1)"
+  }
+
+  test("should print a comment at the key of a semi join once") {
+    val wv = fromSql("select a from l semi join r using (\n-- the key\na)")
+    wv.split("-- the key", -1).length shouldBe 2
+  }
+
+  test("should keep a constraint of a field whose type has a comment") {
+    val text = "type t = {\n  a: int --- c --- primary key\n}"
+    print(print(text)) shouldContain "primary key"
+    print("type t = {\n  a: int\n  unique: string\n}") shouldContain "unique: string"
+  }
+
+  test("should quote a struct's field that is a word of Wvlet") {
+    val printed = print("select {'count': 1, 'depends': 2, 'x': 3} as o")
+    printed shouldContain "{`count`: 1, `depends`: 2, x: 3}"
+    print(printed) shouldBe printed
+  }
+
+  test("should keep a join on the right side of an outer join") {
+    val joined = "t left join u on t.k = u.k"
+    print(s"from a\nfull join from ${joined}") shouldContain "{"
+    print(s"from a\ncross join from ${joined}") shouldNotContain "{"
+  }
+
+  test("should refuse SQL that would end the text of execute sql") {
+    intercept[WvletLangException] {
+      fromSql("create table \"\"\"a\" as select 1")
+    }.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
 end WvletGeneratorTest
