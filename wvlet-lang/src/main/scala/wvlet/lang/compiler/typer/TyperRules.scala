@@ -519,7 +519,7 @@ object TyperRules:
   }
 
   /**
-    * Rules for typing Case/When and if expressions
+    * Rules for typing Case/When expressions (if expressions have their own rule, ifExprRules)
     */
   def caseExprRules(using ctx: Context): PartialFunction[Expression, Expression] = {
     case caseExpr: CaseExpr =>
@@ -538,11 +538,6 @@ object TyperRules:
         caseExpr.tpe = commonType
 
       caseExpr
-    case ifExpr: IfExpr =>
-      val branches = List(ifExpr.onTrue.tpe, ifExpr.onFalse.tpe).filter(_ != NoType)
-      if branches.nonEmpty then
-        ifExpr.tpe = findCommonType(branches)
-      ifExpr
   }
 
   /**
