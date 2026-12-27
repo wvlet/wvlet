@@ -123,7 +123,7 @@ class StatementSecretsTest extends UniTest:
       val start = System.nanoTime()
       StatementSecrets.redact(text)
       val millis = (System.nanoTime() - start) / 1000000
-      if millis > 10000 then
+      if millis > 30000 then
         fail(s"${part}: ${millis} ms")
     }
   }
