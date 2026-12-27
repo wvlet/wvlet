@@ -690,7 +690,7 @@ Runs are managed with `wvlet flow session` subcommands:
 
 ### Flows of deployed projects
 
-A server runs the flows of [deployed projects](./model-pipelines.md#deploy). With an [access policy](../usage/remote-server.md#access-control), each run executes as the project's `runAs` user (else its owner) and is checked when each stage runs:
+A server runs the flows of [deployed projects](./model-pipelines.md#deploy). With an [access policy](../usage/remote-server.md#access-control), each run executes as the project's `runAs` user (else the user who deployed the active revision) and is checked when each stage runs:
 
 - Each stage needs `run_job` on the user's org, `usage` on the connection of `stage s in <connector>`, and the grants its body needs: `read` for the tables it reads (in `wait until` sensors too), and for `save to` and `append to`, `write` or `append` on a table that exists, or `create` on the schema of a new one. A table exists from its first run on, so a flow that saves it again needs `write` too.
 - `activate('file', ...)` needs a server admin, `activate('webhook', ...)` needs nothing more, and any other target needs `usage` on the connection of its name. The same rules apply to `on_failure:`, `on_success:`, and `on_finish:` hooks, which skip a denied target with a warning.

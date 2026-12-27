@@ -81,11 +81,14 @@ object ProjectAuthorizer:
   val allowAll: ProjectAuthorizer = (_: ProjectAccess) => ()
 
   /** The authorizer of a server's access policy; `allowAll` without one */
-  def of(access: AccessControl): ProjectAuthorizer =
+  def of(
+      access: AccessControl,
+      orgsOf: String => Set[Option[String]] = _ => Set.empty
+  ): ProjectAuthorizer =
     if access.isAllowAll then
       allowAll
     else
-      GrantProjectAuthorizer(access)
+      GrantProjectAuthorizer(access, orgsOf)
 
 /**
   * Project calls checked against grants on the project and its org:
@@ -93,9 +96,30 @@ object ProjectAuthorizer:
   *   - `Deploy` and `Activate` need `deploy`; `Trigger` needs `trigger` (implied by `deploy`)
   *   - `Read` needs any grant on the project
   *   - `ChangeRunAs` needs `ownership`, and a `runAs` other than the caller needs a server admin or
-  *     an admin of the caller's org
+  *     an admin of the caller's org, who can name only users known to be in that org
+  *
+  * @param orgsOf
+  *   The orgs that the server's authenticators know a user to be in ([[Authenticator.orgsOf]])
   */
-class GrantProjectAuthorizer(access: AccessControl) extends ProjectAuthorizer with LogSupport:
+class GrantProjectAuthorizer(
+    access: AccessControl,
+    orgsOf: String => Set[Option[String]] = _ => Set.empty
+) extends ProjectAuthorizer
+    with LogSupport:
+
+  // A user's grants apply whatever org a run is in, so one who is also in another org is refused
+  private def isOnlyIn(user: String, org: Option[String]): Boolean =
+    val administered = access
+      .policySnapshot
+      .toSeq
+      .flatMap(_.orgAdmins)
+      .collect {
+        case (o, users) if users.contains(user) =>
+          Some(o)
+      }
+    val known = orgsOf(user) ++ administered
+    org.isDefined && known.nonEmpty && known.forall(_ == org)
+
   override def authorize(a: ProjectAccess): Unit =
     val p                                                      = a.principal
     val project                                                = SecurableObject.project(a.project)
@@ -139,6 +163,13 @@ class GrantProjectAuthorizer(access: AccessControl) extends ProjectAuthorizer wi
                 throw ServiceStatus
                   .PERMISSION_DENIED_U14
                   .newException(s"Only a server admin may run ${a.project} as ${runAs}")
+              if !isOnlyIn(runAs, p.org) then
+                throw ServiceStatus
+                  .PERMISSION_DENIED_U14
+                  .newException(
+                    s"Only a server admin may run ${a.project} as ${runAs}: nothing tells the " +
+                      s"server that this user is only in the org of ${p}"
+                  )
             }
       end match
     end if

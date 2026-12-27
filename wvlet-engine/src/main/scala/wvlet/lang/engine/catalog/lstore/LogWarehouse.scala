@@ -1456,7 +1456,7 @@ class LogWarehouse(
       files: Seq[LogWorkspaces.Upload],
       message: Option[String] = None
   ): LogWorkspaces.PutResult =
-    files.foreach(f => LogWorkspaces.checkPath(f.path))
+    files.foreach(f => LogWorkspaces.checkNewPath(f.path))
     files
       .groupBy(_.path)
       .collectFirst {
@@ -1753,7 +1753,7 @@ class LogWarehouse(
       deletes: Seq[String],
       message: Option[String]
   ): Long =
-    puts.foreach((f, _) => LogWorkspaces.checkPath(f.path))
+    puts.foreach((f, _) => LogWorkspaces.checkNewPath(f.path))
     deletes.foreach(p => LogWorkspaces.checkPath(p))
     if inTransaction then
       throw StatusCode

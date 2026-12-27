@@ -38,6 +38,12 @@ trait Authenticator:
 
   def authenticate(token: String): Option[Rx[Principal]]
 
+  /**
+    * The orgs this authenticator is known to sign `user` in with, where None is a sign-in without
+    * an org. Empty when it can't tell, as for a user of an identity provider
+    */
+  def orgsOf(user: String): Set[Option[String]] = Set.empty
+
 object Authenticator:
   /** The identity the authentication filter sets on each RPC request */
   val identity: RequestAttribute[Principal] = RequestAttribute("wvlet.principal")
@@ -122,6 +128,9 @@ class ApiKeyAuthenticator(entries: Seq[ApiKeyEntry]) extends Authenticator:
   override def authenticate(token: String): Option[Rx[Principal]] =
     // Looking up the digest leaks no more than the digest's prefix, which reveals nothing of a key
     byHash.get(ApiKeyAuthenticator.sha256Hex(token)).map(Rx.single(_))
+
+  override def orgsOf(user: String): Set[Option[String]] =
+    entries.filter(_.user == user).map(_.org).toSet
 
 object ApiKeyAuthenticator:
   /** The SHA-256 of a key, as lowercase hex: what an API key file stores */
