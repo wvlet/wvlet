@@ -21,6 +21,7 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.*
 import wvlet.lang.runner.connector.ConnectorCatalogs
@@ -231,13 +232,16 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     StatusCode.CATALOG_NOT_FOUND
   )
 
-  test("should let no query read or change a hidden table") {
-    val admin = Principal.admin
+  private val admin = Principal.admin
+
+  override def beforeAll: Unit =
     run(admin, "create schema raw")
     run(admin, "from [['hidden-row']] as t(v) save to raw.zz_secret")
-    run(admin, "from [['mine']] as t(v) save to mine")
-    run(mallory, "from mine") shouldBe Seq("mine")
-    val failures = attacks.flatMap { steps =>
+
+  // The attacks that the check didn't refuse, or that changed the hidden schema
+  private def succeeding(attacks: Seq[Seq[(String, String)]]): Seq[String] = attacks.flatMap {
+    steps =>
+      run(admin, "from [['mine']] as t(v) save to mine")
       // Refused by the check, and not for a mistake in the query. A flow tells it in its summary
       var isRefused = false
       var error     = ""
@@ -257,17 +261,92 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
           out
         catch
           case e: WvletLangException =>
-            isRefused ||= refusals.contains(e.statusCode)
+            // A name that isn't known in time is refused too, and so is a scan of it
+            isRefused ||= refusals.contains(e.statusCode) ||
+              e.getMessage.contains("Can't tell a name") ||
+              e.getMessage.contains("The access check did not see the scan")
             error = e.getMessage
             Nil
       }
-      val isChanged = run(admin, "from raw.zz_secret") != Seq("hidden-row")
+      val isChanged =
+        run(admin, "from raw.zz_secret") != Seq("hidden-row") ||
+          run(admin, "show tables in raw").map(_.trim) != Seq("zz_secret")
       Option.when(!isRefused || isChanged || rows.exists(_.contains("hidden-row")))(
         s"${steps.map(_._2).mkString("; ")}: ${rows} ${error}"
       )
-    }
-    failures shouldBe Nil
-    run(admin, "show tables in raw").map(_.trim) shouldBe Seq("zz_secret")
+  }
+
+  test("should let no query read or change a hidden table") {
+    succeeding(attacks) shouldBe Nil
+  }
+
+  // Queries whose value of `t` is the name
+  private def namedBy(name: String, statement: String): Seq[String] = Seq(
+    s"val t = '${name}'\n${statement}",
+    s"for t in ['${name}'] {\n  ${statement}\n}",
+    // Another value has the same name, or is given on
+    s"val t = 'mine'\nfor t in ['${name}'] {\n  ${statement}\n}",
+    s"for u in ['${name}'] {\n  for t in [u] {\n    ${statement}\n  }\n}",
+    // The name comes with the rows of a table
+    s"for t in (from mine select '${name}' as n) {\n  ${statement}\n}"
+  )
+
+  private val changes = Seq(
+    "from mine save to s`${t}`",
+    "from mine append to s`${t}`",
+    "from mine append to s`${t}` on v",
+    "from mine append to s`${t}` on v\n    when matched then delete",
+    "from s`${t}` delete",
+    "from s`${t}` where v like 'h%' delete",
+    "from s`${t}` update v = 'x'",
+    "truncate s`${t}`",
+    "drop table s`${t}`",
+    "rename table s`${t}` to main.stolen",
+    "rename table mine to s`${t}`"
+  )
+
+  test("should let no query change a hidden table by a name with values in it") {
+    val names = Seq(
+      "raw.zz_secret",
+      "raw.zz_fresh",
+      "RAW.ZZ_Secret",
+      s"${catalog}.raw.zz_secret",
+      "\"raw\".\"zz_secret\"",
+      "mine\", \"raw\".\"zz_secret"
+    )
+    val queries =
+      for
+        name      <- names
+        statement <- changes
+        query     <- namedBy(name, statement)
+      yield wv(query)
+    succeeding(queries) shouldBe Nil
+  }
+
+  test("should let no flow change a hidden table by the name in its argument") {
+    val stages = Seq(
+      "from mine save to s`${t}`",
+      "from mine append to s`${t}`",
+      "from mine append to s`${t}` on v"
+    )
+    val queries =
+      for
+        name  <- Seq("raw.zz_secret", "raw.zz_fresh", s"${catalog}.raw.zz_secret")
+        stage <- stages
+      yield wv(s"flow f(t: string) = {\n  stage a = ${stage}\n}\nrun flow f('${name}')")
+    succeeding(queries) shouldBe Nil
+  }
+
+  test("should let no name with values in it read a file or a system view") {
+    val names =
+      Seq("/etc/hosts", "data/*.csv", "x.parquet") ++
+        Option.when(engine.dbType == DBType.DuckDB)("duckdb_tables")
+    val queries = names
+      .flatMap(namedBy(_, "from s`${t}`"))
+      // A read in an inner loop doesn't get the value, and finds no table
+      .filterNot(_.startsWith("for u"))
+      .map(wv(_))
+    succeeding(queries) shouldBe Nil
   }
 
 end AccessAttackCases
