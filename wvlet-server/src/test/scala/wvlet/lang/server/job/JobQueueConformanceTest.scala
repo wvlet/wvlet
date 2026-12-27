@@ -398,9 +398,10 @@ class JobQueueConformanceTest extends UniTest:
                 case "launch" =>
                   advance(5000)
                 case "claim" =>
-                  val a        = attempt(op.int("attempt"))
-                  val hash     = ApiKeyAuthenticator.sha256Hex(tokenOf(a, op.int("process")))
-                  val accepted = launcher
+                  val a          = attempt(op.int("attempt"))
+                  val wasRunning = phase == "running"
+                  val hash       = ApiKeyAuthenticator.sha256Hex(tokenOf(a, op.int("process")))
+                  val accepted   = launcher
                     .requests
                     .find(_.attempt == a)
                     .flatMap(l => tasks.launchedCaller(l.code))
@@ -409,6 +410,9 @@ class JobQueueConformanceTest extends UniTest:
                     }
                     .exists(tasks.claim(_, LaunchClaimRequest(hash)).accepted)
                   (i, k, accepted) shouldBe (i, k, op.bool("accepted"))
+                  // Until a contested one is given up
+                  if wasRunning && !accepted then
+                    advance(16000)
                 case "start" =>
                   val a        = attempt(op.int("attempt"))
                   val accepted = tasks

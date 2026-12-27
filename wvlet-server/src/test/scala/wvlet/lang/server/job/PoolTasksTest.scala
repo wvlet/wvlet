@@ -361,20 +361,29 @@ class PoolTasksTest extends UniTest:
     }
   }
 
-  test("should not trust a result when someone else took the code and started the task") {
+  test("should end a task that someone else started with the code, whatever they report") {
     withEnv { e =>
       e.launcher.showsCode = true
-      val a = e.attempt(e.submit())
-      e.claim(a, 2).accepted shouldBe true
-      e.start(a, "stranger.1") shouldBe true
-      e.claim(a, 1).accepted shouldBe false
-      e.restart()
-      e.finish(a) shouldBe true
-      val job = e.job(a.jobId)
-      (job.state, job.statusCode) shouldBe (JobState.LOST, Some("RUNNER_LOST"))
-      job.error.get shouldContain "the result can't be trusted"
+      val ids = Seq.fill(2)(e.submit())
+      for id <- ids do
+        val a = e.attempt(id)
+        e.claim(a, 2).accepted shouldBe true
+        e.start(a, "stranger.1") shouldBe true
+        e.claim(a, 1).accepted shouldBe false
+        e.tasks.launchedCaller(e.tokenOf(a, 2)) shouldBe None
+        // Calls that were on their way
+        e.finish(a) shouldBe false
+        e.beat(a)
+      // A querier that ran it after all has time to stop the command
       e.pass(10)
-      e.launcher.launched.size shouldBe 1
+      ids.map(e.job(_).state).toSet shouldBe Set(JobState.RUNNING)
+      e.restart()
+      e.pass(17)
+      for id <- ids do
+        val job = e.job(id)
+        (job.state, job.statusCode) shouldBe (JobState.LOST, Some("RUNNER_LOST"))
+        job.error.get shouldContain "Someone else may have read it, so its result can't be trusted"
+      e.launcher.launched.size shouldBe 2
     }
   }
 

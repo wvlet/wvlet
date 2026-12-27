@@ -272,7 +272,7 @@ def randomLaunchOp (c : Launch.Config) (r now : Nat) (s : Launch.State) : List (
   let a := if r1 / 65536 / 64 % 3 == 0 then a else s.attempt
   match r / 65536 % 20 with
   | 15 | 16 | 17 | 18 | 19 =>
-    let (accepted, s') := Launch.claim c a p s
+    let (accepted, s') := Launch.claim c now a p s
     ([("op", jstr "claim"), ("attempt", toString a), ("process", toString p),
       ("accepted", jbool accepted)], s', now)
   | 0 | 1 | 2 | 3 =>

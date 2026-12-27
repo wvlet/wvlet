@@ -162,7 +162,8 @@ class MachineTasks(
               .launchOf(j.jobId, j.attemptId)
               .foreach { l =>
                 live.holder = l.querier
-                live.isContested = l.isContested
+                if l.isContested then
+                  contested(live)
               }
           else
             // A runner may have got it from the previous server, and must not start it
@@ -299,7 +300,10 @@ class MachineTasks(
       case s"wvq_${jobId}_${attemptId}_${_}" =>
         store
           .launchOf(jobId, attemptId)
-          .filter(_.tokenHash.exists(isHashOf(_, token)) && isOpenAttempt(jobId, attemptId))
+          .filter(l =>
+            !l.isContested && l.tokenHash.exists(isHashOf(_, token)) &&
+              isOpenAttempt(jobId, attemptId)
+          )
           .map(l => LaunchedQuerier(l.pool, TaskAttempt(jobId, attemptId)))
       case s"wvc_${jobId}_${attemptId}_${_}" =>
         store
@@ -349,11 +353,12 @@ class MachineTasks(
         case Some((_, l)) if l.tokenHash.contains(r.tokenHash) =>
           LaunchClaimResponse(true)
         case Some((t, l)) if l.tokenHash.isDefined =>
-          if launchers(code.pool).showsCode then
+          // Also if the pool is no longer configured
+          if launchers.get(code.pool).forall(_.showsCode) then
             warn(s"Two processes showed the code of a launch of task ${a.jobId} on ${code.pool}")
             if t.isRunning then
               store.write(Seq(JobWrite.Contest(a.jobId, a.attemptId)))
-              t.isContested = true
+              contested(t)
             else
               launchFailed(code.pool, a, CodeTaken)
           refused(CodeTaken)
@@ -365,6 +370,12 @@ class MachineTasks(
     }
 
   end claim
+
+  // The process that runs the task may be a stranger, whose token is refused from now on. If it is
+  // the querier after all, it stops its command, which `expire` waits for
+  private def contested(t: Live): Unit =
+    t.isContested = true
+    t.leaseUntil = t.leaseUntil.min(clock() + StopMillis)
 
   // Fails unless `caller` may speak for a machine about these attempts. A pool's tasks are run only
   // by the processes that were launched for them, and each of those has one attempt
@@ -922,7 +933,7 @@ class MachineTasks(
       val live             = known.map(a => tasks(a.jobId))
       // A launch has a time of its own
       live
-        .filter(t => t.isRunning || !isPool(request.machine))
+        .filter(t => !t.isContested && (t.isRunning || !isPool(request.machine)))
         .foreach { t =>
           t.leaseUntil = clock() + leaseMillis
           val waits = !t.isRunning && request.waitsForMachine.contains(t.job.jobId)
@@ -1026,7 +1037,7 @@ class MachineTasks(
     lock.synchronized {
       lastSeen(r.machine) = clock()
       held(r.machine, r.attempt)
-        .filter(_.isRunning)
+        .filter(t => t.isRunning && !t.isContested)
         .exists { t =>
           val (state, code, error) =
             r.outcome match
@@ -1047,13 +1058,7 @@ class MachineTasks(
               case TaskOutcome.NOT_STARTED =>
                 val text = "The runner could not start the command"
                 (JobState.FAILED, Some(StatusCode.TASK_FAILED), said.orElse(Some(text)))
-          val applied =
-            if t.isContested then
-              // The report may be a stranger's
-              val text = s"${CodeTaken}, so the result can't be trusted"
-              end(t, JobState.LOST, Some(StatusCode.RUNNER_LOST), Some(text))
-            else
-              end(t, state, code, error, r.exitCode)
+          val applied = end(t, state, code, error, r.exitCode)
           dispatch()
           applied
         }
@@ -1145,10 +1150,13 @@ class MachineTasks(
             JobState.LOST,
             Some(StatusCode.RUNNER_LOST),
             Some(
-              t.isGone
-                .fold(s"The runner of ${machine} stopped answering while the task ran")(why =>
-                  s"The querier of ${machine} ended while the task ran: ${why}"
-                )
+              if t.isContested then
+                s"${CodeTaken}, so its result can't be trusted"
+              else
+                t.isGone
+                  .fold(s"The runner of ${machine} stopped answering while the task ran")(why =>
+                    s"The querier of ${machine} ended while the task ran: ${why}"
+                  )
             )
           )
         else if isPool(machine) then
