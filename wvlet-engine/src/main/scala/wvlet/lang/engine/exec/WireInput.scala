@@ -19,6 +19,7 @@ import wvlet.lang.api.WvletLangException
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.UTFDataFormatException
+import scala.util.control.NonFatal
 
 /**
   * Reads messages and files that another process wrote, so that damaged bytes end in an error which
@@ -60,14 +61,37 @@ private[engine] object WireInput:
       i += 1
     String(chars)
 
+  /** The length of texts that each repeat a part of the one before, which takes no bytes */
+  class SharedText(bytes: Int):
+    // A file has a path of about 1,000 characters at most, and 4 bytes or more
+    private var left = (1L << 20) + 256L * bytes
+
+    def add(length: Int): Unit =
+      left -= length
+      if left < 0 then
+        throw IndexOutOfBoundsException(s"the texts in ${bytes} bytes are too long")
+
+  // Takes a failure of something that a reader calls through `reading`
+  private class Outside(cause: Throwable) extends Exception(cause)
+
+  /** Runs what a reader of [[reading]] calls, such as opening a file, whose failures stay theirs */
+  def outside[A](body: => A): A =
+    try
+      body
+    catch
+      case NonFatal(e) =>
+        throw Outside(e)
+
   /**
-    * Runs a reader of `what`, giving what readers throw at damaged bytes as one error. Failures of
-    * the storage pass as they are
+    * Runs a reader of `what`, giving what readers throw at damaged bytes as one error. Failures in
+    * [[outside]] pass as they are
     */
   def reading[A](what: => String)(body: => A): A =
     try
       body
     catch
+      case e: Outside =>
+        throw e.getCause
       case e @ (
             _: EOFException | _: UTFDataFormatException | _: IndexOutOfBoundsException |
             _: IllegalArgumentException | _: IllegalStateException | _: NegativeArraySizeException |

@@ -15,9 +15,14 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.ReaderFuzzTest
 import wvlet.lang.engine.catalog.ObjectDatabase
+import wvlet.lang.engine.catalog.FileVersion
+import wvlet.lang.engine.catalog.LocalVersions
 import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.SourceDescriptor
+import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.lstore.ColumnStats
+import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.exec.SpillBlocks
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.runtime.*
@@ -229,6 +234,44 @@ class ClusterWireFuzzTest extends ReaderFuzzTest:
     val deep = shallow.take(at) ++ Array.fill(200000)(tag).flatten ++ shallow.drop(at)
     intercept[WvletLangException](FragmentCodec.decode(deep)).getMessage shouldContain
       "A plan fragment can't be read"
+  }
+
+  // A scan of files that have one path
+  private def scanOf(path: String, files: Int): Array[Byte] =
+    val d = SourceDescriptor.Parquet(
+      "t",
+      "/data",
+      None,
+      footerCache = true,
+      declaredKeys = Nil,
+      folderFiles = true,
+      datasetFiles = true,
+      partitionRowFilters = true,
+      icebergRowGroups = true,
+      versions = Some(LocalVersions(IndexedSeq.fill(files)(path -> FileVersion(1, 1))))
+    )
+    val source =
+      new TableSource:
+        def name: String                          = "t"
+        def schema: Schema                        = Schema(IndexedSeq(Field("n", PType.Int64)))
+        def scan(spec: ScanSpec): Iterator[Batch] = Iterator.empty
+        override def descriptor: Option[SourceDescriptor] = Some(d)
+    FragmentCodec.encode(
+      RuntimePlan.Scan(source, IndexedSeq(Column(ColumnId(0), "n", PType.Int64)))
+    )
+
+  test("should not take a file that can't be opened for a damaged plan fragment") {
+    val closed = IllegalStateException("The catalog is closed")
+    intercept[IllegalStateException](
+      FragmentCodec.decode(scanOf("/data/a", 1), files = _ => throw closed)
+    ) shouldBeTheSameInstanceAs closed
+  }
+
+  test("should not take memory for paths that repeat a long one") {
+    val bytes = scanOf("a" * (1 << 16), 2000)
+    bounded(bytes)(
+      intercept[WvletLangException](FragmentCodec.decode(bytes)).getMessage shouldContain "too long"
+    )
   }
 
   test("should end any block of rows in rows or an error") {

@@ -28,6 +28,7 @@ object JsonRecord:
     String(bytes, StandardCharsets.UTF_8)
   )
 
+  /** The value of `text`; throws UNSUPPORTED_LOG_FORMAT naming `what` for other text */
   def parse(what: String, text: String): JSONValue =
     try
       JSON.parse(text)

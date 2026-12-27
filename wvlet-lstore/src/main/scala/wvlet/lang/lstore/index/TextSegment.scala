@@ -241,7 +241,8 @@ object TextSegment:
       val (settings, chunks) = decode(path, body)
       // So that no more is made for the rows of a chunk than its bytes can tell
       if chunks.exists(c =>
-          c.offset < 0 || c.offset > size - c.bytes || c.rows / LengthBlockRows > c.bytes ||
+          c.offset < 0 || c.offset > size - c.bytes || c.rows < 0 || c.rows > MaxChunkRows ||
+            c.rows / LengthBlockRows > c.bytes ||
             c.pageChecksums.length !=
             (c.bytes + PageBytes - 1L) / PageBytes
         )

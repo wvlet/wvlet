@@ -264,68 +264,6 @@ lazy val oltp = crossProject(JVMPlatform, NativePlatform)
   .jvmConfigure(_.dependsOn(connector, engine.jvm % "test->test"))
 
 /**
-  * Generate a Scala object holding every ```wvlet run code fence of the docs site, so a Scala.js
-  * test can run them without file access
-  */
-def generateDocExamples(websiteDir: File, dirs: Seq[String]): String =
-  val fence                      = """^(\s*)```wvlet\s+(.*)$""".r
-  def literal(s: String): String =
-    "\"" +
-      s.flatMap {
-        case '"' =>
-          "\\\""
-        case '\\' =>
-          "\\\\"
-        case '\n' =>
-          "\\n"
-        case '\r' =>
-          ""
-        case c =>
-          c.toString
-      } + "\""
-  val files = dirs
-    .map(websiteDir / _)
-    .flatMap(d =>
-      (
-        (
-          d ** "*.md"
-        ) +++ (d ** "*.mdx")
-      ).get()
-    )
-    .sortBy(_.getPath)
-  val examples = files.flatMap { f =>
-    val path  = f.relativeTo(websiteDir).get.getPath.replace("\\", "/")
-    val lines = IO.readLines(f).toIndexedSeq
-    lines
-      .zipWithIndex
-      .collect {
-        case (fence(indent, info), i) if info.trim.split("\\s+").contains("run") =>
-          val body = lines
-            .drop(i + 1)
-            .takeWhile(!_.trim.startsWith("```"))
-            .map(l =>
-              if l.startsWith(indent) then
-                l.drop(indent.length)
-              else
-                l
-            )
-          s"    DocExample(${literal(path)}, ${i + 1}, ${literal(body.mkString("\n"))})"
-      }
-  }
-  s"""|package wvlet.lang.ui.docs
-      |
-      |/** A ```wvlet run block of the docs site: its file, 1-origin fence line, and code */
-      |case class DocExample(file: String, line: Int, code: String)
-      |
-      |object DocExamples:
-      |  val all: Seq[DocExample] = Seq(
-      |${examples.mkString(",\n")}
-      |  )
-      |""".stripMargin
-
-end generateDocExamples
-
-/**
   * Embed the query files under `path` (`.wv`, or the given extensions) as Scala strings in
   * `<packageName>.<className>`, keyed by their relative paths in `allFiles`.
   */
@@ -336,12 +274,8 @@ def generateWvletLib(
     extensions: Seq[String] = Seq("wv")
 ): String =
   val srcDir = path
-  val files  = extensions.flatMap(ext =>
-    (
-      srcDir ** s"*.${ext}"
-    ).get()
-  )
-  val keys = Seq.newBuilder[(String, String)]
+  val files  = extensions.flatMap(ext => (srcDir ** s"*.${ext}").get())
+  val keys   = Seq.newBuilder[(String, String)]
 
   def resourceDefs: String = files
     .map { f =>
@@ -390,10 +324,7 @@ end generateWvletLib
   * prints the copy that matches the compiler on every platform (JVM, Scala.js, Native).
   */
 def generateSkillBundle(skillDir: File, packageName: String, className: String): String =
-  val mdFiles =
-    (
-      skillDir ** "*.md"
-    ).get().sortBy(_.relativeTo(skillDir).get.getPath)
+  val mdFiles = (skillDir ** "*.md").get().sortBy(_.relativeTo(skillDir).get.getPath)
   val q3      = "\"\"\""
   val entries = mdFiles.map { f =>
     val name    = f.relativeTo(skillDir).get.getPath.replace("\\", "/")
@@ -426,34 +357,20 @@ lazy val lang = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     buildSettings,
     name := "wvlet-lang",
     // Embed the standard library in the jar
-    Compile / unmanagedResourceDirectories += (
-      ThisBuild / baseDirectory
-    ).value / "wvlet-stdlib",
+    Compile / unmanagedResourceDirectories += (ThisBuild / baseDirectory).value / "wvlet-stdlib",
     libraryDependencies ++= Seq("org.wvlet.uni" %% "uni" % UNI_VERSION),
     stdlibGen := {
-      val libDir =
-        (
-          ThisBuild / baseDirectory
-        ).value / "wvlet-stdlib" / "module"
-      val targetFile =
-        (
-          Compile / sourceManaged
-        ).value / "stdlib.scala"
-      val body = generateWvletLib(libDir, "wvlet.lang.stdlib", "StdLib")
+      val libDir     = (ThisBuild / baseDirectory).value / "wvlet-stdlib" / "module"
+      val targetFile = (Compile / sourceManaged).value / "stdlib.scala"
+      val body       = generateWvletLib(libDir, "wvlet.lang.stdlib", "StdLib")
       state.value.log.debug(s"Generating stdlib.scala:\n${body}")
       IO.write(targetFile, body)
       Seq(targetFile, StdLibNames.generate(libDir, targetFile.getParentFile))
     },
     Compile / sourceGenerators += stdlibGen.taskValue,
     skillGen := {
-      val skillDir =
-        (
-          ThisBuild / baseDirectory
-        ).value / "plugins" / "wvlet" / "skills" / "wvlet"
-      val targetFile =
-        (
-          Compile / sourceManaged
-        ).value / "BundledSkill.scala"
+      val skillDir   = (ThisBuild / baseDirectory).value / "plugins" / "wvlet" / "skills" / "wvlet"
+      val targetFile = (Compile / sourceManaged).value / "BundledSkill.scala"
       IO.write(targetFile, generateSkillBundle(skillDir, "wvlet.lang.skill", "BundledSkill"))
       Seq(targetFile)
     },
@@ -461,12 +378,8 @@ lazy val lang = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     // Re-run tests in watch mode (~test) when example .wv files change
     Test / watchTriggers ++=
       Seq(
-        (
-          ThisBuild / baseDirectory
-        ).value.toGlob / "spec" / ** / "*.wv",
-        (
-          ThisBuild / baseDirectory
-        ).value.toGlob / "wvlet-stdlib" / ** / "*.wv"
+        (ThisBuild / baseDirectory).value.toGlob / "spec" / ** / "*.wv",
+        (ThisBuild / baseDirectory).value.toGlob / "wvlet-stdlib" / ** / "*.wv"
       )
   )
   .jvmSettings(
@@ -486,10 +399,7 @@ lazy val lang = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     Compile / sourceGenerators +=
       Def
         .task {
-          val targetFile =
-            (
-              Compile / sourceManaged
-            ).value / "JdbcDriverVersions.scala"
+          val targetFile = (Compile / sourceManaged).value / "JdbcDriverVersions.scala"
           IO.write(
             targetFile,
             s"""package wvlet.lang.compiler.connector
@@ -522,18 +432,12 @@ val specRunnerSettings = Seq(
   // Fork JVM to enable JVM options for Trino
   Test / fork := true,
   // When forking, the base directory should be set to the root directory
-  Test / baseDirectory := (
-    ThisBuild / baseDirectory
-  ).value,
+  Test / baseDirectory := (ThisBuild / baseDirectory).value,
   // Re-run tests in watch mode (~test) when example .wv files change
   Test / watchTriggers ++=
     Seq(
-      (
-        ThisBuild / baseDirectory
-      ).value.toGlob / "spec" / ** / "*.wv",
-      (
-        ThisBuild / baseDirectory
-      ).value.toGlob / "wvlet-lang" / ** / "*.wv"
+      (ThisBuild / baseDirectory).value.toGlob / "spec" / ** / "*.wv",
+      (ThisBuild / baseDirectory).value.toGlob / "wvlet-lang" / ** / "*.wv"
     )
 )
 
@@ -616,11 +520,7 @@ def nativeCrossProject(
     .enablePlugins(ScalaNativePlugin)
     .settings(noPublish)
     .settings(
-      target := Def.uncached(
-        (
-          ThisBuild / baseDirectory
-        ).value / id / "target"
-      ),
+      target := Def.uncached((ThisBuild / baseDirectory).value / id / "target"),
       nativeConfig ~= { c =>
         c.withTargetTriple(llvmTriple)
           .withCompileOptions(c.compileOptions ++ compileOptions)
@@ -659,9 +559,7 @@ lazy val cli = project
       ),
     // Need to fork a JVM to avoid DuckDB crash while running runner/cli test simultaneously
     Test / fork          := true,
-    Test / baseDirectory := (
-      ThisBuild / baseDirectory
-    ).value,
+    Test / baseDirectory := (ThisBuild / baseDirectory).value,
     // Build the web UI assets (pnpm + Vite) before packing. In sbt 2, sbt-pack 1.0.0's
     // `pack` no longer lives in the `Runtime` scope, so we can't wrap it via
     // `(Runtime / pack).toTask`. Instead, run the asset build as a `pack`-time dependency
@@ -671,28 +569,15 @@ lazy val cli = project
       scala
         .sys
         .process
-        .Process(
-          List("pnpm", "install", "--silent"),
-          (
-            ThisBuild / baseDirectory
-          ).value
-        )
+        .Process(List("pnpm", "install", "--silent"), (ThisBuild / baseDirectory).value)
         .!
       // Trigger compilation from Scala.js to JS
-      val _ =
-        (
-          uiMain / Compile / fullLinkJS
-        ).value
+      val _ = (uiMain / Compile / fullLinkJS).value
       // Package the web assets using Vite.js
       scala
         .sys
         .process
-        .Process(
-          List("pnpm", "run", "--silent", "build-ui"),
-          (
-            ThisBuild / baseDirectory
-          ).value
-        )
+        .Process(List("pnpm", "run", "--silent", "build-ui"), (ThisBuild / baseDirectory).value)
         .!
     },
     // Non-UI pack for faster development iteration
@@ -707,10 +592,7 @@ lazy val cli = project
               Def.task(Seq.empty[File])
             else
               Def.task {
-                val jar =
-                  (
-                    LocalProject("engineGpu") / Compile / packageBin
-                  ).value
+                val jar = (LocalProject("engineGpu") / Compile / packageBin).value
                 Seq(fileConverter.value.toPath(jar).toFile)
               }
           }
@@ -740,11 +622,7 @@ lazy val cli = project
       )
       Map("wv" -> Map(25 -> jvmOpts), "wvlet" -> Map(25 -> jvmOpts))
     },
-    packResourceDir ++= Map(
-      (
-        ThisBuild / baseDirectory
-      ).value / "wvlet-ui-main/dist" -> "web"
-    )
+    packResourceDir ++= Map((ThisBuild / baseDirectory).value / "wvlet-ui-main/dist" -> "web")
   )
   // oltp.jvm only registers the `oltp` connector at runtime; main code never references it
   .dependsOn(
@@ -767,9 +645,7 @@ lazy val kafka = project
     description := "Kafka sink of wvlet changes",
     libraryDependencies ++=
       Seq(
-        (
-          "org.apache.kafka" % "kafka-clients" % KAFKA_CLIENTS_VERSION
-        ).excludeAll(
+        ("org.apache.kafka" % "kafka-clients" % KAFKA_CLIENTS_VERSION).excludeAll(
           ExclusionRule("com.github.luben", "zstd-jni"),
           ExclusionRule("at.yawk.lz4", "lz4-java"),
           ExclusionRule("org.xerial.snappy", "snappy-java")
@@ -852,9 +728,9 @@ lazy val engineGpu = project
     libraryDependencies ++= Seq("org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test) ++ (
       if CUDF_JAR.isEmpty then
         Seq(
-          (
-            "ai.rapids" % "cudf" % CUDF_VERSION
-          ).classifier(sys.env.getOrElse("CUDF_CLASSIFIER", "cuda13-arm64"))
+          ("ai.rapids" % "cudf" % CUDF_VERSION).classifier(
+            sys.env.getOrElse("CUDF_CLASSIFIER", "cuda13-arm64")
+          )
         )
       else
         Seq("org.slf4j" % "slf4j-api" % "1.7.30") // As cudf depends on
@@ -925,11 +801,8 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     Compile / sourceGenerators +=
       Def
         .task {
-          val targetFile =
-            (
-              Compile / sourceManaged
-            ).value / "CudfVersions.scala"
-          val entries = CUDF_SHA256.map((c, h) => s"""    "${c}" -> "${h}"""").mkString(",\n")
+          val targetFile = (Compile / sourceManaged).value / "CudfVersions.scala"
+          val entries    = CUDF_SHA256.map((c, h) => s"""    "${c}" -> "${h}"""").mkString(",\n")
           IO.write(
             targetFile,
             s"""package wvlet.lang.runner.engine
@@ -967,22 +840,18 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
         // for the in-process TestingTrinoServer — that artifact doesn't pull in trino-jdbc.
         // exclude() and jar() are necessary to avoid https://github.com/sbt/sbt/issues/7407
         // tpc-h connector neesd to download GB's of jar, so excluding it
-        (
-          "io.trino" % "trino-testing" % TRINO_VERSION % Test
-        ).exclude("io.trino" % "trino-tpch").exclude("io.trino" % "trino-exchange-filesystem"),
-        (
-          "io.trino" % "trino-exchange-filesystem" % TRINO_VERSION % Test
-        ).jar(),
-        (
-          "io.trino" % "trino-memory" % TRINO_VERSION % Test
-        ).exclude("io.trino" % "trino-tpch").jar(),
+        ("io.trino" % "trino-testing" % TRINO_VERSION % Test)
+          .exclude("io.trino" % "trino-tpch")
+          .exclude("io.trino" % "trino-exchange-filesystem"),
+        ("io.trino" % "trino-exchange-filesystem" % TRINO_VERSION % Test).jar(),
+        ("io.trino" % "trino-memory"              % TRINO_VERSION % Test)
+          .exclude("io.trino" % "trino-tpch")
+          .jar(),
         // Reads L-Store Iceberg exports in LogIcebergExportTrinoTest
-        (
-          "io.trino" % "trino-iceberg" % TRINO_VERSION % Test
-        ).exclude("io.trino" % "trino-hive").jar(),
-        (
-          "io.trino" % "trino-hive" % TRINO_VERSION % Test
-        ).jar()
+        ("io.trino" % "trino-iceberg" % TRINO_VERSION % Test)
+          .exclude("io.trino" % "trino-hive")
+          .jar(),
+        ("io.trino" % "trino-hive" % TRINO_VERSION % Test).jar()
         //        // Add Spark as a reference impl (Scala 2)
         //        "org.apache.spark" %% "spark-sql" % "3.5.1" % Test excludeAll (
         //          // exclude sbt-parser-combinators as it conflicts with Scala 3
@@ -1055,39 +924,19 @@ lazy val sdkJs = project
     },
     // Configure output directory
     Compile / fastLinkJS / scalaJSLinkerOutputDirectory :=
-      (
-        ThisBuild / baseDirectory
-      ).value / "sdks" / "typescript" / "lib",
+      (ThisBuild / baseDirectory).value / "sdks" / "typescript" / "lib",
     Compile / fullLinkJS / scalaJSLinkerOutputDirectory :=
-      (
-        ThisBuild / baseDirectory
-      ).value / "sdks" / "typescript" / "lib",
+      (ThisBuild / baseDirectory).value / "sdks" / "typescript" / "lib",
     Compile / fastLinkJS :=
       Def.uncached {
-        val report =
-          (
-            Compile / fastLinkJS
-          ).value
-        copySdkTypeDeclarations(
-          (
-            ThisBuild / baseDirectory
-          ).value,
-          linkMode = "fast"
-        )
+        val report = (Compile / fastLinkJS).value
+        copySdkTypeDeclarations((ThisBuild / baseDirectory).value, linkMode = "fast")
         report
       },
     Compile / fullLinkJS :=
       Def.uncached {
-        val report =
-          (
-            Compile / fullLinkJS
-          ).value
-        copySdkTypeDeclarations(
-          (
-            ThisBuild / baseDirectory
-          ).value,
-          linkMode = "full"
-        )
+        val report = (Compile / fullLinkJS).value
+        copySdkTypeDeclarations((ThisBuild / baseDirectory).value, linkMode = "full")
         report
       }
   )
@@ -1108,13 +957,9 @@ lazy val vscodeRunner = project
       _.withModuleKind(ModuleKind.ESModule)
     },
     Compile / fastLinkJS / scalaJSLinkerOutputDirectory :=
-      (
-        ThisBuild / baseDirectory
-      ).value / "vscode-wvlet" / "lib",
+      (ThisBuild / baseDirectory).value / "vscode-wvlet" / "lib",
     Compile / fullLinkJS / scalaJSLinkerOutputDirectory :=
-      (
-        ThisBuild / baseDirectory
-      ).value / "vscode-wvlet" / "lib"
+      (ThisBuild / baseDirectory).value / "vscode-wvlet" / "lib"
   )
   .dependsOn(runner.js)
 
@@ -1145,13 +990,9 @@ lazy val cliCore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     // `pnpm run build` (which calls `./sbt cliCoreJS/fullLinkJS`) drops the bundle straight
     // into the publishable folder.
     Compile / fastLinkJS / scalaJSLinkerOutputDirectory :=
-      (
-        ThisBuild / baseDirectory
-      ).value / "sdks" / "cli-node" / "lib",
+      (ThisBuild / baseDirectory).value / "sdks" / "cli-node" / "lib",
     Compile / fullLinkJS / scalaJSLinkerOutputDirectory :=
-      (
-        ThisBuild / baseDirectory
-      ).value / "sdks" / "cli-node" / "lib"
+      (ThisBuild / baseDirectory).value / "sdks" / "cli-node" / "lib"
   )
   .nativeSettings(
     Compile / mainClass := Some("wvlet.lang.cli.WvletCliMain"),
@@ -1187,9 +1028,7 @@ lazy val server = project
         "org.slf4j"  % "slf4j-jdk14" % "2.0.20",
         "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test
       ),
-    uniRestart / baseDirectory := (
-      ThisBuild / baseDirectory
-    ).value
+    uniRestart / baseDirectory := (ThisBuild / baseDirectory).value
   )
   .dependsOn(api.jvm, client.jvm, runner.jvm, oltp.jvm, httpServer, testUtil % Test, jdbc % Test)
 
@@ -1205,14 +1044,9 @@ lazy val jdbc = project
       Def.uncached {
         val conv = fileConverter.value
         // With the `oltp` connector, which isn't on the Runtime classpath (see dependsOn)
-        val cp =
-          (
-            (
-              Runtime / fullClasspath
-            ).value ++ (
-              oltp.jvm / Runtime / fullClasspath
-            ).value
-          ).map(a => conv.toPath(a.data).toFile).distinct
+        val cp = ((Runtime / fullClasspath).value ++ (oltp.jvm / Runtime / fullClasspath).value)
+          .map(a => conv.toPath(a.data).toFile)
+          .distinct
         AllInOneJar.write(
           cp,
           target.value / s"wvlet-jdbc-${version.value}-all.jar",
@@ -1289,11 +1123,8 @@ lazy val playground = project
     description    := "Online playground for wvlet",
     sampleQueryGen := {
       val libDir     = baseDirectory.value / "src/main/wvlet/Examples"
-      val targetFile =
-        (
-          Compile / sourceManaged
-        ).value /
-          "wvlet/lang/ui/playground/SampleQuery.scala"
+      val targetFile = (Compile / sourceManaged).value /
+        "wvlet/lang/ui/playground/SampleQuery.scala"
       val body = generateWvletLib(
         libDir,
         "wvlet.lang.ui.playground",
@@ -1323,15 +1154,9 @@ lazy val docsRunner = project
     uniUiCssFile   := baseDirectory.value / "target" / "uni-ui.css",
     Test / jsEnv   := Def.uncached(new org.scalajs.jsenv.nodejs.NodeJSEnv()),
     docExamplesGen := {
-      val websiteDir =
-        (
-          ThisBuild / baseDirectory
-        ).value / "website"
-      val targetFile =
-        (
-          Test / sourceManaged
-        ).value / "wvlet/lang/ui/docs/DocExamples.scala"
-      IO.write(targetFile, generateDocExamples(websiteDir, Seq("docs", "blog")))
+      val websiteDir = (ThisBuild / baseDirectory).value / "website"
+      val targetFile = (Test / sourceManaged).value / "wvlet/lang/ui/docs/DocExamples.scala"
+      IO.write(targetFile, DocExamples.generate(websiteDir, Seq("docs", "blog")))
       Seq(targetFile)
     },
     Test / sourceGenerators += docExamplesGen.taskValue,

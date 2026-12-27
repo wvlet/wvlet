@@ -25,6 +25,7 @@ import wvlet.uni.cloud.parquet.ParquetException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import scala.collection.immutable.ArraySeq
 import scala.jdk.CollectionConverters.*
 
 /** The files of an L-Store database. The changed files are those of the golden databases */
@@ -195,6 +196,17 @@ class LogFilesFuzzTest extends ReaderFuzzTest:
               (0 until math.min(rowGroups, 10)).foreach(t.chunk)
           }
       }
+  }
+
+  test("should not take memory for data files whose paths repeat a long one") {
+    val file  = IndexedFooter("a" * (1 << 16), 1, ArraySeq.empty, IndexedSeq.empty)
+    val out   = FooterIndex.FileTable.encode(IndexedSeq.fill(2000)(file))
+    val bytes = out.toByteArray
+    bounded(bytes)(
+      intercept[IndexOutOfBoundsException](
+        FooterIndex.FileTable.decode(FooterIndex.Input(bytes), 0)
+      ).getMessage shouldContain "too long"
+    )
   }
 
   // The parts of a real index, after a byte of their kind and one of their row groups

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.engine.exec.WireInput
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.ParquetFooterReader
 import wvlet.lang.engine.plan.Optimization
@@ -235,10 +236,9 @@ object FooterIndex extends LogSupport:
   private val MaxGap  = 256 * 1024
   private val MaxRead = 64 * 1024 * 1024
   // More than writers make, as an index has a few bytes for any number of row groups that are alike
-  private val MaxRowGroups  = 1 << 24
-  private val MaxPathLength = 4096
-  private val Kind          = "footers-"
-  private val Magic         = "WVFI".getBytes("US-ASCII")
+  private val MaxRowGroups = 1 << 24
+  private val Kind         = "footers-"
+  private val Magic        = "WVFI".getBytes("US-ASCII")
 
   private case class Block(offset: Long, bytes: Int, crc: Int):
     def end: Long = offset + bytes
@@ -528,6 +528,8 @@ object FooterIndex extends LogSupport:
       at += 1
       b
 
+    def size: Int = in.length
+
     def raw(n: Int): Array[Byte] =
       if n < 0 || n > in.length - at then
         throw IndexOutOfBoundsException(s"${n} bytes at ${at} of ${in.length}")
@@ -665,14 +667,14 @@ object FooterIndex extends LogSupport:
     end encode
 
     def decode(in: Input, rowGroups: Int): FileTable =
-      val n     = in.count()
-      var last  = ""
-      val paths =
+      val n       = in.count()
+      var last    = ""
+      val lengths = WireInput.SharedText(in.size)
+      val paths   =
         ArraySeq.fill(n) {
           last = last.substring(0, in.varint().toInt) + in.string()
           // A path that repeats most of the one before takes few bytes here
-          if last.length > MaxPathLength then
-            throw IndexOutOfBoundsException(s"a path of ${last.length} characters")
+          lengths.add(last.length)
           last
         }
       val sizes    = in.numbers(n)

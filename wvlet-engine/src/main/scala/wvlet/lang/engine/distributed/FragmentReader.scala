@@ -143,7 +143,8 @@ private[distributed] class FragmentReader(
   private def source(): TableSource =
     int() match
       case T.Descriptor =>
-        SourceDescriptor.open(descriptor(), files)
+        val d = descriptor()
+        WireInput.outside(SourceDescriptor.open(d, files))
       case T.LocalSource =>
         local()
       case tag =>
@@ -244,10 +245,12 @@ private[distributed] class FragmentReader(
     val metadata = opt(str())
     var path     = ""
     var time     = 0L
+    val lengths  = WireInput.SharedText(bytes.length)
     val files    = seq {
       val shared = varint().toInt
       val n      = varint().toInt
       val sb     = StringBuilder()
+      lengths.add(shared)
       sb.append(path.substring(0, shared))
       var i = 0
       while i < n do
@@ -541,7 +544,8 @@ private[distributed] class FragmentReader(
         InKeyBloom(child, KeyBloom.read(in))
       case T.InKeyBloomRef =>
         val child = expr()
-        InKeyBloom(child, blooms(long()))
+        val id    = long()
+        InKeyBloom(child, WireInput.outside(blooms(id)))
       case T.LocalExpr =>
         local()
       case tag =>

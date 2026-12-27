@@ -114,6 +114,25 @@ class IndexSegmentsFuzzTest extends ReaderFuzzTest:
     }
   }
 
+  test("should reject a text index with more rows than a chunk has") {
+    val chunk = textChunk.bytes
+    val info  = textChunk.info.copy(offset = 4, rows = Int.MaxValue)
+    val s     = fileOf("WVTI", chunk, TextSegment.footer(texts, IndexedSeq(info)))
+    intercept[WvletLangException](TextSegment.read(s, "x")).getMessage shouldContain
+      "outside of its file"
+    // More than its bytes could tell if it were smaller
+    val some = info.copy(rows = TextSegment.MaxChunkRows + 1)
+    val more = fileOf(
+      "WVTI",
+      new Array[Byte](16 << 16),
+      TextSegment.footer(
+        texts,
+        IndexedSeq(some.copy(bytes = 16 << 16, pageChecksums = new Array[Int](16)))
+      )
+    )
+    intercept[WvletLangException](TextSegment.read(more, "x"))
+  }
+
   private val vectors = VectorIndexSettings(3, VectorMetric.Euclidean)
   private val query   = VectorQuery.of(Array.fill(9)(0.3), VectorMetric.Euclidean).get
 
