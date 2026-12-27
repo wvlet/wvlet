@@ -4,6 +4,8 @@
 
 [`ARCHITECTURE.md`](ARCHITECTURE.md) is the system map: module map and the compiler, engine, and runner pipelines. [`design/`](design/README.md) holds one page per area with its contracts and gates; [`adr/`](adr/README.md) records decisions. Read the owning design page before changing an area. If a documented contract or gate changes, revise its page in the same PR using [`design/AGENTS.md`](design/AGENTS.md).
 
+[`PRODUCT.md`](PRODUCT.md), [`design/principles.md`](design/principles.md), and [`SECURITY.md`](SECURITY.md) hold the principles that settle product, design, and security decisions.
+
 ## Commands
 
 - `./sbt` opens the sbt shell. `./sbt compile`, `./sbt test`.
