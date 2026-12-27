@@ -111,13 +111,19 @@ final class WorkerScaler(
   @volatile
   private var current = WorkerScaling(policy.minWorkers, policy.maxWorkers)
 
+  @volatile
+  private var startingIds: Seq[String] = Nil
+
   def maxWorkers: Int         = policy.maxWorkers
   def slots: Int              = starter.slots
   def threads: Int            = starter.threads
   def failure: Option[String] = current.failure
 
   /** What it wants, and what it waits for */
-  def status: WorkerScaling = current
+  def status: WorkerScaling =
+    // Some may have joined since the last check
+    val members = coordinator.members
+    current.copy(starting = startingIds.count(!members.contains(_)))
 
   private val thread = Thread(() => loop(), "wvlet-worker-scaler")
   thread.setDaemon(true)
@@ -217,20 +223,17 @@ final class WorkerScaler(
         .retire(mine, step.retire)
         .foreach(id => info(s"Worker ${id} leaves once no query needs it"))
     val canStart = failures == 0 || now - lastFailureMillis >= pauseMillis
-    val started  =
-      if canStart then
-        // After a failure, one at a time
-        val n =
-          if failures == 0 then
-            toStart
-          else
-            toStart.min(1 - starting).max(0)
-        Iterator.fill(n)(0).takeWhile(_ => startOne(now)).size
-      else
-        0
+    if canStart then
+      // After a failure, one at a time
+      val n =
+        if failures == 0 then
+          toStart
+        else
+          toStart.min(1 - starting).max(0)
+      Iterator.fill(n)(0).takeWhile(_ => startOne(now)).foreach(_ => ())
+    startingIds = owned.filter(_.joinedMillis.isEmpty).map(_.id)
     current = current.copy(
       wanted = wanted,
-      starting = starting + started,
       failure = Option.when(failures >= MaxFailures)(failureText)
     )
 
