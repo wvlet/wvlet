@@ -24,12 +24,16 @@ import wvlet.lang.connector.ConnectorFactory
   * it is not a [[wvlet.lang.connector.DBConnector]]: the [[wvlet.lang.runner.QueryExecutor]] runs
   * queries of this connector on [[session]] directly
   */
-class WvletEngineConnector(config: ConnectorConfig, workEnv: WorkEnv) extends Connector:
-  val session: WvletEngineSession = WvletEngineSession(config, workEnv.path)
+class WvletEngineConnector(config: ConnectorConfig, val session: WvletEngineSession)
+    extends Connector:
+  def this(config: ConnectorConfig, workEnv: WorkEnv) = this(
+    config,
+    WvletEngineSession(config, workEnv.path)
+  )
 
   override def name: String          = config.name
   override def connectorType: String = WvletEngineSession.connectorType
-  override def close(): Unit         = ()
+  override def close(): Unit         = session.close()
 
 object WvletEngineConnectorFactory extends ConnectorFactory:
   override def connectorType: String = WvletEngineSession.connectorType

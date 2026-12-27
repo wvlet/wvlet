@@ -65,4 +65,65 @@ class ForLoopRunnerTest extends UniTest:
     lastRows(result) shouldBe List(List("20", "b"))
   }
 
+  test("bind the columns after a repeated name to their own values") {
+    val result = run("""for p in (from [[1, 'a', 10]] as t(id, x, n) select id as k, x as k, n) {
+        |  select p.n as n
+        |  save to for_loop_repeated_name
+        |}
+        |from for_loop_repeated_name""".stripMargin)
+    lastRows(result) shouldBe List(List("10"))
+  }
+
+  test("read the table the previous pass saved through an interpolated expression") {
+    val result = run("""from [[1]] as t(a)
+        |save to for_loop_pass_0
+        |
+        |for i in [1, 2] {
+        |  from s`for_loop_pass_${i - 1}`
+        |  select a * 10 as a
+        |  save to s`for_loop_pass_${i}`
+        |}
+        |from for_loop_pass_2""".stripMargin)
+    lastRows(result) shouldBe List(List("100"))
+  }
+
+  test("stop a loop once its until query returns a row") {
+    val result = run("""from [[0]] as t(n)
+        |save to for_loop_until_passes
+        |
+        |for i in range(1, 10) until (from for_loop_until_passes where n >= 3) {
+        |  select i as n
+        |  append to for_loop_until_passes
+        |}
+        |from for_loop_until_passes
+        |order by n""".stripMargin)
+    lastRows(result) shouldBe List(List("0"), List("1"), List("2"), List("3"))
+  }
+
+  test("run every iteration when the until query never returns a row") {
+    val result = run("""from [[0]] as t(n)
+        |save to for_loop_until_all
+        |
+        |for i in range(1, 4) until (from for_loop_until_all where n > 100) {
+        |  select i as n
+        |  append to for_loop_until_all
+        |}
+        |from for_loop_until_all
+        |agg _.count as n""".stripMargin)
+    lastRows(result) shouldBe List(List("4"))
+  }
+
+  test("read the loop variable in the until query") {
+    val result = run("""from [[0, 5]] as t(pass, changed)
+        |save to for_loop_until_changes
+        |
+        |for p in [1, 2, 3, 4] until (from for_loop_until_changes where pass = p and changed = 0) {
+        |  select p as pass, if p >= 2 then 0 else 1 as changed
+        |  append to for_loop_until_changes
+        |}
+        |from for_loop_until_changes
+        |agg pass.max as last_pass""".stripMargin)
+    lastRows(result) shouldBe List(List("2"))
+  }
+
 end ForLoopRunnerTest

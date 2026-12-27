@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Runs tests of a commit of the repository on this machine. See design/testing.md
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: at-commit <commit or branch> '<sbt command>'...
+       at-commit <commit or branch> --full [--force]
+       at-commit --resolve <commit or branch>   only fetch it, and print its full id
+
+Like scripts/remote-test, but on this machine, and for what is pushed. Each run has a checkout of its
+own. Only commits on a branch of the repository run, so none that is only in a fork.
+
+WVLET_TEST_REPO  the repository (default: https://github.com/wvlet/wvlet.git)
+WVLET_TEST_DIR   the folder for the runs, relative to the home folder (default: wvlet-test)
+EOF
+  exit 2
+}
+
+[ $# -ge 2 ] || usage
+resolve=""
+[ "$1" != --resolve ] || { resolve=1; shift; }
+name="$1"
+shift
+# Neither an option of git, nor an expression such as `a..b` or `a^`
+[[ "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$name" != *..* ]] || usage
+
+cd
+mkdir -p "${WVLET_TEST_DIR:-wvlet-test}/bin"
+cd "${WVLET_TEST_DIR:-wvlet-test}"
+root="$PWD"
+run="$(date +%s)-$$"
+# Not in refs/runs, where host.py deletes the refs of commits that are older than two weeks
+ref="refs/at-commit/$run"
+new="bin/new-$run"
+
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+
+# Runs that fetch at the same time would fail on each other's locks
+exec 9> fetch.lock
+flock 9
+[ -d repo.git ] || git init -q --bare repo.git
+export GIT_DIR="$root/repo.git"
+for try in 1 2 3; do
+  ! git fetch -q --no-tags --prune "${WVLET_TEST_REPO:-https://github.com/wvlet/wvlet.git}" \
+    '+refs/heads/*:refs/branches/*' || break
+  [ "$try" != 3 ] || fail "Can't fetch the repository"
+  sleep "$((try * 3))"
+done
+if [[ ! "$name" =~ ^[0-9a-f]{40}$ ]] && git show-ref -q --verify "refs/branches/$name"; then
+  commit=$(git rev-parse --verify -q "refs/branches/$name^{commit}")
+elif [[ "$name" =~ ^[0-9a-f]{7,40}$ ]] && commit=$(git rev-parse --verify -q "$name^{commit}") &&
+  [ -n "$(git for-each-ref --count=1 --contains "$commit" refs/branches)" ]; then
+  :
+else
+  fail "No branch of the repository has $name"
+fi
+[ -z "$resolve" ] || { echo "$commit"; exit 0; }
+# Those that killed runs left
+git for-each-ref --format='%(refname)' refs/at-commit | while IFS= read -r old; do
+  started="${old##*/}"
+  [ "${started%%-*}" -gt "$(($(date +%s) - 86400))" ] || git update-ref -d "$old"
+done
+trap 'rm -rf "$root/$new"; git update-ref -d "$ref"' EXIT
+git update-ref "$ref" "$commit"
+exec 9>&-
+echo "$name is $(git log -1 --format='%h %s' "$commit")"
+
+# The scripts of that commit, in the folder where scripts/remote-test puts the same ones
+git cat-file -e "$commit:scripts/remote/host.py" 2> /dev/null || fail "$name has no scripts/remote/host.py"
+mkdir "$new"
+git archive "$commit" scripts/remote | tar -xf - -C "$new" --strip-components=2
+bin="bin/$(cat "$new"/* | git hash-object --stdin | cut -c1-12)"
+mv -T "$new" "$bin" 2> /dev/null || rm -rf "$new"
+unset GIT_DIR
+exec python3 "$root/$bin/host.py" "$commit" "$ref" "$@"

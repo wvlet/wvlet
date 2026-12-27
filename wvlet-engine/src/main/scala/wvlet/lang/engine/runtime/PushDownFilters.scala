@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.runtime
 
+import wvlet.lang.engine.udf.UserFunctionExpr
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.CastExpr
@@ -28,6 +29,8 @@ import wvlet.lang.engine.expr.OrExpr
 import wvlet.lang.engine.expr.RowFn
 import wvlet.lang.engine.expr.ScalarFunctions
 import wvlet.lang.engine.expr.Selection
+import wvlet.lang.engine.expr.ExprId
+import wvlet.lang.engine.expr.ValueId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.VExprs
@@ -76,8 +79,8 @@ object PushDownFilters extends Pass:
 
   override def name: String = Optimization.PushDownFilters.name
 
-  /** A conjunct moving down, with the literal counts of its sub-conditions by bound signature */
-  private case class Conjunct(expr: VExpr, counts: Map[String, Int]):
+  /** A conjunct moving down, with the literal counts of its sub-conditions by id */
+  private case class Conjunct(expr: VExpr, counts: Map[ExprId, Int]):
     lazy val refs: Set[ColumnId] = BExpr(expr).refs
 
     /** The conjunct with its column references replaced, keeping the literal counts */
@@ -129,9 +132,10 @@ object PushDownFilters extends Pass:
             val own = conjuncts(cond.expr).map(Conjunct(_, counts))
             if !own.forall(c => isDeterministic(c.expr)) then
               filter(f.copy(child = push(child, Nil)), conds)
-            else if throughFilters &&
-              (child.isInstanceOf[Aggregate] || throughOwnFilters) &&
-              conds.exists(c => Selection.isSafe(c.expr))
+            else if (
+                (throughFilters && (child.isInstanceOf[Aggregate] || throughOwnFilters)) ||
+                  isFilteredLeftJoin(child)
+              ) && conds.exists(c => Selection.isSafe(c.expr))
             then
               // A conjunct that can't throw has the same value wherever it is evaluated, so it
               // keeps the same rows below the filter. One that can stays above, where the filter
@@ -306,10 +310,10 @@ object PushDownFilters extends Pass:
             // constant starts a partition), it isn't applied again above
             val implied = out.map(c => c -> parts.implied(c.expr))
             val exact   = implied.collect {
-              case (c, Seq(e)) if e == c.expr =>
+              case (c, Seq(e)) if VExpr.equal(e, c.expr) =>
                 c
             }
-            val below = implied.flatMap(_._2).distinct.map(e => Conjunct(e, Map(e.sig -> 1)))
+            val below = implied.flatMap(_._2).distinct.map(e => Conjunct(e, Map(e.id -> 1)))
             if byPartition.nonEmpty || below.nonEmpty then
               ctx.fired(Optimization.WindowPartitionFilters.name)
             filter(
@@ -328,7 +332,9 @@ object PushDownFilters extends Pass:
           moved(in)
           filter(withChild(u, push(child, in)), out)
         case Scan(_, _, _, _) | Values(_, _) | CTERef(_, _) | Sort(_, _, _) | Limit(_, _, _) |
-            Aggregate(_, _, _, _) | Sample(_, _) =>
+            Aggregate(_, _, _, _) | Sample(_, _) | Components(_, _, _, _, _, _) |
+            Reach(_, _, _, _, _, _, _) | TableFunction(_, _, _, _) |
+            SearchText(_, _, _, _, _, _, _) | Nearest(_, _, _, _, _, _) =>
           filter(p.withChildren(p.children.map(push(_, Nil))), conds)
 
     /**
@@ -388,11 +394,24 @@ object PushDownFilters extends Pass:
       enabled && ctx.options.isEnabled(Optimization.CTEFiltersThroughFilters)
 
     /**
+      * Whether `p`, the input of a filter, is a LEFT join that `commute_filtered_left_joins` may
+      * have moved above an ordered join tree, whose inputs later conjuncts still filter
+      */
+    private def isFilteredLeftJoin(p: RuntimePlan): Boolean =
+      p match
+        case j: Join =>
+          j.kind == JoinKind.Left && enabled &&
+          ctx.options.isEnabled(Optimization.CommuteFilteredLeftJoins)
+        case _ =>
+          false
+
+    /**
       * The conjuncts among `conds` that read only key columns of one input of a hash join (the left
       * one with `fromLeft`), over the matching key columns of the other input instead. A row of the
       * other input matches a row of this one only when their keys are equal and not NULL, so the
       * conjunct has the same value on both rows. Only key pairs of plain columns of the same type
-      * count, and not floating-point ones, whose key equality differs from `=` (`-0.0`, NaN)
+      * count, and not floating-point ones, whose key equality differs from `=` (`-0.0`, NaN). A
+      * conjunct that can throw isn't carried: the other input has rows that match none of this one
       */
     private def carry(conds: List[Conjunct], j: Join, fromLeft: Boolean): List[Conjunct] =
       if !carryKeys || conds.isEmpty then
@@ -419,7 +438,7 @@ object PushDownFilters extends Pass:
           val carried = conds
             .filter(c =>
               c.refs.nonEmpty && c.refs.forall(id => partner.contains(id.value)) &&
-                isDeterministic(c.expr) && !isNotNullKey(c.expr)
+                isDeterministic(c.expr) && !isNotNullKey(c.expr) && Selection.isSafe(c.expr)
             )
             .map(_.substitute(r => partner(r.index)))
           if carried.nonEmpty then
@@ -436,8 +455,7 @@ object PushDownFilters extends Pass:
       */
     private def filter(p: RuntimePlan, conds: List[Conjunct]): RuntimePlan =
       // A deterministic conjunct the filter p already applies, or that comes twice, is dropped: a
-      // conjunct carried across join keys may repeat one. Two random() conjuncts both stay. The
-      // comparison is structural, since a signature omits what a RowFn closes over (tuple_in)
+      // conjunct carried across join keys may repeat one. Two random() conjuncts both stay
       val seen = mutable.ListBuffer.empty[VExpr]
       p match
         case Filter(_, cond, _) if enabled =>
@@ -445,8 +463,8 @@ object PushDownFilters extends Pass:
         case _ =>
       val kept = conds.filterNot { c =>
         val repeated =
-          enabled && isDeterministic(c.expr) && {
-            val r = seen.contains(c.expr)
+          enabled && {
+            val r = seen.exists(VExpr.equal(_, c.expr))
             if !r then
               seen += c.expr
             r
@@ -456,7 +474,7 @@ object PushDownFilters extends Pass:
       if kept.isEmpty then
         p
       else
-        val counts = kept.foldLeft(Map.empty[String, Int])(_ ++ _.counts)
+        val counts = kept.foldLeft(Map.empty[ExprId, Int])(_ ++ _.counts)
         Filter(p, BExpr(kept.map(_.expr).reduce(AndExpr(_, _))), counts)
 
     /** Record that conjuncts moved down */
@@ -567,7 +585,7 @@ object PushDownFilters extends Pass:
     e match
       case Compare(_, a, b) =>
         isColumnOf(a, cols) || isColumnOf(b, cols)
-      case InList(c, values, hasNullValue, _, _) =>
+      case InList(c, values, hasNullValue, _, _, _) =>
         isColumnOf(c, cols) && (values.nonEmpty || hasNullValue)
       case NotExpr(c) =>
         strict(c, cols)
@@ -583,7 +601,7 @@ object PushDownFilters extends Pass:
     e match
       case c: ColRef =>
         cols.contains(ColumnId(c.index))
-      case CastExpr(c, _, _) =>
+      case CastExpr(c, _, _, _, _) =>
         isColumnOf(c, cols)
       case _ =>
         false
@@ -599,7 +617,8 @@ object PushDownFilters extends Pass:
   /** Whether a join key of type t can carry conjuncts: equal keys are equal values under `=` */
   private def carriesKey(t: PType): Boolean =
     t match
-      case PType.Float64 | PType.AnyT | PType.Null =>
+      case PType.Float64 | PType.AnyT | PType.Null | _: PType.ListT | _: PType.StructT |
+          _: PType.MapT =>
         false
       case _ =>
         true
@@ -638,7 +657,7 @@ object PushDownFilters extends Pass:
     if refs.isEmpty then
       Nil
     else
-      val existing  = conds.map(_.cond.expr.sig).toSet
+      val existing  = conds.map(c => ValueId.key(c.cond.expr)).toSet
       val constants = conds.flatMap { c =>
         if c.literals.contains(1) then
           c.cond.expr match
@@ -651,7 +670,7 @@ object PushDownFilters extends Pass:
         else
           None
       }
-      val added = mutable.LinkedHashMap.empty[String, JoinCondition]
+      val added = mutable.LinkedHashMap.empty[ValueId, JoinCondition]
       constants.foreach { (a, k) =>
         refs
           .values
@@ -660,9 +679,9 @@ object PushDownFilters extends Pass:
           .filter(b => b.index != a.index && find(b.index) == find(a.index) && b.ptype == a.ptype)
           .foreach { b =>
             val e   = Compare(CmpOp.Eq, b, k)
-            val sig = e.sig
-            if !existing.contains(sig) && !added.contains(sig) then
-              added(sig) = JoinCondition(BExpr(e), Map(sig -> 1))
+            val key = ValueId.key(e)
+            if !existing.contains(key) && !added.contains(key) then
+              added(key) = JoinCondition(BExpr(e), Map(e.id -> 1))
           }
       }
       added.values.toSeq
@@ -686,7 +705,6 @@ object PushDownFilters extends Pass:
       inputs: IndexedSeq[RuntimePlan]
   ): Seq[JoinCondition] =
     val inputIds = inputs.map(_.output.map(_.id).toSet)
-    // Compared structurally: a signature omits what a RowFn closes over (tuple_in)
     val existing = mutable.ListBuffer.from(conds.map(_.cond.expr))
     val added    = mutable.ListBuffer.empty[JoinCondition]
     conds.foreach { c =>
@@ -705,7 +723,7 @@ object PushDownFilters extends Pass:
               )
               if local.forall(_.nonEmpty) then
                 val e = local.map(_.reduce(AndExpr(_, _))).reduce(OrExpr(_, _))
-                if !existing.contains(e) then
+                if !existing.exists(VExpr.equal(_, e)) then
                   existing += e
                   added += JoinCondition(BExpr(e), c.literalCounts)
             }
@@ -747,8 +765,8 @@ object PushDownFilters extends Pass:
           .filter(isDeterministic)
           .map(c => JoinCondition(BExpr(c), f.literalCounts))
       }
-      // Conjuncts compare structurally: a signature omits what a RowFn closes over (tuple_in's
-      // subquery rows), so two readers' different conjuncts can share one
+      // Deterministic conjuncts compare by `==`, which tells row functions over other subquery
+      // rows apart (tuple_in), so two readers' different conjuncts can't share one
       val common    = branches.map(_.map(_.cond.expr).toSet).reduce(_ intersect _)
       val inAll     = branches.head.filter(c => common.contains(c.cond.expr))
       val columns   = branches.flatMap(_.flatMap(_.cond.refs)).distinct.sortBy(_.value)
@@ -773,6 +791,9 @@ object PushDownFilters extends Pass:
     e match
       case f: RowFn if f.isVolatile =>
         false
+      case _: UserFunctionExpr =>
+        // Opaque: never moved, even when declared deterministic
+        false
       case other =>
         other.children.forall(isDeterministic)
 
@@ -781,14 +802,14 @@ object PushDownFilters extends Pass:
 
   /**
     * The literal counts of a rewritten condition: the counts of `from`'s `and`/`or` sub-conditions,
-    * keyed by the signatures of the matching sub-conditions of `to`
+    * keyed by the ids of the matching sub-conditions of `to`
     */
-  private[runtime] def remapCounts(
+  private[engine] def remapCounts(
       from: VExpr,
       to: VExpr,
-      counts: Map[String, Int]
-  ): Map[String, Int] =
-    val b                                  = Map.newBuilder[String, Int]
+      counts: Map[ExprId, Int]
+  ): Map[ExprId, Int] =
+    val b                                  = Map.newBuilder[ExprId, Int]
     def loop(from: VExpr, to: VExpr): Unit =
       (from, to) match
         case (AndExpr(l, r), AndExpr(l2, r2)) =>
@@ -798,7 +819,7 @@ object PushDownFilters extends Pass:
           loop(l, l2)
           loop(r, r2)
         case _ =>
-          counts.get(from.sig).foreach(n => b += to.sig -> n)
+          counts.get(from.id).foreach(n => b += to.id -> n)
     loop(from, to)
     b.result()
 

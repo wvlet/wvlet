@@ -174,6 +174,10 @@ case class ModelSymbolInfo(
   *   The relation body (operators like Filter, Project, etc. with EmptyRelation as input)
   * @param compilationUnit
   *   The compilation unit where this is defined
+  * @param defContexts
+  *   The engines this definition is for (`def f in trino = ...`); empty for every engine
+  * @param otherVariants
+  *   The definitions of the same name for other engines
   */
 case class PartialQuerySymbolInfo(
     override val owner: Symbol,
@@ -181,9 +185,27 @@ case class PartialQuerySymbolInfo(
     override val name: Name,
     params: List[DefArg],
     body: Relation,
-    override val compilationUnit: CompilationUnit
+    override val compilationUnit: CompilationUnit,
+    defContexts: List[DefContext] = Nil,
+    otherVariants: List[PartialQuerySymbolInfo] = Nil
 ) extends SymbolInfo(SymbolType.PartialQueryDef, owner, symbol, name, DataType.UnknownType):
   override def toString: String = s"partial ${owner}.${name}(${params.map(_.name).mkString(", ")})"
+
+  /** The context names of this definition, lower-cased */
+  def contextNames: Set[String] = defContexts.map(_.contextType.leafName.toLowerCase).toSet
+
+  /** This definition and its variants for other engines */
+  def variants: List[PartialQuerySymbolInfo] = this :: otherVariants
+
+  /**
+    * Add a definition of the same name: it replaces the variant for the same engines, and a
+    * definition for every engine becomes the main one
+    */
+  def withVariant(v: PartialQuerySymbolInfo): PartialQuerySymbolInfo =
+    val kept = variants.filterNot(_.contextNames == v.contextNames)
+    val all  = v :: kept.map(_.copy(otherVariants = Nil))
+    val main = all.find(_.defContexts.isEmpty).getOrElse(all.head)
+    main.copy(otherVariants = all.filterNot(_ eq main))
 
 /**
   * Symbol info for flow definitions. Flows are orchestration containers of stages that are
@@ -212,6 +234,8 @@ case class FlowSymbolInfo(
   *
   * @param isModelArgument
   *   True for an argument in the context where GenSQL expands a model's body
+  * @param isEvaluated
+  *   True when parts of `expr` were replaced by their values, so that every read sees one value
   */
 case class ValSymbolInfo(
     override val owner: Symbol,
@@ -220,7 +244,8 @@ case class ValSymbolInfo(
     override val tpe: DataType,
     expr: Expression,
     override val compilationUnit: CompilationUnit,
-    isModelArgument: Boolean = false
+    isModelArgument: Boolean = false,
+    isEvaluated: Boolean = false
 ) extends SymbolInfo(SymbolType.ValDef, owner, symbol, name, tpe):
   override def toString: String =
     tpe match

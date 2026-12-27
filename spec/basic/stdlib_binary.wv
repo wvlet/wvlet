@@ -1,0 +1,50 @@
+-- Binary values: a 64-bit id from the first 8 bytes of a SHA-256 digest
+from [[1], [2]] as t(k)
+select k, k::string.to_utf8.sha256.substring(1, 8).from_big_endian_64 as id
+order by k
+
+test _.rows should be [[1, 7748076420210162913], [2, -3138060911502289170]]
+
+-- Digests, hex, and Base64 text of bytes
+from [['abc']] as t(s)
+select
+  s.to_utf8.sha256.to_hex as sha,
+  s.to_utf8.md5.to_hex as md,
+  s.to_utf8.sha256.length as n,
+  s.to_utf8.sha256.substring(1, 8).to_hex as head,
+  'Hello'.to_utf8.to_base64 as b64,
+  from_hex('fbff').to_base64url as b64url,
+  to_base64url(from_hex('fbff')) as b64url2,
+  from_hex('48656C6C6F').to_utf8_string as text,
+  to_utf8('é').length as bytes
+
+test _.rows should be [[
+  'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+  '900150983cd24fb0d6963f7d28e17f72',
+  32,
+  'ba7816bf8f01cfea',
+  'SGVsbG8=',
+  '-_8=',
+  '-_8=',
+  'Hello',
+  2,
+]]
+
+-- Big-endian bytes of longs and bitwise XOR
+from [[255, -2, 12]] as t(a, b, c)
+select
+  a::long.to_big_endian_64.to_hex as a_hex,
+  b::long.to_big_endian_64.to_hex as b_hex,
+  b::long.to_big_endian_64.from_big_endian_64 as b_back,
+  from_big_endian_64(to_big_endian_64(a::long)) as a_back,
+  c::long.xor(10) as x,
+  bitwise_xor(c::long, 10) as x2
+
+test _.rows should be [[
+  '00000000000000ff',
+  'fffffffffffffffe',
+  -2,
+  255,
+  6,
+  6,
+]]

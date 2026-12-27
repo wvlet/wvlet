@@ -4,6 +4,7 @@ import wvlet.lang.compiler.*
 import wvlet.lang.model.DataType
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.Query
+import wvlet.lang.model.plan.ValDef
 import wvlet.lang.model.expr.*
 import wvlet.lang.api.Span
 
@@ -23,15 +24,28 @@ object RewriteExpr extends Phase("rewrite-expr"):
   def rewriteRules: List[ExpressionRewriteRule] =
     RewriteStringConcat :: RewriteStringInterpolation :: RewriteIfExpr :: Nil
 
+  /** The rules of a SQL unit, whose + has no string concatenation, as in DuckDB */
+  def sqlRewriteRules: List[ExpressionRewriteRule] =
+    RewriteStringInterpolation :: RewriteIfExpr :: Nil
+
   override def run(unit: CompilationUnit, context: Context): CompilationUnit =
     val resolvedPlan = unit.resolvedPlan
-    val newPlan      = rewriteOnly(unit.resolvedPlan, context)
+    val newPlan      = rewriteOnly(unit.resolvedPlan, context, unit.isSQL)
     unit.resolvedPlan = newPlan
     unit
 
-  def rewriteOnly(plan: LogicalPlan, context: Context = Context.NoContext): LogicalPlan =
-    val newPlan: LogicalPlan = plan.transformUp { case q: Query =>
-      RewriteRule.rewriteExpr(q, rewriteRules, context)
+  def rewriteOnly(
+      plan: LogicalPlan,
+      context: Context = Context.NoContext,
+      sql: Boolean = false
+  ): LogicalPlan =
+    val rules =
+      if sql then
+        sqlRewriteRules
+      else
+        rewriteRules
+    val newPlan: LogicalPlan = plan.transformUp { case p @ (_: Query | _: ValDef) =>
+      RewriteRule.rewriteExpr(p, rules, context)
     }
     newPlan
 

@@ -1,0 +1,7 @@
+{
+  "name": "shop",
+  "vars": {
+    "session_gap_minutes": 30,
+    "unknown_country": "unknown"
+  }
+}

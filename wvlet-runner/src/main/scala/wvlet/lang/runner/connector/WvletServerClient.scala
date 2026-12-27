@@ -33,7 +33,6 @@ import wvlet.uni.http.Http
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 
-import scala.collection.immutable.ListMap
 import scala.util.Try
 
 /**
@@ -57,18 +56,7 @@ class WvletServerClient(
 ) extends AutoCloseable
     with LogSupport:
 
-  private val rpc = FrontendRPC.newRPCSyncClient(
-    Http
-      .client
-      .withBaseUri(baseUri)
-      // The Native (libcurl) channel does not transparently decompress gzip responses the way
-      // the JVM client does; ask the server for identity encoding so all platforms decode alike
-      .withRequestFilter { req =>
-        val r = req.setHeader("Accept-Encoding", "identity")
-        token.map(t => r.setHeader("Authorization", s"Bearer ${t}")).getOrElse(r)
-      }
-      .newSyncClient
-  )
+  private val rpc = WvletServerClient.newRPCClient(baseUri, token)
 
   // One server-side session per client so engine/schema switches survive across statements
   private val sessionId = ULID.newULIDString
@@ -119,9 +107,8 @@ class WvletServerClient(
                   )
                 }
                 .toList
-            val names = fields.map(_.name.name)
-            val rows  = r.rows.map(row => ListMap.from(names.zip(row))).toList
-            TableRows(
+            val rows = r.rows.map(_.toIndexedSeq).toList
+            TableRows.ofPositional(
               SchemaType(None, Name.NoTypeName, fields),
               rows,
               r.actualTotalRows.getOrElse(rows.size),
@@ -150,5 +137,20 @@ class WvletServerClient(
 end WvletServerClient
 
 object WvletServerClient:
+  /** An RPC client of a wvlet server, sending the bearer token when given */
+  def newRPCClient(baseUri: String, token: Option[String]): FrontendRPC.RPCSyncClient = FrontendRPC
+    .newRPCSyncClient(
+      Http
+        .client
+        .withBaseUri(baseUri)
+        // The Native (libcurl) channel does not transparently decompress gzip responses the way
+        // the JVM client does; ask the server for identity encoding so all platforms decode alike
+        .withRequestFilter { req =>
+          val r = req.setHeader("Accept-Encoding", "identity")
+          token.map(t => r.setHeader("Authorization", s"Bearer ${t}")).getOrElse(r)
+        }
+        .newSyncClient
+    )
+
   /** Default bound for structured rows fetched from the server */
   val DefaultMaxRows: Int = 10000

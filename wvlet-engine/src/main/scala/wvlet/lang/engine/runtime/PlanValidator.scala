@@ -15,6 +15,7 @@ package wvlet.lang.engine.runtime
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.exec.JoinKind
+import wvlet.lang.engine.vector.PType
 
 /**
   * Checks the invariants of a [[RuntimePlan]] that passes and [[Lowering]] rely on: every column an
@@ -91,7 +92,17 @@ object PlanValidator:
           Seq(left, right).foreach(i => checkWidth(b, "SetOp", i, columns))
         case Sample(_, SampleSize.Rows(n, _)) if n < 0 =>
           b += s"Sample(${n} rows) is negative"
-        case Distinct(_) | Sample(_, _)    =>
+        case Distinct(_) | Sample(_, _)                 =>
+        case Components(child, src, dst, _, _, columns) =>
+          if columns.size != 2 || columns.exists(_.ptype != src.ptype) then
+            b += s"ConnectedComponents columns ${columns.mkString(", ")} differ from its keys"
+          checkExprs(b, "ConnectedComponents", Seq(src, dst), child.output)
+        case Reach(child, src, dst, seed, _, _, columns) =>
+          if columns.size != 3 || columns(0).ptype != src.ptype || columns(1).ptype != src.ptype
+          then
+            b += s"Reachable columns ${columns.mkString(", ")} differ from its keys"
+          checkExprs(b, "Reachable", Seq(src, dst), child.output)
+          checkExprs(b, "Reachable seed", seed.toSeq, columns.take(1))
         case Window(child, calls, columns) =>
           if columns.size != calls.size then
             b += s"Window has ${columns.size} columns for ${calls.size} calls"
@@ -102,6 +113,18 @@ object PlanValidator:
           if columns.size != lists.size then
             b += s"Unnest has ${columns.size} columns for ${lists.size} lists"
           checkExprs(b, "Unnest", lists, child.output)
+        case TableFunction(child, fn, args, columns) =>
+          if columns.size != fn.columns.size then
+            b += s"TableFunction ${fn.name} has ${columns.size} columns for ${fn.columns.size}"
+          checkExprs(b, "TableFunction", args, child.output)
+        case SearchText(child, spec, texts, score, _, _, _) =>
+          if texts.size != spec.fields.size || score.ptype != PType.Float64 then
+            b += s"Search has ${texts.size} texts for ${spec.fields.size} fields"
+          checkExprs(b, "Search", texts, child.output)
+        case Nearest(child, _, vector, distance, _, _) =>
+          if distance.ptype != PType.Float64 then
+            b += s"Nearest has a distance of ${distance.ptype}"
+          checkExprs(b, "Nearest", Seq(vector), child.output)
         case CTERef(cte, columns) =>
           // A reader bound before long keys were added for joins reads the columns before them
           val body = cte.body.output

@@ -16,28 +16,42 @@ package wvlet.lang.compiler
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler
 import wvlet.lang.compiler.SourceFile.NoSourceFile
 import wvlet.lang.compiler.analyzer.DependencyDAG
+import wvlet.lang.model.plan.Command
+import wvlet.lang.model.plan.DCL
+import wvlet.lang.model.plan.DDL
 import wvlet.lang.model.plan.ExecutionPlan
 import wvlet.lang.model.plan.FlowDef
+import wvlet.lang.model.plan.ForLoop
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.model.plan.NamedRelation
+import wvlet.lang.model.plan.PackageDef
+import wvlet.lang.model.plan.Query
 import wvlet.lang.model.plan.Relation
+import wvlet.lang.model.plan.SelectAsAlias
+import wvlet.lang.model.plan.TransactionBlock
 import wvlet.lang.model.plan.TypeDef
+import wvlet.lang.model.plan.Update
 import wvlet.lang.stdlib.StdLib
 import wvlet.uni.log.LogSupport
-
-import java.util.concurrent.ConcurrentHashMap
 
 /**
   * Represents a unit for compilation (= source file) and records intermediate data (e.g., plan
   * trees) for the source file
   * @param sourceFile
+  * @param isHostFunctions
+  *   the declarations of functions a host application registered on its session, whose `= native`
+  *   bodies are user-defined functions rather than compiler or target-database functions
   */
-case class CompilationUnit(sourceFile: SourceFile, isPreset: Boolean = false)
-    extends LogSupport
+case class CompilationUnit(
+    sourceFile: SourceFile,
+    isPreset: Boolean = false,
+    isHostFunctions: Boolean = false
+) extends LogSupport
     with Ordered[CompilationUnit]:
 
   export sourceFile.isSQL
@@ -45,8 +59,23 @@ case class CompilationUnit(sourceFile: SourceFile, isPreset: Boolean = false)
   export sourceFile.relativeFilePath
   export sourceFile.fileName
 
+  /**
+    * Compile the statements without a syntax error, and keep the errors in [[syntaxErrors]]. For
+    * editors only: such a unit must not run
+    */
+  var keepsIntactStatements: Boolean = false
+
+  /** The syntax errors of a unit that keeps its intact statements */
+  var syntaxErrors: List[WvletLangException] = Nil
+
   // Untyped plan tree
   var unresolvedPlan: LogicalPlan = LogicalPlan.empty
+
+  /**
+    * The SQL dialect to compile this unit for instead of the active catalog's, e.g. the wvlet
+    * engine's dialect for a statement that spans connectors. Set before compiling the unit
+    */
+  var dbTypeOverride: Option[DBType] = None
 
   // Cached after parsing; symbol lookup reads this on a hot path
   private var cachedPackageName: String = null
@@ -98,6 +127,57 @@ case class CompilationUnit(sourceFile: SourceFile, isPreset: Boolean = false)
         cachedDefinitions = Some((plan, found))
         found
 
+  /**
+    * Whether later statements of a session may refer to something in this unit: a definition, an
+    * import, or a result named with `select as`. Only statements known to leave no name count as
+    * such, so a new kind of statement is kept until it is added here
+    */
+  def leavesNames: Boolean =
+    def leaves(plan: LogicalPlan): Boolean =
+      plan match
+        case p: PackageDef =>
+          p.name.nonEmpty || p.statements.exists(leaves)
+        case t: TransactionBlock =>
+          t.body.exists(leaves)
+        case f: ForLoop =>
+          f.body.exists(leaves)
+        case _: Query | _: Update | _: Command | _: DDL | _: DCL =>
+          var named = false
+          plan.traverse { case _: SelectAsAlias =>
+            named = true
+          }
+          named
+        case _ =>
+          true
+    // A unit that failed to parse has no plan
+    unresolvedPlan.nonEmpty && leaves(unresolvedPlan)
+
+  // The last names of this unit, with the plan they are of
+  private var cachedNames: Option[(LogicalPlan, UnitNames)] = None
+
+  /** The names in the text of this parsed unit, kept until the unit has another plan */
+  private[compiler] def names: UnitNames =
+    val plan = unresolvedPlan
+    cachedNames match
+      case Some((p, n)) if p eq plan =>
+        n
+      case _ =>
+        val n = UnitNames.of(sourceFile.fileName, sourceFile.getContentAsString)
+        cachedNames = Some((plan, n))
+        n
+
+  /**
+    * Whether the types of this unit may come from remote files, which change without the source
+    * file: such a unit is compiled again for each query
+    */
+  private[compiler] var isTypedWithRemoteFiles: Boolean = false
+
+  /** The project's variables that this unit was compiled with, if it may read one */
+  private[compiler] var compiledVariables: Option[ProjectVariables] = None
+
+  // Columns of the tables this unit's earlier statements save, set by the typer
+  var savedTableTypes: Map[String, wvlet.lang.model.DataType.SchemaType] = Map.empty
+
   // Fully-typed plan tree
   var resolvedPlan: LogicalPlan        = LogicalPlan.empty
   var modelDependencies: DependencyDAG = DependencyDAG.empty
@@ -109,9 +189,6 @@ case class CompilationUnit(sourceFile: SourceFile, isPreset: Boolean = false)
 
   // Type errors collected by the Typer phase (reported as diagnostics, not compile failures)
   var typerErrors: List[wvlet.lang.compiler.typer.TyperError] = Nil
-
-  // Plans generated for subscriptions
-  var subscriptionPlans: List[LogicalPlan] = List.empty[LogicalPlan]
 
   private var finishedPhases: Set[String]  = Set.empty
   private var lastCompiledAt: Option[Long] = None
@@ -128,7 +205,8 @@ case class CompilationUnit(sourceFile: SourceFile, isPreset: Boolean = false)
     lastError = Some(e)
     lastCompiledAt = Some(System.currentTimeMillis())
 
-  def needsRecompile: Boolean = lastCompiledAt.exists(sourceFile.lastUpdatedAt > _)
+  /** Whether the file changed since it was compiled, also to an older one that was moved here */
+  def needsRecompile: Boolean = lastCompiledAt.isDefined && sourceFile.isChanged
 
   def reload(): CompilationUnit =
     sourceFile.reload()
@@ -139,15 +217,18 @@ case class CompilationUnit(sourceFile: SourceFile, isPreset: Boolean = false)
     // accumulates via enter(), so keeping it would duplicate symbols across incremental
     // compilation runs
     unresolvedPlan = LogicalPlan.empty
+    syntaxErrors = Nil
     resolvedPlan = LogicalPlan.empty
     modelDependencies = DependencyDAG.empty
     executionPlan = ExecutionPlan.empty
     knownSymbols = List.empty
     typerErrors = Nil
-    subscriptionPlans = List.empty
     // The unit will be re-parsed, so the package declaration may change
     cachedPackageName = null
     cachedDefinitions = None
+    cachedNames = None
+    isTypedWithRemoteFiles = false
+    compiledVariables = None
     this
 
   def text(span: Span): String =
@@ -182,51 +263,99 @@ case class CompilationUnit(sourceFile: SourceFile, isPreset: Boolean = false)
 
 end CompilationUnit
 
+/** The compilation units of the source files that a compiler finds in its source folders */
 class CompilationUnitCache:
-  import scala.jdk.CollectionConverters.*
-  private var cache = ConcurrentHashMap[String, CompilationUnit]().asScala
+  import CompilationUnitCache.*
 
-  def getOrElseUpdate(path: String, factory: => CompilationUnit): CompilationUnit = cache
-    .getOrElseUpdate(path, factory)
+  private val folders = SourceFolders()
+  private val units   = scala.collection.mutable.Map.empty[String, CompilationUnit]
+  @volatile
+  private var current: Listing = Listing(Nil, Nil)
+
+  /**
+    * The units of the files that are now in `sourceFolders` and their `catalog/` folders, in the
+    * order of their paths. A file has the same unit as long as it is there; `onRemoved` gets the
+    * units whose files are gone
+    */
+  def unitsIn(sourceFolders: List[String])(
+      onRemoved: CompilationUnit => Unit
+  ): List[CompilationUnit] =
+    val files =
+      sourceFolders.flatMap(folders.listWorkFolder) ++
+        // The catalog folder (the `wvlet catalog import` target, #1881) is always loaded so that
+        // schema-bound table types are available for offline query validation. The regular source
+        // scan may miss it: catalog/<name>/ subfolders have no source files at the top level
+        sourceFolders.flatMap(path => folders.listSourceFilesRecursively(s"${path}/catalog"))
+    val last = current
+    // A kept listing has the same objects
+    if files.corresponds(last.files)(_ eq _) then
+      last.units
+    else
+      synchronized {
+        val byPath = files.distinctBy(_.path)
+        val paths  = byPath.iterator.map(_.path).toSet
+        units.keys.filterNot(paths.contains).toList.foreach(units.remove(_).foreach(onRemoved))
+        val sorted =
+          byPath
+            .map(f =>
+              units.getOrElseUpdate(
+                f.path,
+                CompilationUnit(SourceFile.fromFile(f), isPreset = false)
+              )
+            )
+            .sorted
+        current = Listing(files, sorted)
+        sorted
+      }
+
+  end unitsIn
 
 end CompilationUnitCache
+
+object CompilationUnitCache:
+  private case class Listing(files: List[VirtualFile], units: List[CompilationUnit])
 
 object CompilationUnit extends LogSupport:
   val empty: CompilationUnit = CompilationUnit(NoSourceFile)
 
   def fromWvletString(text: String) = CompilationUnit(SourceFile.fromWvletString(text))
-  def fromSqlString(text: String)   = CompilationUnit(SourceFile.fromSqlString(text))
+
+  /** The text of a Wvlet file in an editor, which may have syntax errors */
+  def ofEditor(text: String): CompilationUnit =
+    val unit = fromWvletString(text)
+    unit.keepsIntactStatements = true
+    unit
+
+  def fromSqlString(text: String) = CompilationUnit(SourceFile.fromSqlString(text))
+
+  /** A unit declaring functions that a host application registered, as `def … = native` */
+  def ofHostFunctions(text: String) = CompilationUnit(
+    SourceFile.fromWvletString(text),
+    isHostFunctions = true
+  )
 
   def fromFile(path: String) = CompilationUnit(SourceFile.fromFile(path))
 
-  def fromPath(
-      path: String,
-      cache: CompilationUnitCache = CompilationUnitCache()
-  ): List[CompilationUnit] =
+  def fromPath(path: String): List[CompilationUnit] =
     // List all *.wv and .sql files under the path
-    toUnits(SourceIO.listSourceFiles(path), cache)
+    toUnits(SourceIO.listSourceFiles(path))
+
+  /** The source files of a work folder, as a compiler finds them in its source folders */
+  def fromWorkFolder(path: String): List[CompilationUnit] = toUnits(
+    SourceFolders().listWorkFolder(path)
+  )
 
   /**
     * Load all source files of a `catalog/` folder (#1881). Unlike [[fromPath]], every subfolder is
     * scanned, since the catalog layout (`catalog/<name>/<schema>.wv`) has no source files at the
     * intermediate levels
     */
-  def fromCatalogPath(
-      path: String,
-      cache: CompilationUnitCache = CompilationUnitCache()
-  ): List[CompilationUnit] = toUnits(SourceIO.listSourceFilesRecursively(path), cache)
+  def fromCatalogPath(path: String): List[CompilationUnit] = toUnits(
+    SourceIO.listSourceFilesRecursively(path)
+  )
 
-  private def toUnits(files: Seq[VirtualFile], cache: CompilationUnitCache): List[CompilationUnit] =
-    val units =
-      files
-        .map { file =>
-          cache.getOrElseUpdate(
-            file.path,
-            CompilationUnit(SourceFile.fromFile(file), isPreset = false)
-          )
-        }
-        .toList
-    units.sorted
+  private def toUnits(files: Seq[VirtualFile]): List[CompilationUnit] =
+    files.map(f => CompilationUnit(SourceFile.fromFile(f), isPreset = false)).toList.sorted
 
   def stdLib: List[CompilationUnit] =
     StdLib

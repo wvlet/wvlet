@@ -1,0 +1,9 @@
+-- The profiles with enough of the events each rule of `cdp_auto_campaign_events` counts
+model cdp_auto_campaign_matches with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_campaign_events
+  | group by audience, grp, cond, negate, min_count, profile_id
+  | agg _.count as n
+  | where n >= min_count
+}

@@ -82,6 +82,22 @@ object TextFunctions extends TextCompatImpl:
 
   def translate(s: String, from: String, to: String): String = translate(s, translation(from, to))
 
+  /** The text of the non-NULL values, in order, in one buffer of the total length */
+  def concat(a: Array[Any]): String =
+    var len = 0
+    var i   = 0
+    while i < a.length do
+      if a(i) != null then
+        len += a(i).toString.length
+      i += 1
+    val sb = java.lang.StringBuilder(len)
+    i = 0
+    while i < a.length do
+      if a(i) != null then
+        sb.append(a(i).toString)
+      i += 1
+    sb.toString
+
   def octetLength(s: String): Long = s.getBytes(StandardCharsets.UTF_8).length.toLong
 
   private val HexUpper = "0123456789ABCDEF"
@@ -230,6 +246,31 @@ object TextFunctions extends TextCompatImpl:
       out += m.group(group)
       more = RegexSyntax.findNext(m, s)
     out.result()
+
+  /**
+    * `s` padded with `pad` to `n` characters (code points) on the left or right, or cut to its
+    * first `n`. As DuckDB, an empty `pad` fails when padding is needed
+    */
+  def pad(name: String, s: String, n: Long, pad: String, left: Boolean): String =
+    val len = s.codePointCount(0, s.length)
+    if n <= 0 then
+      ""
+    else if len >= n then
+      s.substring(0, s.offsetByCodePoints(0, n.toInt))
+    else if pad.isEmpty then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Insufficient padding in ${name.toUpperCase}")
+    else
+      val sb      = StringBuilder()
+      val padLen  = pad.codePointCount(0, pad.length)
+      var missing = n - len
+      while missing > 0 do
+        val k = math.min(missing, padLen.toLong).toInt
+        sb.append(pad.substring(0, pad.offsetByCodePoints(0, k)))
+        missing -= k
+      if left then
+        sb.append(s).toString
+      else
+        s + sb.toString
 
   /**
     * Split around the separator, keeping empty strings. As DuckDB, an empty separator splits into

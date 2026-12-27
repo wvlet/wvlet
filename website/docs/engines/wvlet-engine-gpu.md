@@ -1,12 +1,12 @@
 ---
-sidebar_label: GPU Executor (experimental)
-description: "An experimental plugin of the JVM wvlet CLI runs the Wvlet engine's joins and aggregations on an NVIDIA GPU through cudf: install it with wvlet install gpu, and switch with use gpu / use cpu. Results on TPC-H SF10 on one DGX Spark."
+sidebar_label: GPU Executor
+description: "A plugin of the JVM wvlet CLI runs the Wvlet engine's joins and aggregations on an NVIDIA GPU through cudf: install it with wvlet install gpu, and switch with use gpu / use cpu. Results on TPC-H SF10 on one DGX Spark."
 ---
 
-# GPU Executor (experimental)
+# GPU Executor
 
-:::warning Experimental example
-The GPU executor is an experimental plugin of the JVM `wvlet` CLI (Homebrew and the release packages) for Linux with an NVIDIA GPU. `wvlet install gpu` downloads cudf, which the packages don't bundle.
+:::note Requirements
+The GPU executor is a plugin of the JVM `wvlet` CLI (Homebrew and the release packages) for Linux with an NVIDIA GPU. `wvlet install gpu` downloads cudf, which the packages don't bundle.
 :::
 
 The [Wvlet engine](wvlet-engine.md) can hand whole plan subtrees to an accelerator before it plans them for the CPU. The GPU module implements that hook with [cudf-java](https://github.com/rapidsai/cudf), so it translates the engine's plans instead of writing CUDA kernels. See the [engine design page](https://github.com/wvlet/wvlet/blob/main/design/engine.md#accelerators-gpu-offload).
@@ -34,7 +34,7 @@ TPC-H at scale factor 10 on one NVIDIA DGX Spark (GB10, 128 GB of memory shared 
 | Wvlet engine + GPU, `arrow` scans | 0.63–0.66 | 6.45–7.07 | 5.8–6.0x |
 | DuckDB + [Sirius](https://github.com/sirius-db/sirius), tables pinned in GPU memory | 0.92 | — | 3.8x |
 
-- Each Wvlet row shares a JVM with its own DuckDB run, and its speedup is over that run; the DuckDB row spans those runs. Wvlet uses the DuckDB settings and declared keys of the [performance page](wvlet-engine-performance.md#how-it-is-measured), and every run includes reading every result row.
+- Each Wvlet row shares a JVM with its own DuckDB run, and its speedup is over that run; the DuckDB row spans those runs. DuckDB has the settings of the [performance page](wvlet-engine-performance.md#how-it-is-measured), Wvlet is told the TPC primary keys, and every run includes reading every result row.
 - The Wvlet engine runs all 22 queries. With the GPU, it is faster than DuckDB on every query once the columns are in GPU memory.
 - All 22 queries offload joins and aggregations to the GPU; the window parts of q2 and q17, and a cross join in q2, stay on the CPU.
 - The scan format (`WVLET_GPU_SCAN_FORMAT`) only changes how columns reach the GPU, so hot runs are the same within noise. With `arrow`, the CPU decodes Parquet and hands the columns to cudf, which fills GPU memory faster for most tables but not for the largest one, lineitem: q1's first run is slower (3.4–3.7 s against 3.1–3.4 s). It also takes CPU time that cudf's reader leaves free, which is why the default stays `parquet`.
@@ -62,12 +62,13 @@ wvlet install              # lists it, with the cudf build installed
 From then on, `wvlet run` and `wv` offload queries on the Wvlet engine to the GPU. Switch within a script or REPL session:
 
 ```wvlet skip
-use cpu       -- the following queries run on the CPU
-use gpu       -- and on the GPU again
+use device cpu   -- the following queries run on the CPU
+use device gpu   -- and on the GPU again
 ```
 
-- `use gpu` fails with the reason when the GPU can't run, for example with no CUDA device. A query never fails because of the GPU: when an installed plugin can't run, queries run on the CPU, with one warning.
-- `use gpu` and `use cpu` switch devices only on the Wvlet engine. Reach a schema named `gpu` with `use schema gpu`.
+- `use gpu` and `use cpu` are the short forms. When a profile connector is also named `gpu` or `cpu`, the short form is an error: write `use device gpu` or `use connector gpu`.
+- `use device gpu` fails with the reason when the GPU can't run, for example with no CUDA device. A query never fails because of the GPU: when an installed plugin can't run, queries run on the CPU, with one warning.
+- Devices switch only on the Wvlet engine: on other engines `use device gpu` is an error, and `use gpu` uses a connector or schema named `gpu`. Reach a schema named `gpu` with `use schema gpu`.
 - A connector setting `gpu: false` in a [profile](../usage/connectors.md) starts its sessions on the CPU, and `gpu: true` on the GPU.
 - `wvlet server` uses the GPU only for connectors with `gpu: true`, since it holds GPU memory for as long as it runs.
 - `WVLET_GPU=off` keeps the plugin from loading at all for one run. Remove `~/.wvlet/plugins/gpu` to uninstall it. `WVLET_PLUGIN_DIR` moves `~/.wvlet/plugins`, and `WVLET_MAVEN_REPO` downloads cudf from a Maven Central mirror.
@@ -76,14 +77,14 @@ use gpu       -- and on the GPU again
 
 ### From the repository
 
-With JDK 17+ and the repository checked out, the GPU tests and benchmarks run with sbt:
+With JDK 24+ and the repository checked out, the GPU tests run with sbt, and the benchmark is the `engine-bench` command built with cudf on its class path:
 
 ```sh
 ./sbt "engineGpu/testOnly *GpuTPCHTest"     # conformance against DuckDB, printing the GPU subtrees per query
-WVLET_ENGINE_BENCH_SF=10 WVLET_ENGINE_BENCH_RUNS=3 WVLET_ENGINE_BENCH_AB=gpu_offload \
-  ./sbt "engineGpu/testOnly *GpuTPCHBench"  # GPU on and off in one JVM
+./sbt engineGpu/pack
+wvlet-engine-gpu/target/pack/bin/engine-bench tpch --sf 10 --runs 3 --gpu --ab gpu_offload   # GPU on and off in one JVM
 ```
 
-Set `WVLET_GPU_SCAN_FORMAT=arrow` (or `parquet`) on either command to pin how columns reach the GPU, and compare the `engine_first_ms` column of `target/engine-bench/tpch-gpu-sf10.tsv`, which includes filling the cache.
+`--gpu-ab <feature>,...` compares the GPU executor with and without some of its features instead. See [Benchmarking](../development/benchmark.md) for the other options. Set `WVLET_GPU_SCAN_FORMAT=arrow` (or `parquet`) on either command to pin how columns reach the GPU, and compare the `engine_first_ms` column of `target/engine-bench/tpch-gpu-sf10.tsv`, which includes filling the cache.
 
 `CUDF_CLASSIFIER` picks the cudf build (default `cuda13-arm64`; `cuda12` for x86_64 with CUDA 12). The [example README](https://github.com/wvlet/wvlet/tree/main/examples/dgx-spark) lists the memory and scan settings.

@@ -1,0 +1,88 @@
+-- Methods of the standard library in a query inside an expression, where the outer query calls none
+from [['bee', 2], ['cat', 3]] as t(x, n)
+where n in (from [['bee', 2], ['cat', 3]] as u(x, n) where x.like('b%') select n)
+select x
+test _.rows should be [['bee']]
+;
+
+from [['bee', 2], ['cat', 3]] as t(x, n)
+where n not in (from [['bee', 2], ['cat', 3]] as u(x, n) where x.like('b%') select n)
+select x
+test _.rows should be [['cat']]
+;
+
+from [['bee', 2], ['cat', 3]] as t(x, n)
+where (x, n) in (from [['bee', 2], ['cat', 3]] as u(x, n) where x.like('b%') select x, n)
+select x
+test _.rows should be [['bee']]
+;
+
+from [['bee', 2], ['cat', 3]] as t(x, n)
+where (x, n) not in (from [['bee', 2], ['cat', 3]] as u(x, n) where x.like('b%') select x, n)
+select x
+test _.rows should be [['cat']]
+;
+
+-- A scalar subquery
+from [['bee', 2], ['cat', 3]] as t(x, n)
+where n = (from [['bee', 2], ['cat', 3]] as u(x, n) where x.like('b%') select n)
+select x
+test _.rows should be [['bee']]
+;
+
+from [['bee', 2], ['cat', 3]] as t(x, n)
+where exists { from [['bee', 2], ['cat', 3]] as u(y, m) where y.like('b%') and m = n }
+select x
+test _.rows should be [['bee']]
+;
+
+-- Two levels deep, with chained methods
+from [['bee', 2], ['cat', 3]] as t(x, n)
+where n in (
+  from [['bee', 2], ['cat', 3]] as u(x, n)
+  where n in (from [['bee', 2], ['cat', 3]] as v(x, n) where x.trim.like('b%') select n)
+  select n
+)
+select x
+test _.rows should be [['bee']]
+;
+
+-- Aggregations by method below the last operator
+from [['bee', 2], ['cat', 3]] as t(x, n)
+where n in (
+  from [['bee', 1], ['bee', 1], ['cat', 1]] as u(x, n)
+  group by x
+  agg n.sum as total
+  where total = 2
+  select total
+)
+select x
+test _.rows should be [['bee']]
+;
+
+-- A name in a subquery is the column of the query around it, not the function of that name
+from [['a', 2], ['b', 9]] as t(id, now)
+where id in (from [['a', 2], ['b', 3]] as u(k, m) where m = now select k)
+select id
+test _.rows should be [['a']]
+;
+
+from [['a', 2], ['b', 9]] as t(id, rank)
+where exists { from [['a', 2], ['b', 3]] as u(k, m) where m = rank and k.like('a%') }
+select id
+test _.rows should be [['a']]
+;
+
+from [['a', 2], ['b', 9]] as t(id, x)
+where id in (from [['a', 2], ['b', 3]] as u(k, m) where k = 'a' and current_date > '2020-01-01'::date select k)
+select id
+test _.rows should be [['a']]
+;
+
+-- The body of a function doesn't read the columns of the query that calls it
+def today_of_body: date = current_date
+def is_future(d: date): boolean = d >= today_of_body
+from [['a', '1999-01-01'::date]] as t(id, current_date)
+where id in (from [['a', '2001-01-01'::date]] as u(k, d) where is_future(d) select k)
+select id
+test _.size should be 0

@@ -102,7 +102,8 @@ class ScanDecodeBudgetTest extends UniTest:
     }
     memory.peakScanBytes shouldBe 200L
     memory.scanBytes shouldBe 0L
-    memory.peakBytes shouldBe 0L
+    // The parts' outputs count apart (spill_part_output), and return once read
+    memory.reservedBytes shouldBe 0L
     memory.close()
   }
 

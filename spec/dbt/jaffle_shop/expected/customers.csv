@@ -1,0 +1,6 @@
+customer_id,first_name,last_name,first_order,most_recent_order,number_of_orders,customer_lifetime_value
+1,Michael,P.,2018-01-01,2018-01-11,3,42.00
+2,Shawn,M.,2018-01-05,2018-01-12,3,54.00
+3,Kathleen,P.,2018-01-02,2018-01-05,2,37.00
+4,Jimmy,C.,2018-01-09,2018-01-14,2,42.00
+5,Katherine,R.,,,,

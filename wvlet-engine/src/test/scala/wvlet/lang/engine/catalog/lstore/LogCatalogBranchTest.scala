@@ -23,6 +23,8 @@ import wvlet.uni.test.UniTest
 
 /** Branches of a catalog: a fork reads its parent up to the fork version and has its own log */
 class LogCatalogBranchTest extends UniTest:
+  protected def newStorage(): LogStorage = MemoryLogStorage()
+
   private val cols = Seq(ColumnDef("id", "int"))
 
   private def file(path: String): DataFile = DataFile(path, 1, 10, Nil)
@@ -38,7 +40,7 @@ class LogCatalogBranchTest extends UniTest:
     v.tableNamed(name).toSeq.flatMap((id, _) => v.files(id).map(_._2.file.path)).sorted
 
   test("should keep the commits of a branch and of its parent apart") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val main    = LogCatalog.create(storage)
     committed(
       main.commit(Seq(CreateTable("t", cols), AddFiles(LogId.created(0), 1, Seq(file("data/1")))))
@@ -65,7 +67,7 @@ class LogCatalogBranchTest extends UniTest:
   }
 
   test("should fork a branch from a branch at an older version") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val main    = LogCatalog.create(storage)
     committed(main.commit(Seq(CreateTable("a", cols))))
     committed(main.commit(Seq(CreateTable("b", cols))))
@@ -89,7 +91,7 @@ class LogCatalogBranchTest extends UniTest:
   }
 
   test("should start a re-created branch empty") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val main    = LogCatalog.create(storage)
     main.createBranch("exp")
     committed(main.onBranch("exp").commit(Seq(CreateTable("t", cols))))
@@ -101,7 +103,7 @@ class LogCatalogBranchTest extends UniTest:
   }
 
   test("should stage and resume changes on their own branch") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val main    = LogCatalog.create(storage)
     main.createBranch("exp")
     val exp = main.onBranch("exp")
@@ -116,7 +118,7 @@ class LogCatalogBranchTest extends UniTest:
   }
 
   test("should refuse to write a branch's inherited versions") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val main    = LogCatalog.create(storage)
     committed(main.commit(Seq(CreateTable("t", cols))))
     main.createBranch("exp")

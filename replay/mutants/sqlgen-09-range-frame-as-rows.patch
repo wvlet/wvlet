@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
+@@ -2881,7 +2881,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
+           s += wl("order by", cl(w.orderBy.map(x => expr(x))))
+         w.frame
+           .foreach { f =>
+-            s += wl(text(f.frameType.expr), "between", f.start.expr, "and", f.end.expr)
++            s += wl(text("rows"), "between", f.start.expr, "and", f.end.expr)
+           }
+         wl("over", paren(wl(s.result())))
+       case Eq(left, n: NullLiteral, _) =>

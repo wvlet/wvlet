@@ -1,0 +1,57 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.oltp
+
+import java.util.concurrent.Semaphore
+
+/** A log whose appends end only when the test lets them, in success or in failure */
+class HeldLog(log: CommitLog = MemoryCommitLog()) extends CommitLog:
+  private val permits = Semaphore(0)
+
+  @volatile
+  var failing = false
+
+  /** The last version handed to the log */
+  @volatile
+  var written = 0L
+
+  /** The thread of the last append */
+  @volatile
+  var appender = ""
+
+  def finishAppend(): Unit = permits.release()
+
+  override def append(records: IndexedSeq[TxnRecord]): Unit =
+    appender = Thread.currentThread().getName
+    written = records.last.version
+    permits.acquire()
+    log.append(records)
+    if failing then
+      throw java.io.IOException("injected sync failure")
+
+  override def readFrom(version: Long): Iterator[TxnRecord] = log.readFrom(version)
+  override def lastVersion: Long                            = log.lastVersion
+  override def truncateBefore(version: Long): Unit          = log.truncateBefore(version)
+  override def close(): Unit                                = log.close()
+
+end HeldLog
+
+object HeldLog:
+  /** Waits for a condition that other threads bring about */
+  def eventually(what: => String)(cond: => Boolean): Unit =
+    val deadline = System.nanoTime() + 20000000000L
+    while !cond && System.nanoTime() < deadline do
+      Thread.sleep(1)
+    if !cond then
+      throw AssertionError(what)

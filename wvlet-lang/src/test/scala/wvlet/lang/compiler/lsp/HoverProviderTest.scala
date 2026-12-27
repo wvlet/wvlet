@@ -40,9 +40,9 @@ class HoverProviderTest extends UniTest:
     result.isDefined shouldBe true
     val content = result.get.content
     content shouldContain "model my_model"
-    content shouldContain "id: long"
+    content shouldContain "id: int"
     content shouldContain "name: string"
-    content shouldContain "age: long"
+    content shouldContain "age: int"
 
   test("should show name and type when hovering a column reference"):
     val src = "from [[1, \"alice\", 10]] as person(id, name, age)\nselect name"
@@ -166,5 +166,20 @@ class HoverProviderTest extends UniTest:
     val content = result.get.content
     content shouldContain "member of hv_masked"
     content shouldContain "def masked: string"
+
+  test("should hover while another statement has a syntax error"):
+    val src =
+      """model people = {
+        |  from [[1, "alice"]] as person(id, name)
+        |}
+        |
+        |from people
+        |where (id =
+        |
+        |model others = {
+        |  from people
+        |  select name
+        |}""".stripMargin
+    hover(src, src.lastIndexOf("name") + 1).map(_.content).getOrElse("") shouldContain "string"
 
 end HoverProviderTest

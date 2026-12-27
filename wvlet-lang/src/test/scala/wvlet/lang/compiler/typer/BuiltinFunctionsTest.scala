@@ -20,7 +20,13 @@ import wvlet.lang.model.expr.{FunctionArg, LongLiteral}
 
 class BuiltinFunctionsTest extends UniTest:
 
-  private val longArg = FunctionArg(None, LongLiteral(1L, "1", NoSpan), false, Nil, NoSpan)
+  private val longArg = FunctionArg(
+    None,
+    LongLiteral(3000000000L, "3000000000", NoSpan),
+    false,
+    Nil,
+    NoSpan
+  )
 
   test("should type count and window ranking functions as long") {
     BuiltinFunctions.returnTypeOf("count", Nil) shouldBe Some(LongType)

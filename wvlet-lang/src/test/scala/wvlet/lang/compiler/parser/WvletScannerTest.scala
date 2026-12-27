@@ -13,6 +13,8 @@
  */
 package wvlet.lang.compiler.parser
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.SourceFile
 import wvlet.uni.test.UniTest
 import wvlet.uni.io.IO
@@ -192,6 +194,75 @@ class WvletScannerTest extends UniTest:
     debug(token)
     token.token shouldBe WvletToken.R_BRACE
 
+  }
+
+  private def scanAll(src: String, config: ScannerConfig = ScannerConfig()) =
+    val scanner = WvletScanner(SourceFile.fromWvletString(src), config)
+    Iterator.continually(scanner.nextToken()).map(t => (t.token, t.str)).take(30).toList
+
+  test("scan expressions in a triple-quoted string") {
+    val q      = "\"\"\""
+    val tokens = scanAll(s"s${q}a \"b\"\n$${x} c$${y}${q} z").takeWhile(_._1 != WvletToken.EOF)
+    tokens.map(_._1) shouldBe
+      List(
+        WvletToken.TRIPLE_QUOTE_INTERPOLATION_PREFIX,
+        WvletToken.STRING_PART,
+        WvletToken.DOLLAR,
+        WvletToken.L_BRACE,
+        WvletToken.IDENTIFIER,
+        WvletToken.R_BRACE,
+        WvletToken.STRING_PART,
+        WvletToken.DOLLAR,
+        WvletToken.L_BRACE,
+        WvletToken.IDENTIFIER,
+        WvletToken.R_BRACE,
+        WvletToken.STRING_PART,
+        WvletToken.IDENTIFIER
+      )
+    tokens.collect { case (WvletToken.STRING_PART, str) =>
+      str
+    } shouldBe List("a \"b\"\n", " c", "")
+  }
+
+  private val unclosed = List("s\"\"\"a ${x} b", "s\"a ${x} b", "s\"\"\"a \"", "sql\"a")
+
+  test("report an unclosed interpolated string") {
+    unclosed.foreach { src =>
+      val e = intercept[WvletLangException] {
+        scanAll(src)
+      }
+      e.statusCode shouldBe StatusCode.SYNTAX_ERROR
+      e.getMessage shouldContain "Unclosed string"
+    }
+  }
+
+  test("report an unclosed string where it opens") {
+    val e = intercept[WvletLangException] {
+      scanAll("select\n  s\"\"\"a\n${x}\n b")
+    }
+    e.sourceLocation.position.line shouldBe 2
+  }
+
+  test("scan an error token at the end of a string being typed") {
+    unclosed.foreach { src =>
+      val tokens = scanAll(src, ScannerConfig(reportErrorToken = true)).map(_._1)
+      tokens shouldContain WvletToken.ERROR
+      tokens shouldContain WvletToken.EOF
+    }
+  }
+
+  test("give each token of an interpolated string an offset of its own") {
+    List("s\"\"\"a${x}${y}\"\"\" z", "s\"a${x}${y}\" z").foreach { src =>
+      val scanner = WvletScanner(SourceFile.fromWvletString(src))
+      val offsets =
+        Iterator
+          .continually(scanner.nextToken())
+          .takeWhile(_.token != WvletToken.EOF)
+          .filter(_.str.nonEmpty)
+          .map(_.offset)
+          .toList
+      offsets shouldBe offsets.distinct.sorted
+    }
   }
 
 end WvletScannerTest

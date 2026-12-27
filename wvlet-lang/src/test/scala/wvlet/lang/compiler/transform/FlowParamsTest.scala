@@ -63,6 +63,19 @@ class FlowParamsTest extends UniTest:
     e.getMessage shouldContain "Positional argument"
   }
 
+  test("check the elements of an array argument") {
+    val f = parseFlow("""flow F(q: array[double]) = {
+        |  stage src = from docs | apply nearest(embedding, q, 10)
+        |}""".stripMargin)
+    def bind(arg: String) = FlowParams.bind(f, parseRunFlow(s"run flow F(${arg})").args)
+    Seq("[0.1, -2, null]", "[]", "null", "'[0.1]'").foreach(bind(_).keySet shouldBe Set("q"))
+    Seq("1", "true", "[0.1, 'a']").foreach { arg =>
+      val e = intercept[WvletLangException](bind(arg))
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage shouldContain "array"
+    }
+  }
+
   test("reject too many arguments") {
     val e = intercept[WvletLangException] {
       FlowParams.bind(flow, parseRunFlow("run flow F('a', 5, 'extra')").args)

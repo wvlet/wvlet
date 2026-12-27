@@ -1,0 +1,2675 @@
+branch main head 81
+  version 1 truncated
+  version 2 truncated
+  version 3 truncated
+  version 4 truncated
+  version 5 truncated
+  version 6 truncated
+  version 7 truncated
+  version 8 hash 0b8f6ed558ade1e4
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 9 truncated
+  version 10 truncated
+  version 11 hash bc6ae56f9960382b
+    events expired
+    logs expired
+    tmp2 expired
+    typed expired
+  version 12 hash acd059e3a6af9ff6
+    events expired
+    logs expired
+    typed expired
+  version 13 hash 426ece6cc77f2b8e
+    events expired
+    logs expired
+    typed expired
+  version 14 hash 9106367b527af6ae
+    events expired
+    logs expired
+    typed expired
+  version 15 hash 890c1ff2730678fa
+    events expired
+    logs expired
+    tmp_restored expired
+    typed expired
+  version 16 hash 04dd6fc7152c16e0
+    events expired
+    logs expired
+    tmp_restored expired
+    typed expired
+  version 17 hash bc3d6ff56592b981
+    events expired
+    logs expired
+    tmp_restored expired
+    typed expired
+  version 18 hash a550d9d0a6d9e611
+    events expired
+    logs expired
+    tmp_restored expired
+    typed expired
+  version 19 hash ae1e7ba56bcd8068
+    events expired
+    logs expired
+    tmp_restored expired
+    typed expired
+  version 20 hash 75dc23e12d831497
+    events expired
+    logs expired
+    tmp_restored expired
+    typed expired
+  version 21 hash b6cb46e8ff95cb9c
+    events expired
+    logs expired
+    tmp_restored expired
+    typed expired
+  version 22 hash 41804c74faff7a22
+    events expired
+    logs expired
+    tmp_restored expired
+    typed expired
+  version 23 hash f34af949168bc2ae
+    events expired
+    logs expired
+    oltp_items expired
+    tmp_restored expired
+    typed expired
+  version 24 hash a16d7e22a5742607
+    events expired
+    logs expired
+    oltp_items expired
+    tmp_restored expired
+    typed expired
+  version 25 hash 78e4b78eaf4e043b
+    events expired
+    logs expired
+    oltp_items expired
+    tmp_restored expired
+    typed expired
+  version 26 hash 5f86ba9b32418b51
+    events expired
+    logs expired
+    oltp_items expired
+    orders expired
+    tmp_restored expired
+    typed expired
+  version 27 hash 5eba9fcca4dbae01
+    events expired
+    logs expired
+    oltp_items expired
+    sales.orders expired
+    tmp_restored expired
+    typed expired
+  version 28 hash d4bd953a03123480
+    events expired
+    logs expired
+    oltp_items expired
+    orders expired
+    sales.orders expired
+    tmp_restored expired
+    typed expired
+  version 29 hash d14056a0ad477a9e
+    events expired
+    logs expired
+    oltp_items expired
+    orders expired
+    tmp_restored expired
+    typed expired
+  version 30 hash 3885c26f2f058fd2
+    events expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+  version 31 hash 836ec30b07563aae
+    events expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+  version 32 hash 3b06b8b518eb0c24
+    crm.events_copy expired
+    events expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+  version 33 hash 06638a0fd1c177dc
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+  version 34 hash 0cc182b461322295
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+  version 35 hash 7e659465514823f9
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+  version 36 hash 11f89f8d0d649aff
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+  version 37 hash 06e9ecfbc62ebd8e
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+  version 38 hash a1d138a32791857d
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+  version 39 hash c78eecd4a107ecec
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+    workspace docs 39.0.0
+  version 40 hash 76103425543a8cf5
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws2-0.md 7 83187399 b8c2322c9fb62341ee3069769f1e43c3272ec10c83d89a44529b519b97c9cae4 file # Docs
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+  version 41 hash f9fa6ffd7d4bfc32
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws2-0.md 7 83187399 b8c2322c9fb62341ee3069769f1e43c3272ec10c83d89a44529b519b97c9cae4 file # Docs
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+    workspace history 41.0.0
+  version 42 hash 1912282e7de6feef
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws2-0.md 7 83187399 b8c2322c9fb62341ee3069769f1e43c3272ec10c83d89a44529b519b97c9cae4 file # Docs
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+    workspace history 41.0.0
+      log.md workspaces/history/ws2i-0.md 3 2310349660 2d27fbdf4e8ca207afbfa388ca9172fbcc6c70e534af2476b3b704f87debadcf file v1
+  version 43 hash 6c16d7477eb26612
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws2-0.md 7 83187399 b8c2322c9fb62341ee3069769f1e43c3272ec10c83d89a44529b519b97c9cae4 file # Docs
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 44 hash 31b8c6d7e7e6b278
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws2-0.md 7 83187399 b8c2322c9fb62341ee3069769f1e43c3272ec10c83d89a44529b519b97c9cae4 file # Docs
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+      data/y.txt workspaces/docs/ws3-pack-0@2 2 1609644382 3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877 file y
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 45 hash 905cb8c4a9172500
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+      data/y.txt workspaces/docs/ws3-pack-0@2 2 1609644382 3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877 file y
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 46 hash d0b1d2c862ca727c
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+      data/y.txt workspaces/docs/ws3-pack-0@2 2 1609644382 3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877 file y
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 47 hash 877e25199f7d15e1
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+      data/y.txt workspaces/docs/ws3-pack-0@2 2 1609644382 3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877 file y
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 48 hash a2ddb7f5ebbe992e
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 49 hash 56fad3ba499b3cba
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+    workspace documents 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 50 hash 78ac91c087d7af64
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 51 hash a2ddb7f5ebbe992e
+    crm.events_copy expired
+    events expired
+    kv expired
+    logs expired
+    oltp_items expired
+    orders expired
+    orders_restored expired
+    tmp_restored expired
+    typed expired
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 52 hash 920d243744c90b03
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace crm.reports 52.0.0
+  version 53 hash ec7abcaaf0fc7a94
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws9-0.md 13 1350293215 27ac1f083b7584f1eefdead0e0fae2da4bfe32df3b66962235632089d936823b file - [ ] review
+  version 54 hash 0cf7b5c543c00544
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 55 hash d00ffd742552504b
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 56 hash faaab9e0b1d4b1bd
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 57 hash f5a6a7bbf0472c37
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 58 hash 7dd5da0c52d19b40
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 59 hash da9d7110f70ce68b
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 60 hash 9974d6ccc64dfd45
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 61 hash 8392517a4fa1b812
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [1]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 62 hash 141d54ae6a77284e
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [1]
+      [2]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 63 hash fd1167a7811b4777
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [1]
+      [2]
+      [3]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 64 hash ba65efe4f8cb5853
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [1]
+      [2]
+      [3]
+      [4]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 65 hash 3cd311e57940c255
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [1]
+      [2]
+      [3]
+      [4]
+      [5]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 66 hash 4021189652be8a29
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [1]
+      [2]
+      [3]
+      [4]
+      [5]
+      [6]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 67 hash af0bcc409936f3c8
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [1]
+      [2]
+      [3]
+      [4]
+      [5]
+      [6]
+      [7]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 68 hash f4f9d569b4da56d9
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [1]
+      [2]
+      [3]
+      [4]
+      [5]
+      [6]
+      [7]
+      [8]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 69 hash 102f0742c07b3e68
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [1]
+      [2]
+      [3]
+      [4]
+      [5]
+      [6]
+      [7]
+      [8]
+      [9]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 70 hash 457a999842f8339e
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [10]
+      [1]
+      [2]
+      [3]
+      [4]
+      [5]
+      [6]
+      [7]
+      [8]
+      [9]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 71 hash 7d16f9917ada7804
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [10]
+      [1]
+      [2]
+      [3]
+      [4]
+      [6]
+      [7]
+      [8]
+      [9]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 72 hash 0c939f1f149d937a
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [10]
+      [1]
+      [2]
+      [3]
+      [4]
+      [6]
+      [7]
+      [8]
+      [9]
+    ticks_copy n:long
+      [0]
+      [10]
+      [1]
+      [2]
+      [3]
+      [4]
+      [6]
+      [7]
+      [8]
+      [9]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 73 hash 7e801427e4d34cfe
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [10]
+      [1]
+      [2]
+      [3]
+      [4]
+      [6]
+      [7]
+      [8]
+      [9]
+    ticks_copy n:long
+      [10]
+      [1]
+      [2]
+      [3]
+      [4]
+      [6]
+      [7]
+      [8]
+      [9]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 74 hash 2f8b229deafbb4e7
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [10]
+      [2]
+      [3]
+      [4]
+      [6]
+      [7]
+      [8]
+      [9]
+    ticks_copy n:long
+      [10]
+      [1]
+      [2]
+      [3]
+      [4]
+      [6]
+      [7]
+      [8]
+      [9]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 75 hash 74342398f467100e
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [10]
+      [11]
+      [2]
+      [3]
+      [4]
+      [6]
+      [7]
+      [8]
+      [9]
+    ticks_copy n:long
+      [10]
+      [1]
+      [2]
+      [3]
+      [4]
+      [6]
+      [7]
+      [8]
+      [9]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 76 hash 6c1685edeb88a751
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [10]
+      [11]
+      [2]
+      [3]
+      [4]
+      [6]
+      [7]
+      [8]
+      [9]
+    ticks_copy n:long
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 77 hash f1f847742c2078d0
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [10]
+      [11]
+      [2]
+      [3]
+      [4]
+      [6]
+      [7]
+      [8]
+      [9]
+    ticks_copy n:long
+      [12]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 78 hash 61bc7aac7fdbfc07
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [10]
+      [11]
+      [2]
+      [4]
+      [6]
+      [7]
+      [8]
+      [9]
+    ticks_copy n:long
+      [12]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 79 hash c0ee7943b76dab3d
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [10]
+      [11]
+      [13]
+      [2]
+      [4]
+      [6]
+      [7]
+      [8]
+      [9]
+    ticks_copy n:long
+      [12]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 80 hash 45c18b040a74cee4
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [10]
+      [11]
+      [13]
+      [2]
+      [4]
+      [6]
+      [7]
+      [8]
+      [9]
+    ticks_copy n:long
+      [12]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 81 hash 45c18b040a74cee4
+    blobs id:long, b:binary
+      [1, \x00\xFFa]
+      [2, null]
+      [3, ]
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, merge, https://example.com/repo.git, main, 57, 0, 57, 0, , , ]
+    ticks n:long
+      [0]
+      [10]
+      [11]
+      [13]
+      [2]
+      [4]
+      [6]
+      [7]
+      [8]
+      [9]
+    ticks_copy n:long
+      [12]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+branch dev head 20
+  version 1 hash 485af765d565e788
+  version 2 hash 7cac12b3eaf58b82
+  version 3 hash f2fe5eb8b2c46048
+  version 4 hash 58dfc7cbecf289e7
+  version 5 hash fe76a8d52bdbd444
+  version 6 hash a4afcf917dd855bb
+  version 7 hash 443acccbfbd18347
+  version 8 hash 0b8f6ed558ade1e4
+  version 9 hash acd059e3a6af9ff6
+  version 10 hash 0c3bf20653cf1d94
+  version 11 hash bc6ae56f9960382b
+  version 12 hash acd059e3a6af9ff6
+  version 13 hash 426ece6cc77f2b8e
+  version 14 hash 9106367b527af6ae
+  version 15 hash 5314c7791e185cbb
+  version 16 hash edf72f976c600e9e
+  version 17 hash b5343d7f754ff1dd
+  version 18 hash 6e0cbd1bd94bba07
+    workspace scratch 18.0.0
+  version 19 hash 30152ce510dce76c
+    workspace scratch 18.0.0
+      todo.md workspaces/docs/ws9-0.md 13 1350293215 27ac1f083b7584f1eefdead0e0fae2da4bfe32df3b66962235632089d936823b file - [ ] review
+  version 20 hash 2faa41eddb3a5b65
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [100, dev, 0.5, false, branch]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+      [6, after_root, 6.5, true, tail]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    only_dev id:long
+      [42]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace scratch 18.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+branch github_main head 57
+  version 1 hash 485af765d565e788
+  version 2 hash 7cac12b3eaf58b82
+  version 3 hash f2fe5eb8b2c46048
+  version 4 hash 58dfc7cbecf289e7
+  version 5 hash fe76a8d52bdbd444
+  version 6 hash a4afcf917dd855bb
+  version 7 hash 443acccbfbd18347
+  version 8 hash 0b8f6ed558ade1e4
+  version 9 hash acd059e3a6af9ff6
+  version 10 hash 0c3bf20653cf1d94
+  version 11 hash bc6ae56f9960382b
+  version 12 hash acd059e3a6af9ff6
+  version 13 hash 426ece6cc77f2b8e
+  version 14 hash 9106367b527af6ae
+  version 15 hash 890c1ff2730678fa
+  version 16 hash 04dd6fc7152c16e0
+  version 17 hash bc3d6ff56592b981
+  version 18 hash a550d9d0a6d9e611
+  version 19 hash ae1e7ba56bcd8068
+  version 20 hash 75dc23e12d831497
+  version 21 hash b6cb46e8ff95cb9c
+  version 22 hash 41804c74faff7a22
+  version 23 hash f34af949168bc2ae
+  version 24 hash a16d7e22a5742607
+  version 25 hash 78e4b78eaf4e043b
+  version 26 hash 5f86ba9b32418b51
+  version 27 hash 5eba9fcca4dbae01
+  version 28 hash d4bd953a03123480
+  version 29 hash d14056a0ad477a9e
+  version 30 hash 3885c26f2f058fd2
+  version 31 hash 836ec30b07563aae
+  version 32 hash 3b06b8b518eb0c24
+  version 33 hash 06638a0fd1c177dc
+  version 34 hash 0cc182b461322295
+  version 35 hash 7e659465514823f9
+  version 36 hash 11f89f8d0d649aff
+  version 37 hash 06e9ecfbc62ebd8e
+  version 38 hash a1d138a32791857d
+  version 39 hash c78eecd4a107ecec
+    workspace docs 39.0.0
+  version 40 hash 76103425543a8cf5
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws2-0.md 7 83187399 b8c2322c9fb62341ee3069769f1e43c3272ec10c83d89a44529b519b97c9cae4 file # Docs
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+  version 41 hash f9fa6ffd7d4bfc32
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws2-0.md 7 83187399 b8c2322c9fb62341ee3069769f1e43c3272ec10c83d89a44529b519b97c9cae4 file # Docs
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+    workspace history 41.0.0
+  version 42 hash 1912282e7de6feef
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws2-0.md 7 83187399 b8c2322c9fb62341ee3069769f1e43c3272ec10c83d89a44529b519b97c9cae4 file # Docs
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+    workspace history 41.0.0
+      log.md workspaces/history/ws2i-0.md 3 2310349660 2d27fbdf4e8ca207afbfa388ca9172fbcc6c70e534af2476b3b704f87debadcf file v1
+  version 43 hash 6c16d7477eb26612
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws2-0.md 7 83187399 b8c2322c9fb62341ee3069769f1e43c3272ec10c83d89a44529b519b97c9cae4 file # Docs
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 44 hash 31b8c6d7e7e6b278
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws2-0.md 7 83187399 b8c2322c9fb62341ee3069769f1e43c3272ec10c83d89a44529b519b97c9cae4 file # Docs
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+      data/y.txt workspaces/docs/ws3-pack-0@2 2 1609644382 3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877 file y
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 45 hash 905cb8c4a9172500
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+      data/y.txt workspaces/docs/ws3-pack-0@2 2 1609644382 3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877 file y
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 46 hash d0b1d2c862ca727c
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+      data/y.txt workspaces/docs/ws3-pack-0@2 2 1609644382 3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877 file y
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 47 hash 877e25199f7d15e1
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+      data/y.txt workspaces/docs/ws3-pack-0@2 2 1609644382 3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877 file y
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 48 hash a2ddb7f5ebbe992e
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 49 hash 56fad3ba499b3cba
+    workspace documents 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 50 hash 78ac91c087d7af64
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 51 hash a2ddb7f5ebbe992e
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+  version 52 hash 920d243744c90b03
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace crm.reports 52.0.0
+  version 53 hash ec7abcaaf0fc7a94
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws9-0.md 13 1350293215 27ac1f083b7584f1eefdead0e0fae2da4bfe32df3b66962235632089d936823b file - [ ] review
+  version 54 hash 0cf7b5c543c00544
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 55 hash d00ffd742552504b
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 56 hash faaab9e0b1d4b1bd
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+  version 57 hash b84a136260aa6453
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    repo$git sha:string, direction:string, remote:string, ref:string, version:long, tx_ordinal:long, first_version:long, first_tx_ordinal:long, author:string, committer:string, skipped:string
+      [0123456789abcdef0123456789abcdef01234567, import, https://example.com/repo.git, main, null, null, null, null, Ann <ann@example.com> 1700000000 +0000, Ann <ann@example.com> 1700000000 +0000, link.md: a symlink]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace history 41.0.0
+      log.md workspaces/history/ws2j-0.md 3 2727899295 81db67b6a5702b9b68f0016f061c409bf3fb16d062fc854d1b424bb4e9c28c56 file v2
+    workspace repo 55.0.0
+      README.md workspaces/55.0.0/01mah23x7baet3dr6y8tk2zcvy-0-p0.md 7 2097124597 aa94b9c7f2861439acdfba9181f10f39c3525d13c67b344c8a20b873b78cfc3d file # Repo
+    workspace crm.reports 52.0.0
+    workspace scratch 53.0.0
+      todo.md workspaces/docs/ws11-0.md 13 4206366819 1afe8ab2be16746be33d6705c949f2d8f9dd151cc19f057112f0395793d64b0b file - [x] review
+retention 0 days, 3 versions
+  floor 01mah23redbpa866jxcaag523s 18 10.0.0=11 retired_bytes=4100 retired_files=6
+  floor 01mah23x610csxjchv88361kpt 55 41.0.0=41 retired_bytes=9534 retired_files=15
+  floor main 52 39.0.0=14 41.0.0=14 52.0.0=14 53.0.0=14 55.0.0=14 retired_bytes=1060907 retired_files=30
+root 81 hash 45c18b040a74cee4 retired_files=30
+export main events table 1.0.0 version 22 follow true files 2 missing 0 indexed true
+export dev only_dev table 16.0.0 version 16 follow true files 1 missing 0 indexed true
+subscription main all_tables record 2 stale version 52 tables [] max_lag_millis 259200000
+subscription main etl record 2 live version 52 tables [events] max_lag_millis 604800000
+subscription main stalled record 2 stale version 52 tables [events] max_lag_millis 604800000
+subscription dev dev_feed record 1 live version 19 tables [] max_lag_millis 604800000
+mark gc_marks/00000000000000000002.json paths workspaces/docs/golden-1-0.md
+check records 78 data_files 46 partition_sets 2 issues 0

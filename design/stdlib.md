@@ -14,9 +14,19 @@ The stdlib is freshness-gated in CI. After changing `wvlet-stdlib/module/standar
 
 `StdLibCatalogFreshnessTest`, `StdLibDocFreshnessTest`, `EngineFunctionNamesTest`, and `SnowflakeSqlGoldenTest` fail on drift and print the exact command to run.
 
+## Loading on demand
+
+A new compiler parses no stdlib file up front, as the whole library took most of the time of a short native `wvlet run`. `GlobalSymbolIndex` asks `StdLibLoader` for a name before it looks it up, and the loader compiles the files that define it, through the phases that the compilation has begun.
+
+- Code that needs a definition looks it up by its name. A list of all compilation units has the stdlib units with an empty plan until they are loaded. Only files with a model are always loaded, as builds and `show models` list the models.
+- A type's members are in one file, and other files may not add to them: a lookup of the type loads only the files that name it.
+- The build writes the names of each file to `StdLibNames`, from the lines that start with a definition. A definition starts in the first column. `StdLibNamesTest` compares the names with those that the parser finds.
+- What a lookup finds may not depend on the order in which files were loaded: entries of the same name are ordered by path.
+- `StdLibLoaderTest` compiles files under `spec/` with the used files and with the whole library, and compares plans, SQL, and errors. After a change to the loader, name lookup, or the phases, run it on all of them with `WVLET_STDLIB_LOADER=all`.
+
 ## Reference page and examples
 
-- The [reference page](../website/docs/syntax/stdlib-reference.md) and the playground's Reference tab are built from one model, `StdLibReference` (wvlet-lang): entries by category, one entry per function name and arity, merged across receiver types (`T.abs: T` with T: int, long, ...) and dialect variants.
+- The [Standard Library page](../website/docs/syntax/stdlib.md) (generated: the hand-written `_stdlib-intro.md`, then every function) and the playground's Reference tab are built from one model, `StdLibReference` (wvlet-lang): entries by category, one entry per function name and arity, merged across receiver types (`T.abs: T` with T: int, long, ...) and dialect variants.
 - `StdLibCategories` assigns categories by receiver type, with name overrides (`regexp_*` → Pattern Matching, `sum` on arrays → Aggregate). A new function always gets a category; add a name override when the type default is wrong.
 - A `-- @example <expr or query>` line in a definition's doc comment adds an example. `StdLibExamples` (wvlet-engine) runs it on the engine; the page shows that result and the playground computes it live, so results are never written by hand. Generating the page fails when an example fails, so `StdLibDocFreshnessTest` gates both. Keep examples deterministic (no `uuid`, `current_date`), on inline values, without `val` or model definitions (a playground page compiles each example alone), and without backslashes (the stdlib is embedded as a Scala string literal).
 
@@ -32,6 +42,11 @@ CI has no Snowflake account and the repository no credentials. Emulators don't r
 - `def ... in <context>` variants are selected by `DBType.dialectContextChain`, most specific first. Each engine has one context, except the wvlet engine: `type wvlet extends duckdb`, so `in wvlet` wins over `in duckdb`, which wins over a dialect-neutral def.
 - The wvlet engine inherits the hand-written `in duckdb` variants, but not the generated DuckDB catalog (`standard/duckdb/functions.wv`). A catalog def is kept only when the engine binds its name (`WvletEngineFunctionNames`), which keeps its typed signature.
 - On the wvlet target, `EngineFunctionValidator` rejects a call that resolves to no def for the dialect and is not an engine function, with `FUNCTION_NOT_FOUND`. When the name is what another engine's stdlib variant expands to (e.g. Trino's `approx_distinct`), the message names that stdlib function. Other targets pass unknown names through as SQL. Raw `sql"..."` is not checked.
+
+## Binary values
+
+- `binary` (binary.wv) is DuckDB's BLOB and Trino's VARBINARY; the engine holds it as `Blob`. Its methods are the portable form: DuckDB's top-level `sha256(blob)` returns hex text and Trino's returns bytes, so `b.sha256` maps to `unhex(sha256(b))` on DuckDB.
+- The engine keeps DuckDB's semantics for function names DuckDB also has (`sha256`, `hex`, `unhex`, `encode`, `decode`, `from_base64`), because `EngineBasicSpecTest` runs the engine's SQL on DuckDB; names only Trino has (`to_utf8`, `from_big_endian_64`, `to_base64url`, `substr` over binary) follow Trino, and `in wvlet` variants call them.
 
 ## Engine support
 

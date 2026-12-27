@@ -15,7 +15,10 @@ package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
 import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.model.plan.Relation
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.generated.DifferentialRunner
+import wvlet.lang.engine.generated.KnownDifferences
 import wvlet.uni.test.UniTest
 
 /** ROLLUP / CUBE / grouping() queries on the engine must return the same rows as DuckDB */
@@ -35,9 +38,12 @@ class EngineGroupingSetsTest extends UniTest:
     OptimizerOptions().withValidatePlans(true).withDisabled(Optimization.ChainGroupingSets)
   )
 
+  private val runner = DifferentialRunner()
+
   override def afterAll: Unit =
     conformance.close()
     unchained.close()
+    runner.close()
 
   private val expectedQueries = Map("rollup.wv" -> 8, "chained.wv" -> 6)
 
@@ -68,6 +74,44 @@ class EngineGroupingSetsTest extends UniTest:
     // The NULL keys outside a set and the grouping id are added after aggregating
     """Agg[^\n]*keys=\[[^\]]*lit\(""".r.findFirstIn(plan) shouldBe None
     plan shouldContain "lit(null:string)"
+  }
+
+  test("GROUP BY DISTINCT drops duplicate grouping sets") {
+    val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+    def compiled(groupBy: String): (Relation, Context) =
+      val unit = CompilationUnit.fromSqlString(
+        s"select l_returnflag, count(*) as c from 'spec/tpch/data/lineitem.parquet' ${groupBy}"
+      )
+      val r = compiler.compileSingleUnit(unit)
+      (EngineTPCHBench.queryOf(unit).getOrElse(fail("No query")), r.context)
+    // ROLLUP(a) twice gives the sets (a), (a), (a), (); DISTINCT keeps (a), (), as ROLLUP(a)
+    val (expected, expectedCtx) = compiled("group by rollup(l_returnflag)")
+    val (q, ctx)  = compiled("group by distinct rollup(l_returnflag), rollup(l_returnflag)")
+    val reference = conformance.referenceOf(expected)(using expectedCtx)
+    val r         =
+      conformance.compareTo(reference, "group by distinct")(
+        conformance.engine.execute(q)(using ctx)
+      )
+    if !r.matched || r.message.startsWith("skipped") then
+      fail(r.message)
+  }
+
+  test("keep keys apart that bind to the same expression, as DuckDB does") {
+    Seq(
+      "select x, x::integer, grouping(x, x::integer), count(*) " +
+        "from (values (1, 10), (1, 20), (null, 5), (2, null), (2, null)) t(x, y) " +
+        "group by grouping sets ((x), (x::integer), (), (x))",
+      "select grouping(1 + 1, 2 + 0), count(*) from (values (1), (2)) t(x) " +
+        "group by grouping sets ((1 + 1), (2 + 0), ())",
+      "select 1, x, grouping(x), count(*) from (values (1), (2)) t(x) " +
+        "group by grouping sets ((1), (x), ())",
+      "select t.x, x, grouping(t.x, x), count(*) from (values (1), (2)) t(x) group by rollup (x)"
+    ).foreach { q =>
+      val (duckdb, engine) = runner.results(
+        KnownDifferences.Entry("", "", KnownDifferences.Language.Sql, q, "", "")
+      )
+      engine shouldBe duckdb
+    }
   }
 
 end EngineGroupingSetsTest

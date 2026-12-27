@@ -10,7 +10,7 @@ export default function(hljs) {
     keyword: 'model def type extends native inline val ' +
              'from select where group by having order limit agg ' +
              'join left right full inner cross asof on ' +
-             'pivot unpivot partition over rows range ' +
+             'pivot unpivot apply partition over rows range ' +
              'add exclude rename shift drop describe ' +
              'concat dedup intersect except all distinct ' +
              'save append delete truncate update ' +

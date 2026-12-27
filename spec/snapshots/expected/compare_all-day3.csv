@@ -1,0 +1,11 @@
+id,email,name,country,updated_at,valid_from,valid_to
+1,ann@x.com,Ann,US,2026-01-01 00:00:00,day1,day2
+1,ann@x.com,Ann,CA,2026-02-05 08:30:00,day2,day3
+1,ann@x.com,Ann,US,2026-02-06 10:00:00,day3,
+2,bob@x.com,Bob,JP,2026-01-02 00:00:00,day1,day2
+3,,Cy,US,2026-01-03 00:00:00,day1,day3
+3,cy@x.com,Cy,US,2026-02-06 11:00:00.123456,day3,
+4,dan@x.com,Dan,FR,2026-02-05 09:00:00,day2,day3
+5,eve@x.com,Eve,DE,2026-01-01 00:00:00,day1,day2
+5,eve@y.com,Eve,DE,2026-01-01 00:00:00,day2,
+6,fay@x.com,Fay,JP,2026-02-06 12:00:00,day3,

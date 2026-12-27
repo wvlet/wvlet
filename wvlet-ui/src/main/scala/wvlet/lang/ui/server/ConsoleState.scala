@@ -83,6 +83,9 @@ class ConsoleState(val conn: ServerConnection):
     reloadList()
     reloadDetail()
 
+  /** The part of the query the inspector shows */
+  val tab: RxVar[String] = Rx.variable("query")
+
   /** Whether any filter narrows the list */
   def hasFilters: Boolean =
     statuses.get.nonEmpty || session.get.nonEmpty || profile.get.nonEmpty || text.get.trim.nonEmpty

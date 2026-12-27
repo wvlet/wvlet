@@ -1,0 +1,28 @@
+model customer_orders = {
+  from fct_orders
+  group by customer_id
+  agg
+    _.count as orders,
+    sum(if status in ('completed', 'shipped') then paid_amount else 0) as revenue,
+    ordered_on.min as first_order_on,
+    ordered_on.max as last_order_on
+}
+
+---
+One row per customer, with their orders and revenue
+---
+model dim_customers extends customer_key with { materialized: 'table' } = {
+  from stg_customers
+  left join customer_orders on stg_customers.customer_id = customer_orders.customer_id
+  left join countries on stg_customers.country_code = countries.code
+  select
+    stg_customers.customer_id,
+    email,
+    full_name,
+    countries.name as country,
+    region,
+    coalesce(orders, 0) as orders,
+    coalesce(revenue, 0) as revenue,
+    first_order_on,
+    last_order_on
+}

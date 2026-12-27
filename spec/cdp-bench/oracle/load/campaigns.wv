@@ -1,0 +1,10 @@
+-- The campaign metadata versions, times as UTC epoch seconds
+from raw_campaigns
+select
+  campaign_id.to_string as campaign_id,
+  channel.to_string as channel,
+  objective.to_string as objective,
+  category.to_string as category,
+  updated_at.to_string.to_timestamp.to_unixtime as updated_sec,
+  received_at.to_string.to_timestamp.to_unixtime as arrival_sec
+save to campaigns

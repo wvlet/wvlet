@@ -17,6 +17,8 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.parser.WvletParser
+import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.Limit
 import wvlet.lang.model.plan.Offset
 import wvlet.uni.test.UniTest
@@ -157,6 +159,26 @@ class SqlBlockFoldingTest extends UniTest:
         else
           1
       )
+      if db != DBType.DuckDB then
+        // The window carries the order of the rows
+        sql("from t order by a select a, row_number() over () as n") shouldContain
+          "row_number() over (order by a)"
+        sql("from t order by a select a, b.first_value over () as n") shouldContain
+          "over (order by a rows between unbounded preceding and unbounded following)"
+        sql("from t order by a select a, rank() over () as n") shouldContain "rank() over ()"
+        sql("from t order by a select a, sum(b) over () as n") shouldContain "sum(b) over ()"
+        // A window in a sort key stays out of the windows
+        sql("from t order by sum(b) over () select a, row_number() over () as n") shouldContain
+          "row_number() over ()"
+        // The window of a subquery reads rows of its own
+        sql(
+          "from t order by a select a, row_number() over () as n, (from u select c.first_value over ()) as y"
+        ) shouldContain "c.first_value over ()"
+        val arrayAgg = sql("from t order by a select a, b.to_array over () as xs")
+        if db == DBType.Snowflake then
+          arrayAgg shouldNotContain "order by a rows"
+        else
+          arrayAgg shouldContain "over (order by a rows between"
   }
 
   test("keep ORDER BY and LIMIT of a windowed SQL query in one block") {
@@ -175,6 +197,23 @@ class SqlBlockFoldingTest extends UniTest:
       "from t select a, (from u select sum(b) over () as s limit 1) as s where a > 0"
     )
     selects(sql) shouldBe 2
+  }
+
+  test("write out only the names in a sort key that read a computed column") {
+    def sqlExpr(e: String): Expression = SqlParser(CompilationUnit.fromSqlString(e)).expression()
+    val items = List(SingleColumn(NameExpr.fromString("v"), sqlExpr("10 - v"), NoSpan))
+    def unchanged(key: String): Unit =
+      val e = sqlExpr(key)
+      SqlGenerator.readComputedColumns(e, items) shouldBeTheSameInstanceAs e
+    SqlGenerator.readComputedColumns(sqlExpr("sum(v)"), items).toString shouldContain
+      "ParenthesizedExpression"
+    unchanged("sum(s.v)")
+    unchanged("sum(list_sum(transform(arr, v -> v + 1)))")
+    SqlGenerator
+      .readComputedColumns(sqlExpr("sum(list_sum(transform(arr, x -> x + v)))"), items)
+      .toString shouldContain "ParenthesizedExpression"
+    unchanged("(select max(v) from t2)")
+    unchanged("id in (select v from t2)")
   }
 
 end SqlBlockFoldingTest

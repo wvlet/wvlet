@@ -92,12 +92,9 @@ class ConnectorNamespaceTest extends UniTest:
     val result = compiler.compileSingleUnit(unit)
     executor.executeSingle(unit, result.context)
 
-  test("should reject a cross-connector reference while another engine is active") {
-    val exception = intercept[WvletLangException] {
-      run("from second.events")
-    }
-    exception.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
-    exception.message shouldContain "use second"
+  test("should run a statement on another connector whole while the active one stays") {
+    run("use first") shouldBe QueryResult.empty
+    run("from second.events").toTSV shouldContain "42"
   }
 
   test("should run a connector-qualified query after switching with use <connector>") {
@@ -139,13 +136,18 @@ class ConnectorNamespaceTest extends UniTest:
     run("from second.extra.main.remote_events").toTSV shouldContain "7"
   }
 
-  test("should reject a 4-part cross-connector reference while another engine is active") {
+  test("should run a 4-part reference on its connector while another engine is active") {
     run("use first") shouldBe QueryResult.empty
-    val exception = intercept[WvletLangException] {
-      run("from second.extra.main.remote_events")
-    }
-    exception.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
-    exception.message shouldContain "use second"
+    run("from second.extra.main.remote_events").toTSV shouldContain "7"
+  }
+
+  test("should join tables of two connectors on the wvlet engine") {
+    run("use first") shouldBe QueryResult.empty
+    provider
+      .getDBConnector(first)
+      .execute("create or replace table labels as select 42 as id, 'answer' as label")
+    run("from labels as l join second.events as e on l.id = e.id select l.label, e.id")
+      .toTSV shouldContain "answer"
   }
 
 end ConnectorNamespaceTest

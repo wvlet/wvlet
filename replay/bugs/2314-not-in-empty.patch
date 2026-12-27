@@ -1,7 +1,9 @@
+diff --git a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
+index 373bdfe54..01d7c0048 100644
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
-@@ -367,7 +367,7 @@
-     val v                     = child.eval(b)
+@@ -405,7 +405,7 @@ case class InList(
+   private def eachValue(v: Vec, b: Batch): Vec =
      val o                     = new Array[Boolean](b.size)
      var nulls: Array[Boolean] = null
 -    val noValues              = values.isEmpty && !hasNullValue
@@ -9,9 +11,11 @@
      var i                     = 0
      while i < b.size do
        val x = v.get(i)
+diff --git a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/RuntimeBinder.scala b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/RuntimeBinder.scala
+index d4fceb3a8..00e5a7b1f 100644
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/RuntimeBinder.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/RuntimeBinder.scala
-@@ -1019,8 +1019,6 @@
+@@ -1281,8 +1281,6 @@ class RuntimeBinder(planner: Planner):
            notInValues(sub) match
              case None =>
                none

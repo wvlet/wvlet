@@ -1,0 +1,62 @@
+-- One level of audience evaluation: the audiences not evaluated yet whose references all are, over
+-- the scope's condition matches (audience_matches) and the members of the audiences they
+-- reference (audience_evaluated). Level 0 evaluates the audiences without references, and level n
+-- those whose longest chain of references is n. The driver repeats it until a level leaves no
+-- audience pending or adds none; each level records how many audiences it added and left pending
+flow cdp_audiences_level(level: long) = {
+  stage rules = from cdp.main.audience_rules
+  stage resolved = from cdp.main.audience_resolved
+  stage open = from rules as r
+    | left join resolved as d on r.audience = d.audience
+    | where d.audience is null
+    | select distinct r.audience
+  stage blocked = from rules as r
+    | left join resolved as d on r.ref = d.audience
+    | where r.kind = 'audience' and d.audience is null
+    | select distinct r.audience
+  stage ready = from open as o
+    | left join blocked as b on o.audience = b.audience
+    | where b.audience is null
+    | select o.audience
+  stage own_matches = from cdp.main.audience_matches as m
+    | join ready as a on m.audience = a.audience
+    | select m.audience, m.grp, m.cond, m.negate, m.profile_id
+  stage reference_matches = from cdp.main.audience_evaluated as m
+    | join rules as r on r.ref = m.audience
+    | join ready as a on r.audience = a.audience
+    | where r.kind = 'audience'
+    | select distinct r.audience, r.grp, r.cond, r.negate, m.profile_id
+  stage level_matches = merge own_matches, reference_matches
+  -- A group holds for a profile when it matches every positive condition and no negated one
+  stage positive_conditions = from rules as r
+    | join ready as a on r.audience = a.audience
+    | where not r.negate
+    | select distinct r.audience, r.grp, r.cond
+    | group by audience, grp
+    | agg _.count as n
+  stage hits = from level_matches
+    | where not negate
+    | group by audience, grp, profile_id
+    | agg cond.count_distinct as n
+  stage vetoes = from level_matches
+    | where negate
+    | select distinct audience, grp, profile_id
+  stage members = from hits as h
+    | join positive_conditions as c on h.audience = c.audience and h.grp = c.grp and h.n = c.n
+    | left join vetoes as v
+      on h.audience = v.audience and h.grp = v.grp and h.profile_id = v.profile_id
+    | where v.profile_id is null
+    | select distinct h.audience, h.profile_id
+  stage ready_count = from ready
+    | agg _.count as added
+  stage open_count = from open
+    | agg _.count as n
+  stage level_row = from ready_count
+    | cross join open_count
+    | select level as level, added, n - added as pending
+  stage publish_members = from members append to cdp.main.audience_evaluated
+  stage publish_resolved = from ready
+    | select audience, level as level
+    | append to cdp.main.audience_resolved
+  stage record = from level_row append to cdp.main.audience_levels
+}

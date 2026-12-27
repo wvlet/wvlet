@@ -9,7 +9,7 @@ The design of syntax should follow a typing order of left-to-right, top-to-botto
 
 The language also needs to incorporate the best practices of software engineering in order to make the query reusable (modularity) and composable for building more complex queries and data processing pipelines.
 
- Each [relational operator](../syntax/#relational-operators) processes the input table data and returns a new table data, but the returned data is not limited to a simple table format. It can be a nested objects with additional metadata to enrich the query results.
+ Each [relational operator](../syntax/how-queries-work.md) processes the input table data and returns a new table data, but the returned data is not limited to a simple table format. It can be a nested objects with additional metadata to enrich the query results.
 
 ## Syntax Design Choices
 
@@ -123,4 +123,4 @@ Wvlet requires a schema only when it is necessary, such as when writing the quer
   - Although adding JSON string as the first-class syntax was an option, we didn't pursue this direction because of the complexity of managing JSON tokens in the same grammar. Also, JSON is not always the best choice for describing table data and floating-point values.    
 - Unlike ZetaSQL, which uses pipe operator `|>` to mix regular SQL and [pipe syntax](https://github.com/google/zetasql/blob/master/docs/pipe-syntax.md), Wvlet is a brand-new query language, isolated from SQL. So we don't need any such pipe operator for separating relational operators.
 - For debug operator, using significant indent for the subsequent debug expressions was considered, but we decided to use `{...}` sub query block for enclosing debug statements.
-- For `group by` operator, the default aggregation function for each column is `arbitrary` (`any`), which returns an arbitrary value from the grouped rows. This is because `arbitrary` is the most light-weight aggregation operator, which doesn't require reading all column values. When other type of aggregation is necessary, we can use `agg` operator to specify the aggregation function explicitly.
+- `group by` without `agg` returns each key with the rows of its group, as `groupBy` does in Scala, so that every prefix of a query has a result of its own. A column that isn't a key is the list of its values in the group, and `price.sum` is a call on that list. A database that can't return the rows with their names, types, and NULLs rejects the query when it is compiled, instead of returning something else.

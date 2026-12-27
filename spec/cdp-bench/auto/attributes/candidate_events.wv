@@ -1,0 +1,11 @@
+-- The profile events by event source, and under source '' each event once
+model cdp_auto_candidate_events = {
+  from cdp_auto_profile_events
+  | select profile_id, event_source, event_id, event_type, product_id, campaign_id, amount,
+      currency, event_sec, node
+  concat {
+    from cdp_auto_distinct_profile_events
+    | select profile_id, '' as event_source, event_id, event_type, product_id, campaign_id,
+        amount, currency, event_sec, node
+  }
+}

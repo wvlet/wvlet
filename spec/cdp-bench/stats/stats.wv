@@ -1,0 +1,4 @@
+flow cdp_stats(epoch: int, cutoff: long) = {
+  stage epoch_stats = from cdp_epoch_stats(epoch, cutoff)
+  stage publish_stats = from epoch_stats append to cdp.main.stats
+}

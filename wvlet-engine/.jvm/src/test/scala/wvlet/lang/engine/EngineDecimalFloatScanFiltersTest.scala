@@ -89,7 +89,7 @@ class EngineDecimalFloatScanFiltersTest extends UniTest:
     val f = Parquet.open(file)
     try
       val spec            = ScanSpec(filter = Some(filter))
-      val (_, _, options) = ParquetSource.readOptions(ParquetSource(file, file).schema, spec)
+      val (_, _, options) = ParquetSource.readOptions(ParquetSource(file, file).schema, spec, false)
       ParquetSource.selectRowGroups(f, spec, options).size
     finally
       f.close()

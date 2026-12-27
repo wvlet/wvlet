@@ -1,0 +1,27 @@
+-- The source simulator: events, attribute updates, deletion requests, order lines and updates,
+-- and catalog and campaign rows arriving in
+-- (prev_cutoff, cutoff] land in the landing tables. This is the upstream system writing, not a
+-- benchmark step.
+flow cdp_offer(prev_cutoff: long, cutoff: long) = {
+  stage arrivals = from cdp.main.source_stream
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+  stage land = from arrivals append to cdp.main.landing
+  stage attribute_arrivals = from cdp.main.attribute_source
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+  stage land_attributes = from attribute_arrivals append to cdp.main.attribute_landing
+  stage deletion_arrivals = from cdp.main.deletion_source
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+  stage land_deletions = from deletion_arrivals append to cdp.main.deletion_landing
+  stage order_line_arrivals = from cdp.main.order_line_source
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+  stage land_order_lines = from order_line_arrivals append to cdp.main.order_line_landing
+  stage order_update_arrivals = from cdp.main.order_update_source
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+  stage land_order_updates = from order_update_arrivals append to cdp.main.order_update_landing
+  stage product_arrivals = from cdp.main.product_source
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+  stage land_products = from product_arrivals append to cdp.main.product_landing
+  stage campaign_arrivals = from cdp.main.campaign_source
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+  stage land_campaigns = from campaign_arrivals append to cdp.main.campaign_landing
+}

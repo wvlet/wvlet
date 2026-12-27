@@ -46,7 +46,7 @@ import scala.util.Using
   * Replays the traces of the Lean model of `FactorOr` (formal/, exported by
   * `lake exe factor-or-traces`) against the engine. The model proves that factoring the conjuncts
   * common to every branch out of an `or` keeps the condition's value under three-valued logic,
-  * provided conjuncts with the same signature have the same value, and that the old `InList.sig`
+  * provided conjuncts with the same `ValueId` have the same value, and that the old `InList.sig`
   * (which left out a NULL value and joined the values with commas) broke this. For each traced
   * condition, this test checks that `Normalize` factors it as the model does, into as many
   * conjuncts, and that the engine returns the model's rows for the condition (with FactorOr on and

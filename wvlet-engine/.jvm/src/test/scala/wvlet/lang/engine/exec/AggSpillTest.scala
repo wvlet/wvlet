@@ -25,6 +25,7 @@ import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.TpchGen
+import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
@@ -203,6 +204,125 @@ class AggSpillTest extends UniTest:
     // One thread plans no partitioned aggregation
     if TaskRunner.default.parallelism > 1 then
       on.nonEmpty shouldBe true
+  }
+
+  // k repeats every 500 rows, and a chunk of the router holds many repeats
+  private val partialSchema = Schema(
+    IndexedSeq(
+      Field("s", PType.Int64),
+      Field("k", PType.Int64),
+      Field("m", PType.Str),
+      Field("d", PType.Float64)
+    )
+  )
+
+  private def partialRows(distinctKeys: Int): Seq[Batch] = (0 until 40).map { b =>
+    val r = Array.tabulate(1000)(i => b * 1000 + i)
+    Batch(
+      Array(
+        LongVec(PType.Int64, r.map(_.toLong), r.map(_ % 7 == 0)),
+        LongVec(PType.Int64, r.map(i => (i % distinctKeys).toLong), r.map(_ % distinctKeys == 3)),
+        StrVec(r.map(i => s"v${i * 31 % 1009}"), r.map(_ % 11 == 0)),
+        DoubleVec(r.map(_ * 0.1), null)
+      ),
+      1000
+    )
+  }
+
+  private def agg(name: String, column: Int): AggCall =
+    val t = partialSchema.types(column)
+    AggCall(name, Seq(ColRef(column, t, "")), false, None, t)
+
+  private val partialKey = IndexedSeq[VExpr](ColRef(1, PType.Int64, "k"))
+
+  // (sorted rows, rows merged, bytes spilled)
+  private def spillPartials(
+      batches: Seq[Batch],
+      aggs: IndexedSeq[AggCall],
+      merge: Boolean
+  ): (Seq[String], Long, Long) =
+    val schema = Schema(IndexedSeq(0, 1, 2).map(partialSchema.fields))
+    val out    = Schema(schema.fields(1) +: aggs.map(a => Field(a.name, a.ptype)))
+    val memory = MemoryPool().newQuery().withSpill(64L * 1024, spillRoot.getPath)
+    val before = SpilledPartials.rowsMerged.get()
+    try
+      val rows =
+        MemoryContext.withCurrent(memory) {
+          PartitionedAggOp(
+            BatchesOp(schema, batches.map(b => Batch(b.columns.take(3), b.size))),
+            partialKey,
+            aggs,
+            out,
+            TaskRunner.default,
+            minParallelRows = 0
+          ).withMergeSpilledPartials(merge)
+            .drain()
+            .flatMap(b => (0 until b.size).map(i => b.row(i).mkString("|")))
+            .sorted
+        }
+      memory.reservedBytes shouldBe 0L
+      (rows, SpilledPartials.rowsMerged.get() - before, memory.spilledBytes)
+    finally
+      memory.close()
+
+  test("should merge equal keys of a chunk before spilling it") {
+    val batches                = partialRows(distinctKeys = 500)
+    val aggs                   = IndexedSeq(agg("max", 2), agg("sum", 0))
+    val (on, merged, small)    = spillPartials(batches, aggs, merge = true)
+    val (off, unmerged, large) = spillPartials(batches, aggs, merge = false)
+    on shouldBe off
+    on.size shouldBe 500
+    val rows = batches.flatMap(b => (0 until b.size).map(b.row))
+    on shouldBe
+      rows
+        .groupBy(_(1))
+        .map { (k, rs) =>
+          val texts = rs.map(_(2)).filter(_ != null).map(_.toString)
+          val sums  = rs.map(_(0)).filter(_ != null).map(_.toString.toLong)
+          s"${k}|${texts.max}|${sums.sum}"
+        }
+        .toSeq
+        .sorted
+    merged > 30000 shouldBe true
+    unmerged shouldBe 0L
+    (small * 4 < large) shouldBe true
+    spillFolders shouldBe Nil
+  }
+
+  test("should not merge chunks of near-unique keys") {
+    val batches         = partialRows(distinctKeys = 39000)
+    val aggs            = IndexedSeq(agg("max", 2), agg("sum", 0))
+    val (on, merged, _) = spillPartials(batches, aggs, merge = true)
+    merged shouldBe 0L
+    on shouldBe spillPartials(batches, aggs, merge = false)._1
+  }
+
+  test("should merge only aggregates that read their own results") {
+    def of(columns: Seq[Int], aggs: AggCall*): Boolean =
+      SpilledPartials
+        .of(Schema(columns.toIndexedSeq.map(partialSchema.fields)), partialKey, aggs.toIndexedSeq)
+        .isDefined
+    of(Seq(0, 1, 2), agg("sum", 0), agg("min", 2)) shouldBe true
+    of(Seq(0, 1), agg("max", 0)) shouldBe true
+    // A column that no aggregate reads, or that two read
+    of(Seq(0, 1, 2), agg("sum", 0)) shouldBe false
+    of(Seq(0, 1), agg("sum", 0), agg("min", 0)) shouldBe false
+    of(Seq(0, 1), agg("count", 0)) shouldBe false
+    of(Seq(0, 1), agg("sum", 0).copy(distinct = true)) shouldBe false
+    // A sum of another type than its argument
+    of(Seq(0, 1), agg("sum", 0).copy(ptype = PType.Decimal(38, 0))) shouldBe false
+    // The partial sums of an average of integers
+    of(Seq(0, 1, 2, 3), agg("sum", 0), agg("min", 2), agg("sum", 3)) shouldBe true
+  }
+
+  test("should estimate the distinct hashes of a chunk") {
+    val random = scala.util.Random(42)
+    for (rows, distinct) <- Seq(100000 -> 1000, 100000 -> 50000, 65536 -> 65536) do
+      val values   = Array.fill(distinct)(random.nextInt())
+      val hashes   = IndexedSeq(Array.tabulate(rows)(i => values(i % distinct)))
+      val estimate = SpilledPartials.distinctHashes(hashes)
+      math.abs(estimate - distinct) < distinct * 0.05 shouldBe true
+    SpilledPartials.distinctHashes(IndexedSeq.empty) shouldBe 0L
   }
 
   test("should delete a query's spill files when it fails") {

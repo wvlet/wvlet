@@ -19,17 +19,23 @@ trait int = {
 
   -- @example from [[1], [null]] as t(x) select x.or_else(0)
   def or_else(other:int): int = sql"coalesce(${this},${other})"
+  def null_if(v:any): int = sql"nullif(${this},${v})"
 
+  -- Absolute value
   -- @example from [[-5]] as t(x) select x.abs
   def abs: int = sql"abs(${this})"
+  -- Round up to the nearest integer
   def ceil: int = sql"ceil(${this})"
+  -- Round down to the nearest integer
   def floor: int = sql"floor(${this})"
+  -- Remainder of dividing this value by the divisor (SQL mod)
   -- @example 17.mod(5)
   def mod(divisor:int): int = sql"mod(${this},${divisor})"
 
-  -- Greatest common divisor and least common multiple (non-negative; 0 when both are 0)
+  -- Greatest common divisor (non-negative; 0 when both are 0)
   -- @example 12.gcd(18)
   def gcd(other:long) in duckdb: long = sql"gcd(${this},${other})"
+  -- Least common multiple (non-negative; 0 when either is 0)
   -- @example 4.lcm(6)
   def lcm(other:long) in duckdb: long = sql"lcm(${this},${other})"
   -- n! for n in 0..20 (an error for negative n or when the result exceeds a long)
@@ -43,6 +49,7 @@ trait int = {
   def from_unixtime in snowflake: timestamp = sql"to_timestamp_ntz(${this})"
   def from_unixtime in bigquery: timestamp = sql"timestamp_seconds(${this})"
 
+  -- True if this value is between l and r, both inclusive (SQL between)
   -- @example 5.between(1, 10)
   def between(l:int, r:int): boolean = sql"${this} between ${l} and ${r}"
 }

@@ -85,10 +85,59 @@ class ScanOp(
       lazyStrings,
       Option(decodeRunner).filter(_ => parallelColumnDecode),
       parallelStringDecode,
-      plainStringBytes
+      plainStringBytes,
+      keyFilters(),
+      stringKeyFilters(),
+      flatFloatLists
     )
 
-  private lazy val it: Iterator[Batch] = source.scan(spec)
+  /** The string build keys of the runtime filters set by now, for the columns the source takes */
+  private def stringKeyFilters(): Seq[StringKeyFilter] =
+    if runtimeFilters.isEmpty || !source.takesKeyFilters then
+      return Nil
+    runtimeFilters.flatMap { f =>
+      f.stringKeys.filter(_ => source.takesStringKeys(f.column)).map(StringKeyFilter(f.column, _))
+    }
+
+  /**
+    * The build keys of the runtime filters set by now, for a source that reads fewer rows by them
+    * ([[TableSource.takesKeyFilters]]): the keys themselves while the build has at most
+    * [[KeyFilter.MaxKeys]] of them, else their range. Rows are still tested by [[narrow]]
+    */
+  private def keyFilters(): Seq[KeyFilter] =
+    if runtimeFilters.isEmpty || !source.takesKeyFilters then
+      return Nil
+    runtimeFilters.flatMap { f =>
+      val typed = schema
+        .fields
+        .indices
+        .find(sourceColumnName(_) == f.column)
+        .exists(i => keyType(schema(i).ptype))
+      for
+        (lo, hi) <- f.keyRange
+        if typed && source.canRowFilterOn(f.column)
+      yield KeyFilter(
+        f.column,
+        lo,
+        hi,
+        Option(f.rowFilter).flatMap(_.keys(KeyFilter.MaxKeys)).map(_.toIndexedSeq)
+      )
+    }
+
+  private var opened: Iterator[Batch] = null
+
+  private def it: Iterator[Batch] =
+    if opened == null then
+      opened = source.scan(spec)
+    opened
+
+  /** Closes a scan's rows that hold resources until read to the end (an exchange's streams) */
+  override def close(): Unit =
+    opened match
+      case c: AutoCloseable =>
+        c.close()
+      case _ =>
+    super.close()
 
   /** The source column name of output position i */
   def sourceColumnName(i: Int): String = source.schema(columns.map(_(i)).getOrElse(i)).name
@@ -139,6 +188,16 @@ class ScanOp(
 
   def withPlainStringBytes(enabled: Boolean): this.type =
     plainStringBytes = enabled
+    this
+
+  /**
+    * Whether Parquet lists of floats are held as primitive arrays (`flat_float_lists`,
+    * [[ScanSpec.flatFloatLists]])
+    */
+  var flatFloatLists: Boolean = false
+
+  def withFlatFloatLists(enabled: Boolean): this.type =
+    flatFloatLists = enabled
     this
 
   /**
@@ -227,6 +286,7 @@ class ScanOp(
     .withDictionaryEntries(s.dictionaryEntries)
     .withLazyStrings(s.lazyStrings)
     .withPlainStringBytes(s.plainStringBytes)
+    .withFlatFloatLists(s.flatFloatLists)
     .withSourceJoinFilters(s.sourceJoinFilters)
     .withJoinFiltersFirst(s.joinFiltersFirst)
     .withSparseKeyPassRates(s.sparseKeyPassRates)
@@ -380,14 +440,16 @@ class ScanOp(
     * an integer or date column the source's row filter compares as the engine does
     */
   private def sourceTestable(f: RuntimeFilter, pos: Int): Option[RowKeyFilter] =
-    val rf    = f.rowFilter
-    val typed =
-      schema(pos).ptype match
-        case PType.Int32 | PType.Int64 | PType.Date =>
-          true
-        case _ =>
-          false
-    Option(rf).filter(_ => typed && source.canRowFilterOn(f.column))
+    val rf = f.rowFilter
+    Option(rf).filter(_ => keyType(schema(pos).ptype) && source.canRowFilterOn(f.column))
+
+  /** Whether a source's row filter may test runtime filter keys of type t */
+  private def keyType(t: PType): Boolean =
+    t match
+      case PType.Int32 | PType.Int64 | PType.Date =>
+        true
+      case _ =>
+        false
 
   /**
     * Whether the source reads a part with [min, max] of `rf`'s column ([[keySetRowGroupFilters]])
@@ -479,6 +541,7 @@ class ScanOp(
     * tested ([[joinRowFilters]]) are skipped
     */
   def narrow(b: Batch): Batch =
+    QueryProgress.scanned(b.size)
     if rowFilters.isEmpty || b.size == 0 then
       return b
     var sel: Array[Int] = null
@@ -512,7 +575,7 @@ class ScanOp(
     * The next non-empty batch. Each source batch first checks [[QueryToken]], so Ctrl-C in the npm
     * REPL, where the query blocks the only thread, stops a scan between batches
     */
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     var b: Batch = null
     while b == null && it.hasNext do
       QueryToken.check()

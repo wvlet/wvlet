@@ -1,0 +1,5 @@
+-- error: STAGE_NOT_FOUND Stage 'no_such_stage', which stage 'src' depends on
+-- A stage that depends on an undefined stage would not wait for anything
+flow UndefinedStageDependencyFlow = {
+  stage src = from [[1]] as t(id) depends on no_such_stage
+}

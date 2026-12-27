@@ -1,0 +1,4 @@
+epoch,customer_id,action
+3,c006,reminder
+4,c002,reminder
+4,c004,reminder

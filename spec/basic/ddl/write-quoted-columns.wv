@@ -1,0 +1,37 @@
+-- Writes name the columns, so names that SQL has to quote must stay quoted
+from [[1, 10, 5], [3, 30, 8]] as t(id, `a b`, `order`)
+save to quoted_columns_t
+
+from [[4, 40, 9]] as t(id, `a b`, `order`)
+append to quoted_columns_t
+
+append to quoted_columns_t on id {
+  from [[1, 11, 6], [2, 20, 7]] as t(id, `a b`, `order`)
+}
+
+from [[2, 21, 1], [3, 31, 0], [5, 50, 2]] as t(id, `a b`, `order`)
+append to quoted_columns_t on id
+  when matched and new.`order` = 0 then delete
+  when matched then update `a b` = new.`a b`
+  when unmatched then insert
+
+from [[60, 3, 6]]
+append to quoted_columns_t(`a b`, `order`, id)
+
+from quoted_columns_t
+order by id
+test _.rows should be [[1, 11, 6], [2, 21, 7], [4, 40, 9], [5, 50, 2], [6, 60, 3]]
+
+from [[1, 10, 5]] as t(id, `a.b`, `Select`)
+save to quoted_columns_2
+
+from [[6, 20, 2]] as t(`Select`, `a.b`, id)
+append to quoted_columns_2
+
+append to quoted_columns_2 on id {
+  from [[2, 21, 8]] as t(id, `a.b`, `Select`)
+}
+
+from quoted_columns_2
+order by id
+test _.rows should be [[1, 10, 5], [2, 21, 8]]

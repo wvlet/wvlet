@@ -2,7 +2,10 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.uni.test.UniTest
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.parser.WvletParser
 
@@ -61,12 +64,6 @@ class HiveSqlGeneratorTest extends UniTest:
       "select a from t union all select b from u union all select c from v"
   }
 
-  test("generate Hive-specific functions") {
-    // Note: Function transformation is now done in HiveRewriteFunctions phase
-    // These tests would need full compilation pipeline to work properly
-    pending("Function transformation requires full compilation pipeline")
-  }
-
   test("array constructor syntax") {
     val sql = generateSQL("select [1, 2, 3] as arr")
     // Hive uses ARRAY prefix syntax
@@ -82,20 +79,6 @@ class HiveSqlGeneratorTest extends UniTest:
     sql shouldContain "{a: 1, b: 2}"
   }
 
-  test("LATERAL VIEW for unnest") {
-    // Note: This test only uses the parser, not the full compiler with transformations
-    // The HiveRewriteUnnest transformation is already added to compiler phases,
-    // but to test it properly we would need to run the full compilation pipeline
-    pending("Test needs full compilation pipeline, not just parser")
-    val sql = generateSQL("""
-      from t 
-      cross join unnest(arr) as u(elem)
-      select elem
-    """)
-    sql shouldContain "LATERAL VIEW explode(arr)"
-    sql shouldNotContain "unnest"
-  }
-
   test("VALUES without parentheses") {
     val unit = CompilationUnit.fromSqlString("insert into t values (1, 'a'), (2, 'b')")
     val plan = SqlParser(unit).parse()
@@ -104,6 +87,68 @@ class HiveSqlGeneratorTest extends UniTest:
     // Hive doesn't require parentheses around VALUES
     sql shouldContain "values"
     sql shouldNotContain "(values"
+  }
+
+  test("should name the columns of a table value with Hive's table function") {
+    printSQL("select * from (values (1, 10)) as t(id, x)") shouldContain
+      "from table(values (1, 10)) as t(id, x)"
+    printSQL("select * from (values (1, 10)) as t") shouldContain "from (values (1, 10)) as t"
+    printSQL("select * from (values (1, 10))") shouldContain "from (values (1, 10)) as wv_values"
+    printSQL("select * from (values (1)) cross join (values (2))") shouldContain
+      "(values (2)) as wv_values2"
+    printSQL("select * from (values 1, 2) as t(id)") shouldContain
+      "from table(values (1), (2)) as t(id)"
+    generateSQL("from [[1, 10]] as t(id, x)").replaceAll("\\s+", " ") shouldContain
+      "from table(values (1, 10)) as t(id, x)"
+    printSQL("select * from (values (1, 10)) as t(id, x)", DBType.DuckDB) shouldContain
+      "from (values (1, 10)) as t(id, x)"
+  }
+
+  test("should quote identifiers with backquotes for Hive") {
+    printSQL("select a as \"order count\" from t") shouldBe "select a as `order count` from t"
+    printSQL("select \"a`b\" from \"my table\" as \"x y\"") shouldBe
+      "select `a``b` from `my table` as `x y`"
+    printSQL("select a as \"order count\" from t", DBType.Trino) shouldBe
+      "select a as \"order count\" from t"
+    generateSQL("from t select a as `order count`") shouldContain "as `order count`"
+    printSQL(
+      "select * from (select 1 as \"a b\") as t natural join (select 1 as \"a b\") as u"
+    ) shouldContain "using (`a b`)"
+  }
+
+  test("should quote identifiers with backquotes and escapes for BigQuery") {
+    printSQL("select a as \"order count\", \"order\" from t", DBType.BigQuery) shouldBe
+      "select a as `order count`, `order` from t"
+    printSQL("select \"a`b\", \"c\\d\" from t", DBType.BigQuery) shouldBe
+      "select `a\\`b`, `c\\\\d` from t"
+  }
+
+  test("should quote the catalog column of show schemas in the dialect's quote") {
+    def showSchemas(dbType: DBType): String =
+      val unit   = CompilationUnit.fromWvletString("show schemas")
+      val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
+        .compileSingleUnit(unit)
+      GenSQL.generateSQL(unit)(using result.context)
+    for t <- Seq(DBType.Hive, DBType.BigQuery) do
+      showSchemas(t) shouldContain "catalog_name as `catalog`"
+    showSchemas(DBType.Trino) shouldContain "catalog_name as \"catalog\""
+  }
+
+  test("should print an aliased subquery in one pair of parentheses") {
+    for t <- Seq(DBType.Hive, DBType.Trino, DBType.DuckDB, DBType.Snowflake) do
+      printSQL("select x from (select a as x from t) as s", t) shouldNotContain "( ("
+      printSQL("select x from (select a from t union all select b from u) as s", t) shouldNotContain
+        "( ("
+      printSQL("select * from (values (1, 2)) as t(a, b)", t) shouldContain "(values (1, 2"
+      printSQL("select * from (select * from (values (1, 2)) as t(a, b)) as s", t).replace(
+        "( ",
+        "("
+      ) shouldNotContain "((select"
+    printSQL("select * from (values (1)) as t(\"a b\")") shouldContain "as t(`a b`)"
+  }
+
+  test("should print a decimal with its leading zero") {
+    printSQL("select a from t where a > .06") shouldContain "a > 0.06"
   }
 
 end HiveSqlGeneratorTest

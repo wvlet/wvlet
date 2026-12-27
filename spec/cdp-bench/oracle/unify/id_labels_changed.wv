@@ -1,0 +1,5 @@
+-- The labels the last round changed; the fixpoint is reached at zero
+from id_labels_next as n
+join id_labels as l on l.node = n.node
+where n.label != l.label
+select count(*) as changed

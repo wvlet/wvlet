@@ -1,0 +1,7 @@
+-- The profiles in one journey's exit audience
+model cdp_journey_exits(at_journey: string) = {
+  from cdp.main.audience_members as a
+  | join cdp_journey_audiences as j on a.audience = j.exit_audience
+  | where j.journey = at_journey
+  | select distinct a.profile_id
+}

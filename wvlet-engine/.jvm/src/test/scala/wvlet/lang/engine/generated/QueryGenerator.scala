@@ -29,6 +29,35 @@ object QueryGenerator:
     Builder(p.rng).query(2)
   }
 
+  /** A query of any shape, with the NaN shapes that [[Builder]] avoids */
+  val nanShaped: Gen[Query] = Gen { p =>
+    NaNBuilder(p.rng).query(2)
+  }
+
+  /** A [[Builder]] that keeps the NaN shapes of [[KnownDifferences]] */
+  private[generated] class NaNBuilder(r: Random) extends Builder(r):
+    override protected def avoidsNaN: Boolean = false
+
+    // Half the picks among columns take the column with NaN, and half of the double constants
+    // are NaN, so that the shapes come often
+    override protected def pick[A](xs: Seq[A]): A =
+      val nan = xs.filter {
+        case c: E.Col =>
+          Query.holdsNaN(c)
+        case _ =>
+          false
+      }
+      if nan.nonEmpty && nan.size < xs.size && r.nextBoolean() then
+        nan(r.nextInt(nan.size))
+      else
+        super.pick(xs)
+
+    override protected def const(t: T): Lit =
+      if t == T.Float64 && r.nextBoolean() then
+        Lit(Some("NaN"), t)
+      else
+        super.const(t)
+
   /**
     * One select item that may fail, over one table without a filter: there, no order of evaluation
     * can decide which rows it runs on
@@ -63,8 +92,28 @@ object QueryGenerator:
   /** The first seeds of [[SharingGenerator.aggregated]] */
   def aggregatedSeeds(n: Int): Seq[Long] = (0 until n).map(i => BaseSeeds + 11 + 20L * i)
 
+  /**
+    * Another one in ten has NaN where the other seeds avoid it: MIN, MAX, and COUNT DISTINCT over
+    * doubles, NaN in IN lists, and IN over a subquery of doubles ([[NaNBuilder]])
+    */
+  def isNaNShaped(seed: Long): Boolean = seed >= BaseSeeds && seed % 20 == 3
+
+  /** The first seeds of [[NaNBuilder]] */
+  def nanSeeds(n: Int): Seq[Long] = (0 until n).map(i => BaseSeeds + 3 + 20L * i)
+
+  /**
+    * Another one in ten adds `random()` in correlated scalar subqueries
+    * ([[SharingGenerator.volatile]])
+    */
+  def isVolatile(seed: Long): Boolean = seed >= BaseSeeds && seed % 20 == 5
+
+  /** The first seeds of [[SharingGenerator.volatile]] */
+  def volatileSeeds(n: Int): Seq[Long] = (0 until n).map(i => BaseSeeds + 5 + 20L * i)
+
   /** Whether [[Builder]] alone makes the seed's query */
-  def isBase(seed: Long): Boolean = !isSharing(seed) && !isCorrelated(seed) && !isAggregated(seed)
+  def isBase(seed: Long): Boolean =
+    !isSharing(seed) && !isCorrelated(seed) && !isAggregated(seed) && !isNaNShaped(seed) &&
+      !isVolatile(seed)
 
   def fromSeed(seed: Long): Query =
     // Mix the seed, since the first draws of neighboring Random seeds are close
@@ -76,6 +125,10 @@ object QueryGenerator:
         SharingGenerator.correlated
       else if isAggregated(seed) then
         SharingGenerator.aggregated
+      else if isNaNShaped(seed) then
+        nanShaped
+      else if isVolatile(seed) then
+        SharingGenerator.volatile
       else if rng.nextInt(8) == 0 then
         failing
       else
@@ -89,8 +142,17 @@ object QueryGenerator:
       s"${prefix}${names}"
 
     protected def pick[A](xs: Seq[A]): A = xs(r.nextInt(xs.size))
-    protected def chance(percent: Int)   = r.nextInt(100) < percent
-    protected def comparable(c: E.Col)   = c.use == Use.Any
+
+    // The fixed seeds avoid these, so that their queries stay (KnownDifferences)
+    protected def avoidsNaN: Boolean               = true
+    protected def avoidsMinMax(c: E.Col): Boolean  = avoidsNaN && KnownDifferences.minMaxAvoids(c)
+    protected def avoidsInQuery(c: E.Col): Boolean = avoidsNaN && KnownDifferences.inQueryAvoids(c)
+    protected def avoidsInList(l: Lit): Boolean    = avoidsNaN && KnownDifferences.inListAvoids(l)
+    protected def avoidsCountDistinct(c: E.Col): Boolean =
+      avoidsNaN && KnownDifferences.countDistinctAvoids(c)
+
+    protected def chance(percent: Int) = r.nextInt(100) < percent
+    protected def comparable(c: E.Col) = c.use == Use.Any
 
     protected val tableChoices = Seq.fill(10)("t1") ++ Seq.fill(7)("t2") ++ Seq("one", "none")
 
@@ -307,7 +369,7 @@ object QueryGenerator:
           case E.In(x, vs, n) =>
             List(
               E.In(x, vs, !n),
-              E.In(x, List(const(x.t)).filterNot(KnownDifferences.inListAvoids) ++ vs.drop(1), n)
+              E.In(x, List(const(x.t)).filterNot(avoidsInList) ++ vs.drop(1), n)
             )
           case E.Like(x, p, n) =>
             List(E.Like(x, p, !n), E.Like(x, pick(patterns), n))
@@ -509,8 +571,8 @@ object QueryGenerator:
           case 3 if numbers.nonEmpty =>
             val c = pick(numbers)
             Some(E.Window("sum", List(c), partition, keys, frame, sumType(c)))
-          case 4 if usable.exists(c => !KnownDifferences.minMaxAvoids(c)) =>
-            val c = pick(usable.filterNot(KnownDifferences.minMaxAvoids))
+          case 4 if usable.exists(c => !avoidsMinMax(c)) =>
+            val c = pick(usable.filterNot(avoidsMinMax))
             Some(E.Window(pick(Seq("min", "max")), List(c), partition, keys, frame, c.t))
           case _ =>
             Some(
@@ -566,15 +628,15 @@ object QueryGenerator:
         else
           Some(pick(usable))
       (r.nextInt(4), c) match
-        case (0 | 1, Some(x)) if column(x.t).nonEmpty && !KnownDifferences.inQueryAvoids(x) =>
+        case (0 | 1, Some(x)) if column(x.t).nonEmpty && !avoidsInQuery(x) =>
           val q = Query(
             inner,
             where,
             Body.Select(List(fresh("c") -> pick(column(x.t))), distinct = chance(20))
           )
           E.InQuery(x, q, r.nextBoolean())
-        case (2, Some(x)) if column(x.t).exists(y => !KnownDifferences.minMaxAvoids(y)) =>
-          val y = pick(column(x.t).filterNot(KnownDifferences.minMaxAvoids))
+        case (2, Some(x)) if column(x.t).exists(y => !avoidsMinMax(y)) =>
+          val y = pick(column(x.t).filterNot(avoidsMinMax))
           val f = pick(Seq("min", "max"))
           val q = Query(
             inner,
@@ -649,12 +711,7 @@ object QueryGenerator:
               pick(usable)
           (
             fresh("n"),
-            Agg(
-              "count",
-              Some(e),
-              d && comparable(e) && !KnownDifferences.countDistinctAvoids(e),
-              T.Int64
-            )
+            Agg("count", Some(e), d && comparable(e) && !avoidsCountDistinct(e), T.Int64)
           )
       r.nextInt(5) match
         case 0 | 1 =>
@@ -674,7 +731,7 @@ object QueryGenerator:
         case 3 if small.nonEmpty =>
           (fresh("avg"), Agg("avg", Some(pick(small)), distinct = false, T.Float64))
         case 4 if usable.nonEmpty =>
-          val ok = usable.filterNot(c => KnownDifferences.minMaxAvoids(c))
+          val ok = usable.filterNot(c => avoidsMinMax(c))
           if ok.isEmpty then
             count
           else
@@ -801,7 +858,7 @@ object QueryGenerator:
               List
                 .fill(1 + r.nextInt(4))(const(c.t))
                 .map(x =>
-                  if KnownDifferences.inListAvoids(x) then
+                  if avoidsInList(x) then
                     Lit(Some("0.1"), c.t)
                   else
                     x

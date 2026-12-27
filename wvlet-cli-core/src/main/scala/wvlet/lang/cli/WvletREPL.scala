@@ -32,12 +32,16 @@ import wvlet.lang.api.v1.query.QuerySelection.Describe
 import wvlet.lang.cli.terminal.REPLTerminal
 import wvlet.lang.compiler.parser.*
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.QueryCancel
+import wvlet.lang.compiler.QueryTimeout
 import wvlet.lang.compiler.SourceFile
 import wvlet.lang.compiler.connector.QueryStats
 import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.model.plan.QueryStatement
+import wvlet.lang.runner.ErrorResult
 import wvlet.lang.runner.LastOutput
+import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.ScriptRunner
 import wvlet.uni.log.LogSupport
 
@@ -56,8 +60,24 @@ import scala.util.Success
   * @param terminal
   *   Terminal implementation (UniTerminal for interactive, HeadlessTerminal for non-interactive)
   */
-class WvletREPL(runner: ScriptRunner, terminal: REPLTerminal) extends AutoCloseable with LogSupport:
+class WvletREPL(
+    runner: ScriptRunner,
+    terminal: REPLTerminal,
+    initialTimeoutMillis: Option[Long] = None
+) extends AutoCloseable
+    with LogSupport:
   import WvletREPL.*
+
+  // How long each query may take (`--timeout`, the timeout command)
+  private var timeoutMillis: Option[Long] = initialTimeoutMillis
+
+  // A statement past the timeout fails like any other, so that its error is shown and kept for clip
+  private def runStatement(request: QueryRequest)(using QueryProgressMonitor): QueryResult =
+    try
+      QueryCancel.withTimeout(timeoutMillis)(runner.runStatement(request))
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.OPERATION_TIMED_OUT =>
+        ErrorResult(e)
 
   private val queries: REPLQueries = REPLCompat.newQueries()
 
@@ -88,6 +108,8 @@ class WvletREPL(runner: ScriptRunner, terminal: REPLTerminal) extends AutoClosea
 
       override def newQuery(sql: String): Unit = printLine(f"Query starting...")
 
+      override def engineProgressMillis: Option[Long] = Option.when(terminal.isRealTerminal)(100L)
+
       override def reportProgress(metric: QueryMetric): Unit =
         metric match
           case stats: QueryStats =>
@@ -97,12 +119,15 @@ class WvletREPL(runner: ScriptRunner, terminal: REPLTerminal) extends AutoClosea
               lastUpdateTimeMillis = t
               val elapsed = stats.elapsedMs.getOrElse(0L)
               val rows    = stats.rowsProcessed.getOrElse(0L)
-              val done    = stats.splitsCompleted.getOrElse(0)
-              val total   = stats.splitsTotal.getOrElse(0)
-              val msg     =
+              // Only a cluster such as Trino's has splits
+              val splits = stats
+                .splitsTotal
+                .map(total => s" ${stats.splitsCompleted.getOrElse(0)}/${total}")
+                .getOrElse("")
+              val msg =
                 f"Query ${stats.state.toString.toLowerCase} ${ElapsedTime.succinctMillis(
                     elapsed
-                  )}%6s [${Count.succinct(rows)} rows] ${done}/${total}"
+                  )}%6s [${Count.succinct(rows)} rows]${splits}"
               printLine(msg)
           case _ =>
 
@@ -130,9 +155,7 @@ class WvletREPL(runner: ScriptRunner, terminal: REPLTerminal) extends AutoClosea
   private def runStmt(trimmedLine: String): Unit =
     if trimmedLine.nonEmpty then
       queries.runThen(terminal) {
-        runner.runStatement(
-          QueryRequest(query = trimmedLine, querySelection = All, isDebugRun = true)
-        )
+        runStatement(QueryRequest(query = trimmedLine, querySelection = All, isDebugRun = true))
       } { result =>
         // Display output and save for clip commands
         val output =
@@ -206,7 +229,7 @@ class WvletREPL(runner: ScriptRunner, terminal: REPLTerminal) extends AutoClosea
       val lastLine      = lines.lastOption.getOrElse("")
       val lineNum       = lines.size
       runFromKeyBinding {
-        runner.runStatement(
+        runStatement(
           QueryRequest(
             query = queryFragment,
             querySelection = Describe,
@@ -233,9 +256,9 @@ class WvletREPL(runner: ScriptRunner, terminal: REPLTerminal) extends AutoClosea
       val lineNum       = lines.size
       val samplingQuery = s"${queryFragment}\nlimit ${runner.getResultRowLimit}"
       runFromKeyBinding {
-        runner.runStatement(
-          QueryRequest(query = samplingQuery, querySelection = All, isDebugRun = true)
-        )(using QueryProgressMonitor.noOp) // Progress lines would break the input being edited
+        runStatement(QueryRequest(query = samplingQuery, querySelection = All, isDebugRun = true))(
+          using QueryProgressMonitor.noOp
+        ) // Progress lines would break the input being edited
       }.foreach { result =>
         // The input is being edited, so print the result above it instead of paging it
         val output = runner.renderOutput(samplingQuery, result, terminal.width)
@@ -359,6 +382,15 @@ class WvletREPL(runner: ScriptRunner, terminal: REPLTerminal) extends AutoClosea
             info(s"Set the column width to: ${width}")
             runner.setMaxColWidth(width)
           true
+        case "timeout" =>
+          trimmedLine.split("\\s+", 2).lift(1) match
+            case Some("off") =>
+              timeoutMillis = None
+            case Some(t) =>
+              timeoutMillis = Some(QueryTimeout.parseMillis(t))
+            case None =>
+          info(s"Query timeout: ${timeoutMillis.map(QueryTimeout.format).getOrElse("off")}")
+          true
         case "context" =>
           val catalog = runner.getCurrentCatalog
           val schema  = runner.getCurrentSchema
@@ -401,6 +433,7 @@ object WvletREPL extends LogSupport:
     "clip-query",
     "rows",
     "col-width",
+    "timeout",
     "context"
   )
 
@@ -415,6 +448,7 @@ object WvletREPL extends LogSupport:
       | clip-query : Clip the last query to the clipboard
       | rows       : Set the maximum number of query result rows to display (default: 40)
       | col-width  : Set the maximum column width to display (default: 150)
+      | timeout    : Stop queries that take longer, e.g., timeout 30s, or timeout off (default)
       | git        : Run a git command in the shell
       | gh         : Run a GitHub command in the shell
       | ! (command): Run a shell command, e.g., ! ls
@@ -491,35 +525,29 @@ object WvletREPL extends LogSupport:
     var toContinue = true
     var lastOffset = 0
     while toContinue do
-      try
-        val t = scanner.nextToken()
+      val t = scanner.nextToken()
 
-        // Extract the raw string between the last offset and the current token
-        val rawString: String = src.getContent.slice(lastOffset, t.offset + t.length).mkString
-        lastOffset = t.offset + t.length
+      // Extract the raw string between the last offset and the current token
+      val rawString: String = src.getContent.slice(lastOffset, t.offset + t.length).mkString
+      lastOffset = t.offset + t.length
 
-        t.token match
-          case WvletToken.EOF =>
-            toContinue = false
-          case WvletToken.ERROR =>
-            builder.append(rawString)
-          case WvletToken.COMMENT =>
-            colored(rawString, AnsiColor.YELLOW)
-          case WvletToken.DOC_COMMENT =>
-            colored(rawString, AnsiColor.BLUE)
-          case token if token.isLiteral =>
-            colored(rawString, AnsiColor.GREEN)
-          case token if token.isKeyword =>
-            colored(rawString, AnsiColor.CYAN)
-          case WvletToken.IDENTIFIER =>
-            colored(rawString, AnsiColor.WHITE)
-          case _ =>
-            builder.append(rawString)
-      catch
-        case e: WvletLangException if e.statusCode == StatusCode.UNCLOSED_MULTILINE_LITERAL =>
-          // Skip the rest of the line
-          builder.append(src.getContent.slice(lastOffset, src.getContent.length).mkString)
+      t.token match
+        case WvletToken.EOF =>
           toContinue = false
+        case WvletToken.ERROR =>
+          builder.append(rawString)
+        case WvletToken.COMMENT =>
+          colored(rawString, AnsiColor.YELLOW)
+        case WvletToken.DOC_COMMENT =>
+          colored(rawString, AnsiColor.BLUE)
+        case token if token.isLiteral =>
+          colored(rawString, AnsiColor.GREEN)
+        case token if token.isKeyword =>
+          colored(rawString, AnsiColor.CYAN)
+        case WvletToken.IDENTIFIER =>
+          colored(rawString, AnsiColor.WHITE)
+        case _ =>
+          builder.append(rawString)
     end while
 
     builder.toString

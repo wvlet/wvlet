@@ -17,19 +17,5 @@
 import './target/uni-ui.css'
 import './index.css'
 
-// Monaco's background work, such as finding links and completing words, runs in this worker. Without
-// getWorker, Monaco starts a worker of its own whose imports don't resolve in the built site
-import EditorWorker from '../node_modules/monaco-editor/esm/vs/editor/editor.worker.js?worker'
-self.MonacoEnvironment = {
-  getWorker() {
-    return new EditorWorker()
-  }
-}
-import { MonacoEditor } from '../wvlet-ui/src/main/scala/wvlet/lang/ui/component/monaco/MonacoEditor.ts'
-import '../wvlet-ui/src/main/scala/wvlet/lang/ui/component/monaco/WvletLanguage.ts'
-
-// Make the MonacoEditor class accessible from @JSGlobal in Scala.js
-window.MonacoEditor = MonacoEditor;
-
 // Start Scala.js code. Queries run on Wvlet's columnar engine in the browser; no DuckDB-Wasm.
 import('__target__/main.js')

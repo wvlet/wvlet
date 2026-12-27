@@ -1,0 +1,7 @@
+-- Erasure: a customer's first sealed deletion request, received at erased_sec, erases the records
+-- received at or before it
+from deletion_requests
+where arrival_sec > run_origin and arrival_sec <= run_cutoff
+group by customer_id
+select customer_id, min(arrival_sec) as erased_sec
+save to erasures

@@ -1,0 +1,8 @@
+-- Every identifier with its component's persistent id
+model cdp_auto_persistent_ids with {
+  materialized: 'incremental', schema: 'cdp.main', alias: 'persistent_id_lookup'
+} = {
+  from cdp_auto_identity_map as m
+  | join cdp_auto_oldest_ids as o on m.component_id = o.component_id
+  | select m.key_value as id, m.key_type as id_type, o.persistent_id as persistent_id
+}

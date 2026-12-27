@@ -11,6 +11,7 @@ from [
 ] as sales(id, dept, jan, feb, mar, apr, may, jun)
 unpivot
   sales for month in (jan, feb, mar, apr, may, jun)
+order by id, sales
 
 test _.columns = ["id", "dept", "month", "sales"]
 test _.rows = [
@@ -43,6 +44,7 @@ from [
 ] as sales(id, dept, jan, feb, mar)
 unpivot
   for month in (jan, feb, mar)
+order by id, value
 
 test _.columns = ["id", "dept", "month", "value"]
 test _.rows = [

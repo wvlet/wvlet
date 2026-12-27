@@ -44,7 +44,7 @@ class HashAggOp(
   private val memory                   = MemoryContext.current.child()
   override def children: Seq[Operator] = Seq(child)
   override protected def details       =
-    s"(keys=[${keys.map(_.sig).mkString(", ")}], aggs=[${aggs.map(_.sig).mkString(", ")}])"
+    s"(keys=[${keys.map(_.display).mkString(", ")}], aggs=[${aggs.map(_.display).mkString(", ")}])"
 
   /**
     * Whether several integer, date, or decimal keys group by one packed key
@@ -128,6 +128,17 @@ class HashAggOp(
   /** Set [[longGroupTables]] */
   def withLongGroupTables(enabled: Boolean): this.type =
     longGroupTables = enabled
+    this
+
+  /**
+    * Whether string keys held as ASCII bytes are grouped by their bytes (`string_key_bytes`,
+    * [[GroupTable.StrStore]])
+    */
+  var stringKeyBytes: Boolean = true
+
+  /** Set [[stringKeyBytes]] */
+  def withStringKeyBytes(enabled: Boolean): this.type =
+    stringKeyBytes = enabled
     this
 
   /**
@@ -331,7 +342,7 @@ class HashAggOp(
 
   end passThrough
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if passing then
       val b = child.next()
       return if b == null then
@@ -361,7 +372,8 @@ class HashAggOp(
       longDecimalKeys,
       stableCodes = true,
       longTables = longGroupTables,
-      sortedRuns = sortedGroupRuns
+      sortedRuns = sortedGroupRuns,
+      byteKeys = stringKeyBytes
     )
     val accs = aggs.map(_.newAccumulator())
     var b    = child.next()
@@ -433,7 +445,7 @@ class HashAggOp(
     val aggVecs = accs.map(_.result(numGroups))
     Batch(keyVecs ++ aggVecs, numGroups)
 
-  end next
+  end nextBatch
 
 end HashAggOp
 

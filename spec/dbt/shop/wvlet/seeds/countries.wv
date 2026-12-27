@@ -1,0 +1,3 @@
+model countries with { materialized: 'table' } = {
+  from 'seeds/countries.csv'
+}

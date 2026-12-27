@@ -18,8 +18,8 @@ import wvlet.lang.engine.vector.Vec
 import scala.collection.mutable
 
 /**
-  * The pairs of expressions on which [[VExpr.sig]], `==`, and [[VExpr.id]] disagree, counted by the
-  * field that explains them. A pair that no listed field explains is a failure
+  * The pairs of expressions on which [[VExpr.display]], `==`, and [[VExpr.id]] disagree, counted by
+  * the field that explains them. A pair that no listed field explains is a failure
   */
 class IdDisagreements:
   import IdDisagreements.*
@@ -28,7 +28,7 @@ class IdDisagreements:
   private val unexplained = mutable.ArrayBuffer.empty[String]
   var compared: Long      = 0L
 
-  def add(a: VExpr, b: VExpr): Unit = add(a, a.sig, b, b.sig)
+  def add(a: VExpr, b: VExpr): Unit = add(a, a.display, b, b.display)
 
   /** Compare a and b, whose signatures are `sa` and `sb` */
   def add(a: VExpr, sa: String, b: VExpr, sb: String): Unit =
@@ -65,7 +65,7 @@ class IdDisagreements:
           val k = s"${what}: ${d} (${reasons(d)})"
           counts(k) = counts.getOrElse(k, 0) + 1
         case None =>
-          unexplained += s"${what}: ${a.sig} / ${b.sig} differ in ${differences(a, b)}"
+          unexplained += s"${what}: ${a.display} / ${b.display} differ in ${differences(a, b)}"
 
   /** Each disagreement once: what disagrees, the reason, and the number of pairs */
   def summary: Seq[String] = counts.iterator.map((k, n) => s"${n} pairs ${k}").toSeq
@@ -82,10 +82,12 @@ object IdDisagreements:
     "RowFn.nullSafe"        -> "sig leaves it out",
     "RowFn.elementType"     -> "sig leaves it out",
     "RowFn.volatility"      -> "sig leaves it out",
+    "RowFn.ref"             -> "sig prints the constants a call reads, not the call",
     "Arith.ptype"           -> "sig leaves the type out",
     "CaseWhen.ptype"        -> "sig leaves the type out",
     "Coalesce.ptype"        -> "sig leaves the type out",
     "FusedDecimalMul.ptype" -> "sig leaves the type out",
+    "CastExpr.textBytes"    -> "sig leaves it out: the rows hold the same text either way",
     "Const.value"           -> "sig of a typed constant doesn't print the value's class",
     "InList.values"         -> "sig of a typed list doesn't print the values' classes"
   )
@@ -97,7 +99,8 @@ object IdDisagreements:
   private val equalsMerges = Map(
     "Const.value"       -> "0.0 == -0.0, 1 == 1L",
     "InList.values"     -> "0.0 == -0.0, 1 == 1L",
-    "RowFn.elementType" -> "a function that defines == by its unit"
+    "RowFn.elementType" -> "a function that defines == by its unit",
+    "RowFn.ref"         -> "== compares the functions a reference makes, not the reference"
   )
 
   /** What == takes as different and the id leaves out */
@@ -108,13 +111,16 @@ object IdDisagreements:
     "InList.values NaN"         -> "NaN is one value",
     "IsNullExpr.deferred"       -> "a way to evaluate",
     "InList.substringRegions"   -> "a way to evaluate",
+    "InList.asciiBytes"         -> "a way to evaluate",
     "CaseWhen.maskNulls"        -> "a way to evaluate",
     "CaseWhen.selectConsts"     -> "a way to evaluate",
+    "CaseWhen.lookup"           -> "a way to evaluate",
     "PerDictEntry.column"       -> "a way to evaluate",
     "PerDictEntry.local"        -> "a way to evaluate",
     "PerSharedDictEntry.column" -> "a way to evaluate",
     "PerSharedDictEntry.local"  -> "a way to evaluate",
-    "class of a wrapper" -> "FusedDecimalMul and the dictionary wrappers have the id they replace"
+    "class of a wrapper"        ->
+      "FusedDecimalMul, FusedArith, CompiledExpr, CompiledOutput, TempColumn, and the dictionary wrappers have the id they replace"
   )
 
   /** Whether the id leaves out everything in which two expressions differ */
@@ -124,7 +130,8 @@ object IdDisagreements:
 
   private def isWrapper(e: VExpr): Boolean =
     e match
-      case _: FusedDecimalMul | _: PerDictEntry | _: PerSharedDictEntry =>
+      case _: FusedDecimalMul | _: FusedArith | _: CompiledExpr | _: CompiledOutput |
+          _: TempColumn | _: PerDictEntry | _: PerSharedDictEntry =>
         true
       case _ =>
         false
@@ -159,6 +166,15 @@ object IdDisagreements:
 
   private def field(cls: String, name: String, a: Any, b: Any): Seq[String] =
     (a, b) match
+      // The id reads how a function is made, unless no reference makes it
+      case (x: FnRef, y: FnRef) if cls == "RowFn" && name == "ref" =>
+        (x, y) match
+          case (_: FnRef.Opaque, _: FnRef.Opaque) =>
+            Nil
+          case _ if FnRef.idKey(x, null) == FnRef.idKey(y, null) =>
+            Nil
+          case _ =>
+            Seq("RowFn.ref")
       case (x: VExpr, y: VExpr) =>
         differences(x, y)
       case (x: Vec, y: Vec) =>

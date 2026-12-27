@@ -92,6 +92,7 @@ object FeatureFloors:
 >= Int64 137
 >= Str 96
 >= Timestamp 60
+NaN in list 8
 aggregate 635
 aggregate in an expression 96
 and 1259
@@ -130,6 +131,7 @@ constant 2568
 contains 6
 count 848
 count distinct 232
+count distinct over doubles 4
 count over default frame 119
 count over rows 7
 cross join 180
@@ -152,6 +154,7 @@ having 246
 if 831
 in list 358
 in subquery 157
+in subquery of doubles 2
 intersect 95
 intersect all 94
 is distinct from 133
@@ -172,10 +175,13 @@ limit 592
 lower 18
 max 323
 max over default frame 29
+max over doubles 3
 max over rows 3
 min 293
 min over default frame 29
+min over doubles 3
 min over rows 6
+min window over doubles 1
 not 322
 not exists 107
 not in list 382
@@ -189,6 +195,7 @@ nullif 342
 or 668
 order by 1150
 piped set operation 42
+random 149
 rank over default frame 39
 regexp_extract 28
 regexp_matches 148

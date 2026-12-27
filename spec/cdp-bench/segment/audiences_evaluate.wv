@@ -1,0 +1,182 @@
+-- Match every condition but references for the profiles of audience_scope, into audience_matches;
+-- cdp_audiences_level then evaluates the audiences level by level. A backfill matches only the
+-- rules of the epoch's rebuilt audiences (audience_rebuilt), for every profile
+flow cdp_audiences_evaluate(cutoff: long, backfill: boolean) = {
+  stage rules = from cdp.main.audience_rules
+    | where not backfill
+    concat {
+      from cdp.main.audience_rules as r
+      | join cdp.main.audience_rebuilt as b on r.audience = b.audience
+      | where backfill
+      | select r.audience, r.grp, r.cond, r.kind, r.negate, r.attribute, r.value, r.event_source,
+          r.event_type, r.window_sec, r.min_count, r.ref, r.key_type, r.after_attribute
+    }
+  stage scope = from cdp.main.audience_scope
+    | where not backfill
+    concat {
+      from cdp.main.profiles
+      | where backfill
+      | select profile_id
+    }
+  stage scoped_profiles = from cdp.main.profiles as p
+    | join scope as s on p.profile_id = s.profile_id
+    | select p.profile_id, p.lifecycle_stage, p.country, p.email_opt_in, p.push_opt_in,
+        p.email_opt_in_sec
+  stage attributes = from scoped_profiles
+    | where lifecycle_stage is not null
+    | select profile_id, 'lifecycle_stage' as attribute, lifecycle_stage as value
+    concat {
+      from scoped_profiles
+      | where country is not null
+      | select profile_id, 'country' as attribute, country as value
+    }
+    concat {
+      from scoped_profiles
+      | where email_opt_in is not null
+      | select profile_id, 'email_opt_in' as attribute, email_opt_in.to_string as value
+    }
+    concat {
+      from scoped_profiles
+      | where push_opt_in is not null
+      | select profile_id, 'push_opt_in' as attribute, push_opt_in.to_string as value
+    }
+  stage attribute_matches = from attributes as a
+    | join rules as r on r.attribute = a.attribute and r.value = a.value
+    | where r.kind = 'attribute'
+    | select distinct r.audience, r.grp, r.cond, r.negate, a.profile_id
+  -- Event counts per profile, event source, event type, and rule window; type '' sums the types
+  -- of a source, and source '' counts each event once
+  stage event_rules = from rules
+    | where kind = 'events' and key_type = '' and after_attribute = ''
+  stage windows = from event_rules
+    | select distinct window_sec
+  stage scoped_events = from cdp_profile_events as e
+    | join scope as s on e.profile_id = s.profile_id
+    | select e.profile_id, e.event_source, e.event_type, e.event_id, e.event_sec, e.node,
+        e.product_id, e.campaign_id
+  stage source_events = from scoped_events
+    | select profile_id, event_source, event_type, event_id, event_sec
+  stage any_source_events = from scoped_events
+    | select distinct profile_id, '' as event_source, event_type, event_id, event_sec
+  stage counted_events = merge source_events, any_source_events
+  stage typed_counts = from counted_events as e
+    | cross join windows as w
+    | where w.window_sec = 0 or (e.event_sec > cutoff - w.window_sec and e.event_sec <= cutoff)
+    | select e.profile_id, e.event_source, e.event_type, w.window_sec
+    | group by profile_id, event_source, event_type, window_sec
+    | agg _.count as n
+  stage any_type_counts = from typed_counts
+    | group by profile_id, event_source, window_sec
+    | agg n.sum as n
+    | select profile_id, event_source, '' as event_type, window_sec, n
+  stage event_counts = merge typed_counts, any_type_counts
+  stage event_matches = from event_counts as c
+    | join event_rules as r
+      on r.event_source = c.event_source and r.event_type = c.event_type
+        and r.window_sec = c.window_sec
+    | where c.n >= r.min_count
+    | select distinct r.audience, r.grp, r.cond, r.negate, c.profile_id
+  -- Events conditions with a key type or an attribute-time bound are matched row by row; they are
+  -- few, so the join on wildcards stays small
+  stage bounded_rules = from rules
+    | where kind = 'events' and (key_type != '' or after_attribute != '')
+  stage bounded_matches = from scoped_events as e
+    | join bounded_rules as r
+      on (r.event_source = '' or r.event_source = e.event_source)
+        and (r.event_type = '' or r.event_type = e.event_type)
+    | join scoped_profiles as p on e.profile_id = p.profile_id
+    | where (r.window_sec = 0 or (e.event_sec > cutoff - r.window_sec and e.event_sec <= cutoff))
+        and (r.key_type = '' or (r.key_type = 'customer_id' and e.node.starts_with('c:'))
+          or (r.key_type = 'anonymous_id' and e.node.starts_with('d:')))
+        and (r.after_attribute = '' or p.email_opt_in_sec is null
+          or e.event_sec > p.email_opt_in_sec)
+    | select distinct r.audience, r.grp, r.cond, r.negate, r.min_count, e.profile_id, e.event_id
+    | group by audience, grp, cond, negate, min_count, profile_id
+    | agg _.count as n
+    | where n >= min_count
+    | select audience, grp, cond, negate, profile_id
+  -- Computed conditions test the profile's computed attribute: its text value, or a number of at
+  -- least min_count
+  stage computed_rules = from rules
+    | where kind = 'computed'
+  stage computed_matches = from cdp.main.profile_attributes_computed as c
+    | join scope as s on c.profile_id = s.profile_id
+    | join computed_rules as r on r.attribute = c.attribute
+    | where (r.value != '' and c.text_value = r.value)
+        or (r.value = '' and c.num_value >= r.min_count)
+    | select distinct r.audience, r.grp, r.cond, r.negate, c.profile_id
+  -- Product conditions count the profile events whose product's current attribute (category,
+  -- brand, or price_tier in product_catalog) is the value; source '' counts each event once
+  stage product_rules = from rules
+    | where kind = 'product'
+  stage product_matches = from scoped_events as e
+    | join cdp.main.product_catalog as c on c.product_id = e.product_id
+    | join product_rules as r
+      on (r.event_source = '' or r.event_source = e.event_source)
+        and (r.event_type = '' or r.event_type = e.event_type)
+    | where (r.window_sec = 0 or (e.event_sec > cutoff - r.window_sec and e.event_sec <= cutoff))
+        and ((r.attribute = 'category' and c.category = r.value)
+          or (r.attribute = 'brand' and c.brand = r.value)
+          or (r.attribute = 'price_tier' and c.price_tier = r.value))
+    | select distinct r.audience, r.grp, r.cond, r.negate, r.min_count, e.profile_id, e.event_id
+    | group by audience, grp, cond, negate, min_count, profile_id
+    | agg _.count as n
+    | where n >= min_count
+    | select audience, grp, cond, negate, profile_id
+  -- Campaign conditions count the profile events whose campaign's current attribute (campaign_id,
+  -- objective, or category in campaign_catalog) is the value; source '' counts each event once
+  stage campaign_rules = from rules
+    | where kind = 'campaign'
+  stage campaign_matches = from scoped_events as e
+    | join cdp.main.campaign_catalog as c on c.campaign_id = e.campaign_id
+    | join campaign_rules as r
+      on (r.event_source = '' or r.event_source = e.event_source)
+        and (r.event_type = '' or r.event_type = e.event_type)
+    | where (r.window_sec = 0 or (e.event_sec > cutoff - r.window_sec and e.event_sec <= cutoff))
+        and ((r.attribute = 'campaign_id' and c.campaign_id = r.value)
+          or (r.attribute = 'objective' and c.objective = r.value)
+          or (r.attribute = 'category' and c.category = r.value))
+    | select distinct r.audience, r.grp, r.cond, r.negate, r.min_count, e.profile_id, e.event_id
+    | group by audience, grp, cond, negate, min_count, profile_id
+    | agg _.count as n
+    | where n >= min_count
+    | select audience, grp, cond, negate, profile_id
+  -- Order-lines conditions count the kept lines of the profile's orders whose purchase event is in
+  -- the window, of any product when the attribute is '', else of a product whose current
+  -- attribute is the value
+  stage line_rules = from rules
+    | where kind = 'order_lines'
+  stage line_matches = from cdp.main.behavior_orders as o
+    | join scope as s on o.profile_id = s.profile_id
+    | join cdp.main.order_line_state as l on l.order_id = o.event_id
+    | left join cdp.main.product_catalog as c on c.product_id = l.product_id
+    | join line_rules as r
+      on r.window_sec = 0 or (o.event_sec > cutoff - r.window_sec and o.event_sec <= cutoff)
+    | where l.status = 'kept'
+        and (r.attribute = ''
+          or (r.attribute = 'category' and c.category = r.value)
+          or (r.attribute = 'brand' and c.brand = r.value)
+          or (r.attribute = 'price_tier' and c.price_tier = r.value))
+    | select distinct r.audience, r.grp, r.cond, r.negate, r.min_count, o.profile_id, l.order_id,
+        l.line_no
+    | group by audience, grp, cond, negate, min_count, profile_id
+    | agg _.count as n
+    | where n >= min_count
+    | select audience, grp, cond, negate, profile_id
+  stage base_matches = merge attribute_matches, event_matches, bounded_matches, computed_matches,
+      product_matches, campaign_matches, line_matches
+  -- The levels (cdp_audiences_level) start from no evaluated audience
+  stage publish_matches = from base_matches save to cdp.main.audience_matches
+  stage publish_members = from base_matches
+    | where false
+    | select audience, profile_id
+    | save to cdp.main.audience_evaluated
+  stage publish_resolved = from rules
+    | where false
+    | select audience, 0 as level
+    | save to cdp.main.audience_resolved
+  stage publish_levels = from rules
+    | where false
+    | select 0 as level, 0 as added, 0 as pending
+    | save to cdp.main.audience_levels
+}

@@ -1,0 +1,7 @@
+-- Publish the next reminder state
+from journey_state
+delete
+;
+from journey_next
+select customer_id, state, entered_sec, wait_until_sec, exited_sec, goal_sec
+append to journey_state

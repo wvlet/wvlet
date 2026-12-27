@@ -1,0 +1,554 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.jdbc
+
+import wvlet.lang.catalog.Profile
+import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.Connection
+import java.sql.DriverManager
+import java.sql.ResultSet
+import java.sql.SQLException
+import java.sql.Types
+import java.util.Properties
+import scala.collection.mutable
+import scala.jdk.CollectionConverters.*
+import scala.util.Using
+
+/** The embedded JDBC driver through plain java.sql calls, as tools and Spark make them */
+class WvletJdbcTest extends UniTest:
+  // DriverManager scans the classpath for drivers once per JVM, and sbt shares the test JVM
+  // across modules, so register the driver the way tools do: by loading its class
+  Class.forName("wvlet.lang.jdbc.WvletDriver")
+
+  private val data = Path.of("spec/tpch/data").toAbsolutePath.toString
+
+  // A folder with the TPC-H files and an init script defining models over them
+  private lazy val project: Path =
+    val dir = Files.createTempDirectory("wvlet-jdbc")
+    Seq("nation", "region").foreach(t =>
+      Files.copy(Path.of(data, s"${t}.parquet"), dir.resolve(s"${t}.parquet"))
+    )
+    Files.writeString(
+      dir.resolve("setup.wv"),
+      """model nation = { from 'nation.parquet' }
+        |model region = { from 'region.parquet' }
+        |from 'nation.parquet' select n_nationkey, n_name save to nation_table
+        |""".stripMargin
+    )
+    dir
+
+  private def withConnection[A](props: (String, String)*)(body: Connection => A): A =
+    val p = Properties()
+    props.foreach((k, v) => p.setProperty(k, v))
+    Using.resource(DriverManager.getConnection(s"jdbc:wvlet:${project}", p))(body)
+
+  private def rows(rs: ResultSet): Seq[Seq[Any]] =
+    val n   = rs.getMetaData.getColumnCount
+    val out = mutable.ArrayBuffer.empty[Seq[Any]]
+    while rs.next() do
+      out += (1 to n).map(i => rs.getObject(i))
+    rs.close()
+    out.toSeq
+
+  test("should open a connection through DriverManager") {
+    withConnection() { c =>
+      c.isClosed shouldBe false
+      c.getMetaData.getDatabaseProductName shouldBe "Wvlet"
+      c.getMetaData.getDriverName shouldBe "Wvlet JDBC Driver"
+    }
+  }
+
+  test("should run SQL and read typed values") {
+    withConnection("init" -> "setup.wv") { c =>
+      val rs = c
+        .createStatement()
+        .executeQuery("""select n_nationkey, n_name, cast(n_nationkey as decimal(10,2)) as d,
+            |  date '2024-01-02' as dt, timestamp '2024-01-02 03:04:05' as ts,
+            |  n_nationkey > 0 as positive
+            |from nation where n_nationkey = 1""".stripMargin)
+      val md = rs.getMetaData
+      md.getColumnCount shouldBe 6
+      md.getColumnType(1) shouldBe Types.INTEGER
+      md.getColumnType(2) shouldBe Types.VARCHAR
+      md.getColumnType(3) shouldBe Types.DECIMAL
+      md.getPrecision(3) shouldBe 10
+      md.getScale(3) shouldBe 2
+      md.getColumnType(4) shouldBe Types.DATE
+      md.getColumnType(5) shouldBe Types.TIMESTAMP
+      md.getColumnType(6) shouldBe Types.BOOLEAN
+      rs.next() shouldBe true
+      rs.getInt("n_nationkey") shouldBe 1
+      rs.getObject(1) shouldBe java.lang.Integer.valueOf(1)
+      rs.getString(2) shouldBe "ARGENTINA"
+      rs.getBigDecimal(3) shouldBe java.math.BigDecimal("1.00")
+      rs.getDate(4) shouldBe java.sql.Date.valueOf("2024-01-02")
+      rs.getTimestamp(5) shouldBe java.sql.Timestamp.valueOf("2024-01-02 03:04:05")
+      rs.getObject(4, classOf[java.time.LocalDate]) shouldBe java.time.LocalDate.of(2024, 1, 2)
+      rs.getBoolean(6) shouldBe true
+      rs.next() shouldBe false
+    }
+  }
+
+  test("should read the bytes of a binary value") {
+    withConnection() { c =>
+      val bytes = (0 to 255).map(_.toByte)
+      val hex   = bytes.map(b => f"${b & 0xff}%02x").mkString
+      val rs    = c.createStatement().executeQuery(s"select from_hex('${hex}') as b, '\\x41ü' as s")
+      rs.next() shouldBe true
+      rs.getBytes(1).toSeq shouldBe bytes
+      rs.getObject(1, classOf[Array[Byte]]).toSeq shouldBe bytes
+      rs.getBytes(2).toSeq shouldBe "\\x41ü".getBytes("UTF-8").toSeq
+    }
+  }
+
+  test("should run Wvlet text in auto mode, and keep its definitions") {
+    withConnection() { c =>
+      val s = c.createStatement()
+      s.execute("model r = { from 'region.parquet' }") shouldBe false
+      rows(s.executeQuery("from r agg _.count as n")) shouldBe Seq(Seq(5L))
+      rows(s.executeQuery("SELECT count(*) AS n FROM r")) shouldBe Seq(Seq(5L))
+    }
+  }
+
+  test("should reject Wvlet text with language=sql") {
+    withConnection("language" -> "sql") { c =>
+      val e = intercept[SQLException](c.createStatement().executeQuery("from 'region.parquet'"))
+      e.getSQLState shouldBe "42000"
+    }
+  }
+
+  test("should list models and saved tables with their columns") {
+    withConnection("init" -> "setup.wv") { c =>
+      val md     = c.getMetaData
+      val tables = rows(md.getTables(null, null, "%", null)).map(r => (r(2), r(3)))
+      tables shouldBe Seq(("nation_table", "TABLE"), ("nation", "VIEW"), ("region", "VIEW"))
+      rows(md.getTables(null, null, "reg%", Array("VIEW"))).map(_(2)) shouldBe Seq("region")
+      rows(md.getTables(null, null, "%", Array("TABLE"))).map(_(2)) shouldBe Seq("nation_table")
+      val cols = rows(md.getColumns(null, null, "region", null)).map(r => (r(3), r(4), r(16)))
+      cols shouldBe
+        Seq(
+          ("r_regionkey", Types.INTEGER, 1),
+          ("r_name", Types.VARCHAR, 2),
+          ("r_comment", Types.VARCHAR, 3)
+        )
+      rows(md.getColumns(null, null, "NATION_TABLE", "N\\_%")).map(_(3)) shouldBe
+        Seq("n_nationkey", "n_name")
+      rows(md.getSchemas) shouldBe Seq.empty
+      rows(md.getCatalogs) shouldBe Seq.empty
+      rows(md.getPrimaryKeys(null, null, "nation")) shouldBe Seq.empty
+      rows(md.getTableTypes) shouldBe Seq(Seq("TABLE"), Seq("VIEW"))
+      rows(md.getTypeInfo).map(_(0)) shouldContain "BIGINT"
+    }
+  }
+
+  test("should bind prepared statement parameters") {
+    withConnection("init" -> "setup.wv") { c =>
+      val ps = c.prepareStatement(
+        "select n_name, '?' as q from nation where n_regionkey = ? and n_name <> ? -- ?\norder by n_name"
+      )
+      ps.getParameterMetaData.getParameterCount shouldBe 2
+      ps.setInt(1, 1)
+      ps.setString(2, "BRAZIL's")
+      rows(ps.executeQuery()).map(_(0)) shouldBe
+        Seq("ARGENTINA", "BRAZIL", "CANADA", "PERU", "UNITED STATES")
+      ps.setString(2, "CANADA")
+      rows(ps.executeQuery()).map(_(0)) shouldBe Seq("ARGENTINA", "BRAZIL", "PERU", "UNITED STATES")
+      ps.clearParameters()
+      intercept[SQLException](ps.executeQuery()).getSQLState shouldBe "07001"
+    }
+  }
+
+  test("should answer Spark's JDBC source queries") {
+    withConnection("init" -> "setup.wv") { c =>
+      // Spark reads the schema with a query that returns no rows, then the rows with its own
+      // column list and filters, quoting identifiers with double quotes
+      val probe = c
+        .prepareStatement(
+          "SELECT * FROM (select n_nationkey, n_name from nation) SPARK_GEN_SUBQ_0 WHERE 1=0"
+        )
+        .executeQuery()
+      val md = probe.getMetaData
+      (1 to md.getColumnCount).map(i => (md.getColumnName(i), md.getColumnType(i))) shouldBe
+        Seq(("n_nationkey", Types.INTEGER), ("n_name", Types.VARCHAR))
+      probe.next() shouldBe false
+      val s = c.prepareStatement(
+        """SELECT "n_nationkey","n_name" FROM nation WHERE ("n_nationkey" IS NOT NULL) AND ("n_nationkey" < 3)"""
+      )
+      s.setFetchSize(1000)
+      rows(s.executeQuery()).map(_(0)) shouldBe Seq(0, 1, 2)
+    }
+  }
+
+  test("should report errors as SQLExceptions with a SQLSTATE") {
+    withConnection() { c =>
+      val s = c.createStatement()
+      intercept[SQLException](s.executeQuery("select * from no_such_table")).getSQLState shouldBe
+        "42S02"
+      intercept[SQLException](s.executeQuery("SELECT FROM WHERE")).getSQLState shouldBe "42000"
+    }
+  }
+
+  test("should fail to connect when the init script fails") {
+    val e = intercept[SQLException] {
+      DriverManager.getConnection(s"jdbc:wvlet:${project}?init=no_such_file.wv")
+    }
+    e.getSQLState shouldBe "08001"
+    e.getMessage shouldContain "no_such_file.wv"
+    val missing = intercept[SQLException](DriverManager.getConnection("jdbc:wvlet:/no/such/folder"))
+    missing.getSQLState shouldBe "08001"
+    missing.getMessage shouldContain "/no/such/folder"
+  }
+
+  test("should apply maxRows and close results") {
+    withConnection("init" -> "setup.wv") { c =>
+      val s = c.createStatement()
+      s.setMaxRows(2)
+      rows(s.executeQuery("select n_name from nation")).size shouldBe 2
+      s.close()
+      s.isClosed shouldBe true
+      intercept[SQLException](s.executeQuery("select 1"))
+    }
+  }
+
+  // Runs for minutes unless cancelled
+  private val slow =
+    "from tpch.sf1.lineitem as a join tpch.sf1.lineitem as b on a.l_orderkey < b.l_partkey and a.l_comment < b.l_comment agg _.count as c"
+
+  test("should cancel a running statement from another thread") {
+    withConnection() { c =>
+      val s    = c.createStatement()
+      val call = java.util.concurrent.CompletableFuture.runAsync(() => s.executeQuery(slow))
+      Thread.sleep(500)
+      s.cancel()
+      val e = intercept[java.util.concurrent.ExecutionException](
+        call.get(60, java.util.concurrent.TimeUnit.SECONDS)
+      )
+      e.getCause match
+        case se: SQLException =>
+          se.getSQLState shouldBe "57014"
+        case other =>
+          fail(s"Expected a SQLException, but got ${other}")
+      rows(s.executeQuery("select 1 as x")).map(_.map(_.toString)) shouldBe Seq(Seq("1"))
+    }
+  }
+
+  test("should stop a query that runs past its timeout") {
+    withConnection() { c =>
+      val s = c.createStatement()
+      s.setQueryTimeout(1)
+      val e = intercept[java.sql.SQLTimeoutException](s.executeQuery(slow))
+      e.getSQLState shouldBe "57014"
+      rows(s.executeQuery("select 1 as x")).map(_.map(_.toString)) shouldBe Seq(Seq("1"))
+    }
+  }
+
+  test("should not cancel another statement's query") {
+    withConnection() { c =>
+      val idle = c.createStatement()
+      val s    = c.createStatement()
+      val call = java
+        .util
+        .concurrent
+        .CompletableFuture
+        .supplyAsync(() => rows(s.executeQuery("from 'nation.parquet' agg _.count as n")))
+      idle.cancel()
+      call.get(60, java.util.concurrent.TimeUnit.SECONDS).map(_.map(_.toString)) shouldBe
+        Seq(Seq("25"))
+    }
+  }
+
+  test("should find ? parameters outside strings, identifiers, and comments") {
+    SqlParameters.count("select '?', \"?\", ? -- ?\n /* ? */ from t where a = ?") shouldBe 2
+    SqlParameters.bind("select ?, ?", Map(1 -> "it's", 2 -> null)) shouldBe "select 'it''s', NULL"
+    SqlParameters.bind("select ?", Map(1 -> java.sql.Date.valueOf("2024-01-02"))) shouldBe
+      "select DATE '2024-01-02'"
+    SqlParameters.bind("select 10-?", Map(1 -> java.lang.Integer.valueOf(-5))) shouldBe
+      "select 10-(-5)"
+    SqlParameters.bind(
+      "select ?",
+      Map(1 -> java.time.LocalDateTime.of(2024, 3, 10, 2, 30))
+    ) shouldBe "select TIMESTAMP '2024-03-10 02:30:00.000000'"
+    intercept[SQLException](SqlParameters.literal(java.lang.Double.NaN)).getSQLState shouldBe
+      "22023"
+  }
+
+  test("should match JDBC name patterns") {
+    WvletDatabaseMetaData.matches(null, "x") shouldBe true
+    WvletDatabaseMetaData.matches("%", "nation") shouldBe true
+    WvletDatabaseMetaData.matches("nat_on", "nation") shouldBe true
+    WvletDatabaseMetaData.matches("n\\_a", "n_a") shouldBe true
+    WvletDatabaseMetaData.matches("n\\_a", "nxa") shouldBe false
+    WvletDatabaseMetaData.matches("NATION", "nation") shouldBe true
+  }
+
+  test("should parse URLs") {
+    WvletDriverImpl.parseUrl("jdbc:wvlet:") shouldBe ("", Map.empty)
+    WvletDriverImpl.parseUrl("jdbc:wvlet:data?init=a%20b.wv&language=sql") shouldBe
+      ("data", Map("init" -> "a b.wv", "language" -> "sql"))
+    WvletDriver().acceptsURL("jdbc:duckdb:") shouldBe false
+  }
+
+  private def withSpillingConnection[A](body: (Connection, Path) => A): A =
+    val dir = Files.createTempDirectory("wvlet-jdbc-spill")
+    withConnection("language" -> "sql") { c =>
+      c.unwrap(classOf[WvletConnection]).backend.embedded.get.setResultSpill(1L, Some(dir.toString))
+      body(c, dir)
+    }
+
+  private def spillFolders(dir: Path): Seq[Path] =
+    Using.resource(Files.list(dir))(
+      _.iterator().asScala.filter(_.getFileName.toString.startsWith("wvlet-spill-")).toList
+    )
+
+  private val lineitemQuery =
+    s"select l_orderkey, l_comment from '${data}/lineitem.parquet' order by l_orderkey, l_linenumber"
+
+  test("should read a result larger than the memory budget from disk") {
+    withSpillingConnection { (c, dir) =>
+      val st = c.createStatement()
+      val rs = st.executeQuery(lineitemQuery)
+      spillFolders(dir).size shouldBe 1
+      rs.isBeforeFirst shouldBe true
+      var n    = 0
+      var last = 0L
+      while rs.next() do
+        n += 1
+        rs.getRow shouldBe n
+        val k = rs.getLong(1)
+        (k >= last) shouldBe true
+        last = k
+      n shouldBe 60175
+      rs.isAfterLast shouldBe true
+      rs.close()
+      spillFolders(dir) shouldBe Nil
+      st.close()
+    }
+  }
+
+  test("should delete a spilled result when its statement runs again or closes") {
+    withSpillingConnection { (c, dir) =>
+      val st = c.createStatement()
+      st.executeQuery(lineitemQuery).next() shouldBe true
+      st.executeQuery(lineitemQuery).next() shouldBe true
+      spillFolders(dir).size shouldBe 1
+      st.close()
+      spillFolders(dir) shouldBe Nil
+    }
+  }
+
+  test("should fail to read a spilled result after its connection closed") {
+    val dir = Files.createTempDirectory("wvlet-jdbc-spill")
+    val c   = DriverManager.getConnection(s"jdbc:wvlet:${project}?language=sql")
+    c.unwrap(classOf[WvletConnection]).backend.embedded.get.setResultSpill(1L, Some(dir.toString))
+    val rs = c.createStatement().executeQuery(lineitemQuery)
+    rs.next() shouldBe true
+    c.close()
+    spillFolders(dir) shouldBe Nil
+    val e = intercept[SQLException] {
+      rs.next()
+    }
+    e.getSQLState shouldBe "24000"
+  }
+
+  test("should keep only maxRows rows without writing to disk") {
+    withSpillingConnection { (c, dir) =>
+      val st = c.createStatement()
+      st.setMaxRows(5)
+      val rs = st.executeQuery(lineitemQuery)
+      spillFolders(dir) shouldBe Nil
+      rows(rs).size shouldBe 5
+    }
+  }
+
+  test("should run a statement's tests on every row under maxRows") {
+    withConnection("language" -> "wvlet") { c =>
+      val st = c.createStatement()
+      st.setMaxRows(5)
+      val rs = st.executeQuery(s"from '${data}/nation.parquet'\ntest _.size should be 25")
+      rows(rs).size shouldBe 5
+      rs.isClosed shouldBe true
+      rs.isBeforeFirst shouldBe false
+    }
+  }
+
+  private def withStreamingConnection[A](body: (Connection, Path) => A): A =
+    val dir = Files.createTempDirectory("wvlet-jdbc-stream")
+    withConnection("language" -> "sql", "stream_results" -> "true") { c =>
+      c.unwrap(classOf[WvletConnection]).backend.embedded.get.setResultSpill(1L, Some(dir.toString))
+      body(c, dir)
+    }
+
+  test("should stream a result without writing to disk") {
+    withStreamingConnection { (c, dir) =>
+      val st = c.createStatement()
+      val rs = st.executeQuery(lineitemQuery)
+      var n  = 0
+      while rs.next() do
+        n += 1
+      n shouldBe 60175
+      spillFolders(dir) shouldBe Nil
+      st.close()
+    }
+  }
+
+  test("should return a streamed result before its query ends") {
+    withStreamingConnection { (c, _) =>
+      val st = c.createStatement()
+      val rs = st.executeQuery(
+        s"select a.l_orderkey from '${data}/lineitem.parquet' a join '${data}/lineitem.parquet' b on a.l_orderkey < b.l_orderkey"
+      )
+      rs.next() shouldBe true
+      st.close()
+    }
+  }
+
+  test("should keep a streamed result readable while other statements run") {
+    withStreamingConnection { (c, dir) =>
+      val rs = c.createStatement().executeQuery(lineitemQuery)
+      rs.next() shouldBe true
+      rows(c.createStatement().executeQuery(s"select n_name from '${data}/nation.parquet'"))
+        .size shouldBe 25
+      Using.resource(c.getMetaData.getTables(null, null, "%", null))(_.next())
+      spillFolders(dir).size shouldBe 1
+      var n = 1
+      while rs.next() do
+        n += 1
+      n shouldBe 60175
+      rs.close()
+      spillFolders(dir) shouldBe Nil
+    }
+  }
+
+  test("should fail a streamed result's next read after its statement is cancelled") {
+    withStreamingConnection { (c, _) =>
+      val st = c.createStatement()
+      val rs = st.executeQuery(lineitemQuery)
+      rs.next() shouldBe true
+      st.cancel()
+      val e = intercept[SQLException](rs.next())
+      e.getSQLState shouldBe "57014"
+      rows(st.executeQuery("select 1 as x")).map(_.map(_.toString)) shouldBe Seq(Seq("1"))
+    }
+  }
+
+  test("should reject an invalid stream_results value") {
+    intercept[SQLException](withConnection("stream_results" -> "yes")(_ => ()))
+  }
+
+  test("should call a function registered through the connection") {
+    WvletJdbcUdfUsage.shout() shouldBe "HELLO!"
+  }
+
+  test("should report invalid function registrations as SQLExceptions") {
+    withConnection() { conn =>
+      val w = conn.unwrap(classOf[WvletConnection])
+      intercept[SQLException] {
+        w.registerFunction(
+          wvlet.lang.engine.udf.UserFunction.define("bad name").scalar[String]("string", () => "x")
+        )
+      }
+      w.functionNames.isEmpty shouldBe true
+    }
+  }
+
+  // Profiles as in ~/.wvlet/profiles.json: `mem` has an in-memory OLTP store, `disk` one in a folder
+  private lazy val profileDir: Path =
+    val dir = Files.createTempDirectory("wvlet-jdbc-profile")
+    val ddl =
+      "create table accounts (id bigint primary key, name text, balance bigint); " +
+        "create index on accounts (name);"
+    Files.writeString(
+      dir.resolve("profiles.json"),
+      s"""{"profiles": [
+         |  {"name": "mem", "connectors": [
+         |    {"name": "app", "type": "oltp", "properties": {"ddl": "${ddl}"}}]},
+         |  {"name": "disk", "connectors": [
+         |    {"name": "app", "type": "oltp",
+         |     "properties": {"ddl": "${ddl}", "path": "${dir.resolve("store")}"}}]},
+         |  {"name": "broken", "connectors": [{"name": "app", "type": "oltp"}]}
+         |]}""".stripMargin
+    )
+    dir
+
+  private def connectProfile(params: String): Connection = WvletDriverImpl(name =>
+    Profile.getProfile(name, profileDir.toString)
+  ).connect(s"jdbc:wvlet:${project}?${params}", Properties())
+
+  private val addAccounts =
+    "append to app.accounts on id { from [[1, 'a', 100], [2, 'b', 200], [3, 'c', 300]] as " +
+      "t(id, name, balance) }"
+
+  test("should read and write OLTP tables of the URL's profile") {
+    Seq("", "&stream_results=true").foreach { params =>
+      Using.resource(connectProfile(s"profile=mem&init=setup.wv${params}")) { c =>
+        val st = c.createStatement()
+        st.execute(addAccounts)
+        st.execute("from app.accounts where id = 2 update balance = balance + 5")
+        rows(st.executeQuery("select name, balance from app.accounts where id >= 2 order by id"))
+          .shouldBe(Seq(Seq("b", 205L), Seq("c", 300L)))
+        // Beside the folder's files and the init file's models
+        rows(
+          st.executeQuery(
+            "select n.n_name, a.balance from nation n join app.accounts a " +
+              "on n.n_nationkey = a.id where a.name = 'a'"
+          )
+        ) shouldBe Seq(Seq("ARGENTINA", 100L))
+        val ps = c.prepareStatement("select balance from app.accounts where id = ?")
+        Seq(1L -> 100L, 3L -> 300L).foreach { (id, balance) =>
+          ps.setLong(1, id)
+          rows(ps.executeQuery()) shouldBe Seq(Seq(balance))
+        }
+      }
+    }
+  }
+
+  test("should share an OLTP store folder between connections of one process") {
+    val a = connectProfile("profile=disk")
+    val b = connectProfile("profile=disk")
+    val q = "select sum(balance) from app.accounts"
+    a.createStatement().execute(addAccounts)
+    rows(b.createStatement().executeQuery(q)).map(_.map(_.toString)) shouldBe Seq(Seq("600"))
+    a.close()
+    b.createStatement().execute("from app.accounts where id = 1 update balance = 1")
+    b.close()
+    Using.resource(connectProfile("profile=disk")) { c =>
+      rows(c.createStatement().executeQuery(q)).map(_.map(_.toString)) shouldBe Seq(Seq("501"))
+    }
+  }
+
+  test("should report a profile that is missing or can't open") {
+    val missing = intercept[SQLException](connectProfile("profile=nope"))
+    missing.getSQLState shouldBe "08001"
+    missing.getMessage shouldContain "No profile 'nope'"
+    val badFile = Files.createTempDirectory("wvlet-jdbc-bad-profile")
+    Files.writeString(badFile.resolve("profiles.json"), "{ \"profiles\": [")
+    val unreadable = intercept[SQLException](
+      WvletDriverImpl(Profile.getProfile(_, badFile.toString)).connect(
+        s"jdbc:wvlet:${project}?profile=mem",
+        Properties()
+      )
+    )
+    unreadable.getSQLState shouldBe "08001"
+    val broken = intercept[SQLException] {
+      Using.resource(connectProfile("profile=broken"))(
+        _.createStatement().executeQuery("select id from app.accounts")
+      )
+    }
+    broken.getMessage shouldContain "needs `schema`"
+  }
+
+end WvletJdbcTest

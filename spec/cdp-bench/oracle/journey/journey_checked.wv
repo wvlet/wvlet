@@ -1,0 +1,43 @@
+-- Reminder journey: a waiting customer leaves as merged when another waiting customer of its
+-- profile entered before it (or with it, with a smaller id). While waiting, goal_sec records the
+-- first cutoff at which the customer's profile was in the goal audience
+with waiting as {
+  from journey_state as s
+  join identity_map as m on m.node = 'c:' + s.customer_id
+  where s.state = 'waiting'
+  select s.customer_id, s.entered_sec, m.component_id as profile_id
+}
+with resolved as {
+  from journey_state as s
+  select
+    s.*,
+    exists {
+      from waiting as a
+      join waiting as o on o.profile_id = a.profile_id
+      where
+        a.customer_id = s.customer_id
+        and (o.entered_sec < a.entered_sec
+          or (o.entered_sec = a.entered_sec and o.customer_id < a.customer_id))
+    } as merged
+}
+from resolved as j
+select
+  j.customer_id,
+  if j.merged then 'merged' else j.state as state,
+  j.entered_sec,
+  j.wait_until_sec,
+  if j.merged then run_cutoff else j.exited_sec as exited_sec,
+  if
+    j.state = 'waiting'
+    and not j.merged
+    and j.goal_sec = -1
+    and exists {
+      from audience_members as a
+      join journey_audiences as d on d.journey = 'reminder'
+      join identity_map as m on m.node = 'c:' + j.customer_id
+      where a.profile_id = m.component_id and a.audience = d.goal_audience
+    }
+  then run_cutoff
+  else j.goal_sec
+  as goal_sec
+save to journey_checked

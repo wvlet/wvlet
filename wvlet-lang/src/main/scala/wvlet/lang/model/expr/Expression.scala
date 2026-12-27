@@ -60,12 +60,37 @@ trait Expression extends SyntaxTreeNode with LogSupport:
       case _ =>
         fallback
 
+  /**
+    * Set the recorded type again to the one that the children give, if they give one. An array or a
+    * map of mixed values keeps its recorded type, which may be the declared one of an inlined def
+    */
+  def refreshStructuralType(): Unit =
+    structuralType match
+      case DataType.ArrayType(DataType.AnyType) =>
+        ()
+      case DataType.MapType(k, v) if k == DataType.AnyType || v == DataType.AnyType =>
+        ()
+      case t if t.isResolved =>
+        tpe = t
+      case _ =>
+        ()
+
   def isIdentifier: Boolean =
     this match
       case _: Identifier =>
         true
       case _ =>
         false
+
+  /** `f` applied to each element, in a loop that adds few frames per level of a deep expression */
+  private def mapElements(f: Any => AnyRef): IndexedSeq[AnyRef] =
+    val n    = productArity
+    val args = Array.ofDim[AnyRef](n)
+    var i    = 0
+    while i < n do
+      args(i) = f(productElement(i))
+      i += 1
+    scala.collection.immutable.ArraySeq.unsafeWrapArray(args)
 
   def transformPlan(rule: PartialFunction[LogicalPlan, LogicalPlan]): Expression =
     def recursiveTransform(arg: Any): AnyRef =
@@ -83,8 +108,43 @@ trait Expression extends SyntaxTreeNode with LogSupport:
         case null =>
           null
 
-    val newArgs = productIterator.map(recursiveTransform).toSeq
+    val newArgs = mapElements(recursiveTransform)
     copyInstance(newArgs)
+
+  /**
+    * Apply the function to the outermost plans in this expression, at any depth, but not to the
+    * plans nested in them: a traversal `f` reaches those itself
+    */
+  def mapOutermostPlans(f: LogicalPlan => LogicalPlan): Expression =
+    var changed                = false
+    def iter(arg: Any): AnyRef =
+      arg match
+        case e: Expression =>
+          val newExpr = e.mapOutermostPlans(f)
+          if !newExpr.eq(e) then
+            changed = true
+          newExpr
+        case l: LogicalPlan =>
+          val newPlan = f(l)
+          if !newPlan.eq(l) then
+            changed = true
+          newPlan
+        case Some(x) =>
+          Some(iter(x))
+        case s: Seq[?] =>
+          s.map(iter)
+        case other: AnyRef =>
+          other
+        case null =>
+          null
+
+    val newArgs = mapElements(iter)
+    if changed then
+      copyInstance(newArgs)
+    else
+      this
+
+  end mapOutermostPlans
 
   /** Apply the function to the plans that are direct children of this expression */
   def mapPlans(f: LogicalPlan => LogicalPlan): Expression =
@@ -105,7 +165,7 @@ trait Expression extends SyntaxTreeNode with LogSupport:
         case null =>
           null
 
-    val newArgs = productIterator.map(iter).toIndexedSeq
+    val newArgs = mapElements(iter)
     if changed then
       copyInstance(newArgs)
     else
@@ -179,7 +239,7 @@ trait Expression extends SyntaxTreeNode with LogSupport:
     val newExpr: Expression = rule.applyOrElse(this, identity[Expression])
 
     // Next, apply the rule to child nodes
-    val newArgs = newExpr.productIterator.map(recursiveTransform).toIndexedSeq
+    val newArgs = newExpr.mapElements(recursiveTransform)
     if changed then
       newExpr.copyInstance(newArgs)
     else
@@ -220,7 +280,7 @@ trait Expression extends SyntaxTreeNode with LogSupport:
           null
 
     // Apply the rule first to child nodes
-    val newArgs = productIterator.map(iter).toIndexedSeq
+    val newArgs = mapElements(iter)
     val newExpr =
       if changed then
         copyInstance(newArgs)
@@ -265,7 +325,7 @@ trait Expression extends SyntaxTreeNode with LogSupport:
           other
         case null =>
           null
-    val newArgs = productIterator.map(iter).toIndexedSeq
+    val newArgs = mapElements(iter)
     if changed then
       copyInstance(newArgs)
     else
@@ -301,7 +361,7 @@ trait Expression extends SyntaxTreeNode with LogSupport:
         case null =>
           null
 
-    val newArgs = productIterator.map(iterOnce).toIndexedSeq
+    val newArgs = mapElements(iterOnce)
     if changed then
       copyInstance(newArgs)
     else

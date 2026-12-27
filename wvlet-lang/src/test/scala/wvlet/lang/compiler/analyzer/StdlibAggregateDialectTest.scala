@@ -100,6 +100,14 @@ class StdlibAggregateDialectTest extends UniTest:
       "trunc(avg(n)) as a"
   }
 
+  test("chain a date method after an aggregation of dates without group by") {
+    val dates =
+      "from [['2024-03-01'], ['2025-07-04']] as t(s)\nselect s.to_date as d, s.to_timestamp as ts\n"
+    val sql = generateSQL(s"${dates}agg d.max.year as y, ts.min.month as m", DBType.DuckDB)
+    sql shouldNotContain ".year"
+    sql shouldNotContain ".month"
+  }
+
   test("report no type mismatch for a difference of aggregated timestamps or dates") {
     Seq("to_timestamp", "to_date").foreach { f =>
       val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.DuckDB))

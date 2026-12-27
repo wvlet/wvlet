@@ -313,6 +313,19 @@ class EngineFunctionArgumentsTest extends UniTest:
       rejected(s"select ${call} over (order by o_orderkey) as r from orders", message)
     }
 
+  for (call, message) <- Seq(
+      "ntile(2 order by o_custkey)" -> "ORDER BY",
+      "ntile(distinct 2)"           -> "DISTINCT"
+    )
+  do
+    test(s"reject ${call} instead of dropping its modifier") {
+      intercept[Exception] {
+        sql(s"select ${call} over (order by o_orderkey) as r from orders") { rel =>
+          conformance.engine.execute(rel)
+        }
+      }.getMessage shouldContain message
+    }
+
   test("fail for an argument of ntile only over rows") {
     check("select ntile(0) over (order by o_orderkey) as r from orders where o_orderkey < 0")
   }
@@ -393,7 +406,8 @@ class EngineFunctionArgumentsTest extends UniTest:
       s"list_slice(${keys}, 4, 1, o_orderkey % 3 - 3)",
       s"list_slice(${keys}, o_orderkey % 9 - 4, o_custkey % 9 - 4, o_orderkey % 2 + 1)",
       s"list_slice(${keys}, o_orderkey % 9 - 4, o_custkey % 9 - 4)",
-      s"array_length(${keys}, 1)"
+      s"array_length(${keys}, 1)",
+      "trunc(list_extract(list_value(o_totalprice), 1), 2)"
     )
   do
     test(s"give DuckDB's values of ${call}") {
@@ -401,13 +415,12 @@ class EngineFunctionArgumentsTest extends UniTest:
     }
 
   for (call, message) <- Seq(
-      "trunc(o_totalprice, cast(o_orderkey as integer))"    -> "constant",
-      "trunc(o_totalprice, 1.5)"                            -> "integer",
-      s"list_sort(${keys}, o_orderstatus)"                  -> "constant",
-      s"list_sort(${keys}, 'up')"                           -> "Unrecognized",
-      s"list_reverse_sort(${keys}, 'desc')"                 -> "Unrecognized",
-      s"list_slice(${keys}, 1, 2, 1.5)"                     -> "integer",
-      "trunc(list_extract(list_value(o_totalprice), 1), 2)" -> "cast"
+      "trunc(o_totalprice, cast(o_orderkey as integer))" -> "constant",
+      "trunc(o_totalprice, 1.5)"                         -> "integer",
+      s"list_sort(${keys}, o_orderstatus)"               -> "constant",
+      s"list_sort(${keys}, 'up')"                        -> "Unrecognized",
+      s"list_reverse_sort(${keys}, 'desc')"              -> "Unrecognized",
+      s"list_slice(${keys}, 1, 2, 1.5)"                  -> "integer"
     )
   do
     test(s"reject ${call} over zero rows too") {

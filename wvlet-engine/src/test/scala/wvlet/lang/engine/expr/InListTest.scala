@@ -21,16 +21,18 @@ class InListTest extends UniTest:
   private val s = ColRef(1, PType.Str, "s")
 
   test("tell IN lists with and without a NULL value apart by signature") {
-    InList(a, Set(1L), false, true).sig shouldNotBe InList(a, Set(1L), true, true).sig
-    InList(s, Set.empty, true, false).sig shouldNotBe InList(s, Set("null"), false, false).sig
+    InList(a, Set(1L), false, true).display shouldNotBe InList(a, Set(1L), true, true).display
+    InList(s, Set.empty, true, false).display shouldNotBe
+      InList(s, Set("null"), false, false).display
   }
 
   test("tell IN lists whose values join into the same text apart by signature") {
-    InList(s, Set("x,y"), false, false).sig shouldNotBe InList(s, Set("x", "y"), false, false).sig
-    InList(s, Set(""), false, false).sig shouldNotBe InList(s, Set.empty, false, false).sig
+    InList(s, Set("x,y"), false, false).display shouldNotBe
+      InList(s, Set("x", "y"), false, false).display
+    InList(s, Set(""), false, false).display shouldNotBe InList(s, Set.empty, false, false).display
   }
 
   test("keep the signature text of plain values") {
-    InList(s, Set("IN", "OH"), false, false).sig shouldBe "in(#1,IN,OH,false)"
-    InList(a, Set(1L), true, true).sig shouldBe "in(#0,1,null,true)"
+    InList(s, Set("IN", "OH"), false, false).display shouldBe "in(#1,IN,OH,false)"
+    InList(a, Set(1L), true, true).display shouldBe "in(#0,1,null,true)"
   }

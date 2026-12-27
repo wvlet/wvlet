@@ -1,0 +1,65 @@
+-- Keyed writes to the tables of an `oltp` connector (app), one transaction per statement
+
+append to app.accounts on id {
+  from [[1, 'alice', 100], [2, 'bob', 200], [3, 'carol', 300]] as t(id, name, balance)
+}
+
+-- A point lookup by primary key, and a lookup through the index on name
+from app.accounts where id = 2
+select name, balance
+test _.rows should be [['bob', 200]]
+
+from app.accounts where name = 'carol'
+select id
+test _.rows should be [[3]]
+
+-- An in list on the primary key reads each listed row
+from app.accounts where id in (3, 1, 9)
+select name
+order by name
+test _.rows should be [['alice'], ['carol']]
+
+-- append on the primary key replaces the row with the same key
+from [[2, 'bob', 250], [4, 'dave', 400]] as t(id, name, balance)
+append to app.accounts on id
+
+from app.accounts where id between 2 and 4
+select id, balance
+order by id
+test _.rows should be [[2, 250], [3, 300], [4, 400]]
+
+from app.accounts where id = 1
+update balance = balance - 10
+
+from app.accounts where name = 'dave'
+delete
+
+from app.accounts
+select id, balance
+order by id
+test _.rows should be [[1, 90], [2, 250], [3, 300]]
+
+-- Keys of several columns: a filter on the leading column reads a key range
+append to app.stock on w_id, item {
+  from [[1, 'a', 10], [1, 'b', 20], [2, 'a', 30]] as t(w_id, item, qty)
+}
+
+from app.stock where w_id = 1
+update qty = qty + 1
+
+from app.stock
+select w_id, item, qty
+order by w_id, item
+test _.rows should be [[1, 'a', 11], [1, 'b', 21], [2, 'a', 30]]
+
+-- A merge: when clauses update, delete, and insert rows by primary key in one transaction
+from [[1, 'a', 5, false], [2, 'b', 0, true], [3, 'c', 7, false]] as t(w_id, item, qty, gone)
+append to app.stock on w_id, item
+  when matched and new.gone then delete
+  when matched then update qty = stock.qty + new.qty
+  when unmatched and new.gone = false then insert
+
+from app.stock
+select w_id, item, qty
+order by w_id, item
+test _.rows should be [[1, 'a', 16], [1, 'b', 21], [2, 'a', 30], [3, 'c', 7]]

@@ -30,6 +30,13 @@ class FaultyLogStorageTest extends UniTest:
     s.putIfAbsent("log/1", one) shouldBe true
   }
 
+  test("should land half of a torn write, then crash") {
+    val (mem, s) = setup(Some(CrashTorn))
+    intercept[SimulatedCrash](s.put("data/a", Array[Byte](1, 2, 3, 4)))
+    mem.read("data/a").map(_.toSeq) shouldBe Some(Seq[Byte](1, 2))
+    s.crashed shouldBe true
+  }
+
   test("should land a write whose ack is dropped") {
     val (mem, s) = setup(Some(DropAck))
     intercept[InjectedStorageFault](s.putIfAbsent("log/1", one)).fault shouldBe DropAck
@@ -98,7 +105,8 @@ class FaultyLogStorageTest extends UniTest:
       (0 until 200).map(i => plan.next(StorageCall.values(i % 4), "p"))
     draws(7) shouldBe draws(7)
     draws(7) shouldNotBe draws(8)
-    draws(7).flatten.toSet.size shouldBe StorageFault.values.size
+    // Every fault but CrashTorn, which durable storage never leaves and only scripted plans inject
+    draws(7).flatten.toSet shouldBe StorageFault.values.toSet - StorageFault.CrashTorn
   }
 
 end FaultyLogStorageTest

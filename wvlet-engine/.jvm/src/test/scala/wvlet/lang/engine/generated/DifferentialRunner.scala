@@ -17,10 +17,13 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.engine.EngineConformance
 import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.EngineTPCHBench
+import wvlet.lang.engine.FlowRows
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.PType
 import wvlet.uni.test.fuzz.Reduce
 import wvlet.uni.test.check.Shrink
@@ -83,13 +86,12 @@ enum DamagedOutcome(val label: String):
   case OnlyWvletRejects             extends DamagedOutcome("only Wvlet rejects")
   case OnlyDuckDBRejects(m: String) extends DamagedOutcome("only DuckDB rejects")
   case OtherRows(m: String)         extends DamagedOutcome("other rows")
-  case KnownHang                    extends DamagedOutcome("skipped, a known hang")
   case KnownShape                   extends DamagedOutcome("accepted, a known difference")
   case TimedOut                     extends DamagedOutcome("timed out")
 
   def isFailure: Boolean =
     this match
-      case SameRows | Empty | BothReject | OnlyWvletRejects | KnownShape | KnownHang =>
+      case SameRows | Empty | BothReject | OnlyWvletRejects | KnownShape =>
         false
       case _ =>
         true
@@ -154,8 +156,11 @@ class DifferentialRunner(
     "tables"
   )
 
-  private val engine      = WvletEngine()
-  private def newCompiler = Compiler(
+  private val defaultEngine = WvletEngine()
+  private var engine        = defaultEngine
+  // Engines with other optimizer options, over the same tables
+  private val otherEngines = collection.mutable.LinkedHashMap.empty[OptimizerOptions, WvletEngine]
+  private def newCompiler  = Compiler(
     CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.Wvlet)
   )
 
@@ -172,6 +177,46 @@ class DifferentialRunner(
     d.parquet.foreach((name, path) => engine.catalog.registerParquet(d.tableName(name), path))
     d
 
+  /** The optimizer options of the engine's default runs */
+  def defaultOptimizer: OptimizerOptions = defaultEngine.optimizer
+
+  /** Run `body` with the engine planning by `options` instead of the default ones */
+  def withOptimizer[A](options: OptimizerOptions)(body: => A): A =
+    val e = otherEngines.getOrElseUpdate(
+      options, {
+        if otherEngines.size >= 64 then
+          otherEngines.remove(otherEngines.head._1)
+        // Shares the default engine's catalog, so it reads the same tables
+        defaultEngine.withOptimizer(options)
+      }
+    )
+    engine = e
+    try body
+    finally engine = defaultEngine
+
+  /** The optimizer rules that fire when the engine plans `q` by `route` (flow or sql) */
+  def firedRules(q: Query, route: Route, storage: Storage): Either[String, Map[String, Int]] =
+    val unit = text(fault(q), route, storage).map(t =>
+      route match
+        case Route.Flow =>
+          CompilationUnit.fromWvletString(t)
+        case _ =>
+          CompilationUnit.fromSqlString(t)
+    )
+    unit match
+      case None =>
+        Left("no form")
+      case Some(u) =>
+        try
+          compiled(u) { rel =>
+            val stages = engine.planStages(rel)
+            stages.close()
+            Right(stages.firedRules)
+          }
+        catch
+          case e: Exception =>
+            Left(messageOf(e))
+
   def withTables[A](tables: Map[String, Vector[EdgeRow]])(body: => A): A =
     val saved = db.tables
     db = database(tables)
@@ -186,6 +231,9 @@ class DifferentialRunner(
     DifferentialRunner.timed(timeoutMillis)(onTimeout)(body)
 
   def duckdb(sql: String): Ran = DifferentialRunner.duckdb(conn, sql, timeoutMillis)
+
+  /** The rows of `q` on DuckDB, not cached */
+  def onDuckDB(q: Query): Ran = duckdb(oracle(q))
 
   def expected(q: Query): Ran =
     val sql = oracle(q)
@@ -329,8 +377,31 @@ class DifferentialRunner(
           go(l) || go(r)
     go(q.from) || q.operands.exists(usesEmpty) || q.exprs.flatMap(_.subqueries).exists(usesEmpty)
 
-  def run(q: Query, route: Route, storage: Storage): Ran =
-    text(fault(q), route, storage) match
+  def run(q: Query, route: Route, storage: Storage): Ran = runText(
+    text(fault(q), route, storage),
+    route
+  )
+
+  /** The program as text. An empty table has no inline form */
+  def text(p: FlowProgram, storage: Storage): Option[String] =
+    val vals   = collection.mutable.LinkedHashMap.empty[String, String]
+    var inline = true
+    val body   = FlowPrinter { t =>
+      storage match
+        case Storage.Parquet =>
+          s"'${db.parquet(t)}'"
+        case Storage.Inline =>
+          inlineFlow(t, EdgeTables.columns) match
+            case Some(rows) =>
+              vals(t) = s"val ${t}(${EdgeTables.columns.map(_.name).mkString(", ")}) = ${rows}\n"
+            case None =>
+              inline = false
+          t
+    }.print(p)
+    Option.when(inline)(s"${vals.values.mkString}${body}")
+
+  private def runText(text: Option[String], route: Route): Ran =
+    text match
       case None =>
         Ran.NotExpressible("no form")
       case Some(t) =>
@@ -356,7 +427,57 @@ class DifferentialRunner(
                 other
 
   def compare(q: Query, route: Route, storage: Storage): Outcome =
-    def once: (Ran, Ran) = (expected(q), run(q, route, storage))
+    compare(q, route)(run(q, route, storage))
+
+  /** Compares what `written` returns with the meaning of `p`: they differ only by a seeded fault */
+  def compare(
+      p: FlowProgram,
+      route: Route,
+      storage: Storage,
+      written: Option[FlowProgram] = None
+  ): Outcome =
+    val program = written.getOrElse(p)
+    compare(p.meaning, route)(runProgram(text(program, storage), route)) match
+      case Outcome.OneSideFails("Wvlet", m)
+          if columnClash.findFirstMatchIn(m).exists(x => program.namesOfColumnsToo(x.group(1))) ||
+            modelClash.findFirstMatchIn(m).exists(x => program.namesOfModelParamsToo(x.group(1))) =>
+        Outcome.Unsupported("a name of two things")
+      case other =>
+        other
+
+  /** As a user's program runs: a compiler of its own for the route's database, and its vals */
+  private def runProgram(text: Option[String], route: Route): Ran =
+    text match
+      case None =>
+        Ran.NotExpressible("no form")
+      case Some(t) if route == Route.GenSql =>
+        val sql = AtomicReference[String]()
+        timed(() => ()) {
+          sql.set(FlowRows.sql(t))
+          Ran.Ok(Rows(Nil, Nil))
+        } match
+          case Ran.Ok(_) =>
+            duckdb(sql.get())
+          case Ran.Failed(m, e) =>
+            Ran.Failed(s"GenSQL: ${m}", e)
+          case other =>
+            other
+      case Some(t) =>
+        timed(() => ()) {
+          FlowRows.compiled(CompilationUnit.fromWvletString(t), DBType.Wvlet) { (unit, context) =>
+            given Context = context
+            FlowRows.defineVals(ExecutionPlanner.plan(unit, context))
+            val query = EngineTPCHBench
+              .queryOf(unit)
+              .getOrElse(throw IllegalStateException("No query"))
+            Ran.Ok(engineRows(engine.execute(GenSQL.expand(query, context))))
+          }
+        }
+
+  end runProgram
+
+  private def compare(q: Query, route: Route)(run: => Ran): Outcome =
+    def once: (Ran, Ran) = (expected(q), run)
     val first            = once
     val (exp, actual)    =
       outcome(q, first._1, first._2, Some(route)) match
@@ -375,7 +496,7 @@ class DifferentialRunner(
         if !matches(outcome(q, exp, unoptimized)) && matches(outcome(q, unoptimized, actual)) then
           Outcome.OracleDisagrees
         else if failsOnOptimizedValue(route, actual) &&
-          matches(outcome(q, exp, withoutOptimizer(run(q, route, storage)), Some(route)))
+          matches(outcome(q, exp, withoutOptimizer(run), Some(route)))
         then
           // DuckDB also runs the generated SQL. Its optimizer may evaluate an expression on rows the
           // query drops (a join key's condition on the other side), and fail there
@@ -491,6 +612,19 @@ class DifferentialRunner(
       case _ =>
         None
 
+  /** The program with fewer operators, definitions, and expressions that fails alike */
+  def reduce(p: FlowProgram, route: Route, storage: Storage): FlowProgram =
+    val signature = compare(p, route, storage).signature
+    Reduce.shrink(
+      p,
+      x =>
+        x.isValid && {
+          val o = compare(x, route, storage)
+          o.isFailure && o.signature == signature
+        },
+      1000
+    )(using FlowShrink.program)
+
   def reduce(q: Query, route: Route, storage: Storage): (Query, Map[String, Vector[EdgeRow]]) =
     val signature                = compare(q, route, storage).signature
     def fails(x: Query): Boolean =
@@ -519,6 +653,19 @@ class DifferentialRunner(
 end DifferentialRunner
 
 object DifferentialRunner:
+  /**
+    * The ORDER BY key of a row at the `order` columns. A double that exactDoubles wrote as text is
+    * read back, so that ResultCompare compares it as a number: -0.0 and 0.0 are one key, as in SQL
+    */
+  def orderKey(order: Seq[Int]): Seq[Any] => Seq[Any] = r => order.map(i => numeric(r(i)))
+
+  private def numeric(v: Any): Any =
+    v match
+      case s: String if s.startsWith("double ") =>
+        s.stripPrefix("double ").toDoubleOption.getOrElse(s)
+      case other =>
+        other
+
   /** Run `body` on a thread that is interrupted at the deadline */
   def timed(timeoutMillis: Long)(onTimeout: () => Unit)(body: => Ran): Ran =
     val result = AtomicReference[Ran](Ran.TimedOut)
@@ -576,7 +723,17 @@ object DifferentialRunner:
     // Not shorter: the paths in a message differ in length by machine
     .take(2000)
 
+  private val ListSuffix = "(.*)\\[\\d*\\]".r
+
+  /** A fixed-size ARRAY (`INTEGER[3]`) is of the class of a list */
   private def duckdbClass(name: String): Option[String] =
+    name match
+      case ListSuffix(element) =>
+        duckdbClass(element).map(e => s"${e}[]")
+      case _ =>
+        scalarClass(name)
+
+  private def scalarClass(name: String): Option[String] =
     name.takeWhile(_ != '(').toUpperCase match
       case "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" =>
         Some("integer")
@@ -599,6 +756,12 @@ object DifferentialRunner:
         Some("double")
       case PType.Decimal(_, _) =>
         Some("decimal")
+      case PType.ListT(e) =>
+        engineClass(e).map(c => s"${c}[]")
+      case _: PType.StructT =>
+        Some("struct")
+      case _: PType.MapT =>
+        Some("map")
       case PType.Null | PType.AnyT =>
         None
       case other =>
@@ -646,11 +809,17 @@ object DifferentialRunner:
         .collectFirst {
           case ((Some(x), None), i) =>
             s"column ${i + 1} is of type ${x}, but the engine doesn't type it"
-          // A hugeint may come back as a decimal: the engine has no hugeint
-          case ((Some(x), Some(y)), i)
-              if x != y && !(x == "hugeint" && (y == "integer" || y == "decimal")) =>
+          case ((Some(x), Some(y)), i) if !sameClass(x, y) =>
             s"column ${i + 1} is of type ${x}, but got ${y}"
         }
+
+  /** A hugeint, also in a list, may come back as an integer or decimal: the engine has none */
+  private def sameClass(duckdb: String, engine: String): Boolean =
+    duckdb == engine ||
+      duckdb == "hugeint" &&
+      (engine == "integer" || engine == "decimal") ||
+      duckdb.endsWith("[]") &&
+      engine.endsWith("[]") && sameClass(duckdb.stripSuffix("[]"), engine.stripSuffix("[]"))
 
   /** Integers and decimals of one value are equal only where the engine stands in for a hugeint */
   private def widen(r: Seq[Any], other: Seq[Option[String]], mine: Seq[Option[String]]): Seq[Any] =
@@ -707,7 +876,7 @@ object DifferentialRunner:
               if order.isEmpty then
                 config
               else
-                config.withOrderedBy[Seq[Any]](r => order.map(r))
+                config.withOrderedBy[Seq[Any]](orderKey(order))
             )
             diff match
               case Some(m) =>
@@ -740,6 +909,12 @@ object DifferentialRunner:
   )
 
   private val duckdbValueErrors = List("Conversion Error", "Out of Range Error")
+
+  /** Wvlet asks to rename a column or an alias with the name of a val or a model parameter */
+  private val columnClash = "'(\\w+)' is also the name of a val or a model parameter".r
+
+  /** Wvlet asks to rename a val that a function reads in a model with a parameter of its name */
+  private val modelClash = "'(\\w+)', which is also the name of a parameter of the model".r
 
   /** The NOT_IMPLEMENTED messages that count as unsupported, with the reason */
   val unsupported: List[(Set[Route], String, String)] = List(

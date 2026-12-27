@@ -1,0 +1,10 @@
+model stg_payments extends payment_key with { materialized: 'view' } = {
+  from raw.payments
+  select
+    id as payment_id,
+    order_id,
+    method,
+    status,
+    (amount_cents / 100.0)::decimal[16,2] as amount,
+    updated_at
+}

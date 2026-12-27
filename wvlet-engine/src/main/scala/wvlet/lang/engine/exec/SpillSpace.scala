@@ -23,6 +23,9 @@ trait SpillSpace:
   /** A new empty file for batches of `schema` */
   def newFile(schema: Schema): SpillFile
 
+  /** The path of a new file for text, which the caller writes. [[close]] deletes it */
+  def newTextFile(): String
+
   /** Whether blocks of this space hold strings as Latin-1 bytes where they fit */
   def latin1Strings: Boolean
 
@@ -84,6 +87,9 @@ trait SpillCompat:
   /** Whether queries can spill to files on this platform */
   def isSupported: Boolean
 
+  /** The max heap, or Long.MaxValue without a cap and on Scala.js, which can't tell it */
+  def maxHeapBytes: Long
+
   /**
     * The spill threshold of an engine that sets none: half the max heap on the JVM, none (never
     * spill) on Native, whose heap has no cap by default, and on Scala.js
@@ -109,5 +115,10 @@ trait SpillCompat:
 
   /** A spill space in a new folder under `directory`, created on its first file */
   def newSpace(directory: String, latin1Strings: Boolean = true): SpillSpace
+
+  /** Gzipped files inflated to files, where [[isSupported]] */
+  def inflatedFiles: InflatedFiles
+
+end SpillCompat
 
 object SpillCompat extends SpillCompatImpl

@@ -1,0 +1,18 @@
+-- The identity edges whose ends got different canonical ids, in both directions: empty at the
+-- fixpoint
+model cdp_auto_identity_conflicts with {
+  materialized: 'incremental', schema: 'cdp.main', alias: 'identity_conflicts'
+} = {
+  from cdp_auto_identity_edges as e
+  | join cdp_auto_identity_map as a on e.src = a.node
+  | join cdp_auto_identity_map as b on e.dst = b.node
+  | where a.component_id != b.component_id
+  | select e.src as src, e.dst as dst
+  concat {
+    from cdp_auto_identity_edges as e
+    | join cdp_auto_identity_map as a on e.src = a.node
+    | join cdp_auto_identity_map as b on e.dst = b.node
+    | where a.component_id != b.component_id
+    | select e.dst as src, e.src as dst
+  }
+}

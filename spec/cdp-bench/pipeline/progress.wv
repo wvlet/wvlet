@@ -1,0 +1,9 @@
+-- ---------------------------------------------------------------------------------------------
+-- Batch progress: the last flow of each step's block
+-- ---------------------------------------------------------------------------------------------
+
+flow cdp_progress(epoch: int, cutoff: long, phase: string) = {
+  stage progress = from [[0]] as t(x)
+    | select epoch as epoch, cutoff as cutoff_sec, phase as phase
+  stage publish_progress = from progress append to cdp.main.batch_progress
+}

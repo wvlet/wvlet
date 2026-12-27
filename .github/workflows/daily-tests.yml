@@ -1,6 +1,7 @@
 name: Daily tests
 
-# What pull requests skip: the tests tagged Integration, and the engine's tests on JS and Native.
+# What pull requests skip: the tests tagged Integration, the engine's tests on JS and Native, and
+# Hive's parser on the SQL generated for Hive.
 # See design/testing.md.
 # To check a branch: gh workflow run daily-tests.yml --ref <branch>
 on:
@@ -33,6 +34,15 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Integration tests
         run: ./sbt "projectJVM/testOnly * -- --tags integration"
+      - name: Syntax of the SQL for Hive
+        if: ${{ !cancelled() }}
+        env:
+          HIVE_PARSER_LIB: ${{ runner.temp }}/hive-parser
+          # Hive's parser reads a private field of java.net.URI
+          JVM_OPTS: -Xmx4g --add-opens=java.base/java.net=ALL-UNNAMED
+        run: |
+          .github/scripts/fetch-hive-parser.sh "$HIVE_PARSER_LIB"
+          ./sbt "langJVM/testOnly *HiveSyntaxTest"
       - name: Engine tests on Scala.js
         if: ${{ !cancelled() }}
         run: JVM_OPTS=-Xmx4g ./sbt "engineJS/testOnly *"

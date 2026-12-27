@@ -15,11 +15,10 @@ package wvlet.lang.runner.engine
 
 import wvlet.lang.compiler.Name
 import wvlet.lang.engine.EngineResult
+import wvlet.lang.engine.vector.Schema
 import wvlet.lang.model.DataType
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.ValueSource
-
-import scala.collection.immutable.ListMap
 
 /**
   * Converts an engine result into the runner's [[TableRows]], so `test` assertions, printers, and
@@ -29,21 +28,16 @@ object EngineTableRows:
 
   /** The rows of `result`, at most `rowLimit` of them */
   def of(result: EngineResult, rowLimit: Int): TableRows =
-    val schema = DataType.SchemaType(
-      None,
-      Name.NoTypeName,
-      result
-        .schema
-        .fields
-        .map(f => DataType.NamedType(Name.termName(f.name), f.ptype.toDataType))
-        .toList
-    )
-    val names = result.schema.names
+    val schema = schemaOf(result.schema)
+    val names  = result.schema.names
     if names.distinct.size < names.size then
-      // Duplicate column names collapse in a row map: keep the positional rows too
-      val rows = result.toExternalRows(rowLimit)
-      val maps = rows.map(r => ListMap.from(names.indices.map(i => names(i) -> r(i))))
-      TableRows(schema, maps, result.numRows, Some(rows), result.hasMoreRows, ValueSource.Engine)
+      TableRows.ofPositional(
+        schema,
+        result.toExternalRows(rowLimit),
+        result.numRows,
+        result.hasMoreRows,
+        ValueSource.Engine
+      )
     else
       TableRows(
         schema,
@@ -52,5 +46,12 @@ object EngineTableRows:
         hasMoreRows = result.hasMoreRows,
         valueSource = ValueSource.Engine
       )
+
+  /** The runner's schema of engine columns */
+  def schemaOf(schema: Schema): DataType.SchemaType = DataType.SchemaType(
+    None,
+    Name.NoTypeName,
+    schema.fields.map(f => DataType.NamedType(Name.termName(f.name), f.ptype.toDataType)).toList
+  )
 
 end EngineTableRows

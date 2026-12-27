@@ -1,0 +1,17 @@
+-- Erasure in the journeys: the customers erased in this epoch lose their journey states and their
+-- intents before the journeys step
+from journey_state
+where customer_id in (from epoch_erasures select customer_id)
+delete
+;
+from intents
+where customer_id in (from epoch_erasures select customer_id)
+delete
+;
+from recovery_state
+where customer_id in (from epoch_erasures select customer_id)
+delete
+;
+from recovery_intents
+where customer_id in (from epoch_erasures select customer_id)
+delete

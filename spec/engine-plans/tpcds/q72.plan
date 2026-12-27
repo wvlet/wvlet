@@ -44,4 +44,5 @@ Scan[catalog_returns](columns=cr_item_sk,cr_order_number join_filter=cr_item_sk,
 ↓ PartitionedAgg[parallelism=N](keys=[#0, #1, #2], aggs=[agg:sum(#3), agg:sum(#4), agg:sum(#5)]) -> [i_item_desc:string, w_warehouse_name:string, d_week_seq:long, __final_0:long, __final_1:long, __final_2:long]
 ↓ Project(#0, #1, #2, #3, #4, #5) -> [i_item_desc:string, w_warehouse_name:string, d_week_seq:long, agg:sum(case(is_null(#172,false)->lit(1:int);Some(lit(0:int)))):long, agg:sum(case(is_null(#172,true)->lit(1:int);Some(lit(0:int)))):long, agg:count_star():long]
 ↓ Project(#0, #1, #2, #3, #4, #5) -> [i_item_desc:string, w_warehouse_name:string, d_week_seq:long, no_promo:long, promo:long, total_cnt:long]
+↓ TopRows(#5 desc, #0, #1, #2, limit=100) -> [i_item_desc:string, w_warehouse_name:string, d_week_seq:long, no_promo:long, promo:long, total_cnt:long]
 ↓ Sort[parallelism=N](#5 desc, #0, #1, #2, limit=100) -> [i_item_desc:string, w_warehouse_name:string, d_week_seq:long, no_promo:long, promo:long, total_cnt:long]

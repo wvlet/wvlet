@@ -58,4 +58,5 @@
   ↓ Project(lit(null:string), lit(null:string), lit(null:string), lit(null:string), (#0/cast(#1 as double))) -> [i_product_name:string, i_brand:string, i_class:string, i_category:string, agg:avg(#3):double]
 ↙ UnionAll -> [i_product_name:string, i_brand:string, i_class:string, i_category:string, agg:avg(#3):double]
 ↓ Project(#0, #1, #2, #3, #4) -> [i_product_name:string, i_brand:string, i_class:string, i_category:string, qoh:double]
+↓ TopRows(#4, #0, #1, #2, #3, limit=100) -> [i_product_name:string, i_brand:string, i_class:string, i_category:string, qoh:double]
 ↓ Sort[parallelism=N](#4, #0, #1, #2, #3, limit=100) -> [i_product_name:string, i_brand:string, i_class:string, i_category:string, qoh:double]

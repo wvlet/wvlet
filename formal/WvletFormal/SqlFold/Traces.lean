@@ -33,6 +33,8 @@ def kindName : Kind → String
   | .agg => "agg"
   | .sort true => "sort"
   | .sort false => "sortUnsafe"
+  | .sortExpr true => "sortExpr"
+  | .sortExpr false => "sortExprUnsafe"
   | .window true => "windowPartitioned"
   | .window false => "window"
   | .distinctWindow true => "distinctWindowPartitioned"
@@ -44,14 +46,16 @@ def kindName : Kind → String
 
 def kinds : List Kind :=
   [.filter true, .filter false, .having, .project, .distinct, .dedup, .group, .agg, .sort true,
-    .sort false, .window true, .window false, .distinctWindow true, .distinctWindow false,
-    .sortWindow true, .sortWindow false, .limit, .offset]
+    .sort false, .sortExpr true, .sortExpr false, .window true, .window false,
+    .distinctWindow true, .distinctWindow false, .sortWindow true, .sortWindow false, .limit,
+    .offset]
 
 def shapeJson (s : Shape) : String :=
   jobj [("where", jbool s.where_), ("whereSafe", jbool s.whereSafe), ("group", jbool s.group),
     ("having", jbool s.having), ("select", jbool s.select), ("distinct", jbool s.distinct),
     ("orderBy", jbool s.orderBy), ("offset", jbool s.offset), ("limit", jbool s.limit),
-    ("window", jbool s.window), ("windowOrder", jbool s.windowOrder)]
+    ("window", jbool s.window), ("inputOrder", jbool s.inputOrder),
+    ("inputOrderSafe", jbool s.inputOrderSafe)]
 
 /-- One fold step: the shapes a block can move to. -/
 def successors (s : Shape) : List Shape :=

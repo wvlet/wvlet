@@ -1,0 +1,4 @@
+-- The CRM records erasure keeps
+from customers
+where customer_id not in (from erasures select customer_id)
+save to customers_live

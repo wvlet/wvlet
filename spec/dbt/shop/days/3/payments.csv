@@ -1,0 +1,4 @@
+id,order_id,method,status,amount_cents,updated_at
+1000,100,credit_card,success,12000,2026-02-03 06:00:00
+1010,109,credit_card,success,1010,2026-02-03 08:00:00
+1011,110,coupon,success,250,2026-02-03 09:30:00

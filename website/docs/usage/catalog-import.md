@@ -1,3 +1,8 @@
+---
+sidebar_label: Catalog Import
+description: "Save your database's table schemas as Wvlet declarations, so that queries type-check in an editor or CI without connecting to the database."
+---
+
 # Importing Database Catalogs
 
 `wvlet catalog import` scans your database once and saves each table's schema as Wvlet `table`
@@ -176,7 +181,8 @@ workflow gates CI with the plain check and runs `--apply` as an explicit deploy 
 
 Because the catalog is plain source, query compilation needs no database credentials. Compile
 each query to catch syntax errors and — with `--strict` — the typing errors the compiler
-detects:
+detects, including columns that a table doesn't have and arguments of a wrong type (only warnings
+without `--strict`):
 
 ```yaml
 # GitHub Actions example

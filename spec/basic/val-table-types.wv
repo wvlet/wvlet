@@ -1,0 +1,22 @@
+-- The values of a val table have the declared types of its columns
+val typed_sales(
+  item: string, amount: int, price: double, big: long, day: date, sold: boolean, tags: array[string]
+) = [
+  ['pen', '10', 5, 1, '2026-01-02', 'true', ['a']],
+  [7, 20, '1.5', '3', null, false, ['b', 7]],
+]
+
+from typed_sales
+select item, amount + 1 as amount, price / 2 as half, big, day.year as y, sold, tags[1] as tag
+order by amount
+test _.rows should be [
+  ['pen', 11, 2.5, 1, 2026, true, 'a'],
+  ['7', 21, 0.75, 3, null, false, 'b'],
+]
+
+from typed_sales
+select amount, price, big, day, sold
+describe
+test _.rows should be [
+  ['amount', 'int'], ['price', 'double'], ['big', 'long'], ['day', 'date'], ['sold', 'boolean'],
+]

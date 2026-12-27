@@ -1,0 +1,33 @@
+name: Build the native wvlet
+description: Links the native binary that the platform packages of the CLI bundle
+outputs:
+  path:
+    description: The binary
+    value: ${{ steps.link.outputs.path }}
+runs:
+  using: composite
+  steps:
+    - name: Install build dependencies from apt
+      if: ${{ runner.os == 'Linux' }}
+      shell: bash
+      # As in native.yml: Ubuntu 22.04 needs a newer clang than its own
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libcurl4-openssl-dev zlib1g-dev libssl-dev
+        wget -q https://apt.llvm.org/llvm.sh
+        sudo bash llvm.sh 20
+        echo "LLVM_BIN=/usr/lib/llvm-20/bin" >> "$GITHUB_ENV"
+        echo "/usr/lib/llvm-20/bin" >> "$GITHUB_PATH"
+    - name: Link the binary
+      id: link
+      shell: bash
+      env:
+        SBT_OPTS: ''
+        JVM_OPTS: -Xmx4g -Xss4m
+        # Else the binary needs the macOS of the runner
+        MACOSX_DEPLOYMENT_TARGET: '14.0'
+      run: |
+        ./sbt cliCoreNative/nativeLinkReleaseFast
+        path="target/out/native0.5/scala-$(cat SCALA_VERSION)/wvlet-cli-core/wvlet-cli-core-release-fast"
+        "$path" version
+        echo "path=$path" >> "$GITHUB_OUTPUT"

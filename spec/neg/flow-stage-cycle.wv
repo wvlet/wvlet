@@ -1,0 +1,6 @@
+-- error: CYCLIC_SYMBOL_REFERENCE 'a' waits for 'b', 'b' waits for 'a'
+-- Stages that read each other can never start
+flow StageCycleFlow = {
+  stage a = from b | select id
+  stage b = from a | select id
+}

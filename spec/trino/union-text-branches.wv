@@ -1,0 +1,34 @@
+-- A text branch beside a number or boolean branch makes the column text, as in DuckDB
+from [[1]] as t(x)
+concat { from [['2']] as t(x) }
+order by x
+test _.rows should be [
+  ['1'],
+  ['2']
+]
+;
+
+from [[true, 1]] as t(x, n)
+concat { from [['a', 2]] as t(x, n) }
+order by n
+test _.rows should be [
+  ['true', 1],
+  ['a', 2]
+]
+;
+
+from [['b']] as t(x)
+concat { from [[3]] as t(x) }
+concat { from [[3]] as t(x) }
+dedup
+order by x
+test _.rows should be [
+  ['3'],
+  ['b']
+]
+;
+
+-- Columns without names are cast by position
+from [[1]]
+concat { from [['a']] }
+test _.rows should contain ['1']

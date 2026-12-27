@@ -20,11 +20,14 @@ package wvlet.lang.api
   * @param message
   * @param sourceLocation
   * @param cause
+  * @param syntaxError
+  *   the parts of the message of a SYNTAX_ERROR that has a location
   */
 case class WvletLangException(
     statusCode: StatusCode,
     message: String,
     sourceLocation: SourceLocation = SourceLocation.NoSourceLocation,
-    cause: Throwable = null
+    cause: Throwable = null,
+    syntaxError: Option[SyntaxError] = None
 ) extends Exception(message, cause)
     with TracedError

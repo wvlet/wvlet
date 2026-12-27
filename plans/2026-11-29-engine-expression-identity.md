@@ -91,11 +91,18 @@ Lane: Express. Docs only; the user pre-approved the PR and its auto-merge.
 - **`RowFn.opaque`** equals only its own instance, and may be used only where the result isn't bound again. The proposal's version would break the binder.
 - The fields of `RowFn` keep their positions, so GPU and other patterns keep compiling. `DateBucket` becomes a parameter that `WindowPartitions` reads, and `GpuExprs` reads `date_part`'s unit from the parameters instead of calling the function on a probe date.
 
+### PR 3 as built: ids from `FnRef`, not `RowFn.of`
+
+- PR 3 didn't add the `RowFn.of(...)(prepare)(call)` macro. Every `RowFn` already carried an `FnRef` from which another process makes its function again (`EngineFnRefRebindTest`), so the id reads the reference instead of the closure: a `RowFns` entry by name and parameters, and a `ScalarFunctions` call by name, index, the ids of its constant arguments, and the types of the others. Builders read only constants and types into closures, so equal references make equal functions; the rebind test checks it on spec/basic, TPC-H, and TPC-DS. Migrating 139 sites to a macro would have changed every builder for the same guarantee.
+- The constructor is private to `expr`, so a closure built elsewhere doesn't compile. `withConstants` is gone: `sig` prints the same `[i=const]` from the `FnRef.Scalar`, found by building the call again once per reference (later passes fold the constants a row function's arguments hold, and a decoded plan's arguments are new objects), so plans don't change.
+- A lambda entry is keyed by its bound body's id and parameters, not its text, so the CTE scope and volatile bodies can't merge two lambdas. A lambda whose element type is known only per row is `FnRef.Opaque("dynamic_lambda")`. A unique id per binding broke GROUP BY and windows over it once the binder matched by ids (#3265), and binding its body over Any fails for `a + b`, so it is keyed by its text, the first of Any, long, double, string, and boolean its body binds for, and the body bound for that type. This is a known use of text in a key, and PR 5's gate on matching by display text allows it: the text only makes the key stricter, while the bound body, list types, volatility, and readsContext tell scopes and subquery rows apart. One that binds for none equals only itself. `tuple_in` holds the subquery's rows as a parameter.
+- Volatility still comes from `KeyedFn` and `ScalarFunctions.volatileFunctions`; the `Pure`/`Volatile` argument and the `trusted` list weren't needed.
+
 ### Lambda bodies and tuple IN
 
 - A lambda is bound once its element type is known, which may be per row batch, so a bound body can't always be the key. The key is the lambda's structural key (not printed SQL), as `KeyedFn.textOf` does now: no spans, strings with lengths. The lambda's scope holds only its parameters, so equal text over equal argument types is equal, **unless the body has a subquery or a native function**. Native functions run at bind time (`NativeFunction.callByName`), and `ulid_string` gives a new value per binding. By reading; not traced inside a lambda.
 - Subqueries, in a lambda or a tuple IN, resolve table names in the CTEs in scope. Equal text under two CTE scopes can read different rows. Today this can't merge them, since passes that work across scopes use `==` and closures are compared by reference. **Moving those passes to ids is what would make it wrong**, so the key also holds the identity of the CTE environment. By reading; not reproduced.
-- A tuple IN whose subquery is volatile or has a LIMIT has an `ExprId` but no `ValueId`: each binding runs the subquery again and may read other rows.
+- A tuple IN, a lambda over a subquery, and a lambda over the query's clock (`now()`, `current_timestamp`) read context (`KeyedFn.readsContext`): they have an `ExprId` but no `ValueId`. A subquery's rows depend on the CTEs in scope, and a cache that outlives the query (`ValueCounts.estimates`) must not keep a value read from the clock. An uncorrelated IN subquery's rows are computed once per query (#3265), so the binder's two passes bind the same rows.
 
 ### Unbound expressions
 
@@ -197,10 +204,11 @@ The 33 without a key, and the 9 beyond their key. By reading each, none merges d
 | 1b (new) | `SourceKey` for the three text sites, and floating-point constants compared by bits where `Const` uses `==`. Fixes W1-W5 without waiting for ids | W1-W4 as tests against hand-written DuckDB SQL, W5 against the calls alone; golden plans identical |
 | 2 | `ExprId`, `ValueId` beside `sig`; the field-change test for all 23 classes; a generator of near-miss pairs (one constant, type, unit, option, sign, or scale changed). Tests log where `sig`, `==`, and id disagree | Pairs with different values have different ids, **and** the same expression bound twice in fresh binders has equal ids (or ids that are always unique would pass); each disagreement explained; plan-only profile recorded |
 | 3 | `RowFn.of`, volatility, `trusted` list; migrate 139 sites; delete `KeyedFn` and `withConstants`. Fixes W6. The binds-twice test covers every site, including lambda, tuple, and Binder sites, which aren't in the registry | A capturing lambda, and one reading a local object, fail to compile on JVM, JS, and Native; `trusted` list reviewed |
-| 4a-4d | Switch sites in the order above, one pass per commit | Golden plans identical or explained; engineJS tests; engineGpu compiles. 4c is behind a toggle, as it finds new matches |
+| 4a-4d | Switch sites in the order above, one pass per commit | Golden plans identical or explained; engineJS tests; engineGpu compiles. 4c keeps today's matches (user, 2026-11-29): `VExpr.equal` is `==` without volatile expressions, so it needs no toggle |
 | 5 | `sig` becomes `display`; `AggCall` and `WindowCall`; Lean text | A test fails on `display` used outside printing; `FaithfulOn` cites the generated-pair test |
 
-- Plan-only profile: at most 3% slower per query at any step, or the step waits for a cached id.
+- Planning time: the user set no budget; the 3% figure was an agent's proposal, and on spark2 under load two copies of identical code differ by more than 3% on 12 of 123 queries. Ids stay a `def`: a cached field made planning small queries about 5% slower while nothing read it, so a site that reads ids often keeps them itself.
+- PRs: 1b #2662 (W1-W4; W6 in #2660), 2 #2679, 3 #3276, 4 #3265, 5 #3292, 4c/4d #3297.
 - A site that becomes stricter (fewer matches) needs no toggle: turning it off would bring wrong rows back.
 - **JS and Native:** every PR runs the shared tests on engineJS; Native compiles the macro and runs the id tests.
 - **Lean:** the model doesn't change. Its assumption moves from "equal text" to "equal `ValueId`" in `FactorOr/Rule.lean` and the README, with an executable check.
@@ -219,7 +227,10 @@ The 33 without a key, and the 9 beyond their key. By reading each, none merges d
 - **Serialize captures at run time:** compiler-generated field names, and unavailable on JS.
 - **An allowlist of pure calls in the macro:** would catch global state, but rejects most of the 90 sound sites.
 
-## Open questions for the user
+## Decisions (user, 2026-11-29)
+
+The questions below were answered: PR 1b went ahead; W6 got its own fix (#2660); `0.0` and `-0.0` stay different; OR factoring stops merging volatile conjuncts; there is no planning budget; PR 4c keeps today's matches.
+
 
 - **PR 1b:** may a session fix W1-W5 now, before the ids?
 - **W6:** wait for PR 3, or have a small fix that treats lambdas over `random` and `uuid` as volatile?

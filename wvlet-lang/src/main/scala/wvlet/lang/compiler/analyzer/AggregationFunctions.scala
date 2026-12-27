@@ -29,6 +29,8 @@ object AggregationFunctions:
     "count_approx_distinct",
     "arbitrary",
     "any",
+    "first",
+    "last",
     "min",
     "max",
     "min_by",
@@ -66,32 +68,106 @@ object AggregationFunctions:
     "skewness"
   )
 
-  /** Common SQL aggregates that are not members of the array type, called as `f(expr)` */
+  /**
+    * SQL aggregates of DuckDB, Trino, and the engine that are not members of the array type, called
+    * as `f(expr)`. `AggregateNamesTest` checks the list against DuckDB and the engine
+    */
   private val sqlAggregates: Set[String] = Set(
+    // DuckDB
     "any_value",
     "approx_count_distinct",
-    "approx_distinct",
-    "approx_percentile",
+    "approx_top_k",
+    "arg_max",
+    "arg_max_null",
+    "arg_max_nulls_last",
+    "arg_min",
+    "arg_min_null",
+    "arg_min_nulls_last",
+    "argmax",
+    "argmin",
     "array_agg",
+    "bitstring_agg",
+    "combine_aggr",
+    "count_star",
+    "countif",
+    "decimal_average",
+    "entropy",
+    "favg",
+    "fsum",
+    "group_concat",
+    "histogram",
+    "histogram_exact",
+    "kahan_sum",
+    "kurtosis_pop",
+    "list",
+    "listagg",
+    "lttb",
+    "mad",
+    "mean",
+    "mode",
+    "product",
+    "quantile",
+    "quantile_cont",
+    "quantile_disc",
+    "regr_avgx",
+    "regr_avgy",
+    "regr_sxx",
+    "regr_sxy",
+    "regr_syy",
+    "reservoir_quantile",
+    "sem",
+    "sum_no_overflow",
+    "sumkahan",
+    "variant_group_object",
+    // Trino
+    "approx_distinct",
+    "approx_most_frequent",
+    "approx_percentile",
+    "approx_set",
     "bitwise_and_agg",
     "bitwise_or_agg",
     "bitwise_xor_agg",
+    "checksum",
     "every",
+    "geometric_mean",
+    "map_union",
+    "multimap_agg",
+    "numeric_histogram",
+    "qdigest_agg",
+    "reduce_agg",
+    "set_agg",
+    "set_union",
+    "tdigest_agg",
+    // The engine
+    "sum_if"
+  )
+
+  /** The names of the calls `f(expr)` that aggregate rows, lowercase */
+  val callNames: Set[String] = aggregates ++ statistics ++ sqlAggregates
+
+  /** Whether a call `f(expr)` of this name aggregates rows */
+  def isAggregateCall(name: String): Boolean = callNames(name.toLowerCase)
+
+  /** The aggregates whose value depends on the order of the rows, lowercase */
+  private val orderedAggregates: Set[String] = Set(
+    "array_agg",
+    "collect_list",
+    "first",
     "group_concat",
+    "last",
     "list",
     "listagg",
-    "mode",
-    "quantile_cont",
-    "quantile_disc"
+    "string_agg"
   )
+
+  /** Whether the value of the aggregate `name` depends on the order of the rows */
+  def followsOrder(name: String): Boolean = orderedAggregates(name.toLowerCase)
 
   private def isMember(d: DotRef): Boolean =
     val n = d.name.leafName
     aggregates(n) || statistics(n)
 
-  private def isCall(i: Identifier): Boolean =
-    val n = i.leafName.toLowerCase
-    aggregates(n) || statistics(n) || sqlAggregates(n)
+  private def isCall(i: Identifier): Boolean = isAggregateCall(i.leafName)
 
   /**
     * The operands of an aggregation, i.e. the expressions evaluated for each row of a group: the

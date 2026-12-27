@@ -1,6 +1,6 @@
 # Syntax Highlighting
 
-Wvlet provides syntax highlighting support for popular code highlighting libraries, making it easier to display Wvlet code with proper syntax coloring in documentation, websites, and development tools.
+Highlight Wvlet code on your own website or documentation with the Prism.js or Highlight.js package.
 
 ## Available Packages
 

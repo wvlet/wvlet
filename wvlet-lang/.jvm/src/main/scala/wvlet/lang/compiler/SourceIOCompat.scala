@@ -7,13 +7,17 @@ import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
 import wvlet.uni.io.WriteMode
 
+import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
 
 trait SourceIOCompat:
   // Bind uni's JVM FileSystem impl once at class-load time so callers don't need to know about
-  // FileSystemInit. Same trait body lives in the Native folder — uni's `IO` API works
-  // identically on both backends, but cross-project layout doesn't natively let JVM and Native
-  // share a single source folder.
+  // FileSystemInit. The Native folder has the same trait body except lastUpdatedAt — uni's `IO`
+  // API works identically on both backends, but cross-project layout doesn't natively let JVM
+  // and Native share a single source folder.
   FileSystemInit.init()
 
   def readAsString(filePath: String): String = IO.readString(IOPath.parse(filePath))
@@ -25,25 +29,38 @@ trait SourceIOCompat:
 
   def readGzipAsBytes(filePath: String): Array[Byte] = Gzip.decompress(readAsBytes(filePath))
 
+  /** The first `bytes` bytes of the inflated text of a file, or all of them if it has fewer */
+  def readGzipPrefix(filePath: String, bytes: Int): Array[Byte] = Gunzip.prefixOf(filePath, bytes)
+
   def existsFile(path: String): Boolean = IO.exists(IOPath.parse(path))
 
-  def isDirectory(path: String): Boolean =
-    val p = IOPath.parse(path)
-    IO.exists(p) && IO.isDirectory(p)
+  def isDirectory(path: String): Boolean = IO.isDirectory(IOPath.parse(path))
 
   def listFiles(path: String): List[String] =
     val p = IOPath.parse(path)
-    if IO.exists(p) && IO.isDirectory(p) then
+    if IO.isDirectory(p) then
       IO.list(p, ListOptions.default).map(_.path).toList
     else
       Nil
 
+  // Every compile checks every source file, and IO.info also resolves the owner, group, and
+  // access flags: about 20x the cost of this one stat
   def lastUpdatedAt(path: String): Long =
-    val p = IOPath.parse(path)
-    if IO.exists(p) then
-      IO.info(p).lastModified.map(_.toEpochMilli).getOrElse(0L)
-    else
-      0L
+    try
+      Files
+        .getLastModifiedTime(Path.of(IOPath.parse(path).path), LinkOption.NOFOLLOW_LINKS)
+        .toMillis
+    catch
+      case _: IOException =>
+        0L
+
+  /** The time of the last change of the entries of a folder, also of one that `path` links to */
+  def folderUpdatedAt(path: String): Option[Long] =
+    try
+      Some(Files.getLastModifiedTime(Path.of(IOPath.parse(path).path)).toMillis)
+    catch
+      case _: IOException =>
+        None
 
   def fileName(path: String): String = path.split("/").lastOption.getOrElse(path)
 

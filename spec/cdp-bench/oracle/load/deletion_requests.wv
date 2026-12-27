@@ -1,0 +1,6 @@
+-- Deletion requests, by arrival time in UTC epoch seconds
+from raw_deletion_requests
+select
+  customer_id.to_string as customer_id,
+  received_at.to_string.to_timestamp.to_unixtime as arrival_sec
+save to deletion_requests

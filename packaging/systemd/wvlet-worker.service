@@ -1,0 +1,20 @@
+[Unit]
+Description=Wvlet cluster worker
+Documentation=https://wvlet.org/docs/engines/wvlet-engine-cluster-deploy
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=wvlet
+EnvironmentFile=/etc/wvlet/wvlet.env
+StateDirectory=wvlet
+ExecStart=/opt/wvlet/bin/wvlet cluster worker --coordinator ${WVLET_COORDINATOR} --port 9092 $WVLET_WORKER_OPTS
+# A stopped worker finishes its tasks first. Keep this longer than --drain-seconds, 300 by default
+TimeoutStopSec=330
+Restart=on-failure
+RestartSec=5
+PrivateTmp=yes
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

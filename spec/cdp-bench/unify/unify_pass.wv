@@ -1,0 +1,32 @@
+-- One unification pass over `unify_graph(follower, leader)`: every follower adopts the smallest of
+-- its leaders and their leaders, and each of its previous leaders becomes a follower of that one.
+-- `updated_count` is the number of edges the pass added (0 when the graph is at its fixpoint, where
+-- every identifier follows the smallest leader of its component); `edges` is the graph it read.
+flow cdp_unify_pass(epoch: int, pass: int) = {
+  stage prev = from cdp.main.unify_graph
+  stage hops = from prev as g
+    | join prev as h on g.leader = h.follower
+    | select g.follower as follower, h.leader as leader
+  stage candidates = merge prev, hops
+  stage adopted = from candidates
+    | group by follower
+    | agg leader.min as leader
+  stage moved = from prev as g
+    | join adopted as a on g.follower = a.follower
+    | select g.leader as follower, a.leader as leader
+  stage next = merge adopted, moved
+    | select distinct follower, leader
+  stage added = from next
+    except {
+      from prev
+    }
+  stage added_count = from added
+    | agg _.count as updated_count
+  stage read_count = from prev
+    | agg _.count as edges
+  stage pass_row = from added_count
+    | cross join read_count
+    | select epoch as epoch, pass as pass, updated_count, edges
+  stage publish_graph = from next save to cdp.main.unify_graph
+  stage record = from pass_row append to cdp.main.unify_passes
+}

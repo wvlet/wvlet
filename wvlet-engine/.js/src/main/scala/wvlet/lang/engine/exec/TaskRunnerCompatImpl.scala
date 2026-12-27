@@ -20,6 +20,8 @@ trait TaskRunnerCompatImpl extends TaskRunnerCompat:
   def awaitNotify(lock: AnyRef): Unit =
     throw IllegalStateException("Nothing else runs on Scala.js to wait for")
 
+  def awaitingRemote[A](body: => A): A = body
+
   def takeInterrupt(): Boolean = false
 
   def restoreInterrupt(): Unit = ()

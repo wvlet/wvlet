@@ -1,0 +1,28 @@
+-- Source key statistics: per source table and key type, the rows that have the key (`key_rows`) and its
+-- distinct values
+model cdp_unify_source_key_stats = {
+  from cdp_crm
+  | select 'crm' as source, 'customer_id' as key_type, customer_id as id
+  concat {
+    from cdp_crm
+    | where email is not null
+    | select 'crm' as source, 'email' as key_type, email as id
+  }
+  concat {
+    from cdp_crm
+    | where phone is not null
+    | select 'crm' as source, 'phone' as key_type, phone as id
+  }
+  concat {
+    from cdp.main.events
+    | where customer_id is not null
+    | select 'events' as source, 'customer_id' as key_type, customer_id as id
+  }
+  concat {
+    from cdp.main.events
+    | where anonymous_id is not null
+    | select 'events' as source, 'anonymous_id' as key_type, anonymous_id as id
+  }
+  | group by source, key_type
+  | agg _.count as key_rows, id.count_distinct as distinct_ids
+}

@@ -74,6 +74,32 @@ trait RunnerSpec(
     )
   )
 
+  // Type the tables of the profile's other connectors (e.g. an `oltp` store) by connector name
+  profile
+    .connectors
+    .filterNot(_ eq engine)
+    .foreach { c =>
+      val catalogName = c.catalog.getOrElse(c.name)
+      compiler.addConnectorCatalog(
+        c.name,
+        wvlet
+          .lang
+          .catalog
+          .LazyCatalog(
+            catalogName,
+            c.dbType,
+            () =>
+              ConnectorCatalogs.catalogOf(
+                dbConnectorProvider.getConnector(c),
+                c,
+                catalogName,
+                "main"
+              )
+          ),
+        "main"
+      )
+    }
+
   // Compile all files in the source paths first
   for unit <- compiler.localCompilationUnits do
     test(unit.sourceFile.relativeFilePath.replaceAll("/", ":"), tags*) {
@@ -84,6 +110,9 @@ trait RunnerSpec(
         case NonFatal(e) =>
           handleError(e)
     }
+
+  protected def specFileNames: Set[String] =
+    compiler.localCompilationUnits.map(_.sourceFile.fileName).toSet
 
   protected def runSpec(unit: CompilationUnit): QueryResult =
     trace(s"compiling: ${unit.sourceFile}")
@@ -114,11 +143,7 @@ trait RunnerSpec(
 
 end RunnerSpec
 
-class RunnerSpecBasic
-    extends RunnerSpec(
-      "spec/basic",
-      ignoredSpec = Map("table-value-constant.wv" -> "Need to support table value constant")
-    )
+class RunnerSpecBasic extends RunnerSpec("spec/basic")
 
 class RunnerSpecTPCH extends RunnerSpec("spec/tpch", prepareTPCH = true)
 
@@ -128,7 +153,7 @@ class RunnerSpecTPCDS extends RunnerSpec("spec/tpcds", prepareTPCDS = true)
   * Negative tests: each file states the error it must fail with in an `-- error: CODE text` line,
   * where the text is a part of the message
   */
-class RunnerSpecNeg extends RunnerSpec("spec/neg"):
+trait NegativeSpec extends RunnerSpec:
   override protected def runSpec(unit: CompilationUnit): QueryResult =
     val actual =
       try
@@ -141,6 +166,8 @@ class RunnerSpecNeg extends RunnerSpec("spec/neg"):
 
   // Failures of the expectation aren't errors that the file expects
   override protected def handleError: Throwable => Unit = e => throw e
+
+class RunnerSpecNeg extends RunnerSpec("spec/neg") with NegativeSpec
 
 object RunnerSpecNeg:
   private val Expected = """(?m)^\s*-- error: (\w+) (\S.*)$""".r
@@ -166,11 +193,7 @@ object RunnerSpecNeg:
 
 end RunnerSpecNeg
 
-class RunnerSpecCDPBehavior
-    extends RunnerSpec(
-      "spec/cdp_behavior",
-      ignoredSpec = Map("behavior.wv" -> "Need to support subscribe")
-    )
+class RunnerSpecCDPBehavior extends RunnerSpec("spec/cdp_behavior")
 
 class RunnerSpecSqlBasic
     extends RunnerSpec(

@@ -1,0 +1,36 @@
+-- ---------------------------------------------------------------------------------------------
+-- Measurement, not workload: pairwise identity scores against the hidden truth, as ordered key
+-- pairs over the keys of the map: `true_positive_pairs` in one component and one person,
+-- `predicted_pairs` in one component, and `truth_pairs` of one person.
+-- ---------------------------------------------------------------------------------------------
+
+model cdp_identity_score = {
+  from cdp.main.identity_map as m
+  | join cdp.main.truth_identities as t
+    on m.key_type = t.key_type and m.key_value = t.key_value
+  | group by m.component_id, t.person_id
+  | agg _.count as n
+  | select n * (n - 1) as p2
+  | agg p2.sum as pairs
+  | select 'true_positive_pairs' as metric, pairs
+  concat {
+    from cdp.main.identity_map as m
+    | join cdp.main.truth_identities as t
+      on m.key_type = t.key_type and m.key_value = t.key_value
+    | group by m.component_id
+    | agg _.count as n
+    | select n * (n - 1) as p2
+    | agg p2.sum as pairs
+    | select 'predicted_pairs' as metric, pairs
+  }
+  concat {
+    from cdp.main.identity_map as m
+    | join cdp.main.truth_identities as t
+      on m.key_type = t.key_type and m.key_value = t.key_value
+    | group by t.person_id
+    | agg _.count as n
+    | select n * (n - 1) as p2
+    | agg p2.sum as pairs
+    | select 'truth_pairs' as metric, pairs
+  }
+}

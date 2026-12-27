@@ -1,0 +1,5 @@
+-- error: FLOW_NOT_FOUND Flow 'no_such_flow', which flow 'UndefinedDependencyFlow' depends on
+-- A flow that depends on an undefined flow would always be skipped
+flow UndefinedDependencyFlow depends on no_such_flow = {
+  stage src = from [[1]] as t(id)
+}

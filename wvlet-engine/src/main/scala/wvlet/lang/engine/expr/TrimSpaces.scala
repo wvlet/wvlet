@@ -19,7 +19,7 @@ private[expr] object TrimSpaces:
     * Whether DuckDB's trims remove the character: the space separators of Unicode (Zs), without
     * tabs, newlines, and other controls. Listed, as the platforms' Unicode data differs
     */
-  private val isSpace: Int => Boolean =
+  private[expr] val isSpace: Int => Boolean =
     c =>
       if c < 0x80 then
         c == ' '

@@ -14,6 +14,8 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
+import wvlet.lang.engine.catalog.*
+import wvlet.lang.engine.vector.StrVec
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
@@ -84,6 +86,37 @@ class EngineUuidScanTest extends UniTest:
   test("should join UUID columns") {
     rows(s"from '${file}' as a join '${file}' as b on a.u = b.n agg _.count as c") shouldBe
       Seq(Seq(5000L))
+  }
+
+  test("should hold dictionary-encoded UUIDs as codes, with the same values in every scan mode") {
+    val src                                       = ParquetSource("t", file)
+    val cols                                      = Some(Seq("d", "u", "n"))
+    def vectors(spec: ScanSpec): Seq[Seq[StrVec]] =
+      src.scan(spec).map(b => (0 until b.numColumns).map(b.column(_).asInstanceOf[StrVec])).toSeq
+    def values(spec: ScanSpec): Seq[Seq[String]] = vectors(spec).flatMap(
+      _.map(v => (0 until v.size).map(v.str))
+    )
+    val expected = values(ScanSpec(cols))
+    expected.head.take(5) shouldBe Seq(0, 1, 2, 3, 0).map(uuid)
+    for
+      codes   <- Seq(true, false)
+      entries <- Seq(true, false)
+      lazily  <- Seq(true, false)
+    do
+      values(
+        ScanSpec(
+          cols,
+          dictionaryCodes = codes,
+          dictionaryEntries = entries,
+          lazyStrings = lazily,
+          plainStringBytes = lazily
+        )
+      ) shouldBe expected
+    val d = vectors(ScanSpec(cols, dictionaryCodes = true, lazyStrings = true)).head.head
+    d.holdsEntries shouldBe true
+    d.dictSize shouldBe 4
+    // One string per row, which the memory estimate of codes doesn't count
+    vectors(ScanSpec(cols, dictionaryCodes = true)).head.head.codes shouldBe null
   }
 
 end EngineUuidScanTest

@@ -20,14 +20,53 @@ import wvlet.lang.engine.vector.*
 private[engine] object CollectionArguments:
 
   /** The value of `arg` as a list. NULL stays null */
-  def list(name: String, arg: VExpr, v: Any): Seq[Any] =
+  def list(name: String, arg: VExpr, v: Any): Seq[Any] = list(name, arg.ptype, v)
+
+  /** The value of an argument of type `argType` as a list. NULL stays null */
+  def list(name: String, argType: PType, v: Any): Seq[Any] =
     v match
       case null =>
         null
       case s: Seq[?] =>
         s
       case _ =>
-        mismatch(name, "list", arg, v)
+        mismatch(name, "list", argType, v)
+
+  /**
+    * Fail for an argument whose type is never a list, also when its values are NULL, as DuckDB does
+    */
+  def requireList(name: String, arg: VExpr): Unit =
+    arg.ptype match
+      // A CASE of only NULLs is typed as text; other text fails when it is read
+      case PType.AnyT | PType.Null | PType.Str | _: PType.ListT =>
+        ()
+      case t =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"${name} needs a list, but got a value of type ${t.name}")
+
+  /**
+    * A list and the value to look for in it, cast to one type where values of the two would not
+    * compare: a date's text with dates, or a date with timestamps
+    */
+  def comparable(args: Seq[VExpr]): Seq[VExpr] =
+    def castTo(e: VExpr, t: PType): VExpr =
+      if e.ptype == t then
+        e
+      else
+        CastExpr(e, t)
+    (args(0).ptype, args(1).ptype) match
+      case (PType.ListT(element), needle)
+          if element != PType.Str && needle != PType.Null && !element.isNested &&
+            !needle.isNested &&
+            !(element.isNumeric && needle.isNumeric) =>
+        PType.common(element, needle) match
+          case PType.AnyT =>
+            args
+          case t =>
+            Seq(castTo(args(0), PType.ListT(t)), castTo(args(1), t))
+      case _ =>
+        args
 
   /** The value of `arg` as a map. NULL stays null */
   def map(name: String, arg: VExpr, v: Any): Map[Any, Any] =
@@ -37,15 +76,15 @@ private[engine] object CollectionArguments:
       case m: Map[?, ?] =>
         m.asInstanceOf[Map[Any, Any]]
       case _ =>
-        mismatch(name, "map", arg, v)
+        mismatch(name, "map", arg.ptype, v)
 
-  private def mismatch(name: String, expected: String, arg: VExpr, v: Any): Nothing =
+  private def mismatch(name: String, expected: String, argType: PType, v: Any): Nothing =
     throw StatusCode
       .INVALID_ARGUMENT
-      .newException(s"${name} needs a ${expected}, but got a value of type ${typeName(arg, v)}")
+      .newException(s"${name} needs a ${expected}, but got a value of type ${typeName(argType, v)}")
 
-  private def typeName(arg: VExpr, v: Any): String =
-    (arg.ptype, v) match
+  private def typeName(argType: PType, v: Any): String =
+    (argType, v) match
       case (PType.AnyT, _: Seq[?]) =>
         "list"
       case (PType.AnyT, _: Map[?, ?]) =>

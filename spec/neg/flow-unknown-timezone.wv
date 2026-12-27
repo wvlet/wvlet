@@ -1,0 +1,7 @@
+-- error: INVALID_ARGUMENT Unknown time zone 'Mars/Olympus'
+flow UnknownTimezoneFlow with {
+  schedule: cron('0 2 * * *')
+  timezone: 'Mars/Olympus'
+} = {
+  stage src = from [[1]] as t(id)
+}

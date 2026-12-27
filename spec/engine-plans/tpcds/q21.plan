@@ -39,5 +39,6 @@
 ↓ Project(#0, #1, #2, #3) -> [w_warehouse_name:string, i_item_id:string, inv_before:long, inv_after:long]
 ↓ Project(#0, #1, #2, #3) -> [w_warehouse_name:string, i_item_id:string, inv_before:long, inv_after:long]
 ↓ Project(#0, #1, #2, #3) -> [w_warehouse_name:string, i_item_id:string, inv_before:long, inv_after:long]
+↓ TopRows(#0, #1, limit=100) -> [w_warehouse_name:string, i_item_id:string, inv_before:long, inv_after:long]
 ↓ Morsel[parallelism=N] -> [w_warehouse_name:string, i_item_id:string, inv_before:long, inv_after:long]
 ↓ Sort[parallelism=N](#0, #1, limit=100) -> [w_warehouse_name:string, i_item_id:string, inv_before:long, inv_after:long]

@@ -19,4 +19,5 @@ Scan[item](columns=i_item_sk,i_item_id join_filter=i_item_sk) -> [i_item_sk:long
 ↓ PartitionedAgg[parallelism=N](keys=[#0], aggs=[agg:sum(#1), agg:sum(#2), agg:sum(#3), agg:sum(#4), agg:sum(#5), agg:sum(#6), agg:sum(#7), agg:sum(#8)]) -> [i_item_id:string, __final_0:double, __final_1:long, __final_2:decimal(38,2), __final_3:long, __final_4:decimal(38,2), __final_5:long, __final_6:decimal(38,2), __final_7:long]
 ↓ Project(#0, (#1/cast(#2 as double)), (cast(#3 as double)/cast(#4 as double)), (cast(#5 as double)/cast(#6 as double)), (cast(#7 as double)/cast(#8 as double))) -> [i_item_id:string, agg:avg(#10):double, agg:avg(#12):double, agg:avg(#19):double, agg:avg(#13):double]
 ↓ Project(#0, #1, #2, #3, #4) -> [i_item_id:string, agg1:double, agg2:double, agg3:double, agg4:double]
+↓ TopRows(#0, limit=100) -> [i_item_id:string, agg1:double, agg2:double, agg3:double, agg4:double]
 ↓ Sort[parallelism=N](#0, limit=100) -> [i_item_id:string, agg1:double, agg2:double, agg3:double, agg4:double]

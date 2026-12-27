@@ -1,4 +1,4 @@
--- error: SYNTAX_ERROR Unexpected token: <INTEGER_LITERAL> '1'
+-- error: SYNTAX_ERROR Expected a table, a model, a file, or a query after 'from', but found '1'
 -- syntax error
 from 1
 

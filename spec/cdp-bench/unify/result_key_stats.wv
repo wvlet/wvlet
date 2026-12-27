@@ -1,0 +1,9 @@
+-- Result key statistics: per key type, the identifiers in the lookup, the canonical ids that have
+-- one, and the most identifiers of that type under one canonical id
+model cdp_unify_result_key_stats = {
+  from cdp.main.id_lookup
+  | group by id_type, canonical_id
+  | agg _.count as n
+  | group by id_type
+  | agg n.sum as ids, _.count as canonical_ids, n.max as max_ids_per_canonical
+}

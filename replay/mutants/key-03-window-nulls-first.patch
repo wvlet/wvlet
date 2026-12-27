@@ -1,11 +1,11 @@
---- a/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/WindowOp.scala
-+++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/WindowOp.scala
-@@ -46,7 +46,7 @@
-                 " desc"
-             }${
-               if k.nullsFirst then
--                " nulls first"
-+                ""
-               else
-                 ""
-             }"
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/SortOp.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/SortOp.scala
+@@ -17,7 +17,7 @@ import wvlet.lang.engine.expr.*
+ import wvlet.lang.engine.vector.*
+ 
+ case class SortKey(expr: VExpr, ascending: Boolean, nullsFirst: Boolean) extends Identified:
+-  def id: ExprId = ExprId.of("sort_key", expr.ptype, (ascending, nullsFirst), Seq(expr))
++  def id: ExprId = ExprId.of("sort_key", expr.ptype, ascending, Seq(expr))
+ 
+ /**
+   * Full sort; with a limit only the top rows are kept. Inputs of at least `minParallelRows` rows

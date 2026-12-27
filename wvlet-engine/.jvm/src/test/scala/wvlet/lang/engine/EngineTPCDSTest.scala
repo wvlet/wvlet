@@ -13,7 +13,7 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.catalog.BenchmarkKeys
+import wvlet.lang.compiler.CompilationUnit
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -34,19 +34,8 @@ class EngineTPCDSTest extends UniTest:
     */
   private val knownGaps: Set[Int] = Set()
 
-  private val (dataDir, tables) = EngineTPCDSTest.prepareData(EngineTPCDSTest.scaleFactor)
-
-  private def newConformance(specPath: String) = EngineConformance(
-    specPath,
-    tables.map(t => s"create view ${t} as select * from '${dataDir}/${t}.parquet'"),
-    engine =>
-      tables.foreach(t =>
-        engine.catalog.registerParquet(t, s"${dataDir}/${t}.parquet", BenchmarkKeys.tpcds(t))
-      )
-  )
-
-  private val wv  = newConformance("spec/tpcds")
-  private val sql = newConformance("spec/sql/tpc-ds")
+  private val wv  = EngineConformance.tpcds("spec/tpcds")
+  private val sql = EngineConformance.tpcds("spec/sql/tpc-ds")
 
   override def afterAll: Unit =
     wv.close()
@@ -69,6 +58,29 @@ class EngineTPCDSTest extends UniTest:
             fail(s"${r.name}: DuckDB rejected the query: ${r.message}")
         }
     }
+
+  // Each spec set matching DuckDB doesn't show that both ask the same question
+  for
+    wvUnit  <- wv.units
+    sqlUnit <- sql.units.find(u => queryNumber(u) == queryNumber(wvUnit))
+  do
+    test(s"wv:${wvUnit.sourceFile.fileName} should return the rows of its SQL") {
+      val rows     = wv.queries(wvUnit)((_, q) => wv.engine.execute(q))
+      val expected = sql.queries(sqlUnit)((name, q) => name -> sql.referenceOf(q))
+      rows.nonEmpty shouldBe true
+      rows.size shouldBe expected.size
+      expected
+        .zip(rows)
+        .foreach { case ((name, reference), actual) =>
+          val r = sql.compareTo(reference, name)(actual)
+          if !r.matched then
+            fail(s"${r.name}: ${r.message}")
+        }
+    }
+
+  private def queryNumber(unit: CompilationUnit): Int = EngineTPCHBench.queryNumber(
+    unit.sourceFile.fileName
+  )
 
 end EngineTPCDSTest
 

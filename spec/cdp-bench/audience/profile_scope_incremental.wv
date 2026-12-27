@@ -1,0 +1,25 @@
+-- L1 scope: the components of the epoch's event and attribute keys and of the nodes identity
+-- re-keyed, the components merged away (which assemble to nothing), and the components erasure
+-- rebuilt with the profiles they became
+flow cdp_profile_scope_incremental(prev_cutoff: long, cutoff: long) = {
+  stage changes = from cdp.main.identity_changes
+  stage event_nodes = from cdp.main.batch_accepted
+    | where customer_id is not null or anonymous_id is not null
+    | select if customer_id is null then 'd:' + anonymous_id else 'c:' + customer_id as node
+  stage attribute_nodes = from cdp.main.attribute_landing
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+    | select 'c:' + customer_id as node
+  stage changed_nodes = from changes
+    | select node
+  stage touched = merge event_nodes, attribute_nodes, changed_nodes
+    | select distinct node
+  stage affected = from touched as t
+    | join cdp.main.identity_map as m on t.node = m.node
+    | select distinct m.component_id as profile_id
+  stage merged_away = from changes
+    | select distinct old_component_id as profile_id
+  stage rebuilt = from cdp.main.identity_rebuilt
+  stage scope = merge affected, merged_away, rebuilt
+    | select distinct profile_id
+  stage publish_scope = from scope save to cdp.main.profile_scope
+}

@@ -21,4 +21,5 @@ Scan[lineitem](columns=l_orderkey,l_suppkey,l_commitdate,l_receiptdate join_filt
 ↓ PartitionedAgg[parallelism=N](keys=[#0], aggs=[agg:sum(#1)]) -> [s_name:string, __final_0:long]
 ↓ Project(#0, #1) -> [s_name:string, agg:count_star():long]
 ↓ Project(#0, #1) -> [s_name:string, numwait:long]
+↓ TopRows(#1 desc, #0, limit=100) -> [s_name:string, numwait:long]
 ↓ Sort[parallelism=N](#1 desc, #0, limit=100) -> [s_name:string, numwait:long]

@@ -14,7 +14,7 @@
 package wvlet.lang.engine.expr
 
 import wvlet.lang.engine.exec.FrameSpec
-import wvlet.lang.engine.plan.Interval
+import wvlet.lang.engine.vector.Interval
 import wvlet.lang.engine.vector.PType
 
 import java.math.BigDecimal as JBigDecimal
@@ -97,6 +97,17 @@ object IdKey:
         case _ =>
           false
 
+  // An expression inside a parameter (the bound body of a lambda)
+  private final class Expr(val id: ExprId) extends IdKey:
+    private[expr] def isValue: Boolean   = id.hasValue
+    override def hashCode: Int           = id.hashCode
+    override def equals(o: Any): Boolean =
+      o match
+        case k: Expr =>
+          (k eq this) || k.id == id
+        case _ =>
+          false
+
   private val nullKey: IdKey = Leaf(Kind.Null, "")
   private val noneKey: IdKey = Leaf(Kind.None, "")
 
@@ -144,6 +155,24 @@ object IdKey:
       case other: AnyRef =>
         reference(other)
 
+  /** The keys `parts`, in their order */
+  private[engine] def tuple(parts: IdKey*): IdKey = Group(Kind.Tuple, parts.toVector)
+
+  /**
+    * A parameter of a function ([[FnRef]]): an expression by its id, a type, a list of parameters,
+    * or a value as [[value]] compares it
+    */
+  private[engine] def param(p: Any): IdKey =
+    p match
+      case e: Identified =>
+        Expr(e.id)
+      case t: PType =>
+        Leaf(Kind.Type, t)
+      case xs: Seq[?] =>
+        Group(Kind.Seq, xs.iterator.map(param).toVector)
+      case other =>
+        value(other)
+
   /** The values of an IN list, in any order */
   private[engine] def values(vs: Set[Any]): IdKey = Unordered(vs.iterator.map(value).toSet)
 
@@ -158,7 +187,7 @@ object IdKey:
 
   private def interval(i: Interval): IdKey = Group(
     Kind.Interval,
-    Vector(Leaf(Kind.Int, i.months), Leaf(Kind.Long, i.micros))
+    Vector(Leaf(Kind.Int, i.months), Leaf(Kind.Int, i.days), Leaf(Kind.Long, i.micros))
   )
 
   /**

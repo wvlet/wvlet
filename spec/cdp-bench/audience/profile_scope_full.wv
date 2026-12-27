@@ -1,0 +1,10 @@
+-- A profile is rebuilt in three steps: a scope flow names the profiles to recompute in
+-- profile_scope, cdp_profiles_assemble rebuilds exactly those into profiles_assembled, and the
+-- strategy's profiles flow publishes them with the profile events.
+
+-- L0 scope: every component
+flow cdp_profile_scope_full = {
+  stage scope = from cdp.main.identity_map
+    | select distinct component_id as profile_id
+  stage publish_scope = from scope save to cdp.main.profile_scope
+}

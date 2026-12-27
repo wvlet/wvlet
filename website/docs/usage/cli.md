@@ -1,17 +1,37 @@
 ---
-description: "Use wvlet compile to generate SQL from Wvlet queries or .wv files, and pipe the SQL to DuckDB or other engines."
-sidebar_label: CLI (wvlet compile)
+description: "Use wvlet compile to generate SQL for DuckDB, Trino, Snowflake, Hive, or BigQuery from Wvlet queries or .wv files, and run it with your own tools."
+sidebar_label: SQL for Other Engines
 ---
 
 # Generate SQL Queries
 
-`wvlet compile` commands generate SQL queries from the given input Wvlet query.
+`wvlet compile` prints the SQL that a Wvlet query compiles to, without running it. Use it to read the SQL behind a query or to run the SQL with another tool. It is also how you use Wvlet with an engine that it has no connector for, such as Hive or BigQuery.
 
 ```bash
 $ wvlet compile "from lineitem limit 10"
 -- wvlet version=2024.9.10, src=01JC1T63TKWNRQ1BF57P3AW7Z2.wv:1
 select * from lineitem
 limit 10
+```
+
+## Choose the SQL dialect
+
+`wvlet compile` prints DuckDB SQL by default. Pass `-t` (`--target`) to choose another dialect:
+
+| Engine | Option | Can `wvlet run` send the query itself? |
+| --- | --- | --- |
+| DuckDB | `-t duckdb` (default) | Yes, see [DuckDB](../engines/duckdb.md) |
+| Trino | `-t trino` | Yes, see [Trino](../engines/trino.md) |
+| Snowflake | `-t snowflake` | Yes, see [Snowflake](../engines/snowflake.md) |
+| Hive | `-t hive` | No, run the SQL with your Hive client |
+| BigQuery | `-t bigquery` | No, run the SQL with your BigQuery client |
+
+```bash
+$ wvlet compile -t trino "from orders group by region agg customer_id.count_approx_distinct as customers"
+-- wvlet version=2026.12.0, src=01majpncepr6eap5ge9162wtr0.wv:1
+select region, approx_distinct(customer_id) as customers
+from orders
+group by region
 ```
 
 ## Compile SQL from .wv file

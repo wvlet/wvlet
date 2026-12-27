@@ -25,6 +25,7 @@ trait double = {
   def to_string in bigquery: string = sql"cast(${this} as string)"
 
   def or_else(other:double): double = sql"coalesce(${this},${other})"
+  def null_if(v:any): double = sql"nullif(${this},${v})"
 
   -- @example (-3.5).abs
   def abs: double = sql"abs(${this})"
@@ -32,21 +33,32 @@ trait double = {
   def ceil: double = sql"ceil(${this})"
   -- @example 3.8.floor
   def floor: double = sql"floor(${this})"
+  -- Remainder of dividing this value by the divisor (SQL mod)
+  -- @example 7.5.to_double.mod(2)
+  def mod(divisor:double): double = sql"mod(${this},${divisor})"
 
+  -- Convert this angle from radians to degrees
   -- @example 3.141592653589793.to_double.degrees
   def degrees: double = sql"degrees(${this})"
+  -- Convert this angle from degrees to radians
   -- @example 180.0.to_double.radians
   def radians: double = sql"radians(${this})"
+  -- Sine of this angle in radians
   -- @example 0.0.to_double.sin
   def sin: double = sql"sin(${this})"
+  -- Cosine of this angle in radians
   -- @example 0.0.to_double.cos
   def cos: double = sql"cos(${this})"
+  -- Tangent of this angle in radians
   -- @example 0.0.to_double.tan
   def tan: double = sql"tan(${this})"
+  -- Arcsine, in radians
   -- @example 1.0.to_double.asin
   def asin: double = sql"asin(${this})"
+  -- Arccosine, in radians
   -- @example 1.0.to_double.acos
   def acos: double = sql"acos(${this})"
+  -- Arctangent, in radians
   -- @example 1.0.to_double.atan
   def atan: double = sql"atan(${this})"
 
@@ -58,14 +70,17 @@ trait double = {
   def truncate in snowflake: double = sql"trunc(${this})"
   def truncate in bigquery: double = sql"trunc(${this})"
 
+  -- True if this value is NaN (not a number)
   -- @example 0.0.to_double.is_nan
   def is_nan in duckdb: boolean = sql"isnan(${this})"
   def is_nan in trino: boolean = sql"is_nan(${this})"
   def is_nan in bigquery: boolean = sql"is_nan(${this})"
+  -- True if this value is neither NaN nor infinite
   -- @example 1.0.to_double.is_finite
   def is_finite in duckdb: boolean = sql"isfinite(${this})"
   def is_finite in trino: boolean = sql"is_finite(${this})"
   def is_finite in bigquery: boolean = sql"(not is_nan(${this}) and not is_inf(${this}))"
+  -- True if this value is positive or negative infinity
   -- @example 1.0.to_double.is_infinite
   def is_infinite in duckdb: boolean = sql"isinf(${this})"
   def is_infinite in trino: boolean = sql"is_infinite(${this})"

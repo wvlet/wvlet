@@ -82,6 +82,15 @@
           '';
         };
 
+        # The Python SDK's tests against the built library (native.yml, make -C wvc-lib python)
+        devShells.python = pkgs.mkShell {
+          name = "wvlet-python";
+          nativeBuildInputs = [
+            (pkgs.python3.withPackages (ps: [ ps.pytest ps.pyarrow ]))
+            pkgs.gnumake
+          ];
+        };
+
         # CI shell - dependencies for GitHub Actions (includes sbt for cross-platform consistency)
         devShells.ci = pkgs.mkShell {
           name = "wvlet-ci";

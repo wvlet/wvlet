@@ -75,7 +75,7 @@ class CommonSubexpressionsTest extends UniTest:
     val (op, es) = CommonSubexpressions.share(input, exprs)
     op.schema.size shouldBe 5
     es(0) shouldBe ColRef(4, discPrice.ptype, "__cse_0")
-    es(1).sig shouldContain "#4"
+    es(1).display shouldContain "#4"
     rows(op, es) shouldBe rows(input, exprs)
   }
 
@@ -107,6 +107,33 @@ class CommonSubexpressionsTest extends UniTest:
     rows(op, es) shouldBe rows(input, IndexedSeq(c1, c2))
   }
 
+  test(
+    "should not share a filter's top-level AND whose right side Selection runs only on TRUE rows"
+  ) {
+    // m is NULL everywhere, so Selection never casts s; a column of `m > 0 AND cast(s) = 1` would
+    val m      = ColRef(0, PType.Int64, "m")
+    val s      = ColRef(1, PType.Str, "s")
+    val schema = Schema(IndexedSeq(Field("m", PType.Int64), Field("s", PType.Str)))
+    val batch  = Batch(
+      Array(LongVec(PType.Int64, Array(0L, 0L), Array(true, true)), StrVec(Array("x", "1"), null)),
+      2
+    )
+    def in: Operator = BatchesOp(schema, Seq(batch))
+    val both         = AndExpr(
+      Compare(CmpOp.Gt, m, Const(0L, PType.Int64)),
+      Compare(CmpOp.Eq, CastExpr(s, PType.Int64), Const(1L, PType.Int64))
+    )
+    // The AND again, in a CASE that runs on the rows it selects
+    val again = IsNullExpr(
+      CaseWhen(Seq(both -> Const(1, PType.Int32)), None, PType.Int32),
+      negate = false
+    )
+    val cond = AndExpr(both, again)
+    FilterOp(in, cond).drain().map(_.size).sum shouldBe 0
+    val (op, cs) = CommonSubexpressions.share(in, IndexedSeq(cond), condition = true)
+    FilterOp(op, cs.head, Array(0, 1)).drain().map(_.size).sum shouldBe 0
+  }
+
   test("should share a subexpression in a CASE branch when it is also evaluated for every row") {
     val d        = mul(price, disc, PType.Decimal(30, 4))
     val guard    = Compare(CmpOp.Gt, n, Const(1L, PType.Int64))
@@ -118,7 +145,7 @@ class CommonSubexpressionsTest extends UniTest:
   }
 
   test("should not share volatile functions") {
-    def rnd: VExpr = RowFn(
+    def rnd: VExpr = TestRowFn(
       "random",
       Nil,
       PType.Float64,
@@ -190,13 +217,66 @@ class CommonSubexpressionsTest extends UniTest:
   }
 
   test("should keep a constant expression that fails to evaluate") {
-    val e = RowFn(
+    val e = TestRowFn(
       "boom",
       Seq(Const(1, PType.Int32)),
       PType.Int32,
       _ => throw RuntimeException("boom")
     )
     FoldConstants(e) shouldBe e
+  }
+
+  test("should share calls of the same function made apart, as inlined defs repeat them") {
+    val text                 = CastExpr(n, PType.Str)
+    def hash: VExpr          = ScalarFunctions.lookup("sha256", Seq(text)).getOrElse(fail("sha256"))
+    def digit(i: Int): VExpr = ScalarFunctions
+      .lookup("substring", Seq(hash, Const(i.toLong, PType.Int64), Const(1L, PType.Int64)))
+      .getOrElse(fail("substring"))
+    // Each call is looked up again, with its own closure, as each inlined copy is
+    val exprs = IndexedSeq(digit(1), digit(1), digit(2), digit(2))
+    // Without function ids, no two calls are equal: only the cast is shared
+    CommonSubexpressions.share(input, exprs)._1.schema.size shouldBe 5
+    val (op, es) = CommonSubexpressions.share(input, exprs, byFunctionId = true)
+    // sha256 once, and each digit once
+    op.schema.size shouldBe 7
+    es.map(_.display).distinct.size shouldBe 2
+    rows(op, es) shouldBe rows(input, exprs)
+  }
+
+  test("should keep each substring kernel's constants when sharing calls made apart") {
+    val text                 = CastExpr(n, PType.Str)
+    def hash: VExpr          = ScalarFunctions.lookup("sha256", Seq(text)).getOrElse(fail("sha256"))
+    def digit(i: Int): VExpr = SubstringKernel.rewrite(
+      ScalarFunctions
+        .lookup("substring", Seq(hash, Const(i.toLong, PType.Int64), Const(1L, PType.Int64)))
+        .getOrElse(fail("substring"))
+    )
+    val exprs    = IndexedSeq(digit(1), digit(1), digit(2), digit(2))
+    val (op, es) = CommonSubexpressions.share(input, exprs, byFunctionId = true)
+    op.schema.size shouldBe 7
+    rows(op, es) shouldBe rows(input, exprs)
+    def kernels(x: VExpr): Seq[Long] =
+      (
+        x match
+          case r: RowFn =>
+            r.f match
+              case k: SubstringKernel =>
+                Seq(k.start)
+              case _ =>
+                Nil
+          case _ =>
+            Nil
+      ) ++ x.children.flatMap(kernels)
+    def projected(o: Operator): Seq[VExpr] =
+      (
+        o match
+          case p: ProjectOp =>
+            p.exprs
+          case _ =>
+            Nil
+      ) ++ o.children.flatMap(projected)
+    // Without each kernel's own constants, both digits would cut position 1
+    (projected(op) ++ es).flatMap(kernels).distinct.sorted shouldBe Seq(1L, 2L)
   }
 
 end CommonSubexpressionsTest

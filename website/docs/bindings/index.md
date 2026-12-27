@@ -1,18 +1,43 @@
+---
+sidebar_label: Your Application
+description: "Use Wvlet from Python, Java, Scala, C, Rust, TypeScript, or any JDBC tool: run queries in your process on the Wvlet engine, or compile them to SQL."
+---
+
 
 # Language Bindings
 
-Wvlet provides SDKs for various programming languages. The Python and TypeScript SDKs compile Wvlet queries to SQL from your language; the Java / Scala API runs queries in your application on Wvlet's embedded engine.
+Use Wvlet from your own code. Some bindings run queries in your process on the [Wvlet engine](../engines/wvlet-engine.md), and all of them compile Wvlet queries to SQL for another engine. See [Embedding](../engines/wvlet-engine-embedding.md) for what the in-process engine gives your application.
+
+| Language | Run queries in-process | Compile to SQL |
+| --- | --- | --- |
+| [Java / Scala](jvm.md) | ✅ | ✅ |
+| [JDBC](jdbc.md): DBeaver, DataGrip, Spark, Java apps | ✅ preview | |
+| [Python](python.md) | ✅ preview | ✅ |
+| [C / C++ / Rust](c.md) (and other languages with a C FFI) | ✅ preview | ✅ |
+| [TypeScript / JavaScript](typescript.md) | planned | ✅ |
 
 ## Available SDKs
 
-### [Python SDK](python.md) 
+### [Python SDK](python.md)
 [![PyPI version](https://badge.fury.io/py/wvlet.svg)](https://pypi.org/project/wvlet/)
 
-The Python SDK provides native performance with easy installation via pip:
+`pip install wvlet` installs a wheel with the native library for your platform:
 
 ```bash
 pip install wvlet
 ```
+
+Run a query on the engine in your Python process:
+
+```python
+import wvlet
+
+with wvlet.connect(base_dir="data") as conn:
+    r = conn.query("from 'orders.parquet' group by o_orderstatus agg _.count as n")
+    print(r.rows)
+```
+
+Or compile a query to SQL for another engine:
 
 ```python
 from wvlet import compile
@@ -21,16 +46,10 @@ sql = compile("from users select name, age where age > 18")
 print(sql)  # SELECT name, age FROM users WHERE age > 18
 ```
 
-**Features:**
-- Native library for high-performance compilation
-- Automatic CLI fallback
-- Support for all Wvlet features
-- Integration with pandas, DuckDB, SQLAlchemy
-
 ### [TypeScript/JavaScript SDK](typescript.md)
 [![npm version](https://badge.fury.io/js/@wvlet%2Fwvlet.svg)](https://www.npmjs.com/package/@wvlet/wvlet)
 
-The TypeScript SDK enables Wvlet compilation in Node.js and browsers:
+The TypeScript SDK compiles Wvlet queries to SQL in Node.js and browsers:
 
 ```bash
 npm install @wvlet/wvlet
@@ -44,11 +63,11 @@ const sql = compiler.compile('from users select name, age where age > 18');
 console.log(sql);  // SELECT name, age FROM users WHERE age > 18
 ```
 
-**Features:**
-- Pure JavaScript via Scala.js compilation
-- Works in browsers and Node.js
-- Full TypeScript support
-- No native dependencies
+It is pure JavaScript, compiled with Scala.js, so it needs no native library and works in Node.js and browsers.
+
+### [JDBC](jdbc.md)
+
+Query files from DBeaver, DataGrip, Spark, or any JDBC application, with the engine running in-process (`jdbc:wvlet:/path/to/data`) or on a [Wvlet server](../usage/remote-server.md) (`jdbc:wvlet://host`). SQL and Wvlet both work.
 
 ### [Java / Scala (embedded engine)](jvm.md)
 
@@ -58,29 +77,35 @@ Run queries in-process on the JVM, with no server or database:
 import wvlet.lang.embedded.WvletEmbed
 
 val engine = WvletEmbed.open()
-engine.registerTable("orders", "data/orders.parquet")
-val result = engine.query("from orders group by o_orderstatus agg _.count as n")
+val result = engine.query("from 'data/orders.parquet' group by o_orderstatus agg _.count as n")
 println(result.toJson)
 engine.close()
 ```
 
-**Features:**
-- Wvlet's columnar engine in your process: Parquet, Iceberg, JSON, and CSV tables
-- Works from Scala and Java (`AutoCloseable`, index-based result accessors)
-- Rows as JVM values or JSON
+It works from Scala and Java, reads Parquet, Iceberg, JSON, and CSV data, and returns rows as JVM values or JSON.
+
+### [C / C++ / Rust (embedded engine)](c.md)
+
+Run queries in-process from any language with a C foreign function interface, through `libwvlet`'s C API:
+
+```c
+int64_t engine = wvlet_engine_open("{\"baseDir\":\"data\"}");
+char *json = wvlet_engine_query_json(engine, "from 'orders.parquet' group by o_orderstatus agg _.count as n");
+// {"success":true,"result":{"columns":[...],"rows":[...]}}
+wvlet_free_string(json);
+wvlet_engine_close(engine);
+```
 
 ## Planned SDKs
 
-The following language bindings are planned for future releases:
-
-- **Ruby** - Ruby gem with native extensions
-- **Rust** - Cargo crate with native bindings
-- **Go** - Go module with CGO bindings
-- **C/C++** - Header-only library
+- **TypeScript:** run queries in-process, on the same engine API.
+- **Rust:** a Cargo crate with a safe wrapper over the C API.
+- **Go:** a Go module over the C API with cgo.
+- **Ruby:** a gem with native extensions.
 
 ## Native Library
 
-All language SDKs use the same underlying native library (`libwvlet`) for consistent behavior and performance across languages. The native library is built using Scala Native and provides a C-compatible API.
+The Python SDK and the C API use the same native library (`libwvlet`), built with Scala Native. The Python wheels bundle it for each platform below. Its C API is declared in [`wvlet.h`](https://github.com/wvlet/wvlet/blob/main/wvc-lib/src/main/resources/scala-native/wvlet.h).
 
 ### Supported Platforms
 
@@ -94,11 +119,11 @@ All language SDKs use the same underlying native library (`libwvlet`) for consis
 
 ## Contributing
 
-We welcome contributions to add more language bindings! If you're interested in creating an SDK for your favorite language:
+To add a binding for another language:
 
-1. Check the [Python SDK implementation](https://github.com/wvlet/wvlet/tree/main/sdks/python) as a reference
-2. Use the native library API defined in [WvcLib.scala](https://github.com/wvlet/wvlet/blob/main/wvc/src/main/scala/wvlet/lang/native/WvcLib.scala)
-3. Follow the language's best practices for packaging and distribution
-4. Submit a pull request with your implementation
+1. Read the [Python SDK](https://github.com/wvlet/wvlet/tree/main/sdks/python) as an example.
+2. Call the C API declared in [wvlet.h](https://github.com/wvlet/wvlet/blob/main/wvc-lib/src/main/resources/scala-native/wvlet.h).
+3. Package it the way the language's users expect.
+4. Open a pull request.
 
-For questions or discussions about language bindings, please use [GitHub Discussions](https://github.com/wvlet/wvlet/discussions).
+Ask questions about language bindings in [GitHub Discussions](https://github.com/wvlet/wvlet/discussions).

@@ -8,7 +8,9 @@ duplicate rows, through subqueries with `count(*)`, `count(d)`, `sum`, `max`, an
 over them whose value over no rows is or is not NULL, correlated by one key, one key and a local
 filter, or two keys. Each case gives the value of the engine's plan (`planScalar`) per outer row,
 which `Rule.lean` proves equal to SQL's. Items without an aggregate call (constants, `coalesce`,
-`is null`) read an inner table with one row per key, where `planItem_sound` holds.
+`is null`) read an inner table with one row per key, where `planItem_sound` holds, and the inner
+table with duplicate keys, where the checked plan (`planItem`) fails for outer rows with several
+matching rows (`"error"`).
 
 Columns: `a`, `b` on the outer table (ids 0, 1), `c`, `d` on the inner table (ids 2, 3).
 -/
@@ -117,13 +119,26 @@ def jitem (item : String × RowItem) (w : Keys × List Cond) : String :=
        , ("where", jwhere (subWhere ks lws))
        , ("rows", jarr (rows.map fun (x, val) => jrow x val)) ]
 
+/-- The items' cases over the inner table with duplicate keys: `planItem`'s value or `"error"`. -/
+def jchecked (item : String × RowItem) (w : Keys × List Cond) : String :=
+  let (ks, lws) := w
+  let rows := planItem ks item.2 (filter (andAll lws) rs) ls
+  let jval : Option Value → String
+    | some val => jvalue val
+    | none => jstr "error"
+  jobj [ ("item", jstr item.1)
+       , ("where", jwhere (subWhere ks lws))
+       , ("rows", jarr (rows.map fun (x, val) => jarr ((L.map fun i => jvalue (x i)) ++ [jval val]))) ]
+
 def fixture : String :=
   let rowCases := wheres.flatMap fun w => items.map fun item => jitem item w
+  let checkedCases := wheres.flatMap fun w => items.map fun item => jchecked item w
   let cases := wheres.flatMap fun w => aggs.map fun agg => jcase agg w
   jobj [ ("left", jarr (leftRows.map fun r => jarr (r.map jvalue)))
        , ("right", jarr (rightRows.map fun r => jarr (r.map jvalue)))
        , ("unique", jarr (uniqueRows.map fun r => jarr (r.map jvalue)))
        , ("cases", "[\n  " ++ ",\n  ".intercalate cases ++ "\n]")
-       , ("itemCases", "[\n  " ++ ",\n  ".intercalate rowCases ++ "\n]") ] ++ "\n"
+       , ("itemCases", "[\n  " ++ ",\n  ".intercalate rowCases ++ "\n]")
+       , ("checkedCases", "[\n  " ++ ",\n  ".intercalate checkedCases ++ "\n]") ] ++ "\n"
 
 end Wvlet.Scalar.Traces

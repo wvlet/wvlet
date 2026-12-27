@@ -38,7 +38,7 @@ If you are using Mac, you can easily install the [interative shell (wv)](/docs/u
 
 The `wv` interactive editor (REPL) supports various shortcut keys, allowing you to check the schema (ctrl-j, ctrl-d), test the sub query (ctrl-j ctrl-t), or run the query (ctrl-j, ctrl-r) even in the middle of the query.
 
-![wvlet shell](/img/demo.gif)
+![wvlet shell](/img/demo-2024-09-09.gif)
 
 For using Trino SQL engine, you need to configure `~/.wvlet/profiles.yml` file to [specify the target Trino server address](/docs/engines/trino).
 

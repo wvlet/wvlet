@@ -46,7 +46,7 @@ class EngineFileSchemaTypesTest extends UniTest:
         "dt"  -> "date",
         "ts"  -> "timestamp",
         "u"   -> "string",
-        "tm"  -> "any",
+        "tm"  -> "time",
         "li"  -> "array(int)",
         "ll"  -> "array(array(int))",
         "m"   -> "map(string,int)",

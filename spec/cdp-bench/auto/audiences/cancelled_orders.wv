@@ -1,0 +1,8 @@
+-- The cancelled orders
+model cdp_auto_cancelled_orders with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp.main.order_update_landing
+  | where line_no = 0 and status = 'cancelled'
+  | select distinct order_id
+}

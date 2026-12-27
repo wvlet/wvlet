@@ -1,5 +1,7 @@
 package wvlet.lang.compiler.query
 
+import wvlet.lang.api.v1.query.ClusterQuery
+
 import wvlet.lang.compiler.CompilationUnit
 
 /**
@@ -15,13 +17,46 @@ trait QueryProgressMonitor extends AutoCloseable:
   def reportProgress(metric: QueryMetric): Unit
 
   /**
+    * How often the in-process engine reports the progress of a query ([[reportProgress]]), from the
+    * threads running it; None for never
+    */
+  def engineProgressMillis: Option[Long] = None
+
+  /**
     * The in-process engine planned a statement: `plan` is its physical plan text, evaluated only
     * when a monitor reads it, and `memory` the statement's memory context, readable while and after
     * it runs
     */
   def engineQueryStarted(plan: => String, memory: QueryMemoryUsage): Unit = {}
 
+  /**
+    * The in-process engine chose where the statement it reports next ([[engineQueryStarted]]) runs:
+    * on this process or a cluster, with the reason. Not called without a cluster
+    */
+  def engineQueryPlaced(placement: String): Unit = {}
+
+  /**
+    * A part of the statement reported next runs on a cluster: `progress` reads its stages while and
+    * after it runs, None before it starts. It holds no plan or rows, so a monitor may keep it
+    */
+  def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = {}
+
+  /**
+    * The query that starts next is the last thing its script does, and the script's result is its
+    * first `rowLimit` rows, or all of them when None
+    */
+  def lastQueryStarted(rowLimit: Option[Int]): Unit = {}
+
+  /**
+    * The whole of the query reported last runs on a cluster as the durable query `id`, which goes
+    * on after a restart of this process if it is resumed there. Called before its tasks start, and
+    * again when the query has to start over under another id. Returns whether it will be resumed
+    */
+  def durableQueryStarted(id: String): Boolean = false
+
   def close(): Unit = {}
+
+end QueryProgressMonitor
 
 object QueryProgressMonitor:
   def noOp: QueryProgressMonitor =

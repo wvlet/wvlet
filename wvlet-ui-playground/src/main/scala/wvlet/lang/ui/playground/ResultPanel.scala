@@ -26,7 +26,7 @@ case class ResultRow(index: Int, values: IndexedSeq[Option[String]])
 class ResultPanel(state: PlaygroundState, maxColumnWidth: Int = 360) extends RxElement:
 
   // Numbers sort numerically, NULLs first
-  private given Ordering[Option[BigDecimal]] = Ordering.Option(Ordering.BigDecimal)
+  private given Ordering[Option[BigDecimal]] = Ordering.Option(using Ordering.BigDecimal)
 
   private def numeric(v: Option[String]): Option[BigDecimal] = v.flatMap(s =>
     scala.util.Try(BigDecimal(s)).toOption

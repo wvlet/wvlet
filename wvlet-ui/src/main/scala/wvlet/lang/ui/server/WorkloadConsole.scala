@@ -42,7 +42,8 @@ class WorkloadConsole(state: ConsoleState, editor: EditorState) extends Polling:
         val tag = el.tagName.toLowerCase
         tag == "input" || tag == "textarea" || tag == "select" || tag == "button" || tag == "a" ||
         el.getAttribute("role") == "separator" ||
-        el.asInstanceOf[dom.html.Element].isContentEditable || el.closest(".monaco-editor") != null
+        el.asInstanceOf[dom.html.Element].isContentEditable ||
+        el.closest(".uni-code-editor") != null
       case _ =>
         false
 

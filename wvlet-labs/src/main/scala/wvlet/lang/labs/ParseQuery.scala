@@ -211,15 +211,19 @@ class ParseQuery() extends LogSupport:
 
                   def hasNext: Boolean = rs.next()
 
+                  // Weaver can't encode a null String into the error log, and the log has
+                  // queries without a database
+                  private def str(col: String): String = Option(rs.getString(col)).getOrElse("")
+
                   def next(): QueryRecord =
                     currentIndex += 1
                     QueryRecord(
                       queryIndex = currentIndex,
-                      tdAccountId = rs.getString("td_account_id"),
-                      jobId = rs.getString("job_id"),
-                      queryId = rs.getString("query_id"),
-                      database = rs.getString("database"),
-                      sql = rs.getString("sql")
+                      tdAccountId = str("td_account_id"),
+                      jobId = str("job_id"),
+                      queryId = str("query_id"),
+                      database = str("database"),
+                      sql = str("sql")
                     )
 
               // Process queries in parallel with bounded back-pressure. CallerRunsPolicy makes

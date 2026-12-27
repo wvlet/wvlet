@@ -95,7 +95,7 @@ object HoverProvider:
       .orElse(typedHover(content, offset, compiler))
 
   private def typedHover(content: String, offset: Int, compiler: Compiler): Option[HoverResult] =
-    val unit = CompilationUnit.fromWvletString(content)
+    val unit = CompilationUnit.ofEditor(content)
     try
       compiler.compileSingleUnit(unit)
       val plan = unit.resolvedPlan
@@ -143,8 +143,8 @@ object HoverProvider:
     */
   private def stdlibFunctionHover(content: String, offset: Int): Option[HoverResult] =
     try
-      val unit = CompilationUnit.fromWvletString(content)
-      val plan = wvlet.lang.compiler.parser.ParserPhase.parseOnly(unit)
+      val unit = CompilationUnit.ofEditor(content)
+      val plan = wvlet.lang.compiler.parser.ParserPhase.parseIntact(unit).plan
       val sf   = unit.sourceFile
       sf.ensureLoaded
       val nodes = plan.collectAllNodes
@@ -223,8 +223,8 @@ object HoverProvider:
       compiler: Compiler
   ): Option[HoverResult] =
     try
-      val unit       = CompilationUnit.fromWvletString(content)
-      val parsedPlan = wvlet.lang.compiler.parser.ParserPhase.parseOnly(unit)
+      val unit       = CompilationUnit.ofEditor(content)
+      val parsedPlan = wvlet.lang.compiler.parser.ParserPhase.parseIntact(unit).plan
       val sf         = unit.sourceFile
       sf.ensureLoaded
       val memberHit =
@@ -246,7 +246,7 @@ object HoverProvider:
         if qualifierName.isEmpty then
           None
         else
-          val typedUnit = CompilationUnit.fromWvletString(content)
+          val typedUnit = CompilationUnit.ofEditor(content)
           try
             val result = compiler.compileSingleUnit(typedUnit)
             val plan   = typedUnit.resolvedPlan

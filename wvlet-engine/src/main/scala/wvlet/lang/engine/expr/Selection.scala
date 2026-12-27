@@ -133,7 +133,7 @@ object Selection:
   def isSafe(e: VExpr): Boolean =
     val self =
       e match
-        case _: ColRef | _: Const | _: Materialized =>
+        case _: ColRef | _: Const | _: Materialized | _: FusedArith | _: CompiledExpr =>
           true
         case _: Compare | _: NullSafeDistinct | _: IsNullExpr | _: InList | _: LikeExpr |
             _: AndExpr | _: OrExpr | _: NotExpr | _: InExprs | _: Coalesce | _: CaseWhen |
@@ -141,7 +141,7 @@ object Selection:
           true
         case Arith(op, _, _, PType.Float64) =>
           op == ArithOp.Add || op == ArithOp.Sub || op == ArithOp.Mul
-        case CastExpr(child, t, tryCast) =>
+        case CastExpr(child, t, tryCast, _, _) =>
           tryCast || child.ptype == t || isWidening(child.ptype, t)
         case _ =>
           // Integer and decimal arithmetic overflows and divides by zero; row functions are opaque
@@ -167,7 +167,7 @@ object Selection:
     def isPrimitive(t: PType): Boolean =
       t match
         case PType.Bool | PType.Int32 | PType.Int64 | PType.Float64 | PType.Date | PType.Timestamp |
-            PType.TimestampTz =>
+            PType.TimestampTz | PType.TimeT =>
           true
         case _ =>
           false
@@ -192,6 +192,9 @@ object Selection:
         case _: FusedDecimalMul =>
           // Costs as the decimal Arith it replaces, so that fusing doesn't reorder conjuncts
           3
+        case _: FusedArith | _: CompiledExpr =>
+          // Costs as the tree it holds
+          0
         case c: CastExpr =>
           if c.ptype == PType.Str || c.child.ptype == PType.Str then
             8
@@ -313,14 +316,19 @@ object Selection:
 
   private def leaf(e: VExpr, c: Int, b: Batch, sel: Array[Int]): Array[Int] =
     if sel == null then
-      b.maskPositions(Kernels.trueMask(e.eval(b)))
+      e match
+        case c: CompiledExpr =>
+          c.positions(b)
+        case _ =>
+          b.maskPositions(Kernels.trueMask(e.eval(b)))
     else
       val n = sel.length
       if n == 0 then
         sel
       else if n > b.size * denseShare(c) then
-        // Most rows are still selected: evaluate over the whole batch and keep the selected ones
-        val mask  = Kernels.trueMask(e.eval(b))
+        // Most rows are still selected: evaluate over the whole batch and keep the selected ones.
+        // Only the selected rows matter when the rest fail ([[Guarded]])
+        val mask  = Kernels.trueMask(Guarded(b, PType.Bool, selected(sel, b.size))(e.eval))
         var count = 0
         var i     = 0
         while i < n do
@@ -334,6 +342,14 @@ object Selection:
         keep(sel, count, mask(_))
 
   end leaf
+
+  private def selected(sel: Array[Int], size: Int): Array[Boolean] =
+    val m = new Array[Boolean](size)
+    var i = 0
+    while i < sel.length do
+      m(sel(i)) = true
+      i += 1
+    m
 
   private def dictLeaf(e: PerDictEntry, c: Int, b: Batch, sel: Array[Int]): Array[Int] =
     if sel != null && sel.length == 0 then

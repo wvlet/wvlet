@@ -3,7 +3,6 @@ package wvlet.lang.cli
 import wvlet.uni.control.Control
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.query.QuerySelection
-import wvlet.lang.catalog.LazyCatalog
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.GenSQL
@@ -20,11 +19,16 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryExecutorConfig
 import wvlet.lang.runner.QueryResult
+import wvlet.lang.runner.activity.ItemStore
 import wvlet.lang.runner.activity.ItemStores
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogSupport
+
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import scala.util.Try
 
 /**
   * Compiles and runs a query with the JVM connectors (`ConnectorProvider`), which also read table
@@ -60,7 +64,9 @@ class WvletCompiler(
       catalog = currentProfile.defaultEngine.catalog,
       schema = currentProfile.defaultEngine.schema,
       dbType = dbType,
-      failOnTypeErrors = compilerOption.strict
+      failOnTypeErrors = compilerOption.strict,
+      schemaFiles = currentProfile.schemaFiles,
+      variableValues = compilerOption.variableValues
     )
 
     val compiler =
@@ -104,45 +110,16 @@ class WvletCompiler(
     // Register every profile connector under its name so queries can reference
     // `from <connector>.<table>` and switch engines with `use <connector>` (#1861 Phase 2).
     // Non-default connectors get a LazyCatalog so they only connect on first reference.
-    currentProfile
-      .connectors
-      .foreach { c =>
-        val schema                                   = c.schema.getOrElse("main")
-        val catalogName                              = c.catalog.getOrElse(c.name)
-        def lazyCatalogOf(name: String): LazyCatalog = LazyCatalog(
-          name,
-          c.dbType,
-          () => ConnectorCatalogs.catalogOf(dbConnectorProvider.getConnector(c), c, name, schema)
-        )
-        compiler.addConnectorCatalog(
-          c.name,
-          lazyCatalogOf(catalogName),
-          schema,
-          // Engines may span multiple catalogs (e.g. Trino), addressable with 4-part
-          // <connector>.<catalog>.<schema>.<table> names
-          catalogProvider =
-            if dbConnectorProvider.isEngineType(c.`type`) then
-              Some(lazyCatalogOf)
-            else
-              None
-        )
-      }
+    ConnectorCatalogs.register(
+      compiler,
+      currentProfile,
+      dbConnectorProvider.getConnector,
+      c => dbConnectorProvider.isEngineType(c.`type`)
+    )
 
     compiler
 
   end createCompiler
-
-  private def getInputUnit(forSQL: Boolean = false): CompilationUnit =
-    (compilerOption.file, compilerOption.query) match
-      case (Some(f), None) =>
-        CompilationUnit.fromFile(s"${compilerOption.workFolder}/${f}".stripPrefix("./"))
-      case (None, Some(q)) =>
-        if forSQL then
-          CompilationUnit.fromSqlString(q)
-        else
-          CompilationUnit.fromWvletString(q)
-      case _ =>
-        throw StatusCode.INVALID_ARGUMENT.newException("Specify either --file or a query argument")
 
   private def compile(inputUnit: CompilationUnit): CompileResult = createCompiler()
     .compileSingleUnit(inputUnit)
@@ -165,12 +142,12 @@ class WvletCompiler(
       .newContext(Symbol.NoSymbol)
 
   def generateSQL: String =
-    val inputUnit = getInputUnit(forSQL = false)
+    val inputUnit = compilerOption.inputUnit()
     val ctx       = compileInternal(inputUnit)
     GenSQL.generateSQL(inputUnit)(using ctx)
 
   def generateWvlet: String =
-    val inputUnit = getInputUnit(forSQL = true)
+    val inputUnit = compilerOption.inputUnit(forSQL = true)
     // For SQL to Wvlet conversion, we only need to parse the SQL, not run full compilation
     val ctx = compileInternal(inputUnit, parseOnly = inputUnit.sourceFile.isSQL)
 
@@ -188,10 +165,16 @@ class WvletCompiler(
   def run(): Unit = println(execute().toPrettyBox())
 
   /** Run the query and return its result, with every row or only the displayed ones */
-  def execute(allRows: Boolean = false): QueryResult =
-    val compiler = createCompiler()
-    val workEnv  = compiler.compilerOptions.workEnv
-    Control.withResource(ItemStores.forWorkEnv(workEnv)) { itemStore =>
+  def execute(allRows: Boolean = false, readsBuiltModels: Boolean = false): QueryResult =
+    val compiler  = createCompiler()
+    val workEnv   = compiler.compilerOptions.workEnv
+    val inputUnit = compilerOption.inputUnit()
+    // Opening the store takes longer than compiling a small query, so do both at once
+    val opening = FutureTask(() => ItemStores.forWorkEnv(workEnv))
+    Thread.ofPlatform().daemon().name("wvlet-item-store").start(opening)
+    val compiled = Try(compiler.compileSingleUnit(inputUnit))
+    Control.withResource(openedStore(opening)) { itemStore =>
+      val compileResult = compiled.get
       Control.withResource(
         QueryExecutor(
           dbConnectorProvider,
@@ -200,8 +183,7 @@ class WvletCompiler(
           QueryExecutorConfig().withItemStore(itemStore).withFinalQueryAllRows(allRows)
         )
       ) { executor =>
-        val inputUnit     = getInputUnit(forSQL = false)
-        val compileResult = compile(inputUnit)
+        executor.setGroupPreview(!allRows).setReadsBuiltModels(readsBuiltModels)
         // Evaluate `test` and `debug` statements, as the npm and Native `wvlet run` do
         val runContext = compileResult.context.withDebugRun(true)
         given Context  = runContext
@@ -214,5 +196,14 @@ class WvletCompiler(
         )
       }
     }
+
+  end execute
+
+  private def openedStore(opening: FutureTask[ItemStore]): ItemStore =
+    try
+      opening.get()
+    catch
+      case e: ExecutionException =>
+        throw e.getCause
 
 end WvletCompiler

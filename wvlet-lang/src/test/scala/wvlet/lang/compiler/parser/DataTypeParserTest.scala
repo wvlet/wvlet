@@ -82,14 +82,17 @@ class DataTypeParserTest extends UniTest:
     parse("decimal(10,0)") shouldBe DataType.DecimalType(IntConstant(10), IntConstant(0))
   }
 
+  test("parse numeric as SQL's alias of decimal") {
+    parse("numeric(16,2)") shouldBe DataType.DecimalType(IntConstant(16), IntConstant(2))
+    parse("NUMERIC(10)") shouldBe DataType.DecimalType(IntConstant(10), IntConstant(0))
+  }
+
   test("parse decimal") {
     parse("decimal") shouldBe DataType.DecimalType(IntConstant(18), IntConstant(3))
+    parse("decimal(10)") shouldBe DataType.DecimalType(IntConstant(10), IntConstant(0))
   }
 
   test("invalid decimal types") {
-    intercept[WvletLangException] {
-      parse("decimal(10)")
-    }
     intercept[WvletLangException] {
       parse("decimal(10,2,3)")
     }
@@ -110,6 +113,35 @@ class DataTypeParserTest extends UniTest:
   test("parse duckdb list type") {
     parse("integer[]") shouldBe ArrayType(DataType.IntType)
     parse("integer[10]") shouldBe FixedSizeArrayType(DataType.IntType, 10)
+  }
+
+  test("parse DuckDB lists of any type") {
+    parse("decimal(10,2)[]") shouldBe
+      ArrayType(DataType.DecimalType(IntConstant(10), IntConstant(2)))
+    parse("TIMESTAMP WITH TIME ZONE") shouldBe
+      DataType.TimestampType(TimestampField.TIMESTAMP, true)
+    parse("timestamp with time zone[]") shouldBe
+      ArrayType(DataType.TimestampType(TimestampField.TIMESTAMP, true))
+    parse("map(varchar, integer)[]") shouldBe
+      ArrayType(MapType(DataType.getPrimitiveType("varchar"), DataType.IntType))
+    parse("integer[][3]") shouldBe FixedSizeArrayType(ArrayType(DataType.IntType), 3)
+  }
+
+  test("read the structs of a result as records, as the engine names them") {
+    def describe(s: String): String =
+      val t = DataTypeParser.parseResultType(s)
+      t.isResolved shouldBe true
+      t.typeDescription
+    describe("STRUCT(k VARCHAR, n INTEGER)[]") shouldBe "array(record(k:string,n:int))"
+    describe("STRUCT(a STRUCT(k VARCHAR), b STRUCT(d DECIMAL(10,2), ts TIMESTAMP))[]") shouldBe
+      "array(record(a:record(k:string),b:record(d:decimal(10,2),ts:timestamp)))"
+    describe("STRUCT(\"first name\" VARCHAR, xs INTEGER[])") shouldBe
+      "record(first name:string,xs:array(int))"
+    describe("STRUCT(at TIMESTAMP WITH TIME ZONE, \"date\" DATE)") shouldBe
+      "record(at:timestamp,date:date)"
+    describe("STRUCT(\"firstName\" VARCHAR, \"null\" INTEGER, n \"NULL\")") shouldBe
+      "record(firstName:string,null:int,n:null)"
+    describe("struct(integer, timestamp without time zone)") shouldBe "record(int,timestamp)"
   }
 
   test("parse trino timestamp types") {

@@ -1,0 +1,11 @@
+-- Per key type: the identifiers, the canonical ids that have one, and the most identifiers of that
+-- type under one canonical id
+with per_canonical as {
+  from id_lookup
+  group by id_type, canonical_id
+  agg _.count as n
+}
+from per_canonical
+group by id_type
+agg n.sum as ids, _.count as canonical_ids, n.max as max_ids_per_canonical
+save to unify_result_key_stats

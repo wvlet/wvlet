@@ -8,15 +8,27 @@ import wvlet.uni.cli.launcher.Launcher
   */
 object WvletCliMain:
 
-  private def launcher: Launcher = Launcher.of[WvletCli]
+  private def launcher: Launcher = WvletCli.launcher
 
   def main(args: Array[String]): Unit =
     try
+      if args.headOption.contains("native-check") then
+        // The launcher of the JVM package asks this before it runs a command here
+        NativeCommandRule
+          .reasonForJvm(args.tail)
+          .foreach { reason =>
+            println(reason)
+            sys.exit(1)
+          }
+        return
+      if GitRemoteHelper.isInvocation(args) then
+        GitRemoteHelper.main(args.tail)
+        return
       WvletCli.rejectJvmOnlyCommand(args)
-      launcher.execute(WvletCliCommands.withDefaultCommand(args))
+      WvletCli.execute(launcher, WvletCliCommands.withDefaultCommand(args))
     catch
       case e: Throwable if WvletCliCommands.isSuccessfulExit(e) =>
       // --version: the version is already printed
       case e: Throwable =>
-        Console.err.println(e.getMessage)
+        WvletCliCommands.printError(e)
         sys.exit(1)

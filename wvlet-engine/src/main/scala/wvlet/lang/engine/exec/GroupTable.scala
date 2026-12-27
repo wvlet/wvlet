@@ -15,6 +15,8 @@ package wvlet.lang.engine.exec
 
 import wvlet.lang.engine.vector.*
 
+import java.nio.charset.StandardCharsets
+
 /** A composite grouping key. NULL key values are equal to each other (GROUP BY semantics) */
 final class RowKey(val values: Array[Any]):
   override def hashCode(): Int =
@@ -53,7 +55,7 @@ object GroupKey:
     if x == null then
       NullKey
     else
-      x.asInstanceOf[AnyRef]
+      Doubles.boxedKey(x)
 
   def of(keys: Array[Vec], i: Int): AnyRef =
     if keys.length == 1 then
@@ -89,7 +91,9 @@ end GroupKey
   * ([[GroupTable.DecimalStore]]) instead of boxed BigDecimals. With `stableCodes`, groups whose
   * string keys carry codes shared across batches are keyed by the codes ([[StrVec.dict]]), packed
   * with the other keys into Int64 values with `packCodes`, grouped by a [[LongGroupTable]] with
-  * `longTables`.
+  * `longTables`. With `byteKeys` (`string_key_bytes`), string keys held as ASCII bytes
+  * ([[StrVec.asciiBytes]]) are hashed, compared, and stored as their bytes
+  * ([[GroupTable.StrStore]]); they hash as their Strings do, so tables with and without it agree.
   */
 final class GroupTable(
     keyTypes: IndexedSeq[PType],
@@ -97,11 +101,12 @@ final class GroupTable(
     longDecimals: Boolean = false,
     stableCodes: Boolean = false,
     packCodes: Boolean = true,
-    longTables: Boolean = false
+    longTables: Boolean = false,
+    byteKeys: Boolean = false
 ) extends GroupIndex:
   import GroupTable.*
 
-  private val stores: Array[KeyStore] = keyTypes.map(KeyStore(_, longDecimals)).toArray
+  private val stores: Array[KeyStore] = keyTypes.map(KeyStore(_, longDecimals, byteKeys)).toArray
   private val width                   = stores.length
   private var count                   = 0
   // Each slot packs (hash << 32 | group id), or is Empty: a probe compares the hash without
@@ -861,18 +866,18 @@ object GroupTable:
   end KeyStore
 
   object KeyStore:
-    def apply(t: PType, longDecimals: Boolean = false): KeyStore =
+    def apply(t: PType, longDecimals: Boolean = false, byteKeys: Boolean = false): KeyStore =
       t match
         case d: PType.Decimal if longDecimals =>
           DecimalStore(d)
         case PType.Int32 | PType.Date =>
           IntStore(t)
-        case PType.Int64 | PType.Timestamp | PType.TimestampTz =>
+        case PType.Int64 | PType.Timestamp | PType.TimestampTz | PType.TimeT =>
           LongStore(t)
         case PType.Float64 =>
           DoubleStore()
         case PType.Str =>
-          StrStore()
+          StrStore(byteKeys)
         case PType.Bool =>
           BoolStore()
         case _ =>
@@ -989,39 +994,155 @@ object GroupTable:
 
   end DoubleStore
 
-  final class StrStore extends KeyStore:
-    override protected def unitBytes: Int = 4
+  /**
+    * String keys. With `byteKeys`, rows held as ASCII bytes ([[StrVec.asciiBytes]]) hash as
+    * `String.hashCode` does over their bytes, compare as bytes, and a new group keeps its key as
+    * bytes in an arena: such rows never build Strings. Rows of other vectors keep String keys, and
+    * a String key and a byte key compare char by char, so both kinds of rows can meet in one table
+    * (a join's sides, or a union of vectors)
+    */
+  final class StrStore(byteKeys: Boolean = false) extends KeyStore:
+    override protected def unitBytes: Int =
+      if starts == null then
+        4
+      else
+        12
 
-    private var values                 = new Array[String](16)
+    private var values = new Array[String](16)
+    // With byte keys: the arena of keys kept as bytes, and each group's range in it (a group whose
+    // key is a String, or NULL, has values(g) != null or a NULL flag instead)
+    private var arena: Array[Byte] = null
+    private var used               = 0
+    private var starts: Array[Int] = null
+    private var ends: Array[Int]   = null
+
     protected def capacity: Int        = values.length
-    protected def grow(cap: Int): Unit = values = java.util.Arrays.copyOf(values, cap)
-    def normalize(v: Vec): Vec         =
+    protected def grow(cap: Int): Unit =
+      values = java.util.Arrays.copyOf(values, cap)
+      if starts != null then
+        starts = java.util.Arrays.copyOf(starts, cap)
+        ends = java.util.Arrays.copyOf(ends, cap)
+
+    override def bytes: Long =
+      super.bytes + (
+        if arena == null then
+          0L
+        else
+          arena.length.toLong
+      )
+
+    def normalize(v: Vec): Vec =
       v match
         case x: StrVec =>
           x
         case other =>
           canonical(other, PType.Str)
 
+    // The ASCII bytes of v when this store reads them, else null
+    private inline def bytesOf(v: Vec): StrVec.Bytes =
+      if byteKeys then
+        StrVec.asciiBytes(v)
+      else
+        null
+
     def hashInto(v: Vec, n: Int, h: Array[Int]): Unit =
-      val x  = v.asInstanceOf[StrVec].values
       val ns = v.nulls
+      val hb = bytesOf(v)
       var i  = 0
-      while i < n do
-        val s = x(i)
-        if s != null && (ns == null || !ns(i)) then
-          mixInto(h, i, s.hashCode)
-        i += 1
+      if hb != null then
+        val data = hb.data
+        val off  = hb.offsets
+        while i < n do
+          val r = hb.rowOf(i)
+          if r >= 0 && (ns == null || !ns(i)) then
+            mixInto(h, i, StrVec.asciiHash(data, off(r), off(r + 1)))
+          i += 1
+      else
+        val x = v.asInstanceOf[StrVec].values
+        while i < n do
+          val s = x(i)
+          if s != null && (ns == null || !ns(i)) then
+            mixInto(h, i, s.hashCode)
+          i += 1
 
     def equalsAt(g: Int, v: Vec, i: Int): Boolean =
-      nullsEqual(g, v, i)(values(g) == v.asInstanceOf[StrVec].str(i))
+      nullsEqual(g, v, i) {
+        val s  = values(g)
+        val hb = bytesOf(v)
+        if hb != null then
+          val r    = hb.rowOf(i)
+          val from = hb.offsets(r)
+          val to   = hb.offsets(r + 1)
+          if s != null then
+            StrVec.asciiEquals(s, hb.data, from, to)
+          else
+            StrVec.bytesEqual(arena, starts(g), ends(g), hb.data, from, to)
+        else
+          val x = v.asInstanceOf[StrVec].str(i)
+          if s != null then
+            s == x
+          else
+            StrVec.asciiEquals(x, arena, starts(g), ends(g))
+      }
 
-    protected def addValue(g: Int, v: Vec, i: Int): Unit = values(g) = v.asInstanceOf[StrVec].str(i)
+    protected def addValue(g: Int, v: Vec, i: Int): Unit =
+      val hb = bytesOf(v)
+      if hb == null then
+        values(g) = v.asInstanceOf[StrVec].str(i)
+      else
+        val r    = hb.rowOf(i)
+        val from = hb.offsets(r)
+        val len  = hb.offsets(r + 1) - from
+        if starts == null then
+          starts = new Array[Int](values.length)
+          ends = new Array[Int](values.length)
+          arena = new Array[Byte](math.max(256, len * 16))
+        val need = used.toLong + len
+        if need > arena.length then
+          if need > Int.MaxValue - 16 then
+            throw IllegalStateException("string keys of one group table exceed 2 GiB")
+          val cap = math.max(need, arena.length.toLong * 2).min(Int.MaxValue - 16).toInt
+          arena = java.util.Arrays.copyOf(arena, cap)
+        System.arraycopy(hb.data, from, arena, used, len)
+        starts(g) = used
+        used += len
+        ends(g) = used
 
-    def result(n: Int): Vec = StrVec(
-      java.util.Arrays.copyOf(values, n),
-      resultNulls(n),
-      sharesStrings = true
-    )
+    def result(n: Int): Vec =
+      val ns = resultNulls(n)
+      if starts == null then
+        StrVec(java.util.Arrays.copyOf(values, n), ns, sharesStrings = true)
+      else
+        // Keys kept as bytes in group order: the arena is already their rows' bytes, in order,
+        // unless some key is a String
+        var allBytes = true
+        var g        = 0
+        while g < n && allBytes do
+          if values(g) != null then
+            allBytes = false
+          g += 1
+        if allBytes then
+          val offsets = new Array[Int](n + 1)
+          g = 0
+          while g < n do
+            offsets(g + 1) =
+              if ns != null && ns(g) then
+                offsets(g)
+              else
+                ends(g)
+            g += 1
+          StrVec.ofBytes(java.util.Arrays.copyOf(arena, used), offsets, ns, n, ascii = true)
+        else
+          val out = java.util.Arrays.copyOf(values, n)
+          g = 0
+          while g < n do
+            if out(g) == null && !(ns != null && ns(g)) then
+              out(g) = String(arena, starts(g), ends(g) - starts(g), StandardCharsets.US_ASCII)
+            g += 1
+          StrVec(out, ns, sharesStrings = true)
+      end if
+
+    end result
 
   end StrStore
 
@@ -1194,8 +1315,10 @@ object GroupTable:
         java.util.Objects.equals(Doubles.boxedKey(values(g)), Doubles.boxedKey(v.get(i)))
       )
 
-    protected def addValue(g: Int, v: Vec, i: Int): Unit = values(g) = v.get(i).asInstanceOf[AnyRef]
-    def result(n: Int): Vec                              =
+    protected def addValue(g: Int, v: Vec, i: Int): Unit =
+      values(g) = FlatDoubles.detach(v.get(i)).asInstanceOf[AnyRef]
+
+    def result(n: Int): Vec =
       val b = VecBuilder(t, n)
       var i = 0
       while i < n do

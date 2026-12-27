@@ -1,18 +1,24 @@
 package wvlet.standard
 
 trait any = {
+  -- Cast to a string
   -- @example 42.to_string
   def to_string: string = sql"cast(${this} as varchar)"
+  -- Cast to a 64-bit integer. A fraction is truncated toward zero (2.5 -> 2, -2.5 -> -2), so use round to round
   -- @example '42'.to_int
   def to_int: int = sql"cast(${this} as bigint)"
   def to_int in bigquery: int = sql"cast(${this} as int64)"
+  -- Cast to a 64-bit integer. A fraction is truncated toward zero (2.5 -> 2, -2.5 -> -2), so use round to round
   def to_long: long = sql"cast(${this} as bigint)"
   def to_long in bigquery: long = sql"cast(${this} as int64)"
+  -- Cast to a 64-bit floating-point number
   -- @example '1.5'.to_float
   def to_float: float = sql"cast(${this} as double)"
   def to_float in bigquery: float = sql"cast(${this} as float64)"
+  -- Cast to a 64-bit floating-point number
   def to_double: double = sql"cast(${this} as double)"
   def to_double in bigquery: double = sql"cast(${this} as float64)"
+  -- Cast to boolean. A number is true when it is non-zero, NaN included
   def to_boolean: boolean = sql"cast(${this} as boolean)"
   def to_boolean in bigquery: boolean = sql"cast(${this} as bool)"
 
@@ -24,13 +30,14 @@ trait any = {
   -- True if this value is null
   -- @example from [[1], [null]] as t(x) select x.is_null
   def is_null: boolean = sql"${this} is null"
+  -- True if this value is not null
   -- @example from [[1], [null]] as t(x) select x.is_not_null
   def is_not_null: boolean = sql"${this} is not null"
 
-  -- Return the other value if this value is null
+  -- Return the other value if this value is null (SQL coalesce)
   -- @example from [[1], [null]] as t(x) select x.or_else(0)
   def or_else(other:any): any = sql"coalesce(${this},${other})"
-  -- Return null if this value equals the given value
+  -- Return null if this value equals the given value (SQL nullif)
   -- @example from [[0], [5]] as t(x) select x.null_if(0)
   def null_if(v:any): any = sql"nullif(${this},${v})"
 

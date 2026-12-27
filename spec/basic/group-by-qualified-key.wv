@@ -1,0 +1,8 @@
+-- A qualified grouping key (group by l.node) names its column by the column name, as in SQL
+from [[1, 'a'], [2, 'b']] as gq_left(gq_node, gq_v)
+join [[1, 10]] as gq_right(gq_node, gq_w) on gq_left.gq_node = gq_right.gq_node
+group by gq_left.gq_node
+agg gq_right.gq_w.sum as gq_total
+test _.columns should be ['gq_node', 'gq_total']
+test _.rows should be [[1, 10]]
+

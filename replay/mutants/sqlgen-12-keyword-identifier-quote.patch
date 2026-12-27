@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/model/expr/exprs.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/model/expr/exprs.scala
+@@ -167,7 +167,7 @@ object NameExpr:
+     s"${q}${s.replace(q, q + q)}${q}"
+ 
+   def requiresQuotation(s: String): Boolean =
+-    !s.matches("^[\\*_a-zA-Z][_a-zA-Z0-9\\*\\.]*$") || sqlKeywords.contains(s)
++    !s.matches("^[\\*_a-zA-Z][_a-zA-Z0-9\\*\\.]*$")
+ 
+ case class Wildcard(span: Span) extends LeafExpression with Identifier:
+   override def unquotedValue: String = "*"

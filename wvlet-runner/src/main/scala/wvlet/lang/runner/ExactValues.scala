@@ -280,8 +280,6 @@ private[runner] object ExactValues:
         Integer(BigInt(l.value))
       case d: DoubleLiteral =>
         dbl(d.value)
-      case d: DecimalLiteral if d.stringValue.exists(c => c == 'e' || c == 'E') =>
-        fail(s"The type of ${d.stringValue} isn't clear. Add ::double or ::decimal")
       case d: DecimalLiteral if d.value.forall(_.isDigit) =>
         // An integer wider than 64 bits
         Integer(BigInt(d.value))

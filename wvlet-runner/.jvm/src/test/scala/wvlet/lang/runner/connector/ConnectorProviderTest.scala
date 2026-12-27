@@ -70,7 +70,17 @@ class ConnectorProviderTest extends UniTest:
 
   test("should discover every connector whose driver is on the classpath") {
     ConnectorFactoryRegistry.factories.map(_.connectorType).toSet shouldBe
-      Set("duckdb", "generic", "trino", "snowflake", "slack", "wvlet")
+      Set(
+        "duckdb",
+        "generic",
+        "trino",
+        "snowflake",
+        "slack",
+        "wvlet",
+        "oltp",
+        "iceberg_rest",
+        "unity"
+      )
   }
 
   // The CLI leaves out the DuckDB and Snowflake drivers

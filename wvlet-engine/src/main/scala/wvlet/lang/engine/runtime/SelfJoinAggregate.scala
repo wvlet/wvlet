@@ -63,7 +63,7 @@ object SelfJoinAggregate:
       yield
         val (k, x)             = (m.k, m.x)
         val keyed              = Filter(m.table, BExpr(IsNullExpr(ref(k), negate = true)))
-        val key                = Column(newId(), k.name, k.ptype, k.qualifiers)
+        val key                = k.copy(id = newId())
         val minX               = Column(newId(), s"min_${x.name}", x.ptype)
         val maxX               = Column(newId(), s"max_${x.name}", x.ptype)
         def call(name: String) = AggregateCall(

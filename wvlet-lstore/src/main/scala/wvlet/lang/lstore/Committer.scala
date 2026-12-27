@@ -13,10 +13,12 @@
  */
 package wvlet.lang.lstore
 
+import wvlet.lang.api.StatusCode
 import wvlet.uni.util.ULID
 
 import java.io.IOException
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /** The outcome of a submitted transaction */
 enum CommitResult:
@@ -32,6 +34,21 @@ enum CommitResult:
     */
   case Unknown(txId: String)
 
+/**
+  * The wait of a contended committer: one that saw another committer's batch (a lost race, or a
+  * catch-up that applied batches it didn't write) within the last `windowMillis` waits a uniformly
+  * random time below `jitterMillis` before it catches up and puts. Winners wait too, so the one
+  * that won last, already caught up, doesn't keep winning while the others starve; an uncontended
+  * committer never waits
+  */
+case class CommitBackoff(jitterMillis: Long = 50, windowMillis: Long = 1000):
+  def withJitterMillis(ms: Long): CommitBackoff = copy(jitterMillis = ms)
+  def withWindowMillis(ms: Long): CommitBackoff = copy(windowMillis = ms)
+
+object CommitBackoff:
+  /** No wait: a loser catches up and tries the next seq at once */
+  val none: CommitBackoff = CommitBackoff(0, 0)
+
 /** The consumer's validation: the log store only knows that a transaction passes or fails */
 trait CommitRules:
   /**
@@ -39,6 +56,12 @@ trait CommitRules:
     * transactions ahead of it in the same batch; otherwise the reason it can't
     */
   def validate(baseSeq: Long, earlier: Seq[LogTransaction], tx: LogTransaction): Option[String]
+
+  /**
+    * Whether `tx` must wait for the next batch, after `earlier`, the transactions ahead of it in
+    * this one: it may commit, but not at the same seq as them
+    */
+  def defers(earlier: Seq[LogTransaction], tx: LogTransaction): Boolean = false
 
 /**
   * Commits transactions to a log with group commit: transactions submitted while a batch is being
@@ -48,10 +71,15 @@ trait CommitRules:
   *
   * For each batch it catches up the follower, validates each transaction against the state at
   * `seq - 1` plus the transactions accepted before it, and puts `log/<seq>` if absent:
-  *   - a lost race replays the winner through the follower, validates again, and tries `seq + 1`
+  *   - a lost race replays the winner through the follower, validates again, and tries the next
+  *     seq; while other committers' batches keep showing up, each try first waits a jittered
+  *     [[CommitBackoff]]
   *   - an I/O error is resolved by reading `log/<seq>`: our batch id means committed, another means
   *     a lost race, nothing means the same bytes are put again at the same seq. After `maxTries`
   *     unresolved tries the batch's transactions are reported Unknown
+  *   - a process suspended for days between the catch-up and the put may have reused the name of a
+  *     batch that a truncation deleted, which no reader would see: the marks tell, and the
+  *     committer stops before it applies the batch
   *
   * Any other error (a crash) stops the committer: in-flight and queued transactions are reported
   * Unknown, and so are later submissions.
@@ -63,7 +91,9 @@ class Committer(
     val committerId: String = ULID.newULIDString,
     maxBatch: Int = 256,
     maxTries: Int = 10,
-    clock: () => Long = () => System.currentTimeMillis()
+    clock: () => Long = () => System.currentTimeMillis(),
+    backoff: CommitBackoff = CommitBackoff(),
+    sleep: Long => Unit = CommitterCompat.sleep
 ):
   private class Pending(val tx: LogTransaction):
     private val signal = CommitterCompat.newSignal()
@@ -91,6 +121,11 @@ class Committer(
 
   @volatile
   private var races = 0L
+
+  // The latest seq this committer knew of, and when it last saw another committer's batch; only
+  // the draining caller reads and writes them
+  private var known       = -1L
+  private var contendedAt = System.nanoTime() - Long.MaxValue / 2
 
   /** The error that stopped this committer, if any */
   def stoppedBy: Option[Throwable] = Option(failure)
@@ -157,7 +192,12 @@ class Committer(
     var live  = group
     var tries = 0
     while live.nonEmpty do
-      val base =
+      if backoff.jitterMillis > 0 &&
+        (System.nanoTime() - contendedAt) / 1000000 < backoff.windowMillis
+      then
+        sleep((scala.util.Random.nextDouble() * backoff.jitterMillis).toLong)
+      val startedAt = clock()
+      val base      =
         try
           follower.catchUp()
         catch
@@ -169,34 +209,73 @@ class Committer(
           live.foreach(p => p.complete(CommitResult.Unknown(p.tx.txId)))
           live = Seq.empty
       else
+        if base > known then
+          // Batches this committer didn't write
+          if known >= 0 then
+            contendedAt = System.nanoTime()
+          known = base
         var accepted = Vector.empty[Pending]
+        var deferred = Vector.empty[Pending]
         var txs      = Vector.empty[LogTransaction]
         live.foreach { p =>
-          rules.validate(base, txs, p.tx) match
-            case None =>
-              accepted :+= p
-              txs :+= p.tx
-            case Some(reason) =>
-              p.complete(CommitResult.Conflict(reason))
+          if rules.defers(txs, p.tx) then
+            deferred :+= p
+          else
+            val refused =
+              try
+                rules.validate(base, txs, p.tx)
+              catch
+                // The state at `base` can't be read, so nothing is written. After an accepted
+                // transaction, an error may be of that one, which stops the committer
+                case NonFatal(e) if txs.isEmpty =>
+                  Some(s"its conditions can't be checked: ${e.getMessage}")
+            refused match
+              case None =>
+                accepted :+= p
+                txs :+= p.tx
+              case Some(reason) =>
+                p.complete(CommitResult.Conflict(reason))
         }
         live = accepted
         if live.nonEmpty then
-          val seq   = base + 1
-          val batch = LogBatch(ULID.newULIDString, committerId, clock(), txs)
+          val seq = base + 1
+          // Strictly increasing per log, so a time resolves to one version
+          val time  = clock() max (follower.state.appliedTimeMillis + 1)
+          val batch = LogBatch(ULID.newULIDString, committerId, time, txs)
           put(seq, batch) match
             case PutOutcome.Won =>
+              if clock() - startedAt >= Follower.DefaultGapCheckMillis then
+                checkNotTruncated(seq)
               follower.state.applyNext(batch, seq)
+              known = seq
               live.foreach(_.complete(CommitResult.Committed(seq)))
-              live = Seq.empty
+              live = deferred
             case PutOutcome.Lost =>
               races += 1
+              contendedAt = System.nanoTime()
+              live = group.filter(p => live.contains(p) || deferred.contains(p))
             case PutOutcome.Unresolved =>
               live.foreach(p => p.complete(CommitResult.Unknown(p.tx.txId)))
-              live = Seq.empty
+              live = deferred
       end if
     end while
 
   end commitGroup
+
+  private def checkNotTruncated(seq: Long): Unit =
+    val marks = LogTruncationMarks.readAfter(storage, LogTruncationMarks.Empty)
+    if marks.deleted(seq) then
+      try
+        storage.delete(LogStorage.logPath(seq))
+      catch
+        case _: IOException =>
+          // Readers don't trust it, and the next truncation deletes it
+          ()
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException(
+          s"The log was truncated below ${marks.horizon} while a commit at ${seq} was suspended"
+        )
 
   private def put(seq: Long, batch: LogBatch): PutOutcome =
     val path    = LogStorage.logPath(seq)

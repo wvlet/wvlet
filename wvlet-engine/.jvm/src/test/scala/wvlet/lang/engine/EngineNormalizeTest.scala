@@ -73,7 +73,7 @@ class EngineNormalizeTest extends UniTest:
     debug(optimized.explain)
     val cs = conjuncts(filterOf(optimized).cond.expr)
     cs.size shouldBe 2
-    cs.head.sig shouldContain "lit(R"
+    cs.head.display shouldContain "lit(R"
     cs(1) shouldMatch { case _: OrExpr =>
     }
     o.firedRules shouldBe Map("factor_or" -> 1)
@@ -89,7 +89,7 @@ class EngineNormalizeTest extends UniTest:
     val optimized = Optimizer.only(Normalize, options).run(p)
     val cs        = conjuncts(filterOf(optimized).cond.expr)
     cs.size shouldBe 1
-    cs.head.sig shouldNotContain " or "
+    cs.head.display shouldNotContain " or "
   }
 
   test("factor a common conjunct nested in parentheses") {
@@ -99,7 +99,7 @@ class EngineNormalizeTest extends UniTest:
         |select l_orderkey""".stripMargin)
     val cs = conjuncts(filterOf(Optimizer.only(Normalize, options).run(p)).cond.expr)
     cs.size shouldBe 2
-    cs.head.sig shouldContain "lit(R"
+    cs.head.display shouldContain "lit(R"
   }
 
   test("keep a between as one conjunct") {
@@ -184,7 +184,7 @@ class EngineNormalizeTest extends UniTest:
     val Seq(key, container, rest, shipmode) = conds: @unchecked
     key.cond.refs.size shouldBe 2
     key.literals shouldBe None
-    container.cond.expr.sig shouldContain "lit(SM BOX"
+    container.cond.expr.display shouldContain "lit(SM BOX"
     container.literals shouldBe Some(1)
     rest.cond.expr shouldMatch { case _: OrExpr =>
     }

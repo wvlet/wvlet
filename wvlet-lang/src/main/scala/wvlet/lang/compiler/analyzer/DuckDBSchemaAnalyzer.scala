@@ -13,9 +13,13 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.analyzer.duckdb.DuckDB
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.model.RelationType
+
+import scala.util.control.NonFatal
 
 /**
   * File schema inference. Dispatches by file extension:
@@ -49,11 +53,19 @@ object DuckDBAnalyzer:
   /** Same as [[guessSchema]] for a path whose extension has already been classified */
   def guessSchema(path: String, dataFile: Option[DataFilePath]): RelationType =
     RemoteAccess.checkReference(path)
-    dataFile match
-      case Some(f) if usesJsonAnalyzer(path, f) =>
-        JSONAnalyzer.analyzeJSONFile(path, f)
-      case _ =>
-        DuckDB.schemaOf(path)
+    try
+      dataFile match
+        case Some(f) if usesJsonAnalyzer(path, f) =>
+          JSONAnalyzer.analyzeJSONFile(path, f)
+        case _ =>
+          DuckDB.schemaOf(path)
+    catch
+      case e: WvletLangException =>
+        throw e
+      case NonFatal(e) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Could not read the columns of ${path}: ${e.getMessage}", e)
 
   /**
     * True if the schema of the file is inferred by [[JSONAnalyzer]] rather than DuckDB: local

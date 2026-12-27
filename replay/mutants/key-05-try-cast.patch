@@ -1,11 +1,11 @@
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
-@@ -160,7 +160,7 @@
-   def sig: String                   =
-     val name =
-       if tryCast then
--        "try_cast"
-+        "cast"
-       else
-         "cast"
-     s"${name}(${child.sig} as ${ptype})"
+@@ -156,7 +156,7 @@ case class CastExpr(
+         ""
+     s"${prefix}${name}(${child.display} as ${ptype})"
+ 
+-  def id: ExprId = ExprId.of("cast", ptype, (tryCast, checked, textBytes), Seq(child))
++  def id: ExprId = ExprId.of("cast", ptype, (checked, textBytes), Seq(child))
+ 
+   def eval(b: Batch): Vec =
+     val v = child.eval(b)

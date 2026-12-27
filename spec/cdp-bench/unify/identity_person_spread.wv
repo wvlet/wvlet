@@ -1,0 +1,5 @@
+model cdp_identity_person_spread = {
+  from cdp_identity_cells
+  | group by person_id
+  | agg _.count as n
+}

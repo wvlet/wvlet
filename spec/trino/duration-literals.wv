@@ -1,0 +1,11 @@
+-- INTERVAL of Trino takes one amount of one unit, unlike a duration literal
+from [['2024-01-31 00:00:00']] as t(s)
+add s.to_timestamp as ts
+select
+  (ts + '90 days':duration).to_string.substring(1, 10) as days,
+  (ts - '2 weeks':duration).to_string.substring(1, 10) as weeks,
+  (ts + '-3 months':duration).to_string.substring(1, 10) as negative_months,
+  (ts + '1 year 2 months':duration).to_string.substring(1, 10) as year_months,
+  (ts + '1 day 2 hours':duration).to_string.substring(1, 13) as day_hours,
+  (ts + '1.5 hours':duration).to_string.substring(1, 16) as fraction
+test _.rows should be [["2024-04-30", "2024-01-17", "2023-10-31", "2025-03-31", "2024-02-01 02", "2024-01-31 01:30"]]

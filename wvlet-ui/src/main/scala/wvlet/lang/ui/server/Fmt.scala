@@ -87,6 +87,20 @@ object Fmt:
     val d = new js.Date(t.toEpochMilli.toDouble)
     f"${d.getHours().toInt}%02d:${d.getMinutes().toInt}%02d:${d.getSeconds().toInt}%02d"
 
+  /** A number of CPU cores, such as 1.4 or 12 */
+  def cores(n: Double): String =
+    if n < 9.95 then
+      f"${n}%.1f"
+    else
+      math.round(n).toString
+
+  /** The local hour and minute, e.g. 14:05 */
+  def hhmm(epochMillis: Long): String = clock(Instant.ofEpochMilli(epochMillis)).take(5)
+
+  /** What to add to UTC to get local time at `epochMillis` */
+  def zoneOffset(epochMillis: Long): Long =
+    -(new js.Date(epochMillis.toDouble).getTimezoneOffset().toLong * 60_000L)
+
   /** The local date and time of an instant, e.g. 2026-11-27 14:05:09 */
   def dateTime(t: Instant): String =
     val d = new js.Date(t.toEpochMilli.toDouble)
