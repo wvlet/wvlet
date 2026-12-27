@@ -201,7 +201,7 @@ The server can start its workers as containers on [AWS ECS](https://docs.aws.ama
 
    The server needs the [same AWS rights as for a pool](../usage/remote-server.md#pools-on-aws-ecs), for the task definition `wvlet-worker`.
 
-5. Run a query with `use device cluster`. The first one waits while a container starts, often for a minute or more. The Cluster view of the web UI shows the workers as they join.
+5. Run a query with `use device cluster`. The first one waits while a container starts, about 20 seconds on Fargate with the image in Amazon ECR in the same region. The Cluster view of the web UI shows the workers as they join.
 
 **Network**: workers get only private addresses, and no setting changes that. Their subnets need a way to the image, Secrets Manager, CloudWatch Logs, and your data: VPC endpoints or a NAT gateway. To use VPC endpoints only, copy the image to Amazon ECR. The security groups must let the workers reach port 9091 of the server, and let the server and the workers reach port 9092 of the workers. As they connect to each other by IP address, [encrypted connections](wvlet-engine-cluster.md#encrypt-the-connections) need a certificate for that address in each container.
 
