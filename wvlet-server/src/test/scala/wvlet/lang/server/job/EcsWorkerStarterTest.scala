@@ -177,8 +177,8 @@ class EcsWorkerStarterTest extends UniTest:
       eventually("more sweeps")(ecs.calls("ListTasks").size > sweeps + 3)
       ecs.running.map(_.arn).take(others.size) shouldBe others
       w.isAlive shouldBe true
-      // One whose stop failed is tried again
-      ecs.failNext("StopTask", Refused(400, "AccessDeniedException"))
+      // One whose stop failed is tried again. Sweeps may take some of the refusals before `stop` asks
+      ecs.failNext("StopTask", Seq.fill(20)(Refused(400, "AccessDeniedException"))*)
       intercept[AwsApiException](w.stop())
       eventually("the next stop")(ecs.running.size == others.size)
     }
