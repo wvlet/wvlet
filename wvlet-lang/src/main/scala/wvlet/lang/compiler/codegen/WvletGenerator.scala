@@ -1907,8 +1907,14 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           val op    = s.testType.expr
           wl(left, op, right)
         case s: SaveOption =>
-          // A name such as $compression needs no quotes, and none are allowed here
-          wl(text(s.key.unquotedValue) + ":", expr(s.value))
+          val key =
+            s.key match
+              case k: UnquotedIdentifier =>
+                // A name such as $compression has no quoted form in the options of save
+                code(k)(text(k.unquotedValue))
+              case k =>
+                expr(k)
+          wl(key + ":", expr(s.value))
         case d: DefArg =>
           wl(
             d.name.name + ":" + DataType.declarationOf(d.givenDataType),
@@ -1980,6 +1986,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           lacksFrom(u.child)
         case q: Query =>
           lacksFrom(q.body)
+        case s: SetOperation =>
+          lacksFrom(s.children.head)
         case _ =>
           false
     if lacksFrom(r) then
