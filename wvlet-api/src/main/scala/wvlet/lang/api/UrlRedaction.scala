@@ -17,7 +17,8 @@ package wvlet.lang.api
   * Hides the secrets that a URL may carry, before text that quotes one is printed: the query string
   * and fragment (a presigned URL keeps its signature there) and the user info
   * (`https://user:password@host/`). Hiding too much is fine, so it doesn't parse the text around a
-  * URL: statements, plans, and messages quote it in different ways.
+  * URL: statements, plans, and messages quote it in different ways. [[redact]] also hides the
+  * secrets of statements ([[StatementSecrets]]), so that one call is enough for any text.
   */
 object UrlRedaction:
   private val Hidden = "***"
@@ -31,8 +32,13 @@ object UrlRedaction:
 
   private def isQueryStart(c: Char): Boolean = c == '?' || c == '#'
 
-  /** `text` without the query strings and user info of the URLs in it */
-  def redact(text: String): String =
+  /**
+    * `text` without the query strings and user info of the URLs in it, and without the secrets of
+    * statements
+    */
+  def redact(text: String): String = StatementSecrets.redact(redactUrls(text))
+
+  private def redactUrls(text: String): String =
     if text == null || !text.contains(Mark) then
       text
     else
