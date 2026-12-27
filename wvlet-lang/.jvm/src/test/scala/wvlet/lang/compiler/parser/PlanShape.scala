@@ -459,6 +459,8 @@ private class PlanShape:
       case v @ ValDef(name, DataType.StringType, _: StringLiteral, _) =>
         // Inferred from the value
         write(v.copy(dataType = DataType.UnknownType), out)
+      case w: WithQuery if w.isRecursive && !w.readsItself =>
+        write(w.copy(isRecursive = false), out)
       case WithQuery(false, defs, WithQuery(false, inner, body, _), _) =>
         write(WithQuery(false, defs ++ inner, body, NoSpan), out)
       case IsNotNull(e, _) =>

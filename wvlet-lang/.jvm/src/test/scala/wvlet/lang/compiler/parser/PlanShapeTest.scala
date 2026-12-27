@@ -57,4 +57,19 @@ class PlanShapeTest extends UniTest:
       (other, shapeOf(other)) shouldNotBe (other, semiJoin)
   }
 
+  test("should tell a recursive query from one that reads another table") {
+    for (defs, isRecursive) <- Seq(
+        "t as (select 1 as n union all select n + 1 from t where n < 5)" -> true,
+        "t as (select 1 as n union all select n from u join T on true)"  -> true,
+        "t as (select 1 as n where exists (select 1 from t))"            -> true,
+        "t as (select * from u), u as (select 1 as n)"                   -> true,
+        "t as (select 1 as n)"                                           -> false,
+        "t as (select * from s.t)"                                       -> false,
+        "u as (select 1 as n), t as (select * from u)"                   -> false
+      )
+    do
+      val recursive = shapeOf(s"with recursive ${defs} select * from t")
+      (defs, recursive != shapeOf(s"with ${defs} select * from t")) shouldBe (defs, isRecursive)
+  }
+
 end PlanShapeTest

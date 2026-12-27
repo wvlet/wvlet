@@ -108,7 +108,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
             if p.name.isEmpty then
               concatStmts(p.statements)
             else
-              group(text("package") + ws + expr(p.name)(using InStatement)) + linebreak +
+              withAllComments(
+                p.name,
+                group(text("package") + ws + expr(p.name)(using InStatement))
+              ) + linebreak +
                 concatStmts(p.statements)
           }
         case f: ForLoop =>
@@ -165,6 +168,16 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
         text("|")
       case _ =>
         text(WvletParser.applyKeyword)
+
+  /**
+    * The first word of a step that isn't a keyword everywhere, so an empty `group by` would take it
+    */
+  private def stepHead(child: Relation, word: String): Doc =
+    child match
+      case EmptyGroups() =>
+        text(s"| ${word}")
+      case _ =>
+        text(word)
 
   /**
     * SQL's `select *` over a `group by` reads the columns of the input, while a flow's also returns
@@ -305,8 +318,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
   /**
     * Print the comments of nodes without a text of their own, such as a name, before the statement
     */
-  private def withAllComments(statement: LogicalPlan, d: Doc): Doc =
-    val comments = statement
+  private def withAllComments(n: SyntaxTreeNode, d: Doc): Doc =
+    val comments = n
       .collectAllNodes
       .flatMap(n => n.comments ++ n.postComments)
       .distinctBy(_.span)
@@ -759,6 +772,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
         code(q) {
           relation(q.child)
         }
+      case w: WithQuery if w.readsItself =>
+        unsupportedNode("A recursive query", w.span)
       case w: WithQuery =>
         code(w) {
           val defs = w
@@ -1346,7 +1361,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
         val elseCase = r.elseTarget.map(t => wl("else", "->", expr(t)))
         prev /
           code(r) {
-            wl("route", byClause) + text(" {") + nest(linebreak + lines(cases ++ elseCase.toList)) +
+            wl(stepHead(r.child, "route"), byClause) + text(" {") + nest(
+              linebreak + lines(cases ++ elseCase.toList)
+            ) +
               linebreak + "}"
           }
       case f: FlowFork =>
@@ -1354,7 +1371,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
         val stages = f.stages.map(s => relation(s))
         prev /
           code(f) {
-            text("fork {") + nest(linebreak + lines(stages)) + linebreak + "}"
+            stepHead(f.child, "fork") + text(" {") + nest(
+              linebreak + lines(stages)
+            ) + linebreak + "}"
           }
       case m: FlowMerge =>
         val sources  = cl(m.sources.map(s => expr(s)))
@@ -1366,13 +1385,13 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
         val prev = relation(w.child)
         prev /
           code(w) {
-            group(wl("wait", paren(expr(w.duration))))
+            group(wl(stepHead(w.child, "wait"), paren(expr(w.duration))))
           }
       case w: FlowWaitUntil =>
         val prev = relation(w.child)
         prev /
           code(w) {
-            group(wl("wait until", expr(w.condition)))
+            group(wl(stepHead(w.child, "wait until"), expr(w.condition)))
           }
       case a: FlowActivate =>
         val prev    = relation(a.child)
@@ -1388,7 +1407,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
         val params = paren(cl(allArgs))
         prev /
           code(a) {
-            group(wl("activate", params))
+            group(wl(stepHead(a.child, "activate"), params))
           }
       case j: FlowJump =>
         // After a name, `->` on a new line would start a lambda
@@ -1400,13 +1419,13 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
         val prev = relation(e.child)
         prev /
           code(e) {
-            text("end()")
+            stepHead(e.child, "end()")
           }
       case a: FlowActivity =>
         val prev = relation(a.child)
         prev /
           code(a) {
-            group(wl("activity", expr(a.activityType)))
+            group(wl(stepHead(a.child, "activity"), expr(a.activityType)))
           }
       case f: ForEachFanOut =>
         val prev = relation(f.child)

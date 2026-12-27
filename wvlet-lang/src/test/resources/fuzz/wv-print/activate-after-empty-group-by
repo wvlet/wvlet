@@ -1,0 +1,4 @@
+model m = {
+  from t
+  | group by | activate('x'), u
+}

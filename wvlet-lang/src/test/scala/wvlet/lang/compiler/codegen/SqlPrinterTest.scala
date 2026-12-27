@@ -373,4 +373,9 @@ class SqlPrinterTest extends UniTest:
     print("select * from t tablesample bernoulli (15.0)", Trino) shouldContain "(15)"
   }
 
+  test("should print a computed time zone in parentheses") {
+    print("select a at time zone (not b) from t") shouldContain "ZONE (not b)"
+    print("select a at time zone 'UTC' from t") shouldContain "ZONE 'UTC'"
+  }
+
 end SqlPrinterTest

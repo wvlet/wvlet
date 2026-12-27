@@ -1086,4 +1086,33 @@ class WvletGeneratorTest extends UniTest:
     fromSql("execute q('a\n${b', 40)") shouldContain "'a\n\\${b'"
   }
 
+  test("should refuse a recursive query, and drop RECURSIVE from another") {
+    intercept[WvletLangException] {
+      fromSql(
+        "with recursive t as (select 1 as n union all select n + 1 from t where n < 5) " +
+          "select * from t"
+      )
+    }.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    fromSql("with recursive t as (select 1 as n) select * from t") shouldContain "with t as"
+  }
+
+  test("should keep the comments inside a package name") {
+    val printed = print("package a.\n-- one\n-- two\nb\nfrom t")
+    printed shouldContain "-- one\n-- two\npackage a.b"
+    print(printed) shouldBe printed
+  }
+
+  test("should not take a step of a flow for a grouping key") {
+    for step <- Seq(
+        "activate('x')",
+        "wait('1m')",
+        "route { case a -> b }",
+        "fork { stage a = from t }"
+      )
+    do
+      val printed = print(s"model m = {\n  from t\n  | group by | ${step}\n}")
+      printed shouldContain s"| ${step.takeWhile(_.isLetter)}"
+      print(printed) shouldBe printed
+  }
+
 end WvletGeneratorTest
