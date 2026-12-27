@@ -29,32 +29,39 @@ class BreakerSource(val op: Operator, val name: String) extends TableSource:
 
   private var drained: IndexedSeq[Batch] = null
   private var closed                     = false
-  // The query's memory budget, captured where the source is planned, and the groups held in it
-  private val memory    = MemoryContext.current
-  private var heldBytes = 0L
+  // The query's memory budget, captured where the source is planned, the bytes of the drained rows
+  // held in it, and those the breaker still reserves itself
+  private val memory       = MemoryContext.current
+  private var heldBytes    = 0L
+  private var pendingBytes = 0L
 
-  private def releasesGroups(o: Operator): Boolean =
+  private def holdPending(): Unit =
+    val bytes = pendingBytes
+    pendingBytes = 0L
+    heldBytes += bytes
+    memory.holdUnspillable(bytes)
+
+  private def holdOnRelease(o: Operator): Unit =
     o match
       case a: PartitionedAggOp =>
-        a.releasesGroups
+        a.onGroupsReleased = () => holdPending()
       case p: ProjectOp =>
-        releasesGroups(p.child)
+        holdOnRelease(p.child)
       case _ =>
-        false
 
   private def batches: IndexedSeq[Batch] =
     if drained == null then
+      holdOnRelease(op)
       val kept = IndexedSeq.newBuilder[Batch]
       var b    = op.next()
       while b != null do
         if b.size > 0 then
           val c = b.compact()
-          if releasesGroups(op) then
-            val bytes = MemoryContext.estimatedBytes(c)
-            heldBytes += bytes
-            memory.holdUnspillable(bytes)
+          pendingBytes += MemoryContext.estimatedBytes(c)
           kept += c
         b = op.next()
+      // A breaker returns its reservations with its last row
+      holdPending()
       drained = kept.result()
     drained
 

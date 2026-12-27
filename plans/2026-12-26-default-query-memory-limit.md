@@ -15,7 +15,7 @@
 
 - The limit defaults to the size of the memory pool, and follows `memoryPoolSize`. `maxQueryMemory` still overrides it.
 - Aggregates whose state grows with the rows, set operations, and as-of joins count what they hold.
-- Groups of a spilled aggregation that wait for the operators above count against the limit and the pool, but not the spill threshold, so that no query spills earlier.
+- Groups of an aggregation that wait for the operators above count against the limit and the pool, but not the spill threshold, so that no query with room below its limit spills earlier.
 - The limit over all workers of a cluster stays off by default: it is a sum over workers that join and leave, and a worker's heap isn't the server's.
 
 ## Alternatives and Why Not?

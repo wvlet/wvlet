@@ -209,6 +209,22 @@ class ListMemoryTest extends UniTest:
       (name, peak >= chars && peak < 8 * chars) shouldBe (name, true)
       intercept[WvletLangException](peakOf(chars)(make().drain())).statusCode shouldBe
         StatusCode.RESOURCE_EXHAUSTED
+    // Quantiles skip NULLs
+    val nulls    = LongVec(PType.Int64, new Array[Long](1000), Array.fill(1000)(true))
+    val quantile = AggCall(
+      "quantile_disc",
+      Seq(id, Const(0.5, PType.Float64)),
+      false,
+      None,
+      PType.Int64
+    )
+    val overNulls = HashAggOp(
+      BatchesOp(in, Seq(Batch(Array[Vec](nulls, texts(0).head.column(1)), 1000))),
+      IndexedSeq.empty,
+      IndexedSeq(quantile),
+      Schema(IndexedSeq(Field("x", PType.Int64)))
+    )
+    peakOf(Long.MaxValue)(overNulls.drain()) shouldBe 0L
     // A state of a fixed size per group counts by the groups alone
     (
       peakOf(Long.MaxValue)(agg(AggCall("max", Seq(text), false, None, PType.Str)).drain()) < 1000L

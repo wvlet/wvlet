@@ -235,7 +235,7 @@ object AggSpill:
     * The groups of every partition in `files`. `aggregatePartition` runs one partition's rows under
     * the given context (in parallel when its wave holds it alone); `split` re-partitions a file
     * needing more than half the spill threshold (at `depth` 0 only; deeper, such a partition runs
-    * anyway and meets the query's limit)
+    * anyway and meets the query's limit). `onRelease` runs after a wave's reservations return
     */
   def aggregate(
       files: IndexedSeq[SpillFile],
@@ -243,7 +243,8 @@ object AggSpill:
       runner: TaskRunner,
       depth: Int,
       split: SpillFile => IndexedSeq[SpillFile],
-      aggregatePartition: (Seq[Batch], MemoryContext, Boolean) => Seq[Batch]
+      aggregatePartition: (Seq[Batch], MemoryContext, Boolean) => Seq[Batch],
+      onRelease: () => Unit = () => ()
   ): Iterator[Batch] =
     new Iterator[Batch]:
       private var queue                     = files.toList
@@ -254,6 +255,7 @@ object AggSpill:
         if waveMemory != null then
           waveMemory.release()
           waveMemory = null
+          onRelease()
 
       def hasNext: Boolean =
         while !current.hasNext && queue.nonEmpty do
@@ -276,8 +278,11 @@ object AggSpill:
       private def nextWave(): Iterator[Batch] =
         // At least a quarter of the threshold per wave, even when other holders took the rest:
         // waves of one partition each would run the aggregation on one thread
-        val headroom = math.max(memory.spillHeadroom, memory.spillThresholdBytes / 4)
-        val head     = queue.head
+        val headroom = math.max(
+          memory.spillHeadroom,
+          math.min(memory.spillThresholdBytes / 4, memory.roomToLimit)
+        )
+        val head = queue.head
         if tooLarge(head) then
           queue = queue.tail
           filesSplit.incrementAndGet()
@@ -287,7 +292,8 @@ object AggSpill:
             runner,
             depth + 1,
             split,
-            aggregatePartition
+            aggregatePartition,
+            onRelease
           )
         val wave  = mutable.ArrayBuffer(head)
         var bytes = need(head)

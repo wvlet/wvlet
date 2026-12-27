@@ -325,6 +325,44 @@ class AggSpillTest extends UniTest:
     SpilledPartials.distinctHashes(IndexedSeq.empty) shouldBe 0L
   }
 
+  test("should spill above a spilled aggregation, whose groups count against the limit") {
+    val q =
+      """from lineitem
+        |group by l_orderkey, l_linenumber
+        |select l_orderkey, l_linenumber, q = l_quantity.sum
+        |join orders on l_orderkey = o_orderkey
+        |order by o_comment, l_linenumber
+        |select l_orderkey, l_linenumber, q, o_comment""".stripMargin
+    val expected = rowsOf(run(engineOf(), q))
+    // The groups alone take more than half of the limit, which is also the spill threshold
+    val pool   = MemoryPool()
+    val engine = engineOf().withMemoryPool(pool)
+    rowsOf(run(engine.withQueryMemoryLimit(24L << 20), q)) shouldBe expected
+    pool.reservedBytes shouldBe 0L
+    intercept[WvletLangException](run(engine.withQueryMemoryLimit(1L << 20), q)).statusCode shouldBe
+      StatusCode.RESOURCE_EXHAUSTED
+    pool.reservedBytes shouldBe 0L
+  }
+
+  test("should make holders spill sooner only when kept groups leave less than the threshold") {
+    val pool = MemoryPool()
+    val ctx  = pool.newQuery(1000).withSpill(700, spillRoot.getPath)
+    ctx.holdUnspillable(200)
+    ctx.spillHeadroom shouldBe 700L
+    ctx.holdUnspillable(300)
+    ctx.spillHeadroom shouldBe 500L
+    ctx.tryReserve(501) shouldBe false
+    ctx.tryReserve(500) shouldBe true
+    pool.reservedBytes shouldBe 1000L
+    intercept[WvletLangException](ctx.holdUnspillable(1)).statusCode shouldBe
+      StatusCode.RESOURCE_EXHAUSTED
+    ctx.returnUnspillable(501)
+    ctx.reservedBytes shouldBe 500L
+    ctx.close()
+    ctx.returnUnspillable(10)
+    pool.reservedBytes shouldBe 0L
+  }
+
   test("should delete a query's spill files when it fails") {
     // Spills past 1 byte, then fails at the 1 MB limit while routing or reading back
     val engine = engineOf().withSpillThreshold(1).withQueryMemoryLimit(1L << 20)

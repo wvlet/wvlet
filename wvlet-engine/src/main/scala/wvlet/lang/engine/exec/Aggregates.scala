@@ -671,12 +671,7 @@ object Aggregates:
             val x = sums(g)
             val y = u(i)
             val z = x + y
-            if (
-                (
-                  x ^ z
-                ) & (y ^ z)
-              ) < 0
-            then
+            if ((x ^ z) & (y ^ z)) < 0 then
               spill(g, y)
             else
               sums(g) = z
@@ -688,8 +683,6 @@ object Aggregates:
               else
                 big(g).add(add)
         i += 1
-
-    end update
 
     private def atScale(t: PType): Boolean =
       t match
@@ -713,12 +706,7 @@ object Aggregates:
               val x = sums(g)
               val y = u(k)
               val z = x + y
-              if (
-                  (
-                    x ^ z
-                  ) & (y ^ z)
-                ) < 0
-              then
+              if ((x ^ z) & (y ^ z)) < 0 then
                 spill(g, y)
               else
                 sums(g) = z
@@ -964,10 +952,7 @@ object Aggregates:
                 seen(g) = true
               else
                 val c = ValueOps.compare(x, objs(g))
-                if (
-                    isMax && c > 0
-                  ) || (!isMax && c < 0)
-                then
+                if (isMax && c > 0) || (!isMax && c < 0) then
                   objs(g) = x
             i += 1
       end match
@@ -1542,19 +1527,9 @@ object Aggregates:
         if m2 <= 0 then
           null
         else
-          (
-            c - 1
-          ) *
-            (
-              (
-                c + 1
-              ) * m4 / (m2 * m2) - 3 * (c - 1)
-            ) /
-            (
-              (
-                c - 2
-              ) * (c - 3)
-            )
+          (c - 1) *
+            ((c + 1) * m4 / (m2 * m2) - 3 * (c - 1)) /
+            ((c - 2) * (c - 3))
 
     private def skewness(g: Int): Any =
       val c = n(g).toDouble
@@ -1673,9 +1648,8 @@ object Aggregates:
       val v = args(0)
       if fraction.isEmpty && args.length > 1 && args(1).size > 0 then
         fraction = Option(args(1).get(0)).map(ValueOps.toDouble)
-      // The references of the buffer, with its spare room, and of its sorted copy
-      held += 24L * n + MemoryContext.boxedBytes(v)
-      var i = 0
+      var kept = 0L
+      var i    = 0
       while i < n do
         val x = v.get(i)
         if x != null then
@@ -1688,7 +1662,10 @@ object Aggregates:
             case b: mutable.ArrayBuffer[Any] @unchecked =>
               b += x
             case _ =>
+          kept += 1
         i += 1
+      // The references of the buffer, with its spare room, and of its sorted copy
+      held += kept * (24L + MemoryContext.boxedBytes(v) / math.max(1, n))
 
     def result(numGroups: Int): Vec =
       val signed = fraction.getOrElse(0.5)
@@ -1701,10 +1678,7 @@ object Aggregates:
             b.addNull()
           case buf: mutable.ArrayBuffer[Any] @unchecked =>
             val sorted =
-              if (
-                  signed < 0
-                ) != descending
-              then
+              if (signed < 0) != descending then
                 buf.sortWith((x, y) => ValueOps.compare(x, y) > 0)
               else
                 buf.sortWith((x, y) => ValueOps.compare(x, y) < 0)
@@ -1718,11 +1692,9 @@ object Aggregates:
               else
                 val hv = sorted(lo + 1).asInstanceOf[Long]
                 b.add(
-                  (
-                    BigDecimal(lv) + (
-                      BigDecimal(hv) - BigDecimal(lv)
-                    ) * (pos - lo)
-                  ).setScale(0, BigDecimal.RoundingMode.HALF_UP).toLong
+                  (BigDecimal(lv) + (BigDecimal(hv) - BigDecimal(lv)) * (pos - lo))
+                    .setScale(0, BigDecimal.RoundingMode.HALF_UP)
+                    .toLong
                 )
             else if continuous && ptype == PType.Float64 then
               val pos = q * (sorted.size - 1)
@@ -1730,18 +1702,13 @@ object Aggregates:
               val hi  = math.ceil(pos).toInt
               val lv  = ValueOps.toDouble(sorted(lo))
               val hv  = ValueOps.toDouble(sorted(hi))
-              b.add(
-                lv + (
-                  hv - lv
-                ) * (pos - lo)
-              )
+              b.add(lv + (hv - lv) * (pos - lo))
             else if continuous && ptype.isInstanceOf[PType.Decimal] then
               val d = ptype.asInstanceOf[PType.Decimal]
               b.add(DecimalQuantile.at(sorted, q * (sorted.size - 1), d))
             else
               val idx = math.max(0, math.ceil(q * sorted.size).toInt - 1)
               b.add(sorted(math.min(idx, sorted.size - 1)))
-            end if
           case _ =>
             b.addNull()
         end match
@@ -1796,119 +1763,3 @@ object Aggregates:
   end Mode
 
 end Aggregates
-
-/**
-  * Buffers each group's rows (values, then ORDER BY keys) and feeds them to `inner` sorted by the
-  * keys when the result is read, for order-sensitive aggregates such as `array_agg(x ORDER BY y)`.
-  * The sort is stable, so ties keep their input order
-  */
-final class OrderedAccumulator(inner: Accumulator, valueTypes: Seq[PType], order: Seq[SortDir])
-    extends Accumulator:
-  private val numValues = valueTypes.size
-  private var rows      = new Array[mutable.ArrayBuffer[Array[Any]]](0)
-  private var held      = 0L
-  def ptype: PType      = inner.ptype
-
-  override def heldBytes: Long = held + inner.heldBytes
-
-  protected def grow(newCap: Int): Unit =
-    inner.ensureGroups(newCap)
-    rows = java.util.Arrays.copyOf(rows, newCap)
-
-  def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
-    // A row's array, the buffer's reference to it, and its values
-    held += n * (32L + 8L * args.length + MemoryContext.boxedRowBytes(args, n))
-    var i = 0
-    while i < n do
-      val g = groups(i)
-      if rows(g) == null then
-        rows(g) = mutable.ArrayBuffer.empty[Array[Any]]
-      rows(g) += Array.tabulate(args.length)(j => args(j).get(i))
-      i += 1
-
-  private val rowOrdering: Ordering[Array[Any]] =
-    (x, y) =>
-      var c = 0
-      var k = 0
-      while c == 0 && k < order.size do
-        val d = order(k)
-        val a = x(numValues + k)
-        val b = y(numValues + k)
-        c =
-          if a == null && b == null then
-            0
-          else if a == null then
-            if d.nullsFirst then
-              -1
-            else
-              1
-          else if b == null then
-            if d.nullsFirst then
-              1
-            else
-              -1
-          else
-            val r = ValueOps.compare(a, b)
-            if d.ascending then
-              r
-            else
-              -r
-        k += 1
-      c
-
-  // Feed one group at a time and release its rows, so the sorted copy is never the whole input
-  def result(numGroups: Int): Vec =
-    var g = 0
-    while g < numGroups && g < rows.length do
-      val r = rows(g)
-      if r != null then
-        r.sortInPlace()(using rowOrdering)
-        val n = r.size
-        inner.update(
-          Array.fill(n)(g),
-          n,
-          Array.tabulate(numValues)(j => Vec.fromValues(valueTypes(j), r.view.map(_(j)).toSeq))
-        )
-        rows(g) = null
-      g += 1
-    inner.result(numGroups)
-
-end OrderedAccumulator
-
-/** Feeds each distinct (group, argument values) once into the inner accumulator */
-final class DistinctAccumulator(inner: Accumulator) extends Accumulator:
-  private val seen                                               = mutable.HashSet.empty[Any]
-  private var held                                               = 0L
-  override def heldBytes: Long                                   = held + inner.heldBytes
-  def ptype: PType                                               = inner.ptype
-  protected def grow(newCap: Int): Unit                          = inner.ensureGroups(newCap)
-  def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
-    val keep = new Array[Int](n)
-    var k    = 0
-    var i    = 0
-    while i < n do
-      val key: Any =
-        if args.length == 1 then
-          (groups(i), Doubles.boxedKey(args(0).get(i)))
-        else
-          (groups(i), args.toSeq.map(a => Doubles.boxedKey(a.get(i))))
-      if seen.add(key) then
-        keep(k) = i
-        k += 1
-      i += 1
-    if k > 0 then
-      held += k * (DistinctAccumulator.EntryBytes + MemoryContext.boxedRowBytes(args, n))
-      val gs = new Array[Int](k)
-      var j  = 0
-      while j < k do
-        gs(j) = groups(keep(j))
-        j += 1
-      inner.update(gs, k, args.map(_.gather(keep, k)))
-
-  def result(numGroups: Int): Vec = inner.result(numGroups)
-
-end DistinctAccumulator
-
-object DistinctAccumulator:
-  // A seen key around its values: the set's node and slot, the pair, and its boxed group id
-  private val EntryBytes = 80L

@@ -227,13 +227,14 @@ final class MemoryContext private[exec] (
   /**
     * Count `bytes` that the query keeps and nothing can spill against its limit and the pool, but
     * not against its spill threshold: spilling the other holders sooner frees none of them, and
-    * would slow the query down. Returned when the query closes, or by [[returnUnspillable]]
+    * would slow the query down. Only when they leave less than the threshold below the limit do the
+    * others spill at what is left. Returned when the query closes, or by [[returnUnspillable]]
     */
   private[exec] def holdUnspillable(bytes: Long): Unit =
     if pool != null then
-      root.checkKilled()
       root.unspillable.addAndGet(bytes)
       root.counted(bytes)
+      root.checkKilled()
 
   /** Return bytes of [[holdUnspillable]]. A no-op after the query closed */
   private[exec] def returnUnspillable(bytes: Long): Unit =
@@ -278,10 +279,22 @@ final class MemoryContext private[exec] (
   /** The bytes the query holds above which spillable holders spill (Long.MaxValue for none) */
   def spillThresholdBytes: Long = root.spillThreshold
 
+  // The reservations at which holders spill (the root's): the threshold, or what
+  // [[holdUnspillable]] leaves of the limit
+  private def spillAt: Long =
+    val kept = unspillable.get()
+    if kept == 0L then
+      spillThreshold
+    else
+      math.min(spillThreshold, limitBytes - kept)
+
+  /** The bytes the query can still reserve below its own limit */
+  private[exec] def roomToLimit: Long = root.limitBytes - root.reservedBytes
+
   /** The bytes the query can still reserve before it reaches its spill threshold */
   def spillHeadroom: Long =
     if canSpill then
-      root.spillThreshold - root.reserved.get()
+      root.spillAt - root.reserved.get()
     else
       Long.MaxValue
 
@@ -294,7 +307,7 @@ final class MemoryContext private[exec] (
     if !canSpill then
       reserve(bytes)
       true
-    else if root.reserved.get() + bytes > root.spillThreshold then
+    else if root.reserved.get() + bytes > root.spillAt then
       root.checkKilled()
       false
     else
@@ -357,7 +370,7 @@ final class MemoryContext private[exec] (
     if pool == null then
       Long.MaxValue
     else
-      math.min(root.limitBytes - root.reservedBytes, pool.capacityBytes - pool.reservedBytes)
+      math.min(roomToLimit, pool.capacityBytes - pool.reservedBytes)
 
   /**
     * Reserve `bytes` unless the query would pass its limit or the pool its capacity: false then,
