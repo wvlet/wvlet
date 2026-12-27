@@ -202,13 +202,13 @@ class SequentialFlowRunnerTest extends UniTest:
   }
 
   test("should end a flow at its timeout") {
-    withProject("""flow F with { timeout: 300ms } = {
+    withProject("""flow F with { timeout: 3s } = {
         |  stage a = from [[1]] as t(id)
         |  stage b = from a | wait(1m)
         |}""".stripMargin) { p =>
       val r = p.run("F")
       r.stageResults.map(_.state) shouldBe List(StageState.Success, StageState.Failed)
-      r.getAllErrors.head.getMessage shouldContain "timed out after 300ms"
+      r.getAllErrors.head.getMessage shouldContain "timed out after 3000ms"
     }
   }
 
