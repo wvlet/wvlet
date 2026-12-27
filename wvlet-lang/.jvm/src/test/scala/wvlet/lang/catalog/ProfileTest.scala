@@ -482,6 +482,21 @@ class ProfileTest extends UniTest:
       )
   }
 
+  test("read a profile when another one needs a variable that isn't set") {
+    val content =
+      """{"profiles": [
+        |  {"name": "other", "connectors": [{"name": "t", "type": "trino", "host": "${NO_SUCH_VAR}"}]},
+        |  {"name": "local", "connectors": [{"name": "d", "type": "duckdb"}]}
+        |]}""".stripMargin
+    withConfigDir("profiles.json", content) { dir =>
+      Profile.requireProfile("local", dir).name shouldBe "local"
+      intercept[WvletLangException](Profile.requireProfile("other", dir)).message shouldContain
+        "NO_SUCH_VAR"
+      intercept[WvletLangException](Profile.requireProfile("x", dir)).message shouldContain
+        "other, local"
+    }
+  }
+
   test("fail on an unknown profile and list the known ones") {
     val content =
       """{"profiles": [

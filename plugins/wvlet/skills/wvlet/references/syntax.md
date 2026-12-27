@@ -612,7 +612,7 @@ tool `p` of connector `q`. L-Store runs on every CLI (JVM, npm,
 native), not in the browser playground, in local folders or under `s3://`, `gs://`, `az://` prefixes:
 `create database 's3://bucket/prefix/prod' as prod if not exists with profile: 'aws-profile'`
 (S3 options `profile`, `region`, `endpoint`, `path_style`; never credentials in a query; GCS and
-Azure use default credentials; `wvlet catalog <command> s3://… --profile <aws-profile>` takes the
+Azure use default credentials; `wvlet catalog <command> s3://… --aws-profile <name>` takes the
 same profiles). Guide: https://wvlet.org/wvlet/docs/engines/wvlet-engine-lstore
 
 ## Access control (server with --access-policy)

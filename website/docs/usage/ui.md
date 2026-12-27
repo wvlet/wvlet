@@ -86,9 +86,9 @@ usage: server
  -l [LOGLEVEL]          log level
  -L [LOGLEVELPATTERNS]  log level for a class pattern
 [options]
- -p, --port:[PORT]    Web UI server port. default:9090
+ --port:[PORT]        Server port. default:9090
  -w [WORKDIR]         Working directory
- --profile:[PROFILE]  Profile to use
+ -p, --profile:[PROFILE]  Profile to use
  --catalog:[CATALOG]  Context database catalog to use
  --schema:[SCHEMA]    Context database schema to use
  --open               Open the web UI in a browser (macOS)

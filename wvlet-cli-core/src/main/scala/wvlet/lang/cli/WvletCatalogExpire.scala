@@ -38,7 +38,7 @@ trait WvletCatalogExpireCommand:
   def expire(
       @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
       path: String,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = print(
     WvletCatalogExpireCommand.expire(path, WvletCatalogCompactCommand.options(profile))
@@ -51,7 +51,7 @@ trait WvletCatalogExpireCommand:
   def `remove-orphans`(
       @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
       path: String,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = print(
     WvletCatalogExpireCommand.removeOrphans(path, WvletCatalogCompactCommand.options(profile))

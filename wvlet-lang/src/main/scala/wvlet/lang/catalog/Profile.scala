@@ -354,10 +354,6 @@ object Profile extends LogSupport:
   // Groups: 1 = bare $VAR; 2 = ${VAR}.
   private val envVarPattern = """\$\{([A-Za-z0-9_]+)\}|\$([A-Za-z0-9_]+)""".r
 
-  // Wraps the top-level shape of profiles.json: {"profiles": [Profile, ...]}.
-  // Private to keep the on-disk schema an implementation detail.
-  private case class ProfileConfig(profiles: Seq[Profile] = Seq.empty)
-
   def defaultGenericProfile = Profile(
     name = "local",
     connectors = Seq(ConnectorConfig(name = "generic", `type` = "generic"))
@@ -421,7 +417,7 @@ object Profile extends LogSupport:
         case None =>
           s"${configDir}/profiles.json doesn't exist"
         case Some(path) =>
-          readProfileConfig(path).profiles.map(_.name) match
+          readProfileEntries(path).flatMap(nameOf) match
             case Nil =>
               s"${path} has no profiles"
             case names =>
@@ -438,10 +434,16 @@ object Profile extends LogSupport:
   def getProfile(profile: String, configDir: String): Option[Profile] =
     resolveConfigPath(configDir) match
       case Some(configPath) =>
-        readProfileConfig(configPath)
-          .profiles
-          .find(_.name == profile)
-          .map(_.withHostedCatalogs().checkConnectorNames())
+        readProfileEntries(configPath)
+          .find(nameOf(_).contains(profile))
+          .map { entry =>
+            // Only this profile's variables: another profile may need ones that aren't set here
+            Weaver
+              .of[Profile]
+              .fromJSONValue(expandEnvVarsInStrings(entry, configPath))
+              .withHostedCatalogs()
+              .checkConnectorNames()
+          }
       case None =>
         None
 
@@ -475,14 +477,30 @@ object Profile extends LogSupport:
       None
     }
 
-  private def readProfileConfig(configPath: String): ProfileConfig =
+  private def nameOf(entry: JSONObject): Option[String] = entry
+    .get("name")
+    .collect { case JSONString(name) =>
+      name
+    }
+
+  /** The objects in `profiles` of the file as written, with no variable replaced */
+  private def readProfileEntries(configPath: String): Seq[JSONObject] =
     val rawText = IO.readString(configPath)
     val parsed  = JSON.parse(rawText)
     // Detect the pre-2026.2.0 flat shape BEFORE env-var expansion so the converted
     // JSON in the error message preserves ${VAR} placeholders instead of leaking secrets.
     failOnLegacyProfiles(parsed, configPath)
-    val expanded = expandEnvVarsInStrings(parsed, configPath)
-    Weaver.of[ProfileConfig].fromJSONValue(expanded)
+    parsed match
+      case o: JSONObject =>
+        o.get("profiles") match
+          case Some(JSONArray(entries)) =>
+            entries.collect { case e: JSONObject =>
+              e
+            }
+          case _ =>
+            Nil
+      case _ =>
+        Nil
 
   // Pre-2026.2.0 profiles were flat connection records ({"name": ..., "type": "trino", ...}).
   // 2026.2.0 made profiles multi-connector environments; instead of silently normalizing the

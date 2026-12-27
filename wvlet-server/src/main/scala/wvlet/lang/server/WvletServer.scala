@@ -91,7 +91,7 @@ import scala.util.Try
 import scala.util.control.NonFatal
 
 case class WvletServerConfig(
-    @option(prefix = "-p,--port", description = "Web UI server port. default:9090")
+    @option(prefix = "--port", description = "Server port. default:9090")
     port: Int = 9090,
     @option(
       prefix = "--host",
@@ -107,7 +107,7 @@ case class WvletServerConfig(
     allowedHosts: Seq[String] = Nil,
     @option(prefix = "-w", description = "Working directory")
     workDir: String = ".",
-    @option(prefix = "--profile", description = "Profile to use")
+    @option(prefix = "-p,--profile", description = "Profile to use")
     profile: Option[String] = None,
     @option(prefix = "--catalog", description = "Context database catalog to use")
     catalog: Option[String] = None,

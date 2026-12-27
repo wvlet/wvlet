@@ -127,21 +127,12 @@ except CompilationError as e:
 
 The SDK behavior can be controlled through environment variables:
 
-### `WVLET_HOME`
+### `WVLET_LIBRARY_PATH`
 
-Path to the Wvlet home directory. Defaults to `~/.wvlet`.
-
-```bash
-export WVLET_HOME=/opt/wvlet
-```
-
-
-### `WVLET_LOG_LEVEL`
-
-Set logging level for debugging.
+Path of the native library to load instead of the bundled one.
 
 ```bash
-export WVLET_LOG_LEVEL=DEBUG
+export WVLET_LIBRARY_PATH=/opt/wvlet/lib/libwvlet.so
 ```
 
 ## Native Library Loading
