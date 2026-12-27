@@ -263,7 +263,9 @@ class WorkerScalerTest extends UniTest:
         held.isDone shouldBe false
         release.countDown()
         held.get(30, TimeUnit.SECONDS)
-        drained.get(30, TimeUnit.SECONDS) shouldBe true
+        // Not what it returns: the scaler may close the worker before that has read its release
+        drained.get(30, TimeUnit.SECONDS)
+        c.members.values.count(_._1 == ClusterWorkerStatus.LEFT) shouldBe 1
         shouldHaveRetriedNothing(cluster)
       finally
         release.countDown()
