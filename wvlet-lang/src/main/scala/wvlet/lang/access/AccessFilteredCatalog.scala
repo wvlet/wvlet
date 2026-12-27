@@ -38,8 +38,9 @@ class AccessFilteredCatalog(
     served: Boolean = true,
     ownTablesOnly: Boolean = false
 ) extends Catalog:
-  override def catalogName: String = underlying.catalogName
-  override def dbType: DBType      = underlying.dbType
+  override def currentDatabase: Option[String] = underlying.currentDatabase
+  override def catalogName: String             = underlying.catalogName
+  override def dbType: DBType                  = underlying.dbType
 
   private def visible(obj: SecurableObject): Boolean =
     (served || accessControl.isAdmin(principal)) && accessControl.isVisible(principal, obj)

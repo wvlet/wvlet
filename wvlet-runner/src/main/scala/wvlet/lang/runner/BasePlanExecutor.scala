@@ -196,6 +196,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     if device then
       switchDevice(name)
     else if !u.explicit && single && session.exists(_.useDatabase(name)) then
+      context.global.useDatabase()
       workEnv.info(s"Switched to database: ${name}")
       QueryResult.empty
     else if connector then
@@ -203,10 +204,10 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     else
       parts match
         case schema :: Nil =>
-          context.global.defaultSchema = schema
+          context.global.useSchema(schema)
         case catalog :: schema :: Nil =>
           // Only the schema switches: switching the catalog needs more handling
-          context.global.defaultSchema = schema
+          context.global.useSchema(schema)
         case _ =>
           throw StatusCode
             .SYNTAX_ERROR
@@ -220,7 +221,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   end executeUseSchema
 
   /** Handle `use database <name>`: an imported database, or the connector's own */
-  protected def executeUseDatabase(u: UseDatabase)(using Context): QueryResult =
+  protected def executeUseDatabase(u: UseDatabase)(using context: Context): QueryResult =
     val name = u.name.leafName
     activeEngineSession match
       case None =>
@@ -232,6 +233,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
             u.sourceLocation
           )
       case Some(s) if s.useDatabase(name, explicit = true) =>
+        context.global.useDatabase()
         workEnv.info(s"Switched to database: ${name}")
         QueryResult.empty
       case Some(_) =>

@@ -3165,6 +3165,8 @@ object EngineCatalog:
   ): wvlet.lang.catalog.InMemoryCatalog =
     import wvlet.lang.catalog.Catalog
     new wvlet.lang.catalog.InMemoryCatalog(catalogName, Nil, dbType):
+      override def currentDatabase: Option[String] = extra.current
+
       override def findFileSchema(path: String): Option[DataType.SchemaType] = fileSchema(path)
 
       override def findRemoteFileSchema(path: String): Option[DataType.SchemaType] =

@@ -107,6 +107,85 @@ abstract class TableCaseAccessCases(storage: Option[String]) extends UniTest:
     run(Principal.admin, "from fresh") shouldBe Seq(Seq(2))
   }
 
+  test("should read and write the schema that use schema chose") {
+    val admin = Principal.admin
+    run(admin, "from [[1]] as t(id) save to chosen")
+    run(admin, "create schema mine")
+    run(admin, "from [[2]] as t(id) save to mine.chosen")
+    run(admin, "use schema mine")
+    try
+      run(admin, "from chosen") shouldBe Seq(Seq(2))
+      run(admin, "from [[3]] as t(id) append to chosen")
+      run(admin, "from [[4]] as t(id) save to renamed")
+      run(admin, "rename table renamed to chosen2")
+      // carol may create in main, but not in mine
+      intercept[WvletLangException](run(carol, "from [[5]] as t(id) save to chosen3"))
+        .statusCode shouldBe StatusCode.PERMISSION_DENIED
+      intercept[WvletLangException](run(carol, "from chosen"))
+    finally
+      run(admin, "use schema main")
+    run(admin, "from mine.chosen order by id") shouldBe Seq(Seq(2), Seq(3))
+    run(admin, "from mine.chosen2") shouldBe Seq(Seq(4))
+    run(admin, "from chosen") shouldBe Seq(Seq(1))
+  }
+
+  test("should check the tables of the database that use database chose") {
+    val admin  = Principal.admin
+    val folder = Files.createTempDirectory("wv-case-db").resolve("d2")
+    run(admin, s"create database '${folder}' as d2")
+    run(admin, "from [[1]] as t(id) save to shared")
+    run(admin, "from [[2]] as t(id) save to d2.main.shared")
+    access.grantAll(
+      Seq(
+        Grant(
+          Privilege.read,
+          SecurableObject.table(catalog, "main", "shared"),
+          Grantee.User("carol")
+        ),
+        Grant(Privilege.usage, SecurableObject.catalog("d2"), Grantee.User("carol"))
+      )
+    )
+    run(carol, "from shared") shouldBe Seq(Seq(1))
+    // The switch would hold for every session on the engine
+    for q <- Seq(
+        "use database d2",
+        "use d2",
+        "use database d2\nfrom main.shared",
+        "use database d2\nuse schema main\nfrom shared",
+        "model m = { from shared }\nuse database d2\nfrom m"
+      )
+    do
+      intercept[WvletLangException](run(carol, q)).statusCode shouldBe StatusCode.PERMISSION_DENIED
+    run(carol, "from shared") shouldBe Seq(Seq(1))
+    run(admin, "use database d2")
+    try
+      run(admin, "from shared") shouldBe Seq(Seq(2))
+      for q <- Seq(
+          "from shared",
+          "from main.shared",
+          "from [[3]] as t(id) save to made",
+          "model m = { from shared }\nfrom m",
+          "create schema other",
+          "show tables"
+        )
+      do
+        intercept[WvletLangException](run(carol, q)).statusCode shouldBe
+          StatusCode.PERMISSION_DENIED
+      access.grantAll(
+        Seq(
+          Grant(Privilege.usage, SecurableObject.schema("d2", "main"), Grantee.User("carol")),
+          Grant(Privilege.read, SecurableObject.schema("d2", "main"), Grantee.User("carol"))
+        )
+      )
+      run(carol, "show tables in d2")
+      run(carol, "show schemas in d2")
+      run(carol, "from d2.main.shared") shouldBe Seq(Seq(2))
+      run(carol, s"from ${catalog}.main.shared") shouldBe Seq(Seq(1))
+    finally
+      run(admin, s"use database ${catalog}")
+    run(carol, "from shared") shouldBe Seq(Seq(1))
+  }
+
 end TableCaseAccessCases
 
 class WarehouseTableCaseAccessTest     extends TableCaseAccessCases(Some("warehouse"))

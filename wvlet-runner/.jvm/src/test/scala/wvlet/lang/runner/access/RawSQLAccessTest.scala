@@ -141,6 +141,39 @@ class RawSQLAccessTest extends UniTest:
     }
   }
 
+  test("should read and write the schema that use schema chose") {
+    withRunner { run =>
+      val admin = Principal.admin
+      run(admin, "create schema mine")
+      run(admin, "from [['in mine']] as t(v) save to mine.acl_hidden")
+      val grants = Seq("usage on schema memory.mine", "read on schema memory.mine").map { s =>
+        val Array(priv, on) = s.split(" on ")
+        Grant(Privilege.parse(priv), SecurableObject.parse(on), Grantee.User("alice"))
+      }
+      access.grantAll(grants)
+      // In one script, the table was looked up before the switch
+      intercept[WvletLangException](run(alice, "use schema mine\nfrom acl_hidden"))
+        .statusCode shouldBe StatusCode.PERMISSION_DENIED
+      run(alice, "use schema mine")
+      run(alice, "from acl_hidden") shouldBe Seq(Seq("in mine"))
+      run(alice, "from acl_hidden select acl_hidden.v") shouldBe Seq(Seq("in mine"))
+      run(admin, "with acl_x as { from acl_hidden }\nfrom acl_x") shouldBe Seq(Seq("in mine"))
+      run(alice, "from main.acl_orders where v not in (from acl_hidden)") shouldBe Seq(Seq("mine"))
+
+      run(admin, "from [['new']] as t(v) save to acl_hidden")
+      run(admin, "from [['more']] as t(v) append to acl_hidden")
+      run(admin, "from acl_hidden where v = 'new' delete")
+      run(admin, "from mine.acl_hidden") shouldBe Seq(Seq("more"))
+      run(admin, "from main.acl_hidden") shouldBe Seq(Seq("hidden"))
+      run(admin, "rename table acl_hidden to acl_renamed")
+      run(admin, "drop table acl_renamed")
+      run(admin, "from main.acl_hidden") shouldBe Seq(Seq("hidden"))
+      run(admin, "use schema main")
+      run(admin, "from acl_hidden") shouldBe Seq(Seq("hidden"))
+      run(admin, "drop schema mine")
+    }
+  }
+
   test("should not run the text of a comment") {
     withRunner { run =>
       run(

@@ -277,13 +277,7 @@ class PlanExecutor(
           catalogDBType = newDBType
         )
       )
-    // The engine's tables live in its own schema, so a stale schema of the previous connector
-    // must not stay the default
-    schemaName
-      .orElse(engineSession.map(_ => "main"))
-      .foreach { schema =>
-        context.global.defaultSchema = schema
-      }
+    context.global.useConnection(config, parts.tail.dropRight(1).headOption, parts.tail.lastOption)
     // Raw SQL and names without a connector prefix now reach this connection
     context.global.defaultConnectionName = Some(config.name)
     workEnv.info(s"Switched to connector: ${connectorName} (dialect: ${newDBType})")

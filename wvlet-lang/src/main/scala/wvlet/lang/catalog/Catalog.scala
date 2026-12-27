@@ -39,6 +39,12 @@ trait Catalog extends LogSupport:
   def dbType: DBType
   def catalogName: String
 
+  /**
+    * The database that names without a catalog part resolve in now, when it isn't this catalog: the
+    * in-process engine's `use database`, which holds for all sessions on the engine
+    */
+  def currentDatabase: Option[String]
+
   def listSchemaNames: Seq[String]
   def listSchemas: Seq[Catalog.TableSchema]
   def getSchema(schemaName: String): Catalog.TableSchema

@@ -35,6 +35,8 @@ class ConnectorCatalog(
 ) extends Catalog
     with LogSupport:
 
+  override def currentDatabase: Option[String] = None
+
   // Resolves via Catalog.tableDefWeaver, which preserves concrete column DataTypes (#1891)
   private val tableDefCodec = summon[Weaver[List[Catalog.TableDef]]]
 
