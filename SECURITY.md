@@ -23,18 +23,19 @@ A query is code. What it may do depends on how Wvlet runs:
 | The `wvlet` command, the REPL, or the VS Code extension | You, and the queries and projects you choose to run. They have [your files, network, and credentials](website/docs/usage/vscode.md#running-queries) | The contents of data files, values from tables, and answers of remote services |
 | A library in an application (Python, JVM, JDBC, C) | The application, its [functions](website/docs/syntax/udf-security.md#defaults), and every query it passes on. Wvlet doesn't know the application's users | The same |
 | A server without authentication, which listens only on its own host | Every user and program of that host: [each request is the admin's](design/server.md#identity) | Web pages open in a browser on that host, and the above |
-| A server with an access policy | Its operator, admins, and the holders of the static token | All other users, with their queries, names, and requests, and the above |
+| A server with only a static token | Its operator, and every holder of the token: [each is an admin](website/docs/usage/remote-server.md#access-control) | Everyone without the token, and the above |
+| A server with an access policy | Its operator, server admins, and the holders of the static token | All other users, with their queries, names, and requests. This includes org admins outside of their org. And the above |
 
 - **A project from someone else is a program from someone else.** Read it before you run it, or run it in a container or as a user with few rights. Its script functions stay off [until you allow their folder](website/docs/syntax/udf-security.md#allow-script-folders).
 - **Some grants pass trust on.** `usage` on a connection reaches [all that the connection's credential does](website/docs/usage/remote-server.md#snowflake-and-trino-connections). `run_task` runs commands as [the account of the machine's runner](website/docs/usage/remote-server.md#commands-on-machines). `deploy` runs code as [the identity of the project](website/docs/usage/remote-server.md#access-control).
-- **Cluster processes trust each other.** They share one token, workers see the rows they process, and access is checked [before a plan reaches them](design/server.md#cluster). Whoever holds the token can read those rows.
+- **Cluster processes trust each other.** They share one token, workers see the rows they process, and access is checked [before a plan reaches them](design/server.md#cluster). Whoever holds the token can act as a worker, and so read those rows and change results.
 - **Whoever can write a table's storage can change its rows.** The checksums of L-Store find damage, not tampering. A local table can also [name files outside its folder](design/lstore-format.md#files-outside-the-database), so open only those of people you trust.
 
 ### What is a vulnerability
 
 - **Everywhere:** a value, a name, or a comment becomes code. A data file or a remote service makes Wvlet run code, or write where the query didn't say. A remote table makes it read files of its own host. Wvlet shows or sends a secret that it should hide.
 - **On a server with a policy:** a user reads, changes, or learns of an object beyond their grants, also through an error message or a listing. A user reaches files, addresses, or commands that the operator didn't allow. A user acts as someone else.
-- **Also on a server with a policy:** a query, file, or request from a user who isn't an admin ends the process, or gets past [a limit](design/server.md#limits) that is set.
+- **Also on a server with a policy:** a query, file, or request from a user who isn't a server admin gets past [a limit](design/server.md#limits) that is set, or ends the process although the operator set limits for queries and memory.
 - **On any server that asks for a token:** a request without a valid one does more than sign in or load the web UI and the health checks.
 - **On any server:** a web page of another site makes a browser run or change something there.
 
@@ -44,7 +45,8 @@ These are still bugs, or limits of the design. Report them as [an issue](https:/
 
 - A crash, a hang, or running out of memory in the command or in a library, whether from a query or from a file.
 - A costly query that stays within the limits of the server.
-- What a query, project, or function that you ran does with your own rights, and what an admin or operator can do.
+- Running out of memory on a server without a memory limit per query, or in memory that [isn't counted](design/engine-memory.md#counting).
+- What a query, project, or function that you ran does with your own rights, and what a server admin or operator can do.
 - What users learn from how long a query takes. Wvlet doesn't hide differences in time.
 - What `information_schema` lists, which is [a known gap](design/access-control.md#not-yet).
 
@@ -86,7 +88,6 @@ Wvlet runs text that others wrote: queries from users and agents, project files,
 ### Data leaks
 
 - **Hidden means absent.** An object that the user has no `usage` on must look the same as one that doesn't exist, in errors and in listings. `information_schema` is [a known gap](design/access-control.md#not-yet).
-- **A row filter runs before anything the user wrote.** Wvlet has no row filters or column masks yet. When it gets them, no expression of the user, pushed-down condition, or function may see a row or value before the filter or mask was applied, since an error or a side effect would reveal it.
 - **Never commit credentials.** Refer to an environment variable as `${VAR_NAME}` in a profile, as [`AGENTS.md`](AGENTS.md#workflow) requires.
 - **Keep secrets out of what Wvlet shows, logs, and sends.** Redact URLs in messages, and name a credential instead of [carrying its value](design/connectors.md#rules) in settings or plan fragments.
 - **Query text and logs are data.** Only the people who may see a query may see its text, errors, plan, and history. Metrics hold [counts only](design/server.md#monitoring).
