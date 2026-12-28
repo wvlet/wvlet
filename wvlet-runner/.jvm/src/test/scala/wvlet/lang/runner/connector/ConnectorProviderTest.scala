@@ -48,8 +48,8 @@ class ConnectorProviderTest extends UniTest:
   test("should fall back to the generic connector for unknown types") {
     val provider = newProvider()
     try
-      provider.isAvailable("hive") shouldBe true
-      val connector = provider.getConnector(ConnectorConfig(name = "h", `type` = "hive"))
+      provider.isAvailable("mysql") shouldBe true
+      val connector = provider.getConnector(ConnectorConfig(name = "m", `type` = "mysql"))
       connector shouldMatch { case _: GenericConnector =>
       }
     finally
@@ -69,7 +69,8 @@ class ConnectorProviderTest extends UniTest:
   }
 
   test("should discover every connector whose driver is on the classpath") {
-    ConnectorFactoryRegistry.factories.map(_.connectorType).toSet shouldBe
+    // The Hive driver isn't on the classpath, but may be installed on this machine
+    (ConnectorFactoryRegistry.factories.map(_.connectorType).toSet - "hive") shouldBe
       Set(
         "duckdb",
         "generic",
@@ -83,7 +84,7 @@ class ConnectorProviderTest extends UniTest:
       )
   }
 
-  // The CLI leaves out the DuckDB and Snowflake drivers
+  // The CLI leaves out the DuckDB, Snowflake, and Hive drivers
   private def liteProvider(installDrivers: Boolean = false): ConnectorProvider = ConnectorProvider(
     WorkEnv(),
     factories = Seq(TrinoConnectorFactory, SlackConnectorFactory, WvletEngineConnectorFactory),
@@ -94,12 +95,13 @@ class ConnectorProviderTest extends UniTest:
     val provider = liteProvider()
     try
       provider.isAvailable("duckdb") shouldBe false
-      provider.isAvailable("hive") shouldBe false
+      provider.isAvailable("mysql") shouldBe false
       provider.isAvailable("wvlet") shouldBe true
       for (tpe, driver, installName) <- Seq(
           ("duckdb", "duckdb_jdbc", "duckdb"),
           ("generic", "duckdb_jdbc", "duckdb"),
-          ("snowflake", "snowflake-jdbc", "snowflake")
+          ("snowflake", "snowflake-jdbc", "snowflake"),
+          ("hive", "hive-jdbc", "hive")
         )
       do
         val exception = intercept[WvletLangException] {
@@ -127,7 +129,7 @@ class ConnectorProviderTest extends UniTest:
     val provider = liteProvider()
     try
       val exception = intercept[WvletLangException] {
-        provider.getConnector(ConnectorConfig(name = "h", `type` = "hive"))
+        provider.getConnector(ConnectorConfig(name = "m", `type` = "mysql"))
       }
       exception.statusCode shouldBe StatusCode.INVALID_ARGUMENT
       exception.message shouldContain "Available: slack, trino, wvlet"

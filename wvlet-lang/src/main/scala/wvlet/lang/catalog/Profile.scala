@@ -51,7 +51,7 @@ case class ConnectorConfig(
       case DBType.DuckDB =>
         // A connection starts in main, whatever the profile says
         "main"
-      case DBType.Trino =>
+      case DBType.Trino | DBType.Hive =>
         schema.getOrElse("default")
       case DBType.Snowflake =>
         schema.getOrElse("PUBLIC")
@@ -257,14 +257,14 @@ case class Profile(name: String, connectors: Seq[ConnectorConfig]):
   end checkConnectorNames
 
   /**
-    * The catalogs each Snowflake or Trino connector serves under an access policy, by connector
-    * name: its configured catalog and those its `catalogs` property lists (Snowflake databases or
-    * Trino catalogs). One service credential reaches more catalogs than these; the rest are absent
-    * to non-admins
+    * The catalogs each Snowflake, Trino, or Hive connector serves under an access policy, by
+    * connector name: its configured catalog and those its `catalogs` property lists (Snowflake
+    * databases or Trino catalogs). One service credential reaches more catalogs than these; the
+    * rest are absent to non-admins
     */
   def servedCatalogs: Map[String, Set[String]] =
     connectors
-      .filter(c => c.dbType == DBType.Trino || c.dbType == DBType.Snowflake)
+      .filter(c => Set(DBType.Trino, DBType.Snowflake, DBType.Hive).contains(c.dbType))
       // A connector without a catalog is registered under its own name (ConnectorCatalogs.register)
       .map(c =>
         c.name -> (c.listedCatalogs :+ c.catalog.getOrElse(c.name)).map(_.toLowerCase).toSet
@@ -272,9 +272,9 @@ case class Profile(name: String, connectors: Seq[ConnectorConfig]):
       .toMap
 
   /**
-    * Reject two Snowflake or Trino connectors serving the same catalog name, so that a grant on a
-    * catalog reaches one connection. Checked when a server starts with an access policy. Returns
-    * this profile
+    * Reject two of these connectors serving the same catalog name, so that a grant on a catalog
+    * reaches one connection. Checked when a server starts with an access policy. Returns this
+    * profile
     */
   def checkServedCatalogs(): Profile =
     servedCatalogs

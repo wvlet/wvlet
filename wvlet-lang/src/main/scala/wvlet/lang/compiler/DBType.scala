@@ -55,7 +55,10 @@ enum DBType(
     val supportStarReplace: Boolean = false,
     // Hive and BigQuery read "x" as a string
     val identifierQuote: IdentifierQuote = IdentifierQuote.DoubleQuote,
-    val stringQuote: StringQuote = StringQuote.Standard
+    val stringQuote: StringQuote = StringQuote.Standard,
+    // Table names have a catalog: catalog.schema.table. Hive reads such a name as schema.table and
+    // the name of a metadata table
+    val supportCatalogNames: Boolean = true
 ):
 
   /**
@@ -70,9 +73,19 @@ enum DBType(
     */
   def qualifiedName(name: String): String = name.split("\\.", -1).map(namePart).mkString(".")
 
+  /** The [[qualifiedName]] of a table, without a catalog for databases that have none */
+  def tableName(name: String): String =
+    val parts = name.split("\\.", -1)
+    qualifiedName(
+      if supportCatalogNames then
+        name
+      else
+        parts.takeRight(2).mkString(".")
+    )
+
   /** One part of a [[qualifiedName]], in which a dot is a character as any other */
   def namePart(part: String): String =
-    if NameExpr.isPlainName(part) then
+    if NameExpr.isPlainName(part) && !identifierQuote.isRequiredFor(part) then
       part
     else if NameExpr.isQuotedName(part) then
       identifierQuote(part.substring(1, part.length - 1).replace("\"\"", "\""))
@@ -168,13 +181,14 @@ enum DBType(
         supportCreateTableWithOption = true,
         supportStructExpr = true,
         supportRowExpr = false,
-        arrayConstructorSyntax = SQLDialect.ArraySyntax.ArrayPrefix,
+        arrayConstructorSyntax = SQLDialect.ArraySyntax.ArrayFunction,
         mapConstructorSyntax = SQLDialect.MapSyntax.Pairs,
         requireParenForValues = false,
         supportRLike = true,
         supportNaturalJoin = false,
         identifierQuote = IdentifierQuote.BackQuote,
-        stringQuote = StringQuote.Backslash
+        stringQuote = StringQuote.Backslash,
+        supportCatalogNames = false
       )
 
   case BigQuery
@@ -297,6 +311,8 @@ object SQLDialect:
   enum ArraySyntax:
     // ARRAY[1, 2, 3] syntax
     case ArrayPrefix
+    // array(1, 2, 3) syntax
+    case ArrayFunction
     // [1, 2, 3] syntax
     case ArrayLiteral
 

@@ -4,12 +4,24 @@ This page owns how query execution reaches a database.
 
 ## Modules
 
-- `wvlet-connector` holds the `Connector` interface, the ServiceLoader factory registry, and the Trino, Slack, DuckDB, and Snowflake connectors.
+- `wvlet-connector` holds the `Connector` interface, the ServiceLoader factory registry, and the Trino, Slack, DuckDB, Snowflake, and Hive connectors.
 - `duckdb_jdbc` and `snowflake-jdbc` are `Provided` dependencies of `wvlet-connector`: not on dependents' runtime classpath, not transitive in its POM. Each driver's `ConnectorFactoryProvider` registers its connectors only when `JdbcDriver.isAvailable`.
+- The Hive driver isn't in the build at all: its one usable jar (`hive-jdbc-<version>-standalone.jar`, 48 MB) holds Hadoop's and slf4j's classes under their own names, which would clash on a classpath. `JdbcDriver.hive` downloads it, and its class loader keeps it apart. Its SHA-256 (`HIVE_JDBC_SHA256`) is checked by the download, not by `JdbcDriverTest`.
 - The JVM CLI ships as one pack, `cli` (`wvlet-cli-<version>.tar.gz`, also the base of the Homebrew formula), without the drivers. `JdbcDriver` (wvlet-lang JVM) finds a driver on the classpath (e.g., a jar in the pack's `lib/`) or as `drivers/<artifact>/<version>/<jar>` in `WvletHome` (or in `WVLET_DRIVER_DIR`), loaded in one `URLClassLoader` per driver for the life of the JVM (DuckDB's native library binds to one loader).
-- A connector whose driver is missing installs it on first use: `ConnectorProvider` calls `ConnectorFactoryRegistry.installFactories`, which downloads the pinned version from Maven Central (`WVLET_MAVEN_REPO`) and checks the SHA-256 that build.sbt pins (`DUCKDB_JDBC_SHA256`, `SNOWFLAKE_JDBC_SHA256`, generated into `JdbcDriverVersions`). `WVLET_NO_DRIVER_INSTALL` turns it off; `wvlet server` turns it off unless `--allow-driver-install`. `wvlet install <name>` installs explicitly. Compiling and DuckDB file typing (`DuckDBCompat`) never install.
+- A connector whose driver is missing installs it on first use: `ConnectorProvider` calls `ConnectorFactoryRegistry.installFactories`, which downloads the pinned version from Maven Central (`WVLET_MAVEN_REPO`) and checks the SHA-256 that build.sbt pins (`DUCKDB_JDBC_SHA256`, `SNOWFLAKE_JDBC_SHA256`, `HIVE_JDBC_SHA256`, generated into `JdbcDriverVersions`). `WVLET_NO_DRIVER_INSTALL` turns it off; `wvlet server` turns it off unless `--allow-driver-install`. `wvlet install <name>` installs explicitly. Compiling and DuckDB file typing (`DuckDBCompat`) never install.
 - The jlink'd runtimes include `java.rmi`, `jdk.httpserver`, and `jdk.jfr` for the drivers, which jdeps can't see in `lib/`.
 - `type: wvlet` without a host runs the in-process engine (`wvlet-engine`); with a host it is a remote Wvlet server. It is the default for `wvlet run`, the REPL, `wvlet build`, and `wvlet flow`; `wvlet compile` defaults to DuckDB's SQL, since it prints SQL for another engine. A statement the engine can't run fails with its error: nothing is retried on DuckDB. The engine isn't a SQL `DBConnector`, since re-parsing generated SQL into plans loses information: code that runs on both takes a `Connector`, or `FlowStageEngine` for flow stages.
+
+## Hive
+
+- `HiveConnector` talks to HiveServer2. Statements share one session, checked after a minute without use; flow stages and exports open their own.
+- Hive has no name for a catalog and reads `a.b.c` as a metadata table `c` of `a.b`. The connector's `catalog` (its name by default) exists only in Wvlet: `DBType.supportCatalogNames` drops it from the SQL.
+- Metadata comes from JDBC's `DatabaseMetaData`, as `information_schema` exists only where an admin created it. `show tables` and the like fail at compile time for the same reason.
+- Hive reads a table whose name starts with `_` as empty, since its folder looks hidden. `HiveConnector.checkVisible` refuses to create one, so flows, whose tables are named `__wv_flow_*`, don't run on Hive. `run flow` and `call` in a query are refused before they run.
+- The time, tasks, and input of a statement come from the log of its operation (`HiveQueryLog`), which has Tez's counters while `hive.tez.exec.print.summary` is on.
+- Nested values arrive as JSON text without the types of their elements.
+- Hive 4.2 returns wrong rows, without an error, in two cases that the connector works around: a window over an expression of another window's result (`hive.vectorized.execution.ptf.enabled` is off), and a sort key that is repeated with another direction (`SqlGenerator.sortKeys` leaves out the second one).
+- `HiveBasicSpec` runs `spec/basic` on a real server and lists the specs that Hive can't run, each with its reason; a listed spec that starts to pass fails the suite. A spec that only reads local files sends Hive no statement, and is skipped. See [testing](testing.md#hive).
 
 ## Rules
 

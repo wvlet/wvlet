@@ -1,7 +1,7 @@
 name: Daily tests
 
-# What pull requests skip: the tests tagged Integration, the engine's tests on JS and Native, and
-# Hive's parser on the SQL generated for Hive.
+# What pull requests skip: the tests tagged Integration, the engine's tests on JS and Native, Hive's
+# parser on the SQL generated for Hive, and the queries on a real Hive.
 # See design/testing.md.
 # To check a branch: gh workflow run daily-tests.yml --ref <branch>
 on:
@@ -46,6 +46,28 @@ jobs:
       - name: Engine tests on Scala.js
         if: ${{ !cancelled() }}
         run: JVM_OPTS=-Xmx4g ./sbt "engineJS/testOnly *"
+  hive:
+    name: Hive
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      hive:
+        image: apache/hive:4.2.1
+        env:
+          SERVICE_NAME: hiveserver2
+        ports:
+          - 10000:10000
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+      - uses: ./.github/actions/sbt-cache
+      - name: Queries on Hive
+        env:
+          WVLET_TEST_HIVE: localhost:10000
+        run: ./sbt "runnerJVM/testOnly *HiveConnectorTest *HiveBasicSpec"
   native:
     name: Scala Native
     runs-on: ubuntu-latest
@@ -66,7 +88,7 @@ jobs:
         run: ./sbt "engineNative/testOnly *"
   report:
     name: Report a failure
-    needs: [jvm_js, native]
+    needs: [jvm_js, hive, native]
     # A dispatched run has someone watching it. A job that timed out is cancelled, not failed
     if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-latest

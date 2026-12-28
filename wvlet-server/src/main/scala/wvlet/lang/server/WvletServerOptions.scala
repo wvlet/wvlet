@@ -79,7 +79,7 @@ case class WvletServerOptions(
     @option(
       prefix = "--allow-driver-install",
       description =
-        "Let queries install a missing JDBC driver (duckdb, snowflake) on first use. default: off"
+        "Let queries install a missing JDBC driver (duckdb, snowflake, hive) on first use. default: off"
     )
     allowDriverInstall: Boolean = false,
     @option(

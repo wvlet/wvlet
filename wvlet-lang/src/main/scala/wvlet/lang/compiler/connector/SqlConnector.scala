@@ -50,4 +50,4 @@ object SqlConnector:
   /** A query for the columns of `sql`, which may end with a semicolon and comments */
   private[lang] def columnsQuery(sql: String): String =
     val body = sql.replaceFirst(""";(\s|--[^\n'"]*(\n|$)|/\*[^'"]*?\*/)*$""", "")
-    s"select * from (\n${body}\n) as __wv_columns limit 0"
+    s"select * from (\n${body}\n) as wv_columns limit 0"

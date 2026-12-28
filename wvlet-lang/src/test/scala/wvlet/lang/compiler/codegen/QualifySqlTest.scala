@@ -41,9 +41,15 @@ class QualifySqlTest extends UniTest:
   test("filter a subquery where the target has no QUALIFY") {
     Seq(DBType.Trino, DBType.Hive).foreach { db =>
       val sql = sqlFor(db, s"select id from ${t} ${first} order by k")
-      sql shouldContain "= 1 as __wv_qualify"
-      sql shouldContain "where __wv_qualify"
-      sql shouldContain "order by __wv_sort1"
+      // Hive reads a name that starts with an underscore only in backquotes
+      def name(n: String) =
+        if db == DBType.Hive then
+          s"`${n}`"
+        else
+          n
+      sql shouldContain s"= 1 as ${name("__wv_qualify")}"
+      sql shouldContain s"where ${name("__wv_qualify")}"
+      sql shouldContain s"order by ${name("__wv_sort1")}"
       sqlFor(db, s"select * from ${t} ${first}") shouldContain "select id, k from"
       sqlFor(db, s"select *, 1 as c from ${t} ${first}") shouldContain "select id, k, c from"
     }

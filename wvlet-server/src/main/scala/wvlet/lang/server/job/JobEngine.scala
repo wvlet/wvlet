@@ -39,7 +39,7 @@ enum JobEngine:
   case Coordinator
 
 object JobEngine:
-  private val remoteTypes = Set("trino", "snowflake")
+  private val remoteTypes = Set("trino", "snowflake", "hive")
 
   /** The engine that queries through `config` run on */
   def of(config: ConnectorConfig): JobEngine =

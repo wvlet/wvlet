@@ -1133,6 +1133,7 @@ class QueryExecutor(
     */
   private def runEmbeddedFlows(q: Relation)(using context: Context): Relation = q
     .transformUp { case rf: RunFlow =>
+      requireSummaryTables("run flow")
       val flow       = resolveFlow(rf)
       val connector  = activeConnector
       val flowResult =
@@ -1324,6 +1325,7 @@ class QueryExecutor(
     end callConnectorTool
 
     q.transformUp { case ct: CallTool =>
+        requireSummaryTables("call")
         val row =
           databaseSession(ct) match
             case Some(session) =>
@@ -1343,11 +1345,15 @@ class QueryExecutor(
 
   end runEmbeddedToolCalls
 
+  /** Refuse before anything ran: Hive can't keep the summary table, and the call isn't undone */
+  private def requireSummaryTables(what: String): Unit =
+    if activeEngine.dbType == DBType.Hive then
+      throw StatusCode.NOT_IMPLEMENTED.newException(s"${what} is not supported on Hive")
+
   /**
     * Write a summary table (of `run flow` or a tool call) on the active engine as a temporary
-    * table: a temp table on DuckDB and Snowflake, a table in the current schema on Trino and Hive,
-    * an in-memory table (never in the warehouse) on the wvlet engine. Values are String, Long, or
-    * null
+    * table: a temp table on DuckDB and Snowflake, a table in the current schema on Trino, an
+    * in-memory table (never in the warehouse) on the wvlet engine. Values are String, Long, or null
     */
   private def writeSummaryTable(
       table: String,
@@ -1376,19 +1382,20 @@ class QueryExecutor(
               "bigint"
             case _ =>
               "varchar"
-        val columnDefs = columns.map((n, t) => s""""${n}" ${sqlType(t)}""").mkString(", ")
+        def quoted(name: String): String = activeDBConnector.dbType.identifierQuote(name)
+        val columnDefs = columns.map((n, t) => s"${quoted(n)} ${sqlType(t)}").mkString(", ")
         activeDBConnector.dbType match
           case DBType.DuckDB | DBType.Generic | DBType.InMemory | DBType.Snowflake =>
             activeDBConnector.execute(
-              s"""create or replace temp table "${table}" (${columnDefs})"""
+              s"create or replace temp table ${quoted(table)} (${columnDefs})"
             )
           case _ =>
-            // Trino and Hive have no temporary tables: a regular table in the current schema
-            activeDBConnector.execute(s"""drop table if exists "${table}"""")
-            activeDBConnector.execute(s"""create table "${table}" (${columnDefs})""")
+            // Trino has no temporary tables: a regular table in the current schema
+            activeDBConnector.execute(s"drop table if exists ${quoted(table)}")
+            activeDBConnector.execute(s"create table ${quoted(table)} (${columnDefs})")
         if rows.nonEmpty then
           val values = rows.map(_.map(lit).mkString("(", ", ", ")")).mkString(", ")
-          activeDBConnector.execute(s"""insert into "${table}" values ${values}""")
+          activeDBConnector.execute(s"insert into ${quoted(table)} values ${values}")
     end match
 
   end writeSummaryTable
@@ -2140,7 +2147,7 @@ class QueryExecutor(
             )
         case None =>
           config.dbType match
-            case DBType.Trino | DBType.Snowflake =>
+            case DBType.Trino | DBType.Snowflake | DBType.Hive =>
               Some(QueryExecutor.defaultMaxRemoteRows)
             case _ =>
               None

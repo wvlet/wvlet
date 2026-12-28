@@ -322,11 +322,12 @@ wvlet skill remove -a codex --yes    # remove what wvlet installed (--dry-run to
 
 ### `wvlet install`
 
-*JVM CLI.* Install the JDBC driver of the DuckDB or Snowflake connector, which `wvlet` otherwise downloads the first time a query uses the connector, or the GPU accelerator's cudf (Linux with an NVIDIA GPU). With no name, list them and whether they are installed. The npm `wvlet` accepts the command and says it needs the JVM CLI. See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) and [GPU Executor](../engines/wvlet-engine-gpu.md#running-it).
+*JVM CLI.* Install the JDBC driver of the DuckDB, Snowflake, or Hive connector, which `wvlet` otherwise downloads the first time a query uses the connector, or the GPU accelerator's cudf (Linux with an NVIDIA GPU). With no name, list them and whether they are installed. The npm `wvlet` accepts the command and says it needs the JVM CLI. See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) and [GPU Executor](../engines/wvlet-engine-gpu.md#running-it).
 
 ```bash
 wvlet install duckdb
 wvlet install snowflake
+wvlet install hive
 wvlet install gpu                        # the cudf build for this machine's CPU and CUDA version
 wvlet install gpu --classifier cuda12    # or cuda13, cuda12-arm64, cuda13-arm64
 wvlet install
@@ -579,7 +580,7 @@ wvlet server [options]
 | `--memory-pool-size <size>` | Memory wvlet-engine queries may hold together before queued queries wait (default: 70% of the heap) |
 | `--allow-remote <prefix>` | Let queries read remote files under this prefix, e.g. `s3://bucket/sales/` or `https://data.example.com/`. Repeatable (default: nothing remote). See [Remote files](./remote-server.md#remote-files) |
 | `--duckdb-external-access` | Let queries on DuckDB connectors open local and remote files, attach databases, and load extensions, with the server's access (default: off). See [Remote files](./remote-server.md#remote-files) |
-| `--allow-driver-install` | Let queries install a missing JDBC driver (DuckDB, Snowflake) on first use (default: off). See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) |
+| `--allow-driver-install` | Let queries install a missing JDBC driver (DuckDB, Snowflake, Hive) on first use (default: off). See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) |
 | `--cluster-port <port>` | Coordinate a cluster: [workers](../engines/wvlet-engine-cluster.md) join on this port with the token in `WVLET_CLUSTER_TOKEN` or in the file `WVLET_CLUSTER_TOKEN_FILE` names (default: no cluster) |
 | `--cluster-workers <min>-<max>` | [Start and stop workers](../engines/wvlet-engine-cluster.md#let-the-server-start-the-workers) as queries need them, e.g. `0-4`, on this machine or with [`workers.jsonc`](#server-files) elsewhere (default: none, workers are started by hand) |
 

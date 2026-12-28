@@ -246,7 +246,7 @@ class RemoteKeyFilterTest extends UniTest:
       )
     )
     listed shouldBe
-      "select \"v\" from (select k, d, v, s from facts) as _wv_fragment where \"k\" in (1, 5, 9) " +
+      "select \"v\" from (select k, d, v, s from facts) as wv_fragment where \"k\" in (1, 5, 9) " +
       "and \"d\" between date '2020-01-01' and date '2020-01-02' and \"s\" in ('a''b', 'c')"
     facts.close()
   }

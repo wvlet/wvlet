@@ -131,7 +131,7 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv, recordsRun: Boolean = fal
         val connector              = connectorProvider.getConnector(config)
         def columnsOf(sql: String) =
           connector
-            .execute(s"select * from (\n${sql}\n) as __wv_columns limit 0")
+            .execute(s"select * from (\n${sql}\n) as wv_columns limit 0")
             .columns
             .map(_.name.name)
             .toList

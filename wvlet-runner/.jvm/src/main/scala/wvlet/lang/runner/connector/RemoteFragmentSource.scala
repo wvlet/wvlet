@@ -81,7 +81,12 @@ object RemoteFragmentSource:
     val strings = stringColumns(schemaFields)
     source match
       case db: DBConnector =>
-        val sql = s"select * from ${qualifiedName.map(quoted).mkString(".")}"
+        val table =
+          if db.dbType.supportCatalogNames then
+            qualifiedName
+          else
+            qualifiedName.takeRight(2)
+        val sql = s"select * from ${table.map(db.dbType.identifierQuote(_)).mkString(".")}"
         db.sqlConnector match
           case Some(sc) =>
             TrinoFragmentSource(name, db.name, sql, sc, declared, stringColumns = strings)
@@ -213,8 +218,6 @@ object RemoteFragmentSource:
     end match
 
   end ofSQL
-
-  private[connector] def quoted(identifier: String): String = KeyFilterSQL.quoted(identifier)
 
   /**
     * The columns declared as strings (varchar, char), which a scan may compare with string keys.
@@ -351,7 +354,7 @@ abstract class SqlFragmentSource(
         ""
       else
         s" where ${keys.mkString(" and ")}"
-    s"select ${selected} from (${fragment}) as _wv_fragment${where}"
+    s"select ${selected} from (${fragment}) as wv_fragment${where}"
 
   override lazy val schema: Schema = declared.getOrElse(
     QueryAudit.withCurrent(audit)(resultSchema())
@@ -377,7 +380,7 @@ abstract class SqlFragmentSource(
       if columns.isEmpty then
         "1"
       else
-        columns.map(RemoteFragmentSource.quoted).mkString(", ")
+        columns.map(dialect.identifierQuote(_)).mkString(", ")
     val query = scanQuery(selected, spec)
     new Iterator[Batch]:
       private var opened: Option[OpenedFragment]  = None
@@ -483,7 +486,7 @@ class JdbcFragmentSource(
         }
 
   override protected def resultSchema(): Schema =
-    db.runQuery(s"select * from (${fragment}) as _wv_fragment limit 0")(ResultSetBatches.schemaOf)
+    db.runQuery(s"select * from (${fragment}) as wv_fragment limit 0")(ResultSetBatches.schemaOf)
 
   private def openText(query: String, schema: Schema): OpenedFragment =
     val conn                           = db.newSession
@@ -536,7 +539,7 @@ class TrinoFragmentSource(
   override protected def dialect: DBType = DBType.Trino
 
   override protected def resultSchema(): Schema =
-    val result = sc.execute(s"select * from (${fragment}) as _wv_fragment limit 0")
+    val result = sc.execute(s"select * from (${fragment}) as wv_fragment limit 0")
     StringRows.schemaOf(result.columns.map(c => c.name.name -> c.dataType))
 
   override protected def open(query: String, schema: Schema): OpenedFragment =

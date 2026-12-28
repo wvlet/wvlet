@@ -13,6 +13,7 @@
  */
 package wvlet.lang.connector.codec
 
+import wvlet.uni.json.JSON
 import wvlet.uni.log.LogSupport
 import wvlet.uni.msgpack.spi.MessagePack
 import wvlet.uni.msgpack.spi.Packer
@@ -20,6 +21,7 @@ import wvlet.uni.weaver.codec.JSONWeaver
 
 import java.sql.ResultSet
 import java.sql.Types
+import scala.util.Try
 
 /**
   * JDBC ResultSet → MsgPack/JSON codec, ported from wvlet.airframe.codec.JDBCCodec so wvlet can
@@ -118,6 +120,9 @@ object JDBCCodec extends LogSupport:
       case x if x.startsWith("MAP(") && !x.endsWith("]") =>
         // DuckDB's MAP(K, V), whose JDBC type is OTHER
         JDBCMapCodec
+      case "array" | "map" | "struct" =>
+        // Hive sends nested values as JSON text, and the names of their types without arguments
+        JDBCJsonTextCodec
       case _ =>
         sqlType match
           case Types.BIT | Types.BOOLEAN =>
@@ -369,6 +374,45 @@ object JDBCCodec extends LogSupport:
           JDBCArrayCodec.packMap(p, m)
         case other =>
           p.packString(other.toString)
+
+  /** A nested value that the driver reads as JSON text */
+  object JDBCJsonTextCodec extends JDBCColumnCodec:
+    def pack(p: Packer, rs: ResultSet, colIndex: Int): Unit =
+      rs.getString(colIndex) match
+        case null =>
+          p.packNil
+        case s =>
+          // Hive writes NaN and infinity as they are, which is no JSON
+          Try(JSON.parse(s)).toOption match
+            case Some(json) =>
+              packJson(p, json)
+            case None =>
+              p.packString(s)
+
+    private def packJson(p: Packer, v: JSON.JSONValue): Unit =
+      v match
+        case _: JSON.JSONNull =>
+          p.packNil
+        case b: JSON.JSONBoolean =>
+          p.packBoolean(b.v)
+        case n: JSON.JSONLong =>
+          p.packLong(n.v)
+        case n: JSON.JSONDouble =>
+          p.packDouble(n.v)
+        case s: JSON.JSONString =>
+          p.packString(s.v)
+        case a: JSON.JSONArray =>
+          p.packArrayHeader(a.v.size)
+          a.v.foreach(packJson(p, _))
+        case o: JSON.JSONObject =>
+          p.packMapHeader(o.v.size)
+          o.v
+            .foreach { (k, x) =>
+              p.packString(k)
+              packJson(p, x)
+            }
+
+  end JDBCJsonTextCodec
 
   object JDBCJavaObjectCodec extends JDBCColumnCodec:
     def pack(p: Packer, rs: ResultSet, colIndex: Int): Unit =

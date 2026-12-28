@@ -19,7 +19,7 @@ from logs
 where regexp_like(message, 'ERROR.*timeout')
 select *
 
--- Array literal (will use ARRAY[] syntax in Hive)
+-- Array literal (will use array() in Hive)
 select [1, 2, 3, 4, 5] as numbers
 
 -- Struct literal

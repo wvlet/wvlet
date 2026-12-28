@@ -100,7 +100,7 @@ usage: server
  --memory-pool-size:[MEMORYPOOLSIZE]  Memory wvlet-engine queries may hold together (e.g. 8GB) before queued queries wait. default: 70% of the heap
  --allow-remote:[ALLOWREMOTE]  Let queries read remote files under this prefix (e.g. s3://bucket/sales/ or https://data.example.com/). Repeatable. default: none
  --duckdb-external-access       Let queries on DuckDB connectors open local and remote files, attach databases, and load extensions, with the server's access. default: off
- --allow-driver-install  Let queries install a missing JDBC driver (duckdb, snowflake) on first use. default: off
+ --allow-driver-install  Let queries install a missing JDBC driver (duckdb, snowflake, hive) on first use. default: off
 ```
 
 `wvlet ui` was removed; use `wvlet server --open`.

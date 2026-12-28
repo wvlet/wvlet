@@ -107,14 +107,12 @@ class WvletScriptRunner(
       ).withTypeRemoteFiles(true).withSchemaFiles(config.profile.schemaFiles)
     )
 
-    // Set the default catalog given in the configuration. The in-process wvlet engine needs no
-    // catalog setting: its registered tables form the `wvlet` catalog
+    // Set the default catalog given in the configuration. The in-process wvlet engine and Hive need
+    // no catalog setting
     val defaultEngine = config.profile.defaultEngine
     config
       .catalog
-      .orElse(
-        Option.when(WvletEngineSession.isInProcess(defaultEngine))(WvletEngineSession.connectorType)
-      )
+      .orElse(WvletEngineSession.defaultCatalogName(defaultEngine.copy(catalog = None)))
       .foreach { catalog =>
         c.setDefaultCatalog(
           ConnectorCatalogs.catalogOf(

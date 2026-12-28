@@ -109,10 +109,10 @@ trait WvletCliCommands extends LogSupport:
       )
 
   @command(description =
-    "Install a JDBC driver (duckdb, snowflake) or the GPU accelerator (gpu), or list them with no name"
+    "Install a JDBC driver (duckdb, snowflake, hive) or the GPU accelerator (gpu), or list them"
   )
   def install(
-      @argument(description = "What to install: duckdb, snowflake, or gpu")
+      @argument(description = "What to install: duckdb, snowflake, hive, or gpu")
       name: Option[String] = None,
       @option(
         prefix = "--classifier",

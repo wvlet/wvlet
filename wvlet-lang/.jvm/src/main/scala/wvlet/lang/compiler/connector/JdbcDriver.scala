@@ -34,6 +34,8 @@ import java.util.concurrent.ConcurrentHashMap
   *
   * @param name
   *   the name users install it by, e.g., `wvlet install duckdb`
+  * @param classifier
+  *   the Maven classifier of the jar that holds the driver with all it needs, if it has one
   */
 case class JdbcDriver(
     name: String,
@@ -41,9 +43,11 @@ case class JdbcDriver(
     artifactId: String,
     version: String,
     sha256: String,
-    className: String
+    className: String,
+    classifier: Option[String] = None
 ):
-  def jarFileName: String = s"${artifactId}-${version}.jar"
+  def jarFileName: String =
+    s"${artifactId}-${version}${classifier.map(c => s"-${c}").getOrElse("")}.jar"
 
   /** Where [[JdbcDriver.install]] puts the jar */
   def installedJar(dir: Path = JdbcDriver.driverDir): Path = dir
@@ -105,7 +109,17 @@ object JdbcDriver:
     className = "net.snowflake.client.jdbc.SnowflakeDriver"
   )
 
-  val all: Seq[JdbcDriver] = Seq(duckdb, snowflake)
+  val hive = JdbcDriver(
+    name = "hive",
+    groupId = "org.apache.hive",
+    artifactId = "hive-jdbc",
+    version = JdbcDriverVersions.hiveVersion,
+    sha256 = JdbcDriverVersions.hiveSha256,
+    className = "org.apache.hive.jdbc.HiveDriver",
+    classifier = Some("standalone")
+  )
+
+  val all: Seq[JdbcDriver] = Seq(duckdb, snowflake, hive)
 
   def find(name: String): Option[JdbcDriver] = all.find(_.name.equalsIgnoreCase(name))
 

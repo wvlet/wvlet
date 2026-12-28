@@ -1,6 +1,8 @@
 package wvlet.lang.compiler.codegen
 
 import wvlet.uni.test.UniTest
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
@@ -43,6 +45,83 @@ class HiveSqlGeneratorTest extends UniTest:
       ) shouldContain "select * from (with a as"
   }
 
+  private def flowSQL(wvlet: String): String = generateSQL(wvlet).replaceAll("\\s+", " ")
+
+  test("should name every subquery of FROM once") {
+    val nested = flowSQL("from t limit 3 where x > 1")
+    nested shouldContain "( select * from t limit 3 ) as wv_query where"
+    val twice = flowSQL("from t limit 3 where x > 1 limit 2 where x > 2")
+    twice shouldContain ") as wv_query2 where"
+    // Hive rejects `((select ...)) as t`
+    flowSQL("from { from t concat { from u } } where x > 1") shouldContain
+      "from ( select * from t union all select * from u ) as wv_query where"
+    Seq(nested, twice).foreach(_.contains("( (") shouldBe false)
+    // The name that is there stays the only one
+    flowSQL("from { from t limit 3 } as a join b on a.x = b.x") shouldNotContain "wv_query"
+    // Other engines need no name
+    printSQL("select * from (select a from t limit 1) where a > 1", DBType.Trino) shouldNotContain
+      "wv_query"
+  }
+
+  test("should print arrays and structs as Hive's functions") {
+    flowSQL("select [1, 2] as a, {i: 1, s: 'x'} as b") shouldBe
+      "select array(1, 2) as a, named_struct('i', 1, 's', 'x') as b"
+  }
+
+  test("should leave out a repeated sort key, whose last direction Hive takes") {
+    flowSQL(
+      "from t select row_number() over (partition by g order by v, g, v desc) as r"
+    ) shouldContain "order by v, g)"
+    flowSQL("from t select a, b order by a desc, b, a") shouldContain "order by a desc, b"
+    printSQL("select a from t order by a, a desc", DBType.Trino) shouldContain "a, a desc"
+  }
+
+  test("should leave the catalog out of every table name") {
+    Seq(
+      "select a from c.s.t",
+      "create table c.s.t(a int)",
+      "create table c.s.t as select 1 as a",
+      "create view c.s.t as select 1 as a",
+      "drop table c.s.t",
+      "drop view c.s.t",
+      "insert into c.s.t select 1 as a",
+      "delete from c.s.t where a = 1",
+      "update c.s.t set a = 1"
+    ).foreach { sql =>
+      val hive = printSQL(sql)
+      hive shouldContain "s.t"
+      hive shouldNotContain "c.s"
+      printSQL(sql, DBType.Trino) shouldContain "c.s.t"
+    }
+    printSQL("create schema c.s") shouldContain "schema s"
+    printSQL("create schema c.s") shouldNotContain "c.s"
+    DBType.Hive.tableName("c.s.t") shouldBe "s.t"
+    DBType.Trino.tableName("c.s.t") shouldBe "c.s.t"
+  }
+
+  test("should name a raw SQL query that is joined") {
+    flowSQL("from sql\"select id from a\" join b on id = b_id") shouldContain
+      "from ( select id from a ) as wv_query join b"
+  }
+
+  test("should quote names that start with an underscore") {
+    flowSQL("from t select _a as __b") shouldContain "`_a` as `__b`"
+    DBType.Hive.qualifiedName("s._t") shouldBe "s.`_t`"
+    DBType.DuckDB.qualifiedName("s._t") shouldBe "s._t"
+  }
+
+  test("should print the format and the properties of a table as Hive's clauses") {
+    val sql = printSQL("create table t with (format = 'ORC', owner = 'me') as select 1 as a")
+    sql shouldContain "stored as orc tblproperties ('owner' = 'me')"
+    intercept[WvletLangException](
+      printSQL("create table t with (format = 'orc x') as select 1 as a")
+    ).statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    // Hive would keep it as a property and write no partitions
+    intercept[WvletLangException](
+      printSQL("create table t with (partition_by = 'dt') as select 1 as a")
+    ).statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
   test("should print nested set operations for Hive without operands in parentheses") {
     printSQL("select * from (select a from t union all select b from u) x") shouldContain
       "( select a from t union all select b from u )"
@@ -66,17 +145,11 @@ class HiveSqlGeneratorTest extends UniTest:
 
   test("array constructor syntax") {
     val sql = generateSQL("select [1, 2, 3] as arr")
-    // Hive uses ARRAY prefix syntax
-    sql shouldContain "ARRAY[1, 2, 3]"
+    sql shouldContain "array(1, 2, 3)"
   }
 
   test("struct syntax for Hive") {
-    // In Hive, struct literals should use named_struct
-    val sql = generateSQL("select {a: 1, b: 2} as s")
-    debug(s"Generated SQL: $sql")
-    // For now, Wvlet outputs struct syntax as-is
-    // TODO: Transform to named_struct('a', 1, 'b', 2) for Hive
-    sql shouldContain "{a: 1, b: 2}"
+    generateSQL("select {a: 1, b: 2} as s") shouldContain "named_struct('a', 1, 'b', 2)"
   }
 
   test("VALUES without parentheses") {
@@ -129,9 +202,11 @@ class HiveSqlGeneratorTest extends UniTest:
       val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
         .compileSingleUnit(unit)
       GenSQL.generateSQL(unit)(using result.context)
-    for t <- Seq(DBType.Hive, DBType.BigQuery) do
-      showSchemas(t) shouldContain "catalog_name as `catalog`"
+    showSchemas(DBType.BigQuery) shouldContain "catalog_name as `catalog`"
     showSchemas(DBType.Trino) shouldContain "catalog_name as \"catalog\""
+    // Hive has no information_schema to read
+    intercept[WvletLangException](showSchemas(DBType.Hive)).statusCode shouldBe
+      StatusCode.NOT_IMPLEMENTED
   }
 
   test("should print an aliased subquery in one pair of parentheses") {

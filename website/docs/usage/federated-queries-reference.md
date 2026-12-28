@@ -70,7 +70,7 @@ Each input table is sent whole, before the model's own filters on it apply, so f
 
 ## Row limit
 
-A statement reads at most `maxRemoteRows` rows (default 1,000,000) from each Trino or Snowflake connector into the Wvlet engine, counting every part on that connector together.
+A statement reads at most `maxRemoteRows` rows (default 1,000,000) from each Trino, Snowflake, or Hive connector into the Wvlet engine, counting every part on that connector together.
 
 - When the connector's estimate is over the limit, the statement fails before any remote query starts.
 - Parts without an estimate (Snowflake, or when Trino has no statistics) are counted as their rows arrive.
@@ -84,7 +84,7 @@ Set these in a connector's `properties` in `~/.wvlet/profiles.json`:
 
 | Property | Default | Meaning |
 | --- | --- | --- |
-| `maxRemoteRows` | 1,000,000 for Trino and Snowflake, off for others | Rows a statement may read from this connector into the Wvlet engine; `0` turns the limit off |
+| `maxRemoteRows` | 1,000,000 for Trino, Snowflake, and Hive, off for others | Rows a statement may read from this connector into the Wvlet engine; `0` turns the limit off |
 | `acceptLocalRows` | `false` | Let rows and join keys of engine tables, imported databases, and local files be sent into this connector's queries and copies |
 | `shipRows` | `false` | Let this connector's rows and join keys be sent into other connectors' queries and copies |
 | `shipMaxRows` | 1,000 | Rows of one input sent into this connector's query as `VALUES`, and of each `INSERT` batch of a copy |
