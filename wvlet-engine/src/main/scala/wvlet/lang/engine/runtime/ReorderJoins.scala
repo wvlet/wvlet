@@ -35,7 +35,9 @@ import scala.collection.mutable
   * Orders inner joins: replaces each [[RuntimePlan.InnerJoins]], from the bottom up, with a tree of
   * joins. Single-input conditions filter their inputs, equalities between inputs become hash join
   * keys, and [[JoinOrderOptimizer]] chooses the order and the build sides from [[Stats]]. The tree
-  * outputs the same columns as the node, in its join order.
+  * outputs the same columns as the node, in its join order. A projection puts them back in the
+  * written order ([[inWrittenOrder]]) where they are read by position: below set operations here,
+  * and in the results of queries and shared CTEs by the planner.
   *
   * The pass always runs, as lowering needs ordered joins; with `reorder_joins` disabled, the inputs
   * join in their written order.
@@ -46,7 +48,14 @@ object ReorderJoins extends Pass:
   override def name: String = Optimization.ReorderJoins.name
 
   override def run(p: RuntimePlan, ctx: OptimizerContext): RuntimePlan =
-    p.withChildren(p.children.map(run(_, ctx))) match
+    val children = p.children.map(run(_, ctx))
+    val inputs   =
+      p match
+        case _: Union | _: SetOp =>
+          p.children.zip(children).map(inWrittenOrder(_, _))
+        case _ =>
+          children
+    p.withChildren(inputs) match
       case j: InnerJoins =>
         if ctx.options.isEnabled(Optimization.ReorderJoins) then
           ctx.fired(name)
@@ -72,6 +81,47 @@ object ReorderJoins extends Pass:
           j.copy(buildLeft = swap)
       case other =>
         other
+
+  end run
+
+  /** `optimized`, the plan of `written`, with its columns in the order of `written` */
+  def inWrittenOrder(written: RuntimePlan, optimized: RuntimePlan): RuntimePlan = inWrittenOrder(
+    written.output,
+    optimized.output,
+    optimized
+  )
+
+  /**
+    * `p`, whose columns are those of `current` by position, with them in the order of `written`. It
+    * stays as it is when `written` has other columns
+    */
+  def inWrittenOrder(
+      written: IndexedSeq[Column],
+      current: IndexedSeq[Column],
+      p: RuntimePlan
+  ): RuntimePlan =
+    val ids     = written.map(_.id)
+    val from    = current.map(_.id)
+    val columns = p.output
+    if ids == from || ids.toSet != from.toSet || columns.size != from.size then
+      p
+    else
+      val at      = from.zipWithIndex.toMap
+      val ordered = ids.map(id => columns(at(id)))
+      Project(p, ordered.map(BExpr.ref), ordered)
+
+  /**
+    * `p` without a projection on top that only changes the order of columns, for a reader by id: a
+    * projection, or an aggregation, whose rewrites look for the joins below it
+    */
+  def withoutOrder(p: RuntimePlan): RuntimePlan =
+    p match
+      case Project(child, exprs, columns)
+          if exprs == columns.map(BExpr.ref) && columns.size == child.output.size &&
+            columns.toSet == child.output.toSet =>
+        child
+      case _ =>
+        p
 
   private def isOuterHashJoin(j: Join): Boolean =
     j.leftKeys.nonEmpty && !j.buildLeft &&

@@ -41,7 +41,11 @@ class EngineReorderJoinsTest extends UniTest:
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   private def relation(query: String): (Relation, Context) =
-    val unit      = CompilationUnit.fromWvletString(query)
+    val unit =
+      if query.startsWith("select") then
+        CompilationUnit.fromSqlString(query)
+      else
+        CompilationUnit.fromWvletString(query)
     val r         = compiler.compileSingleUnit(unit)
     given Context = r.context
     val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
@@ -244,6 +248,88 @@ class EngineReorderJoinsTest extends UniTest:
     }
     pushed.size shouldBe 1
     pushed.head.cond.toString shouldContain "ASIA"
+  }
+
+  test("output the columns of a query without a select in written order") {
+    val region           = Seq("r_regionkey", "r_name", "r_comment")
+    val nation           = Seq("n_nationkey", "n_name", "n_regionkey", "n_comment")
+    def names(q: String) = plan(q).output.map(_.name).toList
+    names("from region join nation on r_regionkey < n_nationkey") shouldBe region ++ nation
+    names("from nation join region on r_regionkey < n_nationkey") shouldBe nation ++ region
+    names("from region join nation on r_regionkey = n_regionkey") shouldBe region ++ nation
+    names("from nation join region on r_regionkey < n_nationkey where n_name = 'JAPAN'") shouldBe
+      nation ++ region
+  }
+
+  test("read joined rows below a union by position") {
+    val q     = "from region join nation on r_regionkey < n_nationkey"
+    val union = plan(s"from {${q}} concat {${q}}")
+    def unions(p: RuntimePlan): Seq[RuntimePlan] =
+      p match
+        case u: RuntimePlan.Union =>
+          u.inputs
+        case _ =>
+          p.children.flatMap(unions)
+    val inputs = unions(union)
+    inputs.size shouldBe 2
+    inputs.foreach(_.output.head.name shouldBe "r_regionkey")
+  }
+
+  test("return the rows of joins in the columns of their written order") {
+    val written = engine.withOptimizer(options.withDisabled(Optimization.ReorderJoins))
+    def rows(e: WvletEngine, q: String): List[String] =
+      val (r, ctx) = relation(q)
+      e.execute(r)(using ctx)
+        .batches
+        .flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).mkString("|")))
+        .toList
+        .sorted
+    val join = "from region join nation on r_regionkey < n_nationkey"
+    val cte  = s"with j as { ${join} }"
+    // Conditions that apply over the ordered tree while the query is bound
+    val exists = s"${join} where exists { from supplier where s_nationkey = n_nationkey }"
+    val notIn  =
+      s"${join} where n_nationkey not in (from nation where n_regionkey > 2 select n_nationkey)"
+    // Two columns named k, of which a name reads the first
+    val twoKs =
+      "from { from region select r_regionkey + 0 as k, r_name } " +
+        "join { from nation select n_nationkey + 0 as k, n_name } on r_name < n_name"
+    val sqlStar =
+      "select * from region join nation on r_regionkey < n_nationkey group by " +
+        "r_regionkey, r_name, r_comment, n_nationkey, n_name, n_regionkey, n_comment"
+    val different = List(
+      sqlStar,
+      s"${twoKs} group by k agg _.count as c",
+      s"${twoKs} where exists { from supplier where s_nationkey = k }",
+      join,
+      s"${join} where r_name = 'ASIA'",
+      s"${join} limit 1000",
+      s"${join} dedup",
+      s"${join} left join supplier on n_nationkey = s_nationkey",
+      s"${join} unpivot v for k in (n_nationkey, n_regionkey)",
+      s"${join} group by r_name",
+      s"from { ${join} } concat { ${join} }",
+      s"from { ${join} } join { from nation select n_nationkey, n_name as other } on n_nationkey",
+      // Read once, by two readers, and by a join that is planned again when its rows are known
+      s"${cte} from j where r_regionkey = 0",
+      s"${cte} from { from j where r_regionkey = 0 } concat { from j where r_regionkey = 1 }",
+      s"${cte} from j as a join j as b on a.n_nationkey < b.r_regionkey",
+      exists,
+      notIn,
+      s"from { ${notIn} } concat { ${join} }",
+      s"${exists} select *",
+      s"${exists} select *, r_regionkey as k",
+      s"${exists} add r_regionkey as k",
+      s"${exists} exclude r_name",
+      s"${exists} rename r_name as k",
+      s"${exists} dedup",
+      s"${exists} group by r_name",
+      s"${exists} group by r_name agg n_nationkey.sum as total"
+    ).filter { q =>
+      val r = rows(engine, q)
+      r.isEmpty || r != rows(written, q)
+    }
+    different shouldBe Nil
   }
 
   test("join in written order without reorder_joins") {
