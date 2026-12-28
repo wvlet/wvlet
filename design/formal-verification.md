@@ -32,6 +32,7 @@ Each claim has one owner.
 | Starting, resuming, or retrying flow runs, or their request ids (`FlowExecutor`, `FlowRunState`, `FlowRunStore`) | `FlowRuns.qnt` | `FlowRun/Ownership.lean`, `LogCatalog/Requests.lean` |
 | How a build stages, stops, and publishes its models (`FlowExecutor` with `forBuild`, `FlowRunLauncher`, `LogWarehouse.stagingOnly`) | `Build.qnt` | none |
 | Launching, claiming, starting, or giving up tasks of pools (`MachineTasks`, `TaskPlacement`, a `QuerierLauncher`, `Querier` in `runner.py`) | `JobPools.qnt` | `JobQueue/Launch.lean`, `JobQueue/Placement.lean` |
+| When commits are checked, appended, published, or answered, and how a writer takes over the replicated log (`OltpStore`, `LogWriter`, `ReplicatedCommitLog`, `EpochWriter`, `LogNode`) | `OltpFailover.qnt` | `Oltp/Commit.lean`, `Oltp/Epoch.lean` |
 
 ## When changing X, update the model first
 
