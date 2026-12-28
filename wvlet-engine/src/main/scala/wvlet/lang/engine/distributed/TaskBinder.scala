@@ -184,12 +184,20 @@ final class SlicedSource(val inner: TableSource, slice: Int, of: Int, chunks: Op
   override def columnRange(column: String): Option[(Long, Long)]   = inner.columnRange(column)
   override def realRange(column: String): Option[(Double, Double)] = inner.realRange(column)
   override def estimatedRows: Option[Long]                         = inner.estimatedRows
-  override def estimatedDistinct(column: String): Option[Double]   = inner.estimatedDistinct(column)
-  override def valueCounts(column: String): Option[ValueCounts]    = inner.valueCounts(column)
-  override def keyRunLength(column: String): Option[Double]        = inner.keyRunLength(column)
-  override def uniqueKeys: Seq[Seq[String]]                        = inner.uniqueKeys
-  override def noNulls(column: String): Boolean                    = inner.noNulls(column)
-  override def explainDetail(indent: Int): Option[String]          = inner.explainDetail(indent)
-  override def key: Any                                            = (inner.key, slice, of)
+  override def isInput: Boolean                                    = inner.isInput
+  // The task of slice 0 counts a source that is read whole by each task
+  override def scanned(spec: ScanSpec): (Option[Long], Option[Long]) =
+    if slice == 0 then
+      inner.scanned(spec)
+    else
+      (Some(0L), Some(0L))
+
+  override def estimatedDistinct(column: String): Option[Double] = inner.estimatedDistinct(column)
+  override def valueCounts(column: String): Option[ValueCounts]  = inner.valueCounts(column)
+  override def keyRunLength(column: String): Option[Double]      = inner.keyRunLength(column)
+  override def uniqueKeys: Seq[Seq[String]]                      = inner.uniqueKeys
+  override def noNulls(column: String): Boolean                  = inner.noNulls(column)
+  override def explainDetail(indent: Int): Option[String]        = inner.explainDetail(indent)
+  override def key: Any                                          = (inner.key, slice, of)
 
 end SlicedSource

@@ -16,6 +16,7 @@ package wvlet.lang.engine.exec
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.query.QueryMemoryUsage
+import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.vector.*
@@ -179,12 +180,21 @@ object MemoryPool:
   */
 final class SharedMemoryLimit(val limitBytes: Long):
   private val held = AtomicLong(0L)
+  private val peak = AtomicLong(0L)
 
   /** Bytes the query holds in all of its contexts and pages */
   def bytes: Long = held.get()
 
+  /** The most bytes it held at once */
+  def peakBytes: Long = peak.get()
+
   /** Add (or with a negative value, return) bytes; fails nothing by itself */
-  def add(delta: Long): Unit = held.addAndGet(delta)
+  def add(delta: Long): Unit = raisePeak(held.addAndGet(delta))
+
+  private def raisePeak(now: Long): Unit =
+    var p = peak.get()
+    while now > p && !peak.compareAndSet(p, now) do
+      p = peak.get()
 
   private[exec] def room: Long = limitBytes - held.get()
 
@@ -193,7 +203,10 @@ final class SharedMemoryLimit(val limitBytes: Long):
     var now = held.get()
     while now <= limitBytes - bytes && !held.compareAndSet(now, now + bytes) do
       now = held.get()
-    now <= limitBytes - bytes
+    val fits = now <= limitBytes - bytes
+    if fits then
+      raisePeak(now + bytes)
+    fits
 
   private[exec] def check(): Unit =
     val now = held.get()
@@ -399,6 +412,12 @@ final class MemoryContext private[exec] (
     * The most bytes the query held at once, counting releases before it ended; kept after [[close]]
     */
   def peakBytes: Long = root.peak.get()
+
+  /** Add what the query spilled and held to `r`, when it ends */
+  private[engine] def addTo(r: QueryResources): Unit = r.addMemory(
+    Option.when(isTracking)(spilledBytes),
+    Option.when(isTracking)(peakBytes)
+  )
 
   // The estimated bytes of the query's scan parts in flight, and their peak (the root's)
   private val scanInFlight = AtomicLong(0L)

@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.v1.query.ResourceUsage
+import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.frontend.ClusterWorker as WorkerInfoSummary
@@ -1344,7 +1346,8 @@ class ClusterCoordinator(
       attempt: AttemptId,
       bucketStats: IndexedSeq[BucketStats],
       keys: Map[Int, KeyStats],
-      files: Seq[WrittenFile]
+      files: Seq[WrittenFile],
+      used: ResourceUsage
   ): Unit =
     // Under `durable` the worker committed in the store, and its marker names the winner, maybe
     // another attempt. Read outside the lock, as the store is remote
@@ -1377,6 +1380,8 @@ class ClusterCoordinator(
         .find(_.id == attempt.query)
         .foreach { run =>
           val ts = run.tasks(attempt.stage)(attempt.task)
+          // Whether or not its output is used
+          ts.attemptOf(attempt.attempt).foreach(_.reports(used))
           ts.attemptOf(attempt.attempt)
             .foreach { a =>
               // The first commit wins; a later attempt's output is abandoned
@@ -1471,7 +1476,10 @@ class ClusterCoordinator(
       progress: ClusterProgress
   ): QueryRun =
     val id  = resumeId.getOrElse(s"${idPrefix}${querySeq.incrementAndGet()}")
-    val run = QueryRun(id, plan, resumed = resumeId.isDefined, asked, avoid, write)
+    val run = QueryRun(id, plan, resumed = resumeId.isDefined, asked, avoid, write, progress.used)
+    if run.resumed then
+      // The coordinator that stopped knew what its tasks used
+      progress.used.add(ResourceUsage.unknown)
     try
       launch(run, progress)
     catch
@@ -1721,9 +1729,18 @@ class ClusterCoordinator(
       val worker: WorkerState,
       query: String,
       stage: Int,
-      task: Int
+      task: Int,
+      used: QueryResources
   ):
     var lost = false
+
+    private var hasReported = false
+
+    /** Count what it used, unknown if it ended without telling. Only the first report counts */
+    def reports(u: ResourceUsage): Unit =
+      if !hasReported then
+        hasReported = true
+        used.add(u)
 
     // Its number in the query's write, if it writes files
     var writes = Option.empty[Int]
@@ -1738,6 +1755,7 @@ class ClusterCoordinator(
       if endedMillis == 0L then
         endedMillis = math.max(System.currentTimeMillis(), startedMillis)
         status = s
+        reports(ResourceUsage.unknown)
 
     def endedBefore(millis: Long): Boolean = endedMillis != 0L && endedMillis < millis
 
@@ -1791,7 +1809,8 @@ class ClusterCoordinator(
       val resumed: Boolean,
       askedMillis: Long,
       startsWithout: Map[WorkerState, TaskFailure],
-      write: Option[ClusterWrite]
+      write: Option[ClusterWrite],
+      val used: QueryResources
   ):
     // The worker whose failure ended this run, if that may be the worker's fault
     var blamed = Option.empty[(WorkerState, TaskFailure)]
@@ -2911,7 +2930,9 @@ class ClusterCoordinator(
       if avoid.contains(w) then
         usedAvoided += w
       val number = journal.fold(ts.attempts)(_.attempt(epoch, ts.attempts))
-      ts.current = Attempt(number, w, id, stage, task)
+      if ts.current != null then
+        ts.current.reports(ResourceUsage.unknown)
+      ts.current = Attempt(number, w, id, stage, task, used)
       remember(ts.current)
       ts.leasedNanos = System.nanoTime()
       val s   = stages.stages(stage)

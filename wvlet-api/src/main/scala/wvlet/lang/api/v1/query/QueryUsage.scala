@@ -1,0 +1,119 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.api.v1.query
+
+/**
+  * What ran a query: a kind of engine, and the connection it was reached by.
+  *
+  * @param kind
+  *   [[QueryEngine.LocalKind]], [[QueryEngine.ClusterKind]], or the type of a connector, such as
+  *   `trino`, `hive`, or `duckdb`. A string, so that a new engine doesn't change stored records
+  * @param connector
+  *   The name of the connection in the profile; None for this server's own engine
+  */
+case class QueryEngine(kind: String, connector: Option[String] = None):
+  override def toString: String = connector.fold(kind)(c => s"${kind}:${c}")
+
+object QueryEngine:
+  val LocalKind: String   = "local"
+  val ClusterKind: String = "cluster"
+
+  /** The Wvlet engine in the server's process */
+  val Local: QueryEngine = QueryEngine(LocalKind)
+
+  /** The Wvlet engine on the server's cluster */
+  val Cluster: QueryEngine = QueryEngine(ClusterKind)
+
+  /** A SQL engine of connector type `kind`, connected as `connector` */
+  def sql(kind: String, connector: String): QueryEngine = QueryEngine(
+    kind.toLowerCase,
+    Some(connector)
+  )
+
+/** How a query ended, as far as it tells whether its engine fits it */
+enum QueryOutcome:
+  case FINISHED,
+    OUT_OF_MEMORY,
+    TIMED_OUT,
+    CANCELED,
+    FAILED
+
+/**
+  * What a query used on its engines. A number that an engine didn't report is None, never 0, and so
+  * is a sum over parts of which one is unknown.
+  *
+  * @param cpuNanos
+  *   CPU time of all threads
+  * @param inputRows
+  *   Rows of the tables' parts that the scans read, before row filters
+  * @param inputBytes
+  *   Bytes of the columns read of these rows. The Wvlet engine counts them decoded, and other
+  *   engines as they define it, so they compare only between runs on the same kind of engine
+  * @param spilledBytes
+  *   Bytes written to disk for lack of memory
+  * @param peakMemoryBytes
+  *   The most memory held at once: in one process on Wvlet's engines, over all workers on Trino
+  */
+case class ResourceUsage(
+    cpuNanos: Option[Long] = None,
+    inputRows: Option[Long] = None,
+    inputBytes: Option[Long] = None,
+    spilledBytes: Option[Long] = None,
+    peakMemoryBytes: Option[Long] = None
+):
+  /** The usage of this part and `o` of a query, which ran one after another */
+  def +(o: ResourceUsage): ResourceUsage =
+    def both(f: ResourceUsage => Option[Long])(g: (Long, Long) => Long): Option[Long] =
+      for
+        a <- f(this)
+        b <- f(o)
+      yield g(a, b)
+    ResourceUsage(
+      cpuNanos = both(_.cpuNanos)(_ + _),
+      inputRows = both(_.inputRows)(_ + _),
+      inputBytes = both(_.inputBytes)(_ + _),
+      spilledBytes = both(_.spilledBytes)(_ + _),
+      peakMemoryBytes = both(_.peakMemoryBytes)(math.max)
+    )
+
+object ResourceUsage:
+  /** Of an engine that reports nothing */
+  val unknown: ResourceUsage = ResourceUsage()
+
+/**
+  * The time and resources of one query that ended, without its text.
+  *
+  * @param engines
+  *   What ran its statements, each once; empty when it ended before it ran any
+  * @param queuedMillis
+  *   The time it waited in its queue
+  * @param wallMillis
+  *   The time from its start to its end; None if it never started
+  * @param exchangedBytes
+  *   Bytes that the stages of its cluster queries read from each other; None without any
+  */
+case class QueryUsage(
+    engines: Seq[QueryEngine],
+    outcome: QueryOutcome,
+    queuedMillis: Option[Long] = None,
+    wallMillis: Option[Long] = None,
+    resources: ResourceUsage = ResourceUsage.unknown,
+    exchangedBytes: Option[Long] = None
+):
+  /** The engine that ran all of the query; None if there were several, or none */
+  def engine: Option[QueryEngine] =
+    if engines.size == 1 then
+      engines.headOption
+    else
+      None

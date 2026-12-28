@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.InMemoryCatalog
@@ -160,6 +161,7 @@ class PlanExecutor(
         workEnv.info(s"Executing SQL:\n${context.hideSecrets(generatedSQL.sql)}")
         debug(s"Executing SQL:\n${context.hideSecrets(generatedSQL.sql)}")
         given monitor: QueryProgressMonitor = context.queryProgressMonitor
+        monitor.statementSent(QueryEngine.sql(activeConfig.`type`, activeConfig.name))
         sending(TestedError.Sent.Database) {
           TableRows.fromCrossPlatformResult(activeConnector.execute(generatedSQL.sql), limit)
         }
@@ -203,6 +205,7 @@ class PlanExecutor(
       workEnv.info(s"Executing SQL:\n${context.hideSecrets(sql)}")
       debug(s"Executing SQL:\n${context.hideSecrets(sql)}")
       given monitor: QueryProgressMonitor = context.queryProgressMonitor
+      monitor.statementSent(QueryEngine.sql(activeConfig.`type`, activeConfig.name))
       activeConnector.execute(sql)
     }
 

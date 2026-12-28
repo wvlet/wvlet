@@ -1235,7 +1235,14 @@ class QueryService(
   ): QueryEvent =
     def millis(from: Instant, to: Instant): Long = Duration.between(from, to).toMillis
     // A query leaves the queue when it starts, or when it is cancelled before starting
-    val leftQueueAt = info.startedAt.orElse(info.completedAt)
+    val leftQueueAt  = info.startedAt.orElse(info.completedAt)
+    val queuedMillis = leftQueueAt.map(millis(s.createdAt, _))
+    val runMillis    =
+      for
+        st <- info.startedAt
+        c  <- info.completedAt
+      yield millis(st, c)
+    val error = info.errors.headOption.map(_.message)
     QueryEvent(
       eventType = eventType,
       queryId = s.queryId,
@@ -1247,15 +1254,11 @@ class QueryService(
       createdAt = s.createdAt,
       startedAt = info.startedAt,
       completedAt = info.completedAt,
-      queuedMillis = leftQueueAt.map(millis(s.createdAt, _)),
-      runMillis =
-        for
-          st <- info.startedAt
-          c  <- info.completedAt
-        yield millis(st, c),
+      queuedMillis = queuedMillis,
+      runMillis = runMillis,
       resultRows = info.result.map(_.totalRows),
       hasMoreRows = info.result.exists(_.hasMoreRows),
-      errorMessage = info.errors.headOption.map(_.message),
+      errorMessage = error,
       query = query,
       user = Some(s.principal.user),
       org = s.principal.org,
@@ -1274,6 +1277,16 @@ class QueryService(
           s.recorder.clusterQueries.map(_.stopped.withNotableTasks(QueryEvent.MaxNotableTasks))
         else
           Nil
+      ,
+      usage =
+        Option.when(eventType == QueryEventType.COMPLETED)(
+          s.recorder
+            .usage(
+              QueryRecorder.outcomeOf(info.status, info.statusCode, error),
+              queuedMillis,
+              runMillis
+            )
+        )
     )
 
   end event

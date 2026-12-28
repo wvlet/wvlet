@@ -617,8 +617,9 @@ class WvletEngine(
     * open until its last batch, a failure, or [[EngineQueryStream.close]]
     */
   def openStream(r: Relation)(using ctx: Context): EngineQueryStream = asQuery {
-    val group  = TaskGroup.current
-    val token  = QueryToken.open()
+    val group = TaskGroup.current
+    val token = QueryToken.open()
+    ctx.queryProgressMonitor.resources.foreach(r => token.resources = r)
     val memory = newQueryMemory()
     val op     =
       try
@@ -670,7 +671,10 @@ class WvletEngine(
   private def runPlan[A](plan: => Operator, profile: QueryProfile)(
       run: (Operator, MemoryContext) => A
   )(using ctx: Context): A = asQuery {
-    QueryToken.asQuery { token =>
+    val resources                         = ctx.queryProgressMonitor.resources
+    def asToken(body: QueryToken => A): A =
+      resources.fold(QueryToken.asQuery(body))(QueryToken.asCountedQuery(_)(body))
+    asToken { token =>
       if profile != null then
         token.profile = profile
       ctx
@@ -700,7 +704,9 @@ class WvletEngine(
               // Closing waits for the query's tasks, and runs after the token stopped them
               QueryToken.closing(token)(op.close())
           }
-        finally memory.close()
+        finally
+          resources.foreach(memory.addTo)
+          memory.close()
       catch
         case e: Throwable =>
           throw QueryErrors.of(memory, e)

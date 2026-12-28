@@ -51,6 +51,14 @@ trait TaskRunnerCompatImpl extends TaskRunnerCompat:
 
   def restoreInterrupt(): Unit = Thread.currentThread().interrupt()
 
+  private lazy val threads = java.lang.management.ManagementFactory.getThreadMXBean
+
+  def threadCpuNanos(): Long =
+    if Thread.currentThread().isVirtual || !threads.isCurrentThreadCpuTimeSupported then
+      -1L
+    else
+      threads.getCurrentThreadCpuTime
+
 /**
   * Runs tasks on a fixed thread pool. Coordinator tasks ([[TaskRunner.coordinate]]) run on a
   * second, smaller pool of daemon threads (at most half the parallelism), which exit when idle.

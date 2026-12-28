@@ -221,15 +221,24 @@ object Trino extends LogSupport:
       }
       .getOrElse(default)
 
+  private def statusOf(errorName: String): StatusCode =
+    errorName match
+      case "EXCEEDED_GLOBAL_MEMORY_LIMIT" | "EXCEEDED_LOCAL_MEMORY_LIMIT" |
+          "CLUSTER_OUT_OF_MEMORY" | "EXCEEDED_SPILL_LIMIT" =>
+        StatusCode.RESOURCE_EXHAUSTED
+      case "EXCEEDED_TIME_LIMIT" | "EXCEEDED_CPU_LIMIT" =>
+        StatusCode.OPERATION_TIMED_OUT
+      case _ =>
+        StatusCode.QUERY_EXECUTION_FAILURE
+
   private[trino] def checkError(json: JSONObject): Unit = json
     .get("error")
     .foreach {
       case err: JSONObject =>
-        throw StatusCode
-          .QUERY_EXECUTION_FAILURE
-          .newException(
-            s"Trino query failed (${stringField(err, "errorName")}): ${stringField(err, "message")}"
-          )
+        val name = stringField(err, "errorName")
+        throw statusOf(name).newException(
+          s"Trino query failed (${name}): ${stringField(err, "message")}"
+        )
       case _ =>
     }
 

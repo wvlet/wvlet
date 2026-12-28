@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.uni.test.UniTest
 
@@ -40,7 +41,8 @@ class HttpBloomFetchTest extends UniTest:
         attempt: AttemptId,
         stats: IndexedSeq[BucketStats],
         keys: Map[Int, KeyStats],
-        files: Seq[WrittenFile]
+        files: Seq[WrittenFile],
+        used: ResourceUsage
     ): Unit = ()
 
     def fail(worker: String, attempt: AttemptId, error: Throwable, cause: TaskFailure): Unit = ()

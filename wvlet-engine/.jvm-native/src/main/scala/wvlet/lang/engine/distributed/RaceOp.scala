@@ -130,6 +130,7 @@ class RaceOp(local: Operator, val remote: ClusterOp) extends WritingOperator wit
       // The cancelled cluster query ends (and tells its workers to drop it) before returning
       if thread != null then
         joinUninterruptibly(thread)
+      remote.progress.countUsed(cluster.isDone && !cluster.isCompletedExceptionally)
       // The cluster finished too, but its rows aren't used
       if result == null && cluster.isDone && !cluster.isCompletedExceptionally then
         cluster.join().close()

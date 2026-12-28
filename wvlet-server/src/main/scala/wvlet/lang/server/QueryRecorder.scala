@@ -1,12 +1,20 @@
 package wvlet.lang.server
 
+import wvlet.lang.engine.exec.EndedUsage
 import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.StatementSecrets
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.api.UrlRedaction
+import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.api.v1.query.QueryMemory
+import wvlet.lang.api.v1.query.QueryOutcome
+import wvlet.lang.api.v1.query.QueryUsage
+import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.compiler.query.QueryMemoryUsage
 import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.compiler.query.ResumedWrite
 
 /**
@@ -50,6 +58,65 @@ class QueryRecorder(
   // The largest peak of a statement no longer in `memories`
   private var droppedPeak = 0L
 
+  private val counted = QueryResources()
+  // What ran the statements so far, and whether each ran on the cluster alone or in part
+  private var engines      = Vector.empty[QueryEngine]
+  private var usesCluster  = false
+  private var runsHereToo  = false
+  private var ranInProcess = false
+  // Whether a statement was sent whose usage isn't reported, and whether one before it was
+  private var awaitsUsage   = false
+  private var hasSilent     = false
+  private var reportedUsage = Vector.empty[ResourceUsage]
+
+  override def resources: Option[QueryResources] = Some(counted)
+
+  // The caller holds this lock
+  private def ranOn(e: QueryEngine): Unit =
+    if !engines.contains(e) then
+      engines :+= e
+
+  override def statementSent(engine: QueryEngine): Unit = synchronized {
+    hasSilent ||= awaitsUsage
+    awaitsUsage = true
+    ranOn(engine)
+  }
+
+  override def statementEnded(usage: ResourceUsage): Unit = synchronized {
+    awaitsUsage = false
+    reportedUsage :+= usage
+  }
+
+  override def engineQueryRunsHereToo(): Unit = synchronized {
+    runsHereToo = true
+  }
+
+  /**
+    * What the query used, once it ended. Its engine's numbers are unknown if one of its statements
+    * ran where they aren't reported
+    */
+  def usage(
+      outcome: QueryOutcome,
+      queuedMillis: Option[Long],
+      wallMillis: Option[Long]
+  ): QueryUsage =
+    val exchanged = clusterQueries.map { q =>
+      val read = q.stages.flatMap(_.inputs).toSet
+      q.stages.filter(s => read.contains(s.id)).map(_.outputBytes).sum
+    }
+    synchronized {
+      val silent = Option.when(hasSilent || awaitsUsage)(ResourceUsage.unknown)
+      val parts  = Option.when(ranInProcess)(EndedUsage.of(counted)) ++ reportedUsage ++ silent
+      QueryUsage(
+        engines,
+        outcome,
+        queuedMillis,
+        wallMillis,
+        parts.reduceOption(_ + _).getOrElse(ResourceUsage.unknown),
+        Option.when(exchanged.nonEmpty)(exchanged.sum)
+      )
+    }
+
   /** Whether the query's text holds secrets, which a message about it may quote in any way */
   def hasSecrets: Boolean = !secrets.isEmpty
 
@@ -68,6 +135,7 @@ class QueryRecorder(
   }
 
   override def engineQueryMoved(p: String): Unit = synchronized {
+    ranOn(QueryEngine.Local)
     if lastIsKept then
       plans = plans.init :+ shown(s"Moved to ${p}\n${plans.last}")
   }
@@ -88,6 +156,7 @@ class QueryRecorder(
     synchronized(onlyWrites) && durableWrite(id, writeId)
 
   override def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = synchronized {
+    usesCluster = true
     if clusterParts.size < QueryRecorder.MaxStatements then
       clusterParts :+= progress
   }
@@ -104,6 +173,13 @@ class QueryRecorder(
       else
         Some(plan)
     synchronized {
+      ranInProcess = true
+      if usesCluster then
+        ranOn(QueryEngine.Cluster)
+      if runsHereToo || !usesCluster then
+        ranOn(QueryEngine.Local)
+      usesCluster = false
+      runsHereToo = false
       lastIsKept = text.isDefined && plans.size < QueryRecorder.MaxStatements
       text.foreach(t =>
         if plans.size < QueryRecorder.MaxStatements then
@@ -140,5 +216,27 @@ class QueryRecorder(
 end QueryRecorder
 
 object QueryRecorder:
+  /** How a query of `status` ended, with the code and message of its error */
+  def outcomeOf(status: QueryStatus, code: StatusCode, message: Option[String]): QueryOutcome =
+    status match
+      case QueryStatus.FINISHED =>
+        QueryOutcome.FINISHED
+      case QueryStatus.CANCELED =>
+        QueryOutcome.CANCELED
+      case _ =>
+        code match
+          case StatusCode.OPERATION_TIMED_OUT =>
+            QueryOutcome.TIMED_OUT
+          case StatusCode.QUERY_CANCELLED =>
+            QueryOutcome.CANCELED
+          // The limit of rows from a remote connector isn't about memory
+          case StatusCode.RESOURCE_EXHAUSTED if !message.exists(_.contains("maxRemoteRows")) =>
+            QueryOutcome.OUT_OF_MEMORY
+          // DuckDB's error has no code of its own
+          case _ if message.exists(_.contains("Out of Memory Error")) =>
+            QueryOutcome.OUT_OF_MEMORY
+          case _ =>
+            QueryOutcome.FAILED
+
   /** SQL statements and engine plans a recorder keeps */
   val MaxStatements: Int = 100

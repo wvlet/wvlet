@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.engine.exec.WireInput
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.S3Settings
@@ -35,6 +36,18 @@ class ClusterWireTest extends UniTest:
       write: (java.io.DataOutputStream, A) => Unit,
       read: WireInput.Message => A
   )(a: A): A = ClusterWire.read(ClusterWire.write(write(_, a)))(read)
+
+  test("should keep what a task used, and which numbers are unknown") {
+    Seq(
+      ResourceUsage(Some(1L), Some(0L), Some(3L), Some(4L), Some(5L)),
+      ResourceUsage(cpuNanos = Some(7L)),
+      ResourceUsage.unknown
+    ).foreach(u =>
+      ClusterWire.read(ClusterWire.write(ClusterWire.writeUsage(_, u)))(
+        ClusterWire.readUsage
+      ) shouldBe u
+    )
+  }
 
   test("should send a task lease") {
     val l = TaskLease(
