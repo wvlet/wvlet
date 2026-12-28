@@ -3987,6 +3987,28 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   end joinedInputs
 
+  /** The index in Hive, whose arrays start at 0 and take only an int. Its maps take a key */
+  private def hiveIndex(a: ArrayAccess)(using sc: SyntaxContext): Doc =
+    a.arrayExpr.dataType match
+      case _: DataType.ArrayType =>
+        a.index match
+          case l: LongLiteral =>
+            text(
+              (
+                l.value - 1
+              ).toString
+            )
+          case i if i.dataType == DataType.IntType =>
+            wl(operand(i, SqlPrecedence.Additive), "- 1")
+          case i =>
+            wl(text("cast") + paren(wl(expr(i), "as int")), "- 1")
+      case _: DataType.MapType =>
+        expr(a.index)
+      case _ if a.index.isInstanceOf[StringLiteral] =>
+        expr(a.index)
+      case _ =>
+        notSupported("[...] on a value of unknown type, which may be an array or a map,")
+
   /** The keys of an ORDER BY. Hive sorts by the last direction of a repeated key, not the first */
   private def sortKeys(items: List[SortItem])(using sc: SyntaxContext): Doc =
     val keys =
@@ -5093,7 +5115,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               paren(expr(j))
             case e =>
               operand(e, SqlPrecedence.Atom)
-        array + text("[") + expr(a.index) + text("]")
+        val index =
+          if isHive then
+            hiveIndex(a)
+          else
+            expr(a.index)
+        array + text("[") + index + text("]")
       case c: CaseExpr =>
         wl(
           wl("case", c.target.map(expr)),

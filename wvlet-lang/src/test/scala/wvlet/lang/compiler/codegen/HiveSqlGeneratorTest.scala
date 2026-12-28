@@ -104,6 +104,26 @@ class HiveSqlGeneratorTest extends UniTest:
       "from ( select id from a ) as wv_query join b"
   }
 
+  private def compiledSQL(wvlet: String): String =
+    val unit   = CompilationUnit.fromWvletString(wvlet)
+    val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Hive))
+      .compileSingleUnit(unit)
+    GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+
+  test("should count the elements of an array from 1") {
+    val sql = compiledSQL(
+      "from [[[10, 20], 2]] as t(a, i) select a[1] as x, a[i] as y, a[i + 1] as z"
+    )
+    sql shouldContain "a[0] as x"
+    sql shouldContain "a[i - 1] as y"
+    sql shouldContain "a[i + 1 - 1] as z"
+    // The key of a map stays as it is
+    compiledSQL("select map {1: 'x'} as m select m[1] as x") shouldContain "m[1]"
+    // It may be an array or a map
+    intercept[WvletLangException](compiledSQL("from missing_t select a[1] as x"))
+      .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
   test("should quote names that start with an underscore") {
     flowSQL("from t select _a as __b") shouldContain "`_a` as `__b`"
     DBType.Hive.qualifiedName("s._t") shouldBe "s.`_t`"

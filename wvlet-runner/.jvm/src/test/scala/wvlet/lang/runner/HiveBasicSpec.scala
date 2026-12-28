@@ -63,7 +63,6 @@ class HiveBasicSpec extends ConnectorSpecRunner("spec/basic", _ != "concat-value
       ),
     "Hive has no lambdas" ->
       Seq("lambda", "lambda-chain", "stdlib_array_lambda", "struct-field-methods"),
-    "Array indexes start at 0 in Hive"    -> Seq("array_access", "val-table-types"),
     "Hive has no unnest or range in FROM" ->
       Seq("for-loop", "range-table-function", "unnest", "unnest-select-star"),
     "Hive finds the key of `join using` ambiguous" ->
