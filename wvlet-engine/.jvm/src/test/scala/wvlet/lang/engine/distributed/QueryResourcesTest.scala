@@ -32,7 +32,9 @@ import wvlet.uni.test.UniTest
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.sql.DriverManager
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import scala.jdk.CollectionConverters.*
 
 /** What the engine counts of a query's resources, on this process and on a cluster */
 class QueryResourcesTest extends UniTest:
@@ -158,9 +160,13 @@ class QueryResourcesTest extends UniTest:
       cluster.close()
   }
 
-  test("should count a task once when a worker reports it twice") {
+  // The usage of a query on a cluster of one worker, which reports its finished tasks through
+  // `report`: it takes the attempt and what sends the report
+  private def usageWithReports(query: String, threads: Int)(
+      report: (AttemptId, () => Unit) => Unit
+  ): ResourceUsage =
     val e                             = engine()
-    val o                             = ClusterOptions().withWorkers(1).withWorkerThreads(1)
+    val o                             = ClusterOptions().withWorkers(1).withWorkerThreads(threads)
     var worker: Option[ClusterWorker] = None
     val transport                     =
       new PageTransport:
@@ -172,8 +178,8 @@ class QueryResourcesTest extends UniTest:
             o.heartbeatMillis,
             1
           )
-    val c     = ClusterCoordinator(e, o, transport)
-    val twice =
+    val c         = ClusterCoordinator(e, o, transport)
+    val reporting =
       new SwitchedCoordinator(c):
         override def complete(
             worker: String,
@@ -182,10 +188,8 @@ class QueryResourcesTest extends UniTest:
             keys: Map[Int, KeyStats],
             files: Seq[WrittenFile],
             used: ResourceUsage
-        ): Unit =
-          super.complete(worker, attempt, stats, keys, files, used)
-          super.complete(worker, attempt, stats, keys, files, used)
-    val w = ClusterWorker(WorkerInfo("w0", "local/w0"), e, twice, transport, o)
+        ): Unit = report(attempt, () => super.complete(worker, attempt, stats, keys, files, used))
+    val w = ClusterWorker(WorkerInfo("w0", "local/w0"), e, reporting, transport, o)
     worker = Some(w)
     w.start()
     try
@@ -201,11 +205,42 @@ class QueryResourcesTest extends UniTest:
             write,
             cancel
           )
-      usageOf(e.withAccelerator(ClusterAccelerator(cluster, ModeOptions.distributed)), "q3")
-        .inputRows shouldBe Some(rowsOf("customer", "orders", "lineitem"))
+      usageOf(e.withAccelerator(ClusterAccelerator(cluster, ModeOptions.distributed)), query)
     finally
       w.close()
       c.close()
+
+  end usageWithReports
+
+  test("should count a task once when a worker reports it twice") {
+    val u =
+      usageWithReports("q3", 1) { (_, report) =>
+        report()
+        report()
+      }
+    u.inputRows shouldBe Some(rowsOf("customer", "orders", "lineitem"))
+  }
+
+  test("should count the tasks of each stage when they are reported after their rows were read") {
+    val local  = usageOf(engine(), "q15").inputRows
+    val stages = ConcurrentHashMap.newKeySet[Int]()
+    usageWithReports("q15", 4) { (a, report) =>
+      stages.add(a.stage)
+      report()
+    }
+    val counted = stages
+      .asScala
+      .toSeq
+      .sorted
+      .map { late =>
+        late ->
+          usageWithReports("q15", 4) { (a, report) =>
+            if a.stage == late then
+              Thread.sleep(50)
+            report()
+          }.inputRows
+      }
+    counted shouldBe counted.map((s, _) => s -> local)
   }
 
   test("should charge a thread's time to one query at a time") {
