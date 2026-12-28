@@ -51,6 +51,12 @@ trait WriteTarget:
     */
   def isResumable: Boolean = false
 
+  /**
+    * The durable query `query` computes the rows, and another process may finish the write with it.
+    * Called before anything says so elsewhere
+    */
+  def resumableAs(query: String): Unit = ()
+
   /** What it writes to and how: another target for the same write must have the same */
   def targetId: String = ""
 

@@ -179,6 +179,8 @@ save to '/data/recent_events/' with format: 'parquet'
 
 The rows appear together once every worker is done, or not at all if the query fails. If a worker doesn't share the folder, the server writes the files itself. To write to a database on an object store, the workers' credentials need write access to it.
 
+Until then, the files of a folder are in a hidden folder next to it, such as `.sales.01kd…/` for `sales/`. If the server stops and can't finish the write, that folder stays. The next `save to` or `append to` of the same folder on the cluster deletes it once it is three days old.
+
 Workers also write the tables of an Iceberg REST catalog that [allows writes from a server](../connectors/iceberg-rest.md#write-from-a-server).
 
 The server itself runs every other write: to partitioned Iceberg tables, folders saved `with format: 'iceberg'`, and CSV or JSON files, inside a transaction block, `append to ... on` keys, and `append to` a table with constraints or column defaults. The query's details say where a statement ran, and why.

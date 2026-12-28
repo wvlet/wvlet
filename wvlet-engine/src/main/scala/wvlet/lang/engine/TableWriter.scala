@@ -308,13 +308,19 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       path,
       writeId,
       append,
-      writeEmpty = file => sink.writeFile(file, Iterator.empty)
+      writeEmpty = file => sink.writeFile(file, Iterator.empty),
+      durableLocation = on.accelerator.flatMap(_.durableLocation)
     )
     if !isResumed || !target.landed() then
       target.check()
-    writeFiles(path, target, writeId, query, on) { from =>
-      sink = sinkOf(from, target)
-      sink
+    target.whileAlive() {
+      writeFiles(path, target, writeId, query, on) { from =>
+        sink = sinkOf(from, target)
+        sink
+      }
+    }
+    FolderTarget.deleteAbandoned(target.root) { (location, query) =>
+      on.accelerator.exists(a => a.durableLocation.contains(location) && a.isGone(query))
     }
 
   /**
@@ -334,6 +340,13 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         goOnWriting(name, target, w, on)(sinkOf)
       case None =>
         startWriting(name, target, writeId, query, on)(sinkOf)
+
+  // Whether another process will go on with the write by its durable query
+  private def startedDurable(target: WriteTarget, writeId: String)(query: String)(using
+      ctx: Context
+  ): Boolean =
+    target.resumableAs(query)
+    ctx.queryProgressMonitor.durableWriteStarted(query, writeId)
 
   // Of the write that this statement goes on with, or a new one
   private def newWriteId(using ctx: Context): String =
@@ -364,7 +377,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
             .QUERY_EXECUTION_FAILURE
             .newException(s"The write to ${name} can't go on: this engine has no cluster")
         )
-      op.onDurableStart(ctx.queryProgressMonitor.durableWriteStarted(_, w.writeId))
+      op.onDurableStart(startedDurable(target, w.writeId))
       val commit = WriteCommit(w.writeId, target, tasks = 1, isResumed = true)
       try
         target.prepare()
@@ -417,7 +430,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         op match
           case w: WritingOperator if tasksWrite =>
             if target.isResumable then
-              w.onDurableStart(ctx.queryProgressMonitor.durableWriteStarted(_, writeId))
+              w.onDurableStart(startedDurable(target, writeId))
             try
               w.writeRows(sink, commit)
               None

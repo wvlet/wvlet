@@ -36,13 +36,16 @@ import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.http.HttpMethod
 import wvlet.uni.test.UniTest
+import wvlet.uni.util.ULID
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.FileTime
 import java.sql.DriverManager
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.Try
 
@@ -190,6 +193,12 @@ class ClusterDurableWriteTest extends UniTest:
 
   private var targets = 0
 
+  private def setAge(folder: Path, age: FiniteDuration): Unit =
+    val at = FileTime.fromMillis(System.currentTimeMillis() - age.toMillis)
+    val s  = Files.walk(folder)
+    try s.iterator().asScala.toSeq.foreach(Files.setLastModifiedTime(_, at))
+    finally s.close()
+
   private class ToFolder(query: String, append: Boolean) extends Statement:
     targets += 1
     private val parent  = Files.createDirectory(dir.resolve(s"folder-${targets}"))
@@ -222,6 +231,9 @@ class ClusterDurableWriteTest extends UniTest:
         Nil
 
     def leftovers: Seq[String] = parent.toFile.list.toSeq.filter(_ != "out")
+
+    /** Make what was written so far look as old as `age` */
+    def writtenBefore(age: FiniteDuration): Unit = setAge(parent, age)
 
   end ToFolder
 
@@ -687,6 +699,104 @@ class ClusterDurableWriteTest extends UniTest:
       e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
       s.rows shouldBe s.before
     }
+  }
+
+  // A write to a folder that dies as it commits, whose server kept a record of it
+  private def abandoned(s: ToFolder, store: MemoryObjectStore): ServerRecord =
+    val w = interrupted(s, store)(isPublish)
+    s.leftovers.size shouldBe 1
+    val r = ServerRecord("server-query", w.query)
+    ExchangeStore(store, root).serverRecords.put(r, Array.emptyByteArray)
+    r
+
+  private def writeAgain(s: ToFolder, store: MemoryObjectStore, at: ObjectUri = root): Unit =
+    val cluster = LocalCluster(
+      WvletEngine(optimizer = optimizer),
+      options(store).withExchangeStore(ExchangeStore(store, at))
+    )
+    try s.run(cluster, Monitor())
+    finally cluster.close()
+
+  test("should delete the hidden folder of a write that nobody can finish, after three days") {
+    val s     = ToFolder(copy, append = true)
+    val store = MemoryObjectStore()
+    val r     = abandoned(s, store)
+    val left  = s.leftovers
+    ExchangeStore(store, root).serverRecords.delete(r)
+    s.writtenBefore(71.hours)
+    writeAgain(s, store)
+    s.leftovers shouldBe left
+    s.writtenBefore(73.hours)
+    writeAgain(s, store)
+    s.leftovers shouldBe Nil
+    s.rows.size shouldBe s.before.size + 2 * expected.size
+  }
+
+  test("should keep the hidden folder of a write that a server can still finish") {
+    val s     = ToFolder(copy, append = true)
+    val store = MemoryObjectStore()
+    val r     = abandoned(s, store)
+    val left  = s.leftovers
+    s.writtenBefore(1000.hours)
+    writeAgain(s, store)
+    s.leftovers shouldBe left
+    // A cluster with another exchange location can't tell
+    writeAgain(s, store, ObjectUri("bucket", "elsewhere"))
+    s.leftovers shouldBe left
+    goOn(s, store, ResumedWrite(left.head.split('.').last, r.query))
+    s.leftovers shouldBe Nil
+    s.rows.size shouldBe s.before.size + 3 * expected.size
+  }
+
+  test("should keep the hidden folder of a running write, and folders with other names") {
+    val parent                   = Files.createTempDirectory(dir, "signs")
+    def make(name: String): Path =
+      val p = Files.createDirectories(parent.resolve(name).resolve("attempts")).getParent
+      Files.writeString(p.resolve("attempts/x.parquet"), "x")
+      p
+    def age(p: Path): Unit    = setAge(p, 100.hours)
+    def delete(): Seq[String] = FolderTarget
+      .deleteAbandoned(s"${parent}/out")((_, _) => false)
+      .map(_.split('/').last)
+    val id   = ULID.newULIDString
+    val gone = s".out.${id}"
+    val kept = Seq(
+      s".out.${ULID.newULIDString.toUpperCase}",
+      s".out.${id}x",
+      s".other.${id}",
+      s".out.b.${id}",
+      s"out.${id}",
+      ".out.backup"
+    )
+    (gone +: kept).foreach(n => age(make(n)))
+    // Something else is in it
+    val other = make(s".out.${ULID.newULIDString}")
+    Files.writeString(other.resolve("notes.txt"), "mine")
+    age(other)
+    val link = parent.resolve(s".out.${ULID.newULIDString}")
+    Files.createSymbolicLink(link, parent.resolve(".out.backup"))
+    // This process runs it
+    val here   = ULID.newULIDString
+    val target = FolderTarget(s"${parent}/out", here, append = false, _ => ())
+    val hidden = parent.resolve(s".out.${here}")
+    target.whileAlive(everyMillis = 20) {
+      target.prepare()
+      age(hidden)
+      delete() shouldBe Seq(gone)
+      // What another process sees of it
+      val alive = hidden.resolve("alive")
+      val end   = System.nanoTime() + 30.seconds.toNanos
+      while Files.getLastModifiedTime(alive).toMillis < System.currentTimeMillis() - 60_000 do
+        if System.nanoTime() > end then
+          fail("The write gave no sign of life")
+        Thread.sleep(5)
+    }
+    delete() shouldBe Nil
+    kept.foreach(n => Files.exists(parent.resolve(n)) shouldBe true)
+    Files.exists(other.resolve("notes.txt")) shouldBe true
+    Files.isSymbolicLink(link) shouldBe true
+    age(hidden)
+    delete() shouldBe Seq(s".out.${here}")
   }
 
 end ClusterDurableWriteTest

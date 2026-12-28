@@ -174,6 +174,10 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
 
   override def resumed(query: String): Option[WritingOperator] = cluster.resumed(query)
 
+  override def durableLocation: Option[String] = cluster.durableLocation
+
+  override def isGone(query: String): Boolean = cluster.isGone(query)
+
   override def recomputesSharedCTEs: Boolean = true
 
   override def joinsScalarSubqueries: Boolean = true
