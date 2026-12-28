@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner.bench
 
+import wvlet.lang.engine.plan.Optimization
 import wvlet.uni.test.UniTest
 
 /** A small run of HtapBench, so CI checks its queries and their rows, not its speed */
@@ -50,6 +51,22 @@ class HtapBenchTest extends UniTest:
     val r      = HtapBench.run(tiny.copy(sides = Seq(mirror)))
     r.rounds.map(_.side) shouldBe Seq("mirror", "mirror")
     r.rounds.forall(_.samples.nonEmpty) shouldBe true
+  }
+
+  test("should time lookups beside transactions, and on an idle store") {
+    val sides = Seq(
+      "plain:none",
+      "fresh:none,mirror={dir}/lstore,mirrorInterval=50ms",
+      "off:none,mirror={dir}/lstore,mirrorInterval=50ms,disable=oltp_mirror_scans"
+    ).map(HtapBench.Side.parse)
+    sides.last.disabled shouldBe Set(Optimization.OltpMirrorScans)
+    sides.last.connectorProperties("/x").keySet shouldBe Set("mirror", "mirrorInterval")
+    for clients <- Seq(0, 2) do
+      val r = HtapBench.run(tiny.copy(rounds = 1, clients = clients, lookups = 1, sides = sides))
+      debug(r.report)
+      r.rounds.map(_.lookups.map(_.kind)) shouldBe
+        Seq.fill(3)(Seq("key", "key-prefix", "index", "index-orders"))
+      r.rounds.map(_.txns.commits) shouldBe Seq.fill(3)(clients * 10L)
   }
 
   test("should return the rows that were loaded") {
