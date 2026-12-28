@@ -751,15 +751,21 @@ class RuntimeBinder(planner: Planner):
     RuntimePlan.Values(columnsOf(schema), batch)
 
   /** The same columns under new names and qualifiers, as a projection */
-  private def renamed(child: RuntimePlan, columns: IndexedSeq[Column]): RuntimePlan = RuntimePlan
-    .Project(
-      child,
-      child
-        .output
-        .indices
-        .map(i => BExpr(ColRef(child.output(i).id.value, columns(i).ptype, columns(i).name))),
-      columns
-    )
+  /** A projection of `in`, which reads its columns by id, so their order below it doesn't matter */
+  private def projection(
+      in: RuntimePlan,
+      exprs: IndexedSeq[BExpr],
+      columns: IndexedSeq[Column]
+  ): RuntimePlan = RuntimePlan.Project(ReorderJoins.withoutOrder(in), exprs, columns)
+
+  private def renamed(child: RuntimePlan, columns: IndexedSeq[Column]): RuntimePlan = projection(
+    child,
+    child
+      .output
+      .indices
+      .map(i => BExpr(ColRef(child.output(i).id.value, columns(i).ptype, columns(i).name))),
+    columns
+  )
 
   private def requalify(p: RuntimePlan, q: String): RuntimePlan = renamed(
     p,
@@ -1659,15 +1665,14 @@ class RuntimeBinder(planner: Planner):
     val in                 = bindWithKeys(child)
     val (w, exprs, fields) = withWindows(in, items)
     val all                = planner.columnEditItems(in.schema, prepend, exprs, fields)
-    RuntimePlan.Project(w, all.map(e => BExpr.of(e._1, w.output)), all.map(e => newColumn(e._2)))
+    projection(w, all.map(e => BExpr.of(e._1, w.output)), all.map(e => newColumn(e._2)))
 
   /** The input columns at positions `idx`, as a projection */
-  private def projectIndexes(in: RuntimePlan, idx: IndexedSeq[Int]): RuntimePlan = RuntimePlan
-    .Project(
-      in,
-      idx.map(i => BExpr(ColRef(in.output(i).id.value, in.output(i).ptype, in.output(i).name))),
-      idx.map(i => newColumn(in.output(i).toField))
-    )
+  private def projectIndexes(in: RuntimePlan, idx: IndexedSeq[Int]): RuntimePlan = projection(
+    in,
+    idx.map(i => BExpr(ColRef(in.output(i).id.value, in.output(i).ptype, in.output(i).name))),
+    idx.map(i => newColumn(in.output(i).toField))
+  )
 
   /**
     * Bind `items` over `in`, evaluating their window calls first: the window over `in` (or `in`
@@ -1685,14 +1690,14 @@ class RuntimeBinder(planner: Planner):
   private def windowProject(p: Project): RuntimePlan =
     withSubqueryItems(bindWithKeys(p.child), p.selectItems) { (in, items) =>
       val (w, exprs, fields) = withWindows(in, items)
-      RuntimePlan.Project(w, exprs.map(BExpr.of(_, w.output)), fields.map(newColumn))
+      projection(w, exprs.map(BExpr.of(_, w.output)), fields.map(newColumn))
     }
 
   private def project(p: Project): RuntimePlan =
     withSubqueryItems(bindWithKeys(p.child), p.selectItems) { (in, items) =>
       val binder          = Binder(planner, BindScope(in.schema))
       val (exprs, fields) = planner.bindItems(binder, items)
-      RuntimePlan.Project(in, exprs.map(BExpr.of(_, in.output)), fields.map(newColumn))
+      projection(in, exprs.map(BExpr.of(_, in.output)), fields.map(newColumn))
     }
 
   /**

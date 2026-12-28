@@ -111,8 +111,8 @@ object ReorderJoins extends Pass:
       Project(p, ordered.map(BExpr.ref), ordered)
 
   /**
-    * `p` without a projection on top that only changes the order of columns, for an aggregation,
-    * which reads them by id and whose rewrites look for the joins below it
+    * `p` without a projection on top that only changes the order of columns, for a reader by id: a
+    * projection, or an aggregation, whose rewrites look for the joins below it
     */
   def withoutOrder(p: RuntimePlan): RuntimePlan =
     p match
