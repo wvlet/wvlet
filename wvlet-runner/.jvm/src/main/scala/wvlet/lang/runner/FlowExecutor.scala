@@ -1116,6 +1116,7 @@ class FlowExecutor(
     var runFinishedAt: Option[Long] = None
     // Set when the caller was interrupted while waiting for row counts
     var interrupted = false
+    var isPublished = false
 
     def runningRecord: FlowRunRecord = flowRun.runningRecord(
       System.currentTimeMillis() + config.leaseTimeoutMillis
@@ -1478,19 +1479,27 @@ class FlowExecutor(
         if cancelled && flowRun.isAllSuccess then
           flowRun = flowRun.cancelLastStage
         if flowRun.isAllSuccess then
+          // Fails if the run was taken over or cleaned up while this process stood still
+          persistSnapshot()
           try
             publish()
+            isPublished = true
           catch
             case e: Throwable =>
               registry.foreach { r =>
                 try
-                  r.save(finishedRecord.copy(state = FlowRunRecord.STATE_FAILED))
-                  r.clearCancelRequest(runId)
+                  if r.save(finishedRecord.copy(state = FlowRunRecord.STATE_FAILED)) then
+                    r.clearCancelRequest(runId)
                 catch
                   case NonFatal(suppressed) =>
                     e.addSuppressed(suppressed)
               }
               throw e
+    catch
+      case e: Throwable =>
+        if interrupted then
+          Thread.currentThread().interrupt()
+        throw e
     finally
       stopPools()
     end try
@@ -1499,6 +1508,10 @@ class FlowExecutor(
       persistSnapshot(finished = true)
       // The run reached a terminal state; a pending cancellation request is no longer relevant
       registry.foreach(_.clearCancelRequest(runId))
+    catch
+      // The tables matter more than the record of how they were built
+      case NonFatal(e) if isPublished =>
+        warn(s"The build ${runId} is published, but its run wasn't recorded: ${e.getMessage}")
     finally
       if interrupted then
         Thread.currentThread().interrupt()

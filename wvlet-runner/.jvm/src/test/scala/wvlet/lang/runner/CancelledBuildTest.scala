@@ -115,6 +115,34 @@ class CancelledBuildTest extends UniTest:
     p.rowCount("fast") shouldBe Some(1L)
   }
 
+  test("publish nothing when the run is deleted before the build commits") {
+    val p     = Project(fast)
+    val store =
+      new FlowRunRegistry(Files.createTempDirectory("runs")):
+        override def save(record: FlowRunRecord): Boolean =
+          val isSaved = super.save(record)
+          // A cleanup that takes the run for a dead one, as after its process stood still
+          if record.stages.forall(_.state == "success") then
+            delete(record.runId)
+          isSaved
+    intercept[WvletLangException] {
+      ModelBuildLauncher.execute(p.plan, p.profile, p.workEnv, store)
+    }
+    p.rowCount("fast") shouldBe None
+  }
+
+  test("report a published build as built when its run can't be recorded") {
+    val p     = Project(fast)
+    val store =
+      new FlowRunRegistry(Files.createTempDirectory("runs")):
+        override def save(record: FlowRunRecord): Boolean =
+          if record.isTerminal then
+            throw java.io.IOException("No space left on device")
+          super.save(record)
+    ModelBuildLauncher.execute(p.plan, p.profile, p.workEnv, store).isSuccess shouldBe true
+    p.rowCount("fast") shouldBe Some(2L)
+  }
+
   /** Build one model at a time, and request the cancel while `slow` runs */
   private def cancelBuilder(p: Project): (FlowExecutionResult, FlowRunRecord) =
     val runs      = FlowRunRegistry.forWorkEnv(p.workEnv)

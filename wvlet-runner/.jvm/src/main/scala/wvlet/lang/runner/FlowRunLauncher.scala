@@ -242,7 +242,8 @@ object FlowRunLauncher extends LogSupport:
             r
         catch
           case e: Throwable =>
-            WvletEngineSession.finishBuilds(sessions.toSeq, publish = false)
+            if !isFinished then
+              WvletEngineSession.finishBuilds(sessions.toSeq, publish = false)
             throw e
       // A failed or cancelled build publishes none of its models
       if !isFinished then
