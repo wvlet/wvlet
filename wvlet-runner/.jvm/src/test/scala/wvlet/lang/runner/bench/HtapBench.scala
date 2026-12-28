@@ -54,10 +54,15 @@ import scala.jdk.CollectionConverters.*
   *
   * Options (`--name=value`): target (wvlet or postgres), side (repeatable), rounds, clients,
   * analysts, seconds and warmup (seconds, of each round), transactions (of each kind per client,
-  * run instead of the seconds), beat-millis (the time between heartbeats), warehouses, customers
-  * (per district), items, orders (per district, before the first transaction), txn (wvlet:
-  * statements, or api: the keyed-table API), iso (si or ssi), dir (for the stores), and url, user,
-  * password (postgres).
+  * run instead of the seconds), query-millis (see below), beat-millis (the time between
+  * heartbeats), warehouses, customers (per district), items, orders (per district, before the first
+  * transaction), txn (wvlet: statements, or api: the keyed-table API), iso (si or ssi), dir (for
+  * the stores), and url, user, password (postgres).
+  *
+  * An analyst starts a query as soon as the one before it ends, so a side with fast queries runs
+  * many more of them, and their work takes CPU from the transactions. With `query-millis`, it
+  * starts them that far apart. Every side then does the same analytic work, if all can keep that
+  * pace.
   */
 object HtapBench extends LogSupport:
   /** What the analytic queries of a side read */
@@ -128,6 +133,7 @@ object HtapBench extends LogSupport:
       seconds: Int = 60,
       warmup: Int = 10,
       transactions: Option[Int] = None,
+      queryMillis: Int = 0,
       beatMillis: Int = 10,
       warehouses: Int = 40,
       customersPerDistrict: Int = 3000,
@@ -189,6 +195,8 @@ object HtapBench extends LogSupport:
           o.copy(warmup = v.toInt)
         case Array("transactions", v) =>
           o.copy(transactions = Some(v.toInt))
+        case Array("query-millis", v) =>
+          o.copy(queryMillis = v.toInt)
         case Array("beat-millis", v) =>
           o.copy(beatMillis = v.toInt)
         case Array("warehouses", v) =>
@@ -266,7 +274,7 @@ object HtapBench extends LogSupport:
       lines +=
         s"target=${o.target} (${where}) warehouses=${o.warehouses} orders=${o.orders} clients=${o
             .clients} analysts=${o.analysts} seconds=${o.seconds} warmup=${o.warmup} rounds=${o
-            .rounds} iso=${o.isolation} beat-millis=${o.beatMillis}"
+            .rounds} iso=${o.isolation} beat-millis=${o.beatMillis} query-millis=${o.queryMillis}"
       lines += s"loaded-rows=${loadedDigest}"
       rounds.foreach { r =>
         lines +=
@@ -595,6 +603,10 @@ object HtapBench extends LogSupport:
                 then
                   samples.synchronized(samples += Sample(q.name, millis, age, age + millis))
                 i += 1
+                // In short steps, so that the round ends on time
+                val next = start + o.queryMillis * 1000000L
+                while !stop && System.nanoTime() < next do
+                  Thread.sleep(10)
             }
           }
         }

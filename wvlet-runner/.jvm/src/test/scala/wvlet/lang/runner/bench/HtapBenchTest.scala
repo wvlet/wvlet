@@ -19,6 +19,7 @@ import wvlet.uni.test.UniTest
 class HtapBenchTest extends UniTest:
   private val tiny = HtapBench.Options(
     rounds = 2,
+    queryMillis = 1,
     clients = 2,
     transactions = Some(5),
     warehouses = 2,
