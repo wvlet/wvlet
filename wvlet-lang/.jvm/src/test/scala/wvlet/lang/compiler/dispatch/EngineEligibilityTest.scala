@@ -57,10 +57,20 @@ class EngineEligibilityTest extends UniTest:
   private def catalogOf(name: String, tables: Tables): InMemoryCatalog =
     val c = InMemoryCatalog(name, Nil, DBType.Trino)
     c.createSchema(Catalog.TableSchema(Some(name), "s"), Catalog.CreateMode.FAIL_IF_EXISTS)
-    tables.foreach { (t, columns) =>
+    c.createSchema(
+      Catalog.TableSchema(Some(name), "information_schema"),
+      Catalog.CreateMode.CREATE_IF_NOT_EXISTS
+    )
+    tables.foreach { (path, columns) =>
+      val (schema, t) =
+        path.split('.') match
+          case Array(s, n) =>
+            (s, n)
+          case _ =>
+            ("s", path)
       c.createTable(
         Catalog.TableDef(
-          TableName(Some(name), Some("s"), t),
+          TableName(Some(name), Some(schema), t),
           columns.map((n, tpe) => Catalog.TableColumn(n, DataType.parse(tpe)))
         ),
         Catalog.CreateMode.FAIL_IF_EXISTS
@@ -300,6 +310,95 @@ class EngineEligibilityTest extends UniTest:
   test("should refuse a table read through the name of a connector") {
     verdict("from other.t select id").reasons shouldBe
       List("reads other.s.t through the name of a connector")
+  }
+
+  test("should refuse to move a query from an engine that wasn't compared") {
+    val q = "from t select id order by id desc limit 10"
+    verdict(q, connector("wvlet", "wvlet")).reasons shouldBe Nil
+    verdict(q, connector("wvlet", "wvlet"), connector("snowflake", "snowflake")).isEligible shouldBe
+      false
+  }
+
+  test("should refuse tables that describe the engine") {
+    val q    = "from information_schema.tables select table_name"
+    val meta = Map("information_schema.tables" -> Seq("table_name" -> "string"))
+    verdict(q, tables = meta).reasons match
+      case List(r) =>
+        r shouldContain "describes the engine itself"
+      case other =>
+        fail(s"one reason expected: ${other}")
+  }
+
+  test("should refuse arguments that an engine converts or doesn't take") {
+    allowed("from t where v like '1%' select id")
+    refused("from t where id like '1%' select id", "a like of something but a string")
+    allowed("from t select d.diff_days(d) as n")
+    allowed("from t select d.diff_days('2024-01-31':date) as n")
+    refused("from t select d.diff_days(v) as n", "calls diff_days with arguments")
+    refused("from t where v.starts_with(id) select id", "calls starts_with with arguments")
+    refused("from t where v.starts_with('') select id", "calls starts_with with arguments")
+  }
+
+  private def sql(q: String): List[String] = verdict(q, isSQL = true).reasons
+
+  test("should check the arguments of functions called in SQL") {
+    sql("select count(distinct v) as n from t") shouldBe Nil
+    sql("select max(id) as m from t") shouldBe Nil
+    sql("select sum(amount) as s from t") shouldBe Nil
+    sql("select length(v) as n from t") shouldBe Nil
+    val refusals = List(
+      "select count(distinct v, d) as n from t",
+      "select max(id, 2) as m from t",
+      "select sum(amount order by id nulls last) as s from t",
+      "select sum(distinct amount) as s from t",
+      "select length(id) as n from t",
+      "select year(v) as n from t"
+    )
+    refusals.foreach(q => sql(q).exists(_.contains("with arguments that")) shouldBe true)
+  }
+
+  test("should not trust the digits of a name that the query gives to another value") {
+    val p = Map("p" -> Seq("id" -> "int", "price" -> "decimal(18,2)"))
+    verdict("from p group by id agg price.sum as s", tables = p).isEligible shouldBe true
+    val q = "from p group by price * price as price agg _.count as n group by n agg price.sum as s"
+    verdict(q, tables = p).isEligible shouldBe false
+  }
+
+  test("should refuse an alias in HAVING or GROUP BY of SQL") {
+    sql("select v, count(*) as n from t group by v having v > 'a'") shouldBe Nil
+    sql("select v, count(*) as id from t group by v having id > 1") shouldContain
+      "filters or groups in SQL by an alias"
+    allowed("from t group by v agg _.count as n where n > 1")
+  }
+
+  test("should refuse to compare decimals that may not fit") {
+    val k = Map(
+      "t" -> Seq("id" -> "long", "amount" -> "decimal(15,2)"),
+      "k" -> Seq("r" -> "decimal(38,30)", "q" -> "decimal(10,2)")
+    )
+    verdict("from t join k on t.id = k.q select t.id", tables = k).reasons shouldBe Nil
+    verdict("from t join k on t.id = k.r select t.id", tables = k).reasons shouldBe
+      List("compares decimals that may not fit in 38 digits")
+    allowed("from t where amount between 0.05 and 24 select id")
+  }
+
+  test("should refuse joins and subqueries that some engine doesn't run") {
+    allowed("from t left join u on t.id = u.uid select t.id, u.w")
+    refused("from t full join u on t.id < u.uid select t.id, u.w", "has a full join")
+    allowed("from t where id in (from u select uid) and v = 'a' select id")
+    refused("from t where id in (from u select uid) or v = 'a' select id", "has a subquery")
+    verdict("from t where id in (from u where w = v select uid) select id").reasons shouldContain
+      "has a subquery that may read the columns around it"
+    refused("from t where exists { from u where uid = 1 } select id", "has a subquery")
+    sql("select count(*) as n from (select * from u a join u b on a.uid = b.uid) x") shouldContain
+      "joins relations that share a column name"
+  }
+
+  test("should refuse a sum of large literals on Hive") {
+    val q = "from n agg (if id > 0 then 9000000000000000000 else 0).sum as s"
+    val n = Map("n" -> Seq("id" -> "int"))
+    verdict(q, tables = n).isEligible shouldBe false
+    verdict(q, connector("wvlet", "wvlet"), tables = n).reasons shouldBe Nil
   }
 
   test("should refuse a limit over two columns of one name") {
