@@ -85,6 +85,9 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
 Lean cannot verify Scala directly: a proof covers the code only as far as the replayed
 fixtures agree with it.
 
+[`quint/`](quint/README.md) holds a pilot of Quint specs, which check that protocols that run together
+don't get stuck.
+
 ## Setup
 
 Install [elan](https://github.com/leanprover/elan) (the Lean toolchain manager). `lean-toolchain`
