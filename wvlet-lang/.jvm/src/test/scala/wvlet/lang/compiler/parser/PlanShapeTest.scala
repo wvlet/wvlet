@@ -74,6 +74,14 @@ class PlanShapeTest extends UniTest:
       (defs, recursive != shapeOf(s"with ${defs} select * from t")) shouldBe (defs, isRecursive)
   }
 
+  test("should tell a map of two lists from a map of one pair") {
+    def shape(item: String): String = shapeOf(s"select ${item} from t")
+    shape("map(a, b)") shouldNotBe shape("map {a: b}")
+    shape("map(array[1, 2], array[3])") shouldNotBe shape("map {1: 3}")
+    shape("map(array[a], array[b])") shouldBe shape("map {a: b}")
+    shape("map('k', b)") shouldBe shape("map {'k': b}")
+  }
+
   test("should apply AT TIME ZONE before the operators after it") {
     def shape(item: String): String = shapeOf(s"select ${item} from t")
     for (sql, meaning) <- Seq(

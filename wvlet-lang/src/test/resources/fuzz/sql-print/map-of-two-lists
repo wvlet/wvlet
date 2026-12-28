@@ -1,0 +1,1 @@
+select map(ks, vs), map(array[1], vs) from t
