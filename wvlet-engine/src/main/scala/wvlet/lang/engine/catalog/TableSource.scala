@@ -1590,6 +1590,9 @@ class ParquetSource(
   /** The single file's row group count */
   private[catalog] def rowGroupCount: Int = rowGroupMeta.size
 
+  /** The rows of the single file's row group `g` */
+  private[catalog] def rowGroupRows(g: Int): Long = rowGroupMeta(g).numRows
+
   /** Column `column` of the single file's row groups `groups`, read for sampling */
   private[catalog] def sampleRowGroups(column: String, groups: Seq[Int]): Iterator[Batch] =
     val f = openFile(footerCache).file
@@ -1662,9 +1665,35 @@ class ParquetSource(
       finally
         f.close()
     else
-      ColumnSample.distinctStrings(
-        scan(ParquetSource.sampleSpec(column).copy(footerCache = footerCache))
-      )
+      val spec = ParquetSource.sampleSpec(column).copy(footerCache = footerCache)
+      Option
+        .when(isRemote && ParquetSource.parallelSamples)(scanSplits(spec))
+        .flatten
+        .fold(ColumnSample.distinctStrings(scan(spec)))(distinctInParts)
+
+  /** The distinct strings of `splits`, reading as many parts at once as footers are */
+  private def distinctInParts(splits: ScanSplits): Int =
+    try
+      val seen  = ColumnSample.StringHashes()
+      val bytes =
+        if splits.bytes.isEmpty then
+          splits.parts.map(_ => 0L)
+        else
+          splits.bytes
+      ColumnSample
+        .withinBudget(bytes, ScanDecodeBudget.process.capacityBytes)
+        .foreach { r =>
+          RemoteCall
+            .inParallel(r, RemoteTable.FooterParallelism) { i =>
+              val part = ColumnSample.StringHashes()
+              splits.parts(i)().foreach(b => part.addAll(b.column(0), b.size))
+              part
+            }
+            .foreach(seen.addAll)
+        }
+      seen.size
+    finally
+      splits.close()
 
   private def computeDistinct(column: String): Option[Double] =
     try
@@ -2169,7 +2198,7 @@ object ParquetSource:
   )
 
   // The statistics are shared by the process's queries, so this isn't a query's option
-  private lazy val parallelSamples: Boolean = OptimizerOptions
+  private[catalog] lazy val parallelSamples: Boolean = OptimizerOptions
     .fromSystem()
     .isEnabled(Optimization.ParallelColumnSamples)
 
