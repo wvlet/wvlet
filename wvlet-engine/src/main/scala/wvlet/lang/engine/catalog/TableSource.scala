@@ -1537,7 +1537,8 @@ class ParquetSource(
   private lazy val folderStatPath: Option[String] =
     if pinnedBy != null then
       pinnedBy.folderStatPath
-    else if !isRemote || !ParquetSource.sharedRemoteStatistics then
+    else if !isRemote || !footerCache || !ParquetSource.sharedRemoteStatistics then
+      // Without the footers kept, one read again may fail and leave a file out of an estimate
       None
     else
       try
