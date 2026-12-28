@@ -152,9 +152,10 @@ enum Optimization(val name: String):
 
   /**
     * Read the row groups that a column's statistics (distinct strings, run lengths) come from as
-    * tasks of the engine's pool: planning the first query on a file waits for them. The statistics
-    * are shared by the process, so its `wvlet.engine.optimizer.disabled` system property (or
-    * environment variable) turns this off, not a query's options
+    * tasks of the engine's pool, and the files of a remote table at once, as each waits for its
+    * requests: planning the first query on a file waits for them. The statistics are shared by the
+    * process, so its `wvlet.engine.optimizer.disabled` system property (or environment variable)
+    * turns this off, not a query's options
     */
   case ParallelColumnSamples extends Optimization("parallel_column_samples")
 
@@ -2486,6 +2487,12 @@ enum Optimization(val name: String):
   case DistributedLocalPageReads extends Optimization("distributed_local_page_reads")
 
   /**
+    * Each thread of a worker process that reads another worker's pages reads them from the socket
+    * itself, instead of waiting for the one thread that reads all answers of the JDK's HTTP client
+    */
+  case DistributedBlockingPageReads extends Optimization("distributed_blocking_page_reads")
+
+  /**
     * A distributed probe stage whose Bloom join filter build is bounded only by its producer
     * stages' estimates waits until those producers commit, then waits for the build when their
     * committed rows bound it to the probe's share, and otherwise runs unfiltered
@@ -2519,6 +2526,13 @@ enum Optimization(val name: String):
   case DistributedLocalVersions extends Optimization("distributed_local_versions")
 
   /**
+    * Cluster workers read the tables of an Iceberg warehouse on a folder that they share with the
+    * server, at the snapshot the query was planned with (`distributed_local_versions`). Without it,
+    * a query over one runs where it was planned
+    */
+  case DistributedWarehouseTables extends Optimization("distributed_warehouse_tables")
+
+  /**
     * The tasks of a query that runs on a cluster write the files of `save to` and `append to` a
     * folder of Parquet files, and the coordinator publishes them in one commit. Without it, the
     * statement runs on the coordinator's engine
@@ -2537,6 +2551,13 @@ enum Optimization(val name: String):
     * half of the bytes: the positions of the few bits set in each word, instead of whole words
     */
   case DistributedPackedBlooms extends Optimization("distributed_packed_blooms")
+
+  /**
+    * A distributed build task that finds few join keys reports them without making the Bloom filter
+    * sized for all rows the build may have, and the coordinator merges the tasks' filters only when
+    * a probe reads by them
+    */
+  case DistributedSparseBlooms extends Optimization("distributed_sparse_blooms")
 
   /**
     * In a distributed query, an aggregation without keys whose DISTINCT calls share their arguments

@@ -15,6 +15,7 @@ package wvlet.lang.engine.runtime
 
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.engine.distributed.WritingOperator
 import wvlet.lang.engine.exec.Operator
 
 /**
@@ -36,6 +37,12 @@ trait PlanAccelerator:
     * instead when the device fails at run time (e.g. out of memory)
     */
   def accelerate(p: RuntimePlan, cpu: RuntimePlan => Operator): Option[Operator]
+
+  /**
+    * The query `query` of a write that an earlier process ran here and left unfinished, if this
+    * keeps such queries
+    */
+  def resumed(query: String): Option[WritingOperator] = None
 
   /**
     * Whether the subtrees this accelerator runs compute the shared CTEs they read from the CTE
@@ -81,9 +88,10 @@ trait PlanAccelerator:
   /**
     * Plan a query with `plan`, which returns its operators and the root plan they were lowered
     * from, then tell `monitor` where it runs and why, for query details. An accelerator that has
-    * nothing to say reports nothing
+    * nothing to say reports nothing. The operator returned may run `local`, the query planned
+    * without this accelerator, when it couldn't run it
     */
-  def reportPlacement(monitor: QueryProgressMonitor)(
+  def reportPlacement(monitor: QueryProgressMonitor, local: () => Operator)(
       plan: => (Operator, Option[RuntimePlan])
   ): Operator = plan._1
 

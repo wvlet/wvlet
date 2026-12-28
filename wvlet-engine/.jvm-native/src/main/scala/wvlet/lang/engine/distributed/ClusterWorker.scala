@@ -123,6 +123,8 @@ class ClusterWorker(
 
   private val spills = engine.optimizer.isEnabled(Optimization.DistributedExchangeSpill)
 
+  private val sparseBlooms = engine.optimizer.isEnabled(Optimization.DistributedSparseBlooms)
+
   private val parallelReads = engine
     .optimizer
     .isEnabled(Optimization.DistributedParallelExchangeReads)
@@ -669,7 +671,9 @@ class ClusterWorker(
         slice(rt)
       )
       stats.fragmentDecodeNanos.addAndGet(System.nanoTime() - start)
-      val keys  = lease.keyColumns.map(c => c -> KeyStatsCollector(c, lease.keyBloomWords))
+      val keys = lease
+        .keyColumns
+        .map(c => c -> KeyStatsCollector(c, lease.keyBloomWords, sparseBlooms))
       val files = runPlan(rt, out, plan, keys)
       rt.check()
       out.signal()
@@ -677,12 +681,31 @@ class ClusterWorker(
         IndexedSeq.tabulate(lease.output.buckets)(b =>
           BucketStats(b, buffer.pages(b), buffer.rows(b), buffer.bytes(b))
         )
+      val keyStats = keys.flatMap((c, k) => k.result.map(c -> _)).toMap
       if durable then
+        if keyStats.nonEmpty then
+          store
+            .get
+            .putKeys(
+              a.producer,
+              a.attempt,
+              ClusterWire.write(ClusterWire.writeKeyColumns(_, keyStats, packed = true))
+            )
+        lease
+          .write
+          .foreach(w =>
+            store
+              .get
+              .putFiles(
+                a.producer,
+                a.attempt,
+                ClusterWire.write(ClusterWire.writeTaskFiles(_, TaskFiles(w.prefix, files)))
+              )
+          )
         // The marker may name another attempt: the coordinator reads it either way
         buffer.commit(a.attempt, store.get.markers)
       else
         spool.foreach(sp => spilledBytes.addAndGet(sp.bytesWritten))
-      val keyStats = keys.flatMap((c, k) => k.result.map(c -> _)).toMap
       report(rt)(coordinator.complete(info.id, a, buckets, keyStats, files))
       if spills && exchangeMemory.limitBytes < Long.MaxValue then
         finished.synchronized {
@@ -698,6 +721,9 @@ class ClusterWorker(
         debug(s"Task ${a} stopped: ${e}")
       case e: Throwable =>
         report(rt)(coordinator.fail(info.id, a, e, TaskFailure.of(e)))
+        // Its query may go on with another attempt, which this one's readers have to find
+        if durable then
+          dropAttempt(a)
     finally
       running.remove(a)
       out.signal()

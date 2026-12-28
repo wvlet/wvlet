@@ -563,8 +563,13 @@ class ParquetSource(
     }
 
   /** Whether this source reads local files that [[pinned]] can hold to one version */
-  private[engine] def isPinnable: Boolean =
-    getClass == classOf[ParquetSource] && !isRemote && !path.contains("://") && local.isEmpty
+  private[engine] def isPinnable: Boolean = getClass == classOf[ParquetSource] && isUnpinnedLocal
+
+  private[catalog] def isUnpinnedLocal: Boolean =
+    !isRemote && !path.contains("://") && local.isEmpty
+
+  /** The keys declared for the rows that `snapshot` holds, which its [[pinned]] source has */
+  private[catalog] def keysOf(snapshot: LocalSnapshot): Seq[Seq[String]] = declaredKeys
 
   // The source that pinned gave last, reused with all it has read while its files stay the same
   @volatile
@@ -590,7 +595,7 @@ class ParquetSource(
       if last != null && last.local.exists(_ eq now) then
         last
       else
-        val s = copied(local = Some(now))
+        val s = copied(local = Some(now), declaredKeys = keysOf(now))
         lastPinned = s
         s
     catch
@@ -603,10 +608,11 @@ class ParquetSource(
 
   /** This source, reading the versions that `other`, a [[pinned]] source of its path, does */
   private[engine] def pinnedAs(other: ParquetSource): ParquetSource =
-    if name == other.name && declaredKeys == other.declaredKeys then
+    val keys = other.local.fold(declaredKeys)(keysOf)
+    if name == other.name && keys == other.declaredKeys then
       other
     else
-      copied(local = other.local)
+      copied(local = other.local, declaredKeys = keys)
 
   /** A file that this [[pinned]] source and `other` read at different versions */
   private[engine] def conflict(other: ParquetSource): Option[String] = local
@@ -618,7 +624,8 @@ class ParquetSource(
       datasetFiles: Boolean = datasetFiles,
       partitionRowFilters: Boolean = partitionRowFilters,
       icebergRowGroups: Boolean = icebergRowGroups,
-      local: Option[LocalSnapshot] = local
+      local: Option[LocalSnapshot] = local,
+      declaredKeys: Seq[Seq[String]] = declaredKeys
   ): ParquetSource = ParquetSource(
     name,
     path,
@@ -1590,6 +1597,9 @@ class ParquetSource(
   /** The single file's row group count */
   private[catalog] def rowGroupCount: Int = rowGroupMeta.size
 
+  /** The rows of the single file's row group `g` */
+  private[catalog] def rowGroupRows(g: Int): Long = rowGroupMeta(g).numRows
+
   /** Column `column` of the single file's row groups `groups`, read for sampling */
   private[catalog] def sampleRowGroups(column: String, groups: Seq[Int]): Iterator[Batch] =
     val f = openFile(footerCache).file
@@ -1662,9 +1672,35 @@ class ParquetSource(
       finally
         f.close()
     else
-      ColumnSample.distinctStrings(
-        scan(ParquetSource.sampleSpec(column).copy(footerCache = footerCache))
-      )
+      val spec = ParquetSource.sampleSpec(column).copy(footerCache = footerCache)
+      Option
+        .when(isRemote && ParquetSource.parallelSamples)(scanSplits(spec))
+        .flatten
+        .fold(ColumnSample.distinctStrings(scan(spec)))(distinctInParts)
+
+  /** The distinct strings of `splits`, reading as many parts at once as footers are */
+  private def distinctInParts(splits: ScanSplits): Int =
+    try
+      val seen  = ColumnSample.StringHashes()
+      val bytes =
+        if splits.bytes.isEmpty then
+          splits.parts.map(_ => 0L)
+        else
+          splits.bytes
+      ColumnSample
+        .withinBudget(bytes, ScanDecodeBudget.process.capacityBytes)
+        .foreach { r =>
+          RemoteCall
+            .inParallel(r, RemoteTable.FooterParallelism) { i =>
+              val part = ColumnSample.StringHashes()
+              splits.parts(i)().foreach(b => part.addAll(b.column(0), b.size))
+              part
+            }
+            .foreach(seen.addAll)
+        }
+      seen.size
+    finally
+      splits.close()
 
   private def computeDistinct(column: String): Option[Double] =
     try
@@ -2169,7 +2205,7 @@ object ParquetSource:
   )
 
   // The statistics are shared by the process's queries, so this isn't a query's option
-  private lazy val parallelSamples: Boolean = OptimizerOptions
+  private[catalog] lazy val parallelSamples: Boolean = OptimizerOptions
     .fromSystem()
     .isEnabled(Optimization.ParallelColumnSamples)
 

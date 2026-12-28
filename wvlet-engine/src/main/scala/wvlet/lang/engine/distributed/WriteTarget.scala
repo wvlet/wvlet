@@ -37,8 +37,20 @@ trait WriteTarget:
   /** Make the target ready for files, or fail before the query runs */
   def prepare(): Unit = ()
 
+  /**
+    * Whether another process can finish the write with a target made for the same write id: that
+    * one tells whether the write landed, and the target takes it once. Asked when the query is
+    * planned
+    */
+  def isResumable: Boolean = false
+
+  /** What it writes to and how: another target for the same write must have the same */
+  def targetId: String = ""
+
   /** Remove what is left of the write but its files, once its outcome is known */
   def close(): Unit = ()
+
+end WriteTarget
 
 /** A table, as the target of one write */
 trait SinkTarget extends WriteTarget:
@@ -62,6 +74,12 @@ enum PublishResult:
     * can't take it. Only for an answer of the target; an error without one is [[Unknown]]
     */
   case Refused(error: wvlet.lang.api.WvletLangException)
+
+  /**
+    * This call failed before it could change the target. The commit that another coordinator of the
+    * same write sends may still land
+    */
+  case NotSent(error: wvlet.lang.api.WvletLangException)
 
   /** No answer: the commit may be in the target or not */
   case Unknown(reason: String)

@@ -69,6 +69,16 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
       case _ =>
         false
 
+  /** `map` is a keyword, so that a call of the function needs the quotes */
+  private def mapCall(keys: Doc, values: Doc): Doc = text("`map`") + paren(cl(keys, values))
+
+  private def mapOf(entries: List[(Expression, Expression)])(using sc: SyntaxContext): Doc =
+    if entries.forall((k, _) => isMapKey(k)) then
+      wl("map", brace(cl(entries.map((k, v) => wl(mapKeyDoc(k) + ":", expr(v))))))
+    else
+      val (keys, values) = entries.unzip
+      mapCall(bracket(cl(keys.map(expr))), bracket(cl(values.map(expr))))
+
   override def render(l: LogicalPlan): Doc =
     def concatStmts(lst: List[LogicalPlan]): Doc =
       lst match
@@ -899,16 +909,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
                 wl("from", indentedBrace(subquery(a.child))) + nest(ws + "as" + ws + tableAlias)
               )
         }
-      case j @ Join(_, _, r: Join, NoJoinCriteria, false, _)
-          if r.joinType == JoinType.ImplicitJoin &&
-            (isCrossJoin(j) || j.joinType == JoinType.InnerJoin) &&
-            !endsWithSource(j.copy(right = r.left)) =>
-        // Its text, `cross join a, b`, joins one by one
-        val left = j.copy(right = r.left)
-        left.copyMetadataFrom(j)
-        val oneByOne = r.copy(left = left)
-        oneByOne.copyMetadataFrom(r)
-        relation(oneByOne)
+      case JoinedOneByOne(joined) =>
+        relation(joined)
       case j: Join =>
         val hasLeft = !j.left.isInstanceOf[EmptyRelation]
         val left    =
@@ -959,7 +961,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
               separator + asof + text("full join")
             case JoinType.CrossJoin =>
               separator + asof + text("cross join")
-            case JoinType.ImplicitJoin if endsWithSource(j.left) =>
+            case JoinType.ImplicitJoin if endsWithSource(j.left) && !joinsTwice(j.left) =>
               text(",")
             case JoinType.ImplicitJoin =>
               separator + text("cross join")
@@ -1916,6 +1918,41 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
       case _ =>
         !isPipeline(r)
 
+  /** `a cross join (b join c on x)` as it's printed: `(a cross join b) join c on x` */
+  private object JoinedOneByOne:
+    def unapply(r: Relation): Option[Join] =
+      r match
+        case j @ Join(_, _, right: Join, NoJoinCriteria, false, _)
+            if (
+              isCrossJoin(j) || j.joinType == JoinType.InnerJoin
+            ) &&
+              (right.joinType == JoinType.ImplicitJoin || joinsOneByOne(right)) =>
+          val left = j.copy(right = right.left)
+          left.copyMetadataFrom(j)
+          val joined = right.copy(left = left)
+          joined.copyMetadataFrom(right)
+          Some(joined)
+        case _ =>
+          None
+
+  /**
+    * Whether joins follow the sources twice, as in `a join b on x, c join d on y`. A query takes no
+    * comma after the second ones
+    */
+  private def joinsTwice(r: Relation): Boolean =
+    @scala.annotation.tailrec
+    def loop(r: Relation, beforeJoin: Boolean, beforeComma: Boolean): Boolean =
+      r match
+        case JoinedOneByOne(joined) =>
+          loop(joined, beforeJoin, beforeComma)
+        case j: Join if j.joinType == JoinType.ImplicitJoin =>
+          loop(j.left, beforeJoin, beforeComma = beforeJoin)
+        case j: Join =>
+          beforeComma || loop(j.left, beforeJoin = true, beforeComma = false)
+        case _ =>
+          false
+    loop(r, beforeJoin = false, beforeComma = false)
+
   /** Whether `on` after a nested join belongs to the outer join */
   private def endsBeforeOn(r: Relation): Boolean =
     r match
@@ -2141,40 +2178,15 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
           // Special handling for MAP(...) so we can emit Wvlet-native map { key: value, ... }
           f.base match
             case id: Identifier if id.unquotedValue.equalsIgnoreCase("map") && f.window.isEmpty =>
-
-              val args    = f.args.map(a => mapArg(a.value))
-              val isPlain =
-                args match
-                  case List(ArrayConstructor(keys, _), ArrayConstructor(_, _)) =>
-                    keys.forall(isMapKey)
-                  case _ =>
-                    args.size % 2 == 1 || args.grouped(2).forall(p => isMapKey(p.head))
-              if !isPlain then
-                return text("`map`") + paren(cl(args.map(expr)))
-
-              val entries: List[Doc] =
-                args match
-                  case List(ArrayConstructor(keys, _), ArrayConstructor(values, _)) =>
-                    keys
-                      .zip(values)
-                      .map { case (k, v) =>
-                        wl(mapKeyDoc(k) + ":", expr(v))
-                      }
-                  case _ if args.size % 2 == 0 =>
-                    args
-                      .grouped(2)
-                      .collect { case List(k, v) =>
-                        wl(mapKeyDoc(k) + ":", expr(v))
-                      }
-                      .toList
-                  case _ =>
-                    // Fallback: render as-is (function call)
-                    val base    = expr(f.base)
-                    val argsDoc = paren(cl(f.args.map(x => expr(x))))
-                    val w       = f.window.map(x => expr(x))
-                    return wl(base + argsDoc, w)
-
-              wl("map", brace(cl(entries)))
+              MapArguments.of(f.args.map(a => mapArg(a.value))) match
+                case MapArguments.Entries(entries) =>
+                  mapOf(entries)
+                case MapArguments.Lists(keys, values) =>
+                  mapCall(expr(keys), expr(values))
+                case MapArguments.Undecided(first, second) =>
+                  mapCall(expr(first), expr(second))
+                case _: MapArguments.Unpaired =>
+                  expr(f.base) + paren(cl(f.args.map(x => expr(x))))
             case _ =>
               val base =
                 f.base match
@@ -2502,21 +2514,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
               wl(name + ":", expr(f.value))
             }
           brace(cl(fields))
-        case m: MapValue if !m.entries.forall(e => isMapKey(e.key)) =>
-          val keys   = bracket(cl(m.entries.map(e => expr(e.key))))
-          val values = bracket(cl(m.entries.map(e => expr(e.value))))
-          text("`map`") + paren(cl(keys, values))
         case m: MapValue =>
-          // Wvlet map syntax requires identifier-like keys. When the key is a string literal
-          // (e.g., coming from SQL 'key'), render it as a double-quoted identifier
-          // to keep the generated Wvlet code parseable: map { "key": value }
-
-          val entries = m
-            .entries
-            .map { e =>
-              wl(mapKeyDoc(e.key) + ":", expr(e.value))
-            }
-          wl("map", brace(cl(entries)))
+          mapOf(m.entries.map(e => e.key -> e.value))
         case b: Between =>
           wl(operand(b.e), "between", operand(b.a), "and", operand(b.b))
         case b: NotBetween =>

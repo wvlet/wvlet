@@ -15,6 +15,7 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.ModelSymbolInfo
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.SQLDialect
+import wvlet.lang.compiler.SQLDialect.MapSyntax
 import wvlet.lang.compiler.WvletEngineFunctionNames
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
@@ -4351,6 +4352,20 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         expr(key)
     group(wl(k + ":", expr(value)))
 
+  /** A map of the keys and values in the form of the database */
+  private def mapOf(entries: List[(Expression, Expression)], span: Span)(using
+      sc: SyntaxContext
+  ): Doc =
+    dbType.mapConstructorSyntax match
+      case MapSyntax.KeyValue =>
+        wl("MAP", brace(cl(entries.map((k, v) => mapEntry(k, v)))))
+      case MapSyntax.ArrayPair =>
+        val (keys, values) = entries.unzip
+        text("MAP") +
+          paren(cl(expr(ArrayConstructor(keys, span)), expr(ArrayConstructor(values, span))))
+      case MapSyntax.Pairs =>
+        text("map") + paren(cl(entries.flatMap((k, v) => List(expr(k), expr(v)))))
+
   /** A value to write, where the word DEFAULT is the default of the column, not a name */
   private def writtenValue(e: Expression)(using sc: SyntaxContext): Doc =
     e match
@@ -4550,60 +4565,27 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           case baseId: Identifier if baseId.unquotedValue.toLowerCase == "map" =>
             if f.window.nonEmpty || f.filter.nonEmpty then
               syntaxError("map takes no OVER or FILTER")
-            // Normalize MAP constructor across dialects and argument styles
-            val args = f.args.map(_.value)
-            args match
-              // Two-array form
-              case List(ArrayConstructor(keys, _), ArrayConstructor(values, _)) =>
-                dbType.mapConstructorSyntax match
-                  case SQLDialect.MapSyntax.KeyValue =>
-                    val entries = keys
-                      .zip(values)
-                      .map { case (k, v) =>
-                        mapEntry(k, v)
-                      }
-                    wl("MAP", brace(cl(entries)))
-                  case SQLDialect.MapSyntax.ArrayPair =>
-                    text("MAP") +
-                      paren(
-                        cl(
-                          List(
-                            expr(ArrayConstructor(keys, f.span)),
-                            expr(ArrayConstructor(values, f.span))
-                          )
-                        )
-                      )
-              // Variadic key/value arguments
-              case _ =>
-                if args.length % 2 != 0 then
-                  throw StatusCode
-                    .INVALID_ARGUMENT
-                    .newException(
-                      s"map takes pairs of a key and a value, but has ${args.length} argument(s)",
-                      ctx.sourceLocationAt(f.span)
-                    )
-                dbType.mapConstructorSyntax match
-                  case SQLDialect.MapSyntax.KeyValue =>
-                    val entries: List[Doc] = args
-                      .grouped(2)
-                      .toList
-                      .collect { case List(k, v) =>
-                        mapEntry(k, v)
-                      }
-                    wl("MAP", brace(cl(entries)))
-                  case SQLDialect.MapSyntax.ArrayPair =>
-                    val (keys, values) =
-                      args
-                        .grouped(2)
-                        .toList
-                        .collect { case List(k, v) =>
-                          (k, v)
-                        }
-                        .unzip
-                    val keysArr   = ArrayConstructor(keys, f.span)
-                    val valuesArr = ArrayConstructor(values, f.span)
-                    text("MAP") + paren(cl(List(expr(keysArr), expr(valuesArr))))
-            end match
+            MapArguments.of(f.args.map(_.value)) match
+              case MapArguments.Entries(entries) =>
+                mapOf(entries, f.span)
+              case _: MapArguments.Lists if dbType.mapConstructorSyntax == MapSyntax.Pairs =>
+                throw StatusCode
+                  .NOT_IMPLEMENTED
+                  .newException(
+                    s"${dbType} has no map of a list of keys and a list of values. Write each key with its value: map(key1, value1, key2, value2, ...)",
+                    ctx.sourceLocationAt(f.span)
+                  )
+              case MapArguments.Lists(keys, values) =>
+                text("map") + paren(cl(expr(keys), expr(values)))
+              case MapArguments.Undecided(first, second) =>
+                text("map") + paren(cl(expr(first), expr(second)))
+              case MapArguments.Unpaired(size) =>
+                throw StatusCode
+                  .INVALID_ARGUMENT
+                  .newException(
+                    s"map takes pairs of a key and a value, but has ${size} argument(s)",
+                    ctx.sourceLocationAt(f.span)
+                  )
 
           case DotRef(qual, method: UnquotedIdentifier, _, _)
               if SqlGenerator.operatorMethods.contains(method.unquotedValue) && f.window.isEmpty &&
@@ -5108,18 +5090,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             case _ =>
               e
 
-        dbType.mapConstructorSyntax match
-          case SQLDialect.MapSyntax.KeyValue =>
-            val entries: List[Doc] = m
-              .entries
-              .map { e =>
-                mapEntry(keyExpr(e.key), e.value)
-              }
-            wl("MAP", brace(cl(entries)))
-          case SQLDialect.MapSyntax.ArrayPair =>
-            val keys   = ArrayConstructor(m.entries.map(x => keyExpr(x.key)), m.span)
-            val values = ArrayConstructor(m.entries.map(_.value), m.span)
-            text("MAP") + paren(cl(List(expr(keys), expr(values))))
+        mapOf(m.entries.map(e => keyExpr(e.key) -> e.value), m.span)
       case b: Between =>
         wl(
           operand(b.e, SqlPrecedence.Other),

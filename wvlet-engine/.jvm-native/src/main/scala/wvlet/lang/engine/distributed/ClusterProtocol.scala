@@ -17,6 +17,7 @@ import wvlet.lang.BuildInfo
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ObjectDatabase
+import wvlet.lang.engine.catalog.TableFolderMissing
 import wvlet.uni.cloud.CloudErrorCode
 import wvlet.uni.cloud.CloudException
 
@@ -100,6 +101,17 @@ final case class TaskLease(
 /** The files of a write's task attempt: their sink, and what their names start with */
 final case class TaskWrite(prefix: String, sink: WriteSink)
 
+/** The files that an attempt of a write's task wrote, whose names start with `prefix` */
+final case class TaskFiles(prefix: String, files: Seq[WrittenFile]):
+  /** The attempt's number in write `writeId` */
+  def attemptOf(writeId: String): Int = WriteFiles
+    .attemptOf(writeId, s"${prefix}0")
+    .getOrElse(
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException(s"The files ${prefix}* aren't those of write ${writeId}")
+    )
+
 /** Where a producer task's pages can be fetched now */
 enum ProducerLocation:
   /** From `attempt` on `worker` */
@@ -132,8 +144,8 @@ final case class HeartbeatReply(
 
 /**
   * Why a task attempt failed. Those with a `fault` may come from the worker's host instead of the
-  * query, so the query runs once more without that worker. After a LostInput (a producer's output,
-  * or the coordinator's answer) it runs again on any worker
+  * query, so the query runs once more without that worker, or under `durable` only the task does.
+  * After a LostInput (a producer's output, or the coordinator's answer) it runs again on any worker
   */
 enum TaskFailure(val fault: Option[String]):
   case Query       extends TaskFailure(None)
@@ -142,6 +154,8 @@ enum TaskFailure(val fault: Option[String]):
   case Access      extends TaskFailure(Some("wasn't allowed to read the data"))
   case Memory      extends TaskFailure(Some("ran out of memory"))
   case Environment extends TaskFailure(Some("can't load a part of Wvlet or its setup"))
+  // The server runs the query itself if no other worker sees the folder either
+  case NoTableFolder extends TaskFailure(Some("doesn't see the folder of a table"))
   // The coordinator writes the rows itself then
   case NoWriteFolder extends TaskFailure(None)
 
@@ -175,6 +189,8 @@ object TaskFailure:
             Access
           case _ =>
             Files
+      case _: TableFolderMissing =>
+        NoTableFolder
       case w: WvletLangException =>
         w.statusCode match
           case StatusCode.FILE_NOT_FOUND | StatusCode.CORRUPTED_DATA_FILE =>

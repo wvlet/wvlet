@@ -266,6 +266,46 @@ class SqlPrinterTest extends UniTest:
     failure("select map(a) from t") shouldBe StatusCode.INVALID_ARGUMENT
   }
 
+  test("should print map(a, b) as a call when it can be a map of two lists") {
+    for db <- List(DuckDB, Trino, Hive, Snowflake) do
+      print("select map(ks, vs) from t", db) shouldBe "select map(ks, vs) from t"
+    print("select map(f(a), b) from t") shouldContain "map(f(a), b)"
+    print("select map(a, null) from t") shouldContain "map(a, null)"
+    print("select map(array[1], vs) from t") shouldContain "map([1], vs)"
+    print("select map(cast(a as array<int>), b) from t") shouldContain "map(cast(a as int[]), b)"
+    // DuckDB rejects lists of different lengths
+    print("select map(array[1, 2], array[3])") shouldContain "map([1, 2], [3])"
+  }
+
+  test("should print pairs of a key and a value in the form of the database") {
+    for (sql, duckdb, trino, hive) <- List(
+        ("map('k', a)", "MAP {'k': a}", "MAP(ARRAY['k'], ARRAY[a])", "map('k', a)"),
+        ("map(a, 1)", "MAP {a: 1}", "MAP(ARRAY[a], ARRAY[1])", "map(a, 1)"),
+        (
+          "map(cast(concat(a, b) as varchar), c)",
+          "MAP {cast(concat(a, b) as string): c}",
+          "MAP(ARRAY[cast(concat(a, b) as varchar)], ARRAY[c])",
+          "map(cast(concat(a, b) as string), c)"
+        ),
+        ("map(a, b, c, d)", "MAP {a: b, c: d}", "MAP(ARRAY[a, c], ARRAY[b, d])", "map(a, b, c, d)"),
+        ("map(array[a], array[b])", "MAP {a: b}", "MAP(ARRAY[a], ARRAY[b])", "map(a, b)"),
+        ("map {a: b}", "MAP {a: b}", "MAP(ARRAY[a], ARRAY[b])", "map(a, b)"),
+        ("map()", "MAP {}", "MAP(ARRAY[], ARRAY[])", "map()")
+      )
+    do
+      for (db, expected) <- List(DuckDB -> duckdb, Trino -> trino, Hive -> hive) do
+        (sql, db, print(s"select ${sql} from t", db)) shouldBe
+          (sql, db, s"select ${expected} from t")
+  }
+
+  test("should reject a map of two lists for Hive") {
+    val e = intercept[WvletLangException] {
+      print("select map(array[1], vs) from t", Hive)
+    }
+    e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    e.getMessage shouldContain "map(key1, value1, key2, value2, ...)"
+  }
+
   test("should reject SQL that would print as another query") {
     for sql <- List(
         "select a, b from t group by a b",

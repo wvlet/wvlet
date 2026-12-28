@@ -64,6 +64,8 @@ class HttpCluster(
   def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = coordinator
     .write(plan, write, cancel)
 
+  override def resumed(query: String): Option[WritingOperator] = Some(ResumedOp(coordinator, query))
+
   def close(): Unit =
     coordinator.close()
     server.close()
@@ -152,7 +154,14 @@ class HttpClusterWorker(
         writesLarge = engine.optimizer.isEnabled(Optimization.DistributedLargeRequestWrites),
         packsBlooms = engine.optimizer.isEnabled(Optimization.DistributedPackedBlooms)
       ),
-      localPages(HttpPageTransport(token, pollMillis, tls)),
+      localPages(
+        HttpPageTransport(
+          token,
+          pollMillis,
+          tls,
+          blocking = engine.optimizer.isEnabled(Optimization.DistributedBlockingPageReads)
+        )
+      ),
       options,
       spoolDir
     )
