@@ -218,9 +218,16 @@ private[exec] class WindowTopNInput(
     runner: TaskRunner,
     chunkRows: Int
 ) extends Operator:
-  private final class Chunk(rows: Seq[Batch]):
-    private val top    = ComputeOnce(() => keep(rows))
-    private val handle = runner.submit(() => top.run())
+  private final class Chunk(input: Seq[Batch]):
+    // Dropped once ranked, as a finished chunk may wait for those before it
+    private var rows = input
+    private val top  = ComputeOnce { () =>
+      val in = rows
+      rows = null
+      keep(in)
+    }
+
+    private val handle = runner.submit(() => top.runUnless(() => closed))
 
     def get(): Seq[Batch] =
       try top.get()
@@ -228,12 +235,14 @@ private[exec] class WindowTopNInput(
 
     def stop(): Unit =
       handle.cancel()
-      top.runUnless(() => true)
       top.awaitIfStarted()
 
   private val chunks                 = mutable.Queue.empty[Chunk]
   private var ready: Iterator[Batch] = Iterator.empty
   private var inputEnded             = false
+  @volatile
+  private var closed = false
+
   // Set by the chunk tasks
   private val pruning = AtomicBoolean(true)
 
@@ -273,13 +282,16 @@ private[exec] class WindowTopNInput(
       while !inputEnded && chunks.size < runner.parallelism do
         readChunk()
       if chunks.nonEmpty then
-        ready = chunks.dequeue().get().iterator.filter(_.size > 0)
+        // Stays queued if the wait is interrupted, so that closing waits for its task
+        ready = chunks.head.get().iterator.filter(_.size > 0)
+        chunks.dequeue()
     if ready.hasNext then
       ready.next()
     else
       null
 
   override def close(): Unit =
+    closed = true
     chunks.foreach(_.stop())
     chunks.clear()
     ready = Iterator.empty

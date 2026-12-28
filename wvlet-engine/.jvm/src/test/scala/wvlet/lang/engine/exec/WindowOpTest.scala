@@ -837,6 +837,73 @@ class WindowOpTest extends UniTest:
     WindowOp.isSlidingFrame(win("sum", Some(FrameSpec(true, Some(0), None)))) shouldBe false
   }
 
+  test("should wait for a chunk that a task ranks when an interrupted top-N closes") {
+    val pool    = ThreadPoolRunner(2)
+    val started = CountDownLatch(1)
+    val finish  = CountDownLatch(1)
+    val begun   = AtomicInteger()
+    val ended   = AtomicInteger()
+    // A partition key that is slow to compute
+    val slow =
+      new VExpr:
+        def id: ExprId          = g.id
+        def ptype: PType        = g.ptype
+        def display: String     = "slow"
+        def eval(b: Batch): Vec =
+          begun.incrementAndGet()
+          started.countDown()
+          try
+            finish.await()
+            g.eval(b)
+          finally
+            ended.incrementAndGet()
+    val inputEnded = CountDownLatch(1)
+    // Ends once a task ranks the chunk, so that the reader doesn't rank it itself
+    val input =
+      new Operator:
+        private val it            = batches.iterator
+        def schema: Schema        = WindowOpTest.this.schema
+        override def name: String = "Input"
+
+        protected def nextBatch(): Batch =
+          if it.hasNext then
+            it.next()
+          else
+            started.await()
+            inputEnded.countDown()
+            null
+    val top = WindowTopNInput(
+      input,
+      call("rank", Nil, Seq(slow), order, None, PType.Int64),
+      WindowOp.TopN(3, ties = true),
+      pool,
+      chunkRows = 10000
+    )
+    var runningAtClose = -1
+    val reader         = Thread { () =>
+      try
+        top.next()
+      catch
+        case _: Exception =>
+          top.close()
+          runningAtClose = begun.get() - ended.get()
+      ()
+    }
+    try
+      reader.start()
+      inputEnded.await()
+      while reader.getState != Thread.State.WAITING do
+        Thread.sleep(1)
+      reader.interrupt()
+      reader.join(100)
+      finish.countDown()
+      reader.join()
+      runningAtClose shouldBe 0
+    finally
+      finish.countDown()
+      pool.shutdown()
+  }
+
   test("should not pile up the input of a top-N while the runner is busy") {
     val busy    = CountDownLatch(1)
     val pool    = ThreadPoolRunner(2)
