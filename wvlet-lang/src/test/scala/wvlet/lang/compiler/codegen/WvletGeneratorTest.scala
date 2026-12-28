@@ -1083,6 +1083,20 @@ class WvletGeneratorTest extends UniTest:
       print(printed).replaceAll("\\s+", " ") shouldBe printed
   }
 
+  test("should print a comma after the second joins of a query as a cross join") {
+    def convert(from: String): String = fromSql(s"select * from ${from}")
+      .replaceAll("\\s+", " ")
+      .replace(" ,", ",")
+    val twice = "s join a on s.x = a.x, n join b on n.x = b.x"
+    convert(s"${twice}, e") shouldContain s"from ${twice} cross join e"
+    convert(s"${twice}, e, f") shouldContain s"from ${twice} cross join e cross join f"
+    convert(s"${twice}, e join f on e.x = f.x") shouldContain
+      s"from ${twice} cross join e join f on e.x = f.x"
+    // One group of joins takes commas on both sides
+    for from <- Seq("s, n join b on n.x = b.x, e, f", "s join a on s.x = a.x, n, e") do
+      convert(from) shouldContain s"from ${from}"
+  }
+
   test("should read the side of a trim in any case") {
     fromSql("select trim(Both from a) from t").replace("`", "") shouldContain "trim(a)"
     fromSql("select trim(Leading from a) from t").replace("`", "") shouldContain "ltrim(a)"
