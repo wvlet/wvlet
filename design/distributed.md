@@ -389,7 +389,7 @@ With `distributed_mode_selection`, a cluster's `ClusterAccelerator` chooses per 
 
 ### Query templates
 
-A repeated query is recognized by its template (`engine/dispatch/QueryTemplates`), so that its past runs can tell how it will run. Nothing chooses an engine by it yet.
+A repeated query is recognized by its template (`engine/dispatch/QueryTemplates`), so that its past runs can tell how it will run.
 
 - A template is a version and the SHA-256 of the owner, the profile, and the compiled plan in a normal form. The normal form holds names of tables and columns, and is never stored, logged, or sent: only the hash leaves `QueryTemplates`.
 - It comes from the compiler's plan with models expanded, not from the engine's bound plan, which has already computed subqueries into constants and doesn't exist for a query that runs on Trino.
@@ -399,6 +399,19 @@ A repeated query is recognized by its template (`engine/dispatch/QueryTemplates`
 - Raise `QueryTemplates.Version` when the hash of a query changes. `QueryTemplatesTest` keeps one hash as it is.
 - A flow stage also has a template of its project, flow, and stage names, which holds when its query is edited. The id of a run or an attempt is never part of a template.
 - `PlanFeatures` holds the numbers of the plan: scans, joins, aggregates, sorts, and windows, and from the engine the input bytes after pruning and the input rows, which are absent when a table doesn't tell them.
+
+### Learned choices
+
+`DispatchPolicy` (`engine/dispatch`) chooses among the engines that can run a query, from the past runs of its template. Mode selection doesn't use it yet.
+
+- It is a function without I/O, clock, or randomness: `DispatchRequest` holds the history, the engines, and the time.
+- It needs the latest ten runs of the template on each engine, and the number of each run among all of the template's.
+- The caller gives only engines that return the same rows, and only runs that the user may see.
+- An engine's prediction comes from the template's own runs, or else from similar plans, or else from the size rule (`PredictionBasis`). An unknown input size scales nothing.
+- The default engine stays without a clear gain. An engine that ran out of memory or time isn't used for the next run, and is avoided until `failureAge` has passed, doubled for each further failure, and the query ran elsewhere a few times. Only a run on an input of about the same size clears a failure. A query that failed for another reason says nothing about its engine.
+- Trials are off by default (`DispatchOptions.trials`). A trial is the only run of the query, never a second one.
+- Bars, checked by `DispatchSimulationTest` on simulated engines with noise, growing data, wrong statistics, rare long runs, sudden changes, and little memory: with trials, in total within 10% of the best engine per query from the fourth run on, and better than each single engine. Change the policy only with these passing.
+- Known limitation: when an engine that a query doesn't use becomes faster, the policy sees it at the next comparison, after 20 runs on another engine or more. An engine known to be slower is compared less often.
 
 ## Scaling
 
