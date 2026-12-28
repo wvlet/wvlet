@@ -36,6 +36,12 @@ trait QueryProgressMonitor extends AutoCloseable:
   def engineQueryPlaced(placement: String): Unit = {}
 
   /**
+    * The statement reported last ([[engineQueryStarted]]), or the part of it that ran on a cluster,
+    * now runs at `placement`, with the reason
+    */
+  def engineQueryMoved(placement: String): Unit = {}
+
+  /**
     * A part of the statement reported next runs on a cluster: `progress` reads its stages while and
     * after it runs, None before it starts. It holds no plan or rows, so a monitor may keep it
     */

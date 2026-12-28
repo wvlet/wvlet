@@ -11,6 +11,8 @@ import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.compiler.WvletHome
+import wvlet.lang.engine.catalog.IcebergWarehouse
+import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.distributed.ClusterWorkerConfig
 import wvlet.lang.engine.distributed.LaunchedWorker
@@ -121,8 +123,8 @@ class DurableRestartTest extends UniTest:
       "home/.wvlet/profiles.json",
       s"""{"profiles": [{"name": "local", "connectors": [
          |  {"name": "wvlet", "type": "wvlet", "catalog": "wvlet", "schema": "main",
-         |   "properties": {"tables": {"items": "${lineitem}", "orders": "${orders}"}}}]}]}"""
-        .stripMargin
+         |   "properties": {"tables": {"items": "${lineitem}", "orders": "${orders}"},
+         |                  "warehouse": "${dir}/warehouse"}}]}]}""".stripMargin
     )
 
     private val serverLog = dir.resolve("server.log").toFile
@@ -331,6 +333,42 @@ class DurableRestartTest extends UniTest:
         r.close()
         eventually("the exchange to go")(onlyEpochs(site.exchangeKeys))
       }
+      client.close()
+    }
+  }
+
+  test("should go on with a query on a warehouse table, at the snapshot it started with") {
+    withSite { site =>
+      val stored = join.replace("from items", "from stored")
+      // The messages of its errors
+      def ran(query: String, key: String): String =
+        val id = site.submit(key, query)
+        eventually(s"the end of query ${id}")(site.detail(key, id).summary.status.isFinished)
+        site.detail(key, id).errors.map(_.message).mkString("\n")
+      ran("from items save to stored", root) shouldBe ""
+      // The access policy decides before workers get anything to read
+      ran(stored, alice) shouldContain "stored"
+      site.grantAlice("orders", "stored")
+      ran(stored, bob) shouldContain "stored"
+      val client   = site.client(alice)
+      val expected = client.execute(stored).rows.toList
+      expected.size shouldBe 5
+
+      eventually("the exchanges to go")(onlyEpochs(site.exchangeKeys))
+      val gate = CommitGate(site.s3, free = 1)
+      val r    = client.execute(stored)
+      val rows = CompletableFuture.supplyAsync(() => r.rows.toList)
+      gate.awaitHeld()
+      site.stopServer(kill = true)
+      // Another program doubles the table's rows
+      val w = IcebergWarehouse(site.dir.resolve("warehouse").toString)
+      val t = w.table("stored")
+      w.append("stored", t.schema, t.scan(ScanSpec()).toSeq)
+      gate.open()
+      site.startServer()
+      rows.get(90, TimeUnit.SECONDS) shouldBe expected
+      site.detail(alice, r.queryId).enginePlans.head shouldContain "Resumed["
+      (client.execute(stored).rows.toList == expected) shouldBe false
       client.close()
     }
   }
