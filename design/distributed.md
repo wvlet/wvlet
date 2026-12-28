@@ -393,6 +393,7 @@ A repeated query is recognized by its template (`engine/dispatch/QueryTemplates`
 - A template is a version and the SHA-256 of the owner, the profile, and the compiled plan in a normal form. The normal form holds names of tables and columns, and is never stored, logged, or sent: only the hash leaves `QueryTemplates`.
 - It comes from the compiler's plan with models expanded, not from the engine's bound plan, which has already computed subqueries into constants and doesn't exist for a query that runs on Trino.
 - Left out: literals, the values of `in` lists and `values`, limits, aliases, the order of `and` conditions, and dates in the names of tables and files. Columns are written as the expressions that compute them, so subqueries, `with` queries, models, and flow steps give the template of the SQL query they stand for.
+- A window or aggregate function is written with the rows it reads, which are other rows after a limit, a `group by`, or a join. An expression computed below an outer join is marked, since it is null in the rows without a match.
 - A node without a rule is written with all of its fields. A missing rule can then split a template in two, which costs history, but never merges different plans.
 - Raise `QueryTemplates.Version` when the hash of a query changes. `QueryTemplatesTest` keeps one hash as it is.
 - A flow stage also has a template of its project, flow, and stage names, which holds when its query is edited. The id of a run or an attempt is never part of a template.

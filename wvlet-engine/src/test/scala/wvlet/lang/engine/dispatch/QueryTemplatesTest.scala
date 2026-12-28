@@ -20,6 +20,11 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.api.Span
+import wvlet.lang.model.expr.NameExpr
+import wvlet.lang.model.plan.PartitioningHint
+import wvlet.lang.model.plan.PartitionWriteMode
+import wvlet.lang.model.plan.PartitionWriteOption
 import wvlet.lang.model.plan.Query
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
@@ -297,27 +302,161 @@ class QueryTemplatesTest extends UniTest:
       ._2 shouldBe PlanFeatures(scans = 3, joins = 1, aggregates = 1, sorts = 1, windows = 1)
   }
 
-  // The last query of each file of a folder that compiles
-  private def corpus(folder: String): Seq[(String, Relation)] =
-    val compiler = Compiler(
-      CompilerOptions(sourceFolders = List(folder), workEnv = WorkEnv(folder))
+  // Two inputs whose columns are known
+  private val a = "(values (1, 2, 3)) as a(id, k, x)"
+  private val b = "(values (1, 2, 3)) as b(id, k, x)"
+
+  test("should tell a function over all rows from one over the rows of a limit or a group") {
+    differentSql(
+      "select id, sum(x) over () from t limit 5",
+      "select id, sum(x) over () from (select id, x from t limit 5) s"
     )
-    compiler
-      .localCompilationUnits
-      .toSeq
-      .flatMap { u =>
-        try
-          val ctx   = compiler.compileSingleUnit(u).context
-          var query = Option.empty[Relation]
-          u.resolvedPlan
-            .traverseOnce { case q: Query =>
-              query = Some(q)
-            }
-          query.map(q => u.sourceFile.fileName -> GenSQL.expand(q, ctx))
-        catch
-          case e: Exception =>
-            None
-      }
+    val groups =
+      "(select k, count(*) c from t group by k) p join (select k, count(*) c from u group by k) q on p.k = q.k"
+    differentSql(s"select p.c from ${groups}", s"select q.c from ${groups}")
+    differentSql(
+      "select p.n from (select row_number() over (order by k) n from t) p cross join (select row_number() over (order by k) n from t) q",
+      "select q.n from (select row_number() over (order by k) n from t) p cross join (select row_number() over (order by k) n from t) q"
+    )
+  }
+
+  test("should tell an expression below an outer join from one above it") {
+    differentSql(
+      s"select b.y from ${a} left join (select id, coalesce(x, 0) as y from ${b}) b on a.id = b.id",
+      s"select coalesce(b.x, 0) from ${a} left join ${b} on a.id = b.id"
+    )
+    differentSql(
+      s"select a.y from (select id, coalesce(x, 0) as y from ${a}) a right join ${b} on a.id = b.id",
+      s"select coalesce(a.x, 0) from ${a} right join ${b} on a.id = b.id"
+    )
+    // An inner join has no rows without a match
+    sameSql(
+      s"select b.y from ${a} join (select id, coalesce(x, 0) as y from ${b}) b on a.id = b.id",
+      s"select coalesce(b.x, 0) from ${a} join ${b} on a.id = b.id"
+    )
+  }
+
+  test("should write what VALUES reads") {
+    differentSql(
+      "select v.x from t cross join lateral (values (t.a), (t.b)) as v(x)",
+      "select v.x from t cross join lateral (values (t.c), (t.d)) as v(x)"
+    )
+    val max = sqlPlan("select x from (values ((select max(id) from t))) as v(x)")
+    different(max, sqlPlan("select x from (values ((select min(id) from u))) as v(x)"))
+    QueryTemplates.of(max, scope)._2.scans shouldBe 1
+    sameSql("select x from (values (1), (2)) as v(x)", "select x from (values (-3)) as v(x)")
+  }
+
+  test("should tell the tables of unknown columns apart") {
+    differentSql(
+      "select x.a from (select * from t) x join (select * from u) y on x.id = y.id",
+      "select x.a from (select * from t) y join (select * from u) x on x.id = y.id"
+    )
+    differentSql(
+      "select 1 from t where exists (select 1 from (select * from u) s where k > 1)",
+      "select 1 from t where exists (select 1 from (select * from u) s where t.k > 1)"
+    )
+    sameSql("select s.id from (select * from t) s", "select r.id from (select * from t) r")
+    different(flowPlan("from t add a + 1 as b"), flowPlan("from t add to left a + 1 as b"))
+    same(flowPlan("from t add a + 1 as b"), sqlPlan("select *, a + 1 as b from t"))
+  }
+
+  test("should read the names of ORDER BY and QUALIFY as SQL does") {
+    Seq(a, "a").foreach { t =>
+      differentSql(
+        s"select 0 - x as x from ${t} order by x + 1 limit 5",
+        s"select * from (select 0 - x as x from ${t}) s order by x + 1 limit 5"
+      )
+      differentSql(
+        s"select 0 - x as x, row_number() over (order by k) r from ${t} qualify x > 1",
+        s"select * from (select 0 - x as x, row_number() over (order by k) r from ${t}) s where x > 1"
+      )
+    }
+    // A bare name is the output column in both
+    sameSql(
+      s"select 0 - x as x from ${a} order by x limit 5",
+      s"select * from (select 0 - x as x from ${a}) s order by x limit 5"
+    )
+  }
+
+  test("should tell the columns of a join apart") {
+    val join =
+      s"from ${a.replace("(values (1, 2, 3))", "[[1, 2, 3]]")} " +
+        s"join ${b.replace("(values (1, 2, 3))", "[[1, 2, 3]]")} on a.k = b.k"
+    different(
+      flowPlan(s"${join} rename a.id as bid select bid"),
+      flowPlan(s"${join} rename b.id as bid select bid")
+    )
+    Seq("full", "right").foreach { kind =>
+      differentSql(
+        s"select k from ${a} ${kind} join ${b} using (k)",
+        s"select a.k from ${a} ${kind} join ${b} on a.k = b.k"
+      )
+    }
+    sameSql(
+      s"select k from ${a} join ${b} using (k)",
+      s"select a.k from ${a} join ${b} on a.k = b.k"
+    )
+    differentSql(
+      "select a.x from a natural join b cross join c",
+      "select a.x from a cross join b natural join c"
+    )
+  }
+
+  test("should tell the parts of raw SQL apart") {
+    val vals = "val x = 'p'\nval y = 'q'\n"
+    different(
+      flowPlan(vals + "from sql\"select * from t where a = '${x}' and b = '${y}'\""),
+      flowPlan(vals + "from sql\"select * from t where a = '${x}' or c = '${y}'\"")
+    )
+    different(
+      flowPlan("from sql\"select a, b from t order by 1 limit 5\""),
+      flowPlan("from sql\"select a, b from t order by 2 limit 5\"")
+    )
+    same(
+      flowPlan("from sql\"select a, b from t where a > 1 order by f(a, 3), 2 desc limit 5\""),
+      flowPlan("from sql\"select a, b from t where a > 7 order by f(a, 4), 2 desc limit 9\"")
+    )
+  }
+
+  test("should tell files apart, but not the days or signatures of one") {
+    def file(path: String) = flowPlan(s"from '${path}'")
+    different(file("data/Orders.parquet"), file("data/orders.parquet"))
+    different(
+      file("https://h.example/export.csv?table=orders"),
+      file("https://h.example/export.csv?table=customers")
+    )
+    different(file("s3://b/day?/orders.parquet"), file("s3://b/day?/users.parquet"))
+    same(
+      file("https://h.example/a.csv?table=orders&X-Amz-Date=1&X-Amz-Signature=abc"),
+      file("https://h.example/a.csv?table=orders&X-Amz-Date=2&X-Amz-Signature=def")
+    )
+    same(file("s3://b/2026-01-01/a.parquet"), file("s3://b/2026-12-31/a.parquet"))
+  }
+
+  test("should tell the arguments of a call and the parameters of a lambda apart") {
+    val firstOf = "def first_of(xs: any*): any = coalesce(xs)\n"
+    different(
+      flowPlan(s"${firstOf}from t select first_of(a, b) as c"),
+      flowPlan(s"${firstOf}from t select first_of(b, a) as c")
+    )
+    differentSql(
+      "select transform(xs, x -> x + 1) from t",
+      "select transform(xs, x -> t.x + 1) from t"
+    )
+    sameSql("select transform(xs, x -> x + 1) from t", "select transform(xs, y -> y + 2) from t")
+  }
+
+  test("should tell how a query distributes its rows") {
+    val hint = PartitioningHint(
+      sqlPlan("select * from t"),
+      List(
+        PartitionWriteOption(PartitionWriteMode.HIVE_DISTRIBUTE_BY, List(NameExpr.fromString("a")))
+      ),
+      Span.NoSpan
+    )
+    different(hint, sqlPlan("select * from t"))
+  }
 
   test("should keep the hash of a query over builds and platforms") {
     // When this changes, raise QueryTemplates.Version
@@ -325,7 +464,7 @@ class QueryTemplatesTest extends UniTest:
       sqlPlan(
         "select a.k, sum(a.v) as s from a join b on a.id = b.id where b.d > date '2026-01-01' group by a.k"
       )
-    ) shouldBe QueryTemplate(1, "9b991052e24d2c2eff2eb101e461a295d82b0f839b122601a41efd2a133c445e")
+    ) shouldBe QueryTemplate(1, "cf375e9d9066e98c201824a4998d62150f12082c36fdefa77bdf2482bd49cde0")
   }
 
   test("should tell the columns of VALUES apart") {

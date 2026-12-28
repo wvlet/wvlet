@@ -25,6 +25,7 @@ import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
+import java.util.regex.Matcher
 import scala.collection.mutable
 
 /** Whose runs share a template: the user who runs the query, and the profile it runs with */
@@ -90,6 +91,13 @@ private[dispatch] class NormalForm:
   private var sorts      = 0
   private var windows    = 0
   private val shared     = mutable.ArrayBuffer.empty[String]
+  // The texts that name a column of a source, and don't compute anything
+  private val sourceColumns = mutable.Set.empty[String]
+
+  private def sourceColumn(id: String, name: String): String =
+    val text = s"${id}.${name}"
+    sourceColumns += text
+    text
 
   /** The numbers of the plan written */
   def features: PlanFeatures = PlanFeatures(scans, joins, aggregates, sorts, windows)
@@ -118,21 +126,34 @@ private[dispatch] class NormalForm:
               i.toString
             else
               name
-          Col(qualifiers, name, s"${id}.${column}")
+          Col(qualifiers, name, sourceColumn(id, column))
         }
         .toVector
     val open =
       if tpe.hasUnknownColumns || cols.isEmpty then
-        Vector(OpenSource(qualifiers, id))
+        Vector(star(qualifiers, id))
       else
         Vector.empty
-    Rows(Vector(s"${text} ${id}"), cols = cols, open = open)
+    Rows(Vector(s"${text} ${id}"), level = id, cols = cols ++ open)
+
+  /** The columns of a source that the compiler doesn't know */
+  private def star(qualifiers: Set[String], id: String): Col = Col(
+    qualifiers,
+    "*",
+    sourceColumn(id, "*")
+  )
 
   private def scan(name: String, r: Relation, details: Any*): Rows =
     scans += 1
     val full = name.toLowerCase
+    val text =
+      r match
+        case _: FileScan | _: FileRef =>
+          sourceName(name)
+        case _ =>
+          sourceName(full)
     source(
-      (sourceName(full) +: details.filter(_ != None).map(field(_, Nil, Env()))).mkString(" "),
+      (text +: details.filter(_ != None).map(field(_, Nil, Env()))).mkString(" "),
       r,
       Set(full, full.substring(full.lastIndexOf('.') + 1))
     )
@@ -150,7 +171,9 @@ private[dispatch] class NormalForm:
       case l: Lateral =>
         rowsOf(l.query, env)
       case p: PartitioningHint =>
-        rowsOf(p.child, env)
+        val in      = rowsOf(p.child, env)
+        val options = p.partitionWriteOptions.map(field(_, List(in), env))
+        in.sealedBy(s"hint[${options.mkString(",")}]", newId()).copy(order = in.order)
       case n: NamedRelation =>
         rowsOf(n.child, env).qualifiedBy(lower(n.name))
       case s: SelectAsAlias =>
@@ -190,7 +213,9 @@ private[dispatch] class NormalForm:
               expr(e, Nil, env)
         source(s"sql(${sql},${s.connector.map(_.toLowerCase)})", s)
       case v: Values =>
-        source(s"values(${v.relationType.fields.size})", v)
+        // Rows of literals are data, but others read tables or the columns of a lateral join
+        val computed = v.rows.filterNot(isLiteral).map(expr(_, Nil, env))
+        source(shorten(s"values(${(v.relationType.fields.size +: computed).mkString(";")})"), v)
       case f: TableFunctionCall =>
         scans += 1
         val args = f
@@ -210,26 +235,26 @@ private[dispatch] class NormalForm:
         val in    = rowsOf(f.child, env)
         val below =
           if in.windowed then
-            in.sealedBy("window")
+            in.sealedBy("window", newId())
           else
             in
         below.filteredBy(conjuncts(f.filterExpr).map(expr(_, below, env)))
       case q: Qualify =>
-        val in = rowsOf(q.child, env).sealedBy("window")
-        in.filteredBy(conjuncts(q.cond).map(expr(_, in, env)))
+        val in = rowsOf(q.child, env).sealedBy("window", newId())
+        in.filteredBy(conjuncts(q.cond).map(ofInput(_, in, env)))
       case j: Join =>
         join(j, env)
       case g: GroupBy =>
         aggregates += 1
         val in   = rowsOf(g.child, env)
         val keys = g.groupingKeys.map(expr(_, in, env)).distinct.sorted
-        in.sealedBy(s"group[${keys.mkString(",")}]${g.distinct}").copy(grouped = true)
+        in.sealedBy(s"group[${keys.mkString(",")}]${g.distinct}", newId()).copy(grouped = true)
       case a: Agg =>
         select(rowsOf(a.child, env), a.selectItems, aggregates = true, env)
       case c: Count =>
         aggregates += 1
-        val in = rowsOf(c.child, env).sealedBy("group[]")
-        in.copy(cols = Vector(Col(Set.empty, "count", "count(*)")), open = Vector.empty)
+        val in = rowsOf(c.child, env).sealedBy("group[]", newId())
+        in.copy(cols = Vector(Col(Set.empty, "count", s"count(*)@${in.level}")))
       case p: Project =>
         select(rowsOf(p.child, env), p.selectItems, aggregates = false, env)
       case a: AddColumnsToRelation =>
@@ -243,20 +268,16 @@ private[dispatch] class NormalForm:
         in.copy(cols = items.filterNot(c => in.has(c.name)) ++ replaced(in.cols, items))
       case e: ExcludeColumnsFromRelation if !e.child.relationType.hasUnknownColumns =>
         val in = rowsOf(e.child, env)
-        in.copy(cols = e.keep(in.cols.toList)(_.name).toVector)
+        in.copy(cols = e.keep(in.cols.toList)(_.name).toVector, hidden = Vector.empty)
       case r: RenameColumnsFromRelation if !r.child.relationType.hasUnknownColumns =>
         val in    = rowsOf(r.child, env)
-        val names =
-          r.columnAliases
-            .collect { case Alias(to, from: NameExpr, _) =>
-              lower(from) -> lower(to)
-            }
-            .toMap
-        in.copy(cols = in.cols.map(c => c.copy(name = names.getOrElse(c.name, c.name))))
+        val names = r.newNames(inputColumns(in))
+        in.copy(cols =
+          in.cols.zipWithIndex.map((c, i) => names.get(i).fold(c)(n => c.copy(name = lower(n))))
+        )
       case s: ShiftColumns if !s.child.relationType.hasUnknownColumns =>
-        val in      = rowsOf(s.child, env)
-        val columns = in.cols.map(c => InputColumn(c.name, c.qualifiers.toList, None)).toList
-        in.copy(cols = s.shift(columns).map(in.cols).toVector)
+        val in = rowsOf(s.child, env)
+        in.copy(cols = s.shift(inputColumns(in)).map(in.cols).toVector)
       case d: Distinct =>
         distinct(rowsOf(d.child, env))
       case d: Dedup =>
@@ -269,10 +290,15 @@ private[dispatch] class NormalForm:
             .map { i =>
               val key =
                 i.sortKey match
-                  case LongLiteral(n, _, _) if n >= 1 && n <= in.cols.size && in.open.isEmpty =>
+                  case LongLiteral(n, _, _) if n >= 1 && n <= in.cols.size && !in.isOpen =>
                     in.cols(n.toInt - 1).text
                   case k =>
-                    position(k).getOrElse(expr(k, in, env))
+                    position(k).getOrElse {
+                      if s.readsInput && !k.isInstanceOf[NameExpr] then
+                        ofInput(k, in, env)
+                      else
+                        expr(k, in, env)
+                    }
               sortKey(key, i)
             }
             .toVector
@@ -313,16 +339,19 @@ private[dispatch] class NormalForm:
     val in    = rowsOf(a.child, env).copy(order = Vector.empty)
     val names = a.columnNames.getOrElse(Nil).map(_.name.name.toLowerCase).toVector
     val named =
-      in.open match
-        case Vector(o) if in.cols.isEmpty && names.nonEmpty =>
+      in.cols match
+        case Vector(c) if c.isStar && names.nonEmpty && sourceColumns.contains(c.text) =>
           // A source that doesn't name its columns
-          in.copy(
-            cols = names.zipWithIndex.map((n, i) => Col(Set.empty, n, s"${o.id}.${i}")),
-            open = Vector.empty
-          )
-        case _ =>
+          val id = c.text.stripSuffix(".*")
           in.copy(cols =
-            in.cols.zipWithIndex.map((c, i) => c.copy(name = names.applyOrElse(i, _ => c.name)))
+            names.zipWithIndex.map((n, i) => Col(Set.empty, n, sourceColumn(id, i.toString)))
+          )
+        case cols if in.isOpen && names.nonEmpty =>
+          // Which columns the names are for isn't known
+          in.sealedBy(s"names[${names.mkString(",")}]", newId())
+        case cols =>
+          in.copy(cols =
+            cols.zipWithIndex.map((c, i) => c.copy(name = names.applyOrElse(i, _ => c.name)))
           )
     named.qualifiedBy(lower(a.alias))
 
@@ -330,35 +359,74 @@ private[dispatch] class NormalForm:
     joins += 1
     val l = rowsOf(j.left, env)
     // A lateral input reads the columns of the left one
-    val r    = rowsOf(j.right, env.withOuter(l))
-    val both = Rows(l.sources ++ r.sources, cols = l.cols ++ r.cols, open = l.open ++ r.open)
-    def pairs(names: List[NameExpr]): (List[String], Vector[Col]) =
-      val keys  = names.map(lower)
-      val conds = keys.map(k => equal(column(k, None, l), column(k, None, r)))
-      // The key columns once
-      (conds, l.cols ++ r.cols.filterNot(c => keys.contains(c.name)))
+    val r     = rowsOf(j.right, env.withOuter(l))
+    val level = newId()
+    // An expression computed below an outer join is null in the rows without a match, and one
+    // computed above it may not be
+    def nullable(cols: Vector[Col], side: String): Vector[Col] = cols.map(c =>
+      if sourceColumns.contains(c.text) then
+        c
+      else
+        c.copy(text = shorten(s"${level}${side}(${c.text})"))
+    )
+    val left =
+      j.joinType match
+        case JoinType.RightOuterJoin | JoinType.FullOuterJoin =>
+          nullable(l.cols, "l")
+        case _ =>
+          l.cols
+    val right =
+      j.joinType match
+        case JoinType.LeftOuterJoin | JoinType.FullOuterJoin =>
+          nullable(r.cols, "r")
+        case _ =>
+          r.cols
+    val both = Rows(l.sources ++ r.sources, level = level, cols = left ++ right)
+
+    def pairs(keys: List[String]): (List[String], Vector[Col]) =
+      // The key columns once: the value of the side that has a row
+      def merged(c: Col): Col =
+        val other = column(c.name, None, both.copy(cols = right))
+        j.joinType match
+          case JoinType.RightOuterJoin =>
+            Col(Set.empty, c.name, other)
+          case JoinType.FullOuterJoin =>
+            Col(Set.empty, c.name, shorten(s"coalesce(${c.text},${other})"))
+          case _ =>
+            c
+      (
+        keys.map(k => equal(column(k, None, l), column(k, None, r))),
+        left.map { c =>
+          if keys.contains(c.name) then
+            merged(c)
+          else
+            c
+        } ++ right.filterNot(c => keys.contains(c.name))
+      )
     val (on, cols) =
       j.cond match
         case NoJoinCriteria =>
           (Nil, both.cols)
         case u: JoinOnTheSameColumns =>
-          pairs(u.columns)
+          pairs(u.columns.map(lower))
         case JoinOn(e, _) =>
-          (conjuncts(e).map(expr(_, both, env)), both.cols)
+          (conjuncts(e).map(expr(_, l.beside(r, level), env)), both.cols)
         case JoinOnEq(keys, _) =>
-          (keys.toList.map(expr(_, both, env)), both.cols)
+          (keys.toList.map(expr(_, l.beside(r, level), env)), both.cols)
         case n: NaturalJoin =>
-          (List("natural"), both.cols)
+          j.naturalKeys
+            .map(ks => pairs(ks.map(_.toLowerCase)))
+            .getOrElse((List("natural"), both.cols))
     val isInner =
       j.joinType == JoinType.InnerJoin || j.joinType == JoinType.CrossJoin ||
         j.joinType == JoinType.ImplicitJoin
-    if isInner && !j.asof && !l.windowed && !r.windowed then
-      both.copy(cols = cols, filters = l.filters ++ r.filters).filteredBy(on)
+    val rows = both.copy(cols = cols, hidden = both.cols)
+    if isInner && !j.asof && !l.windowed && !r.windowed && on != List("natural") then
+      rows.copy(filters = l.filters ++ r.filters).filteredBy(on)
     else
       val conds = on.distinct.sorted.mkString(" and ")
-      both.copy(
-        sources = Vector(shorten(s"${j.joinType}${j.asof}[${conds}]((${l.text}),(${r.text}))")),
-        cols = cols
+      rows.copy(sources =
+        Vector(shorten(s"${j.joinType}${j.asof}[${conds}]((${l.text}),(${r.text}))"))
       )
 
   end join
@@ -367,12 +435,11 @@ private[dispatch] class NormalForm:
     val rows =
       if !in.grouped && (aggregates || items.exists(hasAggregate)) then
         this.aggregates += 1
-        in.sealedBy("group[]")
+        in.sealedBy("group[]", newId())
       else
         in
     rows.copy(
       cols = items.toVector.flatMap(columnsOf(_, rows, env)),
-      open = Vector.empty,
       hidden = rows.cols ++ rows.hidden,
       grouped = false,
       windowed = rows.windowed || items.exists(hasWindow)
@@ -391,9 +458,9 @@ private[dispatch] class NormalForm:
 
   private def columnsOf(item: Attribute, in: Rows, env: Env): Vector[Col] =
     def star(qualifier: Option[String]): Vector[Col] =
-      def isOf(qs: Set[String]) = qualifier.forall(qs.contains)
-      in.cols.filter(c => isOf(c.qualifiers)) ++
-        in.open.filter(o => isOf(o.qualifiers)).map(o => Col(o.qualifiers, "*", s"${o.id}.*"))
+      def of(cols: Vector[Col]) = cols.filter(c => qualifier.forall(c.qualifiers.contains))
+      // With the keys of USING, which the columns of the join have only once
+      Seq(of(in.cols), of(in.hidden)).maxBy(_.size * qualifier.size)
     def column(name: NameExpr, e: Expression): Vector[Col] =
       val leaf =
         if !name.isEmpty then
@@ -423,11 +490,11 @@ private[dispatch] class NormalForm:
 
   private def distinct(in: Rows): Rows =
     aggregates += 1
-    in.sealedBy(s"distinct[${in.output}]")
+    in.sealedBy(s"distinct[${in.output}]", newId())
 
   // Which rows a limit keeps depends on their order
   private def limited(in: Rows, op: String): Rows = in
-    .sealedBy(s"${op}[${in.order.mkString(",")}]")
+    .sealedBy(s"${op}[${in.order.mkString(",")}]", newId())
     .copy(order = in.order)
 
   private def setOperation(
@@ -443,8 +510,16 @@ private[dispatch] class NormalForm:
     val texts = rows.map(r => s"${r.output}|${r.text}")
     Rows(
       Vector(shorten(s"${op}${isDistinct}(${texts.mkString(";")})") + s" ${id}"),
-      cols = rows.head.cols.zipWithIndex.map((c, i) => Col(Set.empty, c.name, s"${id}.${i}")),
-      open = rows.head.open.take(1).map(_ => OpenSource(Set.empty, id))
+      level = id,
+      cols =
+        if rows.exists(_.isOpen) then
+          Vector(star(Set.empty, id))
+        else
+          rows
+            .head
+            .cols
+            .zipWithIndex
+            .map((c, i) => Col(Set.empty, c.name, sourceColumn(id, i.toString)))
     )
 
   private def withCtes(w: WithQuery, env: Env): Env =
@@ -487,12 +562,12 @@ private[dispatch] class NormalForm:
       val id = newId()
       Rows(
         Vector(s"with${c.index} ${id}"),
-        cols = c.columns.zipWithIndex.map((n, i) => Col(Set(c.name), n, s"${id}.${i}")),
-        open =
+        level = id,
+        cols =
           if c.columns.isEmpty || c.definition.get.relationType.hasUnknownColumns then
-            Vector(OpenSource(Set(c.name), id))
+            Vector(star(Set(c.name), id))
           else
-            Vector.empty
+            c.columns.zipWithIndex.map((n, i) => Col(Set(c.name), n, sourceColumn(id, i.toString)))
       )
 
   // Expressions
@@ -507,15 +582,41 @@ private[dispatch] class NormalForm:
 
   /** What computes the column `name`, in the innermost of `scopes` that has it */
   private def find(name: String, qualifier: Option[String], scopes: List[Rows]): Option[String] =
-    def isOf(qs: Set[String]) = qualifier.forall(qs.contains)
-    def in(cols: Vector[Col]) = cols.find(c => c.name == name && isOf(c.qualifiers)).map(_.text)
-    def unknown(r: Rows): Option[String] =
-      r.open.filter(o => isOf(o.qualifiers)) match
-        case Vector(o) =>
-          Some(s"${o.id}.${name}")
+    def in(cols: Vector[Col]): Option[String] =
+      val ofTable = cols.filter(c => qualifier.forall(c.qualifiers.contains))
+      ofTable
+        .find(c => c.name == name && !c.isStar)
+        .map(_.text)
+        .orElse {
+          ofTable.filter(_.isStar).distinctBy(_.text) match
+            case Vector(c) if sourceColumns.contains(c.text) =>
+              Some(sourceColumn(c.text.stripSuffix(".*"), name))
+            case Vector(c) =>
+              Some(s"${c.text}.${name}")
+            case _ =>
+              None
+        }
+    scopes.iterator.flatMap(r => in(r.cols).orElse(in(r.hidden))).nextOption()
+
+  /** `e`, whose names read the input of the last projection before its output, as in SQL */
+  private def ofInput(e: Expression, in: Rows, env: Env): String =
+    val text = expr(e, in.copy(cols = in.hidden ++ in.cols, hidden = Vector.empty), env)
+    // A name of both, where whether the input has it isn't known
+    def isUnclear(x: Expression): Boolean =
+      x match
+        case i: Identifier =>
+          val name = lower(i)
+          in.cols
+            .exists(c =>
+              c.name == name &&
+                c.text != column(name, None, in.copy(cols = in.hidden, hidden = Vector.empty))
+            )
         case _ =>
-          None
-    scopes.iterator.flatMap(r => in(r.cols).orElse(unknown(r)).orElse(in(r.hidden))).nextOption()
+          x.children.exists(isUnclear)
+    if in.hidden.exists(_.isStar) && isUnclear(e) then
+      s"input ${text}"
+    else
+      text
 
   private def expr(e: Expression, in: List[Rows], env: Env): String =
     def loop(x: Expression): String        = expr(x, in, env)
@@ -610,7 +711,16 @@ private[dispatch] class NormalForm:
       case NotBetween(x, l, r, _) =>
         s"not ${loop(x)} between ${loop(l)} and ${loop(r)}"
       case l: ListExpr =>
-        oneOf(l.exprs)
+        s"[${all(l.exprs)}]"
+      case l: LambdaExpr =>
+        val id     = newId()
+        val params =
+          l.args.zipWithIndex.map((a, i) => Col(Set.empty, lower(a), s"${id}.${i}")).toVector
+        s"${params.size}->${expr(
+            l.body,
+            Rows(Vector.empty, level = levelOf(in), cols = params) :: in,
+            env
+          )}"
       case InRelation(a, r, _) =>
         s"${loop(a)} in(${subquery(r)})"
       case NotInRelation(a, r, _) =>
@@ -620,15 +730,39 @@ private[dispatch] class NormalForm:
       case Cube(keys, _) =>
         s"cube(${all(keys)})"
       case s: InterpolatedString =>
-        val text =
+        // The values take the place of one character each, since a quoted text may contain one
+        val values = s.parts.filterNot(_.isInstanceOf[StringPart])
+        val marks  = values.indices.map(i => (0xe000 + i).toChar.toString)
+        val next   = marks.iterator
+        val sql    = sqlText(
           s.parts
             .map {
               case p: StringPart =>
-                sqlText(p.value)
-              case x =>
-                loop(x)
+                p.value
+              case _ =>
+                next.next()
             }
             .mkString
+        )
+        val filled =
+          marks
+            .zip(values)
+            .foldLeft(sql) { case (t, (mark, v)) =>
+              val value =
+                v match
+                  case l: ListExpr if t.contains(s" in(${mark})") =>
+                    oneOf(l.exprs)
+                  case l: ListExpr =>
+                    all(l.exprs)
+                  case _ =>
+                    loop(v)
+              t.replace(mark, value)
+            }
+        val text =
+          if hasWindow(s) || hasAggregate(s) then
+            s"${filled}@${levelOf(in)}"
+          else
+            filled
         countWindow(windowInText.findFirstIn(text).isDefined)
         if s.prefix.leafName == "sql" then
           text
@@ -661,10 +795,19 @@ private[dispatch] class NormalForm:
               (loop(b), Nil)
         val rest = f.window.toSeq ++ f.filter
         countWindow(f.window.isDefined)
-        s"${call(name, receiver ++ f.args.map(loop))}${rest.map(loop).mkString(" ", " ", "").trim}"
+        // Of which rows
+        val level =
+          if f.window.isDefined || AggregationFunctions.isAggregateCall(name) then
+            s"@${levelOf(in)}"
+          else
+            ""
+        s"${call(name, receiver ++ f.args.map(loop))}${rest
+            .map(loop)
+            .mkString(" ", " ", "")
+            .trim}${level}"
       case w: WindowApply =>
         countWindow(true)
-        s"${loop(w.base)}${loop(w.window)}${w.nullTreatment.getOrElse("")}"
+        s"${loop(w.base)}${loop(w.window)}${w.nullTreatment.getOrElse("")}@${levelOf(in)}"
       case other: Product =>
         s"${other.productPrefix}(${other.productIterator.map(field(_, in, env)).mkString(";")})"
       case other =>
@@ -672,6 +815,8 @@ private[dispatch] class NormalForm:
     end match
 
   end expr
+
+  private def levelOf(in: List[Rows]): String = in.headOption.fold("")(_.level)
 
   private def countWindow(isWindow: Boolean): Unit =
     if isWindow then
@@ -716,7 +861,18 @@ private[dispatch] object NormalForm:
   private val dateInName =
     "(?:19|20)\\d{2}[-_/.]?(?:0[1-9]|1[0-2])[-_/.]?(?:0[1-9]|[12]\\d|3[01])".r
 
-  private val quotedText   = "'(?:[^']|'')*'".r
+  private val quotedText = "'(?:[^']|'')*'".r
+  private val keysInText =
+    "\\b(?:order|group) by (?:[^();]|\\([^()]*\\))*?(?=\\b(?:limit|offset|having|union|fetch|window|rows|range)\\b|[();]|$)"
+      .r
+
+  private val positionInKeys = "((?:\\bby|,) ?)(\\d+)(?= ?(?:,|$|asc\\b|desc\\b|nulls\\b))".r
+
+  // The parameters of a signed URL, which change without the file
+  private val signature =
+    "(?i)(?:x-amz-|x-goog-|awsaccesskeyid=|googleaccessid=|signature=|sig=|expires=|policy=|key-pair-id=|token=|s[eptvrk]=)"
+      .r
+
   private val number       = "\\b\\d+(?:\\.\\d+)?\\b".r
   private val windowInText = "\\bover ?\\(".r
   private val callInText   = "\\b(\\w+) ?\\(".r
@@ -751,19 +907,26 @@ private[dispatch] object NormalForm:
   /** The name of a table or file, where the date of a daily one is left out */
   private def sourceName(name: String): String =
     val path =
-      if name.contains("://") then
-        // The query of a URL may hold a signature
-        name.takeWhile(_ != '?')
-      else
-        name
+      name.indexOf('?') match
+        case i if i >= 0 && name.startsWith("http") =>
+          val params = name
+            .substring(i + 1)
+            .split('&')
+            .filterNot(signature.findPrefixOf(_).isDefined)
+          s"${name.substring(0, i)}?${params.mkString("&")}"
+        case _ =>
+          name
     dateInName.replaceAllIn(path, "<date>")
 
   /** SQL text without its literals and layout */
-  private def sqlText(sql: String): String = number
-    .replaceAllIn(quotedText.replaceAllIn(sql, "?"), "?")
-    .toLowerCase
-    .replaceAll("\\s+", " ")
-    .replaceAll(" ?([(),]) ?", "$1")
+  private def sqlText(sql: String): String =
+    val unquoted = quotedText.replaceAllIn(sql, "?").toLowerCase.replaceAll("\\s+", " ")
+    // A number that is a key of ORDER BY or GROUP BY is a column's position
+    val keys = keysInText.replaceAllIn(
+      unquoted,
+      m => Matcher.quoteReplacement(positionInKeys.replaceAllIn(m.matched, "$1#p$2"))
+    )
+    number.replaceAllIn(keys, "?").replaceAll(" ?([(),]) ?", "$1")
 
   // Columns are written into what reads them, so a chain of projections could grow exponentially
   private def shorten(text: String): String =
@@ -793,6 +956,19 @@ private[dispatch] object NormalForm:
         unionInputs(b.child, isDistinct)
       case other =>
         List(other)
+
+  private def inputColumns(in: Rows): List[InputColumn] =
+    in.cols.map(c => InputColumn(c.name, c.qualifiers.toList, None)).toList
+
+  private def isLiteral(e: Expression): Boolean =
+    e match
+      case _: Literal =>
+        true
+      case _: ArrayConstructor | _: ParenthesizedExpression | _: ArithmeticUnaryExpr |
+          _: TypedExpression =>
+        e.children.forall(isLiteral)
+      case _ =>
+        false
 
   private def conjuncts(e: Expression): List[Expression] =
     e match
@@ -840,14 +1016,16 @@ private[dispatch] object NormalForm:
         e.children.exists(hasAggregate)
 
   /** A column: its name, the tables that may qualify it, and what computes it */
-  private case class Col(qualifiers: Set[String], name: String, text: String)
-
-  /** A source whose columns the compiler doesn't know */
-  private case class OpenSource(qualifiers: Set[String], id: String)
+  private case class Col(qualifiers: Set[String], name: String, text: String):
+    /** Whether it stands for columns that the compiler doesn't know */
+    def isStar: Boolean = name == "*"
 
   /**
     * The rows of a relation: those of the product of `sources` for which all of `filters` are true
     *
+    * @param level
+    *   The rows that a window or aggregate function over these ones reads. Another one after a
+    *   limit, a GROUP BY, a join, and so on
     * @param hidden
     *   The columns below a projection, which ORDER BY may still read
     * @param grouped
@@ -858,8 +1036,8 @@ private[dispatch] object NormalForm:
   private case class Rows(
       sources: Vector[String],
       filters: Vector[String] = Vector.empty,
+      level: String,
       cols: Vector[Col] = Vector.empty,
-      open: Vector[OpenSource] = Vector.empty,
       order: Vector[String] = Vector.empty,
       hidden: Vector[Col] = Vector.empty,
       grouped: Boolean = false,
@@ -868,14 +1046,24 @@ private[dispatch] object NormalForm:
     def text: String =
       s"${sources.mkString(",")} where ${filters.distinct.sorted.mkString(" and ")}"
 
-    def output: String = (cols.map(_.text) ++ open.map(o => s"${o.id}.*")).mkString(",")
+    def output: String = cols.map(_.text).mkString(",")
+
+    def isOpen: Boolean = cols.exists(_.isStar)
+
+    /** The columns of a join's inputs, as its condition reads them */
+    def beside(right: Rows, level: String): Rows = Rows(
+      Vector.empty,
+      level = level,
+      cols = cols ++ right.cols
+    )
 
     def has(column: String): Boolean = cols.exists(_.name == column)
 
     def filteredBy(conds: Seq[String]): Rows = copy(filters = filters ++ conds)
 
     /** The rows as a single source, which no filter above moves into */
-    def sealedBy(op: String): Rows = copy(
+    def sealedBy(op: String, level: String): Rows = copy(
+      level = level,
       sources = Vector(shorten(s"${op}(${text})")),
       filters = Vector.empty,
       order = Vector.empty,
@@ -885,7 +1073,6 @@ private[dispatch] object NormalForm:
 
     def qualifiedBy(name: String): Rows = copy(
       cols = cols.map(_.copy(qualifiers = Set(name))),
-      open = open.map(_.copy(qualifiers = Set(name))),
       hidden = Vector.empty
     )
 
