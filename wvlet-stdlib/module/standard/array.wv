@@ -45,6 +45,7 @@ trait array[A] = {
   def count_approx_distinct in duckdb: int = sql"approx_count_distinct(${this})"
   def count_approx_distinct in snowflake: int = sql"approx_count_distinct(${this})"
   def count_approx_distinct in bigquery: int = sql"approx_count_distinct(${this})"
+  def count_approx_distinct in hive: long = sql"approx_distinct(${this})"
 
   -- Any non-NULL value of the group, or NULL when all are NULL
   -- @example from [[7], [7]] as t(x) agg x.arbitrary
@@ -52,12 +53,14 @@ trait array[A] = {
   def arbitrary in duckdb: A = sql"any_value(${this})"
   def arbitrary in snowflake: A = sql"any_value(${this})"
   def arbitrary in bigquery: A = sql"any_value(${this})"
+  def arbitrary in hive: A = sql"min(${this})"
   -- Any non-NULL value of the group, or NULL when all are NULL
   -- @example from [[7], [7]] as t(x) agg x.any
   def any: A = sql"arbitrary(${this})"
   def any in duckdb: A = sql"any_value(${this})"
   def any in snowflake: A = sql"any_value(${this})"
   def any in bigquery: A = sql"any_value(${this})"
+  def any in hive: A = sql"min(${this})"
 
   -- Value of the first row of the group, which may be NULL. The rows are in the order of an
   -- `order by` before the `group by`, and otherwise in any order
@@ -80,9 +83,11 @@ trait array[A] = {
   -- Value of this column at the row where the given expression is smallest, skipping rows where either is NULL
   -- @example from [['a', 3], ['b', 1]] as t(name, score) agg name.min_by(score)
   def min_by(expr: sql): A = sql"min_by(${this}, ${expr})"
+  def min_by(expr:sql) in hive: A = sql"min(case when (${expr}) is not null and ${this} is not null then struct(${expr}, ${this}) end).col2"
   -- Value of this column at the row where the given expression is largest, skipping rows where either is NULL
   -- @example from [['a', 3], ['b', 1]] as t(name, score) agg name.max_by(score)
   def max_by(expr: sql): A = sql"max_by(${this}, ${expr})"
+  def max_by(expr:sql) in hive: A = sql"max(case when (${expr}) is not null and ${this} is not null then struct(${expr}, ${this}) end).col2"
 
   -- Map each grouped key (this column) to the value of the same row, e.g. key.map_agg(value).
   -- Rows with a NULL key are skipped; NULL values are kept; a group with no key gives NULL. Keys
@@ -292,18 +297,21 @@ trait array[A of numeric] = {
   -- Average of the values
   -- @example from [[1], [2], [3], [4]] as t(x) agg x.avg
   def avg: A = sql"avg(${this})"
-  -- Median of the values (approximate on Trino, Hive, and BigQuery)
+  -- Median of the values (approximate on Trino and BigQuery)
   -- @example from [[1], [2], [10]] as t(x) agg x.median
   def median: A = sql"median(${this})"
   def median in trino: A = sql"approx_percentile(${this}, 0.5)"
-  def median in hive: A = sql"percentile_approx(${this}, 0.5)"
+  def median in hive: A = sql"percentile_cont(cast(${this} as double), 0.5)"
   def median in bigquery: A = sql"approx_quantiles(${this}, 2)[offset(1)]"
   -- Sample variance
   -- @example from [[1], [2], [3], [4]] as t(x) agg x.variance
   def variance: A = sql"variance(${this})"
+  -- Hive's variance and stddev are the population forms
+  def variance in hive: A = sql"var_samp(${this})"
   -- Sample standard deviation
   -- @example from [[1], [2], [3], [4]] as t(x) agg x.stddev
   def stddev: A = sql"stddev(${this})"
+  def stddev in hive: A = sql"stddev_samp(${this})"
   -- Population standard deviation
   -- @example from [[1], [2], [3], [4]] as t(x) agg x.stddev_pop
   def stddev_pop: A = sql"stddev_pop(${this})"
@@ -320,23 +328,26 @@ trait array[A of numeric] = {
   -- Correlation coefficient of (this, x) pairs, skipping pairs with a NULL
   -- @example from [[1, 2], [2, 4], [3, 7]] as t(x, y) agg y.corr(x)
   def corr(x: sql): double = sql"corr(${this}, ${x})"
+  def corr(x: sql) in trino: double = sql"corr(cast(${this} as double), cast(${x} as double))"
   -- Population covariance of (this, x) pairs, skipping pairs with a NULL
   -- @example from [[1, 2], [2, 4], [3, 7]] as t(x, y) agg y.covar_pop(x)
   def covar_pop(x: sql): double = sql"covar_pop(${this}, ${x})"
+  def covar_pop(x: sql) in trino: double = sql"covar_pop(cast(${this} as double), cast(${x} as double))"
   -- Sample covariance of (this, x) pairs, skipping pairs with a NULL
   -- @example from [[1, 2], [2, 4], [3, 7]] as t(x, y) agg y.covar_samp(x)
   def covar_samp(x: sql): double = sql"covar_samp(${this}, ${x})"
+  def covar_samp(x: sql) in trino: double = sql"covar_samp(cast(${this} as double), cast(${x} as double))"
 
   -- Slope of the least-squares line of this (dependent) over x (independent), skipping pairs with a NULL
   -- @example from [[1, 2], [2, 4], [3, 6]] as t(x, y) agg y.regr_slope(x)
   def regr_slope(x: sql) in duckdb: double = sql"regr_slope(${this}, ${x})"
-  def regr_slope(x: sql) in trino: double = sql"regr_slope(${this}, ${x})"
+  def regr_slope(x: sql) in trino: double = sql"regr_slope(cast(${this} as double), cast(${x} as double))"
   def regr_slope(x: sql) in hive: double = sql"regr_slope(${this}, ${x})"
   def regr_slope(x: sql) in snowflake: double = sql"regr_slope(${this}, ${x})"
   -- Intercept of the least-squares line of this (dependent) over x (independent), skipping pairs with a NULL
   -- @example from [[1, 3], [2, 5], [3, 7]] as t(x, y) agg y.regr_intercept(x)
   def regr_intercept(x: sql) in duckdb: double = sql"regr_intercept(${this}, ${x})"
-  def regr_intercept(x: sql) in trino: double = sql"regr_intercept(${this}, ${x})"
+  def regr_intercept(x: sql) in trino: double = sql"regr_intercept(cast(${this} as double), cast(${x} as double))"
   def regr_intercept(x: sql) in hive: double = sql"regr_intercept(${this}, ${x})"
   def regr_intercept(x: sql) in snowflake: double = sql"regr_intercept(${this}, ${x})"
   -- Coefficient of determination of the least-squares line of this over x
@@ -347,6 +358,7 @@ trait array[A of numeric] = {
   -- Number of (this, x) pairs with no NULL
   -- @example from [[1, 2], [2, null], [3, 7]] as t(x, y) agg y.regr_count(x)
   def regr_count(x: sql) in duckdb: long = sql"regr_count(${this}, ${x})"
+  def regr_count(x: sql) in trino: long = sql"count(case when ${x} is not null then ${this} end)"
   def regr_count(x: sql) in hive: long = sql"regr_count(${this}, ${x})"
   def regr_count(x: sql) in snowflake: long = sql"regr_count(${this}, ${x})"
 

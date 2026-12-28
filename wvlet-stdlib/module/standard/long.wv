@@ -27,6 +27,7 @@ trait long = {
   -- @example 12.xor(10)
   def xor(other:long): long = sql"xor(${this}, ${other})"
   def xor(other:long) in trino: long = sql"bitwise_xor(${this}, ${other})"
+  def xor(other:long) in hive: long = sql"(${this} ^ ${other})"
   -- The 8 bytes of the long, most significant byte first
   -- @example 255.to_long.to_big_endian_64.to_hex
   def to_big_endian_64: binary = sql"unhex(lpad(hex(cast(${this} as bigint)), 16, '0'))"
@@ -42,7 +43,7 @@ trait long = {
   -- Interpret this value as a unix epoch second (in UTC)
   def from_unixtime in duckdb: timestamp = sql"make_timestamp(cast(${this} as bigint) * 1000000)"
   def from_unixtime in trino: timestamp = sql"cast(from_unixtime(${this}) AT TIME ZONE 'UTC' as timestamp)"
-  def from_unixtime in hive: timestamp = sql"cast(from_unixtime(${this}) as timestamp)"
+  def from_unixtime in hive: timestamp = sql"(cast('1970-01-01 00:00:00' as timestamp) + interval (${this}) second)"
   def from_unixtime in snowflake: timestamp = sql"to_timestamp_ntz(${this})"
   def from_unixtime in bigquery: timestamp = sql"timestamp_seconds(${this})"
 

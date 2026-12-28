@@ -75,16 +75,19 @@ trait double = {
   def is_nan in duckdb: boolean = sql"isnan(${this})"
   def is_nan in trino: boolean = sql"is_nan(${this})"
   def is_nan in bigquery: boolean = sql"is_nan(${this})"
+  def is_nan in hive: boolean = sql"cast(${this} as string) = 'NaN'"
   -- True if this value is neither NaN nor infinite
   -- @example 1.0.to_double.is_finite
   def is_finite in duckdb: boolean = sql"isfinite(${this})"
   def is_finite in trino: boolean = sql"is_finite(${this})"
   def is_finite in bigquery: boolean = sql"(not is_nan(${this}) and not is_inf(${this}))"
+  def is_finite in hive: boolean = sql"cast(${this} as string) not in ('NaN','Infinity','-Infinity')"
   -- True if this value is positive or negative infinity
   -- @example 1.0.to_double.is_infinite
   def is_infinite in duckdb: boolean = sql"isinf(${this})"
   def is_infinite in trino: boolean = sql"is_infinite(${this})"
   def is_infinite in bigquery: boolean = sql"is_inf(${this})"
+  def is_infinite in hive: boolean = sql"cast(${this} as string) in ('Infinity','-Infinity')"
 
   def between(l:double, r:double): boolean = sql"${this} between ${l} and ${r}"
 }

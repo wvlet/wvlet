@@ -38,21 +38,17 @@ class HiveBasicSpec extends ConnectorSpecRunner("spec/basic", _ != "concat-value
   override protected def unsupported: Map[String, String] = Map(
     "Has no Hive version of a function, or one that differs" ->
       Seq(
-        "agg_column_methods",
         "agg_row_methods",
         "def-return-cast",
         "engine-native-func",
         "function-arg-comparison",
         "json-pointer",
-        "stdlib_agg",
         "stdlib_array",
         "stdlib_binary",
         "stdlib_datetime",
         "stdlib_ids",
         "stdlib_map",
         "stdlib_map_agg",
-        "stdlib_math",
-        "stdlib_misc",
         "stdlib_now",
         "stdlib_range",
         "stdlib_to_array_ordered",
@@ -63,7 +59,6 @@ class HiveBasicSpec extends ConnectorSpecRunner("spec/basic", _ != "concat-value
       ),
     "Hive has no lambdas" ->
       Seq("lambda", "lambda-chain", "stdlib_array_lambda", "struct-field-methods"),
-    "Array indexes start at 0 in Hive"    -> Seq("array_access", "val-table-types"),
     "Hive has no unnest or range in FROM" ->
       Seq("for-loop", "range-table-function", "unnest", "unnest-select-star"),
     "Hive finds the key of `join using` ambiguous" ->
@@ -102,12 +97,12 @@ class HiveBasicSpec extends ConnectorSpecRunner("spec/basic", _ != "concat-value
         "model/model1",
         "nested-json",
         "query",
-        "table-in-binding",
         "unnest-cross-join",
         "update/append-to-file",
         "with-cte"
       ),
-    "SQL of DuckDB or in double quotes" ->
+    "Runs on the Wvlet engine, but this test compiles it for Hive" -> Seq("agg_col_type"),
+    "SQL of DuckDB or in double quotes"                            ->
       Seq(
         "duckdb/array_value",
         "duckdb/execute",
