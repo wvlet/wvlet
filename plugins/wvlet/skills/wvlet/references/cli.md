@@ -170,6 +170,11 @@ of another connector's tables needs `use <connector>` first. See
 https://wvlet.org/wvlet/docs/usage/federated-queries and, for limits and connector properties,
 https://wvlet.org/wvlet/docs/usage/federated-queries-reference.
 
+Connectors with the same `"sharedTables": "<name>"` in `properties` read the same tables. A query
+then may run on another of them: after its engine ran out of memory, or, on a server, where its past
+runs were faster. `use <connector>` before a query keeps it there. See
+https://wvlet.org/wvlet/docs/engines/which-engine.
+
 ## Flows
 
 A `flow` groups `stage`s into a pipeline with retries, timeouts, triggers, and schedules:

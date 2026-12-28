@@ -141,6 +141,8 @@ The operators of the [language](../syntax/index.md) mean the same on every engin
 
 To check a query before you switch, compile it for the other engine with `wvlet compile -t <engine>`.
 
+Wvlet can also choose the engine for you, when several of them read the same tables. See [Which engine runs my query?](./which-engine.md)
+
 ## Next steps
 
 - Set up an engine: [Wvlet engine](./wvlet-engine.md), [DuckDB](./duckdb.md), [Trino](./trino.md), [Snowflake](./snowflake.md), or [Hive](./hive.md).

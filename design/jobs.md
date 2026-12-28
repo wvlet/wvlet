@@ -209,9 +209,9 @@ With a `FlowStageLauncher` (`FlowRunOptions.stageLauncher`), the query stages of
 
 ## Usage history
 
-What the runs of a repeated query used, so that its next run can go to the engine that fits it ([learned choices](distributed.md#learned-choices)).
+What the runs of a repeated query used, so that its next run can go to the engine that fits it ([learned choices](dispatch.md)).
 
-- A job that ends as a run of a [query template](distributed.md#query-templates) adds a `TemplateRun` in the transaction that ends it: the engines, outcome, time, resources, and the numbers of the plan. Never add query text, literals, table names, or messages to it.
+- A job that ends as a run of a [query template](dispatch.md#query-templates) adds a `TemplateRun` in the transaction that ends it: the engines, outcome, time, resources, and the numbers of the plan. Never add query text, literals, table names, or messages to it.
 - A script has a template only if it does nothing but run one query, or store the rows of one, so that the time is that query's. How the rows are stored is part of the template. A query that went on after a restart has none, since its time isn't one run's.
 - A query that ran again on another engine, after it ran out of memory or failed where it had moved, adds a run for each, with the one that ended the job last. `runOfJob` gives the last one kept, and retention deletes all of them.
 - The newest `RunsPerEngine` runs on each engine are kept, and `number` counts all of them. A failed run stays beside the ones after it.
