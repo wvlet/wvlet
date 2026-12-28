@@ -225,6 +225,8 @@ end MirrorTable
   * @param backgroundCompaction
   *   whether compactions, and the builds of index segments, run on the subscriber's own thread, so
   *   they never delay the next cut, instead of in line after the cut
+  * @param replaceExisting
+  *   whether the first cut may replace a table of the same name that no mirror wrote
   */
 case class MirrorConfig(
     sourceId: String,
@@ -234,7 +236,8 @@ case class MirrorConfig(
     maxCatchUpVersions: Long = 1000000L,
     copyOnWrite: Boolean = false,
     compactAt: Option[Double] = Some(0.2),
-    backgroundCompaction: Boolean = true
+    backgroundCompaction: Boolean = true,
+    replaceExisting: Boolean = true
 ):
   require(maxCatchUpVersions > 0, s"maxCatchUpVersions must be positive: ${maxCatchUpVersions}")
   require(compactAt.forall(_ >= 0), s"compactAt must not be negative: ${compactAt}")
@@ -260,5 +263,7 @@ case class MirrorConfig(
   def withBackgroundCompaction(enabled: Boolean = true): MirrorConfig = copy(backgroundCompaction =
     enabled
   )
+
+  def withReplaceExisting(enabled: Boolean = true): MirrorConfig = copy(replaceExisting = enabled)
 
 end MirrorConfig

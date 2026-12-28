@@ -122,6 +122,18 @@ The table is for a store on `SegmentCommitLog`. The other logs also keep records
 - When the log no longer holds the mirror's next version (a dropped pin, or a new subscriber on an old mirror), a replicated store reads it from the archive (`Mirror.feed`). Only an archive that is empty or starts after that version is `VERSION_EXPIRED`, and the subscriber re-seeds from a snapshot. A hole in the archive, or between the archive and the log, is `CORRUPTED_LOG_RECORD` and fails the cut. A single-node store has no archive, so it re-seeds.
 - Conformance: `MirrorSubscriberConformanceTest` replays the `mirror` and `mirrorMarks` traces, `MirrorHistoryTest` runs copies of a store against one mirror, `MirrorFilesConformanceTest` the `mirrorFiles` traces of cuts of both kinds, re-seeds, and compactions from older bases and delete-file retirements (through `LogWarehouse.rewriteFilesAt`), comparing the rows and the model's data and delete files at every step, and `MirrorFeedConformanceTest` the `feed` traces.
 
+### The connector's mirror
+
+The `mirror` setting of an `oltp` connector copies all its tables into an L-Store database. The plan is [plans/2026-12-28-oltp-htap.md](../plans/2026-12-28-oltp-htap.md).
+
+- `OpenStores` has one `StoreMirror` per open folder, so connectors that share a store share its mirror, and must have the same setting. Its thread asks for the store at each cut, so it follows the store that replaces a failed one. The last connector to close cuts what is left first, so that short processes keep a mirror up to date too.
+- The source id is the name of the store's folder. It must stay the same between runs and differ between the stores of one database; the history mark still catches two stores of one name.
+- The pin is in the store's folder, so the log keeps the mirror's changes across restarts, also when the database can't be opened. A store opened without the mirror drops its pin, as nothing would move it any more (`StoreMirror.dropOldPins`).
+- A seed pins its version before it starts. Otherwise the log could drop the changes after it while a large table is copied, and every later cut would seed again. It writes each table in batches of `MirrorSubscriber.SeedBatchRows` rows, so the table never is in memory.
+- The first cut never replaces a table that no mirror wrote (`MirrorConfig.replaceExisting`), since the database may be the user's own. The job store's mirror may.
+- The last cut runs outside the lock of `OpenStores`, or a slow database would block the stores of all folders. The folder stays locked, and whoever opens it meanwhile waits.
+- `mirror_status` and `rebuild_mirror` are tools of the connector. The rebuild replaces tables, so [it needs an admin](access-control.md#contracts). `wvlet server` opens mirrored stores when it starts, not at their first query.
+
 ## Tables and keys
 
 Tables are declared with `CREATE TABLE`/`CREATE INDEX` DDL (`TableDdl`) and encoded by `TableCodec` (`wvlet.lang.oltp.table`).

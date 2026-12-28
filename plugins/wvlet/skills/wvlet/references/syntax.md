@@ -583,6 +583,9 @@ transaction {
 }
 ```
 
+With `"mirror": "data/lake"` in the connector's `properties` (it needs `path`), Wvlet keeps a columnar copy of the tables in that
+L-Store database, about 5 seconds behind (`mirrorInterval`). `call app.mirror_status()` tells how far behind it is.
+
 Plain `append to app.accounts { … }` fails on an existing key; `save to` can't replace an OLTP
 table. A block writes one store: one OLTP connector or one L-Store database. SQL: `BEGIN; ... COMMIT;` or
 `ROLLBACK;`. On DuckDB and Snowflake it compiles to `BEGIN TRANSACTION; ... COMMIT;`.

@@ -173,19 +173,7 @@ class WvletEngineSession private (
 ) extends LogSupport:
   def this(config: ConnectorConfig, baseDir: String) = this(config, baseDir, None)
 
-  private val s3Settings: S3Settings =
-    val endpoint =
-      property("s3Endpoint", "an http(s) URL without user info")(s =>
-        Some(s).filter(u => S3Settings.isEndpoint(u))
-      )
-    val region =
-      property("s3Region", "a region name")(s => Some(s).filter(_.matches("[A-Za-z0-9-]+")))
-    S3Settings(
-      region,
-      endpoint.map(_.stripSuffix("/")),
-      pathStyle = booleanProperty("s3PathStyle"),
-      anonymous = booleanProperty("s3Anonymous")
-    )
+  private val s3Settings: S3Settings = S3Settings.of(config)
 
   val engine: WvletEngine =
     owner.fold(
@@ -473,11 +461,6 @@ class WvletEngineSession private (
 
   // A rejected s3Endpoint may hold keys, so it is not printed
   private def property[A](key: String, expected: String)(parse: String => Option[A]): Option[A] =
-    def shown(v: Any): String =
-      if key == "s3Endpoint" then
-        ""
-      else
-        s": ${UrlRedaction.redact(v.toString)}"
     config
       .properties
       .get(key)
@@ -485,7 +468,11 @@ class WvletEngineSession private (
         parse(v.toString).getOrElse(
           throw StatusCode
             .INVALID_ARGUMENT
-            .newException(s"${key} of connector '${config.name}' must be ${expected}${shown(v)}")
+            .newException(
+              s"${key} of connector '${config.name}' must be ${expected}: ${UrlRedaction.redact(
+                  v.toString
+                )}"
+            )
         )
       }
 

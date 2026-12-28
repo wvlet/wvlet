@@ -27,6 +27,9 @@ import wvlet.lang.connector.KeyBounds
 import wvlet.lang.connector.KeyedTable
 import wvlet.lang.connector.KeyedTableStore
 import wvlet.lang.connector.KeyedTransaction
+import wvlet.lang.connector.ToolResult
+import wvlet.lang.connector.ToolSpec
+import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
@@ -43,10 +46,13 @@ import wvlet.lang.oltp.table.OltpTable
 import wvlet.lang.oltp.table.ColumnType
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+import wvlet.uni.json.JSON.JSONObject
+import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.log.LogSupport
 
 import java.nio.file.Path
 import scala.collection.mutable
+import scala.concurrent.duration.*
 import scala.util.control.NonFatal
 
 /** Registers the `oltp` connector type */
@@ -60,6 +66,11 @@ class OltpConnectorFactories extends ConnectorFactoryProvider:
   *   - `path`: the store folder; without it the store is in memory
   *   - `isolation`: `ssi` (the default) or `si`
   *   - `buffer`: the memory for data read from the store folder, such as `512MB` or `4GB`
+  *   - `mirror`: the L-Store database (a folder or an object store URL) to copy the tables into;
+  *     without it they aren't copied. Needs `path`
+  *   - `mirrorInterval`: how long to wait between two copies of the changes, such as `5s`
+  *   - `s3Region`, `s3Endpoint`, `s3PathStyle`, `s3Anonymous`: how to reach a mirror on S3
+  *     ([[S3Settings]])
   */
 object OltpConnectorFactory extends ConnectorFactory:
   override def connectorType: String = "oltp"
@@ -100,13 +111,96 @@ object OltpConnectorFactory extends ConnectorFactory:
       )
     property("path") match
       case Some(path) =>
-        val shared = OpenStores.acquire(path, OpenStores.Setup(tables, storeConfig))
-        OltpConnector(config.name, () => shared.store, tables, () => shared.release())
+        // As the `lstore` property of the `wvlet` connector, which names the same database
+        val database = property("mirror").map { d =>
+          if d.trim.isEmpty || d.contains("://") || Path.of(d).isAbsolute then
+            d
+          else
+            s"${workEnv.path.stripSuffix("/")}/${d}"
+        }
+        val mirror = mirrorOf(config.name, path, database, property("mirrorInterval")).map(
+          _.withS3(S3Settings.of(config))
+        )
+        val shared = OpenStores.acquire(path, OpenStores.Setup(tables, storeConfig, mirror))
+        OltpConnector(
+          config.name,
+          () => shared.store,
+          tables,
+          () => shared.release(),
+          () => shared.mirror
+        )
       case None =>
+        if property("mirror").isDefined then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"OLTP connector '${config.name}' has mirror but no path: a mirror outlives the " +
+                "process, so set the folder that stores the tables too"
+            )
         val store = OltpStore.inMemory(storeConfig)
         OltpConnector(config.name, () => store, tables, () => store.close())
+    end match
 
   end create
+
+  private[connector] def mirrorOf(
+      name: String,
+      path: String,
+      database: Option[String],
+      interval: Option[String]
+  ): Option[MirrorSetup] =
+    def invalid(message: String) = StatusCode
+      .INVALID_ARGUMENT
+      .newException(s"OLTP connector '${name}' ${message}")
+    if database.isEmpty && interval.isDefined then
+      throw invalid("has mirrorInterval but no mirror: set the L-Store database to mirror into")
+    database.map { db =>
+      val folder = Path.of(path).toAbsolutePath.normalize
+      if db.trim.isEmpty then
+        throw invalid("has an empty mirror: set a folder or an object store URL")
+      if !db.contains("://") && Path.of(db).toAbsolutePath.normalize.startsWith(folder) then
+        throw invalid(s"mirrors into ${db}, inside its own path ${path}: use another folder")
+      // The folder's name tells the stores of one database apart, and stays when its parent moves
+      val source = Option(folder.getFileName)
+        .fold("oltp")(_.toString)
+        .map(c =>
+          if c.isLetterOrDigit && c < 128 || "_.-".contains(c) then
+            c
+          else
+            '_'
+        )
+      val setup = MirrorSetup(db, source)
+      interval.fold(setup)(v =>
+        setup.withInterval(
+          intervalOf(v).getOrElse(
+            throw invalid(s"has mirrorInterval '${v}': use a time such as 500ms, 5s, or 1m")
+          )
+        )
+      )
+    }
+
+  end mirrorOf
+
+  private def intervalOf(v: String): Option[FiniteDuration] =
+    val time = "([1-9][0-9]{0,8}) ?(ms|s|m|h)".r
+    v.trim.toLowerCase match
+      case time(n, unit) =>
+        Some(
+          FiniteDuration(
+            n.toLong,
+            unit match
+              case "ms" =>
+                MILLISECONDS
+              case "s" =>
+                SECONDS
+              case "m" =>
+                MINUTES
+              case _ =>
+                HOURS
+          )
+        )
+      case _ =>
+        None
 
   private def bufferBytes(name: String, v: String): Long =
     val size = "([1-9][0-9]{0,5}) ?(MB|GB)".r
@@ -145,6 +239,11 @@ private[connector] class OpenStores(open: (IOPath, OltpConfig, Option[Long]) => 
   ):
     var users: Int = 0
 
+    /** Whether the last connector is closing it; the folder can be opened again after that */
+    var closing: Boolean = false
+
+    val mirror: Option[StoreMirror] = setup.mirror.map(StoreMirror(_, setup.tables, () => store))
+
   private val entries = mutable.HashMap.empty[String, Entry]
 
   /** One connector's use of a store, until [[release]] */
@@ -162,23 +261,36 @@ private[connector] class OpenStores(open: (IOPath, OltpConfig, Option[Long]) => 
         }
       entry.store
 
-    def release(): Unit = OpenStores.this.synchronized {
-      if !released then
-        released = true
-        entry.users -= 1
-        if entry.users == 0 then
-          entries.remove(key)
+    /** The mirror of the folder's store, if it has one */
+    def mirror: Option[StoreMirror] = entry.mirror
+
+    def release(): Unit =
+      val isLast = OpenStores.this.synchronized {
+        val last = !released && entry.users == 1
+        if !released then
+          released = true
+          entry.users -= 1
+        if last then
+          entry.closing = true
+          // Cuts the failed commits while the folder is locked, so that no later open replays them
           try
-            // Cuts the failed commits while the folder is locked, so that no later open replays them
+            reopenIfFailed(entry)
+          catch
+            case NonFatal(e) =>
+              warn(s"Could not repair the failed OLTP store at ${entry.path}: ${e.getMessage}")
+        last
+      }
+      if isLast then
+        // The mirror's last cut may take long, so the stores of other folders don't wait for it
+        try entry.mirror.foreach(_.close())
+        finally OpenStores.this.synchronized {
             try
-              reopenIfFailed(entry)
-            catch
-              case NonFatal(e) =>
-                warn(s"Could not repair the failed OLTP store at ${entry.path}: ${e.getMessage}")
-            entry.store.close()
-          finally
-            entry.lock.release()
-    }
+              try entry.store.close()
+              finally entry.lock.release()
+            finally
+              entries.remove(key)
+              OpenStores.this.notifyAll()
+          }
 
   end Use
 
@@ -200,6 +312,18 @@ private[connector] class OpenStores(open: (IOPath, OltpConfig, Option[Long]) => 
       entry.store = open(IOPath.of(entry.path), entry.setup.config, Some(failed.currentVersion))
       warn(s"Reopened the failed OLTP store at ${entry.path}")
 
+  private def opened(path: String, setup: Setup, store: OltpStore, lock: StoreLock): Entry =
+    val old = StoreMirror.dropOldPins(store, setup.mirror)
+    if old.nonEmpty then
+      warn(
+        s"The OLTP store at ${path} is no longer mirrored as ${old.mkString(", ")}. " +
+          "Its log now drops the changes that mirror lacks, so turning it on again copies " +
+          "the tables in full"
+      )
+    val entry = Entry(path, setup, store, lock)
+    entry.mirror.foreach(_.start())
+    entry
+
   /**
     * The store at `path`, opened unless this process has it open
     *
@@ -207,11 +331,19 @@ private[connector] class OpenStores(open: (IOPath, OltpConfig, Option[Long]) => 
     *   INVALID_ARGUMENT when another process has it open, or this one with another setup
     */
   def acquire(path: String, setup: Setup): Use = synchronized {
-    val key   = Path.of(path).toAbsolutePath.normalize.toString
+    val key = Path.of(path).toAbsolutePath.normalize.toString
+    while entries.get(key).exists(_.closing) do
+      wait()
     val entry = entries.getOrElseUpdate(
       key, {
         val (store, lock) = StoreLock.openWith(path)(open(IOPath.of(path), setup.config, None))
-        Entry(path, setup, store, lock)
+        try
+          opened(path, setup, store, lock)
+        catch
+          case e: Throwable =>
+            try store.close()
+            finally lock.release()
+            throw e
       }
     )
     if entry.setup != setup then
@@ -219,7 +351,7 @@ private[connector] class OpenStores(open: (IOPath, OltpConfig, Option[Long]) => 
         .INVALID_ARGUMENT
         .newException(
           s"The OLTP store at ${path} is already open in this process with other tables or " +
-            "another isolation or buffer: use the same settings, or close it first"
+            "another isolation, buffer, or mirror: use the same settings, or close it first"
         )
     reopenIfFailed(entry)
     entry.users += 1
@@ -230,8 +362,11 @@ end OpenStores
 
 private[connector] object OpenStores
     extends OpenStores((dir, config, cutAfter) => OltpStore.open(dir, config, cutAfter = cutAfter)):
-  /** What the connectors of one folder must agree on, since it decides how rows are written */
-  case class Setup(tables: Seq[OltpTable], config: OltpConfig)
+  /**
+    * What the connectors of one folder must agree on: how rows are written, and where they are
+    * mirrored
+    */
+  case class Setup(tables: Seq[OltpTable], config: OltpConfig, mirror: Option[MirrorSetup] = None)
 
 /**
   * A connector over an OLTP store opened in this process: its tables are typed for the compiler,
@@ -239,14 +374,45 @@ private[connector] object OpenStores
   *
   * @param store
   *   the store of the next transaction, which changes when a shared store is reopened
+  * @param mirror
+  *   the store's mirror, which [[tools]] tell about and rebuild
   */
 class OltpConnector(
     val name: String,
     store: () => OltpStore,
     oltpTables: Seq[OltpTable],
-    closeStore: () => Unit
+    closeStore: () => Unit,
+    mirror: () => Option[StoreMirror] = () => None
 ) extends Connector:
   override def connectorType: String = "oltp"
+
+  override def tools: Seq[ToolSpec] =
+    if mirror().isEmpty then
+      Nil
+    else
+      Seq(
+        ToolSpec(
+          StoreMirror.StatusTool,
+          "Tell which version of the tables the mirror holds, how many commits it is behind, " +
+            "and why its last copy failed",
+          OltpConnector.noArguments
+        ),
+        ToolSpec(
+          StoreMirror.RebuildTool,
+          "Replace the mirrored tables by new copies of the store's tables",
+          OltpConnector.noArguments
+        )
+      )
+
+  override def invoke(tool: String, args: JSONObject): ToolResult =
+    (tool, mirror()) match
+      case (StoreMirror.StatusTool, Some(m)) =>
+        ToolResult(m.status.toJson)
+      case (StoreMirror.RebuildTool, Some(m)) =>
+        m.rebuild()
+        ToolResult(m.status.toJson)
+      case _ =>
+        super.invoke(tool, args)
 
   private val byName: Map[String, OltpTable] = oltpTables.map(t => t.name.toLowerCase -> t).toMap
 
@@ -382,6 +548,10 @@ class OltpConnector(
 end OltpConnector
 
 object OltpConnector:
+  private val noArguments = JSONObject(
+    Seq("type" -> JSONString("object"), "properties" -> JSONObject(Nil))
+  )
+
   /** The engine-neutral column type of a stored type */
   def dataTypeOf(tpe: ColumnType): DataType =
     tpe match

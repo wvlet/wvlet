@@ -56,6 +56,9 @@ The connector takes these keys under `properties`:
 | `path` | The folder that stores the data. Without it, the tables live in memory until the process exits. |
 | `isolation` | `ssi` (serializable, the default) or `si` (snapshot isolation). Under `si`, a transaction fails only when a row it writes changed after it began; under `ssi`, also when a row it read changed. |
 | `buffer` | The memory for data read from the `path` folder, such as `512MB` or `4GB`. The default is a quarter of the JVM's maximum heap. The data can be larger than this: Wvlet reads the rest from disk when a query needs it. |
+| `mirror` | The L-Store database to copy the tables into: a folder, or an object store URL such as `s3://bucket/lake`. A relative folder is under the work folder, as for `lstore` of the `wvlet` connector. See [Copy the tables into L-Store](#copy-the-tables-into-l-store). Needs `path`. |
+| `mirrorInterval` | How long to wait between two copies of the changes, such as `500ms`, `5s` (the default), or `1m` |
+| `s3Region`, `s3Endpoint`, `s3PathStyle`, `s3Anonymous` | How to reach a `mirror` on S3, with the same values as for the `wvlet` connector |
 
 Tables are named `<connector>.<table>`, such as `app.accounts`. Wvlet can't create or drop them yet: change the schema file instead.
 
@@ -157,6 +160,44 @@ transaction {
 - **One store per block.** A block can read any tables, but it can write to only one store: one OLTP connector or one L-Store database. A block that writes to two fails before it commits anything.
 - **Any engine.** A block that writes only OLTP tables runs whichever engine is active, DuckDB and Snowflake too. On those engines, a write to any other table in the block fails with `NOT_IMPLEMENTED` and the block writes nothing; compile such a block to SQL (`BEGIN TRANSACTION … COMMIT`) instead. Reads of the engine's tables in the block aren't part of the OLTP transaction.
 - A single statement outside a block fails with `COMMIT_CONFLICT` on a conflict, on a server too. Put it in a block to have the server run it again.
+
+## Copy the tables into L-Store
+
+Set `mirror` to keep a columnar copy of the tables in an [L-Store](../engines/wvlet-engine-lstore.md) database. Give the `wvlet` connector the same database to query the copy:
+
+```jsonc
+"connectors": [
+  {
+    "name": "wvlet",
+    "type": "wvlet",
+    "default": true,
+    "properties": { "lstore": "data/lake" }
+  },
+  {
+    "name": "app",
+    "type": "oltp",
+    "properties": { "schema": "schema.sql", "path": "data/app", "mirror": "data/lake" }
+  }
+]
+```
+
+The process that has the store open copies all tables once, then only the rows that changed, every `mirrorInterval`. Commits don't wait for it. Each copy holds whole transactions, so the copied tables always agree with each other.
+
+```wvlet
+-- The table, with every commit so far
+from app.accounts
+
+-- Its copy, a few seconds behind
+from accounts
+```
+
+- **Check the copy** with `call app.mirror_status()`. It returns the version of the store that the copy holds, how many commits it is behind, when it last had every commit, and why the last try failed.
+- **If the database can't be reached**, commits go on, and Wvlet tries again and logs a warning. The store's folder grows until the copy catches up.
+- **If you replace the store's folder with an older backup**, the copy stops, since it has rows that the store doesn't. Run `call app.rebuild_mirror()` to copy the tables again. On a server with an access policy, only an admin can.
+- **To stop copying**, take the setting out. The copied tables stay as they are.
+- Wvlet names the store in the database after its folder (`app` for `data/app`), so keep that name, and give two stores that share a database different ones.
+- If the database already has a table of the same name that isn't a copy, Wvlet leaves it alone and copies nothing: rename one of the two.
+- Only the store can write to the copied tables. On a server, they need their own grants.
 
 ## Related pages
 

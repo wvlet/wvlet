@@ -28,9 +28,11 @@ import wvlet.lang.engine.catalog.lstore.VectorIndexes
 import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.plan.ScanFilters
+import wvlet.lang.engine.vector.Batch
 import wvlet.lang.oltp.Bytes
 import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.OltpStore
+import wvlet.lang.oltp.Transaction
 import wvlet.lang.oltp.TxnRecord
 import wvlet.uni.log.LogSupport
 
@@ -74,7 +76,7 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
   import MirrorSubscriber.*
 
   /** The store's pin that keeps the log after the mirror's version */
-  val pinName: String = s"mirror:${config.sourceId}"
+  val pinName: String = pinOf(config.sourceId)
 
   private val readsKey = OltpMirror.readsKey(config.sourceId)
 
@@ -229,14 +231,14 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
         val step   = from.fold(to)(f => f + config.maxCatchUpVersions.min(to - f))
         val landed =
           if from.isEmpty then
-            Option.when(reseed(to))(to)
+            Option.when(pinAndReseed(to))(to)
           else
             try
               Option.when(applyBatch(from.get, step))(step)
             catch
               case e: WvletLangException if e.statusCode == StatusCode.VERSION_EXPIRED =>
                 warn(s"The log no longer holds the changes after ${from.get}: re-seeding at ${to}")
-                Option.when(reseed(to))(to)
+                Option.when(pinAndReseed(to))(to)
         landed match
           case Some(v) =>
             result = Some(v)
@@ -314,6 +316,11 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
     }
 
   end applyBatch
+
+  // Pins first: a seed of a large table takes long, and the next cut needs the changes since `to`
+  private def pinAndReseed(to: Long): Boolean =
+    store.pin(pinName, to)
+    reseed(to)
 
   /** Commits every mirrored table as the store's snapshot at `to`; whether it landed */
   private[mirror] def reseed(to: Long): Boolean =
@@ -420,19 +427,28 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
 
   private def refresh(): Unit = warehouse.refresh()
 
-  // A table another source mirrors would reject every cut
+  // A table another source mirrors would reject every cut, and one that isn't mirrored is somebody's
+  // own
   private def checkSource(t: MirrorTable): Unit = warehouse
     .catalog
     .latest
     .tableNamed(t.name)
-    .flatMap((_, row) => OltpMirror.mirrorOf(row.properties))
-    .filter(_._1 != config.sourceId)
-    .foreach { (source, _) =>
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(
-          s"Table ${t.name} is mirrored from OLTP source ${source}, not ${config.sourceId}"
-        )
+    .foreach { (_, row) =>
+      OltpMirror.mirrorOf(row.properties) match
+        case Some((source, _)) if source != config.sourceId =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Table ${t.name} is mirrored from OLTP source ${source}, not ${config.sourceId}"
+            )
+        case None if !config.replaceExisting =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"The database has a table ${t.name} that isn't mirrored from OLTP source " +
+                s"${config.sourceId}. Rename or drop it, or mirror into another database."
+            )
+        case _ =>
     }
 
   private def properties(version: Long): Map[String, String] =
@@ -491,11 +507,9 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
 
   // Replaces the table with the store's rows at `to`
   private def seed(t: MirrorTable, to: Long): Unit =
-    val tx   = store.beginAt(to, Isolation.SI)
-    val rows =
-      try tx.scanPrefix(t.prefix).map((k, v) => t.decodeRow(t.primaryKey(k), v))
-      finally tx.rollback()
-    warehouse.replace(t.name, t.schema, batches(t, rows), properties(to))
+    val tx = store.beginAt(to, Isolation.SI)
+    try warehouse.replace(t.name, t.schema, SeedBatches(tx, t), properties(to))
+    finally tx.rollback()
     declareIndexes(t)
 
   // Stages the table's configured indexes in the open cut, where the table declares others
@@ -694,7 +708,7 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
 
   end rewrite
 
-  private def batches(t: MirrorTable, rows: Seq[ZSet.Row]): Seq[wvlet.lang.engine.vector.Batch] =
+  private def batches(t: MirrorTable, rows: Seq[ZSet.Row]): Seq[Batch] =
     if rows.isEmpty then
       Nil
     else
@@ -703,5 +717,39 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
 end MirrorSubscriber
 
 object MirrorSubscriber:
+  /** What the names of the mirrors' pins start with */
+  val PinPrefix: String = "mirror:"
+
+  /** The pin of the mirror of source `sourceId` */
+  def pinOf(sourceId: String): String = s"${PinPrefix}${sourceId}"
+
+  // The rows that one batch of a seed holds
+  private[mirror] val SeedBatchRows = 65536
+
+  /** The rows of `t` in `tx`, read as the batches are, so that a large table never is in memory */
+  private class SeedBatches(tx: Transaction, t: MirrorTable)
+      extends scala.collection.immutable.AbstractSeq[Batch]:
+    override def iterator: Iterator[Batch] =
+      val until = Bytes.prefixEnd(t.prefix)
+      Iterator.unfold(Option(t.prefix)) {
+        _.flatMap { from =>
+          val rows = tx.scan(from, until, SeedBatchRows)
+          Option.when(rows.nonEmpty) {
+            val batch = ZSet.batchOf(t.schema, rows.map((k, v) => t.decodeRow(t.primaryKey(k), v)))
+            // The next key after the last one read
+            val next =
+              Option.when(rows.size == SeedBatchRows)(rows.last._1 ++ Bytes(Array[Byte](0)))
+            (batch, next)
+          }
+        }
+      }
+
+    override def length: Int          = iterator.size
+    override def apply(i: Int): Batch = iterator.drop(i).next()
+
+  end SeedBatches
+
   // The version of a mirrored table, and the store's history mark at it
   private case class Held(table: LogId, version: Long, mark: Long)
+
+end MirrorSubscriber
