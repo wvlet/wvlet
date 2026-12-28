@@ -245,7 +245,9 @@ class WorkerScalerTest extends UniTest:
         InProcess(
           c,
           () =>
-            if first.getAndSet(false) then
+            // The query's last task: another one would take the only slot of the next worker, and wait
+            // there for the held one
+            if c.coordinator.status("").queuedTasks == 0 && first.getAndSet(false) then
               started.countDown()
               release.await(60, TimeUnit.SECONDS)
         )
