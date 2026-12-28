@@ -311,7 +311,7 @@ Print or install the AI-agent skill embedded in this wvlet version, so coding ag
 
 ```bash
 wvlet skill                          # SKILL.md
-wvlet skill syntax                   # references/syntax.md (also models, testing, cli)
+wvlet skill syntax                   # references/syntax.md (also models, testing, cli, dbt-migration)
 wvlet skill files                    # list the files
 wvlet skill install                  # install for Claude Code, Codex, and Pi in this project
 wvlet skill install -a claude -g     # install for Claude Code in ~/.claude/skills
@@ -539,19 +539,6 @@ wvlet logout --server https://wvlet.example.com   # delete the saved tokens
 ```
 
 The npm CLI can use a saved sign-in but can't run `wvlet login`.
-
-### `wvlet import dbt`
-
-Convert a dbt project into a folder of Wvlet models, seeds, and data tests, with a report of what needs a manual fix. See [Migrating from dbt](../syntax/model-pipelines.md#migrating-from-dbt).
-
-```bash
-wvlet import dbt <dbt project folder> -o <output folder> [--force]
-```
-
-| Option | Description |
-|--------|-------------|
-| `-o, --output <folder>` | Folder to write the Wvlet project to. It must be empty or missing |
-| `--force` | Write into a non-empty folder, overwriting the files the import writes |
 
 ### `wvlet model extract`
 

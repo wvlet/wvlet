@@ -17,12 +17,12 @@ class UnknownCommandTest extends UniTest:
   }
 
   test("should name the closest subcommand") {
-    error("import", "dbtt", "shop") shouldContain
-      "Unknown command: wvlet import dbtt. Did you mean `wvlet import dbt`?"
+    error("model", "extrac", "queries") shouldContain
+      "Unknown command: wvlet model extrac. Did you mean `wvlet model extract`?"
   }
 
   test("should name the group when its own name is repeated") {
-    error("import", "import", "dbt") shouldContain "Unknown command: wvlet import import."
+    error("model", "model", "extract") shouldContain "Unknown command: wvlet model model."
   }
 
   test("should suggest nothing when no command is close") {

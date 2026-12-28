@@ -3,7 +3,7 @@
 # requires-python = "==3.12.*"
 # dependencies = ["dbt-core==1.12.8", "dbt-duckdb==1.12.0", "duckdb==2.0.1"]
 # ///
-"""Compare five modeling tasks in Wvlet and dbt, on the project of spec/dbt/shop. See design/dbt-import.md.
+"""Compare five modeling tasks in Wvlet and dbt, on the project of spec/dbt/shop. See design/dbt-comparison.md.
 
     uv run --script spec/dbt/five_tasks.py --wvlet <pack>/bin/wvlet --dbt-v2 --rounds 5
 

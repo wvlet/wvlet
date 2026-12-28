@@ -18,7 +18,6 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.dbt.DbtImporter
 import wvlet.lang.model.expr.DoubleQuotedIdentifier
 import wvlet.lang.model.plan.TableRef
 import wvlet.lang.runner.FlowExecutionResult
@@ -178,18 +177,13 @@ class SnapshotBuildTest extends UniTest:
       |model compare_country extends customer_key with {
       |  materialized: 'snapshot', compare: [country]
       |} = { from customers }
+      |
+      |model current_countries with { materialized: 'table' } = {
+      |  from updated_at
+      |  where valid_to is null
+      |  select id, country, valid_from
+      |}
       |""".stripMargin
-
-  /** The snapshots of the project that made the expected rows, reading the test's source */
-  private lazy val converted: String =
-    val r = DbtImporter.importProject("spec/snapshots/dbt")
-    r.todos shouldBe Nil
-    r.files
-      .collect {
-        case (path, text) if path.startsWith("snapshots/") || path.startsWith("models/") =>
-          text.replace("main.customers", "customers").replace("schema: 'main', ", "")
-      }
-      .mkString("\n")
 
   private val one =
     """model history extends customer_key with {
@@ -219,54 +213,48 @@ class SnapshotBuildTest extends UniTest:
         }"
     def project(models: String) = Project(onDuckDB, sequential, models)
 
-    for (from, models) <- List("models" -> strategies, "converted dbt snapshots" -> converted) do
-      test(s"keep the same history as dbt's snapshots over three days with ${from} ${name}") {
-        val p      = project(models)
-        val starts = List.newBuilder[LocalDateTime]
-        // A time taken from the clock as the day of its build
-        def dayOf(time: String): String =
-          if time.isEmpty then
-            ""
-          else
-            val t = LocalDateTime.parse(time.replace(' ', 'T'))
-            starts.result().count(!_.isAfter(t)) match
-              case 0 =>
-                time
-              case day =>
-                s"day${day}"
-        for day <- 1 to 3 do
-          p.source(spec(s"source/day${day}.csv"))
-          starts +=
-            LocalDateTime.ofInstant(
-              Instant.ofEpochMilli(System.currentTimeMillis()),
-              ZoneOffset.UTC
-            )
-          p.build()
-          def histories = List("updated_at", "updated_at_ignore", "compare_all", "compare_country")
-            .map(m => m -> p.rows(m))
-          val built = histories
-          built.foreach { (model, rows) =>
-            val expected = spec(s"expected/${model}-day${day}.csv")
-              .linesIterator
-              .drop(1)
-              .map(_.split(",", -1).toList)
-              .toList
-              .sortBy(_.mkString("|"))
-            val actual = rows.map(r => r.take(5) ++ r.drop(5).map(dayOf)).sortBy(_.mkString("|"))
-            (model, day, actual) shouldBe (model, day, expected)
-          }
-          // Another build, also a full refresh, changes nothing
-          p.build(fullRefresh = true)
-          histories shouldBe built
-          if models == converted then
-            p.rows("current_countries", List("id", "country", "valid_from")) shouldBe
-              p.rows("updated_at")
-                .filter(_.last.isEmpty)
-                .map(r => List(r(0), r(3), r(5)))
-                .sortBy(_.mkString("|"))
-        end for
-      }
-    end for
+    test(s"keep the same history as dbt's snapshots over three days ${name}") {
+      val p      = project(strategies)
+      val starts = List.newBuilder[LocalDateTime]
+      // A time taken from the clock as the day of its build
+      def dayOf(time: String): String =
+        if time.isEmpty then
+          ""
+        else
+          val t = LocalDateTime.parse(time.replace(' ', 'T'))
+          starts.result().count(!_.isAfter(t)) match
+            case 0 =>
+              time
+            case day =>
+              s"day${day}"
+      for day <- 1 to 3 do
+        p.source(spec(s"source/day${day}.csv"))
+        starts +=
+          LocalDateTime.ofInstant(Instant.ofEpochMilli(System.currentTimeMillis()), ZoneOffset.UTC)
+        p.build()
+        def histories = List("updated_at", "updated_at_ignore", "compare_all", "compare_country")
+          .map(m => m -> p.rows(m))
+        val built = histories
+        built.foreach { (model, rows) =>
+          val expected = spec(s"expected/${model}-day${day}.csv")
+            .linesIterator
+            .drop(1)
+            .map(_.split(",", -1).toList)
+            .toList
+            .sortBy(_.mkString("|"))
+          val actual = rows.map(r => r.take(5) ++ r.drop(5).map(dayOf)).sortBy(_.mkString("|"))
+          (model, day, actual) shouldBe (model, day, expected)
+        }
+        // Another build, also a full refresh, changes nothing
+        p.build(fullRefresh = true)
+        histories shouldBe built
+        p.rows("current_countries", List("id", "country", "valid_from")) shouldBe
+          p.rows("updated_at")
+            .filter(_.last.isEmpty)
+            .map(r => List(r(0), r(3), r(5)))
+            .sortBy(_.mkString("|"))
+      end for
+    }
 
     test(s"start a new version when a deleted row returns ${name}") {
       val p   = project(one)
