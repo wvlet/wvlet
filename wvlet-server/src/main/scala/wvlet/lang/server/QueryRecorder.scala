@@ -36,10 +36,10 @@ class QueryRecorder(
     secrets: StatementSecrets.Values = StatementSecrets.Values(Nil)
 ) extends QueryProgressMonitor:
   // The row limit of the script's last query, once it starts
-  private var lastQuery = Option.empty[Option[Int]]
+  private var lastQuery  = Option.empty[Option[Int]]
   private var onlyWrites = false
-  private var sqls      = Vector.empty[String]
-  private var plans     = Vector.empty[String]
+  private var sqls       = Vector.empty[String]
+  private var plans      = Vector.empty[String]
   // Whether the last of them is of the statement that started last
   private var lastIsKept = false
   private var memories   = Vector.empty[QueryMemoryUsage]

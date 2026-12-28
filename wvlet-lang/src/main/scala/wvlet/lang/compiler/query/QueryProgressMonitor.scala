@@ -93,7 +93,7 @@ object QueryProgressMonitor:
       override def reportProgress(metric: QueryMetric): Unit     = m.reportProgress(metric)
       override def newQuery(sql: String): Unit                   = m.newQuery(sql)
       override def engineQueryPlaced(placement: String): Unit    = m.engineQueryPlaced(placement)
-      override def engineQueryMoved(placement: String): Unit = m.engineQueryMoved(placement)
+      override def engineQueryMoved(placement: String): Unit     = m.engineQueryMoved(placement)
       override def engineQueryStarted(plan: => String, memory: QueryMemoryUsage): Unit = m
         .engineQueryStarted(plan, memory)
       override def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = m
