@@ -315,8 +315,8 @@ trait PlannerAggregations:
         windowCollector = saved
     val extraItems = mutable.ArrayBuffer.empty[(VExpr, Field)]
     if isPreview && rowsOf.isDefined then
-      val shown                   = inOp.schema.fields.zipWithIndex.filterNot((f, _) => isHidden(f))
-      val inputs                  = rowsOf.toList.flatMap(_.joinRow).flatMap(_.inputs.map(_.name))
+      val shown  = inOp.schema.fields.zipWithIndex.filterNot((f, _) => isOutsideRow(f))
+      val inputs = rowsOf.toList.flatMap(_.joinRow).flatMap(_.inputs.map(_.name))
       def label(f: Field): String =
         val isUnique = shown.count(_._1.name.equalsIgnoreCase(f.name)) == 1
         inputs
@@ -625,7 +625,7 @@ trait PlannerAggregations:
       .fields
       .zipWithIndex
       .collect {
-        case (f, i) if !isHidden(f) && p(f) =>
+        case (f, i) if !isOutsideRow(f) && p(f) =>
           f.name -> ColRef(i, f.ptype, f.name)
       }
     def isOf(f: Field, input: String) = f.qualifiers.exists(_.equalsIgnoreCase(input))

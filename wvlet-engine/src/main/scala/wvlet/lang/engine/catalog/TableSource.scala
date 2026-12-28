@@ -106,6 +106,9 @@ trait TableSource:
   def name: String
   def schema: Schema
 
+  /** This source with more columns that have the text of CSV columns, or None if it isn't CSV */
+  private[engine] def withTexts(texts: Seq[CsvText]): Option[TableSource] = None
+
   /** Batches with exactly the requested columns (all columns when not given), in that order */
   def scan(spec: ScanSpec): Iterator[Batch]
 

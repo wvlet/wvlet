@@ -53,6 +53,17 @@ A file needs no table definition, because Wvlet reads the column names and types
 
 A `.wv` file holds a saved query, and `from 'my_query.wv'` reads its result. See [Naming and Reusing Queries](./data-models.md#save-a-query-in-a-wv-file).
 
+### Keep the text of codes in a CSV file
+
+Wvlet infers the type of each CSV column from its values, so a zip code such as `007` can become the number 7. Cast the column to `string` to read the text in the file:
+
+```wvlet
+from 'stores.csv'
+select name, zip::string as zip   -- 007, not 7
+```
+
+The column's other uses, such as `zip + 1`, still read the number. The cast also works after steps that keep the column as it is, such as `where`, `order by`, `rename`, and `join`, and through a model that isn't materialized. After `group by zip`, `dedup`, or `concat`, and in a table that `wvlet build` saved, only the number is left, so cast before that step. In `.sql` files, `cast(zip as varchar)` converts the value.
+
 ### Read inline rows
 
 To try an operator without a table, write the rows in the query. An array of arrays is a table, and `as t(...)` names its columns:

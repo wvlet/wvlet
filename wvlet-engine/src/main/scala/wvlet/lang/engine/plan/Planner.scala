@@ -128,6 +128,9 @@ class Planner(
 
   private[engine] def isHidden(f: Field): Boolean = f.name.startsWith("__wv_")
 
+  /** Whether a field isn't part of a row as a whole: `_`, or what a sample hashes */
+  private[engine] def isOutsideRow(f: Field): Boolean = isHidden(f) || FileScan.isText(f.name)
+
   /** Whether a column is the key of one input of an outer USING join, hidden by the merged key */
   private[engine] def isUsingKey(name: String): Boolean = name.startsWith(BindScope.UsingKeyPrefix)
 

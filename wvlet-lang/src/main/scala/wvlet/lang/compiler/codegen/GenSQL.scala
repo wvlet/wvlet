@@ -23,6 +23,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.planner.ExecutionPlanner
+import wvlet.lang.compiler.pipeline.ModelBuildSpec
 import wvlet.lang.compiler.pipeline.SnapshotModel
 import wvlet.lang.compiler.pipeline.SnapshotSQL
 import wvlet.lang.compiler.analyzer.TableBindings
@@ -1304,7 +1305,12 @@ object GenSQL extends Phase("generate-sql"):
     // backquote interpolations exactly once for this region. As ModelScan is a leaf plan,
     // unexpanded model bodies are not in the tree yet, while ModelScan.modelArgs are. This
     // resolves model arguments in the caller's context before they are bound in the callee.
-    expandAllModels(substituteContextBindings(relation))
+    val expanded = expandAllModels(substituteContextBindings(relation))
+    // In SQL, a cast reads the value of a column, as in DuckDB
+    if ctx.compilationUnit.isSQL then
+      expanded
+    else
+      CsvTextCasts.rewrite(expanded)
 
   end expandRelation
 
@@ -1432,10 +1438,20 @@ object GenSQL extends Phase("generate-sql"):
                 typed.traverse { case _: ModelScan =>
                   hasScan = true
                 }
-                if hasScan then
-                  Some(expandAllModels(typed))
-                else
-                  Some(typed)
+                val body =
+                  if hasScan then
+                    expandAllModels(typed)
+                  else
+                    typed
+                Some(
+                  sym.tree match
+                    case d: ModelDef if ModelBuildSpec.isMaterialized(d) =>
+                      CsvTextCasts.ofMaterialized(CsvTextCasts.rewrite(body), d.name.name)
+                    case _ if ctx.compilationUnit.isSQL =>
+                      CsvTextCasts.rewrite(body)
+                    case _ =>
+                      body
+                )
           }
       case None =>
         warn(s"unknown model: ${m.name}")

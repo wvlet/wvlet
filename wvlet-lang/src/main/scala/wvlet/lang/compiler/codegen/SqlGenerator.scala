@@ -2062,6 +2062,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         derivedTable(indentedParen(expr(r.sqlExpr)))
       case r: RawSQL =>
         selectExpr(expr(r.sqlExpr))
+      case f: FileScan if f.texts.nonEmpty =>
+        checkRemoteAccess(f)
+        val name = expr(NameExpr.quotedName(f.tableName))
+        selectAll(group(wl(tableInput(f), "as", name)), block)
       case t: TableInput =>
         checkRemoteAccess(t)
         selectAll(tableInput(t), block)
@@ -3852,6 +3856,35 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case _ =>
         expr(name)
 
+  /**
+    * The rows of a CSV file with the text of some columns. A second read of the file gives the text
+    * of columns that aren't text, so that the types that DuckDB infers, and the values, stay the
+    * same
+    */
+  private def textScan(f: FileScan, path: Doc): Doc =
+    def quoted(name: String)           = NameExpr.quotedName(name)
+    def isRead(t: FileScan.TextColumn) = f
+      .columns
+      .exists(c => c.name.name == t.column && c.dataType == DataType.StringType)
+    val texts = f
+      .texts
+      .map { t =>
+        val from =
+          if isRead(t) then
+            "vals."
+          else
+            "texts."
+        wl(text(from) + expr(quoted(t.column)), "as", expr(NameExpr.fromString(t.name)))
+      }
+    val select = wl("select", cl(text("vals.*") :: texts)) / wl("from", path, "as", "vals")
+    indentedParen(
+      if f.texts.forall(isRead) then
+        select
+      else
+        select / text("positional join") /
+          wl(text("read_csv(") + path + text(", all_varchar = true, header = true)"), "as", "texts")
+    )
+
   // A pinned read (`from t at version 120`) is Trino's FOR VERSION AS OF; other engines have no
   // catalog versions
   private def tableInput(t: TableInput)(using sc: SyntaxContext): Doc =
@@ -3867,6 +3900,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     pin match
       case None =>
         t match
+          case f: FileScan if f.texts.nonEmpty =>
+            textScan(f, tableInput(f.copy(texts = Nil)))
           case f: FileRef if ctx.printsProjectPaths =>
             projectFile(f.filePath)
           case f: FileScan if ctx.printsProjectPaths =>

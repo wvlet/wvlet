@@ -137,6 +137,31 @@ class EngineRemoteTextTest extends UniTest:
       run(s"from '${url(n)}'") shouldBe local(n)
     }
 
+  test("should give the text that a cast reads from the bytes of one download") {
+    fresh()
+    server.put("/d/t.csv", "k,zip\n1,007\n2,123\n".getBytes, Some("\"v1\""))
+    val u = url("t.csv")
+    run(s"from '${u}' select k, zip, zip::string order by k") shouldBe
+      Seq(Seq(1L, 7L, "007"), Seq(2L, 123L, "123"))
+    server.requests.clear()
+    RemoteFiles.clear()
+    run(
+      s"from '${u}' as a join '${u}' as b on a.k = b.k select a.zip::string, b.zip as z order by z"
+    ) shouldBe Seq(Seq("007", 7L), Seq("123", 123L))
+    server.count("GET") shouldBe 1
+    Seq(
+      s"from '${u}' where k = 1 select zip::string",
+      s"from '${u}' where zip::string = '007' | select *, zip::string as z | select z",
+      s"from '${u}' where k = 1 select k, zip as x | select x::string",
+      s"with t as { from '${u}' } from t where k = 1 select zip::string",
+      s"model m = { from '${u}' }\nfrom m where k = 1 select zip::string",
+      s"model texts_of = { from '${u}' where k = 1 select zip::string as z }\nfrom texts_of select z::string",
+      s"from '${u}' where zip::string = '007' group by zip::string as c agg c::string as s | select s"
+    ).foreach(q => (q, run(q)) shouldBe (q, Seq(Seq("007"))))
+    run(s"from '${u}' where zip::string = '007'") shouldBe Seq(Seq(1L, 7L))
+    fails(StatusCode.COLUMN_NOT_FOUND)(run(s"from '${u}' select zap::string"))
+  }
+
   test("should read an empty file and one with only a header") {
     fresh()
     server.put("/d/empty.csv", Array.emptyByteArray, None)

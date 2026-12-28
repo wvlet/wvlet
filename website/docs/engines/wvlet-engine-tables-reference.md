@@ -47,7 +47,8 @@ A Parquet column of bytes that isn't marked as text is `binary`, as in DuckDB. T
 CSV and TSV files are read as follows:
 
 - The first row is the header. Quoting follows RFC 4180.
-- Each column's type is `long`, `double`, `boolean`, or `string`, from every value in the file. A value in a `string` column keeps its text: `007` stays `007`.
+- Each column's type is `long`, `double`, `boolean`, or `string`, from every value in the file. A value in a `string` column keeps its text.
+- A code such as `007` in a column of integers is the number 7. To read it as written, cast the column to `string`: `zip::string` gives `007`, and `amt::string` gives `1.50`. See [Keep the text of codes in a CSV file](../syntax/rows-and-columns.md#keep-the-text-of-codes-in-a-csv-file).
 - Malformed quoting reads as text, as in DuckDB: `1"2"3` stays `1"2"3`, and an unclosed quote ends at the line break.
 
 Options of `save to '<path>' with`:

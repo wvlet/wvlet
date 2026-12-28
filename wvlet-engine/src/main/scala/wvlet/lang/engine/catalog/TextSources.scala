@@ -512,9 +512,15 @@ class CsvSource(
     val version: Option[FileVersion] = None,
     val parallel: Boolean = true,
     partBytes: Int = CsvLayout.PartBytes,
-    known: Option[CsvLayout] = None
+    known: Option[CsvLayout] = None,
+    texts: Seq[CsvText] = Nil
 ) extends TextSource:
-  override def key: Any = ("csv", path, held.map(System.identityHashCode), version)
+  override def key: Any = ("csv", path, held.map(System.identityHashCode), version, texts)
+
+  override private[engine] def withTexts(added: Seq[CsvText]): Option[CsvSource] = Some(
+    // The size of a file that is held was checked when it was first read
+    CsvSource(name, path, held, TextSource.anySize, version, parallel, partBytes, known, added)
+  )
 
   override def descriptor: Option[SourceDescriptor] =
     Option.when(isLocalFile)(
@@ -526,7 +532,8 @@ class CsvSource(
         TextInput
           .versionInParts(path, version, partBytes)
           .filter(version.contains)
-          .map(_ => loaded.layout)
+          .map(_ => loaded.layout.copy(texts = IndexedSeq.empty)),
+        texts
       )
     )
 
@@ -539,7 +546,8 @@ class CsvSource(
     version = Some(v),
     parallel = parallel,
     partBytes = partBytes,
-    known = known.filter(_ => version.contains(v))
+    known = known.filter(_ => version.contains(v)),
+    texts = texts
   )
 
   override private[engine] def isReadInParts: Boolean =
@@ -550,7 +558,9 @@ class CsvSource(
 
   private lazy val loaded: Loaded = known
     .zip(version)
-    .map((layout, v) => Loaded(layout, Some(TextInput.ofFile(path, v)), IndexedSeq.empty))
+    .map((layout, v) =>
+      Loaded(layout.withTexts(texts), Some(TextInput.ofFile(path, v)), IndexedSeq.empty)
+    )
     .getOrElse(load())
 
   private def load(): Loaded =
@@ -567,12 +577,14 @@ class CsvSource(
             CsvLayoutCache.getOrElseUpdate(path, v, parallel)(input)
           else
             CsvLayout.of(input, CsvLayout.delimiterOf(path), parallel, partBytes)
-        Loaded(layout, Some(input), IndexedSeq.empty)
+        Loaded(layout.withTexts(texts), Some(input), IndexedSeq.empty)
       case _ =>
         val input  = TextInput.ofBytes(held.getOrElse(reading(TextSource.readFile(path))))
-        val layout = CsvLayout.of(input, CsvLayout.delimiterOf(path), parallel, partBytes)
-        beforeRows(math.min(layout.rows, Int.MaxValue.toLong).toInt, layout.header.size)
-        val all     = layout.header.indices
+        val layout = CsvLayout
+          .of(input, CsvLayout.delimiterOf(path), parallel, partBytes)
+          .withTexts(texts)
+        val all = layout.columns.indices
+        beforeRows(math.min(layout.rows, Int.MaxValue.toLong).toInt, all.size)
         val batches =
           CsvLayout.each(layout.parts.size, parallel)(
             layout.read(input, _, all, stringBytes = false)

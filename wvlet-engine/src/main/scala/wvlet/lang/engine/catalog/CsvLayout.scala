@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.*
@@ -22,29 +23,50 @@ import java.nio.charset.StandardCharsets
 /** The records that start from byte `start` until `end` of a CSV text, `rows` of them */
 private[engine] case class CsvPart(start: Long, end: Long, rows: Int)
 
+/** A column `name` with the values of `column` of a CSV file as they are written, not parsed */
+private[engine] case class CsvText(column: String, name: String)
+
 /**
   * What one pass over a CSV text finds: the names in its header, the type that all values of each
   * column have in common, and the parts that can be read on their own. The parts depend only on the
   * text and `partBytes`, so that every process cuts a file alike
+  *
+  * @param texts
+  *   more columns, after those of the header, that give the values of a column as they are written:
+  *   their names, and the positions of the columns
   */
 private[engine] case class CsvLayout(
     header: IndexedSeq[String],
     types: IndexedSeq[PType],
     parts: IndexedSeq[CsvPart],
-    delimiter: Byte
+    delimiter: Byte,
+    texts: IndexedSeq[(String, Int)] = IndexedSeq.empty
 ):
   def rows: Long = parts.iterator.map(_.rows.toLong).sum
 
   /** The columns. Of columns with one name, each has the values of the last one */
-  def columns: IndexedSeq[(String, PType)] = header.map { name =>
-    val t = types(header.lastIndexOf(name))
-    name -> (
-      if t == PType.Null then
-        PType.Str
-      else
-        t
-    )
-  }
+  def columns: IndexedSeq[(String, PType)] =
+    header.map { name =>
+      val t = types(header.lastIndexOf(name))
+      name -> (
+        if t == PType.Null then
+          PType.Str
+        else
+          t
+      )
+    } ++ texts.map((name, _) => name -> PType.Str)
+
+  /** With a column for each of `added`, the text of a column and the name for it */
+  def withTexts(added: Seq[CsvText]): CsvLayout = copy(texts =
+    added
+      .map { t =>
+        val i = header.lastIndexWhere(_.equalsIgnoreCase(t.column))
+        if i < 0 then
+          throw StatusCode.COLUMN_NOT_FOUND.newException(s"Column not found: ${t.column}")
+        t.name -> i
+      }
+      .toIndexedSeq
+  )
 
   /** The bytes that reading part `k` holds at once: its text and `columns` vectors */
   def partMemory(k: Int, columns: Int): Long =
@@ -58,8 +80,16 @@ private[engine] case class CsvLayout(
   def read(input: TextInput, k: Int, read: IndexedSeq[Int], stringBytes: Boolean): Batch =
     val part  = parts(k)
     val all   = columns
-    val cells = read.map(i => header.lastIndexOf(header(i))).toArray
-    val out   =
+    val cells =
+      read
+        .map(i =>
+          if i < header.size then
+            header.lastIndexOf(header(i))
+          else
+            texts(i - header.size)._2
+        )
+        .toArray
+    val out =
       read
         .map(i =>
           CsvColumn(all(i)._2, part.rows, (part.end - part.start) / header.size, stringBytes)

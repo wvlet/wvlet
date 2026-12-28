@@ -79,7 +79,8 @@ private[lang] object InputColumn:
       case _ =>
         ofType(r.relationType)
 
-  private def ofJoinInput(r: Relation): List[InputColumn] =
+  /** The columns of an input of a join, with the names that qualify them there */
+  def ofJoinInput(r: Relation): List[InputColumn] =
     JoinInput.hiddenName(r) match
       case Some(name) =>
         r.relationType.fields.map(f => InputColumn(f.name.name, List(name.leafName)))
@@ -337,6 +338,7 @@ private[lang] object JoinRow:
             inputs.flatMap(i =>
               i.relationType
                 .fields
+                .filterNot(f => FileScan.isText(f.name.name))
                 .map(f => Column(Some(i.name), f.name.name, f.name.name, f.dataType))
             )
           )
