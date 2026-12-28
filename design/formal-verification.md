@@ -29,6 +29,8 @@ Each claim has one owner.
 | When changing | Spec | Shares steps with |
 | --- | --- | --- |
 | Registration, heartbeats, leases, reports, or resuming a query (`ClusterCoordinator`, `ClusterWorker`, `QueryJournal`) | `ClusterLifecycle.qnt` | `Exchange/Recovery.lean` |
+| Starting, resuming, or retrying flow runs, or their request ids (`FlowExecutor`, `FlowRunState`, `FlowRunStore`) | `FlowRuns.qnt` | `FlowRun/Ownership.lean`, `LogCatalog/Requests.lean` |
+| How a build stages, stops, and publishes its models (`FlowExecutor` with `forBuild`, `FlowRunLauncher`, `LogWarehouse.stagingOnly`) | `Build.qnt` | none |
 
 ## When changing X, update the model first
 

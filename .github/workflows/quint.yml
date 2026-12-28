@@ -9,6 +9,8 @@ on:
       - 'formal/QuintTraces.lean'
       - 'formal/WvletFormal/Quint/**'
       - 'formal/WvletFormal/Exchange/Recovery.lean'
+      - 'formal/WvletFormal/FlowRun/Ownership.lean'
+      - 'formal/WvletFormal/LogCatalog/Requests.lean'
   schedule:
     - cron: '30 20 * * *'
   workflow_dispatch:

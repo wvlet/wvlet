@@ -10,7 +10,7 @@
 formal/quint/check.sh            # every check: 4 to 5 minutes on a laptop, most of them for Faults
 formal/quint/check.sh LostLease  # those whose name matches
 SIZE=small formal/quint/check.sh # what CI runs in a pull request; it runs every check once a day
-formal/quint/traces.sh           # replays random traces on the Lean models, about 10 s
+formal/quint/traces.sh           # replays random traces on the Lean models, about 15 s
 ```
 
 It needs Node.js and Java 21 or later. The script pins the Quint version, installs it under `target/quint`, and keeps the logs there. Each check has an expected result, and some must find a violation: they are the broken variants, and the proof that the good ends can be reached at all.
@@ -42,3 +42,48 @@ Left out:
 - Pages. The second task finishes once the first one's output is in the store, or written on a live worker; losing a page halfway isn't a step.
 - Tasks that fail, the limit of attempts, and a query that starts over under a new id.
 - Drains, re-planning, writes, sweeps, purges, several queries, and two servers at once (`Exchange/Recovery.lean` has those).
+
+## `FlowRuns.qnt`
+
+One flow run whose first stage saves the run's table and whose second one appends to a table that stays, with one retry each. The process that executes the run may die, or stand still for longer than its lease; the run is then started again, while attempts of the execution before may go on in other processes. The steps follow `FlowExecutor`, `FlowRunState`, and `FlowRunStore`.
+
+- `safe`: each stage adds its rows once, a stage recorded as a success has added them, and a run recorded as skipped has added none.
+- `runEnds`: under weak fairness, the run succeeds, fails, or is skipped. This assumes that somebody starts the run again after each death, as nothing does by itself (`runEndsAlone` is violated), and that every attempt ends.
+- `successStays`: an execution that was replaced doesn't bring back a run that succeeded.
+
+| Module | What may happen | Result |
+| --- | --- | --- |
+| `RunDies` | a process dies, an attempt times out, and one fails before or after its commit | all hold |
+| `RunStalls` | a live process loses its lease, and the same | all hold |
+| `RunFaults` | all of these | all hold (`successStays` isn't checked) |
+| `RunFails` | attempts fail or time out until the run fails, and a person resumes it | `safe` and `successStays` hold |
+| `NoRequests` | an attempt times out, and attempts have no request id | rows land twice |
+| `ResumeMakesRequests` | a process dies, and a resumed run makes new ids, as before #3966 | rows land twice |
+| `RestartMakesRequests` | the same for a run that starts again, as before #3967 | rows land twice |
+| `RestartIsSkipped` | the same, and the run checks again whether it may run, as before #4088 | a skipped run has added rows |
+| `StaleSaves` | a replaced execution goes on saving | a run that succeeded runs again |
+
+`traces.sh` replays the starts, saves, and lease refreshes on `FlowRun/Ownership.lean`, and the commits on `LogCatalog/Requests.lean`.
+
+Left out:
+
+- Stages without a request id, which may run twice, as the docs say: activities, commands, and stages that write files or tables of other connectors. Builds have a spec of their own.
+- The horizon below which a request id is forgotten (7 days by default).
+- The file store, whose check and write are atomic only within one process. An execution that wakes up in another process just then can write over the record of its successor.
+- Cancels, the cleanup of old runs, a start whose answer gets lost, and what a timed-out attempt does in its own process.
+
+## `Build.qnt`
+
+One `wvlet build` of two models, the second reading the first, which commit in one transaction at the end. Attempts time out, their retries start beside them, the build may be cancelled, and its commit refused. The steps follow `FlowExecutor` with `forBuild`, `FlowRunLauncher`, and `LogWarehouse.stagingOnly`. No Lean model has them, so no trace is replayed.
+
+- `safe`: nothing commits outside the build's transaction, and the second model was built from the rows of the first that are published with it.
+- `historyIsTrue`: a build recorded as a success has published its tables.
+
+| Module | What is off | Result |
+| --- | --- | --- |
+| `BuildFaults` | nothing | both hold |
+| `LateWriteCommits` | a write that finds the transaction ended fails (#3952) | a stopped attempt commits by itself |
+| `LateSaveReplaces` | a stopped attempt may not save (#3954) | the published models don't agree |
+| `RecordsBeforePublish` | the record waits for the commit (#4082) | a success that published nothing |
+
+Left out: a process that dies, a commit whose outcome isn't known (the build is recorded as failed, but may be published), builds of several databases (one commit each, so not atomic together), copies of other connectors' tables, data tests, and incremental models.
