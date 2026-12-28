@@ -1008,7 +1008,12 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
             case Nil =>
               Nil
             case head :: tail =>
-              val hd = relation(head)
+              val hd =
+                if hasOwnDefs(head) then
+                  // The other inputs can't read these definitions
+                  text("from") + ws + codeBlock(relation(head)(using InStatement))
+                else
+                  relation(head)
               // The operator and its input stay on one line, as a stage reads a new line as a pipe
               val tl = tail.map {
                 case b: BracedRelation =>
@@ -1849,6 +1854,19 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
         startsWithDefs(q.child)
       case _ =>
         r.isInstanceOf[WithQuery]
+
+  /** Whether `with` would come first when the relation is printed as steps */
+  @scala.annotation.tailrec
+  private def hasOwnDefs(r: LogicalPlan): Boolean =
+    r match
+      case _: WithQuery =>
+        true
+      case _: BracedRelation | _: AliasedRelation =>
+        false
+      case u: UnaryRelation =>
+        hasOwnDefs(u.child)
+      case _ =>
+        false
 
   /** Whether a relation starts with a query in braces that steps follow, which needs a `from` */
   @scala.annotation.tailrec

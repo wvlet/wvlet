@@ -1125,4 +1125,18 @@ class WvletGeneratorTest extends UniTest:
     fromSql("create or replace table u as select a from t") shouldContain "save to u"
   }
 
+  test("should keep the names of a WITH query in parentheses from the next query of a union") {
+    val query = "with t as (select 1 as a) select * from t"
+    for (first, op) <- Seq(
+        s"(${query})"         -> "union all",
+        s"(${query})"         -> "intersect",
+        s"(${query} limit 1)" -> "union all",
+        s"(${query}) limit 1" -> "union all"
+      )
+    do
+      val sql = s"(${first}) ${op} select * from t"
+      fromSql(sql) shouldContain "from { with t as"
+    fromSql(s"${query} union all select * from t") shouldNotContain "from { with"
+  }
+
 end WvletGeneratorTest
