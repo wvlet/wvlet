@@ -2088,7 +2088,8 @@ class ClusterCoordinator(
             .get(key)
             .map(_.words.length)
             .orElse(packedBlooms.get(key).flatMap(_.headOption).map(_.words))
-          val packed = k.packed.filter(p => (words ++ size).forall(_ == p.words))
+          val sizes  = words.toSeq ++ size
+          val packed = k.packed.filter(p => sizes.forall(_ == p.words))
           val bloom  = k.bloom.filter(b => size.forall(_ == b.words.length))
           packed.foreach(addPacked(key, _))
           bloom.foreach(b => blooms.getOrElseUpdate(key, KeyBloom.empty(b.words.length)).addAll(b))

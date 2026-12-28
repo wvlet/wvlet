@@ -208,66 +208,78 @@ class LocalClusterDurableTest extends UniTest:
     resume("", off, on)
   }
 
-  test("should filter a resumed query's probes by the keys of builds that had committed in part") {
-    val partitioned = OptimizerOptions().withDisabled(Optimization.DistributedAdaptiveBroadcast)
-    // One task at a time
-    def o(store: MemoryObjectStore) = options(store).withWorkers(1).withTasks(4).withMinTaskBytes(1)
-    val e                           = engine(partitioned)
+  Seq(true, false).foreach { sparse =>
+    test(
+      s"should filter a resumed query's probes by the keys of builds that had committed in part, distributed_sparse_blooms = ${sparse}"
+    ) {
+      val partitioned =
+        val o = OptimizerOptions().withDisabled(Optimization.DistributedAdaptiveBroadcast)
+        if sparse then
+          o
+        else
+          o.withDisabled(Optimization.DistributedSparseBlooms)
+      // One task at a time
+      def o(store: MemoryObjectStore) = options(store)
+        .withWorkers(1)
+        .withTasks(4)
+        .withMinTaskBytes(1)
+      val e = engine(partitioned)
 
-    def undisturbed(query: String): (Seq[StageJoinFilter], ClusterStats) =
-      val cluster = LocalCluster(e, o(MemoryObjectStore()))
-      val tasks   = ConcurrentHashMap[Int, Integer]()
-      cluster.setOnAttemptStart((a, _) => tasks.merge(a.stage, 1, Integer.sum))
-      try
-        rows(e.withAccelerator(ClusterAccelerator(cluster)), query)
-        val plan =
-          withQuery(query)(q => cluster.prepare(e.runtimePlan(GenSQL.expand(q, summon[Context]))))
-        JoinFilters
-          .candidates(plan.stages, Double.MaxValue)
-          .map(_.head)
-          .filter(f => tasks.getOrDefault(f.build, 0) >= 2) -> cluster.stats
-      finally
-        cluster.close()
+      def undisturbed(query: String): (Seq[StageJoinFilter], ClusterStats) =
+        val cluster = LocalCluster(e, o(MemoryObjectStore()))
+        val tasks   = ConcurrentHashMap[Int, Integer]()
+        cluster.setOnAttemptStart((a, _) => tasks.merge(a.stage, 1, Integer.sum))
+        try
+          rows(e.withAccelerator(ClusterAccelerator(cluster)), query)
+          val plan =
+            withQuery(query)(q => cluster.prepare(e.runtimePlan(GenSQL.expand(q, summon[Context]))))
+          JoinFilters
+            .candidates(plan.stages, Double.MaxValue)
+            .map(_.head)
+            .filter(f => tasks.getOrDefault(f.build, 0) >= 2) -> cluster.stats
+        finally
+          cluster.close()
 
-    // Stop once the first task of `f`'s build has committed, and resume
-    def resumed(query: String, f: StageJoinFilter): ClusterStats =
-      val store = MemoryObjectStore()
-      val first = LocalCluster(e, o(store))
-      val id    = AtomicReference[String]()
-      val tasks = java.util.concurrent.atomic.AtomicInteger()
-      first.setOnAttemptStart { (a, _) =>
-        if a.stage == f.build && tasks.incrementAndGet() == 2 then
-          id.set(a.query)
-          first.crash()
-      }
-      intercept[Exception](rows(e.withAccelerator(ClusterAccelerator(first)), query))
-      eventuallyStable(store)
-      QueryJournal(store, root, id.get).recorded(s"decision/filter-${f.probe}") shouldBe None
-      ExchangeStore(store, root)
-        .markers
-        .committed(ProducerTask(id.get, f.build, 0))
-        .isDefined shouldBe true
-      val second = LocalCluster(engine(partitioned), o(store))
-      try
-        second.coordinator.resume(id.get)
-        second.stats
-      finally
-        second.close()
-
-    // q18's build is an aggregation with a HAVING, whose tasks depend on its input's statistics
-    Seq("q3", "q18").foreach { query =>
-      val (filters, whole) = undisturbed(query)
-      (whole.joinFilters.get() > 0) shouldBe true
-      filters.nonEmpty shouldBe true
-      filters
-        .distinctBy(_.build)
-        .foreach { f =>
-          val stats = resumed(query, f)
-          (stats.restoredTasks.get() > 0) shouldBe true
-          stats.joinFilters.get() shouldBe whole.joinFilters.get()
-          // As many rows go through the exchanges as without a restart
-          stats.pageRows.get() shouldBe whole.pageRows.get()
+      // Stop once the first task of `f`'s build has committed, and resume
+      def resumed(query: String, f: StageJoinFilter): ClusterStats =
+        val store = MemoryObjectStore()
+        val first = LocalCluster(e, o(store))
+        val id    = AtomicReference[String]()
+        val tasks = java.util.concurrent.atomic.AtomicInteger()
+        first.setOnAttemptStart { (a, _) =>
+          if a.stage == f.build && tasks.incrementAndGet() == 2 then
+            id.set(a.query)
+            first.crash()
         }
+        intercept[Exception](rows(e.withAccelerator(ClusterAccelerator(first)), query))
+        eventuallyStable(store)
+        QueryJournal(store, root, id.get).recorded(s"decision/filter-${f.probe}") shouldBe None
+        ExchangeStore(store, root)
+          .markers
+          .committed(ProducerTask(id.get, f.build, 0))
+          .isDefined shouldBe true
+        val second = LocalCluster(engine(partitioned), o(store))
+        try
+          second.coordinator.resume(id.get)
+          second.stats
+        finally
+          second.close()
+
+      // q18's build is an aggregation with a HAVING, whose tasks depend on its input's statistics
+      Seq("q3", "q18").foreach { query =>
+        val (filters, whole) = undisturbed(query)
+        (whole.joinFilters.get() > 0) shouldBe true
+        filters.nonEmpty shouldBe true
+        filters
+          .distinctBy(_.build)
+          .foreach { f =>
+            val stats = resumed(query, f)
+            (stats.restoredTasks.get() > 0) shouldBe true
+            stats.joinFilters.get() shouldBe whole.joinFilters.get()
+            // As many rows go through the exchanges as without a restart
+            stats.pageRows.get() shouldBe whole.pageRows.get()
+          }
+      }
     }
   }
 
