@@ -35,7 +35,8 @@ import scala.collection.mutable
   * Orders inner joins: replaces each [[RuntimePlan.InnerJoins]], from the bottom up, with a tree of
   * joins. Single-input conditions filter their inputs, equalities between inputs become hash join
   * keys, and [[JoinOrderOptimizer]] chooses the order and the build sides from [[Stats]]. The tree
-  * outputs the same columns as the node, in its join order.
+  * outputs the same columns as the node, in its join order. A projection puts them back in the
+  * written order where they are read by position: in the query's result, and below set operations.
   *
   * The pass always runs, as lowering needs ordered joins; with `reorder_joins` disabled, the inputs
   * join in their written order.
@@ -45,8 +46,28 @@ object ReorderJoins extends Pass:
 
   override def name: String = Optimization.ReorderJoins.name
 
-  override def run(p: RuntimePlan, ctx: OptimizerContext): RuntimePlan =
-    p.withChildren(p.children.map(run(_, ctx))) match
+  override def run(p: RuntimePlan, ctx: OptimizerContext): RuntimePlan = keepingColumns(
+    p,
+    reordered(p, ctx)
+  )
+
+  /** `next` with the columns in the order of `p`, for a reader by position */
+  private def keepingColumns(p: RuntimePlan, next: RuntimePlan): RuntimePlan =
+    val columns = p.output
+    val ids     = next.output.map(_.id)
+    if ids == columns.map(_.id) || ids.toSet != columns.map(_.id).toSet then
+      next
+    else
+      Project(next, columns.map(BExpr.ref), columns)
+
+  private def reordered(p: RuntimePlan, ctx: OptimizerContext): RuntimePlan =
+    val children =
+      p match
+        case _: Union | _: SetOp =>
+          p.children.map(run(_, ctx))
+        case _ =>
+          p.children.map(reordered(_, ctx))
+    p.withChildren(children) match
       case j: InnerJoins =>
         if ctx.options.isEnabled(Optimization.ReorderJoins) then
           ctx.fired(name)
@@ -72,6 +93,8 @@ object ReorderJoins extends Pass:
           j.copy(buildLeft = swap)
       case other =>
         other
+
+  end reordered
 
   private def isOuterHashJoin(j: Join): Boolean =
     j.leftKeys.nonEmpty && !j.buildLeft &&

@@ -246,6 +246,31 @@ class EngineReorderJoinsTest extends UniTest:
     pushed.head.cond.toString shouldContain "ASIA"
   }
 
+  test("output the columns of a query without a select in written order") {
+    val region           = Seq("r_regionkey", "r_name", "r_comment")
+    val nation           = Seq("n_nationkey", "n_name", "n_regionkey", "n_comment")
+    def names(q: String) = plan(q).output.map(_.name).toList
+    names("from region join nation on r_regionkey < n_nationkey") shouldBe region ++ nation
+    names("from nation join region on r_regionkey < n_nationkey") shouldBe nation ++ region
+    names("from region join nation on r_regionkey = n_regionkey") shouldBe region ++ nation
+    names("from nation join region on r_regionkey < n_nationkey where n_name = 'JAPAN'") shouldBe
+      nation ++ region
+  }
+
+  test("read joined rows below a union by position") {
+    val q     = "from region join nation on r_regionkey < n_nationkey"
+    val union = plan(s"from {${q}} concat {${q}}")
+    def unions(p: RuntimePlan): Seq[RuntimePlan] =
+      p match
+        case u: RuntimePlan.Union =>
+          u.inputs
+        case _ =>
+          p.children.flatMap(unions)
+    val inputs = unions(union)
+    inputs.size shouldBe 2
+    inputs.foreach(_.output.head.name shouldBe "r_regionkey")
+  }
+
   test("join in written order without reorder_joins") {
     val o       = Optimizer.only(ReorderJoins, options.withDisabled(Optimization.ReorderJoins))
     val ordered = o.run(joins)
