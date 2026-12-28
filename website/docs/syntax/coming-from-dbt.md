@@ -8,7 +8,7 @@ title: Coming from dbt
 
 This page is for people who know dbt. It maps each dbt feature to Wvlet, and shows how to move a project. To learn builds from the start, read [Model Pipelines](model-pipelines.md).
 
-A Wvlet project has the same shape as a dbt project: a folder of models, built in dependency order by one command. The models are written in Wvlet's flow syntax instead of SQL with Jinja, and the compiler checks the columns and types of every reference before a build runs.
+A Wvlet project has the same shape as a dbt project: a folder of models, built in dependency order by one command. The models are written in Wvlet's flow syntax instead of SQL with Jinja, and the compiler [checks columns and types](model-pipelines.md#source-columns) before a build runs.
 
 ## Feature parity with dbt
 

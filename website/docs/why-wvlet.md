@@ -155,7 +155,7 @@ Modules resolve from the local project folder. To share models across projects, 
 
 Mark models with `with { materialized: 'table' }` and run `wvlet build` to persist them in dependency order. See [Model Pipelines](./syntax/model-pipelines).
 
-Mark a model with `materialized: 'incremental'`, and `wvlet build` keeps its table up to date by applying only what changed in its sources since the last build. You write only the model's query, with no watermark columns or `is_incremental()` filters:
+Mark a model with `materialized: 'incremental'`, and `wvlet build` keeps its table up to date by applying only what changed in its sources since the last build. You write only the model's query, with no watermark columns or filters for new rows:
 
 ```wvlet
 model daily_sales with { materialized: 'incremental' } = {
@@ -205,9 +205,9 @@ Work with data often needs one tool for exploring, another for building tables, 
 | Keep results as tables | A `materialized` model, built with [`wvlet build`](./syntax/model-pipelines.md) |
 | Run steps on a schedule | A [`flow`](./syntax/flow.md) |
 | Join tables of several databases | One [query across databases](./usage/federated-queries.md) |
-| Search text, or find similar items | [Full-text](./syntax/full-text-search.md), [vector](./syntax/vector-search.md), and [hybrid](./syntax/hybrid-search.md) search operators in a query |
+| Search text, or find similar items | [Full-text](./syntax/full-text-search.md), [vector](./syntax/vector-search.md), and [hybrid](./syntax/hybrid-search.md) search operators, on the Wvlet engine |
 
-The compiler checks columns and types across all of them. Renaming a column in one model shows the queries, tests, and flows that still use the old name.
+The compiler checks columns and types across all of them. When it knows the columns of the source tables, renaming a column in a model reports the queries, tests, and flows that still use the old name.
 
 ## One size doesn't fit all
 

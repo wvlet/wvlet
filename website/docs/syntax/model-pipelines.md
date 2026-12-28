@@ -92,7 +92,7 @@ wvlet run "from daily_revenue"
 
 To make the project yours, replace `data/orders.csv`, or read a table instead of the file, and add a `.wv` file in `models/` for each new model. A model can read models defined in other `.wv` files of the project folder.
 
-This page explains how to choose what each model persists, how the build orders and selects models, how incremental models refresh, and how to organize, deploy, and migrate a project. The [Reference](#reference) at the end lists every config key and option.
+This page explains how to choose what each model persists, how the build orders and selects models, how incremental models refresh, and how to organize and deploy a project. The [Reference](#reference) at the end lists every config key and option.
 
 ## Mark the models to persist {#materializing-models}
 
@@ -356,7 +356,7 @@ To recover from a failure, fix the model and run `wvlet build` again, or rerun o
 
 ## Incremental models
 
-An `incremental` model is a table that `wvlet build` keeps up to date by applying only what changed in its sources since its last build, and skips when nothing changed. You write only the model's query, with no watermark columns or `is_incremental()` filters:
+An `incremental` model is a table that `wvlet build` keeps up to date by applying only what changed in its sources since its last build, and skips when nothing changed. You write only the model's query, with no watermark columns or filters for new rows:
 
 ```wvlet
 model daily_sales with { materialized: 'incremental' } = {
