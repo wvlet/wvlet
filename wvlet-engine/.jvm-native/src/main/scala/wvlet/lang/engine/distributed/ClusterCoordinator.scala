@@ -27,6 +27,7 @@ import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.SourceDescriptor
+import wvlet.lang.engine.catalog.TableFolderMissing
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.Uninterruptible
 import wvlet.lang.engine.exec.MemoryContext
@@ -392,6 +393,9 @@ trait QueryCluster:
 
   /** How this cluster runs queries */
   def options: ClusterOptions
+
+  /** The tables that workers of this cluster couldn't read for lack of their folder */
+  final val hiddenTables: HiddenTables = HiddenTables()
 
   /** The optimizer toggles of the engine this cluster plans with */
   def optimizer: wvlet.lang.engine.plan.OptimizerOptions
@@ -1329,7 +1333,13 @@ class ClusterCoordinator(
               retry = false
             )
           else
-            run.fail(error, retry = elsewhere || cause == TaskFailure.LostInput)
+            val failure =
+              if cause == TaskFailure.NoTableFolder then
+                // As the worker raised it, which HTTP doesn't tell
+                TableFolderMissing(error.getMessage)
+              else
+                error
+            run.fail(failure, retry = elsewhere || cause == TaskFailure.LostInput)
         }
     }
 

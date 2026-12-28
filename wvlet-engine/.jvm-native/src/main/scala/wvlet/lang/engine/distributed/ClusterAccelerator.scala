@@ -16,6 +16,8 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.SpooledResult
+import wvlet.lang.engine.catalog.LocalSnapshot
+import wvlet.lang.engine.catalog.TableFolderMissing
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
@@ -62,17 +64,38 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
     val decisions = java.util.IdentityHashMap[RuntimePlan, ModeDecision]()
     // Why the cluster doesn't accept a plan
     val declined = java.util.IdentityHashMap[RuntimePlan, Seq[String]]()
+    // The metadata files of the tables on file systems that the query reads
+    val tables = scala.collection.mutable.LinkedHashSet.empty[String]
 
   private val planning = ThreadLocal[Planning]()
 
-  override def reportPlacement(monitor: QueryProgressMonitor)(
+  override def reportPlacement(monitor: QueryProgressMonitor, local: () => Operator)(
       plan: => (Operator, Option[RuntimePlan])
   ): Operator =
     val outer = planning.get()
     val p     = Planning()
     planning.set(p)
+    // Whether the query runs here instead, as workers don't see a table that this process does
+    def isHiddenBy(e: TableFolderMissing): Boolean =
+      val hidden = p.tables.filter(t => e.getMessage.contains(t) && LocalSnapshot.sees(t))
+      hidden.foreach(cluster.hiddenTables.add)
+      if hidden.nonEmpty then
+        warn(s"The server runs a query itself, as ${HiddenTables.Reason}: ${e.getMessage}")
+      hidden.nonEmpty
+    def movesHere(e: TableFolderMissing): Boolean =
+      val moves = isHiddenBy(e)
+      if moves then
+        monitor.engineQueryMoved(HiddenTables.Placement)
+      moves
     try
-      val (op, root) = plan
+      val (op, root) =
+        try
+          plan
+        catch
+          // A subquery run while planning
+          case e: TableFolderMissing if isHiddenBy(e) =>
+            monitor.engineQueryPlaced(HiddenTables.Placement)
+            return local()
       root.foreach(r => placement(p, r, op).foreach(monitor.engineQueryPlaced))
       clusterOps(op).foreach { c =>
         // Not the operator, which holds the plan
@@ -84,12 +107,21 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
         case c: ClusterOp =>
           c.progress.onDurableStart(monitor.durableQueryStarted)
         case _ =>
-      op
+      op match
+        case _ if p.tables.isEmpty || clusterOps(op).isEmpty =>
+          op
+        case w: WritingOperator =>
+          MovableWrite(w, movesHere, local)
+        case _ =>
+          MovableQuery(op, movesHere, local)
     finally
       if outer == null then
         planning.remove()
       else
         planning.set(outer)
+    end try
+
+  end reportPlacement
 
   private def clusterOps(o: Operator): Seq[ClusterOp] =
     o match
@@ -114,6 +146,8 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
         Some(s"the cluster and the local engine at once${why}")
       case _ if clusterOps(op).nonEmpty =>
         Some(s"the cluster in part${cannot}")
+      case _ if isHidden(root) =>
+        Some(HiddenTables.Placement)
       case _ if decided.exists(_.mode == ExecutionMode.Local) =>
         Some(s"the local engine${why}")
       case _ =>
@@ -146,9 +180,13 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
     .optimizer
     .isEnabled(Optimization.DistributedLocalVersions)
 
-  override def offers(root: RuntimePlan): Boolean = decision(root).forall(
-    _.mode != ExecutionMode.Local
-  )
+  private def isHidden(root: RuntimePlan): Boolean = HiddenTables
+    .tablesOf(root)
+    .exists(cluster.hiddenTables.contains)
+
+  override def offers(root: RuntimePlan): Boolean =
+    Option(planning.get()).foreach(_.tables ++= HiddenTables.tablesOf(root))
+    !isHidden(root) && decision(root).forall(_.mode != ExecutionMode.Local)
 
   override def races(root: RuntimePlan): Boolean = decision(root).exists(
     _.mode == ExecutionMode.Race

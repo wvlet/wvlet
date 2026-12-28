@@ -17,6 +17,7 @@ import wvlet.lang.BuildInfo
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ObjectDatabase
+import wvlet.lang.engine.catalog.TableFolderMissing
 import wvlet.uni.cloud.CloudErrorCode
 import wvlet.uni.cloud.CloudException
 
@@ -142,6 +143,8 @@ enum TaskFailure(val fault: Option[String]):
   case Access      extends TaskFailure(Some("wasn't allowed to read the data"))
   case Memory      extends TaskFailure(Some("ran out of memory"))
   case Environment extends TaskFailure(Some("can't load a part of Wvlet or its setup"))
+  // The server runs the query itself if no other worker sees the folder either
+  case NoTableFolder extends TaskFailure(Some("doesn't see the folder of a table"))
   // The coordinator writes the rows itself then
   case NoWriteFolder extends TaskFailure(None)
 
@@ -175,6 +178,8 @@ object TaskFailure:
             Access
           case _ =>
             Files
+      case _: TableFolderMissing =>
+        NoTableFolder
       case w: WvletLangException =>
         w.statusCode match
           case StatusCode.FILE_NOT_FOUND | StatusCode.CORRUPTED_DATA_FILE =>

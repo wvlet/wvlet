@@ -139,6 +139,7 @@ object SourceDescriptor:
   private def filesSource(d: Files, parallelFooters: Boolean): TableSource =
     d match
       case p: Parquet =>
+        p.versions.foreach(LocalSnapshot.checkVisible)
         ParquetSource(
           p.name,
           p.path,

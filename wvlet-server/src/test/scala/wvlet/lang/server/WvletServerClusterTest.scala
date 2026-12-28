@@ -328,8 +328,24 @@ class WvletServerClusterTest extends UniTest:
         )
         check.errors shouldBe Nil
         check.summary.resultRows shouldBe Some(0)
+        // Workers read the table too, also after a commit of this server
+        def total(factor: String) = run(
+          service,
+          s"""from items group by l_shipdate agg l_quantity.sum as q
+             |except all {
+             |  from '${lineitem}' group by l_shipdate agg (l_quantity * ${factor}).sum as q
+             |}""".stripMargin
+        )
+        val twice = total("2")
+        twice.errors shouldBe Nil
+        twice.enginePlans.head shouldContain "Runs on the cluster"
+        twice.enginePlans.head.contains("in part") shouldBe false
+        twice.summary.resultRows shouldBe Some(0)
+        run(service, s"${rows}\nappend to items").errors shouldBe Nil
+        total("3").summary.resultRows shouldBe Some(0)
       finally
         workers.foreach(_.stop())
+      end try
     }
   }
 

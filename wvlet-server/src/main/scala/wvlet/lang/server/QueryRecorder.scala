@@ -32,7 +32,9 @@ class QueryRecorder(
   private var lastQuery = Option.empty[Option[Int]]
   private var sqls      = Vector.empty[String]
   private var plans     = Vector.empty[String]
-  private var memories  = Vector.empty[QueryMemoryUsage]
+  // Whether the last of them is of the statement that started last
+  private var lastIsKept = false
+  private var memories   = Vector.empty[QueryMemoryUsage]
   // Where the statement that starts next runs
   private var placement = Option.empty[String]
   // The parts that ran on the cluster; these hold no plans once they end
@@ -55,6 +57,11 @@ class QueryRecorder(
 
   override def engineQueryPlaced(p: String): Unit = synchronized {
     placement = Some(placedBy.fold(p)(why => s"${p}; ${why}"))
+  }
+
+  override def engineQueryMoved(p: String): Unit = synchronized {
+    if lastIsKept then
+      plans = plans.init :+ shown(s"Moved to ${p}\n${plans.last}")
   }
 
   override def lastQueryStarted(rowLimit: Option[Int]): Unit = synchronized {
@@ -82,6 +89,7 @@ class QueryRecorder(
       else
         Some(plan)
     synchronized {
+      lastIsKept = text.isDefined && plans.size < QueryRecorder.MaxStatements
       text.foreach(t =>
         if plans.size < QueryRecorder.MaxStatements then
           plans :+= shown(placement.fold(t)(p => s"Runs on ${p}\n\n${t}"))
