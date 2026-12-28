@@ -55,6 +55,8 @@ jobs:
         image: apache/hive:4.2.1
         env:
           SERVICE_NAME: hiveserver2
+          # Shows functions that depend on the time zone of the session
+          TZ: America/New_York
         ports:
           - 10000:10000
     steps:
@@ -67,7 +69,9 @@ jobs:
       - name: Queries on Hive
         env:
           WVLET_TEST_HIVE: localhost:10000
-        run: ./sbt "runnerJVM/testOnly *HiveConnectorTest *HiveBasicSpec"
+        run: |
+          .github/scripts/copy-tpch-to-hive.sh "${{ job.services.hive.id }}"
+          ./sbt "runnerJVM/testOnly *HiveConnectorTest *HiveBasicSpec *StdLibAgreementTest *TPCHAgreementTest"
   native:
     name: Scala Native
     runs-on: ubuntu-latest
