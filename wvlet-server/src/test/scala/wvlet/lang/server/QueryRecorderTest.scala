@@ -64,6 +64,7 @@ class QueryRecorderTest extends UniTest:
     r.templateFound(QueryTemplate(1, "abc"), PlanFeatures(scans = 2), isRun = true)
     r.statementSent(trino)
     r.statementEnded(used(3))
+    r.workerAwaited(15)
     Thread.sleep(20)
     r.queryRestarts(QueryOutcome.OUT_OF_MEMORY)
     r.engineQueryStarted("Scan a", MemoryContext.NoOp)
@@ -76,9 +77,9 @@ class QueryRecorderTest extends UniTest:
     first.outcome shouldBe QueryOutcome.OUT_OF_MEMORY
     first.resources shouldBe used(3)
     first.template shouldBe last.template
-    first.wallMillis.exists(_ >= 20) shouldBe true
-    // Each run has its own time
-    last.wallMillis.get + first.wallMillis.get shouldBe 10_000L
+    first.wallMillis.exists(_ >= 5) shouldBe true
+    // Each run has its own time, and the wait of the first isn't the last one's
+    last.wallMillis.get + first.wallMillis.get + 15 shouldBe 10_000L
     last.queuedMillis shouldBe Some(5L)
   }
 

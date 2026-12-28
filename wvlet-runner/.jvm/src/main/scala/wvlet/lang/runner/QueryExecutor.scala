@@ -2552,7 +2552,7 @@ class QueryExecutor(
         global.queryPlacement.isEmpty && context.requiredPlacement.isEmpty &&
         recompiler.isDefined && !context.compilationUnit.isEmpty &&
         (finalSink.isEmpty && finalSpool.isEmpty || !WvletEngineSession.isInProcess(origin))
-    if !isMovable || readsModelsElsewhere(context.compilationUnit) ||
+    if !isMovable || !isWholeStatement(plan) || readsModel(plan) ||
       placementOf(plan) != Placement.Active
     then
       Nil
@@ -2573,19 +2573,24 @@ class QueryExecutor(
 
   end moveTargets
 
-  // Only the statement's own unit is compiled for another dialect
-  private def readsModelsElsewhere(unit: CompilationUnit): Boolean =
-    val defined = scala.collection.mutable.Set.empty[String]
-    val read    = scala.collection.mutable.Set.empty[String]
-    unit
+  // A selected part of a statement has the span of the whole one, which would run in its place
+  private def isWholeStatement(plan: LogicalPlan)(using context: Context): Boolean =
+    var isFound = false
+    context
+      .compilationUnit
       .resolvedPlan
-      .traverse {
-        case m: ModelDef =>
-          defined += m.name.name
-        case m: ModelScan =>
-          read += m.name.name
+      .traverse { case p: LogicalPlan =>
+        isFound ||= p eq plan
       }
-    !read.subsetOf(defined)
+    isFound
+
+  // The body of a model stays compiled for the dialect of the origin
+  private def readsModel(plan: LogicalPlan): Boolean =
+    var isFound = false
+    plan.traverse { case _: ModelScan =>
+      isFound = true
+    }
+    isFound
 
   /**
     * Run a query on the connector that its past runs choose, and when an engine runs out of memory,
@@ -2612,40 +2617,53 @@ class QueryExecutor(
         }
         .nextOption()
 
-    def run(name: String, body: () => QueryResult, tried: Set[String]): QueryResult =
+    // The errors so far by connector, the latest last
+    def run(
+        name: String,
+        body: () => QueryResult,
+        errors: List[(String, Throwable, Boolean)]
+    ): QueryResult =
       try
         body()
       catch
         case scala.util.control.NonFatal(e) if !isStopped(e) =>
-          val isMemory = isOutOfMemory(e)
-          val rest     =
-            if isMemory then
-              (origin :: targets).filterNot(c => tried.contains(c.name))
+          val failed = errors :+ (name, e, isOutOfMemory(e))
+          val tried  = failed.map(_._1).toSet
+          val rest   =
+            if failed.exists(_._3) then
+              origin :: targets
             else
               // A move must not make a query fail
-              List(origin).filterNot(c => tried.contains(c.name))
+              List(origin)
           val why =
-            if isMemory then
+            if failed.last._3 then
               s"${name} ran out of memory"
             else
               s"it failed on ${name}"
-          firstOf(rest.map(_ -> why)) match
+          firstOf(rest.filterNot(c => tried.contains(c.name)).map(_ -> why)) match
             case Some((next, again)) =>
               warn(
                 context.hideSecrets(s"Running a query again on ${next}, as ${why}: ${e.getMessage}")
               )
               monitor.queryRestarts(
-                if isMemory then
+                if failed.last._3 then
                   QueryOutcome.OUT_OF_MEMORY
                 else
                   QueryOutcome.FAILED
               )
-              run(next, again, tried + next)
+              run(next, again, failed)
             case None =>
-              throw e
+              // The error of the engine that the query was written for tells its author more
+              val shown = failed.collectFirst { case (origin.name, error, _) =>
+                error
+              }
+              throw shown.getOrElse(e)
 
     val (name, body) = firstOf(chosen.toList :+ (origin -> "")).get
-    run(name, body, Set(name))
+    // The access check of another connector's compile replaces the origin's
+    val checked = context.global.checkedTableNames
+    try run(name, body, Nil)
+    finally context.global.setCheckedTables(checked)
 
   end executeOnAnyOf
 
@@ -2686,7 +2704,11 @@ class QueryExecutor(
       .flatMap { room =>
         var isTaken = false
         try
-          onConnection(to)(compiledOn(to, plan)).map { (moved, ctx) =>
+          val origin   = context.global.checkedTableNames
+          val compiled =
+            try onConnection(to)(compiledOn(to, plan)).map((_, context.global.checkedTableNames))
+            finally context.global.setCheckedTables(origin)
+          compiled.map { case ((moved, ctx), checked) =>
             isTaken = true
             () =>
               try
@@ -2696,9 +2718,11 @@ class QueryExecutor(
                 onConnection(to) {
                   logStatement(s"Running on ${to.name}: ${why}")
                   monitor.queryMoved(to.name, why)
+                  context.global.setCheckedTables(checked)
                   executeOnItsSites(moved)(using ctx)
                 }
               finally
+                context.global.setCheckedTables(origin)
                 room.close()
           }
         catch

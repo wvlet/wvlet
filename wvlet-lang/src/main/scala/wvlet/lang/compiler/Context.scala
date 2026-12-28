@@ -278,6 +278,14 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   /** Forget the checked tables: each compile checks again, as grants may have changed */
   def clearCheckedTables(): Unit = checkedTables.synchronized(checkedTables.clear())
 
+  /** The checked tables, to give back after another compile */
+  def checkedTableNames: Set[TableName] = checkedTables.synchronized(checkedTables.toSet)
+
+  def setCheckedTables(names: Set[TableName]): Unit = checkedTables.synchronized {
+    checkedTables.clear()
+    checkedTables ++= names
+  }
+
   // What the statements of each unit, as parsed, say about raw SQL, with the plan it was read from
   private val rawSQLUses = ConcurrentHashMap[SourceFile, (LogicalPlan, List[RawSQLUse])]()
 

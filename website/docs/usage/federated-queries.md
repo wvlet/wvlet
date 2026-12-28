@@ -257,7 +257,7 @@ If Trino, Hive, and the Wvlet engine read the same tables, a query can run on th
 - Set it only if these connectors have the same tables under the same schema and table names, and no views among them. Wvlet can't check this.
 - **Out of memory:** a query that runs out of memory on its engine runs again on another one.
 - **Repeated queries:** a [Wvlet server](./remote-server.md) learns from your past runs of a query, and runs it where it was clearly faster. To let it try an engine that hasn't run the query yet, set `"engineLearning": "trials"` in the `properties` of the default connector. `"off"` ignores past runs.
-- **Same rows only:** a query moves only if Wvlet knows that both engines return the same rows. Window functions, floating-point columns, a `limit` without a full order, and many functions keep a query where it is.
+- **Same rows only:** a query moves only if Wvlet knows that both engines return the same rows. Models, window functions, floating-point columns, a `limit` without a full order, and many functions keep a query where it is.
 - **To choose the engine yourself**, write `use batch` before the query. Such a query never moves, and neither does a script with several statements or one that writes a table.
 - A query's details on the server show the engine and the reason.
 

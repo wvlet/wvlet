@@ -80,6 +80,9 @@ class QueryRecorder(
   // When the query started on its first engine or on the next one, and its runs that ended before
   private var runsSince = System.nanoTime()
   private var earlier   = Vector.empty[QueryUsage]
+  // How long those took, waits included, and how many of `clusterParts` are theirs
+  private var earlierMillis = 0L
+  private var earlierParts  = 0
   // What ran the statements so far, and whether each ran on the cluster alone or in part
   private var engines      = Vector.empty[QueryEngine]
   private var usesCluster  = false
@@ -110,10 +113,20 @@ class QueryRecorder(
       plans :+= shown(s"Runs on ${connector}: ${reason}")
   }
 
-  override def queryRestarts(outcome: QueryOutcome): Unit = synchronized {
-    val now = System.nanoTime()
-    earlier :+= usageOfRun(outcome, None, Some((now - runsSince) / 1000000), None)
-    runsSince = now
+  override def queryRestarts(outcome: QueryOutcome): Unit =
+    val exchanged = exchangedBytes
+    synchronized {
+      val now    = System.nanoTime()
+      val millis = (now - runsSince) / 1000000
+      earlier :+= usageOfRun(outcome, None, Some(millis), exchanged)
+      earlierMillis += millis
+      earlierParts = clusterParts.size
+      runsSince = now
+      startNextRun()
+    }
+
+  // The caller holds this lock
+  private def startNextRun(): Unit =
     counted = QueryResources()
     engines = Vector.empty
     usesCluster = false
@@ -126,7 +139,6 @@ class QueryRecorder(
     awaitedMillis = 0
     inputs = Vector.empty
     placement = None
-  }
 
   /** The runs of the query that ended on another engine before the last one */
   def earlierUsage: Seq[QueryUsage] = synchronized(earlier)
@@ -195,21 +207,22 @@ class QueryRecorder(
       queuedMillis: Option[Long],
       wallMillis: Option[Long]
   ): QueryUsage =
-    val exchanged = clusterQueries.map { q =>
-      val read = q.stages.flatMap(_.inputs).toSet
-      q.stages.filter(s => read.contains(s.id)).map(_.outputBytes).sum
-    }
+    val exchanged = exchangedBytes
     synchronized {
-      val before = earlier.flatMap(_.wallMillis).sum
-      usageOfRun(
-        outcome,
-        queuedMillis,
-        wallMillis.map(w => (w - before).max(0)),
-        Option.when(exchanged.nonEmpty)(exchanged.sum)
-      )
+      usageOfRun(outcome, queuedMillis, wallMillis.map(w => (w - earlierMillis).max(0)), exchanged)
     }
 
   end usage
+
+  // What the stages of this run's cluster queries read from each other
+  private def exchangedBytes: Option[Long] =
+    val bytes = synchronized(clusterParts.drop(earlierParts))
+      .flatMap(_.apply())
+      .map { q =>
+        val read = q.stages.flatMap(_.inputs).toSet
+        q.stages.filter(s => read.contains(s.id)).map(_.outputBytes).sum
+      }
+    Option.when(bytes.nonEmpty)(bytes.sum)
 
   // The caller holds this lock
   private def usageOfRun(

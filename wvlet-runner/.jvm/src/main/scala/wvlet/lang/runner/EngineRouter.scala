@@ -16,6 +16,7 @@ package wvlet.lang.runner
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.api.v1.query.QueryHistory
+import wvlet.lang.api.v1.query.QueryOutcome
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.engine.dispatch.DispatchOptions
 import wvlet.lang.engine.dispatch.DispatchPolicy
@@ -23,6 +24,8 @@ import wvlet.lang.engine.dispatch.DispatchRequest
 import wvlet.lang.engine.dispatch.EngineCandidate
 import wvlet.lang.engine.distributed.ModeLearning
 import wvlet.lang.runner.engine.WvletEngineSession
+
+import scala.concurrent.duration.*
 
 /**
   * Chooses the connector of a query from its past runs, among connectors that return the same rows
@@ -35,14 +38,13 @@ import wvlet.lang.runner.engine.WvletEngineSession
 class EngineRouter(origin: ConnectorConfig, targets: Seq[ConnectorConfig]):
   import EngineRouter.*
 
-  private val connectors = origin +: targets
-
   /** The connector to run on and why; None to stay on the origin */
   def choose(history: QueryHistory, now: Long): Option[(ConnectorConfig, String)] =
     val learning = learningOf(origin)
     if targets.isEmpty || history.runs.isEmpty || learning == ModeLearning.Off then
       None
     else
+      val connectors = origin +: targets.filterNot(hasJustFailed(_, history, now))
       val candidates = connectors.flatMap(c => enginesOf(c).map(c -> _)).distinctBy(_._2)
       val ownEngines = enginesOf(origin)
       // The cluster and the server's process are one connector, whose mode selection chooses later
@@ -69,11 +71,26 @@ class EngineRouter(origin: ConnectorConfig, targets: Seq[ConnectorConfig]):
 
   end choose
 
+  /**
+    * Whether the latest run on a connector failed there, but not for memory or time, which the
+    * policy avoids by itself. Otherwise each run would fail there first
+    */
+  private def hasJustFailed(c: ConnectorConfig, history: QueryHistory, now: Long): Boolean =
+    val engines = enginesOf(c)
+    history
+      .runs
+      .filter(r => engines.contains(r.engine))
+      .maxByOption(_.number)
+      .exists(r => r.outcome == QueryOutcome.FAILED && now - r.endedAt < FailurePause.toMillis)
+
 end EngineRouter
 
 object EngineRouter:
   /** The property that says whether past runs move a connector's queries: on, off, or trials */
   val Learning = "engineLearning"
+
+  /** How long a query stays off a connector where it failed */
+  private val FailurePause = 1.day
 
   /** The engines that run the queries of a connector, as their usage names them */
   def enginesOf(c: ConnectorConfig): Seq[QueryEngine] =

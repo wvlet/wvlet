@@ -61,6 +61,19 @@ class EngineRouterTest extends UniTest:
     moved(EngineRouter(trino, Seq(hive)), runs(outOfMemory(onHive))) shouldBe None
   }
 
+  test("should stay off a connector for a day after the query failed there") {
+    val h = runs(
+      ok(onTrino, 60_000),
+      ok(onHive, 5000),
+      ok(onHive, 5000),
+      (onHive, QueryOutcome.FAILED, 10L),
+      ok(onTrino, 60_000)
+    )
+    moved(EngineRouter(trino, Seq(hive)), h) shouldBe None
+    val nextDay = now + 25 * 3600 * 1000L
+    EngineRouter(trino, Seq(hive)).choose(h, nextDay).map(_._1.name) shouldBe Some("batch")
+  }
+
   test("should try another connector only when asked to") {
     val h = runs(ok(onTrino, 60_000))
     moved(EngineRouter(trino, Seq(hive)), h) shouldBe None

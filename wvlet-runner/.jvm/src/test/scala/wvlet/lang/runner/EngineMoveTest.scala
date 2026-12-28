@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.LinePosition
 import wvlet.lang.api.v1.query.*
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
@@ -60,11 +61,15 @@ class EngineMoveTest extends UniTest:
 
   private def shared(c: ConnectorConfig) = c.withProperty(EngineEligibility.SharedTables, "lake")
 
-  private val wvlet = shared(ConnectorConfig(name = "wvlet", `type` = "wvlet"))
+  private val wvlet = ConnectorConfig(name = "wvlet", `type` = "wvlet")
 
   private def slowOn(kind: String, fast: QueryEngine): Seq[PastRun] =
     val now  = System.currentTimeMillis()
-    val slow = QueryEngine.sql(kind, kind)
+    val slow =
+      if kind == "wvlet" then
+        QueryEngine.Local
+      else
+        QueryEngine.sql(kind, kind)
     Seq(slow -> 60_000L, fast -> 1000L, slow -> 60_000L, fast -> 1000L)
       .zipWithIndex
       .map { case ((e, ms), i) =>
@@ -119,6 +124,9 @@ class EngineMoveTest extends UniTest:
       fail(s"${r}: ${q}")
     canonical(r)
 
+  // The in-process engine sends no statement
+  private def sent(c: ConnectorConfig): List[String] = List(c.`type`).filterNot(_ == "wvlet")
+
   private def counts(e: Engine, q: String, m: QueryProgressMonitor) = e
     .run(q, monitor = m)
     .map(_.map(_.map(String.valueOf)))
@@ -136,24 +144,36 @@ class EngineMoveTest extends UniTest:
       val stays = Recorded()
       here = Some(rows(e, query, stays))
       stays.moves shouldBe Nil
-      stays.engines shouldBe List(origin.`type`)
+      stays.engines shouldBe sent(origin)
 
       val moves = Recorded(history)
       Some(rows(e, query, moves)) shouldBe here
       moves.moves shouldBe List(to.name)
-      moves.engines shouldBe List(to.`type`).filter(_ => to.`type` != "wvlet")
+      moves.engines shouldBe sent(to)
       moves.open shouldBe 0
 
       def staysFor(q: String, m: Recorded = Recorded(history)): Unit =
         rows(e, q, m)
         m.moves shouldBe Nil
-        m.engines.distinct shouldBe List(origin.`type`)
+        m.engines.distinct shouldBe sent(origin)
         m.open shouldBe 0
       staysFor(query, Recorded(history, hasRoom = false))
       // An engine that the script names, and forms whose rows may differ
       staysFor(s"use ${origin.name}\n${query}")
       staysFor("from t select a.approx_quantile(0.5) as m")
       staysFor("from t where n > 0 limit 1")
+      staysFor(s"model m = { from t }\nfrom m where n > 0 group by d agg _.count as c order by d")
+      // A selected part of the query, with its own rows
+      val inner    = "from { from t where n > 0 group by d agg _.count as c }"
+      val selected = Recorded(history)
+      val part     = e.run(
+        s"${inner}\ngroup by c\nagg _.count as k\norder by c",
+        monitor = selected,
+        selection = QuerySelection.Subquery,
+        linePosition = LinePosition(1, 20)
+      )
+      selected.moves shouldBe Nil
+      part.map(_.size) shouldBe e.run(inner).map(_.size)
       // The connection is the one from before
       staysFor(query, Recorded())
     }
@@ -162,7 +182,7 @@ class EngineMoveTest extends UniTest:
       val m = Recorded(history)
       Some(rows(e, query, m)) shouldBe here
       m.moves shouldBe Nil
-      m.engines shouldBe List(origin.`type`)
+      m.engines shouldBe sent(origin)
     }
 
   end checkMoves
@@ -171,6 +191,7 @@ class EngineMoveTest extends UniTest:
     withTrino() { trino =>
       createTables(trino)
       checkMoves(trino, wvlet)
+      checkMoves(wvlet, trino)
     }
   }
 
@@ -204,7 +225,7 @@ class EngineMoveTest extends UniTest:
           |from range(0, 1000000) as r(i) select i::long as id save to big
           |use trino""".stripMargin
 
-      withEngine(shared(trino), wvlet) { e =>
+      withEngine(shared(trino), shared(wvlet)) { e =>
         e.run(setUp)
         val m = Recorded()
         counts(e, q, m) shouldBe Right(Seq(Seq("1", "1000000")))
