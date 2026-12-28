@@ -269,13 +269,25 @@ class WriteConformanceTest extends UniTest:
 
   /** A durable write that a coordinator of its own does each step of */
   private class Takeover(replaces: Boolean, tasks: Int):
-    private val target =
+    // It doesn't know the write ids of its first `forgotten` commits anymore
+    private var forgotten = 0
+    private val target    =
       new MemoryTarget(replaces):
+        private var mineAt = 0
+
+        override def landed(): Boolean = mine > 0 && mineAt >= forgotten
+
         override def publish(base: Long, files: Seq[WrittenFile]): PublishResult =
-          if mine > 0 then
+          if landed() then
             PublishResult.Refused(StatusCode.COMMIT_CONFLICT.newException("taken already"))
+          else if base < forgotten then
+            PublishResult.Unknown("it may be among the commits that expired")
           else
-            super.publish(base, files)
+            val at     = log
+            val result = super.publish(base, files)
+            if result == PublishResult.Committed then
+              mineAt = at
+            result
 
     private var decision = Option.empty[WriteDecision]
     private var markers  = Map.empty[Int, (Int, Int)]
@@ -329,6 +341,9 @@ class WriteConformanceTest extends UniTest:
         case "other" =>
           target.other(bool(event("replaces")))
           true
+        case "forget" =>
+          forgotten = math.max(forgotten, math.min(num(event("commits")), target.log))
+          true
         case "send" =>
           sent().exists(_.phase == WriteCommit.Phase.Published)
         case "cleanup" =>
@@ -363,14 +378,15 @@ class WriteConformanceTest extends UniTest:
       target.store.keySet.toSet,
       target.log,
       target.mine,
-      target.view.toList
+      target.view.toList,
+      forgotten
     )
 
   end Takeover
 
   test("should replay every trace of a write whose coordinators are replaced") {
     val takeovers = traces("takeovers")
-    takeovers.size shouldBe 130
+    takeovers.size shouldBe 134
     var landed = 0
     takeovers.foreach { trace =>
       val name  = str(trace("name"))
@@ -403,7 +419,8 @@ class WriteConformanceTest extends UniTest:
                 other
               case file =>
                 fileOf(file)
-            }
+            },
+            num(s("forgotten"))
           )
           if write.state != want then
             fail(s"${name} step ${i} ${event}:\n  model ${want}\n  code  ${write.state}")

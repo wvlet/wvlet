@@ -531,6 +531,51 @@ class DurableRestartTest extends UniTest:
     )
   }
 
+  test("should finish a write to an Iceberg table after a killed server, with each row once") {
+    withSite { site =>
+      val rows   = join.linesIterator.toSeq.init.mkString("\n")
+      val client = site.client(root)
+      // The number of rows and the sum of a column
+      def totals(of: String): (Long, Long) =
+        val r = client.execute(s"from ${of} agg _.count as c, n.sum as n")
+        try
+          val row = r.rows.toList.head.toSeq.map(_.toString.toLong)
+          (row(0), row(1))
+        finally
+          r.close()
+      val r = client.execute(s"${rows}\nsave to added")
+      try r.rows.toList
+      finally r.close()
+      val (c, n) = totals("added")
+      c shouldBe 5L
+
+      val stops = Seq(("/_commit", 1), ("/decision/publish", 0), ("/_epochs/1", 0))
+      for
+        ((claim, free), i) <- stops.zipWithIndex
+        (write, table) <- Seq(s"save to saved_${i}" -> s"saved_${i}", "append to added" -> "added")
+      do
+        eventually("the exchange to go")(onlyEpochs(site.exchangeKeys))
+        val before =
+          if table == "added" then
+            totals(table)
+          else
+            (0L, 0L)
+        val gate = CommitGate(site.s3, free, claim)
+        val id   = site.submit(root, s"${rows}\n${write}")
+        gate.awaitHeld()
+        site.exchangeKeys.count(_.contains("/_server/")) shouldBe 1
+        site.stopServer(kill = true)
+        gate.open()
+        site.startServer()
+        eventually(s"the end of ${write}")(site.job(root, id).state.isFinished)
+        site.job(root, id).error shouldBe None
+        site.job(root, id).state shouldBe JobState.FINISHED
+        totals(table) shouldBe (before._1 + c, before._2 + n)
+      end for
+      client.close()
+    }
+  }
+
   test("should end other queries that ran when the server stopped") {
     withSite { site =>
       Seq(

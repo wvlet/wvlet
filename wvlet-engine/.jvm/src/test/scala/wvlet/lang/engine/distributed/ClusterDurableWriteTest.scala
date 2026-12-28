@@ -22,6 +22,7 @@ import wvlet.lang.compiler.query.ResumedWrite
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.IcebergWarehouse
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
@@ -30,7 +31,10 @@ import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.uni.cloud.iceberg.Iceberg
+import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.http.HttpMethod
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -39,6 +43,7 @@ import java.sql.DriverManager
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import scala.jdk.CollectionConverters.*
 import scala.util.Try
 
 /** Durable writes of a cluster, which another coordinator finishes after the first one stopped */
@@ -64,7 +69,83 @@ class ClusterDurableWriteTest extends UniTest:
   private val grouped  = s"from '${source}' group by id select id, k.sum as k"
   private val expected = (0 until Rows).map(i => Seq(i.toLong, (i % 7).toLong))
 
-  private def options(store: MemoryObjectStore): ClusterOptions = ClusterOptions()
+  /** The view of `store` that one process has, which runs `before` ahead of each request */
+  private class ViewOf(store: ObjectStore)(before: () => Unit) extends ObjectStore:
+    private def ask[A](request: ObjectStore => A): A =
+      before()
+      request(store)
+
+    override def head(uri: ObjectUri)                                 = ask(_.head(uri))
+    override def get(uri: ObjectUri)                                  = ask(_.get(uri))
+    override def getRange(uri: ObjectUri, offset: Long, length: Long) = ask(
+      _.getRange(uri, offset, length)
+    )
+
+    override def put(uri: ObjectUri, content: Array[Byte], contentType: String) = ask(
+      _.put(uri, content, contentType)
+    )
+
+    override def putIfAbsent(uri: ObjectUri, content: Array[Byte], contentType: String) = ask(
+      _.putIfAbsent(uri, content, contentType)
+    )
+
+    override def putIfMatch(
+        uri: ObjectUri,
+        content: Array[Byte],
+        version: String,
+        contentType: String
+    ) = ask(_.putIfMatch(uri, content, version, contentType))
+
+    override def list(uri: ObjectUri, recursive: Boolean)             = ask(_.list(uri, recursive))
+    override def delete(uri: ObjectUri)                               = ask(_.delete(uri))
+    override def newOutputStream(uri: ObjectUri, contentType: String) = ask(
+      _.newOutputStream(uri, contentType)
+    )
+
+    override def presign(uri: ObjectUri, method: HttpMethod, expiresSeconds: Long) = ask(
+      _.presign(uri, method, expiresSeconds)
+    )
+
+    // Clusters send none of these
+    private def unused                     = throw UnsupportedOperationException()
+    override def headAsync(uri: ObjectUri) = unused
+    override def getAsync(uri: ObjectUri)  = unused
+    override def getRangeAsync(uri: ObjectUri, offset: Long, length: Long)           = unused
+    override def putAsync(uri: ObjectUri, content: Array[Byte], contentType: String) = unused
+    override def putIfAbsentAsync(uri: ObjectUri, content: Array[Byte], contentType: String) =
+      unused
+
+    override def putIfMatchAsync(
+        uri: ObjectUri,
+        content: Array[Byte],
+        version: String,
+        contentType: String
+    ) = unused
+
+    override def listAsync(uri: ObjectUri, recursive: Boolean) = unused
+    override def deleteAsync(uri: ObjectUri)                   = unused
+
+  end ViewOf
+
+  // The view of a process, all of whose threads wait from `paused` until `wakesUp`
+  private def pausing(store: ObjectStore, paused: CountDownLatch, wakesUp: CountDownLatch) =
+    ViewOf(store)(() =>
+      if paused.getCount == 0 then
+        wakesUp.await()
+    )
+
+  // Pauses the process that first writes an object that `stops` names
+  private def pauseAt(
+      stops: String => Boolean,
+      paused: CountDownLatch,
+      wakesUp: CountDownLatch
+  ): (String, ObjectUri) => Unit =
+    (_, uri) =>
+      if stops(uri.key) && paused.getCount > 0 then
+        paused.countDown()
+        wakesUp.await()
+
+  private def options(store: ObjectStore): ClusterOptions = ClusterOptions()
     .withWorkers(2)
     .withSlots(1)
     .withTasks(4)
@@ -200,13 +281,94 @@ class ClusterDurableWriteTest extends UniTest:
 
   end ToTable
 
+  private class ToIceberg(query: String, append: Boolean, exists: Boolean) extends Statement:
+    targets += 1
+    private val home = dir.resolve(s"iceberg-${targets}")
+
+    def warehouse: IcebergWarehouse =
+      val w = IcebergWarehouse(home.toString)
+      w.refresh()
+      w
+
+    if exists then
+      val (q, ctx) = relation(s"from '${source}' where id < 3 select id, 100 as k")
+      TableWriter(WvletEngine(), _ => Some(warehouse)).saveTo("t", q)(using ctx)
+
+    override val before =
+      if append && exists then
+        rows
+      else
+        Nil
+
+    def run(cluster: LocalCluster, m: Monitor): Unit =
+      val w      = warehouse
+      val base   = WvletEngine(optimizer = optimizer)
+      val remote = WvletEngine(
+        optimizer = optimizer,
+        accelerator = Some(ClusterAccelerator(cluster)),
+        catalog = base.catalog
+      )
+      w.tables.foreach(base.catalog.register)
+      val (q, c) = relation(query)
+      val ctx    = c.withQueryProgressMonitor(m)
+      val writer = TableWriter(base, _ => Some(w))
+      if append then
+        writer.appendTo("t", q, writeEngine = remote)(using ctx)
+      else
+        writer.saveTo("t", q, writeEngine = remote)(using ctx)
+
+    def rows: Seq[Seq[Long]] =
+      val w = warehouse
+      if w.exists("t") then
+        rowsOf(w.table("t").scan(ScanSpec()))
+      else
+        Nil
+
+    // Files of the table that no snapshot names, markers, and folders without files
+    def leftovers: Seq[String] =
+      val path = Path.of(warehouse.pathOf("t"))
+      val ds   = ParquetSource.openDataset(path.toString)
+      val live =
+        try ds.files.map(f => Path.of(f.path).toString).toSet
+        finally ds.close()
+      val s = Files.walk(path.resolve("data"))
+      try
+        s.iterator()
+          .asScala
+          .filter(p =>
+            if Files.isDirectory(p) then
+              p.toFile.list.isEmpty
+            else
+              !live.contains(p.toString)
+          )
+          .map(_.toString)
+          // Of the table's first rows, which a replace leaves to the snapshots before it
+          .filter(p => append || !exists || p.contains("/."))
+          .toSeq
+      finally s.close()
+
+  end ToIceberg
+
   private def statements(query: String): Seq[(String, () => Statement)] = Seq(
-    "save to a folder"      -> (() => ToFolder(query, append = false)),
-    "append to a folder"    -> (() => ToFolder(query, append = true)),
-    "save to a new table"   -> (() => ToTable(query, append = false, exists = false)),
-    "replace a table"       -> (() => ToTable(query, append = false, exists = true)),
-    "append to a table"     -> (() => ToTable(query, append = true, exists = true)),
-    "append to a new table" -> (() => ToTable(query, append = true, exists = false))
+    "save to a folder"            -> (() => ToFolder(query, append = false)),
+    "append to a folder"          -> (() => ToFolder(query, append = true)),
+    "save to a new table"         -> (() => ToTable(query, append = false, exists = false)),
+    "replace a table"             -> (() => ToTable(query, append = false, exists = true)),
+    "append to a table"           -> (() => ToTable(query, append = true, exists = true)),
+    "append to a new table"       -> (() => ToTable(query, append = true, exists = false)),
+    "save to a new Iceberg table" -> (() => ToIceberg(query, append = false, exists = false)),
+    "replace an Iceberg table"    -> (() => ToIceberg(query, append = false, exists = true)),
+    "append to an Iceberg table"  -> (() => ToIceberg(query, append = true, exists = true))
+  )
+
+  private val resumed = Seq(
+    "save to a folder",
+    "append to a folder",
+    "replace a table",
+    "append to a table",
+    "save to a new Iceberg table",
+    "replace an Iceberg table",
+    "append to an Iceberg table"
   )
 
   private def isMarker(key: String): Boolean  = key.endsWith("/_commit")
@@ -300,102 +462,135 @@ class ClusterDurableWriteTest extends UniTest:
     }
   }
 
-  Seq("save to a folder", "append to a folder", "replace a table", "append to a table").foreach {
-    name =>
-      def make(): Statement = statements(grouped).toMap.apply(name)()
+  resumed.foreach { name =>
+    def make(): Statement = statements(grouped).toMap.apply(name)()
 
-      test(s"should ${name} without starting over when a worker dies") {
-        val s       = make()
-        val store   = MemoryObjectStore()
-        val cluster = LocalCluster(
-          WvletEngine(optimizer = optimizer),
-          options(store).withLeaseMillis(300).withStageByStage(true)
-        )
-        // Stage 1 writes what stage 0 aggregated in part
-        val killed = AtomicInteger(-1)
-        cluster.setOnTaskStart((stage, _, _, worker) =>
-          if stage == 1 && killed.compareAndSet(-1, worker) then
-            cluster.killWorker(worker)
-        )
-        try
-          s.run(cluster, Monitor())
-          cluster.stats.lostWorkers.get() shouldBe 1L
-          (cluster.stats.taskRetries.get() >= 1L) shouldBe true
-          cluster.stats.queryRetries.get() shouldBe 0L
-        finally
-          cluster.close()
-        shouldHoldOnce(s)
-        objects(store) shouldBe Nil
-      }
+    test(s"should ${name} without starting over when a worker dies") {
+      val s       = make()
+      val store   = MemoryObjectStore()
+      val cluster = LocalCluster(
+        WvletEngine(optimizer = optimizer),
+        options(store).withLeaseMillis(300).withStageByStage(true)
+      )
+      // Stage 1 writes what stage 0 aggregated in part
+      val killed = AtomicInteger(-1)
+      cluster.setOnTaskStart((stage, _, _, worker) =>
+        if stage == 1 && killed.compareAndSet(-1, worker) then
+          cluster.killWorker(worker)
+      )
+      try
+        s.run(cluster, Monitor())
+        cluster.stats.lostWorkers.get() shouldBe 1L
+        (cluster.stats.taskRetries.get() >= 1L) shouldBe true
+        cluster.stats.queryRetries.get() shouldBe 0L
+      finally
+        cluster.close()
+      shouldHoldOnce(s)
+      objects(store) shouldBe Nil
+    }
 
-      // The first coordinator goes on when the second one is done
-      Seq("a task committed" -> isMarker, "it decided to publish" -> isPublish).foreach {
-        (when, stops) =>
-          test(s"should ${name} once when a coordinator that paused after ${when} wakes up") {
-            val s       = make()
-            val old     = s.rows
-            val store   = MemoryObjectStore()
-            val first   = LocalCluster(WvletEngine(optimizer = optimizer), options(store))
-            val m       = Monitor()
-            val paused  = CountDownLatch(1)
-            val wakesUp = CountDownLatch(1)
-            store.afterWrite =
-              (_, uri) =>
-                if stops(uri.key) && paused.getCount > 0 then
-                  paused.countDown()
-                  wakesUp.await()
-            @volatile
-            var ended = Option.empty[Try[Unit]]
-            val run   = Thread(() => ended = Some(Try(s.run(first, m))))
-            run.start()
-            try
-              paused.await(30, TimeUnit.SECONDS) shouldBe true
-              s.rows shouldBe old
-              goOn(s, store, m.started.get)
-              shouldHoldOnce(s)
-              wakesUp.countDown()
-              run.join(30_000)
-              ended.isDefined shouldBe true
-              s.rows shouldBe (s.before ++ expected).sortBy(r => (r.head, r.last))
-            finally
-              wakesUp.countDown()
-              first.close()
-          }
-      }
+    // The first coordinator goes on when the second one is done
+    Seq("a task committed" -> isMarker, "it decided to publish" -> isPublish).foreach {
+      (when, stops) =>
+        test(s"should ${name} once when a coordinator that paused after ${when} wakes up") {
+          val s       = make()
+          val old     = s.rows
+          val store   = MemoryObjectStore()
+          val paused  = CountDownLatch(1)
+          val wakesUp = CountDownLatch(1)
+          // None of its threads goes on
+          val first = LocalCluster(
+            WvletEngine(optimizer = optimizer),
+            options(pausing(store, paused, wakesUp))
+          )
+          val m = Monitor()
+          store.afterWrite = pauseAt(stops, paused, wakesUp)
+          @volatile
+          var ended = Option.empty[Try[Unit]]
+          val run   = Thread(() => ended = Some(Try(s.run(first, m))))
+          run.start()
+          try
+            paused.await(30, TimeUnit.SECONDS) shouldBe true
+            s.rows shouldBe old
+            goOn(s, store, m.started.get)
+            shouldHoldOnce(s)
+            wakesUp.countDown()
+            run.join(30_000)
+            ended.isDefined shouldBe true
+            s.rows shouldBe (s.before ++ expected).sortBy(r => (r.head, r.last))
+          finally
+            wakesUp.countDown()
+            first.close()
+        }
+    }
   }
 
-  Seq("save to a folder", "append to a folder", "replace a table", "append to a table").foreach {
-    name =>
-      Seq(
-        // Before the write is known, and while what committed is read
-        "takes the query up"   -> ((op: String, key: String) => key.contains("/_epochs/1")),
-        "reads what committed" -> ((op: String, key: String) => key.endsWith("/files"))
-      ).foreach { (when, stops) =>
-        test(s"should ${name} once when a second coordinator stops as it ${when}") {
-          val s     = statements(grouped).toMap.apply(name)()
-          val store = MemoryObjectStore()
-          val n     = AtomicInteger()
-          // Two write tasks have committed
-          val w =
-            interrupted(s, store)(k => k.contains("/1/") && isMarker(k) && n.incrementAndGet() == 2)
-          val second  = LocalCluster(WvletEngine(optimizer = optimizer), options(store))
-          val stopped = AtomicInteger()
-          store.beforeRequest =
-            (op, uri) =>
-              if stops(op, uri.key) then
-                stopped.incrementAndGet()
-                second.crash()
-                throw java.io.IOException("The process is gone")
-          try
-            intercept[Exception](s.run(second, Monitor(Some(w))))
-          finally
-            store.beforeRequest = (_, _) => ()
-            second.close()
-          (stopped.get() > 0) shouldBe true
-          goOn(s, store, w)
-          shouldHoldOnce(s)
-        }
+  resumed.foreach { name =>
+    Seq(
+      // Before the write is known, and while what committed is read
+      "takes the query up"   -> ((op: String, key: String) => key.contains("/_epochs/1")),
+      "reads what committed" -> ((op: String, key: String) => key.endsWith("/files"))
+    ).foreach { (when, stops) =>
+      test(s"should ${name} once when a second coordinator stops as it ${when}") {
+        val s     = statements(grouped).toMap.apply(name)()
+        val store = MemoryObjectStore()
+        val n     = AtomicInteger()
+        // Two write tasks have committed
+        val w =
+          interrupted(s, store)(k => k.contains("/1/") && isMarker(k) && n.incrementAndGet() == 2)
+        val second  = LocalCluster(WvletEngine(optimizer = optimizer), options(store))
+        val stopped = AtomicInteger()
+        store.beforeRequest =
+          (op, uri) =>
+            if stops(op, uri.key) then
+              stopped.incrementAndGet()
+              second.crash()
+              throw java.io.IOException("The process is gone")
+        try
+          intercept[Exception](s.run(second, Monitor(Some(w))))
+        finally
+          store.beforeRequest = (_, _) => ()
+          second.close()
+        (stopped.get() > 0) shouldBe true
+        goOn(s, store, w)
+        shouldHoldOnce(s)
       }
+    }
+  }
+
+  resumed.foreach { name =>
+    test(s"should ${name} once when the first coordinator finishes while a second one takes over") {
+      val s       = statements(grouped).toMap.apply(name)()
+      val store   = MemoryObjectStore()
+      val paused  = CountDownLatch(1)
+      val wakesUp = CountDownLatch(1)
+      val first   = LocalCluster(
+        WvletEngine(optimizer = optimizer),
+        options(pausing(store, paused, wakesUp))
+      )
+      val m = Monitor()
+      store.afterWrite = pauseAt(isMarker, paused, wakesUp)
+      @volatile
+      var ended = Option.empty[Try[Unit]]
+      val run   = Thread(() => ended = Some(Try(s.run(first, m))))
+      run.start()
+      try
+        paused.await(30, TimeUnit.SECONDS) shouldBe true
+        // The second one has looked at the target, and then the first one wakes up
+        val view =
+          ViewOf(store) { () =>
+            wakesUp.countDown()
+            run.join(30_000)
+          }
+        val second = LocalCluster(WvletEngine(optimizer = optimizer), options(view))
+        try s.run(second, Monitor(Some(m.started.get)))
+        finally second.close()
+        ended.exists(_.isSuccess) shouldBe true
+        shouldHoldOnce(s)
+      finally
+        wakesUp.countDown()
+        first.close()
+    }
   }
 
   test("should not write again on the server what may have landed on the cluster") {
@@ -446,6 +641,52 @@ class ClusterDurableWriteTest extends UniTest:
     finally cluster.close()
     intercept[WvletLangException](goOn(s, store, m.started.get))
     s.rows shouldBe Nil
+  }
+
+  // Between the decision to publish and the restart, or once the commit landed
+  Seq(false, true).foreach { landed =>
+    test(s"should not append again to an Iceberg table that forgot the write (landed: ${landed})") {
+      val s     = ToIceberg(copy, append = true, exists = true)
+      val store = MemoryObjectStore()
+      val w     = interrupted(s, store, isPaused = landed)(isPublish)
+      val old   = s.rows
+      val t     = s.warehouse.table("t")
+      // The first of these snapshots expires too, and may have been the write's
+      (1 to 2).foreach(_ => s.warehouse.append("t", t.schema, t.scan(ScanSpec()).take(1).toList))
+      val path = s.warehouse.pathOf("t")
+      Iceberg.expireSnapshots(path, retainLast = 1)
+      val now = s.rows
+      (now.size > old.size) shouldBe true
+      intercept[WvletLangException](goOn(s, store, w)).getMessage shouldContain "look at the target"
+      // Its files stay, as the table may name them
+      s.rows shouldBe now
+    }
+  }
+
+  test("should not bring back an Iceberg table that was dropped after a write created it") {
+    val s     = ToIceberg(copy, append = false, exists = false)
+    val store = MemoryObjectStore()
+    val w     = interrupted(s, store, isPaused = true)(isPublish)
+    s.rows shouldBe expected
+    s.warehouse.drop("t")
+    val e = intercept[WvletLangException](goOn(s, store, w))
+    e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    s.warehouse.exists("t") shouldBe false
+  }
+
+  test("should not go on with a write to an Iceberg table that was made again") {
+    Seq[String => Boolean](isMarker, isPublish).foreach { stop =>
+      val s     = ToIceberg(copy, append = true, exists = true)
+      val store = MemoryObjectStore()
+      val w     = interrupted(s, store)(stop)
+      val t     = s.warehouse.table("t")
+      val rows  = t.scan(ScanSpec()).toList
+      s.warehouse.drop("t")
+      s.warehouse.replace("t", t.schema, rows)
+      val e = intercept[WvletLangException](goOn(s, store, w))
+      e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      s.rows shouldBe s.before
+    }
   }
 
 end ClusterDurableWriteTest
