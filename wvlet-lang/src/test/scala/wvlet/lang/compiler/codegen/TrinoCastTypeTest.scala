@@ -55,7 +55,7 @@ class TrinoCastTypeTest extends UniTest:
     val q = "select cast(row(1, 'a') as row(string bigint, s string))"
     val trino =
       generate(CompilationUnit.fromSqlString(q), DBType.Trino).replaceAll("\\s+", " ")
-    trino shouldContain "row(string bigint,s varchar)"
+    trino shouldContain "row(string bigint, s varchar)"
   }
 
   test("should convert string only in type positions") {
