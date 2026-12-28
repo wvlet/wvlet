@@ -40,17 +40,16 @@ private[compiler] object CsvTextCasts:
 
   /** `r`, with its models inlined, whose casts to text read the text of CSV files */
   def rewrite(r: Relation)(using ctx: Context): Relation =
-    val offersText = ctx.dbType == DBType.DuckDB || ctx.dbType == DBType.Wvlet
+    def offersText = ctx.dbType == DBType.DuckDB || ctx.dbType == DBType.Wvlet
     var hasScan    = false
     var lastId     = 0
-    if offersText then
-      r.traverse {
-        case f: FileScan =>
-          hasScan ||= f.valuesOf.isEmpty && isCsv(f.filePath)
-        case f: FileRef =>
-          hasScan ||= isCsv(f.filePath)
-      }
-    if hasScan then
+    r.traverse {
+      case f: FileScan =>
+        hasScan ||= f.valuesOf.isEmpty && isCsv(f.filePath)
+      case f: FileRef =>
+        hasScan ||= isCsv(f.filePath)
+    }
+    if hasScan && offersText then
       // A model's body is rewritten before the query that reads it, which needs names of its own
       r.traverseExpressions {
         case i: Identifier if i.unquotedValue.startsWith(Prefix) =>
