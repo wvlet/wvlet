@@ -431,6 +431,24 @@ class LogDeleteFilesTest extends UniTest:
     scanned(w.table("t")) shouldBe Seq((2L, 20L))
   }
 
+  test("hide rows by a key of several columns that holds NaN") {
+    val s = Schema(IndexedSeq(Field("x", PType.Float64), Field("id", PType.Int64)))
+    val w = LogWarehouse(newRoot())
+    def points(rs: (Double, Long)*): Seq[Batch] = Seq(
+      Batch(
+        Array(
+          Vec.fromValues(PType.Float64, rs.map(_._1)),
+          Vec.fromValues(PType.Int64, rs.map(_._2))
+        ),
+        rs.size
+      )
+    )
+    w.replace("t", s, points((Double.NaN, 1), (Double.NaN, 2), (1.5, 1)))
+    w.upsertByKey("t", s, Seq("x", "id"), points((Double.NaN, 1)), Nil)
+    w.refresh()
+    w.table("t").scan(ScanSpec()).map(_.size).sum shouldBe 2
+  }
+
   test("compact chosen files from an older version, which later delete files still hide") {
     val w = LogWarehouse(newRoot())
     w.replace("t", schema, rows((1, 10), (2, 20)))

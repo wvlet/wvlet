@@ -28,7 +28,6 @@ import wvlet.lang.engine.catalog.lstore.VectorIndexes
 import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.plan.ScanFilters
-import wvlet.lang.engine.vector.Schema
 import wvlet.lang.oltp.Bytes
 import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.OltpStore
@@ -514,14 +513,13 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
   // A merge-on-read cut: a delete file of every changed key and a file of the new rows of those
   // that still exist, which reads no data file (`Mirror.morCut`)
   private def upsert(t: MirrorTable, changes: mutable.LinkedHashMap[Bytes, Option[Bytes]]): Unit =
-    val key     = t.schema(t.keyIndex)
-    val keys    = changes.keys.map(pk => IndexedSeq(t.decodeKey(pk))).toSeq
+    val keys    = changes.keys.map(t.decodeKey).toSeq
     val upserts = changes.toSeq.flatMap((pk, v) => v.map(t.decodeRow(pk, _)))
     warehouse.upsertByKey(
       t.name,
       t.schema,
-      Seq(key.name),
-      Seq(ZSet.batchOf(Schema(IndexedSeq(key)), keys)),
+      t.keySchema.names,
+      Seq(ZSet.batchOf(t.keySchema, keys)),
       batches(t, upserts)
     )
 
@@ -662,15 +660,23 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
   // A copy-on-write keyed rewrite: the files that hold a changed key are rewritten without the
   // key's old row, and the changed keys that still exist are added
   private def rewrite(t: MirrorTable, changes: mutable.LinkedHashMap[Bytes, Option[Bytes]]): Unit =
-    val changed        = changes.map((pk, v) => t.decodeKey(pk) -> v.map(t.decodeRow(pk, _))).toMap
-    val upserts        = changed.values.flatten.toIndexedSeq
-    val key            = t.schema(t.keyIndex)
-    val filter         = ScanFilters.valuesFilter(key.name, key.ptype, changed.keys)
+    val keys    = changes.keysIterator.map(t.decodeKey).toIndexedSeq
+    val changed = keys.iterator.map(ZSet.keyOf).toSet
+    val upserts = changes.iterator.flatMap((pk, v) => v.map(t.decodeRow(pk, _))).toIndexedSeq
+    val filter  = t
+      .keySchema
+      .fields
+      .indices
+      .flatMap { i =>
+        val f = t.keySchema(i)
+        ScanFilters.valuesFilter(f.name, f.ptype, keys.map(_(i)))
+      }
+      .reduceOption(_ && _)
     val (parts, close) = warehouse.parts(t.name, t.schema, filter)
     try
       val touched = parts.flatMap { part =>
         val rows = ZSet.rowsOf(part.scan(ScanSpec()).toSeq).toIndexedSeq
-        val kept = rows.filterNot(r => changed.contains(r(t.keyIndex)))
+        val kept = rows.filterNot(r => changed.contains(ZSet.keyOf(t.keyIndexes.map(r))))
         Option.when(kept.size < rows.size)(part.filePath -> kept)
       }
       if touched.nonEmpty then
@@ -685,6 +691,8 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
         warehouse.append(t.name, t.schema, batches(t, upserts))
     finally
       close()
+
+  end rewrite
 
   private def batches(t: MirrorTable, rows: Seq[ZSet.Row]): Seq[wvlet.lang.engine.vector.Batch] =
     if rows.isEmpty then
