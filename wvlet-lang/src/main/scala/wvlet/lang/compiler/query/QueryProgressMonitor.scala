@@ -1,6 +1,8 @@
 package wvlet.lang.compiler.query
 
 import wvlet.lang.api.v1.query.ClusterQuery
+import wvlet.lang.api.v1.query.QueryEngine
+import wvlet.lang.api.v1.query.ResourceUsage
 
 import wvlet.lang.compiler.CompilationUnit
 
@@ -46,6 +48,23 @@ trait QueryProgressMonitor extends AutoCloseable:
     * after it runs, None before it starts. It holds no plan or rows, so a monitor may keep it
     */
   def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = {}
+
+  /** The statement reported next runs on the cluster and on this process at once */
+  def engineQueryRaces(): Unit = {}
+
+  /**
+    * What the in-process engine adds the query's CPU time, input, and memory to; None: not counted
+    */
+  def resources: Option[QueryResources] = None
+
+  /** The next SQL statement of the query itself, not of a part of its plan, goes to `engine` */
+  def statementSent(engine: QueryEngine): Unit = {}
+
+  /**
+    * A statement on a SQL engine that tells what it uses ended, also by an error or a cancel.
+    * Called once for each
+    */
+  def statementEnded(usage: ResourceUsage): Unit = {}
 
   /**
     * The query that starts next is the last thing its script does, and the script's result is its
@@ -98,6 +117,10 @@ object QueryProgressMonitor:
         .engineQueryStarted(plan, memory)
       override def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = m
         .clusterQueryPlanned(progress)
+      override def engineQueryRaces(): Unit                   = m.engineQueryRaces()
+      override def resources: Option[QueryResources]          = m.resources
+      override def statementSent(engine: QueryEngine): Unit   = m.statementSent(engine)
+      override def statementEnded(usage: ResourceUsage): Unit = m.statementEnded(usage)
 
 /** Write `writeId`, whose rows the durable query `query` of a cluster computes */
 case class ResumedWrite(writeId: String, query: String)

@@ -70,6 +70,8 @@ final class BucketedSource(val inner: TableSource, val column: String, val bucke
   override def columnRange(column: String): Option[(Long, Long)]   = inner.columnRange(column)
   override def realRange(column: String): Option[(Double, Double)] = inner.realRange(column)
   override def estimatedRows: Option[Long]                         = inner.estimatedRows
+  override def isInput: Boolean                                    = inner.isInput
+  override def scannedRows: Option[Long]                           = inner.scannedRows
   override def estimatedDistinct(column: String): Option[Double]   = inner.estimatedDistinct(column)
   override def valueCounts(column: String): Option[ValueCounts]    = inner.valueCounts(column)
   override def keyRunLength(column: String): Option[Double]        = inner.keyRunLength(column)

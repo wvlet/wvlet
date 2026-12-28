@@ -139,6 +139,7 @@ trait SharedResults:
       extends TableSource
       with CountedReads:
     protected def sharedResult: Option[SharedResult] = Some(shared)
+    override def isInput: Boolean                    = false
 
     def scan(spec: ScanSpec): Iterator[Batch] =
       val sel = selector(spec)
@@ -630,6 +631,7 @@ trait SharedResults:
   ) extends TableSource
       with CountedReads:
     protected def sharedResult: Option[SharedResult] = cte.sharedResult
+    override def isInput: Boolean                    = false
 
     def scan(spec: ScanSpec): Iterator[Batch] =
       val sel = cte.selector(spec.columns)

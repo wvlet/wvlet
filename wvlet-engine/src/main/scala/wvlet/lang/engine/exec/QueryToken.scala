@@ -16,6 +16,7 @@ package wvlet.lang.engine.exec
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.QueryCancel
+import wvlet.lang.compiler.query.QueryResources
 
 /**
   * Tells the threads of one query to stop. It is current on the thread that runs the query and on
@@ -46,6 +47,14 @@ final class QueryToken private (private val parent: QueryToken):
       null
     else
       parent.progress
+
+  /** Counts what the query uses, with the queries inside it; null: not counted */
+  @volatile
+  private[engine] var resources: QueryResources =
+    if parent == null then
+      null
+    else
+      parent.resources
 
   /** Make the current thread the query's owner, for a query run in steps on several threads */
   private[engine] def adopt(): Unit = owner = Thread.currentThread()
@@ -142,7 +151,11 @@ object QueryToken:
       body
     else
       ambient.set(t)
-      try body
+      try
+        if t == null || t.resources == null then
+          body
+        else
+          CpuCharge.run(t.resources)(body)
       finally ambient.set(prev)
 
   // Whether the current thread works for its query only while a library calls back on it
@@ -210,8 +223,21 @@ object QueryToken:
     * interrupt flag set again for the caller, even when `body` caught the cancellation and returned
     */
   def asQuery[A](body: QueryToken => A): A =
-    val t = QueryToken(current)
+    val t = open()
     resume(t)(body(t))
+
+  /** [[asQuery]], counting what the query uses in `resources` */
+  private[engine] def asCountedQuery[A](resources: QueryResources)(body: QueryToken => A): A =
+    val t = open()
+    t.resources = resources
+    resume(t)(body(t))
+
+  /** Count what a scan of the current thread's query reads; None for what it can't tell */
+  private[exec] def countInput(rows: => Option[Long], bytes: Option[Long] => Option[Long]): Unit =
+    val t = current
+    if t != null && t.resources != null then
+      val n = rows
+      t.resources.addInput(n, bytes(n))
 
   /** A token for a query run in several steps, each through [[resume]] */
   private[engine] def open(): QueryToken = QueryToken(current)

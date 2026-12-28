@@ -206,6 +206,12 @@ trait TableSource:
   /** Row count estimate for join ordering */
   def estimatedRows: Option[Long] = None
 
+  /** Whether its rows are input of the query, not ones it made itself, as those of an exchange */
+  def isInput: Boolean = true
+
+  /** About how many rows [[scan]] reads without a filter, to measure what a query uses */
+  def scannedRows: Option[Long] = estimatedRows
+
   /**
     * Estimate of the number of distinct non-null values of a column, for join ordering. None when
     * unknown

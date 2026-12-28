@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.WvletEngine
@@ -679,7 +680,8 @@ class ClusterWorker(
       val keys = lease
         .keyColumns
         .map(c => c -> KeyStatsCollector(c, lease.keyBloomWords, sparseBlooms))
-      val files = runPlan(rt, out, plan, keys)
+      val used  = QueryResources()
+      val files = runPlan(rt, out, plan, keys, used)
       rt.check()
       out.signal()
       val buckets =
@@ -710,8 +712,12 @@ class ClusterWorker(
         // The marker may name another attempt: the coordinator reads it either way
         buffer.commit(a.attempt, store.get.markers)
       else
-        spool.foreach(sp => spilledBytes.addAndGet(sp.bytesWritten))
-      report(rt)(coordinator.complete(info.id, a, buckets, keyStats, files))
+        spool.foreach { sp =>
+          spilledBytes.addAndGet(sp.bytesWritten)
+          used.addMemory(Some(sp.bytesWritten), Some(0L))
+        }
+      used.addMemory(Some(0L), Some(held.peakBytes))
+      report(rt)(coordinator.complete(info.id, a, buckets, keyStats, files, used.usage))
       if spills && exchangeMemory.limitBytes < Long.MaxValue then
         finished.synchronized {
           // Attempts dropped or with every page released hold nothing to spill
@@ -826,9 +832,10 @@ class ClusterWorker(
       rt: RunningTask,
       out: AttemptOutput,
       plan: RuntimePlan,
-      keys: IndexedSeq[(Int, KeyStatsCollector)]
+      keys: IndexedSeq[(Int, KeyStatsCollector)],
+      used: QueryResources
   ): Seq[WrittenFile] = engine.asQuery {
-    QueryToken.asQuery { token =>
+    QueryToken.asCountedQuery(used) { token =>
       rt.runsAs(token)
       val memory = engine.newQueryMemory(taskSpillBytes, Some(rt.queryMemory))
       rt.memory = memory
@@ -885,7 +892,9 @@ class ClusterWorker(
           finally
             QueryToken.closing(token)(op.close())
         }
-      finally memory.close()
+      finally
+        memory.addTo(used)
+        memory.close()
       end try
     }
   }

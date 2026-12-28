@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.udf.UdfCalls
 import wvlet.lang.connector.codec.JDBCCodec
@@ -203,6 +204,8 @@ class QueryExecutor(
     .getOrElse(dbConnectorProvider.getConnector(config))
 
   private def activeDBConnector: DBConnector = dbConnectorProvider.getDBConnector(activeEngine)
+
+  private def sqlEngine: QueryEngine = QueryEngine.sql(activeEngine.`type`, activeEngine.name)
 
   // The active connector: a SQL engine, or the in-process wvlet engine
   private def activeConnector: Connector = connectorOf(activeEngine)
@@ -541,6 +544,7 @@ class QueryExecutor(
       workEnv.info(s"Executing SQL:\n${context.hideSecrets(sql)}")
       debug(s"Executing SQL:\n${context.hideSecrets(sql)}")
       given monitor: QueryProgressMonitor = context.queryProgressMonitor
+      monitor.statementSent(sqlEngine)
       try
         activeDBConnector.execute(sql)
       catch
@@ -1084,6 +1088,7 @@ class QueryExecutor(
         )
     val baseSQL = GenSQL.generateSQLFromRelation(save.child, addHeader = false)
     given monitor: QueryProgressMonitor = context.queryProgressMonitor
+    monitor.statementSent(sqlEngine)
     val n = LocalFileExport.write(activeDBConnector, baseSQL.sql, targetPath, options)
     workEnv.info(s"Saved ${n} rows to ${targetPath}")
     QueryResult.empty
@@ -2610,7 +2615,7 @@ class QueryExecutor(
         try
           given monitor: QueryProgressMonitor = context.queryProgressMonitor
           val connector                       = activeDBConnector
-
+          monitor.statementSent(sqlEngine)
           sending(TestedError.Sent.Database) {
             SqlTableRows.query(connector, generatedSQL.sql, config.rowLimit)
           }

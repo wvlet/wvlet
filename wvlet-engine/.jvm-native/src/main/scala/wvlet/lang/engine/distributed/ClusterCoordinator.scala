@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.v1.query.ResourceUsage
+import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.frontend.ClusterWorker as WorkerInfoSummary
@@ -1341,7 +1343,8 @@ class ClusterCoordinator(
       attempt: AttemptId,
       bucketStats: IndexedSeq[BucketStats],
       keys: Map[Int, KeyStats],
-      files: Seq[WrittenFile]
+      files: Seq[WrittenFile],
+      used: ResourceUsage
   ): Unit =
     // Under `durable` the worker committed in the store, and its marker names the winner, maybe
     // another attempt. Read outside the lock, as the store is remote
@@ -1374,6 +1377,8 @@ class ClusterCoordinator(
         .find(_.id == attempt.query)
         .foreach { run =>
           val ts = run.tasks(attempt.stage)(attempt.task)
+          // Any attempt that ran used it, whether or not its output is
+          run.used.add(used)
           ts.attemptOf(attempt.attempt)
             .foreach { a =>
               // The first commit wins; a later attempt's output is abandoned
@@ -1468,7 +1473,10 @@ class ClusterCoordinator(
       progress: ClusterProgress
   ): QueryRun =
     val id  = resumeId.getOrElse(s"${idPrefix}${querySeq.incrementAndGet()}")
-    val run = QueryRun(id, plan, resumed = resumeId.isDefined, asked, avoid, write)
+    val run = QueryRun(id, plan, resumed = resumeId.isDefined, asked, avoid, write, progress.used)
+    if run.resumed then
+      // The coordinator that stopped knew what its tasks used
+      progress.used.add(ResourceUsage.unknown)
     try
       launch(run, progress)
     catch
@@ -1788,7 +1796,8 @@ class ClusterCoordinator(
       val resumed: Boolean,
       askedMillis: Long,
       startsWithout: Map[WorkerState, TaskFailure],
-      write: Option[ClusterWrite]
+      write: Option[ClusterWrite],
+      val used: QueryResources
   ):
     // The worker whose failure ended this run, if that may be the worker's fault
     var blamed = Option.empty[(WorkerState, TaskFailure)]

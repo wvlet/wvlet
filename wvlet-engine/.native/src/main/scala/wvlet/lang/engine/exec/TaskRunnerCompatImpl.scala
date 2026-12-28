@@ -51,6 +51,8 @@ trait TaskRunnerCompatImpl extends TaskRunnerCompat:
 
   def restoreInterrupt(): Unit = Thread.currentThread().interrupt()
 
+  def threadCpuNanos(): Long = -1L
+
 /**
   * Runs tasks on a fixed thread pool. Coordinator tasks ([[TaskRunner.coordinate]]) run on a
   * second, smaller pool of daemon threads (at most half the parallelism), which exit when idle.

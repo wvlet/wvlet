@@ -17,6 +17,9 @@ import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.v1.query.ClusterStage
 import wvlet.lang.api.v1.query.ClusterTask
 import wvlet.lang.api.v1.query.ClusterTaskStatus
+import wvlet.lang.api.v1.query.ResourceUsage
+import wvlet.lang.compiler.query.QueryResources
+import wvlet.lang.engine.exec.QueryToken
 
 /**
   * The stages of one execution on a cluster, readable from any thread. Once the query ended it
@@ -25,6 +28,24 @@ import wvlet.lang.api.v1.query.ClusterTaskStatus
 final class ClusterProgress:
   @volatile
   private var read: () => Option[ClusterQuery] = () => None
+
+  /** What the tasks that completed used, with those of runs that started over */
+  val used: QueryResources = QueryResources()
+
+  /**
+    * Count what the cluster used for the current thread's query, which ended there. That of a query
+    * that failed is unknown, since its tasks that didn't complete reported nothing
+    */
+  private[distributed] def countUsed(succeeded: Boolean): Unit = Option(QueryToken.current)
+    .flatMap(t => Option(t.resources))
+    .foreach(
+      _.add(
+        if succeeded then
+          used.usage
+        else
+          ResourceUsage.unknown
+      )
+    )
 
   /** The query as it is now, or as it ended; None before it starts */
   def current: Option[ClusterQuery] = read()
@@ -46,6 +67,8 @@ final class ClusterProgress:
   private[distributed] def end(query: ClusterQuery): Unit =
     val last = Some(query)
     read = () => last
+
+end ClusterProgress
 
 /**
   * Memory and spool use a worker reports with each heartbeat. `queryBytes` is what each query's

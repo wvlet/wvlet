@@ -3,6 +3,7 @@ package wvlet.lang.server
 import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.query.QueryStatus
+import wvlet.lang.api.v1.query.QueryUsage
 import wvlet.uni.log.LogSupport
 import wvlet.uni.weaver.Weaver
 
@@ -61,6 +62,8 @@ enum QueryEventType:
   *   Whether the query's `test` expressions are evaluated
   * @param clusterQueries
   *   What ran on the server's cluster and how it ended, on COMPLETED only
+  * @param usage
+  *   The engines, time, and resources of the query, on COMPLETED only
   */
 case class QueryEvent(
     eventType: QueryEventType,
@@ -87,7 +90,8 @@ case class QueryEvent(
     target: Option[String] = None,
     language: Option[String] = None,
     debugRun: Boolean = true,
-    clusterQueries: Seq[ClusterQuery] = Nil
+    clusterQueries: Seq[ClusterQuery] = Nil,
+    usage: Option[QueryUsage] = None
 )
 
 /**

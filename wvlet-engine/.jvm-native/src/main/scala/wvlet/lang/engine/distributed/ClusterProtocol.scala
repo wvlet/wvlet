@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -263,14 +264,15 @@ trait CoordinatorApi:
   /**
     * The attempt finished with `stats` per output bucket, and the keys of its lease's `keyColumns`
     * (those of integer values), and the `files` of a [[TaskWrite]]; the first attempt of a task to
-    * complete commits
+    * complete commits. `used` is what the attempt used
     */
   def complete(
       worker: String,
       attempt: AttemptId,
       stats: IndexedSeq[BucketStats],
       keys: Map[Int, KeyStats],
-      files: Seq[WrittenFile]
+      files: Seq[WrittenFile],
+      used: ResourceUsage
   ): Unit
 
   /** The attempt failed with `error`; `cause` says whether the query may run again */

@@ -102,6 +102,8 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
         val progress = c.progress
         monitor.clusterQueryPlanned(() => progress.current)
       }
+      if op.isInstanceOf[RaceOp] then
+        monitor.engineQueryRaces()
       op match
         // Its rows are the query's
         case c: ClusterOp =>
@@ -280,10 +282,16 @@ trait ClusterRowsOp extends Operator:
 
   // Cancelling the enclosing query stops the cluster's tasks
   protected def cancellable[A](f: ClusterCancel => A): A =
-    val cancel = ClusterCancel(progress)
-    val hook   = Option(QueryToken.current).map(_.onCancel(() => cancel.cancel()))
-    try f(cancel)
-    finally hook.foreach(_.close())
+    val cancel    = ClusterCancel(progress)
+    val hook      = Option(QueryToken.current).map(_.onCancel(() => cancel.cancel()))
+    var succeeded = false
+    try
+      val r = f(cancel)
+      succeeded = true
+      r
+    finally
+      progress.countUsed(succeeded)
+      hook.foreach(_.close())
 
   override def close(): Unit =
     rows = Iterator.empty

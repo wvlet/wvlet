@@ -33,6 +33,8 @@ import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.log.LogSupport
 
+import java.util.concurrent.atomic.AtomicBoolean
+
 /**
   * Cross-platform `QueryHandle` backed by uni's `HttpSyncClient` and the Trino client protocol.
   *
@@ -185,8 +187,19 @@ class TrinoQueryHandle(
     val req  = Trino.pageRequest(HttpMethod.GET, uri, config, audit)
     val resp = Trino.sendOrThrow(client, req)
     val json = Trino.parseBody(resp)
+    if json.get("error").isDefined then
+      // The page of an error also holds what the query used
+      _stats = parseStats(json)
+      reportEnd()
     Trino.checkError(json)
     json
+
+  // Whether the monitor knows what the query used. A cancel may come from another thread
+  private val endReported = AtomicBoolean()
+
+  private def reportEnd(): Unit =
+    if endReported.compareAndSet(false, true) then
+      progressMonitor.statementEnded(_stats.usage)
 
   /**
     * Ask Trino to abort the query. Sets a cooperative flag the `await()` loop checks at the next
@@ -210,6 +223,7 @@ class TrinoQueryHandle(
       // observe the terminal state without having to await.
       _stats = _stats.copy(state = QueryState.Canceled)
       progressMonitor.reportProgress(_stats)
+      reportEnd()
       lastNextUri.foreach(sendCancelRequest)
 
   /**
@@ -256,6 +270,8 @@ class TrinoQueryHandle(
     _stats = newStats
     lastNextUri = nextUri(json)
     progressMonitor.reportProgress(newStats)
+    if lastNextUri.isEmpty then
+      reportEnd()
     pageRows
 
   private def extractQueryId(json: JSONObject): Unit =
@@ -331,7 +347,10 @@ class TrinoQueryHandle(
           bytesProcessed = longField(obj, "processedBytes"),
           elapsedMs = longField(obj, "elapsedTimeMillis"),
           splitsCompleted = longField(obj, "completedSplits").map(_.toInt),
-          splitsTotal = longField(obj, "totalSplits").map(_.toInt)
+          splitsTotal = longField(obj, "totalSplits").map(_.toInt),
+          cpuMs = longField(obj, "cpuTimeMillis"),
+          peakMemoryBytes = longField(obj, "peakMemoryBytes"),
+          spilledBytes = longField(obj, "spilledBytes")
         )
 
   private def longField(obj: JSONObject, name: String): Option[Long] = obj

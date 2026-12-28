@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.api.v1.frontend.ClusterWorkerStatus
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
@@ -867,11 +868,12 @@ private class SwitchedCoordinator(
       attempt: AttemptId,
       stats: IndexedSeq[BucketStats],
       keys: Map[Int, KeyStats],
-      files: Seq[WrittenFile]
+      files: Seq[WrittenFile],
+      used: ResourceUsage
   ): Unit =
     if losesReports then
       throw CoordinatorUnreachable(java.io.IOException("connection reset"))
-    to.complete(worker, attempt, stats, keys, files)
+    to.complete(worker, attempt, stats, keys, files, used)
     completed.add(attempt)
 
   def fail(worker: String, attempt: AttemptId, error: Throwable, cause: TaskFailure): Unit = to
