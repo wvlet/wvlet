@@ -4,6 +4,7 @@ import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.v1.query.PlanFeatures
 import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.api.v1.query.QueryHistory
+import wvlet.lang.api.v1.query.QueryOutcome
 import wvlet.lang.api.v1.query.QueryTemplate
 import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.api.v1.query.TemplateScope
@@ -84,6 +85,18 @@ trait QueryProgressMonitor extends AutoCloseable:
 
   /** The past runs of the template found last; None without one */
   def history: Option[QueryHistory] = None
+
+  /**
+    * Room for the query on the engine of another `connector`, held until it is closed. None when
+    * that engine takes no more queries now
+    */
+  def roomOn(connector: String): Option[AutoCloseable] = Some(() => ())
+
+  /** The query runs on another connector than it was written for, with the reason */
+  def queryMoved(connector: String, reason: String): Unit = {}
+
+  /** The query didn't end on its engine, with this outcome, and runs once more on another one */
+  def queryRestarts(outcome: QueryOutcome): Unit = {}
 
   /** The in-process engine plans a query, for which it may already compute parts of it */
   def engineQueryPlanning(): Unit = {}

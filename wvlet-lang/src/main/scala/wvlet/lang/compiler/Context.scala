@@ -151,6 +151,26 @@ case class GlobalContext(compilerOptions: CompilerOptions):
       connectionSchema.foreach(defaultSchema = _)
       chosenSchema = None
 
+  /** Runs `body`, which may follow a `use`, and returns to the connection from before */
+  def keepingConnection[A](body: => A): A =
+    val saved = (
+      defaultCatalog,
+      defaultSchema,
+      connectionSchema,
+      chosenSchema,
+      chosenCatalog,
+      defaultConnectionName
+    )
+    try
+      body
+    finally
+      defaultCatalog = saved._1
+      defaultSchema = saved._2
+      connectionSchema = saved._3
+      chosenSchema = saved._4
+      chosenCatalog = saved._5
+      defaultConnectionName = saved._6
+
   /** Follow `use <connector>`, with the catalog and the schema written after its name */
   def useConnection(
       config: ConnectorConfig,

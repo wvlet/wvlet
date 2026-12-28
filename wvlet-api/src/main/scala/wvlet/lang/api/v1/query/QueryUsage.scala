@@ -13,6 +13,8 @@
  */
 package wvlet.lang.api.v1.query
 
+import wvlet.lang.api.StatusCode
+
 /**
   * What ran a query: a kind of engine, and the connection it was reached by.
   *
@@ -48,6 +50,14 @@ enum QueryOutcome:
     TIMED_OUT,
     CANCELED,
     FAILED
+
+object QueryOutcome:
+  /** Whether an error says that the engine ran out of memory */
+  def isOutOfMemory(code: StatusCode, message: Option[String]): Boolean =
+    // The limit of rows from a remote connector isn't about memory
+    code == StatusCode.RESOURCE_EXHAUSTED && !message.exists(_.contains("maxRemoteRows")) ||
+      // DuckDB's error has no code of its own
+      message.exists(_.contains("Out of Memory Error"))
 
 /**
   * What a query used on its engines. A number that an engine didn't report is None, never 0, and so

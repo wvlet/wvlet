@@ -132,7 +132,8 @@ enum JobWrite:
       resultRows: Option[Long] = None,
       clusterQueries: Seq[ClusterQuery] = Nil,
       exitCode: Option[Int] = None,
-      usage: Option[QueryUsage] = None
+      usage: Option[QueryUsage] = None,
+      earlierUsage: Seq[QueryUsage] = Nil
   )
 
   /**
@@ -355,7 +356,8 @@ class JobStore private (
             rows,
             clusterQueries,
             exitCode,
-            usage
+            usage,
+            earlierUsage
           ) =>
         require(state.isFinished, s"Not a final state: ${state}")
         val applied =
@@ -379,7 +381,8 @@ class JobStore private (
             val s = JobStage(jobId, part, q.id, q.attempt, q.runMillis, stage)
             tx.put(stageKey(jobId, part, stage.id), Bytes(stageWeaver.toJson(s)))
           for
-            u <- usage
+            // The runs that ended on another engine first, so that the job shows its last one
+            u <- earlierUsage ++ usage
             t <- u.template
           do
             putRun(tx, t, TemplateRun.of(jobId, t, u, at))
@@ -399,21 +402,33 @@ class JobStore private (
     val key    = templateKey(t, number)
     tx.put(key, Bytes(runWeaver.toJson(run.copy(number = number))))
     tx.put(runOfJobKey(run.jobId), key)
-    before
+    val dropped = before
       .groupBy(_._2.engines)
-      .foreach { (engines, runs) =>
-        val kept =
+      .toSeq
+      .flatMap { (engines, runs) =>
+        runs.drop(
           if engines == run.engines then
             RunsPerEngine - 1
           else
             RunsPerEngine
-        runs
-          .drop(kept)
-          .foreach { (k, r) =>
-            tx.delete(k)
-            tx.delete(runOfJobKey(r.jobId))
-          }
+        )
       }
+    dropped.foreach((k, _) => tx.delete(k))
+    // A job may have several runs, and names the last of them that is kept
+    val kept = before.filterNot((k, _) => dropped.exists(_._1 == k))
+    dropped
+      .map(_._2.jobId)
+      .distinct
+      .filterNot(_ == run.jobId)
+      .foreach { jobId =>
+        kept.find(_._2.jobId == jobId) match
+          case Some((k, _)) =>
+            tx.put(runOfJobKey(jobId), k)
+          case None =>
+            tx.delete(runOfJobKey(jobId))
+      }
+
+  end putRun
 
   /**
     * The latest runs of a template on each engine, newest first. The template holds whose runs they
@@ -699,7 +714,14 @@ class JobStore private (
               tx.scanPrefix(launchPrefix(jobId)).foreach((lk, _) => tx.delete(lk))
             tx.get(runOfJobKey(jobId))
               .foreach { rk =>
-                tx.delete(rk)
+                tx.get(rk)
+                  .map(v => runWeaver.fromJson(v.utf8).template)
+                  .foreach { t =>
+                    tx.scanPrefix(templatePrefix(t))
+                      .filter((_, v) => runWeaver.fromJson(v.utf8).jobId == jobId)
+                      .toSeq
+                      .foreach((k, _) => tx.delete(k))
+                  }
                 tx.delete(runOfJobKey(jobId))
               }
             tx.scanPrefix(eventPrefix(jobId)).foreach((ek, _) => tx.delete(ek))

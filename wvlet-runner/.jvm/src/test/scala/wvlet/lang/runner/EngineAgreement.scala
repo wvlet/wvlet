@@ -56,7 +56,11 @@ object EngineAgreement:
     )
 
     /** The rows of the query, or the first line of the error */
-    def run(query: String, isSQL: Boolean = false): Either[String, Seq[Seq[Any]]] =
+    def run(
+        query: String,
+        isSQL: Boolean = false,
+        monitor: QueryProgressMonitor = QueryProgressMonitor.noOp
+    ): Either[String, Seq[Seq[Any]]] =
       try
         val r =
           runner.runStatement(
@@ -66,7 +70,7 @@ object EngineAgreement:
               maxRows = Some(10000),
               language = Option.when(isSQL)("sql")
             )
-          )(using QueryProgressMonitor.noOp)
+          )(using monitor)
         def rowsOf(q: QueryResult): Option[TableRows] =
           q match
             case t: TableRows =>

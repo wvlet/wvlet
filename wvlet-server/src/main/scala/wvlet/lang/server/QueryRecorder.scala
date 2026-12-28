@@ -47,6 +47,8 @@ import scala.util.control.NonFatal
   *   whose runs of the query are remembered under its template
   * @param runsOf
   *   the past runs of a template
+  * @param room
+  *   room on the engine of a connector ([[QueryProgressMonitor.roomOn]])
   */
 class QueryRecorder(
     placedBy: Option[String] = None,
@@ -55,7 +57,8 @@ class QueryRecorder(
     override val resumedWrite: Option[ResumedWrite] = None,
     secrets: StatementSecrets.Values = StatementSecrets.Values(Nil),
     override val templateScope: Option[TemplateScope] = None,
-    runsOf: QueryTemplate => Seq[PastRun] = _ => Nil
+    runsOf: QueryTemplate => Seq[PastRun] = _ => Nil,
+    room: String => Option[AutoCloseable] = _ => Some(() => ())
 ) extends QueryProgressMonitor
     with LogSupport:
   // The row limit of the script's last query, once it starts
@@ -73,7 +76,10 @@ class QueryRecorder(
   // The largest peak of a statement no longer in `memories`
   private var droppedPeak = 0L
 
-  private val counted = QueryResources()
+  private var counted = QueryResources()
+  // When the query started on its first engine or on the next one, and its runs that ended before
+  private var runsSince = System.nanoTime()
+  private var earlier   = Vector.empty[QueryUsage]
   // What ran the statements so far, and whether each ran on the cluster alone or in part
   private var engines      = Vector.empty[QueryEngine]
   private var usesCluster  = false
@@ -94,12 +100,42 @@ class QueryRecorder(
   // What each planned query is expected to read
   private var inputs = Vector.empty[(Option[Long], Option[Long])]
 
-  override def resources: Option[QueryResources] = Some(counted)
+  override def resources: Option[QueryResources] = synchronized(Some(counted))
+
+  override def roomOn(connector: String): Option[AutoCloseable] = room(connector)
+
+  override def queryMoved(connector: String, reason: String): Unit = synchronized {
+    lastIsKept = false
+    if plans.size < QueryRecorder.MaxStatements then
+      plans :+= shown(s"Runs on ${connector}: ${reason}")
+  }
+
+  override def queryRestarts(outcome: QueryOutcome): Unit = synchronized {
+    val now = System.nanoTime()
+    earlier :+= usageOfRun(outcome, None, Some((now - runsSince) / 1000000), None)
+    runsSince = now
+    counted = QueryResources()
+    engines = Vector.empty
+    usesCluster = false
+    runsHereToo = false
+    ranInProcess = false
+    awaitsUsage = false
+    hasSilent = false
+    reportedUsage = Vector.empty
+    isPlanning = false
+    awaitedMillis = 0
+    inputs = Vector.empty
+    placement = None
+  }
+
+  /** The runs of the query that ended on another engine before the last one */
+  def earlierUsage: Seq[QueryUsage] = synchronized(earlier)
 
   override def templateFound(t: QueryTemplate, features: PlanFeatures, isRun: Boolean): Unit =
     synchronized {
       known = Some(t -> features)
       if isRun then
+        runsSince = System.nanoTime()
         template = known
     }
 
@@ -164,32 +200,49 @@ class QueryRecorder(
       q.stages.filter(s => read.contains(s.id)).map(_.outputBytes).sum
     }
     synchronized {
-      // It failed while this process computed a part of it to plan the rest
-      if isPlanning && outcome != QueryOutcome.FINISHED then
-        ranOn(QueryEngine.Local)
-      val silent = Option.when(hasSilent || awaitsUsage)(ResourceUsage.unknown)
-      val parts  = Option.when(ranInProcess)(EndedUsage.of(counted)) ++ reportedUsage ++ silent
-      QueryUsage(
-        engines,
+      val before = earlier.flatMap(_.wallMillis).sum
+      usageOfRun(
         outcome,
-        queuedMillis.map(_ + awaitedMillis),
-        wallMillis.map(w => (w - awaitedMillis).max(0)),
-        parts.reduceOption(_ + _).getOrElse(ResourceUsage.unknown),
-        Option.when(exchanged.nonEmpty)(exchanged.sum),
-        template.map(_._1),
-        template.map { (_, f) =>
-          // Of several, such as one for a subquery, the largest is the query itself, if all are known
-          def largest(ns: Seq[Option[Long]]) =
-            if ns.forall(_.isDefined) then
-              ns.flatten.maxOption
-            else
-              None
-          f.copy(inputBytes = largest(inputs.map(_._1)), inputRows = largest(inputs.map(_._2)))
-        }
+        queuedMillis,
+        wallMillis.map(w => (w - before).max(0)),
+        Option.when(exchanged.nonEmpty)(exchanged.sum)
       )
     }
 
   end usage
+
+  // The caller holds this lock
+  private def usageOfRun(
+      outcome: QueryOutcome,
+      queuedMillis: Option[Long],
+      wallMillis: Option[Long],
+      exchangedBytes: Option[Long]
+  ): QueryUsage =
+    // It failed while this process computed a part of it to plan the rest
+    if isPlanning && outcome != QueryOutcome.FINISHED then
+      ranOn(QueryEngine.Local)
+    val silent = Option.when(hasSilent || awaitsUsage)(ResourceUsage.unknown)
+    val parts  = Option.when(ranInProcess)(EndedUsage.of(counted)) ++ reportedUsage ++ silent
+    QueryUsage(
+      engines,
+      outcome,
+      queuedMillis.map(_ + awaitedMillis),
+      wallMillis.map(w => (w - awaitedMillis).max(0)),
+      parts.reduceOption(_ + _).getOrElse(ResourceUsage.unknown),
+      exchangedBytes,
+      template.map(_._1),
+      template.map { (_, f) =>
+        // Of several, such as one for a subquery, the largest is the query itself, if all are known
+        def largest(ns: Seq[Option[Long]]) =
+          if ns.forall(_.isDefined) then
+            ns.flatten.maxOption
+          else
+            None
+        f.copy(inputBytes = largest(inputs.map(_._1)), inputRows = largest(inputs.map(_._2)))
+      }
+    )
+
+  end usageOfRun
 
   /** Whether the query's text holds secrets, which a message about it may quote in any way */
   def hasSecrets: Boolean = !secrets.isEmpty
@@ -304,11 +357,7 @@ object QueryRecorder:
             QueryOutcome.TIMED_OUT
           case StatusCode.QUERY_CANCELLED =>
             QueryOutcome.CANCELED
-          // The limit of rows from a remote connector isn't about memory
-          case StatusCode.RESOURCE_EXHAUSTED if !message.exists(_.contains("maxRemoteRows")) =>
-            QueryOutcome.OUT_OF_MEMORY
-          // DuckDB's error has no code of its own
-          case _ if message.exists(_.contains("Out of Memory Error")) =>
+          case _ if QueryOutcome.isOutOfMemory(code, message) =>
             QueryOutcome.OUT_OF_MEMORY
           case _ =>
             QueryOutcome.FAILED

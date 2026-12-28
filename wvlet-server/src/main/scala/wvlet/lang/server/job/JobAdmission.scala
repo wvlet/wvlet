@@ -56,8 +56,10 @@ class JobAdmission(
 
   // The waiting stages, oldest first
   private val stageStarts = mutable.LinkedHashMap.empty[String, WaitingStage]
-  private var keepsAll    = false
-  private var closed      = false
+  // The queries that moved to another engine than their job was started for
+  private val movedTo  = mutable.HashMap.empty[JobEngine, Int]
+  private var keepsAll = false
+  private var closed   = false
 
   /** The settings of a queue as configured; the root has the server's own limits */
   def configuredLimitsOf(queue: QueuePath): QueueLimits =
@@ -179,7 +181,7 @@ class JobAdmission(
           None
       },
       lacks = short.keySet,
-      othersOn = other.runningOn(_)
+      othersOn = e => other.runningOn(e) + movedTo.getOrElse(e, 0)
     )
 
   private def describe(wait: JobWait, short: Map[JobResource, String]): String =
@@ -268,6 +270,32 @@ class JobAdmission(
       starts -= jobId
       forgetIdleFlows()
     dropped
+  }
+
+  /**
+    * Room for a query of a running job on another engine than its own, held until it is closed.
+    * None if the engine is at its limit or lacks a resource; the query never waits for it, since it
+    * holds the slot of its own engine
+    */
+  def roomOn(engine: JobEngine): Option[AutoCloseable] = lock.synchronized {
+    val capacity = capacityFor(stages, shortage())
+    val lacks    =
+      engine match
+        case JobEngine.Remote(_) =>
+          false
+        case _ =>
+          capacity.lacks.nonEmpty
+    val running = queues.runningOn(engine) + capacity.othersOn(engine)
+    Option.when(!closed && !lacks && capacity.limitOf(engine).forall(running < _)) {
+      movedTo(engine) = movedTo.getOrElse(engine, 0) + 1
+      val isOpen = java.util.concurrent.atomic.AtomicBoolean(true)
+      () =>
+        if isOpen.compareAndSet(true, false) then
+          lock.synchronized {
+            movedTo(engine) -= 1
+            dispatch()
+          }
+    }
   }
 
   /** Drops a job that isn't [[ready]] yet */

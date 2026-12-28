@@ -1,0 +1,101 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.runner
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.v1.query.QueryEngine
+import wvlet.lang.api.v1.query.QueryHistory
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.engine.dispatch.DispatchOptions
+import wvlet.lang.engine.dispatch.DispatchPolicy
+import wvlet.lang.engine.dispatch.DispatchRequest
+import wvlet.lang.engine.dispatch.EngineCandidate
+import wvlet.lang.engine.distributed.ModeLearning
+import wvlet.lang.runner.engine.WvletEngineSession
+
+/**
+  * Chooses the connector of a query from its past runs, among connectors that return the same rows
+  *
+  * @param origin
+  *   where the query runs without a choice
+  * @param targets
+  *   the other connectors that may run it
+  */
+class EngineRouter(origin: ConnectorConfig, targets: Seq[ConnectorConfig]):
+  import EngineRouter.*
+
+  private val connectors = origin +: targets
+
+  /** The connector to run on and why; None to stay on the origin */
+  def choose(history: QueryHistory, now: Long): Option[(ConnectorConfig, String)] =
+    val learning = learningOf(origin)
+    if targets.isEmpty || history.runs.isEmpty || learning == ModeLearning.Off then
+      None
+    else
+      val candidates = connectors.flatMap(c => enginesOf(c).map(c -> _)).distinctBy(_._2)
+      val ownEngines = enginesOf(origin)
+      // The cluster and the server's process are one connector, whose mode selection chooses later
+      val default =
+        history
+          .runs
+          .filter(r => ownEngines.contains(r.engine))
+          .maxByOption(_.number)
+          .fold(ownEngines.head)(_.engine)
+      val choice = DispatchPolicy(DispatchOptions(trials = learning == ModeLearning.Trials)).choose(
+        DispatchRequest(
+          default,
+          candidates.map((_, e) => EngineCandidate(e)),
+          history.features,
+          history.runs,
+          Nil,
+          now
+        )
+      )
+      candidates.collectFirst {
+        case (c, e) if e == choice.engine && c.name != origin.name =>
+          c -> choice.explain
+      }
+
+  end choose
+
+end EngineRouter
+
+object EngineRouter:
+  /** The property that says whether past runs move a connector's queries: on, off, or trials */
+  val Learning = "engineLearning"
+
+  /** The engines that run the queries of a connector, as their usage names them */
+  def enginesOf(c: ConnectorConfig): Seq[QueryEngine] =
+    if WvletEngineSession.isInProcess(c) then
+      Seq(QueryEngine.Local, QueryEngine.Cluster)
+    else
+      Seq(QueryEngine.sql(c.`type`, c.name))
+
+  private[runner] def learningOf(c: ConnectorConfig): ModeLearning =
+    c.properties
+      .get(Learning)
+      .fold(ModeLearning.On) { v =>
+        ModeLearning
+          .values
+          .find(_.toString.equalsIgnoreCase(v.toString.trim))
+          .getOrElse(
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"Invalid ${Learning} of connector ${c.name}: ${v} (use on, off, or trials)"
+              )
+          )
+      }
+
+end EngineRouter
