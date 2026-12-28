@@ -11,6 +11,8 @@ on:
       - 'formal/WvletFormal/Exchange/Recovery.lean'
       - 'formal/WvletFormal/FlowRun/Ownership.lean'
       - 'formal/WvletFormal/LogCatalog/Requests.lean'
+      - 'formal/WvletFormal/JobQueue/Launch.lean'
+      - 'formal/WvletFormal/JobQueue/Placement.lean'
   schedule:
     - cron: '30 20 * * *'
   workflow_dispatch:

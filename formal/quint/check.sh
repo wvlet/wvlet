@@ -52,6 +52,24 @@ Build    BuildFaults          invariant historyIsTrue  ok        small
 Build    RecordsBeforePublish invariant historyIsTrue  violation small
 Build    BuildFaults          invariant neverPublishes violation small
 Build    BuildFaults          invariant neverLate      violation small
+JobPools PoolLosses           temporal  tasksEnd       ok        small
+JobPools PoolRepeats          temporal  tasksEnd       ok        small
+JobPools PoolDeaths           temporal  tasksEnd       ok        small
+JobPools PoolCancels          temporal  tasksEnd       ok        small
+JobPools PoolLambda           temporal  tasksEnd       ok        small
+JobPools PoolLosses           invariant safe           ok        small
+JobPools PoolRepeats          invariant safe           ok        small
+JobPools PoolDeaths           invariant safe           ok        small
+JobPools PoolCancels          invariant safe           ok        small
+JobPools PoolLambda           invariant safe           ok        small
+JobPools PoolFaults           invariant safe           ok        large
+JobPools NoDeadline           temporal  tasksEnd       violation small
+JobPools AnyProcessStarts     invariant safe           violation small
+JobPools RefusedEndsTask      invariant safe           violation small
+JobPools StopsRunning         invariant safe           violation small
+JobPools PoolLosses           invariant neverFinish    violation small
+JobPools PoolDeaths           invariant neverOutlives  violation small
+JobPools PoolLosses           invariant neverLate      violation small
 '
 
 mkdir -p logs

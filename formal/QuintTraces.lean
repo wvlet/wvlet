@@ -6,13 +6,15 @@ Replay traces of a Quint spec on the Lean model that has the same steps:
 -/
 import WvletFormal.Quint.Cluster
 import WvletFormal.Quint.FlowRuns
+import WvletFormal.Quint.JobPools
 
 open Wvlet.Quint
 
 /-- A spec's check of one trace, which returns what it covered, and what all must cover. -/
 def specs : List (String × (String → Result (List String)) × List String) :=
   [("ClusterLifecycle", Cluster.check, Cluster.required),
-    ("FlowRuns", FlowRuns.check, FlowRuns.required)]
+    ("FlowRuns", FlowRuns.check, FlowRuns.required),
+    ("JobPools", JobPools.check, JobPools.required)]
 
 def main (args : List String) : IO UInt32 := do
   match args with
