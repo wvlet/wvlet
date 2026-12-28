@@ -838,17 +838,22 @@ class WindowOpTest extends UniTest:
   }
 
   test("should not pile up the input of a top-N while the runner is busy") {
-    val busy      = CountDownLatch(1)
-    val pool      = ThreadPoolRunner(2)
-    val submitted = AtomicInteger()
+    val busy    = CountDownLatch(1)
+    val pool    = ThreadPoolRunner(2)
+    val waiting = AtomicInteger()
     // Every thread of the pool is taken until the input has been read
     (0 until 2).foreach(_ => pool.submit(() => busy.await()))
     val counting =
       new TaskRunner:
         def parallelism: Int                               = pool.parallelism
         def submit[A](task: () => A): TaskRunner.Handle[A] =
-          submitted.incrementAndGet()
-          pool.submit(task)
+          waiting.incrementAndGet()
+          val h = pool.submit(task)
+          new TaskRunner.Handle[A]:
+            def get(): A       = h.get()
+            def cancel(): Unit =
+              waiting.decrementAndGet()
+              h.cancel()
     val c     = call("rank", Nil, Seq(g), order, None, PType.Int64)
     val input =
       new Operator:
@@ -857,10 +862,10 @@ class WindowOpTest extends UniTest:
         override def name: String = "Input"
 
         protected def nextBatch(): Batch =
+          waiting.get() <= 2 shouldBe true
           if it.hasNext then
             it.next()
           else
-            submitted.get() shouldBe 2
             busy.countDown()
             null
     def top(child: Operator, r: TaskRunner) =
