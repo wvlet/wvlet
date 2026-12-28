@@ -363,6 +363,11 @@ case class FileScan(
 end FileScan
 
 object FileScan:
+  /** The names of text columns, which `*` passes on but the rows of a group don't have */
+  val TextPrefix: String = "__wvlet_text_"
+
+  def isText(columnName: String): Boolean = columnName.startsWith(TextPrefix)
+
   /** The column `name`, which has the values of `column` as they are written in the file */
   case class TextColumn(column: String, name: String)
 

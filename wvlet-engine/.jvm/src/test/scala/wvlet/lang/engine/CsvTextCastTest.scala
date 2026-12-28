@@ -14,6 +14,7 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
+import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.catalog.EngineCatalog
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -133,6 +134,54 @@ class CsvTextCastTest extends UniTest:
       Seq(Seq(false, "2.0", 2.0), Seq(true, "10.10", 11.6))
     column("from 'v.csv' where k = 1 select distinct *, zip::string as z | select z") shouldBe
       Seq("007")
+  }
+
+  test("keep the text columns out of the rows of a group and the rows of a sample") {
+    val row  = "from 'c.csv' where code = 'US' group by code agg _ as items"
+    val same = "from 'c.csv' where zip::string = '007' group by code agg _ as items"
+    rows(same).toString shouldBe rows(row).toString
+    val joined = "from 'c.csv' as a join 'c.csv' as b on a.code = b.code"
+    rows(s"${joined} where a.zip::string = '007' group by a.code agg _ as items").toString shouldBe
+      rows(s"${joined} where a.code = 'US' group by a.code agg _ as items").toString
+    Files.writeString(
+      dir.resolve("s.csv"),
+      (0 until 500).map(i => s"${i % 9},00${i}\n").mkString("g,zip\n", "", "")
+    )
+    val sample = "from 's.csv' sample rendezvous(2) by g select g, zip"
+    rows(s"${sample}, zip::string as z").map(_.take(2)).toSet shouldBe rows(sample).toSet
+  }
+
+  test("read a grouping key by its name, whatever column of the file has it") {
+    rows(
+      "from 'c.csv' group by code as zip agg zip::string as z, _.count as n | order by z"
+    ) shouldBe Seq(Seq("JP", "JP", 1L), Seq("US", "US", 1L))
+    rows("from 'c.csv' group by zip::string as zip agg zip::string as z | order by z") shouldBe
+      Seq(Seq("007", "007"), Seq("123", "123"))
+    rows("from 'c.csv' group by zip::string agg zip::string as z | order by z") shouldBe
+      Seq(Seq("007", "007"), Seq("123", "123"))
+  }
+
+  test("tell a table from a CTE of the same name") {
+    val table   = "model t = { from 'c.csv' }\n"
+    val queries = Seq(
+      "with t as { from t where zip::string = '007' } from t as o join 'c.csv' as c on o.code = c.code select o.zip::string",
+      "from { from t where zip::string = '007' } as a join { with t as { from 'v.csv' } from t } as b on a.zip = b.zip select a.zip::string"
+    )
+    queries.foreach { q =>
+      val compiler = Compiler(
+        CompilerOptions(
+          sourceFolders = Nil,
+          workEnv = WorkEnv(dir.toString),
+          dbType = DBType.DuckDB
+        )
+      )
+      // The table isn't known, as in `wvlet compile`
+      val unit = CompilationUnit.fromWvletString(q)
+      compiler.compileSingleUnit(unit)
+      val sql = GenSQL.generateSQL(unit)(using compiler.contextOf(unit))
+      sql shouldContain "= '007'"
+      column(table + q) shouldBe Seq("007")
+    }
   }
 
   test("read the value where rows were grouped or combined, or the model is materialized") {

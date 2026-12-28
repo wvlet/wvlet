@@ -19,6 +19,7 @@ import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.CsvSource
+import wvlet.lang.engine.catalog.CsvText
 import wvlet.lang.engine.catalog.JsonSource
 import wvlet.lang.engine.catalog.FileVersion
 import wvlet.lang.engine.catalog.LocalVersions
@@ -678,6 +679,19 @@ class ClusterLocalFilesTest extends UniTest:
           fail(s"unexpected descriptor: ${other}")
     )
     fewer.foreach((d, last) => rowsOf(SourceDescriptor.open(d)) shouldBe n - last)
+    // The text of a column goes with the file, read in parts or whole
+    Seq(csv -> n, CsvSource("t", d.resolve("small.csv").toString).pinned() -> 1).foreach {
+      (file, rows) =>
+        val s      = file.withTexts(Seq(CsvText("id", "id_text"))).get
+        val source = sent(s)
+        source.descriptor shouldBe s.descriptor
+        source.schema shouldBe s.schema
+        val texts = source.scan(ScanSpec(Some(IndexedSeq("id", "id_text")))).toSeq
+        texts.map(_.size).sum shouldBe rows
+        texts.forall(b =>
+          (0 until b.size).forall(i => b.column(0).get(i).toString == b.column(1).get(i).toString)
+        ) shouldBe true
+    }
     // Read whole by whoever opens it
     sent(CsvSource("t", d.resolve("small.csv").toString).pinned())
       .descriptor

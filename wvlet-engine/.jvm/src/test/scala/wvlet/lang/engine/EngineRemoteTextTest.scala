@@ -154,7 +154,9 @@ class EngineRemoteTextTest extends UniTest:
       s"from '${u}' where zip::string = '007' | select *, zip::string as z | select z",
       s"from '${u}' where k = 1 select k, zip as x | select x::string",
       s"with t as { from '${u}' } from t where k = 1 select zip::string",
-      s"model m = { from '${u}' }\nfrom m where k = 1 select zip::string"
+      s"model m = { from '${u}' }\nfrom m where k = 1 select zip::string",
+      s"model texts_of = { from '${u}' where k = 1 select zip::string as z }\nfrom texts_of select z::string",
+      s"from '${u}' where zip::string = '007' group by zip::string as c agg c::string as s | select s"
     ).foreach(q => (q, run(q)) shouldBe (q, Seq(Seq("007"))))
     run(s"from '${u}' where zip::string = '007'") shouldBe Seq(Seq(1L, 7L))
     fails(StatusCode.COLUMN_NOT_FOUND)(run(s"from '${u}' select zap::string"))

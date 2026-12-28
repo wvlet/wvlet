@@ -55,6 +55,21 @@ class CsvTextCastRunTest extends UniTest with IncrementalBuildSupport:
     )
   }
 
+  test("show no column that only carries a text") {
+    val dir   = files("c.csv" -> "code,zip\nUS,007\n")
+    val group = "from 'c.csv' where zip::string = '007' group by"
+    Seq("", "duckdb")
+      .filter(t => t.isEmpty || DuckDB.canExecute)
+      .foreach { target =>
+        val args = Seq("-t", target).filter(_ => target.nonEmpty)
+        Seq(s"${group} code", s"${group} zip::string", s"${group} code agg _ as items").foreach {
+          q =>
+            val out = run(dir, q, args*).mkString("\n")
+            (q, target, out.contains("text_")) shouldBe (q, target, false)
+        }
+      }
+  }
+
   test("read the same whether a model is built or not") {
     val dir = files(
       "c.csv" -> codes,

@@ -36,7 +36,7 @@ import scala.collection.mutable
   * materialized. A group, a set operation, or a materialized model has values, not the file's text
   */
 private[compiler] object CsvTextCasts:
-  private val Prefix = "__text_"
+  private def Prefix = FileScan.TextPrefix
 
   /** `r`, with its models inlined, whose casts to text read the text of CSV files */
   def rewrite(r: Relation)(using ctx: Context): Relation =
@@ -47,11 +47,15 @@ private[compiler] object CsvTextCasts:
       r.traverse {
         case f: FileScan =>
           hasScan ||= f.valuesOf.isEmpty && isCsv(f.filePath)
-          f.texts.foreach(t => lastId = math.max(lastId, t.name.stripPrefix(Prefix).toInt))
         case f: FileRef =>
           hasScan ||= isCsv(f.filePath)
       }
     if hasScan then
+      // A model's body is rewritten before the query that reads it, which needs names of its own
+      r.traverseExpressions {
+        case i: Identifier if i.unquotedValue.startsWith(Prefix) =>
+          lastId = math.max(lastId, i.unquotedValue.stripPrefix(Prefix).toIntOption.getOrElse(0))
+      }
       Rewriter(lastId, ctx.dbType).result(r)
     else
       r
@@ -156,8 +160,10 @@ private[compiler] object CsvTextCasts:
     private val offered = mutable.Map.empty[(String, String), Option[String]]
     // Those that the definitions of this round have
     private val defined = mutable.Set.empty[(String, String)]
-    private var ctes    = Set.empty[String]
-    private var changed = false
+    // The reads of CTEs that can offer a text. Another table may have the name of a CTE that isn't in
+    // scope where the table is read
+    private val cteReads = java.util.IdentityHashMap[TableRef, String]()
+    private var changed  = false
     // Whether an offer waits for what a CTE offers in the next round
     private var isPending = false
     // The column whose text each hidden column of this rewrite has
@@ -174,20 +180,50 @@ private[compiler] object CsvTextCasts:
       }
       val definitions = names.result()
       // A name with two definitions could mean either of them
-      ctes =
+      val ctes =
         definitions
           .collect {
             case (n, true) if definitions.count(_._1 == n) == 1 =>
               n
           }
           .toSet
-      // A read of a CTE comes after its definition, so each round offers what the last one asked for
-      var out = rewrite(r).closed
-      while changed do
+      markReads(r, ctes, Set.empty)
+      // A read of a CTE comes after its definition, so each round offers what the last one asked for,
+      // one CTE further down
+      val maxRounds = 2 * ctes.size + 2
+      var rounds    = 1
+      var out       = rewrite(r).closed
+      while changed && rounds < maxRounds do
         changed = false
         defined.clear()
         out = rewrite(r).closed
-      out
+        rounds += 1
+      if changed then
+        r
+      else
+        out
+
+    private def markReads(r: Relation, ctes: Set[String], inScope: Set[String]): Unit =
+      r match
+        case w: WithQuery =>
+          val inBody =
+            w.queryDefs
+              .foldLeft(inScope) { (scope, d) =>
+                markReads(d.child, ctes, scope)
+                scope + d.alias.leafName.toLowerCase
+              }
+          markReads(w.queryBody, ctes, inBody)
+        case t: TableRef =>
+          if t.pin.isEmpty then
+            WithQuery
+              .nameReadBy(t)
+              .filter(n => ctes.contains(n) && inScope.contains(n))
+              .foreach(cteReads.put(t, _))
+        case _ =>
+          r.mapChildrenOutermost { case c: Relation =>
+            markReads(c, ctes, inScope)
+            c
+          }
 
     private def offersOf(cte: String): List[(String, String)] =
       offered
@@ -200,8 +236,8 @@ private[compiler] object CsvTextCasts:
 
     private def cteOf(r: Relation): Option[String] =
       r match
-        case t: TableRef if t.pin.isEmpty =>
-          WithQuery.nameReadBy(t).filter(ctes.contains)
+        case t: TableRef =>
+          Option(cteReads.get(t))
         case _ =>
           None
 
@@ -217,6 +253,7 @@ private[compiler] object CsvTextCasts:
               val hidden = offers.map(_._2)
               val read   = t.copy()
               read.copyMetadataFrom(t)
+              cteReads.put(read, cteReads.get(t))
               if t.relationType.isResolved then
                 read.tpe = withTexts(t.relationType, hidden)
               // Closed here, as another read of the CTE has columns of the same names
@@ -296,6 +333,11 @@ private[compiler] object CsvTextCasts:
           val hidden               = inputHidden ++ names
           val out                  = withChild(read, child, input)
           out match
+            // A group returns its keys and its rows, which have no text columns
+            case _: GroupBy =>
+              Out(out, Nil)
+            case s: AggSelect if groupOf(input).nonEmpty =>
+              Out(out, Nil)
             case s: AggSelect =>
               Out(out, hiddenInStars(s.selectItems, input, hidden))
             case _ =>
@@ -344,7 +386,10 @@ private[compiler] object CsvTextCasts:
         e match
           case c: Cast if isText(c.castType) =>
             refOf(c.expr)
-              .filterNot(ref => lambdaArgs.contains(ref.qualifier.getOrElse(ref.name)))
+              .filterNot(ref =>
+                lambdaArgs.contains(ref.qualifier.getOrElse(ref.name)) ||
+                  ref.name.startsWith(Prefix)
+              )
               .flatMap(textOf)
               .map(n => c.copy(expr = NameExpr.fromString(n, c.expr.span)))
               .getOrElse(c.mapChildExpressions(read(_, lambdaArgs), intoPlans = false))
@@ -356,6 +401,14 @@ private[compiler] object CsvTextCasts:
               s.copy(nameExpr = NameExpr.quotedName(headerOf(s.expr), s.span), expr = value)
             else
               s.copy(expr = value)
+          case k: UnresolvedGroupingKey =>
+            val value = read(k.child, lambdaArgs)
+            if value eq k.child then
+              k
+            else if k.name.isEmpty || k.name.leafName.startsWith("<") then
+              k.copy(name = NameExpr.quotedName(headerOf(k.child), k.span), child = value)
+            else
+              k.copy(child = value)
           case l: LambdaExpr =>
             l.mapChildExpressions(read(_, lambdaArgs ++ l.args.map(_.leafName)), intoPlans = false)
           case _ =>
@@ -391,17 +444,19 @@ private[compiler] object CsvTextCasts:
     // The text that a grouping key reads: `zip::string` after `group by zip::string` is the key
     private def keyText(r: Relation, input: Relation, ref: Ref): Option[String] =
       if r.isInstanceOf[AggSelect] then
-        groupOf(input).flatMap(
-          _.groupingKeys
-            .map(_.child)
-            .collect { case c: Cast =>
-              c.expr
-            }
-            .collectFirst {
-              case i: Identifier if textOfRef.get(i.unquotedValue).exists(same(_, ref)) =>
-                i.unquotedValue
-            }
-        )
+        groupOf(input)
+          .filterNot(namesKey(_, ref))
+          .flatMap(
+            _.groupingKeys
+              .map(_.child)
+              .collect { case c: Cast =>
+                c.expr
+              }
+              .collectFirst {
+                case i: Identifier if textOfRef.get(i.unquotedValue).exists(same(_, ref)) =>
+                  i.unquotedValue
+              }
+          )
       else
         None
 
@@ -414,6 +469,11 @@ private[compiler] object CsvTextCasts:
           groupOf(r.children.head.asInstanceOf[Relation])
         case _ =>
           None
+
+    // `zip` after `group by code as zip` is the key, whatever the file's column `zip` has
+    private def namesKey(g: GroupBy, ref: Ref): Boolean =
+      ref.qualifier.isEmpty &&
+        g.groupingKeys.exists(k => k.name.nonEmpty && ref.is(k.name.leafName))
 
     private def same(a: Ref, b: Ref): Boolean =
       a.is(b.name) && (
@@ -539,7 +599,8 @@ private[compiler] object CsvTextCasts:
           offerJoined(j, ref, name)
         case g: GroupBy if isAggregated =>
           // A key by itself is the value that the rows were grouped by
-          if g.groupingKeys.exists(k => refOf(k.child).exists(same(_, ref))) then
+          if namesKey(g, ref) || g.groupingKeys.exists(k => refOf(k.child).exists(same(_, ref)))
+          then
             None
           else
             fromChild(g.child)

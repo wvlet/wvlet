@@ -338,6 +338,7 @@ private[lang] object JoinRow:
             inputs.flatMap(i =>
               i.relationType
                 .fields
+                .filterNot(f => FileScan.isText(f.name.name))
                 .map(f => Column(Some(i.name), f.name.name, f.name.name, f.dataType))
             )
           )

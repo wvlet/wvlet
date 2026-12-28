@@ -594,7 +594,7 @@ class RuntimeBinder(planner: Planner):
     val keyed   = RuntimePlan.Filter(in, BExpr.of(notNull, in.output))
     val all     = in
       .output
-      .filterNot(c => planner.isUsingKey(c.name))
+      .filterNot(c => planner.isOutsideRow(c.toField))
       .map(c => ColRef(c.id.value, c.ptype, c.name): VExpr)
     val rn = WindowFunction(
       "row_number",

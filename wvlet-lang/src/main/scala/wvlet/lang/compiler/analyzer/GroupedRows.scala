@@ -735,7 +735,7 @@ object GroupedRows:
 
   /** The columns of `r` when each has a name of its own, so that a struct can list them */
   def namedColumns(r: RelationType): Option[List[String]] =
-    val names = r.fields.map(_.name.name)
+    val names = r.fields.map(_.name.name).filterNot(FileScan.isText)
     Option.when(
       !r.hasUnknownColumns && names.nonEmpty &&
         names.forall(n => n.nonEmpty && !n.startsWith("<") && !n.contains("*")) &&
