@@ -395,9 +395,10 @@ object DispatchReplay:
       x == y || (
         (x.toDoubleOption, y.toDoubleOption) match
           case (Some(v), Some(w)) =>
-            val diff       = math.abs(v - w)
-            val isTwoDigit = Seq(x, y).exists(s => s.contains('.') && scale(s) <= 2)
-            diff <= 1e-5 * math.max(math.abs(v), math.abs(w)) || isTwoDigit && diff <= 0.00501
+            val diff     = math.abs(v - w)
+            val decimals = Seq(x, y).filter(_.contains('.')).map(scale).minOption.getOrElse(0)
+            diff <= 1e-5 * math.max(math.abs(v), math.abs(w)) ||
+            decimals >= 2 && diff <= 0.501 * math.pow(10, -decimals)
           case _ =>
             false
       )

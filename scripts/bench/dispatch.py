@@ -111,8 +111,8 @@ def queries(data):
     suite, scale = data.split("-")
     names = sorted((f[:-3] for f in os.listdir(f"{o.spec}/{suite}") if re.fullmatch(r"q\d+\.wv", f)), key=lambda q: int(q[1:]))
     if data == "tpch-1000":
-        # Returns more rows than the benchmark compares, since they grow with the scale
-        names.remove("q11")
+        # Their rows grow with the scale, to more than the benchmark compares
+        names = [q for q in names if q not in ("q11", "q20")]
     for q in names:
         text = open(f"{o.spec}/{suite}/{q}.wv").read()
         for i in range(3 if suite == "tpch" else 1):

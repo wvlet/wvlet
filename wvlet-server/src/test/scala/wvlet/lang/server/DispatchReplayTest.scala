@@ -121,6 +121,8 @@ class DispatchReplayTest extends UniTest:
     DispatchReplay.isSameButRounded(lines("a"), lines("c")) shouldBe false
     DispatchReplay.isSameButRounded(lines("a"), lines("d")) shouldBe false
     DispatchReplay.isSameButRounded(Seq("0.0612"), Seq("0.0648")) shouldBe false
+    DispatchReplay.isSameButRounded(Seq("0.001235"), Seq("0.00123461")) shouldBe true
+    DispatchReplay.isSameButRounded(Seq("1.0"), Seq("1.04")) shouldBe false
     val runs = Seq("a", "b", "c", "d").flatMap(h => measured("q", s"on-${h}", 1, rows = h))
     DispatchReplay.mergeRounded(runs, lines).map(r => r.engine -> r.rows.get).distinct shouldBe
       Seq("on-a" -> "a", "on-b" -> "a", "on-c" -> "c", "on-d" -> "d")
