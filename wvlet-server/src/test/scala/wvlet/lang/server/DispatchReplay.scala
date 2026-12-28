@@ -402,14 +402,14 @@ object DispatchReplay:
           .maxOption
           .getOrElse(0)
       }
-    lazy val scale = decimals(as).zip(decimals(bs)).map(math.min(_, _))
+    lazy val scale = decimals(as).zip(decimals(bs)).map(math.min(_, _).max(2))
     def isSameCell(x: String, y: String, column: Int) =
       x == y || (
         (x.toDoubleOption, y.toDoubleOption) match
           case (Some(v), Some(w)) =>
             val diff = math.abs(v - w)
             diff <= 1e-5 * math.max(math.abs(v), math.abs(w)) ||
-            scale(column) >= 2 && diff <= 0.501 * math.pow(10, -scale(column))
+            diff <= 0.501 * math.pow(10, -scale(column))
           case _ =>
             false
       )
