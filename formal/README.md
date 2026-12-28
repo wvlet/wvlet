@@ -85,8 +85,8 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
 Lean cannot verify Scala directly: a proof covers the code only as far as the replayed
 fixtures agree with it.
 
-[`quint/`](quint/README.md) holds a pilot of Quint specs, which check that protocols that run together
-don't get stuck.
+[`quint/`](quint/README.md) holds Quint specs, which check that protocols that run together don't get
+stuck. `quint-traces` replays their traces on the models here (`WvletFormal/Quint/`).
 
 ## Setup
 

@@ -1,6 +1,6 @@
-# Formal verification (Lean)
+# Formal verification (Lean and Quint)
 
-This page owns the rules that keep the Scala code in sync with the Lean models under `formal/`. What each model proves, its layout, and its known gaps are in [`formal/README.md`](../formal/README.md).
+This page owns the rules that keep the Scala code in sync with the Lean models under `formal/`, and says which claims are Lean's and which are Quint's. What each model proves, its layout, and its known gaps are in [`formal/README.md`](../formal/README.md); the Quint specs are in [`formal/quint/README.md`](../formal/quint/README.md).
 
 ## How it works
 
@@ -8,6 +8,27 @@ This page owns the rules that keep the Scala code in sync with the Lean models u
 - Each model has a `lake exe <name>-traces` executable that writes a JSON fixture. A Scala conformance test replays the fixture against the real code.
 - `cd formal && lake build --wfail` checks every proof; warnings, including `sorry`, fail the build.
 - The `Formal` workflow fails when a committed fixture is stale.
+
+## Lean or Quint
+
+Each claim has one owner.
+
+| Claim | Owner |
+| --- | --- |
+| A rule of the compiler, the optimizer, or SQL | Lean |
+| The rule of one step (what a commit, a lease, or a launch checks and changes), and the fixture that Scala tests replay | Lean |
+| Safety for any number of tasks, workers, or writers | Lean |
+| Something happens sooner or later: a query ends, a task starts | Quint |
+| Several protocols together, with crashes, restarts, and lost messages between their steps | Quint, for a small fixed number of processes |
+
+- When both have a step, Lean's rule is right. Change the Lean model first, then the spec, and run `formal/quint/traces.sh`: it replays random traces of the spec on Lean's step functions, and fails on a disagreement. That shows agreement on those traces, not that the two are equal.
+- A safety property of a Quint spec that a Lean theorem already covers only guards the spec against mistakes. Say so in its README.
+- A spec keeps a switch for each rule it depends on, and a check that must find a violation with the rule off. Without one, a pass may come from the spec being too strict.
+- No fixture ties a spec to the Scala code. When changing a protocol of the table below, compare the steps of its spec with the code again, guard by guard. A violation counts as a bug once a Scala test reproduces it.
+
+| When changing | Spec | Shares steps with |
+| --- | --- | --- |
+| Registration, heartbeats, leases, reports, or resuming a query (`ClusterCoordinator`, `ClusterWorker`, `QueryJournal`) | `ClusterLifecycle.qnt` | `Exchange/Recovery.lean` |
 
 ## When changing X, update the model first
 

@@ -18,6 +18,8 @@ module ClusterLifecycle {
   const RepeatsLeaseCalls: bool
   /// The server doesn't wait for the task of a worker that is gone before it delivers the result
   const SkipsGoneWorkers: bool
+  /// `putIfAbsent`: the first marker of a task stays
+  const FirstCommitWins: bool
   /// How often the server stops
   const Stops: int
   /// How many workers die, how often a live worker is declared lost, and how many answers to a
@@ -395,7 +397,7 @@ module ClusterLifecycle {
     all {
       workers.get(w).alive,
       r.phase == "written",
-      marker' = if (marker.get(t) == Set() and outcome == "pending") marker.set(t, Set(r.attempt)) else marker,
+      marker' = if ((marker.get(t) == Set() or not(FirstCommitWins)) and outcome == "pending") marker.set(t, Set(r.attempt)) else marker,
       toPhase(w, r, "committed"),
       epoch' = epoch, outcome' = outcome, delivered' = delivered,
       server' = server, left' = left,
@@ -492,42 +494,48 @@ module ClusterLifecycle {
 
 /// One stop of the server, and the rule of #3950
 module Restart {
-  import ClusterLifecycle(Workers = Set("w1", "w2"), ForgetsEndedQueries = true, RepeatsLeaseCalls = true, SkipsGoneWorkers = true,
+  import ClusterLifecycle(Workers = Set("w1", "w2"), ForgetsEndedQueries = true, RepeatsLeaseCalls = true, SkipsGoneWorkers = true, FirstCommitWins = true,
     Stops = 1, Deaths = 0, FalseLosses = 0, LostLeases = 0).*
 }
 
 /// The same without the rule
 module RestartWithout3950 {
-  import ClusterLifecycle(Workers = Set("w1", "w2"), ForgetsEndedQueries = false, RepeatsLeaseCalls = true, SkipsGoneWorkers = true,
+  import ClusterLifecycle(Workers = Set("w1", "w2"), ForgetsEndedQueries = false, RepeatsLeaseCalls = true, SkipsGoneWorkers = true, FirstCommitWins = true,
     Stops = 1, Deaths = 0, FalseLosses = 0, LostLeases = 0).*
 }
 
 /// A stop, a dead worker, and a live worker declared lost
 module Faults {
-  import ClusterLifecycle(Workers = Set("w1", "w2"), ForgetsEndedQueries = true, RepeatsLeaseCalls = true, SkipsGoneWorkers = true,
+  import ClusterLifecycle(Workers = Set("w1", "w2"), ForgetsEndedQueries = true, RepeatsLeaseCalls = true, SkipsGoneWorkers = true, FirstCommitWins = true,
     Stops = 1, Deaths = 1, FalseLosses = 1, LostLeases = 0).*
 }
 
 /// A worker dies, and the server waits for its task although nobody needs it
 module WaitsForGoneWorker {
-  import ClusterLifecycle(Workers = Set("w1", "w2"), ForgetsEndedQueries = true, RepeatsLeaseCalls = true, SkipsGoneWorkers = false,
+  import ClusterLifecycle(Workers = Set("w1", "w2"), ForgetsEndedQueries = true, RepeatsLeaseCalls = true, SkipsGoneWorkers = false, FirstCommitWins = true,
     Stops = 0, Deaths = 1, FalseLosses = 0, LostLeases = 0).*
 }
 
 /// Both workers die
 module NoWorkers {
-  import ClusterLifecycle(Workers = Set("w1", "w2"), ForgetsEndedQueries = true, RepeatsLeaseCalls = true, SkipsGoneWorkers = true,
+  import ClusterLifecycle(Workers = Set("w1", "w2"), ForgetsEndedQueries = true, RepeatsLeaseCalls = true, SkipsGoneWorkers = true, FirstCommitWins = true,
     Stops = 1, Deaths = 2, FalseLosses = 0, LostLeases = 0).*
 }
 
 /// The answers to two lease calls get lost, and the server stops
 module LostLeases {
-  import ClusterLifecycle(Workers = Set("w1", "w2"), ForgetsEndedQueries = true, RepeatsLeaseCalls = true, SkipsGoneWorkers = true,
+  import ClusterLifecycle(Workers = Set("w1", "w2"), ForgetsEndedQueries = true, RepeatsLeaseCalls = true, SkipsGoneWorkers = true, FirstCommitWins = true,
     Stops = 1, Deaths = 0, FalseLosses = 0, LostLeases = 2).*
 }
 
 /// One answer gets lost, and the call isn't repeated
 module LostLeaseForgotten {
-  import ClusterLifecycle(Workers = Set("w1", "w2"), ForgetsEndedQueries = true, RepeatsLeaseCalls = false, SkipsGoneWorkers = true,
+  import ClusterLifecycle(Workers = Set("w1", "w2"), ForgetsEndedQueries = true, RepeatsLeaseCalls = false, SkipsGoneWorkers = true, FirstCommitWins = true,
     Stops = 0, Deaths = 0, FalseLosses = 0, LostLeases = 1).*
+}
+
+/// A later commit replaces an earlier one. Only for `traces.sh`, which must see that Lean refuses it
+module LastCommitWins {
+  import ClusterLifecycle(Workers = Set("w1", "w2"), ForgetsEndedQueries = true, RepeatsLeaseCalls = true, SkipsGoneWorkers = true, FirstCommitWins = false,
+    Stops = 0, Deaths = 0, FalseLosses = 2, LostLeases = 0).*
 }

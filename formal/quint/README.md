@@ -2,17 +2,20 @@
 
 [Quint](https://quint.sh) specs of protocols that run together, checked by the model checker TLC in every order of steps. They ask what the Lean models next door don't: can a query get stuck, although each step is right?
 
-- **Lean** owns the rules of a step, safety for any number of tasks and workers, and the fixtures that tests replay.
-- **Quint** owns "sooner or later" for a small, fixed number of processes. A pass says nothing about larger ones, and nothing ties a spec to the Scala code but its author: read the spec again when the code it names changes.
+[Lean or Quint](../../design/formal-verification.md#lean-or-quint) says which claims belong to which. A pass here says nothing about more processes than the spec has, and nothing ties a spec to the Scala code but its author: read the spec again when the code it names changes.
 
 ## Run
 
 ```bash
 formal/quint/check.sh            # every check: 4 to 5 minutes on a laptop, most of them for Faults
 formal/quint/check.sh LostLease  # those whose name matches
+SIZE=small formal/quint/check.sh # what CI runs in a pull request; it runs every check once a day
+formal/quint/traces.sh           # replays random traces on the Lean models, about 10 s
 ```
 
 It needs Node.js and Java 21 or later. The script pins the Quint version, installs it under `target/quint`, and keeps the logs there. Each check has an expected result, and some must find a violation: they are the broken variants, and the proof that the good ends can be reached at all.
+
+`traces.sh` needs elan too. It fails when Lean refuses a step that a spec takes or the other way around, when the traces miss a kind of step, and when Lean accepts the traces of a broken variant.
 
 ## `ClusterLifecycle.qnt`
 
@@ -30,6 +33,8 @@ One durable query of two tasks (the second reads the first) on two workers with 
 | `LostLeases` | the server stops once, and the answers to two lease calls get lost | holds |
 | `LostLeaseForgotten` | the answer to one lease call gets lost, and the worker doesn't repeat the call | violated |
 | `WaitsForGoneWorker` | a worker dies, and the server waits for its task although the tasks that read it are done | violated |
+
+`traces.sh` replays the starts, writes, commits, restarts, and ends of a query on `Exchange/Recovery.lean`, up to the end of the query. They differ in one place: Lean starts no attempt of a task that committed, while a server that didn't hear of the commit does. The replay puts such a start before the commit, where Lean must take it with the same result.
 
 Left out:
 
