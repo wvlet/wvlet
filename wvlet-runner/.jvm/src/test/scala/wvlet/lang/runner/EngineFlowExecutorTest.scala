@@ -13,6 +13,8 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.engine.catalog.MemTable
+import wvlet.lang.engine.vector.Schema
 import wvlet.lang.model.expr.DoubleQuotedIdentifier
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.TableRef
@@ -25,7 +27,10 @@ import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import scala.collection.mutable.ListBuffer
+import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
 /**
@@ -85,6 +90,45 @@ class EngineFlowExecutorTest extends UniTest:
     stageRows(result, "adult").map(_("id")).toSet shouldBe Set(1L, 3L)
     stageRows(result, "minor").map(_("id")) shouldBe Seq(2L)
     stageRows(result, "all").size shouldBe 3
+  }
+
+  test("not count the wait for the session's lock in the limit of a statement") {
+    val session = engine.asInstanceOf[WvletEngineConnector].session
+    val stages  = WvletStageEngine(session)
+    val timer   = ScheduledThreadPoolExecutor(1)
+    val table   = MemTable("wait_for_lock", Schema.empty, Nil)
+
+    // Whether a statement is over its limit when another one holds the lock for much longer
+    def isOverLimit(statement: => Unit): Boolean =
+      val isHeld           = CountDownLatch(1)
+      val holder: Runnable =
+        () =>
+          session.synchronized {
+            isHeld.countDown()
+            Thread.sleep(1500)
+          }
+      val other = Thread(holder)
+      other.start()
+      isHeld.await()
+      val limit = RunTimeLimit(timer, Some(500.millis), "a")(_ => ())
+      try
+        limit.run(statement)
+        false
+      catch
+        case e: WvletLangException if e.statusCode == StatusCode.OPERATION_TIMED_OUT =>
+          true
+      finally
+        other.join()
+
+    try
+      isOverLimit(stages.tableExists("no_such_table")) shouldBe false
+      isOverLimit(session.registerTemporary(table)) shouldBe false
+      // The time in the lock counts
+      isOverLimit(StatementClock.locked(session)(Thread.sleep(1000))) shouldBe true
+      isOverLimit(session.synchronized(())) shouldBe true
+    finally
+      session.dropTemporary("wait_for_lock")
+      timer.shutdownNow()
   }
 
   test("route the rows of every case that names the same target to it") {

@@ -15,6 +15,7 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.engine.exec.WireInput
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.expr.*
@@ -119,6 +120,40 @@ class JoinFiltersTest extends UniTest:
     val s = KeyStatsCollector(0)
     s.add(Batch(Array[Vec](DoubleVec(Array(1.5), Array(false))), 1))
     s.result shouldBe None
+  }
+
+  test("should report the same filter from the keys' hashes as from the filter's words") {
+    val words = 1 << 16
+    val rnd   = scala.util.Random(7)
+    // Up to words / 8 keys stay hashes; one more makes the filter
+    for n <- Seq(0, 1, 2, 1000, 1025, 8191, 8192, 8193, 40_000) do
+      val keys                     = Array.fill(n)(rnd.nextLong() >> rnd.nextInt(60))
+      val all                      = keys ++ keys.take(n / 10)
+      def collect(sparse: Boolean) =
+        val c = KeyStatsCollector(0, words, sparse)
+        all
+          .grouped(700)
+          .foreach(k => c.add(Batch(Array[Vec](LongVec(PType.Int64, k, null)), k.length)))
+        c.result shouldBe c.result
+        c.result.get
+      val dense  = collect(false)
+      val sparse = collect(true)
+      sparse.noBlooms() shouldBe dense.noBlooms()
+      sparse.packed.isDefined shouldBe all.length <= 8192
+      def bytes(k: KeyStats) =
+        ClusterWire.write(ClusterWire.writeKeys(_, Some(k), packed = true)).toSeq
+      // Without keys, a filter's words are written as a list of none
+      if n > 0 then
+        bytes(sparse) shouldBe bytes(dense)
+      val bloom = sparse
+        .packed
+        .map { p =>
+          val b = KeyBloom.empty(words)
+          p.addTo(b)
+          b
+        }
+        .orElse(sparse.bloom)
+      bloom shouldBe dense.bloom
   }
 
   test("should filter by a Bloom filter of builds with many keys") {
@@ -254,9 +289,7 @@ class JoinFiltersTest extends UniTest:
       val bytes = java.io.ByteArrayOutputStream()
       b.write(java.io.DataOutputStream(bytes), packed)
       bytes.toByteArray
-    def read(a: Array[Byte]): KeyBloom = KeyBloom.read(
-      java.io.DataInputStream(java.io.ByteArrayInputStream(a))
-    )
+    def read(a: Array[Byte]): KeyBloom          = KeyBloom.read(WireInput.Message(a))
     val r                                       = scala.util.Random(7)
     def ofKeys(words: Int, keys: Int): KeyBloom =
       val b = KeyBloom.empty(words)

@@ -49,7 +49,7 @@ class InterpolatedStringFormatTest extends UniTest:
   }
 
   test("keep the text of SQL that a statement is converted to") {
-    val unit = CompilationUnit.fromSqlString("delete from t where a in (select '${x}')")
+    val unit = CompilationUnit.fromSqlString("update t set b = 1 where a in (select '${x}')")
     val wv   = WvletGenerator().print(ParserPhase.parseOnly(unit))
     partsOf(wv).mkString shouldContain "'${x}'"
   }

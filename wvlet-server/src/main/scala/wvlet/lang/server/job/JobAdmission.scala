@@ -156,6 +156,19 @@ class JobAdmission(
     reasons(stages, queues, describeStage) ++ reasons(queues, stages, describe)
   }
 
+  /** The jobs and stages that could run if their engine didn't lack a resource, by the resource */
+  def heldBack: Map[JobResource, Int] = lock.synchronized {
+    if queues.hasWaiting || stages.hasWaiting then
+      val short  = shortage()
+      val jobs   = queues.heldBackBy(capacityFor(stages, short))
+      val others = stages.heldBackBy(capacityFor(queues, short))
+      (jobs.keySet ++ others.keySet)
+        .map(r => r -> (jobs.getOrElse(r, 0) + others.getOrElse(r, 0)))
+        .toMap
+    else
+      Map.empty
+  }
+
   // What the engines can take, where `other` holds the jobs that share them
   private def capacityFor(other: JobQueues, short: Map[JobResource, String]): EngineCapacity =
     EngineCapacity(

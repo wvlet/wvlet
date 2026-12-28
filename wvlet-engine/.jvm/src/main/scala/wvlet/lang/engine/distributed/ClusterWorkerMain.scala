@@ -23,6 +23,8 @@ import wvlet.uni.log.LogSupport
 import sun.misc.Signal
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -45,6 +47,8 @@ final case class ClusterWorkerConfig(
     heartbeatMillis: Long = ClusterOptions().heartbeatMillis,
     // How long a stopping worker may take to finish its tasks and hand over their output
     drainMillis: Long = 300_000,
+    // How long to go on without an answer of the coordinator. Unset: forever
+    maxSilenceMillis: Option[Long] = None,
     haltOnTask: Option[String] = None
 ):
   def withId(id: String): ClusterWorkerConfig                = copy(id = Some(id))
@@ -59,6 +63,8 @@ final case class ClusterWorkerConfig(
   def noSpoolDir(): ClusterWorkerConfig                      = copy(spoolDir = None)
   def withHeartbeatMillis(ms: Long): ClusterWorkerConfig     = copy(heartbeatMillis = ms)
   def withDrainMillis(ms: Long): ClusterWorkerConfig         = copy(drainMillis = ms)
+  def withMaxSilenceMillis(ms: Long): ClusterWorkerConfig    = copy(maxSilenceMillis = Some(ms))
+  def noMaxSilenceMillis(): ClusterWorkerConfig              = copy(maxSilenceMillis = None)
   def withHaltOnTask(stageTask: String): ClusterWorkerConfig = copy(haltOnTask = Some(stageTask))
   def noHaltOnTask(): ClusterWorkerConfig                    = copy(haltOnTask = None)
 
@@ -69,13 +75,14 @@ final case class ClusterWorkerConfig(
   def args: Seq[String] =
     Seq("--coordinator", coordinator, "--host", host, "--port", port.toString) ++
       Seq(
-        "--id"               -> id,
-        "--advertise"        -> advertisedHost,
-        "--slots"            -> slots.map(_.toString),
-        "--heartbeat-millis" -> Some(heartbeatMillis.toString),
-        "--drain-millis"     -> Some(drainMillis.toString),
-        "--spool-dir"        -> spoolDir,
-        "--halt-on-task"     -> haltOnTask
+        "--id"                 -> id,
+        "--advertise"          -> advertisedHost,
+        "--slots"              -> slots.map(_.toString),
+        "--heartbeat-millis"   -> Some(heartbeatMillis.toString),
+        "--drain-millis"       -> Some(drainMillis.toString),
+        "--spool-dir"          -> spoolDir,
+        "--max-silence-millis" -> maxSilenceMillis.map(_.toString),
+        "--halt-on-task"       -> haltOnTask
       ).flatMap((k, v) => v.toSeq.flatMap(Seq(k, _)))
 
 end ClusterWorkerConfig
@@ -131,6 +138,8 @@ object ClusterWorkerConfig:
             c.withHeartbeatMillis(v.toLong)
           case "drain-millis" =>
             c.withDrainMillis(v.toLong)
+          case "max-silence-millis" =>
+            c.withMaxSilenceMillis(v.toLong)
           case "halt-on-task" =>
             c.withHaltOnTask(v)
           case _ =>
@@ -174,11 +183,28 @@ object ClusterWorkerMain extends LogSupport:
                     .FileEnv}"
               )
           }
-    val worker = start(config, token, ClusterTlsConfig.fromEnv().map(ClusterTls(_)))
+    val spool  = newSpoolFolder(config.spoolDir)
+    val worker =
+      try
+        start(config, token, spool, ClusterTlsConfig.fromEnv().map(ClusterTls(_)))
+      catch
+        case e: Throwable =>
+          LocalWorkerStarter.delete(spool)
+          throw e
     println(s"wvlet-worker ${worker.info.id} ${worker.info.address}")
     System.out.flush()
-    sys.addShutdownHook(worker.close())
+    sys.addShutdownHook {
+      try worker.close()
+      finally LocalWorkerStarter.delete(spool)
+    }
     Seq("TERM", "INT").foreach(drainOn(_, worker, config))
+    worker.setOnReleased { () =>
+      if stopping.compareAndSet(false, true) then
+        info(s"Worker ${worker.info.id} left the cluster, which needs fewer workers now")
+        // Not on the heartbeat's thread, which the exit stops
+        Thread(() => System.exit(0), "wvlet-worker-exit").start()
+    }
+    config.maxSilenceMillis.foreach(exitOnSilence(worker, _))
     Thread.currentThread().join()
 
   end main
@@ -209,6 +235,28 @@ object ClusterWorkerMain extends LogSupport:
         System.exit(1)
   )
 
+  // Nobody else ends a worker on another host whose server is gone
+  private def exitOnSilence(worker: HttpClusterWorker, maxMillis: Long): Unit =
+    val t = Thread(
+      () =>
+        var last = System.nanoTime()
+        while (System.nanoTime() - last) / 1_000_000L <= maxMillis do
+          Thread.sleep(math.min(1_000L, maxMillis))
+          if worker.isConnected then
+            last = System.nanoTime()
+        // A drain has its own end
+        if stopping.compareAndSet(false, true) then
+          warn(
+            s"Worker ${worker.info.id} ends: its coordinator hasn't answered for ${maxMillis /
+                1000} s"
+          )
+          System.exit(1)
+      ,
+      "wvlet-worker-silence"
+    )
+    t.setDaemon(true)
+    t.start()
+
   // Exit normally (the shutdown hook deletes the spools) once the launcher closes stdin
   private def exitOnEof(in: java.io.Reader): Unit =
     while in.read() >= 0 do
@@ -224,27 +272,27 @@ object ClusterWorkerMain extends LogSupport:
   def start(
       config: ClusterWorkerConfig,
       token: ClusterToken,
-      tls: Option[ClusterTls] = None
+      spool: File,
+      tls: Option[ClusterTls]
   ): HttpClusterWorker =
     val id      = config.resolvedId
     val engine  = WvletEngine()
     val options = ClusterOptions()
       .withSlots(config.slots.getOrElse(defaultSlots(engine.optimizer)))
       .withHeartbeatMillis(config.heartbeatMillis)
-    val spool = config
-      .spoolDir
-      .map(File(_))
-      .orElse(Some(File(System.getProperty("java.io.tmpdir"), s"wvlet-spool-${id}")))
     val worker = HttpClusterWorker(
       id,
       engine,
       config.coordinator,
       config.host,
       config.port,
-      config.advertisedHost.getOrElse(ClusterWorkerConfig.localHostName),
+      config
+        .advertisedHost
+        .orElse(EcsTaskAddress.find())
+        .getOrElse(ClusterWorkerConfig.localHostName),
       token,
       options,
-      spool,
+      Some(spool),
       tls
     )
     config
@@ -259,6 +307,15 @@ object ClusterWorkerMain extends LogSupport:
     worker
 
   end start
+
+  /**
+    * A new folder in `parent`, or in the system's temporary folder, that only this user can read:
+    * spilled pages hold rows of queries, and other users of the machine can guess a fixed name
+    */
+  private[distributed] def newSpoolFolder(parent: Option[String]): File =
+    val dir = Path.of(parent.getOrElse(System.getProperty("java.io.tmpdir")))
+    Files.createDirectories(dir)
+    Files.createTempDirectory(dir, "wvlet-spool-").toFile
 
   /** A worker's slots when none are set: as a coordinator resolves them for this host */
   def defaultSlots(optimizer: OptimizerOptions): Int =

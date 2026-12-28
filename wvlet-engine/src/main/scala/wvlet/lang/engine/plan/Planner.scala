@@ -77,6 +77,8 @@ class Planner(
     else
       ""
 
+  private[plan] def hideSecrets(message: String): String = ctx.hideSecrets(message)
+
   private[engine] def enabled(o: Optimization): Boolean = options.isEnabled(o)
 
   /**
@@ -968,7 +970,9 @@ class Planner(
     s match
       case t: TextSource if t.isPinnable && (pinsLocalFiles || t.isReadInParts) =>
         pinnedText(t)
-      case p: ParquetSource if pinsLocalFiles && p.isPinnable =>
+      case p: ParquetSource
+          if pinsLocalFiles && p.isPinnable &&
+            (!p.isInstanceOf[ManagedTable] || enabled(Optimization.DistributedWarehouseTables)) =>
         pinnedLocal(p)
       case t: RemoteText.Source =>
         remoteTexts.synchronized {

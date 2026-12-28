@@ -106,7 +106,7 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
         case _: InBackquoteString =>
           getBackquotePart()
         case _ =>
-          fetchToken()
+          fetchTokenAfterComments()
     else
       current.copyFrom(next)
       resetNextToken()

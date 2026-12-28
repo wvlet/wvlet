@@ -72,14 +72,17 @@ class WriteConformanceTest extends UniTest:
       case other =>
         fail(s"Expected a string: ${other.toJSON}")
 
-  private val writes: List[Map[String, JSONValue]] =
+  private val fixture: Map[String, JSONValue] =
     val text =
       Using.resource(
         Source.fromInputStream(
           getClass.getResourceAsStream("/wvlet/lang/engine/distributed/exchange-traces.json")
         )
       )(_.mkString)
-    arr(obj(JSON.parse(text))("writes")).map(obj)
+    obj(JSON.parse(text))
+
+  private def traces(kind: String): List[Map[String, JSONValue]] = arr(fixture(kind)).map(obj)
+  private val writes: List[Map[String, JSONValue]]               = traces("writes")
 
   private val writeId = "01-w"
 
@@ -262,6 +265,208 @@ class WriteConformanceTest extends UniTest:
     // The walks reach both ends, not only the scripted runs
     (phases("published") > 20) shouldBe true
     (phases("failed") > 20) shouldBe true
+  }
+
+  /** A durable write that a coordinator of its own does each step of */
+  private class Takeover(replaces: Boolean, tasks: Int):
+    private val target =
+      new MemoryTarget(replaces):
+        override def publish(base: Long, files: Seq[WrittenFile]): PublishResult =
+          if mine > 0 then
+            PublishResult.Refused(StatusCode.COMMIT_CONFLICT.newException("taken already"))
+          else
+            super.publish(base, files)
+
+    private var decision = Option.empty[WriteDecision]
+    private var markers  = Map.empty[Int, (Int, Int)]
+    private var steps    = 0
+
+    private def coordinator(): WriteCommit =
+      val c                   = WriteCommit(writeId, target, tasks)
+      val record: WriteRecord =
+        d =>
+          if decision.isEmpty then
+            decision = Some(d)
+          decision.get
+      // One that started the write knows less of others than one that resumed it
+      steps += 1
+      if steps % 2 == 0 then
+        c.recordedIn(record)
+      else
+        c.resume(record, 0, 100)
+      markers.foreach { case (task, (attempt, n)) =>
+        c.complete(task, attempt, (0 until n).map(i => WrittenFile(pathOf(task, attempt, i), 1, 1)))
+      }
+      c
+
+    private def decides(f: WriteCommit => Unit): Boolean =
+      val before = decision
+      try
+        f(coordinator())
+      catch
+        case e: WvletLangException if decision.contains(WriteDecision.Fail) =>
+          ()
+      decision != before
+
+    def apply(event: Map[String, JSONValue]): Boolean =
+      str(event("event")) match
+        case "write" =>
+          val f = arr(event("file")).map(num)
+          target.store(pathOf(f(0), f(1), f(2))) = f(1)
+          true
+        case "commit" =>
+          val (t, a, n) = (num(event("task")), num(event("attempt")), num(event("files")))
+          val commits   =
+            t < tasks && !markers.contains(t) &&
+              (0 until n).forall(i => target.store.contains(pathOf(t, a, i)))
+          if commits then
+            markers += t -> (a, n)
+          commits
+        case "publish" =>
+          decides(_.begin())
+        case "fail" =>
+          decides(_.fail())
+        case "other" =>
+          target.other(bool(event("replaces")))
+          true
+        case "send" =>
+          sent().exists(_.phase == WriteCommit.Phase.Published)
+        case "cleanup" =>
+          // A coordinator knows the outcome from the record or from sending. While the write can
+          // still land, one that didn't send must keep every file
+          val c =
+            decision match
+              case Some(WriteDecision.Fail) =>
+                val c = coordinator()
+                c.fail()
+                c
+              case Some(WriteDecision.Publish(base))
+                  if target.mine > 0 || (replaces && base != target.log) =>
+                sent().get
+              case _ =>
+                coordinator()
+          c.cleanup()
+          true
+        case other =>
+          fail(s"Unknown event ${other}")
+
+    private def sent(): Option[WriteCommit] = decision.collect { case _: WriteDecision.Publish =>
+      val c = coordinator()
+      c.begin() shouldBe true
+      c.publish()
+      c
+    }
+
+    def state: Seq[Any] = Seq(
+      decision,
+      markers,
+      target.store.keySet.toSet,
+      target.log,
+      target.mine,
+      target.view.toList
+    )
+
+  end Takeover
+
+  test("should replay every trace of a write whose coordinators are replaced") {
+    val takeovers = traces("takeovers")
+    takeovers.size shouldBe 130
+    var landed = 0
+    takeovers.foreach { trace =>
+      val name  = str(trace("name"))
+      val write = Takeover(str(trace("mode")) == "replace", num(trace("tasks")))
+      arr(trace("steps"))
+        .map(obj)
+        .zipWithIndex
+        .foreach { (step, i) =>
+          val event    = obj(step("event"))
+          val accepted = write(event)
+          if accepted != bool(step("accepted")) then
+            fail(s"${name} step ${i} ${event}: accepted ${accepted}")
+          val s        = obj(step("state"))
+          val decision =
+            s("decision") match
+              case JSONString("none") =>
+                None
+              case JSONString(_) =>
+                Some(WriteDecision.Fail)
+              case base =>
+                Some(WriteDecision.Publish(num(base)))
+          val want = Seq(
+            decision,
+            arr(s("markers")).map(arr(_).map(num)).map(m => m(0) -> (m(1), m(2))).toMap,
+            arr(s("store")).map(fileOf).toSet,
+            num(s("version")),
+            num(s("commits")),
+            arr(s("view")).map {
+              case JSONString(other) =>
+                other
+              case file =>
+                fileOf(file)
+            }
+          )
+          if write.state != want then
+            fail(s"${name} step ${i} ${event}:\n  model ${want}\n  code  ${write.state}")
+          if i == arr(trace("steps")).size - 1 then
+            landed += num(s("commits"))
+        }
+    }
+    (landed > 30) shouldBe true
+  }
+
+  test("should not start over a durable write that another coordinator publishes") {
+    val target   = MemoryTarget(replaces = false)
+    val publish  = WriteDecision.Publish(0)
+    val commit   = WriteCommit(writeId, target, tasks = 1)
+    var recorded = Seq.empty[WriteDecision]
+    commit.resume(
+      d =>
+        recorded :+= d;
+        publish
+      ,
+      0,
+      10
+    )
+    commit.rerun() shouldBe false
+    recorded shouldBe Seq(WriteDecision.Fail)
+    commit.phase shouldBe WriteCommit.Phase.Unknown
+
+    // One that isn't being published starts over, without the record of the query that ended
+    val other = WriteCommit(writeId, target, tasks = 1)
+    other.resume(identity(_), 0, 10)
+    other.rerun() shouldBe true
+    other.complete(0, 9, Nil) shouldBe false
+    other.start(0) shouldBe Some(10)
+  }
+
+  test("should delete no file of a durable write that another coordinator may still publish") {
+    val file = pathOf(0, 0, 0)
+
+    // It ends before it reads the record
+    val target = MemoryTarget(replaces = false)
+    target.store += file -> 0
+    val resumed = WriteCommit(writeId, target, tasks = 1, isResumed = true)
+    resumed.rerun() shouldBe false
+    resumed.finish()
+    resumed.phase shouldBe WriteCommit.Phase.Unknown
+    target.store.keySet.toSet shouldBe Set(file)
+
+    // Its own try fails before the target could change
+    Seq(true -> Set(file), false -> Set.empty[String]).foreach { (recorded, left) =>
+      val failing =
+        new MemoryTarget(replaces = false):
+          override def publish(base: Long, files: Seq[WrittenFile]): PublishResult = PublishResult
+            .NotSent(StatusCode.QUERY_EXECUTION_FAILURE.newException("the disk is full"))
+      failing.store += file -> 0
+      val c = WriteCommit(writeId, failing, tasks = 1)
+      if recorded then
+        c.recordedIn(identity(_))
+      c.start(0) shouldBe Some(0)
+      c.complete(0, 0, Seq(WrittenFile(file, 1, 1))) shouldBe true
+      intercept[WvletLangException](c.commit()).getMessage shouldContain "the disk is full"
+      c.finish()
+      failing.store.keySet.toSet shouldBe left
+    }
   }
 
   test("should fail a write whose target can't be read when publishing begins") {

@@ -1,0 +1,5 @@
+model r = {
+  from r.
+--
+_.s
+}

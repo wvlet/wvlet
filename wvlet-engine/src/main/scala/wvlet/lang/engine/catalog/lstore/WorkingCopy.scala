@@ -1005,8 +1005,28 @@ object WorkingCopy:
       unfetched: Boolean = false
   )
 
-  /** Whether a workspace path falls in the folder's metadata folder, which never syncs */
-  def isReserved(path: String): Boolean = path == MetaFolder || path.startsWith(s"${MetaFolder}/")
+  /**
+    * Whether a workspace path could land outside this working copy, or has a part that a file
+    * system may take for a metadata folder of the working copy or of git. Such a path never syncs:
+    * git runs the commands that `.git/config` names. As git does, this counts the spellings that
+    * Windows and macOS take for the same name
+    */
+  def isReserved(path: String): Boolean =
+    // IOPath takes a backslash for a separator, and `C:` for a drive, on every platform
+    path.contains('\\') || path.lift(1).contains(':') || path.split('/').exists(isMetaName)
+
+  private val MetaNames = Set(MetaFolder, ".git", "wvlet~1", "git~1")
+
+  private def isMetaName(name: String): Boolean =
+    // macOS leaves out invisible characters. Windows leaves out dots and spaces at the end, and
+    // reads what follows a colon as a stream of the file
+    val visible = name.filterNot(c =>
+      c >= '\u200c' && c <= '\u200f' || c >= '\u202a' && c <= '\u202e' ||
+        c >= '\u206a' && c <= '\u206f' || c == '\ufeff'
+    )
+    val base    = visible.takeWhile(_ != ':')
+    val trimmed = base.substring(0, base.lastIndexWhere(c => c != '.' && c != ' ') + 1)
+    MetaNames(CatalogSemantics.foldCase(trimmed))
 
   enum ChangeKind:
     case Added,
@@ -1507,7 +1527,11 @@ object WorkingCopy:
           }
       )
     }
-    (Index(SortedMap.from(entries)), conflicts)
+    // A folder that an older version cloned may hold them
+    (
+      Index(SortedMap.from(entries).filterNot((p, _) => isReserved(p))),
+      conflicts.filterNot(c => isReserved(c.path))
+    )
 
   end readIndex
 

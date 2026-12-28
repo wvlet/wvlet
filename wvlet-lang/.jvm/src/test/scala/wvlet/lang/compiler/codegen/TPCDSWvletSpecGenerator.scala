@@ -17,6 +17,7 @@ import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
+import wvlet.uni.log.LogSupport
 
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -30,7 +31,7 @@ import java.nio.file.Paths
   *   ./sbt "langJVM/Test/runMain wvlet.lang.compiler.codegen.TPCDSWvletSpecGenerator"
   * }}}
   */
-object TPCDSWvletSpecGenerator:
+object TPCDSWvletSpecGenerator extends LogSupport:
   def main(args: Array[String]): Unit =
     val srcDir = "spec/sql/tpc-ds"
     val outDir = Paths.get("spec/tpcds")
@@ -46,6 +47,6 @@ object TPCDSWvletSpecGenerator:
       val wvlet     = generator.print(unit.resolvedPlan)
       val outFile   = outDir.resolve(s"q${name}.wv")
       Files.writeString(outFile, s"${wvlet}\n")
-      println(s"Generated ${outFile}")
+      info(s"Generated ${outFile}")
 
 end TPCDSWvletSpecGenerator

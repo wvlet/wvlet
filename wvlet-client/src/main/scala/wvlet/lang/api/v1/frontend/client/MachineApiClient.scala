@@ -13,8 +13,11 @@
  */
 package wvlet.lang.api.v1.frontend.client
 
+import wvlet.lang.api.v1.job.LaunchClaimRequest
+import wvlet.lang.api.v1.job.LaunchClaimResponse
 import wvlet.lang.api.v1.job.MachineApi
 import wvlet.lang.api.v1.job.MachineList
+import wvlet.lang.api.v1.job.TaskFetchRequest
 import wvlet.lang.api.v1.job.TaskFinishRequest
 import wvlet.lang.api.v1.job.TaskFinishResponse
 import wvlet.lang.api.v1.job.TaskHeartbeatRequest
@@ -43,6 +46,18 @@ object MachineApiClient:
     def leaseTask(request: TaskLeaseRequest): TaskLeaseResponse = rpc.callSync(
       client,
       "leaseTask",
+      Seq(request)
+    )
+
+    def claimLaunch(request: LaunchClaimRequest): LaunchClaimResponse = rpc.callSync(
+      client,
+      "claimLaunch",
+      Seq(request)
+    )
+
+    def fetchTask(request: TaskFetchRequest): TaskLeaseResponse = rpc.callSync(
+      client,
+      "fetchTask",
       Seq(request)
     )
 
@@ -84,6 +99,18 @@ object MachineApiClient:
     def leaseTask(request: TaskLeaseRequest): Rx[TaskLeaseResponse] = rpc.callAsync(
       client,
       "leaseTask",
+      Seq(request)
+    )
+
+    def claimLaunch(request: LaunchClaimRequest): Rx[LaunchClaimResponse] = rpc.callAsync(
+      client,
+      "claimLaunch",
+      Seq(request)
+    )
+
+    def fetchTask(request: TaskFetchRequest): Rx[TaskLeaseResponse] = rpc.callAsync(
+      client,
+      "fetchTask",
       Seq(request)
     )
 

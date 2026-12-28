@@ -18,6 +18,7 @@ import wvlet.lang.api.v1.frontend.ClusterTaskSpan
 import wvlet.lang.api.v1.frontend.ClusterWorker
 import wvlet.lang.api.v1.frontend.ClusterWorkerStatus
 import wvlet.lang.api.v1.frontend.WorkerCluster
+import wvlet.lang.api.v1.frontend.WorkerScaling
 import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.v1.query.ClusterStage
 import wvlet.lang.api.v1.query.ClusterTask
@@ -122,6 +123,25 @@ class ClusterTimelineTest extends UniTest:
     to,
     spans
   )
+
+  test("should tell how many workers the server wants and why it has none") {
+    def cluster(s: WorkerScaling, workers: ClusterWorker*) = WorkerCluster(
+      "auto",
+      0,
+      0,
+      0,
+      workers,
+      Some(s)
+    )
+    def story(s: WorkerScaling) =
+      ClusterStory.of(ClusterActivity(cluster = Some(cluster(s)))).headline
+    val idle = WorkerScaling(0, 4)
+    ClusterStory.scaling(cluster(idle.copy(wanted = 3, starting = 2), worker("a"))) shouldBe
+      Some("Workers: 3 wanted, 1 live, 2 starting. The server keeps 0 to 4.")
+    story(idle) shouldBe "No worker runs now"
+    story(idle.copy(wanted = 1)) shouldBe "A worker is starting"
+    story(idle.copy(wanted = 1, failure = Some("why"))) shouldBe "No worker is connected"
+  }
 
   test("should put tasks that overlap on different slots, and reuse a free slot") {
     val placed = ClusterTimeline.lanes(

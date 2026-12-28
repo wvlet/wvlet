@@ -187,6 +187,9 @@ object LocalGitRemote:
     * or scp-like address (`host:path`) as is
     */
   def resolve(remote: String): String =
+    if remote.startsWith("-") then
+      // git would take it for an option, and some of its options name a command to run
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Not a git repository: ${remote}")
     val colon = remote.indexOf(':')
     val slash = remote.indexOf('/')
     if remote.contains("://") || (colon > 0 && (slash < 0 || colon < slash)) then

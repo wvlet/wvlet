@@ -8,8 +8,12 @@ import scala.scalajs.js
   */
 private[lang] object SkillEnv:
   def get(name: String): Option[String] =
-    val v = js.Dynamic.global.process.env.selectDynamic(name)
-    if js.isUndefined(v) || v == null then
+    // A browser has no `process`
+    if js.typeOf(js.Dynamic.global.process) == "undefined" then
       None
     else
-      Some(v.toString).filter(_.nonEmpty)
+      val v = js.Dynamic.global.process.env.selectDynamic(name)
+      if js.isUndefined(v) || v == null then
+        None
+      else
+        Some(v.toString).filter(_.nonEmpty)

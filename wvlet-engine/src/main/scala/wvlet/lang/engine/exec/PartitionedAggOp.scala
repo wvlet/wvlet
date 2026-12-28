@@ -253,6 +253,12 @@ class PartitionedAggOp(
   // Routes the input to spill files past the threshold, or null while it fits in memory
   private var spilled: AggSpillRouter = null
 
+  /**
+    * Runs each time the reservation of the groups returned so far returns, which is before the last
+    * group when they come from spill files: a reader that keeps the groups counts them then
+    */
+  private[exec] var onGroupsReleased: () => Unit = () => ()
+
   /** Whether the last aggregation routed its rows by a packed key (for tests) */
   private[engine] var usedPackedRouting: Boolean = false
 
@@ -352,6 +358,8 @@ class PartitionedAggOp(
           out.map(PartitionedAggOp.ownStrings(_, ctx))
         else
           out
+      ,
+      () => onGroupsReleased()
     )
 
   end aggregateSpilled

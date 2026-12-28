@@ -52,8 +52,8 @@ class WorkFolderFlowRuns(workEnv: WorkEnv, profile: Profile, taskQueue: TaskQueu
     submit(spec, loaded, principal, None)
 
   /**
-    * Stops the commands of a run that no process executes any more, such as one that a stopped
-    * server left. The runs of projects have them in the same item store
+    * Stops the commands and stage tasks of a run that no process executes any more, such as one
+    * that a stopped server left. The runs of projects have them in the same item store
     */
   def stopCommands(record: FlowRunRecord, principal: Principal): Unit =
     for
@@ -63,6 +63,7 @@ class WorkFolderFlowRuns(workEnv: WorkEnv, profile: Profile, taskQueue: TaskQueu
       if !item.isTerminal
     do
       runner.cancel(item.attemptId)
+    jobs.stopStages(record, principal)
 
   /** The body of a waiting run that a previous server process submitted */
   def bodyOf(spec: JobSpec): FlowJobs.Body = body(spec, CompiledOnce(() => load()))
@@ -82,7 +83,7 @@ class WorkFolderFlowRuns(workEnv: WorkEnv, profile: Profile, taskQueue: TaskQueu
     job
 
   private def body(spec: JobSpec, compiled: CompiledOnce[LoadedFlows]): FlowJobs.Body =
-    options =>
+    (stages, options) =>
       // A store instance of its own: the run outlives the call that started it
       Control.withResource(FlowRunStore.forWorkEnv(workEnv)) { runStore =>
         FlowJobs.execute(
@@ -98,7 +99,8 @@ class WorkFolderFlowRuns(workEnv: WorkEnv, profile: Profile, taskQueue: TaskQueu
           runStore,
           taskQueue,
           options,
-          jobs.commands
+          jobs.commands,
+          stages
         )
       }
 

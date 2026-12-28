@@ -55,6 +55,17 @@ object DataTypeParser extends LogSupport:
     .parse()
 
   /**
+    * The type that all of `str` names, or None if some of it is left over, as `int` of `a int` is
+    */
+  def parseWhole(str: String): Option[DataType] =
+    val scanner = WvletScanner(SourceFile.fromWvletString(str))
+    scala
+      .util
+      .Try(DataTypeParser(scanner).parse())
+      .toOption
+      .filter(_ => scanner.lookAhead().token == WvletToken.EOF)
+
+  /**
     * The type of a result column that a SQL engine reports, where a struct is a record, as in the
     * results of the Wvlet engine
     */
@@ -220,6 +231,8 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
 
   def parse(): DataType = dataType()
 
+  private var nestingLevel = 0
+
   private def dataType(): DataType =
     val t = scanner.lookAhead()
     t.token match
@@ -236,8 +249,24 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
 
   /** The type that starts with the name `str`, which is consumed */
   private def dataTypeOf(str: String): DataType =
-    val typeName = str.toLowerCase
-    val tpe      =
+    nestingLevel += 1
+    if nestingLevel > SyntaxErrorReporter.maxNesting then
+      throw unexpected(s"A type is nested deeper than ${SyntaxErrorReporter.maxNesting} levels")
+    val tpe = dataTypeBody(str)
+    nestingLevel -= 1
+    tpe
+
+  private def dataTypeBody(str: String): DataType =
+    val typeName =
+      if sqlNames && isSecondWord(str, scanner.lookAhead()) then
+        consumeToken()
+        if str.equalsIgnoreCase("double") then
+          "double"
+        else
+          "varchar"
+      else
+        str.toLowerCase
+    val tpe =
       typeName match
         case "timestamp" =>
           timestampType(TimestampField.TIMESTAMP)
@@ -248,6 +277,8 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
           val params =
             if isStruct(typeName) then
               typeParams(() => structField())
+            else if typeName == "enum" then
+              enumValues()
             else
               typeParams(() => typeParam())
           consume(WvletToken.R_PAREN)
@@ -255,6 +286,13 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
         case _ =>
           toDataType(typeName, Nil, sqlNames = sqlNames)
     arraysOf(tpe)
+
+  end dataTypeBody
+
+  private def intValue(t: TokenData[WvletToken]): Int = Tokens
+    .removeUnderscore(t.str)
+    .toIntOption
+    .getOrElse(throw unexpected(s"The number ${t.str} is too large"))
 
   /** DuckDB's list and array types of `elem`: integer[], decimal(10,2)[3], struct(k integer)[][] */
   @scala.annotation.tailrec
@@ -275,7 +313,7 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
         case WvletToken.INTEGER_LITERAL =>
           val size = consume(WvletToken.INTEGER_LITERAL)
           consume(WvletToken.R_BRACKET)
-          arraysOf(FixedSizeArrayType(elem, size.str.toInt))
+          arraysOf(FixedSizeArrayType(elem, intValue(size)))
         case _ =>
           throw unexpected(s"Unexpected token ${t}")
 
@@ -287,7 +325,7 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
       consumeToken()
       val next       = scanner.lookAhead()
       val startsType = next.token.isStringLiteral || next.token.isIdentifier || next.token.isKeyword
-      if startsType && !isZoneOption(next) then
+      if startsType && !isZoneOption(next) && !(sqlNames && isSecondWord(t.str, next)) then
         NamedType(Name.termName(t.str), dataType())
       else if isQuoted && t.str.equalsIgnoreCase("null") then
         // DuckDB quotes the type of NULL
@@ -296,6 +334,16 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
         dataTypeOf(t.str)
     else
       typeParam()
+
+  /** The rest of `double precision` and `character varying` */
+  private def isSecondWord(first: String, next: TokenData[WvletToken]): Boolean =
+    first.toLowerCase match
+      case "double" =>
+        next.str.equalsIgnoreCase("precision")
+      case "character" | "char" =>
+        next.str.equalsIgnoreCase("varying")
+      case _ =>
+        false
 
   /** The start of `with time zone` or `without time zone` */
   private def isZoneOption(t: TokenData[WvletToken]): Boolean =
@@ -334,12 +382,28 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
         consume(WvletToken.COMMA)
     params.result()
 
+  private def enumValues(): List[DataType] =
+    val values = List.newBuilder[DataType]
+    values += enumValue()
+    while scanner.lookAhead().token == WvletToken.COMMA do
+      consume(WvletToken.COMMA)
+      values += enumValue()
+    values.result()
+
+  /** A value of ENUM('a', 'b'), kept as the text that SQL reads */
+  private def enumValue(): DataType =
+    val t = scanner.lookAhead()
+    if t.token != WvletToken.SINGLE_QUOTE_STRING then
+      throw unexpected(s"A value of an enum is a text in single quotes: ${t}")
+    val value = consumeToken().str.replace("'", "''")
+    UnresolvedTypeParameter(s"'${value}'", None)
+
   def typeParam(): DataType =
     val t = scanner.lookAhead()
     t.token match
       case WvletToken.INTEGER_LITERAL =>
         val i = consume(WvletToken.INTEGER_LITERAL)
-        IntConstant(i.str.toInt)
+        IntConstant(intValue(i))
       case s if s.isStringLiteral && t.str.toLowerCase == "null" =>
         // A workaround for MAP("NULL", "NULL") type in duckdb 1.4.0
         consumeToken()
@@ -350,7 +414,7 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
         val paramType = dataType()
         NamedType(Name.termName(paramName), paramType)
       case WvletToken.IDENTIFIER
-          if !DataType.isKnownTypeName(t.str.toLowerCase) &&
+          if !DataType.isKnownTypeName(t.str.toLowerCase) && !t.str.equalsIgnoreCase("enum") &&
             !(sqlNames && isSqlTypeAlias(t.str.toLowerCase)) =>
         val id = consume(WvletToken.IDENTIFIER)
         TypeVariable(Name.typeName(id.str.trim))

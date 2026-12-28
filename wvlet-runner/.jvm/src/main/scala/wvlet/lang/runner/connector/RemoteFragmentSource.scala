@@ -149,7 +149,8 @@ object RemoteFragmentSource:
     * A source reading the rows of `sql` from a SQL connector, typed by `schemaFields`. Rows count
     * against `budget` when given. `estimate` gives the connector's estimate of the result, read
     * when the engine plans a scan of it. With `parquet`, DuckDB parts are read through temporary
-    * Parquet files
+    * Parquet files. `sendsKeys` lets scans write the build keys of joins above into the query, so
+    * only when the data boundary lets the rows behind them go to this connector
     */
   def ofSQL(
       source: DBConnector,
@@ -158,7 +159,8 @@ object RemoteFragmentSource:
       schemaFields: Seq[NamedType],
       budget: Option[RemoteRowBudget],
       estimate: () => RemoteEstimate = () => RemoteEstimate.unknown,
-      parquet: Boolean = false
+      parquet: Boolean = false,
+      sendsKeys: Boolean = false
   ): RemoteFragmentSource =
     val declared =
       Option.when(schemaFields.nonEmpty)(
@@ -169,7 +171,17 @@ object RemoteFragmentSource:
     val strings = stringColumns(schemaFields)
     source.sqlConnector match
       case Some(sc) =>
-        TrinoFragmentSource(name, source.name, sql, sc, declared, budget, estimate, strings)
+        TrinoFragmentSource(
+          name,
+          source.name,
+          sql,
+          sc,
+          declared,
+          budget,
+          estimate,
+          strings,
+          sendsKeys
+        )
       case None if parquet && ParquetPartTransport.supports(source) =>
         JdbcFragmentSource(
           name,
@@ -180,10 +192,22 @@ object RemoteFragmentSource:
           budget,
           estimate,
           strings,
-          parquetColumns(schemaFields)
+          parquetColumns(schemaFields),
+          sendsKeys
         )
       case None =>
-        JdbcFragmentSource(name, source.name, sql, source, declared, budget, estimate, strings)
+        JdbcFragmentSource(
+          name,
+          source.name,
+          sql,
+          source,
+          declared,
+          budget,
+          estimate,
+          strings,
+          sendsKeys = sendsKeys
+        )
+    end match
 
   end ofSQL
 
@@ -230,9 +254,10 @@ end RemoteFragmentSource
 
 /**
   * The rows a statement may read from one connector into the wvlet engine (`maxRemoteRows`). Every
-  * part of the statement on that connector counts against it; reading past it fails the statement
+  * part of the statement on that connector counts against it; reading past it fails the statement,
+  * with `hint` naming what else would lower the rows read
   */
-class RemoteRowBudget(val site: String, val limit: Long):
+class RemoteRowBudget(val site: String, val limit: Long, val hint: String = ""):
   private val fetched = AtomicLong(0)
 
   /** The rows read so far */
@@ -245,7 +270,7 @@ class RemoteRowBudget(val site: String, val limit: Long):
         .RESOURCE_EXHAUSTED
         .newException(
           s"The statement read more than ${limit} rows from connector '${site}'. Add a filter, " +
-            s"or raise maxRemoteRows in the connector's profile entry\n[sql]\n${fragment}"
+            s"or raise maxRemoteRows in the connector's profile entry${hint}\n[sql]\n${fragment}"
         )
 
 /** An open remote query: its batches, how to release it, and how to stop it from another thread */
@@ -257,13 +282,15 @@ case class OpenedFragment(batches: Iterator[Batch], handle: AutoCloseable, cance
   * hash joins above ([[ScanSpec.keyFilters]], over integer and date columns) become a `where`
   * condition of the scan's query ([[KeyFilterSQL]]), so the connector returns only rows that may
   * match. So do string build keys ([[ScanSpec.stringKeyFilters]]) over `stringColumns`, the columns
-  * declared as strings
+  * declared as strings. Keys are rows of the join's other inputs, so a scan takes them only with
+  * `sendsKeys`
   */
 abstract class SqlFragmentSource(
     declared: Option[Schema],
     budget: Option[RemoteRowBudget],
     estimate: () => RemoteEstimate,
-    stringColumns: Set[String] = Set.empty
+    stringColumns: Set[String] = Set.empty,
+    sendsKeys: Boolean = false
 ) extends RemoteFragmentSource
     with LogSupport:
 
@@ -279,7 +306,7 @@ abstract class SqlFragmentSource(
   /** The SQL dialect of the connector */
   protected def dialect: DBType
 
-  override def takesKeyFilters: Boolean = true
+  override def takesKeyFilters: Boolean = sendsKeys
 
   override def canRowFilterOn(column: String): Boolean = keyTypeOf(column).isDefined
 
@@ -422,8 +449,9 @@ class JdbcFragmentSource(
     budget: Option[RemoteRowBudget] = None,
     estimate: () => RemoteEstimate = () => RemoteEstimate.unknown,
     stringColumns: Set[String] = Set.empty,
-    parquetColumns: Set[String] = Set.empty
-) extends SqlFragmentSource(declared, budget, estimate, stringColumns):
+    parquetColumns: Set[String] = Set.empty,
+    sendsKeys: Boolean = false
+) extends SqlFragmentSource(declared, budget, estimate, stringColumns, sendsKeys):
 
   override protected def dialect: DBType = db.dbType
 
@@ -496,8 +524,9 @@ class TrinoFragmentSource(
     declared: Option[Schema] = None,
     budget: Option[RemoteRowBudget] = None,
     estimate: () => RemoteEstimate = () => RemoteEstimate.unknown,
-    stringColumns: Set[String] = Set.empty
-) extends SqlFragmentSource(declared, budget, estimate, stringColumns):
+    stringColumns: Set[String] = Set.empty,
+    sendsKeys: Boolean = false
+) extends SqlFragmentSource(declared, budget, estimate, stringColumns, sendsKeys):
 
   private given QueryProgressMonitor = QueryProgressMonitor.noOp
 

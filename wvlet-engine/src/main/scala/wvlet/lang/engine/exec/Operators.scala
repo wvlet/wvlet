@@ -468,25 +468,32 @@ class SetOpOp(
     if done then
       return null
     done = true
-    // A map entry per distinct row: its key's values and the entry around them
-    val keys   = memory.growing(schema.types.map(MemoryContext.valueBytes).sum + SetOpOp.EntryBytes)
+    // Reserve the map entries that a batch of `n` rows added, and the rows it put out
+    def reserveAdded(entries: Int, rows: Int, cols: Array[Vec], n: Int): Unit = memory.reserve(
+      entries *
+        (SetOpOp.EntryBytes + 8L * cols.length + MemoryContext.boxedRowBytes(cols, n)) +
+        rows * 16L * cols.length
+    )
     val counts = mutable.HashMap.empty[AnyRef, Int]
     var b      = right.next()
     while b != null do
-      val cols = b.columns.zipWithIndex.map((v, i) => Kernels.castTo(v, schema(i).ptype))
-      var i    = 0
+      val cols   = b.columns.zipWithIndex.map((v, i) => Kernels.castTo(v, schema(i).ptype))
+      val before = counts.size
+      var i      = 0
       while i < b.size do
         val k = GroupKey.of(cols, i)
         counts(k) = counts.getOrElse(k, 0) + 1
         i += 1
-      keys.ensure(counts.size)
+      reserveAdded(counts.size - before, 0, cols, b.size)
       b = right.next()
     val emitted = mutable.HashMap.empty[AnyRef, Int]
     val out     = schema.types.map(t => VecBuilder(t)).toArray
     var lb      = left.next()
     while lb != null do
-      val cols = lb.columns.zipWithIndex.map((v, i) => Kernels.castTo(v, schema(i).ptype))
-      var i    = 0
+      val cols   = lb.columns.zipWithIndex.map((v, i) => Kernels.castTo(v, schema(i).ptype))
+      val before = emitted.size
+      var rows   = 0
+      var i      = 0
       while i < lb.size do
         val k       = GroupKey.of(cols, i)
         val inRight = counts.getOrElse(k, 0)
@@ -505,6 +512,7 @@ class SetOpOp(
           else
             inRight == 0 && already == 0
         if emit then
+          rows += 1
           if isIntersect || !all then
             emitted(k) = already + 1
           var c = 0
@@ -514,7 +522,7 @@ class SetOpOp(
         else if isIntersect && !all then
           ()
         i += 1
-      keys.ensure(counts.size + emitted.size)
+      reserveAdded(emitted.size - before, rows, cols, lb.size)
       lb = left.next()
     end while
     // The maps are dropped on return
@@ -535,8 +543,8 @@ class SetOpOp(
 end SetOpOp
 
 object SetOpOp:
-  // Bytes around one row's values in a key map: the entry, its key object, and boxed values
-  private val EntryBytes = 64L
+  // Bytes around one row's values in a key map: the entry, its slot, and its key object
+  private val EntryBytes = 96L
 
 enum JoinKind:
   case Inner,

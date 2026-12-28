@@ -37,6 +37,7 @@ import wvlet.lang.runner.FlowRunOptions
 import wvlet.lang.runner.FlowRunRecord
 import wvlet.lang.runner.FlowRunStore
 import wvlet.lang.runner.FlowScheduleConfig
+import wvlet.lang.runner.FlowStageLauncher
 import wvlet.lang.runner.StageSlots
 import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.activity.CommandRunner
@@ -48,6 +49,7 @@ import wvlet.uni.util.ULID
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.RejectedExecutionException
+import scala.concurrent.duration.FiniteDuration
 import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
@@ -75,6 +77,10 @@ object StageCluster:
   *   the server's cluster, for the stages of queues that target it
   * @param commands
   *   runs the commands of `sh"..."` stages for the user of a run, if the server has machines
+  * @param pools
+  *   runs the query stages of runs whose queue targets a pool
+  * @param maxStatementTime
+  *   how long a statement of a stage may run
   */
 class FlowJobs(
     store: JobStore,
@@ -82,7 +88,9 @@ class FlowJobs(
     access: AccessControl,
     threadManager: ThreadManager,
     cluster: StageCluster = StageCluster.none,
-    val commands: Principal => Option[CommandRunner] = _ => None
+    val commands: Principal => Option[CommandRunner] = _ => None,
+    pools: StagePools = StagePools.none,
+    maxStatementTime: Option[FiniteDuration] = None
 ) extends AutoCloseable
     with LogSupport:
   import FlowJobs.*
@@ -215,6 +223,13 @@ class FlowJobs(
     run.foreach(_.cancelRequested = true)
     run.isDefined
 
+  /** Stops the tasks on pools that a run left whose process is gone */
+  def stopStages(record: FlowRunRecord, principal: Principal): Unit = record
+    .stages
+    .filter(s => s.finishedAtMillis.isEmpty)
+    .flatMap(_.request)
+    .foreach(pools.stop(principal, _))
+
   // `record` writes the waiting job to the store once the run has its place in the queue
   private def admit(job: JobInfo, body: Body)(record: => Unit): Unit =
     val runId = runIdOf(job.spec)
@@ -276,7 +291,7 @@ class FlowJobs(
     if sendsToCluster(queue) then
       QueryPlacement.Cluster.label
     else
-      JobRecorder.LocalTarget
+      admission.config.poolOf(queue).map(_.name).getOrElse(JobRecorder.LocalTarget)
 
   // Stages stay on the server unless their queue sends them to the cluster
   private def clusterOf(job: JobInfo): Option[PlanAccelerator] =
@@ -284,6 +299,21 @@ class FlowJobs(
       cluster.accelerator()
     else
       None
+
+  // The queue of the job is that of who started the run, at the time they did. `runAs`, whose
+  // stages these are, may be another user, or have lost the queue since
+  private def stagesOf(job: JobInfo, runAs: Principal): Option[FlowStageLauncher] = admission
+    .config
+    .poolOf(QueuePath.parse(job.queue))
+    .map { pool =>
+      val origin = JobOrigin(
+        runAs,
+        access.groupsOf(runAs),
+        JobKind.FLOW_RUN,
+        project = job.spec.project
+      )
+      pools.launcherOf(runAs, pool, isPermitted = admission.config.mayTarget(origin, pool))
+    }
 
   private def launch(run: Run): Unit =
     run.started = true
@@ -302,7 +332,8 @@ class FlowJobs(
           try
             endOf(
               run.body(
-                FlowRunOptions(cluster = clusterOf(job))
+                p => stagesOf(job, p),
+                FlowRunOptions(cluster = clusterOf(job), maxStatementTime = maxStatementTime)
                   .withWaitForRunSlot(isQueued)
                   .withIsCancelRequested(() => run.cancelRequested)
                   .withStageSlots(stageSlotsOf(job))
@@ -338,7 +369,10 @@ object FlowJobs extends LogSupport:
   val StateQueued: String = "queued"
 
   /** Executes a run and returns its record */
-  type Body = FlowRunOptions => Option[FlowRunRecord]
+  type Body = (StagesOf, FlowRunOptions) => Option[FlowRunRecord]
+
+  /** What runs the query stages of a run for the user it executes as; None for the server */
+  type StagesOf = Principal => Option[FlowStageLauncher]
 
   // Two jobs of one run never run at once
   private case class RunSession(runId: String)
@@ -474,7 +508,8 @@ object FlowJobs extends LogSupport:
       runStore: FlowRunStore,
       taskQueue: TaskQueue,
       options: FlowRunOptions,
-      commands: Principal => Option[CommandRunner]
+      commands: Principal => Option[CommandRunner],
+      stages: StagesOf
   ): Option[FlowRunRecord] =
     try
       val (loaded, profile, runAs) = compile()
@@ -485,7 +520,9 @@ object FlowJobs extends LogSupport:
         workEnv,
         runStore,
         taskQueue,
-        options.withAuditUser(runAs.user).copy(commandRunner = commands(runAs))
+        options
+          .withAuditUser(runAs.user)
+          .copy(commandRunner = commands(runAs), stageLauncher = stages(runAs))
       )
     catch
       case NonFatal(e) =>

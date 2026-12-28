@@ -10,6 +10,9 @@ import wvlet.lang.api.v1.query.QueryListRequest
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
+import wvlet.lang.compiler.WvletHome
+import wvlet.lang.engine.catalog.IcebergWarehouse
+import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.distributed.ClusterWorkerConfig
 import wvlet.lang.engine.distributed.LaunchedWorker
@@ -18,6 +21,8 @@ import wvlet.lang.engine.distributed.WorkerLauncher
 import wvlet.lang.runner.connector.WvletStatementClient
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.server.auth.ApiKeyAuthenticator
+import wvlet.uni.cli.launcher.Launcher
+import wvlet.uni.cli.launcher.command
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.io.IO
 import wvlet.uni.test.UniTest
@@ -32,7 +37,24 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
+
+object DurableServerMain:
+  def main(args: Array[String]): Unit = Launcher.of[DurableServerMain].execute(args)
+
+/** `wvlet server` with every cluster query durable, not only those of 1 hour or longer */
+class DurableServerMain(options: WvletServerOptions):
+  @command(description = "Start the server", isDefault = true)
+  def server(): Unit =
+    val config = ServerFiles.ofUser().load(options)
+    WvletServer.run(
+      config,
+      _.bindInstance[ServerCluster](
+          ServerCluster(config.serverClusterConfig().map(_.withDurableAfter(0.seconds)))
+        )
+        .onShutdown(_.close())
+    )
 
 /** Durable queries of a server process that is stopped in the middle of them and started again */
 class DurableRestartTest extends UniTest:
@@ -53,8 +75,11 @@ class DurableRestartTest extends UniTest:
     if !cond then
       fail(s"Timed out waiting for ${what}")
 
-  /** A server and two workers as processes, over the exchange location `s3` serves */
-  private class Site extends AutoCloseable:
+  /**
+    * A server and two workers as processes, over the exchange location `s3` serves. Tables are in a
+    * warehouse of the kind `storage` (a property of the connector)
+    */
+  private class Site(storage: String) extends AutoCloseable:
     val dir: Path        = Files.createTempDirectory("wvlet-restart").toRealPath()
     val s3: FakeS3Server = FakeS3Server()
     // After the store, which takes a free port too
@@ -67,8 +92,8 @@ class DurableRestartTest extends UniTest:
       Files.createDirectories(p.getParent)
       Files.writeString(p, content).toString
 
-    private val keys = write(
-      "api-keys.json",
+    write(
+      "home/.wvlet/server/api-keys.json",
       Seq((alice, "alice", false), (bob, "bob", false), (root, "root", true))
         .map { (k, user, admin) =>
           val sha = ApiKeyAuthenticator.sha256Hex(k)
@@ -77,9 +102,9 @@ class DurableRestartTest extends UniTest:
         .mkString("""{"keys": [""", ",", "]}")
     )
 
-    /** Let alice read these tables, and nobody else any */
-    def grantAlice(tables: String*): Unit = write(
-      "access.json",
+    /** Let alice read these tables, and nobody else any. She may create tables if `creates` */
+    def grantAlice(tables: Seq[String], creates: Boolean = false): Unit = write(
+      "home/.wvlet/server/access.json",
       (
         Seq("run_job on org acme", "usage on catalog wvlet", "usage on schema wvlet.main").map {
           case s"${privilege} on ${obj}" =>
@@ -87,17 +112,25 @@ class DurableRestartTest extends UniTest:
         } ++
           tables.map(t =>
             s"""{"privilege": "read", "on": "table wvlet.main.${t}", "to": "user alice"}"""
+          ) ++
+          Option.when(creates)(
+            """{"privilege": "create", "on": "schema wvlet.main", "to": "user alice"}"""
           )
       ).mkString("""{"grants": [""", ",", "]}")
     )
 
-    grantAlice("items", "orders")
+    grantAlice(Seq("items", "orders"))
+    write(
+      "home/.wvlet/server/server.jsonc",
+      """{"clusterMode": "cluster", "clusterExchange": "s3://restart-test/exchange"}"""
+    )
+
     write(
       "home/.wvlet/profiles.json",
       s"""{"profiles": [{"name": "local", "connectors": [
          |  {"name": "wvlet", "type": "wvlet", "catalog": "wvlet", "schema": "main",
-         |   "properties": {"tables": {"items": "${lineitem}", "orders": "${orders}"}}}]}]}"""
-        .stripMargin
+         |   "properties": {"tables": {"items": "${lineitem}", "orders": "${orders}"},
+         |                  "${storage}": "${dir}/warehouse"}}]}]}""".stripMargin
     )
 
     private val serverLog = dir.resolve("server.log").toFile
@@ -110,29 +143,20 @@ class DurableRestartTest extends UniTest:
         s"-Duser.home=${dir}/home",
         "-cp",
         WorkerLauncher.LocalProcess.currentClasspath,
-        "wvlet.lang.server.WvletServerMain",
+        "wvlet.lang.server.DurableServerMain",
         "-w",
         dir.resolve("work").toString,
         "--profile",
         "local",
         "--port",
         port.toString,
-        "--api-keys",
-        keys,
-        "--access-policy",
-        dir.resolve("access.json").toString,
         "--cluster-port",
-        clusterPort.toString,
-        "--cluster-mode",
-        "cluster",
-        "--cluster-exchange",
-        "s3://restart-test/exchange",
-        "--cluster-durable-after",
-        "0s"
+        clusterPort.toString
       ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(serverLog))
       Files.createDirectories(dir.resolve("work"))
       environment.foreach((k, v) => pb.environment().put(k, v))
       pb.environment().put(ClusterToken.Env, token)
+      pb.environment().put(WvletHome.EnvName, s"${dir}/home/.wvlet")
       server = pb.start()
       eventually(s"the server; see ${serverLog}") {
         if !server.isAlive then
@@ -216,14 +240,16 @@ class DurableRestartTest extends UniTest:
 
   end Site
 
-  /** Holds back the commits of tasks after the first `free` ones, so that a query stops there */
-  private class CommitGate(s3: FakeS3Server, free: Int):
+  /**
+    * Holds back the commits of tasks, or other claims whose object ends with `held`, after the
+    * first `free` ones, so that a query stops there
+    */
+  private class CommitGate(s3: FakeS3Server, free: Int, claim: String = "/_commit"):
     private val seen                               = AtomicInteger()
     private val held                               = CountDownLatch(1)
     private val opened                             = CountDownLatch(1)
     val committed                                  = ConcurrentLinkedQueue[String]()
-    private def isCommit(op: String, u: ObjectUri) =
-      op == "putIfAbsent" && u.key.endsWith("/_commit")
+    private def isCommit(op: String, u: ObjectUri) = op == "putIfAbsent" && u.key.endsWith(claim)
 
     s3.store.beforeRequest =
       (op, uri) =>
@@ -250,8 +276,8 @@ class DurableRestartTest extends UniTest:
       |group by o.o_orderpriority agg l.l_quantity.sum as q, _.count as n
       |order by o_orderpriority""".stripMargin
 
-  private def withSite[A](f: Site => A): A =
-    val site = Site()
+  private def withSite[A](f: Site => A, storage: String = "warehouse"): A =
+    val site = Site(storage)
     try
       site.startServer()
       site.startWorkers()
@@ -319,6 +345,42 @@ class DurableRestartTest extends UniTest:
     }
   }
 
+  test("should go on with a query on a warehouse table, at the snapshot it started with") {
+    withSite { site =>
+      val stored = join.replace("from items", "from stored")
+      // The messages of its errors
+      def ran(query: String, key: String): String =
+        val id = site.submit(key, query)
+        eventually(s"the end of query ${id}")(site.detail(key, id).summary.status.isFinished)
+        site.detail(key, id).errors.map(_.message).mkString("\n")
+      ran("from items save to stored", root) shouldBe ""
+      // The access policy decides before workers get anything to read
+      ran(stored, alice) shouldContain "stored"
+      site.grantAlice(Seq("orders", "stored"))
+      ran(stored, bob) shouldContain "stored"
+      val client   = site.client(alice)
+      val expected = client.execute(stored).rows.toList
+      expected.size shouldBe 5
+
+      eventually("the exchanges to go")(onlyEpochs(site.exchangeKeys))
+      val gate = CommitGate(site.s3, free = 1)
+      val r    = client.execute(stored)
+      val rows = CompletableFuture.supplyAsync(() => r.rows.toList)
+      gate.awaitHeld()
+      site.stopServer(kill = true)
+      // Another program doubles the table's rows
+      val w = IcebergWarehouse(site.dir.resolve("warehouse").toString)
+      val t = w.table("stored")
+      w.append("stored", t.schema, t.scan(ScanSpec()).toSeq)
+      gate.open()
+      site.startServer()
+      rows.get(90, TimeUnit.SECONDS) shouldBe expected
+      site.detail(alice, r.queryId).enginePlans.head shouldContain "Resumed["
+      (client.execute(stored).rows.toList == expected) shouldBe false
+      client.close()
+    }
+  }
+
   test("should end a query that can't go on with the reason, and delete its exchanges") {
     withSite { site =>
       // Its error, in the job history that a restarted server shows
@@ -337,9 +399,9 @@ class DurableRestartTest extends UniTest:
         job.error.get
 
       // The policy at the time of the restart decides
-      val revoked = restartIn(join)(site.grantAlice("orders"))
+      val revoked = restartIn(join)(site.grantAlice(Seq("orders")))
       revoked shouldContain "may no longer read"
-      site.grantAlice("items", "orders")
+      site.grantAlice(Seq("items", "orders"))
 
       // Another build may read the plan differently
       val upgraded =
@@ -381,6 +443,92 @@ class DurableRestartTest extends UniTest:
       changed shouldContain "changed"
 
     }
+  }
+
+  test("should finish a write after a restart, with each row once") {
+    withSite(
+      { site =>
+        val rows                                = join.linesIterator.toSeq.init.mkString("\n")
+        val folder                              = site.dir.resolve("out")
+        val client                              = site.client(root)
+        def read(query: String): List[Seq[Any]] =
+          val r = client.execute(query)
+          try r.rows.toList.map(_.toSeq)
+          finally r.close()
+        def counts(of: String): List[Seq[Any]] = read(
+          s"from ${of} group by o_orderpriority agg n.sum as n, _.count as c order by o_orderpriority"
+        )
+        val once = read(
+          s"${rows}\ngroup by o_orderpriority agg n.sum as n, _.count as c order by o_orderpriority"
+        )
+        once.size shouldBe 5
+        read(s"${rows}\nsave to added")
+
+        // After a task committed, before it is decided to publish, and once the target has the rows
+        val stops = Seq(("/_commit", 1), ("/decision/publish", 0), ("/_epochs/1", 0))
+        for
+          ((claim, free), i) <- stops.zipWithIndex
+          (write, target)    <- Seq(
+            s"save to saved_${i}"                               -> s"saved_${i}",
+            "append to added"                                   -> "added",
+            s"save to '${folder}-${i}/' with format: 'parquet'" -> s"'${folder}-${i}'"
+          )
+        do
+          eventually("the exchange to go")(onlyEpochs(site.exchangeKeys))
+          val before =
+            if target == "added" then
+              counts(target)
+            else
+              Nil
+          val gate = CommitGate(site.s3, free, claim)
+          val id   = site.submit(root, s"${rows}\n${write}")
+          gate.awaitHeld()
+          site.exchangeKeys.count(_.contains("/_server/")) shouldBe 1
+          site.stopServer(kill = i != 0 || target != "added")
+          val written = ConcurrentLinkedQueue[String]()
+          site.s3.store.afterWrite = (_, uri) => written.add(uri.key)
+          gate.open()
+          site.startServer()
+          eventually(s"the end of ${write}")(site.job(root, id).state.isFinished)
+          site.job(root, id).error shouldBe None
+          site.job(root, id).state shouldBe JobState.FINISHED
+          // Of five groups with one row of each write
+          def total(rows: List[Seq[Any]], column: Int): Long =
+            rows.map(_(column).toString.toLong).sum
+          val after = counts(target)
+          after.map(_.head) shouldBe once.map(_.head)
+          total(after, 1) shouldBe total(before, 1) + total(once, 1)
+          total(after, 2) shouldBe total(before, 2) + total(once, 2)
+          // No task that committed ran again
+          gate
+            .committed
+            .asScala
+            .foreach { marker =>
+              written.asScala.filter(_.startsWith(marker.stripSuffix("_commit"))).toSeq shouldBe Nil
+            }
+          site.s3.store.afterWrite = (_, _) => ()
+        end for
+        site.dir.toFile.list.filter(_.startsWith(".out")).toSeq shouldBe Nil
+
+        // Who may no longer write there doesn't get the table
+        val tables = Seq("items", "orders")
+        site.grantAlice(tables, creates = true)
+        site.stopServer(kill = false)
+        site.startServer()
+        val gate = CommitGate(site.s3, free = 1)
+        val id   = site.submit(alice, s"${rows}\nsave to of_alice")
+        gate.awaitHeld()
+        site.stopServer(kill = true)
+        site.grantAlice(tables)
+        gate.open()
+        site.startServer()
+        eventually("the end of the write")(site.job(alice, id).state.isFinished)
+        site.job(alice, id).error.get shouldContain "may no longer read or write"
+        intercept[Exception](read("from of_alice")).getMessage shouldContain "of_alice"
+        client.close()
+      },
+      storage = "lstore"
+    )
   }
 
   test("should end other queries that ran when the server stopped") {

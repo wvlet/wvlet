@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.v1.frontend.ClusterWorkerStatus
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
@@ -27,8 +28,10 @@ import wvlet.uni.cloud.storage.StorageException
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 
 /**
   * [[LocalCluster]] under `durable`: pages written behind to an object store, commits there, a lost
@@ -95,6 +98,32 @@ class LocalClusterDurableTest extends UniTest:
       keys.exists(_.contains("/seg-")) shouldBe true
       objects(store) shouldBe Nil
       cluster.stats.queryRetries.get() shouldBe 0L
+    finally
+      cluster.close()
+  }
+
+  test("should end a query in the store although its thread is interrupted meanwhile") {
+    val store   = MemoryObjectStore()
+    val e       = engine()
+    val cluster = LocalCluster(e, options(store))
+    try
+      val query       = Thread.currentThread()
+      val interrupted = AtomicBoolean(false)
+      store.beforeRequest =
+        (op, uri) =>
+          if op == "putIfAbsent" && uri.key.endsWith("/_epochs/1") then
+            interrupted.set(true)
+            query.interrupt()
+            // As a request that waits for its answer
+            Thread.sleep(20)
+      try
+        rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3")
+      catch
+        case NonFatal(_) | _: InterruptedException =>
+      finally
+        Thread.interrupted()
+      interrupted.get() shouldBe true
+      objects(store) shouldBe Nil
     finally
       cluster.close()
   }
@@ -177,6 +206,81 @@ class LocalClusterDurableTest extends UniTest:
     // The second coordinator runs the stages as the first did, whatever its own setting
     resume("merge-", on, off)
     resume("", off, on)
+  }
+
+  Seq(true, false).foreach { sparse =>
+    test(
+      s"should filter a resumed query's probes by the keys of builds that had committed in part, distributed_sparse_blooms = ${sparse}"
+    ) {
+      val partitioned =
+        val o = OptimizerOptions().withDisabled(Optimization.DistributedAdaptiveBroadcast)
+        if sparse then
+          o
+        else
+          o.withDisabled(Optimization.DistributedSparseBlooms)
+      // One task at a time
+      def o(store: MemoryObjectStore) = options(store)
+        .withWorkers(1)
+        .withTasks(4)
+        .withMinTaskBytes(1)
+      val e = engine(partitioned)
+
+      def undisturbed(query: String): (Seq[StageJoinFilter], ClusterStats) =
+        val cluster = LocalCluster(e, o(MemoryObjectStore()))
+        val tasks   = ConcurrentHashMap[Int, Integer]()
+        cluster.setOnAttemptStart((a, _) => tasks.merge(a.stage, 1, Integer.sum))
+        try
+          rows(e.withAccelerator(ClusterAccelerator(cluster)), query)
+          val plan =
+            withQuery(query)(q => cluster.prepare(e.runtimePlan(GenSQL.expand(q, summon[Context]))))
+          JoinFilters
+            .candidates(plan.stages, Double.MaxValue)
+            .map(_.head)
+            .filter(f => tasks.getOrDefault(f.build, 0) >= 2) -> cluster.stats
+        finally
+          cluster.close()
+
+      // Stop once the first task of `f`'s build has committed, and resume
+      def resumed(query: String, f: StageJoinFilter): ClusterStats =
+        val store = MemoryObjectStore()
+        val first = LocalCluster(e, o(store))
+        val id    = AtomicReference[String]()
+        val tasks = java.util.concurrent.atomic.AtomicInteger()
+        first.setOnAttemptStart { (a, _) =>
+          if a.stage == f.build && tasks.incrementAndGet() == 2 then
+            id.set(a.query)
+            first.crash()
+        }
+        intercept[Exception](rows(e.withAccelerator(ClusterAccelerator(first)), query))
+        eventuallyStable(store)
+        QueryJournal(store, root, id.get).recorded(s"decision/filter-${f.probe}") shouldBe None
+        ExchangeStore(store, root)
+          .markers
+          .committed(ProducerTask(id.get, f.build, 0))
+          .isDefined shouldBe true
+        val second = LocalCluster(engine(partitioned), o(store))
+        try
+          second.coordinator.resume(id.get)
+          second.stats
+        finally
+          second.close()
+
+      // q18's build is an aggregation with a HAVING, whose tasks depend on its input's statistics
+      Seq("q3", "q18").foreach { query =>
+        val (filters, whole) = undisturbed(query)
+        (whole.joinFilters.get() > 0) shouldBe true
+        filters.nonEmpty shouldBe true
+        filters
+          .distinctBy(_.build)
+          .foreach { f =>
+            val stats = resumed(query, f)
+            (stats.restoredTasks.get() > 0) shouldBe true
+            stats.joinFilters.get() shouldBe whole.joinFilters.get()
+            // As many rows go through the exchanges as without a restart
+            stats.pageRows.get() shouldBe whole.pageRows.get()
+          }
+      }
+    }
   }
 
   test("should leave a query to the coordinator that took it over") {
@@ -468,6 +572,131 @@ class LocalClusterDurableTest extends UniTest:
         objects(store) shouldBe Nil
       finally
         cluster.close()
+    }
+  }
+
+  // Run q3 on `workers` workers, where `fails` throws as an attempt starts
+  private def runFailing(
+      stageByStage: Boolean,
+      workers: Int = 3,
+      failed: AtomicReference[String] = AtomicReference()
+  )(fails: (AttemptId, Int) => Unit)(check: (LocalCluster, () => Seq[String]) => Unit): Unit =
+    val store   = MemoryObjectStore()
+    val e       = engine()
+    val cluster = LocalCluster(
+      e,
+      options(store).withWorkers(workers).withStageByStage(stageByStage)
+    )
+    try
+      cluster.setOnAttemptStart(fails)
+      check(cluster, () => rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3"))
+      // The other tasks of a query that failed may write until they notice, so a server deletes again
+      val deadline = System.nanoTime() + 30_000_000_000L
+      while failed.get() != null && objects(store).nonEmpty && System.nanoTime() < deadline do
+        cluster.coordinator.discard(failed.get())
+        Thread.sleep(10)
+      objects(store) shouldBe Nil
+    finally
+      cluster.close()
+
+  private def diskFull(): Nothing = throw java.io.IOException("No space left on device")
+
+  test("should run only the tasks that fail through their worker's fault on other workers") {
+    val local = rows(engine(), "q3")
+    val seen  = ConcurrentHashMap[(AttemptId, Int), Integer]()
+    // Worker 0 takes one task, and fails it and every later one
+    runFailing(stageByStage = true) { (a, worker) =>
+      seen.put((a, worker), 1)
+      if worker == 0 then
+        diskFull()
+    } { (cluster, run) =>
+      run() shouldBe local
+      cluster.stats.queryRetries.get() shouldBe 0L
+      val onW0   = seen.keySet.asScala.filter(_._2 == 0).map(_._1)
+      val starts = seen.keySet.asScala.toSeq.map(_._1).groupBy(a => (a.stage, a.task))
+      onW0.nonEmpty shouldBe true
+      onW0.map(_.query).toSet shouldBe seen.keySet.asScala.map(_._1.query).toSet
+      // Only its tasks ran twice, and it got no other once it had failed
+      starts.filter(_._2.size > 1).keySet.toSet shouldBe onW0.map(a => (a.stage, a.task)).toSet
+      cluster.stats.taskRetries.get() shouldBe onW0.size.toLong
+      onW0.size shouldBe 1
+      // Other queries go around it too, once enough of them did better without it
+      def suspended = cluster
+        .coordinator
+        .status("auto")
+        .workers
+        .exists(w => w.id == "w0" && w.status == ClusterWorkerStatus.SUSPENDED)
+      Iterator.continually(run()).take(50).takeWhile(_ => !suspended).foreach(_ shouldBe local)
+      suspended shouldBe true
+      cluster.stats.queryRetries.get() shouldBe 0L
+    }
+  }
+
+  test("should move a task in any stage to another worker, stage by stage") {
+    val local  = rows(engine(), "q3")
+    val stages = ConcurrentHashMap.newKeySet[Int]()
+    runFailing(stageByStage = true)((a, _) => stages.add(a.stage))((_, run) => run() shouldBe local)
+    stages.size > 3 shouldBe true
+    stages
+      .asScala
+      .foreach { stage =>
+        val failed = AtomicBoolean()
+        runFailing(stageByStage = true) { (a, _) =>
+          if a.stage == stage && failed.compareAndSet(false, true) then
+            diskFull()
+        } { (cluster, run) =>
+          run() shouldBe local
+          failed.get() shouldBe true
+          cluster.stats.queryRetries.get() shouldBe 0L
+          cluster.stats.taskRetries.get() shouldBe 1L
+        }
+      }
+  }
+
+  test("should move a scan whose readers have started") {
+    val local  = rows(engine(), "q3")
+    val failed = AtomicBoolean()
+    runFailing(stageByStage = false) { (_, _) =>
+      if failed.compareAndSet(false, true) then
+        diskFull()
+    } { (cluster, run) =>
+      run() shouldBe local
+      cluster.stats.queryRetries.get() shouldBe 0L
+      cluster.stats.taskRetries.get() shouldBe 1L
+    }
+  }
+
+  test("should go on when a task fails on each worker") {
+    val local  = rows(engine(), "q3")
+    val failed = ConcurrentHashMap.newKeySet[Int]()
+    val tasks  = ConcurrentHashMap[(Int, Int), Integer]()
+    // As when the object store fails for a moment
+    runFailing(stageByStage = true, workers = 2) { (a, worker) =>
+      if tasks.putIfAbsent((a.stage, a.task), worker) == null && failed.add(worker) then
+        diskFull()
+    } { (cluster, run) =>
+      run() shouldBe local
+      failed.size shouldBe 2
+      cluster.stats.queryRetries.get() shouldBe 0L
+      cluster.stats.taskRetries.get() shouldBe 2L
+    }
+  }
+
+  test("should fail a durable query whose task fails on a second worker too") {
+    val attempts = ConcurrentHashMap.newKeySet[AttemptId]()
+    val failed   = AtomicReference[String]()
+    runFailing(stageByStage = true, failed = failed) { (a, _) =>
+      // A scan. Re-planning may leave stage 0 out
+      if a.stage == 1 && a.task == 0 then
+        attempts.add(a)
+        diskFull()
+    } { (cluster, run) =>
+      intercept[Exception](run()).getMessage shouldContain "No space left"
+      failed.set(attempts.iterator.next().query)
+      attempts.size shouldBe 2
+      cluster.stats.queryRetries.get() shouldBe 0L
+      // No worker is blamed
+      cluster.coordinator.status("auto").workers.flatMap(_.statusReason) shouldBe Nil
     }
   }
 

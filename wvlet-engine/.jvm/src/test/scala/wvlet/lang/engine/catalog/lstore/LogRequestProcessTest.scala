@@ -89,6 +89,28 @@ class LogRequestProcessTest extends UniTest:
     w.checkNow().issues shouldBe Nil
   }
 
+  test("should commit a statement of a request once, and other statements as before") {
+    val root = newRoot()
+    LogWarehouse(root).replace("t", schema, rows(0))
+    val request  = ULID.newULIDString
+    val (w1, w2) = (opened(root), opened(root))
+    Seq(w1, w2).foreach(w => LogWarehouse.asRequest(request)(w.append("t", schema, rows(1))))
+    ids(opened(root)) shouldBe Seq(0L, 1L)
+    w2.catalog.committedRequest(request) shouldBe Some(2L)
+    // Only the first commit of a statement is the request's, and none after it
+    LogWarehouse.asRequest(ULID.newULIDString) {
+      w1.append("t", schema, rows(2))
+      w1.append("t", schema, rows(3))
+    }
+    w1.append("t", schema, rows(4))
+    // A failed statement leaves its request open
+    val failed = ULID.newULIDString
+    intercept[Exception](LogWarehouse.asRequest(failed)(w1.append("missing", schema, rows(5))))
+    LogWarehouse.asRequest(failed)(w1.append("t", schema, rows(5)))
+    ids(opened(root)) shouldBe Seq(0L, 1L, 2L, 3L, 4L, 5L)
+    opened(root).checkNow().issues shouldBe Nil
+  }
+
   test("should commit each request once from several processes that all run it") {
     val root = newRoot()
     LogWarehouse(root).replace("t", schema, rows(0))

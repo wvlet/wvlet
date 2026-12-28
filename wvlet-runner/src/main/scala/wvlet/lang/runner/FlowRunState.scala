@@ -13,12 +13,15 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.model.plan.*
 import wvlet.lang.runner.FlowLowering.LoweredStage
+import wvlet.uni.util.ULID
 
 /**
   * What doesn't change during one execution of a flow run
@@ -29,6 +32,8 @@ import wvlet.lang.runner.FlowLowering.LoweredStage
   *   The resolved flow arguments, rendered for the run record
   * @param owner
   *   The id of this execution, see [[FlowRunRecord.owner]]
+  * @param hideSecrets
+  *   Removes the secrets of the flow's source texts from a message
   */
 private[runner] case class FlowRunPlan(
     runId: String,
@@ -39,8 +44,29 @@ private[runner] case class FlowRunPlan(
     runTimeMillis: Option[Long] = None,
     project: Option[String] = None,
     revision: Option[Int] = None,
-    owner: Option[String] = None
+    owner: Option[String] = None,
+    hideSecrets: String => String = UrlRedaction.redact
 ):
+  private lazy val argSecrets = StatementSecrets.valuesInArgs(args)
+
+  private def shown(message: String): String = argSecrets.hide(hideSecrets(message))
+
+  /**
+    * The error of a stage as logs, the run's record, and its notifications may show it: an engine's
+    * message may quote a secret of the statement
+    */
+  def shownError(e: Throwable): Throwable =
+    if UrlRedaction.quotesSecret(e, shown) then
+      val code =
+        e match
+          case w: WvletLangException =>
+            w.statusCode
+          case _ =>
+            StatusCode.NON_RETRYABLE_INTERNAL_ERROR
+      WvletLangException(code, shown(Option(e.getMessage).getOrElse(e.toString)))
+    else
+      e
+
   val stageNames: Set[String] = stages.map(_.name).toSet
 
   val stageConfigs: Map[String, StageExecutionConfig] =
@@ -73,6 +99,10 @@ private[runner] object FlowRunPlan:
   *   When the first attempt started, so retries and sensor polling count toward the stage's time
   * @param waitingSinceMillis
   *   Since when a `wait until` sensor of the running attempt has been polling
+  * @param version
+  *   The L-Store version that the stage's table was committed at, if later stages read it there
+  * @param request
+  *   The request id of the stage's write, if it goes to L-Store
   */
 private[runner] case class StageProgress(
     state: StageState = StageState.Pending,
@@ -82,7 +112,9 @@ private[runner] case class StageProgress(
     finishedAtMillis: Option[Long] = None,
     rows: Option[Long] = None,
     waitingSinceMillis: Option[Long] = None,
-    lastPollAtMillis: Option[Long] = None
+    lastPollAtMillis: Option[Long] = None,
+    version: Option[Long] = None,
+    request: Option[String] = None
 )
 
 /** What a runner must do for a stage that [[FlowRunState.schedule]] decided on */
@@ -250,11 +282,12 @@ private[runner] case class FlowRunState(
   def attemptFailed(
       ls: LoweredStage,
       attempt: Int,
-      error: Throwable,
+      cause: Throwable,
       cancelled: Boolean = false,
       retriable: Boolean = true
   ): (FlowRunState, AttemptOutcome) =
     attemptEnded(ls, attempt) { run =>
+      val error            = plan.shownError(cause)
       val config           = plan.stageConfigs(ls.name)
       val (state, outcome) =
         if cancelled then
@@ -298,6 +331,10 @@ private[runner] case class FlowRunState(
       this
     else
       update(stage)(_.copy(rows = rows))
+
+  /** The stage's table is read at `version` from now on */
+  def committedAt(stage: String, version: Long): FlowRunState =
+    update(stage)(_.copy(version = Some(version)))
 
   // ---- The end of a run
 
@@ -359,7 +396,9 @@ private[runner] case class FlowRunState(
           lastPollAtMillis = p.lastPollAtMillis.filter(_ => isRunning),
           startedAtMillis = p.startedAtMillis,
           finishedAtMillis = p.finishedAtMillis,
-          rows = p.rows
+          rows = p.rows,
+          version = p.version,
+          request = p.request
         )
       },
     args = plan.args,
@@ -408,9 +447,30 @@ private[runner] object FlowRunState:
 
   /**
     * The state before the first stage starts. The successful stages of `resumeFrom` keep what they
-    * recorded, and the others get a fresh retry budget
+    * recorded, and the others get a fresh retry budget. Those of `withRequests` also keep their
+    * request id, or get a new one. The record of this state must be saved before the first attempt
+    *
+    * @param seen
+    *   the record that the run has, if any. A process that was lost in the first stages leaves one
+    *   in which nothing has started, so its run isn't resumed but starts again, and may already
+    *   have written
     */
-  def start(plan: FlowRunPlan, resumeFrom: Option[FlowRunRecord] = None): FlowRunState =
+  def start(
+      plan: FlowRunPlan,
+      resumeFrom: Option[FlowRunRecord] = None,
+      withRequests: Set[String] = Set.empty,
+      seen: Option[FlowRunRecord] = None
+  ): FlowRunState =
+    val requests =
+      resumeFrom
+        .orElse(seen)
+        .toList
+        .flatMap(_.stages)
+        .flatMap(s => s.request.map(s.name -> _))
+        .toMap
+    def fresh(stage: String) = StageProgress(request =
+      Option.when(withRequests(stage))(requests.getOrElse(stage, ULID.newULIDString))
+    )
     val reused =
       plan
         .reusableStages(resumeFrom)
@@ -421,14 +481,18 @@ private[runner] object FlowRunState:
               s.attempts,
               startedAtMillis = s.startedAtMillis,
               finishedAtMillis = s.finishedAtMillis,
-              rows = s.rows
+              rows = s.rows,
+              version = s.version,
+              request = s.request
             )
         }
         .toMap
     FlowRunState(
       plan,
-      plan.stages.map(ls => ls.name -> reused.getOrElse(ls.name, StageProgress())).toMap
+      plan.stages.map(ls => ls.name -> reused.getOrElse(ls.name, fresh(ls.name))).toMap
     )
+
+  end start
 
   /** Whether another attempt would fail the same way */
   private def isPermanent(e: Throwable): Boolean =

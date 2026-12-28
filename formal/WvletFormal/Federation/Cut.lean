@@ -32,6 +32,7 @@ def leafSite (active : Site) : Leaf → Site
   | .unqualified => active
   | .source _ => engine
   | .engineLocal => engine
+  | .values => engine
 
 /-- Where a subtree can run whole. -/
 inductive Label where

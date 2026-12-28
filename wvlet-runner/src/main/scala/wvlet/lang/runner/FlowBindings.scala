@@ -43,6 +43,14 @@ private[runner] object FlowBindings:
     "run_date" -> SingleQuoteString(runTime.takeWhile(_ != ' '), Span.NoSpan)
   )
 
+  /** The run time in `bindings`, as [[runTimeBindings]] takes it */
+  def runTimeOf(bindings: Map[String, Expression]): String =
+    bindings.get("run_time") match
+      case Some(GenericLiteral(_, text, _)) =>
+        text.unquotedValue
+      case other =>
+        throw StatusCode.UNEXPECTED_STATE.newException(s"No run time is bound: ${other}")
+
   /**
     * Render resolved parameter bindings as wvlet literals for persistence on the run record (e.g.
     * `segment -> 'a'`), so that `session show` can display the flow call form and resume can
@@ -75,7 +83,7 @@ private[runner] object FlowBindings:
       val call = s"${flow.name.name}(${recorded.mkString(", ")})"
       try
         val unit                    = CompilationUnit.fromWvletString(s"run flow ${call}")
-        val plan                    = ParserPhase.parseOnly(unit)
+        val plan                    = ParserPhase.parseOnly(unit, isContextUnit = false)
         var args: List[FunctionArg] = Nil
         plan.traverse { case q: Query =>
           q.child match
@@ -89,7 +97,7 @@ private[runner] object FlowBindings:
           throw StatusCode
             .INVALID_ARGUMENT
             .newException(
-              s"Cannot re-bind the recorded arguments of run ${runId} (${call}): ${e.getMessage}",
+              s"Cannot re-bind the recorded arguments of run ${runId}: ${e.getMessage}",
               e
             )
 

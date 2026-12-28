@@ -18,6 +18,9 @@ on:
       - 'pnpm-lock.yaml'
       - '.github/workflows/typescript-test.yml'
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: TypeScript SDK

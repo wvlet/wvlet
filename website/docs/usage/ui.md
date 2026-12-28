@@ -71,7 +71,7 @@ Pick the last hour, 6 hours, or day at the top right. Only tasks of the job queu
 - **Inspector**: click a row to see its timing, memory, errors, query text, engine plan, and generated SQL beside the list. For a query that ran on a cluster, **Stages** draws its stages from the tables they read to the result, with the data moved between them, the median and slowest task time, and the stage with the slowest task marked. The URL (`#/q/<query id>`) links to it.
 - **Editor**: **New query** (or `e`) opens a Wvlet editor below the list. Runs show up in the list, and their results appear next to the editor. The editor's runs share a session id per browser tab, so a `use` statement affects only that tab. A query that ends in a `group by` shows its keys and a sample of each column, such as `arbitrary(price)`, as `wvlet run` does; `save to`, `test`, and API clients get [the rows of each group](../syntax/aggregation.md#group-by-without-agg).
 
-With `--auth-token`, `--api-keys`, or `--oidc-issuer`, the UI asks you to sign in. A server with `--oidc-client-id` shows **Sign in with** your identity provider: the provider signs you in and returns to the page you were on, and the UI renews the session before it expires, usually without a prompt. **Use a token** (and servers without a client id) asks for the server token or your API key instead. Either is kept until the browser tab closes; the rail shows who you are, with **Sign out**. Register the UI's address (e.g. `https://wvlet.example.com/`) as a redirect URI of the public client ([Signing in](./remote-server.md#signing-in)). Users other than admins see only their own queries, and the flow and file views need an admin.
+On a server with a [token or users](remote-server.md#authentication), the UI asks you to sign in. A server with an `oidcClientId` shows **Sign in with** your identity provider: the provider signs you in and returns to the page you were on, and the UI renews the session before it expires, usually without a prompt. **Use a token** (and servers without a client id) asks for the server token or your API key instead. Either is kept until the browser tab closes; the rail shows who you are, with **Sign out**. Register the UI's address (e.g. `https://wvlet.example.com/`) as a redirect URI of the public client ([Signing in](./remote-server.md#signing-in)). Users other than admins see only their own queries, and the flow and file views need an admin.
 
 ## Usage
 
@@ -86,9 +86,9 @@ usage: server
  -l [LOGLEVEL]          log level
  -L [LOGLEVELPATTERNS]  log level for a class pattern
 [options]
- -p, --port:[PORT]    Web UI server port. default:9090
+ --port:[PORT]        Server port. default:9090
  -w [WORKDIR]         Working directory
- --profile:[PROFILE]  Profile to use
+ -p, --profile:[PROFILE]  Profile to use
  --catalog:[CATALOG]  Context database catalog to use
  --schema:[SCHEMA]    Context database schema to use
  --open               Open the web UI in a browser (macOS)
@@ -96,14 +96,11 @@ usage: server
  --tpch               Load small demo TPC-H tables (scale factor 0.01, or tpchScaleFactor)
  --auth-token:[AUTHTOKEN]  Require this bearer token on RPC requests
  --max-running-queries:[MAXRUNNINGQUERIES]  Queries running at once; others wait in the queue. default: half the CPUs
- --max-queued-queries:[MAXQUEUEDQUERIES]  Queries waiting to run; submissions past it are rejected. default:1000
- --max-query-memory:[MAXQUERYMEMORY]  Memory one wvlet-engine query may hold (e.g. 2GB) before it fails. default: no limit
+ --max-query-memory:[MAXQUERYMEMORY]  Memory one wvlet-engine query may hold (e.g. 2GB) before it fails. default: the memory pool's size
  --memory-pool-size:[MEMORYPOOLSIZE]  Memory wvlet-engine queries may hold together (e.g. 8GB) before queued queries wait. default: 70% of the heap
- --low-memory-killer-delay:[LOWMEMORYKILLERDELAY]  How long wvlet-engine queries may stay over the memory pool size before the largest one fails (e.g. 10s, or off). default: 5s
  --allow-remote:[ALLOWREMOTE]  Let queries read remote files under this prefix (e.g. s3://bucket/sales/ or https://data.example.com/). Repeatable. default: none
  --duckdb-external-access       Let queries on DuckDB connectors open local and remote files, attach databases, and load extensions, with the server's access. default: off
  --allow-driver-install  Let queries install a missing JDBC driver (duckdb, snowflake) on first use. default: off
- --access-policy:[ACCESSPOLICY]  Check each query against the grants in this access policy file (access.json). default: none, every query may touch everything
 ```
 
 `wvlet ui` was removed; use `wvlet server --open`.

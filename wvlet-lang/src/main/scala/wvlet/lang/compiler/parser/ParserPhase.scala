@@ -41,9 +41,13 @@ object ParserPhase extends Phase("parser") with LogSupport:
 
     val plan = parseOnly(compileUnit, ctx.isContextCompilationUnit)
     debug(
-      s"[parsed tree for ${compileUnit.sourceFile}:\n${plan.pp}\n${compileUnit
-          .sourceFile
-          .getContent}"
+      compileUnit
+        .sourceFile
+        .hideSecrets(
+          s"[parsed tree for ${compileUnit.sourceFile}:\n${plan.pp}\n${compileUnit
+              .sourceFile
+              .getContentAsString}"
+        )
     )
     plan
 

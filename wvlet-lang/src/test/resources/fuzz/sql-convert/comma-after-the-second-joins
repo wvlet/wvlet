@@ -1,0 +1,1 @@
+select * from s join a on s.x = a.x, n join b on n.x = b.x, e

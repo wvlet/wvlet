@@ -49,7 +49,7 @@ class HttpCluster(
 
   override def threads: Int =
     if options.liveSizing then
-      coordinator.liveThreads
+      coordinator.reachableThreads
     else
       super.threads
 
@@ -63,6 +63,8 @@ class HttpCluster(
 
   def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = coordinator
     .write(plan, write, cancel)
+
+  override def resumed(query: String): Option[WritingOperator] = Some(ResumedOp(coordinator, query))
 
   def close(): Unit =
     coordinator.close()
@@ -152,7 +154,14 @@ class HttpClusterWorker(
         writesLarge = engine.optimizer.isEnabled(Optimization.DistributedLargeRequestWrites),
         packsBlooms = engine.optimizer.isEnabled(Optimization.DistributedPackedBlooms)
       ),
-      localPages(HttpPageTransport(token, pollMillis, tls)),
+      localPages(
+        HttpPageTransport(
+          token,
+          pollMillis,
+          tls,
+          blocking = engine.optimizer.isEnabled(Optimization.DistributedBlockingPageReads)
+        )
+      ),
       options,
       spoolDir
     )
@@ -161,6 +170,9 @@ class HttpClusterWorker(
     case e: Throwable =>
       server.close()
       throw e
+
+  /** Whether the coordinator answers its heartbeats */
+  def isConnected: Boolean = worker.isConnected
 
   /** Page bytes spilled because consumers didn't take them in time */
   def spilledBytes: Long = worker.spilledBytes.get()
@@ -173,6 +185,9 @@ class HttpClusterWorker(
 
   /** Leave the cluster without disturbing its queries ([[ClusterWorker.drain]]) */
   def drain(timeoutMillis: Long): Boolean = worker.drain(timeoutMillis)
+
+  /** Call `f` when the coordinator had this worker leave ([[ClusterCoordinator.retire]]) */
+  def setOnReleased(f: () => Unit): Unit = worker.onReleased = f
 
   /** Stop leasing and serving, as if the process died (for tests) */
   def kill(): Unit =

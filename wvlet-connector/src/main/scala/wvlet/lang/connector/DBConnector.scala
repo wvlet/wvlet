@@ -124,6 +124,12 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
     */
   def cachesCatalogInFiles: Boolean = true
 
+  /**
+    * Whether rows copied into the current database of this engine leave this machine, as in a
+    * warehouse
+    */
+  def isHostedElsewhere: Boolean = true
+
   def withQueryScope(scope: QueryScope): this.type =
     queryScope = scope
     this
@@ -202,11 +208,15 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
   private[lang] def streamJsonRows[U](sql: String)(body: Iterator[String] => U): U = withSession {
     conn =>
       withResource(conn.createStatement()) { stmt =>
-        withResource(stmt.executeQuery(sql)) { rs =>
-          val rowWeaver = summon[Weaver[ListMap[String, Any]]]
-          body(
-            JDBCCodec(rs).mapMsgPackMapRows(msgpack => rowWeaver.toJson(rowWeaver.unweave(msgpack)))
-          )
+        QueryCancel.onStop(() => stmt.cancel()) {
+          withResource(stmt.executeQuery(sql)) { rs =>
+            val rowWeaver = summon[Weaver[ListMap[String, Any]]]
+            body(
+              JDBCCodec(rs).mapMsgPackMapRows(msgpack =>
+                rowWeaver.toJson(rowWeaver.unweave(msgpack))
+              )
+            )
+          }
         }
       }
   }
@@ -318,7 +328,8 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
     runQuery(
       s"""select table_catalog, table_schema, table_name, column_name, ordinal_position, column_default, is_nullable, data_type
              |from information_schema.columns
-             |where table_catalog = '${catalog}' and table_schema = '${schema}'""".stripMargin
+             |where table_catalog = ${dbType.stringLiteral(catalog)} and table_schema = ${dbType
+          .stringLiteral(schema)}""".stripMargin
     ): rs =>
       while rs.next() do
         columns +=
@@ -348,7 +359,8 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
     runQuery(
       s"""select table_catalog, table_schema, table_name, column_name, ordinal_position, column_default, is_nullable, data_type
              |from information_schema.columns
-             |where table_catalog = '${catalog}' and table_schema = '${schema}' and table_name = '${table}'
+             |where table_catalog = ${dbType.stringLiteral(catalog)} and table_schema = ${dbType
+          .stringLiteral(schema)} and table_name = ${dbType.stringLiteral(table)}
              |""".stripMargin
     ): rs =>
       while rs.next() do
@@ -376,16 +388,18 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
 
   def listTables(catalog: String, schema: String): List[TableName] =
     val foundTables = List.newBuilder[TableName]
-    runQuery(s"""select * from information_schema.tables
-             |where table_catalog = '${catalog}' and table_schema = '${schema}'""".stripMargin) {
-      rs =>
-        while rs.next() do
-          foundTables +=
-            TableName(
-              catalog = Option(rs.getString("table_catalog")),
-              schema = Option(rs.getString("table_schema")),
-              name = rs.getString("table_name")
-            )
+    runQuery(
+      s"""select * from information_schema.tables
+             |where table_catalog = ${dbType.stringLiteral(catalog)} and table_schema = ${dbType
+          .stringLiteral(schema)}""".stripMargin
+    ) { rs =>
+      while rs.next() do
+        foundTables +=
+          TableName(
+            catalog = Option(rs.getString("table_catalog")),
+            schema = Option(rs.getString("table_schema")),
+            name = rs.getString("table_name")
+          )
     }
     foundTables.result()
 
@@ -394,7 +408,8 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
   def listSchemas(catalog: String): List[TableSchema] =
     val foundSchemas = List.newBuilder[TableSchema]
     runQuery(
-      s"""select schema_name from information_schema.schemata where catalog_name = '${catalog}'"""
+      s"""select schema_name from information_schema.schemata where catalog_name = ${dbType
+          .stringLiteral(catalog)}"""
     ) { rs =>
       while rs.next() do
         foundSchemas += TableSchema(catalog = Some(catalog), name = rs.getString(1))
@@ -403,25 +418,31 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
 
   def getSchema(catalog: String, schema: String): Option[TableSchema] =
     val foundSchemas = Seq.newBuilder[TableSchema]
-    runQuery(s"""select * from information_schema.schemata
-             |where catalog_name = '${catalog}' and schema_name = '${schema}'
-             |""".stripMargin) { rs =>
+    runQuery(
+      s"""select * from information_schema.schemata
+             |where catalog_name = ${dbType.stringLiteral(catalog)} and schema_name = ${dbType
+          .stringLiteral(schema)}
+             |""".stripMargin
+    ) { rs =>
       while rs.next() do
         foundSchemas += TableSchema(catalog = Some(catalog), name = rs.getString("schema_name"))
     }
 
     foundSchemas.result().headOption
 
+  /** The parts of a name, with quotes on those that need them */
+  protected def quoted(parts: String*): String = parts.map(dbType.namePart).mkString(".")
+
   def createSchema(catalog: String, schema: String): TableSchema =
-    executeUpdate(s"""create schema if not exists ${catalog}.${schema}""")
+    executeUpdate(s"create schema if not exists ${quoted(catalog, schema)}")
     TableSchema(Some(catalog), schema)
 
   def dropTable(catalog: String, schema: String, table: String): Unit = executeUpdate(
-    s"""drop table if exists ${catalog}.${schema}.${table}"""
+    s"drop table if exists ${quoted(catalog, schema, table)}"
   )
 
   def dropSchema(catalog: String, schema: String): Unit = executeUpdate(
-    s"""drop schema if exists ${catalog}.${schema}"""
+    s"drop schema if exists ${quoted(catalog, schema)}"
   )
 
   def listFunctions(catalog: String): List[SQLFunction]

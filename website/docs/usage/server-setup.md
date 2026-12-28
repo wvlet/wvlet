@@ -22,11 +22,11 @@ Extract a [release package](install.md#release-packages) with a bundled runtime 
 sudo mkdir -p /opt/wvlet /etc/wvlet
 sudo tar -xzf wvlet-cli-<version>-linux-x64.tar.gz -C /opt/wvlet --strip-components 1 --no-same-owner
 sudo useradd --system --home-dir /var/lib/wvlet wvlet
-sudo install -d -m 700 -o wvlet -g wvlet /var/lib/wvlet /var/lib/wvlet/.wvlet
+sudo install -d -m 700 -o wvlet -g wvlet /var/lib/wvlet /var/lib/wvlet/.wvlet /var/lib/wvlet/.wvlet/server
 /opt/wvlet/bin/wvlet version
 ```
 
-Only the service's user can read `/var/lib/wvlet`, which will hold credentials, everyone's queries, and results.
+Only the service's user can read `/var/lib/wvlet`, which will hold credentials, everyone's queries, and results. The server looks for its profiles in `.wvlet/` there, and for its [settings](remote-server.md#server-settings) in `.wvlet/server/`.
 
 ## 2. Choose the data
 
@@ -55,7 +55,7 @@ The `wvlet` user must be able to read the folder.
 
 - **Snowflake or Trino:** see [Snowflake and Trino connections](remote-server.md#snowflake-and-trino-connections) for the profile, and for how to limit the credential the server uses.
 - **DuckDB or Snowflake:** install the driver once as the service's user, since a server doesn't download drivers: `sudo -u wvlet /opt/wvlet/bin/wvlet install snowflake`.
-- **Files on S3 or https:** allow their location with `--allow-remote`. See [Remote files](remote-server.md#remote-files).
+- **Files on S3 or https:** allow their location with `"allowRemote": ["s3://my-bucket/data/"]` in the settings of [step 4](#4-run-it-as-a-service). See [Remote files](remote-server.md#remote-files).
 
 ## 3. Add users
 
@@ -66,7 +66,7 @@ ADMIN_KEY=$(openssl rand -base64 32)
 ALICE_KEY=$(openssl rand -base64 32)
 sha() { printf %s "$1" | sha256sum | cut -d' ' -f1; }
 
-sudo tee /etc/wvlet/api-keys.json > /dev/null <<EOF
+sudo tee /var/lib/wvlet/.wvlet/server/api-keys.json > /dev/null <<EOF
 {
   "keys": [
     { "sha256": "$(sha "$ADMIN_KEY")", "user": "admin", "admin": true },
@@ -81,7 +81,7 @@ echo "alice: $ALICE_KEY"
 Then say what users may do. This lets everyone in the org `acme` run queries and read every table of `company`:
 
 ```bash
-sudo tee /var/lib/wvlet/access.json > /dev/null <<'EOF'
+sudo tee /var/lib/wvlet/.wvlet/server/access.json > /dev/null <<'EOF'
 {
   "grants": [
     { "privilege": "run_job", "on": "org acme", "to": "org acme" },
@@ -95,23 +95,26 @@ Only admins can query files by path. Other users read the tables you grant. See 
 
 ## 4. Run it as a service
 
-Write the server's options:
+Write the server's settings:
 
 ```bash
-sudo tee /etc/wvlet/wvlet.env > /dev/null <<'EOF'
-WVLET_SERVER_OPTS=--profile default --api-keys /etc/wvlet/api-keys.json --access-policy /var/lib/wvlet/access.json
-JAVA_OPTS=-XX:MaxRAMPercentage=70
+sudo tee /var/lib/wvlet/.wvlet/server/server.jsonc > /dev/null <<'EOF'
+{
+  "profile": "default",
+  "allowedHosts": ["wvlet.example.com"]
+}
 EOF
+echo 'JAVA_OPTS=-XX:MaxRAMPercentage=70' | sudo tee /etc/wvlet/wvlet.env > /dev/null
 ```
 
-`JAVA_OPTS` lets the server use 70% of the host's memory. Without it, the server uses a quarter.
+`allowedHosts` has the name under which your users will reach the server, through the proxy of [step 5](#5-add-https). `JAVA_OPTS` lets the server use 70% of the host's memory. Without it, the server uses a quarter.
 
 Let only the service read these files. It also needs to write `access.json`, because `grant` and `revoke` statements change it:
 
 ```bash
-sudo chown root:wvlet /etc/wvlet/* && sudo chmod 640 /etc/wvlet/*
-sudo chown wvlet:wvlet /var/lib/wvlet/access.json /var/lib/wvlet/.wvlet/profiles.json
-sudo chmod 600 /var/lib/wvlet/access.json /var/lib/wvlet/.wvlet/profiles.json
+sudo chown -R wvlet:wvlet /var/lib/wvlet/.wvlet
+sudo sh -c 'chmod 600 /var/lib/wvlet/.wvlet/profiles.json /var/lib/wvlet/.wvlet/server/*'
+sudo chown root:wvlet /etc/wvlet/wvlet.env && sudo chmod 640 /etc/wvlet/wvlet.env
 ```
 
 Add the service:
@@ -121,13 +124,15 @@ Add the service:
 Description=Wvlet server
 Wants=network-online.target
 After=network-online.target
+# Without its settings, the server would be one that asks nobody for a key
+AssertPathIsDirectory=/var/lib/wvlet/.wvlet/server
 
 [Service]
 User=wvlet
 EnvironmentFile=/etc/wvlet/wvlet.env
 StateDirectory=wvlet
 StateDirectoryMode=0700
-ExecStart=/opt/wvlet/bin/wvlet server -w /var/lib/wvlet $WVLET_SERVER_OPTS
+ExecStart=/opt/wvlet/bin/wvlet server -w /var/lib/wvlet
 # The JVM's exit code after SIGTERM
 SuccessExitStatus=143
 Restart=on-failure
@@ -148,7 +153,7 @@ curl --retry 30 --retry-delay 1 --retry-connrefused http://localhost:9090/ready
 sudo journalctl -u wvlet-server | grep 'Web UI'
 ```
 
-The second command must show port 9090. If another program holds that port, the server moves to the next free one, and the proxy of the next step would send your users' keys to that program. Then choose another port with `--port` in `WVLET_SERVER_OPTS`, and use it in the proxy too.
+The second command must show port 9090. If another program holds that port, the server moves to the next free one, and the proxy of the next step would send your users' keys to that program. Then choose another one with `"port"` in `server.jsonc`, and use it in the proxy too.
 
 If the server doesn't answer, `sudo journalctl -u wvlet-server` shows why.
 
@@ -158,9 +163,7 @@ The server speaks plain HTTP and, by default, only to its own host. Put a revers
 
 ```text title='/etc/caddy/Caddyfile'
 wvlet.example.com {
-  reverse_proxy 127.0.0.1:9090 {
-    header_up Host {upstream_hostport}
-  }
+  reverse_proxy 127.0.0.1:9090
 }
 ```
 
@@ -169,10 +172,12 @@ sudo systemctl reload caddy
 curl https://wvlet.example.com/ready
 ```
 
-On a private network, where Caddy can't get a public certificate, add your own with a `tls <cert file> <key file>` line. Another proxy works too: forward every path to `127.0.0.1:9090`, with that address as the `Host` header. The server answers `403 Host not allowed` to requests for any other host name, since it listens only to its own host.
+On a private network, where Caddy can't get a public certificate, add your own with a `tls <cert file> <key file>` line. Another proxy works too: forward every path to `127.0.0.1:9090`.
+
+If you get `403 Host not allowed`, the server doesn't know the name in the URL. Add it to `allowedHosts` in `server.jsonc` and restart the server, or let the proxy send `127.0.0.1:9090` as the `Host` header.
 
 :::danger
-Never put a proxy in front of a server without authentication (`--api-keys` or `--oidc-issuer`). Such a server treats every request as the admin's, including all that come through the proxy.
+Never put a proxy in front of a server without users (`api-keys.json` or `oidcIssuer`). Such a server treats every request as the admin's, including all that come through the proxy.
 :::
 
 ## 6. Connect
@@ -225,7 +230,7 @@ Check it with a user's key as well as the admin's, since the admin passes every 
   wvlet run -p company "grant read on table company.main.orders to user 'bob'"
   ```
 
-- **Add or remove a key** in `/etc/wvlet/api-keys.json`, then run `sudo systemctl restart wvlet-server`. The server reads keys only when it starts, and queries that are running then fail.
+- **Add or remove a key** in `/var/lib/wvlet/.wvlet/server/api-keys.json`, then run `sudo systemctl restart wvlet-server`. The server reads keys only when it starts, and queries that are running then fail.
 - **Back up** `/etc/wvlet` and `/var/lib/wvlet`, which hold the settings, grants, deployed projects, and job history.
 - **Monitor** `/ready`, which needs no key, and scrape [`/metrics`](remote-server.md#metrics-and-health-checks).
 - **Limit load** with [query and memory limits](remote-server.md#query-queue-and-logs), and split it between teams with [queues](remote-server.md#queues).

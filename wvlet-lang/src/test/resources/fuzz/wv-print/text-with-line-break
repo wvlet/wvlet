@@ -1,0 +1,4 @@
+trait m = {
+  def f: string = """a
+' b"""
+}

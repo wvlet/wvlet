@@ -64,10 +64,15 @@ class RemoteDatasetScanTest extends UniTest:
     finally c.close()
 
   // 10 row groups of 10,240 rows
-  private def parquet(name: String, rows: Int, shift: Int): Path =
+  private def parquet(
+      name: String,
+      rows: Int,
+      shift: Int,
+      text: String = "'name' || (i % 1000)"
+  ): Path =
     val p = dir.resolve(name)
     duckdb(
-      s"""copy (select i + ${shift} as id, (i * 7919) % 100 as g, 'name' || (i % 1000) as s
+      s"""copy (select i + ${shift} as id, (i * 7919) % 100 as g, ${text} as s
          |  from range(${rows}) t(i)) to '${p}' (format parquet, row_group_size 10240)"""
         .stripMargin
     )
@@ -217,6 +222,33 @@ class RemoteDatasetScanTest extends UniTest:
     mostReads(WvletEngine(s3 = s3, optimizer = off)) <= threads shouldBe true
     if threads > 1 && TaskRunner.maxSpareThreads(threads) > 0 then
       mostReads(WvletEngine(s3 = s3)) > threads shouldBe true
+  }
+
+  test("should read the files of a glob at once for the statistics of a string column") {
+    fresh()
+    // 8 files of 1,000 rows, whose 900 strings are partly shared
+    (0 until 8).foreach { i =>
+      val p = parquet(s"stats-${i}.parquet", 1000, 0, s"'v' || (${i} * 100 + i % 200)")
+      server.put(s"/bucket/stats/${i}.parquet", Files.readAllBytes(p), Some(s"\"s${i}\""))
+    }
+    def mostReads[A](expected: A)(stat: ParquetSource => A): Int =
+      val source = queryOf("s3://bucket/stats/*.parquet")
+      // Reads the footers
+      source.scanSplits(ScanSpec(Some(Seq("s")))).foreach(_.close())
+      val now  = AtomicInteger(0)
+      val most = AtomicInteger(0)
+      server.beforeGet =
+        _ =>
+          val n = now.incrementAndGet()
+          most.updateAndGet(math.max(_, n))
+          Thread.sleep(50)
+          now.decrementAndGet()
+      try stat(source) shouldBe expected
+      finally server.beforeGet = _ => ()
+      most.get()
+    mostReads(Some(900.0))(_.estimatedDistinct("s")) > 4 shouldBe true
+    // From the first rows of 4 files: 0, 2, 4, and 6
+    mostReads(Some(800))(_.valueCounts("s").map(_.counts.size)) > 1 shouldBe true
   }
 
   test("should read a glob as one stream with remote_file_scans off") {

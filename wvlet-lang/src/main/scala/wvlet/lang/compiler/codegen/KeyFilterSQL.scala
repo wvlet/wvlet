@@ -62,28 +62,8 @@ object KeyFilterSQL:
     */
   def stringCondition(column: String, keys: Seq[String], dbType: DBType): Option[String] =
     Option.when(dialects.contains(dbType) && keys.nonEmpty && keys.forall(sendable)) {
-      s"${quoted(column)} in (${keys.map(stringLiteral(_, dbType)).mkString(", ")})"
+      s"${quoted(column)} in (${keys.map(dbType.stringLiteral(_)).mkString(", ")})"
     }
-
-  /**
-    * A single-quoted string literal of `v`. Every dialect doubles single quotes; Snowflake also
-    * reads backslash escapes in single-quoted strings, so backslashes are doubled there
-    */
-  def stringLiteral(v: String, dbType: DBType): String =
-    val b = StringBuilder(v.length + 2)
-    b += '\''
-    var i = 0
-    while i < v.length do
-      v.charAt(i) match
-        case '\'' =>
-          b ++= "''"
-        case '\\' if dbType == DBType.Snowflake =>
-          b ++= "\\\\"
-        case c =>
-          b += c
-      i += 1
-    b += '\''
-    b.result()
 
   private def sendable(v: String): Boolean =
     var i  = 0

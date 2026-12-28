@@ -128,6 +128,9 @@ enum StatusCode(statusType: StatusType):
   // The runner of a machine stopped answering while it ran the task
   case RUNNER_LOST extends StatusCode(StatusType.InternalError)
 
+  // No process that the server launched for a task of a pool started it. The command never ran
+  case LAUNCH_FAILED extends StatusCode(StatusType.InternalError)
+
   case RESOURCE_EXHAUSTED extends StatusCode(StatusType.ResourceExhausted)
 
   def isUserError: Boolean     = statusType == StatusType.UserError

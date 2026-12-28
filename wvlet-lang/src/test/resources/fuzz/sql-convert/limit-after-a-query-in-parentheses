@@ -1,0 +1,1 @@
+insert into u (with c as (select a from t) select * from c) limit 1

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner.compat
 
+import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.posix.sys.types.time_t
 import scala.scalanative.posix.time.localtime_r
 import scala.scalanative.posix.time.tm
@@ -23,10 +24,26 @@ import wvlet.lang.engine.vector.ValueOps
 
 private[runner] trait LocalTimeCompatImpl extends LocalTimeCompat:
   override protected def systemOffsetSeconds(epochMillis: Long): Int =
-    val seconds = stackalloc[time_t]()
-    val local   = stackalloc[tm]()
-    val epoch   = Math.floorDiv(epochMillis, 1000L)
-    !seconds = epoch.toSize
-    localtime_r(seconds, local)
+    val local = stackalloc[tm]()
+    val epoch = Math.floorDiv(epochMillis, 1000L)
+    // Scala Native has no localtime_r on Windows: only a link-time condition leaves the call out
+    if LinktimeInfo.isWindows then
+      val seconds = stackalloc[Long]()
+      !seconds = epoch
+      WindowsTime.localtime64(local, seconds)
+    else
+      val seconds = stackalloc[time_t]()
+      !seconds = epoch.toSize
+      localtime_r(seconds, local)
     val days = ValueOps.daysFromCivil(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday).toLong
     (days * 86400L + local.tm_hour * 3600L + local.tm_min * 60L + local.tm_sec - epoch).toInt
+
+end LocalTimeCompatImpl
+
+/**
+  * Local time of the Windows C runtime
+  */
+@extern
+private[runner] object WindowsTime:
+  @name("_localtime64_s")
+  def localtime64(result: Ptr[tm], seconds: Ptr[Long]): CInt = extern

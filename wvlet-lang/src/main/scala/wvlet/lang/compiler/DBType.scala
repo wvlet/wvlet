@@ -15,6 +15,7 @@ package wvlet.lang.compiler
 
 import wvlet.lang.compiler.SQLDialect.MapSyntax.KeyValue
 import wvlet.lang.model.expr.IdentifierQuote
+import wvlet.lang.model.expr.NameExpr
 
 enum DBType(
     // CREATE OR REPLACE is supported
@@ -31,7 +32,8 @@ enum DBType(
     // NATURAL joins are supported
     val supportNaturalJoin: Boolean = true,
     val arrayConstructorSyntax: SQLDialect.ArraySyntax = SQLDialect.ArraySyntax.ArrayLiteral,
-    // MAP {key: value, ...} syntax or MAP(ARRAY[k1, k2, ...], ARRAY[v1, v2, ...]) syntax
+    // MAP {key: value, ...} syntax or MAP(ARRAY[k1, k2, ...], ARRAY[v1, v2, ...]) syntax,
+    // or map(k1, v1, k2, v2, ...) syntax
     val mapConstructorSyntax: SQLDialect.MapSyntax = KeyValue,
     // values 1, 2, ...   or (values 1, 2, ...)
     val requireParenForValues: Boolean = false,
@@ -52,8 +54,30 @@ enum DBType(
     // `* replace (a + 1 as a)` is supported
     val supportStarReplace: Boolean = false,
     // Hive and BigQuery read "x" as a string
-    val identifierQuote: IdentifierQuote = IdentifierQuote.DoubleQuote
+    val identifierQuote: IdentifierQuote = IdentifierQuote.DoubleQuote,
+    val stringQuote: StringQuote = StringQuote.Standard
 ):
+
+  /**
+    * The string literal of `s` in this database. All generated SQL must write text with this, as a
+    * quote or a backslash that isn't escaped for the database lets the text run as SQL
+    */
+  def stringLiteral(s: String): String = stringQuote(s)
+
+  /**
+    * A name such as `catalog.schema.table` in this database, given without quotes. Only the parts
+    * that aren't plain names get quotes, as quotes make a name case-sensitive
+    */
+  def qualifiedName(name: String): String = name.split("\\.", -1).map(namePart).mkString(".")
+
+  /** One part of a [[qualifiedName]], in which a dot is a character as any other */
+  def namePart(part: String): String =
+    if NameExpr.isPlainName(part) then
+      part
+    else if NameExpr.isQuotedName(part) then
+      identifierQuote(part.substring(1, part.length - 1).replace("\"\"", "\""))
+    else
+      identifierQuote(part)
 
   /**
     * True if a subquery's ORDER BY decides the order its rows reach the outer query. SQL lets an
@@ -145,11 +169,12 @@ enum DBType(
         supportStructExpr = true,
         supportRowExpr = false,
         arrayConstructorSyntax = SQLDialect.ArraySyntax.ArrayPrefix,
-        mapConstructorSyntax = SQLDialect.MapSyntax.ArrayPair,
+        mapConstructorSyntax = SQLDialect.MapSyntax.Pairs,
         requireParenForValues = false,
         supportRLike = true,
         supportNaturalJoin = false,
-        identifierQuote = IdentifierQuote.BackQuote
+        identifierQuote = IdentifierQuote.BackQuote,
+        stringQuote = StringQuote.Backslash
       )
 
   case BigQuery
@@ -158,13 +183,20 @@ enum DBType(
         supportQualify = true,
         supportStarReplace = true,
         supportNaturalJoin = false,
-        identifierQuote = IdentifierQuote.BackQuoteWithEscapes
+        identifierQuote = IdentifierQuote.BackQuoteWithEscapes,
+        stringQuote = StringQuote.Backslash
       )
 
-  case MySQL      extends DBType
+  // MySQL reads "x" as a string, too
+  case MySQL
+      extends DBType(
+        identifierQuote = IdentifierQuote.BackQuote,
+        stringQuote = StringQuote.DoubledBackslash
+      )
+
   case PostgreSQL extends DBType
   case SQLite     extends DBType
-  case Redshift   extends DBType(supportQualify = true)
+  case Redshift   extends DBType(supportQualify = true, stringQuote = StringQuote.DoubledBackslash)
   case Snowflake
       extends DBType(
         supportCreateOrReplace = true,
@@ -176,12 +208,20 @@ enum DBType(
         starExcludeKeyword = Some("exclude"),
         supportQualify = true,
         supportStarRename = true,
-        supportStarReplace = true
+        supportStarReplace = true,
+        stringQuote = StringQuote.DoubledBackslash
       )
 
-  case ClickHouse extends DBType(supportNaturalJoin = false)
-  case Oracle     extends DBType
-  case SQLServer  extends DBType(supportNaturalJoin = false)
+  case ClickHouse
+      extends DBType(
+        supportNaturalJoin = false,
+        // A backslash is an escape in its quoted names, too
+        identifierQuote = IdentifierQuote.BackQuoteWithEscapes,
+        stringQuote = StringQuote.DoubledBackslash
+      )
+
+  case Oracle    extends DBType
+  case SQLServer extends DBType(supportNaturalJoin = false)
   case InMemory
       extends DBType(
         // Basically same with DuckDB
@@ -224,6 +264,34 @@ object DBType:
 
 end DBType
 
+/** How a database reads the quotes and backslashes of a string literal */
+enum StringQuote:
+  /** A quote is doubled, and a backslash is a character as any other */
+  case Standard
+
+  /** A quote is doubled, and so is a backslash, which starts an escape sequence */
+  case DoubledBackslash
+
+  /** Both are escaped with a backslash. `''` isn't a quote there, but the end of the text */
+  case Backslash
+
+  /** `s` as a string literal */
+  def apply(s: String): String =
+    this match
+      case Standard =>
+        s"'${s.replace("'", "''")}'"
+      case DoubledBackslash =>
+        s"'${s.replace("\\", "\\\\").replace("'", "''")}'"
+      case Backslash =>
+        val escaped = s
+          .replace("\\", "\\\\")
+          .replace("'", "\\'")
+          .replace("\n", "\\n")
+          .replace("\r", "\\r")
+        s"'${escaped}'"
+
+end StringQuote
+
 object SQLDialect:
 
   enum ArraySyntax:
@@ -237,5 +305,7 @@ object SQLDialect:
     case KeyValue
     // MAP(ARRAY[k1, k2, ...], ARRAY[v1, v2, ...]) syntax
     case ArrayPair
+    // map(k1, v1, k2, v2, ...) syntax
+    case Pairs
 
 end SQLDialect

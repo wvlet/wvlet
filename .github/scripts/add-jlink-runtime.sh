@@ -17,7 +17,7 @@ set -euo pipefail
 MODULES="java.base,java.desktop,java.logging,java.management,java.naming,java.net.http"
 MODULES="${MODULES},java.security.jgss,java.sql,java.transaction.xa,java.xml"
 MODULES="${MODULES},jdk.unsupported,jdk.charsets,jdk.zipfs"
-MODULES="${MODULES},java.rmi,jdk.httpserver,jdk.jfr"
+MODULES="${MODULES},java.rmi,jdk.httpserver,jdk.jfr,jdk.management"
 # kafka-clients (wvlet-kafka, the `--sink kafka://` of wvlet changes) authenticates with SASL
 MODULES="${MODULES},java.security.sasl"
 
@@ -95,7 +95,7 @@ fi
 # Smoke test: the launcher must run the bundled runtime even when JAVA_HOME and PATH name
 # another JDK. -XshowSettings:properties prints java.home before the query runs.
 result=$(cd "${work}" && JAVA_HOME=/nonexistent JAVA_OPTS=-XshowSettings:properties \
-  "${pack}/bin/wvlet" run -c 'from [[1],[2]] as t(x) select x * 2 as y' 2>&1) || {
+  "${pack}/bin/wvlet" run 'from [[1],[2]] as t(x) select x * 2 as y' 2>&1) || {
   echo "${result}" >&2
   echo "error: the smoke query failed on the bundled runtime" >&2
   exit 1
@@ -125,7 +125,7 @@ if [ "${java_feature%%.*}" -ge 25 ]; then
   awk 'BEGIN { for (i = 0; i < 500000; i++)
     printf "{\"k\":%d,\"price\":%d.%02d,\"item\":{\"name\":\"item-%d\",\"flag\":%s}}\n", i,
       i % 900, i % 100, i % 97, i % 3 ? "true" : "false" }' > "${training}/aot-training.jsonl"
-  (cd "${training}" && JAVA_HOME=/nonexistent \
+  (cd "${training}" && JAVA_HOME=/nonexistent WVLET_HOME="${training}/home/.wvlet" \
     JAVA_OPTS="-Duser.home=${training}/home -XX:AOTCacheOutput=${aot_cache}" \
     "${pack}/bin/wvlet" run -f aot-training.wv) > "${training}/log" 2>&1 || {
     cat "${training}/log" >&2
@@ -149,6 +149,9 @@ if [ $# -eq 3 ]; then
     strip "${native}"
   fi
   # Both CLIs must give the same results, and the launcher must have run the one it was asked to
+  mkdir -p "${work}/wvlet-home"
+  echo '{"profiles": [{"name": "moved", "connectors": [{"name": "wvlet", "type": "wvlet"}]}]}' \
+    > "${work}/wvlet-home/profiles.json"
   for mode in debug off; do
     mkdir -p "${work}/native-${mode}"
     (
@@ -159,15 +162,18 @@ if [ $# -eq 3 ]; then
       cd shop
       "${pack}/bin/wvlet" build > build.log
       "${pack}/bin/wvlet" run --format csv 'from daily_revenue' > ../rows.csv
+      # Its profile is only in WVLET_HOME
+      WVLET_HOME="${work}/wvlet-home" "${pack}/bin/wvlet" run --profile moved --format csv \
+        'from [[1]] as t(x)' >> ../rows.csv
     ) 2> "${work}/native-${mode}.log" || {
       cat "${work}/native-${mode}.log" >&2
       echo "error: init, build, or run failed with WVLET_NATIVE=${mode}" >&2
       exit 1
     }
   done
-  if [ "$(grep -c '^wvlet: running natively$' "${work}/native-debug.log")" != 3 ]; then
+  if [ "$(grep -c '^wvlet: running natively$' "${work}/native-debug.log")" != 4 ]; then
     cat "${work}/native-debug.log" >&2
-    echo "error: the launcher did not run init, build, and run natively" >&2
+    echo "error: the launcher did not run init, build, and both runs natively" >&2
     exit 1
   fi
   if [ ! -s "${work}/native-off/rows.csv" ] ||
@@ -192,7 +198,7 @@ if [ -n "${aot_cache}" ]; then
   mkdir -p "${verify}"
   tar -xzf "${output}" -C "${verify}"
   result=$(cd "${verify}" && JAVA_HOME=/nonexistent JAVA_OPTS=-XX:AOTMode=on \
-    "${verify}/${pack_name}/bin/wvlet" run -c 'from [[1],[2]] as t(x) select x * 2 as y' 2>&1) || {
+    "${verify}/${pack_name}/bin/wvlet" run 'from [[1],[2]] as t(x) select x * 2 as y' 2>&1) || {
     echo "${result}" >&2
     echo "error: the extracted package could not use its AOT cache" >&2
     rm -f "${output}"

@@ -20,18 +20,23 @@ import wvlet.lang.access.AccessFilteredCatalog
 import wvlet.lang.access.Principal
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.catalog.Catalog
+import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.InMemoryCatalog
 import wvlet.lang.compiler.analyzer.DataFilePath
 import wvlet.lang.compiler.analyzer.FileSchemaCache
+import wvlet.lang.compiler.analyzer.RawSQLUse
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.compiler.typer.TyperError
 import wvlet.lang.compiler.typer.TyperState
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.Type
 import wvlet.lang.model.expr.NameExpr
+import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.ExtendDef
 import wvlet.lang.model.plan.Import
 import wvlet.lang.model.plan.ModelScan
@@ -120,6 +125,43 @@ case class GlobalContext(compilerOptions: CompilerOptions):
 
   var defaultCatalog: Catalog = loadCatalog(compilerOptions)
   var defaultSchema: String   = compilerOptions.schema.getOrElse("main")
+
+  /**
+    * The schema where the connection looks up a name without a schema, when it isn't
+    * `defaultSchema`: `use schema` doesn't reach the connection, which other sessions may share
+    */
+  var connectionSchema: Option[String] = None
+
+  /** The schema that a `use` statement chose */
+  var chosenSchema: Option[String] = None
+
+  /** The catalog that `use <connector>.<catalog>.<schema>` chose, when it isn't the connection's */
+  var chosenCatalog: Option[String] = None
+
+  /** Take names without a schema for tables of `schema`, as `use schema` asks for */
+  def useSchema(schema: String): Unit =
+    connectionSchema = connectionSchema.orElse(Some(defaultSchema))
+    defaultSchema = schema
+    chosenSchema = Some(schema)
+
+  /** Forget the chosen schema, as the engine switched to another database */
+  def useDatabase(): Unit =
+    chosenCatalog = None
+    if chosenSchema.isDefined then
+      connectionSchema.foreach(defaultSchema = _)
+      chosenSchema = None
+
+  /** Follow `use <connector>`, with the catalog and the schema written after its name */
+  def useConnection(
+      config: ConnectorConfig,
+      catalog: Option[String],
+      schema: Option[String]
+  ): Unit =
+    defaultSchema = schema.orElse(config.schema).getOrElse(config.connectionSchema)
+    connectionSchema = Some(config.connectionSchema)
+    chosenSchema = schema
+    chosenCatalog = catalog.filterNot(c => config.catalog.exists(_.equalsIgnoreCase(c)))
+
   // Set by `use device auto|local|cluster`; None: as the process's cluster is configured
   var queryPlacement: Option[QueryPlacement] = None
 
@@ -216,18 +258,29 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   /** Forget the checked tables: each compile checks again, as grants may have changed */
   def clearCheckedTables(): Unit = checkedTables.synchronized(checkedTables.clear())
 
-  // Models whose body, as written, has a `sql"..."` interpolation, by the unit defining them
-  private val rawSQLModels = ConcurrentHashMap[SourceFile, Set[String]]()
+  // What the statements of each unit, as parsed, say about raw SQL, with the plan it was read from
+  private val rawSQLUses = ConcurrentHashMap[SourceFile, (LogicalPlan, List[RawSQLUse])]()
 
-  def setModelsWithRawSQL(unit: CompilationUnit, models: Set[String]): Unit = rawSQLModels.put(
-    unit.sourceFile,
-    models
-  )
+  @volatile
+  private var rawSQLNames = Set.empty[String]
 
-  def hasModelWithRawSQL(name: String): Boolean = rawSQLModels
-    .values
-    .asScala
-    .exists(_.contains(name))
+  @volatile
+  private var rawSQLModels = Set.empty[String]
+
+  /** Read again which definitions of the units bring raw SQL, themselves or through others */
+  private[compiler] def updateRawSQLUses(units: Iterable[CompilationUnit]): Unit =
+    units.foreach { u =>
+      val plan = u.unresolvedPlan
+      if !Option(rawSQLUses.get(u.sourceFile)).exists(_._1 eq plan) then
+        rawSQLUses.put(u.sourceFile, (plan, RawSQLUse.ofUnit(u.sourceFile.fileName, plan)))
+    }
+    val all = rawSQLUses.values.asScala.flatMap(_._2).toList
+    rawSQLNames = RawSQLUse.namesWithRawSQL(all)
+    rawSQLModels = all.filter(m => m.models.nonEmpty && reachesRawSQL(m)).flatMap(_.models).toSet
+
+  private[compiler] def reachesRawSQL(use: RawSQLUse): Boolean = use.reaches(rawSQLNames)
+
+  def hasModelWithRawSQL(name: String): Boolean = rawSQLModels.contains(name)
 
   def addCheckedTable(name: TableName): Unit   = checkedTables.synchronized(checkedTables += name)
   def isCheckedTable(name: TableName): Boolean = checkedTables.synchronized(
@@ -343,13 +396,42 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   def releaseUnit(unit: CompilationUnit): Unit =
     symbolIndex.remove(unit)
     typeClassMappings.filterInPlace((_, m) => m.unit ne unit)
-    rawSQLModels.remove(unit.sourceFile)
+    rawSQLUses.remove(unit.sourceFile)
     contextTable.remove(unit.sourceFile)
 
   def getAllContexts: List[Context]                 = contextTable.values.toList
   def getAllCompilationUnits: List[CompilationUnit] = getAllContexts
     .map(_.compilationUnit)
     .filter(!_.isEmpty)
+
+  // Secrets that no compiled text has, such as those in the arguments of the flows that run
+  @volatile
+  private var addedSecrets = List.empty[StatementSecrets.Values]
+
+  /** Let [[hideSecrets]] also hide `values`, until [[removeSecrets]] gets the same instance */
+  def addSecrets(values: StatementSecrets.Values): Unit =
+    if !values.isEmpty then
+      synchronized {
+        addedSecrets = values :: addedSecrets
+      }
+
+  def removeSecrets(values: StatementSecrets.Values): Unit = synchronized {
+    addedSecrets = addedSecrets.filterNot(_ eq values)
+  }
+
+  /** Whether `text` has a secret of [[addSecrets]] */
+  def hasAddedSecret(text: String): Boolean = addedSecrets.exists(_.isIn(text))
+
+  /**
+    * `message`, such as an error or a log line, without the secrets of the texts that were compiled
+    * together, and those of [[addSecrets]]
+    */
+  def hideSecrets(message: String): String =
+    val shown =
+      getAllCompilationUnits
+        .filterNot(_.isPreset)
+        .foldLeft(UrlRedaction.redact(message))((m, unit) => unit.sourceFile.secretValues.hide(m))
+    addedSecrets.foldLeft(shown)((m, values) => values.hide(m))
 
 end GlobalContext
 
@@ -399,6 +481,13 @@ case class Context(
           ctxUnit eq compilationUnit
         }
 
+  /** `message` without the secrets of the compiled texts, see [[GlobalContext.hideSecrets]] */
+  def hideSecrets(message: String): String =
+    if global == null then
+      UrlRedaction.redact(message)
+    else
+      global.hideSecrets(message)
+
   def sourceLocationAt(span: Span): SourceLocation = compilationUnit
     .sourceFile
     .sourceLocationAt(span.start)
@@ -447,6 +536,12 @@ case class Context(
   )
 
   def defaultSchema: String = pinnedCatalog.map(_.defaultSchema).getOrElse(global.defaultSchema)
+
+  /** The schema where the connection itself looks up a name that has none in the SQL */
+  def connectionSchema: String = pinnedCatalog
+    .map(_.connectionSchema)
+    .orElse(global.connectionSchema)
+    .getOrElse(global.defaultSchema)
 
   def workEnv: WorkEnv = global.workEnv
 
@@ -682,6 +777,13 @@ case class ConnectorCatalogEntry(
     isHosted: Boolean = false,
     isDefault: Boolean = false
 ):
+  /** The schema where the connector looks up a name without a schema */
+  def connectionSchema: String =
+    if catalog.dbType == DBType.DuckDB then
+      "main"
+    else
+      defaultSchema
+
   // Non-primary catalogs are cached per name so repeated 4-part resolutions reuse one Catalog
   // instance (and its lazily fetched metadata) instead of rebuilding it on every reference
   private val resolvedCatalogs = ConcurrentHashMap[String, Catalog]()

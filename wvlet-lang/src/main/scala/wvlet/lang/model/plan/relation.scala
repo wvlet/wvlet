@@ -2178,8 +2178,9 @@ case class Debug(child: Relation, debugExpr: Relation, span: Span) extends Filte
     * @return
     */
   def partialDebugExpr: Relation = debugExpr
-    .transformUp { case l: LeafPlan =>
-      EmptyRelation(l.span)
+    .transformOnce {
+      case r: Relation if r == child =>
+        EmptyRelation(r.span)
     }
     .asInstanceOf[Relation]
 
@@ -2204,4 +2205,25 @@ case class WithQuery(
     // Technically, queryDefs are not the children, rather prerequisites of the queryBody
     Nil
 
+  /** Whether a query of WITH RECURSIVE reads itself or a later one, as a plain WITH can't */
+  def readsItself: Boolean =
+    isRecursive &&
+      queryDefs
+        .tails
+        .exists {
+          case d :: later =>
+            val names = (d :: later).map(_.alias.leafName.toLowerCase).toSet
+            d.collectAllNodes
+              .exists {
+                case TableRef(name: Identifier, _, _) =>
+                  names.contains(name.leafName.toLowerCase)
+                case _ =>
+                  false
+              }
+          case Nil =>
+            false
+        }
+
   override def relationType: RelationType = queryBody.relationType
+
+end WithQuery

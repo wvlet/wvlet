@@ -271,6 +271,8 @@ class SearchIndexOp private (
         catch
           case e: WvletLangException if SegmentLookup.isDamaged(e) =>
             Left(e)
+          case e: IndexOutOfBoundsException =>
+            Left(SegmentLookup.damaged(e))
       }
     val damaged = chunks
       .zip(results)

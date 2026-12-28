@@ -17,6 +17,7 @@ import wvlet.lang.api.Span
 import wvlet.lang.compiler.SourceFile
 import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.UnquotedIdentifier
+import wvlet.lang.model.plan.EmptyRelation
 
 /**
   * Attaches the comments of a text to the syntax tree nodes (LogicalPlan or Expression) parsed from
@@ -26,7 +27,7 @@ import wvlet.lang.model.expr.UnquotedIdentifier
   *   - Another one becomes a comment of the node that follows it
   *   - Those left at the end become post comments of the outermost node
   *
-  * Of the nodes with the same start, only the innermost one gets comments.
+  * Of the nodes with the same start, only the innermost one that prints something gets comments.
   */
 object CommentAttachment:
 
@@ -55,8 +56,7 @@ object CommentAttachment:
       while !found && start <= nodes.lastStart do
         val end = nodes.innermostEnd(start)
         if end >= 0 then
-          // The last node takes no preceding comments: they are the package's
-          if cEnd <= start && start < nodes.lastStart then
+          if cEnd <= start then
             nodes.innermost(start).withComment(c)
             found = true
           else if end <= cStart && end >= lineStart then
@@ -84,34 +84,70 @@ object CommentAttachment:
     /** The end of the innermost node at the offset, or -1 */
     def innermostEnd(start: Int): Int = ends(start) - 1
 
-    /** Add the nodes in the given value: a node, or a field of a node */
-    def add(x: Any): Unit =
+    // The values to visit, the next one last. Not a recursion, as `1 + 1 + ...` is a deep tree
+    private var stack     = new Array[AnyRef](64)
+    private var stackSize = 0
+
+    private def push(x: Any): Unit =
       x match
         // Most fields of leaves. Tests for a class are cheaper than those for a trait
         case _: String | _: Span | _: java.lang.Boolean =>
-        case n: UnquotedIdentifier                      =>
-          // The most frequent node, without nodes in it
-          addNode(n, n.span)
-        case n: SyntaxTreeNode =>
-          addNode(n, n.span)
-          var i     = 0
-          val arity = n.productArity
-          while i < arity do
-            add(n.productElement(i))
-            i += 1
-        case o: Option[?] =>
-          if o.isDefined then
-            add(o.get)
-        case xs: List[?] =>
-          var rest = xs
-          while rest.nonEmpty do
-            add(rest.head)
-            rest = rest.tail
-        case xs: Seq[?] =>
-          xs.foreach(add)
-        case i: Iterator[?] =>
-          i.foreach(add)
-        case _ =>
+        case _                                          =>
+          if stackSize == stack.length then
+            stack = java.util.Arrays.copyOf(stack, stackSize * 2)
+          stack(stackSize) = x.asInstanceOf[AnyRef]
+          stackSize += 1
+
+    /**
+      * Turn around the values pushed since the stack had `from` ones, to visit the first one first
+      */
+    private def reverseSince(from: Int): Unit =
+      var i = from
+      var j = stackSize - 1
+      while i < j do
+        val x = stack(i)
+        stack(i) = stack(j)
+        stack(j) = x
+        i += 1
+        j -= 1
+
+    /** Add the nodes of the tree in pre-order */
+    def add(root: SyntaxTreeNode): Unit =
+      push(root)
+      while stackSize > 0 do
+        stackSize -= 1
+        val from = stackSize
+        stack(from) match
+          case n: UnquotedIdentifier =>
+            // The most frequent node, without nodes in it
+            addNode(n, n.span)
+          case _: EmptyRelation =>
+          // The source of `select 1` prints nothing, not even its comments
+          case n: SyntaxTreeNode =>
+            addNode(n, n.span)
+            var i = n.productArity - 1
+            while i >= 0 do
+              push(n.productElement(i))
+              i -= 1
+          case o: Option[?] =>
+            if o.isDefined then
+              push(o.get)
+          case xs: List[?] =>
+            var rest = xs
+            while rest.nonEmpty do
+              push(rest.head)
+              rest = rest.tail
+            reverseSince(from)
+          case xs: Seq[?] =>
+            xs.foreach(push)
+            reverseSince(from)
+          case i: Iterator[?] =>
+            i.foreach(push)
+            reverseSince(from)
+          case _ =>
+      end while
+
+    end add
 
     private def addNode(n: SyntaxTreeNode, span: Span): Unit =
       if span.nonEmpty then

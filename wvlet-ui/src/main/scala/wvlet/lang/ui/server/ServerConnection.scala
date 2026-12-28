@@ -36,10 +36,10 @@ import scala.util.Try
 /**
   * The RPC client of the server UI, and who is signed in.
   *
-  * A server with browser sign-in (`--oidc-client-id`) publishes its [[LoginConfig]]; then the UI
-  * signs in with the identity provider (authorization code with PKCE) and sends the OIDC ID token.
+  * A server with browser sign-in (`oidcClientId`) publishes its [[LoginConfig]]; then the UI signs
+  * in with the identity provider (authorization code with PKCE) and sends the OIDC ID token.
   * Otherwise, or with "Use a token", the first rejected call sets [[needsToken]] and the UI asks
-  * for a token (the server's `--auth-token` or an API key). Tokens stay in the tab's session
+  * for a token (the server's `WVLET_SERVER_TOKEN` or an API key). Tokens stay in the tab's session
   * storage, so they last until the tab closes.
   */
 class ServerConnection:

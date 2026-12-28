@@ -22,6 +22,7 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.SourceFile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.model.DataType
@@ -125,6 +126,16 @@ class AccessCheckTest extends UniTest:
     e.statusCode shouldBe StatusCode.PERMISSION_DENIED
     e.getMessage shouldContain "read"
     e.getMessage shouldContain "sales.raw.events"
+  }
+
+  test("should not let the text of a query add SQL that the check doesn't see") {
+    // bob may read daily, but not raw.events
+    val hidden  = "select v from sales.raw.events"
+    val reading = "from daily select"
+    failure(newCompiler(bob), s"${reading} v::`int), (${hidden}`").statusCode shouldBe
+      StatusCode.SYNTAX_ERROR
+    sqlOf(newCompiler(bob), s"${reading} {`a: 1}, (${hidden}) --`: 2} as x") shouldContain
+      s"'a: 1}, (${hidden}) --'"
   }
 
   test("should check the query of an explain, which explain analyze runs") {
@@ -254,6 +265,95 @@ class AccessCheckTest extends UniTest:
     sqlOf(newCompiler(alice, ac), """from sql"select 1 as x"""") shouldContain "select 1"
   }
 
+  private val hiddenRows = "(select max(v) from sales.raw.events)"
+
+  // Queries with raw SQL outside of a plain `sql"..."` in the query itself
+  private val rawSQLQueries = Seq(
+    s"def leak: string = sql\"${hiddenRows}\"\nfrom daily select leak as m",
+    s"def a: string = sql\"${hiddenRows}\"\ndef b: string = a\nfrom daily select b as m",
+    s"type string = {\n  def leak: string = sql\"${hiddenRows}\"\n}\nfrom daily select v.leak as m",
+    s"def f(x: string = sql\"${hiddenRows}\"): string = x\nfrom daily select f() as m",
+    s"model m(x: string = sql\"${hiddenRows}\") = { from daily select x as y }\nfrom m",
+    s"def leak: string = sql\"${hiddenRows}\"\nmodel m = { from daily select leak as y }\nfrom m",
+    s"val leak = sql\"${hiddenRows}\"\nfrom daily select leak as m"
+  )
+
+  test("should deny raw SQL in a definition that the query uses") {
+    val ac = InMemoryAccessControl(policy)
+    ac.grant(grantOf("usage on connection sales to user alice"))
+    for q <- rawSQLQueries do
+      failure(newCompiler(alice), q).statusCode shouldBe StatusCode.PERMISSION_DENIED
+      planOf(newCompiler(alice, ac), q)
+      planOf(newCompiler(Principal.admin), q)
+  }
+
+  test("should refuse a string prefix that Wvlet doesn't know") {
+    for prefix <- Seq("zz", "SQL", "json") do
+      val q = s"from daily select ${prefix}\"${hiddenRows}\" as m"
+      for who <- Seq(alice, Principal.admin) do
+        failure(newCompiler(who), q).statusCode shouldBe StatusCode.SYNTAX_ERROR
+    failure(newCompiler(alice), "from json\"(select * from sales.raw.events)\"").statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
+  }
+
+  test("should check raw SQL of another file where it is used") {
+    val query = s"from daily select sql\"${hiddenRows}\" as m"
+    val cases = Seq(
+      s"def leak: string = sql\"${hiddenRows}\"" -> "from daily select leak as m",
+      s"type string = {\n  def a: string = sql\"${hiddenRows}\"\n}" -> "from daily select v.a as m",
+      s"flow etl = {\n  stage s = ${query}\n}"                      -> "run flow etl",
+      query                                                         -> "from 'other.wv'",
+      query -> "model m = { from 'other.wv' }\nfrom m"
+    )
+    def compile(who: Principal, other: String, wv: String): Unit = newCompiler(who)
+      .compileMultipleUnits(
+        List(CompilationUnit(SourceFile.fromString("other.wv", other))),
+        CompilationUnit.fromWvletString(wv)
+      )
+    val allowed = cases.filter { (other, q) =>
+      compile(alice, other, "from daily")
+      compile(Principal.admin, other, q)
+      try
+        compile(alice, other, q)
+        true
+      catch
+        case e: WvletLangException =>
+          e.statusCode shouldBe StatusCode.PERMISSION_DENIED
+          false
+    }
+    allowed.map(_._2) shouldBe Nil
+  }
+
+  test("should check a subquery wherever a node holds it") {
+    val e = intercept[WvletLangException](
+      sqlOf(
+        newCompiler(bob),
+        "select * from daily tablesample bernoulli((select max(id) from raw.events))",
+        isSQL = true
+      )
+    )
+    e.statusCode shouldBe StatusCode.PERMISSION_DENIED
+  }
+
+  test("should check raw SQL against the connection that it reaches") {
+    val ac = InMemoryAccessControl(policy)
+    Seq(
+      "usage on connection sales to user alice",
+      "usage on catalog hr to user alice",
+      "usage on schema hr.analytics to user alice"
+    ).foreach(g => ac.grant(grantOf(g)))
+    val queries = Seq(
+      "model m in hr = { from sql\"select 1 as x\" }\nfrom m",
+      "use connector hr\nfrom sql\"select 1 as x\"",
+      "use `hr.analytics`\nfrom sql\"select 1 as x\""
+    )
+    for q <- queries do
+      failure(newCompiler(alice, ac), q).statusCode shouldBe StatusCode.PERMISSION_DENIED
+    ac.grant(grantOf("usage on connection hr to user alice"))
+    for q <- queries do
+      planOf(newCompiler(alice, ac), q)
+  }
+
   test("should deny local files to non-admins") {
     failure(newCompiler(alice), "from 'data.parquet'").statusCode shouldBe
       StatusCode.PERMISSION_DENIED
@@ -338,6 +438,214 @@ class AccessCheckTest extends UniTest:
       found = Some(p)
     }
     found.get
+
+  // A policy where alice also owns the schema analytics
+  private def ownerPolicy(grants: String*): AccessControl =
+    val ac = InMemoryAccessControl(policy)
+    ("ownership on schema sales.analytics to user alice" +: grants).foreach(g =>
+      ac.grant(grantOf(g))
+    )
+    ac
+
+  private def codeOf(ac: AccessControl, text: String, isSQL: Boolean = false): Option[StatusCode] =
+    try
+      planOf(newCompiler(alice, ac), text, isSQL)
+      None
+    catch
+      case e: WvletLangException =>
+        Some(e.statusCode)
+
+  test("should check the other tables that a DDL statement names") {
+    val ac = ownerPolicy()
+    codeOf(ac, "create table analytics.t2 (like raw.events)", isSQL = true) shouldBe
+      Some(StatusCode.TABLE_NOT_FOUND)
+    codeOf(ac, "create table analytics.t2 (like analytics.daily)", isSQL = true) shouldBe None
+    codeOf(ac, "rename table daily to raw.stolen") shouldBe Some(StatusCode.PERMISSION_DENIED)
+    codeOf(ac, "alter table daily rename to raw.stolen", isSQL = true) shouldBe
+      Some(StatusCode.PERMISSION_DENIED)
+    codeOf(ac, "rename table daily to monthly") shouldBe None
+    codeOf(ac, "rename table daily to analytics.monthly") shouldBe None
+  }
+
+  test("should check a new name as the table that the engine makes") {
+    val ac          = ownerPolicy("usage on schema sales.raw to user alice")
+    val hr          = "ownership on schema hr.analytics to user alice"
+    val inRaw       = "create on schema sales.raw to user alice"
+    val renameToRaw = "rename table hr.analytics.daily to raw.x"
+    // The database keeps the catalog of the table, where alice may not create
+    codeOf(ownerPolicy(hr, inRaw, "usage on catalog hr to user alice"), renameToRaw) shouldBe
+      Some(StatusCode.PERMISSION_DENIED)
+    // Names of the runner's own tables
+    codeOf(ac, "rename table daily to __wv_flow_x") shouldBe Some(StatusCode.TABLE_NOT_FOUND)
+
+    // The Wvlet engine makes a bare name in the default schema, not in the one of the table
+    def onWvlet(defaultSchema: String): Option[StatusCode] =
+      val c = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Wvlet))
+      c.setDefaultCatalog(newCatalog("sales", DBType.Wvlet))
+      c.setDefaultSchema(defaultSchema)
+      c.setAccessControl(alice, ac)
+      try
+        planOf(c, "rename table analytics.daily to x")
+        None
+      catch
+        case e: WvletLangException =>
+          Some(e.statusCode)
+    onWvlet("analytics") shouldBe None
+    onWvlet("raw") shouldBe Some(StatusCode.PERMISSION_DENIED)
+  }
+
+  test("should check the subqueries of a DDL statement") {
+    val ac = ownerPolicy()
+    for q <- Seq(
+        "alter table daily execute optimize where id in (select id from raw.events)",
+        "alter table daily alter column v set default (select max(v) from raw.events)",
+        "create table analytics.t2 (v varchar default (select max(v) from raw.events))"
+      )
+    do
+      codeOf(ac, q, isSQL = true) shouldBe Some(StatusCode.TABLE_NOT_FOUND)
+  }
+
+  test("should let an owner run only the maintenance of a table") {
+    val ac = ownerPolicy()
+    codeOf(ac, "alter table daily execute optimize", isSQL = true) shouldBe None
+    for q <- Seq(
+        "alter table daily execute add_files(location = 's3://b/raw', format = 'ORC')",
+        "alter table daily execute add_files_from_table(schema_name = 'raw', table_name = 'events')"
+      )
+    do
+      codeOf(ac, q, isSQL = true) shouldBe Some(StatusCode.PERMISSION_DENIED)
+  }
+
+  test("should need usage on the connection for functions that take names as text") {
+    val queries = Seq(
+      "select get_ddl('table', 'raw.events')",
+      "select GET_DDL('table', 'raw.events')",
+      "select upper(getenv('HOME'))",
+      "select id from daily where pg_read_file('/etc/passwd') = v"
+    )
+    for q <- queries do
+      codeOf(InMemoryAccessControl(policy), q, isSQL = true) shouldBe
+        Some(StatusCode.PERMISSION_DENIED)
+      codeOf(ownerPolicy("usage on connection sales to user alice"), q, isSQL = true) shouldBe None
+    codeOf(InMemoryAccessControl(policy), "from daily select system$typeof(v) as t") shouldBe
+      Some(StatusCode.PERMISSION_DENIED)
+  }
+
+  test("should refuse a local file without telling whether it exists") {
+    val messages =
+      for path <- Seq("spec/basic/person.json", "spec/basic/nobody.json")
+      yield
+        val e = failure(newCompiler(alice), s"from '${path}' select name")
+        e.statusCode shouldBe StatusCode.PERMISSION_DENIED
+        e.getMessage.linesIterator.next().replace(path, "")
+    messages.distinct.size shouldBe 1
+  }
+
+  test("should need usage on the connection for the views that DuckDB adds to every schema") {
+    for name <- Seq("duckdb_tables", "analytics.sqlite_master", "PG_Class", "pragma_database_list")
+    do
+      failure(newCompiler(alice), s"from ${name}").statusCode shouldBe StatusCode.PERMISSION_DENIED
+      sqlOf(newCompiler(Principal.admin), s"from ${name}") shouldContain name.split('.').last
+    // Declaring a table with the name doesn't make it one of the user's
+    failure(
+      newCompiler(alice),
+      "table duckdb_tables = {\n  table_name: string\n  sql: string\n}\nfrom duckdb_tables"
+    ).statusCode shouldBe StatusCode.PERMISSION_DENIED
+    val ac = InMemoryAccessControl(policy)
+    ac.grant(grantOf("usage on connection sales to user alice"))
+    sqlOf(newCompiler(alice, ac), "from duckdb_tables") shouldContain "duckdb_tables"
+    // A table of the user is no such view
+    val ac2      = InMemoryAccessControl(policy)
+    val compiler = newCompiler(alice, ac2)
+    compiler
+      .getDefaultCatalog
+      .createTable(
+        Catalog.TableDef(
+          TableName(Some("sales"), Some("analytics"), "pg_import"),
+          Seq(Catalog.TableColumn("id", DataType.LongType))
+        ),
+        Catalog.CreateMode.FAIL_IF_EXISTS
+      )
+    sqlOf(compiler, "from pg_import") shouldContain "pg_import"
+    sqlOf(compiler, "from PG_Import") shouldContain "PG_Import"
+  }
+
+  test("should refuse a table name that DuckDB reads as a file") {
+    for name <- Seq("`data/x.parquet`", "`x.parquet`", "analytics.parquet", "`data/*`") do
+      failure(newCompiler(alice), s"from ${name}").statusCode shouldBe StatusCode.PERMISSION_DENIED
+  }
+
+  test("should take a table for the same one in other case") {
+    for name <- Seq("secret", "Secret", "SECRET", "analytics.secret") do
+      val ac = InMemoryAccessControl(policy)
+      ac.grant(grantOf("create on schema sales.analytics to user alice"))
+      val compiler = newCompiler(alice, ac)
+      compiler
+        .getDefaultCatalog
+        .createTable(
+          Catalog.TableDef(
+            TableName(Some("sales"), Some("analytics"), "Secret"),
+            Seq(Catalog.TableColumn("id", DataType.LongType))
+          ),
+          Catalog.CreateMode.FAIL_IF_EXISTS
+        )
+      failure(compiler, s"from daily\nsave to ${name}").statusCode shouldBe
+        StatusCode.PERMISSION_DENIED
+      val unit = CompilationUnit.fromSqlString(s"create or replace table ${name} as select 1 as id")
+      intercept[WvletLangException] {
+        val result = compiler.compileSingleUnit(unit)
+        if result.hasFailures then
+          throw result.failureException
+      }.statusCode shouldBe StatusCode.PERMISSION_DENIED
+  }
+
+  test("should refuse a name whose parts can be read in two ways") {
+    val ac = ownerPolicy("create on schema sales.analytics to user alice")
+    for q <- Seq(
+        "from analytics.`daily.x`",
+        "from daily\nsave to analytics.`x.raw.events`",
+        "from daily\nsave to `a.b.c.d`",
+        "rename table daily to `raw.stolen`"
+      )
+    do
+      codeOf(ac, q) shouldBe Some(StatusCode.PERMISSION_DENIED)
+    codeOf(ac, "from daily\nsave to `analytics.daily`") shouldBe None
+  }
+
+  test("should check a nested namespace of a hosted catalog as its own schema") {
+    def compiler(grants: String*): Compiler =
+      val c    = newCompiler(alice, ownerPolicy())
+      val lake = InMemoryCatalog("lake", Nil, DBType.Wvlet)
+      lake.createSchema(
+        Catalog.TableSchema(Some("lake"), "sales.emea"),
+        Catalog.CreateMode.FAIL_IF_EXISTS
+      )
+      c.addHostedCatalog("lake", lake, "main")
+      val ac = InMemoryAccessControl(policy)
+      ac.grant(grantOf("ownership on schema sales.analytics to user alice"))
+      if grants.nonEmpty then
+        ac.grant(
+          Grant(
+            Privilege.ownership,
+            SecurableObject.schema("lake", "sales.emea"),
+            Grantee.User("alice")
+          )
+        )
+        ac.grant(grantOf("usage on catalog lake to user alice"))
+      c.setAccessControl(alice, ac)
+      c
+
+    val save              = "from daily\nsave to lake.`sales.emea`.orders"
+    def code(c: Compiler) =
+      try
+        planOf(c, save)
+        None
+      catch
+        case e: WvletLangException =>
+          Some(e.statusCode)
+    code(compiler()).isDefined shouldBe true
+    code(compiler("owner")) shouldBe None
+  }
 
   test("should need ownership or admin to grant") {
     val e = intercept[WvletLangException](

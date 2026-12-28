@@ -60,6 +60,15 @@ class ManagedTable(name: String, path: String, openedAt: Option[IcebergState] = 
     val outdated = openedAt.filterNot(o => now.exists(_.hasColumnsOf(o)))
     Some(IcebergRead(path, outdated.orElse(now)))
 
+  /**
+    * Its pinned source is a plain one, which another process can re-open
+    * (`distributed_warehouse_tables`). A write still checks for conflicts from [[read]]
+    */
+  override private[engine] def isPinnable: Boolean = isUnpinnedLocal
+
+  override private[catalog] def keysOf(snapshot: LocalSnapshot): Seq[Seq[String]] = ManagedTable
+    .uniqueKeys(snapshot.tableProperties)
+
   /** The table properties */
   lazy val properties: Map[String, String] =
     val ds = ParquetSource.openDataset(path)
@@ -76,18 +85,22 @@ class ManagedTable(name: String, path: String, openedAt: Option[IcebergState] = 
     finally ds.close()
 
   /** The unique keys `create table` declared, kept in the table's spec property */
-  override lazy val uniqueKeys: Seq[Seq[String]] =
+  override lazy val uniqueKeys: Seq[Seq[String]] = ManagedTable.uniqueKeys(properties)
+
+end ManagedTable
+
+object ManagedTable:
+  // Of a table with these properties. The keys don't depend on the columns' types
+  private def uniqueKeys(properties: => Map[String, String]): Seq[Seq[String]] =
     try
       properties
         .get(wvlet.lang.engine.TableWriter.SpecProperty)
         .filter(_.nonEmpty)
-        .map(wvlet.lang.engine.TableWriter.specFromJson(_, schema).uniqueKeys)
+        .map(wvlet.lang.engine.TableWriter.specFromJson(_, Schema(IndexedSeq.empty)).uniqueKeys)
         .getOrElse(Nil)
     catch
       case NonFatal(_) =>
         Nil
-
-end ManagedTable
 
 /** One data file of a managed table, read with the table's columns */
 private[engine] class DataFilePart(
@@ -150,18 +163,35 @@ class IcebergWarehouse(
       Nil
 
   // Schema folders starting with `_` are skipped
-  private def schemaFolders: Seq[String] = subFolders(root).filterNot(_.startsWith("_"))
+  private def schemaFolders: Seq[String] = subFolders(root).filter(n =>
+    !n.startsWith("_") && IcebergWarehouse.isKeyPart(n)
+  )
 
   private def join(parent: String, child: String): String = s"${parent.stripSuffix("/")}/${child}"
 
   // An existing child folder whose name matches ignoring case, or the name as written
-  private def childName(parent: String, name: String): String = subFolders(parent)
-    .find(_.equalsIgnoreCase(name))
-    .getOrElse(name)
+  private def childName(parent: String, name: String): String =
+    if !IcebergWarehouse.isFolderName(name) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Invalid name in a warehouse: '${IcebergWarehouse.printable(name)}'")
+    def existing = subFolders(parent).find(Warehouse.sameName(_, name))
+    existing.getOrElse {
+      // The file system may take another spelling for a folder that is there, such as another
+      // Unicode form of its name. Listed again, as another writer may have just made the folder
+      if FileSystem.exists(dir(join(parent, name))) then
+        existing.getOrElse(
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"${name} is another spelling of a name that ${parent} already has")
+        )
+      else
+        name
+    }
 
   /** The schema and table names of a table key */
   def split(key: String): (String, String) =
-    key.split("\\.").toList match
+    key.split("\\.", -1).toList match
       case t :: Nil =>
         (defaultSchema, t)
       case s :: t :: Nil =>
@@ -174,7 +204,7 @@ class IcebergWarehouse(
           )
 
   private def keyOf(schema: String, table: String): String =
-    if schema.equalsIgnoreCase(defaultSchema) then
+    if Warehouse.sameName(schema, defaultSchema) then
       table
     else
       s"${schema}.${table}"
@@ -193,10 +223,10 @@ class IcebergWarehouse(
     .sortBy(_.toLowerCase)
 
   override def hasSchema(name: String): Boolean =
-    name.equalsIgnoreCase(defaultSchema) || schemaFolders.exists(_.equalsIgnoreCase(name))
+    Warehouse.sameName(name, defaultSchema) || schemaFolders.exists(Warehouse.sameName(_, name))
 
   override def createSchema(name: String): Unit =
-    if name.isEmpty || name.contains("/") || name.contains("\\") || name.startsWith(".") then
+    if name.contains('.') then
       throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid schema name: ${name}")
     FileSystem.createDirectoryIfNotExists(dir(schemaPath(name)))
 
@@ -204,14 +234,18 @@ class IcebergWarehouse(
   override def dropSchema(name: String): Unit =
     val p = schemaPath(name)
     if FileSystem.isDirectory(dir(p)) then
-      if tablesOf(name).nonEmpty then
+      // Also the tables that no name reaches, which `tablesOf` leaves out
+      if subFolders(p).exists(t => IcebergWriter.isTable(join(p, t))) then
         throw StatusCode.INVALID_ARGUMENT.newException(s"Schema ${name} still has tables in ${p}")
       FileSystem.deleteRecursively(dir(p))
 
   /** The keys of a schema's tables */
   def tablesOf(schema: String): Seq[String] =
     val sp = schemaPath(schema)
-    subFolders(sp).filter(t => IcebergWriter.isTable(join(sp, t))).map(keyOf(schema, _))
+    subFolders(sp)
+      .filter(IcebergWarehouse.isKeyPart)
+      .filter(t => IcebergWriter.isTable(join(sp, t)))
+      .map(keyOf(schema, _))
 
   /** Every table of the warehouse, by key */
   override def tables: Seq[ManagedTable] = schemas.flatMap { s =>
@@ -577,6 +611,21 @@ class IcebergWarehouse(
 end IcebergWarehouse
 
 object IcebergWarehouse:
+  // Whether `name` is one folder right below its parent, and not a hidden one
+  private def isFolderName(name: String): Boolean =
+    name.nonEmpty && !name.startsWith(".") &&
+      !name.exists(c => c == '/' || c == '\\' || Character.isISOControl(c))
+
+  // Whether a table key can name the folder: a dot splits a key
+  private def isKeyPart(folder: String): Boolean = isFolderName(folder) && !folder.contains('.')
+
+  private def printable(name: String): String = name.map(c =>
+    if Character.isISOControl(c) then
+      '?'
+    else
+      c
+  )
+
   /** The Iceberg column the engine writes for a field: optional, as every written column is */
   def columnOf(f: Field): ParquetColumn = ParquetColumn(
     f.name,
@@ -601,3 +650,5 @@ object IcebergWarehouse:
         )
       case TableAlteration.SetProperty(key, value) =>
         IcebergTableChange.SetProperty(key, value)
+
+end IcebergWarehouse

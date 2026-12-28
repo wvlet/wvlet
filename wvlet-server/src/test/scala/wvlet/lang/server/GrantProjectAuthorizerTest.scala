@@ -13,6 +13,8 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.server.auth.ApiKeyAuthenticator
+import wvlet.lang.server.auth.ApiKeyEntry
 import wvlet.lang.access.*
 import wvlet.lang.api.v1.project.ProjectApi.*
 import wvlet.uni.http.ServiceException
@@ -38,12 +40,27 @@ class GrantProjectAuthorizerTest extends UniTest:
     val access = InMemoryAccessControl(
       AccessPolicy(
         admins = Set("root"),
-        orgAdmins = Map("acme" -> Set("carol")),
+        orgAdmins = Map("acme" -> Set("carol", "alan"), "other" -> Set("oscar")),
         grants = Seq(grantOf("create", "org acme", "user alice"))
       )
     )
-    val dir = Files.createTempDirectory("wvlet-project-grants-test").toString
-    (ProjectStore(dir, ProjectAuthorizer.of(access)), access)
+    val dir  = Files.createTempDirectory("wvlet-project-grants-test").toString
+    val keys = ApiKeyAuthenticator(
+      Seq(
+        key("svc-finance", Some("acme")),
+        key("dave", Some("other")),
+        key("eve", Some("acme")),
+        key("eve", Some("other")),
+        key("frank", None)
+      )
+    )
+    (ProjectStore(dir, ProjectAuthorizer.of(access, keys.orgsOf)), access)
+
+  private def key(user: String, org: Option[String]): ApiKeyEntry = ApiKeyEntry(
+    ApiKeyAuthenticator.sha256Hex(s"${user} of ${org}"),
+    user,
+    org = org
+  )
 
   private def manifest(runAs: Option[String] = None): String =
     val r = runAs.map(u => s""", "runAs": "${u}"""").getOrElse("")
@@ -102,6 +119,20 @@ class GrantProjectAuthorizerTest extends UniTest:
     // Unchanged runAs needs only deploy
     deployAs(store, ci, runAs = Some("svc-finance")).revision shouldBe 3
     denied(store.activateRevision("etl", 1, ci))
+  }
+
+  test("should let an org admin set runAs only to a user known to be in their org alone") {
+    val (store, access) = newStore()
+    deployAs(store, alice)
+    access.grant(grantOf("ownership", "project etl", "user carol"))
+    // Of another org, of both, of none, unknown, and the admin of another org
+    for user <- Seq("dave", "eve", "frank", "mallory", "oscar") do
+      denied(deployAs(store, carol, runAs = Some(user)))
+    for user <- Seq("svc-finance", "alan", "carol") do
+      deployAs(store, carol, runAs = Some(user)).runAs shouldBe Some(user)
+    // A server admin may name anyone
+    val root = Principal("root")
+    deployAs(store, root, runAs = Some("dave")).runAs shouldBe Some("dave")
   }
 
   test("should hide another principal's deploy in progress") {

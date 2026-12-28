@@ -21,16 +21,31 @@ import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.job.*
 import wvlet.lang.runner.activity.CommandRunner
+import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.lang.server.monitor.PeriodicAudit
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ThreadUtil
 import wvlet.uni.util.ULID
 
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.time.Instant
+import java.util.HexFormat
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.nio.charset.StandardCharsets.US_ASCII
 import scala.collection.mutable
 import scala.util.control.NonFatal
+
+/** A caller that showed the code of a launch: it may claim that launch, and do nothing else */
+case class LaunchCode(pool: String, attempt: TaskAttempt)
+
+/** A process that claimed a launch: it speaks for that attempt of the pool, and no other */
+case class LaunchedQuerier(pool: String, attempt: TaskAttempt)
 
 /**
   * Runs tasks on the machines of [[MachineConfig]]: gives them to the machines' runners as
@@ -42,13 +57,20 @@ import scala.util.control.NonFatal
   *     what it finds there.
   *   - Everyone needs `run_task` on a machine to run something there, and a runner needs `serve`.
   *     The owner's grant is checked again when its task is given to a runner and when it starts.
+  *     Only the query stages of flows need no grant ([[submitStage]]).
+  *   - A task of a pool gets a process of its own, the querier, through a [[QuerierLauncher]]. The
+  *     first process that starts an attempt has it, and any other one is refused, so a launch that
+  *     arrives late or twice never runs a command again. The rules are modeled in
+  *     `formal/WvletFormal/JobQueue/Launch.lean`: change the model first.
   */
 class MachineTasks(
     store: JobStore,
     val config: MachineConfig,
     access: AccessControl,
     audit: AccessAudit,
-    clock: () => Long = () => System.currentTimeMillis()
+    clock: () => Long = () => System.currentTimeMillis(),
+    launchers: Map[String, QuerierLauncher] = Map.empty,
+    launchExecutor: Option[Executor] = None
 ) extends AutoCloseable
     with LogSupport:
   import MachineTasks.*
@@ -70,12 +92,33 @@ class MachineTasks(
       isAdmin = job.ownerAdmin
     )
 
+    // Whether it needs no `run_task`. Kept in memory only, since who submits a command of the same
+    // text must not get this
+    var isStage = false
+
     // Whether a runner was given the task, and until when it has it without another heartbeat
     var isDelivered     = false
     var leaseUntil      = 0L
     var waitsForMachine = false
 
+    // The process that started it, if this server knows it
+    var holder = Option.empty[String]
+
+    // Of a pool's task: how often this server launched it, why the last launch failed, and why its
+    // querier is known to be gone
+    var launches = 0
+    var failure  = Option.empty[String]
+    var isGone   = Option.empty[String]
+
+    // Whether a second process showed the code of its launch, so that the first may be a stranger
+    var isContested = false
+
+    // Whether a second process showed the code, where that is no reason to end the task
+    var isCodeReused = false
+
     def isRunning: Boolean = job.state == JobState.RUNNING
+
+  end Live
 
   // Guards all below
   private val lock      = Object()
@@ -84,6 +127,7 @@ class MachineTasks(
   private val lastSeen  = mutable.HashMap.empty[String, Long]
   private val lockedAt  = mutable.HashMap.empty[String, Long]
   private val runners   = mutable.HashMap.empty[String, MachineRunner]
+  private val pauses    = mutable.HashMap.empty[String, LaunchPause]
   private var lastTick  = clock()
   private var closed    = false
 
@@ -101,6 +145,16 @@ class MachineTasks(
     ThreadUtil.newDaemonThreadFactory("wvlet-machine-tasks")
   )
 
+  // Launchers may wait for a network, so they are never called under the lock or by the timer
+  private val launchThreads: Option[ExecutorService] =
+    Option.when(launchers.nonEmpty && launchExecutor.isEmpty)(
+      Executors.newVirtualThreadPerTaskExecutor()
+    )
+
+  // One look at a time for each pool, as a cloud service may be slow to answer
+  private val isChecking = launchers.map((pool, _) => pool -> AtomicBoolean(false))
+  private val random     = SecureRandom()
+
   /** Goes on with the tasks in the store, and starts to watch the runners */
   def start(): Unit =
     lock.synchronized {
@@ -108,21 +162,74 @@ class MachineTasks(
         .active()
         .filter(_.kind == JobKind.TASK)
         .sortBy(j => (j.createdAt, j.jobId))
+        .filterNot(cancelWaitingStage)
         .foreach { j =>
-          val live = Live(j, j.spec.task.get)
+          val live     = Live(j, j.spec.task.get)
+          val launched = store.launchOf(j.jobId, j.attemptId)
           tasks += j.jobId -> live
+          launched.foreach(l =>
+            launchers.get(l.pool).foreach(_.resume(attemptOf(live), l.launchId, l.container))
+          )
           if live.isRunning then
             placement.adopt(j.jobId, needsOf(live.task), j.target)
             live.isDelivered = true
             live.leaseUntil = clock() + leaseMillis
+            launched.foreach { l =>
+              live.holder = l.querier
+              if l.isContested then
+                contested(live)
+            }
           else
             // A runner may have got it from the previous server, and must not start it
+            val before = attemptOf(live)
             newAttempt(live)
+            launched
+              .flatMap(l => launchers.get(l.pool))
+              .foreach(l => inBackground(l.stop(before, hasReported = false)))
             placement.submit(j.jobId, needsOf(live.task))
         }
     }
     timer.scheduleWithFixedDelay(() => tick(), TickMillis, TickMillis, TimeUnit.MILLISECONDS)
     timer.scheduleWithFixedDelay(() => sweepLogs(), 0, LogSweepMinutes, TimeUnit.MINUTES)
+    if launchers.nonEmpty then
+      timer.scheduleWithFixedDelay(
+        () =>
+          isChecking.foreach { (pool, flag) =>
+            if flag.compareAndSet(false, true) then
+              inBackground {
+                try checkQueriers(pool)
+                finally flag.set(false)
+              }
+          },
+        TickMillis,
+        TickMillis,
+        TimeUnit.MILLISECONDS
+      )
+
+  end start
+
+  // The run that submitted the stage ended with the server, and submits it again when it resumes
+  private def cancelWaitingStage(j: JobInfo): Boolean =
+    val isWaiting =
+      j.state == JobState.QUEUED && MachineStagePools.isStageCommand(j.spec.task.get.command)
+    if isWaiting then
+      val reason =
+        "The server stopped before this flow stage started. It starts again when its run is resumed"
+      store.write(
+        Seq(JobWrite.Finish(j.jobId, j.attemptId, JobState.CANCELED, now, None, Some(reason)))
+      )
+      store
+        .launchOf(j.jobId, j.attemptId)
+        .foreach { l =>
+          launchers
+            .get(l.pool)
+            .foreach { launcher =>
+              val attempt = TaskAttempt(j.jobId, j.attemptId)
+              launcher.resume(attempt, l.launchId, l.container)
+              inBackground(launcher.stop(attempt, hasReported = false))
+            }
+        }
+    isWaiting
 
   override def close(): Unit =
     timer.shutdownNow()
@@ -130,6 +237,8 @@ class MachineTasks(
       closed = true
       lock.notifyAll()
     }
+    launchThreads.foreach(_.shutdown())
+    launchers.values.foreach(_.close())
 
   private[job] def tick(): Unit =
     try
@@ -162,7 +271,7 @@ class MachineTasks(
   private def askedFor(task: TaskSpec): Seq[String] = machinesOf(task.machine)
 
   private def machinesOf(name: Option[String]): Seq[String] =
-    name.fold(config.names)(t => Seq(config.resolve(t).fold(t)(_._1)))
+    name.fold(config.anyMachine)(t => Seq(config.resolve(t).fold(t)(_._1)))
 
   /** Whether `p` may run tasks on the machine, or on one of them all */
   def mayRun(p: Principal, machine: Option[String]): Boolean =
@@ -180,9 +289,8 @@ class MachineTasks(
       requireEnabled()
       machines.toSeq.flatMap(machinesOf).distinct.sorted.foreach(m => requireRunTask(p, Seq(m)))
 
-  private def mayRunOn(p: Principal, task: TaskSpec): Seq[String] = askedFor(task)
-    .filter(config.machines.contains)
-    .filter(isAllowed(p, _, Privilege.run_task))
+  private def mayStartOn(t: Live, machine: String): Boolean =
+    t.isStage || isAllowed(t.owner, machine, Privilege.run_task)
 
   private def isConnected(machine: String): Boolean = lastSeen
     .get(machine)
@@ -197,6 +305,15 @@ class MachineTasks(
   ): Unit = machines.foreach(m =>
     to.decided(p, SecurableObject.machine(m), Privilege.run_task, allowed)
   )
+
+  private def isPool(machine: String): Boolean = config.isPool(machine)
+
+  // Whether tasks can go there now. A pool needs no runner, but rests after a failed launch
+  private def isOpen(machine: String): Boolean =
+    if isPool(machine) then
+      launchers.contains(machine) && !pauses.get(machine).exists(_.until > clock())
+    else
+      isConnected(machine)
 
   /** Fails unless `p` may run tasks on one of `machines`, and returns those */
   private def requireRunTask(
@@ -220,6 +337,114 @@ class MachineTasks(
     report(p, allowed, allowed = true, to)
     allowed
 
+  /** Whom the bearer token of a request stands for, if it is of a launch that isn't over */
+  def launchedCaller(token: String): Option[LaunchedQuerier | LaunchCode] =
+    token match
+      case s"wvq_${jobId}_${attemptId}_${_}" =>
+        store
+          .launchOf(jobId, attemptId)
+          .filter(l =>
+            !l.isContested && l.tokenHash.exists(isHashOf(_, token)) &&
+              isOpenAttempt(jobId, attemptId)
+          )
+          .map(l => LaunchedQuerier(l.pool, TaskAttempt(jobId, attemptId)))
+      case s"wvc_${jobId}_${attemptId}_${_}" =>
+        store
+          .launchOf(jobId, attemptId)
+          .filter(l => isHashOf(l.codeHash, token))
+          .filter { l =>
+            val isOpen = isOpenAttempt(jobId, attemptId)
+            if !isOpen then
+              warn(s"The code of a launch of task ${jobId} on ${l.pool} was used after it was over")
+            isOpen
+          }
+          .map(l => LaunchCode(l.pool, TaskAttempt(jobId, attemptId)))
+      case _ =>
+        None
+
+  private def isHashOf(hash: String, secret: String): Boolean = MessageDigest.isEqual(
+    hash.getBytes(US_ASCII),
+    ApiKeyAuthenticator.sha256Hex(secret).getBytes(US_ASCII)
+  )
+
+  private def isOpenAttempt(jobId: String, attemptId: String): Boolean = store
+    .get(jobId)
+    .exists(j => j.attemptId == attemptId && !j.state.isFinished)
+
+  private def newCode(a: TaskAttempt): String =
+    val secret = new Array[Byte](32)
+    random.nextBytes(secret)
+    s"wvc_${a.jobId}_${a.attemptId}_${HexFormat.of().formatHex(secret)}"
+
+  /**
+    * Gives a launch to the first process that shows its code, with the token that the process made.
+    * That one may ask again, and any other is refused
+    */
+  def claim(code: LaunchCode, r: LaunchClaimRequest): LaunchClaimResponse =
+    def refused(why: String) = LaunchClaimResponse(false, Some(why))
+    requireEnabled()
+    if !r.tokenHash.matches("[0-9a-f]{64}") then
+      throw StatusCode.INVALID_ARGUMENT.newException("tokenHash must be a SHA-256 in hex")
+    val a = code.attempt
+    lock.synchronized {
+      val found =
+        for
+          t <- held(code.pool, a)
+          l <- store.launchOf(a.jobId, a.attemptId)
+        yield (t, l)
+      found match
+        case Some((_, l)) if l.tokenHash.contains(r.tokenHash) =>
+          LaunchClaimResponse(true)
+        case Some((t, l)) if l.tokenHash.isDefined =>
+          // Also if the pool is no longer configured
+          if launchers.get(code.pool).forall(_.showsCode) then
+            warn(s"Two processes showed the code of a launch of task ${a.jobId} on ${code.pool}")
+            if t.isRunning then
+              store.write(Seq(JobWrite.Contest(a.jobId, a.attemptId)))
+              contested(t)
+            else
+              launchFailed(code.pool, a, CodeTaken)
+          else
+            t.isCodeReused = true
+          refused(CodeTaken)
+        case Some((t, _)) if !t.isRunning && clock() <= t.leaseUntil =>
+          store.write(Seq(JobWrite.Claim(a.jobId, a.attemptId, r.tokenHash)))
+          LaunchClaimResponse(true)
+        case _ =>
+          refused("The launch is over: its querier had to start the task earlier")
+    }
+
+  end claim
+
+  // The process that runs the task may be a stranger, whose token is refused from now on. If it is
+  // the querier after all, it stops its command, which `expire` waits for
+  private def contested(t: Live): Unit =
+    t.isContested = true
+    t.leaseUntil = t.leaseUntil.min(clock() + StopMillis)
+
+  // Fails unless `caller` may speak for a machine about these attempts. A pool's tasks are run only
+  // by the processes that were launched for them, and each of those has one attempt
+  private def requireRunner(
+      caller: Principal | LaunchedQuerier,
+      machine: String,
+      attempts: Seq[TaskAttempt]
+  ): Unit =
+    caller match
+      case q: LaunchedQuerier =>
+        requireEnabled()
+        if q.pool != machine || attempts.exists(_ != q.attempt) then
+          throw StatusCode
+            .PERMISSION_DENIED
+            .newException(s"A querier of ${q.pool} may only run task ${q.attempt.jobId}")
+      case p: Principal =>
+        requireServe(p, machine)
+        if isPool(machine) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"${machine} is a pool: the server starts its queriers, one for each task"
+            )
+
   private def requireServe(p: Principal, machine: String): Unit =
     requireEnabled()
     access.refresh()
@@ -241,7 +466,7 @@ class MachineTasks(
     if !config.isEnabled then
       throw StatusCode
         .NOT_IMPLEMENTED
-        .newException("This server runs no tasks on machines. Start it with --machines")
+        .newException("This server runs no tasks on machines. It needs a machines.jsonc")
 
   /**
     * Puts a task of `owner` in the line. The same `requestId` of the same owner starts one task,
@@ -249,8 +474,29 @@ class MachineTasks(
     */
   def submit(task: TaskSpec, owner: Principal, requestId: ULID): JobActionResult =
     requireEnabled()
-    val allowed = requireRunTask(owner, askedFor(task))
-    check(task, allowed)
+    if askedFor(task).isEmpty then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("This server has no machine for tasks that name none. Name a pool")
+    submit(task, owner, requestId, requireRunTask(owner, askedFor(task)), isStage = false)
+
+  /**
+    * [[submit]] of a query stage of a flow, for a pool that a queue of `owner` targets. That queue
+    * is the permission instead of `run_task`, so the command must be the server's own, and the
+    * stage checked against the grants of `owner`
+    */
+  private[job] def submitStage(task: TaskSpec, owner: Principal, requestId: ULID): JobActionResult =
+    requireEnabled()
+    submit(task, owner, requestId, askedFor(task), isStage = true)
+
+  private def submit(
+      task: TaskSpec,
+      owner: Principal,
+      requestId: ULID,
+      machines: Seq[String],
+      isStage: Boolean
+  ): JobActionResult =
+    check(task, machines)
     val id = requestId.toString
     lock.synchronized {
       store.get(id) match
@@ -287,7 +533,9 @@ class MachineTasks(
             createdAt = now
           )
           store.write(Seq(JobWrite.Create(job)))
-          tasks += id -> Live(job, task)
+          val live = Live(job, task)
+          live.isStage = isStage
+          tasks += id -> live
           placement.submit(id, needsOf(task))
           dispatch()
           JobActionResult(id, JobState.QUEUED)
@@ -312,6 +560,8 @@ class MachineTasks(
       refuse("The name or a label seems to hold a secret, which the job history would keep")
     if task.cpus < 1 || task.memoryBytes < 1 then
       refuse("A task needs at least 1 CPU and some memory")
+    if task.exclusive && machines.exists(isPool) && !machines.exists(!isPool(_)) then
+      refuse(s"${machines.mkString(" and ")} is a pool, where no task can have a machine alone")
     if task.exclusive && needsOf(task).bench then
       refuse(
         s"${task
@@ -321,6 +571,15 @@ class MachineTasks(
       )
     if task.timeLimitSeconds < 1 || task.timeLimitSeconds > MaxTimeLimitSeconds then
       refuse(s"The time limit must be within 1 second and ${MaxTimeLimitSeconds / 86400} days")
+    // Those without a limit of their own can run it
+    val limits = machines.map(config.pools.get(_).flatMap(_.launcher.maxTaskSeconds))
+    if limits.nonEmpty && limits.forall(_.exists(_ < task.timeLimitSeconds)) then
+      refuse(
+        s"${machines.mkString(" and ")} runs commands for ${limits
+            .flatten
+            .max} s at most, and the " +
+          s"time limit of this one is ${task.timeLimitSeconds} s. Give it a shorter one"
+      )
     if needsOf(task).bench && task.cpus > config.machines(machines.head).benchCores then
       refuse(
         s"${task.machine.get} has ${config.machines(machines.head).benchCores} CPUs, " +
@@ -405,6 +664,9 @@ class MachineTasks(
               s"other commands on ${m} have not left its benchmark cores"
             case Some(m) if t.waitsForMachine =>
               s"${m} is locked by a command that isn't in this queue"
+            case Some(m) if isPool(m) =>
+              s"a querier of ${m} is starting" +
+                t.failure.fold("")(why => s", after one that failed: ${why}")
             case Some(m) =>
               s"it is starting on ${m}"
             case None =>
@@ -418,7 +680,7 @@ class MachineTasks(
     wait match
       case TaskWait.NoRunner =>
         val asked   = askedFor(t.task)
-        val allowed = mayRunOn(t.owner, t.task)
+        val allowed = asked.filter(m => config.machines.contains(m) && mayStartOn(t, m))
         val large   = allowed.filter(m => needsOf(t.task).fitsIn(config.machines(m)))
         if !config.isEnabled then
           "the server runs no tasks on machines now"
@@ -426,6 +688,9 @@ class MachineTasks(
           s"${t.owner.user} may not run tasks on ${asked.mkString(" or ")} any more"
         else if large.isEmpty then
           s"${allowed.mkString(" and ")} can't hold a task of this size any more"
+        else if large.exists(isPool) then
+          s"the last launch on ${large.mkString(" or ")} failed, and the next one comes soon" +
+            large.flatMap(pauses.get).headOption.fold("")(p => s": ${p.reason}")
         else
           s"no runner is connected on ${large.mkString(" or ")}"
       case TaskWait.Behind(m) =>
@@ -442,6 +707,8 @@ class MachineTasks(
         s"it needs ${needsOf(t.task).cpusOn(config.machines(m))} CPUs, and ${m} has ${free} free"
       case TaskWait.Memory(m, free) =>
         s"it needs ${gigabytes(t.task.memoryBytes)} of memory, and ${m} has ${gigabytes(free)} free"
+      case TaskWait.PoolFull(m, n) =>
+        s"${m} runs ${n} tasks, its maximum"
       case TaskWait.Turn =>
         "it is about to start"
 
@@ -455,23 +722,26 @@ class MachineTasks(
         .map { m =>
           val capacity   = config.machines(m)
           val (used, on) = placement.usageOf(m)
+          val size       = capacity.queriers.max(1)
           MachineInfo(
             m,
-            capacity.cpus,
-            capacity.memoryBytes,
-            isConnected(m),
+            capacity.cpus * size,
+            capacity.memoryBytes * size,
+            isPool(m) || isConnected(m),
             lastSeen.get(m).map(Instant.ofEpochMilli),
             used.cpus,
             used.memoryBytes,
             on,
-            config.benchCores.get(m)
+            config.benchCores.get(m),
+            config.pools.get(m).map(_.launcher.kind),
+            Option.when(capacity.isPool)(capacity.queriers)
           )
         }
     }
 
   /** Waits up to `waitMillis` for a task of a machine */
   def lease(runner: Principal, r: TaskLeaseRequest): TaskLeaseResponse =
-    requireServe(runner, r.machine)
+    requireRunner(runner, r.machine, Nil)
     val until = System.nanoTime() + r.waitMillis.max(0).min(maxPollMillis) * 1000000L
     lock.synchronized {
       takeOver(r.machine, r.runnerId)
@@ -496,7 +766,7 @@ class MachineTasks(
         t.isDelivered = true
         t.leaseUntil = clock() + leaseMillis
         LeasedTask(
-          TaskAttempt(t.job.jobId, t.job.attemptId),
+          attemptOf(t),
           t.task,
           config.benchCores.get(r.machine),
           onBenchCores = needsOf(t.task).bench
@@ -506,6 +776,152 @@ class MachineTasks(
     }
 
   end lease
+
+  /** The task that a querier was launched for, unless it runs already or the launch is given up */
+  def fetch(runner: Principal | LaunchedQuerier, r: TaskFetchRequest): TaskLeaseResponse =
+    requireRunner(runner, r.machine, Seq(r.attempt))
+    if !isPool(r.machine) then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"${r.machine} is a machine, not a pool")
+    lock.synchronized {
+      TaskLeaseResponse(
+        held(r.machine, r.attempt).filterNot(_.isRunning).map(t => LeasedTask(r.attempt, t.task)),
+        heartbeatMillis,
+        config.logs.perTask
+      )
+    }
+
+  private def attemptOf(t: Live): TaskAttempt = TaskAttempt(t.job.jobId, t.job.attemptId)
+
+  private def inBackground(body: => Unit): Unit =
+    try
+      launchExecutor
+        .orElse(launchThreads)
+        .foreach(
+          _.execute { () =>
+            try
+              body
+            catch
+              case NonFatal(e) =>
+                warn(s"Could not look after the queriers: ${e.getMessage}")
+          }
+        )
+    catch
+      case _: RejectedExecutionException =>
+        // The server stops. The next one launches the task under another attempt
+        ()
+
+  // Under the lock, for a task that a pool has just got
+  private def launch(t: Live, pool: String): Unit =
+    val attempt = attemptOf(t)
+    val seconds = config.pools(pool).launchSeconds
+    t.launches += 1
+    t.isDelivered = true
+    t.leaseUntil = clock() + seconds * 1000
+    inBackground {
+      val launcher = launchers(pool)
+      val request  = QuerierLaunch(attempt, ULID.newULIDString, newCode(attempt), seconds)
+      val record   = TaskLaunch(
+        attempt.jobId,
+        attempt.attemptId,
+        request.id,
+        pool,
+        ApiKeyAuthenticator.sha256Hex(request.code),
+        now
+      )
+      try
+        // Not once the attempt was given up
+        if writeOpen(JobWrite.Launch(record)) then
+          launcher
+            .launch(request)
+            .foreach(c => writeOpen(JobWrite.Launched(attempt.jobId, attempt.attemptId, c)))
+          // Canceled meanwhile, when there was nothing to stop yet
+          if lock.synchronized(!closed && held(pool, attempt).isEmpty) then
+            launcher.stop(attempt, hasReported = false)
+      catch
+        case NonFatal(e) =>
+          lock.synchronized(launchFailed(pool, attempt, e.getMessage))
+          // Nobody else does it for one that was given up before
+          launcher.stop(attempt, hasReported = false)
+    }
+
+  end launch
+
+  // For threads of launches, which may outlive the store
+  private def writeOpen(w: JobWrite): Boolean = lock.synchronized(
+    !closed && store.write(Seq(w)).head
+  )
+
+  // Its querier can't start the task any more: it is launched again, a few times at most
+  private def launchFailed(pool: String, attempt: TaskAttempt, reason: String): Unit = held(
+    pool,
+    attempt
+  ).filter(!_.isRunning && !closed)
+    .foreach { t =>
+      val why = cleaned(Option(reason).getOrElse("no reason was given").take(MaxErrorLength))
+      warn(s"Launch ${t.launches} of task ${attempt.jobId} on ${pool} failed: ${why}")
+      pause(pool, why)
+      if t.launches >= MaxLaunches then
+        end(
+          t,
+          JobState.FAILED,
+          Some(StatusCode.LAUNCH_FAILED),
+          Some(
+            s"${pool} could not start a querier in ${MaxLaunches} launches. The last one: ${why}"
+          )
+        )
+      else
+        t.failure = Some(why)
+        giveBack(t)
+      dispatch()
+    }
+
+  // Longer after each failure, but once for launches that fail together
+  private def pause(pool: String, why: String): Unit =
+    val before = pauses.get(pool)
+    if !before.exists(_.until > clock()) then
+      val n = before.fold(0)(_.failures) + 1
+      pauses(pool) = LaunchPause(n, clock() + (1000L << (n - 1).min(6)).min(MaxPauseMillis), why)
+
+  /** Looks for queriers that ended without a word, and for those that should have */
+  private[job] def checkQueriers(): Unit = launchers.keys.foreach(checkQueriers(_))
+
+  private def checkQueriers(pool: String): Unit =
+    val launcher = launchers(pool)
+    val attempts = lock.synchronized {
+      tasks
+        .valuesIterator
+        .filter(t => t.isDelivered && placement.machineOf(t.job.jobId).contains(pool))
+        .map(attemptOf)
+        .toSeq
+    }
+    if attempts.nonEmpty then
+      val found = launcher.check(attempts)
+      lock.synchronized {
+        for
+          (attempt, queriers) <- found
+          t                   <- held(pool, attempt)
+        do
+          if !t.isRunning then
+            if queriers.alive == 0 then
+              queriers.ended.values.headOption.foreach(launchFailed(pool, attempt, _))
+          else if t.isGone.isEmpty then
+            // The end of one that was refused says nothing about the task
+            t.holder
+              .map(_.takeWhile(_ != '.'))
+              .flatMap(queriers.ended.get)
+              .foreach { why =>
+                t.isGone = Some(cleaned(why.take(MaxErrorLength)))
+                t.leaseUntil = t.leaseUntil.min(clock() + StopMillis)
+              }
+      }
+    launcher.sweep((a, launchId) =>
+      lock.synchronized(
+        !closed && store.launchOf(a.jobId, a.attemptId).exists(_.launchId == launchId) &&
+          !isOpenAttempt(a.jobId, a.attemptId)
+      )
+    )
+
+  end checkQueriers
 
   // The first request of a new runner ends the wait of the one before, whose process may be gone,
   // and takes back what that one hasn't started. Tasks it runs stay with it until their lease ends
@@ -539,46 +955,72 @@ class MachineTasks(
     .get(machine)
     .exists(clock() - _ < LockMemoryMillis)
 
-  /** Records that a runner starts a task; false if it must not */
-  def started(runner: Principal, machine: String, attempt: TaskAttempt): Boolean =
-    requireServe(runner, machine)
+  /**
+    * Records that a runner starts a task; false if it must not
+    *
+    * @param runnerId
+    *   an id of the runner's process, which a pool needs
+    */
+  def started(
+      runner: Principal | LaunchedQuerier,
+      machine: String,
+      attempt: TaskAttempt,
+      runnerId: Option[String] = None
+  ): Boolean =
+    requireRunner(runner, machine, Seq(attempt))
+    if isPool(machine) && runnerId.isEmpty then
+      throw StatusCode.INVALID_ARGUMENT.newException("A querier of a pool must tell its runnerId")
     lock.synchronized {
       lastSeen(machine) = clock()
       held(machine, attempt).exists { t =>
         if t.isRunning then
-          // The answer to the first report was lost
-          true
-        else if !isAllowed(t.owner, machine, Privilege.run_task) then
+          // The answer to the first report was lost, or another process has the task. Of a machine,
+          // one runner gets an attempt. Of a pool, several may
+          t.holder.fold(!isPool(machine))(h => runnerId.forall(_ == h))
+        else if !mayStartOn(t, machine) then
           report(t.owner, Seq(machine), allowed = false)
           giveBack(t)
           false
         else
           val applied =
             store
-              .write(Seq(JobWrite.Start(attempt.jobId, attempt.attemptId, now, Some(machine))))
+              .write(
+                Seq(JobWrite.Start(attempt.jobId, attempt.attemptId, now, Some(machine), runnerId))
+              )
               .head
           reload(t)
           t.waitsForMachine = false
+          if applied then
+            t.holder = runnerId
+            pauses -= machine
           lockedAt -= machine
           t.leaseUntil = clock() + leaseMillis
           applied
       }
     }
 
-  def heartbeat(runner: Principal, request: TaskHeartbeatRequest): TaskHeartbeatResponse =
-    requireServe(runner, request.machine)
+  end started
+
+  def heartbeat(
+      runner: Principal | LaunchedQuerier,
+      request: TaskHeartbeatRequest
+  ): TaskHeartbeatResponse =
+    requireRunner(runner, request.machine, request.attempts)
     lock.synchronized {
       lastSeen(request.machine) = clock()
       val (known, unknown) = request.attempts.partition(held(request.machine, _).isDefined)
       val live             = known.map(a => tasks(a.jobId))
-      live.foreach { t =>
-        t.leaseUntil = clock() + leaseMillis
-        val waits = !t.isRunning && request.waitsForMachine.contains(t.job.jobId)
-        // The first time it may just be taking the lock
-        if waits && t.waitsForMachine && !needsOf(t.task).bench then
-          lockedAt(request.machine) = clock()
-        t.waitsForMachine = waits
-      }
+      // A launch has a time of its own
+      live
+        .filter(t => !t.isContested && (t.isRunning || !isPool(request.machine)))
+        .foreach { t =>
+          t.leaseUntil = clock() + leaseMillis
+          val waits = !t.isRunning && request.waitsForMachine.contains(t.job.jobId)
+          // The first time it may just be taking the lock
+          if waits && t.waitsForMachine && !needsOf(t.task).bench then
+            lockedAt(request.machine) = clock()
+          t.waitsForMachine = waits
+        }
       val moved = moveFrom(request.machine, live)
       TaskHeartbeatResponse(
         cancel = known.filter(a => tasks(a.jobId).job.cancelRequestedAt.isDefined),
@@ -610,20 +1052,42 @@ class MachineTasks(
       moved.map(_.job.jobId).toSet
 
   /** Adds output of a running task to its log */
-  def appendLog(runner: Principal, r: TaskLogAppend): TaskLogAppended = append(logs, runner, r)
+  def appendLog(runner: Principal | LaunchedQuerier, r: TaskLogAppend): TaskLogAppended = append(
+    logs,
+    runner,
+    r
+  )
 
   /** Adds to what a running task wrote to `$WVLET_OUTPUT` */
-  def appendOutput(runner: Principal, r: TaskLogAppend): TaskLogAppended = append(
+  def appendOutput(runner: Principal | LaunchedQuerier, r: TaskLogAppend): TaskLogAppended = append(
     outputs,
     runner,
     r
   )
 
+  /** The end of what a task printed, for the server itself */
+  def logEndOf(jobId: String): String = logs.read(jobId, None, LogEndBytes).text
+
+  /** The longest time limit that a task of a pool may have */
+  def longestTimeLimitOf(pool: String): Long =
+    config
+      .pools
+      .get(pool)
+      .flatMap(_.launcher.maxTaskSeconds)
+      .fold(MaxTimeLimitSeconds)(_.min(MaxTimeLimitSeconds))
+
+  /** What one task may use on a machine or pool */
+  def capacityOf(machine: String): MachineCapacity = config.machines(machine)
+
   /** What a task wrote to `$WVLET_OUTPUT` */
   def outputOf(jobId: String): Option[String] = Some(outputs.readAll(jobId)).filter(_.nonEmpty)
 
-  private def append(files: TaskLogs, runner: Principal, r: TaskLogAppend): TaskLogAppended =
-    requireServe(runner, r.machine)
+  private def append(
+      files: TaskLogs,
+      runner: Principal | LaunchedQuerier,
+      r: TaskLogAppend
+  ): TaskLogAppended =
+    requireRunner(runner, r.machine, Seq(r.attempt))
     if lock.synchronized(held(r.machine, r.attempt).exists(_.isRunning)) then
       try
         TaskLogAppended(true, files.append(r.attempt.jobId, r.offset, r.text))
@@ -643,7 +1107,7 @@ class MachineTasks(
     if !access.isAdmin(caller) then
       val ranOn =
         if job.target == AnyMachine then
-          config.names
+          config.anyMachine
         else
           Seq(job.target)
       requireRunTask(caller, ranOn, pollAudit)
@@ -659,14 +1123,14 @@ class MachineTasks(
       .copy(state = Some(stateBefore))
 
   /** Records how a running task ended; false if it had ended, or was given up */
-  def finished(runner: Principal, r: TaskFinishRequest): Boolean =
-    requireServe(runner, r.machine)
+  def finished(runner: Principal | LaunchedQuerier, r: TaskFinishRequest): Boolean =
+    requireRunner(runner, r.machine, Seq(r.attempt))
     // Outside the lock, as the runner chooses the text
     val said = r.error.map(e => cleaned(e.take(MaxErrorLength)))
     lock.synchronized {
       lastSeen(r.machine) = clock()
       held(r.machine, r.attempt)
-        .filter(_.isRunning)
+        .filter(t => t.isRunning && !t.isContested)
         .exists { t =>
           val (state, code, error) =
             r.outcome match
@@ -726,15 +1190,26 @@ class MachineTasks(
           )
         )
         .head
+    stopQuerier(t, hasReported = state != JobState.LOST && t.isRunning)
     tasks -= id
     placement.remove(id)
     lock.notifyAll()
     logs.wakeUp()
     applied
 
+  end end
+
   private def reload(t: Live): Unit = store.get(t.job.jobId).foreach(j => t.job = j)
 
+  private def stopQuerier(t: Live, hasReported: Boolean): Unit =
+    val attempt = attemptOf(t)
+    placement
+      .machineOf(attempt.jobId)
+      .flatMap(launchers.get)
+      .foreach(l => inBackground(l.stop(attempt, hasReported)))
+
   private def newAttempt(t: Live): Unit =
+    stopQuerier(t, hasReported = false)
     val target = targetOf(t.task)
     store.write(
       Seq(JobWrite.Requeue(t.job.jobId, t.job.attemptId, ULID.newULIDString, t.job.queue, target))
@@ -742,6 +1217,7 @@ class MachineTasks(
     reload(t)
     t.isDelivered = false
     t.waitsForMachine = false
+    t.isCodeReused = false
 
   // The runner that had it can't start it any more
   private def giveBack(t: Live): Unit =
@@ -767,29 +1243,57 @@ class MachineTasks(
             t,
             JobState.LOST,
             Some(StatusCode.RUNNER_LOST),
-            Some(s"The runner of ${machine} stopped answering while the task ran")
+            Some(
+              if t.isContested then
+                s"${CodeTaken}, so its result can't be trusted"
+              else
+                t.isGone
+                  .fold(
+                    s"The runner of ${machine} stopped answering while the task ran${reuseOf(t)}"
+                  )(why => s"The querier of ${machine} ended while the task ran: ${why}")
+            )
+          )
+        else if isPool(machine) then
+          val seconds = config.pools(machine).launchSeconds
+          launchFailed(
+            machine,
+            attemptOf(t),
+            s"it did not start the task within ${seconds} s${reuseOf(t)}"
           )
         else
           giveBack(t)
       }
 
+  end expire
+
+  private def reuseOf(t: Live): String =
+    if t.isCodeReused then
+      ". Another process also used its code, which can happen when a launch is delivered twice"
+    else
+      ""
+
   // The machines each task may use now, checking a grant once however many tasks need it
   private def usableMachines(): String => Seq[String] =
-    val connected = config.names.filter(isConnected)
+    val connected = config.names.filter(isOpen)
     val byOwner   = mutable.HashMap.empty[Principal, Seq[String]]
     jobId =>
       val t       = tasks(jobId)
-      val allowed = byOwner.getOrElseUpdate(
-        t.owner,
-        connected.filter(isAllowed(t.owner, _, Privilege.run_task))
-      )
+      val allowed =
+        if t.isStage then
+          connected
+        else
+          byOwner.getOrElseUpdate(
+            t.owner,
+            connected.filter(isAllowed(t.owner, _, Privilege.run_task))
+          )
       t.task.machine match
         case Some(_) =>
           allowed.filter(askedFor(t.task).contains)
         case None =>
-          val open = allowed.filter(m => !isLocked(m) && needsOf(t.task).fitsIn(config.machines(m)))
+          val all  = allowed.filterNot(isPool)
+          val open = all.filter(m => !isLocked(m) && needsOf(t.task).fitsIn(config.machines(m)))
           if open.isEmpty then
-            allowed
+            all
           else
             open
 
@@ -805,17 +1309,20 @@ class MachineTasks(
   private def dispatch(): Unit =
     if !closed then
       val usable    = usableMachines()
-      val connected = config.names.filter(isConnected).toSet
+      val connected = config.names.filter(isOpen).toSet
       val started   = Iterator
         .continually(placement.startNext(usable, connected))
         .takeWhile(_.isDefined)
       started
         .flatten
-        .foreach { (id, _) =>
+        .foreach { (id, machine) =>
           val t = tasks(id)
-          t.isDelivered = false
-          t.leaseUntil = clock() + leaseMillis
-          lock.notifyAll()
+          if isPool(machine) then
+            launch(t, machine)
+          else
+            t.isDelivered = false
+            t.leaseUntil = clock() + leaseMillis
+            lock.notifyAll()
         }
 
   private def now: Instant = Instant.ofEpochMilli(clock())
@@ -840,6 +1347,9 @@ object MachineTasks:
     "The command seems to hold a secret, which the job history would keep. Have the command read " +
       "it from a file on the machine, or from a variable set there"
 
+  private[job] val CodeTaken: String =
+    "Two processes used the one-time code of this launch. Someone else may have read it"
+
   /** The longest time a call waits */
   val MaxPollMillis: Long = 5000L
 
@@ -847,6 +1357,18 @@ object MachineTasks:
   private case class MachineRunner(current: String, replaced: Seq[String])
 
   private val MaxReplaced = 100
+
+  // How often launches of a pool failed in a row, and until when it starts no other one
+  private case class LaunchPause(failures: Int, until: Long, reason: String)
+
+  private val MaxPauseMillis = 60000L
+
+  /** How often a task of a pool is launched until it fails */
+  val MaxLaunches: Int = 3
+
+  // How long a command may still run after its querier was killed: STOP_GRACE of runner.py, and
+  // some time to spare. A task that is LOST may be run again by its user or its flow
+  private val StopMillis = 15000L
 
   private val LogFolder    = "task-logs"
   private val OutputFolder = "task-outputs"
@@ -856,6 +1378,7 @@ object MachineTasks:
   private val LogSweepMinutes     = 10L
   private val TickMillis          = 1000L
   private val MaxWaiting          = 1000
+  private val LogEndBytes         = 64 * 1024
   private val MaxCommandLength    = 16 * 1024
   private val MaxErrorLength      = 2000
   private val MaxTimeLimitSeconds = 7 * 86400L

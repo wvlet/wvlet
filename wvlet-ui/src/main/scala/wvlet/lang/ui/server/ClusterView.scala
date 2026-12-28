@@ -205,6 +205,7 @@ class ClusterView(conn: ServerConnection, selected: Option[String], openStages: 
         .flatMap(_.workers)
         .flatMap(w => w.statusReason.map(w.id -> _))
         .map((id, reason) => p(cls -> "wv-note", s"▲ ${id} gets no new tasks for now: ${reason}.")),
+      a.cluster.flatMap(ClusterStory.scaling).map(t => p(cls -> "wv-muted", t)).toSeq,
       div(cls -> "wv-slots__pointed", pointed.map(_.getOrElse("Point at a bar to see its task."))),
       legend(rows),
       if a.omittedSpans > 0 then

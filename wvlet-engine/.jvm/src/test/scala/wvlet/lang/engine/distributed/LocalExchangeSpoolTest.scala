@@ -18,6 +18,7 @@ import wvlet.uni.test.UniTest
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 
 /** A spool in a local folder: one data file per attempt, plus its index */
 class LocalExchangeSpoolTest extends UniTest:
@@ -38,6 +39,24 @@ class LocalExchangeSpoolTest extends UniTest:
         Option(f.listFiles()).foreach(_.foreach(rm))
         f.delete()
       rm(root)
+
+  private def permissions(f: File): String = PosixFilePermissions.toString(
+    Files.getPosixFilePermissions(f.toPath)
+  )
+
+  test("should keep spilled rows from other users of the machine") {
+    withRoot { root =>
+      val spool = LocalExchangeSpool(root.getPath, task, 1)
+      spool.write(ExchangePage.encode(task.pageKey(0, 0L), batch(Seq(1L))))
+      permissions(spool.dir) shouldBe "rwx------"
+
+      val parent  = File(root, "new/parent")
+      val folders = Seq.fill(2)(ClusterWorkerMain.newSpoolFolder(Some(parent.getPath)))
+      folders.map(permissions) shouldBe Seq.fill(2)("rwx------")
+      folders.map(_.getParentFile) shouldBe Seq.fill(2)(parent)
+      folders.distinct.size shouldBe 2
+    }
+  }
 
   test("should spool a local attempt to one data file and replay it from its index") {
     withRoot { root =>

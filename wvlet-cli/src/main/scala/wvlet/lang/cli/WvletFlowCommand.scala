@@ -34,6 +34,7 @@ import wvlet.lang.runner.FlowRunRetention
 import wvlet.lang.runner.FlowRunStore
 import wvlet.lang.runner.FlowScheduleConfig
 import wvlet.lang.runner.FlowScheduler
+import wvlet.lang.runner.FlowStageTask
 import wvlet.lang.runner.ModelBuildLauncher
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.runner.FlowExecutionResult
@@ -42,6 +43,7 @@ import wvlet.lang.runner.activity.ItemStores
 import wvlet.lang.runner.ScheduledFlow
 import wvlet.lang.runner.ConnectorActivationSink
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.federation.DataBoundary
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
@@ -224,6 +226,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
                   )
               ),
               defaultEngineName = profile.defaultEngine.name,
+              dataBoundary = DataBoundary(profile.connectors),
               activationSinks =
                 FlowExecutor.defaultActivationSinks ++
                   profile
@@ -368,6 +371,12 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
     }
   end session
 
+  @command(description = "Run one stage of a server's flow run. Queriers of pools use it")
+  def stage(
+      @argument(description = "Where the task is, as the server wrote it")
+      file: String
+  ): Unit = FlowStageTask.runCommand(file, sys.env.get("WVLET_OUTPUT"))
+
   @command(description = "Start the scheduler daemon that runs flows on their cron schedules")
   def scheduler(
       flowOption: WvletFlowOption,
@@ -463,6 +472,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
                             )
                         ),
                         defaultEngineName = profile.defaultEngine.name,
+                        dataBoundary = DataBoundary(profile.connectors),
                         activationSinks =
                           FlowExecutor.defaultActivationSinks ++
                             profile

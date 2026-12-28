@@ -13,10 +13,10 @@
  */
 package wvlet.lang.compiler.fusion
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.SourceIO
-import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.model.plan.*
@@ -46,8 +46,7 @@ case class ExtractionInput(name: String, text: String, isSQL: Boolean)
 case class ExtractionReport(models: List[FusedModel], skipped: List[(String, String)]):
   /** The report as text: each model, its rewritten queries, then the skipped queries */
   def render: String =
-    val gen = WvletGenerator()
-    val b   = StringBuilder()
+    val b = StringBuilder()
     if models.isEmpty then
       b ++= "-- No shared model found\n"
     models.foreach { m =>
@@ -61,12 +60,12 @@ case class ExtractionReport(models: List[FusedModel], skipped: List[(String, Str
       b ++= s"-- Model ${m.name}: ${how} ${tables} once for ${m.queries.size} queries " +
         s"(${m.queries.map(_.block.source.name).mkString(", ")})\n"
       m.warnings.foreach(w => b ++= s"-- Warning: ${w}\n")
-      b ++= gen.print(m.modelDef).trim
+      b ++= m.printModel.trim
       b ++= "\n\n"
       m.queries
         .foreach { q =>
           b ++= s"-- ${q.block.source.name}, reading ${m.name}\n"
-          b ++= gen.print(q.rewritten).trim
+          b ++= q.print.trim
           b ++= "\n\n"
         }
     }
@@ -82,7 +81,6 @@ case class ExtractionReport(models: List[FusedModel], skipped: List[(String, Str
     * rewritten query, by path relative to the output folder
     */
   def files: List[(String, String)] =
-    val gen                          = WvletGenerator()
     val used                         = mutable.HashSet.empty[String]
     def unique(base: String): String =
       var n = base
@@ -93,7 +91,7 @@ case class ExtractionReport(models: List[FusedModel], skipped: List[(String, Str
       used += n
       n
     models.flatMap { m =>
-      val model   = s"${unique(m.name)}.wv" -> (gen.print(m.modelDef).trim + "\n")
+      val model   = s"${unique(m.name)}.wv" -> (m.printModel.trim + "\n")
       val queries = m
         .queries
         .map { q =>
@@ -101,7 +99,7 @@ case class ExtractionReport(models: List[FusedModel], skipped: List[(String, Str
             .fileName(q.block.source.name)
             .replaceAll("\\.(wv|sql)", "")
             .replaceAll("[^A-Za-z0-9_]", "_")
-          s"${unique(base)}.wv" -> (gen.print(q.rewritten).trim + "\n")
+          s"${unique(base)}.wv" -> (q.print.trim + "\n")
         }
       model :: queries
     }
@@ -147,9 +145,11 @@ object ModelExtractor:
         .map(_.toLowerCase)
         .toSet
     if queries.size == 1 then
-      List(QuerySource(input.name, queries.head, Some(input.name), local))
+      List(QuerySource(input.name, queries.head, Some(input.name), local, input.isSQL))
     else
-      queries.zipWithIndex.map((q, i) => QuerySource(s"${input.name}#${i + 1}", q, None, local))
+      queries
+        .zipWithIndex
+        .map((q, i) => QuerySource(s"${input.name}#${i + 1}", q, None, local, input.isSQL))
 
   end parse
 
@@ -208,7 +208,11 @@ object ModelExtractor:
     sources.foreach { s =>
       QueryBlock.of(s) match
         case Right(b) =>
-          blocks += b
+          refusalToPrint(s.print) match
+            case Some(reason) =>
+              skipped += s.name -> reason
+            case None =>
+              blocks += b
         case Left(reason) =>
           skipped += s.name -> s"unsupported: ${reason}"
     }
@@ -224,12 +228,46 @@ object ModelExtractor:
       n
     def labels(n: Int): List[String] = (1 to n).map(i => s"q${i}").toList
 
+    // Why a query can't read its model, by its name
+    val refusals = mutable.HashMap.empty[String, String]
+
+    /** The model of the queries whose rewrite can be printed */
+    def fusePrintable(part: List[QueryBlock])(
+        fuse: List[QueryBlock] => Either[String, FusedModel]
+    ): Either[String, FusedModel] = fuse(part).flatMap { m =>
+      val refused = m
+        .queries
+        .flatMap(q => refusalToPrint(q.print).map(reason => q.block.source.name -> reason))
+      refusals ++= refused
+      refusalToPrint(m.printModel) match
+        case Some(reason) =>
+          refusals ++= m.queries.map(_.block.source.name -> reason)
+          Left(reason)
+        case None if refused.isEmpty =>
+          Right(m)
+        case None =>
+          val names = refused.map(_._1).toSet
+          val rest  = part.filterNot(b => names.contains(b.source.name))
+          if rest.size < 2 then
+            Left(refused.head._2)
+          else
+            fusePrintable(rest)(fuse)
+    }
+
     val position = sources.map(_.name).zipWithIndex.toMap
     val groups   = blocks
       .result()
       .groupBy(_.tableKey)
       .values
       .toList
+      .flatMap { group =>
+        // A + with a text means something else in each language
+        if group.flatMap(_.source.textAdditionLanguage).distinct.size > 1 then
+          val (sql, wv) = group.partition(_.source.isSQL)
+          List(sql, wv)
+        else
+          List(group)
+      }
       .sortBy(g => position(g.head.source.name))
     groups.foreach { group =>
       if group.size < 2 then
@@ -256,12 +294,12 @@ object ModelExtractor:
                 s"${main}_totals"
               else
                 s"${main}_by_${keyNames.mkString("_")}"
-            QueryFusion.fuseAggregates(base, part, labels(part.size)) match
+            fusePrintable(part)(p => QueryFusion.fuseAggregates(base, p, labels(p.size))) match
               case Right(model) =>
                 val named = rename(model, modelName(base))
                 models += named
                 remaining = remaining.filterNot(b => named.queries.exists(_.block eq b))
-              case Left(_) =>
+              case _ =>
           }
 
         // Row fusion: over joined tables only, which is the work worth sharing
@@ -277,7 +315,7 @@ object ModelExtractor:
             .sortBy(p => group.indexOf(p.head))
             .foreach { part =>
               val base = s"${ref.tables.map(_.name.split('.').last).mkString("_")}_rows"
-              QueryFusion.fuseRows(base, part, labels(part.size)) match
+              fusePrintable(part)(p => QueryFusion.fuseRows(base, p, labels(p.size))) match
                 case Right(model) =>
                   val named = rename(model, modelName(base))
                   models += named
@@ -297,10 +335,21 @@ object ModelExtractor:
     }
     // A query a model left out says why, instead of the generic reason
     val leftOut = models.result().flatMap(_.leftOut).toMap
-    val reasons = skipped.result().map((n, r) => n -> leftOut.getOrElse(n, r))
+    val reasons = skipped
+      .result()
+      .map((n, r) => n -> refusals.getOrElse(n, leftOut.getOrElse(n, r)))
     ExtractionReport(models.result(), reasons.sortBy(s => position(s._1)))
 
   end extractFrom
+
+  /** Why the text can't be written as Wvlet, if so */
+  private def refusalToPrint(print: => String): Option[String] =
+    try
+      print
+      None
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.NOT_IMPLEMENTED =>
+        Some(e.getMessage)
 
   /** The model with its name and the queries' references to it renamed */
   private def rename(m: FusedModel, name: String): FusedModel =

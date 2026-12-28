@@ -1,40 +1,38 @@
-#include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 int wvlet_compile_main(char* json);
 
 int main(int argc, char** argv) {
-  // Convert argv to json array string
-  char json[1024];
-  size_t pos = 0;
-  size_t remaining = sizeof(json) - 1; // Reserve space for null terminator
-
-  // Start with opening bracket
-  pos += snprintf(json + pos, remaining, "[");
-  remaining = sizeof(json) - pos - 1;
-
+  // Pass the arguments as a JSON array of strings: brackets and a null terminator, then two quotes
+  // and a comma for each argument
+  size_t size = 3;
   for (int i = 1; i < argc; i++) {
-    // Add comma if not the first element
-    if(i != 1) {
-      pos += snprintf(json + pos, remaining, ",");
-      remaining = sizeof(json) - pos - 1;
-    }
-
-    // Add the quoted argument
-    pos += snprintf(json + pos, remaining, "\"%s\"", argv[i]);
-    remaining = sizeof(json) - pos - 1;
-
-    // Check if we're running out of space
-    if (remaining <= 1) {
-      fprintf(stderr, "Error: JSON buffer full\n");
-      return 1;
-    }
+    size += strlen(argv[i]) + 3;
+  }
+  char* json = malloc(size);
+  if (json == NULL) {
+    fprintf(stderr, "Error: out of memory\n");
+    return 1;
   }
 
-  // Add closing bracket
-  pos += snprintf(json + pos, remaining, "]");
+  char* end = json;
+  *end++ = '[';
+  for (int i = 1; i < argc; i++) {
+    if (i != 1) {
+      *end++ = ',';
+    }
+    size_t length = strlen(argv[i]);
+    *end++ = '"';
+    memcpy(end, argv[i], length);
+    end += length;
+    *end++ = '"';
+  }
+  *end++ = ']';
+  *end = '\0';
 
-  wvlet_compile_main(json);
-  return 0;
+  int result = wvlet_compile_main(json);
+  free(json);
+  return result;
 }

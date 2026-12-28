@@ -71,14 +71,16 @@ class RemoteKeyFilterTest extends UniTest:
       sql: String,
       fields: Seq[NamedType],
       rows: Long,
-      budget: RemoteRowBudget
+      budget: RemoteRowBudget,
+      sendsKeys: Boolean = true
   ) = RemoteFragmentSource.ofSQL(
     db,
     name,
     sql,
     fields,
     Some(budget),
-    () => RemoteEstimate(Some(rows))
+    () => RemoteEstimate(Some(rows)),
+    sendsKeys = sendsKeys
   )
 
   /**
@@ -89,7 +91,8 @@ class RemoteKeyFilterTest extends UniTest:
       query: String,
       keyFilters: Boolean,
       dimsRows: Long = 10,
-      toggle: Optimization = Optimization.RemoteKeyFilters
+      toggle: Optimization = Optimization.RemoteKeyFilters,
+      sendsKeys: Boolean = true
   ): (Seq[Seq[Any]], Long) =
     val dimsBudget  = RemoteRowBudget("dims", Long.MaxValue)
     val factsBudget = RemoteRowBudget("facts", Long.MaxValue)
@@ -122,7 +125,8 @@ class RemoteKeyFilterTest extends UniTest:
         field("s", DataType.StringType)
       ),
       60000,
-      factsBudget
+      factsBudget,
+      sendsKeys
     )
     engine.catalog.register(dims)
     engine.catalog.register(facts)
@@ -198,6 +202,13 @@ class RemoteKeyFilterTest extends UniTest:
       toggle = Optimization.RemoteStringKeyFilters
     )
     read shouldBe 60000
+  }
+
+  test("should read every probe row when the keys may not leave") {
+    for q <- Seq(byKey, byString) do
+      val (rows, read) = run(q, keyFilters = true, sendsKeys = false)
+      rows shouldBe run(q, keyFilters = true)._1
+      read shouldBe 60000
   }
 
   test("should start the probe query without the keys when the build isn't estimated small") {

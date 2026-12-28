@@ -48,7 +48,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
   @command(description = "Show the usage of workspace commands", isDefault = true)
   def help: Unit = println(
     "Usage: wvlet workspace (ls|get|put|rm|log|diff|blame|repack) <database path> <workspace> ... " +
-      "[--profile <AWS profile>]\n" +
+      "[--aws-profile <name>]\n" +
       "       wvlet workspace create <database path> <workspace> [--template source|cache]\n" +
       "       wvlet workspace merge <database path> <branch> [--into <branch>] [-m <message>] " +
       "[--resolver <command>]\n" +
@@ -91,7 +91,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
         description = "Leave files of 256 KB or more out until fetched (wvlet workspace fetch)"
       )
       lazyFiles: Boolean = false,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     val folder = dir.getOrElse(workspace.substring(workspace.lastIndexOf('.') + 1))
@@ -147,7 +147,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
         description = "Settle conflicting checkpoints with this command (a merge resolver)"
       )
       resolver: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     if !WvletMountCompat.supported then
@@ -190,7 +190,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       message: Option[String] = None,
       @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
       dir: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     val folder = IOPath.parse(dir.getOrElse("."))
@@ -218,7 +218,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       globs: Seq[String] = Nil,
       @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
       dir: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     val fetched = workingCopy(dir, profile).fetch(globs)
@@ -233,7 +233,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
   def status(
       @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
       dir: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     val st = workingCopy(dir, profile).status()
@@ -261,7 +261,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       message: Option[String] = None,
       @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
       dir: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     val r = workingCopy(dir, profile).commit(message)
@@ -279,7 +279,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
   def pull(
       @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
       dir: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = printUpdate("Pulled", workingCopy(dir, profile).pull())
 
@@ -289,7 +289,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       branch: String,
       @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
       dir: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = printUpdate(
     s"Switched to branch ${branch} at",
@@ -304,7 +304,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       theirs: Boolean = false,
       @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
       dir: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     if paths.isEmpty then
@@ -341,7 +341,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       resolver: Option[String] = None,
       @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
       dir: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     branch match
@@ -378,7 +378,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       name: String,
       @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
       dir: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     val wc = workingCopy(dir, profile)
@@ -397,7 +397,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       into: Option[String] = None,
       @option(prefix = "-m,--message", description = "The commit message")
       message: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = pick(database, WorkspaceMerge.PickOp.Revert, changeset, None, into, message, profile)
 
@@ -415,7 +415,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       into: Option[String] = None,
       @option(prefix = "-m,--message", description = "The commit message")
       message: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = pick(
     database,
@@ -440,7 +440,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
         description = "A new branch for the result (default: re-create the branch)"
       )
       as: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     open(database, profile).rebaseBranch(branch, onto, as) match
@@ -538,7 +538,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
         description = "The Git LFS server (default: <remote>.git/info/lfs for an HTTPS remote)"
       )
       lfsUrl: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     // Parse --every before touching the database or the remote
@@ -586,7 +586,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       database: String,
       @option(prefix = "--into", description = "The branch the merges go to (default: main)")
       into: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     val c = open(database, profile).catalog
@@ -617,7 +617,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       into: Option[String] = None,
       @option(prefix = "--merge", description = "The merge's id, when several have the path")
       merge: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     import LogWarehouse.ResolveUsing
@@ -663,7 +663,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       merge: Option[String] = None,
       @option(prefix = "--into", description = "The branch the merge goes to (default: main)")
       into: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = println(s"Aborted merge ${open(database, profile).abortMerge(merge, into)}")
 
@@ -675,7 +675,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       database: String,
       @argument(description = "The workspace: docs, or sales.docs in schema sales")
       workspace: String,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     val r = open(database, profile).repack(workspace)
@@ -697,7 +697,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       glob: Option[String] = None,
       @option(prefix = "--at", description = "The version to list (default: the latest)")
       at: Option[Long] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     val w = open(database, profile)
@@ -715,7 +715,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       output: Option[String] = None,
       @option(prefix = "--at", description = "The version to read (default: the latest)")
       at: Option[Long] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     val w          = open(database, profile)
@@ -739,7 +739,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       to: Option[String] = None,
       @option(prefix = "-m,--message", description = "The commit message")
       message: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     val w = open(database, profile)
@@ -769,7 +769,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       template: Option[String] = None,
       @option(prefix = "--if-not-exists", description = "Do nothing when the workspace exists")
       ifNotExists: Boolean = false,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     val w      = open(database, profile)
@@ -790,7 +790,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       paths: Seq[String] = Nil,
       @option(prefix = "-m,--message", description = "The commit message")
       message: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     if paths.isEmpty then
@@ -816,7 +816,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       path: Option[String] = None,
       @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
       dir: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     workspace match
@@ -847,7 +847,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       glob: Option[String] = None,
       @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
       dir: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     workspace match
@@ -876,7 +876,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       to: Option[Long] = None,
       @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
       dir: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     (database, workspace) match

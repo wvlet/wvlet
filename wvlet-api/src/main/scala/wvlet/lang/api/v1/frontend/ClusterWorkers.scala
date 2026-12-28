@@ -65,11 +65,32 @@ case class ClusterWorker(
   *   Tasks ready to run that no worker has a free slot for
   * @param workers
   *   Live workers, and those that left or were lost within the last hour
+  * @param scaling
+  *   How the server starts and stops workers; None if it doesn't
   */
 case class WorkerCluster(
     mode: String,
     runningQueries: Int,
     queuedTasks: Int,
     runningTasks: Int,
-    workers: Seq[ClusterWorker]
+    workers: Seq[ClusterWorker],
+    scaling: Option[WorkerScaling] = None
+)
+
+/**
+  * The workers that a server starts and stops by itself (`wvlet server --cluster-workers`).
+  *
+  * @param wanted
+  *   Workers that the work of now and of the last minutes needs
+  * @param starting
+  *   Workers that were started and haven't joined yet
+  * @param failure
+  *   Why workers can't be started, after several tries
+  */
+case class WorkerScaling(
+    minWorkers: Int,
+    maxWorkers: Int,
+    wanted: Int = 0,
+    starting: Int = 0,
+    failure: Option[String] = None
 )

@@ -50,7 +50,9 @@ jobs:
               - 'scripts/**'
       - name: Test the scripts
         if: ${{ steps.filter.outputs.scripts == 'true' }}
-        run: python3 -m unittest discover scripts/monitor/test
+        run: |
+          python3 -m unittest discover scripts/monitor/test
+          python3 -m unittest discover scripts/flaky/test
       - uses: actions/setup-java@v6
         if: ${{ steps.filter.outputs.src == 'true' }}
         with:

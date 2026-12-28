@@ -1,0 +1,1 @@
+from t save to 'x.parquet' with $compression: 'zstd'

@@ -18,6 +18,7 @@ import wvlet.lang.api.v1.access.AccessApi
 import wvlet.lang.api.v1.access.AccessApi.LoginConfig
 import wvlet.lang.api.v1.access.AccessApi.WhoAmI
 import wvlet.lang.api.v1.frontend.FrontendRPC
+import wvlet.lang.compiler.WvletHome
 import wvlet.uni.auth.OAuthClient
 import wvlet.uni.auth.OAuthException
 import wvlet.uni.auth.TokenStore
@@ -26,7 +27,6 @@ import wvlet.uni.http.HttpException
 import wvlet.uni.http.HttpMethod
 import wvlet.uni.http.Request
 import wvlet.uni.io.FileSystem
-import wvlet.uni.io.IO
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONDouble
 import wvlet.uni.json.JSON.JSONLong
@@ -36,13 +36,14 @@ import wvlet.uni.weaver.Weaver
 
 /**
   * `wvlet login`: signs a user in to a wvlet server with the server's identity provider (OAuth
-  * device authorization grant), and keeps the tokens under `~/.wvlet/credentials/`, one pair of
-  * files per server: `<host>_<port>.json` (tokens, owner-only) and `<host>_<port>.client.json` (the
-  * provider's issuer, client id, and token endpoint, so a refresh needs no discovery).
+  * device authorization grant), and keeps the tokens under `credentials/` in [[WvletHome]], one
+  * pair of files per server: `<host>_<port>.json` (tokens, owner-only) and
+  * `<host>_<port>.client.json` (the provider's issuer, client id, and token endpoint, so a refresh
+  * needs no discovery).
   *
   * Clients send the OIDC ID token, whose audience is the client id the server accepts.
   */
-class ServerLogin(credentialsDir: String):
+class ServerLogin(credentialsDir: => String):
   import ServerLogin.*
 
   private def tokenFile(baseUri: String): String =
@@ -83,7 +84,7 @@ class ServerLogin(credentialsDir: String):
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          s"${baseUri} has no sign-in (start it with --oidc-issuer and --oidc-client-id); use an " +
+          s"${baseUri} has no sign-in (its server.jsonc needs oidcIssuer and oidcClientId); use an " +
             "API key in WVLET_SERVER_TOKEN or the profile's token instead"
         )
     }
@@ -96,6 +97,8 @@ class ServerLogin(credentialsDir: String):
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(s"The identity provider ${config.issuer} has no device sign-in")
+    // Before the user signs in, since the tokens would be lost
+    FileSystem.createDirectoryIfNotExists(credentialsDir)
     val device = LoginCompat.await(oauth.deviceLogin(scopes = config.scopes))
     show(
       device
@@ -108,7 +111,6 @@ class ServerLogin(credentialsDir: String):
       throw StatusCode
         .UNAUTHENTICATED
         .newException("The identity provider returned no ID token; is the openid scope allowed?")
-    FileSystem.createDirectoryIfNotExists(credentialsDir)
     val saved = SavedClient(config.issuer, clientId, oauth.tokenEndpoint)
     FileSystem.writeString(clientFile(baseUri), Weaver.of[SavedClient].toJson(saved))
     storeOf(saved, baseUri).save(tokens)
@@ -197,8 +199,8 @@ class ServerLogin(credentialsDir: String):
 
 end ServerLogin
 
-/** Sign-ins saved under `~/.wvlet/credentials` */
-object ServerLogin extends ServerLogin(s"${IO.homeDirectory}/.wvlet/credentials"):
+/** Sign-ins saved under `credentials` in [[WvletHome]] */
+object ServerLogin extends ServerLogin(WvletHome.pathOf("credentials")):
 
   /** The provider's client a saved sign-in refreshes with. Holds no secrets */
   case class SavedClient(issuer: String, clientId: String, tokenEndpoint: String)

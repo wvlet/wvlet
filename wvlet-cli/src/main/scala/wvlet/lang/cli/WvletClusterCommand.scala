@@ -45,6 +45,11 @@ case class WvletClusterWorkerOption(
     )
     drainSeconds: Option[Int] = None,
     @option(
+      prefix = "--max-silence-seconds",
+      description = "Exit once the coordinator hasn't answered for this long (default: keep trying)"
+    )
+    maxSilenceSeconds: Option[Int] = None,
+    @option(
       prefix = "--token-from-stdin",
       description = "Read the cluster token from stdin, and exit when stdin closes"
     )
@@ -68,15 +73,16 @@ class WvletClusterCommand(opts: WvletCliGlobalOption) extends LogSupport:
   def worker(o: WvletClusterWorkerOption): Unit =
     val args =
       Seq(
-        "--coordinator"      -> o.coordinator,
-        "--id"               -> o.id,
-        "--host"             -> o.host,
-        "--port"             -> o.port,
-        "--advertise"        -> o.advertise,
-        "--slots"            -> o.slots,
-        "--spool-dir"        -> o.spoolDir,
-        "--heartbeat-millis" -> o.heartbeatMillis,
-        "--drain-millis"     -> o.drainSeconds.map(s => (s * 1000L).toString)
+        "--coordinator"        -> o.coordinator,
+        "--id"                 -> o.id,
+        "--host"               -> o.host,
+        "--port"               -> o.port,
+        "--advertise"          -> o.advertise,
+        "--slots"              -> o.slots,
+        "--spool-dir"          -> o.spoolDir,
+        "--heartbeat-millis"   -> o.heartbeatMillis,
+        "--drain-millis"       -> o.drainSeconds.map(s => (s * 1000L).toString),
+        "--max-silence-millis" -> o.maxSilenceSeconds.map(s => (s * 1000L).toString)
       ).flatMap((k, v) => v.toSeq.flatMap(Seq(k, _))) ++ (
         if o.tokenFromStdin then
           Seq(ClusterWorkerConfig.TokenFromStdin)

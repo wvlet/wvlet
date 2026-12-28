@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.v1.flow.StageState
 
 /**
@@ -29,6 +30,12 @@ import wvlet.lang.api.v1.flow.StageState
   *   polling count toward the stage's time
   * @param rows
   *   The rows of the materialized stage table, when the stage engine can count them cheaply
+  * @param version
+  *   The L-Store version that the stage table was committed at, for a run whose stages run in other
+  *   processes. Later stages read the table at it, after a resume too
+  * @param request
+  *   The request id that every attempt of the stage writes its rows under, in this execution of the
+  *   run and in those that resume it, so that they are in L-Store once
   */
 case class StageRunRecord(
     name: String,
@@ -40,7 +47,9 @@ case class StageRunRecord(
     lastPollAtMillis: Option[Long] = None,
     startedAtMillis: Option[Long] = None,
     finishedAtMillis: Option[Long] = None,
-    rows: Option[Long] = None
+    rows: Option[Long] = None,
+    version: Option[Long] = None,
+    request: Option[String] = None
 )
 
 /**
@@ -123,13 +132,19 @@ case class FlowRunRecord(
 
   /**
     * The flow call form of the run reconstructed from the recorded arguments, e.g. `F(segment =
-    * 'a')`. Arguments are listed in name order for a deterministic rendering
+    * 'a')`. Arguments are listed in name order for a deterministic rendering. It is for display:
+    * the value of an argument whose name marks a secret, such as `token`, is `***`
     */
   def flowCallForm: String =
     if args.isEmpty then
       flowName
     else
-      s"${flowName}(${args.toList.sortBy(_._1).map((k, v) => s"${k} = ${v}").mkString(", ")})"
+      s"${flowName}(${StatementSecrets
+          .redactArgs(args)
+          .toList
+          .sortBy(_._1)
+          .map((k, v) => s"${k} = ${v}")
+          .mkString(", ")})"
 
 end FlowRunRecord
 

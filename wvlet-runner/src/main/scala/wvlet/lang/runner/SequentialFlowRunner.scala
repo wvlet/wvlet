@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.flow.StageState
@@ -117,6 +118,8 @@ class SequentialFlowRunner(
     val paramBindings = FlowParams.bind(definition, args)
     val bindings      =
       FlowBindings.runTimeBindings(LocalTime.format(startedAt, schedule.timezone)) ++ paramBindings
+    val runArgs = FlowBindings.renderBindings(paramBindings)
+    ctx.global.addSecrets(StatementSecrets.valuesInArgs(runArgs))
     val flow    = FlowParams.substitute(definition, bindings)
     val lowered = FlowLowering.lower(flow)
     val owner   = ULID.newULIDString
@@ -125,9 +128,10 @@ class SequentialFlowRunner(
       flow.name.name,
       lowered.stages,
       startedAt,
-      args = FlowBindings.renderBindings(paramBindings),
+      args = runArgs,
       runTimeMillis = Some(startedAt),
-      owner = Some(owner)
+      owner = Some(owner),
+      hideSecrets = ctx.hideSecrets
     )
     workEnv.info(s"Executing flow ${plan.flowName} (run: ${plan.runId})")
     val unmet = FlowRunState.unmetDependency(
@@ -275,7 +279,11 @@ class SequentialFlowRunner(
       plan: FlowRunPlan,
       schedule: FlowScheduleConfig
   )(using ctx: Context):
-    private var state                      = FlowRunState.start(plan)
+    private var state = FlowRunState.start(
+      plan,
+      withRequests = plan.stages.filter(engineOf(_).supportsRequests).map(_.name).toSet
+    )
+
     private val attempts                   = mutable.ListBuffer.empty[Attempt]
     private var cancelled                  = false
     private var timedOut                   = false
@@ -520,9 +528,13 @@ class SequentialFlowRunner(
         lowered.routeFilters
       ) match
         case save: Save =>
-          engineOf(ls).save(save, NoHooks)
+          engineOf(ls).save(save, hooksOf(ls))
         case query =>
-          engineOf(ls).createTableAs(plan.tableOf(ls.name), query, NoHooks)
+          engineOf(ls).createTableAs(plan.tableOf(ls.name), query, hooksOf(ls))
+
+    private def hooksOf(ls: LoweredStage): StatementHooks = NoHooks.copy(request =
+      state.progress(ls.name).request
+    )
 
     private def activate(a: Attempt)(using Context): Unit = a
       .stage

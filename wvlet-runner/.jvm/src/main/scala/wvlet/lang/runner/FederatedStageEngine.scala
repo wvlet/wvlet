@@ -16,8 +16,10 @@ package wvlet.lang.runner
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.connector.CancellableStatement
 import wvlet.lang.connector.Connector
 import wvlet.lang.connector.DBConnector
 import wvlet.lang.model.DataType.NamedType
@@ -51,7 +53,7 @@ private[runner] trait FederatedStageEngine extends FlowStageEngine:
     * Register `sql`, a part of a stage's query that runs on the connector `source`, as
     * `stagingTable`, read from the connector when the stage scans it. Only the wvlet engine reads
     * parts; SQL engines copy whole tables with [[stageForeignTable]]. `parquet` reads DuckDB parts
-    * through a temporary Parquet file
+    * through a temporary Parquet file, and `sendsKeys` lets the part's query hold join keys
     */
   def stageRemotePart(
       source: DBConnector,
@@ -59,7 +61,8 @@ private[runner] trait FederatedStageEngine extends FlowStageEngine:
       sql: String,
       fields: Seq[NamedType],
       estimate: () => RemoteEstimate,
-      parquet: Boolean
+      parquet: Boolean,
+      sendsKeys: Boolean
   ): Unit =
     throw StatusCode.NOT_IMPLEMENTED.newException(s"Stages on ${dbType} can't read remote parts")
 
@@ -96,7 +99,7 @@ private[runner] object FederatedStageEngine:
 end FederatedStageEngine
 
 /** Stages as SQL statements on a [[DBConnector]] */
-private[runner] class DBStageEngine(db: DBConnector)
+private[runner] class DBStageEngine(val db: DBConnector)
     extends SqlStageEngine
     with FederatedStageEngine:
   override def dbType: DBType = db.dbType
@@ -105,11 +108,22 @@ private[runner] class DBStageEngine(db: DBConnector)
 
   override protected def execute(sql: String): Unit = db.execute(sql)
 
-  override protected def executeCancellable(sql: String, hooks: StatementHooks): Unit = db
-    .executeCancellable(sql, hooks.register, hooks.deregister)
+  // The scheduler stops the statement by its hooks, and `QueryCancel.runStoppable` by `onStop`
+  private def stoppable[A](hooks: StatementHooks)(run: (CancellableStatement => Unit) => A): A =
+    @volatile
+    var running: Option[CancellableStatement] = None
+    QueryCancel.onStop(() => running.foreach(_.cancel())) {
+      run { stmt =>
+        running = Some(stmt)
+        hooks.register(stmt)
+      }
+    }
 
-  override protected def queryColumns(sql: String, hooks: StatementHooks): List[String] = db
-    .queryColumnsCancellable(sql, hooks.register, hooks.deregister)
+  override protected def executeCancellable(sql: String, hooks: StatementHooks): Unit =
+    stoppable(hooks)(db.executeCancellable(sql, _, hooks.deregister))
+
+  override protected def queryColumns(sql: String, hooks: StatementHooks): List[String] =
+    stoppable(hooks)(db.queryColumnsCancellable(sql, _, hooks.deregister))
 
   override protected def queryJsonRows(sql: String): List[String] = db.queryJsonRows(sql)
 
@@ -141,7 +155,9 @@ private[runner] class DBActivationSource(val db: DBConnector) extends Activation
     if db.dbType.supportSaveAsFile then
       db.withSession { conn =>
         Using.resource(conn.createStatement()) { stmt =>
-          stmt.execute(FlowStageEngine.copyToFileSQL(table, path, format))
+          QueryCancel.onStop(() => stmt.cancel())(
+            stmt.execute(FlowStageEngine.copyToFileSQL(table, path, format))
+          )
         }
       }
     else
@@ -182,9 +198,19 @@ private[runner] class FederatedWvletStageEngine(session: WvletEngineSession)
       sql: String,
       fields: Seq[NamedType],
       estimate: () => RemoteEstimate,
-      parquet: Boolean
+      parquet: Boolean,
+      sendsKeys: Boolean
   ): Unit = session.registerTemporary(
-    RemoteFragmentSource.ofSQL(source, stagingTable, sql, fields, budget = None, estimate, parquet)
+    RemoteFragmentSource.ofSQL(
+      source,
+      stagingTable,
+      sql,
+      fields,
+      budget = None,
+      estimate,
+      parquet,
+      sendsKeys
+    )
   )
 
 end FederatedWvletStageEngine

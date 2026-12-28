@@ -26,6 +26,8 @@ wvlet [global options] <command> [command options]
 | `-l, --loglevel <level>` | Set log level (error, warn, info, debug, trace) |
 | `-L <pattern>=<level>` | Set log level for specific class patterns |
 
+An option or argument that a command doesn't take is an error, and the command doesn't run.
+
 `compile`, `to_wvlet`, `run`, and `repl` share these options:
 
 | Option | Description |
@@ -118,7 +120,7 @@ wvlet catalog import [options]
 
 | Option | Description |
 |--------|-------------|
-| `--profile <name>` | Profile to connect with |
+| `-p, --profile <name>` | Profile to connect with |
 | `--catalog <name>` | Catalog to import (default: profile catalog) |
 | `--schema <name>` | Import only the specified schema |
 | `--path <folder>` | Output folder (default: `catalog`) |
@@ -136,10 +138,10 @@ wvlet catalog import --profile production --schema sales
 
 ### L-Store databases {#lstore-commands}
 
-The `wvlet catalog` commands from `compact-catalog` on take an L-Store database folder, or its `s3://`, `gs://`, or `az://` URI. For an `s3://` database, their `--profile <name>` names an AWS profile, not a wvlet profile as in `catalog import`: the profile in `~/.aws/config` (SSO profiles too), as `with profile:` does in a query; without it, the AWS environment and default profile are used.
+The `wvlet catalog` commands from `compact-catalog` on take an L-Store database folder, or its `s3://`, `gs://`, or `az://` URI. For an `s3://` database, `--aws-profile <name>` names an AWS profile: the one in `~/.aws/config` (SSO profiles too), as `with profile:` does in a query; without it, the AWS environment and default profile are used.
 
 ```bash
-wvlet catalog check s3://my-bucket/warehouse/prod --profile analytics
+wvlet catalog check s3://my-bucket/warehouse/prod --aws-profile analytics
 ```
 
 ### `wvlet catalog compact-catalog`
@@ -169,7 +171,7 @@ wvlet catalog export-iceberg data/prod orders --at 120
 
 ### `wvlet changes`
 
-Print an L-Store table's row changes after version `--from`, up to `--to` (default: the latest), as JSON lines: one line per changed row, with the table's columns and `_change`, `_version`, `_tx_ordinal`, `_tx_id`, `_author`, and `_time`. It runs `from changes(<table>, from: <v>)` on the database, so the rows are the ones that query returns. A table outside schema `main` is `sales.orders`. `--profile` names the AWS profile of an `s3://` database. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#row-changes).
+Print an L-Store table's row changes after version `--from`, up to `--to` (default: the latest), as JSON lines: one line per changed row, with the table's columns and `_change`, `_version`, `_tx_ordinal`, `_tx_id`, `_author`, and `_time`. It runs `from changes(<table>, from: <v>)` on the database, so the rows are the ones that query returns. A table outside schema `main` is `sales.orders`. `--aws-profile` names the AWS profile of an `s3://` database. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#row-changes).
 
 ```bash
 wvlet changes data/prod orders --from 120
@@ -207,7 +209,7 @@ wvlet changes data/prod orders --subscription etl --follow --sink kafka://broker
 
 ### `wvlet workspace`
 
-Read and change the files of an L-Store [workspace](../engines/wvlet-engine-lstore.md#workspaces) from a shell. Each command takes the database folder (or its `s3://`, `gs://`, or `az://` URI) and the workspace's name (`sales.docs` outside schema `main`), and `--profile` names the AWS profile of an `s3://` database. They work on every CLI (JVM, npm, and native).
+Read and change the files of an L-Store [workspace](../engines/wvlet-engine-lstore.md#workspaces) from a shell. Each command takes the database folder (or its `s3://`, `gs://`, or `az://` URI) and the workspace's name (`sales.docs` outside schema `main`), and `--aws-profile` names the AWS profile of an `s3://` database. They work on every CLI (JVM, npm, and native).
 
 ```bash
 wvlet workspace put data/prod docs notes -m 'import notes'     # a local file, folder, or glob, as one commit
@@ -275,7 +277,7 @@ wvlet workspace unmount [--dir /work/docs]                         # commit the 
 
 - `commit` fails if another writer changed one of your changed files after your folder's version. Run `pull`, then `commit` again. If other writers changed only other files, the commit succeeds, and their changes are written into the folder.
 - `pull` takes each file that changed on one side only. If both sides changed a text file, `pull` merges it by lines. Where the changes overlap, it writes git-style conflict markers (`<<<<<<< ours`, `||||||| base`, `=======`, `>>>>>>> theirs`). If both sides changed a binary file, or one side deleted a file the other changed, `pull` keeps your version. Either way, the file is reported as a conflict. `commit` and `pull` refuse to run until you clear every conflict with `resolve`.
-- A `.wvletignore` file at the folder's root keeps local files out of the workspace. It uses `.gitignore` syntax. Files the workspace already holds are never ignored. `.wvlet/` and `.git/` are always ignored.
+- A `.wvletignore` file at the folder's root keeps local files out of the workspace. It uses `.gitignore` syntax. Files the workspace already holds are never ignored. `.wvlet/` and `.git/` are always ignored, in any folder, and so is a path that could lead out of the folder, such as one that starts with a drive name (`C:`). A workspace refuses to `put` such a path.
 - `merge` in a folder takes the folder's branch as the target. If files conflict, the merge stays staged on that branch, as `wvlet workspace merge` with `--into` does, and the folder is unchanged.
 - `checkout` needs a folder without local changes. Each command finds its folder from the current directory, or from `--dir`. Paths given to `resolve` are relative to the folder's root, as `status` prints them.
 
@@ -344,10 +346,10 @@ wvlet run [options] [query]
 |--------|-------------|
 | `-f, --file <path>` | Run queries from a file |
 | `-t, --target <type>` | Engine to run on: `wvlet` (the in-process [wvlet engine](../engines/wvlet-engine.md), default without `--profile`), duckdb, trino |
-| `-p, --profile <name>` | Run with a connection profile |
+| `-p, --profile <name>` | Run with a connection profile. A name that isn't in `profiles.json` is an error |
 | `--catalog <name>`, `--schema <name>` | Override the default engine's catalog and schema |
 | `--format <type>` | Output format: `box` (default, the first 40 rows; on the wvlet engine, results of more than 10,000 rows are not counted to the end) or `csv` (every row of the last result) |
-| `--host`, `--port`, `--user`, `--https`, `--no-https` | Connect to a Trino coordinator, or with `-t wvlet` to a remote [wvlet server](remote-server.md). Trino uses HTTPS unless you pass `--no-https` or the profile sets `"useHttps": false`; a wvlet server uses HTTP unless you pass `--https`. Passwords and tokens come from the profile only |
+| `--host`, `--port`, `--user`, `--https`, `--no-https` | Connect to a Trino coordinator, or with `-t wvlet` to a remote [wvlet server](remote-server.md). The connection uses HTTPS unless you pass `--no-https` or the profile sets `"useHttps": false`. A wvlet server on the same machine uses HTTP unless you pass `--https`. Passwords and tokens come from the profile only |
 | `--inline` | Run every model from its definition instead of [reading the tables of `wvlet build`](../syntax/model-pipelines.md#query-built-models) |
 | `--timeout <time>` | Stop the run after `500ms`, `30s`, `5m`, or `1h`, and exit with status 1 and `OPERATION_TIMED_OUT` (default: no timeout). It covers compiling and every statement of the run. On the npm `wvlet`, a DuckDB statement is not stopped midway |
 | `-q, --queue <name>`, `--client-tag <tag>` | With `-t wvlet`: the server [queue](./remote-server.md#queues) to wait in, if the server's rules allow it, and a tag its rules can match |
@@ -578,35 +580,21 @@ wvlet server [options]
 
 | Option | Description |
 |--------|-------------|
-| `-p, --port <port>` | Server port (default: 9090) |
+| `--port <port>` | Server port (default: 9090) |
+| `-p, --profile <name>` | Profile whose connectors queries run on (default: the in-process Wvlet engine) |
 | `--open` | Open the web UI in a browser (macOS) |
 | `--tpch` | Load small demo TPC-H tables |
 | `--auth-token <token>` | Require this bearer token on RPC requests (or set `WVLET_SERVER_TOKEN`) |
-| `--api-keys <file>` | Accept the per-user API keys in this file (SHA-256 hashes). See [Users and sign-in](./remote-server.md#users-and-sign-in) |
-| `--oidc-issuer <url>`, `--oidc-audience <aud>` | Accept tokens of this OpenID Connect provider issued for this audience |
-| `--oidc-user-claim`, `--oidc-groups-claim`, `--oidc-org-claim <claim>`, `--oidc-org <org>` | Map token claims to the user (default `email`), groups (default `groups`), and org |
-| `--host <address>` | Address to listen on (default: `127.0.0.1`); other addresses need `--api-keys` or `--oidc-issuer` |
+| `--host <address>` | Address to listen on (default: `127.0.0.1`); other addresses need [users](./remote-server.md#users-and-sign-in) |
+| `--allowed-host <name>` | Also answer requests for this host name, such as `wvlet.example.com`, which a proxy in front of the server passes on. `*.example.com` allows every name under it. Repeatable. By default, a server on `127.0.0.1` answers only `localhost` and loopback addresses, and others get `403 Host not allowed`. With another `--host`, it answers every name unless you set this option. Needs `WVLET_SERVER_TOKEN` or [users](./remote-server.md#users-and-sign-in) |
 | `--max-running-queries <n>` | Queries running at once; others wait in the queue (default: half the CPUs) |
-| `--max-queued-queries <n>` | Queries waiting to run; submissions past it fail with `RESOURCE_EXHAUSTED` (default: 1000). See [Remote Wvlet Server](./remote-server.md#query-queue-and-logs) |
-| `--queues <file>` | Job queues with their limits, and the rules that choose one for each query (default: the `queues.jsonc` beside `--access-policy` if there is one, else a single queue). See [Queues](./remote-server.md#queues) |
-| `--max-query-memory <size>` | Memory one wvlet-engine query may hold, e.g. `2GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit) |
+| `--max-query-memory <size>` | Memory one wvlet-engine query may hold, e.g. `2GB`, before it fails with `RESOURCE_EXHAUSTED` (default: the size of the memory pool) |
 | `--memory-pool-size <size>` | Memory wvlet-engine queries may hold together before queued queries wait (default: 70% of the heap) |
-| `--low-memory-killer-delay <duration>` | How long wvlet-engine queries may stay over the memory pool size, with more than one running, before the one holding the most memory fails with `RESOURCE_EXHAUSTED`, e.g. `10s` or `off` (default: `5s`) |
 | `--allow-remote <prefix>` | Let queries read remote files under this prefix, e.g. `s3://bucket/sales/` or `https://data.example.com/`. Repeatable (default: nothing remote). See [Remote files](./remote-server.md#remote-files) |
 | `--duckdb-external-access` | Let queries on DuckDB connectors open local and remote files, attach databases, and load extensions, with the server's access (default: off). See [Remote files](./remote-server.md#remote-files) |
-| `--access-policy <file>` | Check queries against the grants in this access policy file (default: none). See [Access control](./remote-server.md#access-control) |
 | `--allow-driver-install` | Let queries install a missing JDBC driver (DuckDB, Snowflake) on first use (default: off). See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) |
-| `--projects-dir <folder>` | Folder of the project revisions that [`wvlet deploy`](#wvlet-deploy) uploads, and of their run records and in-process tables (default: `.wvlet/projects` in the server's work folder). Back it up: it is server state, not build output |
-| `--jobs-dir <folder>` | Folder of the job store and its job history database (default: `.wvlet/jobs` in the server's work folder). See [Job history](./remote-server.md#job-history) |
-| `--job-log <uri>` | Record jobs in a log under this object store folder, e.g. `s3://bucket/wvlet-jobs`, instead of `--jobs-dir` (default: none). One server at a time. See [Job log on an object store](./remote-server.md#job-log-on-an-object-store) |
-| `--job-retention <duration>` | How long finished jobs stay in the job history, e.g. `30d` or `12h` (default: `90d`) |
-| `--unrecorded-user <user>` | Keep this user's successful queries and statements out of the job history and the query event log. Repeatable; needs `--api-keys` or `--oidc-issuer` (default: none). See [Job history](./remote-server.md#job-history) |
 | `--cluster-port <port>` | Coordinate a cluster: [workers](../engines/wvlet-engine-cluster.md) join on this port with the token in `WVLET_CLUSTER_TOKEN` or in the file `WVLET_CLUSTER_TOKEN_FILE` names (default: no cluster) |
-| `--cluster-host <address>` | Address the cluster port listens on, e.g. `0.0.0.0` for workers on other hosts (default: `127.0.0.1`) |
-| `--cluster-mode <mode>` | Where wvlet-engine queries run: `auto` (large ones on the cluster), `local`, or `cluster` (default: `auto`) |
-| `--cluster-max-query-memory <size>` | Memory one query may hold on all workers together, e.g. `64GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit) |
-| `--cluster-exchange <uri>` | Keep what the tasks of long cluster queries exchange in this private object store folder, e.g. `s3://bucket/wvlet-exchange`, so that they [go on after a worker is lost](../engines/wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost) or the server restarts (default: none) |
-| `--cluster-durable-after <duration>` | Expected run time from which a query uses `--cluster-exchange`, e.g. `30m` (default: `1h`) |
+| `--cluster-workers <min>-<max>` | [Start and stop workers](../engines/wvlet-engine-cluster.md#let-the-server-start-the-workers) as queries need them, e.g. `0-4`, on this machine or with [`workers.jsonc`](#server-files) elsewhere (default: none, workers are started by hand) |
 
 **Examples:**
 
@@ -617,6 +605,47 @@ wvlet server
 # Start on a custom port and open the web UI
 wvlet server --port 9000 --open
 ```
+
+#### Server files {#server-files}
+
+The server reads its other settings from the folder `~/.wvlet/server/`, or `server/` in [`WVLET_HOME`](#environment-variables). The files have fixed names, and each is optional:
+
+| File | What it holds |
+|------|---------------|
+| `server.jsonc` | The settings below |
+| `api-keys.json` | The users' API keys, as SHA-256 hashes. See [Users and sign-in](./remote-server.md#users-and-sign-in) |
+| `access.json` | What users may do. See [Access control](./remote-server.md#access-control) |
+| `queues.jsonc` | Job queues with their limits, and the rules that choose one for each query. See [Queues](./remote-server.md#queues) |
+| `machines.jsonc` | The machines and pools that run commands. See [Commands on machines](./remote-server.md#commands-on-machines) |
+| `workers.jsonc` | Where on [AWS ECS](../engines/wvlet-engine-cluster-deploy.md#aws-ecs) the workers of `clusterWorkers` start (default: as processes on the server's machine) |
+
+With the folder, the server needs users or a token, unless `server.jsonc` says otherwise. See [Server settings](./remote-server.md#server-settings) for that and for examples.
+
+These are the settings of `server.jsonc`. An option on the command line replaces its setting:
+
+| Setting | Description |
+|---------|-------------|
+| `port`, `host`, `profile`, `catalog`, `schema`, `maxRunningQueries`, `maxQueryMemory`, `memoryPoolSize`, `duckdbExternalAccess`, `allowDriverInstall`, `clusterPort`, `clusterWorkers` | As the options above. `duckdbExternalAccess` and `allowDriverInstall` are `true` or `false` |
+| `allowedHosts`, `allowRemote` | Lists of what `--allowed-host` and `--allow-remote` take. With the option, the list doesn't apply |
+| `allowWebhooks` | URLs that flows may post rows to with `activate('webhook', ...)` and hooks, e.g. `["https://hooks.example.com/wvlet/"]` (default: none). See [Webhooks](./remote-server.md#webhooks) |
+| `authentication` | `"none"` lets everyone who reaches the server use it as an admin. See [Without users](./remote-server.md#without-users) |
+| `oidcIssuer`, `oidcAudience` | Accept tokens of this OpenID Connect provider issued for this audience |
+| `oidcClientId`, `oidcCliClientId` | Public clients for [signing in](./remote-server.md#signing-in) on the web UI and with `wvlet login` |
+| `oidcUserClaim`, `oidcGroupsClaim`, `oidcOrgClaim`, `oidcOrg` | Map token claims to the user (default `email`), groups (default `groups`), and org |
+| `maxQueuedQueries` | Queries waiting to run; submissions past it fail with `RESOURCE_EXHAUSTED` (default: 1000). See [Remote Wvlet Server](./remote-server.md#query-queue-and-logs) |
+| `lowMemoryKillerDelay` | How long wvlet-engine queries may stay over the memory pool size, with more than one running, before the one holding the most memory fails with `RESOURCE_EXHAUSTED`, e.g. `10s` or `off` (default: `5s`) |
+| `maxQueryRunTime` | How long a query may run, without its time in the queue, before it fails with `OPERATION_TIMED_OUT`, e.g. `12h` or `off` (default: `2d`). In a flow that the server starts, it limits [each statement of a stage](../syntax/flow.md#stage-configuration-keys) |
+| `projectsDir` | Folder of the project revisions that [`wvlet deploy`](#wvlet-deploy) uploads, and of their run records and in-process tables (default: `projects` in the [server's state](./remote-server.md#server-state)). Back it up: it is server state, not build output |
+| `jobsDir` | Folder of the job store, its job history database, and the items of activities (default: `jobs` in the [server's state](./remote-server.md#server-state)). See [Job history](./remote-server.md#job-history) |
+| `jobLog` | Record jobs in a log under this object store folder, e.g. `s3://bucket/wvlet-jobs`, instead of `jobsDir` (default: none). One server at a time. See [Job log on an object store](./remote-server.md#job-log-on-an-object-store) |
+| `jobRetention` | How long finished jobs stay in the job history, e.g. `30d` or `12h` (default: `90d`) |
+| `unrecordedUsers` | Keep the successful queries and statements of these users out of the job history and the query event log. Needs [users](./remote-server.md#users-and-sign-in) (default: none). See [Job history](./remote-server.md#job-history) |
+| `clusterHost` | Address the cluster port listens on, e.g. `0.0.0.0` for workers on other hosts (default: `127.0.0.1`) |
+| `clusterMode` | Where wvlet-engine queries run: `auto` (large ones on the cluster), `local`, or `cluster` (default: `auto`) |
+| `clusterWorkerIdle` | How long a worker of `clusterWorkers` may be unneeded before it stops, e.g. `30s` (default: `5m`) |
+| `clusterWorkerMemory` | Heap of each worker of `clusterWorkers`, e.g. `8GB` (default: half of the machine's memory, divided by the most workers) |
+| `clusterMaxQueryMemory` | Memory one query may hold on all workers together, e.g. `64GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit over all workers; on each one, 70% of its heap) |
+| `clusterExchange` | Keep what the tasks of cluster queries expected to run 1 hour or longer exchange in this private object store folder, e.g. `s3://bucket/wvlet-exchange`, so that they [go on after a worker is lost](../engines/wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost) or the server restarts (default: none) |
 
 ### `wvlet cluster worker`
 
@@ -631,7 +660,8 @@ wvlet cluster worker --coordinator http://<server>:9091
 ### Profile Configuration
 
 Create profiles in `~/.wvlet/profiles.json` (parsed as JSONC: comments and trailing
-commas are allowed, and `${ENV_VAR}` references are expanded from the environment).
+commas are allowed, and `${ENV_VAR}` references are expanded from the environment). Set `WVLET_HOME` to keep this file, and the others of
+`~/.wvlet`, in another folder.
 A profile describes a working environment with one or more named connectors; the
 connector marked `"default": true` (or the first one) is the engine queries run on:
 
@@ -664,7 +694,7 @@ connector marked `"default": true` (or the first one) is the engine queries run 
 }
 ```
 
-A connector's `properties` also tune queries that read several connectors: `maxRemoteRows`, `shipRows`, `shipMaxRows`, `shipMaxBytes`, `stagingSchema`, and `copyMaxRows` (see [Federated Queries](federated-queries-reference.md#connector-properties)).
+A connector's `properties` also tune queries that read several connectors: `maxRemoteRows`, `acceptLocalRows`, `shipRows`, `shipMaxRows`, `shipMaxBytes`, `stagingSchema`, and `copyMaxRows` (see [Federated Queries](federated-queries-reference.md#connector-properties)).
 
 Use profiles with `--profile` option:
 
@@ -676,11 +706,9 @@ wvlet run -f query.wv --profile production
 
 | Variable | Description |
 |----------|-------------|
-| `WVLET_HOME` | Wvlet home directory (default: ~/.wvlet) |
-| `WVLET_LOG_LEVEL` | Default log level |
-| `WVLET_DB_TYPE` | Default database type |
+| `WVLET_HOME` | The folder of your `profiles.json`, sign-ins, JDBC drivers, plugins, and the settings and [state](remote-server.md#server-state) of your servers, in place of `~/.wvlet`. An absolute path |
 | `WVLET_NO_DRIVER_INSTALL` | Set to `1` to stop downloading a missing JDBC driver on first use |
-| `WVLET_DRIVER_DIR` | Where JDBC drivers are installed (default: ~/.wvlet/drivers) |
+| `WVLET_DRIVER_DIR` | Where JDBC drivers are installed (default: `drivers` in `WVLET_HOME`) |
 | `WVLET_MAVEN_REPO` | Maven Central mirror for JDBC driver downloads |
 | `WVLET_FEDERATION_DISABLED` | Comma-separated steps of [federated queries](federated-queries-reference.md#turn-steps-off) to turn off, e.g. `federation_ship_small_side` |
 

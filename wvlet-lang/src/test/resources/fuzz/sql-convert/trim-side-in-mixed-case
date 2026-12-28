@@ -1,0 +1,1 @@
+select trim(Both from a) from t

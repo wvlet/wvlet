@@ -30,6 +30,7 @@ import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.lang.runner.WebhookTargets
 import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.InMemoryItemStore
@@ -327,7 +328,7 @@ class ServerRemoteAccessTest extends UniTest:
     val launcher = Launcher.of[ServerRemoteAccessTest.Cmd]
     launcher.execute("run --allow-remote s3://a/ --port 1 --allow-remote https://b.com/")
     ServerRemoteAccessTest.parsed.map(_.allowRemote) shouldBe Some(Seq("s3://a/", "https://b.com/"))
-    ServerRemoteAccessTest.parsed.map(_.port) shouldBe Some(1)
+    ServerRemoteAccessTest.parsed.flatMap(_.port) shouldBe Some(1)
     launcher.execute("run --port 2")
     ServerRemoteAccessTest.parsed.map(_.allowRemote) shouldBe Some(Nil)
   }
@@ -338,18 +339,25 @@ class ServerRemoteAccessTest extends UniTest:
         WvletServer.design(WvletServerConfig(port = 0, allowRemote = Seq(p)))
       }.statusCode shouldBe StatusCode.INVALID_ARGUMENT
     }
-    RemoteAccess.setProcessPolicy(RemoteAccessPolicy.Open)
-    WvletServer.design(WvletServerConfig(port = 0))
-    intercept[WvletLangException](RemoteAccess.check("s3://bucket/x.parquet")).statusCode shouldBe
-      StatusCode.PERMISSION_DENIED
+    val webhooksBefore = WebhookTargets.process
+    try
+      RemoteAccess.setProcessPolicy(RemoteAccessPolicy.Open)
+      WebhookTargets.setProcess(WebhookTargets.Open)
+      WvletServer.design(WvletServerConfig(port = 0))
+      intercept[WvletLangException](RemoteAccess.check("s3://bucket/x.parquet")).statusCode shouldBe
+        StatusCode.PERMISSION_DENIED
+      intercept[WvletLangException](WebhookTargets.process.check("https://example.com/hook"))
+        .statusCode shouldBe StatusCode.PERMISSION_DENIED
+    finally
+      WebhookTargets.setProcess(webhooksBefore)
   }
 
 end ServerRemoteAccessTest
 
 object ServerRemoteAccessTest:
   import wvlet.uni.cli.launcher.command
-  var parsed: Option[WvletServerConfig] = None
+  var parsed: Option[WvletServerOptions] = None
 
   class Cmd:
     @command(description = "run")
-    def run(c: WvletServerConfig): Unit = parsed = Some(c)
+    def run(c: WvletServerOptions): Unit = parsed = Some(c)

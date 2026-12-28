@@ -175,6 +175,13 @@ object PType:
 
   val MaxDecimalPrecision = 38
 
+  /**
+    * The largest scale that readers of files and messages take. Decimals have up to 38 digits after
+    * the point, or some hundred when made from a double, a product, or another tool's file. Beyond
+    * that a few bytes stand for a number of any length
+    */
+  val MaxDecimalScale = 2048
+
   def decimal(precision: Int, scale: Int): Decimal = Decimal(
     math.min(MaxDecimalPrecision, math.max(precision, 1)),
     math.max(0, scale)

@@ -360,8 +360,12 @@ object IcebergSink:
   /** Iceberg's default target size of a data file */
   val DefaultFileBytes: Long = 512L << 20
 
-/** A process doesn't see the folder that a write's files go to */
-final class WriteFolderMissing(message: String) extends Exception(message)
+/**
+  * A process doesn't see the folder that a write's files go to, or with `readsHere`, one that the
+  * query of the write reads
+  */
+final class WriteFolderMissing(message: String, val readsHere: Boolean = false)
+    extends Exception(message)
 
 /** An operator whose rows several tasks can write, instead of returning them */
 trait WritingOperator extends Operator:
@@ -370,6 +374,12 @@ trait WritingOperator extends Operator:
     * `commit`. Throws [[WriteFolderMissing]] when a worker doesn't see the sink's folder
     */
   def writeRows(sink: WriteSink, commit: WriteCommit): Unit
+
+  /**
+    * Call `f` with the id of the durable query that computes the rows, before its tasks start. It
+    * returns whether another process goes on with the query when this one stops
+    */
+  def onDurableStart(f: String => Boolean): Unit = ()
 
   /** Where [[writeRows]] runs, if not where the query's rows would be computed */
   def writePlacement: Option[String] = None

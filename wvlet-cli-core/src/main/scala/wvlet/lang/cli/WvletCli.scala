@@ -186,9 +186,12 @@ object WvletCli:
     )
     .addModule[WvletQueueCommand]("queue", "Show the job queues of a wvlet server")
 
-  /** Run a command line. An unknown command is an error with the closest name */
+  /** Run a command line. An unknown command or option is an error with the closest name */
   def execute(launcher: Launcher, args: Array[String]): Unit =
-    UnknownCommand.report(launcher, args)(launcher.execute(args))
+    UnknownCommand.report(launcher, args) {
+      UnknownOption.reject(launcher, args.toSeq)
+      launcher.execute(args)
+    }
 
   /** Commands that only the JVM CLI (`WvletMain`) has */
   val jvmOnlyCommands: Set[String] = Set("server")

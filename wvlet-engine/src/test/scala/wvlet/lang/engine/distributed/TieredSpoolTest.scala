@@ -14,6 +14,7 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.exec.SharedMemoryLimit
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
@@ -112,7 +113,9 @@ class TieredSpoolTest extends UniTest:
 
   test("should count a worker's buffered page bytes until pages leave memory") {
     val memory = ExchangeMemory(limitBytes = 1L)
-    val a      = ExchangeBuffer(
+    // Of the query of `b` only
+    val query = SharedMemoryLimit(Long.MaxValue)
+    val a     = ExchangeBuffer(
       task,
       1,
       ExchangeDurability.None,
@@ -128,13 +131,16 @@ class TieredSpoolTest extends UniTest:
       null,
       Long.MaxValue,
       0L,
-      workerMemory = memory
+      workerMemory = memory,
+      queryMemory = Some(query)
     )
     a.setReaders(0, Set("c"))
     b.setReaders(0, Set("c"))
     a.add(0, page(0).batch(schema))
     b.add(0, page(1).batch(schema))
     memory.bytes shouldBe a.memoryBytes + b.memoryBytes
+    query.bytes shouldBe b.memoryBytes
+    query.bytes > 0L shouldBe true
     memory.isOver shouldBe true
     a.finish()
     a.spillAll()
@@ -143,9 +149,11 @@ class TieredSpoolTest extends UniTest:
     // An acknowledged page leaves memory
     b.ack("c", 0, 1L)
     memory.bytes shouldBe 0L
+    query.bytes shouldBe 0L
     b.add(0, page(2).batch(schema))
     b.discard()
     memory.bytes shouldBe 0L
+    query.bytes shouldBe 0L
   }
 
   test("should spill a full buffer at once while its worker is over its share") {

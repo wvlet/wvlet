@@ -310,7 +310,7 @@ trait WvletCliCommands extends LogSupport:
             "instead of standard output"
       )
       sink: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = handleCommand {
     // Parse the format before opening a sink, which a failure would leave open
@@ -536,12 +536,15 @@ object WvletCliCommands:
   /** The rows a remote query shows in a box: the server keeps the rest until the result closes */
   val RemoteDisplayRows: Int = 10000
 
-  /** The URL of the wvlet server a connector names: its host, port, and `useHttps` */
+  /**
+    * The URL of the wvlet server a connector names: its host, port, and `useHttps`, which is on
+    * unless the server is on this machine
+    */
   def serverBaseUri(engine: ConnectorConfig): String =
     val host = engine
       .host
       .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException("--host is required"))
-    val useHttps = engine.useHttps.getOrElse(false)
+    val useHttps = engine.useHttps.getOrElse(ConnectorConfig.serverUsesHttps(host))
     val port     = engine
       .port
       .getOrElse(

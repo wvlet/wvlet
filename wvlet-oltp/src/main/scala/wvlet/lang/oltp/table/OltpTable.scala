@@ -116,6 +116,13 @@ case class OltpTable(
 
   /** A row's values in column order, from its primary key and its stored value */
   private[oltp] def decodeRow(pk: Bytes, row: Bytes): Array[Any] =
+    try
+      decodeRowFields(pk, row)
+    catch
+      case _: IndexOutOfBoundsException =>
+        throw TableError(SqlState.InternalError, s"A stored row of ${name} is damaged")
+
+  private def decodeRowFields(pk: Bytes, row: Bytes): Array[Any] =
     val out = new Array[Any](columns.size)
     if keyIndexes.size == 1 then
       out(keyIndexes(0)) = TableCodec.decodeKey(keyTypes(0), pk)

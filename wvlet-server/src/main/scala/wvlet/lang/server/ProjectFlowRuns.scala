@@ -14,8 +14,6 @@
 package wvlet.lang.server
 
 import wvlet.lang.access.AccessControl
-import wvlet.lang.access.Grant
-import wvlet.lang.access.Grantee
 import wvlet.lang.access.Principal
 import wvlet.lang.access.Privilege
 import wvlet.lang.access.SecurableObject
@@ -145,23 +143,16 @@ class ProjectFlowRuns(
 
   /**
     * The principal the runs of a project revision execute as: the revision's `runAs`, else the user
-    * owning the project (the deployer when it is one of several owners), else the revision's
-    * deployer, in the org of the principal that deployed it. The admin when the server has no
-    * access policy
+    * who deployed that revision, in the org of the principal that deployed it. Grants on the
+    * project never decide it, since a grantee isn't asked. The admin when the server has no access
+    * policy
     */
   def runAsOf(project: String, revision: Int): Principal =
     if accessControl.isAllowAll then
       Principal.admin
     else
       val stored = projects.readRevision(project, revision)
-      val owners = accessControl
-        .listGrants(Some(SecurableObject.project(project)))
-        .collect { case Grant(Privilege.ownership, _, Grantee.User(user)) =>
-          user
-        }
-      // Of several owners, the deployer if it is one, else the first by name
-      val owner = stored.deployer.filter(owners.contains).orElse(owners.sorted.headOption)
-      stored.runAs.orElse(owner).orElse(stored.deployer) match
+      stored.runAs.orElse(stored.deployer) match
         case Some(user) =>
           Principal(user, org = stored.org)
         case None =>
@@ -202,10 +193,14 @@ class ProjectFlowRuns(
     }
     (compiled, submit(spec, compiled, principal, queue))
 
-  /** Resume a run of a project with the revision the run recorded, for `principal` */
+  /**
+    * Resume a run of a project with the revision the run recorded, for `principal`. When the
+    * project has another `runAs` by now, the caller must be allowed to set the recorded one again
+    */
   def resumeRun(record: FlowRunRecord, principal: Principal): (CompiledRevision, JobInfo) =
     val project = record.project.get
     authorizeTrigger(record, principal)
+    record.revision.foreach(projects.authorizeRunAsOf(project, _, principal))
     val compiled  = compile(project, record.revision)
     val (_, flow) = invalidRequestOnError(compiled.find(record.flowName))
     (compiled, submit(FlowJobs.resumedRun(flow, record, compiled.principal), compiled, principal))
@@ -260,7 +255,7 @@ class ProjectFlowRuns(
     job
 
   private def body(spec: JobSpec, compiled: CompiledOnce[CompiledRevision]): FlowJobs.Body =
-    options =>
+    (stages, options) =>
       // A dedicated store instance: the run outlives the call that started it
       Control.withResource(FlowRunStore.inFolder(runsFolder)) { runStore =>
         FlowJobs.execute(
@@ -273,7 +268,8 @@ class ProjectFlowRuns(
           runStore,
           taskQueue,
           options.copy(project = spec.project, revision = spec.revision),
-          jobs.commands
+          jobs.commands,
+          stages
         )
       }
 
@@ -348,13 +344,11 @@ class ProjectFlowRuns(
         authorizer.authorize(ProjectAccess(project, ProjectAction.Trigger))
         try
           val (_, flow) = c.find(flowName)
-          // The project's run-as principal and its grants may have changed since the last run
-          val owner = runAsOf(project, c.revision)
-          val spec  = FlowJobs
-            .newRun(flow, Nil, owner, runTime = Some(fireTime.toInstant))
+          val spec      = FlowJobs
+            .newRun(flow, Nil, c.principal, runTime = Some(fireTime.toInstant))
             .copy(project = Some(project), revision = Some(c.revision))
           try
-            jobs.submit(owner, spec)(body(spec, CompiledOnce(() => compileFor(spec))))
+            jobs.submit(c.principal, spec)(body(spec, CompiledOnce(() => compileFor(spec))))
           catch
             case e: WvletLangException if e.statusCode == StatusCode.RESOURCE_EXHAUSTED =>
               warn(s"Skipping scheduled flow ${flowName} of ${project}: ${e.getMessage}")
