@@ -88,6 +88,12 @@ class WvletServerClusterTest extends UniTest:
         f(session.build[QueryService], cluster, session.build[JobStore])
       }
 
+  private def warehouseProfile(dir: java.nio.file.Path): Profile =
+    val default = Profile.defaultWvletProfile
+    default.copy(connectors =
+      default.connectors.map(c => c.copy(properties = c.properties + ("warehouse" -> s"${dir}")))
+    )
+
   private def eventually(what: String)(cond: => Boolean): Unit =
     val deadline = System.currentTimeMillis() + 30_000
     while !cond && System.currentTimeMillis() < deadline do
@@ -128,9 +134,10 @@ class WvletServerClusterTest extends UniTest:
     }
 
   // A server whose cluster queries are durable at `after`, in a store that workers reach over HTTP
-  private def withExchange[A](after: FiniteDuration)(
-      f: (QueryService, ServerCluster, FakeS3Server) => A
-  ): A =
+  private def withExchange[A](
+      after: FiniteDuration,
+      profile: Profile = Profile.defaultWvletProfile
+  )(f: (QueryService, ServerCluster, FakeS3Server) => A): A =
     val s3     = FakeS3Server()
     val bucket = s"exchange-${System.nanoTime()}"
     LogDatabases.setStore(s"s3://${bucket}", s3.store)
@@ -144,6 +151,7 @@ class WvletServerClusterTest extends UniTest:
       withServerJobs(
         Some(ExecutionMode.Distributed),
         noWorkerMillis = 60_000,
+        profile = profile,
         configure =
           c =>
             c.withExchange(ObjectDatabase(s"s3://${bucket}/exchange", StoreAccess(access)))
@@ -209,6 +217,89 @@ class WvletServerClusterTest extends UniTest:
       coordinator.stats.queryRetries.get() shouldBe 0L
       // The epochs stay until late writes are over
       eventually("the exchange objects to go")(s3.store.keys.forall(_.contains("/_epochs/")))
+    }
+  }
+
+  // Each target: a statement before the writes, its name, and the options of `save to`
+  Seq[(String, java.nio.file.Path => (Option[String], String, String))](
+    "a folder"         -> (d => (None, s"'${d}/t/'", " with format: 'parquet'")),
+    "an L-Store table" -> (d => (Some(s"create database '${d}/db' as w"), "w.main.t", "")),
+    "an Iceberg table" -> (_ => (None, "items", ""))
+  ).foreach { (name, targetIn) =>
+    test(s"should write each row to ${name} once when a worker is killed in a durable write") {
+      val dir = java.nio.file.Files.createTempDirectory("wvlet-server-killed-write").toRealPath()
+      val (setup, target, saveOptions) = targetIn(dir)
+      val rows                         =
+        s"""from '${lineitem}' as l
+           |join '${orders}' as o on l.l_orderkey = o.o_orderkey
+           |group by o.o_custkey agg l.l_quantity.sum as q, _.count as n""".stripMargin
+      withExchange(Duration.Zero, warehouseProfile(dir)) { (service, cluster, s3) =>
+        val coordinator = cluster.cluster.get.coordinator
+        val access      = FakeS3Server.environment()
+        val local       = Some("local")
+        setup.foreach(q => run(service, q).errors shouldBe Nil)
+        run(service, "use device local", local).errors shouldBe Nil
+
+        def write(statement: String): QueryDetail =
+          val d = run(service, s"${rows}\n${statement}")
+          d.errors shouldBe Nil
+          d.enginePlans
+            .exists { p =>
+              p.contains("Runs on the cluster") && p.contains("durability durable")
+            } shouldBe true
+          coordinator.stats.resultRows.get() shouldBe 0L
+          d
+
+        // Off the cluster, whose surviving worker halts at that task of any query
+        def shouldHoldRows(times: Int): Unit =
+          def resultRows(q: String): Long =
+            val d = run(service, q, local)
+            d.errors shouldBe Nil
+            d.summary.resultRows.get
+          val all = rows + s"\nconcat { ${rows} }" * (times - 1)
+          resultRows(rows) > 0 shouldBe true
+          resultRows(s"from { ${all} }\nexcept all { from ${target} }") shouldBe 0L
+          resultRows(s"from ${target}\nexcept all { ${all} }") shouldBe 0L
+
+        val first = launch(cluster, 2, environment = access)
+        val whole =
+          try
+            eventually("two workers")(coordinator.liveWorkers == 2)
+            write(s"save to ${target}${saveOptions}")
+          finally
+            first.foreach(_.stop())
+        shouldHoldRows(1)
+        eventually("no live worker")(coordinator.liveWorkers == 0)
+        val stages = whole.clusterQueries.head.stages
+        val inner  = stages.filter(_.inputs.nonEmpty)
+        // The writing stage is the last one
+        inner.size >= 2 shouldBe true
+        inner.last.id shouldBe stages.last.id
+        inner
+          .zipWithIndex
+          .foreach { (stage, i) =>
+            val lost    = coordinator.stats.lostWorkers.get()
+            val workers = launch(
+              cluster,
+              2,
+              name = s"write${stage.id}-",
+              environment = access,
+              haltOnTask = Some(s"${stage.id}.0")
+            )
+            try
+              eventually("two workers")(coordinator.liveWorkers == 2)
+              val d = write(s"append to ${target}")
+              d.clusterQueries.map(_.attempt) shouldBe Seq(1)
+              workers.count(_.isAlive) shouldBe 1
+              coordinator.stats.lostWorkers.get() shouldBe lost + 1
+              shouldHoldRows(i + 2)
+            finally
+              workers.foreach(_.stop())
+            eventually("no live worker")(coordinator.liveWorkers == 0)
+          }
+        coordinator.stats.queryRetries.get() shouldBe 0L
+        eventually("the exchange objects to go")(s3.store.keys.forall(_.contains("/_epochs/")))
+      }
     }
   }
 
@@ -302,10 +393,7 @@ class WvletServerClusterTest extends UniTest:
 
   test("should write the Iceberg tables of a warehouse on the workers") {
     val dir     = java.nio.file.Files.createTempDirectory("wvlet-server-warehouse").toRealPath()
-    val default = Profile.defaultWvletProfile
-    val profile = default.copy(connectors =
-      default.connectors.map(c => c.copy(properties = c.properties + ("warehouse" -> s"${dir}")))
-    )
+    val profile = warehouseProfile(dir)
     withServer(Some(ExecutionMode.Distributed), profile = profile) { (service, cluster) =>
       val workers = launch(cluster, 2)
       try
