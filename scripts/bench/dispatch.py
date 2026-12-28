@@ -14,7 +14,7 @@ apache/hive, a Trino server's folder, a JDK 25, `./sbt cli/pack`, and a jar of t
 classes. Hive runs on YARN and HDFS from its image. Nothing here is protected: the engines listen on
 the link between the hosts, so use it only where nobody else can reach them.
 """
-import argparse, json, os, re, shutil, subprocess, sys, time
+import argparse, csv, json, os, re, shutil, subprocess, sys, time
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("command", choices=["setup", "run", "stop"])
@@ -130,9 +130,10 @@ def setup():
     for d in o.data:
         data, folder = d.split("=")
         for f in os.listdir(folder):
-            if f.endswith(".parquet"):
-                t = f[:-8]
-                both(f"mkdir -p {D}/tables/{data}/{t} && ln -f {folder}/{f} {D}/tables/{data}/{t}/{f}")
+            t = f.removesuffix(".parquet")
+            if f != t or os.path.isdir(f"{folder}/{f}"):
+                files = f"{folder}/{f}" if f != t else f"{folder}/{f}/*.parquet"
+                both(f"mkdir -p {D}/tables/{data}/{t} && ln -f {files} {D}/tables/{data}/{t}/")
     profiles = []
     for data in sorted(os.listdir(f"{D}/tables")):
         s = schema(data)
@@ -158,10 +159,8 @@ def columns(data):
     if not os.path.exists(cache):
         found = {}
         for t in tables(data):
-            out = java("wvlet.lang.cli.WvletMain", "run", "-p", f"wvlet-{data}", "-q", f"describe from {t}", "--format", "json",
-                       check=True, capture_output=True).stdout
-            rows = [json.loads(l) for l in out.splitlines() if l.startswith("{")] or json.loads(out)
-            found[t] = [list(r.values())[:2] for r in rows]
+            out = java("wvlet.lang.cli.WvletMain", "run", "-p", f"wvlet-{data}", "--format", "csv", f"describe from {t}", capture_output=True).stdout
+            found[t] = [r[:2] for r in csv.reader(out.strip().splitlines()[1:])]
         write(cache, json.dumps(found))
     return json.load(open(cache))
 
@@ -336,6 +335,8 @@ def start_hive(datas):
             write(path, text)
     both(f"mkdir -p {D}/hive/work/logs {D}/hive/work/tmp {D}/hive/work/hive-tmp")
     sh(f"rsync -a {D}/hive/conf1 {o.ssh}:{D}/hive/")
+    # The image leaves out the pages of HDFS, without which its servers don't start
+    both(f"mkdir -p {D}/hive/conf0/webapps/hdfs {D}/hive/conf1/webapps/datanode {D}/hive/conf0/webapps/datanode {D}/hive/conf1/webapps/static {D}/hive/conf0/webapps/static")
     log = "/bench/logs"
     if not os.path.exists(f"{D}/hive/work/name/current"):
         sh(f"docker run --rm --user $(id -u):$(id -g) -v /etc/passwd:/etc/passwd:ro -e HADOOP_CONF_DIR=/bench-conf -v {D}/hive/conf0:/bench-conf:ro "
@@ -374,7 +375,7 @@ def stop_hive():
 
 def start_workers():
     for i in (0, 1):
-        cmd = (f"mkdir -p {D}/worker && cd {D}/worker && WVLET_CLUSTER_TOKEN={TOKEN} setsid nohup {JAVA} -Xmx{o.memory}g -cp '{CP}' "
+        cmd = (f"mkdir -p {D}/worker; cd {D}/worker; WVLET_CLUSTER_TOKEN={TOKEN} setsid nohup {JAVA} -Xmx{o.memory}g -Dwvlet.engine.optimizer.disabled=distributed_local_versions -cp '{CP}' "
                f"wvlet.lang.engine.distributed.ClusterWorkerMain --coordinator http://{MASTER}:{CLUSTER} --host {HOSTS[i]} --advertise {HOSTS[i]} "
                f"--slots {CORES // 2} --spool-dir {D}/worker/spool > {D}/worker/worker{i}.log 2>&1 < /dev/null & echo $! > {D}/worker/pid")
         (sh if i == 0 else other)(cmd)
@@ -400,8 +401,10 @@ def run(engine, wanted):
         only = {w.split("/")[1] for w in wanted if w.startswith(f"{data}/")}
         qs = [x for x in queries(data) if not only or x[0].split("/")[1] in only]
         profile = f"{engine if engine in ('trino', 'hive') else 'wvlet'}-{data}"
-        # Round 0 warms up the engine and the page cache, and isn't replayed
-        lines += [f"{t}\t{ps}\t{engine}\t{r}\t{profile}\t{f}" for r in range(o.rounds + 1) for t, ps, f in qs if r or ps == "p0"]
+        # Round 0 warms up the engine and the page cache, and isn't replayed. Hive starts processes
+        # for each query, so it needs only one
+        warm = [x for x in qs if x[1] == "p0"][:1 if engine == "hive" else None]
+        lines += [f"{t}\t{ps}\t{engine}\t{r}\t{profile}\t{f}" for r in range(o.rounds + 1) for t, ps, f in (qs if r else warm)]
     listed = f"{D}/list-{engine}.tsv"
     write(listed, "\n".join(lines) + "\n")
     try:
@@ -415,9 +418,11 @@ def run(engine, wanted):
             sys.exit(f"No engine {engine}")
         env = {**os.environ, "JAVA_HOME": o.jdk, "WVLET_HOME": f"{D}/home/.wvlet", "WVLET_CLUSTER_TOKEN": TOKEN, "BENCH_CLUSTER_HOST": MASTER}
         out = open(f"{D}/server-{engine}.log", "a")
-        r = subprocess.run([JAVA, f"-Xmx{o.memory if engine == 'local' else 16}g", f"-Duser.home={D}/home", "-cp",
+        r = subprocess.run([JAVA, f"-Xmx{o.memory if engine == 'local' else 16}g", f"-Duser.home={D}/home", 
+                            # The copies of a file on two hosts may have other times
+                            "-Dwvlet.engine.optimizer.disabled=distributed_local_versions", "-cp",
                             f"{CP}:{os.path.abspath(o.bench_jar)}", "wvlet.lang.server.DispatchBench", D, listed, f"{D}/{o.out}", str(o.limit),
-                            str(CLUSTER if engine == "cluster" else 0), str(2 if engine == "cluster" else 0)],
+                            str(CLUSTER if engine in ("local", "cluster") else 0), str(2 if engine == "cluster" else 0)],
                            env=env, cwd=f"{D}/work", stderr=out, stdin=subprocess.DEVNULL)
         return r.returncode
     finally:

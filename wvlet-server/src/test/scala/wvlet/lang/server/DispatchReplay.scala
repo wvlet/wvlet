@@ -391,7 +391,8 @@ object DispatchReplay:
     val seeds    = args(1).toInt
     val defaults = args(2).split(",").toSeq
     val engines  = args(3).split(",").toSet
-    val measured = MeasuredRun.read(args.drop(4).map(Path.of(_)).toSeq)
+    // Round 0 warms up
+    val measured = MeasuredRun.read(args.drop(4).map(Path.of(_)).toSeq).filter(_.round > 0)
     val replay   = DispatchReplay(measured.filter(r => engines(r.engine)))
     println("EXCLUDED\ttemplate\tengine\treason")
     replay

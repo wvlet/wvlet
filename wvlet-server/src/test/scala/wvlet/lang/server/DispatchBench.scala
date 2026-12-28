@@ -34,6 +34,9 @@ import scala.jdk.CollectionConverters.*
   * a file. `scripts/bench/dispatch.py` starts it, with the engines that the profiles connect to
   */
 object DispatchBench:
+  // More than any of the queries returns
+  private val MaxRows = 100_000
+
   private object usages extends QueryCounters:
     private val byQuery                       = ConcurrentHashMap[String, QueryUsage]()
     override def onEvent(e: QueryEvent): Unit =
@@ -137,27 +140,30 @@ object DispatchBench:
       rowsDir: Path
   ): MeasuredRun =
     // A session per engine keeps `use device` apart from the other queries
-    val request = QueryRequest(
-      query = query,
+    def request(text: String) = QueryRequest(
+      query = text,
       querySelection = QuerySelection.All,
       profile = Some(profile),
-      isDebugRun = false,
+      maxRows = Some(MaxRows),
       sessionId = Some(s"${r.engine}-${profile}")
     )
-    if r.engine == "local" || r.engine == "cluster" then
-      await(
-        service,
-        service.enqueue(request.copy(query = s"use device ${r.engine}")).queryId,
-        60_000
-      )
-    val id        = service.enqueue(request).queryId
+    // Without a worker the default mode is local too, and it also estimates the input
+    if r.engine == "cluster" then
+      await(service, service.enqueue(request("use device cluster")).queryId, 60_000)
+    val id        = service.enqueue(request(query)).queryId
     val isLimited = !await(service, id, limitMillis)
     if isLimited then
       service.cancel(id)
       await(service, id, 60_000)
-    val info = service.fetchNext(wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest(id, ""))
+    val info  = service.fetchNext(wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest(id, ""))
+    val usage = usages.of(id)
+    // A time of something else would look like a fast engine
+    if usage.outcome == QueryOutcome.FINISHED &&
+      (usage.engines.map(_.kind) != Seq(r.engine) || info.result.forall(_.isTruncated))
+    then
+      throw IllegalStateException(s"${r.template} on ${r.engine} ran as ${usage}")
     r.copy(
-      usage = usages.of(id),
+      usage = usage,
       rows = info.result.filter(_ => info.status == QueryStatus.FINISHED).map(save(_, rowsDir)),
       limited = isLimited,
       error = info.errors.headOption.map(_.message.take(300))
