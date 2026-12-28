@@ -47,6 +47,9 @@ Global / scalaVersion         := SCALA_3
 Global / concurrentRestrictions +=
   Tags.limit(org.scalajs.sbtplugin.ScalaJSPlugin.autoImport.ScalaJSTags.Link, 1)
 
+// The same for Scala Native, whose CI job shares its machine with the test programs
+Global / concurrentRestrictions += Tags.limit(NativeTags.Link, 1)
+
 // Versions are YYYY.(milestone).patch, so the first two components form the binary-compatible series
 ThisBuild / versionScheme := Some("pvp")
 // publishSigned stages releases into target/sona-staging; the Release workflow uploads that tree to
