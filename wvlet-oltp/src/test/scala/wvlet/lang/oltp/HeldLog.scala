@@ -47,6 +47,28 @@ class HeldLog(log: CommitLog = MemoryCommitLog()) extends CommitLog:
 
 end HeldLog
 
+/** A log whose truncations, which follow a flush, wait until the test lets them end */
+class HeldTruncations(log: CommitLog) extends CommitLog:
+  private val open = java.util.concurrent.CountDownLatch(1)
+
+  /** Whether a flush got to its truncation */
+  @volatile
+  var reached = false
+
+  def release(): Unit = open.countDown()
+
+  override def truncateBefore(version: Long): Unit =
+    reached = true
+    open.await()
+    log.truncateBefore(version)
+
+  override def append(records: IndexedSeq[TxnRecord]): Unit = log.append(records)
+  override def readFrom(version: Long): Iterator[TxnRecord] = log.readFrom(version)
+  override def lastVersion: Long                            = log.lastVersion
+  override def close(): Unit                                = log.close()
+
+end HeldTruncations
+
 object HeldLog:
   /** Waits for a condition that other threads bring about */
   def eventually(what: => String)(cond: => Boolean): Unit =

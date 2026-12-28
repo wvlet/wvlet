@@ -148,7 +148,7 @@ class FlowJobs(
       spec = spec,
       createdAt = Instant.now()
     )
-    admit(job, body)(store.write(Seq(JobWrite.Create(job))))
+    admit(job, body)(store.tryWrite(Seq(JobWrite.Create(job))))
     job
 
   end submit
