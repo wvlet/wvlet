@@ -36,7 +36,8 @@ import scala.collection.mutable
   * joins. Single-input conditions filter their inputs, equalities between inputs become hash join
   * keys, and [[JoinOrderOptimizer]] chooses the order and the build sides from [[Stats]]. The tree
   * outputs the same columns as the node, in its join order. A projection puts them back in the
-  * written order where they are read by position: in the query's result, and below set operations.
+  * written order ([[inWrittenOrder]]) where they are read by position: below set operations here,
+  * and in the results of queries and shared CTEs by the planner.
   *
   * The pass always runs, as lowering needs ordered joins; with `reorder_joins` disabled, the inputs
   * join in their written order.
@@ -46,28 +47,15 @@ object ReorderJoins extends Pass:
 
   override def name: String = Optimization.ReorderJoins.name
 
-  override def run(p: RuntimePlan, ctx: OptimizerContext): RuntimePlan = keepingColumns(
-    p,
-    reordered(p, ctx)
-  )
-
-  /** `next` with the columns in the order of `p`, for a reader by position */
-  private def keepingColumns(p: RuntimePlan, next: RuntimePlan): RuntimePlan =
-    val columns = p.output
-    val ids     = next.output.map(_.id)
-    if ids == columns.map(_.id) || ids.toSet != columns.map(_.id).toSet then
-      next
-    else
-      Project(next, columns.map(BExpr.ref), columns)
-
-  private def reordered(p: RuntimePlan, ctx: OptimizerContext): RuntimePlan =
-    val children =
+  override def run(p: RuntimePlan, ctx: OptimizerContext): RuntimePlan =
+    val children = p.children.map(run(_, ctx))
+    val inputs   =
       p match
         case _: Union | _: SetOp =>
-          p.children.map(run(_, ctx))
+          p.children.zip(children).map(inWrittenOrder(_, _))
         case _ =>
-          p.children.map(reordered(_, ctx))
-    p.withChildren(children) match
+          children
+    p.withChildren(inputs) match
       case j: InnerJoins =>
         if ctx.options.isEnabled(Optimization.ReorderJoins) then
           ctx.fired(name)
@@ -94,7 +82,19 @@ object ReorderJoins extends Pass:
       case other =>
         other
 
-  end reordered
+  end run
+
+  /**
+    * `optimized`, the plan of `written`, with its columns in the order of `written`, for a reader
+    * by position. Not for an input of an aggregation, whose rewrites look for the joins below it
+    */
+  def inWrittenOrder(written: RuntimePlan, optimized: RuntimePlan): RuntimePlan =
+    val columns = written.output
+    val ids     = optimized.output.map(_.id)
+    if ids == columns.map(_.id) || ids.toSet != columns.map(_.id).toSet then
+      optimized
+    else
+      Project(optimized, columns.map(BExpr.ref), columns)
 
   private def isOuterHashJoin(j: Join): Boolean =
     j.leftKeys.nonEmpty && !j.buildLeft &&

@@ -271,6 +271,34 @@ class EngineReorderJoinsTest extends UniTest:
     inputs.foreach(_.output.head.name shouldBe "r_regionkey")
   }
 
+  test("return the rows of joins in the columns of their written order") {
+    val written = engine.withOptimizer(options.withDisabled(Optimization.ReorderJoins))
+    def rows(e: WvletEngine, q: String): List[String] =
+      val (r, ctx) = relation(q)
+      e.execute(r)(using ctx)
+        .batches
+        .flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).mkString("|")))
+        .toList
+        .sorted
+    val join = "from region join nation on r_regionkey < n_nationkey"
+    val cte  = s"with j as { ${join} }"
+    List(
+      join,
+      s"${join} where r_name = 'ASIA'",
+      s"${join} limit 1000",
+      s"${join} dedup",
+      s"from { ${join} } concat { ${join} }",
+      // Read once, by two readers, and by a join that is planned again when its rows are known
+      s"${cte} from j where r_regionkey = 0",
+      s"${cte} from { from j where r_regionkey = 0 } concat { from j where r_regionkey = 1 }",
+      s"${cte} from j as a join j as b on a.n_nationkey < b.r_regionkey"
+    ).foreach { q =>
+      val r = rows(engine, q)
+      r.nonEmpty shouldBe true
+      r shouldBe rows(written, q)
+    }
+  }
+
   test("join in written order without reorder_joins") {
     val o       = Optimizer.only(ReorderJoins, options.withDisabled(Optimization.ReorderJoins))
     val ordered = o.run(joins)
