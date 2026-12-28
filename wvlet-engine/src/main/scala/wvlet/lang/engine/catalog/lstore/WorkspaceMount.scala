@@ -94,7 +94,7 @@ class WorkspaceMount private (
   private def writable: Boolean = !copy.isReadOnly
 
   private def onEvent(p: IOPath): Unit =
-    val rel = p.path.stripPrefix(dir.path).stripPrefix("/")
+    val rel = p.posixPath.stripPrefix(dir.posixPath).stripPrefix("/")
     if !WorkingCopy.isReserved(rel) then
       val now = System.currentTimeMillis()
       lastEvent.set(now)

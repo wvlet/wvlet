@@ -104,6 +104,7 @@ condition, operation = [tag (int), field...]
 
 - The CRC32 (IEEE, as uni's `CRC32`) covers the magic and the body. A record that is too short or fails the CRC is `CORRUPTED_LOG_RECORD`; bad magic, an unknown envelope version, a transaction that isn't five fields, or an unknown tag is `UNSUPPORTED_LOG_FORMAT`. Trailing bytes are corrupt.
 - Field values are MessagePack nil, boolean, integer (64-bit), float (64-bit), UTF-8 string, or array. Writers pack integers in their shortest form and `reads` with sorted keys, so equal batches encode to equal bytes.
+- A reader refuses a value with arrays nested deeper than 200 levels as `CORRUPTED_LOG_RECORD`. Writers nest a few.
 - `tx_id` is unique per transaction; a transaction whose `tx_id` is already committed is rejected, which makes retries idempotent.
 - `time_millis` is the committer's wall clock in epoch milliseconds, but at least the previous batch's time + 1 in the same log, so times strictly increase along a log (a branch continues from its fork's time). Replay never reads a clock.
 - Seqs are dense from 1, or from the oldest kept batch of a truncated log (see Log truncation). A branch reads its parent's `log/<seq>` up to its `fork_version` and its own after it.
@@ -216,6 +217,7 @@ A table id is `[seq, tx, ord]`: the version, transaction index in the batch, and
 - **Scope.** The rule covers one log. A branch counts the requests its parent committed up to its fork, and after it each branch counts its own.
 - The caller makes the id once and saves it before the first attempt. An id is a ULID or a UUIDv7, whose 128 bits are written as a ULID; `RequestId` refuses any other text. In particular it refuses a name, since a name reused by mistake would drop the second write without an error. Content isn't compared either: attempts of one request differ in file names and row order.
 - `staging/<attempt_id>` holds the transaction with its request id, so an attempt that another process resumes keeps it. A build that predates request ids would resume it under its attempt id.
+- `LogWarehouse.asRequest` runs one statement as an attempt, and the first commit it makes outside a transaction block is the request's; `beginRequest` is for a block. A statement that writes rows in two commits must use a block, since its first commit alone would count as all of its work. Neither the engine nor flows write `TransactionMetadata`.
 - A transaction with a request id can't hold `PutFiles` yet: an entry's object must be named by the `tx_id`, and garbage collection keeps an open transaction's objects by its attempt id.
 
 ## Mirrored tables
@@ -233,6 +235,7 @@ An OLTP store (`wvlet-oltp`) publishes tables into L-Store through a subscriber 
 ## Types
 
 - Column types are the strings `boolean`, `int` / `integer`, `long` / `bigint`, `double` / `float` / `real`, `string` / `varchar`, `date`, `timestamp` (no time zone, UTC wall time), `timestamptz`, `decimal(p,s)`, `binary`, `null`, and `any` (`LogWarehouse.ptypeOf`). Writers write the engine's names (`PType.name`). An unknown type fails the read of its table.
+- The scale of `decimal(p,s)` is 0 to 2048 (`PType.MaxDecimalScale`). Readers treat a larger one as an unknown type, since a few bytes would then stand for numbers of any length, and writers refuse it. The scale may be over 38 or over the precision: the column of an added file with `decimal(50,45)` is `decimal(38,45)`.
 - Allowed widenings: `int` / `integer` to `long` / `bigint` / `double`; `long` / `bigint` to `double`; `float` / `real` to `double`. Any other type change makes a new column (a nil id).
 - Lists, structs, and maps (feature `nested_columns`) are named by their parts, with exactly this spacing (`NestedTypeNames`):
 
@@ -242,7 +245,7 @@ field  = '"' name '"' " " type        (a " in the name is doubled)
 type   = nested | a column type above except any | "time"
 ```
 
-  For example, `decimal(9,2)[]` and `struct("x" int, "Y z" map(string, long[]))`. A map's key is a scalar. Struct field names are case-sensitive, and `"` always quotes them. `time` (microseconds since midnight) is a type only inside a nested one. A nested type widens to no other type, so any change inside one makes a new column. Writers store a nested type that data files can't hold (a part of type `any` or `interval`, a struct without fields, a nested map key) as `any`.
+  For example, `decimal(9,2)[]` and `struct("x" int, "Y z" map(string, long[]))`. A map's key is a scalar. Struct field names are case-sensitive, and `"` always quotes them. `time` (microseconds since midnight) is a type only inside a nested one. A nested type widens to no other type, so any change inside one makes a new column. Writers store a nested type that data files can't hold (a part of type `any` or `interval`, a struct without fields, a nested map key, a decimal scale over 2048) as `any`.
 - Data files: see Data files below.
 
 ## Data files

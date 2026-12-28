@@ -1,11 +1,13 @@
 package wvlet.lang.server
 
 import wvlet.lang.api.v1.query.ClusterQuery
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.v1.query.QueryMemory
 import wvlet.lang.compiler.query.QueryMemoryUsage
 import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.compiler.query.ResumedWrite
 
 /**
   * Records what one server query sent to its engines: SQL statements for SQL engines, physical
@@ -19,16 +21,28 @@ import wvlet.lang.compiler.query.QueryProgressMonitor
   * @param durable
   *   called when the script's last query runs as the durable cluster query of the given id, with
   *   the number of rows the script returns (None for all); whether the query was kept for a restart
+  * @param durableWrite
+  *   the same for a script that only writes, with the id of its write
+  * @param resumedWrite
+  *   the write that the script started before the server restarted
+  * @param secrets
+  *   the secrets in the query's text ([[StatementSecrets.valuesIn]])
   */
 class QueryRecorder(
     placedBy: Option[String] = None,
-    durable: (String, Option[Int]) => Boolean = (_, _) => false
+    durable: (String, Option[Int]) => Boolean = (_, _) => false,
+    durableWrite: (String, String) => Boolean = (_, _) => false,
+    override val resumedWrite: Option[ResumedWrite] = None,
+    secrets: StatementSecrets.Values = StatementSecrets.Values(Nil)
 ) extends QueryProgressMonitor:
   // The row limit of the script's last query, once it starts
-  private var lastQuery = Option.empty[Option[Int]]
-  private var sqls      = Vector.empty[String]
-  private var plans     = Vector.empty[String]
-  private var memories  = Vector.empty[QueryMemoryUsage]
+  private var lastQuery  = Option.empty[Option[Int]]
+  private var onlyWrites = false
+  private var sqls       = Vector.empty[String]
+  private var plans      = Vector.empty[String]
+  // Whether the last of them is of the statement that started last
+  private var lastIsKept = false
+  private var memories   = Vector.empty[QueryMemoryUsage]
   // Where the statement that starts next runs
   private var placement = Option.empty[String]
   // The parts that ran on the cluster; these hold no plans once they end
@@ -36,15 +50,26 @@ class QueryRecorder(
   // The largest peak of a statement no longer in `memories`
   private var droppedPeak = 0L
 
+  /** Whether the query's text holds secrets, which a message about it may quote in any way */
+  def hasSecrets: Boolean = !secrets.isEmpty
+
+  /** SQL, a plan, or a message of the query, as others see it */
+  def shown(text: String): String = secrets.hide(UrlRedaction.redact(text))
+
   override def reportProgress(metric: QueryMetric): Unit = {}
 
   override def newQuery(sql: String): Unit = synchronized {
     if sqls.size < QueryRecorder.MaxStatements then
-      sqls :+= UrlRedaction.redact(sql)
+      sqls :+= shown(sql)
   }
 
   override def engineQueryPlaced(p: String): Unit = synchronized {
     placement = Some(placedBy.fold(p)(why => s"${p}; ${why}"))
+  }
+
+  override def engineQueryMoved(p: String): Unit = synchronized {
+    if lastIsKept then
+      plans = plans.init :+ shown(s"Moved to ${p}\n${plans.last}")
   }
 
   override def lastQueryStarted(rowLimit: Option[Int]): Unit = synchronized {
@@ -54,6 +79,13 @@ class QueryRecorder(
   override def durableQueryStarted(id: String): Boolean = synchronized(lastQuery).exists(
     durable(id, _)
   )
+
+  override def onlyWriteStarted(): Unit = synchronized {
+    onlyWrites = true
+  }
+
+  override def durableWriteStarted(id: String, writeId: String): Boolean =
+    synchronized(onlyWrites) && durableWrite(id, writeId)
 
   override def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = synchronized {
     if clusterParts.size < QueryRecorder.MaxStatements then
@@ -72,9 +104,10 @@ class QueryRecorder(
       else
         Some(plan)
     synchronized {
+      lastIsKept = text.isDefined && plans.size < QueryRecorder.MaxStatements
       text.foreach(t =>
         if plans.size < QueryRecorder.MaxStatements then
-          plans :+= UrlRedaction.redact(placement.fold(t)(p => s"Runs on ${p}\n\n${t}"))
+          plans :+= shown(placement.fold(t)(p => s"Runs on ${p}\n\n${t}"))
       )
       placement = None
       if memory.isTracking then

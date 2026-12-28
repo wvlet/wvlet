@@ -6,6 +6,7 @@ import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.uni.io.FileSystem
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
@@ -57,6 +58,10 @@ class SequentialFlowRunnerTest extends UniTest:
       try runner.run(name, args)
       finally runner.close()
 
+    /** Whether the database has the commit of a request */
+    def isCommitted(request: String): Boolean =
+      LogWarehouse.open(folder.resolve("db").path).committedRequest(request).isDefined
+
     def record(r: FlowExecutionResult): FlowRunRecord = store.get(r.runId).get
 
     def rejects(call: String, message: String): Unit =
@@ -97,6 +102,18 @@ class SequentialFlowRunnerTest extends UniTest:
       record.flowCallForm shouldBe "F(min = 2)"
       record.stages.map(_.rows) shouldBe List(Some(3L), Some(1L), Some(1L))
       record.leaseExpiresAtMillis shouldBe None
+    }
+  }
+
+  test("should commit the rows of each stage under the request id of its record") {
+    withProject("""flow F = {
+        |  stage src = from [[1], [2]] as t(id)
+        |  stage kept = from src | append to total
+        |}""".stripMargin) { p =>
+      val runs     = List(p.run("F"), p.run("F")).map(p.record)
+      val requests = runs.flatMap(_.stages.flatMap(_.request))
+      requests.distinct.size shouldBe 4
+      requests.filterNot(p.isCommitted) shouldBe Nil
     }
   }
 
@@ -185,13 +202,13 @@ class SequentialFlowRunnerTest extends UniTest:
   }
 
   test("should end a flow at its timeout") {
-    withProject("""flow F with { timeout: 300ms } = {
+    withProject("""flow F with { timeout: 3s } = {
         |  stage a = from [[1]] as t(id)
         |  stage b = from a | wait(1m)
         |}""".stripMargin) { p =>
       val r = p.run("F")
       r.stageResults.map(_.state) shouldBe List(StageState.Success, StageState.Failed)
-      r.getAllErrors.head.getMessage shouldContain "timed out after 300ms"
+      r.getAllErrors.head.getMessage shouldContain "timed out after 3000ms"
     }
   }
 

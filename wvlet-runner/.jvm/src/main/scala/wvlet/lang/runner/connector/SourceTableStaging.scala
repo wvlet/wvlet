@@ -44,7 +44,7 @@ object SourceTableStaging extends LogSupport:
     source match
       case db: DBConnector =>
         // Quote each identifier part: source engines have their own casing/keyword rules
-        val qualified = qualifiedName.map(part => s"\"${part}\"").mkString(".")
+        val qualified = qualifiedName.map(db.dbType.identifierQuote(_)).mkString(".")
         db.streamJsonRows(s"select * from ${qualified}")(body)
       case other =>
         val rows = other
@@ -167,11 +167,13 @@ object SourceTableStaging extends LogSupport:
         }
       if rowCount > 0 then
         engine.execute(
-          s"""create or replace table "${stagingTable}" as select * from read_json_auto('${filePath}')"""
+          s"""create or replace table "${stagingTable}" as select * from read_json_auto(${engine
+              .dbType
+              .stringLiteral(filePath)})"""
         )
       else
         val columns = schemaFields
-          .map(f => s""""${f.name.name}" ${duckdbTypeOf(f.dataType)}""")
+          .map(f => s"${engine.dbType.identifierQuote(f.name.name)} ${duckdbTypeOf(f.dataType)}")
           .mkString(", ")
         engine.execute(s"""create or replace table "${stagingTable}" (${columns})""")
       rowCount

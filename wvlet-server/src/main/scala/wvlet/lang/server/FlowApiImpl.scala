@@ -68,13 +68,18 @@ class FlowApiImpl(
       case _ =>
         List(store, projectRuns.store)
 
+  // A project's runs are recorded only with the projects. In the work folder's store, a record that
+  // names a project isn't the server's
+  private def isRunOf(s: FlowRunStore, r: FlowRunRecord): Boolean =
+    stores.size == 1 || (s ne store) || r.project.isEmpty
+
   override def close(): Unit = store.close()
 
   /** All recorded runs, most recent first. A shared Postgres store is both stores at once */
   private def allRuns: List[FlowRunRecord] =
     // Read before the records: a run that starts in between is in one of them, or both
     val live     = jobs.liveJobs
-    val recorded = stores.flatMap(_.list()).distinctBy(_.runId)
+    val recorded = stores.flatMap(s => s.list().filter(isRunOf(s, _))).distinctBy(_.runId)
     val byId     = recorded.iterator.map(r => r.runId -> r).toMap
     val shown    = live.flatMap((job, started) =>
       liveRecord(job, started, byId.get(FlowJobs.runIdOf(job.spec)))
@@ -323,7 +328,10 @@ class FlowApiImpl(
 
   private def find(runId: String): Option[(FlowRunRecord, FlowRunStore)] =
     val live     = jobs.liveJob(runId)
-    val recorded = stores.iterator.flatMap(s => s.get(runId).map(_ -> s)).nextOption()
+    val recorded = stores
+      .iterator
+      .flatMap(s => s.get(runId).filter(isRunOf(s, _)).map(_ -> s))
+      .nextOption()
     live
       .flatMap((job, started) => liveRecord(job, started, recorded.map(_._1)))
       .map { r =>

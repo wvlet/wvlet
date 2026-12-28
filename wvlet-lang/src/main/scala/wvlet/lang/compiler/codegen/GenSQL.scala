@@ -78,7 +78,7 @@ object GenSQL extends Phase("generate-sql"):
               val gen = GenSQL.generateSQLFromRelation(r)(using ctx)
               statements += gen.sql
             case other =>
-              warn(s"Unsupported query type: ${other.pp}")
+              warn(ctx.hideSecrets(s"Unsupported query type: ${other.pp}"))
         case ExecuteSave(save, queryPlan) =>
           statements ++= generateSaveSQL(save, ctx)
         case ExecuteValDef(v) =>
@@ -96,7 +96,11 @@ object GenSQL extends Phase("generate-sql"):
               }
             case None =>
               warn(
-                s"Cannot generate SQL for a for-loop over a non-constant iterable: ${f.iterable.pp}"
+                ctx.hideSecrets(
+                  s"Cannot generate SQL for a for-loop over a non-constant iterable: ${f
+                      .iterable
+                      .pp}"
+                )
               )
         case cmd: ExecuteCommand =>
           cmd.execute match
@@ -112,7 +116,7 @@ object GenSQL extends Phase("generate-sql"):
                   u.sourceLocation
                 )
             case _ =>
-              warn(s"Unsupported command: ${cmd}")
+              warn(ctx.hideSecrets(s"Unsupported command: ${cmd}"))
         case ExecuteDDL(ddl) =>
           statements ++= generateDDLSQL(ddl, ctx)
         case ExecuteTransaction(t, body) =>
@@ -136,7 +140,7 @@ object GenSQL extends Phase("generate-sql"):
         case ExecuteNothing =>
         // ok
         case other =>
-          warn(s"Unsupported execution plan: ${other.pp}")
+          warn(ctx.hideSecrets(s"Unsupported execution plan: ${other.pp}"))
     end loop
 
     val executionPlan =
@@ -175,7 +179,7 @@ object GenSQL extends Phase("generate-sql"):
       val src =
         if !ctx.compilationUnit.sourceFile.isEmpty then
           header += s"src=${sourceLocation.lineLocationString}"
-      s"""${HeaderPrefix}${header.result().mkString(", ")}"""
+      SqlComment.line(s"wvlet ${header.result().mkString(", ")}")
 
     s"${headerComment}\n${sql}"
 
@@ -195,7 +199,7 @@ object GenSQL extends Phase("generate-sql"):
         withHeader(sql, q.sourceLocation)
       else
         sql
-    trace(s"[plan]\n${expanded.pp}\n[SQL]\n${query}")
+    trace(ctx.hideSecrets(s"[plan]\n${expanded.pp}\n[SQL]\n${query}"))
     GeneratedSQL(query, expanded)
 
   /**
@@ -269,7 +273,7 @@ object GenSQL extends Phase("generate-sql"):
         )
       case c: CreateTable if c.replace && !context.dbType.supportCreateOrReplace =>
         // Engines without CREATE OR REPLACE decompose it into an explicit drop + create
-        withHeader(s"drop table if exists ${c.table.fullName}", c.sourceLocation) ::
+        withHeader(s"drop table if exists ${sqlName(c.table.fullName)}", c.sourceLocation) ::
           createTableSQL(c.copy(replace = false), gen)
       case c: CreateTable =>
         createTableSQL(c, gen)
@@ -297,7 +301,10 @@ object GenSQL extends Phase("generate-sql"):
       case Some(comment) if SqlGenerator.commentOnDBTypes.contains(context.dbType) =>
         List(
           withHeader(gen.print(c.copy(comment = None)), c.sourceLocation),
-          withHeader(SqlGenerator.commentOnTableSQL(c.table.fullName, comment), c.sourceLocation)
+          withHeader(
+            SqlGenerator.commentOnTableSQL(context.dbType, sqlName(c.table.fullName), comment),
+            c.sourceLocation
+          )
         )
       case _ =>
         List(withHeader(gen.print(c), c.sourceLocation))
@@ -311,14 +318,17 @@ object GenSQL extends Phase("generate-sql"):
   private def writeTargetOf(targetName: String)(using
       context: Context
   ): (TableName, List[ColumnDef]) =
-    val decl = TableBindings.declarationFor(targetName)
+    val decl = TableBindings.declarationAtRun(targetName)
     val cols = decl.map(_.columns).getOrElse(Nil)
     decl.flatMap(_.boundName) match
       case Some(bound) =>
         (bound, cols)
       case None =>
         val tbl = TableName.parse(targetName)
-        (TableName(tbl.catalog, Some(tbl.schema.getOrElse(context.defaultSchema)), tbl.name), cols)
+        (
+          TableName(tbl.catalog, Some(tbl.schema.getOrElse(context.connectionSchema)), tbl.name),
+          cols
+        )
 
   /**
     * SQL for appending into a table that does not exist yet. When a `table` shape declaration is in
@@ -607,11 +617,16 @@ object GenSQL extends Phase("generate-sql"):
         }
         .mkString
     val on = keys.map(sqlColumn).map(k => s"${alias}.${k} = ${src}.${k}").mkString(" and ")
-    s"""merge into ${fullTableName} as ${alias} using (
+    s"""merge into ${sqlName(fullTableName)} as ${alias} using (
        |${sourceSQL}
        |) as ${src} on ${on}${clauses}""".stripMargin
 
   end mergeSQL
+
+  /** The name of a table that a statement writes to, which can be any text in backquotes */
+  private def sqlName(name: String)(using context: Context): String = context
+    .dbType
+    .qualifiedName(name)
 
   /** A column of a table or a query in SQL, in the dialect's quotes when it needs them */
   private def sqlColumn(name: String)(using context: Context): String =
@@ -629,7 +644,7 @@ object GenSQL extends Phase("generate-sql"):
       case _: BackQuotedIdentifier | _: DoubleQuotedIdentifier =>
         context.dbType.identifierQuote(name.leafName)
       case _ =>
-        name.fullName
+        sqlName(name.fullName)
 
   /**
     * Records a build of a snapshot model: creates its table when missing, or merges the versions
@@ -652,13 +667,14 @@ object GenSQL extends Phase("generate-sql"):
     val query = generateSQLFromRelation(s.child, addHeader = false).sql
     outputColumnNamesOf(s.child).orElse(describe.map(_(query))) match
       case None =>
-        List(s"-- The build compares these rows with the history in ${s.targetName}\n${query}")
+        val note = s"The build compares these rows with the history in ${s.targetName}"
+        List(s"${SqlComment.line(note)}\n${query}")
       case Some(columns) =>
         SnapshotModel.checkColumns(s.model, columns, s.key, s.config).foreach(e => throw invalid(e))
         val stored = describe.flatMap { d =>
           // Reading a missing table fails
           try
-            Some(d(s"select * from ${s.targetName}"))
+            Some(d(s"select * from ${sqlName(s.targetName)}"))
           catch
             case NonFatal(e) =>
               debug(s"${s.targetName} is not readable: ${e.getMessage}")
@@ -675,8 +691,8 @@ object GenSQL extends Phase("generate-sql"):
         val source = s"(\n${query}\n) as q"
         // Each is one statement, so a failed first build leaves no table. Without `if not exists`, a
         // history that couldn't be read fails the build
-        def create = s"create table ${s.targetName} as\n${sql.firstVersions(source)}"
-        def merge  = sql.merge(source, s.targetName)
+        def create = s"create table ${sqlName(s.targetName)} as\n${sql.firstVersions(source)}"
+        def merge  = sql.merge(source, sqlName(s.targetName))
         (describe, stored) match
           case (None, _) =>
             List(s"-- The first build\n${create}", s"-- Later builds\n${merge}")
@@ -703,7 +719,12 @@ object GenSQL extends Phase("generate-sql"):
       val gen       = sqlGeneratorFor(context.dbType)
       val createSQL = gen.print(
         CreateTable(
-          UnquotedIdentifier(fullTableName, a.span),
+          // Prints a plain name as the insert does, without quotes on a keyword
+          if fullTableName.split("\\.", -1).forall(NameExpr.isPlainName) then
+            UnquotedIdentifier(fullTableName, a.span)
+          else
+            TableName.parse(fullTableName).toExpr
+          ,
           ifNotExists = true,
           tableElems = declaredCols,
           span = a.span
@@ -728,10 +749,10 @@ object GenSQL extends Phase("generate-sql"):
           ""
       List(
         withHeader(createSQL, a.sourceLocation),
-        withHeader(insertSQL(s"${fullTableName}${columnList}", query), a.sourceLocation)
+        withHeader(insertSQL(s"${sqlName(fullTableName)}${columnList}", query), a.sourceLocation)
       )
     else
-      List(withHeader(s"create table ${fullTableName} as\n${baseSQL}", a.sourceLocation))
+      List(withHeader(s"create table ${sqlName(fullTableName)} as\n${baseSQL}", a.sourceLocation))
     end if
 
   end appendToNewTableSQL
@@ -803,39 +824,127 @@ object GenSQL extends Phase("generate-sql"):
     iterCtx
 
   /**
-    * Evaluate a backquote-interpolated save target (e.g. save to s`tbl_${d}`) with the val and
-    * loop-variable bindings of the current context
-    */
-  /**
     * Resolve an interpolated save target (``save to s`t_${name}` ``) with the values bound in the
     * context (e.g. for-loop variables)
     */
-  def bindSaveTarget(save: Save)(using ctx: Context): Save =
-    def bind(target: TableOrFileName): TableOrFileName =
-      target match
-        case b: BackquoteInterpolatedIdentifier =>
-          b.transformUpExpression(contextBindingRule(Set.empty)) match
-            case q: QualifiedName =>
-              q
-            case _ =>
-              target
-        case _ =>
-          target
+  def bindSaveTarget(save: Save)(using ctx: Context): Save = bindNames(save).asInstanceOf[Save]
 
-    val bound =
-      save match
-        case s: SaveTo =>
-          s.copy(target = bind(s.target))
-        case a: AppendTo =>
-          a.copy(target = bind(a.target))
-        case s: SaveSnapshot =>
-          s.copy(target = bind(s.target))
-        case other =>
+  /**
+    * Resolve the interpolated names of a statement that changes data: the target of a save, a
+    * delete, an update, or a truncate, and every name of a DDL statement
+    */
+  def bindNames(statement: LogicalPlan)(using ctx: Context): LogicalPlan =
+    val bind: PartialFunction[Expression, Expression] = { case b: BackquoteInterpolatedIdentifier =>
+      // Not its prefix, which a val named s would replace
+      val parts = b.parts.map(_.transformUpExpression(contextBindingRule(Set.empty)))
+      PreprocessLocalExpr.EvalBackquoteInterpolation.transformExpression(b.copy(parts = parts), ctx)
+    }
+    def bound[E <: Expression](e: E): E = e.transformUpExpression(bind).asInstanceOf[E]
+    // The value may be a name with a schema, whose parts are quoted one by one
+    def boundName(e: Expression): Expression =
+      (e, bound(e)) match
+        case (_: BackquoteInterpolatedIdentifier, i: BackQuotedIdentifier) =>
+          val parts = i.unquotedValue.split("\\.", -1).toList
+          if parts.exists(_.isEmpty) then
+            i
+          else
+            parts
+              .map(p => BackQuotedIdentifier(p, DataType.UnknownType, i.span): NameExpr)
+              .reduceLeft((a, b) => DotRef(a, b, DataType.UnknownType, i.span))
+        case (_, other) =>
           other
-    bound.copyMetadataFrom(save)
-    bound
+    // A delete and an update name their table in what they read
+    def boundTable(r: Relation): Relation = r
+      .transform { case t: TableRef =>
+        t.copy(name = boundName(t.name).asInstanceOf[QualifiedName])
+      }
+      .asInstanceOf[Relation]
 
-  end bindSaveTarget
+    statement match
+      case d: Delete =>
+        val copied = d.copy(
+          child = boundTable(d.child),
+          target = boundName(d.target).asInstanceOf[TableOrFileName]
+        )
+        copied.copyMetadataFrom(d)
+        copied
+      case u: UpdateColumns =>
+        val copied = u.copy(
+          child = boundTable(u.child),
+          target = boundName(u.target).asInstanceOf[TableOrFileName],
+          assignments = u.assignments.map(bound)
+        )
+        copied.copyMetadataFrom(u)
+        copied
+      case u: Update =>
+        u.transformChildExpressions {
+          case e if e eq u.target =>
+            boundName(e)
+        }
+      case a: AlterTable =>
+        // The operations aren't expressions
+        val operations = a
+          .operations
+          .map {
+            case o: RenameTableOp =>
+              o.copy(newName = boundName(o.newName).asInstanceOf[NameExpr])
+            case o: RenameColumnOp =>
+              o.copy(oldName = bound(o.oldName), newName = bound(o.newName))
+            case o: AddColumnOp =>
+              o.copy(column = bound(o.column))
+            case o: DropColumnOp =>
+              o.copy(column = bound(o.column))
+            case o: AlterColumnSetDataTypeOp =>
+              o.copy(column = bound(o.column))
+            case o: AlterColumnDropNotNullOp =>
+              o.copy(column = bound(o.column))
+            case o: AlterColumnSetDefaultOp =>
+              o.copy(column = bound(o.column))
+            case o: AlterColumnDropDefaultOp =>
+              o.copy(column = bound(o.column))
+            case o: AlterColumnSetNotNullOp =>
+              o.copy(column = bound(o.column))
+            case other =>
+              other
+          }
+        val copied = a.copy(
+          table = boundName(a.table).asInstanceOf[NameExpr],
+          operations = operations
+        )
+        copied.copyMetadataFrom(a)
+        copied
+      case d: DDL =>
+        d.transformChildExpressions { case e =>
+          boundName(e)
+        }
+      case other =>
+        other
+    end match
+
+  end bindNames
+
+  /** Whether a name that [[bindNames]] resolves is still unknown */
+  def hasUnboundName(statement: LogicalPlan): Boolean =
+    // Every field, as the children of a node leave out some, such as the last part of a name
+    def isUnbound(x: Any): Boolean =
+      x match
+        case _: BackquoteInterpolatedIdentifier =>
+          true
+        case s: Iterable[?] =>
+          s.exists(isUnbound)
+        case p: Product =>
+          p.productIterator.exists(isUnbound)
+        case _ =>
+          false
+    statement match
+      case u: Update =>
+        isUnbound(u.target)
+      case d: DDL =>
+        d.productIterator.exists(isUnbound)
+      case s: Show =>
+        isUnbound(s.inExpr)
+      case _ =>
+        false
 
   /**
     * Fails for a statement that changes a hosted catalog, which only the wvlet engine writes: a SQL
@@ -898,7 +1007,8 @@ object GenSQL extends Phase("generate-sql"):
                 "create or replace table"
               else
                 // For databases that don't support CREATE OR REPLACE, we need to drop first
-                statements += withHeader(s"drop table if exists ${c.targetName}", c.sourceLocation)
+                statements +=
+                  withHeader(s"drop table if exists ${sqlName(c.targetName)}", c.sourceLocation)
                 "create table"
             case CreateMode.IfNotExists =>
               "create table if not exists"
@@ -910,8 +1020,9 @@ object GenSQL extends Phase("generate-sql"):
           .flatMap(SqlGenerator.inlineTableCommentSQL(context.dbType, _))
           .map(" " + _)
           .getOrElse("")
-        val ctasSQL = withHeader(
-          s"${ctasCmd} ${c.targetName}${comment} as\n${baseSQL.sql}",
+        val properties = sqlGeneratorFor(context.dbType).printTableProperties(c.properties)
+        val ctasSQL    = withHeader(
+          s"${ctasCmd} ${sqlName(c.targetName)}${comment}${properties} as\n${baseSQL.sql}",
           c.sourceLocation
         )
         statements += ctasSQL
@@ -919,7 +1030,10 @@ object GenSQL extends Phase("generate-sql"):
           .filter(_ => SqlGenerator.commentOnDBTypes.contains(context.dbType))
           .foreach { comment =>
             statements +=
-              withHeader(SqlGenerator.commentOnTableSQL(c.targetName, comment), c.sourceLocation)
+              withHeader(
+                SqlGenerator.commentOnTableSQL(context.dbType, sqlName(c.targetName), comment),
+                c.sourceLocation
+              )
           }
       case c: CreateView =>
         val baseSQL = generateSQLFromRelation(c.inputRelation, addHeader = false)
@@ -928,13 +1042,14 @@ object GenSQL extends Phase("generate-sql"):
             "create or replace view"
           else
             "create view"
-        statements += withHeader(s"${cmd} ${c.targetName} as\n${baseSQL.sql}", c.sourceLocation)
+        statements +=
+          withHeader(s"${cmd} ${sqlName(c.targetName)} as\n${baseSQL.sql}", c.sourceLocation)
       case s: SaveTo if s.isForTable =>
         val baseSQL = generateSQLFromRelation(save.inputRelation, addHeader = false)
         // A binding-matched `table ... in <catalog>.<schema>` declaration redirects the save
         // target to its bound location; other names keep their written spelling
         val targetName = TableBindings
-          .declarationFor(s.targetName)(using context)
+          .declarationAtRun(s.targetName)(using context)
           .flatMap(_.boundName)
           .map(_.fullName)
           .getOrElse(s.targetName)
@@ -953,18 +1068,18 @@ object GenSQL extends Phase("generate-sql"):
             val gen = sqlGeneratorFor(context.dbType)
             s.saveOptions
               .map { opt =>
-                s"${opt.key.fullName}=${gen.print(opt.value)}"
+                s"${sqlName(opt.key.fullName)}=${gen.print(opt.value)}"
               }
               .mkString(" with (", ", ", ")")
           else
             ""
         val ctasSQL = withHeader(
-          s"${ctasCmd} ${targetName}${options} as\n${baseSQL.sql}",
+          s"${ctasCmd} ${sqlName(targetName)}${options} as\n${baseSQL.sql}",
           s.sourceLocation
         )
 
         if needsTableCleanup then
-          val dropSQL = s"drop table if exists ${targetName}"
+          val dropSQL = s"drop table if exists ${sqlName(targetName)}"
           // TODO: May need to wrap drop-ctas in a transaction
           statements += withHeader(dropSQL, s.sourceLocation)
 
@@ -975,7 +1090,7 @@ object GenSQL extends Phase("generate-sql"):
         val baseSQL    = GenSQL.generateSQLFromRelation(save.inputRelation, addHeader = false)
         val targetPath = context.dataFilePath(s.targetName)
         RemoteAccess.checkWrite(targetPath)
-        val copySQL = s"copy (${baseSQL.sql}) to '${targetPath}'"
+        val copySQL = s"copy (${baseSQL.sql}) to ${context.dbType.stringLiteral(targetPath)}"
         val sql     =
           if s.saveOptions.isEmpty then
             copySQL
@@ -984,7 +1099,7 @@ object GenSQL extends Phase("generate-sql"):
             val opts = s
               .saveOptions
               .map { opt =>
-                s"${opt.key.fullName} ${g.print(opt.value)}"
+                s"${sqlName(opt.key.fullName)} ${g.print(opt.value)}"
               }
               .mkString("(", ", ", ")")
             s"${copySQL} ${opts}"
@@ -1036,7 +1151,7 @@ object GenSQL extends Phase("generate-sql"):
               else
                 s"\nwhen matched then update set ${updateSet}"
             val mergeSQL =
-              s"""merge into ${fullTableName} as t using (
+              s"""merge into ${sqlName(fullTableName)} as t using (
                  |${baseSQL.sql}
                  |) as src on ${onCond}${whenMatched}
                  |when not matched then insert (${insertCols}) values (${insertVals})""".stripMargin
@@ -1068,7 +1183,7 @@ object GenSQL extends Phase("generate-sql"):
           }
           .mkString(", ")
         val filters = filterExpr(u.inputRelation)
-        var sql     = s"update ${u.targetName} set ${setClause}"
+        var sql     = s"update ${sqlName(u.targetName)} set ${setClause}"
         if filters.nonEmpty then
           sql += s"\nwhere ${filters.reverse.mkString(" and ")}"
         statements += withHeader(sql, u.sourceLocation)
@@ -1091,7 +1206,10 @@ object GenSQL extends Phase("generate-sql"):
                   describe
                 ).map(cols => s" (${cols.mkString(", ")})").getOrElse("")
             statements +=
-              withHeader(insertSQL(s"${fullTableName}${columnList}", baseSQL), save.sourceLocation)
+              withHeader(
+                insertSQL(s"${sqlName(fullTableName)}${columnList}", baseSQL),
+                save.sourceLocation
+              )
           case None =>
             statements ++= appendToNewTableSQL(a, fullTableName, declaredCols, baseSQL, describe)
       case a: AppendTo if a.isForFile && context.dbType == DBType.DuckDB =>
@@ -1101,14 +1219,14 @@ object GenSQL extends Phase("generate-sql"):
         if SourceIO.existsFile(targetPath) then
           val sql =
             s"""copy (
-               |  (select * from '${targetPath}')
+               |  (select * from ${context.dbType.stringLiteral(targetPath)})
                |  union all
                |  ${baseSQL.sql}
                |)
-               |to '${targetPath}' (USE_TMP_FILE true)""".stripMargin
+               |to ${context.dbType.stringLiteral(targetPath)} (USE_TMP_FILE true)""".stripMargin
           statements += withHeader(sql, a.sourceLocation)
         else
-          val sql = s"create (${baseSQL.sql}) to '${targetPath}'"
+          val sql = s"create (${baseSQL.sql}) to ${context.dbType.stringLiteral(targetPath)}"
           statements += withHeader(sql, a.sourceLocation)
       case d: Delete =>
         val gen                                     = sqlGeneratorFor(context.dbType)
@@ -1126,7 +1244,7 @@ object GenSQL extends Phase("generate-sql"):
                 .newException(s"Unsupported delete input: ${other.nodeName}", other.sourceLocation)
 
         val filterSQL = filterExpr(d.inputRelation)
-        var sql       = withHeader(s"delete from ${d.targetName}", d.sourceLocation)
+        var sql       = withHeader(s"delete from ${sqlName(d.targetName)}", d.sourceLocation)
         filterSQL.foreach { expr =>
           sql += s"\nwhere ${expr}"
         }
@@ -1138,7 +1256,8 @@ object GenSQL extends Phase("generate-sql"):
             ""
           else
             i.columns.map(writtenColumn).mkString(" (", ", ", ")")
-        statements += withHeader(insertSQL(s"${i.targetName}${columns}", baseSQL), i.sourceLocation)
+        statements +=
+          withHeader(insertSQL(s"${sqlName(i.targetName)}${columns}", baseSQL), i.sourceLocation)
       case other =>
         throw StatusCode
           .NOT_IMPLEMENTED

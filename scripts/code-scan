@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Scans the tracked files with CodeQL, as GitHub's code scanning does on main, and fails on a finding.
+#
+#   scripts/code-scan                      every language
+#   scripts/code-scan actions python       only these: actions, cpp, javascript, python
+#   scripts/code-scan --changed-since REF  the languages of the files changed since REF
+#
+# Needs jq and the CodeQL bundle (https://github.com/github/codeql-action/releases), found as
+# $CODEQL or as codeql on the PATH. See "Code scanning" in design/testing.md
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+codeql=${CODEQL:-codeql}
+out=target/code-scan
+
+# False alarms, dismissed on main too: <rule> <file>
+# CodeQL doesn't know cache-mode, which keeps the jobs of flaky-tests.yml from writing caches
+false_alarms='actions/cache-poisoning/poisonable-step .github/workflows/flaky-tests.yml
+actions/cache-poisoning/poisonable-step .github/actions/flaky-setup/action.yml'
+
+languages=()
+if [ "${1:-}" = --changed-since ]; then
+  changed=$(git diff --name-only "${2:?--changed-since needs a commit}")
+  touches() { grep -qE "$1|^scripts/code-scan$" <<< "$changed"; }
+  if touches '^\.github/.*\.ya?ml$'; then languages+=(actions); fi
+  if touches '\.(c|h|cpp)$'; then languages+=(cpp); fi
+  if touches '\.([cm]?[jt]s|[jt]sx|html)$'; then languages+=(javascript); fi
+  if touches '\.py$'; then languages+=(python); fi
+  if [ "${#languages[@]}" = 0 ]; then
+    echo "No file of a scanned language changed"
+    exit 0
+  fi
+elif [ "$#" -gt 0 ]; then
+  languages=("$@")
+else
+  languages=(actions cpp javascript python)
+fi
+
+# A copy without build output and node_modules, which CodeQL would scan too. spec/ is data
+rm -rf "$out"
+mkdir -p "$out/src"
+git ls-files -z -- . ':!spec' | while IFS= read -r -d '' f; do
+  if [ -f "$f" ]; then printf '%s\0' "$f"; fi
+done | tar --null -T - -cf - | tar -xf - -C "$out/src"
+
+scan() {
+  "$codeql" database create "$out/$1-db" --language="$1" --build-mode=none --source-root="$out/src" --threads=2 &&
+    "$codeql" database analyze "$out/$1-db" "codeql/$1-queries" --threads=2 \
+      --format=sarif-latest --output="$out/$1.sarif"
+}
+pids=()
+for language in "${languages[@]}"; do
+  scan "$language" > "$out/$language.log" 2>&1 &
+  pids+=($!)
+done
+failed=0
+for i in "${!languages[@]}"; do
+  if ! wait "${pids[$i]}"; then
+    echo "The scan of ${languages[$i]} failed:"
+    tail -n 30 "$out/${languages[$i]}.log"
+    failed=1
+  fi
+done
+if [ "$failed" = 1 ]; then exit 2; fi
+
+# shellcheck disable=SC2016
+findings=$(for language in "${languages[@]}"; do
+  jq -r --arg known "$false_alarms" '
+    ($known | split("\n")) as $known
+    | .runs[].results[]
+    | .locations[0].physicalLocation as $at
+    | select("\(.ruleId) \($at.artifactLocation.uri)" | IN($known[]) | not)
+    | [.ruleId, $at.artifactLocation.uri, ($at.region.startLine // 1), (.message.text | gsub("\\s+"; " "))]
+    | @tsv' "$out/$language.sarif" || exit 2
+done)
+if [ -z "$findings" ]; then
+  echo "No finding in: ${languages[*]}"
+  exit 0
+fi
+while IFS=$'\t' read -r rule file line message; do
+  echo "$file:$line: $rule: $message"
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::error file=$file,line=$line,title=$rule::$message"; fi
+done <<< "$findings"
+exit 1

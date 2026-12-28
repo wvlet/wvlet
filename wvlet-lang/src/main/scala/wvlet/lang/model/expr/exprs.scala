@@ -132,7 +132,7 @@ sealed trait NameExpr extends Expression:
     */
   def toSQLAttributeName(quote: IdentifierQuote): String = nameParts
     .map { s =>
-      if s.length >= 2 && s.startsWith("\"") && s.endsWith("\"") then
+      if NameExpr.isQuotedName(s) then
         if quote == IdentifierQuote.DoubleQuote then
           s
         else
@@ -203,13 +203,26 @@ object NameExpr:
   private val groupingOperationNames = Set("grouping", "rollup", "cube")
   private val sqlKeywords            = SqlToken.keywords.map(_.str).toSet -- groupingOperationNames
 
-  private val wvletReservedWords = WvletToken.keywords.filter(_.isReservedKeyword).map(_.str).toSet
+  private val sqlUpperKeywords = sqlKeywords.map(_.toUpperCase)
 
-  /** Whether the name is a reserved word of Wvlet, which are all in lower case */
+  private val wvletReservedWords =
+    WvletToken.keywords.filter(_.isReservedKeyword).map(_.str).toSet + WvletToken.UNDERSCORE.str
+
+  /** Whether the name is `_` or a reserved word of Wvlet, which are all in lower case */
   def isWvletReserved(s: String): Boolean = wvletReservedWords.contains(s)
 
   /** Whether the name is made only of letters, digits, and underscores */
   def isPlainName(s: String): Boolean = s.matches("[_a-zA-Z][_a-zA-Z0-9]*")
+
+  /** The name in the first kind of quotes that it doesn't have in it */
+  def quotedInWvlet(s: String): String =
+    val quote = "`\"'".find(q => !s.contains(q)).getOrElse('`')
+    s"${quote}${s}${quote}"
+
+  /** Whether the name is written in double quotes, with those inside it doubled */
+  def isQuotedName(s: String): Boolean =
+    s.length >= 2 && s.startsWith("\"") && s.endsWith("\"") &&
+      !s.substring(1, s.length - 1).replace("\"\"", "").contains('"')
 
   /** Whether the name is a SQL keyword in any case, as in `Order` */
   def isKeyword(s: String): Boolean = sqlKeywords.contains(s.toLowerCase)
@@ -222,7 +235,8 @@ object NameExpr:
       BackQuotedIdentifier(s, DataType.UnknownType, span)
 
   def requiresQuotation(s: String): Boolean =
-    !s.matches("^[\\*_a-zA-Z][_a-zA-Z0-9\\*\\.]*$") || sqlKeywords.contains(s)
+    !s.matches("^[\\*_a-zA-Z][_a-zA-Z0-9\\*\\.]*$") || sqlKeywords.contains(s) || s == "_" ||
+      sqlUpperKeywords.contains(s)
 
 end NameExpr
 
@@ -242,6 +256,7 @@ case class ContextInputRef(givenDataType: DataType, span: Span)
     with Identifier:
   override protected def structuralType: DataType = givenDataType
   override def unquotedValue: String              = "_"
+  override def toWvletAttributeName: String       = unquotedValue
 
 /**
   * Name with qualifier
@@ -266,6 +281,20 @@ case class DotRef(qualifier: Expression, name: NameExpr, givenDataType: DataType
         q.nameParts ++ name.nameParts
       case _ =>
         List(qualifier.toString) ++ name.nameParts
+
+  override def toWvletAttributeName: String =
+    qualifier match
+      case q: NameExpr =>
+        s"${q.toWvletAttributeName}.${name.toWvletMemberName}"
+      case _ =>
+        super.toWvletAttributeName
+
+  override def toSQLAttributeName(quote: IdentifierQuote): String =
+    qualifier match
+      case q: NameExpr =>
+        s"${q.toSQLAttributeName(quote)}.${name.toSQLAttributeName(quote)}"
+      case _ =>
+        super.toSQLAttributeName(quote)
 
   override def toString: String          = s"DotRef(${qualifier}:${qualifier.dataType},${name})"
   override def children: Seq[Expression] = Seq(qualifier)
@@ -320,6 +349,19 @@ case class DoubleQuotedIdentifier(override val unquotedValue: String, span: Span
     else
       super.toSQLAttributeName(quote)
 
+  // `a.b` in quotes is one name, not the field b of a
+  override def toWvletAttributeName: String =
+    if NameExpr.isPlainName(unquotedValue) then
+      super.toWvletAttributeName
+    else
+      NameExpr.quotedInWvlet(unquotedValue)
+
+  override def toWvletMemberName: String =
+    if NameExpr.isPlainName(unquotedValue) then
+      super.toWvletMemberName
+    else
+      NameExpr.quotedInWvlet(unquotedValue)
+
 /**
   * Backquote is used for table or column names that conflicts with reserved words
   * @param unquotedValue
@@ -348,7 +390,7 @@ case class BackQuotedIdentifier(
     if NameExpr.isPlainName(unquotedValue) then
       super.toWvletAttributeName
     else
-      s"`${unquotedValue}`"
+      NameExpr.quotedInWvlet(unquotedValue)
 
 case class BackquoteInterpolatedIdentifier(
     prefix: NameExpr,
@@ -1023,7 +1065,15 @@ case class DoubleLiteral(value: Double, override val stringValue: String, span: 
         .stripSuffix("f")
         .stripSuffix("F")
     else
-      value.toString
+      val number = value.toString
+      // Hive's 3d and 3f. Scala.js writes 3.0 as 3
+      if stringValue.lastOption.exists("dDfF".contains(_)) && !number.toLowerCase.contains("e") then
+        if number.contains(".") then
+          s"${number}e0"
+        else
+          s"${number}.0e0"
+      else
+        number
 
 case class LongLiteral(value: Long, override val stringValue: String, span: Span)
     extends Literal
@@ -1336,6 +1386,12 @@ case class SchemaProperty(key: NameExpr, value: Expression, span: Span) extends 
 
 sealed trait TableElement extends Expression
 
+/** Where a new column goes among those of its table */
+enum ColumnPosition:
+  case First
+  case Last
+  case After(column: NameExpr)
+
 case class ColumnDef(
     columnName: NameExpr,
     columnType: DataType,
@@ -1344,7 +1400,7 @@ case class ColumnDef(
     comment: Option[String] = None,
     defaultValue: Option[Expression] = None,
     properties: List[(NameExpr, Expression)] = Nil,
-    position: Option[String] = None, // FIRST, LAST, or AFTER column_name
+    position: Option[ColumnPosition] = None,
     // Key constraints (#1997), declared as soft words in table-declaration field position
     primaryKey: Boolean = false,
     unique: Boolean = false

@@ -36,6 +36,7 @@ import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.expr.TypedExpression
 import wvlet.lang.model.expr.WindowApply
 import wvlet.lang.compiler.transform.ExpressionEvaluator
+import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.analyzer.AggregationFunctions
 import wvlet.lang.compiler.analyzer.AggregationResolver
 import wvlet.lang.compiler.analyzer.FunctionInliner
@@ -1320,6 +1321,9 @@ object Typer extends Phase("typer") with LogSupport:
       RelationRefResolver.resolveModelScan(m)
     case f: FileRef if f.filePath.endsWith(".wv") || f.filePath.endsWith(".sql") =>
       resolveQueryFileRef(f)
+    case f: FileRef if !AccessCheck.mayReadPath(f.filePath) =>
+      // Refused by the access check later. Opening it would tell whether it exists
+      f
     case f: FileRef =>
       RemoteAccess.checkReference(f.filePath)
       // Data files (json/jsonl/csv/tsv/parquet, optionally compressed); other paths stay as-is

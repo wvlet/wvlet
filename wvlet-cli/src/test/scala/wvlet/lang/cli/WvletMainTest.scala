@@ -1,8 +1,13 @@
 package wvlet.lang.cli
 
+import wvlet.lang.compiler.WvletHome
+import wvlet.lang.engine.distributed.WorkerLauncher
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
+import java.util.concurrent.TimeUnit
 
 class WvletMainTest extends UniTest:
   private def capture(body: => Unit): String =
@@ -91,7 +96,26 @@ class WvletMainTest extends UniTest:
   }
 
   test("start server test") {
-    WvletMain.main("server --quit-immediately")
+    // In a process with a home of its own: the user's could hold the settings of a real server
+    val home = Files.createTempDirectory("wvlet-main-test")
+    val log  = home.resolve("server.log")
+    val pb   = ProcessBuilder(
+      ProcessHandle.current().info().command().get(),
+      s"-Duser.home=${home}",
+      "-cp",
+      WorkerLauncher.LocalProcess.currentClasspath,
+      "wvlet.lang.cli.WvletMain",
+      "server",
+      "--quit-immediately"
+    ).directory(home.toFile).redirectErrorStream(true).redirectOutput(log.toFile)
+    pb.environment().put(WvletHome.EnvName, home.toString)
+    val p = pb.start()
+    try
+      p.waitFor(60, TimeUnit.SECONDS) shouldBe true
+      Files.readString(log) shouldContain "Wvlet server started"
+      p.exitValue() shouldBe 0
+    finally
+      p.destroyForcibly()
   }
 
 end WvletMainTest

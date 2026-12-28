@@ -534,7 +534,7 @@ class GroupedRowsTest extends UniTest:
 
   test("return the rows of each group on Trino as rows with named fields") {
     sqlFor(DBType.Trino, "from t\norder by n desc\ngroup by k") shouldContain
-      """array_agg(row(k as "k", s as "s", n as "n") order by n desc) as _"""
+      """array_agg(row(k as "k", s as "s", n as "n") order by n desc) as "_""""
     sqlFor(DBType.Trino, "from t\ngroup by k\nselect k, n") shouldContain "array_agg(n) as n"
   }
 
@@ -564,7 +564,7 @@ class GroupedRowsTest extends UniTest:
       s"${tables}from orders as o, items\nwhere o.item = items.id\ngroup by items.id"
     )
     sql.replaceAll("\\s+", " ") shouldContain
-      "list( struct_pack( o => struct_pack(id => o.id, item => o.item), items => struct_pack(id => items.id) ) ) as _ from orders as o, items where"
+      "list( struct_pack( o => struct_pack(id => o.id, item => o.item), items => struct_pack(id => items.id) ) ) as \"_\" from orders as o, items where"
   }
 
   for cond <- List("n > 1", "s = 'x'", "s in ('x', 'y')", "n between 1 and 2") do

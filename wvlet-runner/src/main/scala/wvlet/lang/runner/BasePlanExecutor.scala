@@ -21,6 +21,7 @@ import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.compiler.analyzer.AccessCheck
+import wvlet.lang.compiler.analyzer.QualifyTableNames
 import wvlet.lang.compiler.analyzer.EngineFunctionValidator
 import wvlet.lang.compiler.analyzer.GroupedRows
 import wvlet.lang.compiler.*
@@ -196,6 +197,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     if device then
       switchDevice(name)
     else if !u.explicit && single && session.exists(_.useDatabase(name)) then
+      context.global.useDatabase()
       workEnv.info(s"Switched to database: ${name}")
       QueryResult.empty
     else if connector then
@@ -203,10 +205,10 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     else
       parts match
         case schema :: Nil =>
-          context.global.defaultSchema = schema
+          context.global.useSchema(schema)
         case catalog :: schema :: Nil =>
           // Only the schema switches: switching the catalog needs more handling
-          context.global.defaultSchema = schema
+          context.global.useSchema(schema)
         case _ =>
           throw StatusCode
             .SYNTAX_ERROR
@@ -220,7 +222,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   end executeUseSchema
 
   /** Handle `use database <name>`: an imported database, or the connector's own */
-  protected def executeUseDatabase(u: UseDatabase)(using Context): QueryResult =
+  protected def executeUseDatabase(u: UseDatabase)(using context: Context): QueryResult =
     val name = u.name.leafName
     activeEngineSession match
       case None =>
@@ -232,6 +234,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
             u.sourceLocation
           )
       case Some(s) if s.useDatabase(name, explicit = true) =>
+        context.global.useDatabase()
         workEnv.info(s"Switched to database: ${name}")
         QueryResult.empty
       case Some(_) =>
@@ -293,6 +296,25 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
 
   protected def executeSave(save: Save)(using Context): QueryResult =
     throw notSupported("save statements")
+
+  /**
+    * The statement with the values of its interpolated names, such as of a loop variable. The
+    * access check couldn't see them before, so the statement to run is checked by its real names
+    */
+  private def withKnownNames[P <: LogicalPlan](statement: P)(using Context): P =
+    if !GenSQL.hasUnboundName(statement) then
+      statement
+    else
+      val bound = QualifyTableNames.atRun(GenSQL.bindNames(statement))
+      if GenSQL.hasUnboundName(bound) then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            "Can't tell a name in this statement: its parts must be constants, vals, or loop variables",
+            statement.sourceLocation
+          )
+      AccessCheck.checkNamesAtRun(bound)
+      bound.asInstanceOf[P]
 
   private def checkDatabaseAlias(ddl: TopLevelStatement)(using Context): Unit =
     val alias =
@@ -380,7 +402,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   ): QueryResult =
     workEnv.info(s"Executing ${u.sourceFile.fileName} (${linePosition}, ${querySelection})")
     val targetStatement: LogicalPlan = QuerySelector.selectQuery(u, linePosition, querySelection)
-    trace(s"Selected statement: ${targetStatement}, ${querySelection}")
+    trace(rootContext.hideSecrets(s"Selected statement: ${targetStatement}, ${querySelection}"))
     val ctx = rootContext.withCompilationUnit(u).newContext(Symbol.NoSymbol)
 
     val executionPlan = ExecutionPlanner.plan(u, targetStatement)(using ctx)
@@ -562,6 +584,26 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       case _ =>
         None
 
+  // The save of `e` when it does nothing else, so that running `e` again repeats only the save
+  private def onlySave(e: ExecutionPlan): Option[Save] =
+    def doesNothing(e: ExecutionPlan): Boolean =
+      e match
+        case ExecuteTasks(tasks) =>
+          tasks.forall(doesNothing)
+        case other =>
+          other == ExecuteNothing
+    e match
+      case ExecuteSave(save, before) if doesNothing(before) =>
+        Some(save)
+      case ExecuteTasks(tasks) =>
+        tasks.filterNot(doesNothing) match
+          case List(one) =>
+            onlySave(one)
+          case _ =>
+            None
+      case _ =>
+        None
+
   /** The rows of a query result that are displayed and returned */
   protected def displayRowLimit: Int
 
@@ -689,6 +731,11 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     val tested      = testedQueries(executionPlan)
     val failing     = expectedToFail(executionPlan)
     // A debug block's last query isn't the script's
+    val soleSave =
+      if nested then
+        None
+      else
+        onlySave(executionPlan)
     val closing =
       if nested then
         None
@@ -703,7 +750,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         // Update the last result only when there is no error
         if r.isSuccessfulQueryResult then
           // TODO Add a unique name to the last result
-          trace(s"last result is updated:\n${r}")
+          trace(context.hideSecrets(s"last result is updated:\n${r}"))
           lastResult = r
         // log results
         def isMultiline(s: String): Boolean = s.split("\n").size > 1
@@ -711,19 +758,24 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         r match
           case t: TestSuccess =>
             if isMultiline(t.msg) then
-              workEnv.debug(s"Test passed: (${t.loc.locationString})\n${t.msg}")
+              workEnv.debug(
+                context.hideSecrets(s"Test passed: (${t.loc.locationString})\n${t.msg}")
+              )
             else
-              workEnv.debug(s"Test passed: ${t.msg} (${t.loc.locationString})")
+              workEnv.debug(context.hideSecrets(s"Test passed: ${t.msg} (${t.loc.locationString})"))
           case t: TestFailure =>
             failedTests += 1
             if isMultiline(t.msg) then
-              workEnv.error(s"Test failed: (${t.loc.locationString})\n${t.msg}")
+              workEnv.error(
+                context.hideSecrets(s"Test failed: (${t.loc.locationString})\n${t.msg}")
+              )
             else
-              workEnv.error(s"Test failed: ${t.msg} (${t.loc.locationString})")
+              workEnv.error(context.hideSecrets(s"Test failed: ${t.msg} (${t.loc.locationString})"))
           case w: WarningResult =>
             warn(s"${w.msg} (${w.loc.locationString})")
             workEnv.warn(s"Warning: ${w.msg}")
           case _ =>
+      end if
 
       r
     end report
@@ -823,17 +875,20 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           catch
             case e: Exception if isDataError(e) =>
               // Not reported, as it doesn't fail the run. The test after it checks the error
-              workEnv.debug(s"The query failed as tested: ${e.getMessage}")
+              workEnv.debug(ctx.hideSecrets(s"The query failed as tested: ${e.getMessage}"))
               lastResult = ErrorResult(e)
               QueryResult.empty
         case q: ExecuteQuery =>
           processQuery(q)
-        case ExecuteSave(save, queryPlan) =>
+        case ExecuteSave(unbound, queryPlan) =>
+          val save = withKnownNames(unbound)
           if activeEngineSession.isEmpty then
             // Before the queries of its tests run
-            GenSQL.checkTarget(GenSQL.bindSaveTarget(save))
+            GenSQL.checkTarget(save)
           // Evaluate test/debug if exists, which report their own results
           process(queryPlan)
+          if soleSave.exists(_ eq unbound) then
+            ctx.queryProgressMonitor.onlyWriteStarted()
           report(withOpenedTables(save)(executeSave))
         case d @ ExecuteDebug(debugPlan, debugExecutionPlan) =>
           val debugInput = lastResult
@@ -844,7 +899,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           results ++= failures
           debugInput
         case ExecuteTest(test) =>
-          trace(s"run test: ${test.testExpr}")
+          trace(ctx.hideSecrets(s"run test: ${test.testExpr}"))
           report(TestEvaluator.evaluate(test, lastResult, workEnv, displayRowLimit))
         case ExecuteTasks(tasks) =>
           val results = tasks.map { task =>
@@ -854,7 +909,8 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         case ExecuteCommand(e) =>
           // Command produces no QueryResult other than errors
           report(executeCommand(e))
-        case ExecuteDDL(ddl) =>
+        case ExecuteDDL(unbound) =>
+          val ddl = withKnownNames(unbound)
           checkDatabaseAlias(ddl)
           report(executeDDL(ddl))
         case ExecuteFlow(flow) =>

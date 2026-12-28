@@ -29,7 +29,7 @@ import wvlet.lang.api.v1.monitor.MonitoredCi
 import wvlet.lang.api.v1.monitor.MonitoredMachines
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.codegen.SqlGenerator
+import wvlet.lang.compiler.DBType
 import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.TaskQueue
@@ -256,7 +256,7 @@ class MonitorApiImpl(sessions: ScriptRunnerSessions, profile: Profile)
             reader,
             "task_logs",
             "task_log_parts",
-            s"task_id = ${SqlGenerator.sqlStringLiteral(taskId)}"
+            s"task_id = ${DBType.Wvlet.stringLiteral(taskId)}"
           )
         case (None, Some(jobId)) =>
           logOf(reader, "ci_logs", "ci_log_parts", s"job_id = ${jobId}").copy(steps =

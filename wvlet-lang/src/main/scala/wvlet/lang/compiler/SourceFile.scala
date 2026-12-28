@@ -16,7 +16,9 @@ package wvlet.lang.compiler
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.compiler.parser.WvletScanner
 import wvlet.lang.compiler.parser.WvletToken
 import wvlet.lang.compiler.parser.Tokens.*
@@ -64,6 +66,10 @@ class SourceFile(val file: VirtualFile):
   private var content: IArray[Char]   = IArray.emptyCharIArray
   private var lineIndexes: Array[Int] = Array.emptyIntArray
 
+  // Found when a message about the text first needs them, with the text that they are from
+  @volatile
+  private var secrets: Option[(IArray[Char], StatementSecrets.Values)] = None
+
   // The file's time before its text was read
   private var loadedVersion: Long = 0L
 
@@ -80,6 +86,23 @@ class SourceFile(val file: VirtualFile):
     content
 
   def getContentAsString: String = getContent.mkString
+
+  /**
+    * `message`, such as an error or a log line, without the secrets that this file's text holds,
+    * also where it quotes one without the name before it
+    */
+  def hideSecrets(message: String): String = secretValues.hide(UrlRedaction.redact(message))
+
+  /** The secrets that the text holds, to hide them in messages about it */
+  private[compiler] def secretValues: StatementSecrets.Values =
+    val text = getContent
+    secrets match
+      case Some((of, values)) if of.asInstanceOf[AnyRef] eq text.asInstanceOf[AnyRef] =>
+        values
+      case _ =>
+        val values = StatementSecrets.valuesIn(text.mkString)
+        secrets = Some((text, values))
+        values
 
   private def loadContent: IArray[Char] =
     try

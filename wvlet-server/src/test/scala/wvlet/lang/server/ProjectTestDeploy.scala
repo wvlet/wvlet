@@ -13,7 +13,8 @@ object ProjectTestDeploy:
       files: Map[String, String],
       commit: Option[String] = None,
       activate: Boolean = true,
-      principal: Principal = Principal.admin
+      principal: Principal = Principal.admin,
+      deployer: Option[String] = Some("ci")
   ): ProjectRevisionInfo =
     val bytes   = files.view.mapValues(_.getBytes("UTF-8")).toMap
     val started = store.startDeploy(
@@ -21,7 +22,7 @@ object ProjectTestDeploy:
         manifest = manifestText,
         files = bytes.map((p, b) => DeployFile(p, b.length.toLong, Encoding.sha256(b))).toList,
         gitCommit = commit,
-        deployer = Some("ci")
+        deployer = deployer
       ),
       principal
     )
@@ -36,5 +37,7 @@ object ProjectTestDeploy:
         }
     }
     store.finishDeploy(DeployFinishRequest(started.deployId, activate), principal)
+
+  end deploy
 
 end ProjectTestDeploy

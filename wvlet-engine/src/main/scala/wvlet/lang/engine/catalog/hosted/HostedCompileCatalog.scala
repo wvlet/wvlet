@@ -24,8 +24,10 @@ import wvlet.lang.compiler.DBType
   * and is typed. It lists names only: the columns of a table are read when a query names it
   */
 class HostedCompileCatalog(source: HostedCatalog) extends Catalog:
-  override def dbType: DBType      = DBType.Wvlet
-  override def catalogName: String = source.name
+
+  override def currentDatabase: Option[String] = None
+  override def dbType: DBType                  = DBType.Wvlet
+  override def catalogName: String             = source.name
 
   private def readOnly: Nothing = throw HostedCompileCatalog.readOnly(source)
 

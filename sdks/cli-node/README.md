@@ -27,7 +27,7 @@ Run `wvlet` on a terminal (or `wvlet repl`) to open the interactive shell. `wvle
 
 When a new release is published, the CLI prints a one-line notice after a command finishes. Run `wvlet upgrade` to reinstall the latest release with the package manager you used (npm, pnpm, or bun).
 
-The check runs at most once a day in a background process and caches its result in `~/.wvlet/update-check.json`. It is skipped in CI and when stderr is not a terminal; set `WVLET_NO_UPDATE_CHECK=1` to turn it off.
+The check runs at most once a day in a background process and caches its result in `~/.wvlet/update-check.json` (or in the folder that `WVLET_HOME` names). It is skipped in CI and when stderr is not a terminal; set `WVLET_NO_UPDATE_CHECK=1` to turn it off.
 
 ## Building from source
 

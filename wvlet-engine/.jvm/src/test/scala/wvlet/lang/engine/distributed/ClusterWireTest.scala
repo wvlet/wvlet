@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.engine.exec.WireInput
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.StoreAccess
@@ -32,7 +33,7 @@ import wvlet.uni.test.UniTest
 class ClusterWireTest extends UniTest:
   private def roundTrip[A](
       write: (java.io.DataOutputStream, A) => Unit,
-      read: java.io.DataInputStream => A
+      read: WireInput.Message => A
   )(a: A): A = ClusterWire.read(ClusterWire.write(write(_, a)))(read)
 
   test("should send a task lease") {
@@ -202,8 +203,18 @@ class ClusterWireTest extends UniTest:
     val byColumn = Map(0 -> KeyStats(-3, 7, None), 2 -> KeyStats(1, 10, None, Some(sparse)))
     Seq(Map.empty[Int, KeyStats], byColumn).foreach(k =>
       for packed <- Seq(false, true) do
-        roundTrip(ClusterWire.writeKeyColumns(_, _, packed), ClusterWire.readKeyColumns)(k) shouldBe
-          k
+        // A filter sent packed stays so
+        roundTrip(ClusterWire.writeKeyColumns(_, _, packed), ClusterWire.readKeyColumns)(k).map {
+          (c, r) =>
+            val b = r
+              .packed
+              .map { p =>
+                val b = KeyBloom.empty(p.words)
+                p.addTo(b)
+                b
+              }
+            c -> r.copy(bloom = r.bloom.orElse(b), packed = None)
+        } shouldBe k
     )
     val e =
       roundTrip(ClusterWire.writeError, ClusterWire.readError)(

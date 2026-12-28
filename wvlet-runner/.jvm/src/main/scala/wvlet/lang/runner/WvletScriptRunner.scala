@@ -121,15 +121,12 @@ class WvletScriptRunner(
             queryExecutor.getConnector(defaultEngine),
             defaultEngine,
             catalog,
-            config.schema.getOrElse("main")
+            config.schema.getOrElse(defaultEngine.connectionSchema)
           )
         )
       }
-    config
-      .schema
-      .foreach { schema =>
-        c.setDefaultSchema(schema)
-      }
+    c.setDefaultSchema(config.schema.getOrElse(defaultEngine.connectionSchema))
+    c.setConnectionSchema(defaultEngine.connectionSchema)
 
     c.setAccessControl(config.principal, config.accessControl, config.accessAudit)
     // Raw SQL reaches the default engine's connection

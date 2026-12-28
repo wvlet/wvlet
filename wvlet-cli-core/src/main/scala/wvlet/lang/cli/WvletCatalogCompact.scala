@@ -45,7 +45,7 @@ trait WvletCatalogCompactCommand:
   def `compact-catalog`(
       @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
       path: String,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = print(
     WvletCatalogCompactCommand.compact(path, WvletCatalogCompactCommand.options(profile))
@@ -59,7 +59,7 @@ trait WvletCatalogCompactCommand:
       path: String,
       @argument(description = "The table to rewrite (default: every table)")
       table: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = print(
     WvletCatalogCompactCommand.rewriteFiles(
@@ -79,7 +79,7 @@ trait WvletCatalogCompactCommand:
       table: String,
       @option(prefix = "--at", description = "The version to export (default: the latest)")
       at: Option[String] = None,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = print(
     WvletCatalogCompactCommand.exportIceberg(
@@ -96,7 +96,7 @@ trait WvletCatalogCompactCommand:
   def check(
       @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
       path: String,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     val result = WvletCatalogCompactCommand.check(path, WvletCatalogCompactCommand.options(profile))
@@ -119,7 +119,7 @@ trait WvletCatalogCompactCommand:
 end WvletCatalogCompactCommand
 
 object WvletCatalogCompactCommand:
-  /** The store options of `--profile`, an AWS profile as `with profile:` names one */
+  /** The store options of `--aws-profile`, an AWS profile as `with profile:` names one */
   def options(profile: Option[String]): DatabaseStoreOptions =
     profile.fold(DatabaseStoreOptions.default)(DatabaseStoreOptions.default.withProfile)
 
@@ -263,5 +263,5 @@ class WvletCatalogCoreCommand(opts: WvletCliGlobalOption)
     with WvletCatalogExpireCommand:
   @command(description = "Show the usage of catalog commands", isDefault = true)
   def help: Unit = println(
-    "Usage: wvlet catalog (compact-catalog|rewrite-files|export-iceberg|check|expire|remove-orphans) <database path> [--profile <AWS profile>] (catalog import and diff are in the JVM CLI)"
+    "Usage: wvlet catalog (compact-catalog|rewrite-files|export-iceberg|check|expire|remove-orphans) <database path> [--aws-profile <name>] (catalog import and diff are in the JVM CLI)"
   )

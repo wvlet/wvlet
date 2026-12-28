@@ -167,4 +167,65 @@ class QueryFusionTest extends UniTest:
     j.models shouldBe Nil
   }
 
+  test("skip a query that Wvlet has no form of, and report the others") {
+    val r = extract(
+      sql("q1.sql", "select a, sum(b) as s from t group by a"),
+      sql("q2.sql", "select a, max(b) as m from t group by a"),
+      sql("q3.sql", "select a, min(b) as n from t group by a order by a limit 10 offset 5")
+    )
+    r.models.flatMap(_.queries.map(_.block.source.name)) shouldBe List("q1.sql", "q2.sql")
+    r.render shouldContain "q3.sql: "
+    r.render shouldContain "OFFSET can't be converted to Wvlet"
+  }
+
+  test("keep the addition of SQL in extracted models") {
+    val r = extract(
+      sql("q1.sql", "select a, sum('1' + b) as s from t group by a"),
+      sql("q2.sql", "select a, max('1' + b) as m from t group by a")
+    )
+    r.render shouldContain "sql\"(${'1'} + ${b})\""
+    r.files.map(_._2).mkString shouldContain "sql\"(${'1'} + ${b})\""
+  }
+
+  test("don't share a text + of SQL with Wvlet, where it joins texts") {
+    val r = extract(
+      sql("q1.sql", "select a, sum('1' + b) as s from t group by a"),
+      wv("q2.wv", "from t group by a agg max('1' + b) as m")
+    )
+    r.models shouldBe Nil
+  }
+
+  test("leave out only the query whose rewrite has no form in Wvlet, and say why") {
+    val r = extract(
+      sql("q1.sql", "select t.x from t join u on t.id = u.id"),
+      sql("q2.sql", "select t.y from t join u on t.id = u.id"),
+      sql("q3.sql", "select -t.x as x from t join u on t.id = u.id order by t.x + 0")
+    )
+    r.models.flatMap(_.queries.map(_.block.source.name)) shouldBe List("q1.sql", "q2.sql")
+    r.skipped.map(_._1) shouldBe List("q3.sql")
+    r.skipped.head._2 shouldContain "can't be converted to Wvlet"
+  }
+
+  test("share a model of SQL queries of which one adds to a text") {
+    val r = extract(
+      sql("q1.sql", "select a, sum('1' + b) as s from t group by a"),
+      sql("q2.sql", "select a, max(b) as m from t group by a")
+    )
+    r.models.size shouldBe 1
+    val mixed = extract(
+      wv("q1.wv", "from t group by a agg max('1' + b) as m"),
+      sql("q2.sql", "select a, sum(b) as s from t group by a")
+    )
+    mixed.models.size shouldBe 1
+    mixed.render shouldNotContain "sql\""
+  }
+
+  test("don't take casts to different types as the same expression") {
+    val r = extract(
+      sql("q1.sql", "select sum(b) as s from t group by cast(a as integer)"),
+      sql("q2.sql", "select max(b) as m from t group by cast(a as varchar)")
+    )
+    r.models shouldBe Nil
+  }
+
 end QueryFusionTest

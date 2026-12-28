@@ -716,6 +716,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // ClusterLocalFilesTest runs queries whose files change, with it on and off
     Optimization.DistributedLocalVersions ->
       "Only a distributed query's coordinator reads it, not the local plan",
+    // ClusterWarehouseTablesTest plans scans of warehouse tables with it on and off
+    Optimization.DistributedWarehouseTables ->
+      "Only a distributed query's planner reads it, not the local plan",
     // ClusterFolderWriteTest writes with it on and off
     Optimization.DistributedWrites -> "Only a statement on a cluster reads it, not the local plan",
     // ClusterLogTablesTest plans L-Store scans with it on and off
@@ -754,6 +757,9 @@ class EngineOptimizerToggleTest extends UniTest:
       "Only a distributed query's coordinator reads it, not the local plan",
     Optimization.DistributedLocalPageReads ->
       "Only an HTTP cluster's worker processes read it, not the local plan",
+    // ClusterHttpDelayTest and ClusterTlsTest read answers with and without it
+    Optimization.DistributedBlockingPageReads ->
+      "Only an HTTP cluster's worker processes read it, not the local plan",
     Optimization.DistributedBroadcastProbeCheck ->
       "Only a distributed query's coordinator reads it, not the local plan",
     Optimization.DistributedLargeRequestWrites ->
@@ -764,6 +770,9 @@ class EngineOptimizerToggleTest extends UniTest:
       "Only a distributed query's coordinator reads it, not the local plan",
     Optimization.DistributedPackedBlooms ->
       "Only an HTTP cluster's worker processes read it, not the local plan",
+    // JoinFiltersTest compares the filters with and without it
+    Optimization.DistributedSparseBlooms ->
+      "Only a cluster's workers and coordinator read it, not the local plan",
     Optimization.DistributedProvisionalJoinFilters ->
       "Only a distributed query's coordinator reads it, not the local plan",
     // LocalClusterTest filters a broadcast candidate's probe with the flag on and off

@@ -30,7 +30,7 @@ import wvlet.uni.log.LogLevel
 case class WvletFlowOption(
     @option(prefix = "-w", description = "Working folder containing .wv files")
     workFolder: String = ".",
-    @option(prefix = "--profile", description = "Profile to use")
+    @option(prefix = "-p,--profile", description = "Profile to use")
     profile: Option[String] = None,
     @option(
       prefix = "-t,--target",

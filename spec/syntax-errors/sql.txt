@@ -380,11 +380,11 @@ with a as (select 1)
 === reserved word as a table
 select * from select
 =>
-[SYNTAX_ERROR] Expected a column or '*' after 'select', but the query ends here
-  --> query.sql:1:21
+[SYNTAX_ERROR] A subquery needs parentheses
+  --> query.sql:1:15
    |
  1 | select * from select
-   |                     ^ in 'FROM'
+   |               ^^^^^^
 
 === describe an unknown thing
 describe everything of t

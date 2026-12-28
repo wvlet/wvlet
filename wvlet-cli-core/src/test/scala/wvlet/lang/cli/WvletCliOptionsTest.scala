@@ -147,4 +147,27 @@ class WvletCliOptionsTest extends UniTest:
     WvletCliCommands.isSuccessfulExit(e) shouldBe true
   }
 
+  private def serverUri(opt: WvletCliRunOption): String = WvletCliCommands.serverBaseUri(
+    opt.applyTo(Profile.defaultWvletProfile).defaultEngine
+  )
+
+  test("reach a wvlet server over HTTPS, except on this machine") {
+    val remote = WvletCliRunOption(host = Some("wvlet.example.com"))
+    serverUri(remote) shouldBe "https://wvlet.example.com:443"
+    serverUri(remote.withPort(8443)) shouldBe "https://wvlet.example.com:8443"
+    serverUri(remote.withNoHttps(true)) shouldBe "http://wvlet.example.com:9090"
+    val local = WvletCliRunOption(host = Some("localhost"))
+    serverUri(local) shouldBe "http://localhost:9090"
+    serverUri(local.withUseHttps(true)) shouldBe "https://localhost:443"
+  }
+
+  test("fail on an unknown profile instead of running on another engine") {
+    val e = intercept[WvletLangException] {
+      WvletCliCompileOption(profile = Some("no_such_profile_in_tests")).resolveProfile(
+        Profile.defaultWvletProfile
+      )
+    }
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+  }
+
 end WvletCliOptionsTest

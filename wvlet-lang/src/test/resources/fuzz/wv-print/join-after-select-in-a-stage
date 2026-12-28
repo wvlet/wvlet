@@ -1,0 +1,1 @@
+flow f = { stage b = from select 1 join t save to x }

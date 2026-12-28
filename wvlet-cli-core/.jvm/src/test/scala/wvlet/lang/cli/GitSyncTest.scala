@@ -527,4 +527,28 @@ class GitSyncTest extends UniTest:
     LocalGitRemote.resolve("repo.git") shouldBe File("repo.git").getAbsolutePath
   }
 
+  test("should refuse a remote that git would take for an option") {
+    val mirrors = IOPath.parse(File(root, "mirrors").getPath)
+    for remote <- Seq("--upload-pack=touch x://y", "-oProxyCommand=touch:x", "-c") do
+      intercept[WvletLangException](LocalGitRemote(remote, mirrors)).statusCode shouldBe
+        StatusCode.INVALID_ARGUMENT
+  }
+
+  test("should keep the files in git that working copies leave out") {
+    val repo = Repo("meta")
+    val db   = Db()
+    repo.write("a.md", "A\n")
+    repo.commit("Start")
+    repo.push()
+    db.sync(repo)
+    // Both sides change, so the sync pushes a merge
+    db.agent("Add b", "b.md" -> "B\n")
+    repo.write("sub/.wvlet/workspace.json", "{}")
+    repo.commit("Add settings")
+    repo.push()
+    db.sync(repo)
+    repo.show("b.md") shouldBe "B"
+    repo.show("sub/.wvlet/workspace.json") shouldBe "{}"
+  }
+
 end GitSyncTest

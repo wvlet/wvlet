@@ -1,0 +1,5 @@
+from {
+  from { from a } as web
+  full join b as store -- c
+  select x
+} as y

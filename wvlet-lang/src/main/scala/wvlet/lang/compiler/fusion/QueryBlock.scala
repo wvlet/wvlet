@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.fusion
 
+import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -29,13 +30,34 @@ import wvlet.lang.model.plan.*
   * @param localNames
   *   the lowercase names of the models and values its file defines, which a rewrite elsewhere can't
   *   read
+  * @param isSQL
+  *   whether the query is SQL; otherwise Wvlet
   */
 case class QuerySource(
     name: String,
     query: Query,
     file: Option[String] = None,
-    localNames: Set[String] = Set.empty
-)
+    localNames: Set[String] = Set.empty,
+    isSQL: Boolean = false
+):
+  /** The query as Wvlet */
+  def print: String = printed(query)
+
+  /** Whether the query is SQL if it adds to a text, which means something else in Wvlet */
+  private[fusion] def textAdditionLanguage: Option[Boolean] =
+    Option.when(
+      query
+        .collectAllNodes
+        .exists {
+          case a: ArithmeticBinaryExpr =>
+            WvletGenerator.isTextAddition(a)
+          case _ =>
+            false
+        }
+    )(isSQL)
+
+  /** A plan made of this query, as Wvlet */
+  def printed(plan: LogicalPlan): String = WvletGenerator(fromSQL = isSQL).print(plan)
 
 /**
   * A table that a query block reads

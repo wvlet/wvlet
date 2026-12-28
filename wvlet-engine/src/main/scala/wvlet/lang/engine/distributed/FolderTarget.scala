@@ -51,12 +51,12 @@ final class FolderTarget(
   val adds: Boolean = append && !isEmpty(root)
 
   override def prepare(): Unit =
-    FileSystem.createDirectory(attempts)
+    FileSystem.createDirectoryIfNotExists(attempts)
     if FileSystem.isDirectory(root) then
       // Now, not after the query
       val probe = s"${staging}/probe"
       val moved = IOPath.parse(s"${root}/.probe-${writeId}")
-      FileSystem.createDirectory(probe)
+      FileSystem.createDirectoryIfNotExists(probe)
       try
         FileSystem.atomicReplace(IOPath.parse(probe), moved)
         FileSystem.delete(moved)
@@ -69,6 +69,11 @@ final class FolderTarget(
                   .getMessage}). If it is a mount point, write to a folder in it",
               e
             )
+
+  // The names of the hidden folder and of the published files come from the write id
+  override def isResumable: Boolean = true
+
+  override def targetId: String = s"folder ${root}, append=${append}"
 
   private def partName(i: Int): String = f"part-${i}%05d-${writeId}.parquet"
 
@@ -114,7 +119,7 @@ final class FolderTarget(
             )
       ready match
         case Some(e) =>
-          PublishResult.Refused(e)
+          PublishResult.NotSent(e)
         case None =>
           rename()
 
@@ -128,11 +133,19 @@ final class FolderTarget(
       .foreach { (f, i) =>
         val to = s"${staged}/${partName(i)}"
         if !FileSystem.exists(to) then
-          val size = FileSystem.info(f.path).size
-          if size != f.bytes then
-            throw java.io.IOException(s"${f.path} has ${size} bytes, but its task wrote ${f.bytes}")
-          FileSystem.atomicReplace(IOPath.parse(f.path), IOPath.parse(to))
+          try
+            move(f, to)
+          catch
+            // Another coordinator of the write moved it meanwhile
+            case _: Exception if FileSystem.exists(to) =>
+              ()
       }
+
+  private def move(f: WrittenFile, to: String): Unit =
+    val size = FileSystem.info(f.path).size
+    if size != f.bytes then
+      throw java.io.IOException(s"${f.path} has ${size} bytes, but its task wrote ${f.bytes}")
+    FileSystem.atomicReplace(IOPath.parse(f.path), IOPath.parse(to))
 
   private def rename(): PublishResult =
     val to =
@@ -153,7 +166,7 @@ final class FolderTarget(
         else if !adds && !isEmpty(root) then
           PublishResult.Refused(notEmpty)
         else if FileSystem.isDirectory(staged) then
-          PublishResult.Refused(
+          PublishResult.NotSent(
             StatusCode
               .QUERY_EXECUTION_FAILURE
               .newException(s"Failed to write ${folder}: ${e.getMessage}", e)

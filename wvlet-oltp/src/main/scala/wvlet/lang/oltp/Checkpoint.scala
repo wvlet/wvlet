@@ -223,19 +223,20 @@ object CheckpointStore:
       throw corrupt("CRC mismatch")
     if b.getInt() != magic then
       throw corrupt("bad magic")
-    def chunk(): Array[Byte] =
-      val a = new Array[Byte](b.getInt())
-      b.get(a)
-      a
-    val version = b.getLong()
-    val horizon = b.getLong()
-    val runs    =
-      IndexedSeq.fill(b.getInt()) {
-        val n    = String(chunk(), StandardCharsets.UTF_8)
-        val size = b.getLong()
-        val maxV = b.getLong()
-        RunRef(n, size, maxV, Bytes.wrap(chunk()), Bytes.wrap(chunk()))
-      }
-    Checkpoint(version, horizon, runs)
+    def chunk(): Array[Byte] = TxnRecordCodec.readBytes(b)
+    try
+      val version = b.getLong()
+      val horizon = b.getLong()
+      val runs    =
+        IndexedSeq.fill(TxnRecordCodec.readCount(b, 28)) {
+          val n    = String(chunk(), StandardCharsets.UTF_8)
+          val size = b.getLong()
+          val maxV = b.getLong()
+          RunRef(n, size, maxV, Bytes.wrap(chunk()), Bytes.wrap(chunk()))
+        }
+      Checkpoint(version, horizon, runs)
+    catch
+      case _: java.nio.BufferUnderflowException =>
+        throw corrupt("it ends early")
 
 end CheckpointStore

@@ -14,6 +14,7 @@
 package wvlet.lang.runner
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
 import wvlet.uni.http.ContentType
 import wvlet.uni.http.Http
 import wvlet.uni.http.HttpException
@@ -29,17 +30,21 @@ import scala.util.control.NonFatal
   * Rows are serialized as a JSON array of objects (`format: 'json'`, the default) or as
   * newline-delimited JSON (`format: 'ndjson'`) and sent in a single POST request with up to
   * `max_rows:` rows (1000 by default; a larger result is truncated with a warning). A non-2xx
-  * response or a connection failure fails the stage attempt and follows its regular retry policy
+  * response or a connection failure fails the stage attempt and follows its regular retry policy.
+  * On a server, the URL must be one of the [[WebhookTargets]]
   */
 abstract class WebhookSink extends ActivationSink with LogSupport:
 
   override def name: String = "webhook"
 
-  /** Send the body in a POST request, and return the status of the response */
+  /**
+    * Send the body in a POST request, and return the status of the response. It must not follow a
+    * redirect, which could lead anywhere
+    */
   protected def post(url: String, contentType: String, body: String): Int
 
   override def activate(request: ActivationRequest): Unit =
-    val url = request
+    val requested = request
       .params
       .getOrElse(
         "url",
@@ -49,7 +54,10 @@ abstract class WebhookSink extends ActivationSink with LogSupport:
             s"activate('webhook') of stage ${request.stageName} requires a url: parameter"
           )
       )
-    val format = request.params.getOrElse("format", "json")
+    val url = WebhookTargets.process.check(requested)
+    // A query string often holds a secret
+    val shownUrl = UrlRedaction.redactUrl(url)
+    val format   = request.params.getOrElse("format", "json")
     if format != "json" && format != "ndjson" then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -73,7 +81,8 @@ abstract class WebhookSink extends ActivationSink with LogSupport:
           ("application/json", rows.mkString("[", ",", "]"))
 
     info(
-      s"Posting ${rows.size} row(s) of stage ${request.stageName} output ${request.table} to ${url}"
+      s"Posting ${rows.size} row(s) of stage ${request.stageName} output ${request
+          .table} to ${shownUrl}"
     )
     val status = post(url, contentType, body)
     if status < 200 || status >= 300 then
@@ -81,7 +90,7 @@ abstract class WebhookSink extends ActivationSink with LogSupport:
         .ACTIVATION_FAILED
         .newException(
           s"activate('webhook') of stage ${request
-              .stageName}: ${url} responded with status ${status}"
+              .stageName}: ${shownUrl} responded with status ${status}"
         )
 
   end activate
@@ -122,7 +131,7 @@ private[runner] class UniWebhookSink extends WebhookSink:
             throw StatusCode
               .ACTIVATION_FAILED
               .newException(
-                s"Can't reach ${url}: ${Option(e.getMessage)
+                s"Can't reach ${UrlRedaction.redactUrl(url)}: ${Option(e.getMessage)
                     .flatMap(_.linesIterator.nextOption())
                     .getOrElse(e.toString)}",
                 e

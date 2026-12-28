@@ -481,9 +481,23 @@ object StagedChanges extends LogSupport:
       metadata
     )
 
-  /** New staged changes of transaction `txId` on version `base`, which the catalog has applied */
-  private[lstore] def at(catalog: LogCatalog, txId: String, base: Long): StagedChanges =
-    StagedChanges(catalog, txId, txId, catalog.branch, base, "wvlet")
+  /**
+    * New staged changes `attemptId` on version `base`, which the catalog has applied. They commit
+    * under `requestId` when given
+    */
+  private[lstore] def at(
+      catalog: LogCatalog,
+      attemptId: String,
+      base: Long,
+      requestId: Option[String] = None
+  ): StagedChanges = StagedChanges(
+    catalog,
+    attemptId,
+    requestId.map(RequestId.txIdOf).getOrElse(attemptId),
+    catalog.branch,
+    base,
+    "wvlet"
+  )
 
   /**
     * Changes that only show what transaction `txId` would do to the latest version: they are never

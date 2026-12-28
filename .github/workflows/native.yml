@@ -30,6 +30,9 @@ env:
   # 4 GB leaves headroom while fitting the smallest runner (macos-latest, 7 GB RAM).
   SBT_OPTS: -Xmx4g -Xss4m
 
+permissions:
+  contents: read
+
 jobs:
   changes:
     runs-on: ubuntu-latest

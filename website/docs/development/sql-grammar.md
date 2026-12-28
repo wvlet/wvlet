@@ -374,7 +374,7 @@ primaryExpression:
   |   primaryExpression '.' identifier
   |   primaryExpression '.' identifier '(' [ functionArg [, functionArg ]* ] ')' [ OVER window ]
   |   primaryExpression '[' expression ']'
-  |   primaryExpression AT TIME ZONE valueExpression
+  |   primaryExpression AT TIME ZONE primaryExpression
   |   primaryExpression [ IGNORE NULLS | RESPECT NULLS ] OVER window
   |   lambda
   |   [ ARRAY ] '[' [ expression [, expression ]* ] ']'

@@ -3,6 +3,8 @@
 
     WVLET_SERVER_TOKEN=... runner.py --server http://localhost:9090 --machine bench-1 --lock machine.lock
 
+Or runs one task of a pool, as the server launches it (`--attempt`).
+
 Asks the server for tasks, takes the machine's lock as each needs it, runs the command, and sends
 its output and how it ended. Commands run as the user who starts this. Needs Python 3.9 only. See
 https://wvlet.org/wvlet/docs/usage/remote-server#commands-on-machines
@@ -10,9 +12,12 @@ https://wvlet.org/wvlet/docs/usage/remote-server#commands-on-machines
 import argparse
 import codecs
 import fcntl
+import hashlib
 import http.client
 import json
 import os
+import pwd
+import secrets
 import select
 import shlex
 import shutil
@@ -35,6 +40,9 @@ STEP = 1  # seconds between looks at who uses the benchmark cores
 STOP_GRACE = 10  # seconds between SIGTERM and SIGKILL
 PULSE = 10  # seconds between the signs of life for a supervisor
 SILENCE = 60  # seconds without one after which it stops its command
+REPORT_PATIENCE = 1800  # seconds that a querier goes on trying to report to a server that is away
+DEADLINE_MARGIN = STOP_GRACE + 15  # seconds before the end of a Lambda function that its command is stopped
+REPORT_MARGIN = 8  # seconds before it that the output not sent yet is given up, so that the report is in time
 LOG_REQUEST = 40 * 1024  # bytes of JSON. The server reads requests of up to 64 KB
 LOG_TAIL = 256 * 1024  # bytes kept of the end of an output that is too long
 LOG_DELAY = 1.0  # seconds, so that lines are sent together
@@ -447,6 +455,10 @@ def supervise():
 class Refused(Exception):
     """The server understood the request and won't do it"""
 
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     # Commands come from the configured server only
@@ -457,6 +469,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class Server:
     def __init__(self, url, token):
         self.url, self.token = url.rstrip("/"), token
+        self.patience = float("inf")  # seconds for one call
         # A proxy would get the token of a plain http request
         proxies = [urllib.request.ProxyHandler({})] if self.url.startswith("http:") else []
         self.opener = urllib.request.build_opener(NoRedirect, *proxies)
@@ -472,7 +485,7 @@ class Server:
         except urllib.error.HTTPError as e:
             text = e.read(2000).decode("utf-8", "replace")
             if 300 <= e.code < 500 and e.code not in (408, 429):
-                raise Refused(f"{method}: {e.code} {text}") from None
+                raise Refused(f"{method}: {e.code} {text}", e.code) from None
             raise OSError(f"{method}: {e.code} {text}") from None
         except http.client.HTTPException as e:
             raise OSError(f"{method}: the answer broke off ({type(e).__name__})") from None
@@ -480,9 +493,9 @@ class Server:
             raise OSError(f"{method}: not an answer of a wvlet server ({e})") from None
 
     def insist(self, method, request, is_needed=lambda: True):
-        """Calls until the server answers, or None once `is_needed` is false"""
-        delay = 1
-        while is_needed():
+        """Calls until the server answers, or None once `is_needed` is false or its patience ends"""
+        delay, until = 1, time.monotonic() + self.patience
+        while is_needed() and time.monotonic() < until:
             try:
                 return self.call(method, request)
             except Refused as e:
@@ -506,6 +519,7 @@ class Output:
         self.sent = 0  # the offset of `head` in the log
         self.left_out = 0
         self.closed = False
+        self.asked = 0  # bytes of `head` that a request may hold
 
     def add(self, text):
         data = text.encode()
@@ -540,6 +554,14 @@ class Output:
             self.tail.clear()
             self.changed.notify_all()
 
+    def abandon(self):
+        """Leaves out what no request holds yet"""
+        with self.changed:
+            rest = len(self.head) - self.asked
+            if rest > 0:
+                del self.head[self.asked:]
+                self.head += f"\n[{rest} bytes of output are left out here, as there was no time to send them]\n".encode()
+
     def next(self):
         """(offset, text) to send next, or None at the end"""
         with self.changed:
@@ -554,6 +576,7 @@ class Output:
                 text = self.head[:n].decode()
                 # Control characters and others take up to 6 bytes in JSON
                 if len(json.dumps(text)) <= LOG_REQUEST:
+                    self.asked = n
                     return self.sent, text
                 n = max(n // 2, 4)
 
@@ -580,6 +603,7 @@ class Task:
         self.output = Output(max_log)
         self.received = 0  # bytes of output
         self.is_fed = False  # whether the supervisor has its task
+        self.is_started = False  # whether the server let it start
         self.waits = False  # for the machine's lock
         self.stop_reason = None  # CANCELED, TIMED_OUT, or UNKNOWN: the server gave the task up
         self.mutex = threading.Lock()
@@ -683,15 +707,19 @@ class Task:
             if text:
                 say(f"{self.id}: no lock:", text)
             return
-        answer = self.runner.server.insist("startTask", self.request(), self.is_wanted)
+        answer = self.runner.server.insist(
+            "startTask", self.request(runnerId=self.runner.id), lambda: self.is_wanted() and self.runner.may_start())
         if not answer or not answer["accepted"]:
+            say(f"{self.id}: the server doesn't let this process start it")
             self.stop("UNKNOWN")
             self.supervisor.wait()
             return
+        self.is_started = True
         say(f"{self.id}: started")
         sender = threading.Thread(target=self.send_output, daemon=True)
         sender.start()
-        timer = threading.Timer(self.spec["timeLimitSeconds"], self.stop, ["TIMED_OUT"])
+        limit, left = self.spec["timeLimitSeconds"], self.runner.seconds_left()
+        timer = threading.Timer(max(min(limit, left), 0), self.stop, ["TIMED_OUT"])
         timer.daemon = True
         timer.start()
         self.tell("go")
@@ -718,18 +746,27 @@ class Task:
             self.stop("UNKNOWN")
         # Something the command started may have left its group and still hold the output, and with
         # it the ssh connection
-        until, size = time.monotonic() + 30, -1
+        until, size = time.monotonic() + min(30, self.runner.seconds_to_report()), -1
         while reader.is_alive() and self.received != size and time.monotonic() < until:
             size = self.received
-            reader.join(2)
+            reader.join(max(min(2, until - time.monotonic()), 0))
         self.supervisor.kill()
         self.supervisor.wait()
         self.output.close()
-        sender.join()
+        seconds = self.runner.seconds_to_report()
+        if seconds < float("inf"):
+            sender.join(max(seconds, 0))
+            if sender.is_alive():
+                self.output.abandon()
+                sender.join(REPORT_MARGIN / 2)
+        else:
+            sender.join()
         kind, _, rest = result.partition(" ")
         code = int(rest) if kind == "exit" else None
         if self.stop_reason:
             outcome, error = self.stop_reason, None
+            if outcome == "TIMED_OUT" and left < limit:
+                error = "Stopped shortly before the end of the Lambda function that it ran in"
         elif kind == "exit":
             outcome, error = "EXITED", output.get("error")
         else:
@@ -758,6 +795,25 @@ class Runner:
         self.draining = False
         self.id = uuid.uuid4().hex
 
+    def may_start(self):
+        return True
+
+    def seconds_left(self):
+        """How long a command may still run, whatever its own time limit is"""
+        return float("inf")
+
+    def seconds_to_report(self):
+        """How long the output of a command that ended may keep its report waiting"""
+        return self.seconds_left() + DEADLINE_MARGIN - REPORT_MARGIN
+
+    def reported(self):
+        """The tasks for a heartbeat"""
+        return self.running()
+
+    def is_over(self, refusal):
+        """Whether the answer means that the server gave the tasks up"""
+        return False
+
     def supervisor(self, job):
         """The process for a task. The job's id is there for a monitor of the machine to see"""
         if not self.ssh:
@@ -777,7 +833,7 @@ class Runner:
     def heartbeats(self):
         while True:
             time.sleep(self.heartbeat_seconds)
-            tasks = self.running()
+            tasks = self.reported()
             if not tasks:
                 continue  # asking for tasks shows that the runner lives
             try:
@@ -787,6 +843,9 @@ class Runner:
             except (OSError, Refused) as e:
                 # The tasks go on: a server that restarts takes them up again
                 say("No answer to a heartbeat:", e)
+                if self.is_over(e):
+                    for t in tasks:
+                        t.stop("UNKNOWN")
                 continue
             for t in tasks:
                 if t.attempt in answer["unknown"]:
@@ -851,9 +910,114 @@ class Runner:
             time.sleep(0.2)
 
 
+class Querier(Runner):
+    """Runs the one task that the server launched this process for, and ends. Another process may have been
+    launched for the same attempt, and the server lets one of them start it"""
+
+    def __init__(self, server, pool, attempt, runner_id, launch_seconds, folder, deadline):
+        super().__init__(server, pool, None, folder, None)
+        job, _, attempt_id = attempt.partition("/")
+        self.attempt = {"jobId": job, "attemptId": attempt_id}
+        # Of two processes from one launch, each has an id of its own
+        self.id = f"{runner_id or 'querier'}.{self.id}"
+        self.start_until = time.monotonic() + launch_seconds
+        self.deadline = deadline  # of the Lambda function, in milliseconds since 1970
+        self.stopped = threading.Event()
+
+    def seconds_left(self):
+        return self.deadline / 1000 - time.time() - DEADLINE_MARGIN if self.deadline else float("inf")
+
+    def may_start(self):
+        return time.monotonic() < self.start_until and self.seconds_left() > 0 and not self.stopped.is_set()
+
+    def reported(self):
+        # Before the start, another process may have the attempt, which this one must not keep alive
+        return [t for t in self.running() if t.is_started]
+
+    def is_over(self, refusal):
+        # Its token is good for as long as the server knows the attempt
+        return isinstance(refusal, Refused) and refusal.code == 401
+
+    def stop(self):
+        self.stopped.set()
+        for t in self.running():
+            t.stop("UNKNOWN")
+
+    def listen(self):
+        for line in sys.stdin:
+            if line.strip() == "stop":
+                say("The server is done with this task. Stopping")
+                self.stop()
+        # The end of stdin only tells that the server stopped or restarts
+
+    def on_signal(self, *_):
+        # The main thread may hold a lock that stopping needs
+        threading.Thread(target=self.stop, daemon=True).start()
+
+    def run(self):
+        signal.signal(signal.SIGTERM, self.on_signal)
+        signal.signal(signal.SIGINT, self.on_signal)
+        threading.Thread(target=self.listen, daemon=True).start()
+        # The code this process came with is good once, and others may have read it. So it registers a
+        # token of its own with it, which only this process knows
+        token = f"wvq_{self.attempt['jobId']}_{self.attempt['attemptId']}_{secrets.token_hex(32)}"
+        claim = self.server.insist(
+            "claimLaunch", {"tokenHash": hashlib.sha256(token.encode()).hexdigest()}, self.may_start)
+        if not claim or not claim["accepted"]:
+            sys.exit((claim or {}).get("reason") or "The launch of this process is over, or the server didn't answer")
+        self.server.token = token
+        answer = self.server.insist("fetchTask", {"machine": self.machine, "attempt": self.attempt}, self.may_start)
+        leased = answer and answer.get("task")
+        if not leased:
+            sys.exit("The server has no task for this process any more, or didn't answer")
+        self.server.patience = REPORT_PATIENCE
+        self.heartbeat_seconds = answer["heartbeatMillis"] / 1000
+        for loop in (self.heartbeats, self.pulses):
+            threading.Thread(target=loop, daemon=True).start()
+        task = Task(self, leased, answer["maxLogBytes"])
+        self.tasks[self.attempt["attemptId"]] = task
+        if self.stopped.is_set():
+            task.stop("UNKNOWN")
+        task.run()
+        if not task.is_started:
+            sys.exit("The task didn't start here")
+
+
+def serve_lambda():
+    """The runtime of an AWS Lambda function: runs a querier for each event. An error would make Lambda send the event
+    again, so it never reports one. The server sees whether the task ran"""
+    api = f"http://{os.environ['AWS_LAMBDA_RUNTIME_API']}/2018-06-01/runtime/invocation/"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    while True:
+        with opener.open(api + "next") as answer:  # waits for an event
+            headers, body = answer.headers, answer.read()
+        try:
+            event = json.loads(body)
+            subprocess.run(
+                [sys.executable, os.path.abspath(__file__), *event["arguments"],
+                 "--deadline", headers["Lambda-Runtime-Deadline-Ms"]],
+                env={**os.environ, "WVLET_LAUNCH_CODE": event["code"]}, stdin=subprocess.DEVNULL)
+        except (ValueError, KeyError, TypeError, OSError) as e:
+            say("Not an event of a wvlet server:", type(e).__name__)  # it may hold a code
+        echo = {k: headers[k] for k in ["Lambda-Runtime-Invocation-Id"] if headers[k]}
+        request = urllib.request.Request(api + headers["Lambda-Runtime-Aws-Request-Id"] + "/response", b"null", echo)
+        with opener.open(request) as answer:
+            answer.read()
+
+
+def read_line():
+    """A line of stdin, and nothing after it, which another reader gets"""
+    line = bytearray()
+    while not line.endswith(b"\n") and (c := os.read(0, 1)):
+        line += c
+    return line.decode().strip()
+
+
 def main():
     if sys.argv[1:2] == ["--supervise"]:
         return supervise()
+    if sys.argv[1:2] == ["--lambda"]:
+        return serve_lambda()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--server", required=True, help="URL of the wvlet server")
     parser.add_argument("--machine", required=True, help="the name of this machine in the server's machines file")
@@ -863,18 +1027,40 @@ def main():
     parser.add_argument("--ssh", metavar="HOST", help="run the commands there over ssh. The token stays here, out of "
                                                       "their reach. --lock and --folder are paths there")
     parser.add_argument("--token-file", help="a file with the token, instead of WVLET_SERVER_TOKEN")
+    querier = parser.add_argument_group("one task of a pool", "The server passes these, and a one-time code as a line of stdin or as WVLET_LAUNCH_CODE")
+    querier.add_argument("--attempt", metavar="JOB/ATTEMPT", help="run this task, and end")
+    querier.add_argument("--runner-id", help="how the server knows this launch")
+    querier.add_argument("--account", help="refuse to run as another user than this one")
+    querier.add_argument("--launch-seconds", type=int, default=300, help="how long the task may take to start")
+    querier.add_argument("--deadline", type=int, metavar="MILLIS", help="when the Lambda function ends")
     args = parser.parse_args()
+    if args.account and pwd.getpwuid(os.getuid()).pw_name != args.account:
+        sys.exit(f"This runs as {pwd.getpwuid(os.getuid()).pw_name}, and the pool wants {args.account}")
+    if args.attempt and (args.ssh or args.lock):
+        sys.exit("--attempt takes neither --ssh nor --lock")
     url = urllib.parse.urlsplit(args.server)
     if url.scheme != "https" and not (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1")):
         sys.exit("Use https, or a tunnel to localhost: whoever can change the traffic could run commands here")
-    token = Path(args.token_file).read_text().strip() if args.token_file else os.environ.get("WVLET_SERVER_TOKEN")
+    if args.token_file:
+        token = Path(args.token_file).read_text().strip()
+    else:
+        # In a container, the code can't come by stdin. Neither may reach a command
+        code = os.environ.pop("WVLET_LAUNCH_CODE", None)
+        token = (code or read_line()) if args.attempt else os.environ.get("WVLET_SERVER_TOKEN")
     lock, folder = args.lock, args.folder
     if not args.ssh:
         if lock:
             open(lock, "a").close()  # fail now if it can't be used
             lock = os.path.abspath(lock)
         folder = os.path.abspath(os.path.expanduser(folder))
-    else:
+    if args.attempt:
+        try:
+            os.setsid()  # Ctrl-C in the server's terminal isn't for this process
+        except PermissionError:
+            pass  # it leads a group already
+        return Querier(Server(args.server, token), args.machine, args.attempt, args.runner_id, args.launch_seconds,
+                       folder, args.deadline).run()
+    if args.ssh:
         check = "import os, sys; [open(os.path.expanduser(f), 'a').close() for f in sys.argv[1:]]"
         command = shlex.join(["python3", "-c", check, *([lock] if lock else [])])
         if subprocess.run([*SSH, args.ssh, command], stdin=subprocess.DEVNULL).returncode != 0:

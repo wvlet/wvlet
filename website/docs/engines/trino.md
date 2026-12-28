@@ -58,6 +58,8 @@ Two authentication methods are supported. Values support `${ENV_VAR}` interpolat
 - **Password (basic auth)** — set `"password"` on the connector. Requires HTTPS (the default); Trino coordinators reject password credentials over insecure connections.
 - **Bearer token (JWT / OAuth2)** — set a `"token"` property. Takes the place of a password (setting both is rejected).
 
+If a proxy handles HTTPS for Trino, let the proxy pass the `Host` and `X-Forwarded-Proto` headers, and set `http-server.process-forwarded=true` in Trino. Otherwise Trino names a plain `http://` address for the rest of a result, and Wvlet stops the query rather than send credentials there.
+
 ```jsonc title='~/.wvlet/profiles.json'
 {
   "profiles": [
@@ -114,7 +116,7 @@ wv>
 
 ## Joining Trino with other data
 
-With Trino and other connectors in one profile, a query can join Trino tables with local files, imported L-Store databases, or other connectors; Trino runs the part over its own tables. A statement reads at most 1,000,000 rows from Trino into the Wvlet engine unless the connector's `properties` set `maxRemoteRows`. See [Federated Queries](../usage/federated-queries.md).
+With Trino and other connectors in one profile, a query can join Trino tables with local files, imported L-Store databases, or other connectors; Trino runs the part over its own tables. Local rows are sent to Trino only when the connector's `properties` set `acceptLocalRows`. A statement reads at most 1,000,000 rows from Trino into the Wvlet engine unless the connector's `properties` set `maxRemoteRows`. See [Federated Queries](../usage/federated-queries.md).
 
 ## Next steps
 

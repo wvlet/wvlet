@@ -1,10 +1,7 @@
 package wvlet.lang.cli
 
 import wvlet.lang.api.StatusCode
-import wvlet.uni.cli.launcher.HelpPrinter
 import wvlet.uni.cli.launcher.Launcher
-
-import java.io.ByteArrayOutputStream
 
 /** The error of a mistyped command or subcommand: one line with the closest name */
 object UnknownCommand:
@@ -35,17 +32,8 @@ object UnknownCommand:
       .getOrElse("")
     s"Unknown command: ${command} ${name}.${hint} `${command} --help` lists the commands"
 
-  /** The commands of `wvlet`, or of a group, which the launcher gives only to its help printer */
   private def commandsOf(launcher: Launcher, group: Seq[String]): Seq[String] =
-    val names                = Seq.newBuilder[String]
-    val printer: HelpPrinter =
-      (_, _, _, _, _, commands) =>
-        names ++= commands.map(_._1)
-        ""
-    Console.withOut(ByteArrayOutputStream()) {
-      launcher.withHelpPrinter(printer).execute(group :+ "--help")
-    }
-    names.result()
+    CommandSpec.of(launcher, group).commands
 
   /** The name with the fewest edits from the typed one, unless too much of it differs */
   private[cli] def closest(typed: String, names: Seq[String]): Option[String] = names

@@ -47,6 +47,7 @@ Every `FlowRunStore` test extends `FlowRunStoreSuite` and every `ItemStore` test
 
 - CI's "L-Store on S3" job runs it against [versitygw](https://github.com/versity/versitygw) (an S3 gateway over a local folder, pinned by version and SHA-256 in `test.yml`) when L-Store, the build, or the workflow changes. It fails if the test skips. MinIO no longer publishes binaries or images.
 - Locally: start a versitygw release binary with `ROOT_ACCESS_KEY=k ROOT_SECRET_KEY=s versitygw --port 127.0.0.1:7070 posix <dir>` and `mkdir <dir>/lstore-test`, then run `AWS_ACCESS_KEY_ID=k AWS_SECRET_ACCESS_KEY=s AWS_REGION=us-east-1 WVLET_LSTORE_S3_TEST=s3://lstore-test/ci WVLET_LSTORE_S3_ENDPOINT=http://127.0.0.1:7070 ./sbt "engineJVM/testOnly *S3CompatibleStoreTest"` (unset `AWS_PROFILE`).
+- The job also runs the flow stages of the runner (`S3CompatibleFlowStagesTest`) and of the server's pools (`S3CompatibleFlowPoolTest`, which starts `runner.py` processes and takes about 45 s: the server waits 20 s to call a killed querier lost).
 - Timing and real AWS buckets are `ObjectStoreProbeTest`'s; see [the engine page](engine.md).
 
 ## Verification modes
@@ -73,6 +74,20 @@ Every `FlowRunStore` test extends `FlowRunStoreSuite` and every `ItemStore` test
 - A new node of the query AST goes into `OracleSql`, `PlainSql`, and `WvletFlow`, and gets a seeded fault in `SeededFaults` when its meaning can be dropped.
 - `MetamorphicOracleTest` checks the same queries against themselves on each route, so it also holds where DuckDB can't be the reference: TLP (a query without its WHERE returns the rows of `where p`, `where not p`, and `where p is null` together; plain selections only) and NoREC (`count(*)` of `where p` equals the rows whose projected `p` is true). A violation counts only when DuckDB keeps the relation on the same parts; parts that fail are counted, not failed, since `GeneratedQueryTest` judges errors. PRs run the seeds `GeneratedQueryTest` runs on PRs; the nightly run takes every fixed seed and 5,000 fresh ones.
 - `RuleAblationTest` runs the same queries with every optimizer rule on and with the rules that fired on the plan turned off (and the rules that need them, read from "Needs `x`" in `OptimizerOptions.scala`), on the flow and sql routes. Other rows fail the test, which names the smallest set of rules that changes them (`Reduce.ddmin`) and the side DuckDB disagrees with; so does a query that runs only with the rules on (not a time-out, nor a value error of a query that may fail on one). Queries with LIMIT are skipped. PRs run the first 300 seeds, 40 of `SharingGenerator`, and 20 correlated ones; the nightly run takes every fixed seed.
+
+## Fuzz tests
+
+Fuzz tests change texts and bytes at random with uni-test. Each is named `*FuzzTest`, which `fuzz.yml` runs, except the one of statement requests in `StatementHandlerTest`.
+
+- **Parsers** (`ParserFuzzTest`): any text must end in a plan or a syntax error, within 2 seconds, and a `.wv` text that parses must print as one with the same plan and comments, and print the same again. SQL converted to Wvlet must read as the same query too, or end in an error that names what Wvlet has no form of. `PlanShape` says when two plans are the same query: a new equal form of a printer goes there. SQL that parses must print for DuckDB, Trino, Snowflake, and Hive without a crash, and the text for DuckDB and Trino must read as the same query. The seeds are the texts under `spec/`. All of them are also formatted, and `spec/**/*.sql` converted to Wvlet, in each run.
+- **Printed SQL** (`PrintedSql`): `PlanShape` writes a plan without positions, comments, quotes, and parentheses, and the shapes before and after printing must be equal. When a dialect needs another form of the same query, such as `trim(x from y)` for `trim(y, x)`, teach `PlanShape` that the two are the same. Text for Snowflake and Hive isn't read back, as `SqlParser` doesn't read their escapes.
+- **Files and messages** (`ReaderFuzzTest` and its subclasses): any bytes must end in a value or a `WvletLangException`, within 2 seconds, without allocating more than 8 MiB and 512 bytes for each byte read. The seeds are the golden databases under `spec/lstore` and values that the writers encode. Tests make checksums right after a change, since a checksum otherwise hides the reader behind it.
+- A new codec or file format gets a target there. Its reader checks each length against the bytes that are left before it allocates: `WireInput` in the engine, `TxnRecordCodec.readCount` in the OLTP engine.
+
+- PRs run 1,000 inputs per target with a fixed seed, which takes a second. `fuzz.yml` runs each target for 5 minutes with a fresh seed every night on main, and opens the issue "Fuzz tests failed on main" when one fails. `gh workflow run fuzz.yml --ref <branch> -f seconds=600` checks a branch.
+- `UNI_FUZZ_SECONDS=60 UNI_FUZZ_SEED=$RANDOM ./sbt "langJVM/testOnly *ParserFuzzTest"` runs longer locally. A failure prints a reduced input and saves it under `target/fuzz/` (`wvlet-oltp/.jvm/target/fuzz/` for the OLTP engine).
+- After a fix, save the input under `src/test/resources/fuzz/<target>/` with a name that says what it shows. Every run replays these files first.
+- Random edits don't nest deeply. A construct that can hold itself gets a line in the tests of deep nesting, which run on a 1 MiB stack, as Linux gives threads.
 
 ## Wvlet corpus
 
@@ -218,13 +233,13 @@ Where a test runs depends on what only it can find and on what it costs:
 
 - **Full CI** ("CI passed", on each PR into main and on `develop`): the default, and the only tier for a test that compares the engine's rows with an independent oracle, a ratchet, or a golden plan (one exception: the sample of `SqliteFlowLogicTest`, whose queries and rows `SqliteLogicTest` checks on PRs, so only a bug of the conversion or of flow typing waits for the daily run). The engine is tested on the JVM; on JS and Native its tests are compiled and linked but not run (`testOnly -wvlet.lang.engine.*`), and the runner's, CLI's, and playground's tests run it.
 - **Daily** (`daily-tests.yml`): the engine's shared tests on JS and Native, and the JVM tests tagged `Integration` (uni-test's tag, `test("name", Integration)`): suites that take Wvlet or SQL text through the compiler to the engine, and check only that queries run or return rows, that test a test suite, or that repeat a PR test's input by another route. `./sbt "projectJVM/testOnly * -- --tags integration"` runs them. Local `test` and `testOnly` run them too; only the PR jobs pass `--exclude-tags integration`. A suite's constructor runs even when its tests are excluded. The daily run also gives the SQL generated for Hive from `spec/sql/tpc-h`, `spec/sql/tpc-ds`, and table values to Hive's own parser (`HiveSyntaxTest`, which checks the syntax only and is pending elsewhere). Run it locally after a change of the SQL for Hive: `.github/scripts/fetch-hive-parser.sh target/hive-parser`, then `HIVE_PARSER_LIB=target/hive-parser JVM_OPTS="-Xmx4g --add-opens=java.base/java.net=ALL-UNNAMED" ./sbt "langJVM/testOnly *HiveSyntaxTest"`.
-- **Nightly or weekly** (`generated-queries.yml`, `logic-tests.yml`, `native.yml`): full corpora, fresh seeds, and all native platforms.
+- **Nightly or weekly** (`generated-queries.yml`, `fuzz.yml`, `logic-tests.yml`, `native.yml`): full corpora, fresh seeds, and all native platforms.
 - **Weekly on a Spark**: the cdp-bench tests that need `WVLET_CDP_BENCH_FULL=1`, which take too long for any CI job. They check correctness only, not speed. `WVLET_TEST_HOST=<ssh host> wvlet-bench/scripts/cdp-bench-weekly` runs each of them in its own [`remote-test`](#tests-on-another-machine), so none holds the host's lock for longer than 30 minutes. A test that fails, is skipped, or gives no result, for example because the host is down, opens the issue "Weekly cdp-bench tests failed" or comments on the open one. The machine that starts it needs a signed-in `gh`, and must be on; the test host needs no credentials. `--latest` is for a scheduled run in a clone of its own: it checks out `origin/develop` first, and also reports a run that couldn't start. A run ends after 24 hours at the latest. `--only <text> --dry-run` runs some of the tests without posting anything.
 - **Quarantined**: a test that fails on main by timing, not by a change, gets uni-test's `Flaky` tag (`test("name", Flaky)`), which reports its failure as skipped. The PR that tags it names a tracking item, and the PR that fixes the test removes the tag.
 
 A PR into `develop` runs none of these tiers, only [the short check](#develop-and-main). Where this page says what PRs run in `test.yml`, it means full CI.
 
-A failure of a lower tier is found after `main` moved. A failed scheduled daily run opens an issue ("Daily tests failed on main"), or comments on the open one; close it once the tests are fixed. Nothing reports the nightly and weekly runs in GitHub Actions. So run the `Integration` tests before merging a change of what they test (`logictest/`, `TpcdsGen`, `WvletGenerator`), and `engineJS/test` and `engineNative/test` for a change of the engine's `.js`, `.native`, or `.jvm-native` sources, or of numeric and text formatting. Or dispatch it: `gh workflow run daily-tests.yml --ref <branch>`. A test is tagged `Integration` with the reason in the PR, and never because it fails.
+A failure of a lower tier is found after `main` moved. A failed scheduled daily run opens an issue ("Daily tests failed on main"), or comments on the open one; close it once the tests are fixed. `fuzz.yml` does the same. Nothing reports the other nightly and weekly runs in GitHub Actions. So run the `Integration` tests before merging a change of what they test (`logictest/`, `TpcdsGen`, `WvletGenerator`), and `engineJS/test` and `engineNative/test` for a change of the engine's `.js`, `.native`, or `.jvm-native` sources, or of numeric and text formatting. Or dispatch it: `gh workflow run daily-tests.yml --ref <branch>`. A test is tagged `Integration` with the reason in the PR, and never because it fails.
 
 ## develop and main
 
@@ -238,7 +253,7 @@ PRs go to `develop`, except docs-only ones, and `main` is always a commit that p
   - `GITHUB_TOKEN` owns the PR, so its workflows wait for an approval that nobody needs to give. Opened by the app, it would run full CI again, and `auto-merge.yml` would squash it. The app only pushes `main`, since a push with `GITHUB_TOKEN` starts none of `main`'s workflows.
   - It does nothing when no newer commit passed, or while `merge-main.yml` or the CI run after it is still going. An open promotion PR is reused, and one that is a draft, has changes requested, or lacks a required review is left alone. To stop promotions, run `gh workflow disable promote-main.yml`.
   - A failed scheduled run opens the issue "Promote develop failed on main", or comments on the open one. GitHub may refuse a commit that changes workflow files, since the app has no Workflows permission. Then push by hand as below, or grant the app that permission and add `permission-workflows: write` to the token step.
-- To move `main` now, run `gh workflow run promote-main.yml` (`-f dry_run=true` only prints the commit), or push by hand:
+- To move `main` now, run `gh workflow run promote-main.yml` (`-f dry_run=true` only prints the commit), or, if the workflow can't, push by hand. Neither needs the maintainer's approval: the PRs were approved when they were merged into `develop`, and full CI passed on the commit.
 
 ```bash
 git fetch origin
@@ -264,3 +279,35 @@ The wvlet org's Free plan runs at most 20 GitHub-hosted jobs (5 macOS) at once, 
 - The "Syntax highlighters" job in `test.yml` builds and tests both `highlightjs-wvlet` and `prismjs-wvlet`. A small check that needs no workflow of its own goes into `test.yml` with a filter in its `changes` job: a called workflow takes a runner on every push just to evaluate its path filter.
 - A matrix lists only the entries that run (see `native.yml`'s "Plan platforms" step). A job with every step skipped still takes a runner.
 - Only full-matrix `native.yml` runs upload libwvlet packages (`libwvlet-*`, `verified-*`, kept 7 days). The Python workflows take the newest `verified-*` from main; see [Python wheels](releasing.md#python-wheels).
+
+## Code scanning
+
+GitHub's CodeQL scans `main` and PRs into it (the default setup, in the repository's settings). It doesn't scan `develop` or PRs into it, and CodeQL can't read Scala.
+
+- `code-scan.yml` scans PRs into `develop` and `topic/<name>` with the same queries, when they change workflows, JavaScript, TypeScript, HTML, Python, or C. It fails on any finding, so `develop` stays without one. It isn't a required check: auto-merge doesn't wait for it, so wait for it yourself before merging.
+- By hand: `scripts/code-scan`, about half a minute.
+- Fix the cause of a finding. For a false alarm, add its rule and file to `false_alarms` in the script, with the reason, and dismiss the alert with the same reason once it shows on `main`.
+- A workflow that runs code of another branch than its own, such as `develop`'s in a scheduled run of `main`, sets `cache-mode: read`. Otherwise that code can save a cache that `main`'s jobs restore. CodeQL and actionlint 1.7.12 don't know the key: CodeQL still reports the job, and actionlint calls the key unexpected.
+
+## Flaky tests
+
+`flaky-tests.yml` finds tests that fail on `develop` or `main` without a cause in the change, runs them again, and proposes a fix of one as a draft PR into `develop`. It never merges, and never quarantines or skips a test. The scripts are in `scripts/flaky/`.
+
+- **Switch:** the repository variable `FLAKY_TESTS`. Unset: the schedule does nothing. `report`: finds and reproduces. `repair`: also starts the agent and opens PRs. `gh workflow run flaky-tests.yml -f mode=report` runs it once, and `-f key=<key>` runs one test of an earlier report again.
+- **Budget**, in the workflow's `env`: daily, the last 7 days of runs, 2 tests with 15 minutes of runs each, one agent run (60 turns, 30 minutes), and at most 2 open repair PRs. That is at most 2 runners at once.
+
+| Step | What must hold to go on |
+| --- | --- |
+| Find (`detect.py`) | The run tested a push to, or a schedule of, `develop` or `main`. Cancelled runs count for nothing. The test failed in single runs, and passed in the next one ("suspect"), or passed and failed on one commit ("same-commit"). |
+| Reproduce (`reproduce.py`) | The test both passes and fails on one commit of `develop`. Every second call runs with busy cores. If it always fails, it is a regression; if it never fails, the evidence isn't enough. |
+| Repair (`repair.md`) | The agent names a cause, and `repair.py check` accepts the patch: existing Scala files of `wvlet-*` only, no assertion or test changed or removed, no `Flaky`, skip, retry, sleep, or swallowed exception, nothing near floors or known differences, and at most 5 files and 200 lines. It reads text only, so the reviewer still looks for a weakened test. |
+| Check the fix | The test passes as many times in a row as chance would allow in 1 of 20 cases at its old rate of failures. |
+| Propose | A draft PR with the failures, the counts, the commands, and the cause. Full CI starts on the branch, without the "Scala Native" job. A maintainer checks the cause, marks the PR ready, and merges it. |
+
+- The other verdicts are never tried: "regression" (failed in 2 or more runs in a row), "build", "infrastructure", "unexplained" (a job failed without a failed test, such as a mistake in a workflow's script), and "insufficient" (no later run yet).
+- No test is tried while an open PR changes its file, or when a repair, a repair PR, or a reproduction that found no flake is newer than its last failure. One that was shown to be flaky stays first in line for a repair.
+- **What each job may do.** Logs are data: a name from one goes into a command only after `ci_logs.safe_*`. The jobs that run code of the repository have no secret, a read-only token, and no right to save a cache. The agent's job has the agent's credential, and the agent has no shell and no network. The job that writes runs only git, `gh`, and the check of the patch, whose digest comes from the agent's job. Keep these apart when you change the workflow.
+- The evidence (the report, each run's log, the patch, the diagnosis) is in the run's artifacts for 90 days, also when no PR is opened.
+- The tests of "L-Store on S3" can't be reproduced by it, as they need an S3 server.
+- To see what it says about a run: `python3 scripts/flaky/detect.py --run <id>`. A run of a PR is only shown, never tried. To reproduce by hand: `python3 scripts/flaky/reproduce.py target/flaky/candidate-<key>.json`.
+- Gate: `python3 -m unittest discover scripts/flaky/test`, which "Develop check" runs when `scripts/` changes.

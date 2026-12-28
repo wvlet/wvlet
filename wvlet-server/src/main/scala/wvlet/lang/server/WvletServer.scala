@@ -10,14 +10,18 @@ import wvlet.lang.api.v1.flow.FlowApi
 import wvlet.lang.api.v1.frontend.{FileApi, FrontendApi, FrontendRPC}
 import wvlet.lang.api.v1.project.ProjectApi
 import wvlet.lang.api.v1.task.TaskApi
-import wvlet.lang.catalog.Profile
+import wvlet.lang.catalog.{ConnectorConfig, Profile}
 import wvlet.lang.compiler.OS
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.JdbcDriver
+import wvlet.lang.runner.WebhookTargets
 import wvlet.lang.runner.engine.Accelerators
 import wvlet.lang.engine.catalog.lstore.LogDatabases
+import wvlet.lang.engine.distributed.ClusterTls
 import wvlet.lang.engine.distributed.ClusterTlsConfig
 import wvlet.lang.engine.distributed.ClusterToken
+import wvlet.lang.engine.distributed.ScalingPolicy
+import wvlet.lang.engine.distributed.WaitingJobs
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.runner.activity.{ItemStores, TaskQueue}
 import wvlet.lang.runner.connector.ConnectorProvider
@@ -33,22 +37,27 @@ import wvlet.lang.server.auth.{
   StaticTokenAuthenticator
 }
 import wvlet.uni.auth.AuthFilter
-import wvlet.uni.cli.launcher.option
 import wvlet.uni.control.Control.withResource
 import wvlet.uni.io.IO
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.lang.api.v1.job.JobApi
+import wvlet.lang.server.job.EcsWorkerConfig
 import wvlet.lang.server.job.JobApiImpl
 import wvlet.lang.server.job.FlowJobs
 import wvlet.lang.server.job.JobRecorder
+import wvlet.lang.server.job.JobResource
 import wvlet.lang.server.job.JobAdmission
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.api.v1.job.QueueApi
 import wvlet.lang.api.v1.job.MachineApi
+import wvlet.lang.server.job.LaunchCode
+import wvlet.lang.server.job.LaunchedQuerier
 import wvlet.lang.server.job.MachineApiImpl
 import wvlet.lang.server.job.MachineConfig
+import wvlet.lang.server.job.MachineStagePools
 import wvlet.lang.server.job.MachineTasks
+import wvlet.lang.server.job.QuerierLaunchers
 import wvlet.lang.api.v1.monitor.MonitorApi
 import wvlet.lang.server.monitor.MonitorApiImpl
 import wvlet.lang.server.job.JobStoreConfig
@@ -76,218 +85,74 @@ import wvlet.uni.log.LogSupport
 import wvlet.uni.weaver.Weaver
 import wvlet.uni.rx.Rx
 
+import java.nio.file.Path
 import scala.concurrent.duration.Duration
 import scala.concurrent.duration.FiniteDuration
 import scala.util.Try
 import scala.util.control.NonFatal
 
+/**
+  * Everything a server is configured with: the files of [[ServerFiles]], and the
+  * [[WvletServerOptions]] of the command line over them
+  *
+  * @param apiKeys
+  *   the path of the API keys, as `accessPolicy`, `queues`, `machines`, and `clusterWorkerLauncher`
+  *   are the paths of their files
+  * @param authenticationNone
+  *   whether the settings say that everyone who reaches the server is its admin
+  * @param settingsFolder
+  *   the folder of the server's files, if there is one. Such a server is meant to know its users
+  */
 case class WvletServerConfig(
-    @option(prefix = "-p,--port", description = "Web UI server port. default:9090")
     port: Int = 9090,
-    @option(
-      prefix = "--host",
-      description =
-        "Address to listen on. Other than loopback, it needs --oidc-issuer or --api-keys. default:127.0.0.1"
-    )
     host: String = "127.0.0.1",
-    @option(prefix = "-w", description = "Working directory")
+    allowedHosts: Seq[String] = Nil,
     workDir: String = ".",
-    @option(prefix = "--profile", description = "Profile to use")
     profile: Option[String] = None,
-    @option(prefix = "--catalog", description = "Context database catalog to use")
     catalog: Option[String] = None,
-    @option(prefix = "--schema", description = "Context database schema to use")
     schema: Option[String] = None,
-    @option(prefix = "--open", description = "Open the web UI in a browser (macOS)")
     openBrowser: Boolean = false,
-    @option(
-      prefix = "--quit-immediately",
-      description = "Quit the server immediately after starting. Only for boot testing"
-    )
     quitImmediately: Boolean = false,
-    @option(
-      prefix = "--tpch",
-      description = "Load small demo TPC-H tables (scale factor 0.01, or tpchScaleFactor)"
-    )
     prepareTPCH: Boolean = false,
-    @option(
-      prefix = "--auth-token",
-      description =
-        "Require this bearer token on RPC requests. Prefer the WVLET_SERVER_TOKEN environment variable to keep the secret out of the process list"
-    )
     authToken: Option[String] = None,
-    @option(
-      prefix = "--api-keys",
-      description =
-        "Accept the API keys in this file (api-keys.json, SHA-256 hashes), each with its user, groups, and org"
-    )
     apiKeys: Option[String] = None,
-    @option(
-      prefix = "--oidc-issuer",
-      description =
-        "Accept ID or access tokens (JWTs) of this OpenID Connect issuer, exactly as tokens carry it in iss"
-    )
     oidcIssuer: Option[String] = None,
-    @option(
-      prefix = "--oidc-audience",
-      description = "The audience (aud) OIDC tokens must carry, usually the client id"
-    )
     oidcAudience: Option[String] = None,
-    @option(
-      prefix = "--oidc-client-id",
-      description =
-        "The public OAuth client (no secret) of browser sign-in; its ID tokens are accepted"
-    )
     oidcClientId: Option[String] = None,
-    @option(
-      prefix = "--oidc-cli-client-id",
-      description =
-        "The public OAuth client of `wvlet login` (device flow). default: --oidc-client-id"
-    )
     oidcCliClientId: Option[String] = None,
-    @option(
-      prefix = "--oidc-user-claim",
-      description = "The token claim naming the user; sub if a token lacks it. default:email"
-    )
     oidcUserClaim: String = "email",
-    @option(
-      prefix = "--oidc-groups-claim",
-      description = "The token claim listing the user's groups. default:groups"
-    )
     oidcGroupsClaim: String = "groups",
-    @option(prefix = "--oidc-org-claim", description = "The token claim naming the user's org")
     oidcOrgClaim: Option[String] = None,
-    @option(prefix = "--oidc-org", description = "The org of users whose tokens name none")
     oidcOrg: Option[String] = None,
-    @option(
-      prefix = "--max-running-queries",
-      description = "Queries running at once; others wait in the queue. default: half the CPUs"
-    )
     maxRunningQueries: Option[Int] = None,
-    @option(
-      prefix = "--max-queued-queries",
-      description = "Queries waiting to run; submissions past it are rejected. default:1000"
-    )
     maxQueuedQueries: Option[Int] = None,
-    @option(
-      prefix = "--queues",
-      description =
-        "Job queues and the rules that choose one for each query (queues.jsonc). default: the queues.jsonc beside --access-policy if there is one, else a single queue"
-    )
     queues: Option[String] = None,
-    @option(
-      prefix = "--max-query-memory",
-      description =
-        "Memory one wvlet-engine query may hold (e.g. 2GB) before it fails. default: no limit"
-    )
     maxQueryMemory: Option[String] = None,
-    @option(
-      prefix = "--memory-pool-size",
-      description =
-        "Memory wvlet-engine queries may hold together (e.g. 8GB) before queued queries wait. default: 70% of the heap"
-    )
     memoryPoolSize: Option[String] = None,
-    @option(
-      prefix = "--low-memory-killer-delay",
-      description =
-        "How long wvlet-engine queries may stay over the memory pool size before the largest one fails (e.g. 10s, or off). default: 5s"
-    )
     lowMemoryKillerDelay: Option[String] = None,
-    @option(
-      prefix = "--allow-remote",
-      description =
-        "Let queries read remote files under this prefix (e.g. s3://bucket/sales/ or https://data.example.com/). Repeatable. default: none"
-    )
+    maxQueryRunTime: Option[String] = None,
     allowRemote: Seq[String] = Nil,
-    @option(
-      prefix = "--duckdb-external-access",
-      description =
-        "Let queries on DuckDB connectors open local and remote files, attach databases, and load extensions, with the server's access. default: off"
-    )
+    allowWebhooks: Seq[String] = Nil,
     duckdbExternalAccess: Boolean = false,
-    @option(
-      prefix = "--allow-driver-install",
-      description =
-        "Let queries install a missing JDBC driver (duckdb, snowflake) on first use. default: off"
-    )
     allowDriverInstall: Boolean = false,
-    @option(
-      prefix = "--access-policy",
-      description =
-        "Check each query against the grants in this access policy file (access.json). default: none, every query may touch everything"
-    )
     accessPolicy: Option[String] = None,
-    @option(
-      prefix = "--projects-dir",
-      description =
-        "Folder of deployed project revisions (durable server state). default: <work>/.wvlet/projects"
-    )
     projectsDir: Option[String] = None,
-    @option(
-      prefix = "--jobs-dir",
-      description =
-        "Folder of the job store and its job history database (durable server state). default: <work>/.wvlet/jobs"
-    )
     jobsDir: Option[String] = None,
-    @option(
-      prefix = "--job-retention",
-      description = "How long finished jobs stay in the job history (e.g. 30d, 12h). default:90d"
-    )
     jobRetention: Option[String] = None,
-    @option(
-      prefix = "--unrecorded-user",
-      description =
-        "Keep the successful queries and statements of this user out of the job history and the query event log, e.g. of a program that writes every few seconds. Repeatable. Needs --api-keys or --oidc-issuer. default: none"
-    )
     unrecordedUsers: Seq[String] = Nil,
-    @option(
-      prefix = "--job-log",
-      description =
-        "Record jobs in a log under this object store folder (e.g. s3://bucket/wvlet-jobs) instead of --jobs-dir. One server at a time; needs a private bucket. default: none"
-    )
     jobLog: Option[String] = None,
-    @option(
-      prefix = "--cluster-port",
-      description =
-        "Coordinate a cluster: `wvlet cluster worker` processes join on this port with the token in WVLET_CLUSTER_TOKEN or the file WVLET_CLUSTER_TOKEN_FILE. default: no cluster"
-    )
     clusterPort: Option[Int] = None,
-    @option(
-      prefix = "--cluster-host",
-      description =
-        "Address the cluster port listens on; workers on other hosts need one they can reach (e.g. 0.0.0.0). default:127.0.0.1"
-    )
     clusterHost: String = "127.0.0.1",
-    @option(
-      prefix = "--cluster-mode",
-      description =
-        "Where wvlet-engine queries run: auto (large ones on the cluster), local, or cluster. default:auto"
-    )
     clusterMode: String = "auto",
-    @option(
-      prefix = "--cluster-max-query-memory",
-      description =
-        "Memory one query may hold on all cluster workers together (e.g. 64GB) before it fails. default: no limit"
-    )
+    clusterWorkers: Option[String] = None,
+    clusterWorkerIdle: Option[String] = None,
+    clusterWorkerMemory: Option[String] = None,
+    clusterWorkerLauncher: Option[String] = None,
     clusterMaxQueryMemory: Option[String] = None,
-    @option(
-      prefix = "--cluster-exchange",
-      description =
-        "Keep what the tasks of long cluster queries exchange in this object store folder (e.g. s3://bucket/wvlet-exchange), so that they go on after a worker is lost. Needs a private bucket. default: none"
-    )
     clusterExchange: Option[String] = None,
-    @option(
-      prefix = "--cluster-durable-after",
-      description =
-        "The expected run time from which a query uses --cluster-exchange (e.g. 30m, 2h). default:1h"
-    )
-    clusterDurableAfter: Option[String] = None,
-    @option(
-      prefix = "--machines",
-      description =
-        "Run commands of users on the machines in this file (machines.jsonc), under a runner on each machine. Needs --auth-token, --api-keys, or --oidc-issuer. default: none, the server runs no commands"
-    )
-    machines: Option[String] = None
+    machines: Option[String] = None,
+    authenticationNone: Boolean = false,
+    settingsFolder: Option[String] = None
 ):
   lazy val workEnv: WorkEnv = WorkEnv(path = workDir)
 
@@ -304,6 +169,12 @@ case class WvletServerConfig(
         .map(c.withLowMemoryKillerDelay)
         .getOrElse(c.noLowMemoryKiller())
     }
+    maxQueryRunTime.foreach { s =>
+      c = QueryManagerConfig
+        .parseRunTime(s)
+        .map(c.withMaxQueryRunTime)
+        .getOrElse(c.noMaxQueryRunTime())
+    }
     c
 
   /** The cluster this server coordinates, with `--cluster-port` */
@@ -311,7 +182,8 @@ case class WvletServerConfig(
       token: => Option[ClusterToken] = ClusterToken.fromEnv(),
       tls: => Option[ClusterTlsConfig] = ClusterTlsConfig.fromEnv()
   ): Option[ServerClusterConfig] =
-    val mode = ServerClusterConfig.parseMode(clusterMode)
+    val mode    = ServerClusterConfig.parseMode(clusterMode)
+    val workers = serverWorkersConfig(tls.isDefined)
     checkClusterExchange()
     clusterPort.map { port =>
       ServerClusterConfig(
@@ -328,22 +200,65 @@ case class WvletServerConfig(
         mode,
         tls = tls,
         exchange = clusterExchange.map(LogDatabases.operatorFolder),
-        durableAfter = clusterDurableAfter.map(WvletServerConfig.parseDurableAfter)
+        workers = workers
       ).withMemoryLimits(
         clusterMaxQueryMemory.map(QueryManagerConfig.parseBytes),
         queryManagerConfig.lowMemoryKillerDelay
       )
     }
 
+  private def serverWorkersConfig(isTls: => Boolean): Option[ServerWorkersConfig] =
+    def bad(msg: String) = throw StatusCode.INVALID_ARGUMENT.newException(msg)
+    if clusterWorkers.isDefined && clusterPort.isEmpty then
+      bad("--cluster-workers needs a cluster: start the server with --cluster-port too")
+    if clusterWorkers.isEmpty && (clusterWorkerIdle.isDefined || clusterWorkerMemory.isDefined) then
+      bad("clusterWorkerIdle and clusterWorkerMemory need --cluster-workers")
+    if clusterWorkers.isEmpty && clusterWorkerLauncher.isDefined then
+      bad("workers.jsonc needs --cluster-workers")
+    if clusterWorkerLauncher.isDefined && clusterWorkerMemory.isDefined then
+      bad(
+        "clusterWorkerMemory is for workers on this machine. The task definition sets the " +
+          "memory of those that workers.jsonc starts"
+      )
+    val ecs = clusterWorkerLauncher.map(EcsWorkerConfig.load)
+    ecs.foreach { c =>
+      if ServerCluster.isLoopback(clusterHost) then
+        bad(
+          s"Workers on ECS can't reach clusterHost ${clusterHost}. Use an address of this host " +
+            "in their network, or 0.0.0.0"
+        )
+      if ClusterTls.isHttps(c.ecs.server) != isTls then
+        bad(
+          s"The coordinator of ${clusterWorkerLauncher.get} is ${c.ecs.server}, but the cluster " +
+            s"port speaks ${
+                if isTls then
+                  "https"
+                else
+                  "http"
+              }"
+        )
+    }
+    clusterWorkers.map { s =>
+      val policy  = WvletServerConfig.parseWorkers(s)
+      val workers = ServerWorkersConfig(
+        clusterWorkerIdle.fold(policy)(d =>
+          policy.withIdleMillis(WvletServerConfig.parseWorkerIdle(d).toMillis)
+        ),
+        s"${workEnv.targetFolder}/cluster-workers",
+        clusterWorkerMemory.map(QueryManagerConfig.parseBytes)
+      )
+      ecs.fold(workers)(workers.withEcs(_))
+    }
+
+  end serverWorkersConfig
+
   private def checkClusterExchange(): Unit =
     def bad(msg: String) = throw StatusCode.INVALID_ARGUMENT.newException(msg)
     if clusterExchange.isDefined && clusterPort.isEmpty then
-      bad("--cluster-exchange needs a cluster: start the server with --cluster-port too")
-    if clusterDurableAfter.isDefined && clusterExchange.isEmpty then
-      bad("--cluster-durable-after needs --cluster-exchange, where long queries keep their data")
+      bad("clusterExchange needs a cluster: start the server with --cluster-port too")
     clusterExchange.foreach { uri =>
       WvletServerConfig.checkPrivateFolder(
-        "--cluster-exchange",
+        "clusterExchange",
         uri,
         "intermediate rows",
         allowRemote,
@@ -351,13 +266,14 @@ case class WvletServerConfig(
       )
       jobLog
         .filter(WvletServerConfig.overlaps(uri, _))
-        .foreach(log =>
-          bad(s"--cluster-exchange ${uri} overlaps --job-log ${log}. Use two folders")
-        )
+        .foreach(log => bad(s"clusterExchange ${uri} overlaps jobLog ${log}. Use two folders"))
     }
 
   /** What the server's queries may read remotely: only the paths under `--allow-remote` */
   def remoteAccessPolicy: RemoteAccessPolicy = RemoteAccessPolicy.allowPrefixes(allowRemote)
+
+  /** Where the flows of the server may post rows: only to the URLs of `allowWebhooks` */
+  def webhookTargets: WebhookTargets = WebhookTargets.listed(allowWebhooks)
 
   /** The folder of the daily query event logs (`query-events-yyyy-MM-dd.jsonl`) */
   def queryEventLogFolder: String = s"${workEnv.targetFolder}/logs"
@@ -370,34 +286,21 @@ case class WvletServerConfig(
     .map(AccessControlRegistry.load)
     .getOrElse(AccessControl.allowAll)
 
-  /**
-    * The server's queues: from `--queues`, else from a `queues.jsonc` beside the access policy,
-    * else one `default` queue. An invalid file stops the server
-    */
-  def loadQueueConfig(): QueueConfig = queues
-    .orElse(
-      accessPolicy
-        .map(p =>
-          IOPath.parse(p.stripPrefix("file:")).parent.getOrElse(IOPath.of(".")) /
-            QueueConfig.FileName
-        )
-        .filter(FileSystem.exists)
-        .map(_.path)
-    )
-    .map(QueueConfig.load)
-    .getOrElse(QueueConfig.default)
+  /** The server's queues: from `queues.jsonc`, else one `default` queue. An invalid file fails */
+  def loadQueueConfig(): QueueConfig = queues.fold(QueueConfig.default)(QueueConfig.load)
 
-  /** The machines that run tasks; none without `--machines` */
+  /** The machines that run tasks; none without `machines.jsonc` */
   def loadMachineConfig(): MachineConfig = machines.fold(MachineConfig.none)(MachineConfig.load)
 
   /** The folder of the projects deployed with `wvlet deploy` */
   def resolvedProjectsDir: String = projectsDir.getOrElse(
-    // Not under targetFolder: without .wv files it is a cache folder, and target/ is disposable
-    s"${workDir.stripSuffix("/")}/.wvlet/projects"
+    s"${ServerState.folderOf(workDir)}/${ServerState.Projects}"
   )
 
-  /** The folder of the job store */
-  def resolvedJobsDir: String = jobsDir.getOrElse(s"${workDir.stripSuffix("/")}/.wvlet/jobs")
+  /** The folder of the job store and of the activity items of flows */
+  def resolvedJobsDir: String = jobsDir.getOrElse(
+    s"${ServerState.folderOf(workDir)}/${ServerState.Jobs}"
+  )
 
   /** Where the job store lives and how long it keeps finished jobs */
   def jobStoreConfig: JobStoreConfig =
@@ -411,7 +314,7 @@ case class WvletServerConfig(
   /** The effective bearer token: the explicit option, else the WVLET_SERVER_TOKEN env variable */
   def resolvedAuthToken: Option[String] = authToken.orElse(sys.env.get("WVLET_SERVER_TOKEN"))
 
-  /** The audiences accepted in OIDC tokens: `--oidc-audience` and the sign-in clients */
+  /** The audiences accepted in OIDC tokens: `oidcAudience` and the sign-in clients */
   def oidcAudiences: Seq[String] =
     (oidcAudience.toSeq ++ oidcClientId.toSeq ++ oidcCliClientId.toSeq).distinct
 
@@ -447,7 +350,7 @@ case class WvletServerConfig(
         throw StatusCode
           .INVALID_ARGUMENT
           .newException(
-            "--oidc-issuer needs --oidc-audience or --oidc-client-id, the client id tokens are " +
+            "oidcIssuer needs oidcAudience or oidcClientId, the client id tokens are " +
               "issued for"
           )
       OidcAuthenticator(issuer, oidcAudiences, oidcClaimMapping)
@@ -462,32 +365,60 @@ case class WvletServerConfig(
     */
   def checkAuthentication(authenticators: Seq[Authenticator], access: AccessControl): Unit =
     val identifies = authenticators.exists(_.identifiesUsers)
+    if authenticationNone && (authenticators.nonEmpty || !access.isAllowAll) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "\"authentication\": \"none\" makes everyone the admin, but the server has keys, a token, " +
+            "an issuer, or an access policy. Remove the setting or the others"
+        )
+    // Files that are gone must not turn a server with users into an open one
+    if authenticators.isEmpty && !authenticationNone then
+      settingsFolder.foreach { folder =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"The server has a settings folder, ${folder}, but no api-keys.json there, no " +
+              "oidcIssuer in server.jsonc, and no WVLET_SERVER_TOKEN: everyone who reaches it would " +
+              "be its admin. Put back what is missing, or set \"authentication\": \"none\" in " +
+              "server.jsonc if that is what you want"
+          )
+      }
     if !WvletServer.isLoopback(host) && !identifies then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          s"Listening on ${host} needs --oidc-issuer or --api-keys, so requests carry a user. " +
-            "--auth-token alone gives every holder admin access"
+          s"Listening on ${host} needs oidcIssuer or api-keys.json, so requests carry a user. " +
+            "WVLET_SERVER_TOKEN alone gives every holder admin access"
         )
-    // Without a token, a web page open in a browser on this host could send commands to the port
+    allowedHosts.foreach(WvletServerConfig.checkAllowedHost)
+    // Whoever reaches the proxy would be the admin
+    if allowedHosts.nonEmpty && authenticators.isEmpty then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "--allowed-host needs WVLET_SERVER_TOKEN, api-keys.json, or oidcIssuer: everyone who reaches " +
+            "the server through a proxy would be its admin"
+        )
+    // Without a token, every user and program of this host could send commands to the port
     if machines.isDefined && authenticators.isEmpty then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          "--machines needs --auth-token, --api-keys, or --oidc-issuer: whoever reaches this port " +
+          "machines.jsonc needs WVLET_SERVER_TOKEN, api-keys.json, or oidcIssuer: whoever reaches this port " +
             "could run commands on the machines"
         )
     if unrecordedUsers.nonEmpty && !identifies then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          "--unrecorded-user needs --api-keys or --oidc-issuer: without them, requests carry no user"
+          "unrecordedUsers needs api-keys.json or oidcIssuer: without them, requests carry no user"
         )
     if identifies && access.isAllowAll then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          "--oidc-issuer and --api-keys need --access-policy: without grants, every user could " +
+          "oidcIssuer and api-keys.json need access.json: without grants, every user could " +
             "read and change everything"
         )
 
@@ -496,6 +427,17 @@ case class WvletServerConfig(
 end WvletServerConfig
 
 object WvletServerConfig:
+  /** Refuses what isn't a host name, since it would never match, or would match every name */
+  private def checkAllowedHost(name: String): Unit =
+    val label = "[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?"
+    if !name.matches(s"(\\*\\.)?${label}(\\.${label})*") then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"--allowed-host ${name} is not a host name. Use one such as wvlet.example.com, " +
+            "without https:// and without a port"
+        )
+
   /**
     * Checks that no query can read the job log at `uri`, which holds every user's statements: no
     * `--allow-remote` prefix may cover it or be inside it, and DuckDB may not open files with the
@@ -505,7 +447,7 @@ object WvletServerConfig:
       uri: String,
       allowRemote: Seq[String],
       duckdbExternalAccess: Boolean
-  ): Unit = checkPrivateFolder("--job-log", uri, "jobs", allowRemote, duckdbExternalAccess)
+  ): Unit = checkPrivateFolder("jobLog", uri, "jobs", allowRemote, duckdbExternalAccess)
 
   /** [[checkJobLog]] for the folder of any `option`, which holds the `data` of all users */
   private[server] def checkPrivateFolder(
@@ -560,13 +502,31 @@ object WvletServerConfig:
       case _: IllegalArgumentException =>
         None
 
-  /** A time such as `30m` or `1h`; `0s` for every query on the cluster */
-  def parseDurableAfter(s: String): FiniteDuration = finiteDuration(s)
+  /** The limits of `--cluster-workers`, such as `0-4`, or `4` for the same */
+  def parseWorkers(s: String): ScalingPolicy =
+    val limits =
+      s.split("-", -1).map(_.trim.toIntOption) match
+        case Array(Some(max)) =>
+          Some(0 -> max)
+        case Array(Some(min), Some(max)) =>
+          Some(min -> max)
+        case _ =>
+          None
+    limits
+      .filter((min, max) => 0 <= min && min <= max && max > 0)
+      .map((min, max) => ScalingPolicy(maxWorkers = max, minWorkers = min))
+      .getOrElse {
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Invalid --cluster-workers: ${s} (use e.g. 0-4 or 1-8)")
+      }
+
+  def parseWorkerIdle(s: String): FiniteDuration = finiteDuration(s)
     .filter(_.toMillis >= 0)
     .getOrElse {
       throw StatusCode
         .INVALID_ARGUMENT
-        .newException(s"Invalid --cluster-durable-after: ${s} (use e.g. 30m or 1h)")
+        .newException(s"Invalid clusterWorkerIdle: ${s} (use e.g. 30s or 10m)")
     }
 
   /** A positive retention such as `90d` or `12h` */
@@ -714,6 +674,40 @@ object WvletServer extends LogSupport:
           }
 
   /**
+    * Lets the queriers of pools in with the code of their launch, to claim it, and then with their
+    * token, to the calls about their own task. Other requests go to `users`
+    */
+  private[server] def withQueriers(
+      users: RxHttpHandler,
+      rpc: RxHttpHandler,
+      callerOf: String => Option[LaunchedQuerier | LaunchCode]
+  ): RxHttpHandler =
+    request =>
+      val caller =
+        request.headerValues(HttpHeader.Authorization) match
+          case Seq(s"Bearer ${token}") =>
+            callerOf(token)
+          case _ =>
+            None
+      caller match
+        case Some(c: LaunchCode)
+            if request.method == HttpMethod.POST && request.path == MachineApiImpl.claimPath =>
+          rpc.handle(request.withAttribute(MachineApiImpl.launchCode, c))
+        case Some(q: LaunchedQuerier)
+            if request.method == HttpMethod.POST &&
+              MachineApiImpl.querierPaths.contains(request.path) =>
+          rpc.handle(request.withAttribute(MachineApiImpl.querier, q))
+        case Some(_) =>
+          Rx.single(
+            ServiceStatus
+              .PERMISSION_DENIED_U14
+              .newException("The code and the token of a launch are only for running its task")
+              .toResponse
+          )
+        case None =>
+          users.handle(request)
+
+  /**
     * Serve [[LoginConfig]] by GET at [[AccessApi.LoginConfigPath]], before authentication: it holds
     * no secrets, and clients read it to sign in. A server without sign-in answers 404
     */
@@ -733,8 +727,7 @@ object WvletServer extends LogSupport:
         handler.handle(request)
 
   /** Whether `host` is a loopback address, which only this machine can reach */
-  def isLoopback(host: String): Boolean =
-    host == "localhost" || host == "::1" || host == "[::1]" || host.startsWith("127.")
+  def isLoopback(host: String): Boolean = ConnectorConfig.isLoopbackHost(host)
 
   // Wrap an RPC handler with a static-content fallback. uni's path matcher doesn't support
   // airframe's "/*splat" pattern, so we cannot register a catch-all controller endpoint.
@@ -770,20 +763,35 @@ object WvletServer extends LogSupport:
   private[server] def httpServerConfig(
       port: Int,
       handler: RxHttpHandler,
-      host: String = "127.0.0.1"
-  ): HttpServerConfig = Http
-    .server
-    .withName("wvlet-ui")
-    .withHost(host)
-    .withPort(port)
-    .withRxHandler(handler)
-    // Bodies are read and decompressed before the token is checked, so both sizes are capped
-    .withMaxContentLength(MaxRequestBodyBytes)
-    .withMaxDecompressedRequestSize(MaxRequestBodyBytes)
+      host: String = "127.0.0.1",
+      allowedHosts: Seq[String] = Nil
+  ): HttpServerConfig =
+    val server = Http
+      .server
+      .withName("wvlet-ui")
+      .withHost(host)
+      .withPort(port)
+      .withRxHandler(handler)
+      // Bodies are read and decompressed before the token is checked, so both sizes are capped
+      .withMaxContentLength(MaxRequestBodyBytes)
+      .withMaxDecompressedRequestSize(MaxRequestBodyBytes)
+    if allowedHosts.isEmpty then
+      server
+    else
+      // Setting names replaces uni's default, the loopback names
+      val loopback = server.withHost("127.0.0.1").effectiveAllowedHosts
+      server.withAllowedHosts((loopback ++ allowedHosts)*)
 
-  def startServer(config: WvletServerConfig): Unit =
+  /** Runs the server until it is stopped, with the user's [[ServerFiles]] and these options */
+  def startServer(options: WvletServerOptions): Unit =
     requireJdk()
-    design(config)
+    run(ServerFiles.ofUser().load(options))
+
+  /** Runs the server until it is stopped. Tests replace bindings of its design with `customize` */
+  private[server] def run(config: WvletServerConfig, customize: Design => Design = identity): Unit =
+    val serverDesign = customize(design(config))
+    ServerState.prepare(config)
+    serverDesign
       .withProductionMode
       .build[HttpServer] { server =>
         info(s"- log file path: ${config.workEnv.logFile}")
@@ -844,9 +852,15 @@ object WvletServer extends LogSupport:
       profile
 
   /** Deployed projects: their revisions, and the runs and schedules of their flows */
-  private def projectDesign(projectsDir: String, access: AccessControl): Design = Design
+  private def projectDesign(
+      projectsDir: String,
+      access: AccessControl,
+      authenticators: Seq[Authenticator]
+  ): Design = Design
     .newSilentDesign
-    .bindInstance[ProjectAuthorizer](ProjectAuthorizer.of(access))
+    .bindInstance[ProjectAuthorizer](
+      ProjectAuthorizer.of(access, user => authenticators.flatMap(_.orgsOf(user)).toSet)
+    )
     .bindInstance[AccessControl](access)
     .bindProvider { (authorizer: ProjectAuthorizer, machines: MachineTasks) =>
       ProjectStore(projectsDir, authorizer, authorizeCommands = machines.requireDeploy)
@@ -947,7 +961,7 @@ object WvletServer extends LogSupport:
         val memoryPool = queryConfig.newMemoryPool()
         MemoryPool.setProcessPool(memoryPool)
         info(s"Engine memory: ${memoryPool}")
-        QueryService(
+        val queries = QueryService(
           sessions,
           queryConfig,
           QueryEventListener.all(
@@ -966,18 +980,29 @@ object WvletServer extends LogSupport:
           // Disposable: a restarted server has no query to serve them for
           IOPath.of(resolvedConf.workEnv.targetFolder, "results"),
           Some(audit),
-          cluster.checked(resolvedConf.loadQueueConfig()),
+          cluster.checked(
+            resolvedConf.loadQueueConfig().checkedPools(resolvedConf.loadMachineConfig())
+          ),
           () => cluster.shortage,
           Option.when(cluster.hasExchange)(
             ClusterDurableQueries(cluster, access, Some(audit), resolvedConf.unrecordedUsers.toSet)
           )
         )
+        cluster.watchWaiting { () =>
+          val waits = queries.admission.heldBack
+          WaitingJobs(
+            withoutWorker = waits.getOrElse(JobResource.Workers, 0),
+            shortOfMemory = waits.getOrElse(JobResource.WorkerMemory, 0)
+          )
+        }
+        queries
     }
 
   // Apart from `design`, whose bytecode is near the JVM's limit for one method
-  private def jobDesign(access: AccessControl): Design = Design
+  private def jobDesign(access: AccessControl, queryConfig: QueryManagerConfig): Design = Design
     .newSilentDesign
-    .add(flowJobDesign(access))
+    .add(admissionDesign)
+    .add(flowJobDesign(access, queryConfig))
     .bindSingleton[WorkFolderFlowRuns]
     .bindImpl[JobApi, JobApiImpl]
     .bindImpl[QueueApi, QueueApiImpl]
@@ -985,14 +1010,24 @@ object WvletServer extends LogSupport:
   private def machineDesign: Design = Design
     .newSilentDesign
     .bindProvider {
-      (conf: WvletServerConfig, store: JobStore, access: AccessControl, audit: AccessAuditLog) =>
-        MachineTasks(store, conf.loadMachineConfig(), access, audit)
+      (
+          machines: MachineConfig,
+          store: JobStore,
+          access: AccessControl,
+          audit: AccessAuditLog,
+          launchers: QuerierLaunchers
+      ) =>
+        MachineTasks(store, machines, access, audit, launchers = launchers.byPool)
     }
     .onShutdown(_.close())
+    .bindProvider((conf: WvletServerConfig) => conf.loadMachineConfig())
+    .bindProvider { (conf: WvletServerConfig, machines: MachineConfig) =>
+      QuerierLaunchers.of(machines, s"http://localhost:${conf.port}", conf.resolvedJobsDir)
+    }
     .bindImpl[MachineApi, MachineApiImpl]
 
   // Each part is apart because the JVM limits the size of a method
-  private def flowJobDesign(access: AccessControl): Design = Design
+  private def admissionDesign: Design = Design
     .newSilentDesign
     .bindProvider((queries: QueryService) => queries.admission)
     .bindProvider { (cluster: ServerCluster, profile: Profile) =>
@@ -1001,6 +1036,10 @@ object WvletServer extends LogSupport:
         () => cluster.accelerator
       )
     }
+    .bindSingleton[QueueLimitStore]
+
+  private def flowJobDesign(access: AccessControl, queryConfig: QueryManagerConfig): Design = Design
+    .newSilentDesign
     // Flow runs share the queues of the queries. Closed first, so that waiting runs stay waiting
     .bindProvider {
       (
@@ -1016,11 +1055,12 @@ object WvletServer extends LogSupport:
           access,
           threads,
           cluster,
-          machines.commandsOf(_, outlivesRun = true)
+          machines.commandsOf(_, outlivesRun = true),
+          MachineStagePools(machines),
+          queryConfig.maxQueryRunTime
         )
     }
     .onShutdown(_.close())
-    .bindSingleton[QueueLimitStore]
 
   // Apart from `design` for the same reason
   private def apiDesign: Design = Design
@@ -1104,6 +1144,7 @@ object WvletServer extends LogSupport:
     // Before anything can run a query or open a connector's tables. A server's queries come from
     // others, so this is never undone for the life of the process
     RemoteAccess.setProcessPolicy(config.remoteAccessPolicy)
+    WebhookTargets.setProcess(config.webhookTargets)
     DuckDBFileAccess.setProcessAllowed(config.duckdbExternalAccess)
     if config.duckdbExternalAccess then
       warn(
@@ -1117,6 +1158,8 @@ object WvletServer extends LogSupport:
     Accelerators.setEnabledByDefault(false)
     if config.allowRemote.nonEmpty then
       info(s"Queries may read remote files under: ${config.remoteAccessPolicy}")
+    if config.allowWebhooks.nonEmpty then
+      info(s"Flows may post webhooks to: ${config.webhookTargets}")
     // Bind the actual port that was acquired so downstream consumers of
     // WvletServerConfig observe the same port the HTTP server is listening on.
     val port         = unusedPortFrom(config.port)
@@ -1143,13 +1186,14 @@ object WvletServer extends LogSupport:
       .add(connectorDesign(cluster))
       .add(queryDesign(resolvedConf, queryConfig, access, audit))
       .add(apiDesign)
-      .add(jobDesign(access))
+      .add(jobDesign(access, queryConfig))
       .add(machineDesign)
       .add(monitorDesign)
-      .add(projectDesign(resolvedConf.resolvedProjectsDir, access))
-      // Durable by default: queued and in-flight attempts survive a server restart
-      .bindProvider[WorkEnv, TaskQueue] { (workEnv: WorkEnv) =>
-        val queue = TaskQueue(ItemStores.forWorkEnv(workEnv))
+      .add(projectDesign(resolvedConf.resolvedProjectsDir, access, authenticators))
+      // Durable by default: queued and in-flight attempts survive a server restart. They are in the
+      // folder of the jobs, which the job store has locked, since a start offers them to workers
+      .bindProvider[JobStore, TaskQueue] { (jobs: JobStore) =>
+        val queue = TaskQueue(ItemStores.inFolder(Path.of(jobs.config.dir)))
         queue.startLeaseSweeper(WvletServer.LeaseSweepIntervalMillis)
         queue
       }
@@ -1185,19 +1229,28 @@ object WvletServer extends LogSupport:
             else
               rpc.handle(request)
         val handler = withLoginConfig(
-          withStaticFallback(withAuthentication(api, authenticators), staticApi),
+          withQueriers(
+            withStaticFallback(withAuthentication(api, authenticators), staticApi),
+            rpc,
+            session.build[MachineTasks].launchedCaller
+          ),
           resolvedConf.loginConfig
         )
-        httpServerConfig(port, ServerMetrics.withHealth(handler), resolvedConf.host).start()
+        httpServerConfig(
+          port,
+          ServerMetrics.withHealth(CrossSiteRequests.refuse(handler, resolvedConf.allowedHosts)),
+          resolvedConf.host,
+          resolvedConf.allowedHosts
+        ).start()
       }
       .onShutdown(_.stop())
 
   end design
 
-  private def newTestJobsDir(): String =
-    val base = IOPath.of("target", "test-jobs")
+  private def newTestDir(name: String): String =
+    val base = IOPath.of("target", s"test-${name}")
     FileSystem.createDirectoryIfNotExists(base)
-    FileSystem.createTempDirectory("jobs", Some(base)).toString
+    FileSystem.createTempDirectory(name, Some(base)).toString
 
   // Bind port = 0 so the design's unusedPortFrom helper acquires whichever local
   // port the OS hands back — same effect the dropped airframe IOUtil.unusedPort had.
@@ -1207,7 +1260,8 @@ object WvletServer extends LogSupport:
     config.copy(
       port = 0,
       // One job store per server: a store folder is locked by the server that opens it
-      jobsDir = config.jobsDir.orElse(Some(newTestJobsDir()))
+      jobsDir = config.jobsDir.orElse(Some(newTestDir(ServerState.Jobs))),
+      projectsDir = config.projectsDir.orElse(Some(newTestDir(ServerState.Projects)))
     )
   ).bindProvider { (server: HttpServer) =>
     // Force the JVM HTTP channel factory before constructing the client.

@@ -70,6 +70,10 @@ private[codegen] object SqlPrecedence:
         Comparison
       case _: BinaryExpression =>
         Comparison
+      case FunctionApply(DotRef(_, method, _, _), _, None, None, _, _)
+          if SqlGenerator.operatorMethods(method.leafName) =>
+        // `x.in(1)` is printed as `x in (1)`
+        Comparison
       case i: InterpolatedString =>
         ofTemplate(i.parts)
       case _ =>

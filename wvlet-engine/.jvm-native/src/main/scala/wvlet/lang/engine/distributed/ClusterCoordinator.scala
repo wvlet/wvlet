@@ -27,10 +27,13 @@ import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.SourceDescriptor
+import wvlet.lang.engine.catalog.TableFolderMissing
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.exec.Uninterruptible
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.SpillCompat
 import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.engine.exec.WireInput
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
@@ -213,14 +216,16 @@ object ClusterOptions:
 
 /**
   * A distributed query planned for a cluster: its stages, each stage's fragment as bytes, the local
-  * objects those bytes refer to, and, for each stage whose fragment can't leave this process, why
+  * objects those bytes refer to, and, for each stage whose fragment can't leave this process, why.
+  * `inputWorkers` is how many workers its input keeps busy, if the cluster can start some
   */
 final class ClusterPlan(
     val stages: StagePlan,
     val fragments: IndexedSeq[Array[Byte]],
     val locals: LocalTable,
     val processBound: Map[Int, String],
-    val durability: Option[ExchangeDurability] = None
+    val durability: Option[ExchangeDurability] = None,
+    val inputWorkers: Option[Int] = None
 ):
   /** This plan run at durability `d` instead of the cluster's ([[ClusterOptions.durability]]) */
   def withDurability(d: ExchangeDurability): ClusterPlan = ClusterPlan(
@@ -228,7 +233,8 @@ final class ClusterPlan(
     fragments,
     locals,
     processBound,
-    Some(d)
+    Some(d),
+    inputWorkers
   )
 
   def explain: String = stages
@@ -377,6 +383,12 @@ trait QueryCluster:
   def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit
 
   /**
+    * The durable query `query`, which a cluster that stopped left unfinished, to go on with its
+    * write
+    */
+  def resumed(query: String): Option[WritingOperator] = None
+
+  /**
     * Counters by name, for benchmarks: monotonic except those ending in `peak_bytes`. Empty for a
     * cluster that keeps none
     */
@@ -387,6 +399,9 @@ trait QueryCluster:
 
   /** How this cluster runs queries */
   def options: ClusterOptions
+
+  /** The tables that workers of this cluster couldn't read for lack of their folder */
+  final val hiddenTables: HiddenTables = HiddenTables()
 
   /** The optimizer toggles of the engine this cluster plans with */
   def optimizer: wvlet.lang.engine.plan.OptimizerOptions
@@ -417,8 +432,9 @@ end QueryCluster
   * Under `durable`, workers write every page behind to `options.exchangeStore` and commit there
   * ([[ObjectStoreCommitMarkers]]); the marker, not this coordinator, says which attempt won. A lost
   * worker's committed output is read from the store ([[ProducerLocation.Stored]]), and its running
-  * tasks run again when they are replayable or no consumer reads them yet. A query's objects are
-  * deleted once it ends.
+  * tasks run again when they are replayable or no consumer reads them yet. So does a task that
+  * failed through what may be its worker's fault, on another worker. A query's objects are deleted
+  * once it ends.
   *
   * Coordinator recovery (`design/distributed.md`): under `durable`, each run of a query claims an
   * epoch in its [[QueryJournal]] and numbers attempts within it, and journals its plan and each
@@ -456,11 +472,20 @@ class ClusterCoordinator(
 
   val stats = ClusterStats()
 
-  // The options with the slots, tasks, and buckets of the next query
-  private def sizedOptions: ClusterOptions =
+  /** What starts workers when queries need them; None if only operators do */
+  @volatile
+  var supply: Option[WorkerSupply] = None
+
+  // While workers can't be started, only the live ones count
+  private def growing: Option[WorkerSupply] = supply.filter(_.failure.isEmpty)
+
+  // The options with the slots, tasks, and buckets of a query for the live workers, or for
+  // `inputWorkers` if those can start
+  private def sizedOptions(inputWorkers: Option[Int]): ClusterOptions =
     val live =
       if options.liveSizing && engine.optimizer.isEnabled(Optimization.DistributedSizedTasks) then
-        lock.synchronized(liveStates.map(_.slots).toIndexedSeq)
+        val now = lock.synchronized(liveStates.map(_.slots).toIndexedSeq)
+        growing.fold(now)(s => now.padTo(inputWorkers.getOrElse(1), s.slots))
       else
         IndexedSeq.empty
     if live.isEmpty then
@@ -472,8 +497,19 @@ class ClusterCoordinator(
         .withTasks(clusterOptions.tasks.getOrElse(live.sum))
         .resolved(engine.optimizer)
 
-  private def cutOptions: CutOptions =
-    val sized = sizedOptions
+  // The workers that the input of `plan` keeps busy
+  private def inputWorkersOf(plan: RuntimePlan): Option[Int] = supply.map { s =>
+    val input = InputSize.of(plan, engine.optimizer.isEnabled(Optimization.ParquetFooterCache))
+    if input.unknown > 0 then
+      s.maxWorkers
+    else
+      (
+        input.bytes / (options.minTaskBytes * s.slots) + 1
+      ).min(s.maxWorkers.toLong).toInt
+  }
+
+  private def cutOptions(inputWorkers: Option[Int]): CutOptions =
+    val sized = sizedOptions(inputWorkers)
     val c     = baseCutOptions
       .withTasks(sized.stageTasks)
       .withBuckets(sized.hashBuckets)
@@ -547,6 +583,10 @@ class ClusterCoordinator(
         .optimizer
         .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedProvisionalJoinFilters)
 
+  private val sparseBlooms = engine
+    .optimizer
+    .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedSparseBlooms)
+
   private val candidateFilters =
     bloomJoinFilters &&
       engine
@@ -569,7 +609,7 @@ class ClusterCoordinator(
       JoinFilters.BloomProbeRatio
 
   // The copies of a broadcast build a worker holds: each of its slots builds its own
-  private def workerCopies: Long = sizedOptions.taskSlots.toLong
+  private def workerCopies: Long = sizedOptions(None).taskSlots.toLong
 
   // Query ids of a cluster that may run durable queries name object prefixes, so they differ
   // across coordinators
@@ -604,7 +644,8 @@ class ClusterCoordinator(
   monitor.start()
 
   def prepare(plan: RuntimePlan): ClusterPlan =
-    val stages = StageCutter(cutOptions).cut(plan)
+    val needed = inputWorkersOf(plan)
+    val stages = StageCutter(cutOptions(needed)).cut(plan)
     val start  = System.nanoTime()
     val locals = LocalObjects.table()
     val bound  = mutable.Map.empty[Int, String]
@@ -614,7 +655,7 @@ class ClusterCoordinator(
     stats.processBound.addAndGet(bound.size)
     stats.mergedInputs.addAndGet(stages.stages.map(s => mergedInputs(s.plan)).sum)
     stats.bucketJoins.addAndGet(stages.stages.map(s => bucketJoins(s.plan)).sum)
-    ClusterPlan(stages, bytes, locals, bound.toMap)
+    ClusterPlan(stages, bytes, locals, bound.toMap, inputWorkers = needed)
 
   private def mergedInputs(p: RuntimePlan): Int =
     p match
@@ -683,10 +724,25 @@ class ClusterCoordinator(
   /** Run a planned query and return its result, running it again after a retryable failure */
   def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = run(plan, None, cancel)
 
-  // The coordinator keeps the files of the tasks, and a write isn't resumed, so the exchange store
-  // has no commits of this query
-  def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit =
-    runWith(plan.withDurability(ExchangeDurability.None), None, cancel, Some(write))(_.awaitFiles())
+  def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = runWrite(
+    plan,
+    None,
+    write,
+    cancel
+  )
+
+  // A durable write is published before its query ends, so that another coordinator can finish it
+  private def runWrite(
+      plan: ClusterPlan,
+      resumeId: Option[String],
+      write: ClusterWrite,
+      cancel: ClusterCancel
+  ): Unit =
+    runWith(plan, resumeId, cancel, Some(write)) { run =>
+      run.awaitFiles()
+      if run.durable then
+        write.commit.commit()
+    }
 
   /** The plan of `query` in its journal, which [[resume]] runs. Fails if the query can't resume */
   def journaledPlan(query: String): ClusterPlan =
@@ -717,6 +773,29 @@ class ClusterCoordinator(
     * new query. A coordinator that still runs it can't end it any more
     */
   def resume(query: String, plan: ClusterPlan, cancel: ClusterCancel): SpooledResult =
+    sweepAbandoned(query)
+    run(plan, Some(query), cancel)
+
+  /**
+    * Go on with `query` as [[resume]] does, whose last stage writes its rows, and publish them.
+    * `write` has the write id that the query started with, and its target hasn't taken the write
+    */
+  def resumeWrite(
+      query: String,
+      plan: ClusterPlan,
+      write: ClusterWrite,
+      cancel: ClusterCancel
+  ): Unit =
+    sweepAbandoned(query)
+    try
+      runWrite(plan, Some(query), write, cancel)
+    catch
+      case e: WriteFolderMissing =>
+        throw StatusCode
+          .QUERY_EXECUTION_FAILURE
+          .newException(s"Write ${write.commit.writeId} can't go on: ${e.getMessage}", e)
+
+  private def sweepAbandoned(query: String): Unit =
     stats.resumedQueries.incrementAndGet()
     try
       stats.sweptObjects.addAndGet(store.journal(query).sweep())
@@ -724,7 +803,6 @@ class ClusterCoordinator(
       // The purge deletes them too
       case e: StorageException =>
         warn(s"Failed to delete the abandoned outputs of query ${query}: ${e.getMessage}")
-    run(plan, Some(query), cancel)
 
   /** Say that `query`, which waits to be resumed here, is still needed */
   def keep(query: String): Unit = store.journal(query).markAlive()
@@ -761,8 +839,8 @@ class ClusterCoordinator(
     lock.synchronized(asking += asked)
     // The runs before this one, whose tasks belong to the same query
     var failedIds = Seq.empty[String]
-    // The worker whose failure the query runs again without
-    var blamed = Option.empty[(WorkerState, TaskFailure)]
+    // The workers whose failures the query goes on without
+    var blamed = Map.empty[WorkerState, TaskFailure]
     try
       while result.isEmpty do
         if cancel.isCancelled then
@@ -775,20 +853,20 @@ class ClusterCoordinator(
             None
           ,
           asked,
-          blamed.map(_._1),
+          blamed,
           write,
           cancel.progress
         )
         val number  = attempt
         val earlier = failedIds
         var isOver  = false
+        var again   = false
         cancel.progress.follow(() => snapshot(run, number, earlier))
         cancel.onCancel(() => run.fail(ClusterCancel.cancelled(), retry = false))
         try
           result = Some(finished(run))
-          // The worker did its part this time, as no other one was left
-          if run.usedAvoided then
-            blamed = None
+          // Those that did their part after all, as no other one was left, are not at fault
+          blamed = run.avoid -- run.usedAvoided
         catch
           // The other coordinator deletes what this run reads, once it is done
           case _: RetryQuery if isReplaced(run) =>
@@ -796,9 +874,16 @@ class ClusterCoordinator(
           case e: RetryQuery if attempt < options.queryAttempts =>
             warn(s"Running query ${run.id} again: ${e.getMessage}")
             stats.queryRetries.incrementAndGet()
-            write.foreach(_.commit.rerun())
+            if !write.forall(_.commit.rerun()) then
+              throw StatusCode
+                .QUERY_EXECUTION_FAILURE
+                .newException(
+                  s"Query ${run
+                      .id} can't start over, as its write was being published: look at the target before running it again"
+                )
+            again = true
             failedIds :+= run.id
-            blamed = blamed.orElse(run.blamed)
+            blamed = run.avoid ++ run.blamed
             attempt += 1
           // The task's own error, which a run elsewhere might have avoided
           case e: RetryQuery if run.blamed.isDefined =>
@@ -809,7 +894,12 @@ class ClusterCoordinator(
               .newException(s"The distributed query failed ${attempt} times: ${e.getMessage}", e)
         finally
           cancel.progress.end(snapshot(run, number, earlier).stopped)
+          if run.durable && result.isEmpty && !again then
+            write.foreach(w => giveUp(run, w.commit))
           isOver = finish(run)
+          if !isOver then
+            write.foreach(_.commit.leave())
+        end try
         // Another coordinator may give the rows of a run that didn't end here
         if result.isEmpty && !isOver then
           throw (
@@ -823,7 +913,7 @@ class ClusterCoordinator(
                 )
           )
       end while
-      // It worked without that worker, so the worker was at fault
+      // It worked without these workers, so they were at fault
       blamed.foreach((w, cause) => lock.synchronized(strike(w, cause)))
       result.get
     finally
@@ -831,6 +921,16 @@ class ClusterCoordinator(
     end try
 
   end runWith
+
+  // Before the query ends, so that no other coordinator publishes the write
+  private def giveUp(run: QueryRun, commit: WriteCommit): Unit =
+    if !stays(run) then
+      Uninterruptible {
+        if run.missesFolder then
+          commit.rerun()
+        else
+          commit.fail()
+      }
 
   private def strike(w: WorkerState, cause: TaskFailure): Unit =
     w.strikes += System.currentTimeMillis() -> cause
@@ -946,6 +1046,73 @@ class ClusterCoordinator(
   /** The engine threads of the workers that take new tasks */
   def liveThreads: Int = lock.synchronized(liveStates.map(_.registration.threads).sum)
 
+  /** The engine threads of the workers that take new tasks, and of those that can be started */
+  def reachableThreads: Int = lock.synchronized {
+    liveThreads + growing.fold(0)(s =>
+      (
+        s.maxWorkers - liveStates.size
+      ).max(0) * s.threads
+    )
+  }
+
+  /**
+    * The task slots that running queries can fill now, up to those of the workers that their input
+    * needs. A query is cut for all live workers, so its tasks alone would keep every worker wanted
+    */
+  def wantedSlots: Int = lock.synchronized {
+    val queued = queue.groupMapReduce(_.run)(_ => 1)(_ + _)
+    runs
+      .iterator
+      .filter(r => !r.isDone && r.needsWorkers)
+      .map { r =>
+        // A resumed query's input isn't known. The tasks of all its stages are queued at once
+        val most = r
+          .inputWorkers
+          .flatMap(n => supply.map(n * _.slots))
+          .getOrElse(r.tasks.iterator.map(_.length).max)
+        (
+          r.runningTasks + queued.getOrElse(r, 0)
+        ).min(most).max(1)
+      }
+      .sum
+  }
+
+  /** Each known worker's status and slots, by id */
+  def members: Map[String, (ClusterWorkerStatus, Int)] = lock.synchronized(
+    workers.valuesIterator.map(w => w.info.id -> (w.status, w.slots)).toMap
+  )
+
+  /**
+    * Have up to `n` of the workers `ids` leave as if they drained, without a deadline: those that
+    * hold the least first. Each gets no new task, and is released once no query needs it. Returns
+    * their ids
+    */
+  def retire(ids: Set[String], n: Int): Seq[String] = lock.synchronized {
+    val chosen = present
+      .filter(w => ids.contains(w.info.id))
+      .sortBy(w =>
+        (holdsNeeded(w), runs.iterator.map(_.runningTasksOn(w)).sum, -w.registeredMillis)
+      )
+      .take(n)
+    chosen.foreach { w =>
+      w.drainingSince = System.currentTimeMillis()
+      w.isRetired = true
+    }
+    chosen.map(_.info.id)
+  }
+
+  /** Keep up to `n` of the workers that [[retire]] chose and that haven't left yet */
+  def recall(n: Int): Seq[String] = lock.synchronized {
+    val kept = workers.valuesIterator.filter(w => w.isRetired && !w.gone).take(n).toSeq
+    kept.foreach { w =>
+      w.drainingSince = 0L
+      w.isRetired = false
+    }
+    if kept.nonEmpty then
+      lock.notifyAll()
+    kept.map(_.info.id)
+  }
+
   // The workers that take new tasks. Called with the lock held
   private def liveStates: Iterator[WorkerState] =
     val (struck, healthy) = present.partition(_.isStruck)
@@ -998,7 +1165,7 @@ class ClusterCoordinator(
       val stop = ended.toSet ++ runs.filter(_.isDone).map(_.id)
       workers.get(worker) match
         // One that isn't draining took the id of the worker that left, and registers again
-        case Some(w) if w.left && draining =>
+        case Some(w) if w.left && (draining || w.isRetired) =>
           // The answer that released it got lost
           HeartbeatReply(stop, released = true)
         case Some(w) if !w.gone =>
@@ -1013,6 +1180,9 @@ class ClusterCoordinator(
           if draining && !w.draining then
             w.drainingSince = w.lastHeartbeat
             info(s"Worker ${w.info.id} is draining")
+          if draining then
+            // It was told to stop, so nobody can keep it
+            w.isRetired = false
           // Readers of ended or failed queries' attempts are dropped with them
           val readers = w.readerUpdates.toMap.filter((a, _) => !stop.contains(a.query))
           w.readerUpdates.clear()
@@ -1025,6 +1195,7 @@ class ClusterCoordinator(
         case _ =>
           // A lost worker's attempts were given to others: it registers again before leasing
           HeartbeatReply(stop, known = false)
+      end match
     }
 
   /**
@@ -1037,7 +1208,9 @@ class ClusterCoordinator(
       p => w.draining && p.run.mayRunOn(w)
     else if live.exists(_ eq w) then
       val alone = live.sizeIs == 1
-      p => alone || !p.run.avoid.contains(w)
+      p =>
+        alone || !p.run.avoid.contains(w) ||
+          live.forall(p.run.avoid.contains) && !p.run.tasks(p.stage)(p.task).failedOn.contains(w)
     else
       _ => false
 
@@ -1049,7 +1222,10 @@ class ClusterCoordinator(
       def state                                    = workers.get(worker).filter(!_.gone)
       def pick(w: WorkerState): Pending => Boolean =
         val may = mayRun(w)
-        p => (!leafOnly || isLeaf(p)) && may(p)
+        p =>
+          (
+            !leafOnly || isLeaf(p)
+          ) && may(p)
       state.foreach(_.contacted())
       def leasable = !closed && queue.nonEmpty && state.exists(w => queue.exists(pick(w)))
       if waitMillis > 0 && !leasable then
@@ -1118,7 +1294,10 @@ class ClusterCoordinator(
       var i        = first + 1
       while i < queue.size do
         val p = queue(i)
-        if (p.run eq run) && pick(p) then
+        if (
+            p.run eq run
+          ) && pick(p)
+        then
           val r = rank(p.stage)
           if r > bestRank || r == bestRank && p.stage < queue(best).stage then
             best = i
@@ -1152,7 +1331,11 @@ class ClusterCoordinator(
   ): Unit =
     // Under `durable` the worker committed in the store, and its marker names the winner, maybe
     // another attempt. Read outside the lock, as the store is remote
-    val durable = lock.synchronized(runs.find(_.id == attempt.query).exists(_.durable))
+    val (durable, open, writes) = lock.synchronized {
+      val run  = runs.find(_.id == attempt.query).filter(_.durable)
+      val open = run.exists(_.tasks(attempt.stage)(attempt.task).committed < 0)
+      (run.isDefined, open, open && run.exists(_.writesFiles(attempt.stage)))
+    }
     val winner: Option[(Int, IndexedSeq[BucketStats], Map[Int, KeyStats])] =
       if !durable then
         None
@@ -1161,10 +1344,16 @@ class ClusterCoordinator(
           case Some(CommitRecord.Committed(w)) if w == attempt.attempt =>
             Some((w, bucketStats, keys))
           case Some(CommitRecord.Committed(w)) =>
-            val index = ObjectStoreSpool.readIndex(store.io, store.root, attempt.producer, w)
-            Some((w, index.stats, Map.empty))
+            val index      = ObjectStoreSpool.readIndex(store.io, store.root, attempt.producer, w)
+            val winnerKeys =
+              if open && keys.nonEmpty then
+                keysOf(attempt.producer, w)
+              else
+                Map.empty
+            Some((w, index.stats, winnerKeys))
           case _ =>
             None
+    val written = winner.filter(_ => writes).map((w, _, _) => filesOf(attempt.producer, w))
     lock.synchronized {
       workers.get(worker).filter(!_.gone).foreach(_.contacted())
       runs
@@ -1180,7 +1369,7 @@ class ClusterCoordinator(
                 run.commit(ts, a.number, a.worker, bucketStats, keys)
             }
           winner.foreach { (w, st, k) =>
-            if ts.committed < 0 then
+            if ts.committed < 0 && written.forall(run.takesStored(attempt.task, _)) then
               val on =
                 if w == attempt.attempt then
                   workers.get(worker).orNull
@@ -1214,11 +1403,8 @@ class ClusterCoordinator(
         .find(_.id == attempt.query)
         .filter(!_.isDone)
         .foreach { run =>
-          // Once: a query that fails on a second worker too is at fault itself
-          val elsewhere =
-            cause.fault.isDefined && run.avoid.isEmpty && liveStates.exists(w => !on.contains(w))
+          val elsewhere = cause.fault.isDefined && liveStates.exists(w => !on.contains(w))
           if elsewhere then
-            run.blamed = on.map(_ -> cause)
             warn(s"Task ${attempt} failed on worker ${worker}, which ${cause.fault.get}: ${error}")
           if cause == TaskFailure.NoWriteFolder then
             run.fail(
@@ -1226,8 +1412,15 @@ class ClusterCoordinator(
               retry = false
             )
           else
-            run.fail(error, retry = elsewhere || cause == TaskFailure.LostInput)
+            val failure =
+              if cause == TaskFailure.NoTableFolder then
+                // As the worker raised it, which HTTP doesn't tell
+                TableFolderMissing(error.getMessage)
+              else
+                error
+            run.taskFailed(attempt, failure, cause, on, elsewhere)
         }
+      lock.notifyAll()
     }
 
   def bloom(query: String, id: Long): Array[Byte] = lock
@@ -1240,23 +1433,53 @@ class ClusterCoordinator(
   // The exchange store of a durable cluster
   private def store: ExchangeStore = options.exchangeStore.get
 
+  // The join keys that a committed attempt reported, or was about to
+  private def keysOf(task: ProducerTask, attempt: Int): Map[Int, KeyStats] =
+    store.keys(task, attempt).fold(Map.empty)(ClusterWire.read(_)(ClusterWire.readKeyColumns))
+
+  // The files of a write's committed attempt
+  private def filesOf(task: ProducerTask, attempt: Int): TaskFiles = store
+    .files(task, attempt)
+    .map(ClusterWire.read(_)(ClusterWire.readTaskFiles))
+    .getOrElse(
+      throw StatusCode.UNEXPECTED_STATE.newException(s"The files of task ${task} aren't recorded")
+    )
+
   private def start(
       plan: ClusterPlan,
       resumeId: Option[String],
       asked: Long,
-      avoid: Option[WorkerState],
+      avoid: Map[WorkerState, TaskFailure],
       write: Option[ClusterWrite],
       progress: ClusterProgress
   ): QueryRun =
     val id  = resumeId.getOrElse(s"${idPrefix}${querySeq.incrementAndGet()}")
     val run = QueryRun(id, plan, resumed = resumeId.isDefined, asked, avoid, write)
+    try
+      launch(run, progress)
+    catch
+      case e: Exception =>
+        write
+          .filter(_ => run.durable)
+          .foreach { w =>
+            giveUp(run, w.commit)
+            if !endsHere(run) then
+              w.commit.leave()
+          }
+        throw e
+    run
+
+  end start
+
+  private def launch(run: QueryRun, progress: ClusterProgress): Unit =
+    run.recordWrite()
     run.prefetch()
-    if run.durable && resumeId.isEmpty then
+    if run.durable && !run.resumed then
       ClusterCoordinator
-        .journaled(plan)
+        .journaled(run.initial)
         .foreach { b =>
-          store.journal(id).record(ClusterCoordinator.PlanRecord, b)
-          run.isKept = progress.startedDurable(id)
+          store.journal(run.id).record(ClusterCoordinator.PlanRecord, b)
+          run.isKept = progress.startedDurable(run.id)
         }
     lock.synchronized {
       if closed then
@@ -1266,7 +1489,8 @@ class ClusterCoordinator(
       run.init()
       lock.notifyAll()
     }
-    run
+
+  end launch
 
   // Whether nobody else can go on with the run
   private def finish(run: QueryRun): Boolean =
@@ -1285,36 +1509,40 @@ class ClusterCoordinator(
         ended -= ended.head
       lock.notifyAll()
     }
-    // One that a server goes on with after a restart stays as it is
-    val stays = crashed || (closed && cleaner.isDefined && run.isKept)
-    run.ending.forall(e => !stays && end(run.id, e))
+    endsHere(run)
+
+  private def endsHere(run: QueryRun): Boolean = run
+    .ending
+    .forall(e => !stays(run) && end(run.id, e))
+
+  // Whether a server goes on with the run after a restart, so that it stays as it is
+  private def stays(run: QueryRun): Boolean = crashed || (closed && cleaner.isDefined && run.isKept)
 
   // End a durable query and delete its objects. False if another coordinator took it over, or if
   // the store can't tell now
   private def end(query: String, ending: QueryEnding): Boolean =
-    // A cancelled query's thread is interrupted, which would fail the requests
-    val interrupted = Thread.interrupted()
-    try
-      val ended = ending.end()
-      if ended then
-        deleteObjects(query)
-      ended
-    catch
-      case e: Exception =>
-        warn(s"Failed to end query ${query} in the exchange store: ${e}")
-        if cleaner.isDefined then
-          unended.add(query -> ending)
-        false
-    finally
-      if interrupted then
-        Thread.currentThread().interrupt()
+    // The query's thread may be interrupted at any time, which would fail the requests
+    Uninterruptible {
+      try
+        val ended = ending.end()
+        if ended then
+          deleteObjects(query)
+        ended
+      catch
+        case e: Exception =>
+          warn(s"Failed to end query ${query} in the exchange store: ${e}")
+          if cleaner.isDefined then
+            unended.add(query -> ending)
+          false
+    }
 
   // Queries to end once the exchange store answers again
   private val unended = java.util.concurrent.ConcurrentLinkedQueue[(String, QueryEnding)]()
 
-  private def endLate(): Unit = (0 until unended.size).foreach(_ =>
-    Option(unended.poll()).foreach(end(_, _))
-  )
+  private def endLate(): Unit =
+    (
+      0 until unended.size
+    ).foreach(_ => Option(unended.poll()).foreach(end(_, _)))
 
   // Of a durable query that ended
   private def deleteObjects(query: String): Unit =
@@ -1429,6 +1657,9 @@ class ClusterCoordinator(
 
     def draining: Boolean = drainingSince != 0L
 
+    // Whether the coordinator chose it to leave: it doesn't know until it is released
+    var isRetired = false
+
     /** It runs no task and serves no page */
     def gone: Boolean = lost || left
 
@@ -1508,6 +1739,8 @@ class ClusterCoordinator(
     var leasedNanos    = 0L
     var committedNanos = 0L
     var reads          = Map.empty[Int, IndexedSeq[(Int, Int)]]
+    // The worker an attempt failed on through what may be that worker's fault
+    var failedOn = Option.empty[WorkerState]
     // The bytes of `reads` once the task committed (-1: not summed yet)
     var inputBytes = -1L
 
@@ -1517,23 +1750,30 @@ class ClusterCoordinator(
 
   private final class QueryRun(
       val id: String,
-      initial: ClusterPlan,
-      resumed: Boolean,
+      val initial: ClusterPlan,
+      val resumed: Boolean,
       askedMillis: Long,
-      val avoid: Option[WorkerState],
+      startsWithout: Map[WorkerState, TaskFailure],
       write: Option[ClusterWrite]
   ):
     // The worker whose failure ended this run, if that may be the worker's fault
     var blamed = Option.empty[(WorkerState, TaskFailure)]
 
-    // Whether `avoid` got a task after all
+    /** The workers that get no task of this run while others do, and why tasks failed there */
     @volatile
-    var usedAvoided = false
+    var avoid: Map[WorkerState, TaskFailure] = startsWithout
+
+    /** Those of `avoid` that got a task after all */
+    @volatile
+    var usedAvoided = Set.empty[WorkerState]
 
     // The number of its latest lease among all queries' (0: none yet)
     var lastLease = 0L
 
     def runningTasks: Int = tasks.iterator.map(_.count(_.isRunning)).sum
+
+    def runningTasksOn(w: WorkerState): Int =
+      tasks.iterator.map(_.count(t => t.isRunning && (t.current.worker eq w))).sum
 
     // When a draining worker that may run this query was last there
     var drainingMillis = 0L
@@ -1554,6 +1794,9 @@ class ClusterCoordinator(
 
     // The plan as re-planned so far: stages not yet queued may change at a barrier
     var plan: ClusterPlan = initial
+
+    /** The workers its input keeps busy, if known */
+    def inputWorkers: Option[Int] = initial.inputWorkers
 
     // This query's durability: the plan's, or the cluster's
     val durability: ExchangeDurability = initial.durability.getOrElse(options.durability)
@@ -1609,6 +1852,25 @@ class ClusterCoordinator(
     // that one copy is held instead of one per task
     private val blooms = mutable.Map.empty[(Int, Int), KeyBloom]
 
+    // Tasks' filters not ORed into `blooms` yet: a build that is broadcast never needs them
+    private val packedBlooms = mutable.Map.empty[(Int, Int), mutable.ArrayBuffer[PackedBloom]]
+
+    private def addPacked(key: (Int, Int), p: PackedBloom): Unit =
+      val waiting = packedBlooms.getOrElseUpdate(key, mutable.ArrayBuffer.empty)
+      waiting += p
+      if !sparseBlooms || waiting.iterator.map(_.bytes.length.toLong).sum > p.words * 8L then
+        mergePacked(key)
+
+    // The filter of a build stage's key column, with every task's keys so far
+    private def mergePacked(key: (Int, Int)): Option[KeyBloom] =
+      packedBlooms
+        .remove(key)
+        .foreach { ps =>
+          val acc = blooms.getOrElseUpdate(key, KeyBloom.empty(ps.head.words))
+          ps.foreach(_.addTo(acc))
+        }
+      blooms.get(key)
+
     @volatile
     private var failure: Throwable = null
 
@@ -1624,7 +1886,11 @@ class ClusterCoordinator(
 
     /** Whether the result still depends on a worker, instead of only on pages in the store */
     def needsWorkers: Boolean =
-      !((durable || write.isDefined) && queued(stages.root.id) && committed(stages.root.id))
+      !(
+        (
+          durable || write.isDefined
+        ) && queued(stages.root.id) && committed(stages.root.id)
+      )
 
     /** Whether task `ts` of `stage` wrote its files: nothing of it is on its worker anymore */
     def wrote(stage: Int, ts: TaskState): Boolean =
@@ -1637,6 +1903,64 @@ class ClusterCoordinator(
           a.writes.exists(w.commit.complete(task, _, files))
         case _ =>
           true
+
+    /** Whether the tasks of `stage` write files to the target, instead of pages */
+    def writesFiles(stage: Int): Boolean = write.isDefined && stage == stages.root.id
+
+    /** Take the files of the committed attempt of the write's `task`. With the lock */
+    def takesStored(task: Int, f: TaskFiles): Boolean = write.forall { w =>
+      w.commit.plan(stages.root.tasks)
+      w.commit.complete(task, f.attemptOf(w.commit.writeId), f.files)
+    }
+
+    /** Whether it failed as a worker doesn't see the target's folder. The query's caller writes */
+    def missesFolder: Boolean = !resumed && failure.isInstanceOf[WriteFolderMissing]
+
+    /**
+      * Make a durable write one that another coordinator can finish, or go on with it as it was
+      * recorded. Without the lock
+      */
+    def recordWrite(): Unit =
+      for
+        w <- write
+        j <- journal
+      do
+        val sink   = FragmentCodec.encodeSink(w.sink)
+        val record = s"${ClusterCoordinator.DecisionRecords}/write"
+        if resumed then
+          val (first, to, was) = j
+            .recorded(record)
+            .map(ClusterWire.read(_)(ClusterCoordinator.readWrite))
+            .getOrElse(
+              throw StatusCode
+                .UNEXPECTED_STATE
+                .newException(s"Query ${id} has no write to go on with")
+            )
+          if to != w.commit.targetId || !was.sameElements(sink) then
+            throw StatusCode
+              .COMMIT_CONFLICT
+              .newException(
+                s"Write ${w.commit.writeId} can't go on: its target changed since it started"
+              )
+          w.commit.resume(outcome(j), first, first + j.attempt(epoch, 0))
+        else
+          val first = w.commit.nextAttempt
+          j.record(
+            record,
+            ClusterWire.write(ClusterCoordinator.writeWrite(_, first, w.commit.targetId, sink))
+          )
+          w.commit.recordedIn(outcome(j))
+
+    private def outcome(j: QueryJournal): WriteRecord =
+      d =>
+        val decided = j.record(
+          s"${ClusterCoordinator.DecisionRecords}/publish",
+          ClusterWire.write(ClusterCoordinator.writeDecision(_, d))
+        )
+        // Its record may be of a query whose objects are deleted
+        if ending.exists(_.isReplaced) then
+          throw ClusterCoordinator.replaced(id)
+        ClusterWire.read(decided)(ClusterCoordinator.readDecision)
 
     private def readsCommitted(ts: TaskState): Boolean = ts.reads.keys.forall(committed)
 
@@ -1698,7 +2022,9 @@ class ClusterCoordinator(
                     else if done then
                       math.max(ts.committedNanos - ts.leasedNanos, 0L) / 1_000_000L
                     else
-                      (now - ts.leasedNanos) / 1_000_000L
+                      (
+                        now - ts.leasedNanos
+                      ) / 1_000_000L
                   ,
                   inputBytes =
                     if done || ts.isRunning && readsCommitted(ts) then
@@ -1746,17 +2072,15 @@ class ClusterCoordinator(
       if adaptiveBuckets then
         stages.stages.filter(waitsForStatistics).foreach(s => unmapped += s.id)
       if joinFilters || bloomJoinFilters then
-        val maxBuildRows =
-          if bloomJoinFilters then
-            Double.MaxValue
-          else
-            options.joinFilterBuildRows
         // Each candidate filters by one key of a probe's join; the build reports them all
-        JoinFilters
-          .candidates(stages, maxBuildRows)
+        filterCandidates
           .filter(fs => !inBroadcast(fs.head.build))
           // A build an earlier coordinator merged into its reader has no keys to wait for
-          .filter(fs => !(resumed && mayMerge(fs.head.build) && decidesMerge(fs.head.build, false)))
+          .filter(fs =>
+            !(
+              resumed && mayMerge(fs.head.build) && decidesMerge(fs.head.build, false)
+            )
+          )
           .filter(fs => !inBroadcast(fs.head.probe) || candidateFilters && waitsForSwitch(fs.head))
           .foreach { fs =>
             val f    = fs.head
@@ -1782,9 +2106,20 @@ class ClusterCoordinator(
               hold(fs)
           }
       end if
+      // Of builds that no probe waits for after all
+      blooms.filterInPlace((k, _) => keyColumns.contains(k._1))
+      packedBlooms.filterInPlace((k, _) => keyColumns.contains(k._1))
       advance()
 
     end init
+
+    private def filterCandidates: IndexedSeq[IndexedSeq[StageJoinFilter]] = JoinFilters.candidates(
+      stages,
+      if bloomJoinFilters then
+        Double.MaxValue
+      else
+        options.joinFilterBuildRows
+    )
 
     // Whether the probe stage of `f` waits for the build of `f` as a broadcast candidate
     private def waitsForSwitch(f: StageJoinFilter): Boolean = broadcastStages.exists(
@@ -1796,7 +2131,9 @@ class ClusterCoordinator(
       pendingFilters(f.probe) = fs
       filteredProbeRows(f.probe) = Stats.rows(stages.stages(f.probe).plan)
       keyColumns(f.build) =
-        (keyColumns.getOrElse(f.build, IndexedSeq.empty) ++ fs.map(_.buildColumn)).distinct
+        (
+          keyColumns.getOrElse(f.build, IndexedSeq.empty) ++ fs.map(_.buildColumn)
+        ).distinct
       if bloomJoinFilters then
         // A HAVING build bounded only by its input rows: its output is usually far smaller
         val maxWords =
@@ -1831,7 +2168,9 @@ class ClusterCoordinator(
     // the probe is, so that the probe doesn't wait for slots it would have had without its filter
     private def deferred(stage: Int): Boolean =
       bloomJoinFilters &&
-        !(buildFirstLeases && heldProbeRows(stage) > 0) &&
+        !(
+          buildFirstLeases && heldProbeRows(stage) > 0
+        ) &&
         pendingFilters.exists { (probe, fs) =>
           probe < stage && fs.head.build != stage && stages.stages(fs.head.build).inputs.isEmpty
         }
@@ -1885,17 +2224,10 @@ class ClusterCoordinator(
           0L
       ts.stats = bucketStats
       lazy val stage = tasks.indexWhere(_.contains(ts))
-      ts.keys = keys.map { (c, k) =>
-        k.bloom match
-          case Some(b) if keyColumns.contains(stage) =>
-            val acc = blooms.getOrElseUpdate((stage, c), KeyBloom.empty(b.words.length))
-            if acc.words.length == b.words.length then
-              acc.addAll(b)
-              ts.bloomed += c
-            c -> k.copy(bloom = None)
-          case _ =>
-            c -> k.copy(bloom = None)
-      }
+      if keys.nonEmpty then
+        if keyColumns.contains(stage) then
+          ts.bloomed ++= mergeBlooms(stage, keys, Some(bloomWords.getOrElse(stage, 0)))
+        ts.keys = keys.map((c, k) => c -> k.noBlooms())
       bucketStats.foreach { b =>
         stats.pages.addAndGet(b.pages)
         stats.pageRows.addAndGet(b.rows)
@@ -1903,6 +2235,25 @@ class ClusterCoordinator(
       }
 
     end commit
+
+    // Add the Bloom filters of a build task's `keys` to those of its stage. The columns added. Packed
+    // filters must have `words` words, if given
+    private def mergeBlooms(stage: Int, keys: Map[Int, KeyStats], words: Option[Int]): Set[Int] =
+      keys
+        .filter { (c, k) =>
+          val key  = (stage, c)
+          val size = blooms
+            .get(key)
+            .map(_.words.length)
+            .orElse(packedBlooms.get(key).flatMap(_.headOption).map(_.words))
+          val sizes  = words.toSeq ++ size
+          val packed = k.packed.filter(p => sizes.forall(_ == p.words))
+          val bloom  = k.bloom.filter(b => size.forall(_ == b.words.length))
+          packed.foreach(addPacked(key, _))
+          bloom.foreach(b => blooms.getOrElseUpdate(key, KeyBloom.empty(b.words.length)).addAll(b))
+          packed.nonEmpty || bloom.nonEmpty
+        }
+        .keySet
 
     /** Whether some consumer may have read pages of `stage`: a task reading it was leased */
     def consumersLeased(stage: Int): Boolean =
@@ -2001,7 +2352,9 @@ class ClusterCoordinator(
             if !queued(s.id) && !held(s.id) && !deferred(s.id) &&
               s.inputs.forall(i => queued(i.stage)) &&
               (!byStage || s.inputs.forall(i => committed(i.stage))) &&
-              !(mergesStages && mayMerge(s.id) && decidesMerge(s.id, false))
+              !(
+                mergesStages && mayMerge(s.id) && decidesMerge(s.id, false)
+              )
             then
               queued += s.id
               changed = true
@@ -2026,7 +2379,9 @@ class ClusterCoordinator(
     private def fitsBroadcast(build: Int): Boolean =
       val out = outputStats(build)
       if stages.stages(build).verifyBroadcast then
-        (out.totalBytes + out.totalRows * wvlet.lang.engine.exec.JoinBuild.IndexBytesPerRow) *
+        (
+          out.totalBytes + out.totalRows * wvlet.lang.engine.exec.JoinBuild.IndexBytesPerRow
+        ) *
           workerCopies <= options.broadcastWorkerBytes
       else
         out.totalRows <= options.adaptiveBroadcastRows
@@ -2123,6 +2478,7 @@ class ClusterCoordinator(
           t.bloomed = Set.empty
         }
         blooms.filterInPlace((k, _) => k._1 != build)
+        packedBlooms.filterInPlace((k, _) => k._1 != build)
         keyColumns -= build
         bloomWords -= build
 
@@ -2147,9 +2503,9 @@ class ClusterCoordinator(
                 .map { k =>
                   val col = fs(i).buildColumn
                   k.copy(bloom =
-                    blooms
-                      .get((fs.head.build, col))
-                      .filter(_ => tasks(fs.head.build).forall(_.bloomed.contains(col)))
+                    mergePacked((fs.head.build, col)).filter(_ =>
+                      tasks(fs.head.build).forall(_.bloomed.contains(col))
+                    )
                   )
                 }
                 // Sized for the build's bound, folded to about its keys: a smaller filter probes
@@ -2248,24 +2604,90 @@ class ClusterCoordinator(
           else
             j.record(record, make)
 
-    // When resuming, the commits an earlier coordinator's attempts made, by task: read before the
-    // run starts, as the store is remote
-    private val restored = mutable.Map.empty[ProducerTask, (Int, IndexedSeq[BucketStats])]
+    // A commit an earlier coordinator's attempt made. The Bloom filters of the columns `bloomed` are
+    // in `blooms` already
+    private case class Restored(
+        attempt: Int,
+        stats: IndexedSeq[BucketStats],
+        keys: Map[Int, KeyStats] = Map.empty,
+        bloomed: Set[Int] = Set.empty,
+        files: Option[TaskFiles] = None
+    )
 
-    /** Read the commits of the initial plan's tasks, when resuming. Without the lock */
+    // When resuming, by task: read before the run starts, as the store is remote
+    private val restored = mutable.Map.empty[ProducerTask, Restored]
+
+    /** Read the commits of the plan's tasks, when resuming. Without the lock */
     def prefetch(): Unit =
       if resumed then
+        val builds = undecidedBuilds
         for
-          s <- stages.stages
-          t <- 0 until s.tasks
+          s <- recordedSwitches.stages
+          t <- 0 until recordedTasks(s)
         do
           val task = ProducerTask(id, s.id, t)
-          committedIn(task).foreach(restored(task) = _)
+          committedIn(task, builds.contains(s.id)).foreach { r =>
+            // One by one, as each filter may take many megabytes
+            val bloomed = mergeBlooms(s.id, r.keys, None)
+            restored(task) = r.copy(
+              keys = r.keys.map((c, k) => c -> k.noBlooms()),
+              bloomed = bloomed
+            )
+          }
 
-    private def committedIn(task: ProducerTask): Option[(Int, IndexedSeq[BucketStats])] =
+    // The builds of join filters that the earlier coordinator hadn't decided
+    private def undecidedBuilds: Set[Int] =
+      if joinFilters || bloomJoinFilters then
+        filterCandidates
+          .map(_.head)
+          .filter(f => recordedDecision(s"filter-${f.probe}").isEmpty)
+          .map(_.build)
+          .toSet
+      else
+        Set.empty
+
+    // The plan with the broadcast switches that the earlier coordinator made, whose join stages have
+    // as many tasks as their probes
+    private def recordedSwitches: StagePlan =
+      if adaptiveBroadcast then
+        stages
+          .stages
+          .filter(b =>
+            b.broadcastCandidate && recordedDecision(s"broadcast-${b.id}").exists(_(0) != 0)
+          )
+          .foldLeft(stages)((p, b) => Replanner.broadcastSwitch(p, b.id).getOrElse(p))
+      else
+        stages
+
+    // The tasks of stage `s`, more than planned if the earlier coordinator split its buckets
+    private def recordedTasks(s: QueryStage): Int =
+      if adaptiveBuckets && s.inputs.nonEmpty then
+        recordedDecision(s"buckets-${s.id}")
+          .flatMap(ClusterWire.read(_)(ClusterCoordinator.readAssignment))
+          .fold(s.tasks)(_.tasks)
+      else
+        s.tasks
+
+    private def recordedDecision(name: String): Option[Array[Byte]] = journal.flatMap(
+      _.recorded(s"${ClusterCoordinator.DecisionRecords}/${name}")
+    )
+
+    private def committedIn(task: ProducerTask, withKeys: Boolean): Option[Restored] =
       store.markers.committed(task) match
         case Some(CommitRecord.Committed(a)) =>
-          Some((a, ObjectStoreSpool.readIndex(store.io, store.root, task, a).stats))
+          val stats = ObjectStoreSpool.readIndex(store.io, store.root, task, a).stats
+          Some(
+            Restored(
+              a,
+              stats,
+              if withKeys then
+                keysOf(task, a)
+              else
+                Map.empty
+              ,
+              files = Option.when(writesFiles(task.stage))(filesOf(task, a))
+            )
+          )
         case _ =>
           None
 
@@ -2276,12 +2698,15 @@ class ClusterCoordinator(
           .indices
           .foreach { t =>
             val task = ProducerTask(id, stage, t)
-            // A stage that a recorded decision gave more tasks has commits not read before
+            // One of its attempts may have committed since
             restored
-              .get(task)
-              .orElse(committedIn(task))
-              .foreach { (a, st) =>
-                commit(tasks(stage)(t), a, null, st, Map.empty)
+              .remove(task)
+              .orElse(committedIn(task, keyColumns.contains(stage)))
+              .filter(_.files.forall(takesStored(t, _)))
+              .foreach { r =>
+                val ts = tasks(stage)(t)
+                commit(ts, r.attempt, null, r.stats, r.keys)
+                ts.bloomed ++= r.bloomed
                 stats.restoredTasks.incrementAndGet()
               }
           }
@@ -2303,6 +2728,62 @@ class ClusterCoordinator(
                   )
               }
           }
+
+    /** Whether task `ts` of `stage` can run again on its own. Called with the lock held */
+    def mayRunAgain(stage: Int, ts: TaskState): Boolean =
+      val s = stages.stages(stage)
+      ts.attempts < options.taskAttempts && {
+        if durable then
+          s.replayable || !consumersLeased(stage)
+        else
+          s.replayable && s.inputs.isEmpty
+      }
+
+    /** Queue a task whose attempt is lost, before all others. Called with the lock held */
+    def runAgain(stage: Int, task: Int): Unit =
+      stats.taskRetries.incrementAndGet()
+      queue.insert(0, Pending(this, stage, task, retry = true))
+
+    /**
+      * An attempt failed on worker `on` with `e`; `elsewhere`, if that may be the worker's fault
+      * and another one can take its tasks. Under `durable`, what the task reads is in the exchange
+      * store, so only the task runs again. Otherwise the query does. Called with the lock held
+      */
+    def taskFailed(
+        attempt: AttemptId,
+        e: Throwable,
+        cause: TaskFailure,
+        on: Option[WorkerState],
+        elsewhere: Boolean
+    ): Unit =
+      val ts      = tasks(attempt.stage)(attempt.task)
+      val current = ts.attemptOf(attempt.attempt).filter(a => !a.lost && ts.committed < 0)
+      // Its readers may hold every slot of the other workers, where they run only leaf tasks
+      val blocked =
+        !byStage && stages.stages(attempt.stage).inputs.nonEmpty && consumersLeased(attempt.stage)
+      // A task that fails on a second worker too is at fault itself
+      val moves = elsewhere && ts.failedOn.isEmpty
+      if durable && current.isEmpty then
+        // Another attempt took its place, or the task committed
+        ()
+      else if durable && (moves || cause == TaskFailure.LostInput) &&
+        mayRunAgain(attempt.stage, ts) && !blocked
+      then
+        current.foreach { a =>
+          a.lost = true
+          a.end(ClusterTaskStatus.STOPPED)
+        }
+        if moves then
+          ts.failedOn = on
+          on.foreach(w => avoid = avoid.updatedWith(w)(_.orElse(Some(cause))))
+        runAgain(attempt.stage, attempt.task)
+      else
+        // Once: a query that fails again without that worker is at fault itself
+        val restarts = moves && startsWithout.isEmpty
+        if restarts then
+          blamed = on.map(_ -> cause)
+        fail(e, retry = restarts || cause == TaskFailure.LostInput)
+    end taskFailed
 
     def fail(e: Throwable, retry: Boolean): Unit = lock.synchronized {
       if failure == null then
@@ -2340,7 +2821,9 @@ class ClusterCoordinator(
           val a = ts.current
           a != null &&
           (a.worker eq w) && !a.lost && needs(s.id) &&
-          !(durable && ts.committed >= 0) && !wrote(s.id, ts)
+          !(
+            durable && ts.committed >= 0
+          ) && !wrote(s.id, ts)
         }
       )
 
@@ -2389,7 +2872,7 @@ class ClusterCoordinator(
       val ts = tasks(stage)(task)
       ts.attempts += 1
       if avoid.contains(w) then
-        usedAvoided = true
+        usedAvoided += w
       val number = journal.fold(ts.attempts)(_.attempt(epoch, ts.attempts))
       ts.current = Attempt(number, w, id, stage, task)
       remember(ts.current)
@@ -2679,25 +3162,34 @@ class ClusterCoordinator(
       runs
         .filter(r => workers.valuesIterator.exists(w => !w.gone && r.mayRunOn(w)))
         .foreach(_.drainingMillis = now)
-      runs
-        .toSeq
-        .filter(r =>
-          !r.isDone && r.needsWorkers &&
-            now -
-            r.startedMillis.max(lastLiveMillis).max(r.drainingMillis) >= options.noWorkerMillis
-        )
-        .foreach(
-          _.fail(
-            StatusCode
-              .QUERY_EXECUTION_FAILURE
-              .newException(
+      val stuck                                = runs.toSeq.filter(r => !r.isDone && r.needsWorkers)
+      def fail(r: QueryRun, why: String): Unit = r.fail(
+        StatusCode.QUERY_EXECUTION_FAILURE.newException(why),
+        retry = false
+      )
+      supply match
+        case Some(s) =>
+          // They wait as long as workers may still start
+          for
+            why <- s.failure
+            r   <- stuck
+            if r.drainingMillis != now
+          do
+            fail(r, s"No cluster worker is connected: ${why}")
+        case None =>
+          stuck
+            .filter(r =>
+              now - r.startedMillis.max(lastLiveMillis).max(r.drainingMillis) >=
+                options.noWorkerMillis
+            )
+            .foreach(
+              fail(
+                _,
                 s"No cluster worker is connected (waited ${options
                     .noWorkerMillis} ms). Start one " +
                   "with `wvlet cluster worker --coordinator <url>`"
-              ),
-            retry = false
-          )
-        )
+              )
+            )
   }
 
   // Worker `w` drained: no query needs its attempts, so none of them runs again
@@ -2744,14 +3236,8 @@ class ClusterCoordinator(
           ts.committed = -1
         if run.durable && ts.committed >= 0 then
           ()
-        else if run.durable &&
-          (s.replayable || !run.consumersLeased(s.id)) && ts.attempts < options.taskAttempts
-        then
-          stats.taskRetries.incrementAndGet()
-          queue.insert(0, Pending(run, s.id, t, retry = true))
-        else if s.replayable && s.inputs.isEmpty && ts.attempts < options.taskAttempts then
-          stats.taskRetries.incrementAndGet()
-          queue.insert(0, Pending(run, s.id, t, retry = true))
+        else if run.mayRunAgain(s.id, ts) then
+          run.runAgain(s.id, t)
         else
           run.fail(
             StatusCode.QUERY_EXECUTION_FAILURE.newException(s"Worker ${w.info.id} was lost"),
@@ -2814,6 +3300,35 @@ object ClusterCoordinator:
   final val PlanRecord      = "plan"
   final val DecisionRecords = "decision"
 
+  // A write as its query started: the number of its first attempt, its target, and its sink
+  private def writeWrite(
+      out: java.io.DataOutputStream,
+      first: Int,
+      target: String,
+      sink: Array[Byte]
+  ): Unit =
+    out.writeInt(first)
+    out.writeUTF(target)
+    out.writeInt(sink.length)
+    out.write(sink)
+
+  private def readWrite(in: java.io.DataInputStream): (Int, String, Array[Byte]) =
+    (in.readInt(), in.readUTF(), in.readNBytes(in.readInt()))
+
+  private def writeDecision(out: java.io.DataOutputStream, d: WriteDecision): Unit =
+    d match
+      case WriteDecision.Publish(base) =>
+        out.writeBoolean(true)
+        out.writeLong(base)
+      case WriteDecision.Fail =>
+        out.writeBoolean(false)
+
+  private def readDecision(in: java.io.DataInputStream): WriteDecision =
+    if in.readBoolean() then
+      WriteDecision.Publish(in.readLong())
+    else
+      WriteDecision.Fail
+
   /**
     * `plan` as a journal record, unless a stage can't be journaled (it runs only in this process,
     * or its output has no codec yet): such a query can't resume
@@ -2838,7 +3353,7 @@ object ClusterCoordinator:
 
   def readAssignment(in: java.io.DataInputStream): Option[BucketAssignment] =
     Option.when(in.readBoolean()) {
-      val assign = IndexedSeq.fill(in.readInt())(ClusterWire.readInts(in))
+      val assign = IndexedSeq.fill(WireInput.count(in))(ClusterWire.readInts(in))
       val split  = in.readInt()
       BucketAssignment(assign, Option.when(split >= 0)(split))
     }

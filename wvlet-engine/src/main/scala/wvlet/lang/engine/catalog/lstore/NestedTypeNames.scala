@@ -38,6 +38,8 @@ private[lstore] object NestedTypeNames:
         !k.isNested && isStorable(k) && isStorable(v)
       case PType.AnyT | PType.IntervalT =>
         false
+      case PType.Decimal(_, s) =>
+        s <= PType.MaxDecimalScale
       case _ =>
         true
 

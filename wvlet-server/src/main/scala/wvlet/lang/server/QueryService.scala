@@ -5,11 +5,13 @@ import wvlet.lang.api.v1.frontend.ClusterActivity
 import wvlet.lang.api.v1.frontend.ClusterTaskSpan
 import wvlet.lang.api.v1.frontend.WorkerCluster
 import wvlet.lang.api.v1.query.ClusterQuery
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
@@ -42,6 +44,7 @@ import wvlet.lang.server.job.JobEngine
 import wvlet.lang.server.job.JobResource
 import wvlet.lang.server.job.JobOrigin
 import wvlet.lang.server.job.QueueConfig
+import wvlet.lang.server.job.QueueTarget
 import wvlet.lang.server.job.QueueLimits
 import wvlet.lang.server.job.QueuePath
 import wvlet.uni.io.FileSystem
@@ -58,8 +61,10 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import scala.collection.mutable
+import scala.concurrent.duration.FiniteDuration
 import scala.util.control.NonFatal
 
 /** Query counts of a [[QueryService]] */
@@ -83,6 +88,8 @@ case class QueryServiceStats(running: Int, queued: Int, finished: Int)
   *   - With the pool's low-memory killer on, a timer checks the pool every
   *     [[QueryService.KillerCheckMillis]] ms, so a query holding memory without reserving more is
   *     still killed once the pool stays over its capacity.
+  *   - A query that runs longer than `maxQueryRunTime` fails with OPERATION_TIMED_OUT, and it stops
+  *     as by [[QueryService.cancel]].
   */
 class QueryService(
     sessions: ScriptRunnerSessions,
@@ -138,11 +145,15 @@ class QueryService(
     @volatile
     var isKept: Boolean = left.exists(_.refusal.isEmpty)
 
+    // Whether it failed at the run-time limit, whatever its statement still returns
+    @volatile
+    var timedOut: Boolean = false
+
     // For the list's case-insensitive text filter, computed once per query
     lazy val lowerQuery: String = shownQuery.toLowerCase(Locale.ROOT)
 
-    // The text as others see it: a URL in it may be presigned
-    lazy val shownQuery: String = UrlRedaction.redact(request.query)
+    // The text as others see it: a URL in it may be presigned, and it may set a password
+    lazy val shownQuery: String = recorder.shown(request.query)
 
   // Unbounded, since admission bounds the queries, whose limit an admin may raise
   private val workers: ExecutorService = Executors.newCachedThreadPool(
@@ -192,6 +203,19 @@ class QueryService(
       t
     }
 
+  // Stops the queries that reach `maxQueryRunTime`
+  private val runTimeTimer: Option[ScheduledThreadPoolExecutor] = config
+    .maxQueryRunTime
+    .map { _ =>
+      val t = ScheduledThreadPoolExecutor(
+        1,
+        ThreadUtil.newDaemonThreadFactory("wvlet-query-run-time")
+      )
+      // A finished query must not stay in memory until its limit
+      t.setRemoveOnCancelPolicy(true)
+      t
+    }
+
   // Readable without the lock; status transitions go through `transition`
   private val queryMap = ConcurrentHashMap[String, QueryInfo]()
   // The request of each query in `queryMap`, readable without the lock
@@ -236,10 +260,15 @@ class QueryService(
         Map.empty
     cluster ++ memory ++ cpu
 
+  /** Why a running query makes no progress, if the cluster has no worker for it yet */
+  def workerWaitOf(queryId: String): Option[String] = Option(submittedMap.get(queryId))
+    .filter(_.recorder.clusterQueries.exists(_.running))
+    .flatMap(_ => clusterShortage().get(JobResource.Workers))
+
   private lazy val hasClusterQueues: Boolean = queueConfig
     .targets
     .valuesIterator
-    .contains(QueryPlacement.Cluster)
+    .contains(QueueTarget.Placement(QueryPlacement.Cluster))
 
   sessions.checkEngines(queueConfig.engines.keys)
 
@@ -268,8 +297,8 @@ class QueryService(
   private val lock = admission.lock
   // Queries that may start and wait for a slot. This and the maps below are guarded by `lock`
   private val waiting = mutable.HashSet.empty[String]
-  // Dispatched query -> its worker thread, once the worker picks the query up
-  private val running  = mutable.HashMap.empty[String, Option[Thread]]
+  // Dispatched query -> what stops it, once a worker picks the query up
+  private val running  = mutable.HashMap.empty[String, Option[() => Unit]]
   private val finished = mutable.Queue.empty[(String, Instant)]
   // Retries are deduplicated per principal, so a request id can't reach another user's query
   private val requestIndex = mutable.HashMap.empty[(Principal, ULID), String]
@@ -287,6 +316,7 @@ class QueryService(
     // Before the workers are interrupted, which cancels their queries
     durable.foreach(_.stopping())
     killerTimer.foreach(_.shutdownNow())
+    runTimeTimer.foreach(_.shutdownNow())
     resourceTimer.foreach(_.shutdownNow())
     idleSweeper.shutdownNow()
     workers.shutdownNow()
@@ -396,7 +426,9 @@ class QueryService(
             now,
             QueryRecorder(
               placement.map(p => s"the target of queue '${queue}' is ${p.label}"),
-              keepDurable(queryId, _, _)
+              keepDurable(queryId, _, _),
+              (query, write) => keepDurable(queryId, query, None, Some(write)),
+              secrets = StatementSecrets.valuesIn(request.query)
             ),
             Option.when(native)(
               NativeResult(
@@ -436,7 +468,12 @@ class QueryService(
   end admit
 
   // On the thread of the query, before its tasks start
-  private def keepDurable(queryId: String, clusterQuery: String, rowLimit: Option[Int]): Boolean =
+  private def keepDurable(
+      queryId: String,
+      clusterQuery: String,
+      rowLimit: Option[Int],
+      writeId: Option[String] = None
+  ): Boolean =
     val kept =
       for
         d       <- durable
@@ -461,7 +498,8 @@ class QueryService(
             s.queue.toString,
             s.target,
             s.createdAt,
-            info.startedAt.getOrElse(Instant.now())
+            info.startedAt.getOrElse(Instant.now()),
+            writeId
           ),
           clusterQuery
         )
@@ -525,7 +563,12 @@ class QueryService(
         Some(QueuePath.parse(q.queue)).filter(admission.config.isLeaf).getOrElse(QueuePath.default),
         q.target,
         q.createdAt,
-        QueryRecorder(durable = keepDurable(id, _, _)),
+        QueryRecorder(
+          durable = keepDurable(id, _, _),
+          durableWrite = (query, write) => keepDurable(id, query, None, Some(write)),
+          resumedWrite = left.write,
+          secrets = StatementSecrets.valuesIn(q.request.query)
+        ),
         native,
         Some(left)
       )
@@ -566,7 +609,8 @@ class QueryService(
   // The last step of a query. One that goes on after a restart of the server hasn't ended when it
   // fails because the server stops
   private def completed(s: Submitted, now: Instant): Unit =
-    if !(closing && s.isKept && queryMap.get(s.queryId).status == QueryStatus.FAILED) then
+    val failed = queryMap.get(s.queryId).status == QueryStatus.FAILED && !s.timedOut
+    if !(closing && s.isKept && failed) then
       emit(event(QueryEventType.COMPLETED, s, queryMap.get(s.queryId)))
       if s.isKept || s.left.isDefined then
         durable.foreach(_.forget(s.queryId))
@@ -638,9 +682,10 @@ class QueryService(
 
   /**
     * Best-effort cancellation: the query's terminal status becomes CANCELED right away (later
-    * completion of the underlying statement is discarded) and the worker thread is interrupted. A
-    * queued query is dropped from the queue and never starts. A running query keeps its slot until
-    * its statement returns. Cancelling an already-finished query returns its final state unchanged.
+    * completion of the underlying statement is discarded), and the worker thread is interrupted and
+    * the statement it waits for cancelled. A queued query is dropped from the queue and never
+    * starts. A running query keeps its slot until its statement returns. Cancelling an
+    * already-finished query returns its final state unchanged.
     */
   def cancel(queryId: String, viewer: Principal = Principal.admin): QueryInfo =
     requireVisible(queryId, viewer)
@@ -668,7 +713,7 @@ class QueryService(
       case None =>
         // Interrupt the worker only once it runs the query: a dispatched query not yet picked up
         // sees CANCELED when it starts, and its worker still releases the slot
-        lock.synchronized(running.get(queryId).flatten.foreach(_.interrupt()))
+        stopRunning(queryId)
     canceled
 
   /**
@@ -889,9 +934,23 @@ class QueryService(
       throw StatusCode.INVALID_ARGUMENT.newException(s"Query not found: ${queryId}")
     updated
 
-  /** Record a terminal state unless the query was already cancelled */
+  /** Record a terminal state unless the query was already cancelled or stopped at its limit */
   private def complete(queryId: String)(f: QueryInfo => QueryInfo): QueryInfo =
-    transition(queryId)(current => Option.when(current.status != QueryStatus.CANCELED)(f(current)))
+    def isStopped = Option(submittedMap.get(queryId)).exists(_.timedOut)
+    transition(queryId)(current =>
+      Option.when(current.status != QueryStatus.CANCELED && !isStopped)(f(current))
+    )
+
+  private def failed(info: QueryInfo, errors: List[QueryError]): QueryInfo = info.copy(
+    pageToken = "2",
+    status = QueryStatus.FAILED,
+    statusCode = errors
+      .headOption
+      .map(_.statusCode)
+      .getOrElse(StatusCode.NON_RETRYABLE_INTERNAL_ERROR),
+    completedAt = Some(Instant.now()),
+    errors = errors
+  )
 
   // Same key as ScriptRunnerSessions.runnerFor, except a profile equal to the server default stays
   // explicit: both keys then share one runner, which `runner.synchronized` still serializes
@@ -909,8 +968,50 @@ class QueryService(
     val task: Runnable = () => runAndRelease(s)
     workers.execute(task)
 
-  private def runAndRelease(s: Submitted): Unit =
-    lock.synchronized(running(s.queryId) = Some(Thread.currentThread()))
+  /**
+    * Run `body` until `maxQueryRunTime` after `startedAt`, when the query fails and is stopped
+    */
+  private def withinRunTime(s: Submitted, startedAt: Instant)(body: => Unit): Unit =
+    val stop =
+      for
+        limit <- config.maxQueryRunTime
+        timer <- runTimeTimer
+      yield
+        val left           = limit.toMillis - Duration.between(startedAt, Instant.now()).toMillis
+        val task: Runnable = () => timeOut(s, limit)
+        timer.schedule(task, left.max(0L), TimeUnit.MILLISECONDS)
+    try body
+    finally stop.foreach(_.cancel(false))
+
+  private def timeOut(s: Submitted, limit: FiniteDuration): Unit =
+    val e = StatusCode
+      .OPERATION_TIMED_OUT
+      .newException(
+        s"Query exceeded the run-time limit of ${limit.toCoarsest} (maxQueryRunTime of the server)"
+      )
+    transition(s.queryId) { info =>
+      Option.when(!info.status.isFinished) {
+        s.timedOut = true
+        failed(info, errorReportOf(s, Seq(e)))
+      }
+    }
+    if s.timedOut then
+      warn(s"Query ${s.queryId} is stopped: ${e.getMessage}")
+      s.native.foreach(_.fail(e.statusCode, e.getMessage))
+      stopRunning(s.queryId)
+
+  /** Interrupt the worker of a query, and cancel the statement that it waits for */
+  private def stopRunning(queryId: String): Unit = lock.synchronized(
+    running.get(queryId).flatten.foreach(stop => stop())
+  )
+
+  private def runAndRelease(s: Submitted): Unit = QueryCancel.runStoppable { cancelStatement =>
+    val worker = Thread.currentThread()
+    val stop   =
+      () =>
+        worker.interrupt()
+        cancelStatement()
+    lock.synchronized(running(s.queryId) = Some(stop))
     try
       s.left match
         case Some(left) =>
@@ -919,8 +1020,8 @@ class QueryService(
           runQuery(s)
     catch
       case NonFatal(e) =>
-        val msg = s"Query ${s.queryId} failed unexpectedly: ${UrlRedaction.redact(e.getMessage)}"
-        if UrlRedaction.quotesSecret(e) then
+        val msg = s"Query ${s.queryId} failed unexpectedly: ${s.recorder.shown(e.getMessage)}"
+        if UrlRedaction.quotesSecret(e) || s.recorder.hasSecrets then
           warn(msg)
         else
           warn(msg, e)
@@ -935,6 +1036,7 @@ class QueryService(
       // Dropping an old result may fail; the slot must be freed all the same
       try completed(s, now)
       finally admission.finish(s.queryId)
+  }
 
   /** The caller holds `lock` */
   private def markFinished(queryId: String, now: Instant): Unit =
@@ -971,20 +1073,36 @@ class QueryService(
       durable.foreach(_.discard(left))
     else
       durable.foreach { d =>
-        finishQuery(s, d.run(left, s.native.map(_.sink(config.resultBatchBytes)), s.recorder))
+        // Its time before the restart counts too
+        withinRunTime(s, left.query.startedAt) {
+          if left.write.isEmpty then
+            finishQuery(s, d.run(left, s.native.map(_.sink(config.resultBatchBytes)), s.recorder))
+          else
+            try runStatement(s)
+            finally
+              // It may have ended before it took up its query
+              if !closing then
+                d.discard(left)
+        }
       }
 
   private def runQuery(s: Submitted): Unit =
     val queryId = s.queryId
-    val request = s.request
     // A query cancelled after dispatch but before this point must not start
     val started =
       complete(queryId)(
         _.copy(pageToken = "1", status = QueryStatus.RUNNING, startedAt = Some(Instant.now()))
       )
-    if started.status != QueryStatus.RUNNING then
-      return
+    if started.status == QueryStatus.RUNNING then
+      withinRunTime(s, started.startedAt.getOrElse(Instant.now()))(runStarted(s, started))
+
+  private def runStarted(s: Submitted, started: QueryInfo): Unit =
     emit(event(QueryEventType.STARTED, s, started))
+    runStatement(s)
+
+  private def runStatement(s: Submitted): Unit =
+    val queryId = s.queryId
+    val request = s.request
 
     // Route the query to the runner owning the client's session (and requested profile), so
     // `use` statements switch the engine/catalog only for that session. The dispatcher already
@@ -1016,7 +1134,7 @@ class QueryService(
     }
     finishQuery(s, queryResult)
 
-  end runQuery
+  end runStatement
 
   private def finishQuery(s: Submitted, queryResult: QueryResult): Unit =
     val queryId = s.queryId
@@ -1062,7 +1180,7 @@ class QueryService(
         )
     }
     // Finish the result after the query's status, so a reader it wakes sees the query finished
-    try
+    val ended =
       complete(queryId)(
         _.copy(
           pageToken = "2",
@@ -1072,45 +1190,38 @@ class QueryService(
           preview = Some(last.map(_ => "(rows sent over the native protocol)").getOrElse(""))
         )
       )
-    finally n.finish()
+    // The reader of a query stopped meanwhile gets its error
+    if ended.status == QueryStatus.FINISHED then
+      n.finish()
 
   end finishNative
 
   private def failQuery(queryId: String, errors: Seq[Throwable]): Unit =
-    val errorReport: List[QueryError] = errorReportOf(errors)
+    val errorReport: List[QueryError] = Option(submittedMap.get(queryId))
+      .map(errorReportOf(_, errors))
+      .getOrElse(Nil)
     errorReport
       .headOption
       .foreach(e =>
         Option(submittedMap.get(queryId)).flatMap(_.native).foreach(_.fail(e.statusCode, e.message))
       )
-    complete(queryId)(
-      _.copy(
-        pageToken = "2",
-        status = QueryStatus.FAILED,
-        statusCode = errorReport
-          .headOption
-          .map(_.statusCode)
-          .getOrElse(StatusCode.NON_RETRYABLE_INTERNAL_ERROR),
-        completedAt = Some(Instant.now()),
-        errors = errorReport
-      )
-    )
+    complete(queryId)(failed(_, errorReport))
 
   end failQuery
 
-  private def errorReportOf(errors: Seq[Throwable]): List[QueryError] =
+  private def errorReportOf(s: Submitted, errors: Seq[Throwable]): List[QueryError] =
     errors
       .map {
         case e: WvletLangException =>
           QueryError(
             e.statusCode,
-            UrlRedaction.redact(e.getMessage),
-            e.sourceLocation.copy(codeLineAt = UrlRedaction.redact(e.sourceLocation.codeLineAt))
+            s.recorder.shown(e.getMessage),
+            e.sourceLocation.copy(codeLineAt = s.recorder.shown(e.sourceLocation.codeLineAt))
           )
         case other: Throwable =>
           QueryError(
             StatusCode.NON_RETRYABLE_INTERNAL_ERROR,
-            UrlRedaction.redact(other.getMessage),
+            s.recorder.shown(other.getMessage),
             SourceLocation.NoSourceLocation
           )
       }

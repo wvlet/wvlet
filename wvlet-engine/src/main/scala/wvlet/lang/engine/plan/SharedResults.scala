@@ -59,7 +59,7 @@ trait SharedResults:
     private var computed: SharedRows = null
 
     private val result = ComputeOnce { () =>
-      debug(s"Materializing a shared result:\n${op.explain()}")
+      debug(hideSecrets(s"Materializing a shared result:\n${op.explain()}"))
       val r = SharedRows.drain(holder, op, spill, spillRunner)
       computed = r
       r

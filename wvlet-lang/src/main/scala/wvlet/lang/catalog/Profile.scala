@@ -21,6 +21,7 @@ import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.weaver.Weaver
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.WvletHome
 import wvlet.uni.log.LogSupport
 import wvlet.uni.io.IO
 
@@ -43,6 +44,19 @@ case class ConnectorConfig(
     properties: Map[String, Any] = Map.empty
 ):
   def dbType: DBType = DBType.fromString(`type`)
+
+  /** The schema where the connection looks up a name without a schema */
+  def connectionSchema: String =
+    dbType match
+      case DBType.DuckDB =>
+        // A connection starts in main, whatever the profile says
+        "main"
+      case DBType.Trino =>
+        schema.getOrElse("default")
+      case DBType.Snowflake =>
+        schema.getOrElse("PUBLIC")
+      case _ =>
+        schema.getOrElse("main")
 
   /**
     * Whether this is a catalog that a service hosts, such as an Iceberg REST catalog. It runs no
@@ -120,6 +134,19 @@ object ConnectorConfig:
   val Oltp: String = "oltp"
 
   val hostedCatalogTypes: Set[String] = Set(IcebergRest, Unity)
+
+  private val loopbackAddress = """127(\.\d{1,3}){3}""".r
+
+  /** Whether `host` names this machine, by its spelling alone: no name is looked up */
+  def isLoopbackHost(host: String): Boolean =
+    host.equalsIgnoreCase("localhost") || host == "::1" || host == "[::1]" ||
+      loopbackAddress.matches(host)
+
+  /**
+    * Whether a wvlet server at `host` is reached over HTTPS when no setting says so: a request
+    * carries the user's token, which must not cross a network in clear text
+    */
+  def serverUsesHttps(host: String): Boolean = !isLoopbackHost(host)
 
   // A profile file can't write a ConnectorConfig here, so a property of this name does nothing
   private[catalog] val HostedCatalogsKey: String = "$hostedCatalogs"
@@ -341,10 +368,6 @@ object Profile extends LogSupport:
   // Groups: 1 = bare $VAR; 2 = ${VAR}.
   private val envVarPattern = """\$\{([A-Za-z0-9_]+)\}|\$([A-Za-z0-9_]+)""".r
 
-  // Wraps the top-level shape of profiles.json: {"profiles": [Profile, ...]}.
-  // Private to keep the on-disk schema an implementation detail.
-  private case class ProfileConfig(profiles: Seq[Profile] = Seq.empty)
-
   def defaultGenericProfile = Profile(
     name = "local",
     connectors = Seq(ConnectorConfig(name = "generic", `type` = "generic"))
@@ -381,52 +404,64 @@ object Profile extends LogSupport:
         val tpe = other.toString.toLowerCase
         Profile(name = "local", connectors = Seq(ConnectorConfig(name = tpe, `type` = tpe)))
 
+  /**
+    * The profile of this name, else `default` when no name is given. A name without a profile is an
+    * error: running on another engine than the one asked for could read or write the wrong tables
+    */
   def getProfile(
       profile: Option[String],
       catalog: Option[String] = None,
       schema: Option[String] = None,
       default: => Profile = defaultGenericProfile
   ): Profile =
-    val currentProfile: Profile = profile
-      .flatMap { targetProfile =>
-        getProfile(targetProfile) match
-          case Some(p) =>
-            debug(s"Using profile: ${targetProfile}")
-            Some(p)
-          case None =>
-            error(s"No profile ${targetProfile} found")
-            None
-      }
-      .getOrElse {
-        // Use the default profile
-        default
-      }
+    val currentProfile: Profile = profile.map(requireProfile(_)).getOrElse(default)
 
     // --catalog can give the engine a catalog name that another connector has
     currentProfile.withEngineOverrides(catalog, schema).checkConnectorNames()
 
   end getProfile
 
+  /** The profile of this name, or INVALID_ARGUMENT with the names that exist */
+  def requireProfile(name: String, configDir: String = defaultConfigDir): Profile = getProfile(
+    name,
+    configDir
+  ).getOrElse {
+    val reason =
+      resolveConfigPath(configDir) match
+        case None =>
+          s"${configDir}/profiles.json doesn't exist"
+        case Some(path) =>
+          readProfileEntries(path).flatMap(nameOf) match
+            case Nil =>
+              s"${path} has no profiles"
+            case names =>
+              s"${path} has ${names.mkString(", ")}"
+    throw StatusCode.INVALID_ARGUMENT.newException(s"No profile '${name}': ${reason}")
+  }
+
   def getProfile(profile: String): Option[Profile] = getProfile(profile, defaultConfigDir)
 
   /**
-    * Test-friendly overload that takes an explicit config directory instead of resolving
-    * `${HOME}/.wvlet`. Production code calls the single-arg version.
+    * Test-friendly overload that takes an explicit config directory instead of [[WvletHome]].
+    * Production code calls the single-arg version.
     */
   def getProfile(profile: String, configDir: String): Option[Profile] =
     resolveConfigPath(configDir) match
       case Some(configPath) =>
-        readProfileConfig(configPath)
-          .profiles
-          .find(_.name == profile)
-          .map(_.withHostedCatalogs().checkConnectorNames())
+        readProfileEntries(configPath)
+          .find(nameOf(_).contains(profile))
+          .map { entry =>
+            // Only this profile's variables: another profile may need ones that aren't set here
+            Weaver
+              .of[Profile]
+              .fromJSONValue(expandEnvVarsInStrings(entry, configPath))
+              .withHostedCatalogs()
+              .checkConnectorNames()
+          }
       case None =>
         None
 
-  // Resolves `~/.wvlet` via uni's cross-platform `IO.homeDirectory`. JVM reads
-  // `System.getProperty("user.home")`, Node uses `os.homedir()`, Native uses libc's
-  // `getpwuid`/`HOME` fallback — so the profile config lives in the same place across all three.
-  private def defaultConfigDir: String = s"${IO.homeDirectory}/.wvlet"
+  private def defaultConfigDir: String = WvletHome.path
 
   // Returns the path of the first profile config file found, or None when
   // no config exists at all.
@@ -453,14 +488,30 @@ object Profile extends LogSupport:
       None
     }
 
-  private def readProfileConfig(configPath: String): ProfileConfig =
+  private def nameOf(entry: JSONObject): Option[String] = entry
+    .get("name")
+    .collect { case JSONString(name) =>
+      name
+    }
+
+  /** The objects in `profiles` of the file as written, with no variable replaced */
+  private def readProfileEntries(configPath: String): Seq[JSONObject] =
     val rawText = IO.readString(configPath)
     val parsed  = JSON.parse(rawText)
     // Detect the pre-2026.2.0 flat shape BEFORE env-var expansion so the converted
     // JSON in the error message preserves ${VAR} placeholders instead of leaking secrets.
     failOnLegacyProfiles(parsed, configPath)
-    val expanded = expandEnvVarsInStrings(parsed, configPath)
-    Weaver.of[ProfileConfig].fromJSONValue(expanded)
+    parsed match
+      case o: JSONObject =>
+        o.get("profiles") match
+          case Some(JSONArray(entries)) =>
+            entries.collect { case e: JSONObject =>
+              e
+            }
+          case _ =>
+            Nil
+      case _ =>
+        Nil
 
   // Pre-2026.2.0 profiles were flat connection records ({"name": ..., "type": "trino", ...}).
   // 2026.2.0 made profiles multi-connector environments; instead of silently normalizing the

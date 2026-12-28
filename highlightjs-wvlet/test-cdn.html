@@ -156,7 +156,7 @@ model OrderSummary = {
     // Theme switcher
     function changeTheme(theme) {
       const link = document.querySelector('link[href*="highlight"]');
-      link.href = `https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/styles/${theme}.min.css`;
+      link.href = `https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/styles/${encodeURIComponent(theme)}.min.css`;
     }
   </script>
 </body>

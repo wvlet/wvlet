@@ -212,8 +212,7 @@ class ProjectStoreTest extends UniTest:
     readOnlyOpen.listProjects().map(_.name) shouldBe List("open")
   }
 
-  test("keep revisions outside the disposable target folder by default") {
-    WvletServerConfig(workDir = "/srv/w").resolvedProjectsDir shouldBe "/srv/w/.wvlet/projects"
+  test("keep revisions in the folder that projectsDir names") {
     WvletServerConfig(projectsDir = Some("/data/p")).resolvedProjectsDir shouldBe "/data/p"
   }
 

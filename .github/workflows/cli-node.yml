@@ -24,6 +24,9 @@ on:
       - '.github/workflows/cli-node.yml'
   workflow_call:
 
+permissions:
+  contents: read
+
 jobs:
   pack:
     name: Build and pack

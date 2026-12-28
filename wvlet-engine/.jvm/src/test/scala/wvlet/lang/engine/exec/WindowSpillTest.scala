@@ -24,6 +24,8 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.TpchGen
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -114,6 +116,57 @@ class WindowSpillTest extends UniTest:
       actual shouldBe expected
     }
     spillFolders shouldBe Nil
+  }
+
+  test("should spill the rows that a top-N keeps only when they don't fit") {
+    def top(partitionBy: String) =
+      s"""from lineitem
+         |select l_orderkey, l_linenumber, l_quantity,
+         |  rank() over (partition by ${partitionBy} order by l_quantity) as r
+         |where r <= 2""".stripMargin
+    // Most rows are top rows of their partitions, or hardly any is
+    Seq("l_orderkey" -> true, "l_shipmode" -> false).foreach { (keys, spilled) =>
+      val expected         = rowsOf(run(engineOf(), top(keys)))
+      val (actual, inputs) = spills(
+        rowsOf(run(engineOf().withSpillThreshold(256L * 1024), top(keys)))
+      )
+      inputs > 0 shouldBe spilled
+      actual shouldBe expected
+    }
+    spillFolders shouldBe Nil
+  }
+
+  test("should fail a top-N over the limit before it has read its input") {
+    val engine = engineOf(OptimizerOptions().withDisabled(Optimization.SpillWindow))
+    var read   = 0
+    val rows   = tables.find(_.name == "lineitem").get
+    engine
+      .catalog
+      .register(
+        new TableSource:
+          val name                                  = "counted"
+          val schema                                = rows.schema
+          def scan(spec: ScanSpec): Iterator[Batch] = Iterator
+            .continually(rows.scan(spec))
+            .take(1000)
+            .flatten
+            .map { b =>
+              read += b.size
+              b
+            }
+      )
+    val e = intercept[WvletLangException](
+      run(
+        engine.withQueryMemoryLimit(16L << 20),
+        """from counted
+          |select l_orderkey, l_linenumber, rank() over (
+          |  partition by l_orderkey, l_linenumber order by l_quantity) as r
+          |where r <= 100000""".stripMargin
+      )
+    )
+    e.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+    e.getMessage shouldContain "memory limit"
+    read < 10_000_000 shouldBe true
   }
 
   test("should split a spilled file again when it does not fit") {

@@ -240,7 +240,7 @@ class WvletServerAuthConfigTest extends wvlet.uni.test.UniTest:
   test("listen beyond loopback only with authenticators that identify users") {
     intercept[WvletLangException] {
       check(WvletServerConfig(host = "0.0.0.0", authToken = Some("t")))
-    }.getMessage shouldContain "--oidc-issuer or --api-keys"
+    }.getMessage shouldContain "oidcIssuer or api-keys.json"
     check(
       WvletServerConfig(
         host = "0.0.0.0",
@@ -255,13 +255,13 @@ class WvletServerAuthConfigTest extends wvlet.uni.test.UniTest:
   test("require an access policy with per-user authenticators") {
     intercept[WvletLangException] {
       check(WvletServerConfig(apiKeys = Some(apiKeyFile)))
-    }.getMessage shouldContain "--access-policy"
+    }.getMessage shouldContain "need access.json"
   }
 
   test("require an audience with an OIDC issuer") {
     intercept[WvletLangException] {
       WvletServerConfig(oidcIssuer = Some("https://idp.example.com")).loadAuthenticators()
-    }.getMessage shouldContain "--oidc-audience"
+    }.getMessage shouldContain "oidcAudience"
   }
 
 end WvletServerAuthConfigTest

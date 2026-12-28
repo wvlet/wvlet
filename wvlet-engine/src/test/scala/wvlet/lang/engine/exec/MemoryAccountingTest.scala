@@ -528,4 +528,33 @@ class MemoryAccountingTest extends UniTest:
     }
   }
 
+  test("should fail a query past the limit that its tasks and pages share") {
+    val pool   = MemoryPool()
+    val shared = SharedMemoryLimit(100)
+    val a      = pool.newQuery(shared = Some(shared))
+    val b      = pool.newQuery(shared = Some(shared))
+    val other  = pool.newQuery(shared = Some(SharedMemoryLimit(100)))
+    a.reserve(60)
+    other.reserve(100)
+    val held = b.child()
+    held.reserve(30)
+    shared.add(10)
+    shared.bytes shouldBe 100L
+    b.reserveIfRoom(1) shouldBe false
+    // Refused by the task's own limit, so it leaves the shared one as it was
+    val small = SharedMemoryLimit(100)
+    pool.newQuery(10, Some(small)).reserveIfRoom(11) shouldBe false
+    small.bytes shouldBe 0L
+    intercept[WvletLangException](b.reserve(1)).statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+    b.close()
+    shared.bytes shouldBe 70L
+    // What other tasks give back can be used again
+    a.reserveIfRoom(30) shouldBe true
+    shared.add(-10)
+    a.close()
+    shared.bytes shouldBe 0L
+    other.close()
+    pool.reservedBytes shouldBe 0L
+  }
+
 end MemoryAccountingTest

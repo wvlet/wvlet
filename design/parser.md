@@ -6,8 +6,16 @@
 
 - `ParserPhase.parseOnly` throws if the text has any mistake, with the first few in the message, and never repairs a text. Callers use the throw as an answer: `QueryLanguage.Auto` ("not this language"), the REPL ("the input isn't complete"), and the dbt import. A repaired text would run another query than the one written.
 - Text that is not a valid token fails in the scanner, where it is: at the opener for an unclosed quote or comment. No scanner path may log a problem and go on.
+- Text that no database reads as SQL is an error also where the parser could guess: `group by a b` (a missing comma), `from select ...` without parentheses, or a type parameter that is no type. What the parser drops or guesses, `SqlGenerator` prints as another query.
 - Operator characters that are no operator, such as `==`, are an `UNKNOWN_SYMBOL` token, which no rule of the grammar accepts. They are names only in quotes. A new operator needs its own token.
 - The items of a list in brackets need a comma between them: call `endOfItem` (Wvlet) or `missingComma` after each item. Two commas in a row are an error, and a comma at either end of the list is not.
+
+## Limits
+
+- Expressions, queries, statement blocks, and types nest at most 1000 levels (`SyntaxErrorReporter.maxNesting`, DuckDB's default). Wrap a new rule that can hold itself in `nested(...)`. A thread's stack may run out before that: the JVM recovers with the same kind of syntax error, but Scala Native can't.
+- Read a list or a chain, such as columns, `a.b.c`, or comments, in a loop, not with a call per item, so that a long query isn't an error.
+- Convert the text of a number with `intValue`, `longValue`, or `doubleValue` of `SyntaxErrorReporter`: `toInt` throws an exception that isn't a syntax error.
+- The work after an error must stay linear in the length of the text, also when it is a single line.
 
 ## Reading on after an error
 
@@ -35,3 +43,4 @@
 - `SyntaxErrorCatalogTest` holds the full message of common mistakes in `spec/syntax-errors/`. Add an entry for a new kind of mistake, and read the diff when a message changes.
 - `SyntaxErrorRecoveryTest` breaks one token of texts under `spec/`: no crash, the same first error as `parseOnly`, and at most 3 errors in 95% of them. PRs run a sample. After a change to where reading goes on, run all files with `WVLET_PARSER_MUTATIONS=all`.
 - `LexicalErrorTest` has a case per lexical error, in both languages, strict and being typed.
+- `ParserFuzzTest` checks that any text ends in a plan or a syntax error. See [testing](testing.md#fuzz-tests).

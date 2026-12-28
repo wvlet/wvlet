@@ -2,7 +2,6 @@ package wvlet.lang.cli
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
-import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.lang.compiler.fusion.ExtractionReport
 import wvlet.lang.compiler.fusion.FusedModel
 import wvlet.lang.compiler.fusion.FusedQuery
@@ -74,7 +73,6 @@ object WvletModelCommand:
     * as multisets; returns the number that don't
     */
   def verify(report: ExtractionReport, cli: WvletCli, profile: Profile): Int =
-    val gen    = WvletGenerator()
     var failed = 0
     for
       m <- report.models
@@ -85,12 +83,10 @@ object WvletModelCommand:
           case Some(f) =>
             WvletCliCompileOption().withFile(f)
           case None =>
-            WvletCliCompileOption().withQuery(gen.print(q.block.source.query))
-      val rewritten = WvletCliCompileOption().withQuery(
-        s"${gen.print(m.modelDef)}\n\n${gen.print(q.rewritten)}"
-      )
-      val expected = rowsOf(cli.runAllRows(original, profile))
-      val actual   = rowsOf(cli.runAllRows(rewritten, profile))
+            WvletCliCompileOption().withQuery(q.block.source.print)
+      val rewritten = WvletCliCompileOption().withQuery(s"${m.printModel}\n\n${q.print}")
+      val expected  = rowsOf(cli.runAllRows(original, profile))
+      val actual    = rowsOf(cli.runAllRows(rewritten, profile))
       if expected == actual then
         println(s"-- Verified ${q.block.source.name}: the same ${expected.size} rows")
       else

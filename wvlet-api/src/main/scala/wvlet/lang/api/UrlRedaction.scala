@@ -17,7 +17,8 @@ package wvlet.lang.api
   * Hides the secrets that a URL may carry, before text that quotes one is printed: the query string
   * and fragment (a presigned URL keeps its signature there) and the user info
   * (`https://user:password@host/`). Hiding too much is fine, so it doesn't parse the text around a
-  * URL: statements, plans, and messages quote it in different ways.
+  * URL: statements, plans, and messages quote it in different ways. [[redact]] also hides the
+  * secrets of statements ([[StatementSecrets]]), so that one call is enough for any text.
   */
 object UrlRedaction:
   private val Hidden = "***"
@@ -31,8 +32,13 @@ object UrlRedaction:
 
   private def isQueryStart(c: Char): Boolean = c == '?' || c == '#'
 
-  /** `text` without the query strings and user info of the URLs in it */
-  def redact(text: String): String =
+  /**
+    * `text` without the query strings and user info of the URLs in it, and without the secrets of
+    * statements
+    */
+  def redact(text: String): String = StatementSecrets.redact(redactUrls(text))
+
+  private def redactUrls(text: String): String =
     if text == null || !text.contains(Mark) then
       text
     else
@@ -80,9 +86,9 @@ object UrlRedaction:
 
   /**
     * Whether the message of `e`, of one of its causes, or of a suppressed exception quotes what
-    * [[redact]] hides
+    * `hide` hides, by default [[redact]]
     */
-  def quotesSecret(e: Throwable): Boolean =
+  def quotesSecret(e: Throwable, hide: String => String = redact): Boolean =
     def quotes(t: Throwable, depth: Int): Boolean =
       t != null && depth < 20 && {
         val line =
@@ -92,7 +98,7 @@ object UrlRedaction:
             case _ =>
               null
         val m = t.getMessage
-        redact(m) != m || redact(line) != line || quotes(t.getCause, depth + 1) ||
+        hide(m) != m || hide(line) != line || quotes(t.getCause, depth + 1) ||
         t.getSuppressed.exists(quotes(_, depth + 1))
       }
     quotes(e, 0)

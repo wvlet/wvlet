@@ -54,7 +54,7 @@ class GeneratedFlowTest extends UniTest:
         (0 until n).map(_.toLong)
 
   test("return DuckDB's rows for generated programs") {
-    println(s"GeneratedFlowTest: ${seeds.size} seeds from ${seeds.headOption.getOrElse("-")}")
+    info(s"${seeds.size} seeds from ${seeds.headOption.getOrElse("-")}")
     val report = FlowReport(runner)
     seeds.foreach(report.check)
     val text = report.summary

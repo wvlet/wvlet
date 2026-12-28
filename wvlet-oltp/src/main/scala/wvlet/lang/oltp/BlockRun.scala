@@ -295,6 +295,9 @@ object BlockRun:
     /** The entries from index `from` on */
     def entriesFrom(from: Int): Iterator[Versioned] = Iterator.range(from, size).map(entry)
 
+    /** Whether every value is as long as the place of a block */
+    def hasRefs: Boolean = (0 until size).forall(i => buf.getInt(keyEnd(i) + 8) == 16)
+
     /** The block or leaf that entry `i` of an index points to */
     def ref(i: Int): BlockRef =
       val v = keyEnd(i) + 12
@@ -336,32 +339,34 @@ object BlockRun:
     Footer(ref, maxVersion, m == magicV1)
 
   def decodeRoot(name: String, footer: Footer, bytes: Array[Byte]): Root =
-    check(name, footer.root, bytes)
-    val b = ByteBuffer.wrap(bytes)
-    if footer.isV1 then
-      decodeV1Index(name, footer, b)
-    else
-      val entries    = b.getLong()
-      val maxVersion = b.getLong()
-      if maxVersion != footer.maxVersion then
-        throw corrupt(name, "bad footer")
-      val lastKey = new Array[Byte](b.getInt())
-      b.get(lastKey)
-      val leaves = blockOf(name, footer.root, Arrays.copyOfRange(bytes, b.position(), bytes.length))
-      Root(leaves, Bytes.wrap(lastKey), maxVersion, entries, None)
+    decoding(name) {
+      check(name, footer.root, bytes)
+      val b = ByteBuffer.wrap(bytes)
+      if footer.isV1 then
+        decodeV1Index(name, footer, b)
+      else
+        val entries    = b.getLong()
+        val maxVersion = b.getLong()
+        if maxVersion != footer.maxVersion then
+          throw corrupt(name, "bad footer")
+        val lastKey = TxnRecordCodec.readBytes(b)
+        val leaves  = refsOf(
+          name,
+          footer.root,
+          Arrays.copyOfRange(bytes, b.position(), bytes.length)
+        )
+        Root(leaves, Bytes.wrap(lastKey), maxVersion, entries, None)
+    }
 
   private def decodeV1Index(name: String, footer: Footer, b: ByteBuffer): Root =
-    def key(): Bytes =
-      val k = new Array[Byte](b.getInt())
-      b.get(k)
-      Bytes.wrap(k)
-    val refs = ByteArrayOutputStream()
-    var n    = b.getInt()
+    def key(): Bytes = Bytes.wrap(TxnRecordCodec.readBytes(b))
+    val refs         = ByteArrayOutputStream()
+    var n            = b.getInt()
     while n > 0 do
       val ref = BlockRef(b.getLong(), b.getInt(), b.getInt())
       writeRef(refs, key(), ref)
       n -= 1
-    val block = blockOf(name, footer.root, refs.toByteArray)
+    val block = refsOf(name, footer.root, refs.toByteArray)
     Root(block, key(), footer.maxVersion, -1L, Some(Leaf(None, block)))
 
   private def check(name: String, ref: BlockRef, bytes: Array[Byte]): Unit =
@@ -375,10 +380,28 @@ object BlockRun:
 
   /** The leaf at `ref` whose bytes are `bytes`, checked against its CRC */
   def decodeLeaf(name: String, ref: BlockRef, bytes: Array[Byte]): Leaf =
-    check(name, ref, bytes)
-    val b      = ByteBuffer.wrap(bytes)
-    val filter = Array.fill(b.getInt())(b.getLong())
-    Leaf(Some(filter), blockOf(name, ref, Arrays.copyOfRange(bytes, b.position(), bytes.length)))
+    decoding(name) {
+      check(name, ref, bytes)
+      val b      = ByteBuffer.wrap(bytes)
+      val filter = Array.fill(TxnRecordCodec.readCount(b, 8))(b.getLong())
+      if filter.isEmpty then
+        throw corrupt(name, s"no filter at ${ref.offset}")
+      Leaf(Some(filter), refsOf(name, ref, Arrays.copyOfRange(bytes, b.position(), bytes.length)))
+    }
+
+  private def decoding[A](name: String)(body: => A): A =
+    try
+      body
+    catch
+      case _: java.nio.BufferUnderflowException =>
+        throw corrupt(name, "a part ends early")
+
+  // An index block, whose values are all places of blocks
+  private def refsOf(name: String, ref: BlockRef, bytes: Array[Byte]): Block =
+    val block = blockOf(name, ref, bytes)
+    if !block.hasRefs then
+      throw corrupt(name, s"bad index at ${ref.offset}")
+    block
 
   private def blockOf(name: String, ref: BlockRef, bytes: Array[Byte]): Block =
     val b      = ByteBuffer.wrap(bytes)
@@ -386,6 +409,8 @@ object BlockRun:
     var pos    = 0
     while pos < bytes.length do
       starts += pos
+      if bytes.length - pos < 4 then
+        throw corrupt(name, s"bad entry at ${ref.offset}")
       // Lengths are read before use, so damage that a CRC missed fails here and not in a read
       val keyLength = b.getInt(pos)
       val value     = pos + 12L + keyLength

@@ -152,7 +152,10 @@ object TextSegment:
       out.write(footer(settings, infos.result()))
     }
 
-  private def footer(settings: TextIndexSettings, chunks: IndexedSeq[TextChunkInfo]): Array[Byte] =
+  private[index] def footer(
+      settings: TextIndexSettings,
+      chunks: IndexedSeq[TextChunkInfo]
+  ): Array[Byte] =
     def numbers(ns: Iterable[Long]) = ArrayValue(ns.map(LongValue(_)).toSeq)
     val body                        =
       LogFrame.encode(magic) { p =>
@@ -236,6 +239,15 @@ object TextSegment:
             .readRange(path, size - TrailerSize - length, length)
             .getOrElse(throw corrupted(s"${path} is gone"))
       val (settings, chunks) = decode(path, body)
+      // So that no more is made for the rows of a chunk than its bytes can tell
+      if chunks.exists(c =>
+          c.offset < 0 || c.offset > size - c.bytes || c.rows < 0 || c.rows > MaxChunkRows ||
+            c.rows / LengthBlockRows > c.bytes ||
+            c.pageChecksums.length !=
+            (c.bytes + PageBytes - 1L) / PageBytes
+        )
+      then
+        throw corrupted(s"${path} has a chunk outside of its file")
       TextSegment(storage, path, settings, chunks)
 
   private def decode(
@@ -415,7 +427,9 @@ private[index] class TextField(chunk: TextChunk, val info: TextFieldInfo):
 
   // Where the numbers of each block start; their width is in the byte before
   private lazy val lengthBlocks: Array[Int] =
-    val n   = (chunk.rowCount + LengthBlockRows - 1) / LengthBlockRows
+    val n = (chunk.rowCount + LengthBlockRows - 1) / LengthBlockRows
+    if n > lengths.length then
+      throw corrupted("the lengths of rows don't fill their part")
     val out = new Array[Int](n)
     var at  = 0
     var i   = 0
@@ -467,12 +481,16 @@ private[index] class TextField(chunk: TextChunk, val info: TextFieldInfo):
         offset = in.varint()
       val shared = in.varint()
       val length = in.varint()
+      if shared < 0 || shared > size || length < 0 || length > dictionary.length - in.at then
+        throw corrupted("a term is outside of its dictionary")
       size = shared + length
       if size > buf.length then
         buf = Arrays.copyOf(buf, size * 2)
       System.arraycopy(dictionary, in.at, buf, shared, length)
       in.at += length
       found = TermInfo(in.varint(), info.postingsAt + offset, in.varint(), in.varint())
+      if found.rows < 0 || found.rows > chunk.rowCount then
+        throw corrupted(s"a term is in ${found.rows} of ${chunk.rowCount} rows")
       offset += found.rowBytes + found.placeBytes
       next += 1
 
@@ -614,6 +632,8 @@ private[index] class BlockCursor extends PostingsCursor:
     i = 0
     now = -1
     blockCount = (rowCount + BlockRows - 1) / BlockRows
+    if blockCount > 1 && blockCount > bytes.length - at then
+      throw corrupted(s"${blockCount} blocks in ${bytes.length - at} bytes")
     if lastRows.length < blockCount then
       lastRows = new Array[Int](blockCount)
       rowStarts = new Array[Int](blockCount)
@@ -742,6 +762,8 @@ private[index] class BlockCursor extends PostingsCursor:
       total += counts(j)
       j += 1
     firsts(size) = total
+    if total < 0 || total > places.length - placesAt then
+      throw corrupted(s"${total} positions in ${places.length - placesAt} bytes")
     if positions.length < total then
       positions = new Array[Int](total * 2)
     val from = ByteReader(places, placesAt + placeStarts(block))
@@ -791,6 +813,9 @@ private[index] class MergedPostings(
 
   for r <- 0 until chunkRows do
     firsts(r + 1) += firsts(r)
+    // Each position takes a byte or more
+    if firsts(r + 1) < firsts(r) || firsts(r + 1) > bytes.length then
+      throw corrupted(s"${firsts(r + 1)} positions in ${bytes.length} bytes")
 
   private lazy val positions: Array[Int] =
     val out  = new Array[Int](firsts(chunkRows))

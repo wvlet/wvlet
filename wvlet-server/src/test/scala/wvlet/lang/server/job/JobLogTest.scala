@@ -24,7 +24,7 @@ import java.time.Instant
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
-/** A [[JobStore]] whose log is on an object store (`--job-log`) */
+/** A [[JobStore]] whose log is on an object store (`jobLog`) */
 class JobLogTest extends UniTest:
   private val base = IOPath.of("target", "job-log-test")
   FileSystem.createDirectoryIfNotExists(base)
@@ -230,6 +230,16 @@ class JobLogTest extends UniTest:
         Seq(
           "done"       -> JobState.FAILED,
           "new"        -> JobState.QUEUED,
+          "task-done"  -> JobState.FAILED,
+          "task-runs"  -> JobState.RUNNING,
+          "task-waits" -> JobState.QUEUED,
+          "waits"      -> JobState.QUEUED
+        ),
+      6 ->
+        Seq(
+          "done"       -> JobState.FAILED,
+          "new"        -> JobState.QUEUED,
+          "pool-runs"  -> JobState.RUNNING,
           "task-done"  -> JobState.FAILED,
           "task-runs"  -> JobState.RUNNING,
           "task-waits" -> JobState.QUEUED,

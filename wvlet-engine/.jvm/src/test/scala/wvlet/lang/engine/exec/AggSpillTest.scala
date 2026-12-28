@@ -24,6 +24,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TpchGen
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.plan.Optimization
@@ -323,6 +324,65 @@ class AggSpillTest extends UniTest:
       val estimate = SpilledPartials.distinctHashes(hashes)
       math.abs(estimate - distinct) < distinct * 0.05 shouldBe true
     SpilledPartials.distinctHashes(IndexedSeq.empty) shouldBe 0L
+  }
+
+  test("should aggregate spilled files in what the kept groups leave of the limit") {
+    val in   = Schema(IndexedSeq(Field("v", PType.Int64), Field("k", PType.Int64)))
+    val out  = Schema(IndexedSeq(Field("k", PType.Int64), Field("sum", PType.Int64)))
+    val rows = 1000000
+    // Two rows per group: the input doesn't fit in the limit, and its groups do
+    val input = (0 until rows by 1000).map { from =>
+      val v = Array.tabulate(1000)(i => (from + i).toLong)
+      Batch(
+        Array[Vec](
+          LongVec(PType.Int64, v, null),
+          LongVec(PType.Int64, v.map(_ % (rows / 2)), null)
+        ),
+        1000
+      )
+    }
+    val limit  = 16L << 20
+    val pool   = MemoryPool()
+    val memory = pool.newQuery(limit).withSpill(SpillThreshold.belowLimit(limit), spillRoot.getPath)
+    MemoryContext.withCurrent(memory) {
+      val source = BreakerSource(
+        PartitionedAggOp(
+          BatchesOp(in, input),
+          partialKey,
+          IndexedSeq(agg("sum", 0)),
+          out,
+          TaskRunner.default
+        ),
+        "Aggregate"
+      )
+      source.scan(ScanSpec()).map(_.size).sum shouldBe rows / 2
+      memory.spilledBytes > 0 shouldBe true
+      // The groups that the source keeps, once
+      (memory.reservedBytes >= 8L * rows && memory.reservedBytes < 9L * rows) shouldBe true
+      source.close()
+      memory.reservedBytes shouldBe 0L
+    }
+    memory.close()
+    pool.reservedBytes shouldBe 0L
+  }
+
+  test("should make holders spill sooner only when kept groups leave less than the threshold") {
+    val pool = MemoryPool()
+    val ctx  = pool.newQuery(1000).withSpill(700, spillRoot.getPath)
+    ctx.holdUnspillable(200)
+    ctx.spillHeadroom shouldBe 700L
+    ctx.holdUnspillable(300)
+    ctx.spillHeadroom shouldBe 500L
+    ctx.tryReserve(501) shouldBe false
+    ctx.tryReserve(500) shouldBe true
+    pool.reservedBytes shouldBe 1000L
+    intercept[WvletLangException](ctx.holdUnspillable(1)).statusCode shouldBe
+      StatusCode.RESOURCE_EXHAUSTED
+    ctx.returnUnspillable(501)
+    ctx.reservedBytes shouldBe 500L
+    ctx.close()
+    ctx.returnUnspillable(10)
+    pool.reservedBytes shouldBe 0L
   }
 
   test("should delete a query's spill files when it fails") {

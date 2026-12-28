@@ -70,7 +70,7 @@ object SymbolLabeler extends Phase("symbol-labeler"):
 
   private def label(plan: LogicalPlan, context: Context): Unit =
     if context.isContextCompilationUnit then
-      debug(s"Labeling symbols for ${plan.pp}")
+      debug(context.hideSecrets(s"Labeling symbols for ${plan.pp}"))
 
     def attachNewSymbol(tree: LogicalPlan, ctx: Context): Symbol =
       val sym = Symbol(ctx.global.newSymbolId, tree.span)

@@ -18,6 +18,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
   changes:
     runs-on: ubuntu-latest
@@ -70,6 +73,8 @@ jobs:
               - SCALA_VERSION
               - 'wvlet-lstore/**'
               - 'wvlet-runner/.jvm/src/**/*FlowRunStore*'
+              - 'wvlet-runner/.jvm/src/**/*FlowStage*'
+              - 'wvlet-runner/.jvm/src/**/*RemoteStages*'
               - 'wvlet-engine/src/main/scala/wvlet/lang/engine/catalog/**'
               - 'wvlet-engine/.jvm/src/test/scala/wvlet/lang/engine/catalog/lstore/**'
               - 'wvlet-engine/**/distributed/**'
@@ -344,9 +349,11 @@ jobs:
         # shell: bash adds pipefail. A skipped or missing test would mean the job checked nothing
         shell: bash
         run: |
-          ./sbt "engineJVM/testOnly *S3Compatible*Test" "runnerJVM/testOnly *S3Compatible*Test" | tee /tmp/lstore-s3.log
+          ./sbt "engineJVM/testOnly *S3Compatible*Test" "runnerJVM/testOnly *S3Compatible*Test" "server/testOnly *S3Compatible*Test" | tee /tmp/lstore-s3.log
           grep -Eq "[1-9][0-9]* tests, [1-9][0-9]* passed" /tmp/lstore-s3.log
           grep -q "runner.S3CompatibleFlowRunStoreTest" /tmp/lstore-s3.log
+          grep -q "runner.S3CompatibleFlowStagesTest" /tmp/lstore-s3.log
+          grep -q "server.S3CompatibleFlowPoolTest" /tmp/lstore-s3.log
           ! grep -Eq "[1-9][0-9]* skipped" /tmp/lstore-s3.log
   # One job for both packages: each takes seconds to test, so a second runner costs more than it saves
   highlighters:

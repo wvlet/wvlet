@@ -341,19 +341,21 @@ class ProjectStore(
       throw ServiceStatus
         .NOT_FOUND_U5
         .newException(s"Project '${project}' has no revision ${revision}")
-    val stored = readRevision(project, revision)
-    if stored.runAs != activeRunAs(project) then
-      authorizer.authorize(
-        ProjectAccess(
-          project,
-          ProjectAction.ChangeRunAs,
-          runAs = stored.runAs,
-          principal = principal
-        )
-      )
+    authorizeRunAsOf(project, revision, principal)
     setActive(project, revision)
-    toInfo(stored, activeRevision(project))
+    toInfo(readRevision(project, revision), activeRevision(project))
   }
+
+  /**
+    * Check that `principal` may run a stored revision as its `runAs`: when the active revision has
+    * another one, they must be allowed to change it
+    */
+  def authorizeRunAsOf(project: String, revision: Int, principal: Principal): Unit =
+    val runAs = readRevision(project, revision).runAs
+    if runAs != activeRunAs(project) then
+      authorizer.authorize(
+        ProjectAccess(project, ProjectAction.ChangeRunAs, runAs = runAs, principal = principal)
+      )
 
   /** Every project with an active revision, by name */
   def activeProjects: List[(String, Int)] = synchronized {

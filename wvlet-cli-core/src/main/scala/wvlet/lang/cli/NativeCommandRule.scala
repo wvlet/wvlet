@@ -16,6 +16,7 @@ package wvlet.lang.cli
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.VariableValue
+import wvlet.lang.compiler.WvletHome
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
@@ -393,7 +394,10 @@ class NativeCommandCheck(opts: WvletCliGlobalOption):
       .env
       .get("WVLET_PLUGIN_DIR")
       .filter(_.nonEmpty)
-      .getOrElse(s"${IO.homeDirectory}/.wvlet/plugins")
+      .getOrElse {
+        val base = WvletHome.resolve(check.env.get(WvletHome.EnvName), IO.homeDirectory.path)
+        s"${base}/plugins"
+      }
     FileSystem.exists(s"${root}/gpu")
 
   // A value of the data can name a zone, which the native engine looks up there

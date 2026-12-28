@@ -15,6 +15,7 @@ package wvlet.lang.runner.federation
 
 import wvlet.lang.api.Span
 import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.parser.WvletParser
@@ -152,7 +153,7 @@ class FederationPushdownConformanceTest extends UniTest:
               t.s("connector")
             case "unqualified" =>
               active
-            case "source" | "engineLocal" =>
+            case "source" | "engineLocal" | "values" =>
               engine
             case other =>
               fail(s"Unknown leaf kind: ${other}")
@@ -235,7 +236,7 @@ class FederationPushdownConformanceTest extends UniTest:
     tables(table).list("columns").map(c => NamedType(Name.termName(str(c)), DataType.LongType))
   )
 
-  // Fixture plans as runner plans: a scan of an engine table is `values`, conditions and conjuncts
+  // Fixture plans as runner plans: a scan the engine reads is `values`, conditions and conjuncts
   // are parsed expressions, and remote parts are placeholder scans
   private class Replay(engineAsTables: Boolean = false):
     private val names   = IdentityHashMap[LogicalPlan, String]()
@@ -265,11 +266,11 @@ class FederationPushdownConformanceTest extends UniTest:
         val t    = tables(name)
         val leaf =
           t.s("leaf") match
-            case "engineLocal" if engineAsTables =>
+            case "engineLocal" | "values" if engineAsTables =>
               val t = TableScan(TableName(None, None, name), schemaOf(name), Nil, Span.NoSpan)
               engineTables.put(t, true)
               t
-            case "engineLocal" =>
+            case "engineLocal" | "values" =>
               Values(Nil, schemaOf(name), Span.NoSpan)
             case "unqualified" =>
               TableScan(TableName(None, None, name), schemaOf(name), Nil, Span.NoSpan)
@@ -498,9 +499,24 @@ class FederationPushdownConformanceTest extends UniTest:
 
   test("should ship join inputs and cut each statement as the model does") {
     val shipRows    = fixture.list("shipRows").map(str).toSet
+    val acceptLocal = fixture.list("acceptLocalRows").map(str).toSet
     val shipMaxRows = fixture("shipMaxRows").toJSON.toInt
-    val statements  = shipStatements
-    statements.size shouldBe 10
+    val boundary    = DataBoundary(
+      (shipRows ++ acceptLocal)
+        .toSeq
+        .map(c =>
+          ConnectorConfig(
+            name = c,
+            `type` = "trino",
+            properties = Map(
+              DataBoundary.ShipRows        -> shipRows.contains(c),
+              DataBoundary.AcceptLocalRows -> acceptLocal.contains(c)
+            )
+          )
+        )
+    )
+    val statements = shipStatements
+    statements.size shouldBe 14
     statements.foreach { p =>
       val replay = Replay(engineAsTables = true)
       val sizes  = p.list("sizes").map(obj).map(s => plain(s("input")) -> s("rows").toJSON.toInt)
@@ -511,24 +527,26 @@ class FederationPushdownConformanceTest extends UniTest:
           else
             sites.leafSite(r)
       )
-      // The fixture's data boundary: engine rows always, a connector's or source's rows only with
-      // shipRows
-      def mayShip(input: Relation): Boolean =
+      // The runner's data boundary over the fixture's tables, by the owner of each one's rows
+      def mayShip(site: String, input: Relation): Boolean =
         var ok = true
-        input.traverse {
-          case t: TableScan if !replay.engineTables.containsKey(t) =>
-            val name  = t.name.name
-            val owner =
-              tables(name).s("leaf") match
-                case "unqualified" =>
-                  fixture.s("active")
-                case _ =>
-                  tables(name).s("connector")
-            ok &&= shipRows.contains(owner)
+        input.traverse { case t: TableScan =>
+          val table = tables(t.name.name)
+          val owner =
+            table.s("leaf") match
+              case "values" =>
+                DataBoundary.RowOwner.Query
+              case "engineLocal" =>
+                DataBoundary.RowOwner.Engine
+              case "unqualified" =>
+                DataBoundary.RowOwner.Connector(fixture.s("active"))
+              case _ =>
+                DataBoundary.RowOwner.Connector(table.s("connector"))
+          ok &&= boundary.permits(owner, site)
         }
         ok
       val shipper = FederationShipping.Shipper(
-        mayShip = mayShip,
+        mayShip = mayShip(_, _),
         inline =
           (site, input) =>
             val rows = sizes

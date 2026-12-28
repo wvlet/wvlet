@@ -59,6 +59,8 @@ import wvlet.lang.runner.connector.RemoteFragmentSource
 import wvlet.lang.runner.connector.RemoteEstimate
 import wvlet.lang.runner.connector.RemotePartStats
 import wvlet.lang.runner.connector.RemoteRowBudget
+import wvlet.lang.runner.federation.DataBoundary
+import wvlet.lang.runner.federation.DataBoundary.RowOwner
 import wvlet.lang.runner.federation.FederationAggregation
 import wvlet.lang.runner.federation.FederationOption
 import wvlet.lang.runner.federation.FederationOptions
@@ -295,7 +297,7 @@ class QueryExecutor(
               s"Invalid connector reference: ${parts.mkString(".")}. " +
                 "Expected format: <connector>, <connector>.<schema>, or <connector>.<catalog>.<schema>"
             )
-    val schema  = schemaName.getOrElse("main")
+    val schema  = schemaName.getOrElse(config.connectionSchema)
     val catalog = catalogName
       .orElse(WvletEngineSession.defaultCatalogName(config))
       .getOrElse(
@@ -313,7 +315,7 @@ class QueryExecutor(
     val newCatalog = ConnectorCatalogs.catalogOf(connectorOf(config), config, catalog, schema)
     activeEngine = config
     context.global.defaultCatalog = newCatalog
-    context.global.defaultSchema = schema
+    context.global.useConnection(config, parts.tail.dropRight(1).headOption, parts.tail.lastOption)
     // Raw SQL and names without a connector prefix now reach this connection
     context.global.defaultConnectionName = Some(config.name)
     workEnv.info(s"Switched to connector: ${connectorName}")
@@ -344,6 +346,9 @@ class QueryExecutor(
       case t @ TableScan(_, _, _, _, Some(src), _) =>
         scans((src, t.name.name)) += 1
     }
+    val copied = scans.keys.filter(_._1 != activeEngine.name)
+    if copied.nonEmpty && activeEngineSession.isEmpty then
+      dataBoundary.checkCopies(copied, activeDBConnector, activeEngine.name)
     val keyedTxns = scala.collection.mutable.Map.empty[String, SharedKeyedTransaction]
     def keyedOf(source: Connector, src: String, table: String) = source
       .keyedTables
@@ -533,8 +538,8 @@ class QueryExecutor(
       throw WvletEngineSession.sqlNotSupported(sqls)
     checkOnlyKeyedWrites("a SQL statement")
     sqls.foreach: sql =>
-      workEnv.info(s"Executing SQL:\n${UrlRedaction.redact(sql)}")
-      debug(s"Executing SQL:\n${UrlRedaction.redact(sql)}")
+      workEnv.info(s"Executing SQL:\n${context.hideSecrets(sql)}")
+      debug(s"Executing SQL:\n${context.hideSecrets(sql)}")
       given monitor: QueryProgressMonitor = context.queryProgressMonitor
       try
         activeDBConnector.execute(sql)
@@ -718,7 +723,8 @@ class QueryExecutor(
           activationSinks = profileActivationSinks,
           taskQueue = config.taskQueue,
           itemStore = config.itemStore,
-          commandRunner = config.commandRunner
+          commandRunner = config.commandRunner,
+          dataBoundary = dataBoundary
         )
         flowExecutor.execute(flow)
       }
@@ -730,8 +736,8 @@ class QueryExecutor(
     .exists(_.name == name)
 
   override protected def executeSave(save: Save)(using context: Context): QueryResult =
-    trace(s"Executing save:\n${UrlRedaction.redact(save.pp)}")
-    workEnv.trace(s"Executing save: ${UrlRedaction.redact(save.pp)}")
+    trace(s"Executing save:\n${context.hideSecrets(save.pp)}")
+    workEnv.trace(s"Executing save: ${context.hideSecrets(save.pp)}")
     keyedTargetOf(save) match
       case Some((connector, store, table)) =>
         executeKeyedSave(save, connector, store, table)
@@ -789,6 +795,7 @@ class QueryExecutor(
     */
   private def saveWithRemoteParts(save: Save)(using context: Context): QueryResult =
     val mark    = copies.size
+    val owners  = pinnedInputOwners.size
     val limited = limitsRemoteRows
     limitsRemoteRows = false
     try
@@ -799,6 +806,7 @@ class QueryExecutor(
     finally
       limitsRemoteRows = limited
       dropCopies(mark)
+      pinnedInputOwners.takeInPlace(owners)
 
   // A join that runs in one part returns the columns of the same name under distinct names, which
   // must not become the names of the saved columns
@@ -1118,7 +1126,8 @@ class QueryExecutor(
               activationSinks = profileActivationSinks,
               taskQueue = config.taskQueue,
               itemStore = config.itemStore,
-              commandRunner = config.commandRunner
+              commandRunner = config.commandRunner,
+              dataBoundary = dataBoundary
             ).execute(flow, args = rf.args)
           }
 
@@ -1337,7 +1346,7 @@ class QueryExecutor(
             case n: Long =>
               n.toString
             case other =>
-              s"'${other.toString.replaceAll("'", "''")}'"
+              context.dbType.stringLiteral(other.toString)
         def sqlType(t: DataType): String =
           t match
             case DataType.LongType =>
@@ -1567,16 +1576,25 @@ class QueryExecutor(
     modelInputs(m, site)
       ._2
       .foreach { (r, from) =>
-        if !mayShip(r) then
+        val to    = m.connector.get
+        val owner = rowOwnerOf(r)
+        if !dataBoundary.permits(owner, to) then
+          val setting =
+            owner match
+              case RowOwner.Engine =>
+                s"whose rows stay on the wvlet engine: set `${DataBoundary
+                    .AcceptLocalRows}: true` in the properties of connector ${to} to send them there, "
+              case RowOwner.Connector(name) =>
+                s"whose rows don't leave it: set `${DataBoundary
+                    .ShipRows}: true` in the properties of connector ${name} to send them to ${to}, "
+              case _ =>
+                "whose rows don't leave it: "
           throw StatusCode
             .INVALID_ARGUMENT
             .newException(
-              s"model ${m.name.name} runs on ${m.connector.get}, but its input ${inputName(
-                  r
-                )} is on ${from}, whose rows don't leave it: set `shipRows: true` on connector " +
-                s"${shipOwner(r).getOrElse(from)} to send them to ${m.connector.get}, read the " +
-                s"input from ${m.connector.get}, or remove `in ${m.connector.get}` to let the " +
-                "engine join it",
+              s"model ${m.name.name} runs on ${to}, but its input ${inputName(r)} is on ${from}, " +
+                s"${setting}read the input from ${to}, or remove `in ${to}` to let the engine " +
+                "join it",
               m.sourceLocation
             )
       }
@@ -1632,23 +1650,20 @@ class QueryExecutor(
         case r: Relation if replacements.containsKey(r) =>
           replacements.get(r)
       }
-      val sql = GenSQL.generateFragmentSQL(shipped.asInstanceOf[Relation], dialectOf(site))
-      AliasedRelation(
-        RawSQL(
-          InterpolatedString(
-            UnquotedIdentifier("sql", m.span),
-            List(StringPart(s"(${sql})", m.span)),
-            DataType.UnknownType,
-            false,
-            m.span
-          ),
-          m.span,
-          Some(name)
+      val sql   = GenSQL.generateFragmentSQL(shipped.asInstanceOf[Relation], dialectOf(site))
+      val query = RawSQL(
+        InterpolatedString(
+          UnquotedIdentifier("sql", m.span),
+          List(StringPart(s"(${sql})", m.span)),
+          DataType.UnknownType,
+          false,
+          m.span
         ),
-        UnquotedIdentifier(m.name.name, m.span),
-        None,
-        m.span
+        m.span,
+        Some(name)
       )
+      pinnedInputOwners += query -> pinnedOwnersOf(inputs)
+      AliasedRelation(query, UnquotedIdentifier(m.name.name, m.span), None, m.span)
     end if
 
   end shipModelInputs
@@ -1832,43 +1847,60 @@ class QueryExecutor(
           shipModelInputs(m)
       }
 
-  /** Whether a connector allows its rows to leave it (`shipRows: true`) */
-  private def shipRowsOf(name: String): Boolean = connectorConfig(name).exists(c =>
-    WvletEngineSession.isInProcess(c) ||
-      c.properties.get("shipRows").exists(v => v.toString.trim.equalsIgnoreCase("true"))
-  )
+  /** Which rows may be written into another connector's queries, by the profile's properties */
+  private val dataBoundary = DataBoundary(defaultProfile.connectors)
 
-  /** The connector whose `shipRows` lets a leaf's rows leave their site, if it needs one */
-  private def shipOwner(r: Relation)(using Context): Option[String] =
-    r match
-      case _ if engineDatabaseOf(r).isDefined =>
-        None
-      case _: Values | _: FileScan | _: FileRef =>
-        None
-      case t: TableScan if t.connectorName.isDefined =>
-        t.connectorName
-      case other =>
-        FederationSplit
-          .pinnedConnector(other)
-          .orElse(Option.when(FederationSplit.readsConnector(other))(activeEngine.name))
-          .filter(n => !connectorConfig(n).exists(WvletEngineSession.isInProcess))
+  /** Whose rows a leaf of a statement reads */
+  private def rowOwnerOf(r: Relation)(using Context): RowOwner =
+    if engineDatabaseOf(r).isDefined then
+      RowOwner.Engine
+    else
+      DataBoundary.ownerOf(r) { leaf =>
+        val connector =
+          leaf match
+            case t: TableScan if t.connectorName.isDefined =>
+              t.connectorName
+            case other =>
+              FederationSplit
+                .pinnedConnector(other)
+                .orElse(Option.when(FederationSplit.readsConnector(other))(activeEngine.name))
+        connector.filter(n => !connectorConfig(n).exists(WvletEngineSession.isInProcess))
+      }
 
   /**
-    * The data boundary of small-side shipping: engine tables, imported databases, files, and
-    * `values` may ship; rows of a source connector or another SQL connector only with that
-    * connector's `shipRows: true`
+    * The owners of the rows sent into each pinned model's query of the running statement. The query
+    * may return them, so they don't go on to another connector just because the model's one does
     */
-  private def mayShip(input: Relation)(using Context): Boolean =
-    var ok = true
-    input.traverse {
-      case r: Relation if r.children.isEmpty =>
-        r match
-          case _: RunFlow | _: CallTool =>
-            ok = false
-          case _ =>
-            shipOwner(r).foreach(n => ok &&= shipRowsOf(n))
-    }
-    ok
+  private val pinnedInputOwners = scala
+    .collection
+    .mutable
+    .ListBuffer
+    .empty[(RawSQL, List[RowOwner])]
+
+  /** Whose rows a leaf may hold: its own, and those of the inputs sent to a pinned model */
+  private def rowOwnersOf(r: Relation)(using Context): List[RowOwner] =
+    val sent =
+      r match
+        case m: ModelScan if m.connector.isDefined =>
+          pinnedOwnersOf(modelInputs(m, siteOf(connectorConfig(m.connector.get).get))._2)
+        case s: RawSQL =>
+          pinnedInputOwners.filter(_._1 == s).flatMap(_._2).toList
+        case _ =>
+          Nil
+    rowOwnerOf(r) :: sent
+
+  private def pinnedOwnersOf(inputs: List[(Relation, String)])(using Context): List[RowOwner] =
+    inputs.flatMap((r, _) => rowOwnersOf(r)).distinct
+
+  /** Whether every row `input` reads may be written into the queries of a site */
+  private def mayShip(site: String, input: LogicalPlan)(using Context): Boolean = dataBoundary
+    .permitsAll(input, site, rowOwnersOf(_))
+
+  /**
+    * The names of a statement's local inputs whose rows and join keys stay out of a site's queries
+    */
+  private def localInputsKept(plan: LogicalPlan, site: String)(using Context): List[String] =
+    dataBoundary.localInputsKept(plan, site, rowOwnersOf(_)).map(inputName).distinct
 
   /** The inline limits of a site: `shipMaxRows` and `shipMaxBytes` of its connector */
   private def shipLimits(site: String): (Int, Int) = (
@@ -1954,6 +1986,8 @@ class QueryExecutor(
         s"'${f.filePath}'"
       case f: FileRef =>
         s"'${f.filePath}'"
+      case m: ModelScan =>
+        s"model ${m.name.name}"
       case s: RawSQL =>
         "sql\"...\"" + s.connector.map(c => s" in ${c}").getOrElse("")
       case other =>
@@ -2068,7 +2102,9 @@ class QueryExecutor(
   private var limitsRemoteRows = true
 
   /** The row budget of a statement's remote parts on a connector, from `maxRemoteRows` */
-  private def rowBudgetOf(config: ConnectorConfig): Option[RemoteRowBudget] =
+  private def rowBudgetOf(config: ConnectorConfig, plan: LogicalPlan)(using
+      Context
+  ): Option[RemoteRowBudget] =
     val limit: Option[Long] =
       config.properties.get("maxRemoteRows") match
         case Some(v) =>
@@ -2085,7 +2121,21 @@ class QueryExecutor(
               Some(QueryExecutor.defaultMaxRemoteRows)
             case _ =>
               None
-    limit.filter(_ > 0).map(RemoteRowBudget(config.name, _))
+    limit
+      .filter(_ > 0)
+      .map { rows =>
+        val kept = localInputsKept(plan, config.name)
+        val hint =
+          if kept.isEmpty then
+            ""
+          else
+            s". To let '${config.name}' read only the rows matching ${kept.mkString(", ")}, set " +
+              s"`${DataBoundary.AcceptLocalRows}: true` in its properties, which writes small " +
+              "inputs and join keys into its queries"
+        RemoteRowBudget(config.name, rows, hint)
+      }
+
+  end rowBudgetOf
 
   /** A remote part: the connector it runs on and its SQL */
   private case class RemotePart(site: String, sql: String)
@@ -2142,7 +2192,9 @@ class QueryExecutor(
       shipper: Option[FederationShipping.Shipper],
       placeholders: Boolean = false
   )(body: (LogicalPlan, Seq[RegisteredPart]) => A)(using Context): A =
-    val budgets    = scala.collection.mutable.Map.empty[String, Option[RemoteRowBudget]]
+    val budgets = scala.collection.mutable.Map.empty[String, Option[RemoteRowBudget]]
+    // Join keys may come from any input of the statement, so all of them must be allowed to go
+    val sendsKeys  = scala.collection.mutable.Map.empty[String, Boolean]
     val parts      = List.newBuilder[RegisteredPart]
     val registered = List.newBuilder[String]
     val stats      = remoteStats.forStatement()
@@ -2169,7 +2221,7 @@ class QueryExecutor(
               () => RemoteEstimate.unknown
           val budget =
             if limitsRemoteRows then
-              budgets.getOrElseUpdate(p.site, rowBudgetOf(config))
+              budgets.getOrElseUpdate(p.site, rowBudgetOf(config, plan))
             else
               None
           val source = RemoteFragmentSource.ofSQL(
@@ -2179,7 +2231,8 @@ class QueryExecutor(
             fp.fields,
             budget,
             estimate,
-            parquet = federationOptions.isEnabled(FederationOption.ParquetTransport)
+            parquet = federationOptions.isEnabled(FederationOption.ParquetTransport),
+            sendsKeys = sendsKeys.getOrElseUpdate(p.site, mayShip(p.site, plan))
           )
           session.registerTemporary(source)
           registered += name
@@ -2230,7 +2283,7 @@ class QueryExecutor(
               .newException(
                 s"The statement would read about ${total} rows from connector '${site}', more " +
                   s"than its limit of ${budget.limit}. Add a filter, or raise maxRemoteRows in " +
-                  s"the connector's profile entry\n[sql]\n${sqls}"
+                  s"the connector's profile entry${budget.hint}\n[sql]\n${sqls}"
               )
         }
     }
@@ -2249,7 +2302,7 @@ class QueryExecutor(
     // shipMaxBytes bounds all rows inlined into one connector's queries of a statement
     val inlinedBytes = scala.collection.mutable.Map.empty[String, Long].withDefaultValue(0L)
     FederationShipping.Shipper(
-      mayShip = mayShip(_),
+      mayShip = mayShip(_, _),
       inline =
         (site, input) =>
           val rows = inlineRows(site, input).filter(r =>
@@ -2285,10 +2338,13 @@ class QueryExecutor(
       onSite(FederationSplit.engine)(executeOnActive(cut))
     }
 
-  private def logParts(parts: Seq[RegisteredPart]): Unit = parts.foreach { p =>
-    workEnv.info(
-      s"Reading from ${p.part.site} (${p.estimate().describe}):\n${UrlRedaction.redact(p.part.sql)}"
-    )
+  private def logParts(parts: Seq[RegisteredPart])(using context: Context): Unit = parts.foreach {
+    p =>
+      workEnv.info(
+        s"Reading from ${p.part.site} (${p.estimate().describe}):\n${context.hideSecrets(
+            p.part.sql
+          )}"
+      )
   }
 
   /** The `explain` lines of a statement's federation, if it leaves the active connector */
@@ -2321,7 +2377,7 @@ class QueryExecutor(
       case Placement.Federated =>
         // Rows are read and inlined only when the statement runs
         val shipper = FederationShipping.Shipper(
-          mayShip = mayShip(_),
+          mayShip = mayShip(_, _),
           inline =
             (site, input) =>
               val name = shippedName(input)
@@ -2353,7 +2409,20 @@ class QueryExecutor(
                     None
               case _ =>
                 None
-          withShips(("-- federated: the wvlet engine joins the parts below" +: lines) ++ enginePlan)
+          val kept = parts
+            .map(_.part.site)
+            .distinct
+            .flatMap { site =>
+              val names = localInputsKept(plan, site)
+              Option.when(names.nonEmpty)(
+                s"-- keeps the rows and join keys of ${names.mkString(", ")} out of ${site}'s " +
+                  s"queries (set `${DataBoundary.AcceptLocalRows}: true` on ${site} to send them)"
+              )
+            }
+          withShips(
+            (("-- federated: the wvlet engine joins the parts below" +: kept) ++ lines) ++
+              enginePlan
+          )
         }
     end match
 
@@ -2379,13 +2448,15 @@ class QueryExecutor(
         super.executeCommand(other)
 
   override protected def executeQuery(plan0: LogicalPlan)(using context: Context): QueryResult =
-    val mark = copies.size
+    val mark   = copies.size
+    val owners = pinnedInputOwners.size
     if mark == 0 then
       lastCopyTables = Nil
     try
       executeQueryOnSites(plan0)
     finally
       dropCopies(mark)
+      pinnedInputOwners.takeInPlace(owners)
       if UdfCalls.inPlan(plan0) then
         stopScriptFunctions()
 
@@ -2479,8 +2550,8 @@ class QueryExecutor(
     finally config = savedConfig
 
   private def executeQueryPlan(plan: LogicalPlan)(using context: Context): QueryResult =
-    trace(s"Executing query: ${UrlRedaction.redact(plan.pp)}")
-    workEnv.trace(s"Executing plan: ${UrlRedaction.redact(plan.pp)}")
+    trace(s"Executing query: ${context.hideSecrets(plan.pp)}")
+    workEnv.trace(s"Executing plan: ${context.hideSecrets(plan.pp)}")
     // Execute any embedded flow runs and ad-hoc tool calls first, replacing them with their
     // summary tables
     val rewritten =
@@ -2491,7 +2562,7 @@ class QueryExecutor(
           other
     (rewritten, activeEngineSession) match
       case (q: Relation, Some(session)) =>
-        logStatement(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        logStatement(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
         val spool = finalSpool
         val sink  = finalSink
         finalSpool = None
@@ -2534,8 +2605,8 @@ class QueryExecutor(
           workEnv.info("Auto-switched to the wvlet engine for local file read.")
           return localEngineSession.execute(q, config.rowLimit, exactTotal = needsExactTotal)
         val generatedSQL = GenSQL.generateSQLFromRelation(q)
-        logStatement(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
-        debug(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
+        logStatement(s"Executing SQL:\n${context.hideSecrets(generatedSQL.sql)}")
+        debug(s"Executing SQL:\n${context.hideSecrets(generatedSQL.sql)}")
         try
           given monitor: QueryProgressMonitor = context.queryProgressMonitor
           val connector                       = activeDBConnector

@@ -13,11 +13,14 @@ import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.expr.StringLiteral
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.TableRef
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
 import wvlet.uni.log.LogSupport
 
 import scala.collection.immutable.ListMap
 import scala.collection.mutable
+import scala.util.control.NonFatal
 import scala.util.matching.Regex
 
 /**
@@ -97,17 +100,28 @@ object DbtImporter extends LogSupport:
 
   /** The files of a dbt project the import reads, by path relative to the project folder */
   def readProjectFiles(dir: String): ListMap[String, String] =
+    if isLink(s"${dir}/dbt_project.yml") then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"${dir}/dbt_project.yml is a symbolic link: replace it with the file")
     val projectYml = SourceIO.readAsString(s"${dir}/dbt_project.yml")
     val conf       = asMap(DbtYaml.parse(projectYml, "dbt_project.yml"))
     val roots      = resourceKinds.flatMap((key, default) => projectPaths(conf, key, default))
     val files      = mutable.ListBuffer[(String, String)]()
     files += "dbt_project.yml" -> projectYml
+    def skipsLink(rel: String): Boolean =
+      val skips = rel.nonEmpty && isLink(s"${dir}/${rel}")
+      if skips then
+        warn(s"Skipped ${dir}/${rel}: a symbolic link may lead out of the dbt project")
+      skips
     packageFiles
-      .filter(f => SourceIO.existsFile(s"${dir}/${f}"))
+      .filter(f => SourceIO.existsFile(s"${dir}/${f}") && !skipsLink(f))
       .foreach(f => files += f -> SourceIO.readAsString(s"${dir}/${f}"))
     def walk(rel: String, depth: Int): Unit =
       val full = s"${dir}/${rel}"
-      if depth < 32 && SourceIO.isDirectory(full) then
+      if skipsLink(rel) then
+        ()
+      else if depth < 32 && SourceIO.isDirectory(full) then
         SourceIO
           .listFiles(full)
           .map(SourceIO.fileName)
@@ -118,8 +132,24 @@ object DbtImporter extends LogSupport:
           }
       else if SourceIO.existsFile(full) && isProjectFile(rel) then
         files += rel -> SourceIO.readAsString(full)
-    roots.distinct.foreach(r => walk(r, 0))
+    // A root of several folders may have a link before its last one
+    roots
+      .distinct
+      .filterNot(r =>
+        r.split("[/\\\\]").filter(_.nonEmpty).inits.drop(1).exists(p => skipsLink(p.mkString("/")))
+      )
+      .foreach(r => walk(r, 0))
     ListMap.from(files)
+
+  end readProjectFiles
+
+  // A platform that can't tell has no links to follow
+  private def isLink(path: String): Boolean =
+    try
+      FileSystem.info(IOPath.parse(path)).isSymbolicLink
+    catch
+      case NonFatal(_) =>
+        false
 
   private val resourceKinds = List(
     "model-paths"    -> "models",
@@ -135,7 +165,13 @@ object DbtImporter extends LogSupport:
   private def projectPaths(conf: ListMap[String, Any], key: String, default: String): List[String] =
     conf.get(key) match
       case Some(l: List[?]) =>
-        l.map(_.toString.stripPrefix("./").stripSuffix("/"))
+        l.map { path =>
+          if path.toString.split("[/\\\\]").contains("..") then
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"${key} of dbt_project.yml leads out of the project: ${path}")
+          path.toString.stripPrefix("./").stripSuffix("/")
+        }
       case _ =>
         List(default)
 
@@ -566,7 +602,12 @@ object DbtImporter extends LogSupport:
     private val defined  = mutable.Set[String]()
     private val disabled = mutable.Set[String]()
 
-    private def outputPath(kind: String, name: String): String = s"${kind}/${name}.wv"
+    private def outputPath(kind: String, name: String): String =
+      if name.exists(c => c == '/' || c == '\\' || Character.isISOControl(c)) then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"A name in ${kind} of the dbt project can't name a file: '${name}'")
+      s"${kind}/${name}.wv"
 
     /** The config tree of dbt_project.yml for a resource kind, applied along the file's folders */
     private def projectConfig(kind: String, rootRelPath: List[String]): ListMap[String, Any] =
@@ -695,7 +736,7 @@ object DbtImporter extends LogSupport:
     private def convertSql(sql: String): Either[String, String] =
       try
         val plan    = ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
-        val printed = WvletGenerator().print(plan).trim
+        val printed = WvletGenerator(fromSQL = true).print(plan).trim
         if printed.isEmpty then
           Left("the SQL has no query")
         else
@@ -1724,7 +1765,13 @@ object DbtImporter extends LogSupport:
         .toList
         .sortBy(_._1)
         .foreach { (label, tests) =>
-          val file = outputPath("tests", label.replace('.', '_'))
+          val name = label.map(c =>
+            if "./\\".contains(c) || Character.isISOControl(c) then
+              '_'
+            else
+              c
+          )
+          val file = outputPath("tests", name)
           val b    = StringBuilder()
           b ++= s"-- Data tests of ${label}, converted from dbt by wvlet import dbt\n"
           b ++= "-- Each query returns the rows that fail the test, as dbt's test SQL does\n"

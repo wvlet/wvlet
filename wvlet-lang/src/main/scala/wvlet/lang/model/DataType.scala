@@ -314,9 +314,26 @@ object DataType extends LogSupport:
       case VarArgType(elem) =>
         s"${declarationOf(elem)}*"
       case other if other.typeParams.nonEmpty =>
-        s"${other.typeName}[${other.typeParams.map(declarationOf).mkString(",")}]"
+        s"${quotedTypeName(other.typeName.name)}[${other
+            .typeParams
+            .map(declarationOf)
+            .mkString(",")}]"
+      case UnresolvedType(name) =>
+        quotedTypeName(name)
+      case UnresolvedTypeParameter(name, None) =>
+        quotedTypeName(name)
+      case GenericType(name, Nil) =>
+        quotedTypeName(name.name)
       case other =>
         other.wvExpr
+
+  private def quotedTypeName(name: String): String =
+    val isTypeVariable = name.startsWith("$") && NameExpr.isPlainName(name.drop(1))
+    if isTypeVariable || NameExpr.isPlainName(name) && !NameExpr.isWvletReserved(name) then
+      name
+    else
+      // Also a SQL type held as text, such as `row(id bigint)`, which reads back as the same text
+      NameExpr.quotedInWvlet(name)
 
   /** Whether `t` is a struct with named fields, or holds one */
   def hasNamedField(t: DataType): Boolean = t

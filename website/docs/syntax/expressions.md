@@ -41,6 +41,8 @@ SQL uses single quotes for strings and double quotes for names, so `"name"` mean
 | `sql"sql expr"` | SQL expression used for inline expansion |
 | `sql" ... ${expr} ..."` | Interpolated SQL expression with embedded expressions |
 
+A backslash in a quoted string is a plain character, on every database: `'\n'` is a backslash and an `n`, not a line break. Wvlet escapes it for databases that read backslash sequences, such as Snowflake and BigQuery. For a line break, use a triple-quoted string.
+
 ## Write types with `:` and cast with `::`
 
 A single colon gives a type to something you declare. A double colon converts a value at run time:

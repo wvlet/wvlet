@@ -70,6 +70,10 @@ object ExprKey:
         sb.append("id(").append(i.unquotedValue).append(')')
       case p: ParenthesizedExpression =>
         write(p.child, sb)
+      case c: Cast =>
+        sb.append(s"Cast(${c.castType},${c.tryCast},")
+        write(c.expr, sb)
+        sb.append(')')
       case p: Product =>
         sb.append(p.productPrefix).append('(')
         p.productIterator

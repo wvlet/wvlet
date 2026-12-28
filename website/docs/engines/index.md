@@ -87,7 +87,7 @@ order by revenue desc
 
 ## Keep your engines in a profile
 
-A profile in `~/.wvlet/profiles.json` names the engines you use and how to connect to them. This file has one profile per warehouse:
+A profile in `~/.wvlet/profiles.json` names the engines you use and how to connect to them. The [`WVLET_HOME`](../usage/cli-reference.md#environment-variables) environment variable names another folder than `~/.wvlet`. This file has one profile per warehouse:
 
 ```jsonc title='~/.wvlet/profiles.json'
 {

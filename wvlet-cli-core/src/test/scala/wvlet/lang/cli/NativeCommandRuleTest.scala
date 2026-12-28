@@ -185,4 +185,19 @@ class NativeCommandRuleTest extends UniTest:
     }
   }
 
+  test("should find the GPU plugin in the folder that WVLET_HOME names") {
+    withProject("a.wv" -> table) { dir =>
+      def reasonIn(env: (String, String)*) = NativeCommandRule.reasonForJvm(
+        Array("run", "-w", dir, "from a"),
+        env.toMap
+      )
+      val home = s"${dir}/home"
+      reasonIn("WVLET_HOME" -> home) shouldBe None
+      FileSystem.createDirectory(IOPath.parse(s"${home}/plugins/gpu"))
+      reasonIn("WVLET_HOME" -> home).getOrElse("") shouldContain "GPU plugin"
+      reasonIn("WVLET_HOME" -> home, "WVLET_PLUGIN_DIR" -> "/nonexistent") shouldBe None
+      reasonIn("WVLET_HOME" -> "conf").getOrElse("") shouldContain "must be an absolute path"
+    }
+  }
+
 end NativeCommandRuleTest

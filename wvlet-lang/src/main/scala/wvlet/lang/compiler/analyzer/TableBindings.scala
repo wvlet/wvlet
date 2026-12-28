@@ -38,12 +38,18 @@ object TableBindings:
     */
   def qualifierMatches(qualifier: List[String], binding: (String, String))(using
       ctx: Context
-  ): Boolean =
+  ): Boolean = qualifierMatches(qualifier, binding, ctx.defaultSchema)
+
+  private def qualifierMatches(
+      qualifier: List[String],
+      binding: (String, String),
+      bareSchema: String
+  )(using ctx: Context): Boolean =
     def sameName(a: String, b: String): Boolean = a.equalsIgnoreCase(b)
     val (catalog, schema)                       = binding
     qualifier match
       case Nil =>
-        sameName(schema, ctx.defaultSchema) && sameName(catalog, ctx.catalog.catalogName)
+        sameName(schema, bareSchema) && sameName(catalog, ctx.catalog.catalogName)
       case s :: Nil =>
         sameName(s, schema)
       case c :: s :: Nil =>
@@ -69,6 +75,23 @@ object TableBindings:
     * only on the current search path); an unbound declaration matches bare names only
     */
   def declarationFor(targetName: String)(using ctx: Context): Option[DeclaredTarget] =
+    declarationFor(targetName, ctx.defaultSchema)
+
+  /**
+    * The same for a statement that runs, where a name still without a schema is one that the
+    * connection looks up, as the access check took it
+    */
+  def declarationAtRun(targetName: String)(using ctx: Context): Option[DeclaredTarget] =
+    declarationFor(targetName, ctx.connectionSchema)
+
+  private def declarationFor(targetName: String, bareSchema: String)(using
+      ctx: Context
+  ): Option[DeclaredTarget] =
+    // QualifyTableNames writes the chosen schema into names without one
+    def isBare(qualifier: List[String]): Boolean =
+      qualifier.isEmpty ||
+        QualifyTableNames.isNeeded &&
+        qualifier.size == 1 && qualifier.head.equalsIgnoreCase(ctx.defaultSchema)
     val target    = TableName.parse(targetName)
     val qualifier = List(target.catalog, target.schema).flatten
     declarationOf(target.name).flatMap { td =>
@@ -77,7 +100,7 @@ object TableBindings:
         None
       else
         td.tableBinding match
-          case Some(binding) if qualifierMatches(qualifier, binding) =>
+          case Some(binding) if qualifierMatches(qualifier, binding, bareSchema) =>
             Some(
               DeclaredTarget(
                 Some(TableName(Some(binding._1), Some(binding._2), target.name)),
@@ -87,11 +110,13 @@ object TableBindings:
           case Some(_) =>
             // Bound to a different location: the declaration does not govern this reference
             None
-          case None if qualifier.isEmpty =>
+          case None if isBare(qualifier) =>
             Some(DeclaredTarget(None, columns))
           case None =>
             None
     }
+
+  end declarationFor
 
   /**
     * The `in <catalog>.<schema>` binding of the declaration registered under the given table name,

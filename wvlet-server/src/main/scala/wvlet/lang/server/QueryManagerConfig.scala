@@ -21,10 +21,13 @@ import scala.concurrent.duration.*
   *   70% of the maximum heap
   * @param maxQueryMemory
   *   Bytes one in-process engine query may hold before it fails with RESOURCE_EXHAUSTED; None for
-  *   no limit
+  *   the size of the memory pool
   * @param lowMemoryKillerDelay
   *   How long the memory pool may stay over its capacity, with more than one query running, before
   *   the query holding the most memory fails with RESOURCE_EXHAUSTED; None never kills
+  * @param maxQueryRunTime
+  *   How long a query may run, without its time in the queue, before it fails with
+  *   OPERATION_TIMED_OUT; None never stops one
   * @param resultMemoryPerQuery
   *   Bytes of encoded result batches a native-protocol query keeps in memory; the rest go to spill
   *   files
@@ -43,6 +46,7 @@ case class QueryManagerConfig(
     memoryPoolSize: Option[Long] = None,
     maxQueryMemory: Option[Long] = None,
     lowMemoryKillerDelay: Option[FiniteDuration] = Some(5.seconds),
+    maxQueryRunTime: Option[FiniteDuration] = Some(2.days),
     resultMemoryPerQuery: Long = 64L * 1024 * 1024,
     resultBatchBytes: Long = 4L * 1024 * 1024,
     resultIdleTimeout: FiniteDuration = 10.minutes,
@@ -54,6 +58,11 @@ case class QueryManagerConfig(
   require(
     lowMemoryKillerDelay.forall(_ >= Duration.Zero),
     s"lowMemoryKillerDelay must be >= 0: ${lowMemoryKillerDelay}"
+  )
+
+  require(
+    maxQueryRunTime.forall(_ > Duration.Zero),
+    s"maxQueryRunTime must be > 0: ${maxQueryRunTime}"
   )
 
   def withMaxRunningQueries(n: Int): QueryManagerConfig = copy(maxRunningQueries = n)
@@ -73,17 +82,22 @@ case class QueryManagerConfig(
 
   def noLowMemoryKiller(): QueryManagerConfig = copy(lowMemoryKillerDelay = None)
 
+  def withMaxQueryRunTime(d: FiniteDuration): QueryManagerConfig = copy(maxQueryRunTime = Some(d))
+  def noMaxQueryRunTime(): QueryManagerConfig                    = copy(maxQueryRunTime = None)
+
   def withResultMemoryPerQuery(bytes: Long): QueryManagerConfig = copy(resultMemoryPerQuery = bytes)
   def withResultBatchBytes(bytes: Long): QueryManagerConfig     = copy(resultBatchBytes = bytes)
   def withResultIdleTimeout(d: FiniteDuration): QueryManagerConfig = copy(resultIdleTimeout = d)
   def withResultRowCap(rows: Int): QueryManagerConfig              = copy(resultRowCap = rows)
 
   /** The memory pool these limits describe, for the server's engines and admission */
-  def newMemoryPool(): MemoryPool = MemoryPool(
-    capacityBytes = memoryPoolSize.getOrElse(QueryManagerConfig.defaultMemoryPoolSize),
-    queryLimitBytes = maxQueryMemory.getOrElse(Long.MaxValue),
-    killDelay = lowMemoryKillerDelay
-  )
+  def newMemoryPool(): MemoryPool =
+    val capacity = memoryPoolSize.getOrElse(QueryManagerConfig.defaultMemoryPoolSize)
+    MemoryPool(
+      capacityBytes = capacity,
+      queryLimitBytes = maxQueryMemory.getOrElse(capacity),
+      killDelay = lowMemoryKillerDelay
+    )
 
 end QueryManagerConfig
 
@@ -130,7 +144,21 @@ object QueryManagerConfig:
     * The low-memory killer delay of a server option: a duration such as `5s`, `500ms`, or `1min`,
     * or `off` to never kill. Throws INVALID_ARGUMENT for anything else, including negative values
     */
-  def parseKillerDelay(s: String): Option[FiniteDuration] =
+  def parseKillerDelay(s: String): Option[FiniteDuration] = parseDuration(s, "delay", "5s, 500ms")
+
+  /**
+    * The run-time limit of a server's queries: a duration such as `2d`, `12h`, or `30min`, or `off`
+    * for none. Throws INVALID_ARGUMENT for anything else, including zero, which could be meant as
+    * either
+    */
+  def parseRunTime(s: String): Option[FiniteDuration] = parseDuration(s, "time", "2d, 12h").map {
+    case Duration.Zero =>
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid time: ${s} (use off for no limit)")
+    case d =>
+      d
+  }
+
+  private def parseDuration(s: String, what: String, examples: String): Option[FiniteDuration] =
     if s.trim.equalsIgnoreCase("off") then
       None
     else
@@ -147,6 +175,6 @@ object QueryManagerConfig:
         case _ =>
           throw StatusCode
             .INVALID_ARGUMENT
-            .newException(s"Invalid delay: ${s} (use e.g. 5s, 500ms, or off)")
+            .newException(s"Invalid ${what}: ${s} (use e.g. ${examples}, or off)")
 
 end QueryManagerConfig

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.lstore.JsonRecord
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.LogStorage
@@ -202,7 +203,7 @@ object LogProtocol:
             .toMap
         case _ =>
           invalid()
-    JSON.parse(text) match
+    JsonRecord.parse(path(revision), text) match
       case JSONObject(entries) =>
         val m = entries.toMap
         (m.get("id"), m.get("format")) match

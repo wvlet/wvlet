@@ -198,15 +198,15 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
       handle.close()
 
   override def createSchema(catalog: String, schema: String): TableSchema =
-    http(s"create schema if not exists ${catalog}.${schema}")
+    http(s"create schema if not exists ${quoted(catalog, schema)}")
     TableSchema(Some(catalog), schema)
 
   override def dropTable(catalog: String, schema: String, table: String): Unit = http(
-    s"drop table if exists ${catalog}.${schema}.${table}"
+    s"drop table if exists ${quoted(catalog, schema, table)}"
   )
 
   override def dropSchema(catalog: String, schema: String): Unit = http(
-    s"drop schema if exists ${catalog}.${schema}"
+    s"drop schema if exists ${quoted(catalog, schema)}"
   )
 
   // -------- Metadata overrides (information_schema over HTTP) ----------------------------------

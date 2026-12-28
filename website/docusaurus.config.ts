@@ -247,11 +247,6 @@ const config: Config = {
           label: 'Documentation',
         },
         {
-          to: '/docs/engines/',
-          position: 'left',
-          label: 'Run Anywhere',
-        },
-        {
           href: '/docs/syntax/',
           position: 'left',
           label: 'Syntax',

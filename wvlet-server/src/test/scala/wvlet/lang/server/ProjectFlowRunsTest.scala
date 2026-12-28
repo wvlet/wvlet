@@ -11,6 +11,8 @@ import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.server.auth.Authenticator
+import com.sun.net.httpserver.HttpServer
+import wvlet.lang.runner.WebhookTargets
 import wvlet.uni.control.Control
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceException
@@ -18,6 +20,7 @@ import wvlet.lang.access.AccessAudit
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobRequest
 import wvlet.lang.api.v1.job.JobRetryRequest
 import wvlet.lang.api.v1.job.JobSpec
@@ -36,11 +39,15 @@ import wvlet.lang.server.job.QueuePath
 import wvlet.uni.http.ServiceStatus
 import wvlet.uni.test.UniTest
 
+import java.net.InetSocketAddress
+import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
 import java.time.ZonedDateTime
+import java.util.concurrent.ConcurrentLinkedQueue
 import scala.collection.mutable
+import scala.jdk.CollectionConverters.*
 
 /** Runs and schedules of deployed projects' flows, from the revisions they compile */
 class ProjectFlowRunsTest extends UniTest:
@@ -116,7 +123,10 @@ class ProjectFlowRunsTest extends UniTest:
       else
         // Policy projects get their owner from the authorizer, as on a server
         new ProjectAuthorizer:
-          private val grants                                    = GrantProjectAuthorizer(access)
+          private val grants = GrantProjectAuthorizer(
+            access,
+            Map("bob" -> Set(Option("acme"))).withDefaultValue(Set.empty)
+          )
           override def authorize(a: ProjectAccess)              = grants.authorize(a)
           override def projectCreated(p: String, by: Principal) = grants.projectCreated(p, by)
     )
@@ -321,7 +331,7 @@ class ProjectFlowRunsTest extends UniTest:
     .flatMap(_.error)
     .mkString("\n")
 
-  test("run a project's flows as its owner, and stop the next run once run_job is revoked") {
+  test("run a project's flows as its deployer, and stop the next run once run_job is revoked") {
     val access = acmePolicy
     withPolicyEnv(access) { env =>
       deploy(env, Map("orders.wv" -> (orders + flowFile("daily"))), principal = carol)
@@ -336,6 +346,196 @@ class ProjectFlowRunsTest extends UniTest:
       stageErrors(denied) shouldContain "user carol may not start jobs"
       // A denial is not retried
       denied.stages.map(_.attempts).max shouldBe 1
+    }
+  }
+
+  test("post webhooks of a non-admin's flow only to the URLs that the operator lists") {
+    val received = ConcurrentLinkedQueue[(String, String)]()
+    val listener = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    val url      = s"http://127.0.0.1:${listener.getAddress.getPort}"
+    listener.createContext(
+      "/",
+      exchange =>
+        val path   = exchange.getRequestURI.getPath
+        received.add(path -> String(exchange.getRequestBody.readAllBytes(), UTF_8))
+        val status =
+          if path == "/open/moved" then
+            exchange.getResponseHeaders.add("Location", s"${url}/private/hook")
+            307
+          else
+            200
+        exchange.sendResponseHeaders(status, -1)
+        exchange.close()
+    )
+    listener.start()
+    val before = WebhookTargets.process
+
+    def run(env: Env, flow: String): FlowRunDetail =
+      val started = env.api.startRun(FlowStartRequest(flow, Some("sales")), admin)
+      val detail  = awaitTerminal(env, started.runId)
+      // The job ends after the hooks of its run
+      awaitCondition(env.job(started.runId).state.isFinished)
+      detail
+    try
+      withPolicyEnv(acmePolicy) { env =>
+        def flow(name: String, path: String): String =
+          s"""flow ${name} = {
+             |  stage send = from orders | activate('webhook', url = '${url}${path}')
+             |}
+             |""".stripMargin
+        val hooked =
+          s"""flow hooked with { on_success: activate('webhook', url = '${url}/open/done') } = {
+             |  stage total = from orders | agg _.count
+             |}
+             |""".stripMargin
+        val flows =
+          flow("sends", "/open/hook") + flow("strays", "/private/hook") +
+            flow("moves", "/open/moved") + hooked
+        deploy(env, Map("orders.wv" -> (orders + flows)), principal = carol)
+
+        WebhookTargets.setProcess(WvletServerConfig().webhookTargets)
+        val refused = run(env, "sends")
+        refused.run.state shouldBe FlowRunRecord.STATE_FAILED
+        stageErrors(refused) shouldContain "allowWebhooks"
+        // A denial is not retried, and a denied hook doesn't change the run
+        refused.stages.map(_.attempts).max shouldBe 1
+        run(env, "hooked").run.state shouldBe FlowRunRecord.STATE_SUCCESS
+        received.asScala.toList shouldBe Nil
+
+        WebhookTargets.setProcess(
+          WvletServerConfig(allowWebhooks = Seq(s"${url}/open/")).webhookTargets
+        )
+        run(env, "sends").run.state shouldBe FlowRunRecord.STATE_SUCCESS
+        received.asScala.map(_._1).toList shouldBe List("/open/hook")
+        received.peek()._2 shouldContain "\"amount\":20"
+        stageErrors(run(env, "strays")) shouldContain "allowWebhooks"
+        stageErrors(run(env, "moves")) shouldContain "status 307"
+        run(env, "hooked").run.state shouldBe FlowRunRecord.STATE_SUCCESS
+        received.asScala.exists(_._1 == "/open/done") shouldBe true
+        received.asScala.exists(_._1.startsWith("/private")) shouldBe false
+      }
+    finally
+      WebhookTargets.setProcess(before)
+      listener.stop(0)
+    end try
+  }
+
+  test("keep running a project's flows as its deployer after its ownership moves to an admin") {
+    val access = InMemoryAccessControl(acmePolicy.currentPolicy.copy(admins = Set("root")))
+    withPolicyEnv(access) { env =>
+      deploy(env, Map("orders.wv" -> (orders + flowFile("daily"))), principal = carol)
+      val sales                                         = SecurableObject.project("sales")
+      def on(privilege: Privilege, user: String): Grant = Grant(
+        privilege,
+        sales,
+        Grantee.User(user)
+      )
+      access.grant(on(Privilege.deploy, "carol"))
+      access.grant(on(Privilege.ownership, "root"))
+      access.revoke(on(Privilege.ownership, "carol"))
+
+      env.runs.authorizeTrigger("sales", carol)
+      env.runs.runAsOf("sales", 1) shouldBe carol
+      env.runs.compile("sales").principal shouldBe carol
+    }
+  }
+
+  test("run each revision as the user who deployed it, also when another user owns the project") {
+    val access = acmePolicy
+    withPolicyEnv(access) { env =>
+      val files = Map("orders.wv" -> (orders + flowFile("daily")))
+      deploy(env, files, principal = carol)
+      access.grant(Grant(Privilege.deploy, SecurableObject.project("sales"), Grantee.User("alice")))
+      deploy(env, files, principal = alice)
+      env.runs.runAsOf("sales", 1) shouldBe carol
+      env.runs.runAsOf("sales", 2) shouldBe alice
+
+      // A resumed run keeps the identity of the revision it recorded
+      env
+        .runs
+        .store
+        .save(
+          FlowRunRecord(
+            runId = "01failedrun",
+            flowName = "daily",
+            state = FlowRunRecord.STATE_FAILED,
+            startedAtMillis = 100L,
+            finishedAtMillis = Some(200L),
+            project = Some("sales"),
+            revision = Some(1)
+          )
+        )
+      env.api.resumeRun(FlowRunRequest("01failedrun"), admin).accepted shouldBe true
+      awaitJob(env, "01failedrun").spec.runAsUser shouldBe "carol"
+
+      // A scheduled fire uses that of the active revision
+      env.runs.reloadNow("sales")
+      env.runs.fire("sales", "daily", ZonedDateTime.now())
+      awaitCondition(
+        env
+          .store
+          .list(JobListRequest(), _ => true)
+          .jobs
+          .exists(j => j.jobId != "01failedrun" && j.spec.runAsUser == "alice")
+      )
+    }
+  }
+
+  test("resume a run of an identity the project has dropped only for who may set it again") {
+    val access = acmePolicy
+    withPolicyEnv(access) { env =>
+      val files                    = Map("orders.wv" -> (orders + flowFile("daily")))
+      def manifest(runAs: String)  = s"""{ "name": "sales", "runAs": "${runAs}" }"""
+      def as(principal: Principal) = RequestAttributes
+        .empty
+        .updated(Authenticator.identity, principal)
+      def failedRun(runId: String, revision: Int): Unit = env
+        .runs
+        .store
+        .save(
+          FlowRunRecord(
+            runId = runId,
+            flowName = "daily",
+            state = FlowRunRecord.STATE_FAILED,
+            startedAtMillis = 100L,
+            finishedAtMillis = Some(200L),
+            project = Some("sales"),
+            revision = Some(revision)
+          )
+        )
+      deploy(env, files, manifest("bob"), principal = alice)
+      deploy(env, files, manifest("alice"), principal = alice)
+      access.grant(
+        Grant(Privilege.trigger, SecurableObject.project("sales"), Grantee.User("carol"))
+      )
+      failedRun("01dropped", 1)
+      failedRun("01current", 2)
+
+      intercept[ServiceException](env.api.resumeRun(FlowRunRequest("01dropped"), as(carol)))
+        .status shouldBe ServiceStatus.PERMISSION_DENIED_U14
+      env.api.resumeRun(FlowRunRequest("01current"), as(carol)).accepted shouldBe true
+      env.api.resumeRun(FlowRunRequest("01dropped"), as(alice)).accepted shouldBe true
+      awaitJob(env, "01current").spec.runAsUser shouldBe "alice"
+      awaitJob(env, "01dropped").spec.runAsUser shouldBe "bob"
+    }
+  }
+
+  test("refuse to run a revision without runAs and deployer, whoever owns the project") {
+    val access = acmePolicy
+    withPolicyEnv(access) { env =>
+      // The static-token admin's client may leave out who deploys
+      ProjectTestDeploy.deploy(
+        env.projects,
+        """{ "name": "sales" }""",
+        Map("orders.wv" -> (orders + flowFile("daily"))),
+        deployer = None
+      )
+      access.grant(
+        Grant(Privilege.ownership, SecurableObject.project("sales"), Grantee.User("carol"))
+      )
+      env.projects.readRevision("sales", 1).deployer shouldBe None
+      intercept[ServiceException](env.runs.runAsOf("sales", 1)).status shouldBe
+        ServiceStatus.PERMISSION_DENIED_U14
     }
   }
 
@@ -374,6 +574,52 @@ class ProjectFlowRunsTest extends UniTest:
       stageErrors(saved) shouldBe ""
       saved.run.state shouldBe FlowRunRecord.STATE_SUCCESS
     }
+  }
+
+  test("need write or append on a table that an earlier run of the project saved") {
+    val work = Files.createTempDirectory("wvlet-project-runs-work")
+    for engine <- Seq(
+        // Without storage of its own, the project gets databases in its folder
+        ConnectorConfig("wvlet", "wvlet", default = true),
+        ConnectorConfig(
+          "wvlet",
+          "wvlet",
+          default = true,
+          properties = Map("lstore" -> work.resolve("lstore").toString)
+        ),
+        ConnectorConfig(
+          "duck",
+          "duckdb",
+          default = true,
+          properties = Map("path" -> work.resolve("flows.db").toString)
+        )
+      )
+    do
+      val access                                   = acmePolicy
+      def grant(p: Privilege, on: SecurableObject) = access.grant(
+        Grant(p, on, Grantee.User("carol"))
+      )
+      withPolicyEnv(access, profile = Profile("p", Seq(engine))) { env =>
+        deploy(
+          env,
+          Map("f.wv" -> """flow replace = { stage a = from [[1]] as t(id) | save to kept }
+                |flow add = { stage a = from [[2]] as t(id) | append to kept }""".stripMargin),
+          principal = carol
+        )
+        def run(flow: String): FlowRunDetail = awaitTerminal(
+          env,
+          env.api.startRun(FlowStartRequest(flow, Some("sales")), admin).runId
+        )
+        grant(Privilege.usage, SecurableObject.catalog("memory"))
+        grant(Privilege.create, SecurableObject.schema("memory", "main"))
+        stageErrors(run("replace")) shouldBe ""
+        val table = "on table memory.main.kept"
+        stageErrors(run("replace")) shouldContain s"has no write privilege ${table}"
+        stageErrors(run("add")) shouldContain s"has no append privilege ${table}"
+        grant(Privilege.write, SecurableObject.table("memory", "main", "kept"))
+        stageErrors(run("replace")) shouldBe ""
+      }
+    end for
   }
 
   test("read a table of another connector with the grants of the project's principal") {
@@ -602,7 +848,7 @@ class ProjectFlowRunsTest extends UniTest:
       val broken =
         env
           .jobs
-          .submit(Principal.admin, spec.copy(flowRunId = Some("broken")))(_ =>
+          .submit(Principal.admin, spec.copy(flowRunId = Some("broken")))((_, _) =>
             throw StackOverflowError()
           )
       awaitJob(env, broken.jobId).state shouldBe JobState.FAILED
@@ -647,6 +893,42 @@ class ProjectFlowRunsTest extends UniTest:
       runIds.foreach(env.state(_) shouldBe FlowRunRecord.STATE_SUCCESS)
       env.store.events(runIds.head).map(_.state) shouldBe
         Seq(JobState.QUEUED, JobState.QUEUED, JobState.RUNNING, JobState.FINISHED)
+    }
+  }
+
+  test("give a secret argument to a run that waited across a restart, and to a resumed one") {
+    val work   = Files.createTempDirectory("wvlet-project-runs-arguments")
+    val queues = QueueConfig.parse("""{"queues": {"batch": {"maxRunning": 1}},
+        |  "selectors": [{"kind": "flow_run", "queue": "batch"}]}""".stripMargin)
+    val flow =
+      """flow daily(token: string) = {
+        |  stage raw = from [["a"]] as t(x) where token = 'kept-Value'
+        |}
+        |""".stripMargin
+    val runIds =
+      withPolicyEnv(AccessControl.allowAll, queues, work) { env =>
+        deploy(env, Map("f.wv" -> flow))
+        env.occupy("batch")
+        def start() =
+          env
+            .api
+            .startRun(FlowStartRequest("daily(token = 'kept-Value')", Some("sales")), admin)
+            .runId
+        val waiting  = start()
+        val canceled = start()
+        env.api.cancelRun(FlowRunRequest(canceled), admin).accepted shouldBe true
+        env.api.getRun(FlowRunRequest(waiting), admin).run.flowCall shouldBe "daily(token = ***)"
+        List(waiting, canceled)
+      }
+    withPolicyEnv(AccessControl.allowAll, queues, work) { env =>
+      val resumed = env.api.resumeRun(FlowRunRequest(runIds(1)), admin).jobId.get
+      List(runIds.head, resumed).foreach(awaitJob(env, _).state shouldBe JobState.FINISHED)
+      runIds.foreach { id =>
+        val run = env.api.getRun(FlowRunRequest(id), admin)
+        run.run.flowCall shouldBe "daily(token = ***)"
+        // The stage has a row only with the real value
+        run.stages.map(_.rows) shouldBe List(Some(1L))
+      }
     }
   }
 
