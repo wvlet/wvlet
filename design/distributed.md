@@ -190,7 +190,7 @@ Chosen per query; the levels differ in what an acknowledgement releases and what
 - What still restarts a durable query: a task that runs out of attempts, or, when stages stream, one that isn't replayable and whose output was read. A task that fails for a fault of its worker moves to another one ([Leases and retry](#leases-and-retry)).
 - Cleanup (`ExchangeCleaner`): a query's folder is deleted in the background when it ends, so that its rows don't wait for the deletes, except for its epochs, and again 10 minutes later with them, for what late attempts wrote. A running query renews `<query>/_alive` every 10 minutes, on a thread that no delete holds up. 10 minutes after the start, when the server took up the queries of its last run, and then every 15 minutes, folders named as a query (`q<hex>-<n>`) whose objects are all older than 1 hour are deleted, which covers a coordinator that died, or older than 3 days if the query has a record under `_server/`, since its server may start again and go on with it, as are those of queries that ended more than 10 minutes ago, which a server that stopped had no time for, and records under `_server/` whose query is gone. Nothing else under the location is touched, and servers may share one.
 - Access: the location holds rows of every user's queries, so `WvletServerConfig.checkPrivateFolder` refuses one that `--allow-remote` covers, `--duckdb-external-access`, and an overlap with `jobLog`.
-- Distributed writes run at `none`: their files are committed by the coordinator, and nothing journals them.
+- A write runs at the durability of its query, and its files are committed as [Durable writes](#durable-writes) says.
 - Gate: `WvletServerClusterTest` kills worker processes in each join, aggregation, and sort stage of a query on a server and expects the same rows from its first run; `LocalClusterDurableTest`, `ExchangeCleanerTest`.
 
 ## Determinism
@@ -219,7 +219,7 @@ The contract for `save to`, CTAS, and `append to` whose result is written by clu
 - A failure or a cancel ends the write until `begin`. After it, only the target decides the outcome.
 - A commit whose answer was lost may be in the target. The commit records the write id, so the coordinator asks the target for it before sending the commit again, and deletes no file of the current run until it knows. A `WriteTarget` answers `Refused` only when the target itself said no; any other error counts as a lost answer. By the time `landed` answers, an earlier request must have landed or never land.
 - `cleanup` deletes the files that the commit doesn't name and can't come to name. A late attempt may write one more file after it. No reader sees that file, and the target's own orphan cleanup removes it. That cleanup must spare the files of a running write, which no commit names yet, by their age.
-- A query that writes isn't resumed after its coordinator is lost.
+- Another coordinator can finish a write whose query is `durable`: see [Durable writes](#durable-writes).
 - Model: `WvletFormal/Exchange/Write.lean` proves that the target takes the write at most once, with the files of exactly one attempt per task, all of them readable; that a failed write leaves the target unchanged; and that a replace never drops a commit it didn't see. It shows that attempt names, publishing only committed attempts, keeping files while the outcome is unknown, and looking up a lost commit are each needed. `WriteConformanceTest` replays its traces against `WriteCommit`.
 
 ### Write tasks
@@ -227,8 +227,23 @@ The contract for `save to`, CTAS, and `append to` whose result is written by clu
 - Toggle: `distributed_writes`. Without it, a write statement runs on the coordinator's engine.
 - The planner is unchanged. A query whose whole plan runs on the cluster is a `WritingOperator`, and `TableWriter` has it write its rows (`writeRows`) instead of reading them. A query that the cluster runs only in part returns its rows, and the coordinator writes them.
 - The tasks of the last stage get a `TaskWrite` in their lease: the start of their file names and a `WriteSink`, which casts the columns to the target's types and writes them. They send no pages, and `complete` carries their files. The number of tasks is known once the stage is queued (`WriteCommit.plan`).
-- A write runs its exchanges at durability `none`: a commit marker in the exchange store wouldn't name the files. A lost worker costs a write what it costs a query at `none`, except that its committed write tasks stay committed.
 - A query near the threshold of mode selection doesn't race a write: only the cluster runs it.
+
+### Durable writes
+
+A write under `durable` keeps its finished tasks when a worker is lost, and another coordinator can go on with it. The write id stays the same, and the target takes a write id once, so its format has nothing new.
+
+- A write task stores its file list as `<attempt>/files` before its marker (`ExchangeStore.putFiles`). The marker decides whose files count, also when another attempt reports first.
+- When the query starts, `decision/write` in its journal records the number of the write's next attempt and its `WriteSink`. Each epoch numbers attempts from its own range above that, so no name is used twice.
+- `decision/publish` is recorded once: `publish` with the version that `begin` read, or `fail`. A coordinator sends the commit, or deletes the files of a failed write, only after reading what the record says (`WriteRecord`). After recording, it checks that nobody took the query over, as the record may be of a query that was deleted.
+- After `publish`, several coordinators may send the commit. The target takes one: an L-Store log refuses a transaction id it has, and only one rename of a folder's `commit/` succeeds. A refusal counts only if the write isn't in the target.
+- The write is published before its query ends, since the end deletes the file lists.
+- A query starts over under a new id only after `fail` is recorded in the old one. Otherwise a coordinator that was paused could publish the old files while the new run deletes them.
+- A coordinator that couldn't end its query leaves the write's files as they are, since another one may name them.
+- To go on, the statement is compiled and planned again, so its privileges are checked again, and `TableWriter` makes the target anew with the old write id (`QueryProgressMonitor.resumedWrite`). If `landed`, it is done. Otherwise `ClusterCoordinator.resumeWrite` runs the rest of the journaled query. When the new `WriteSink` differs from the recorded one, as after a change of the table's columns, the write fails with `COMMIT_CONFLICT`.
+- `WriteTarget.isResumable` says which writes another process can finish: those to folders and L-Store tables, except a statement with a request id, and a `save to` of a table that its query reads, which is checked from a version that only the first process knows. An Iceberg write isn't resumable, as its target doesn't look for the write id in the snapshots. These writes still keep their finished tasks when a worker is lost.
+- Model: `WvletFormal/Exchange/WriteTakeover.lean` has any number of coordinators and proves that the write lands at most once, with committed attempts' files that stay readable, and that a refusal is final. It shows that the record and the target's check of the write id are each needed.
+- Tests: `ClusterDurableWriteTest` stops the coordinator after every task commit and after the decision, for each kind of write, and has a paused coordinator wake up after another one finished. `WriteConformanceTest` replays the model's traces.
 
 ### Parquet folders
 
@@ -240,7 +255,7 @@ The contract for `save to`, CTAS, and `append to` whose result is written by clu
 - A published file is `part-<n>-<write id>.parquet`, in task order, which is how `landed` recognizes the write. A result without rows is one file with its columns.
 - Only the coordinator creates the hidden folder, so a worker that doesn't see it doesn't share the path. Its task fails with `NoWriteFolder` before it reads anything, and the coordinator runs the query again and writes the rows itself, with the reason in the query details.
 - Object stores have no atomic rename. A plain folder there stays unsupported, as every write to a remote path.
-- A coordinator that dies leaves the hidden folder behind, and nothing deletes it. Listings skip it, as they do every hidden folder.
+- A coordinator that dies leaves the hidden folder behind, and nothing deletes it unless another one finishes the write. Listings skip it, as they do every hidden folder.
 
 ### L-Store tables
 
