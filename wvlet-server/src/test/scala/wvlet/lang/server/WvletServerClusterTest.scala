@@ -252,14 +252,14 @@ class WvletServerClusterTest extends UniTest:
 
         // Off the cluster, whose surviving worker halts at that task of any query
         def shouldHoldRows(times: Int): Unit =
-          def count(q: String): Long =
-            val d = run(service, s"${q}\nselect _.count as c", local)
+          def resultRows(q: String): Long =
+            val d = run(service, q, local)
             d.errors shouldBe Nil
-            val r = service.fetchNext(QueryInfoRequest(d.summary.queryId, "0")).result.get
-            r.rows.head.toString.replaceAll("\\D", "").toLong
+            d.summary.resultRows.get
           val all = rows + s"\nconcat { ${rows} }" * (times - 1)
-          count(s"from ${target}") shouldBe count(rows) * times
-          count(s"from { ${all} }\nexcept all { from ${target} }") shouldBe 0L
+          resultRows(rows) > 0 shouldBe true
+          resultRows(s"from { ${all} }\nexcept all { from ${target} }") shouldBe 0L
+          resultRows(s"from ${target}\nexcept all { ${all} }") shouldBe 0L
 
         val first = launch(cluster, 2, environment = access)
         val whole =
