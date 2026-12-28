@@ -417,10 +417,11 @@ class MachineTasks(
   end claim
 
   // The process that runs the task may be a stranger, whose token is refused from now on. If it is
-  // the querier after all, it stops its command, which `expire` waits for
+  // the querier after all, it hears of it with its next heartbeat and stops its command, which
+  // `expire` waits for
   private def contested(t: Live): Unit =
     t.isContested = true
-    t.leaseUntil = t.leaseUntil.min(clock() + StopMillis)
+    t.leaseUntil = clock() + heartbeatMillis + StopMillis
 
   // Fails unless `caller` may speak for a machine about these attempts. A pool's tasks are run only
   // by the processes that were launched for them, and each of those has one attempt
@@ -839,9 +840,14 @@ class MachineTasks(
             launcher.stop(attempt, hasReported = false)
       catch
         case NonFatal(e) =>
-          lock.synchronized(launchFailed(pool, attempt, e.getMessage))
-          // Nobody else does it for one that was given up before
-          launcher.stop(attempt, hasReported = false)
+          val runs = lock.synchronized {
+            launchFailed(pool, attempt, e.getMessage)
+            held(pool, attempt).exists(_.isRunning)
+          }
+          // Nobody else does it for one that was given up before. If only the answer was lost, the
+          // querier may run the task by now
+          if !runs then
+            launcher.stop(attempt, hasReported = false)
     }
 
   end launch
