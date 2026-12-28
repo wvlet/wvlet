@@ -1,0 +1,1 @@
+select * from t as l(x, y) semi join r on l.x = r.x left join c on l.x = c.x

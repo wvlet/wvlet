@@ -2294,7 +2294,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                 child,
                 "tablesample",
                 text(samplingMethod.toString),
-                paren(text(percentage.toString.stripSuffix(".0")))
+                paren(percentage)
               )
             )
         end body
@@ -5119,7 +5119,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         )
       case a: AtTimeZone =>
         operand(a.expr, SqlPrecedence.Atom) + ws + text("AT") + ws + text("TIME") + ws +
-          text("ZONE") + ws + expr(a.timezone)
+          text("ZONE") + ws + operand(a.timezone, SqlPrecedence.Atom)
       case n: NativeExpression if n.name == "ulid_string" =>
         text(ulidSql(n))
       case n: NativeExpression =>

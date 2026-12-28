@@ -142,15 +142,22 @@ object PlanShape:
         before :+ item
     }
 
+  /** `select * from t where c` and `select * from t as a where c`, with the name of the table */
   private object FilteredTable:
-    def unapply(r: Relation): Option[(Filter, TableRef)] =
+    def unapply(r: Relation): Option[(Filter, String)] =
       r match
         case b: BracedRelation =>
           unapply(b.child)
         case Project(child, List(SingleColumn(_, _: Wildcard, _)), _) =>
           unapply(child)
-        case f @ Filter(t: TableRef, _, _) =>
-          Some((f, t))
+        case f: Filter =>
+          filtered(f) match
+            case t: TableRef =>
+              Some((f, t.name.leafName))
+            case a: AliasedRelation =>
+              Some((f, a.alias.leafName))
+            case _ =>
+              None
         case _ =>
           None
 
@@ -452,6 +459,11 @@ private class PlanShape:
       case v @ ValDef(name, DataType.StringType, _: StringLiteral, _) =>
         // Inferred from the value
         write(v.copy(dataType = DataType.UnknownType), out)
+      case w: WithQuery if w.isRecursive && !w.readsItself =>
+        write(w.copy(isRecursive = false), out)
+      // `(with ... select ...) limit 1`
+      case l @ Limit(w: WithQuery, _, _) =>
+        write(w.copy(queryBody = l.copy(child = w.queryBody)), out)
       case WithQuery(false, defs, WithQuery(false, inner, body, _), _) =>
         write(WithQuery(false, defs ++ inner, body, NoSpan), out)
       case IsNotNull(e, _) =>
@@ -628,8 +640,7 @@ private class PlanShape:
           if inner.alias.leafName == alias.leafName =>
         // `(select * from x as a) as a` is `x as a`
         write(inner, out)
-      case AliasedRelation(FilteredTable(filter, table), alias, None, _)
-          if table.name.leafName == alias.leafName =>
+      case AliasedRelation(FilteredTable(filter, name), alias, None, _) if name == alias.leafName =>
         // How a semi join is printed
         write(filter, out)
       case Project(child, List(SingleColumn(_, w: Wildcard, _)), _)

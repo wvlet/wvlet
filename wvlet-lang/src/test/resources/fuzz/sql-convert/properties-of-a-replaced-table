@@ -1,0 +1,1 @@
+create or replace table u with (bucket_count = 4, max_time_range = '30d') as select a from t

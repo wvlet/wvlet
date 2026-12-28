@@ -3557,7 +3557,24 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case _ =>
         false
 
-  private def primaryExpressionBody(): Expression =
+  /** The zone of AT TIME ZONE, which binds tighter than operators and applies from left to right */
+  private def timeZone(): Expression =
+    val t = scanner.lookAhead()
+    t.token match
+      case SqlToken.PLUS | SqlToken.MINUS =>
+        consumeToken()
+        val sign =
+          if t.token == SqlToken.PLUS then
+            Sign.Positive
+          else
+            Sign.Negative
+        ArithmeticUnaryExpr(sign, nested(timeZone()), spanFrom(t))
+      case SqlToken.QUESTION | SqlToken.DOLLAR =>
+        queryParameter()
+      case _ =>
+        nested(primaryExpressionBody(isTimeZone = true))
+
+  private def primaryExpressionBody(isTimeZone: Boolean = false): Expression =
     def primaryExpressionRest(expr: Expression): Expression =
       val t = scanner.lookAhead()
       t.token match
@@ -3738,6 +3755,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case SqlToken.OVER =>
           window() match
             case Some(w) =>
+              if !expr.isInstanceOf[FunctionApply] then
+                unexpected(t, "OVER needs a function call before it")
               WindowApply(expr, w, None, spanFrom(t))
             case _ =>
               expr
@@ -3747,6 +3766,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           // parentheses, the caller reads the words
           if hasWindow(expr) then
             unexpected(t, "A call takes only one OVER clause")
+          if !expr.isInstanceOf[FunctionApply] then
+            unexpected(t, "IGNORE or RESPECT NULLS needs a function call before it")
           val nullTreatment = parseNullTreatment().get
           WindowApply(expr, window().get, Some(nullTreatment), spanFrom(t))
         case SqlToken.DOUBLE_COLON =>
@@ -3761,11 +3782,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             consume(SqlToken.DOT)
             names += identifier().unquotedValue
           primaryExpressionRest(Collate(expr, names.result().mkString("."), spanFrom(t)))
-        case SqlToken.AT =>
+        case SqlToken.AT if !isTimeZone =>
           consume(SqlToken.AT)
           consume(SqlToken.TIME)
           consume(SqlToken.ZONE)
-          val timezone = valueExpression()
+          val timezone = timeZone()
           primaryExpressionRest(AtTimeZone(expr, timezone, spanFrom(t)))
         case token if token.isStringLiteral && token != SqlToken.DOUBLE_QUOTE_STRING =>
           // Handle identifier followed by string literal (e.g., IPADDRESS '192.168.1.1')
@@ -4709,6 +4730,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             // A comment at the name would print once for each place of the same node
             def copyOf(k: NameExpr): NameExpr =
               k match
+                case DotRef(q: NameExpr, name, tpe, span) =>
+                  DotRef(copyOf(q), copyOf(name), tpe, span)
                 case u: UnquotedIdentifier =>
                   u.copy()
                 case d: DoubleQuotedIdentifier =>
@@ -4720,8 +4743,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             keys
               .map[Expression] { k =>
                 Eq(
-                  DotRef(r, copyOf(k), DataType.UnknownType, k.span),
-                  DotRef(l, k, DataType.UnknownType, k.span),
+                  DotRef(copyOf(r), copyOf(k), DataType.UnknownType, k.span),
+                  DotRef(copyOf(l), k, DataType.UnknownType, k.span),
                   k.span
                 )
               }

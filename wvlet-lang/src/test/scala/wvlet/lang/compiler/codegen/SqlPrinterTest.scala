@@ -367,4 +367,15 @@ class SqlPrinterTest extends UniTest:
     print("show create table a.\"b*c\"", DBType.Trino) shouldContain "table a.\"b*c\""
   }
 
+  test("should keep the numbers of a computed sampling percentage as written") {
+    print("select * from t tablesample bernoulli (x > 150.0)") shouldContain "(x > 150.0)"
+    print("select * from t tablesample bernoulli (15.0)") shouldContain "(15%)"
+    print("select * from t tablesample bernoulli (15.0)", Trino) shouldContain "(15)"
+  }
+
+  test("should print a computed time zone in parentheses") {
+    print("select a at time zone (not b) from t") shouldContain "ZONE (not b)"
+    print("select a at time zone 'UTC' from t") shouldContain "ZONE 'UTC'"
+  }
+
 end SqlPrinterTest

@@ -129,6 +129,7 @@ class WvletGeneratorTest extends UniTest:
 
   test("should print a name with a dot in quotes") {
     print("select as \"`\"").trim shouldBe "select as \"`\""
+    print("select \"`\" as \"`\"").trim shouldBe "select \"`\" as \"`\""
     print("select map {\"b.c\": 2}").trim shouldBe "select map {\"b.c\": 2}"
     print("from t select t.\"a.b\"").replaceAll("\\s+", " ").trim shouldBe "from t select t.`a.b`"
   }
@@ -225,6 +226,22 @@ class WvletGeneratorTest extends UniTest:
   test("should print a name with a backtick in other quotes") {
     val unit = CompilationUnit.fromSqlString("select a as \"x`y\" from t")
     WvletGenerator().print(ParserPhase.parseOnly(unit)) shouldContain "as \"x`y\""
+    fromSql("select t.\"x`y\" from t") shouldContain "t.\"x`y\""
+    fromSql("insert into t (\"x`y\") select a from u") shouldContain "(\"x`y\")"
+    fromSql("select a from t join u using (a, \"x`y\")") shouldContain "on a, \"x`y\""
+  }
+
+  test("should refuse a name with a backtick where its quotes would make it a text or a file") {
+    for sql <- Seq(
+        "select \"x`y\" from t",
+        "select a from t where \"x`y\" = 1",
+        "select a from \"x`y\"",
+        "select a from t as \"x`y\"",
+        "select a from t join u using (\"x`y\")",
+        "select a from (values (1)) as t(\"x`y\")"
+      )
+    do
+      intercept[WvletLangException](fromSql(sql)).statusCode shouldBe StatusCode.NOT_IMPLEMENTED
   }
 
   test("should print the keys of a pivot") {
@@ -1029,6 +1046,97 @@ class WvletGeneratorTest extends UniTest:
     intercept[WvletLangException] {
       fromSql("create table \"\"\"a\" as select 1")
     }.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
+  test("should print a comment at the table of a semi join once") {
+    for table <- Seq("t as\nl", "\ns.l") do
+      val wv = fromSql(
+        s"select a from ${table} anti join (-- the table\nselect a from u) as r using (a)"
+      )
+      wv.split("-- the table", -1).length shouldBe 2
+  }
+
+  test("should add no braces to a query with a comment") {
+    val printed = print("from {\n  -- one\n  from { from a } as b\n  select x\n} as c")
+    printed shouldContain "-- one"
+    printed shouldNotContain "{ from a }"
+    print(printed) shouldBe printed
+  }
+
+  test("should refuse a function of SQL that would read the files of a workspace") {
+    for f <- Seq("files", "read_text", "read_bytes", "blame") do
+      intercept[WvletLangException](fromSql(s"select a from ${f}(b)")).statusCode shouldBe
+        StatusCode.NOT_IMPLEMENTED
+    fromSql("select a from read_text('x.md')") shouldContain "read_text('x.md')"
+  }
+
+  test("should print a comma after a nested join as a cross join") {
+    for join <- Seq("join", "cross join") do
+      val printed = print(s"from s ${join} from t join u on k and d, n").replaceAll("\\s+", " ")
+      printed shouldContain "cross join n"
+      print(printed).replaceAll("\\s+", " ") shouldBe printed
+  }
+
+  test("should read the side of a trim in any case") {
+    fromSql("select trim(Both from a) from t").replace("`", "") shouldContain "trim(a)"
+    fromSql("select trim(Leading from a) from t").replace("`", "") shouldContain "ltrim(a)"
+  }
+
+  test("should keep a line break in a text of execute sql") {
+    fromSql("execute q('a\n${b', 40)") shouldContain "'a\n\\${b'"
+  }
+
+  test("should refuse a recursive query, and drop RECURSIVE from another") {
+    intercept[WvletLangException] {
+      fromSql(
+        "with recursive t as (select 1 as n union all select n + 1 from t where n < 5) " +
+          "select * from t"
+      )
+    }.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    fromSql("with recursive t as (select 1 as n) select * from t") shouldContain "with t as"
+  }
+
+  test("should keep the comments inside a package name") {
+    val printed = print("package a.\n-- one\n-- two\nb\nfrom t")
+    printed shouldContain "-- one\n-- two\npackage a.b"
+    print(printed) shouldBe printed
+  }
+
+  test("should not take a step of a flow for a grouping key") {
+    for step <- Seq(
+        "activate('x')",
+        "wait('1m')",
+        "route { case a -> b }",
+        "fork { stage a = from t }"
+      )
+    do
+      val printed = print(s"model m = {\n  from t\n  | group by | ${step}\n}")
+      printed shouldContain s"| ${step.takeWhile(_.isLetter)}"
+      print(printed) shouldBe printed
+      print(s"flow f = {\n  stage s = from t | group by | ${step}\n}").replaceAll(
+        "\\s",
+        ""
+      ) shouldContain s"groupby|${step.takeWhile(_.isLetter)}"
+  }
+
+  test("should keep the properties of a replaced table") {
+    val sql = "create or replace table u with (bucket_count = 4) as select a from t"
+    fromSql(sql) shouldContain "bucket_count = 4"
+    fromSql("create or replace table u as select a from t") shouldContain "save to u"
+  }
+
+  test("should keep the names of a WITH query in parentheses from the next query of a union") {
+    val query = "with t as (select 1 as a) select * from t"
+    for (first, op) <- Seq(
+        s"(${query})"         -> "union all",
+        s"(${query})"         -> "intersect",
+        s"(${query} limit 1)" -> "union all",
+        s"(${query}) limit 1" -> "union all"
+      )
+    do
+      val sql = s"(${first}) ${op} select * from t"
+      fromSql(sql) shouldContain "from { with t as"
+    fromSql(s"${query} union all select * from t") shouldNotContain "from { with"
   }
 
 end WvletGeneratorTest
