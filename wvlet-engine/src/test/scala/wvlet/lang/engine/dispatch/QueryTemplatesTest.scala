@@ -447,6 +447,106 @@ class QueryTemplatesTest extends UniTest:
     sameSql("select transform(xs, x -> x + 1) from t", "select transform(xs, y -> y + 2) from t")
   }
 
+  test("should tell the order apart that an aggregate or a subquery reads") {
+    val byTime  = flowPlan("from t order by ts agg name.array_agg as names")
+    val byPrice = flowPlan("from t order by price agg name.array_agg as names")
+    different(byTime, byPrice)
+    different(byTime, flowPlan("from t agg name.array_agg as names"))
+    differentSql("select * from (select x from t order by x) s", "select x from t")
+  }
+
+  test("should tell which table a table name stands for") {
+    differentSql(
+      "select count(x.*) from t x left join u y on x.id = y.id",
+      "select count(x.*) from t y left join u x on x.id = y.id"
+    )
+    differentSql(
+      "select to_json(x) from t x join u y on x.id = y.id",
+      "select to_json(x) from t y join u x on x.id = y.id"
+    )
+    sameSql(
+      "select to_json(x) from t x join u y on x.id = y.id",
+      "select to_json(p) from t p join u q on p.id = q.id"
+    )
+    different(
+      flowPlan("from t as x join u as y on x.id = y.id sample 10 select x.a"),
+      flowPlan("from t as y join u as x on x.id = y.id sample 10 select x.a")
+    )
+  }
+
+  test("should tell calls apart that change the number of rows") {
+    val all = "select count(*) from t"
+    val xs  = "select count(*) from (select unnest(xs) as x from t) s"
+    differentSql(xs, all)
+    differentSql(xs, "select count(*) from (select unnest(ys) as x from t) s")
+    differentSql("select count(*) from (select collect_set(x) as x from t) s", all)
+  }
+
+  test("should not take a name that an inner table may have from an outer query") {
+    differentSql(
+      "select 1 from t where exists (select 1 from a join b on a.id = b.id where k > 1)",
+      "select 1 from t where exists (select 1 from a join b on a.id = b.id where t.k > 1)"
+    )
+    differentSql(
+      "select 1 from t where exists (select 1 from (select a from u) where b = 1)",
+      "select 1 from t where exists (select 1 from u where b = 1)"
+    )
+  }
+
+  test("should keep the key columns of a join below another join") {
+    val joins = s"from ${a} left join ${b} using (k) cross join c"
+    differentSql(s"select b.* ${joins}", s"select b.id, b.x ${joins}")
+  }
+
+  test("should tell the files of lists and raw SQL apart") {
+    different(
+      flowPlan("from read_parquet(['orders.parquet'])"),
+      flowPlan("from read_parquet(['users.parquet'])")
+    )
+    def raw(sql: String) = flowPlan(s"from sql\"${sql}\"")
+    different(
+      raw("select count(*) from read_parquet('orders.parquet')"),
+      raw("select count(*) from read_parquet('users.parquet')")
+    )
+    different(raw("select * from 'a.csv'"), raw("select * from 'b.csv'"))
+    same(
+      raw("select * from log_20260101 where d = 'x/y'"),
+      raw("select * from log_20261231 where d = 'z'")
+    )
+  }
+
+  test("should keep the positions in the keys of raw SQL") {
+    def raw(sql: String) = flowPlan(s"from sql\"${sql}\"")
+    val nested           = "select a, b, c from t order by coalesce(trim(a), 'x'),"
+    different(raw(s"${nested} 2 limit 5"), raw(s"${nested} 3 limit 5"))
+    different(
+      raw("select a, b, count(*) from t group by 1 order by 3"),
+      raw("select a, b, count(*) from t group by 2 order by 3")
+    )
+    same(
+      raw("select a from t group by 1 having count(*) > 5 limit 5, 10"),
+      raw("SELECT a  FROM t -- a comment, 7\n GROUP BY 1 HAVING count(*) > 6 LIMIT 6, 20")
+    )
+  }
+
+  test("should read long raw SQL") {
+    val text = "it''s " * 20000
+    val list = (1 to 20000).map(i => s"f(c${i})").mkString(", ")
+    same(
+      flowPlan(s"from sql\"select * from t where doc = '${text}' order by ${list}\""),
+      flowPlan(s"from sql\"select * from t where doc = 'x' order by ${list}\"")
+    )
+    // Without its last quote
+    formOf(flowPlan("from sql\"select 'x\"")).nonEmpty shouldBe true
+  }
+
+  test("should tell the output columns apart that HAVING reads") {
+    differentSql(
+      "select sum(a) as p, sum(b) as q from t group by k having p > 1",
+      "select sum(a) as q, sum(b) as p from t group by k having p > 1"
+    )
+  }
+
   test("should tell how a query distributes its rows") {
     val hint = PartitioningHint(
       sqlPlan("select * from t"),
@@ -464,7 +564,7 @@ class QueryTemplatesTest extends UniTest:
       sqlPlan(
         "select a.k, sum(a.v) as s from a join b on a.id = b.id where b.d > date '2026-01-01' group by a.k"
       )
-    ) shouldBe QueryTemplate(1, "cf375e9d9066e98c201824a4998d62150f12082c36fdefa77bdf2482bd49cde0")
+    ) shouldBe QueryTemplate(1, "1a478ba0fa8dbd96f3b8de049a1c880dd03249a22393947762a146246ed80989")
   }
 
   test("should tell the columns of VALUES apart") {
