@@ -13,8 +13,6 @@
  */
 package wvlet.lang.runner.bench
 
-import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.oltp.bench.O1Txn
@@ -28,6 +26,7 @@ import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.oltp.Isolation
 import wvlet.uni.io.FileSystem
+import wvlet.uni.json.JSON.*
 import wvlet.uni.log.LogLevel
 
 import java.sql.Connection
@@ -84,7 +83,7 @@ class WvletHtapSession(o: HtapBench.Options, side: HtapBench.Side, dir: String) 
   private val store      = provider.getConnector(oltp).keyedTables.get
   private val statements = O1Statements(oltp.name, o.workload.widths, fixedWidth = true)
 
-  private def newWvletClient(engine: ConnectorConfig = engine): WvletO1Client = WvletO1Client(
+  private def newWvletClient(): WvletO1Client = WvletO1Client(
     workEnv,
     oltp,
     provider,
@@ -93,39 +92,25 @@ class WvletHtapSession(o: HtapBench.Options, side: HtapBench.Side, dir: String) 
     engine = engine
   )
 
-  // The mirror is an L-Store database, so its own `heartbeat` tells which commits it has. An `oltp`
-  // table may read the store as long as the mirror isn't there
-  override def awaitCopies(): Unit = side
-    .connectorProperties(dir)
-    .get("mirror")
-    .foreach { mirror =>
-      val beat = System.currentTimeMillis() * 1000
-      this.beat(beat)
-      val client = newWvletClient(
-        ConnectorConfig(name = "wvlet", `type` = "wvlet", properties = Map("lstore" -> mirror))
-      )
-      try
-        val deadline                = System.nanoTime() + 900 * 1000000000L
-        var last: Option[Throwable] = None
-        def hasBeat: Boolean        =
-          try
-            WvletHtapSession.rowsOf(client.run("from heartbeat select beat")) ==
-              Seq(IndexedSeq(beat))
-          catch
-            // The first copy isn't done
-            case e: WvletLangException if e.statusCode == StatusCode.TABLE_NOT_FOUND =>
-              last = Some(e)
-              false
-        while !hasBeat do
-          if System.nanoTime() > deadline then
-            throw IllegalStateException(
-              s"The mirror ${mirror} still misses a commit after 15 minutes",
-              last.orNull
-            )
-          Thread.sleep(100)
-      finally
-        client.close()
-    }
+  override def awaitCopies(): Unit =
+    if side.properties.contains("mirror") then
+      // The queries need a heartbeat in the mirror
+      beat(System.currentTimeMillis() * 1000)
+      val deadline          = System.nanoTime() + 900 * 1000000000L
+      def status: JSONValue =
+        provider.getConnector(oltp).invoke("mirror_status", JSONObject(Nil)).content
+      def isUpToDate(status: JSONValue): Boolean =
+        status match
+          case o: JSONObject =>
+            o.get("behind").contains(JSONLong(0))
+          case _ =>
+            false
+      var last = status
+      while !isUpToDate(last) do
+        if System.nanoTime() > deadline then
+          throw IllegalStateException(s"The mirror misses commits after 15 minutes: ${last}")
+        Thread.sleep(100)
+        last = status
 
   override def newTxnClient(): O1Client =
     if o.txn == "api" then
