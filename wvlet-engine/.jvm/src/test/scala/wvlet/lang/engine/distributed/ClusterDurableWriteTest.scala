@@ -39,7 +39,9 @@ import wvlet.uni.test.UniTest
 import wvlet.uni.util.ULID
 
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.FileTime
 import java.sql.DriverManager
 import java.util.concurrent.CountDownLatch
@@ -775,6 +777,10 @@ class ClusterDurableWriteTest extends UniTest:
     age(other)
     val link = parent.resolve(s".out.${ULID.newULIDString}")
     Files.createSymbolicLink(link, parent.resolve(".out.backup"))
+    val old = FileTime.fromMillis(System.currentTimeMillis() - 100.hours.toMillis)
+    Files
+      .getFileAttributeView(link, classOf[BasicFileAttributeView], LinkOption.NOFOLLOW_LINKS)
+      .setTimes(old, null, null)
     // This process runs it
     val here   = ULID.newULIDString
     val target = FolderTarget(s"${parent}/out", here, append = false, _ => ())
