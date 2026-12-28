@@ -228,10 +228,11 @@ class QueueConfigTest extends UniTest:
     engine("wvlet") shouldBe JobEngine.Local
     engine("duckdb") shouldBe JobEngine.Local
     // Has no connector, so it runs on the DuckDB in the process
-    engine("hive") shouldBe JobEngine.Local
+    engine("mysql") shouldBe JobEngine.Local
     engine("wvlet", Some("example.com")) shouldBe JobEngine.Remote("c")
     engine("trino", Some("example.com")) shouldBe JobEngine.Remote("c")
     engine("snowflake") shouldBe JobEngine.Remote("c")
+    engine("hive", Some("example.com")) shouldBe JobEngine.Remote("c")
   }
 
   test("should refuse a file with a mistake instead of ignoring it") {

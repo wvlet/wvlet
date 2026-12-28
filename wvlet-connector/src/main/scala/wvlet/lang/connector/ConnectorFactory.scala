@@ -19,6 +19,7 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.connector.duckdb.DuckDBConnectorFactories
+import wvlet.lang.connector.hive.HiveConnectorFactories
 import wvlet.lang.connector.snowflake.SnowflakeConnectorFactories
 import wvlet.uni.log.LogSupport
 
@@ -29,7 +30,7 @@ import scala.jdk.CollectionConverters.*
 /**
   * Creates a [[Connector]] from a profile's [[ConnectorConfig]]. Each connector module lists its
   * factories through a [[ConnectorFactoryProvider]] registered in `META-INF/services`. Connectors
-  * whose JDBC driver wvlet does not bundle (DuckDB, Snowflake) register only when their
+  * whose JDBC driver wvlet does not bundle (DuckDB, Snowflake, Hive) register only when their
   * [[JdbcDriver]] is on the classpath or installed.
   */
 trait ConnectorFactory:
@@ -62,7 +63,8 @@ object ConnectorFactoryRegistry extends LogSupport:
   val optionalConnectorDrivers: Map[String, JdbcDriver] = Map(
     "duckdb"    -> JdbcDriver.duckdb,
     "generic"   -> JdbcDriver.duckdb,
-    "snowflake" -> JdbcDriver.snowflake
+    "snowflake" -> JdbcDriver.snowflake,
+    "hive"      -> JdbcDriver.hive
   )
 
   /** All factories registered on the classpath, discovered once */
@@ -131,6 +133,8 @@ object ConnectorFactoryRegistry extends LogSupport:
     JdbcDriver.ensure(driver, describe(connectorType, connectorName))
     if driver == JdbcDriver.duckdb then
       DuckDBConnectorFactories.all
+    else if driver == JdbcDriver.hive then
+      HiveConnectorFactories.all
     else
       SnowflakeConnectorFactories.all
 

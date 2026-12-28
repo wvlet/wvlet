@@ -177,6 +177,13 @@ object Catalog:
       // Quote the catalog and schema names if they contain special characters
       qName.mkString(".")
 
+    /** The name as SQL for `dbType` writes it, without a catalog for databases that have none */
+    def in(dbType: DBType): TableName =
+      if dbType.supportCatalogNames then
+        this
+      else
+        copy(catalog = None)
+
     def toExpr: NameExpr =
       def loop(prefix: String, rest: List[String]): NameExpr =
         val qual = NameExpr.fromString(prefix)

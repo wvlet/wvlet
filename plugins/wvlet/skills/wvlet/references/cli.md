@@ -5,8 +5,9 @@
 - `wvlet` is the single command of every distribution, with the same options everywhere.
 - `brew install wvlet/wvlet/wvlet` (recommended; Homebrew sets up the Java runtime) or a release
   package: `wvlet` and its `wv` alias of `wvlet repl`, with `run`, `build` (parallel, with run
-  records), `flow`, `catalog`, `server`, `install`, and the JDBC connectors. DuckDB (`-t duckdb`)
-  and Snowflake download their JDBC driver on first use; `wvlet install duckdb` (or `snowflake`)
+  records), `flow`, `catalog`, `server`, `install`, and the JDBC connectors. DuckDB
+  (`-t duckdb`), Snowflake, and Hive download their JDBC driver on first use; `wvlet install duckdb` (or
+  `snowflake`, `hive`)
   installs it ahead of time, and `WVLET_NO_DRIVER_INSTALL=1` turns the download off.
 - GPU (JVM CLI, Linux with an NVIDIA GPU): `wvlet install gpu` downloads cudf for the machine
   (`--classifier cuda12|cuda13|cuda12-arm64|cuda13-arm64` to pick one); then `run` and `repl`
@@ -121,7 +122,7 @@ and `flow` without `-w` use the nearest folder holding a `wvlet.json` (see model
   DuckDB SQL by default. `wvlet build` and `wvlet flow` run on the wvlet engine, keeping tables
   in L-Store databases in the project's `target/lstore/<schema>` (`"lstoreSchemas": "dir"`;
   a connector's `warehouse` keeps Iceberg); `view` models need `-t duckdb`.
-- Trino, Snowflake, and other engines are profiles in `~/.wvlet/profiles.json`
+- Trino, Snowflake, Hive, and other engines are profiles in `~/.wvlet/profiles.json`
   (`WVLET_HOME` names another folder than `~/.wvlet`):
 
 ```json
@@ -149,7 +150,7 @@ engine sends each connector a query over its own tables, with the query's filter
 limits, and same-connector joins and aggregations, and joins the results. `explain` shows the
 SQL sent to each connector with its estimated rows. Connector `properties` tune it:
 
-- `maxRemoteRows`: rows read from the connector (1,000,000 by default for Trino and Snowflake,
+- `maxRemoteRows`: rows read from the connector (1,000,000 by default for Trino, Snowflake, and Hive,
   `0` turns it off); a statement over it fails, before any remote query when estimated.
 - `shipMaxRows` / `shipMaxBytes`: a small join input from elsewhere (default 1,000 rows, 256 KB
   of SQL) is sent into the receiving connector's query as `VALUES`, so the join runs there.

@@ -156,6 +156,17 @@ bench/run.py wait <name>                                   # fetch runs.tsv and 
 - Plain `test` in engine, lang, and runner can skip classes as cached; run gates and spec classes with `testOnly`.
 - Python SDK: quick tests run on every PR; full wheel tests run on tags, PRs labeled `test-wheels`, and a weekly schedule. Add the label for platform-specific changes.
 
+## Hive
+
+`HiveConnectorTest` and `HiveBasicSpec` need a HiveServer2, named by `WVLET_TEST_HIVE=<host>:<port>`, and skip without it. The daily tests start one in a container. Locally:
+
+```bash
+docker run --rm --name wvlet-hive -p 127.0.0.1:10000:10000 -e SERVICE_NAME=hiveserver2 apache/hive:4.2.1
+WVLET_TEST_HIVE=localhost:10000 ./sbt "runnerJVM/testOnly *HiveConnectorTest *HiveBasicSpec"
+```
+
+The server takes about 20 seconds to answer, also after it opens the port. The image runs on x86 and ARM. A test that needs rows to be right on Hive goes here: `HiveSyntaxTest` and `SqlHiveSpec` check only that SQL parses.
+
 ## Tests on another machine
 
 `scripts/remote-test` runs the tests of the working tree, uncommitted files included, on the ssh host named by `WVLET_TEST_HOST`. The host needs Linux, Docker, git, and Python 3. Use it before merging a PR into `develop`, and for suites too heavy for a laptop. No check requires it, so work goes on when the host is down.

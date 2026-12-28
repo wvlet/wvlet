@@ -634,7 +634,7 @@ private class PreviewEngines(profile: Profile, workEnv: WorkEnv) extends AutoClo
           .map(r => NamedType(Name.termName(r(0)), typeOf(r(1))))
           .toList
       else
-        run(s"select * from (\n${sql}\n) as __wv_columns limit 0").columns.toList
+        run(s"select * from (\n${sql}\n) as wv_columns limit 0").columns.toList
 
     private def typeOf(name: String): DataType =
       try

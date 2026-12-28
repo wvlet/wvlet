@@ -1,0 +1,142 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.runner.connector.hive
+
+import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.connector.QueryStats
+import wvlet.lang.compiler.query.QueryMetric
+import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.connector.hive.HiveConnector
+import wvlet.lang.connector.hive.HiveConnectorFactory
+import wvlet.lang.model.DataType
+import wvlet.lang.runner.HiveTestEnv
+import wvlet.lang.runner.SqlTableRows
+import wvlet.uni.test.TestTag.Integration
+import wvlet.uni.test.UniTest
+
+import java.sql.SQLException
+import java.util.concurrent.atomic.AtomicReference
+
+/** The Hive connector on a real HiveServer2, see [[HiveTestEnv]] */
+class HiveConnectorTest extends UniTest:
+  if HiveTestEnv.address.isEmpty then
+    skip(HiveTestEnv.missingMessage)
+
+  private lazy val hive: HiveConnector = HiveConnectorFactory
+    .create(HiveTestEnv.connectorConfig, WorkEnv())
+    .asInstanceOf[HiveConnector]
+
+  private val schema = "wv_connector_test"
+
+  override def beforeAll: Unit =
+    hive.execute(s"drop schema if exists ${schema} cascade")
+    hive.createSchema("hive", schema)
+
+  override def afterAll: Unit =
+    hive.execute(s"drop schema if exists ${schema} cascade")
+    hive.close()
+
+  test("should list schemas, tables, and the types of columns", Integration) {
+    hive.execute(s"""create table ${schema}.typed_t(
+        |id int, amt decimal(10,2), tags array<string>, m map<string,int>,
+        |st struct<a:int,b:array<double>>, ts timestamp, dt date, v varchar(5))""".stripMargin)
+    // `_` in the name looked up matches any letter to the driver
+    hive.execute(s"create table ${schema}.typedxt(x int)")
+    hive.listSchemas("hive").map(_.name) shouldContain schema
+    hive.getSchema("hive", schema).isDefined shouldBe true
+    hive.listTables("hive", schema).map(_.name).sorted shouldBe List("typed_t", "typedxt")
+    hive.listTables("other", schema) shouldBe Nil
+
+    val t = hive.getTableDef("hive", schema, "typed_t").get
+    t.tableName shouldBe TableName(Some("hive"), Some(schema), "typed_t")
+    t.columns.map(_.name) shouldBe List("id", "amt", "tags", "m", "st", "ts", "dt", "v")
+    t.columns.take(4).map(_.dataType) shouldBe
+      List("int", "decimal(10,2)", "array(string)", "map(string,int)").map(DataType.parse)
+    hive.getTableDef("hive", schema, "missing") shouldBe None
+    hive.dropTable("hive", schema, "typedxt")
+    hive.listTableDefs("hive", schema).map(_.name) shouldBe List("typed_t")
+  }
+
+  test("should read values with their types", Integration) {
+    val r =
+      SqlTableRows.query(
+        hive,
+        """select * from (select 1 as id, cast(1.5 as decimal(10,2)) as amt, array(1, null) as xs,
+        |map('a', array(1.5D)) as m, named_struct('x', 1, 'y', 'z') as st, cast(3 as tinyint) as t,
+        |date '2024-01-02' as dt, timestamp '2024-01-02 03:04:05' as ts, cast(null as int) as n) as q
+        |""".stripMargin,
+        10
+      )(using QueryProgressMonitor.noOp)
+    r.schema.fields.map(_.name.name) shouldBe
+      List("id", "amt", "xs", "m", "st", "t", "dt", "ts", "n")
+    val row = r.rows.head.toString
+    row shouldContain "1.50"
+    row shouldContain "2024-01-02 03:04:05"
+    row shouldContain "null"
+  }
+
+  private class LastStats extends QueryProgressMonitor:
+    val last                                               = AtomicReference[QueryStats]()
+    override def newQuery(sql: String): Unit               = {}
+    override def reportProgress(metric: QueryMetric): Unit =
+      metric match
+        case s: QueryStats =>
+          last.set(s)
+        case _ =>
+
+    override def close(): Unit = {}
+
+  test("should report the time and tasks of a statement", Integration) {
+    hive.execute(s"create table ${schema}.counted stored as parquet as select 1 as a")
+    val monitor = LastStats()
+    hive.runQuery(s"select a, count(*) from ${schema}.counted group by a") { rs =>
+      rs.next() shouldBe true
+    }(using monitor)
+    val stats = monitor.last.get()
+    (stats.elapsedMs.get > 0) shouldBe true
+    (stats.splitsTotal.get >= 1) shouldBe true
+    stats.splitsCompleted shouldBe stats.splitsTotal
+    stats.rowsProcessed shouldBe Some(1L)
+  }
+
+  test("should stop a query from another thread", Integration) {
+    val slow =
+      """select count(*) from (select a.x + b.x + d.x as y
+        |from (select posexplode(split(space(3000), ' ')) as (x, v)) a
+        |cross join (select posexplode(split(space(3000), ' ')) as (x, v)) b
+        |cross join (select posexplode(split(space(3000), ' ')) as (x, v)) d) q
+        |where y % 7 = 1""".stripMargin
+    @volatile
+    var canceller: Thread = null
+    val start             = System.nanoTime()
+    intercept[SQLException] {
+      hive.executeCancellable(
+        slow,
+        stmt =>
+          canceller = Thread(() =>
+            Thread.sleep(2000)
+            stmt.cancel()
+          )
+          canceller.start()
+        ,
+        () => canceller.join()
+      )
+    }.getMessage shouldContain "cancel"
+    ((System.nanoTime() - start) / 1000000000L < 30) shouldBe true
+    // The connector goes on
+    hive.runQuery("select 1")(_.next()) shouldBe true
+  }
+
+end HiveConnectorTest

@@ -1374,21 +1374,24 @@ class QueryExecutor(
           t match
             case DataType.LongType =>
               "bigint"
+            case _ if activeDBConnector.dbType == DBType.Hive =>
+              "string"
             case _ =>
               "varchar"
-        val columnDefs = columns.map((n, t) => s""""${n}" ${sqlType(t)}""").mkString(", ")
+        def quoted(name: String): String = activeDBConnector.dbType.identifierQuote(name)
+        val columnDefs = columns.map((n, t) => s"${quoted(n)} ${sqlType(t)}").mkString(", ")
         activeDBConnector.dbType match
           case DBType.DuckDB | DBType.Generic | DBType.InMemory | DBType.Snowflake =>
             activeDBConnector.execute(
-              s"""create or replace temp table "${table}" (${columnDefs})"""
+              s"create or replace temp table ${quoted(table)} (${columnDefs})"
             )
           case _ =>
             // Trino and Hive have no temporary tables: a regular table in the current schema
-            activeDBConnector.execute(s"""drop table if exists "${table}"""")
-            activeDBConnector.execute(s"""create table "${table}" (${columnDefs})""")
+            activeDBConnector.execute(s"drop table if exists ${quoted(table)}")
+            activeDBConnector.execute(s"create table ${quoted(table)} (${columnDefs})")
         if rows.nonEmpty then
           val values = rows.map(_.map(lit).mkString("(", ", ", ")")).mkString(", ")
-          activeDBConnector.execute(s"""insert into "${table}" values ${values}""")
+          activeDBConnector.execute(s"insert into ${quoted(table)} values ${values}")
     end match
 
   end writeSummaryTable
@@ -2140,7 +2143,7 @@ class QueryExecutor(
             )
         case None =>
           config.dbType match
-            case DBType.Trino | DBType.Snowflake =>
+            case DBType.Trino | DBType.Snowflake | DBType.Hive =>
               Some(QueryExecutor.defaultMaxRemoteRows)
             case _ =>
               None

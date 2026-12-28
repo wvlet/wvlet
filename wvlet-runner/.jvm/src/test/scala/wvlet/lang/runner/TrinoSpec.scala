@@ -13,6 +13,8 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.uni.test.TestTag
 import wvlet.uni.test.UniTest
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
@@ -25,6 +27,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.connector.trino.TestTrinoServer
 
+import scala.util.Try
 import scala.util.control.NonFatal
 
 /**
@@ -34,6 +37,18 @@ import scala.util.control.NonFatal
 trait ConnectorSpecRunner(specPath: String, specFilter: String => Boolean) extends UniTest:
   protected val workEnv: WorkEnv = WorkEnv(path = specPath, logLevel = logger.getLogLevel)
   private var resources: Seq[AutoCloseable] = Nil
+
+  /** The tests of these files run in this tier, see design/testing.md */
+  protected def tags: Seq[TestTag] = Nil
+
+  /**
+    * The specs that can't run on the connector, by their path under `specPath`, with the reason.
+    * One that starts to pass fails its test, so that it leaves the list
+    */
+  protected def unsupported: Map[String, String] = Map.empty
+
+  /** Hears of the statements that the specs send to the connector */
+  protected def monitor: QueryProgressMonitor = QueryProgressMonitor.noOp
 
   override def afterAll: Unit =
     // Close in reverse creation order
@@ -69,17 +84,30 @@ trait ConnectorSpecRunner(specPath: String, specFilter: String => Boolean) exten
       unit <- compiler.localCompilationUnits
       if specFilter(unit.sourceFile.fileName)
     do
-      test(unit.sourceFile.relativeFilePath.replaceAll("/", ":")) {
+      def run(): Unit =
         try
           trace(s"compiling: ${unit.sourceFile}")
           val compileResult = compiler.compileSingleUnit(unit)
           trace(s"compiled: ${unit.sourceFile}")
-          val result = queryExecutor.executeSingle(unit, compileResult.context.withDebugRun(true))
+          val result = queryExecutor.executeSingle(
+            unit,
+            compileResult.context.withDebugRun(true).withQueryProgressMonitor(monitor)
+          )
           debug(result.toPrettyBox(maxWidth = Some(120)))
           handleResult(result)
         catch
           case NonFatal(e) =>
             handleError(e)
+      val path = unit.sourceFile.relativeFilePath.stripPrefix(s"${specPath}/")
+      test(unit.sourceFile.relativeFilePath.replaceAll("/", ":"), tags*) {
+        unsupported.get(path) match
+          case None =>
+            run()
+          case Some(reason) =>
+            if Try(run()).isSuccess then
+              fail(s"${path} passes now. Remove it from the unsupported specs: ${reason}")
+            else
+              skip(reason)
       }
 
   end runSpecs

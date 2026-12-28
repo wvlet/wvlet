@@ -56,9 +56,11 @@ class JdbcDriverTest extends UniTest:
     body(repo.toUri.toString, dir.resolve("drivers"))
   }
 
+  // The Hive driver isn't on the classpath: HiveConnectorTest downloads it
   test("should pin the checksum of each driver version") {
     JdbcDriver
       .all
+      .filterNot(_ == JdbcDriver.hive)
       .foreach { d =>
         val jar = classpathJar(d)
         jar.getFileName.toString shouldBe d.jarFileName

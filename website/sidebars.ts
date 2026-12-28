@@ -233,6 +233,7 @@ const sidebars: SidebarsConfig = {
         'engines/duckdb',
         'engines/trino',
         'engines/snowflake',
+        'engines/hive',
         'usage/cli',
         {
           type: 'category',

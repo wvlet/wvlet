@@ -16,7 +16,8 @@ You write a query once, in Wvlet, and choose where it runs. It can run on your l
 | You use DuckDB extensions or DuckDB's own functions | [DuckDB](./duckdb.md) | `wvlet run -t duckdb -f report.wv` |
 | Your tables are in Trino | [Trino](./trino.md) | `wvlet run -p <trino profile> -f report.wv` |
 | Your tables are in Snowflake | [Snowflake](./snowflake.md) | `wvlet run -p <snowflake profile> -f report.wv` |
-| You run SQL on Hive or BigQuery, or through another tool | [Generated SQL](../usage/cli.md) | `wvlet compile -t hive -f report.wv` |
+| Your tables are in Hive | [Hive](./hive.md) | `wvlet run -p <hive profile> -f report.wv` |
+| You run SQL on BigQuery, or through another tool | [Generated SQL](../usage/cli.md) | `wvlet compile -t bigquery -f report.wv` |
 | You are writing a Python, Java, Scala, C, or Rust program | [Your application](../bindings/index.md) | `wvlet.connect().query("...")` in Python |
 | You want nothing to install | [Your browser](../usage/playground.md) | Open the [playground](pathname:///playground/) |
 | A team shares data and credentials | [A Wvlet server](../usage/server-setup.md) | `wvlet run -t wvlet --host <server> -f report.wv` |
@@ -142,6 +143,6 @@ To check a query before you switch, compile it for the other engine with `wvlet 
 
 ## Next steps
 
-- Set up an engine: [Wvlet engine](./wvlet-engine.md), [DuckDB](./duckdb.md), [Trino](./trino.md), or [Snowflake](./snowflake.md).
+- Set up an engine: [Wvlet engine](./wvlet-engine.md), [DuckDB](./duckdb.md), [Trino](./trino.md), [Snowflake](./snowflake.md), or [Hive](./hive.md).
 - [Query files and save tables](./wvlet-engine-tables.md) on the Wvlet engine.
 - [Join tables across engines](../usage/federated-queries.md) in one query.

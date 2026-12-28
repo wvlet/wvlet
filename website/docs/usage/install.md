@@ -53,11 +53,11 @@ It runs the same command lines on the in-process [Wvlet engine](../engines/wvlet
 
 ## Add database drivers and the GPU accelerator
 
-Every `wvlet` runs queries on the Wvlet engine as installed. Add a driver only to run queries on DuckDB or Snowflake, and the GPU plugin only to run joins and aggregations on an NVIDIA GPU.
+Every `wvlet` runs queries on the Wvlet engine as installed. Add a driver only to run queries on DuckDB, Snowflake, or Hive, and the GPU plugin only to run joins and aggregations on an NVIDIA GPU.
 
-### Adding DuckDB or Snowflake
+### Adding DuckDB, Snowflake, or Hive {#adding-duckdb-or-snowflake}
 
-The [DuckDB](../engines/duckdb.md) and [Snowflake](../engines/snowflake.md) connectors need a JDBC driver that `wvlet` does not bundle. The first time a query uses one (`-t duckdb`, a profile connector, or `use connector`), `wvlet` downloads its driver from Maven Central, checks it against the SHA-256 that this `wvlet` version pins, and prints one line:
+The [DuckDB](../engines/duckdb.md), [Snowflake](../engines/snowflake.md), and [Hive](../engines/hive.md) connectors need a JDBC driver that `wvlet` does not bundle. The first time a query uses one (`-t duckdb`, a profile connector, or `use connector`), `wvlet` downloads its driver from Maven Central, checks it against the SHA-256 that this `wvlet` version pins, and prints one line:
 
 ```
 Installing the duckdb JDBC driver 2.0.1.0 (78 MB) into ~/.wvlet/drivers/duckdb_jdbc/2.0.1.0
@@ -66,7 +66,7 @@ Installing the duckdb JDBC driver 2.0.1.0 (78 MB) into ~/.wvlet/drivers/duckdb_j
 To install a driver ahead of time, for example in a Docker image or on CI, or to see what is installed:
 
 ```bash
-wvlet install duckdb      # or snowflake
+wvlet install duckdb      # or snowflake, hive
 wvlet install             # list the drivers and where they are
 ```
 

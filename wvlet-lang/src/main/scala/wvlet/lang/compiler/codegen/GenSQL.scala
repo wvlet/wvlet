@@ -322,7 +322,7 @@ object GenSQL extends Phase("generate-sql"):
     val cols = decl.map(_.columns).getOrElse(Nil)
     decl.flatMap(_.boundName) match
       case Some(bound) =>
-        (bound, cols)
+        (bound.in(context.dbType), cols)
       case None =>
         val tbl = TableName.parse(targetName)
         (
@@ -1051,7 +1051,7 @@ object GenSQL extends Phase("generate-sql"):
         val targetName = TableBindings
           .declarationAtRun(s.targetName)(using context)
           .flatMap(_.boundName)
-          .map(_.fullName)
+          .map(_.in(context.dbType).fullName)
           .getOrElse(s.targetName)
         var needsTableCleanup = false
         val ctasCmd           =
@@ -1066,11 +1066,14 @@ object GenSQL extends Phase("generate-sql"):
         val options =
           if s.saveOptions.nonEmpty && context.dbType.supportCreateTableWithOption then
             val gen = sqlGeneratorFor(context.dbType)
-            s.saveOptions
-              .map { opt =>
-                s"${sqlName(opt.key.fullName)}=${gen.print(opt.value)}"
-              }
-              .mkString(" with (", ", ", ")")
+            if context.dbType == DBType.Hive then
+              gen.printTableProperties(s.saveOptions.map(opt => opt.key -> opt.value))
+            else
+              s.saveOptions
+                .map { opt =>
+                  s"${sqlName(opt.key.fullName)}=${gen.print(opt.value)}"
+                }
+                .mkString(" with (", ", ", ")")
           else
             ""
         val ctasSQL = withHeader(

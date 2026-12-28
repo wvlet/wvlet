@@ -117,7 +117,7 @@ object SqlGenerator:
 
   private val identifierPattern = "^[_a-zA-Z][_a-zA-Z0-9]*$".r
   private def quoteIfNecessary(s: String, quote: IdentifierQuote): String =
-    if identifierPattern.matches(s) then
+    if identifierPattern.matches(s) && !quote.isRequiredFor(s) then
       s
     else
       quote(s)
@@ -1373,6 +1373,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   end reachable
 
+  // Has no information_schema unless an admin creates it, and its SHOW is no query
+  private def isHive: Boolean = dbType == DBType.Hive
+
   private def notSupported(feature: String): Nothing =
     throw StatusCode.NOT_IMPLEMENTED.newException(s"$feature is not supported for ${dbType}")
 
@@ -1894,7 +1897,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         else
           d
       else
-        selectAll(indentedParen(d), block)
+        selectAll(derivedTable(indentedParen(d)), block)
 
     r match
       case SelectOverGroupsAt(rewritten) =>
@@ -2032,8 +2035,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           // Start a new SQLBlock with the given select items
           val r = relation(s, SQLBlock())(using InSubQuery)
           // Wrap with a SELECT statement
-          val d = selectAll(r, block)
-          d
+          selectAll(derivedTable(r), block)
       case r: RawSQL if block.isEmpty && sc.inFromClause =>
         indentedParen(expr(r.sqlExpr))
       case r: RawSQL =>
@@ -2081,6 +2083,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               selectExpr(inner)
             else
               inner
+          case _ if isHive && !block.isEmpty =>
+            // Hive rejects `((select ...)) as t`
+            selectExpr(query(p.child, SQLBlock())(using InStatement))
+          case _ if isHive && sc == InFromClause =>
+            derivedTable(query(p.child, SQLBlock())(using InSubQuery))
           case _ =>
             val body = query(p.child, SQLBlock())(using InSubQuery)
             selectExpr(body)
@@ -2339,6 +2346,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             )
             wl(
               "select * from",
+              Option.when(isHive)("table"),
               paren(wl("values", values)),
               "as table_schema(column_name, column_type)"
             )
@@ -2347,7 +2355,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         // Skip relation inspector
         // TODO Dump output to the file logger
         relation(r.child, block)
-      case s: Show if s.showType == ShowType.tables =>
+      case s: Show if s.showType == ShowType.tables && !isHive =>
         val baseSql: Doc = wl("select", "table_name as name", "from", "information_schema.tables")
         val cond         = List.newBuilder[Expression]
 
@@ -2393,7 +2401,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val sql = wl(body, "order by name")
 
         selectExpr(sql)
-      case s: Show if s.showType == ShowType.schemas =>
+      case s: Show if s.showType == ShowType.schemas && !isHive =>
         val baseSql: Doc = wl(
           "select",
           cl(s"catalog_name as ${dbType.identifierQuote("catalog")}", "schema_name as name"),
@@ -2429,7 +2437,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
         val sql = wl(body, "order by name")
         selectExpr(sql)
-      case s: Show if s.showType == ShowType.catalogs || s.showType == ShowType.databases =>
+      case s: Show
+          if (
+            s.showType == ShowType.catalogs || s.showType == ShowType.databases
+          ) && !isHive =>
         val baseQuery = List(
           group(wl("select distinct", "catalog_name as name")),
           group(wl("from", "information_schema.schemata"))
@@ -2442,7 +2453,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               }
         val sql = lines(queryWithFilter :+ group(wl("order by", "name")))
         selectExpr(sql)
-      case s: Show if s.showType == ShowType.columns =>
+      case s: Show if s.showType == ShowType.columns && !isHive =>
         val parts       = s.inExpr.nameParts.reverse
         val tableName   = parts.headOption
         val schemaName  = parts.lift(1)
@@ -2496,6 +2507,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         selectExpr(sql)
       case s: Show if s.showType == ShowType.models =>
         // TODO: Show models should be handled outside of GenSQL
+        val noText =
+          if isHive then
+            "cast(null as string)"
+          else
+            "cast(null as varchar)"
         // Collect all models from all contexts, then deduplicate by name (keeping the most recent)
         val allModels = ctx
           .global
@@ -2551,7 +2567,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                   .mkString(", ")
                 e += "args" -> dbType.stringLiteral(args)
               case _ =>
-                e += "args" -> "cast(null as varchar)"
+                e += "args" -> noText
 
             e += "description" -> description
 
@@ -2561,7 +2577,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             then
               e += "package_name" -> dbType.stringLiteral(m.owner.name.toString)
             else
-              e += "package_name" -> "cast(null as varchar)"
+              e += "package_name" -> noText
 
             e.result()
           }
@@ -2586,10 +2602,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             wl(
               "select",
               cl(
-                "cast(null as varchar) as name",
-                "cast(null as varchar) as args",
-                "cast(null as varchar) as description",
-                "cast(null as varchar) as package_name"
+                s"${noText} as name",
+                s"${noText} as args",
+                s"${noText} as description",
+                s"${noText} as package_name"
               ),
               "limit 0"
             )
@@ -2598,9 +2614,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               "select",
               "*",
               "from",
+              Option.when(isHive)("table"),
               paren(wl("values", cl(modelValues))),
               "as",
-              "__models(name, args, description, package_name)"
+              s"${dbType.namePart("__models")}(name, args, description, package_name)"
             )
 
         selectExpr(sql)
@@ -2766,6 +2783,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case r: Relation if block.isEmpty =>
         // Rendering it again as a nested relation would come back here forever
         unsupportedNode(r.nodeName, r.span)
+      case r: Relation if isHive =>
+        // Hive rejects `((select ...)) as t`
+        selectExpr(relation(r, SQLBlock())(using InStatement))
       case r: Relation =>
         selectExpr(
           // Start a new nested SQLBlock
@@ -3368,9 +3388,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     * Render `r` as a nested SELECT that becomes the FROM source of `block`
     */
   private def nestedSelect(r: Relation, block: SQLBlock)(using sc: SyntaxContext): Doc = selectAll(
-    relation(r, SQLBlock())(using InSubQuery),
+    derivedTable(relation(r, SQLBlock())(using InSubQuery)),
     block
   )
+
+  /** A subquery in FROM, which has to have an alias in Hive */
+  private def derivedTable(subquery: Doc): Doc =
+    if dbType == DBType.Hive then
+      wl(subquery, "as", nextSubqueryAlias())
+    else
+      subquery
 
   /**
     * A selection whose select list aggregates: Agg, or a `select` directly over a GroupBy (with or
@@ -3657,11 +3684,38 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       properties: List[(NameExpr, Expression)]
   )(using sc: SyntaxContext): Option[Doc] =
     Option.when(properties.nonEmpty) {
-      if dbType == DBType.Hive || dbType == DBType.Snowflake then
+      if dbType == DBType.Snowflake then
         notSupported("CREATE TABLE with properties")
-      // DuckDB reads the clause and tells which catalogs support it
-      wl("with", paren(cl(properties.map((k, v) => wl(expr(k), "=", expr(v))))))
+      if dbType == DBType.Hive then
+        hiveTableProperties(properties)
+      else
+        // DuckDB reads the clause and tells which catalogs support it
+        wl("with", paren(cl(properties.map((k, v) => wl(expr(k), "=", expr(v))))))
     }
+
+  /** Hive has a clause of its own for the file format, and other properties are strings */
+  private def hiveTableProperties(properties: List[(NameExpr, Expression)]): Doc =
+    def valueOf(k: NameExpr, v: Expression): String =
+      v match
+        case l: Literal =>
+          l.unquotedValue
+        case _ =>
+          notSupported(s"A table property that is no literal (${k.fullName})")
+    val (formats, others) = properties.partition(_._1.fullName.equalsIgnoreCase("format"))
+    val storedAs          = formats.map { (k, v) =>
+      val format = valueOf(k, v)
+      if !format.matches("[A-Za-z]+") then
+        notSupported(s"The table format '${format}'")
+      text(s"stored as ${format.toLowerCase}")
+    }
+    val tblProperties =
+      Option.when(others.nonEmpty) {
+        val settings = others.map { (k, v) =>
+          text(s"${dbType.stringLiteral(k.fullName)} = ${dbType.stringLiteral(valueOf(k, v))}")
+        }
+        wl("tblproperties", paren(cl(settings)))
+      }
+    wl(storedAs ++ tblProperties)
 
   /** The type in the words of the database, at every level of a nested type */
   private def castTypeName(t: DataType): String =
@@ -3785,6 +3839,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             // A function of a schema, not the operator of a value
             val name = d.copy(name = NameExpr.quotedName(n.unquotedValue, n.span))
             expr(t.asInstanceOf[TableFunctionCall].copy(name = name).sqlExpr)
+          case s: TableScan =>
+            expr(s.copy(name = s.name.in(dbType)).sqlExpr)
           case _ =>
             expr(t.sqlExpr)
       case Some(TablePin.AtVersion(v)) if dbType == DBType.Trino || dbType == DBType.Generic =>
@@ -3853,8 +3909,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         case nested: Join =>
           selectAll(joinedInputs(nested, names), SQLBlock())(using InFromClause)
         case _ =>
-          val d = relation(side, SQLBlock())(using InFromClause)
-          JoinInput.addedName(side, names).fold(d)(n => group(wl(d, "as", expr(n))))
+          JoinInput.addedName(side, names) match
+            case Some(n) =>
+              val d = relation(side, SQLBlock())(using InNamedFromClause)
+              group(wl(d, "as", expr(n)))
+            case None =>
+              relation(side, SQLBlock())(using InFromClause)
     val l          = input(j.left, j.right)
     val rightInput = input(j.right, j.left)
     // Only a comma binds looser than the joins of its right side
@@ -3887,6 +3947,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     group(l + joinType + ws + r + c)
 
   end joinedInputs
+
+  /** The keys of an ORDER BY. Hive sorts by the last direction of a repeated key, not the first */
+  private def sortKeys(items: List[SortItem])(using sc: SyntaxContext): Doc =
+    val keys =
+      if isHive then
+        items.distinctBy(k => formatter.render(0, expr(k.sortKey)))
+      else
+        items
+    cl(keys.map(x => expr(x)))
 
   private def selectAll(fromStmt: Doc, block: SQLBlock)(using sc: SyntaxContext): Doc =
     def renderSelect(input: Doc): Doc =
@@ -3932,7 +4001,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         s += group(wl("having", indented(expr(cond))))
       block.qualify.foreach(cond => s += group(wl("qualify", indented(expr(cond)))))
       if block.orderBy.nonEmpty then
-        s += group(wl("order by", indented(cl(block.orderBy.map(x => expr(x))))))
+        s += group(wl("order by", indented(sortKeys(block.orderBy))))
       if block.limit.nonEmpty then
         s += group(wl("limit", indented(expr(block.limit.get))))
       if block.offset.nonEmpty then
@@ -3958,8 +4027,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
     if block.isEmpty && sc.inFromClause then
       fromStmt
-    else if sc.inFromClause then
+    else if sc == InNamedFromClause then
       indentedParen(renderSelect(fromStmt))
+    else if sc.inFromClause then
+      derivedTable(indentedParen(renderSelect(fromStmt)))
     else
       renderSelect(fromStmt)
 
@@ -4267,7 +4338,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   end groupBy
 
-  private var unnamedValues = 0
+  private var unnamedValues     = 0
+  private var unnamedSubqueries = 0
+
+  private def nextSubqueryAlias(): String =
+    unnamedSubqueries += 1
+    if unnamedSubqueries == 1 then
+      "wv_query"
+    else
+      s"wv_query${unnamedSubqueries}"
 
   // Table values joined in one FROM need different aliases
   private def nextValuesAlias(): String =
@@ -4672,7 +4751,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         // Add ORDER BY if present
         if f.orderBy.nonEmpty then
           parts += text("order by")
-          parts += cl(f.orderBy.map(x => expr(x)))
+          parts += sortKeys(f.orderBy)
 
         wl(parts.result()*)
       case w: Window =>
@@ -4680,7 +4759,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         if w.partitionBy.nonEmpty then
           s += wl("partition by", cl(w.partitionBy.map(x => expr(x))))
         if w.orderBy.nonEmpty then
-          s += wl("order by", cl(w.orderBy.map(x => expr(x))))
+          s += wl("order by", sortKeys(w.orderBy))
         w.frame
           .foreach { f =>
             s += wl(text(f.frameType.expr), "between", f.start.expr, "and", f.end.expr)
@@ -4899,6 +4978,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             text("ARRAY") + bracket(cl(a.values.map(expr(_))))
           case SQLDialect.ArraySyntax.ArrayLiteral =>
             bracket(cl(a.values.map(expr(_))))
+          case SQLDialect.ArraySyntax.ArrayFunction =>
+            text("array") + paren(cl(a.values.map(expr(_))))
       case r: RowConstructor =>
         paren(cl(r.values.map(expr(_))))
       case l: ListAggOverflowTruncate =>
@@ -5021,6 +5102,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             text("row") + paren(cl(fields)) + wsOrNL + text("as") + ws + text("row") +
               paren(cl(schema))
           )
+      case s: StructValue if dbType == DBType.Hive =>
+        val fields = s.fields.flatMap(f => List(text(dbType.stringLiteral(f.name)), expr(f.value)))
+        text("named_struct") + paren(cl(fields))
       case s: StructValue =>
         val fields = s
           .fields

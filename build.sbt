@@ -16,10 +16,14 @@ val AWS_SDK_VERSION        = "2.20.146"
 val SCALAJS_DOM_VERSION    = "2.8.1"
 val DUCKDB_JDBC_VERSION    = "2.0.1.0"
 val SNOWFLAKE_JDBC_VERSION = "4.4.2"
+val HIVE_JDBC_VERSION      = "4.2.1"
 // SHA-256 of the driver jars on Maven Central, checked by `wvlet install`. Update with the
 // versions: JdbcDriverTest fails until they match
 val DUCKDB_JDBC_SHA256    = "3f55cea5cac918c8b4f0519be019f2323fffbdc482dfcd5f73f54189ba9ad5ce"
 val SNOWFLAKE_JDBC_SHA256 = "8dcc192a7d5452f29c49a21d2f4e347ec3591fb138345ce9a00f15cafb67d2f8"
+// The standalone jar, which holds Hadoop and other libraries under their own names: never put it on
+// a classpath of this build
+val HIVE_JDBC_SHA256      = "8a6633722aff9865b94a67f3af4d42c22f425e45203721fdf5bbf54fb8c7ec3e"
 val CAFFEINE_VERSION      = "3.3.1"
 val CUDF_VERSION          = "26.12.0"
 // A cudf jar to compile wvlet-engine-gpu against instead of the CUDF_CLASSIFIER build, e.g. one
@@ -413,6 +417,8 @@ lazy val lang = crossProject(JVMPlatform, JSPlatform, NativePlatform)
              |  val duckdbSha256: String     = "${DUCKDB_JDBC_SHA256}"
              |  val snowflakeVersion: String = "${SNOWFLAKE_JDBC_VERSION}"
              |  val snowflakeSha256: String  = "${SNOWFLAKE_JDBC_SHA256}"
+             |  val hiveVersion: String      = "${HIVE_JDBC_VERSION}"
+             |  val hiveSha256: String       = "${HIVE_JDBC_SHA256}"
              |""".stripMargin
           )
           Seq(targetFile)

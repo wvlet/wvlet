@@ -137,7 +137,7 @@ sealed trait NameExpr extends Expression:
           s
         else
           quote(s.substring(1, s.length - 1).replace("\"\"", "\""))
-      else if requiresQuotation(s) then
+      else if requiresQuotation(s) || quote.isRequiredFor(s) then
         quote(s)
       else
         s
@@ -188,6 +188,9 @@ enum IdentifierQuote:
         s"`${name.replace("`", "``")}`"
       case BackQuoteWithEscapes =>
         s"`${name.replace("\\", "\\\\").replace("`", "\\`")}`"
+
+  /** Hive reads no plain name that starts with an underscore */
+  def isRequiredFor(name: String): Boolean = this == BackQuote && name.startsWith("_")
 
 end IdentifierQuote
 
