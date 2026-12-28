@@ -62,7 +62,7 @@ The usual order is `from` → `where` → `add` → `group by` → `agg` → `wh
 | `case when c then a else b end` | `case when c then a else b` (no `end`), or `if c then a else b` |
 | a keyword as a column name (`first`, `last`, `desc`, `order`, `type`) | `` `first` `` (back quotes), or another name |
 | `"col"` for an identifier | `` `col` ``; `"..."` and `'...'` are both string literals |
-| `// comment`, `/* ... */` | `-- comment`; `//` is integer division |
+| `// comment`, `/* ... */` | `-- comment` |
 | `count(distinct c)` inside `_.` | `c.count_distinct` (SQL `count(distinct c)` also works) |
 | `cast(x as int)` | `x::int` (SQL `cast` also works) |
 | `a || b` | `a + b` or `s"${a}${b}"`; NULL counts as `''` |
@@ -133,8 +133,8 @@ select id, amount
 ```
 
 `model`, `def`, `table` declarations, `for` loops, `import`, writes, and `wvlet build`
-pipelines are in [references/models.md](references/models.md). To finish a dbt project converted
-by `wvlet import dbt`, follow [references/dbt-migration.md](references/dbt-migration.md).
+pipelines are in [references/models.md](references/models.md). To migrate a dbt project,
+follow [references/dbt-migration.md](references/dbt-migration.md).
 
 ## Running
 
