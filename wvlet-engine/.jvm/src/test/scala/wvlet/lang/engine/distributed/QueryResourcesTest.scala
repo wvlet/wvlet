@@ -73,21 +73,18 @@ class QueryResourcesTest extends UniTest:
     tables.map(t => e.catalog.find(t).get.estimatedRows.get).sum
 
   test("should count the rows of the tables that a query reads, once each") {
-    // Two scans: q3's joins read each table once, and read no result of the query as input
     usageOf(engine(), "q3").inputRows shouldBe Some(rowsOf("customer", "orders", "lineitem"))
   }
 
   test("should count a query whose rows are pulled one batch at a time") {
     val e        = engine()
     val streamed =
-      counted("q6") { q =>
+      counted("q3") { q =>
         val stream = e.openStream(q)
-        while stream.next() != null do
-          (
-        )
+        Iterator.continually(stream.next()).takeWhile(_ != null).foreach(_ => ())
         stream.close()
       }
-    streamed.inputRows shouldBe usageOf(engine(), "q6").inputRows
+    streamed.inputRows shouldBe usageOf(engine(), "q3").inputRows
     streamed.cpuNanos.exists(_ > 0) shouldBe true
     streamed.peakMemoryBytes.exists(_ > 0) shouldBe true
   }
