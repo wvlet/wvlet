@@ -70,6 +70,17 @@ JobPools StopsRunning         invariant safe           violation small
 JobPools PoolLosses           invariant neverFinish    violation small
 JobPools PoolDeaths           invariant neverOutlives  violation small
 JobPools PoolLosses           invariant neverLate      violation small
+OltpFailover TwoWriters       temporal  commitsEnd     ok        small
+OltpFailover TwoWriters       invariant safe           ok        small
+OltpFailover ThreeWriters     invariant safe           ok        large
+OltpFailover NoPromise        invariant safe           violation small
+OltpFailover ReadsBeforeSync  invariant safe           violation small
+OltpFailover OldReadsPass     invariant safe           violation small
+OltpFailover AnswersBeforeSync invariant safe           violation small
+OltpFailover LongestLogWins   invariant safe           violation large
+OltpFailover TwoWriters       invariant neverAllCommit violation small
+OltpFailover TwoWriters       invariant neverTwoOpen   violation small
+OltpFailover TwoWriters       invariant neverRevives   violation small
 '
 
 mkdir -p logs

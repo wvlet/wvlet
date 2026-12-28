@@ -116,3 +116,32 @@ Left out:
 - A store that refuses every write, after which no task ends until the server restarts.
 - Machines that run a runner of their own, memory and CPUs, exclusive tasks, priorities, a task's time limit, and the pause after a failed launch, which is bounded.
 - A stranger who uses a code first and reports an end (`design/jobs.md` says what stays open).
+
+## `OltpFailover.qnt`
+
+The OLTP store on its replicated log of three nodes, while up to three writers replace each other, also with two running at once. Each transaction reads the only key and writes it, so any two conflict; it may read at one writer and commit at another. The steps follow `OltpStore`, `ReplicatedCommitLog`, `EpochWriter`, and `LogNode`. It joins the check of a commit, the checks that go on during a sync, and the epochs of the log, which Lean proves apart.
+
+- `safe`: what a writer let anyone read or acknowledged is in every later writer's log (`visibleSurvives`), every visible commit read the version right before it (`noLostUpdate`), and a client that was told "committed" finds its commit.
+- `commitsEnd`: under weak fairness, every commit that was accepted is answered, if only with an error. It assumes that at most one node is down, and that a delivery is repeated until it arrives. The code tries each node once per append and stops the writer after a timeout instead, which `die` stands for. So it says that an answer comes, not that a writer stays up. Nothing in the code starts the next writer either.
+
+| Module | What may happen | Result |
+| --- | --- | --- |
+| `TwoWriters` | a node goes down, and the answer of one gets lost | both hold |
+| `ThreeWriters` | two failovers, without other faults | `safe` holds |
+| `NoPromise` | a node takes the log of an epoch before the one it promised | an acknowledged commit is gone |
+| `LongestLogWins` | recovery takes the longest log, not that of the latest epoch | a visible commit is gone |
+| `ReadsBeforeSync` | a new writer lets others read its log before a majority has it | a visible commit is gone |
+| `AnswersBeforeSync` | a commit is acknowledged before a majority has it | an acknowledged commit is gone |
+| `OldReadsPass` | the resolvers accept a read version from before their first check | an update is lost |
+
+`traces.sh` replays the nodes and logs on `Oltp/Epoch.lean`, and the decision about each commit on `Oltp/Commit.lean`. `LateDeaths` is only for that.
+
+`OltpSimulationTest` runs the real log nodes, on faulty disks and networks, and samples orders of events. This spec has every order, for two transactions and at most three writers, and none of the code.
+
+Left out:
+
+- The local log and the log on an object store. A node that restarts, loses its disk, or gets only the records after those it is known to hold: the spec, as Lean, always sends the whole log.
+- Three writers together with lost answers or a node that is down.
+- What a fenced writer's reads miss: it may serve an old state until its next commit.
+- The archive and truncation, runs on disk, checkpoints, and replicas.
+- Several keys, SI, and the memory limits of the resolvers, which only reject more.

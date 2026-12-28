@@ -13,6 +13,8 @@ on:
       - 'formal/WvletFormal/LogCatalog/Requests.lean'
       - 'formal/WvletFormal/JobQueue/Launch.lean'
       - 'formal/WvletFormal/JobQueue/Placement.lean'
+      - 'formal/WvletFormal/Oltp/Commit.lean'
+      - 'formal/WvletFormal/Oltp/Epoch.lean'
   schedule:
     - cron: '30 20 * * *'
   workflow_dispatch:
