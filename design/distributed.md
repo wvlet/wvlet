@@ -386,6 +386,18 @@ With `distributed_mode_selection`, a cluster's `ClusterAccelerator` chooses per 
   - Known limitation: a cancelled durable query's prefix is purged when the run ends, while its workers may still be writing until their next heartbeat.
 - Tests: `ClusterModeTest` (sizing, local and cluster choices, overrides, the toggle off, a local choice planning as the local engine does, the durability rule, one cluster running a `none` and a `durable` query, a durable query refused without a store). `ClusterRaceTest` (each side winning, with no attempt or spool file left on the workers and the losing local side closed; a planned race; the toggle off; the race band).
 
+### Query templates
+
+A repeated query is recognized by its template (`engine/dispatch/QueryTemplates`), so that its past runs can tell how it will run. Nothing chooses an engine by it yet.
+
+- A template is a version and the SHA-256 of the owner, the profile, and the compiled plan in a normal form. The normal form holds names of tables and columns, and is never stored, logged, or sent: only the hash leaves `QueryTemplates`.
+- It comes from the compiler's plan with models expanded, not from the engine's bound plan, which has already computed subqueries into constants and doesn't exist for a query that runs on Trino.
+- Left out: literals, the values of `in` lists and `values`, limits, aliases, the order of `and` conditions, and dates in the names of tables and files. Columns are written as the expressions that compute them, so subqueries, `with` queries, models, and flow steps give the template of the SQL query they stand for.
+- A node without a rule is written with all of its fields. A missing rule can then split a template in two, which costs history, but never merges different plans.
+- Raise `QueryTemplates.Version` when the hash of a query changes. `QueryTemplatesTest` keeps one hash as it is.
+- A flow stage also has a template of its project, flow, and stage names, which holds when its query is edited. The id of a run or an attempt is never part of a template.
+- `PlanFeatures` holds the numbers of the plan: scans, joins, aggregates, sorts, and windows, and from the engine the input bytes after pruning and the input rows, which are absent when a table doesn't tell them.
+
 ## Scaling
 
 The cluster is measured as scaling, from one host to two, on data one host can't hold in memory. It isn't measured as parity with the local engine.

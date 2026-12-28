@@ -104,18 +104,22 @@ object InputSize:
   val empty: InputSize = InputSize(0, 0, 0)
 
   def of(plan: RuntimePlan, footerCache: Boolean = true): InputSize =
-    val seen                            = java.util.IdentityHashMap[SharedCTE, java.lang.Boolean]()
-    def loop(p: RuntimePlan): InputSize =
+    scansOf(plan).map(s => scan(s.source, s.read, s.filter, footerCache)).foldLeft(empty)(_ + _)
+
+  /** The scans of `plan`, with those of a shared CTE's body once */
+  private[engine] def scansOf(plan: RuntimePlan): Seq[RuntimePlan.Scan] =
+    val seen = java.util.IdentityHashMap[SharedCTE, java.lang.Boolean]()
+    def loop(p: RuntimePlan): Seq[RuntimePlan.Scan] =
       p match
-        case RuntimePlan.Scan(source, _, read, filter) =>
-          scan(source, read, filter, footerCache)
+        case s: RuntimePlan.Scan =>
+          Seq(s)
         case RuntimePlan.CTERef(cte, _) =>
           if seen.put(cte, java.lang.Boolean.TRUE) == null then
             loop(cte.body)
           else
-            empty
+            Nil
         case _ =>
-          p.children.foldLeft(empty)((acc, c) => acc + loop(c))
+          p.children.flatMap(loop)
     loop(plan)
 
   private def scan(
