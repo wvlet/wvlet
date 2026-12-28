@@ -82,6 +82,7 @@ object AgreedFunctions:
     "first_value",
     "floor",
     "forall",
+    "format",
     "from_base64",
     "from_big_endian_64",
     "from_hex",

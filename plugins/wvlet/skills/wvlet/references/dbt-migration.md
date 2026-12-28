@@ -91,7 +91,7 @@ A model's config comes from these places. The first one that sets a key wins:
 - **Variables:** `var('x')` becomes `var.x`, with its default in `vars` of `wvlet.json`. A default given
   only in the call, `var('x', 10)`, goes there too. `vars` holds strings, numbers, and booleans: write a list out where
   it is used, or as a `def` that tests it: `def is_european(c: string): boolean = c in ('DE', 'FR')`.
-- **Division:** `/` on two integers gives a fraction in Wvlet and DuckDB, but drops it in Postgres,
+- **Division:** `/` on two integers gives a fraction in Wvlet, also on Trino, but drops it in SQL on Postgres,
   Redshift, Trino, and SQL Server. If the dbt project runs there, write `trunc(a / b)::long`.
 
 ## Sources, seeds, and snapshots

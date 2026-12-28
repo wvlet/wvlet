@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.typer
 
+import wvlet.lang.compiler.DBType
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.MethodSymbolInfo
@@ -232,7 +233,10 @@ object TyperRules:
         op.left.tpe,
         op.right.tpe,
         ctx.compilationUnit.isSQL,
-        ctx.dbType.hasExactDivision
+        ctx.dbType.hasExactDivision ||
+          // SqlGenerator writes this division of a flow as one of doubles
+          ctx.dbType == DBType.Trino &&
+          !ctx.compilationUnit.isSQL && isInteger(op.left.tpe) && isInteger(op.right.tpe)
       )
       op
     case op: Eq =>
@@ -260,6 +264,13 @@ object TyperRules:
       op.tpe = logicalType("OR", op.left.tpe, op.right.tpe)
       op
   }
+
+  private[compiler] def isInteger(tpe: Type): Boolean =
+    tpe match
+      case ShortType | IntType | LongType =>
+        true
+      case _ =>
+        false
 
   /**
     * The result type of a sign prefix (e.g. -5): the type of its operand

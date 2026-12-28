@@ -72,7 +72,7 @@ class AgreedFunctionsTest extends UniTest:
 
   test("should leave out the functions whose results differ") {
     AgreedFunctions.trino.contains("upper") shouldBe true
-    AgreedFunctions.trino.intersect(Set("format", "median", "max_by", "gcd")) shouldBe Set.empty
+    AgreedFunctions.trino.intersect(Set("median", "max_by", "gcd")) shouldBe Set.empty
     AgreedFunctions.hive.intersect(Set("format", "approx_quantile", "transform")) shouldBe Set.empty
   }
 

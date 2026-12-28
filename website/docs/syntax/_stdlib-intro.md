@@ -98,7 +98,7 @@ The engine that runs the query, or the database you compile it for, picks the va
 
 Pattern strings stay engine-specific even when Wvlet maps the function name:
 
-- `format` takes a strftime-style pattern on the Wvlet engine, DuckDB, and BigQuery (`'%Y-%m-%d'`), a MySQL-style pattern on Trino (`'%Y-%m-%d'` with `%i` for minutes), a Java SimpleDateFormat pattern on Hive (`'yyyy-MM-dd'`), and a SQL format model on Snowflake (`'YYYY-MM-DD'`).
+- `format` of a date or a timestamp takes a strftime-style pattern (`'%Y-%m-%d %H:%M'`) on the Wvlet engine, DuckDB, BigQuery, Trino, and Hive, and a SQL format model on Snowflake (`'YYYY-MM-DD'`). On Hive, these codes work: `%Y %y %m %d %H %I %M %S %f %j %p %B %b %A %a`.
 - Snowflake's JSON paths omit the leading `$.`.
 
 On the Wvlet engine, a call must name a standard library function or a function that the engine implements. Any other name fails with `FUNCTION_NOT_FOUND` when the query compiles. When you compile for DuckDB or Trino, their own functions are bundled with the standard library, so calls such as `bit_count(x)` type-check offline and pass through to the generated SQL. For other databases, or for user-defined functions of a database, import its function catalog with [`wvlet catalog import`](../usage/catalog-import.md).

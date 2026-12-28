@@ -92,8 +92,8 @@ trait date in trino = {
   def diff_months(other:date): long = sql"date_diff('month',date_trunc('month',${this}),date_trunc('month',${other}))"
   def diff_years(other:date): long = sql"date_diff('year',date_trunc('year',${this}),date_trunc('year',${other}))"
 
-  -- Format the date with a MySQL-style pattern (e.g. '%Y-%m-%d')
-  def format(pattern:string): string = sql"date_format(cast(${this} as timestamp),${pattern})"
+  -- date_format takes MySQL's patterns, which write minutes as %i and names as %M and %W
+  def format(pattern:string): string = sql"date_format(cast(${this} as timestamp),replace(replace(replace(${pattern},'%M','%i'),'%B','%M'),'%A','%W'))"
 
   -- The last day of the month of this date
   def last_day: date = sql"last_day_of_month(${this})"
@@ -127,8 +127,8 @@ trait date in hive = {
   def diff_months(other:date): long = sql"cast((year(${other}) - year(${this})) * 12 + month(${other}) - month(${this}) as bigint)"
   def diff_years(other:date): long = sql"cast(year(${other}) - year(${this}) as bigint)"
 
-  -- Format the date with a Java SimpleDateFormat pattern (e.g. 'yyyy-MM-dd')
-  def format(pattern:string): string = sql"date_format(${this},${pattern})"
+  -- date_format takes only a constant pattern of Java, so each code is replaced by its text
+  def format(pattern:string): string = sql"replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(${pattern},'%Y',date_format(${this},'yyyy')),'%y',date_format(${this},'yy')),'%m',date_format(${this},'MM')),'%d',date_format(${this},'dd')),'%j',date_format(${this},'DDD')),'%B',date_format(${this},'MMMM')),'%b',date_format(${this},'MMM')),'%A',date_format(${this},'EEEE')),'%a',date_format(${this},'EEE')),'%H','00'),'%M','00'),'%S','00')"
 
   -- The last day of the month of this date
   def last_day: date = sql"cast(last_day(${this}) as date)"

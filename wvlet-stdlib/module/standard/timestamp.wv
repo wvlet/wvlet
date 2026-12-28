@@ -112,8 +112,8 @@ trait timestamp in trino = {
   def diff_hours(other:timestamp): long = sql"date_diff('hour',date_trunc('hour',${this}),date_trunc('hour',${other}))"
   def diff_days(other:timestamp): long = sql"date_diff('day',date_trunc('day',${this}),date_trunc('day',${other}))"
 
-  -- Format the timestamp with a MySQL-style pattern (e.g. '%Y-%m-%d %H:%i:%S')
-  def format(pattern:string): string = sql"date_format(${this},${pattern})"
+  -- date_format takes MySQL's patterns, which write minutes as %i and names as %M and %W
+  def format(pattern:string): string = sql"date_format(${this},replace(replace(replace(${pattern},'%M','%i'),'%B','%M'),'%A','%W'))"
 
   -- Unix epoch seconds of this timestamp. The bare timestamp is interpreted as UTC
   -- regardless of the session time zone, matching DuckDB's epoch() semantics
@@ -156,8 +156,8 @@ trait timestamp in hive = {
 
   def truncate_to(unit:string): timestamp = sql"cast(case lower(${unit}) when 'second' then date_format(${this},'yyyy-MM-dd HH:mm:ss') when 'minute' then date_format(${this},'yyyy-MM-dd HH:mm:00') when 'hour' then date_format(${this},'yyyy-MM-dd HH:00:00') when 'day' then date_format(${this},'yyyy-MM-dd 00:00:00') when 'week' then concat(date_sub(${this}, pmod(dayofweek(${this}) + 5, 7)), ' 00:00:00') when 'month' then concat(trunc(${this},'MONTH'), ' 00:00:00') when 'quarter' then concat(trunc(${this},'QUARTER'), ' 00:00:00') when 'year' then concat(trunc(${this},'YEAR'), ' 00:00:00') else cast(assert_true(lower(${unit}) is null) as string) end as timestamp)"
 
-  -- Format the timestamp with a Java SimpleDateFormat pattern (e.g. 'yyyy-MM-dd HH:mm:ss')
-  def format(pattern:string): string = sql"date_format(${this},${pattern})"
+  -- date_format takes only a constant pattern of Java, so each code is replaced by its text
+  def format(pattern:string): string = sql"replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(${pattern},'%Y',date_format(${this},'yyyy')),'%y',date_format(${this},'yy')),'%m',date_format(${this},'MM')),'%d',date_format(${this},'dd')),'%H',date_format(${this},'HH')),'%I',date_format(${this},'hh')),'%M',date_format(${this},'mm')),'%S',date_format(${this},'ss')),'%f',date_format(${this},'SSSSSS')),'%j',date_format(${this},'DDD')),'%p',date_format(${this},'a')),'%B',date_format(${this},'MMMM')),'%b',date_format(${this},'MMM')),'%A',date_format(${this},'EEEE')),'%a',date_format(${this},'EEE'))"
 
   -- Unix epoch seconds of this timestamp, evaluated in the session time zone
   def to_unixtime: long = sql"(cast(datediff(${this},cast('1970-01-01' as date)) as bigint) * 86400 + hour(${this}) * 3600 + minute(${this}) * 60 + second(${this}))"
