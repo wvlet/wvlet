@@ -2134,6 +2134,11 @@ class LogWarehouse(
   private def columnIds(columns: Seq[(Int, ColumnRow)], schema: Schema): IndexedSeq[Option[Int]] =
     schema.fields.map(f => columns.find(_._2.name.equalsIgnoreCase(f.name)).map(_._1))
 
+  /** Whether table `key` has exactly the columns of `schema`: their names, order, and types */
+  def hasColumns(key: String, schema: Schema): Boolean = lookup(current, key).exists((id, row) =>
+    schemaColumns(current, id, row, schema).isEmpty
+  )
+
   /**
     * The staged columns of a table at `row` becoming `schema`: a column of the same name keeps its
     * id when its type widens, and the others are new
@@ -3599,6 +3604,18 @@ class LogWarehouse(
       reads: Seq[TableRead]
   ): WarehouseTable = write(key, schema, batches, properties, mustBeNew = false, reads = reads)
 
+  /**
+    * Replaces table `key` as [[replace]] does, but with new columns in the order of `schema`, where
+    * [[replace]] keeps the column ids of columns it finds by name. Columns are in the order of
+    * their ids, so a kept column would come before a new one
+    */
+  def replaceColumns(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      properties: Map[String, String]
+  ): WarehouseTable = write(key, schema, batches, properties, mustBeNew = false, newColumns = true)
+
   override def createWith(
       key: String,
       schema: Schema,
@@ -3661,11 +3678,12 @@ class LogWarehouse(
       properties: Map[String, String],
       mustBeNew: Boolean,
       reserved: Boolean = false,
-      reads: Seq[TableRead] = Nil
+      reads: Seq[TableRead] = Nil,
+      newColumns: Boolean = false
   ): WarehouseTable =
     committed(key) { (tx, view) =>
       val since = readAt(view, key, reads)
-      val s     = stageTable(tx, view, key, schema, properties, mustBeNew, reserved)
+      val s     = stageTable(tx, view, key, schema, properties, mustBeNew, reserved, newColumns)
       stageRows(tx, s, writeInTableOrder(tx, s.table, schema, batches), since)
     }
 
@@ -3679,7 +3697,8 @@ class LogWarehouse(
       schema: Schema,
       properties: Map[String, String],
       mustBeNew: Boolean = false,
-      reserved: Boolean = false
+      reserved: Boolean = false,
+      newColumns: Boolean = false
   ): StagedTable =
     val staged =
       lookup(view, key) match
@@ -3696,7 +3715,12 @@ class LogWarehouse(
           val t       = tx.ref(id)
           val version =
             schemaColumns(view, id, row, schema) match
-              case Some(cols) =>
+              case Some(kept) =>
+                val cols =
+                  if newColumns then
+                    kept.map(c => SchemaColumn(None, c.name, c.dataType))
+                  else
+                    kept
                 tx.stage(Seq(SetSchema(t, row.schemaVersion, cols)))
                 checkFieldIds(tx, t)
                 row.schemaVersion + 1
