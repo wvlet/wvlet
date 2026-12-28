@@ -98,7 +98,7 @@ The engine that runs the query, or the database you compile it for, picks the va
 
 Pattern strings stay engine-specific even when Wvlet maps the function name:
 
-- `format` takes a strftime-style pattern on the Wvlet engine, DuckDB, BigQuery, Trino, and Hive (`'%Y-%m-%d %H:%M'`), and a SQL format model on Snowflake (`'YYYY-MM-DD'`).
+- `format` takes a strftime-style pattern on the Wvlet engine, DuckDB, and BigQuery (`'%Y-%m-%d'`), a MySQL-style pattern on Trino (`'%Y-%m-%d'` with `%i` for minutes), a Java SimpleDateFormat pattern on Hive (`'yyyy-MM-dd'`), and a SQL format model on Snowflake (`'YYYY-MM-DD'`).
 - Hive's `split` treats the separator as a regular expression.
 - Snowflake's JSON paths omit the leading `$.`.
 

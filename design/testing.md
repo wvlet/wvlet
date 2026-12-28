@@ -158,11 +158,13 @@ bench/run.py wait <name>                                   # fetch runs.tsv and 
 
 ## Hive
 
-`HiveConnectorTest`, `HiveBasicSpec`, and the Hive test of `StdLibAgreementTest` need a HiveServer2, named by `WVLET_TEST_HIVE=<host>:<port>`, and skip without it. The daily tests start one in a container. Locally:
+`HiveConnectorTest`, `HiveBasicSpec`, and the Hive tests of `StdLibAgreementTest` and `TPCHAgreementTest` need a HiveServer2, named by `WVLET_TEST_HIVE=<host>:<port>`, and skip without it. The daily tests start one in a container. Locally:
 
 ```bash
 docker run --rm --name wvlet-hive -p 127.0.0.1:10000:10000 -e SERVICE_NAME=hiveserver2 apache/hive:4.2.1
 WVLET_TEST_HIVE=localhost:10000 ./sbt "runnerJVM/testOnly *HiveConnectorTest *HiveBasicSpec"
+# The tables of TPCHAgreementTest
+.github/scripts/copy-tpch-to-hive.sh wvlet-hive
 ```
 
 The server takes about 20 seconds to answer, also after it opens the port. The image runs on x86 and ARM. A test that needs rows to be right on Hive goes here: `HiveSyntaxTest` and `SqlHiveSpec` check only that SQL parses.

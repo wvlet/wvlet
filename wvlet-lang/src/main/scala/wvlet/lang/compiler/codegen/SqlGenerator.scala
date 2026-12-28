@@ -799,6 +799,22 @@ object SqlGenerator:
       case _ =>
         Option(item.nameExpr).filterNot(_.isEmpty).map(_.leafName)
 
+  /** A query that is the only value of a list */
+  private object OnlySubQuery:
+    def unapply(e: Expression): Option[SubQueryExpression] =
+      e match
+        case q: SubQueryExpression =>
+          Some(q)
+        case ListExpr(List(only), _) =>
+          unapply(only)
+        case a: FunctionArg =>
+          unapply(a.value)
+        case _ =>
+          None
+
+  private def isInList(before: String, after: String): Boolean =
+    before.matches("(?is).*\\bin\\s*\\(\\s*") && after.stripLeading.startsWith(")")
+
   private def passesThrough(item: Attribute): Boolean =
     item match
       case _: AllColumns | _: ResolvedAttribute | _: UnresolvedAttribute | _: AttributeRef =>
@@ -2833,7 +2849,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       accepted: Boolean
   )(using sc: SyntaxContext): Doc =
     if accepted then
-      val (items, input) = aggregationItems(s, merged.orderBy)
+      val (items, input)                        = aggregationItems(s, merged.orderBy)
+      def keysOf(g: GroupBy): List[GroupingKey] = g
+        .groupingKeys
+        .map(writeOutSelectedKey(_, s.selectItems, g.child))
       s.child match
         case g: GroupBy =>
           relation(
@@ -2841,7 +2860,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             merged.copy(
               selectItems = items,
               orderBy = groupSortKeys(merged.orderBy, g, items),
-              groupingKeys = g.groupingKeys,
+              groupingKeys = keysOf(g),
               groupByDistinct = g.distinct
             )
           )
@@ -2852,7 +2871,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             merged.copy(
               selectItems = items,
               orderBy = groupSortKeys(merged.orderBy, g, items),
-              groupingKeys = g.groupingKeys,
+              groupingKeys = keysOf(g),
               groupByDistinct = g.distinct,
               having = h :: merged.having
             )
@@ -2877,6 +2896,36 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     namedKeys(g.groupingKeys).filterNot(isReadable),
     isOwned = isAggregateCall
   )
+
+  /**
+    * A key that names a column of the select list, `group by k select k = f(x)`, as its expression.
+    * Trino and Hive read only the columns of the input in GROUP BY
+    */
+  private def writeOutSelectedKey(
+      key: GroupingKey,
+      items: List[Attribute],
+      input: Relation
+  ): GroupingKey =
+    key match
+      case k @ UnresolvedGroupingKey(_, id: Identifier, _)
+          if (
+            dbType == DBType.Trino || dbType == DBType.Hive
+          ) && isUnknownTo(id, input) =>
+        items
+          .collectFirst {
+            case item @ SingleColumn(_, e, _)
+                if !SqlGenerator.passesThrough(item) &&
+                  SqlGenerator.outputName(item).exists(_.equalsIgnoreCase(id.leafName)) =>
+              k.copy(child = e)
+          }
+          .getOrElse(k)
+      case other =>
+        other
+
+  private def isUnknownTo(id: Identifier, input: Relation): Boolean =
+    val columns = input.relationType
+    columns.isResolved && columns.fields.nonEmpty &&
+    !columns.fields.exists(_.name.name.equalsIgnoreCase(id.leafName))
 
   /** `keys` over the groups of `g`, except for the names of the select list `items` */
   private def groupSortKeys(keys: List[SortItem], g: GroupBy, items: List[Attribute])(using
@@ -4990,12 +5039,17 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           i.parts
             .zipWithIndex
             .map { (part, k) =>
-              if part.isInstanceOf[StringPart] ||
-                SqlPrecedence.isBounded(textAt(k - 1), textAt(k + 1))
-              then
-                expr(part)
-              else
-                operand(part, SqlPrecedence.neededBetween(textAt(k - 1), textAt(k + 1)))
+              part match
+                case SqlGenerator.OnlySubQuery(q)
+                    if SqlGenerator.isInList(textAt(k - 1), textAt(k + 1)) =>
+                  // In parentheses of its own, the query would be a single value
+                  query(q.query, SQLBlock())(using InStatement)
+                case _
+                    if part.isInstanceOf[StringPart] ||
+                      SqlPrecedence.isBounded(textAt(k - 1), textAt(k + 1)) =>
+                  expr(part)
+                case _ =>
+                  operand(part, SqlPrecedence.neededBetween(textAt(k - 1), textAt(k + 1)))
             }
         )
       case s: SubQueryExpression =>

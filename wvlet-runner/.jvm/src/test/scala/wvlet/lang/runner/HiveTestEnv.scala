@@ -25,6 +25,9 @@ object HiveTestEnv:
 
   val missingMessage: String = "WVLET_TEST_HIVE is not set"
 
+  /** The folder on the server that has `<table>/<table>.parquet` for each file of spec/tpch/data */
+  val tpchFolder: String = "/tmp/wvlet-tpch"
+
   /** Downloads the driver if needed, which isn't on the classpath of the tests */
   def connectorConfig: ConnectorConfig =
     if !JdbcDriver.hive.isAvailable then

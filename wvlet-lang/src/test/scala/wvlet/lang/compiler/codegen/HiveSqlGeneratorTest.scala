@@ -72,7 +72,8 @@ class HiveSqlGeneratorTest extends UniTest:
     flowSQL(
       "from t select row_number() over (partition by g order by v, g, v desc) as r"
     ) shouldContain "order by v, g)"
-    flowSQL("from t select a, b order by a desc, b, a") shouldContain "order by a desc nulls last, b"
+    flowSQL("from t select a, b order by a desc, b, a") shouldContain
+      "order by a desc nulls last, b"
     printSQL("select a from t order by a, a desc", DBType.Trino) shouldContain "a, a desc"
   }
 
@@ -135,6 +136,29 @@ class HiveSqlGeneratorTest extends UniTest:
     val sql = compiledSQL("from [[1, 2]] as t(x, y) agg x.variance as v, x.min_by(y) as m")
     sql shouldContain "var_samp(x)"
     sql shouldContain "min(case when (y) is not null and x is not null then struct(y, x) end).col2"
+  }
+
+  test("should compare with the rows of a query, not with its single value") {
+    val flow =
+      """from [[1], [2]] as t(x)
+        |where x.not_in(from [[2]] as u(y) select y) and x.in(from [[1]] as u(y) select y)"""
+        .stripMargin
+    Seq(DBType.Hive, DBType.Trino).foreach { db =>
+      val sql = compiledSQL(flow, db)
+      sql shouldContain "x not in (select y from"
+      sql shouldContain "x in (select y from"
+    }
+    compiledSQL("from [[1]] as t(x) where x.in(1, 2)") shouldContain "x in (1, 2)"
+  }
+
+  test("should write out a group key that the select list names") {
+    val flow = "from [[1, 2]] as t(x, y) group by k select k = x, total = y.sum"
+    Seq(DBType.Hive, DBType.Trino).foreach { db =>
+      compiledSQL(flow, db) shouldContain "group by x"
+    }
+    compiledSQL(flow, DBType.DuckDB) shouldContain "group by k"
+    // A column of the input comes before a name of the select list
+    compiledSQL("from [[1, 2]] as t(x, y) group by y select y = x.max") shouldContain "group by y"
   }
 
   test("should not lend the functions of Hive to another engine") {

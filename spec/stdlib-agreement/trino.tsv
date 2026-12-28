@@ -9,10 +9,14 @@ error	2.345.round_half_even(2)
 error	12.gcd(18)
 error	4.lcm(6)
 error	5.factorial
+differs	'2024-03-15 10:30:45'.to_timestamp.format('%Y-%m-%d %H:%M')
 differs	'2024-03-15'.type_of
 error	from [[1, 2], [2, 4], [3, 7]] as t(x, y) agg y.regr_r2(x)
 error	'7n42DGM5Tflk9n8mt7Fhc7'.from_base62
 error	'019078e5-3f6a-7b1c-8d4e-2f9a0b1c3d5e'.to_uuid.to_base62
+differs	'2024-03-15 10:05:09'.to_timestamp.format('%Y-%m-%dT%H:%M:%S')
+differs	'2024-03-15 10:05:09'.to_timestamp.format('%A, %B %d at %H')
+differs	'2024-03-15 15:05:09'.to_timestamp.format('%a %I:%M %p, day %j of %y')
 differs	from [['a', 1], [null, 9]] as t(n, s) agg n.max_by(s)
 differs	from [[1], [2], [3], [4]] as t(x) agg x.median
 differs	7 / 2

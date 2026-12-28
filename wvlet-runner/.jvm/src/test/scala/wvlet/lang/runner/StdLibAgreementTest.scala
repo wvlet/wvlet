@@ -13,24 +13,15 @@
  */
 package wvlet.lang.runner
 
-import wvlet.lang.api.v1.query.QueryRequest
-import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.ConnectorConfig
-import wvlet.lang.catalog.Profile
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.lsp.StdLibReference
-import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.StdLibExamples
-import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.connector.trino.TestTrinoServer
-import wvlet.uni.json.JSON
-import wvlet.uni.log.LogLevel
 import wvlet.uni.test.TestTag.Integration
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Paths
-import scala.util.control.NonFatal
 
 /**
   * Runs the examples of the standard library on Trino and Hive, and compares their rows with those
@@ -38,62 +29,7 @@ import scala.util.control.NonFatal
   * `spec/stdlib-agreement/<engine>.tsv`, and all rows are in `target/stdlib-agreement/<engine>.tsv`
   */
 class StdLibAgreementTest extends UniTest:
-
-  private class Engine(connector: ConnectorConfig) extends AutoCloseable:
-    private val workEnv  = WorkEnv("target/stdlib-agreement/work", logLevel = LogLevel.ERROR)
-    private val profile  = Profile(connector.name, Seq(connector.copy(default = true)))
-    private val provider = ConnectorProvider(workEnv)
-    private val threads  = ThreadManager()
-    private val runner   = WvletScriptRunner(
-      workEnv,
-      WvletScriptRunnerConfig(
-        interactive = false,
-        profile = profile,
-        catalog = connector.catalog,
-        schema = connector.schema,
-        precompileSourcePaths = false
-      ),
-      QueryExecutor(provider, profile, workEnv),
-      threads
-    )
-
-    /** The rows of the example, or the first line of the error */
-    def run(example: String): Either[String, Seq[Seq[Any]]] =
-      try
-        val r =
-          runner.runStatement(
-            QueryRequest(
-              query = StdLibExamples.queryOf(example),
-              querySelection = QuerySelection.All
-            )
-          )(using QueryProgressMonitor.noOp)
-        def rowsOf(q: QueryResult): Option[TableRows] =
-          q match
-            case t: TableRows =>
-              Some(t)
-            case QueryResultList(list) =>
-              list.reverseIterator.flatMap(rowsOf).nextOption()
-            case _ =>
-              None
-        r.getError match
-          case Some(e) =>
-            Left(message(e))
-          case None =>
-            rowsOf(r)
-              .map(t => t.positionalRows.getOrElse(t.rows.map(_.values.toIndexedSeq)))
-              .toRight("no rows")
-      catch
-        case NonFatal(e) =>
-          Left(message(e))
-
-    private def message(e: Throwable): String = s"${e.getMessage}".linesIterator.next().take(300)
-
-    override def close(): Unit =
-      runner.close()
-      threads.close()
-      provider.close()
-
-  end Engine
+  import EngineAgreement.*
 
   // Where engines are known to disagree, and the documented examples don't show it
   private val edgeCases: List[(String, String)] = List(
@@ -142,8 +78,8 @@ class StdLibAgreementTest extends UniTest:
   ).map("edge case" -> _)
 
   private def compare(connector: ConnectorConfig): Unit =
-    val wvlet  = Engine(ConnectorConfig(name = "wvlet", `type` = "wvlet"))
-    val other  = Engine(connector)
+    val wvlet  = Engine(profileOf(ConnectorConfig(name = "wvlet", `type` = "wvlet")))
+    val other  = Engine(profileOf(connector))
     val report =
       try
         val documented =
@@ -153,8 +89,8 @@ class StdLibAgreementTest extends UniTest:
             example <- e.examples
           yield (e.name, example)
         (documented ++ edgeCases).map { (name, example) =>
-          val expected = wvlet.run(example)
-          val actual   = other.run(example)
+          val expected = wvlet.run(StdLibExamples.queryOf(example))
+          val actual   = other.run(StdLibExamples.queryOf(example))
           val state    =
             if actual.isLeft then
               "error"
@@ -189,55 +125,6 @@ class StdLibAgreementTest extends UniTest:
       )
 
   end compare
-
-  private def write(path: String, lines: List[String]): Unit =
-    val file = Paths.get(path)
-    Files.createDirectories(file.getParent)
-    Files.writeString(file, lines.mkString("", "\n", "\n"))
-
-  private def text(r: Either[String, Seq[Seq[Any]]]): String = r.fold(
-    e => s"ERROR ${e}",
-    _.map(_.map(String.valueOf).mkString("[", ", ", "]")).mkString(" ")
-  )
-
-  private def canonical(r: Either[String, Seq[Seq[Any]]]): Any = r.map(_.map(_.map(value)))
-
-  /** A value without what only its printing decides: the form of a list, zeros, the last digits */
-  private def value(v: Any): Any =
-    v match
-      case m: scala.collection.Map[?, ?] =>
-        m.map((k, x) => String.valueOf(k) -> value(x)).toMap
-      case xs: Iterable[?] =>
-        xs.map(value).toList
-      case json: String if json.matches("""(?s)\[.*\]|\{.*\}""") =>
-        try
-          value(plain(JSON.parse(json)))
-        catch
-          case NonFatal(_) =>
-            json
-      case null =>
-        null
-      case other =>
-        val s = other.toString
-        if s.matches("""-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?""") then
-          BigDecimal(s).round(java.math.MathContext(12)).bigDecimal.stripTrailingZeros.toString
-        else if s.matches("""[0-9-]{10} [0-9:]{8}\.0+""") then
-          s.takeWhile(_ != '.')
-        else
-          s
-
-  private def plain(j: JSON.JSONValue): Any =
-    j match
-      case JSON.JSONArray(xs) =>
-        xs.map(plain)
-      case JSON.JSONObject(kvs) =>
-        kvs.map((k, x) => k -> plain(x)).toMap
-      case JSON.JSONString(x) =>
-        x
-      case _: JSON.JSONNull =>
-        null
-      case other =>
-        other.toString
 
   test("should give the same rows on Trino", Integration) {
     val server = TestTrinoServer().withCustomMemoryPlugin
