@@ -28,17 +28,20 @@ import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.api.v1.job.TaskSpec
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.oltp.Bytes
 import wvlet.lang.oltp.CommitLog
 import wvlet.lang.oltp.LsmStore
 import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.SegmentCommitLog
+import wvlet.lang.oltp.StoreLock
 import wvlet.lang.oltp.TxnRecord
 import wvlet.lang.server.auth.Authenticator
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceException
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+import wvlet.uni.io.WriteMode
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -1093,35 +1096,13 @@ class JobStoreTest extends UniTest:
   }
 
   test("should keep the folder locked until a flush that outlives the close ends") {
-    val flushing = CountDownLatch(1)
-    val resume   = CountDownLatch(1)
-    // A flush ends with a truncation of the log
-    class HeldLog(log: CommitLog) extends CommitLog:
-      override def truncateBefore(version: Long): Unit =
-        flushing.countDown()
-        resume.await()
-        log.truncateBefore(version)
-      override def append(records: IndexedSeq[TxnRecord]): Unit = log.append(records)
-      override def readFrom(version: Long): Iterator[TxnRecord] = log.readFrom(version)
-      override def lastVersion: Long                            = log.lastVersion
-      override def close(): Unit                                = log.close()
-
     val config = newConfig()
-    val store  = JobStore.openLocal(
-      config,
-      dir =>
-        val s = OltpStore(
-          OltpConfig().withMemtableBytes(1),
-          HeldLog(SegmentCommitLog(dir / "log")),
-          LsmStore.open(dir / "runs")
-        )
-        s.closeWaitMillis = 50
-        s
-    )
+    val held   = HeldFlushes()
+    val store  = JobStore.openLocal(config, held.open)
     store.write(Seq(JobWrite.Create(job("q1")))) shouldBe Seq(true)
-    flushing.await(20, TimeUnit.SECONDS) shouldBe true
+    held.flushing.await(20, TimeUnit.SECONDS) shouldBe true
     store.close()
-    checkLockedUntil(config)(resume.countDown())
+    checkLockedUntil(config)(held.resume.countDown())
   }
 
   test("should keep the folder locked until a mirror job that outlives the close ends") {
@@ -1134,6 +1115,173 @@ class JobStoreTest extends UniTest:
     store.close()
     checkLockedUntil(config)(resume.countDown())
   }
+
+  test("should close the store before it unlocks the folder when format.json can't be written") {
+    val config                    = newConfig()
+    val format                    = IOPath.parse(config.dir) / "format.json"
+    val held                      = HeldFlushes()
+    var opened: Option[OltpStore] = None
+    val e                         = intercept[Exception](
+      JobStore.openLocal(
+        config,
+        dir =>
+          val s = held.open(dir)
+          opened = Some(s)
+          val tx = s.begin()
+          tx.put(Bytes("x"), Bytes("1"))
+          tx.commit()
+          held.flushing.await(20, TimeUnit.SECONDS) shouldBe true
+          // Neither a write nor a rename replaces a folder with files
+          FileSystem.writeString(format / "file", "")
+          s
+      )
+    )
+    e.getMessage shouldContain config.dir
+    opened.get.hasStopped shouldBe false
+    // The flush still writes to the folder
+    intercept[WvletLangException](StoreLock.acquire(config.dir))
+    held.resume.countDown()
+    eventually(Try(StoreLock.acquire(config.dir)).toOption).release()
+    opened.get.hasStopped shouldBe true
+  }
+
+  /** A closed store with job q1, whose runs and log both hold data */
+  private def recorded(): JobStoreConfig =
+    val config = newConfig()
+    val store  = JobStore.openLocal(
+      config,
+      dir =>
+        OltpStore(
+          OltpConfig().withMemtableBytes(1),
+          SegmentCommitLog(dir / "log"),
+          LsmStore.open(dir / "runs")
+        )
+    )
+    store.write(Seq(JobWrite.Create(job("q1")))) shouldBe Seq(true)
+    val runs = IOPath.parse(config.dir) / "store" / "runs"
+    eventually(FileSystem.list(runs).find(_.fileName.endsWith(".run")))
+    store.close()
+    config
+
+  private def firstFile(folder: IOPath, suffix: String): IOPath = FileSystem
+    .list(folder)
+    .filter(_.fileName.endsWith(suffix))
+    .minBy(_.fileName)
+
+  private def movedFolders(config: JobStoreConfig): Seq[String] = FileSystem
+    .list(IOPath.parse(config.dir))
+    .map(_.fileName)
+    .filter(_.startsWith("unreadable-"))
+
+  test("should refuse to open on a disk error, and keep the store") {
+    Seq[IOPath => IOPath](
+      _ / "format.json",
+      _ / "store" / "pins",
+      _ / "store" / "runs" / LsmStore.manifestName,
+      d => firstFile(d / "store" / "runs", ".run"),
+      d => firstFile(d / "store" / "log", ".log")
+    ).foreach { fileIn =>
+      val config = recorded()
+      val dir    = IOPath.parse(config.dir)
+      val file   = fileIn(dir)
+      // Reads fail while a folder is in the file's place
+      val away = dir / "away"
+      FileSystem.move(file, away)
+      FileSystem.createDirectory(file)
+      val e = intercept[WvletLangException](JobStore.open(config))
+      e.getMessage shouldContain config.dir
+      e.getMessage shouldContain file.fileName
+      movedFolders(config) shouldBe Nil
+
+      FileSystem.delete(file)
+      FileSystem.move(away, file)
+      withStore(config) { s =>
+        s.movedAside shouldBe None
+        s.get("q1").map(_.jobId) shouldBe Some("q1")
+      }
+    }
+  }
+
+  test("should refuse to open on an error that says nothing about the files") {
+    val config = recorded()
+    val e      = intercept[WvletLangException](
+      JobStore.openLocal(config, _ => throw IllegalStateException("no idea"))
+    )
+    e.getMessage shouldContain "no idea"
+    movedFolders(config) shouldBe Nil
+    withStore(config)(_.get("q1").isDefined shouldBe true)
+  }
+
+  test("should move a store aside whose files can't be read") {
+    def overwrite(path: IOPath, bytes: Array[Byte]) = FileSystem.writeBytes(
+      path,
+      bytes,
+      WriteMode.Create
+    )
+    Seq[IOPath => Unit](
+      d => overwrite(d / "format.json", "{".getBytes),
+      d => overwrite(d / "format.json", Array[Byte](-1, -2)),
+      d => FileSystem.delete(d / "format.json"),
+      d => overwrite(d / "store" / "pins", "?".getBytes),
+      d => overwrite(d / "store" / "runs" / LsmStore.manifestName, "?".getBytes),
+      d => FileSystem.delete(firstFile(d / "store" / "runs", ".run")),
+      d => overwrite(firstFile(d / "store" / "runs", ".run"), "?".getBytes),
+      d => overwrite(d / "store" / "log" / "x.log", "?".getBytes)
+    ).foreach { break =>
+      val config = recorded()
+      break(IOPath.parse(config.dir))
+      withStore(config) { s =>
+        s.movedAside.isDefined shouldBe true
+        s.get("q1") shouldBe None
+        s.write(Seq(JobWrite.Create(job("q2")))) shouldBe Seq(true)
+      }
+      withStore(config)(_.movedAside shouldBe None)
+    }
+  }
+
+  test("should not write format.json again when its version is the same") {
+    val config = recorded()
+    val format = IOPath.parse(config.dir) / "format.json"
+    // As on a full disk, where a write in place leaves an empty file
+    FileSystem.createDirectory(IOPath.parse(s"${format}.tmp"))
+    val before = FileSystem.info(format).lastModified
+    withStore(config)(_.get("q1").isDefined shouldBe true)
+    FileSystem.info(format).lastModified shouldBe before
+  }
+
+  private def eventually[A](find: => Option[A]): A =
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+    var found    = find
+    while found.isEmpty && System.nanoTime() < deadline do
+      Thread.sleep(10)
+      found = find
+    found.getOrElse(fail("Nothing within 20 seconds"))
+
+  /** Opens stores whose first flush waits for `resume`, and whose close waits only 50 ms for it */
+  private class HeldFlushes:
+    val flushing = CountDownLatch(1)
+    val resume   = CountDownLatch(1)
+
+    // A flush ends with a truncation of the log
+    private class HeldLog(log: CommitLog) extends CommitLog:
+      override def truncateBefore(version: Long): Unit =
+        flushing.countDown()
+        resume.await()
+        log.truncateBefore(version)
+
+      override def append(records: IndexedSeq[TxnRecord]): Unit = log.append(records)
+      override def readFrom(version: Long): Iterator[TxnRecord] = log.readFrom(version)
+      override def lastVersion: Long                            = log.lastVersion
+      override def close(): Unit                                = log.close()
+
+    def open(dir: IOPath): OltpStore =
+      val s = OltpStore(
+        OltpConfig().withMemtableBytes(1),
+        HeldLog(SegmentCommitLog(dir / "log")),
+        LsmStore.open(dir / "runs")
+      )
+      s.closeWaitMillis = 50
+      s
 
   /** The store with job q1 at `config` can't be opened until `end` */
   private def checkLockedUntil(config: JobStoreConfig)(end: => Unit): Unit =

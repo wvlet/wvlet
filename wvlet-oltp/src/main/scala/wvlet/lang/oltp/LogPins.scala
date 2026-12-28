@@ -19,6 +19,8 @@ import wvlet.uni.io.IOPath
 import wvlet.uni.io.WriteMode
 import wvlet.uni.io.WriteOptions
 
+import java.nio.charset.StandardCharsets
+
 /**
   * Named versions after which the log keeps every record, such as a subscriber's last applied
   * version, so it can read the changes after it. A store with a folder keeps them in a file, so a
@@ -76,8 +78,8 @@ object LogPins:
   def open(file: IOPath): LogPins =
     val pins =
       if FileSystem.exists(file) then
-        FileSystem
-          .readString(file)
+        // Bytes that aren't UTF-8 are an invalid line, not the I/O error of readString
+        String(FileSystem.readBytes(file), StandardCharsets.UTF_8)
           .linesIterator
           .filter(_.nonEmpty)
           .map { line =>

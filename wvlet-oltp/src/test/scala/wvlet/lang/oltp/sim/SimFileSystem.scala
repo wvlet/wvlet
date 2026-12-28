@@ -179,6 +179,9 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
 
   end crash
 
+  /** Lets a new process go on after an injected crash that the OS survived, with all its changes */
+  def restart(): Unit = dead = false
+
   private def survivingBytes(f: File): Array[Byte] =
     if java.util.Arrays.equals(f.data, f.synced) || rng.nextDouble() >= keepUnsynced then
       f.synced
