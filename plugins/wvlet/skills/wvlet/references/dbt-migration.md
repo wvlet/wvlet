@@ -18,7 +18,8 @@ snapshots, and variables, which this guide only names.
    (see [What gets lost silently](#what-gets-lost-silently)).
 2. **Start the project** in a new folder with a `wvlet.json`: `{"name": "shop", "vars": {...}}`, with the
    dbt `vars` that queries read. Use dbt's folders: `models/staging`, `models/marts`, `snapshots`,
-   `seeds`, `tests`. A `wvlet.json` makes Wvlet read all of them at any depth. `wvlet init <folder>`
+   `seeds`, `tests`, and put the keys and functions that several models share into a file such as `models/definitions.wv`.
+   A `wvlet.json` makes Wvlet read all of them at any depth. `wvlet init <folder>`
    creates a small project that builds, to look at in a folder of its own.
 3. **Connect the sources.** `source('s', 't')` is the table `<schema>.<identifier>`, where the schema
    defaults to the source's name and the identifier to the table's name. Check that
@@ -50,6 +51,8 @@ A model's config comes from these places. The first one that sets a key wins:
 
 - `schema: x` in dbt builds into `<target schema>_x`, unless the project has its own
   `generate_schema_name` macro. In Wvlet, `schema: 'x'` is used as it is.
+- Seeds, snapshots, and tests have such settings too: `data_tests:` in `dbt_project.yml` with `+severity: warn`
+  applies to every test under it.
 - `enabled: false` leaves out a model, seed, snapshot, or test. Don't port it, and say so in the report.
 - `materialized_view` and adapter-specific materializations become `table` or `incremental`.
 - The wvlet engine stores no views and inlines them into the models that read them. If people query a
@@ -62,11 +65,11 @@ A model's config comes from these places. The first one that sets a key wins:
   dbt's own rendering from `target/compiled/<project>/models/...` if the folder exists, and
   replace the full table names in it by model names. The compiled SQL of an incremental model may hold the
   `is_incremental()` filter: remove it. Without compiled SQL, read the Jinja and write the query it stands for.
-- Then simplify. A CTE that only selects from a `ref()` disappears. In an `incremental` model, make
-  the other CTEs models of their own, without `materialized` or as `incremental` when they
-  aggregate: a model with a `with` clause is rebuilt in full. Name such a model after what a row is, such as `visits_per_page`,
-  and list it in the report, since dbt has no table of that name. Elsewhere, a CTE can become a
-  model that several models share, or a `with x as { ... }`.
+- Then simplify. A CTE that only selects from a `ref()` disappears. Others can stay as
+  `with x as { ... }`, or become a model that several models share. In an `incremental` model, a CTE that aggregates and that a
+  join or another CTE reads must become an `incremental` model of its own, or the model is rebuilt in full:
+  `wvlet build` shows the reason as `full (<reason>)`. Name such a model after what a row is, such as `visits_per_page`,
+  and list it in the report, since dbt has no table of that name.
 - Keep the materialization that dbt has. When the rows equal dbt's, a `table` model over large, slowly changing
   sources can become `incremental`: the query stays the same.
 - List the output columns of a join with `select`: both sides' columns are there otherwise, and dbt's
@@ -75,13 +78,16 @@ A model's config comes from these places. The first one that sets a key wins:
   delete rows missing from the source. The query for a full refresh is the whole model: Wvlet finds
   the changed rows itself, deleted ones included. A `unique_key` becomes a declaration with `primary key` columns that
   the model `extends` (see [Examples](#examples)). An aggregation needs none, because its group keys are the key.
-  An incremental model is rebuilt whenever a `table` model that it reads was rebuilt, which is on every build:
-  make the models upstream of it `incremental` too, or views.
+  An incremental model is rebuilt whenever a `table` model that it reads was rebuilt, which is on every build. Where that
+  costs too much, make the models upstream of it `incremental` too, or views. It gains nothing when they start from
+  files, such as seeds, since a model that reads a file is always rebuilt.
   If dbt's filter leaves out late or deleted rows, dbt's table differs from its own full refresh:
-  compare with a `dbt build --full-refresh`, and tell the user.
+  compare with a `dbt build --full-refresh`, and tell the user which rows the filter missed.
 - **Append-only history:** when the filter is there because the source keeps only recent rows, a
-  Wvlet incremental model would delete the old ones too. Write to a table with `append to` instead
-  (see [models.md](models.md)), and tell the user.
+  Wvlet incremental model would delete the old ones too. Write a query that ends with `append to <table>`
+  instead, and tell the user. A build doesn't run it: run its file with `wvlet run -f` before the build. It needs lasting
+  storage in the profile, since a table that a query writes with the default storage is gone when the command ends, and a copy
+  of the rows that dbt's table has now.
 - **Variables:** `var('x')` becomes `var.x`, with its default in `vars` of `wvlet.json`. A default given
   only in the call, `var('x', 10)`, goes there too. `vars` holds strings, numbers, and booleans: write a list out where
   it is used, or as a `def` that tests it: `def is_european(c: string): boolean = c in ('DE', 'FR')`.
@@ -90,11 +96,11 @@ A model's config comes from these places. The first one that sets a key wins:
 
 ## Sources, seeds, and snapshots
 
-- **Seeds:** copy the CSV files to `seeds/` and write one model for each: `from 'seeds/tax_rates.csv'` in a
+- **Seeds:** copy the CSV files to `seeds/` and write one model for each in `seeds/<name>.wv`: `from 'seeds/tax_rates.csv'` in a
   `table` model named after the seed. The path is relative to the project folder. Column types are inferred from the
   rows, as integers, doubles, booleans, and strings. **Dates and times stay strings**, while dbt makes them dates
   and timestamps, so cast them in the seed model: `add valid_on::date as valid_on`. Do the same for the seed's `column_types`
-  (`rate::decimal[5,4] as rate`). A text such as `007` is read as a number, and has already lost its zeros. Write such a seed as values,
+  (`rate::decimal[5,4] as rate`). A code such as `007` is read as the number 7, as in dbt. When `column_types` makes it a text, a cast comes too late: write the seed as values,
   `from [['US', '007'], ['JP', '123']] as t(code: string, zip: string)`, or convert the file to Parquet.
 - **Snapshots:** a `snapshot` model `extends` a declaration with the `unique_key` as `primary key`:
 
@@ -118,7 +124,8 @@ A model's config comes from these places. The first one that sets a key wins:
 
 | dbt | Wvlet |
 |-----|-------|
-| `unique` and `not_null` on one column | `primary key` in a declaration that the model `extends` (see [Examples](#examples)) |
+| `unique` and `not_null` on the column that identifies a row | `primary key` in a declaration that the model `extends` (see [Examples](#examples)) |
+| `unique` and `not_null` on another column | `unique not null` in the declaration, such as `email: string unique not null` |
 | `unique` alone, `not_null` alone | `unique`, `not null` in the declaration |
 | `accepted_values` | `from m`, `where c is not null and c not in ('a', 'b')`, `test _.size should be 0` |
 | `relationships` | `from m as child`, `left join p as parent on child.c = parent.k`, `where child.c is not null and parent.k is null`, `select child.c`, `test _.size should be 0` |
@@ -128,12 +135,17 @@ A model's config comes from these places. The first one that sets a key wins:
 | `severity: warn` | the query with its `test` line as the body of a model of its own: `model x with { test_severity: 'warn' } = { ... }` |
 | A test on a source | the query as the body of a model of its own, `model x = { ... }`: a query that names no model isn't run by a build |
 
+- **All `primary key` columns of a model form one key**, also those of several declarations: only the combination is
+  tested for duplicates. Never mark two columns that are each unique as `primary key`.
 - The declared type must fit the column's: `decimal[38,2]` for the `sum` of a `decimal[16,2]`, or `any` when the type
   doesn't matter. On a `TYPE_ERROR`, cast the column in the model's `select`.
 - One declaration can carry the constraints of several columns, and a model can extend several:
   `model m extends page_key, page_owner`. Models with the same key share a declaration.
 - Put the queries into `tests/<model>.wv`, one after the other with an empty line between them.
 - dbt's `accepted_values` and `relationships` skip NULL, as the queries above do.
+- A `unique_key` that became a `primary key` is tested too, so the new project can have more tests than dbt's.
+- When a test fails, a build on the wvlet engine publishes no table: readers keep the last good rows, while dbt has already replaced
+  the tested table.
 - A test that fails in Wvlet and passes in dbt is a finding, not a reason to weaken the test.
 
 ## What gets lost silently
@@ -143,6 +155,8 @@ A build passes without these, so look for them in step 1 and name each one in th
 - `pre_hook`, `post_hook`, `on-run-start`, `on-run-end`: grants, index creation, deletes, audit rows. Wvlet has no model hooks.
 - `tags`, `meta`, `grants`, `persist_docs`, `partition_by`, `cluster_by`, and other adapter settings.
 - `freshness:` of sources (see [Mappings](#mappings)), `exposures`, `metrics`, `analyses`, and model `contract`s.
+- `error_if`, `warn_if`, `limit`, `fail_calc`, and `store_failures` of tests. A threshold can be the test itself:
+  `test _.size <= 10`.
 - `packages.yml`: the models of a package are built with the project too.
 - `description:` texts. Put those worth keeping into a doc comment between `---` lines above the model.
 - `a || b` returns NULL when a side is NULL, and Wvlet's `a + b` doesn't (see [Mappings](#mappings)).
@@ -165,6 +179,7 @@ Compare every table that people read, on the same source data:
 - When neither is possible, say so in the report. Check by hand: row counts against the sources, the sums of the
   amounts on both sides of a join, and rows that have a NULL or no match.
 - Differences to expect: the time in `valid_to` of a deleted row, the digits of a `double`, and the order of rows without `order by`.
+  Types can differ in width: the `sum` of integers is a `long`, and a `HUGEINT` in DuckDB.
 
 ## Mappings
 
