@@ -23,6 +23,7 @@ import wvlet.lang.engine.catalog.lstore.OltpMirror
 import wvlet.lang.engine.catalog.lstore.RewriteOptions
 import wvlet.lang.engine.catalog.lstore.TableIndex
 import wvlet.lang.engine.catalog.lstore.TableRewrite
+import wvlet.lang.engine.catalog.lstore.TableRow
 import wvlet.lang.engine.catalog.lstore.TextIndexes
 import wvlet.lang.engine.catalog.lstore.VectorIndexes
 import wvlet.lang.engine.incremental.ZSet
@@ -277,8 +278,8 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
     * Commits the changes after `from` up to `to` as one batch: a delete file of the changed keys
     * and a file of their new rows per table the changes touch (a keyed rewrite of its files with
     * [[MirrorConfig.copyOnWrite]]), and a snapshot at `to` of mirrored tables L-Store doesn't have
-    * yet. Returns whether the commit landed; L-Store rejects it when the mirror is at `to` or past
-    * it.
+    * yet, or has with other columns. Returns whether the commit landed; L-Store rejects it when the
+    * mirror is at `to` or past it.
     */
   private[mirror] def applyBatch(from: Long, to: Long): Boolean =
     // Read once, so that the commit records what was compared with the store
@@ -298,6 +299,12 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
           h.map(_.version) match
             case Some(v) if v >= to =>
             // Already past this cut, as after a cut of fewer tables
+            case Some(v) if !warehouse.hasColumns(t.name, t.schema) =>
+              info(
+                s"The columns of table ${t.name} changed since version ${v} of the mirror of " +
+                  s"${config.sourceId}: copying the whole table again"
+              )
+              seed(t, to)
             case Some(_) =>
               changes
                 .get(t.name)
@@ -372,37 +379,10 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
               .filterNot((k, _) => k.startsWith("wvlet.oltp.") || k.startsWith("index."))
             if kept.nonEmpty then
               warehouse.setProperties(t.name, kept)
-            val names =
-              view
-                .schema(id)
-                .collect {
-                  case (c, column)
-                      if t.schema.fields.exists(_.name.equalsIgnoreCase(column.name)) =>
-                    c -> column.name
-                }
-                .toMap
-            // A setting wins over what the old table declares
-            val configured =
-              t.textIndex.map(_ => TextIndexes).toSet[TableIndex] ++
-                t.vectorIndexes.map(_ => VectorIndexes)
-            if !configured.contains(TextIndexes) then
-              TextIndexes
-                .declared(row.properties)
-                .foreach { i =>
-                  val columns = i.columnIds.flatMap(names.get)
-                  if columns.nonEmpty then
-                    warehouse.declareTextIndex(t.name, columns, i.analyzer)
-                }
-            if !configured.contains(VectorIndexes) then
-              warehouse.declareVectorIndexes(
-                t.name,
-                VectorIndexes
-                  .declared(row.properties)
-                  .flatMap(i => names.get(i.columnId).map(_ -> i.metric))
-              )
+            keepIndexes(t, view.schema(id).map((c, column) => c -> column.name).toMap, row)
             TableIndex
               .all
-              .filter(k => !configured.contains(k) && k.isUnknown(row.properties))
+              .filter(k => !configured(t).contains(k) && k.isUnknown(row.properties))
               .foreach(k =>
                 warn(
                   s"The new table ${t.name} lacks a ${k.kind} index that this build doesn't know"
@@ -507,10 +487,46 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
 
   // Replaces the table with the store's rows at `to`
   private def seed(t: MirrorTable, to: Long): Unit =
+    val view = warehouse.catalog.latest
+    // Of a table that this commit doesn't drop
+    val old = view
+      .tableNamed(t.name)
+      .filter(_ => !warehouse.hasColumns(t.name, t.schema))
+      .filter((_, row) => TableIndex.all.exists(_.declared(row.properties).nonEmpty))
     val tx = store.beginAt(to, Isolation.SI)
-    try warehouse.replace(t.name, t.schema, SeedBatches(tx, t), properties(to))
+    try warehouse.replaceColumns(t.name, t.schema, SeedBatches(tx, t), properties(to))
     finally tx.rollback()
+    old.foreach((id, row) =>
+      keepIndexes(t, view.schema(id).map((c, column) => c -> column.name).toMap, row)
+    )
     declareIndexes(t)
+
+  // The kinds of indexes that the settings of `t` declare or remove
+  private def configured(t: MirrorTable): Set[TableIndex] =
+    t.textIndex.map(_ => TextIndexes).toSet[TableIndex] ++ t.vectorIndexes.map(_ => VectorIndexes)
+
+  /**
+    * Declares the indexes of the replaced table `old` on the new columns of `t` with the same
+    * names, as an index names its columns by ids, which are new too. `names` are the old columns'
+    * names by id. A setting wins over what the old table declares
+    */
+  private def keepIndexes(t: MirrorTable, names: Map[Int, String], old: TableRow): Unit =
+    val kept = names.filter((_, n) => t.schema.fields.exists(_.name.equalsIgnoreCase(n)))
+    if !configured(t).contains(TextIndexes) then
+      TextIndexes
+        .declared(old.properties)
+        .foreach { i =>
+          val columns = i.columnIds.flatMap(kept.get)
+          if columns.nonEmpty then
+            warehouse.declareTextIndex(t.name, columns, i.analyzer)
+          else
+            warehouse.undeclareIndex(TextIndexes, t.name)
+        }
+    if !configured(t).contains(VectorIndexes) then
+      warehouse.declareVectorIndexes(
+        t.name,
+        VectorIndexes.declared(old.properties).flatMap(i => kept.get(i.columnId).map(_ -> i.metric))
+      )
 
   // Stages the table's configured indexes in the open cut, where the table declares others
   private def declareIndexes(t: MirrorTable): Unit =

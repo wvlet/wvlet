@@ -194,6 +194,7 @@ from accounts
 - **Check the copy** with `call app.mirror_status()`. It returns the version of the store that the copy holds, how many commits it is behind, when it last had every commit, and why the last try failed.
 - **If the database can't be reached**, commits go on, and Wvlet tries again and logs a warning. The store's folder grows until the copy catches up.
 - **If you replace the store's folder with an older backup**, the copy stops, since it has rows that the store doesn't. Run `call app.rebuild_mirror()` to copy the tables again. On a server with an access policy, only an admin can.
+- **If you change a table's columns** in the schema file, Wvlet copies that table again with the next commit.
 - **To stop copying**, take the setting out. The copied tables stay as they are.
 - Wvlet names the store in the database after its folder (`app` for `data/app`), so keep that name, and give two stores that share a database different ones.
 - If the database already has a table of the same name that isn't a copy, Wvlet leaves it alone and copies nothing: rename one of the two.
