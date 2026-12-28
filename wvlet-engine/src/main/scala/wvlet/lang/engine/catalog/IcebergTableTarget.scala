@@ -191,6 +191,9 @@ class IcebergTableTarget(
         throw conflict("was replaced or its columns changed")
       send(now, added)
     if !existed then
+      // An earlier process may have created the table with these files, and a drop deleted them
+      if !IcebergWriteId.hasAll(files(), added) then
+        throw conflict("was dropped")
       send(first, added)
     else if own.isEmpty then
       commitTo(None, None)

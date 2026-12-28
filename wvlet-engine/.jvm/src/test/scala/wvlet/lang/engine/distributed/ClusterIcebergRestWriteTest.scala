@@ -154,6 +154,11 @@ class ClusterIcebergRestWriteTest extends UniTest:
   end Session
 
   private def withSession[A](properties: (String, Any)*)(f: Session => A): A =
+    withSessionOn(options)(properties*)(f)
+
+  private def withSessionOn[A](options: ClusterOptions)(properties: (String, Any)*)(
+      f: Session => A
+  ): A =
     fake.reset()
     fake.vend = false
     RemoteFiles.clear()
@@ -282,6 +287,22 @@ class ClusterIcebergRestWriteTest extends UniTest:
       failure(s.write(s"from '${source}' select id", append = true)).statusCode shouldBe
         StatusCode.COMMIT_CONFLICT
       ids(s.c) shouldBe Seq(8L)
+    }
+  }
+
+  test("should delete the files of a durable write that lost the table to its creator") {
+    val store   = MemoryObjectStore()
+    val durable = options
+      .withDurability(ExchangeDurability.Durable)
+      .withExchangeStore(ExchangeStore(store, ObjectUri("bucket", "exchange")))
+    withSessionOn(durable)() { s =>
+      s.monitor = Some(DurableRun())
+      s.during(other(append = false, longs, rows(7)))
+      failure(s.write(s"from '${source}' select id", ifNotExists = true))
+      s.target.get.lostToCreator shouldBe true
+      ids(s.c) shouldBe Seq(7L)
+      // Only the other writer's file
+      stored.size shouldBe 1
     }
   }
 

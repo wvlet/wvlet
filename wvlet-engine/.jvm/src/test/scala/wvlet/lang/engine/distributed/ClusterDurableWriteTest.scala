@@ -663,6 +663,17 @@ class ClusterDurableWriteTest extends UniTest:
     }
   }
 
+  test("should not bring back an Iceberg table that was dropped after a write created it") {
+    val s     = ToIceberg(copy, append = false, exists = false)
+    val store = MemoryObjectStore()
+    val w     = interrupted(s, store, isPaused = true)(isPublish)
+    s.rows shouldBe expected
+    s.warehouse.drop("t")
+    val e = intercept[WvletLangException](goOn(s, store, w))
+    e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    s.warehouse.exists("t") shouldBe false
+  }
+
   test("should not go on with a write to an Iceberg table that was made again") {
     Seq[String => Boolean](isMarker, isPublish).foreach { stop =>
       val s     = ToIceberg(copy, append = true, exists = true)

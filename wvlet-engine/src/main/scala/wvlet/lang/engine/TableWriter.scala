@@ -373,6 +373,13 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       finally
         op.close()
         commit.finish()
+    // The rows are in the target, so nobody should run the write again
+    def closeLanded(): Unit =
+      try
+        target.close()
+      catch
+        case NonFatal(e) =>
+          warn(s"Failed to clean up after the write to ${name}: ${e.getMessage}")
     if !target.landed() then
       try
         goOn()
@@ -380,9 +387,9 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         // The process that started the write was only paused, and finished it meanwhile
         case NonFatal(e) if target.landed() =>
           debug(s"Another process finished the write to ${name}: ${e.getMessage}")
-          target.close()
+          closeLanded()
     else
-      target.close()
+      closeLanded()
 
   end goOnWriting
 

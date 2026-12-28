@@ -22,16 +22,13 @@ import wvlet.uni.cloud.iceberg.IcebergFileCommit
 import wvlet.uni.cloud.parquet.ParquetException
 
 /**
-  * How the coordinators of one write commit it to an Iceberg table once
-  * (`design/distributed.md`, Iceberg tables)
+  * How the coordinators of one write commit it to an Iceberg table once (`design/distributed.md`,
+  * Iceberg tables)
   *
   * @param find
   *   the snapshot of a commit in the table as it is now, if there is one
   */
-private[catalog] class IcebergWriteId(
-    writeId: String,
-    find: IcebergCommitId => Option[Long]
-):
+private[catalog] class IcebergWriteId(writeId: String, find: IcebergCommitId => Option[Long]):
   import IcebergWriteId.*
 
   // Of the commit, once another coordinator may send it too
@@ -94,3 +91,8 @@ end IcebergWriteId
 private[engine] object IcebergWriteId:
   /** The property of a snapshot's summary that holds the write id. Other engines see it */
   val Property = "wvlet.write-id"
+
+  /** Whether the stored files `there` have all of those to commit */
+  private[catalog] def hasAll(there: Seq[String], files: Seq[IcebergDataFile]): Boolean =
+    val stored = there.toSet
+    files.forall(f => stored.contains(f.path))

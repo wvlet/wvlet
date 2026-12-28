@@ -40,6 +40,7 @@ import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.cloud.parquet.ParquetWriteMode
 import wvlet.uni.json.JSON.*
+import wvlet.uni.log.LogSupport
 
 /**
   * How the tasks of a query write the files of a REST catalog's tables, with the credentials of the
@@ -127,7 +128,8 @@ private[hosted] class IcebergRestTarget(
     append: Boolean,
     ifNotExists: Boolean,
     reads: () => Seq[TableRead] = () => Nil
-) extends HostedTarget:
+) extends HostedTarget
+    with LogSupport:
   import IcebergRestFiles.*
 
   private case class Plan(
@@ -149,6 +151,8 @@ private[hosted] class IcebergRestTarget(
   private var planned = Option.empty[Plan]
   private var sending = Option.empty[IcebergFileCommit]
   private var lost    = false
+  // Whether [[landed]] found the commit
+  private var isThere = false
 
   override def lostToCreator: Boolean = lost
 
@@ -306,6 +310,9 @@ private[hosted] class IcebergRestTarget(
   private def commitNow(added: Seq[IcebergDataFile]): Unit =
     val p = planned.get
     if !p.existed then
+      // An earlier process may have created the table with these files, and a drop deleted them
+      if !IcebergWriteId.hasAll(files(), added) then
+        throw conflict("was dropped")
       send(p.commit, added)
     else
       // A drop may have deleted the files of this write too, even if there is a new table by now
@@ -335,7 +342,16 @@ private[hosted] class IcebergRestTarget(
       s"Cannot commit the change of table ${name}: the table ${what} while the query ran"
     )
 
-  override def landed(): Boolean = writing(commitId.landed(sending))
+  override def landed(): Boolean =
+    val found =
+      try
+        writing(commitId.landed(sending))
+      catch
+        case e: WvletLangException =>
+          debug(s"Can't tell whether write ${writeId} landed: ${e.getMessage}")
+          false
+    isThere = isThere || found
+    found
 
   override def files(): Seq[String] = planned
     .toSeq
@@ -345,11 +361,11 @@ private[hosted] class IcebergRestTarget(
 
   override def close(): Unit =
     (planned.map(_.commit) ++ sending).foreach(_.close())
-    // Without a plan, another coordinator wrote the marker, and the table has its commit
-    planned.map(_.storage).orElse(landedIn()).foreach(_.delete(marker))
-
-  private def landedIn(): Option[LogStorage] = current().map(t =>
-    LogDatabases.unregistered(tables.storeOf(locationOf(t), Some(t)))
-  )
+    // Without a plan, the coordinator whose commit is in the table wrote the marker
+    def landedIn = Option
+      .when(isThere)(current())
+      .flatten
+      .map(t => LogDatabases.unregistered(tables.storeOf(locationOf(t), Some(t))))
+    planned.map(_.storage).orElse(landedIn).foreach(_.delete(marker))
 
 end IcebergRestTarget

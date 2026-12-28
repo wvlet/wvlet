@@ -132,7 +132,9 @@ final class WriteCommit(
     synchronized {
       record = Some(r)
     }
-    target.share()
+    // Nobody else goes on with the others, which may delete their files after a refusal
+    if target.isResumable then
+      target.share()
 
   /**
     * Go on with a write that another coordinator started, whose outcome is decided in `r`. The
