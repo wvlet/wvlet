@@ -147,9 +147,10 @@ class WvletO1Client(
     oltp: ConnectorConfig,
     provider: ConnectorProvider,
     statements: O1Statements,
-    planCache: Boolean
+    planCache: Boolean,
+    engine: ConnectorConfig = ConnectorConfig(name = "wvlet", `type` = "wvlet")
 ) extends O1Client:
-  private val profile = Profile("o1", Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet"), oltp))
+  private val profile = Profile("o1", Seq(engine, oltp))
   private val threads = ThreadManager()
   val runner          = WvletScriptRunner(
     workEnv,

@@ -6,7 +6,8 @@
 #
 # Phases: build, kv, mirror, analytics (the default), and O1's o1-inprocess (Wvlet statements
 # against the keyed-table API, no Postgres), o1-server (TPC-C as Wvlet blocks sent to a wvlet
-# server, against Postgres over JDBC), and beyond (a database larger than memory: each system within
+# server, against Postgres over JDBC), htap (transactions and analytic queries on the same tables at
+# the same time, `HtapBench`), and beyond (a database larger than memory: each system within
 # MEMORY_LIMIT, page cache included), which run only when named. SERVER_CLASSPATH is a file with
 # another build's server classpath, to compare builds. PG_HOME holds
 # usr/lib/postgresql/16 and usr/lib/<arch>-linux-gnu/libpq.so.5; without root, unpack Ubuntu's packages there:
@@ -61,6 +62,14 @@ BEYOND_WAREHOUSES=${BEYOND_WAREHOUSES:-180}
 BEYOND_PG_SETTINGS=("shared_buffers=512MB" "effective_cache_size=1500MB" "max_wal_size=8GB" "jit=off")
 BEYOND_JVM_OPTS=${BEYOND_JVM_OPTS:-"-Xmx1g -XX:+UseG1GC"}
 BEYOND_BUFFER_MB=${BEYOND_BUFFER_MB:-400}
+# htap: 40 warehouses have 12M order lines. HTAP_SIDES are the ways to read of HtapBench's --side,
+# HTAP_ARGS more options of it for both systems, and HTAP_SYSTEMS which of the two run
+HTAP_WAREHOUSES=${HTAP_WAREHOUSES:-40}
+HTAP_SIDES=${HTAP_SIDES:-"txn:none direct:tables"}
+HTAP_ROUNDS=${HTAP_ROUNDS:-3}
+HTAP_SECONDS=${HTAP_SECONDS:-60}
+HTAP_ARGS=${HTAP_ARGS:-}
+HTAP_PG_SETTINGS=("max_worker_processes=20" "max_parallel_workers=20" "max_parallel_workers_per_gather=8" "work_mem=256MB")
 PG_URL="jdbc:postgresql://127.0.0.1:${PG_PORT}/postgres"
 export OLTP_BENCH_PG_USER=postgres OLTP_BENCH_PG_PASSWORD=""
 
@@ -89,10 +98,10 @@ bench() { # main class and options; one locked JVM per run
     | grep -v -E '^\[|^SLF4J|WARNING' | tee -a "${results}"
 }
 
-pg_start() {
+pg_start() { # more settings, if any
   rm -rf "${work}/pgdata"
   "${PG_BIN}/initdb" -D "${work}/pgdata" -U postgres --auth=trust -E UTF8 > "${work}/initdb.log"
-  printf '%s\n' "${PG_SETTINGS[@]}" >> "${work}/pgdata/postgresql.conf"
+  printf '%s\n' "${PG_SETTINGS[@]}" "$@" >> "${work}/pgdata/postgresql.conf"
   "${PG_BIN}/pg_ctl" -D "${work}/pgdata" -l "${work}/pg.log" -w start > /dev/null \
     || { tail -20 "${work}/pg.log" >&2; exit 1; }
   pg_settings
@@ -221,6 +230,40 @@ o1-server() { # O1 over the network: a server and a client process on one host, 
     done
   done
   rm -rf "${work}/o1-store" "${work}/o1-store.sql" "${work}/server" "${work}/home"
+}
+
+htap_run() { # HtapBench's target and options
+  log "run htap $*"
+  "${JAVA}" ${INPROCESS_JVM_OPTS} -cp "$(cat "${out}/classpath-runner")" wvlet.lang.runner.bench.HtapBench \
+    --target="$1" --warehouses="${HTAP_WAREHOUSES}" --rounds="${HTAP_ROUNDS}" --seconds="${HTAP_SECONDS}" \
+    --warmup="${WARMUP}" "${@:2}" ${HTAP_ARGS} ${EXTRA_ARGS} > "${work}/htap-$1.log" 2>&1 \
+    || { tail -50 "${work}/htap-$1.log" >&2; exit 1; }
+  grep -v -E '^\[|^SLF4J|WARNING' "${work}/htap-$1.log" | tee -a "${results}"
+}
+
+htap() { # Wvlet in the benchmark's process, and Postgres behind a connection, one after the other
+  local s sides=() digests
+  exec 9> "${lock}"
+  flock 9
+  rm -f "${work}"/htap-*.log
+  if [[ "${HTAP_SYSTEMS:-wvlet pg}" == *wvlet* ]]; then
+    for s in ${HTAP_SIDES}; do sides+=("--side=${s}"); done
+    rm -rf "${work}/htap"
+    htap_run wvlet --dir="${work}/htap" "${sides[@]}"
+    rm -rf "${work}/htap"
+  fi
+  if [[ "${HTAP_SYSTEMS:-wvlet pg}" == *pg* ]]; then
+    pg_start "${HTAP_PG_SETTINGS[@]}"
+    htap_run postgres --url="${PG_URL}"
+    pg_stop
+  fi
+  flock -u 9
+  # Both load the same rows, so every query must return the same rows before the transactions
+  digests="$(grep -h '^loaded-rows=' "${work}"/htap-*.log | sort -u)"
+  if [[ "$(wc -l <<< "${digests}")" -ne 1 ]]; then
+    log "The systems returned different rows from the same data: ${digests}"
+    exit 1
+  fi
 }
 
 mirror() { # O2: mirror lag at several cut intervals
