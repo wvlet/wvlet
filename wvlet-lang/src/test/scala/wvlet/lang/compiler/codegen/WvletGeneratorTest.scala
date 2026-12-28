@@ -1119,4 +1119,10 @@ class WvletGeneratorTest extends UniTest:
       ) shouldContain s"groupby|${step.takeWhile(_.isLetter)}"
   }
 
+  test("should keep the properties of a replaced table") {
+    val sql = "create or replace table u with (bucket_count = 4) as select a from t"
+    fromSql(sql) shouldContain "bucket_count = 4"
+    fromSql("create or replace table u as select a from t") shouldContain "save to u"
+  }
+
 end WvletGeneratorTest

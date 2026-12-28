@@ -736,7 +736,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
     u match
       case c: CreateTableAs if c.comment.nonEmpty =>
         tableCommentNotImplemented
-      case c: CreateTableAs if c.createMode == CreateMode.Replace =>
+      case c: CreateTableAs if c.createMode == CreateMode.Replace && c.properties.isEmpty =>
         val query  = relation(c.child)(using InStatement)
         val target = expr(c.target)
         val stmt   =
