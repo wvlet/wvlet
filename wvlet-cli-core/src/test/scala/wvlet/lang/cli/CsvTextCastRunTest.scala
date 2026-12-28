@@ -20,6 +20,8 @@ import wvlet.uni.test.UniTest
 /** `zip::string` on a column of a CSV file in `wvlet run` and `wvlet build` */
 class CsvTextCastRunTest extends UniTest with IncrementalBuildSupport:
 
+  private val isScalaJS = sys.props.get("java.vm.name").contains("Scala.js")
+
   private def files(names: (String, String)*): String =
     val dir = IO.createTempDirectory(prefix = "csv-text-cast")
     names.foreach((name, text) => IO.writeString(dir.resolve(name), text))
@@ -39,8 +41,8 @@ class CsvTextCastRunTest extends UniTest with IncrementalBuildSupport:
     val dir = files("c.csv" -> codes)
     isSame(
       dir,
-      "from 'c.csv' select code, zip::string as z, rate::string as r, rate * 2 as d, zip::long as n",
-      List("code,z,r,d,n", "US,007,1.50,3.0,7", "JP,123,2.0,4.0,123", "XX,,,,", "YY,,3.10,6.2,")
+      "from 'c.csv' select code, zip::string as z, rate::string as r, rate + 0.25 as d, zip::long as n",
+      List("code,z,r,d,n", "US,007,1.50,1.75,7", "JP,123,2.0,2.25,123", "XX,,,,", "YY,,3.10,3.35,")
     )
     isSame(dir, "from 'c.csv' where rate::string = '1.50' exclude zip", List("code,rate", "US,1.5"))
     isSame(
@@ -59,7 +61,8 @@ class CsvTextCastRunTest extends UniTest with IncrementalBuildSupport:
     val dir   = files("c.csv" -> "code,zip\nUS,007\n")
     val group = "from 'c.csv' where zip::string = '007' group by"
     Seq("", "duckdb")
-      .filter(t => t.isEmpty || DuckDB.canExecute)
+      // The Node.js reader of DuckDB can't decode lists
+      .filter(t => t.isEmpty || (DuckDB.canExecute && !isScalaJS))
       .foreach { target =>
         val args = Seq("-t", target).filter(_ => target.nonEmpty)
         Seq(s"${group} code", s"${group} zip::string", s"${group} code agg _ as items").foreach {
