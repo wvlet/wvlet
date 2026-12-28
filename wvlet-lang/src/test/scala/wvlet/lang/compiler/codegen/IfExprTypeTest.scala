@@ -55,3 +55,5 @@ class IfExprTypeTest extends UniTest:
     trino shouldNotContain "cardinality"
     generateSQL(nestedQuery, DBType.DuckDB).replaceAll("\\s+", " ") shouldContain "length(u) as l"
   }
+
+end IfExprTypeTest
