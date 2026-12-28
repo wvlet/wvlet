@@ -321,6 +321,7 @@ object EngineEligibility:
         typed.flatMap(limitReason),
         typed.flatMap(comparisonReason),
         typed.flatMap(decimalReason),
+        typed.flatMap(overflowReason),
         typed.flatMap(argumentReason),
         typed.flatMap(conditionReason),
         typed.flatMap(duplicateReason),
@@ -328,6 +329,11 @@ object EngineEligibility:
         parsed.flatMap(groupReason),
         subQueryReasons,
         aliasReasons,
+        largeSumReasons,
+        typed.flatMap(textComparisonReason),
+        parsed.flatMap(constantReason),
+        datePartReasons,
+        parsed.flatMap(orderReason),
         sumReasons
       ).flatten.distinct
 
@@ -714,34 +720,43 @@ object EngineEligibility:
         case _ =>
           n.childNodes.flatMap(columnsOutsideAggregates).toList
 
+    private def isText(e: Expression) = operandsOf(e).map(kindOf).contains("string")
+
     /**
-      * The Wvlet engine orders text by UTF-16 units, and the others by bytes of UTF-8, which
-      * differs for characters outside the basic plane
+      * Trino orders text by bytes of UTF-8. The Wvlet engine does by UTF-16 units, and so does Hive
+      * for some comparisons, which differs for characters outside the basic plane
       */
+    private def textComparisonReason(n: SyntaxTreeNode): Option[String] =
+      val compares =
+        n match
+          case LessThan(l, r, _) =>
+            isText(l) || isText(r)
+          case LessThanOrEq(l, r, _) =>
+            isText(l) || isText(r)
+          case GreaterThan(l, r, _) =>
+            isText(l) || isText(r)
+          case GreaterThanOrEq(l, r, _) =>
+            isText(l) || isText(r)
+          case Between(x, _, _, _) =>
+            isText(x)
+          case NotBetween(x, _, _, _) =>
+            isText(x)
+          case s: InterpolatedString if templateOf(s).trim.startsWith("between") =>
+            argumentsOf(s).exists(isText)
+          case _ =>
+            false
+      Option.when(compares)("compares the order of texts, which engines do by other units")
+
+    /** Hive sorts text, and finds its extremes, as Trino does */
     private lazy val textOrder: List[String] =
-      def isText(e: Expression) = operandsOf(e).map(kindOf).contains("string")
-      val extremes              = typed.collect {
+      val extremes = typed.collect {
         case FunctionApply(f: NameExpr, args, _, _, _, _)
             if Set("min", "max").contains(f.leafName.toLowerCase) =>
           args.map(_.value)
         case s: InterpolatedString if Set("min(", "max(").exists(templateOf(s).startsWith) =>
           argumentsOf(s)
       }
-      val compares = typed.exists {
-        case LessThan(l, r, _) =>
-          isText(l) || isText(r)
-        case LessThanOrEq(l, r, _) =>
-          isText(l) || isText(r)
-        case GreaterThan(l, r, _) =>
-          isText(l) || isText(r)
-        case GreaterThanOrEq(l, r, _) =>
-          isText(l) || isText(r)
-        case Between(x, _, _, _) =>
-          isText(x)
-        case NotBetween(x, _, _, _) =>
-          isText(x)
-        case s: InterpolatedString if templateOf(s).trim.startsWith("between") =>
-          argumentsOf(s).exists(isText)
+      val sorts = typed.exists {
         case o: SortItem =>
           !Set("number", "date", "boolean").contains(kindOf(o.sortKey))
         case _ =>
@@ -749,12 +764,38 @@ object EngineEligibility:
       }
       val usesExtremes = calls.contains("min") || calls.contains("max")
       Option
-        .when(compares || usesExtremes && (extremes.isEmpty || extremes.flatten.exists(isText)))(
+        .when(sorts || usesExtremes && (extremes.isEmpty || extremes.flatten.exists(isText)))(
           "orders text, which the Wvlet engine does by other units"
         )
         .toList
 
-    end textOrder
+    /** Hive ignores some conditions on constants */
+    private def constantReason(n: SyntaxTreeNode): Option[String] =
+      def leaves(e: Expression): List[Expression] =
+        e match
+          case And(l, r, _) =>
+            leaves(l) ++ leaves(r)
+          case Or(l, r, _) =>
+            leaves(l) ++ leaves(r)
+          case Not(c, _) =>
+            leaves(c)
+          case ParenthesizedExpression(c, _) =>
+            leaves(c)
+          case other =>
+            List(other)
+      def readsRows(e: Expression): Boolean =
+        hasAggregate(e) ||
+          nodesOf(e).exists {
+            case i: Identifier =>
+              columnTypes.contains(i.leafName.toLowerCase)
+            case _ =>
+              false
+          }
+      n match
+        case f: Filter if !leaves(f.filterExpr).forall(readsRows) =>
+          Some("has a condition that reads no column")
+        case _ =>
+          None
 
     private def callReason(n: SyntaxTreeNode): Option[String] =
       n match
@@ -1092,31 +1133,66 @@ object EngineEligibility:
         case _ =>
           None
 
-    /** Hive wraps a whole number that is too large, where the other engines fail */
-    private lazy val wraps: List[String] =
-      val computes = typed.exists {
+    /**
+      * Hive wraps a whole number that is too large. The other engines fail, but not for the same
+      * rows, since they evaluate the sides of `and` and the branches of a case in other orders
+      */
+    private def overflowReason(n: SyntaxTreeNode): Option[String] =
+      n match
         case a @ ArithmeticBinaryExpr(
               BinaryExprType.Add | BinaryExprType.Subtract | BinaryExprType.Multiply,
               _,
               _,
               _
-            ) =>
-          isWholeNumber(a) && digitsOf(a).forall(_._1 > 9)
+            ) if isWholeNumber(a) && digitsOf(a).forall(_._1 > 9) =>
+          Some("computes a whole number that may be too large for its type")
+        case _ =>
+          None
+
+    private def largeSumReasons: List[String] =
+      val sumsLongs =
+        calls.contains("sum") && readTypes.exists(_._2 == DataType.LongType) ||
+          summed.flatten.exists((p, scale) => scale == 0 && p > 10)
+      Option.when(sumsLongs)("sums whole numbers, whose sum may be too large for its type").toList
+
+    /** Trino fails to compare a part of a date with a number that no date has */
+    private def datePartReasons: List[String] =
+      val readsPart = calls.intersect(dateFields + "extract").nonEmpty
+      val isLarge   = parsed.exists {
+        case l: LongLiteral =>
+          l.value.abs > 9999
         case _ =>
           false
       }
-      val sums =
-        calls.contains("sum") && readTypes.exists(_._2 == DataType.LongType) ||
-          summed.flatten.exists((p, scale) => scale == 0 && p > 10)
-      List(
-        Option.when(computes || sums)(
-          "computes a whole number, which wraps on Hive when it is too large"
-        ),
-        // A sum gets 10 digits more
-        Option.when(summed.flatten.exists(_._1 > 28))(
+      Option
+        .when(readsPart && isLarge)("has a part of a date beside a number of more than 4 digits")
+        .toList
+
+    /** An engine may drop the order of a subquery */
+    private def orderReason(n: SyntaxTreeNode): Option[String] =
+      def isOrdered(r: SyntaxTreeNode): Boolean =
+        r match
+          case _: Sort =>
+            true
+          case l: Limit =>
+            isOrdered(l.child)
+          case _ =>
+            false
+      n match
+        case _: Query | _: Limit | _: WithQuery =>
+          None
+        case r: Relation if r.children.exists(isOrdered) =>
+          Some("goes on after it orders its rows")
+        case _ =>
+          None
+
+    // A sum gets 10 digits more
+    private lazy val wraps: List[String] =
+      Option
+        .when(summed.flatten.exists(_._1 > 28))(
           "has a sum that may pass 38 digits, which is NULL on Hive and fails elsewhere"
         )
-      ).flatten
+        .toList
 
     private lazy val readsSQL: Boolean = (
       unit ::

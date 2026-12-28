@@ -196,9 +196,9 @@ class EngineEligibilityTest extends UniTest:
     verdict("from t select v.to_double as x").reasons shouldContain
       "calls to_double, which isn't known to agree"
     allowed("from t select amount * 2 as x")
-    refused("from t select id * 2 as x", "wraps on Hive")
-    refused("from t group by v agg id.sum as s", "wraps on Hive")
-    verdict("from t select id * 2 as x", connector("wvlet", "wvlet")).reasons shouldBe Nil
+    refused("from t select id * 2 as x", "may be too large for its type")
+    verdict("from t select id * 2 as x", connector("wvlet", "wvlet")).isEligible shouldBe false
+    refused("from t group by v agg id.sum as s", "whose sum may be too large")
     refused("from t select amount + wide as x", "more than 38 digits")
     refused("from t where v = 1 select id", "compares values")
     refused("from t select wide * 2 as x", "more than 38 digits")
@@ -369,7 +369,7 @@ class EngineEligibilityTest extends UniTest:
   }
 
   test("should refuse an alias in HAVING or GROUP BY of SQL") {
-    sql("select v, count(*) as n from t group by v having v > 'a'") shouldBe Nil
+    sql("select v, count(*) as n from t group by v having v = 'a'") shouldBe Nil
     sql("select v, count(*) as id from t group by v having id > 1") shouldContain
       "filters, groups, or sorts in SQL by an alias"
     allowed("from t group by v agg _.count as n where n > 1")
@@ -401,10 +401,11 @@ class EngineEligibilityTest extends UniTest:
   test("should refuse a sort by an expression over an alias in SQL") {
     val wv                 = connector("wvlet", "wvlet")
     def reasons(q: String) = verdict(q, wv, isSQL = true).reasons
-    reasons("select 0 - uid as uid from u order by uid") shouldBe Nil
-    reasons("select uid from u order by uid + 0") shouldBe Nil
-    reasons("select 0 - uid as uid from u order by uid + 0") shouldBe
-      List("filters, groups, or sorts in SQL by an alias")
+    reasons("select (case when uid > 1 then uid end) as uid from u order by uid") shouldBe Nil
+    reasons("select uid from u order by (case when uid > 1 then uid end)") shouldBe Nil
+    reasons(
+      "select (case when uid > 1 then uid end) as uid from u order by (case when uid > 1 then uid end)"
+    ) shouldBe List("filters, groups, or sorts in SQL by an alias")
   }
 
   test("should refuse a condition that isn't a boolean") {
@@ -459,20 +460,40 @@ class EngineEligibilityTest extends UniTest:
     sql("select uid, count(*) as n from u") shouldContain reason
   }
 
-  test("should refuse to order text on the Wvlet engine") {
+  test("should refuse to compare the order of texts") {
+    val reason = "compares the order of texts"
+    refused("from u where w < 'b' select uid", reason)
+    refused("from u where w between 'a' and 'b' select uid", reason)
+    allowed("from u where w = 'b' select uid")
+    allowed("from u where uid < 2 select uid")
+  }
+
+  test("should refuse to sort text on the Wvlet engine") {
     val wv     = connector("wvlet", "wvlet")
     val reason = "orders text, which the Wvlet engine does by other units"
-    List(
-      "from u agg w.max as m",
-      "from u where w < 'b' select uid",
-      "from u where w between 'a' and 'b' select uid",
-      "from u select uid, w order by w, uid limit 1"
-    ).foreach { q =>
+    List("from u agg w.max as m", "from u select uid, w order by w, uid limit 1").foreach { q =>
       verdict(q, wv).reasons shouldBe List(reason)
       allowed(q)
     }
     verdict("from u where w = 'b' select uid order by uid", wv).reasons shouldBe Nil
     verdict("from u agg uid.max as m", wv).reasons shouldBe Nil
+  }
+
+  test("should refuse a condition that reads no column") {
+    allowed("from u group by w agg _.count as n where n > 1")
+    refused("from u agg _.count as n where 1.50 <= 0.0", "reads no column")
+    refused("from u where uid = 1 and 'a'.starts_with('A') select uid", "reads no column")
+  }
+
+  test("should refuse to go on after an order of the rows") {
+    allowed("from u select uid order by uid")
+    refused("from u order by uid, w exclude w", "goes on after it orders its rows")
+    refused("from u order by uid, w limit 2 select uid", "goes on after it orders its rows")
+  }
+
+  test("should refuse a part of a date beside a number that no date has") {
+    allowed("from t where d.year = 2024 select id")
+    refused("from t where d.year = 3000000000 select id", "a part of a date beside a number")
   }
 
   test("should refuse a query without columns") {
@@ -487,11 +508,11 @@ class EngineEligibilityTest extends UniTest:
     refused(s"from u where w.like('${emoji}_') select uid", "calls like with arguments")
   }
 
-  test("should refuse a sum of large literals on Hive") {
+  test("should refuse a sum of large literals") {
     val q = "from n agg (if id > 0 then 9000000000000000000 else 0).sum as s"
     val n = Map("n" -> Seq("id" -> "int"))
     verdict(q, tables = n).isEligible shouldBe false
-    verdict(q, connector("wvlet", "wvlet"), tables = n).reasons shouldBe Nil
+    verdict("from n agg (if id > 0 then 9 else 0).sum as s", tables = n).reasons shouldBe Nil
   }
 
   test("should refuse a limit over two columns of one name") {
