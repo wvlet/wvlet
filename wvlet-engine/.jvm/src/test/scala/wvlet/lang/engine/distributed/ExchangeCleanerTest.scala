@@ -26,7 +26,8 @@ import scala.jdk.CollectionConverters.*
 /** What deletes the exchange objects of durable queries, and the check of their location */
 class ExchangeCleanerTest extends UniTest:
   private val root = ObjectUri("bucket", "exchange")
-  private val day  = 24L * 60 * 60 * 1000
+  private val hour = 60L * 60 * 1000
+  private val day  = 24 * hour
 
   private def put(store: MemoryObjectStore, key: String, millis: Long): Unit =
     val uri = ObjectUri("bucket", key)
@@ -40,10 +41,10 @@ class ExchangeCleanerTest extends UniTest:
     if !cond then
       fail(s"Timed out waiting for ${what}")
 
-  test("should delete only the folders of queries that nothing wrote to for a day") {
+  test("should delete only the folders of queries that nothing wrote to for an hour") {
     val store = MemoryObjectStore()
     val now   = System.currentTimeMillis()
-    val old   = now - 2 * day
+    val old   = now - hour - 1
     val kept  = Seq(
       // Another program's, or a user's
       "exchange/notes/a.txt",
@@ -59,7 +60,7 @@ class ExchangeCleanerTest extends UniTest:
     put(store, "exchange/qab-1/_journal/plan", old)
     // Another server says that it runs this one
     put(store, "exchange/qab-2/0/0/1/seg-0", old)
-    put(store, "exchange/qab-2/_alive", now)
+    put(store, "exchange/qab-2/_alive", now - 50L * 60 * 1000)
     val cleaner = ExchangeCleaner(ExchangeStore(store, root), () => Set("qab-7"))
     cleaner.sweep(now) shouldBe Seq("qab-1")
     store.keys.toSet shouldBe
@@ -84,12 +85,85 @@ class ExchangeCleanerTest extends UniTest:
       if q != "qab-3" then
         j.claimEnd(0) shouldBe true
     }
-    Seq("qab-1", "qab-3").foreach(modified(_, now - 60L * 60 * 1000))
+    Seq("qab-1", "qab-3").foreach(modified(_, now - 30L * 60 * 1000))
     modified("qab-2", now)
     ExchangeCleaner(exchange, () => Set.empty).sweep(now) shouldBe Seq("qab-1")
     exchange.journal("qab-1").objects() shouldBe Nil
     exchange.journal("qab-2").objects().size shouldBe 3
     exchange.journal("qab-3").objects().size shouldBe 2
+  }
+
+  test("should keep a query that its server can go on with for days") {
+    val store    = MemoryObjectStore()
+    val exchange = ExchangeStore(store, root)
+    val now      = System.currentTimeMillis()
+    val records  = (1 to 3).map(i => ServerRecord(s"job-${i}", s"qab-${i}"))
+    val ages     = Seq(2 * day, 4 * day, 2 * hour)
+    records
+      .zip(ages)
+      .foreach { (r, age) =>
+        put(store, s"exchange/${r.query}/0/0/1/seg-0", now - age)
+        // The last one's record couldn't be written
+        if r.query != "qab-3" then
+          exchange.serverRecords.put(r, Array[Byte](1))
+          store.setModified(
+            ObjectUri("bucket", s"exchange/_server/${r.serverQuery}/${r.query}"),
+            now - age
+          )
+      }
+    // The sweep of another server at the same location
+    ExchangeCleaner(exchange, () => Set.empty).sweep(now).toSet shouldBe Set("qab-2", "qab-3")
+    exchange.journal("qab-1").objects().size shouldBe 1
+    exchange.serverRecords.all().map(_._1) shouldBe Seq(records.head)
+  }
+
+  test("should say that a query is alive while the objects of others are deleted") {
+    val deleting = java.util.concurrent.CountDownLatch(1)
+    val done     = java.util.concurrent.CountDownLatch(1)
+    val store    = MemoryObjectStore(beforeRequest =
+      (r, _) =>
+        if r == "delete" then
+          deleting.countDown()
+          done.await()
+    )
+    val alive = ObjectUri("bucket", "exchange/qab-2/_alive")
+    put(store, "exchange/qab-1/0/0/1/seg-0", 0)
+    val cleaner = ExchangeCleaner(
+      ExchangeStore(store, root),
+      () => Set("qab-2"),
+      CleanerOptions().withAliveMillis(20)
+    )
+    cleaner.start()
+    try
+      cleaner.queryEnded("qab-1")
+      deleting.await()
+      put(store, alive.key, 0)
+      eventually("a sign of life")(
+        store.list(alive, recursive = true).flatMap(_.lastModified).exists(!_.startsWith("1970"))
+      )
+    finally
+      done.countDown()
+      cleaner.close()
+  }
+
+  test("should soon try a failed sign of life again") {
+    val failed = java.util.concurrent.atomic.AtomicBoolean()
+    val store  = MemoryObjectStore(beforeRequest =
+      (r, _) =>
+        if r == "put" && failed.compareAndSet(false, true) then
+          throw StorageException(CloudErrorCode.AccessDenied, "expired", Some(403))
+    )
+    val cleaner = ExchangeCleaner(
+      ExchangeStore(store, root),
+      () => Set("qab-1"),
+      CleanerOptions().withCheckMillis(20)
+    )
+    cleaner.start()
+    try
+      eventually("a sign of life")(store.keys.contains("s3://bucket/exchange/qab-1/_alive"))
+      failed.get() shouldBe true
+    finally
+      cleaner.close()
   }
 
   test("should delete an ended query's objects, and again what its workers wrote late") {
