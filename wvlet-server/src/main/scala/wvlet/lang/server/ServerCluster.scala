@@ -28,6 +28,7 @@ import wvlet.lang.engine.distributed.ExchangeStore
 import wvlet.lang.engine.distributed.ExecutionMode
 import wvlet.lang.engine.distributed.HttpCluster
 import wvlet.lang.engine.distributed.LocalWorkerStarter
+import wvlet.lang.engine.distributed.ModeLearning
 import wvlet.lang.engine.distributed.ModeOptions
 import wvlet.lang.engine.distributed.ScalerTimes
 import wvlet.lang.engine.distributed.ScalingPolicy
@@ -98,6 +99,8 @@ end ServerWorkersConfig
   *   None for the engine's limit, [[ModeOptions.durableMillis]]. Only tests set it
   * @param workers
   *   The workers this server starts and stops; None if operators do
+  * @param modes
+  *   How the choice without a `mode` is made. Only tests change its estimates
   */
 case class ServerClusterConfig(
     host: String,
@@ -108,13 +111,15 @@ case class ServerClusterConfig(
     tls: Option[ClusterTlsConfig] = None,
     exchange: Option[ObjectDatabase] = None,
     durableAfter: Option[FiniteDuration] = None,
-    workers: Option[ServerWorkersConfig] = None
+    workers: Option[ServerWorkersConfig] = None,
+    modes: ModeOptions = ModeOptions()
 ):
   def withHost(host: String): ServerClusterConfig               = copy(host = host)
   def withPort(port: Int): ServerClusterConfig                  = copy(port = port)
   def withToken(token: ClusterToken): ServerClusterConfig       = copy(token = token)
   def withMode(mode: ExecutionMode): ServerClusterConfig        = copy(mode = Some(mode))
   def noMode(): ServerClusterConfig                             = copy(mode = None)
+  def withModes(m: ModeOptions): ServerClusterConfig            = copy(modes = m)
   def withOptions(options: ClusterOptions): ServerClusterConfig = copy(options = options)
 
   def withTls(tls: ClusterTlsConfig): ServerClusterConfig = copy(tls = Some(tls))
@@ -130,7 +135,7 @@ case class ServerClusterConfig(
 
   /** Where queries run, and from what expected time on they are durable */
   def modeOptions: ModeOptions =
-    val m = mode.fold(ModeOptions())(ModeOptions().withMode(_))
+    val m = mode.fold(modes)(modes.withMode)
     durableAfter.fold(m)(d => m.withDurableMillis(d.toMillis.toDouble))
 
   /** Limits of the memory queries hold on the workers ([[ClusterOptions]]); None for no limit */
@@ -167,6 +172,16 @@ object ServerClusterConfig:
           .newException(s"Invalid clusterMode: ${s} (use auto, local, or cluster)")
       }
     ModeOptions().withPlacement(placement).mode
+
+  /** Parse `clusterLearning` */
+  def parseLearning(s: String): ModeLearning = ModeLearning
+    .values
+    .find(_.toString.equalsIgnoreCase(s))
+    .getOrElse {
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Invalid clusterLearning: ${s} (use on, off, or trials)")
+    }
 
 object ServerCluster:
   /** Whether only processes on this host reach `host` */

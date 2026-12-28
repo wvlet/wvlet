@@ -1,5 +1,6 @@
 package wvlet.lang.server.job
 
+import wvlet.lang.api.v1.query.PastRun
 import wvlet.lang.api.v1.query.PlanFeatures
 import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.api.v1.query.QueryOutcome

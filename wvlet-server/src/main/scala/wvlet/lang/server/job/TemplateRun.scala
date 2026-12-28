@@ -13,13 +13,13 @@
  */
 package wvlet.lang.server.job
 
+import wvlet.lang.api.v1.query.PastRun
 import wvlet.lang.api.v1.query.PlanFeatures
 import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.api.v1.query.QueryOutcome
 import wvlet.lang.api.v1.query.QueryTemplate
 import wvlet.lang.api.v1.query.QueryUsage
 import wvlet.lang.api.v1.query.ResourceUsage
-import wvlet.lang.engine.dispatch.PastRun
 
 import java.time.Instant
 

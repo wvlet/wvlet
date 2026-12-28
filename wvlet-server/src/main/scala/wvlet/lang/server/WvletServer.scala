@@ -16,6 +16,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.runner.WebhookTargets
 import wvlet.lang.runner.engine.Accelerators
+import wvlet.lang.engine.distributed.ModeOptions
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.distributed.ClusterTls
 import wvlet.lang.engine.distributed.ClusterTlsConfig
@@ -144,6 +145,7 @@ case class WvletServerConfig(
     clusterPort: Option[Int] = None,
     clusterHost: String = "127.0.0.1",
     clusterMode: String = "auto",
+    clusterLearning: String = "on",
     clusterWorkers: Option[String] = None,
     clusterWorkerIdle: Option[String] = None,
     clusterWorkerMemory: Option[String] = None,
@@ -201,10 +203,11 @@ case class WvletServerConfig(
         tls = tls,
         exchange = clusterExchange.map(LogDatabases.operatorFolder),
         workers = workers
-      ).withMemoryLimits(
-        clusterMaxQueryMemory.map(QueryManagerConfig.parseBytes),
-        queryManagerConfig.lowMemoryKillerDelay
-      )
+      ).withModes(ModeOptions().withLearning(ServerClusterConfig.parseLearning(clusterLearning)))
+        .withMemoryLimits(
+          clusterMaxQueryMemory.map(QueryManagerConfig.parseBytes),
+          queryManagerConfig.lowMemoryKillerDelay
+        )
     }
 
   private def serverWorkersConfig(isTls: => Boolean): Option[ServerWorkersConfig] =
@@ -986,7 +989,8 @@ object WvletServer extends LogSupport:
           () => cluster.shortage,
           Option.when(cluster.hasExchange)(
             ClusterDurableQueries(cluster, access, Some(audit), resolvedConf.unrecordedUsers.toSet)
-          )
+          ),
+          jobs.runsOf(_).flatMap(_.toPastRun)
         )
         cluster.watchWaiting { () =>
           val waits = queries.admission.heldBack
@@ -1003,9 +1007,11 @@ object WvletServer extends LogSupport:
     .newSilentDesign
     .add(admissionDesign)
     .add(flowJobDesign(access, queryConfig))
-    .bindSingleton[WorkFolderFlowRuns]
+    .add(workFolderDesign)
     .bindImpl[JobApi, JobApiImpl]
     .bindImpl[QueueApi, QueueApiImpl]
+
+  private def workFolderDesign: Design = Design.newSilentDesign.bindSingleton[WorkFolderFlowRuns]
 
   private def machineDesign: Design = Design
     .newSilentDesign

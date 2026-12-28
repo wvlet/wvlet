@@ -14,6 +14,7 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.v1.query.PlanFeatures
+import wvlet.lang.api.v1.query.QueryHistory
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.SpooledResult
@@ -56,13 +57,18 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
         hasExchangeStore = cluster.hasExchangeStore,
         footerCache = cluster.optimizer.isEnabled(Optimization.ParquetFooterCache),
         races = cluster.optimizer.isEnabled(Optimization.DistributedRaceLocal),
-        sizesForced = cluster.options.durability == ExchangeDurability.None
+        sizesForced = cluster.options.durability == ExchangeDurability.None,
+        waitMillis = cluster.waitMillis.toDouble
       )
     )
 
   // What was decided while a thread plans one query, as concurrent queries share this accelerator:
   // the planner asks again for the same plan before lowering it
-  private final class Planning:
+  private final class Planning(val history: Option[QueryHistory]):
+    // The decision for the whole query
+    @volatile
+    var ofQuery = Option.empty[ModeDecision]
+
     val decisions = java.util.IdentityHashMap[RuntimePlan, ModeDecision]()
     // Why the cluster doesn't accept a plan
     val declined = java.util.IdentityHashMap[RuntimePlan, Seq[String]]()
@@ -86,7 +92,12 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
       plan: => (Operator, Option[RuntimePlan])
   ): Operator =
     val outer = planning.get()
-    val p     = Planning()
+    val p     = Planning(
+      if learns then
+        monitor.takeHistory()
+      else
+        None
+    )
     planning.set(p)
     def onMove(): Unit = monitor.engineQueryMoved(HiddenTables.Placement)
     try
@@ -101,7 +112,7 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
       root.foreach { r =>
         placement(p, r, op).foreach(monitor.engineQueryPlaced)
         // A forced mode doesn't size its input
-        Option(p.decisions.get(r))
+        p.ofQuery
           .map(_.input)
           .filter(_.scans > 0)
           .foreach { input =>
@@ -147,7 +158,8 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
         (o.children ++ o.sharedInputs).flatMap(clusterOps).distinct
 
   private def placement(p: Planning, root: RuntimePlan, op: Operator): Option[String] =
-    val decided = Option(p.decisions.get(root))
+    // A plan changed since it was decided to run here has no decision of its own
+    val decided = Option(p.decisions.get(root)).orElse(p.ofQuery)
     val why     = decided.fold("")(d => s": ${d.explain}")
     val cannot  =
       Option(p.declined.get(root))
@@ -180,6 +192,21 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
         d
       }
   }
+
+  private def learns: Boolean =
+    selector.isDefined && cluster.optimizer.isEnabled(Optimization.DistributedLearnedModes)
+
+  // Past runs tell about the whole query, not about its subqueries
+  override def offersQuery(root: RuntimePlan): Boolean =
+    for
+      p <- Option(planning.get())
+      s <- selector
+      d <- decision(root)
+    do
+      val learned = p.history.fold(d)(s.learn(d, _, System.currentTimeMillis()))
+      p.decisions.put(root, learned)
+      p.ofQuery = Some(learned)
+    offers(root)
 
   override def withPlacement(p: QueryPlacement): ClusterAccelerator = ClusterAccelerator(
     cluster,

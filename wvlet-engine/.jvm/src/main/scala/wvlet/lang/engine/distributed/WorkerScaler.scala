@@ -30,6 +30,9 @@ trait WorkerStarter extends AutoCloseable:
   /** The engine threads of each worker */
   def threads: Int
 
+  /** About how long a worker takes to join, until the first one tells */
+  def startMillis: Long = 3000
+
   /** Ask for a worker that joins the cluster under `id`, without waiting until it did */
   def start(id: String): StartedWorker
 
@@ -120,11 +123,15 @@ final class WorkerScaler(
   private var current = WorkerScaling(policy.minWorkers, policy.maxWorkers)
 
   @volatile
+  private var lastStartMillis = starter.startMillis
+
+  @volatile
   private var startingIds: Seq[String] = Nil
 
   def maxWorkers: Int         = policy.maxWorkers
   def slots: Int              = starter.slots
   def threads: Int            = starter.threads
+  def startMillis: Long       = lastStartMillis
   def failure: Option[String] = current.failure
 
   /** What it wants, and what it waits for */
@@ -286,6 +293,7 @@ final class WorkerScaler(
         if w.joinedMillis.isEmpty then
           w.joinedMillis = Some(now)
           failedStarts = 0
+          lastStartMillis = now - w.startedMillis
           info(s"Cluster worker ${w.id} joined after ${now - w.startedMillis} ms")
         if !alive then
           State.Failed("ended")

@@ -53,6 +53,8 @@ class HttpCluster(
     else
       super.threads
 
+  override def waitMillis: Long = coordinator.startMillis
+
   def optimizer: wvlet.lang.engine.plan.OptimizerOptions = engine.optimizer
 
   def prepare(plan: RuntimePlan): ClusterPlan = coordinator.prepare(plan)

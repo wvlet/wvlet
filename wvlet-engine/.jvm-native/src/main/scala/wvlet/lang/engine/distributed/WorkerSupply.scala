@@ -24,5 +24,8 @@ trait WorkerSupply:
   /** The engine threads of each */
   def threads: Int
 
+  /** How long a worker takes from its start until it takes tasks, as the last ones did */
+  def startMillis: Long
+
   /** Why workers can't be started, once that failed several times in a row */
   def failure: Option[String]

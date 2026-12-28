@@ -396,8 +396,30 @@ class WorkerScalerTest extends UniTest:
       // Large enough for 120 threads, although none is there yet
       val modes = ModeOptions().withDistributeBytes(0).withLocalThreads(1).withClusterStartMillis(0)
       val plan  = queries.head.planFor(cluster)
+      // Not worth the start of a worker
+      cluster.waitMillis shouldBe 3000L
       ClusterAccelerator(cluster, modes).decision(plan).map(_.mode) shouldBe
-        Some(ExecutionMode.Distributed)
+        Some(ExecutionMode.Local)
+    }
+  }
+
+  test("should send a mid-size query to the cluster only once a worker is there") {
+    withScaler(ScalingPolicy(maxWorkers = 1))(InProcess(_)) { (cluster, _) =>
+      val modes = ModeOptions()
+        .withDistributeBytes(0)
+        .withLocalThreads(1)
+        .withClusterStartMillis(0)
+        .withClusterCost(1)
+      val plan = queries.head.planFor(cluster)
+      def mode = ClusterAccelerator(cluster, modes).decision(plan).map(_.mode)
+      cluster.waitMillis shouldBe 3000L
+      mode shouldBe Some(ExecutionMode.Local)
+      shouldRun(cluster, 0)
+      cluster.coordinator.liveWorkers shouldBe 1
+      cluster.waitMillis shouldBe 0L
+      mode shouldBe Some(ExecutionMode.Distributed)
+      // Later queries expect what this start took
+      eventually("the time of the start")(cluster.coordinator.supply.get.startMillis != 3000L)
     }
   }
 

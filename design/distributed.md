@@ -366,7 +366,9 @@ A write under `durable` keeps its finished tasks when a worker is lost, and anot
 With `distributed_mode_selection`, a cluster's `ClusterAccelerator` chooses per query whether it runs on the cluster at all, and at which durability (`ModeSelector`, by `ModeOptions`). Without the toggle, every plan given to a cluster runs there. `ModeOptions.distributed`, the accelerator's default, forces every plan onto the cluster too, so callers opt in with `ClusterAccelerator(cluster, ModeOptions())`.
 
 - Input size (`InputSize`): the bytes the optimized runtime plan reads after partition and row-group pruning, summed over its scans' `ScanSplits.bytes` (a Parquet row group's decode estimate) for the columns and filter of each scan. A source that doesn't split counts its estimated rows times the read columns' widths; a scan with neither counts as unsized. A shared CTE's body counts once.
-- Rule: local time = bytes / (`scanBytesPerMilli` × local threads); cluster time = `clusterStartMillis` + bytes × `clusterCost` / (`scanBytesPerMilli` × cluster threads). The query runs on the cluster when its bytes are at least `distributeBytes` and the cluster time is lower. Cluster threads are `QueryCluster.threads` (workers × worker threads; an in-process cluster without worker pools shares the process's threads, so it never wins).
+- Rule: local time = bytes / (`scanBytesPerMilli` × local threads); cluster time = `clusterStartMillis` + bytes × `clusterCost` / (`scanBytesPerMilli` × cluster threads), plus the wait for the first worker below. The query runs on the cluster when its bytes are at least `distributeBytes` and the cluster time is lower. Cluster threads are `QueryCluster.threads` (workers × worker threads; an in-process cluster without worker pools shares the process's threads, so it never wins).
+- Wait for a worker: when no worker is live and the server starts them itself, the cluster time includes how long a start takes (`QueryCluster.waitMillis`): what the last one took (`WorkerScaler`), or before the first, `WorkerStarter.startMillis` (3 s for processes on this host, 21 s on ECS, measured at 18 to 24 s on Fargate). It is 0 as soon as one worker is there.
+- Past runs of the same query can change the choice: see [Learned choices](#learned-choices).
 - Calibration (defaults): `scanBytesPerMilli` 2.2 MB per ms per thread, `clusterCost` 3.2, `clusterStartMillis` 750, `distributeBytes` 32 GiB, `raceBand` 1.5.
   - Measured on one DGX Spark (20 threads) with `engine-bench --cluster`: the local engine against `LocalCluster` at equal threads, every variant matching DuckDB. Each query's `InputSize` is the `input_bytes` column; the fit is least squares of wall time on it.
   - TPC-H and TPC-DS SF1 and SF10, c1/c2/c4/c8 (238 queries): local = 25 ms + bytes / 50 MB per ms (2.5 MB per ms per thread); the cluster's slope is 2.8–2.9 times the local slope, after 49–72 ms. Suite totals: the cluster took 1.9–2.3x the local time on TPC-H and 2.0–3.4x on TPC-DS.
@@ -385,7 +387,7 @@ With `distributed_mode_selection`, a cluster's `ClusterAccelerator` chooses per 
   - An interrupt of the query's thread (a server cancelling it) cancels both sides.
   - The local side plans as the local engine does, so shared CTEs its joins read are computed at plan time, before either side starts; the cluster side loses that head start on such queries.
   - Known limitation: a cancelled durable query's prefix is purged when the run ends, while its workers may still be writing until their next heartbeat.
-- Tests: `ClusterModeTest` (sizing, local and cluster choices, overrides, the toggle off, a local choice planning as the local engine does, the durability rule, one cluster running a `none` and a `durable` query, a durable query refused without a store). `ClusterRaceTest` (each side winning, with no attempt or spool file left on the workers and the losing local side closed; a planned race; the toggle off; the race band).
+- Tests: `WvletServerClusterTest` (a repeated query moving to the faster engine on worker processes, and not with learning off), `WorkerScalerTest` (a query sent to the cluster only once a worker is there). `ClusterModeTest` (learned choices, sizing, local and cluster choices, overrides, the toggle off, a local choice planning as the local engine does, the durability rule, one cluster running a `none` and a `durable` query, a durable query refused without a store). `ClusterRaceTest` (each side winning, with no attempt or spool file left on the workers and the losing local side closed; a planned race; the toggle off; the race band).
 
 ### Query templates
 
@@ -402,7 +404,7 @@ A repeated query is recognized by its template (`engine/dispatch/QueryTemplates`
 
 ### Learned choices
 
-`DispatchPolicy` (`engine/dispatch`) chooses among the engines that can run a query, from the past runs of its template. Mode selection doesn't use it yet.
+`DispatchPolicy` (`engine/dispatch`) chooses among the engines that can run a query, from the past runs of its template. In a server, mode selection asks it (`ModeSelector.learn`) with the size rule's choice as the default.
 
 - It is a function without I/O, clock, or randomness: `DispatchRequest` holds the history, the engines, and the time.
 - It needs the latest ten runs of the template on each engine, and the number of each run among all of the template's.
@@ -410,6 +412,13 @@ A repeated query is recognized by its template (`engine/dispatch/QueryTemplates`
 - An engine's prediction comes from the template's own runs, or else from similar plans, or else from the size rule (`PredictionBasis`). An unknown input size scales nothing.
 - The default engine stays without a clear gain. An engine that ran out of memory or time isn't used for the next run, and is avoided until `failureAge` has passed, doubled for each further failure, and the query ran elsewhere a few times. Only a run on an input of about the same size clears a failure. A query that failed for another reason says nothing about its engine.
 - Trials are off by default (`DispatchOptions.trials`). A trial is the only run of the query, never a second one.
+- Mode selection with it:
+  - `distributed_learned_modes` off, `clusterLearning: off`, a forced mode (`clusterMode`, `use device`, a queue's target), no worker, or no past run each leave the size rule's choice as it was.
+  - Only the plan of the whole query is changed (`PlanAccelerator.offersQuery`). The past runs say nothing about a subquery computed while planning.
+  - The runs come from the job store ([Usage history](jobs.md#usage-history)) through `QueryProgressMonitor.takeHistory`, once per query. A query that can't read them runs without them. Runs outside a server have none.
+  - Durability follows the predicted cluster time instead of the size rule's. The wait for a first worker is added to every prediction of the cluster, since past runs don't include it.
+  - A run that used both engines (a race, or a plan that the cluster ran in part) teaches nothing.
+  - The reason is at the end of the line that says where the query runs, in the query's details and in `explain`.
 - Bars, checked by `DispatchSimulationTest` on simulated engines with noise, growing data, wrong statistics, rare long runs, sudden changes, and little memory: with trials, in total within 10% of the best engine per query from the fourth run on, and better than each single engine. Change the policy only with these passing.
 - Known limitation: when an engine that a query doesn't use becomes faster, the policy sees it at the next comparison, after 20 runs on another engine or more. An engine known to be slower is compared less often.
 

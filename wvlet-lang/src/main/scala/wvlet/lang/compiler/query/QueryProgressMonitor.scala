@@ -3,6 +3,7 @@ package wvlet.lang.compiler.query
 import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.v1.query.PlanFeatures
 import wvlet.lang.api.v1.query.QueryEngine
+import wvlet.lang.api.v1.query.QueryHistory
 import wvlet.lang.api.v1.query.QueryTemplate
 import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.api.v1.query.TemplateScope
@@ -72,8 +73,14 @@ trait QueryProgressMonitor extends AutoCloseable:
   /** Whose runs of a query are remembered under its template; None to not find the template */
   def templateScope: Option[TemplateScope] = None
 
-  /** The query or write that starts next is all that its script does, and has this template */
-  def templateFound(template: QueryTemplate, features: PlanFeatures): Unit = {}
+  /**
+    * The query or write that starts next is all that its script does, and has this template. With
+    * `isRun` false it is only explained
+    */
+  def templateFound(template: QueryTemplate, features: PlanFeatures, isRun: Boolean): Unit = {}
+
+  /** The past runs of the template found last, for the query that is planned next and no other */
+  def takeHistory(): Option[QueryHistory] = None
 
   /**
     * What the in-process engine is about to read for a query, estimated from its optimized plan.

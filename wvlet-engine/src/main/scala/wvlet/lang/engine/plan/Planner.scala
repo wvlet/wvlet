@@ -351,7 +351,9 @@ class Planner(
     try
       var bound     = cteJoinKeys(runtimeBinder.bind(r))
       var optimized = optimizeRuntime(bound)
-      cpuRoot = accelerator.exists(a => enabled(Optimization.GpuOffload) && !a.offers(optimized))
+      cpuRoot = accelerator.exists(a =>
+        enabled(Optimization.GpuOffload) && !a.offersQuery(optimized)
+      )
       if cpuRoot && scalarJoins then
         // Kept on the CPU: computed at plan time, as without the accelerator
         scalarJoins = false

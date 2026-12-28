@@ -2340,6 +2340,13 @@ enum Optimization(val name: String):
   case DistributedModeSelection extends Optimization("distributed_mode_selection")
 
   /**
+    * With `distributed_mode_selection`, a query that ran before goes where its past runs were
+    * faster, and not where the last one ran out of memory or time
+    * ([[wvlet.lang.engine.dispatch.DispatchPolicy]])
+    */
+  case DistributedLearnedModes extends Optimization("distributed_learned_modes")
+
+  /**
     * With `distributed_mode_selection`, a query whose local and cluster estimates are close runs on
     * both at once; the first to finish returns its rows and the other is cancelled
     * ([[wvlet.lang.engine.distributed.RaceOp]])

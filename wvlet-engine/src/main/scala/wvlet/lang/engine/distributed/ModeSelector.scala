@@ -13,7 +13,13 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.v1.query.QueryEngine
+import wvlet.lang.api.v1.query.QueryHistory
 import wvlet.lang.compiler.QueryPlacement
+import wvlet.lang.engine.dispatch.DispatchOptions
+import wvlet.lang.engine.dispatch.DispatchPolicy
+import wvlet.lang.engine.dispatch.DispatchRequest
+import wvlet.lang.engine.dispatch.EngineCandidate
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.lstore.DeletedLogTable
@@ -56,7 +62,8 @@ final case class ModeOptions(
     durableMillis: Double = 3_600_000,
     raceBand: Double = 1.5,
     localThreads: Option[Int] = None,
-    clusterThreads: Option[Int] = None
+    clusterThreads: Option[Int] = None,
+    learning: ModeLearning = ModeLearning.On
 ):
   require(scanBytesPerMilli > 0, s"A scan rate must be positive: ${scanBytesPerMilli}")
   require(clusterCost > 0, s"A cluster cost must be positive: ${clusterCost}")
@@ -84,8 +91,17 @@ final case class ModeOptions(
   def noLocalThreads(): ModeOptions                      = copy(localThreads = None)
   def withClusterThreads(n: Int): ModeOptions            = copy(clusterThreads = Some(n))
   def noClusterThreads(): ModeOptions                    = copy(clusterThreads = None)
+  def withLearning(l: ModeLearning): ModeOptions         = copy(learning = l)
 
 end ModeOptions
+
+/** Whether the past runs of a query change where it runs, if nothing forces its mode */
+enum ModeLearning:
+  case Off
+  case On
+
+  /** Also run a repeated query where it hasn't run yet, to learn how long it takes there */
+  case Trials
 
 object ModeOptions:
   /** Every query on the cluster, at the cluster's durability: how a cluster ran before D8 */
@@ -169,7 +185,8 @@ end InputSize
 /**
   * A query's engine and exchange durability, with the estimates they came from, for EXPLAIN and
   * logs. `durability` is None when the query keeps the cluster's (a forced mode without a forced
-  * durability). `forced` says the options chose the mode, and `noWorkers` that the cluster had none
+  * durability). `forced` says the options chose the mode, and `noWorkers` that the cluster had
+  * none. `learned` is what the past runs of the query say, if it has any
   */
 final case class ModeDecision(
     mode: ExecutionMode,
@@ -178,7 +195,8 @@ final case class ModeDecision(
     localMillis: Double,
     clusterMillis: Double,
     forced: Boolean,
-    noWorkers: Boolean = false
+    noWorkers: Boolean = false,
+    learned: Option[String] = None
 ):
   def explain: String =
     val how     = f"local ${localMillis}%.0f ms, cluster ${clusterMillis}%.0f ms"
@@ -200,7 +218,7 @@ final case class ModeDecision(
       s"${mode.toString.toLowerCase}, durability ${d} (forced)"
     else
       s"${mode.toString.toLowerCase}, durability ${d} (input ${input
-          .bytes} bytes${unknown}; ${how}${workers})"
+          .bytes} bytes${unknown}; ${how}${workers})${learned.fold("")(l => s"; learned: ${l}")}"
 
 end ModeDecision
 
@@ -210,7 +228,8 @@ end ModeDecision
   * `clusterThreads` (0: no live worker, so every query not forced runs locally), and whether the
   * cluster has an exchange store for `durable`. With `races`, queries near the threshold race the
   * local engine against the cluster. With `sizesForced`, a query forced to the cluster without a
-  * durability gets it by its expected time too, instead of the cluster's
+  * durability gets it by its expected time too, instead of the cluster's. `waitMillis` is how long
+  * a query waits for the first worker to start
   */
 class ModeSelector(
     options: ModeOptions,
@@ -219,7 +238,8 @@ class ModeSelector(
     hasExchangeStore: Boolean,
     footerCache: Boolean = true,
     races: Boolean = false,
-    sizesForced: Boolean = false
+    sizesForced: Boolean = false,
+    waitMillis: Double = 0
 ):
   // Whether the expected time also gives the durability of a query forced to the cluster
   private val sizedDurability =
@@ -235,8 +255,10 @@ class ModeSelector(
   /** The expected milliseconds of reading `bytes` on the local engine */
   def localMillis(bytes: Long): Double = bytes / (options.scanBytesPerMilli * local)
 
-  /** The expected milliseconds of reading `bytes` on the cluster */
-  def clusterMillis(bytes: Long): Double =
+  /** The expected milliseconds of reading `bytes` on the cluster, with the wait for a worker */
+  def clusterMillis(bytes: Long): Double = waitMillis + runMillis(bytes)
+
+  private def runMillis(bytes: Long): Double =
     options.clusterStartMillis + bytes * options.clusterCost / (options.scanBytesPerMilli * cluster)
 
   /**
@@ -271,18 +293,65 @@ class ModeSelector(
         ExecutionMode.Distributed
       else
         chosen
-    val durability = options
-      .durability
-      .orElse(
-        Option.when(sizedDurability)(
-          if mode != ExecutionMode.Local && hasExchangeStore && c >= options.durableMillis then
-            ExchangeDurability.Durable
-          else
-            ExchangeDurability.None
-        )
-      )
+    val durability = options.durability.orElse(Option.when(sizedDurability)(durabilityOf(mode, c)))
     ModeDecision(mode, durability, input, l, c, forced = options.mode.isDefined, noWorkers)
 
   end decide
+
+  private def durabilityOf(mode: ExecutionMode, clusterMillis: Double): ExchangeDurability =
+    if mode != ExecutionMode.Local && hasExchangeStore && clusterMillis >= options.durableMillis
+    then
+      ExchangeDurability.Durable
+    else
+      ExchangeDurability.None
+
+  /**
+    * `d`, changed by what the past runs of the query say: never a forced mode, and nothing without
+    * a worker to compare with
+    */
+  def learn(d: ModeDecision, history: QueryHistory, now: Long): ModeDecision =
+    if d.forced || noWorkers || options.learning == ModeLearning.Off || history.runs.isEmpty then
+      d
+    else
+      val isSized = d.input.unknown == 0
+      val policy = DispatchPolicy(DispatchOptions(trials = options.learning == ModeLearning.Trials))
+      val default =
+        if d.mode == ExecutionMode.Distributed then
+          QueryEngine.Cluster
+        else
+          QueryEngine.Local
+      val choice = policy.choose(
+        DispatchRequest(
+          default,
+          Seq(
+            EngineCandidate(QueryEngine.Local, Option.when(isSized)(d.localMillis)),
+            EngineCandidate(
+              QueryEngine.Cluster,
+              Option.when(isSized)(runMillis(d.input.bytes)),
+              startMillis = options.clusterStartMillis,
+              waitMillis = waitMillis
+            )
+          ),
+          history.features.copy(inputBytes = Option.when(isSized)(d.input.bytes)),
+          history.runs,
+          Nil,
+          now
+        )
+      )
+      val mode =
+        if choice.engine == QueryEngine.Cluster then
+          ExecutionMode.Distributed
+        // A race runs here too, unless this engine fails
+        else if d.mode == ExecutionMode.Race && choice.engine == default then
+          ExecutionMode.Race
+        else
+          ExecutionMode.Local
+      val millis =
+        choice.predictions.find(_.engine == QueryEngine.Cluster).fold(d.clusterMillis)(_.millis)
+      d.copy(
+        mode = mode,
+        durability = options.durability.orElse(Some(durabilityOf(mode, millis))),
+        learned = Some(choice.explain)
+      )
 
 end ModeSelector

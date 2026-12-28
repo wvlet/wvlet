@@ -692,6 +692,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // ClusterModeTest runs queries with and without it
     Optimization.DistributedModeSelection ->
       "Only a cluster's accelerator reads it, not the local plan",
+    // ClusterModeTest runs a query that failed before with and without it
+    Optimization.DistributedLearnedModes ->
+      "Only a cluster's accelerator reads it, not the local plan",
     // ClusterRaceTest races queries with and without it
     Optimization.DistributedRaceLocal ->
       "Only a cluster's accelerator reads it, not the local plan",

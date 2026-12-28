@@ -83,6 +83,12 @@ trait PlanAccelerator:
   def offers(root: RuntimePlan): Boolean = true
 
   /**
+    * [[offers]] for the plan of the whole query, after those of the subqueries computed while
+    * planning. [[offers]] gives the same answer for it from then on
+    */
+  def offersQuery(root: RuntimePlan): Boolean = offers(root)
+
+  /**
     * Whether to run `root`, which this accelerator [[offers]], both accelerated and on the CPU at
     * once ([[race]]). The CPU side is planned as if `offers` were false
     */

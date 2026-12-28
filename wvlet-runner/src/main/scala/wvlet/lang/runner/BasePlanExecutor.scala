@@ -585,9 +585,11 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       case _ =>
         None
 
-  private def reportTemplate(query: LogicalPlan, write: Option[String] = None)(using
-      ctx: Context
-  ): Unit =
+  private def reportTemplate(
+      query: LogicalPlan,
+      write: Option[String] = None,
+      isRun: Boolean = true
+  )(using ctx: Context): Unit =
     val monitor = ctx.queryProgressMonitor
     for
       scope <- monitor.templateScope
@@ -597,7 +599,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     do
       try
         val (template, features) = QueryTemplates.of(GenSQL.expand(q, ctx), scope, write)
-        monitor.templateFound(template, features)
+        monitor.templateFound(template, features, isRun)
       catch
         // The query runs, or fails, without it
         case e @ (NonFatal(_) | _: StackOverflowError) =>
@@ -1061,6 +1063,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         QueryResult.empty
       case e @ ExplainPlan(r: Relation, _, _, _, _) if runsOnEngine(r) =>
         val session = activeEngineSession.get
+        reportTemplate(r, isRun = false)
         printOutput(
           withOpenedTables(r) { r =>
             if e.analyze then
