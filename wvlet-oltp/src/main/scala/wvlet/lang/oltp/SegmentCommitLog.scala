@@ -34,7 +34,8 @@ import wvlet.uni.log.LogSupport
   *
   * On open, everything from the first invalid record of the last segment on is a torn tail of the
   * one unsynced group (a crash can save any of its pages): it was never acknowledged, so it is
-  * zeroed. An earlier segment must hold only zeros after its records; anything else is an error.
+  * zeroed. The records before it are synced, as nothing may be read that a power loss still takes
+  * back. An earlier segment must hold only zeros after its records; anything else is an error.
   *
   * @param fs
   *   where the segment files are; a simulation passes a faulty one
@@ -102,10 +103,14 @@ class SegmentCommitLog(
             handle.truncate(n)
             handle.sync()
             fs.syncDirectory(dir)
-          else if n < tail then
-            // Zeroed rather than truncated, so the zero-filled region stays
-            writeZeros(handle, n, tail)
+          else
+            if n < tail then
+              // Zeroed rather than truncated, so the zero-filled region stays
+              writeZeros(handle, n, tail)
+            // A process killed before its sync leaves records, or a segment's name, that only the OS
+            // has. They are read from now on, so they must survive a power loss
             handle.datasync()
+            fs.syncDirectory(dir)
           zeroEnd = handle.size
         Segment(first, path, n)
       }

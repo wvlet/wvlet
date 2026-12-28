@@ -50,6 +50,37 @@ class LogDurabilityTest extends UniTest:
     SegmentCommitLog(dir, fs = fs).lastVersion shouldBe 5L
   }
 
+  test("should keep what a reopened log shows through a power loss, after a kill before the sync") {
+    // The killed process left the group in the last segment, or in a new one of its own
+    Seq(64L << 20, 1L).foreach { segmentBytes =>
+      Seq(0, 2).foreach { acknowledged =>
+        val fs     = disk()
+        def open() = SegmentCommitLog(
+          IOPath.parse("/store/log"),
+          segmentBytes = segmentBytes,
+          fs = fs
+        )
+        val log = open()
+        log.append(records(1 to acknowledged))
+        // The OS still has the group, as after a kill between its write and its sync
+        fs.failSyncs = true
+        intercept[Exception](log.append(records(acknowledged + 1 to acknowledged + 1)))
+        fs.failSyncs = false
+
+        val shown = open().lastVersion
+        shown shouldBe acknowledged + 1L
+        fs.crash()
+        open().lastVersion shouldBe shown
+
+        // Commits after it aren't lost with the name of their segment either
+        val next = open()
+        next.append(records(acknowledged + 2 to acknowledged + 2))
+        fs.crash()
+        open().readFrom(1).map(_.version).toList shouldBe (1L to acknowledged + 2L).toList
+      }
+    }
+  }
+
   test("should cut a group whose sync failed, and keep later ones through a power loss") {
     // The failed group is in the last segment, or in a new one of its own
     Seq(64L << 20, 1L).foreach { segmentBytes =>
