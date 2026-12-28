@@ -133,8 +133,8 @@ final case class HeartbeatReply(
 
 /**
   * Why a task attempt failed. Those with a `fault` may come from the worker's host instead of the
-  * query, so the query runs once more without that worker. After a LostInput (a producer's output,
-  * or the coordinator's answer) it runs again on any worker
+  * query, so the query runs once more without that worker, or under `durable` only the task does.
+  * After a LostInput (a producer's output, or the coordinator's answer) it runs again on any worker
   */
 enum TaskFailure(val fault: Option[String]):
   case Query       extends TaskFailure(None)
