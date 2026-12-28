@@ -11,6 +11,8 @@ error	'a=1, b=2'.regexp_extract_all('([a-z])=([0-9])', 1)
 error	12.gcd(18)
 error	4.lcm(6)
 error	'2024/03/15'.try_to_timestamp('%Y/%m/%d')
+differs	'2024-03-15'.to_date.format('%Y/%m/%d')
+differs	'2024-03-15 10:30:45'.to_timestamp.format('%Y-%m-%d %H:%M')
 error	1073741824.bytes.pretty
 error	5400.seconds.pretty
 error	1500000.pretty_count
@@ -60,4 +62,8 @@ error	'7n42DGM5Tflk9n8mt7Fhc7'.from_base62
 error	'abc'.to_utf8.sha256.substring(1, 8).from_big_endian_64
 error	'019078e5-3f6a-7b1c-8d4e-2f9a0b1c3d5e'.to_uuid.to_base62
 error	from_big_endian_64(from_hex('00000000000000ff'))
+differs	'2024-03-15 10:05:09'.to_timestamp.format('%Y-%m-%dT%H:%M:%S')
+differs	'2024-03-15 10:05:09'.to_timestamp.format('%A, %B %d at %H')
+differs	'2024-03-15'.to_date.format('%d %b %Y')
+differs	'2024-03-15 15:05:09'.to_timestamp.format('%a %I:%M %p, day %j of %y')
 differs	1 / 3.0

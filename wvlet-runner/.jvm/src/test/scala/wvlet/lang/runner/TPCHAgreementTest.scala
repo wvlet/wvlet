@@ -44,6 +44,9 @@ class TPCHAgreementTest extends UniTest:
     .map(i => s"q${i}" -> Files.readString(Paths.get(s"spec/tpch/q${i}.wv")))
     .toList
 
+  // Trino and Hive round the average and the quotient of decimals to a scale they derive
+  private val roundedDecimals = Map("q1" -> "differs", "q14" -> "differs")
+
   private def wvletEngine = Engine(
     WvletEngineProfiles.of(Map("dataDir" -> "data")),
     path = "spec/tpch"
@@ -130,11 +133,7 @@ class TPCHAgreementTest extends UniTest:
             s"location => 'file://${data}/${t}.parquet', format => 'PARQUET')"
         )
       )
-      compare(
-        connector,
-        // Trino rounds the average and the quotient of decimals to a scale it derives
-        known = Map("q1" -> "differs", "q14" -> "differs")
-      )
+      compare(connector, known = roundedDecimals)
     finally
       server.close()
   }
@@ -151,7 +150,7 @@ class TPCHAgreementTest extends UniTest:
             s"stored as parquet location 'file:${HiveTestEnv.tpchFolder}/${t}'"
         )
     )
-    compare(connector)
+    compare(connector, known = roundedDecimals)
   }
 
 end TPCHAgreementTest

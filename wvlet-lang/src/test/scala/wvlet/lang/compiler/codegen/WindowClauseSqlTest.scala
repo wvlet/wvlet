@@ -38,7 +38,12 @@ class WindowClauseSqlTest extends UniTest:
            |window v as (partition by k), w as (v order by id)""".stripMargin
       )
       sql shouldContain "sum(id) over (partition by k order by id)"
-      sql shouldContain "max(id) over (partition by k order by id desc)"
+      val nulls =
+        if db == DBType.Hive then
+          " nulls last"
+        else
+          ""
+      sql shouldContain s"max(id) over (partition by k order by id desc${nulls})"
       sql.contains("window") shouldBe false
     }
   }
