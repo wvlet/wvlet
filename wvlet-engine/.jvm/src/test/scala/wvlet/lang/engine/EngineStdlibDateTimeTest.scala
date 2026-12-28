@@ -48,6 +48,13 @@ class EngineStdlibDateTimeTest extends UniTest:
     )
   }
 
+  test("format writes names, half days, and fractions as DuckDB") {
+    check(
+      "from [['2024-03-15 15:05:09.012345'], ['1999-12-31 00:00:00'], ['2024-02-29 12:30:00']] as t(s)\n" +
+        "select s, s.to_timestamp.format('%A %a, %B %b %d %Y, %I:%M:%S.%f %p, day %j, 100%%') as v"
+    )
+  }
+
   test("to_timestamp(format) parses strftime codes as DuckDB") {
     check(
       "from [['2024-01-02 03:04:05'], ['2024-1-5 7:8:9'], [null]] as t(s)\n" +
