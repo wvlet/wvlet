@@ -7,7 +7,7 @@
 ## Run
 
 ```bash
-formal/quint/check.sh            # every check: 4 to 5 minutes on a laptop, most of them for Faults
+formal/quint/check.sh            # every check: several minutes on a laptop, most of them for Faults
 formal/quint/check.sh LostLease  # those whose name matches
 SIZE=small formal/quint/check.sh # what CI runs in a pull request; it runs every check once a day
 formal/quint/traces.sh           # replays random traces on the Lean models, about 15 s
@@ -87,3 +87,32 @@ One `wvlet build` of two models, the second reading the first, which commit in o
 | `RecordsBeforePublish` | the record waits for the commit (#4082) | a success that published nothing |
 
 Left out: a process that dies, a commit whose outcome isn't known (the build is recorded as failed, but may be published), builds of several databases (one commit each, so not atomic together), copies of other connectors' tables, data tests, and incremental models.
+
+## `JobPools.qnt`
+
+Two tasks of a pool that runs one at a time, and the processes (queriers) that the server launches for them, twice per task at most. A launch may start no process, two, or one that comes late; the server may restart while the queriers go on. The steps follow `MachineTasks`, `TaskPlacement`, the `QuerierLauncher`s, and the class `Querier` of `runner.py`.
+
+- `tasksEnd`: under weak fairness, every accepted task ends. Fairness covers the server's own steps and a querier that lives, whose command ends too.
+- `safe`: a command runs in one process at most, the store knows which, a LOST task has a reason, and its command has stopped, unless its querier is out of the server's reach or its code was used twice.
+
+| Module | What may happen | Result |
+| --- | --- | --- |
+| `PoolLosses` | the server stops, and a launch starts nothing, reports an error, or both starts a process and reports an error | both hold |
+| `PoolRepeats` | a launch starts two processes, and an answer gets lost | both hold |
+| `PoolDeaths` | the server stops, and a querier dies | both hold |
+| `PoolCancels` | a live querier loses its lease, a task is canceled, and an answer gets lost | both hold |
+| `PoolLambda` | an event comes twice and a process dies, which the cloud doesn't tell | both hold |
+| `PoolFaults` | a stop, two processes, a lost answer, and a death | `safe` holds (`tasksEnd` takes 11 minutes, so the script leaves it out) |
+| `NoDeadline` | a launch that nobody answers isn't given up | a task waits forever |
+| `AnyProcessStarts` | the server doesn't check which process has the launch | a command runs twice |
+| `RefusedEndsTask` | the end of a refused process counts as the task's | LOST while its command runs |
+| `StopsRunning` | a launch whose answer got lost stops its querier, as before #4093 | LOST without a reason |
+
+`traces.sh` replays launches, claims, starts, and ends on `JobQueue/Launch.lean`, and the line for the pool on `JobQueue/Placement.lean`.
+
+Left out:
+
+- Time. So nothing here says that a lease is longer than a command takes to stop.
+- A store that refuses every write, after which no task ends until the server restarts.
+- Machines that run a runner of their own, memory and CPUs, exclusive tasks, priorities, a task's time limit, and the pause after a failed launch, which is bounded.
+- A stranger who uses a code first and reports an end (`design/jobs.md` says what stays open).
