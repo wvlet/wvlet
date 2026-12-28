@@ -14,7 +14,7 @@ apache/hive, a Trino server's folder, a JDK 25, `./sbt cli/pack`, and a jar of t
 classes. Hive runs on YARN and HDFS from its image. Nothing here is protected: the engines listen on
 the link between the hosts, so use it only where nobody else can reach them.
 """
-import argparse, csv, json, os, re, shutil, subprocess, sys, time
+import argparse, csv, json, os, re, shutil, signal, subprocess, sys, time
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("command", choices=["setup", "run", "stop"])
@@ -448,6 +448,8 @@ def run(engine, wanted):
             stop()
 
 
+# A time limit stops the client too, which would go on and record failures of an engine that is gone
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 if o.command == "setup":
     setup()
 elif o.command == "stop":
