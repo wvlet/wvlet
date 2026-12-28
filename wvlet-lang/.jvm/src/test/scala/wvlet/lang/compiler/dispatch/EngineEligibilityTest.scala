@@ -137,7 +137,7 @@ class EngineEligibilityTest extends UniTest:
 
   test("should refuse what isn't a read of shared tables") {
     verdict("from t select id save to t2").reasons shouldContain "isn't a single query"
-    refused("from [[1]] as x(id) select id", "reads no shared table")
+    verdict("from [[1]] as x(id) select id").reasons shouldContain "reads no shared table"
     refused("from other.s.t select id", "reads other.s.t")
     verdict("from sql\"select 1 as id\" select id").reasons shouldContain "runs raw SQL"
     verdict("from t join sql\"select 1 as k\" in hive as r on t.id = r.k select t.id")
@@ -150,7 +150,7 @@ class EngineEligibilityTest extends UniTest:
   }
 
   test("should refuse functions whose results differ or aren't known") {
-    allowed("from t select d.extract('year') as y")
+    allowed("from t select d.year as y")
     refused("from t select d.format('%Y') as y", "calls format")
     refused("from t group by v agg id.median as m", "calls median")
     verdict("from t select no_such_function(id) as y").reasons shouldContain
@@ -177,10 +177,8 @@ class EngineEligibilityTest extends UniTest:
     verdict("from t group by v agg id.avg as a select a.sum as s").reasons shouldContain
       "calls avg, which isn't known to agree"
     refused("from t group by v agg amount.sum * amount.max as s", "more than 38 digits")
-    refused(
-      "from t group by v agg amount.sum as amount select amount * 2 as x",
-      "more than 38 digits"
-    )
+    verdict("from t group by v agg amount.sum as amount select amount * 2 as x")
+      .reasons shouldContain "computes a decimal that may have more than 38 digits"
     allowed("from t where d >= '2024-01-01':date select id")
     refused("from t where d >= '2024-1-1':date select id", "has GenericLiteral")
     verdict("from t select v.to_double as x").reasons shouldContain
@@ -251,6 +249,59 @@ class EngineEligibilityTest extends UniTest:
     refused("from t select v.upper as n", "calls upper")
   }
 
+  test("should refuse forms whose edge cases differ") {
+    val calls = List(
+      "from t where [1, null].contains(id) select id",
+      "from t select v.ends_with('') as x",
+      "from t agg id.count_if(id > 1) as n",
+      "from t select d.extract('hour') as h",
+      "from t where v.like(v) select id",
+      "from t where v.in(1, 2) select id",
+      "from t where id.in(1, null) select id",
+      "from t where id.in(from u select w) select id",
+      "from t where id.between('1', '2') select id"
+    )
+    calls.foreach(q => verdict(q).isEligible shouldBe false)
+    allowed("from t where v.starts_with('a') select id")
+    allowed("from t where v.like('a%') select id")
+    allowed("from t where id.in(1, 2) and id.between(1, 5) select id")
+    allowed("from t select d.extract('year') as h")
+    verdict("select id from t where starts_with(v, 'a')", isSQL = true).isEligible shouldBe false
+    allowed("from t where v like '10%' select id")
+    verdict("from t select id concat { from u select uid }").isEligible shouldBe false
+    allowed("from t where d >= '2024-02-29':date select id")
+    refused("from t where d >= '2024-02-31':date select id", "has GenericLiteral")
+    refused("from t where d >= '2023-02-29':date select id", "has GenericLiteral")
+  }
+
+  test("should refuse comparisons of different types") {
+    allowed("from t where id in (1, 2) select id")
+    refused("from t where id in ('1', '2') select id", "compares values")
+    allowed("from t where id in (from u select uid) select id")
+    refused("from t where id in (from u select w) select id", "compares values")
+    verdict("select id from t join t as b using (id)", isSQL = true).reasons shouldContain
+      "joins by the names of columns"
+  }
+
+  test("should refuse a sum of anything but a stored number") {
+    allowed("from t group by v agg amount.sum as s")
+    refused("from t group by v agg v.sum as s", "has a sum")
+    refused("from t group by v agg wide.sum as s", "NULL on Hive")
+    refused("from t group by v agg (amount * amount).sum as s", "NULL on Hive")
+  }
+
+  test("should refuse a type of a table that isn't known") {
+    val k = Map("k" -> Seq("id" -> "long", "x" -> "uuid", "a" -> "A"))
+    verdict("from k select id", tables = k).reasons shouldBe Nil
+    verdict("from k select x", tables = k).reasons shouldBe List("reads x of type uuid")
+    verdict("from k select a", tables = k).isEligible shouldBe false
+  }
+
+  test("should refuse a table read through the name of a connector") {
+    verdict("from other.t select id").reasons shouldBe
+      List("reads other.s.t through the name of a connector")
+  }
+
   test("should refuse a limit over two columns of one name") {
     verdict("from t as a join t as b on a.id = b.id select a.id, b.id order by a.id limit 10")
       .isEligible shouldBe false
@@ -314,17 +365,19 @@ class EngineEligibilityTest extends UniTest:
               .toSeq
         }
         .toMap
-    val verdicts = (1 to 22).map { i =>
-      val q = Files.readString(Paths.get(s"spec/tpch/q${i}.wv"))
-      s"q${i}" -> verdict(q, tables = tpch)
-    }
-    verdicts.foreach((q, v) => info(s"${q}: ${v.reasons.mkString("; ")}"))
-    val eligible = verdicts.collect {
-      case (q, v) if v.isEligible =>
-        q
-    }
+    def eligible(to: ConnectorConfig): Seq[String] =
+      val verdicts = (1 to 22).map { i =>
+        val q = Files.readString(Paths.get(s"spec/tpch/q${i}.wv"))
+        s"q${i}" -> verdict(q, to, tables = tpch)
+      }
+      verdicts.foreach((q, v) => debug(s"${to.name} ${q}: ${v.reasons.mkString("; ")}"))
+      verdicts.collect {
+        case (q, v) if v.isEligible =>
+          q
+      }
     // TPCHAgreementTest: all but q1 and q14, whose averages and quotients of decimals are rounded
-    eligible shouldBe Seq("q5", "q6", "q7", "q9", "q12", "q13", "q16", "q19")
+    eligible(connector("wvlet", "wvlet")) shouldBe Seq("q5", "q6", "q12", "q13", "q19")
+    eligible(hive) shouldBe Seq("q12", "q13")
   }
 
 end EngineEligibilityTest

@@ -54,26 +54,39 @@ object EngineEligibility:
   private val reviewedFunctions: Set[String] = Set(
     "sum",
     "count",
-    "count_if",
     "count_distinct",
     "min",
     "max",
-    "in",
-    "not_in",
-    "between",
-    "like",
     "is_null",
     "starts_with",
-    "ends_with",
-    "contains",
     "length",
-    "extract",
     "year",
     "quarter",
     "month",
     "day",
-    "add_days",
-    "diff_days"
+    "diff_days",
+    // With the arguments that `methodReason` allows
+    "in",
+    "not_in",
+    "between",
+    "like",
+    "extract"
+  )
+
+  // Every engine takes these fields of a date
+  private val dateFields = Set("year", "quarter", "month", "day")
+
+  /** Those that every engine also has as a function of SQL. The others are methods of the stdlib */
+  private val sqlFunctions: Set[String] = Set(
+    "sum",
+    "count",
+    "min",
+    "max",
+    "length",
+    "year",
+    "quarter",
+    "month",
+    "day"
   )
 
   /** The functions that were reviewed and whose measured results are those of the Wvlet engine */
@@ -105,6 +118,9 @@ object EngineEligibility:
     .get(SharedTables)
     .map(_.toString.trim)
     .filter(_.nonEmpty)
+
+  // A connector without a catalog is registered under its own name
+  private def catalogOf(c: ConnectorConfig): String = c.catalog.getOrElse(c.name)
 
   private lazy val stdlibNames: Set[String] = StdLibReference.entries.map(_.name.toLowerCase).toSet
 
@@ -254,7 +270,18 @@ object EngineEligibility:
         case c: SingleColumn if c.nameExpr.nonEmpty && !isColumn(c.expr, c.nameExpr.leafName) =>
           c.nameExpr.leafName.toLowerCase
       }
-      scans.flatMap(_.relationType.fields).map(_.name.name.toLowerCase).toSet -- computed
+      val renamed = parsed.exists {
+        case _: RenameColumnsFromRelation =>
+          true
+        case a: AliasedRelation =>
+          a.columnNames.isDefined
+        case _ =>
+          false
+      }
+      if renamed then
+        Set.empty
+      else
+        scans.flatMap(_.relationType.fields).map(_.name.name.toLowerCase).toSet -- computed
 
     private def isColumn(e: Expression, name: String): Boolean =
       e match
@@ -262,6 +289,9 @@ object EngineEligibility:
           n.leafName.equalsIgnoreCase(name)
         case _ =>
           false
+
+    private val scannedNames: Set[String] =
+      scans.flatMap(_.relationType.fields).map(_.name.name.toLowerCase).toSet
 
     private val anywhere: List[String] =
       List(
@@ -275,7 +305,8 @@ object EngineEligibility:
         readTypes.flatMap(typeReason),
         typed.flatMap(limitReason),
         typed.flatMap(comparisonReason),
-        typed.flatMap(decimalReason)
+        typed.flatMap(decimalReason),
+        sumReasons
       ).flatten.distinct
 
     /** Every name must be a column, a table, or a function, or nothing here has checked it */
@@ -349,8 +380,8 @@ object EngineEligibility:
       val name = t.name.fullName
       if t.pin.isDefined then
         Some(s"reads a version of ${name}")
-      else if t.connectorName.exists(_ != origin.name) then
-        Some(s"reads ${name} of another connector")
+      else if t.connectorName.isDefined then
+        Some(s"reads ${name} through the name of a connector")
       else if t.name.catalog.exists(c => !origin.catalog.contains(c)) then
         Some(s"reads ${name}, which is outside the catalog of ${origin.name}")
       else
@@ -363,16 +394,16 @@ object EngineEligibility:
           None
         case DataType.DecimalType(_: DataType.IntConstant, _: DataType.IntConstant) =>
           None
-        // The result of `sum`, `min`, or `max`, the only generic functions that are agreed. The
-        // column they read is checked by itself
-        case DataType.GenericType(_, Nil) =>
+        // What the typer gives `sum`, `min`, and `max`. A type of a table that isn't known has the
+        // same form
+        case DataType.GenericType(a, Nil) if a.name == "A" && !scannedNames.contains(name) =>
           None
         case other =>
           Some(s"reads ${name} of type ${other}")
 
     private def limitReason(n: SyntaxTreeNode): Option[String] =
       n match
-        case Limit(s: Sort, _, _) if sortsEveryColumn(s) =>
+        case Limit(s: Sort, _, _) if !s.readsInput && sortsEveryColumn(s) =>
           None
         case _: Limit =>
           Some("has a limit without an order of all columns, so engines may keep other rows")
@@ -383,7 +414,7 @@ object EngineEligibility:
       val keys =
         s.orderBy
           .map(_.sortKey)
-          .collect { case n: NameExpr =>
+          .collect { case n: Identifier =>
             n.leafName.toLowerCase
           }
           .toSet
@@ -413,31 +444,68 @@ object EngineEligibility:
           compared(l, r)
         case Between(x, a, b, _) =>
           compared(x, a, b)
+        case NotBetween(x, a, b, _) =>
+          compared(x, a, b)
+        case InRelation(x, r, _) if !firstTypeOf(r).exists(t => kindOf(t) == kindOf(x)) =>
+          compared(NullLiteral(x.span), x).orElse(
+            Some("compares values of different or unknown types")
+          )
+        case i: IfExpr =>
+          compared(i.onTrue, i.onFalse)
+        case c: CaseExpr =>
+          compared((c.whenClauses.map(_.result) ++ c.elseClause)*)
         case In(x, list, _) =>
           compared((x :: list)*)
+        // The inlined `x.in(...)`, `x.not_in(...)`, `x.between(...)`, and `x.like(...)`
+        case s: InterpolatedString
+            if Set("in", "not in", "between", "like", "not like").exists(o =>
+              templateOf(s).trim.startsWith(s"${o} ") || templateOf(s).trim == o
+            ) =>
+          compared(argumentsOf(s)*)
         case NotIn(x, list, _) =>
           compared((x :: list)*)
+        case _ =>
+          None
+      end match
+
+    end comparisonReason
+
+    private def firstTypeOf(r: Relation): Option[DataType] =
+      r.relationType.fields match
+        case List(f) =>
+          Some(f.dataType)
         case _ =>
           None
 
     private def kindOf(e: Expression): String =
       e match
-        case _: NullLiteral | _: SubQueryExpression | _: ListExpr =>
+        case _: NullLiteral =>
           "generic"
-        case _ =>
-          typeOf(e) match
-            case DataType.IntType | DataType.LongType | _: DataType.DecimalType =>
-              "number"
-            case DataType.StringType | _: DataType.VarcharType =>
-              "string"
-            case DataType.DateType =>
-              "date"
-            case DataType.BooleanType =>
-              "boolean"
-            case DataType.GenericType(_, Nil) =>
-              "generic"
+        case ParenthesizedExpression(c, _) =>
+          kindOf(c)
+        case ListExpr(es, _) =>
+          es.map(kindOf).distinct match
+            case List(k) =>
+              k
             case _ =>
               "other"
+        case q: SubQueryExpression =>
+          firstTypeOf(q.query).fold("other")(kindOf)
+        case _ =>
+          kindOf(typeOf(e))
+
+    private def kindOf(t: DataType): String =
+      t match
+        case DataType.IntType | DataType.LongType | _: DataType.DecimalType =>
+          "number"
+        case DataType.StringType | _: DataType.VarcharType =>
+          "string"
+        case DataType.DateType =>
+          "date"
+        case DataType.BooleanType =>
+          "boolean"
+        case _ =>
+          "other"
 
     // Under an aggregation, a column is typed as the values of its group
     private def typeOf(e: Expression): DataType =
@@ -455,6 +523,40 @@ object EngineEligibility:
         case _ =>
           None
 
+    /** The digits of the values that the query sums, None for what isn't a known number */
+    private lazy val summed: List[Option[Int]] = typed.collect {
+      case FunctionApply(n: NameExpr, List(arg), _, _, _, _)
+          if n.leafName.equalsIgnoreCase("sum") =>
+        digitsOf(arg.value).map(_._1)
+      case s: InterpolatedString if templateOf(s).startsWith("sum(") =>
+        argumentsOf(s) match
+          case List(e) =>
+            digitsOf(e).map(_._1)
+          case _ =>
+            None
+    }
+
+    /** Hive makes the sum of a string a float, and other engines refuse it */
+    private def sumReasons: List[String] =
+      Option
+        .when(calls.contains("sum") && (summed.isEmpty || summed.exists(!_.exists(_ <= 38))))(
+          "has a sum of something but stored numbers"
+        )
+        .toList
+
+    /** The SQL of an inlined stdlib function up to its first argument */
+    private def templateOf(s: InterpolatedString): String = s
+      .parts
+      .collectFirst {
+        case p: StringPart if p.value.nonEmpty =>
+          p.value.toLowerCase
+      }
+      .getOrElse("")
+
+    private def argumentsOf(s: InterpolatedString): List[Expression] = s
+      .parts
+      .filterNot(_.isInstanceOf[StringPart])
+
     private def isWholeNumber(e: Expression): Boolean =
       e match
         case ArithmeticBinaryExpr(_, l, r, _) =>
@@ -464,11 +566,23 @@ object EngineEligibility:
         case _ =>
           Set(DataType.IntType, DataType.LongType).contains(typeOf(e))
 
+    private def mostDigits(es: List[Expression]): Option[(Int, Int)] =
+      val digits = es.map(digitsOf)
+      Option.when(digits.nonEmpty && digits.forall(_.isDefined)) {
+        val known = digits.flatten
+        val scale = known.map(_._2).max
+        (known.map((p, s) => p - s).max + scale, scale)
+      }
+
     /** The most digits, and the scale, that an engine gives the value, if they are known */
     private def digitsOf(e: Expression): Option[(Int, Int)] =
       e match
         case ParenthesizedExpression(c, _) =>
           digitsOf(c)
+        case i: IfExpr =>
+          mostDigits(List(i.onTrue, i.onFalse))
+        case c: CaseExpr =>
+          mostDigits(c.whenClauses.map(_.result) ++ c.elseClause)
         case l: LongLiteral =>
           Some((l.value.toString.length, 0))
         case ArithmeticBinaryExpr(op, l, r, _) =>
@@ -513,9 +627,15 @@ object EngineEligibility:
           false
       }
       val sums = calls.contains("sum") && readTypes.exists(_._2 == DataType.LongType)
-      Option
-        .when(computes || sums)("computes a whole number, which wraps on Hive when it is too large")
-        .toList
+      List(
+        Option.when(computes || sums)(
+          "computes a whole number, which wraps on Hive when it is too large"
+        ),
+        // A sum gets 10 digits more
+        Option.when(summed.flatten.exists(_ > 28))(
+          "has a sum that may pass 38 digits, which is NULL on Hive and fails elsewhere"
+        )
+      ).flatten
 
     // SQL text keeps the engine's own order of NULLs
     private lazy val sqlOrder: List[String] =
@@ -576,7 +696,7 @@ object EngineEligibility:
             false
         }
         Option
-          .when(named && origin.catalog != to.catalog)(
+          .when(named && catalogOf(origin) != catalogOf(to))(
             s"names a catalog, and ${to.name} has the tables in another"
           )
           .toList
@@ -598,8 +718,8 @@ object EngineEligibility:
         def may(o: SecurableObject, p: Privilege) = g.accessControl.check(g.principal, o, p)
         val tables                                = scans.map { t =>
           AccessCheck.qualify(t.name) match
-            case SecurableObject.Table(c, s, n) =>
-              SecurableObject.table(to.catalog.getOrElse(c), s, n)
+            case SecurableObject.Table(_, s, n) =>
+              SecurableObject.table(catalogOf(to), s, n)
             case other =>
               other
         }
@@ -625,26 +745,35 @@ object EngineEligibility:
         Some("has an as-of join")
       case f: FunctionApply if f.window.isDefined =>
         Some("has a window function")
+      case FunctionApply(n: Identifier, _, _, _, _, _)
+          if !sqlFunctions.contains(n.leafName.toLowerCase) =>
+        Some(s"calls ${n.leafName}, which isn't known to agree")
+      case FunctionApply(DotRef(_, n, _, _), args, _, _, _, _) if !takes(n.leafName, args) =>
+        Some(s"calls ${n.leafName} with arguments that aren't known to agree")
+      case _: JoinUsing | _: NaturalJoin =>
+        Some("joins by the names of columns")
+      case c: CaseExpr if c.target.isDefined =>
+        Some("has a case that compares a value")
       case _: Query | _: Join | _: TableRef | _: AliasedRelation | _: BracedRelation | _: Filter |
           _: Project | _: AddColumnsToRelation | _: ExcludeColumnsFromRelation |
           _: RenameColumnsFromRelation | _: GroupBy | _: Agg | _: Sort | _: Limit | _: Distinct |
-          _: Concat | _: Values | _: WithQuery =>
+          _: WithQuery =>
         None
       case _: NameExpr | _: Attribute | _: FunctionApply | _: FunctionArg | _: SortItem |
           _: JoinCriteria | _: UnresolvedGroupingKey | _: ParenthesizedExpression | _: And | _: Or |
           _: Not | _: IsNull | _: IsNotNull | _: Eq | _: NotEq | _: LessThan | _: LessThanOrEq |
           _: GreaterThan | _: GreaterThanOrEq | _: Between | _: NotBetween | _: In | _: NotIn |
           _: InRelation | _: Exists | _: CaseExpr | _: WhenClause | _: IfExpr | _: ListExpr |
-          _: SubQueryExpression | _: ArrayConstructor =>
+          _: SubQueryExpression =>
         None
       case Cast(s: StringLiteral, DataType.DateType, false, _) if isDate(s.unquotedValue) =>
         None
       case GenericLiteral(DataType.DateType, s: StringLiteral, _) if isDate(s.unquotedValue) =>
         None
-      case l: Like =>
-        likeReason(l.right)
-      case l: NotLike =>
-        likeReason(l.right)
+      case Like(_, pattern, escape, _) =>
+        likeReason(pattern, escape)
+      case NotLike(_, pattern, escape, _) =>
+        likeReason(pattern, escape)
       case s: StringLiteral if s.unquotedValue.contains('\\') =>
         Some("has a backslash in a string")
       case _: StringLiteral | _: LongLiteral | _: DecimalLiteral | _: TrueLiteral |
@@ -659,14 +788,59 @@ object EngineEligibility:
       case other =>
         Some(s"has ${other.getClass.getSimpleName}, which isn't known to agree")
 
-  // Engines read other forms of a date differently
-  private def isDate(s: String): Boolean = s.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")
+  // Engines read other forms of a date, and dates that don't exist, differently. Before 1583 they
+  // also use different calendars
+  private def isDate(s: String): Boolean =
+    s.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}") && {
+      val Array(y, m, d) = s.split('-').map(_.toInt)
+      val isLeap         = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+      val days           =
+        m match
+          case 2 =>
+            if isLeap then
+              29
+            else
+              28
+          case 4 | 6 | 9 | 11 =>
+            30
+          case _ =>
+            31
+      y >= 1583 && m >= 1 && m <= 12 && d >= 1 && d <= days
+    }
 
-  private def likeReason(pattern: Expression): Option[String] =
+  /** Whether the engines agree on the method for these arguments */
+  private def takes(method: String, args: List[FunctionArg]): Boolean =
+    val values = args.map(_.value)
+    method.toLowerCase match
+      case "like" =>
+        values match
+          case List(_: StringLiteral) =>
+            true
+          case _ =>
+            false
+      case "extract" =>
+        values match
+          case List(s: StringLiteral) =>
+            dateFields.contains(s.unquotedValue)
+          case _ =>
+            false
+      case "in" | "not_in" | "between" =>
+        values.forall {
+          case _: NullLiteral =>
+            false
+          case _: Literal | _: SubQueryExpression =>
+            true
+          case _ =>
+            false
+        }
+      case _ =>
+        true
+
+  private def likeReason(pattern: Expression, escape: Option[Expression]): Option[String] =
     pattern match
-      case _: StringLiteral =>
+      case _: StringLiteral if escape.isEmpty =>
         None
       case _ =>
-        Some("has a like pattern that isn't a literal")
+        Some("has a like pattern that isn't a literal, or an escape")
 
 end EngineEligibility

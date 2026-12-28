@@ -41,7 +41,7 @@ A pure function from a typed query to the engines that may run it. Each refusal 
 
 ## Data boundary
 
-A query that moves sends no rows, only its text. Its literals then stay in the target's query history, as they do at the origin. So a query that reads anything but shared tables is refused. `values` beside a table are part of the text.
+A query that moves sends no rows, only its text. Its literals then stay in the target's query history, as they do at the origin. So a query that reads anything but shared tables is refused. That includes `values` beside a table.
 
 ## Tests
 
