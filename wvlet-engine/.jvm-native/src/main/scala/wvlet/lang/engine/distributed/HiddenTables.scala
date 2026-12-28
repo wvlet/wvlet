@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.LocalSnapshot
 import wvlet.lang.engine.catalog.TableFolderMissing
 import wvlet.lang.engine.exec.Operator
@@ -48,6 +49,8 @@ object HiddenTables:
   private val KeptMillis: Long = ClusterCoordinator.StrikeKeptMillis
 
   val Reason: String = "workers don't see the folder of a table that the query reads"
+
+  val Placement: String = s"the local engine: ${Reason}"
 
   // Of `<table>/metadata/<version>.metadata.json`
   private def folderOf(metadataFile: String): String = metadataFile.substring(
@@ -97,6 +100,13 @@ class MovableQuery(first: Operator, moves: TableFolderMissing => Boolean, local:
         case e: TableFolderMissing if !returned && (current eq first) && moves(e) =>
           first.close()
           current = local()
+          // The caller has the first plan's schema
+          if current.schema.fields.map(_.noQualifier) != first.schema.fields.map(_.noQualifier) then
+            throw StatusCode
+              .QUERY_EXECUTION_FAILURE
+              .newException(
+                "The columns of a table changed while the query was reading it. Run the query again"
+              )
           current.next()
     returned = true
     b
@@ -117,6 +127,6 @@ class MovableWrite(
       first.writeRows(sink, commit)
     catch
       case e: TableFolderMissing if moves(e) =>
-        throw WriteFolderMissing(HiddenTables.Reason)
+        throw WriteFolderMissing(HiddenTables.Reason, readsHere = true)
 
 end MovableWrite

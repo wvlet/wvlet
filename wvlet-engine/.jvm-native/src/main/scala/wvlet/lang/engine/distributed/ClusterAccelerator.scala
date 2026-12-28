@@ -76,20 +76,25 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
     val p     = Planning()
     planning.set(p)
     // Whether the query runs here instead, as workers don't see a table that this process does
-    def movesHere(e: TableFolderMissing): Boolean =
+    def isHiddenBy(e: TableFolderMissing): Boolean =
       val hidden = p.tables.filter(t => e.getMessage.contains(t) && LocalSnapshot.sees(t))
       hidden.foreach(cluster.hiddenTables.add)
       if hidden.nonEmpty then
         warn(s"The server runs a query itself, as ${HiddenTables.Reason}: ${e.getMessage}")
-        monitor.engineQueryMoved(s"the local engine: ${HiddenTables.Reason}")
       hidden.nonEmpty
+    def movesHere(e: TableFolderMissing): Boolean =
+      val moves = isHiddenBy(e)
+      if moves then
+        monitor.engineQueryMoved(HiddenTables.Placement)
+      moves
     try
       val (op, root) =
         try
           plan
         catch
           // A subquery run while planning
-          case e: TableFolderMissing if movesHere(e) =>
+          case e: TableFolderMissing if isHiddenBy(e) =>
+            monitor.engineQueryPlaced(HiddenTables.Placement)
             return local()
       root.foreach(r => placement(p, r, op).foreach(monitor.engineQueryPlaced))
       clusterOps(op).foreach { c =>
@@ -142,7 +147,7 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
       case _ if clusterOps(op).nonEmpty =>
         Some(s"the cluster in part${cannot}")
       case _ if isHidden(root) =>
-        Some(s"the local engine: ${HiddenTables.Reason}")
+        Some(HiddenTables.Placement)
       case _ if decided.exists(_.mode == ExecutionMode.Local) =>
         Some(s"the local engine${why}")
       case _ =>

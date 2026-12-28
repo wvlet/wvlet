@@ -402,8 +402,31 @@ class ClusterWarehouseTablesTest extends UniTest:
       p.processBound shouldBe Map.empty
       p
 
+  private val Hidden =
+    "the local engine: workers don't see the folder of a table that the query reads"
+
+  test("should fail a query that it runs itself if the table has other columns by then") {
+    val w = newWarehouse()
+    class Altering(c: LocalCluster) extends OtherHosts(c):
+      override def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult =
+        alter(w, TableAlteration.AddColumn(Field("added", PType.Int64)))
+        super.run(plan, cancel)
+    withSession(w, on = Altering(_)) { s =>
+      intercept[WvletLangException](s.run("from t")).getMessage shouldContain
+        "columns of a table changed"
+    }
+  }
+
+  test("should run a query itself when no worker sees the folder that its planning reads") {
+    withSession(newWarehouse(), on = OtherHosts(_)) { s =>
+      s.run(
+        "from t where id = (from t where id > 3 order by id limit 1 select id) select id"
+      ) shouldBe Seq("4")
+      (s.placed ++ s.moved) shouldBe Seq(Hidden)
+    }
+  }
+
   test("should run a query itself when no worker sees the folder") {
-    val why = "the local engine: workers don't see the folder of a table that the query reads"
     Seq(
       "from t select id, v"                -> "select id, v from t",
       "from t group by v agg _.count as n" -> "select v, count(*) from t group by v",
@@ -415,14 +438,14 @@ class ClusterWarehouseTablesTest extends UniTest:
       withSession(newWarehouse(), on = OtherHosts(_)) { s =>
         s.run(query) shouldBe duckdb(duckT, check)
         s.placed.head shouldContain "the cluster"
-        s.moved shouldBe Seq(why)
+        s.moved shouldBe Seq(Hidden)
         // It tried another worker first
         s.cluster.coordinator.stats.queryRetries.get() shouldBe 1
 
         // The next query doesn't ask the workers again
         s.placed = Nil
         s.run(query) shouldBe duckdb(duckT, check)
-        s.placed shouldBe Seq(why)
+        s.placed shouldBe Seq(Hidden)
         s.moved.size shouldBe 1
         s.cluster.coordinator.stats.queryRetries.get() shouldBe 1
       }
@@ -445,7 +468,8 @@ class ClusterWarehouseTablesTest extends UniTest:
     withSession(w, on = OtherHosts(_)) { s =>
       s.save("from t where id < 10", "u")
       w.table("u").scan(ScanSpec()).map(_.size).sum shouldBe 10
-      s.cluster.coordinator.stats.queryRetries.get() <= 1L shouldBe true
+      s.cluster.coordinator.stats.queryRetries.get() shouldBe 1
+      s.placed.last shouldBe Hidden
     }
   }
 

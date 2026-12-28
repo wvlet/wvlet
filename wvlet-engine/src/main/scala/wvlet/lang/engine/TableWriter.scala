@@ -329,7 +329,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
   )(sinkOf: Schema => WriteSink)(using ctx: Context): Unit =
     val commit = WriteCommit(writeId, target, tasks = 1)
     // Returns why the query's tasks can't write the rows, if they can't
-    def run(tasksWrite: Boolean, placed: Option[String]): Option[String] =
+    def run(tasksWrite: Boolean, placed: Option[String]): Option[WriteFolderMissing] =
       on.runQuery(query) { (op, memory) =>
         val writes =
           op match
@@ -348,7 +348,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
               None
             catch
               case e: WriteFolderMissing =>
-                Some(e.getMessage)
+                Some(e)
           case _ =>
             commit.plan(1)
             commit
@@ -368,10 +368,15 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       }
     try
       target.prepare()
-      run(on.optimizer.isEnabled(Optimization.DistributedWrites), None).foreach { why =>
-        warn(s"The coordinator writes ${name}: ${why}")
+      run(on.optimizer.isEnabled(Optimization.DistributedWrites), None).foreach { e =>
+        warn(s"The coordinator writes ${name}: ${e.getMessage}")
         commit.rerun()
-        run(tasksWrite = false, Some(s"the cluster, and the coordinator writes the rows: ${why}"))
+        run(
+          tasksWrite = false,
+          Option.unless(e.readsHere)(
+            s"the cluster, and the coordinator writes the rows: ${e.getMessage}"
+          )
+        )
       }
       commit.commit()
     finally
