@@ -1,0 +1,330 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.compiler.dispatch
+
+import wvlet.lang.access.*
+import wvlet.lang.catalog.Catalog
+import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.catalog.InMemoryCatalog
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.model.DataType
+import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
+import java.nio.file.Paths
+
+class EngineEligibilityTest extends UniTest:
+
+  private def connector(name: String, tpe: String, group: Option[String] = Some("lake")) =
+    val c = ConnectorConfig(name, tpe, catalog = Some("sales"), schema = Some("s"))
+    group.fold(c)(c.withProperty(EngineEligibility.SharedTables, _))
+
+  private val origin = connector("trino", "trino")
+  private val hive   = connector("hive", "hive")
+
+  private type Tables = Map[String, Seq[(String, String)]]
+
+  private val tables: Tables = Map(
+    "t" ->
+      Seq(
+        "id"     -> "long",
+        "v"      -> "string",
+        "amount" -> "decimal(15,2)",
+        "wide"   -> "decimal(38,2)",
+        "ratio"  -> "double",
+        "tags"   -> "array(string)",
+        "d"      -> "date"
+      ),
+    "u" -> Seq("uid" -> "long", "w" -> "string")
+  )
+
+  private def catalogOf(name: String, tables: Tables): InMemoryCatalog =
+    val c = InMemoryCatalog(name, Nil, DBType.Trino)
+    c.createSchema(Catalog.TableSchema(Some(name), "s"), Catalog.CreateMode.FAIL_IF_EXISTS)
+    tables.foreach { (t, columns) =>
+      c.createTable(
+        Catalog.TableDef(
+          TableName(Some(name), Some("s"), t),
+          columns.map((n, tpe) => Catalog.TableColumn(n, DataType.parse(tpe)))
+        ),
+        Catalog.CreateMode.FAIL_IF_EXISTS
+      )
+    }
+    c
+
+  private def verdict(
+      query: String,
+      to: ConnectorConfig = hive,
+      from: ConnectorConfig = origin,
+      tables: Tables = tables,
+      access: Option[(Principal, AccessControl)] = None,
+      before: Seq[String] = Nil,
+      isSQL: Boolean = false
+  ): EngineVerdict =
+    val c = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Trino))
+    c.setDefaultCatalog(catalogOf("sales", tables))
+    c.setDefaultSchema("s")
+    c.addConnectorCatalog("other", catalogOf("other", tables), "s")
+    access.foreach(c.setAccessControl(_, _))
+    before.foreach(q => c.compileSingleUnit(CompilationUnit.fromWvletString(q)))
+    val unit =
+      if isSQL then
+        CompilationUnit.fromSqlString(query)
+      else
+        CompilationUnit.fromWvletString(query)
+    val result = c.compileSingleUnit(unit)
+    if result.hasFailures then
+      throw result.failureException
+    EngineEligibility.of(unit, from, Seq(from, to))(using result.context) match
+      case List(v) =>
+        v
+      case other =>
+        fail(s"one verdict expected: ${other}")
+
+  private def allowed(query: String): Unit = verdict(query).reasons shouldBe Nil
+
+  /** The query is refused for this reason only, so that nothing else hides a missing check */
+  private def refused(query: String, reason: String): Unit =
+    val reasons = verdict(query).reasons
+    if reasons.isEmpty || !reasons.forall(_.contains(reason)) then
+      fail(s"${query}: expected only '${reason}', got ${reasons}")
+
+  test("should allow a query whose parts all agree") {
+    allowed("from t select id, v")
+    allowed("from t where amount > 10 and v like 'a%' group by v agg _.count as n, amount.sum as s")
+    allowed("from t join u on t.id = u.uid select t.id, u.w")
+    allowed("from t select v.length as x")
+    allowed("from sales.s.t select id")
+  }
+
+  test("should refuse a connector that isn't declared to share the tables") {
+    val q      = "from t select id"
+    val reason = "hive isn't declared to share the tables of trino"
+    verdict(q, connector("hive", "hive", None)).reasons shouldBe List(reason)
+    verdict(q, connector("hive", "hive", Some("lake2"))).reasons shouldBe List(reason)
+    // Two connectors without the property share nothing
+    verdict(q, connector("hive", "hive", None), connector("trino", "trino", None)).reasons shouldBe
+      List(reason)
+    verdict(q, connector("wvlet", "wvlet")).reasons shouldBe Nil
+  }
+
+  test("should refuse an engine that hasn't been compared") {
+    verdict("from sales.s.t select id", connector("duck", "duckdb")).reasons shouldBe
+      List("the results of DuckDB haven't been compared")
+  }
+
+  test("should refuse another default schema for a bare table name only") {
+    val to = hive.withSchema("s2")
+    verdict("from t select id", to).isEligible shouldBe false
+    verdict("from sales.s.t select id", to).reasons shouldBe Nil
+  }
+
+  test("should refuse what isn't a read of shared tables") {
+    verdict("from t select id save to t2").reasons shouldContain "isn't a single query"
+    refused("from [[1]] as x(id) select id", "reads no shared table")
+    refused("from other.s.t select id", "reads other.s.t")
+    verdict("from sql\"select 1 as id\" select id").reasons shouldContain "runs raw SQL"
+    verdict("from t join sql\"select 1 as k\" in hive as r on t.id = r.k select t.id")
+      .reasons shouldContain "runs raw SQL"
+  }
+
+  test("should refuse volatile functions") {
+    verdict("from t select id, now as n").reasons.exists(_.contains("whose value changes")) shouldBe
+      true
+  }
+
+  test("should refuse functions whose results differ or aren't known") {
+    allowed("from t select d.extract('year') as y")
+    refused("from t select d.format('%Y') as y", "calls format")
+    refused("from t group by v agg id.median as m", "calls median")
+    verdict("from t select no_such_function(id) as y").reasons shouldContain
+      "calls no_such_function, which isn't known to agree"
+    // A def of the project may hide one that agrees
+    refused(
+      """def upper(x: string): string = x
+        |from t select upper(v) as x""".stripMargin,
+      "upper"
+    )
+  }
+
+  test("should refuse division, whose result differs") {
+    refused("from t select id / 2 as h", "has the operator /")
+    refused("from t select id % 2 as h", "has the operator %")
+  }
+
+  test("should refuse types whose values differ") {
+    refused("from t select ratio", "reads ratio of type double")
+    refused("from t select tags", "reads tags of type")
+    allowed("from t group by v agg amount.sum as a, amount.max as b")
+    refused("from t group by v agg amount.avg as a", "calls avg")
+    // The average of a sum of averages is a float
+    verdict("from t group by v agg id.avg as a select a.sum as s").reasons shouldContain
+      "calls avg, which isn't known to agree"
+    refused("from t group by v agg amount.sum * amount.max as s", "more than 38 digits")
+    refused(
+      "from t group by v agg amount.sum as amount select amount * 2 as x",
+      "more than 38 digits"
+    )
+    allowed("from t where d >= '2024-01-01':date select id")
+    refused("from t where d >= '2024-1-1':date select id", "has GenericLiteral")
+    verdict("from t select v.to_double as x").reasons shouldContain
+      "calls to_double, which isn't known to agree"
+    allowed("from t select amount * 2 as x")
+    refused("from t select id * 2 as x", "wraps on Hive")
+    refused("from t group by v agg id.sum as s", "wraps on Hive")
+    verdict("from t select id * 2 as x", connector("wvlet", "wvlet")).reasons shouldBe Nil
+    refused("from t select amount + wide as x", "more than 38 digits")
+    refused("from t where v = 1 select id", "compares values")
+    refused("from t select wide * 2 as x", "more than 38 digits")
+  }
+
+  test("should refuse a limit that other rows may fill") {
+    allowed("from t select id, v order by id, v limit 10")
+    refused("from t select id, v order by id limit 10", "has a limit")
+    refused("from t select id, v limit 10", "has a limit")
+  }
+
+  test("should refuse windows") {
+    verdict("from t select id, sum(id) over (partition by v) as s").reasons shouldContain
+      "has a window function"
+  }
+
+  test("should check the body of a model") {
+    allowed("model m = { from t select id }\nfrom m select id")
+    refused("model m = { from t select id / 2 as h }\nfrom m select h", "has the operator /")
+    refused(
+      "model m = { from t select d.format('%Y') as y }\nmodel k = { from m }\nfrom k select y",
+      "calls format"
+    )
+  }
+
+  test("should refuse a model pinned to a connector or stored by a build") {
+    refused("model m in other = { from t select id }\nfrom m select id", "is pinned to a connector")
+    refused(
+      "model m with { materialized: 'table' } = { from t select id }\nfrom m select id",
+      "which may be stored"
+    )
+  }
+
+  test("should check the columns that a query returns without naming them") {
+    val types = List("reads ratio of type double", "reads tags of type array(string)")
+    verdict("from t").reasons.sorted shouldBe types
+    verdict("from t where id > 1").reasons.sorted shouldBe types
+    allowed("from u")
+    verdict("from u group by w").reasons.exists(_.contains("of type array")) shouldBe true
+  }
+
+  test("should refuse a table that isn't known") {
+    verdict("from t join sales.s.x as x on t.id = x.id select t.id").reasons shouldContain
+      "reads sales.s.x, which isn't a known table"
+  }
+
+  test("should refuse what is defined outside the text of the query") {
+    val today = Seq("val since = current_date")
+    verdict("from t where d >= since select id", before = today).reasons shouldContain
+      "uses since, which is defined elsewhere"
+    allowed("from t select id")
+    val halves = Seq("from t select id / 2 as h\nselect as foo")
+    verdict("from foo select h", before = halves).isEligible shouldBe false
+  }
+
+  test("should refuse functions whose examples agree but whose results may not") {
+    refused("from t agg id.count_approx_distinct as n", "calls count_approx_distinct")
+    refused("from t group by v agg v.string_agg(',') as s", "calls string_agg")
+    refused("from t select v.to_int as n", "calls to_int")
+    refused("from t select v.upper as n", "calls upper")
+  }
+
+  test("should refuse a limit over two columns of one name") {
+    verdict("from t as a join t as b on a.id = b.id select a.id, b.id order by a.id limit 10")
+      .isEligible shouldBe false
+  }
+
+  test("should refuse SQL that leaves the place of NULLs to the engine") {
+    val q = "select id, v from t order by id desc"
+    verdict(q, isSQL = true).reasons shouldBe List("sorts in SQL without saying where NULLs go")
+    verdict(s"${q} nulls last", isSQL = true).reasons shouldBe Nil
+    verdict(q, to = connector("wvlet", "wvlet"), isSQL = true).reasons shouldBe Nil
+    verdict("from t select id, v order by id desc").reasons shouldBe Nil
+  }
+
+  test("should refuse a catalog name that the other connector doesn't use") {
+    val to = hive.withCatalog("lake")
+    verdict("from t select id", to).reasons shouldBe Nil
+    verdict("from sales.s.t select id", to).reasons shouldBe
+      List("names a catalog, and hive has the tables in another")
+  }
+
+  test("should refuse what the user may not do on the other connector") {
+    val bob                 = Principal("bob", org = Some("acme"))
+    def policy(gs: String*) = InMemoryAccessControl(
+      AccessPolicy(grants =
+        gs.map { g =>
+          val Array(p, on, to) = g.split(" on | to ")
+          Grant(Privilege.parse(p), SecurableObject.parse(on), Grantee.parse(to))
+        }
+      )
+    )
+    val read = Seq(
+      "usage on catalog sales to user bob",
+      "read on schema sales.s to user bob",
+      "run_job on org acme to org acme"
+    )
+    val q = "from t select id"
+    verdict(q, access = Some(bob -> policy(read*))).reasons shouldBe
+      List("the user may not use hive")
+    val usage = "usage on connection hive to user bob"
+    verdict(q, access = Some(bob -> policy(read :+ usage*))).reasons shouldBe Nil
+    // The same table under the other connector's catalog
+    verdict(q, to = hive.withCatalog("lake"), access = Some(bob -> policy(read :+ usage*)))
+      .reasons shouldBe List("the user may not read lake.s.t on hive")
+  }
+
+  test("should allow only the TPC-H queries that were measured to agree") {
+    val schema = Files.readString(Paths.get("spec/tpch/schema.wv"))
+    val tpch   =
+      """(?s)table (\w+) = \{(.*?)\n\}"""
+        .r
+        .findAllMatchIn(schema)
+        .map { m =>
+          m.group(1) ->
+            m.group(2)
+              .trim
+              .linesIterator
+              .map { l =>
+                val Array(n, t) = l.trim.split(": *", 2)
+                n -> t.replace('[', '(').replace(']', ')')
+              }
+              .toSeq
+        }
+        .toMap
+    val verdicts = (1 to 22).map { i =>
+      val q = Files.readString(Paths.get(s"spec/tpch/q${i}.wv"))
+      s"q${i}" -> verdict(q, tables = tpch)
+    }
+    verdicts.foreach((q, v) => info(s"${q}: ${v.reasons.mkString("; ")}"))
+    val eligible = verdicts.collect {
+      case (q, v) if v.isEligible =>
+        q
+    }
+    // TPCHAgreementTest: all but q1 and q14, whose averages and quotients of decimals are rounded
+    eligible shouldBe Seq("q5", "q6", "q7", "q9", "q12", "q13", "q16", "q19")
+  }
+
+end EngineEligibilityTest

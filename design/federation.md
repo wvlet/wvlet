@@ -132,6 +132,17 @@ Everything else stays on the engine: floating-point comparisons (NaN), `char` co
 - **Literals** (`FederationShipping.render`): the first row casts every column to its type, NULLs as `cast(null as t)`; decimals as `cast('<exact text>' as decimal(p, s))`, timestamps as `cast('<text>' as timestamp(p))` (`timestamp` on DuckDB, `timestamp_ntz(p)` on Snowflake; the engine keeps microseconds), dates and floats cast from text, in every row. Strings double `'`, and on Snowflake also `\`. Booleans, integers, decimals, floats, strings, dates, and timestamps without time zone ship; other types (`char`, `timestamp with time zone`, arrays, maps, structs, JSON) don't. An empty input is `(select cast(null as t1), … where false)`.
 - `FederationShippingTest` checks that a connector with default settings receives no local rows or join keys (its DuckDB query log), the remote queries a statement sends (`QueryExecutor.lastRemoteQueries`), the boundary, the limits, LEFT joins, empty inputs, pinned models, and the literals round-tripping on DuckDB; `TrinoInlineRowsTest` round-trips them on Trino.
 
+## Moving a whole query
+
+- A query runs on the connector it was written for. It may move to another only between connectors whose `properties` in the profile set the same `sharedTables: <name>`: the operator declares with it that they read the same tables under the same schema and table names, each in its own `catalog`. A project's `wvlet.json` can't set it.
+- `EngineEligibility.of` (wvlet-lang) tells for each other connector whether it returns the same rows, or every reason why it may not. It allows only what it lists, so a new plan node, expression, or type keeps a query where it is until it is added with a test. Nothing routes by it yet.
+- A function may be called only if it is in `reviewedFunctions` and every example of it gave the Wvlet engine's result on both engines. `AgreedFunctions` is made from `spec/stdlib-agreement/`, and `AgreedFunctionsTest` fails when it is out of date. Examples alone aren't enough: they have few rows and valid values, so they don't show estimates, the order of a list, failed casts, or letters outside ASCII.
+- Every name in the text must be a column, a table, a model, or a function. A `val` or a `select as` of another statement is refused, since the text doesn't show what it computes.
+- Floats, decimals that may pass 38 digits, comparisons of different types, and a `limit` without an order of all columns are refused. With Hive, so are whole numbers that may overflow, which wrap there, and SQL that sorts without saying where NULLs go.
+- Names of functions come from the plan before typing, since the typer replaces the calls. A column with the name of a function counts as a call.
+- A query that moves sends its text and no rows. The principal needs `usage` on the other connection and `read` on each table under that connection's catalog.
+- Gate: `./sbt "langJVM/testOnly *EngineEligibilityTest *AgreedFunctionsTest"`. The TPC-H queries it allows must be among those that `TPCHAgreementTest` finds to agree.
+
 ## Dynamic filters
 
 - A remote part on the probe side of an engine hash join that drops unmatched probe rows (the inputs `Lowering.filteredProbe` picks, as for Parquet scans) receives the build's keys when the build is done, and its scan query adds them as a `where` condition (`SqlFragmentSource.scanQuery`): `"k" in (<keys>)` for at most `KeyFilter.MaxKeys` (10,000) distinct keys, otherwise, or for consecutive keys, `"k" between <min> and <max>`. The connector returns only rows that may match.
