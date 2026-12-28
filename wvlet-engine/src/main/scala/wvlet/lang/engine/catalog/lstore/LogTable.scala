@@ -27,6 +27,7 @@ import wvlet.lang.lstore.LogValue.DoubleValue
 import wvlet.lang.lstore.LogValue.LongValue
 import wvlet.uni.cloud.parquet.ParquetFilter
 
+import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
 
 /** A column of an L-Store table's current schema */
@@ -223,9 +224,11 @@ trait LogTable extends WarehouseTable:
 
   override def estimatedRows: Option[Long] =
     if catalogStats then
-      Some(logFiles.map(_.rows).sum)
+      Some(rowCount)
     else
       super.estimatedRows
+
+  private lazy val rowCount: Long = logFiles.map(_.rows).sum
 
   // The [min, max] of an integer or date column in each file holding a non-null value; None when
   // a file has no statistics for it
@@ -250,9 +253,20 @@ trait LogTable extends WarehouseTable:
       Option.when(ranges.forall(_.isDefined))(ranges.flatten.flatten)
     }
 
+  // The union of a column's file ranges, with all rows of those files. Kept, since every key-prefix
+  // or index lookup of a mirrored OLTP table asks for it
+  private lazy val totals = TrieMap.empty[String, Option[ColumnPartRange]]
+
+  private def totalOf(column: String): Option[ColumnPartRange] = totals.getOrElseUpdate(
+    column.toLowerCase,
+    fileRanges(column)
+      .filter(_.nonEmpty)
+      .map(rs => ColumnPartRange(rs.map(_.min).min, rs.map(_.max).max, rs.map(_.rows).sum))
+  )
+
   override def columnRange(column: String): Option[(Long, Long)] =
     if catalogStats then
-      fileRanges(column).filter(_.nonEmpty).map(rs => (rs.map(_.min).min, rs.map(_.max).max))
+      totalOf(column).map(t => (t.min, t.max))
     else
       super.columnRange(column)
 
@@ -297,11 +311,11 @@ trait LogTable extends WarehouseTable:
   /** Integer and date columns: the width of the range, at most the non-null rows */
   override def estimatedDistinct(column: String): Option[Double] =
     if catalogStats then
-      fileRanges(column) match
-        case Some(rs) if rs.nonEmpty =>
-          val width = rs.map(_.max).max.toDouble - rs.map(_.min).min.toDouble + 1.0
-          Some(math.max(1.0, math.min(width, rs.map(_.rows).sum.toDouble)))
-        case _ =>
+      totalOf(column) match
+        case Some(t) =>
+          val width = t.max.toDouble - t.min.toDouble + 1.0
+          Some(math.max(1.0, math.min(width, t.rows.toDouble)))
+        case None =>
           super.estimatedDistinct(column)
     else
       super.estimatedDistinct(column)
