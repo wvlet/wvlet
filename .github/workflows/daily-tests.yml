@@ -55,6 +55,8 @@ jobs:
         image: apache/hive:4.2.1
         env:
           SERVICE_NAME: hiveserver2
+          # Shows functions that depend on the time zone of the session
+          TZ: America/New_York
         ports:
           - 10000:10000
     steps:

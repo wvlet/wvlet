@@ -76,7 +76,7 @@ class HiveDialectResolutionTest extends UniTest:
     sql shouldContain "datediff(cast('2024-03-25' as date),d)"
     sql shouldContain "pmod(dayofweek(d) + 5, 7) + 1"
     sql shouldContain "date_format(d,'yyyy-MM-dd')"
-    sql shouldContain "cast(unix_timestamp(tt) as bigint)"
+    sql shouldContain "datediff(tt,cast('1970-01-01' as date))"
   }
 
   test("select Hive array and aggregation variants") {

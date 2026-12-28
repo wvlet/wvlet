@@ -43,7 +43,7 @@ trait long = {
   -- Interpret this value as a unix epoch second (in UTC)
   def from_unixtime in duckdb: timestamp = sql"make_timestamp(cast(${this} as bigint) * 1000000)"
   def from_unixtime in trino: timestamp = sql"cast(from_unixtime(${this}) AT TIME ZONE 'UTC' as timestamp)"
-  def from_unixtime in hive: timestamp = sql"cast(from_unixtime(${this}) as timestamp)"
+  def from_unixtime in hive: timestamp = sql"(cast('1970-01-01 00:00:00' as timestamp) + interval (${this}) second)"
   def from_unixtime in snowflake: timestamp = sql"to_timestamp_ntz(${this})"
   def from_unixtime in bigquery: timestamp = sql"timestamp_seconds(${this})"
 

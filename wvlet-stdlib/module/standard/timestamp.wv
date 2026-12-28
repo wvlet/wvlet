@@ -160,7 +160,7 @@ trait timestamp in hive = {
   def format(pattern:string): string = sql"date_format(${this},${pattern})"
 
   -- Unix epoch seconds of this timestamp, evaluated in the session time zone
-  def to_unixtime: long = sql"cast(unix_timestamp(${this}) as bigint)"
+  def to_unixtime: long = sql"(cast(datediff(${this},cast('1970-01-01' as date)) as bigint) * 86400 + hour(${this}) * 3600 + minute(${this}) * 60 + second(${this}))"
 
   def to_string: string = sql"cast(${this} as string)"
 
