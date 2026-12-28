@@ -25,6 +25,9 @@ import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.model.plan.Relation
+import wvlet.uni.cloud.AwsCredentials
+import wvlet.uni.cloud.AwsCredentialsProvider
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetTableFormat
@@ -159,14 +162,18 @@ class RemoteDatasetScanTest extends UniTest:
     serve("single", single)
     serve("bucketed", bucketed)
 
-  private def run(q: String, engine: WvletEngine = WvletEngine(s3 = s3)): Seq[Seq[Any]] =
+  private def compiled[A](q: String)(f: Context ?=> Relation => A): A =
     val unit           = CompilationUnit.fromWvletString(q)
     val r              = compiler.compileSingleUnit(unit)
     given ctx: Context = r.context
-    val query          = EngineTPCHBench
-      .queryOf(unit)
-      .getOrElse(throw r.failureReport.values.headOption.getOrElse(Exception("No query")))
-    engine.execute(query).rows.map(_.toSeq).toSeq
+    f(
+      EngineTPCHBench
+        .queryOf(unit)
+        .getOrElse(throw r.failureReport.values.headOption.getOrElse(Exception("No query")))
+    )
+
+  private def run(q: String, engine: WvletEngine = WvletEngine(s3 = s3)): Seq[Seq[Any]] =
+    compiled(q)(engine.execute(_).rows.map(_.toSeq).toSeq)
 
   private def fails(code: StatusCode)(body: => Any): String =
     val e = intercept[WvletLangException](body)
@@ -249,6 +256,139 @@ class RemoteDatasetScanTest extends UniTest:
     mostReads(Some(900.0))(_.estimatedDistinct("s")) > 4 shouldBe true
     // From the first rows of 4 files: 0, 2, 4, and 6
     mostReads(Some(800))(_.valueCounts("s").map(_.counts.size)) > 1 shouldBe true
+  }
+
+  // Every statistic that planning reads of string column `s`
+  private def statsOf(s: ParquetSource): (Option[Double], Option[Int], Option[Double]) =
+    (s.estimatedDistinct("s"), s.valueCounts("s").map(_.counts.size), s.keyRunLength("s"))
+
+  private def dataReads: Int = server.requests.asScala.count(_.path.endsWith(".parquet"))
+
+  // The statistics, and how many requests read data files for them once the source is open
+  private def readStats(s: ParquetSource) =
+    s.scanSplits(ScanSpec(Some(Seq("s")))).foreach(_.close())
+    server.requests.clear()
+    val stats = statsOf(s)
+    (stats, dataReads)
+
+  // Two files of 100 strings each, 150 in both, at s3://bucket/<name>/
+  private def putStrings(name: String, weak: String = ""): Unit = (0 until 2).foreach { i =>
+    val p = parquet(s"${name}-${i}.parquet", 1000, 0, s"'v' || (${i} * 50 + i % 100)")
+    server.put(
+      s"/bucket/${name}/${i}.parquet",
+      Files.readAllBytes(p),
+      Some(s"${weak}\"${name}${i}\"")
+    )
+  }
+
+  test("should read no data for the statistics of an unchanged remote folder again") {
+    fresh()
+    putStrings("again")
+    val path          = "s3://bucket/again/*.parquet"
+    val (first, read) = readStats(queryOf(path))
+    (first._1, first._2, first._3.isDefined) shouldBe (Some(150.0), Some(150), true)
+    (read > 0) shouldBe true
+    readStats(queryOf(path)) shouldBe (first, 0)
+
+    // Planning a whole query again only lists the folder
+    def plan(): String =
+      compiled(
+        s"from '${path}' as l join '${path}' as r on l.s = r.s where l.s = 'v7' select l.id"
+      )(WvletEngine(s3 = s3).explain(_))
+    plan()
+    server.requests.clear()
+    plan()
+    dataReads shouldBe 0
+    server.requests.isEmpty shouldBe false
+
+    // A worker shares them between the queries that it gets
+    def worker(): ParquetSource = SourceDescriptor
+      .open(queryOf(path).descriptor.get)
+      .asInstanceOf[ParquetSource]
+    readStats(worker())._1 shouldBe first
+    readStats(worker()) shouldBe (first, 0)
+  }
+
+  test("should read the statistics of a remote folder again when a file is replaced or added") {
+    fresh()
+    putStrings("changing")
+    val path                                            = "s3://bucket/changing/*.parquet"
+    def put(file: Int, tag: String, text: String): Unit = server.put(
+      s"/bucket/changing/${file}.parquet",
+      Files.readAllBytes(parquet(s"${tag}.parquet", 1000, 0, text)),
+      Some(s"\"${tag}\"")
+    )
+    readStats(queryOf(path))._1._1 shouldBe Some(150.0)
+    put(1, "replaced", "'w' || (i % 30)")
+    val (stats, read) = readStats(queryOf(path))
+    (stats._1, stats._2) shouldBe (Some(130.0), Some(130))
+    (read > 0) shouldBe true
+    put(2, "added", "'x' || (i % 10)")
+    readStats(queryOf(path))._1._1 shouldBe Some(140.0)
+  }
+
+  test("should share the statistics of a remote folder only with strong ETags") {
+    fresh()
+    putStrings("weak", weak = "W/")
+    (1 to 2).foreach { _ =>
+      val (stats, read) = readStats(queryOf("s3://bucket/weak/*.parquet"))
+      stats._1 shouldBe Some(150.0)
+      (read > 0) shouldBe true
+    }
+  }
+
+  test("should not share the statistics of a remote folder between connections") {
+    fresh()
+    putStrings("private")
+    val keys = AwsCredentialsProvider.static(AwsCredentials("FAKEKEY", "FAKESECRET"))
+    val ids  = Seq("stats-user-a", "stats-user-b")
+    ids.foreach(S3Credentials.register(_, keys))
+    try
+      def reads(id: String): Boolean =
+        val settings = s3.withAnonymous(false).withCredentials(id)
+        val source   = ParquetSource("t", "s3://bucket/private/*.parquet", s3 = settings)
+        val (st, n)  = readStats(source.forQuery(cacheFooters = true, true))
+        st._1 shouldBe Some(150.0)
+        n > 0
+      val Seq(a, b) = ids: @unchecked
+      Seq(a, a, b, b, a).map(reads) shouldBe Seq(true, false, true, false, false)
+    finally
+      ids.foreach(S3Credentials.remove)
+  }
+
+  test("should not keep that the statistics of a remote folder couldn't be read") {
+    fresh()
+    putStrings("failing")
+    val path   = "s3://bucket/failing/*.parquet"
+    val source = queryOf(path)
+    source.scanSplits(ScanSpec(Some(Seq("s")))).foreach(_.close())
+    server.failureStatus = 403
+    server.failureCode = "AccessDenied"
+    server.failures.set(Int.MaxValue)
+    statsOf(source) shouldBe (None, None, None)
+    server.failures.set(0)
+    // The query goes on without them
+    statsOf(source) shouldBe (None, None, None)
+    readStats(queryOf(path))._1._1 shouldBe Some(150.0)
+  }
+
+  test("should read the statistics of a remote Iceberg table once per metadata file") {
+    tables
+      .zip(Seq("/w/single", "/bucket/single"))
+      .foreach { (t, folder) =>
+        fresh()
+        val (first, read) = readStats(queryOf(t()))
+        first._1 shouldBe Some(1000.0)
+        (read > 0) shouldBe true
+        readStats(queryOf(t())) shouldBe (first, 0)
+
+        // Another table takes its place
+        server.objects.keySet.removeIf(_.startsWith(folder))
+        serve("single", bucketed)
+        val (second, again) = readStats(queryOf(t()))
+        second._1 shouldBe Some(1000.0)
+        (again > 0) shouldBe true
+      }
   }
 
   test("should read a glob as one stream with remote_file_scans off") {

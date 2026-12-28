@@ -160,6 +160,14 @@ enum Optimization(val name: String):
   case ParallelColumnSamples extends Optimization("parallel_column_samples")
 
   /**
+    * Keep the column statistics (distinct strings, value samples, run lengths) of a remote folder
+    * whose files have strong ETags, or of a remote Iceberg table, for later queries that read the
+    * same versions with the same S3 settings. Shared by the process, so its system property turns
+    * this off, as with [[ParallelColumnSamples]]
+    */
+  case SharedRemoteStatistics extends Optimization("shared_remote_statistics")
+
+  /**
     * The files of a local folder read as single-file sources
     * ([[wvlet.lang.engine.catalog.ParquetFolder]]) read their schema, row counts, and statistics
     * through [[wvlet.lang.engine.catalog.ParquetFooterCache]], even when the folder's source

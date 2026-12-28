@@ -465,6 +465,9 @@ class EngineOptimizerToggleTest extends UniTest:
       "Changes how often a folder's footers are parsed for its schema, not the plan",
     Optimization.ParallelColumnSamples ->
       "Changes how many threads compute a column's statistics, not the plan",
+    // RemoteDatasetScanTest counts the requests of a second query, and when they are read again
+    Optimization.SharedRemoteStatistics ->
+      "Changes how often a remote folder's statistics are computed, not the plan",
     // ParquetFooterReaderTest compares the decoded footers with uni's
     Optimization.ParquetDirectFooter -> "Changes how a Parquet footer is decoded, not the plan",
     // FolderFileFooterCacheTest checks that a folder's files open through the cache with the flag
