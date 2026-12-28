@@ -12,6 +12,21 @@ ClusterLifecycle Restart        agree
 ClusterLifecycle Faults         agree
 ClusterLifecycle NoWorkers      agree
 ClusterLifecycle LastCommitWins disagree
+FlowRuns         RunDies        agree
+FlowRuns         RunStalls      agree
+FlowRuns         RunFaults      agree
+FlowRuns         RunFails       agree
+FlowRuns         StaleSaves     disagree
+JobPools         PoolLosses     agree
+JobPools         PoolRepeats    agree
+JobPools         PoolDeaths     agree
+JobPools         PoolCancels    agree
+JobPools         PoolFaults     agree
+JobPools         AnyProcessStarts disagree
+OltpFailover     TwoWriters     agree
+OltpFailover     ThreeWriters   agree
+OltpFailover     LateDeaths     agree
+OltpFailover     NoPromise      disagree
 '
 
 (cd "$SPECS/.." && lake build --wfail quint-traces > "$OUT/lean.txt" 2>&1) || { cat "$OUT/lean.txt"; exit 1; }

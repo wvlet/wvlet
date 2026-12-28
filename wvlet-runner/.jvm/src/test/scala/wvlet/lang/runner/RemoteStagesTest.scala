@@ -457,6 +457,56 @@ class RemoteStagesTest extends UniTest:
     p.tableRows("kept") shouldBe Seq(Seq(1))
   }
 
+  test("should not skip a run that starts again after its process was lost in its first stage") {
+    def project(config: String) = RemoteStagesProject(
+      Map("f.wv" -> s"""flow X = { stage x = from [[1]] as t(id) }
+             |flow F${config} = {
+             |  stage add = from [[1]] as t(id) | append to kept
+             |}""".stripMargin),
+      newDatabase()
+    )
+    def check(p: RemoteStagesProject)(block: FlowRunStore => Unit): Unit =
+      p.run("X", Launcher())
+      val first = p.run("F", Launcher())
+      Using.resource(p.store()) { s =>
+        val r = s.get(first.runId).get
+        // As a process leaves it that dies in the first stage
+        s.save(
+          r.copy(
+            state = FlowRunRecord.STATE_RUNNING,
+            finishedAtMillis = None,
+            leaseExpiresAtMillis = Some(0L),
+            stages = r
+              .stages
+              .map(st =>
+                StageRunRecord(st.name, StageState.Pending.stateName, 0, request = st.request)
+              )
+          )
+        ) shouldBe true
+        block(s)
+      }
+      p.run("F", Launcher(), runId = Some(first.runId)).stageResults.map(_.state.stateName) shouldBe
+        List("success")
+      p.tableRows("kept") shouldBe Seq(Seq(1))
+
+    // Its upstream failed since then
+    check(project(" depends on X")) { s =>
+      s.save(s.latestRunOf("X", None).get.copy(state = FlowRunRecord.STATE_FAILED)) shouldBe true
+    }
+    // Another run has the only slot
+    check(project(" with { concurrency: 1 }")) { s =>
+      s.save(
+        FlowRunRecord(
+          "other",
+          "F",
+          FlowRunRecord.STATE_RUNNING,
+          System.currentTimeMillis(),
+          leaseExpiresAtMillis = Some(Long.MaxValue)
+        )
+      ) shouldBe true
+    }
+  }
+
   test("should fail before the first stage when the tables are on this host") {
     val flow = Map("f.wv" -> "flow F = {\n  stage a = from [[1]] as t(id)\n}")
     for properties <- Seq(

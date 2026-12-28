@@ -56,6 +56,7 @@ class OptimizerOptionsTest extends UniTest:
         "parquet_dataset_schema_cache",
         "parquet_direct_footer",
         "parallel_column_samples",
+        "shared_remote_statistics",
         "folder_file_footer_cache",
         "planning_memo",
         "match_copied_subquery_scans",

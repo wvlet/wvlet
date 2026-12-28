@@ -52,6 +52,7 @@ import wvlet.uni.test.UniTest
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
 /** Queries of a server that coordinates a cluster (`--cluster-port`) of worker processes */
 class WvletServerClusterTest extends UniTest:
@@ -236,6 +237,20 @@ class WvletServerClusterTest extends UniTest:
     }
   }
 
+  // The names of the files that a worker of `launch(cluster, 2, name)` had written when it halted
+  private def filesOfHalted(cluster: ServerCluster, name: String): Seq[String] =
+    val written = "Halted after writing (\\S+\\.parquet)".r
+    val port    = cluster.cluster.get.boundPort
+    (1 to 2).flatMap { i =>
+      val log = File(logDir, s"worker-${port}-${name}${i}.log").toPath
+      written.findAllMatchIn(java.nio.file.Files.readString(log)).map(_.group(1).split('/').last)
+    }
+
+  private def namesUnder(dir: java.nio.file.Path): Set[String] =
+    val s = java.nio.file.Files.walk(dir)
+    try s.iterator().asScala.map(_.getFileName.toString).filter(_.endsWith(".parquet")).toSet
+    finally s.close()
+
   // Each target: a statement before the writes, its name, and the options of `save to`
   Seq[(String, java.nio.file.Path => (Option[String], String, String))](
     "a folder"         -> (d => (None, s"'${d}/t/'", " with format: 'parquet'")),
@@ -291,16 +306,17 @@ class WvletServerClusterTest extends UniTest:
         // The writing stage is the last one
         inner.size >= 2 shouldBe true
         inner.last.id shouldBe stages.last.id
-        inner
+        // As a task of each stage starts, and once one has written its files
+        (inner.map(s => s"${s.id}.0") :+ s"${inner.last.id}.0:written")
           .zipWithIndex
-          .foreach { (stage, i) =>
+          .foreach { (haltOn, i) =>
             val lost    = coordinator.stats.lostWorkers.get()
             val workers = launch(
               cluster,
               2,
-              name = s"write${stage.id}-",
+              name = s"write${i}-",
               environment = access,
-              haltOnTask = Some(s"${stage.id}.0")
+              haltOnTask = Some(haltOn)
             )
             try
               eventually("two workers")(coordinator.liveWorkers == 2)
@@ -309,6 +325,12 @@ class WvletServerClusterTest extends UniTest:
               workers.count(_.isAlive) shouldBe 1
               coordinator.stats.lostWorkers.get() shouldBe lost + 1
               shouldHoldRows(i + 2)
+              // The coordinator deletes the files of the dead attempt when the write ends
+              val leftover = filesOfHalted(cluster, s"write${i}-")
+              leftover.nonEmpty shouldBe haltOn.endsWith(":written")
+              val stored = namesUnder(dir)
+              stored.nonEmpty shouldBe true
+              leftover.filter(stored.contains) shouldBe Nil
             finally
               workers.foreach(_.stop())
             eventually("no live worker")(coordinator.liveWorkers == 0)

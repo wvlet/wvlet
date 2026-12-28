@@ -65,7 +65,18 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
     // Why the cluster doesn't accept a plan
     val declined = java.util.IdentityHashMap[RuntimePlan, Seq[String]]()
     // The metadata files of the tables on file systems that the query reads
-    val tables = scala.collection.mutable.LinkedHashSet.empty[String]
+    @volatile
+    var tables = Set.empty[String]
+
+    val parts = ClusterParts(hides)
+
+    // Whether workers don't see a table that this process does
+    private def hides(e: TableFolderMissing): Boolean =
+      val hidden = tables.filter(t => e.getMessage.contains(t) && LocalSnapshot.sees(t))
+      hidden.foreach(cluster.hiddenTables.add)
+      if hidden.nonEmpty then
+        warn(s"The server runs a query itself, as ${HiddenTables.Reason}: ${e.getMessage}")
+      hidden.nonEmpty
 
   private val planning = ThreadLocal[Planning]()
 
@@ -75,25 +86,14 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
     val outer = planning.get()
     val p     = Planning()
     planning.set(p)
-    // Whether the query runs here instead, as workers don't see a table that this process does
-    def isHiddenBy(e: TableFolderMissing): Boolean =
-      val hidden = p.tables.filter(t => e.getMessage.contains(t) && LocalSnapshot.sees(t))
-      hidden.foreach(cluster.hiddenTables.add)
-      if hidden.nonEmpty then
-        warn(s"The server runs a query itself, as ${HiddenTables.Reason}: ${e.getMessage}")
-      hidden.nonEmpty
-    def movesHere(e: TableFolderMissing): Boolean =
-      val moves = isHiddenBy(e)
-      if moves then
-        monitor.engineQueryMoved(HiddenTables.Placement)
-      moves
+    def onMove(): Unit = monitor.engineQueryMoved(HiddenTables.Placement)
     try
       val (op, root) =
         try
           plan
         catch
           // A subquery run while planning
-          case e: TableFolderMissing if isHiddenBy(e) =>
+          case e: TableFolderMissing if p.parts.movesFor(e) =>
             monitor.engineQueryPlaced(HiddenTables.Placement)
             return local()
       root.foreach(r => placement(p, r, op).foreach(monitor.engineQueryPlaced))
@@ -113,9 +113,9 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
         case _ if p.tables.isEmpty || clusterOps(op).isEmpty =>
           op
         case w: WritingOperator =>
-          MovableWrite(w, movesHere, local)
+          MovableWrite(w, p.parts, onMove, local)
         case _ =>
-          MovableQuery(op, movesHere, local)
+          MovableQuery(op, p.parts, onMove, local)
     finally
       if outer == null then
         planning.remove()
@@ -210,7 +210,7 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
     val accepted = cluster.accepts(plan)
     if !accepted then
       Option(planning.get()).foreach(_.declined.put(p, plan.processBound.values.toSeq.distinct))
-    Option.when(accepted)(ClusterOp(cluster, plan, p.schema))
+    Option.when(accepted)(ClusterOp(cluster, plan, p.schema, Option(planning.get()).map(_.parts)))
 
 end ClusterAccelerator
 
@@ -218,14 +218,22 @@ end ClusterAccelerator
   * The rows of a distributed query, run on `cluster` when first read. The whole result is read
   * before the first batch is returned, so that a query run again after a lost worker returns each
   * row once
+  *
+  * @param parts
+  *   The distributed queries of the query that this one is a part of
   */
-class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Schema)
-    extends ClusterRowsOp
+class ClusterOp(
+    val cluster: QueryCluster,
+    val plan: ClusterPlan,
+    val schema: Schema,
+    val parts: Option[ClusterParts] = None
+) extends ClusterRowsOp
     with WritingOperator:
 
   override def name: String = s"Distributed[${plan.stages.stages.size} stages]"
 
-  protected def execute(cancel: ClusterCancel): SpooledResult = cluster.run(plan, cancel)
+  protected def execute(cancel: ClusterCancel): SpooledResult =
+    parts.fold(cluster.run(plan, cancel))(_.run(cancel)(cluster.run(plan, cancel)))
 
   override def onDurableStart(f: String => Boolean): Unit = progress.onDurableStart(f)
 

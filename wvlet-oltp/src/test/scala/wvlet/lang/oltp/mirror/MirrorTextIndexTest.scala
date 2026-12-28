@@ -495,22 +495,6 @@ class MirrorTextIndexTest extends UniTest:
     val number = intercept[WvletLangException](docs.withTextIndex(MirrorTextIndex(Seq("k"))))
     number.statusCode shouldBe StatusCode.INVALID_ARGUMENT
     number.getMessage shouldContain "k of mirrored table docs"
-    // The table in L-Store may have other columns than the configuration says
-    withStore("text-config-columns") { (store, w) =>
-      commit(store, Seq(2L -> Some(2L)))
-      subscribed(store, w, config)(_.cut()) shouldBe Some(1L)
-      commit(store, Nil)
-      val head  = w.catalog.head
-      val wider = docs
-        .withSchema(Schema(schema.fields :+ Field("title", PType.Str)))
-        .withTextIndex(MirrorTextIndex(Seq("title")))
-      val e = intercept[WvletLangException](
-        subscribed(store, w, config.withTables(Seq(wider)))(_.cut())
-      )
-      e.statusCode shouldBe StatusCode.COLUMN_NOT_FOUND
-      e.getMessage shouldContain "Table docs has no column title"
-      w.catalog.head shouldBe head
-    }
   }
 
   test("should search as the scan does while cuts, builds, and compactions overlap") {

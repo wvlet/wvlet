@@ -117,6 +117,9 @@ private[engine] object IcebergRead:
     /** The table's uuid, unless this file can't tell it */
     def tableId: Option[String] = content.flatMap(string(_, "table-uuid"))
 
+    /** The sequence number of the newest snapshot that the table ever had, 0 without one */
+    def lastSequence: Long = content.flatMap(long(_, "last-sequence-number")).getOrElse(0L)
+
     /** A table property */
     def property(key: String): Option[String] = content
       .flatMap(_.get("properties"))

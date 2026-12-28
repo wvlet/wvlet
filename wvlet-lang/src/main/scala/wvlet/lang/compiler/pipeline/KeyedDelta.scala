@@ -81,6 +81,9 @@ object KeyedDelta:
       r match
         case w @ (_: Query | _: BracedRelation | _: NamedRelation) =>
           find(w.asInstanceOf[UnaryRelation].child, post)
+        // The name of a subquery or an inlined CTE changes neither its rows nor its columns
+        case a: AliasedRelation if a.columnNames.isEmpty =>
+          find(a.child, post)
         case Agg(g: GroupBy, keys, aggExprs, _) =>
           Some(aggregation(g, g.child, keys, keys ++ aggExprs, post))
         case Project(g: GroupBy, items, _) =>
@@ -117,7 +120,7 @@ object KeyedDelta:
             }
           )
         case p: Project =>
-          find(p.child, post = true).map(_.flatMap(k => keepsKeys(k, p.selectItems)))
+          find(p.child, post = true).map(_.flatMap(k => keepsKeys(k, p.child, p.selectItems)))
         case a: AddColumnsToRelation =>
           find(a.child, post = true).map(
             _.flatMap { k =>
@@ -401,11 +404,23 @@ object KeyedDelta:
         None
 
   // A projection over the key-local operator keeps each key column as it is
-  private def keepsKeys(k: KeyedDelta, items: List[Attribute]): Either[String, KeyedDelta] =
-    val names = k.keyNames.toSet
-    val kept  = items.forall {
+  private def keepsKeys(
+      k: KeyedDelta,
+      input: Relation,
+      items: List[Attribute]
+  ): Either[String, KeyedDelta] =
+    val names                                 = k.keyNames.toSet
+    def isStructField(e: Expression): Boolean =
+      e match
+        case DotRef(q: Identifier, _, _, _) =>
+          LeftJoinRestriction.hasField(input, q.leafName)
+        case _: DotRef =>
+          true
+        case _ =>
+          false
+    val kept = items.forall {
       case s: SingleColumn if names.contains(s.nameExpr.leafName) =>
-        columnName(s.expr).contains(s.nameExpr.leafName)
+        columnName(s.expr).contains(s.nameExpr.leafName) && !isStructField(s.expr)
       case _: SingleColumn =>
         true
       case _ =>

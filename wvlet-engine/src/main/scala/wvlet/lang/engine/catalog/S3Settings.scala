@@ -13,7 +13,10 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.remote.RemoteLocation
 
 /**
@@ -57,6 +60,35 @@ case class S3Settings(
 object S3Settings:
   val default: S3Settings = S3Settings()
 
+  /** The `s3Region`, `s3Endpoint`, `s3PathStyle`, and `s3Anonymous` properties of connector `c` */
+  def of(c: ConnectorConfig): S3Settings =
+    def property[A](key: String, expected: String)(parse: String => Option[A]): Option[A] = c
+      .properties
+      .get(key)
+      .map { v =>
+        parse(v.toString).getOrElse {
+          // An endpoint may hold a password
+          val shown =
+            if key == "s3Endpoint" then
+              ""
+            else
+              s": ${UrlRedaction.redact(v.toString)}"
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"${key} of connector '${c.name}' must be ${expected}${shown}")
+        }
+      }
+    def flag(key: String): Boolean = property(key, "true or false")(_.toBooleanOption).getOrElse(
+      false
+    )
+    S3Settings(
+      property("s3Region", "a region name")(s => Some(s).filter(_.matches("[A-Za-z0-9-]+"))),
+      property("s3Endpoint", "an http(s) URL without user info")(s => Some(s).filter(isEndpoint))
+        .map(_.stripSuffix("/")),
+      pathStyle = flag("s3PathStyle"),
+      anonymous = flag("s3Anonymous")
+    )
+
   /** Whether `url` can be an endpoint: http(s)://host[:port][/path], with no user info or query */
   def isEndpoint(url: String): Boolean =
     try
@@ -64,3 +96,5 @@ object S3Settings:
     catch
       case _: WvletLangException =>
         false
+
+end S3Settings

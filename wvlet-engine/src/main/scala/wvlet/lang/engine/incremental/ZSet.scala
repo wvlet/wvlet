@@ -51,7 +51,8 @@ object ZSet:
 
   private case object NaNKey
 
-  private def valueKey(v: Any): Any =
+  /** A value made comparable, as [[keyOf]] does for each value of a row */
+  private[engine] def valueKey(v: Any): Any =
     v match
       case d: Double if d.isNaN =>
         NaNKey

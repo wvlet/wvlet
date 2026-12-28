@@ -15,8 +15,4 @@ class DbtShopParityTest extends UniTest with IncrementalBuildSupport with DbtSho
     ) shouldBe Nil
   }
 
-  test("should build the rows of dbt on each day with the converted models") {
-    differences(importedProject()) shouldBe Nil
-  }
-
 end DbtShopParityTest

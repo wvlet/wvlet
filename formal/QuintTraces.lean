@@ -5,12 +5,18 @@ Replay traces of a Quint spec on the Lean model that has the same steps:
 `lake exe quint-traces <spec> <trace.itf.json>..`. Run by `formal/quint/traces.sh`.
 -/
 import WvletFormal.Quint.Cluster
+import WvletFormal.Quint.FlowRuns
+import WvletFormal.Quint.JobPools
+import WvletFormal.Quint.Oltp
 
 open Wvlet.Quint
 
 /-- A spec's check of one trace, which returns what it covered, and what all must cover. -/
 def specs : List (String × (String → Result (List String)) × List String) :=
-  [("ClusterLifecycle", Cluster.check, Cluster.required)]
+  [("ClusterLifecycle", Cluster.check, Cluster.required),
+    ("FlowRuns", FlowRuns.check, FlowRuns.required),
+    ("JobPools", JobPools.check, JobPools.required),
+    ("OltpFailover", Oltp.check, Oltp.required)]
 
 def main (args : List String) : IO UInt32 := do
   match args with

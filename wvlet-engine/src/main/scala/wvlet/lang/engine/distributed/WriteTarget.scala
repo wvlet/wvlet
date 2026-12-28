@@ -21,10 +21,17 @@ trait WriteTarget:
   /** The target's version now, which [[publish]] checks its commit against */
   def version(): Long
 
+  /**
+    * From now on, another coordinator of the same write may send its commit too. The target then
+    * takes the write id once, whoever sends it, and answers [[PublishResult.Refused]] only when no
+    * coordinator's commit can land later
+    */
+  def share(): Unit = ()
+
   /** Make `files` the target's rows, or add them, in one commit that records this write's id */
   def publish(base: Long, files: Seq[WrittenFile]): PublishResult
 
-  /** Whether a commit of this write is in the target */
+  /** Whether a commit of this write is in the target. False, too, when it can't be told */
   def landed(): Boolean
 
   /**

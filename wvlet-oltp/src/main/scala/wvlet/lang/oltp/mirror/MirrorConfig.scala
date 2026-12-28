@@ -15,10 +15,14 @@ package wvlet.lang.oltp.mirror
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.search.TextAnalyzer
+import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.lstore.index.VectorMetric
 import wvlet.lang.oltp.Bytes
+import wvlet.lang.oltp.table.ColumnType
+import wvlet.lang.oltp.table.OltpTable
+import wvlet.lang.oltp.table.TableCodec
 
 /**
   * The text index of a mirrored table, which full-text searches of the table use.
@@ -61,10 +65,10 @@ object MirrorVectorIndex:
   *   the OLTP key prefix of the table's rows; a row's key is the prefix plus its primary key
   * @param schema
   *   the L-Store table's columns
-  * @param keyColumn
-  *   the column that holds the primary key, which keyed rewrites match rows by
+  * @param keyColumns
+  *   the columns that hold the primary key, which cuts match rows by
   * @param decodeKey
-  *   the key column's value of a primary key
+  *   the key columns' values of a primary key, in the order of `keyColumns`, none of them null
   * @param decodeRow
   *   the row's values in schema order, from its primary key and its OLTP value
   * @param textIndex
@@ -79,17 +83,26 @@ case class MirrorTable(
     name: String,
     prefix: Bytes,
     schema: Schema,
-    keyColumn: String,
-    decodeKey: Bytes => Any,
+    keyColumns: Seq[String],
+    decodeKey: Bytes => IndexedSeq[Any],
     decodeRow: (Bytes, Bytes) => IndexedSeq[Any],
     textIndex: Option[MirrorTextIndex] = None,
     vectorIndexes: Option[Seq[MirrorVectorIndex]] = None
 ):
-  /** The key column's index in [[schema]] */
-  val keyIndex: Int =
-    val i = schema.fields.indexWhere(_.name.equalsIgnoreCase(keyColumn))
-    require(i >= 0, s"Key column ${keyColumn} is not a column of ${name}")
-    i
+  require(keyColumns.nonEmpty, s"Mirrored table ${name} has no key column")
+
+  /** The key columns' indexes in [[schema]], in key order */
+  val keyIndexes: IndexedSeq[Int] =
+    keyColumns
+      .map { c =>
+        val i = schema.fields.indexWhere(_.name.equalsIgnoreCase(c))
+        require(i >= 0, s"Key column ${c} is not a column of ${name}")
+        i
+      }
+      .toIndexedSeq
+
+  /** The key columns, in key order */
+  val keySchema: Schema = Schema(keyIndexes.map(schema(_)))
 
   textIndex
     .toSeq
@@ -137,13 +150,56 @@ case class MirrorTable(
   def withName(n: String): MirrorTable                                 = copy(name = n)
   def withPrefix(p: Bytes): MirrorTable                                = copy(prefix = p)
   def withSchema(s: Schema): MirrorTable                               = copy(schema = s)
-  def withKeyColumn(c: String): MirrorTable                            = copy(keyColumn = c)
-  def withDecodeKey(f: Bytes => Any): MirrorTable                      = copy(decodeKey = f)
+  def withKeyColumns(c: Seq[String]): MirrorTable                      = copy(keyColumns = c)
+  def withDecodeKey(f: Bytes => IndexedSeq[Any]): MirrorTable          = copy(decodeKey = f)
   def withDecodeRow(f: (Bytes, Bytes) => IndexedSeq[Any]): MirrorTable = copy(decodeRow = f)
   def withTextIndex(i: MirrorTextIndex): MirrorTable                   = copy(textIndex = Some(i))
   def noTextIndex(): MirrorTable                                       = copy(textIndex = None)
   def withVectorIndexes(i: Seq[MirrorVectorIndex]): MirrorTable = copy(vectorIndexes = Some(i))
   def noVectorIndexes(): MirrorTable                            = copy(vectorIndexes = None)
+
+end MirrorTable
+
+object MirrorTable:
+  /** A mirrored table whose primary key is the one column `keyColumn` */
+  def apply(
+      name: String,
+      prefix: Bytes,
+      schema: Schema,
+      keyColumn: String,
+      decodeKey: Bytes => Any,
+      decodeRow: (Bytes, Bytes) => IndexedSeq[Any]
+  ): MirrorTable = MirrorTable(
+    name,
+    prefix,
+    schema,
+    Seq(keyColumn),
+    pk => IndexedSeq(decodeKey(pk)),
+    decodeRow
+  )
+
+  /** The mirror of an OLTP table, with its name, columns, and primary key */
+  def of(t: OltpTable): MirrorTable = MirrorTable(
+    t.name,
+    t.table.prefix,
+    Schema(t.columns.map(c => Field(c.name, ptypeOf(c.tpe))).toIndexedSeq),
+    t.primaryKey,
+    pk => TableCodec.decodeCompositeKey(t.keyTypes, pk),
+    (pk, row) => t.decodeRow(pk, row).toIndexedSeq
+  )
+
+  private def ptypeOf(t: ColumnType): PType =
+    t match
+      case ColumnType.Int8 =>
+        PType.Int64
+      case ColumnType.Int4 =>
+        PType.Int32
+      case ColumnType.Float8 =>
+        PType.Float64
+      case ColumnType.Bool =>
+        PType.Bool
+      case ColumnType.Text =>
+        PType.Str
 
 end MirrorTable
 
@@ -169,6 +225,8 @@ end MirrorTable
   * @param backgroundCompaction
   *   whether compactions, and the builds of index segments, run on the subscriber's own thread, so
   *   they never delay the next cut, instead of in line after the cut
+  * @param replaceExisting
+  *   whether the first cut may replace a table of the same name that no mirror wrote
   */
 case class MirrorConfig(
     sourceId: String,
@@ -178,7 +236,8 @@ case class MirrorConfig(
     maxCatchUpVersions: Long = 1000000L,
     copyOnWrite: Boolean = false,
     compactAt: Option[Double] = Some(0.2),
-    backgroundCompaction: Boolean = true
+    backgroundCompaction: Boolean = true,
+    replaceExisting: Boolean = true
 ):
   require(maxCatchUpVersions > 0, s"maxCatchUpVersions must be positive: ${maxCatchUpVersions}")
   require(compactAt.forall(_ >= 0), s"compactAt must not be negative: ${compactAt}")
@@ -204,5 +263,7 @@ case class MirrorConfig(
   def withBackgroundCompaction(enabled: Boolean = true): MirrorConfig = copy(backgroundCompaction =
     enabled
   )
+
+  def withReplaceExisting(enabled: Boolean = true): MirrorConfig = copy(replaceExisting = enabled)
 
 end MirrorConfig

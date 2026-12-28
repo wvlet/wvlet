@@ -128,20 +128,26 @@ final class WriteCommit(
   def nextAttempt: Int = synchronized(next)
 
   /** The outcome is decided in `r` from now on, until the query starts over */
-  def recordedIn(r: WriteRecord): Unit = synchronized {
-    record = Some(r)
-  }
+  def recordedIn(r: WriteRecord): Unit =
+    synchronized {
+      record = Some(r)
+    }
+    // Nobody else goes on with the others, which may delete their files after a refusal
+    if target.isResumable then
+      target.share()
 
   /**
     * Go on with a write that another coordinator started, whose outcome is decided in `r`. The
     * query's attempts have the numbers from `from` on, and new ones those from `next` on
     */
-  def resume(r: WriteRecord, from: Int, next: Int): Unit = synchronized {
-    record = Some(r)
-    resumed = true
-    floor = from
-    this.next = next
-  }
+  def resume(r: WriteRecord, from: Int, next: Int): Unit =
+    synchronized {
+      record = Some(r)
+      resumed = true
+      floor = from
+      this.next = next
+    }
+    target.share()
 
   /**
     * Attempt `attempt` of `task` finished writing `files`. True when they are the task's files: the

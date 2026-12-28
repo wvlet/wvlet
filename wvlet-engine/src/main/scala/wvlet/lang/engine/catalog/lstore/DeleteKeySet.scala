@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.exec.RowKeyFilter
+import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.engine.vector.*
 
 import java.util.concurrent.atomic.AtomicBoolean
@@ -148,21 +149,13 @@ object BoxedKeys:
   // The key of row `i` of `vecs`, or null when one of its values is null
   private def keyOf(vecs: Array[Vec], i: Int): Any =
     if vecs.length == 1 then
-      normalize(vecs(0).get(i))
+      ZSet.valueKey(vecs(0).get(i))
     else
-      val vs = vecs.map(v => normalize(v.get(i)))
+      val vs = vecs.map(v => ZSet.valueKey(v.get(i)))
       if vs.contains(null) then
         null
       else
         vs.toList
-
-  // Binary values compare by content
-  private def normalize(v: Any): Any =
-    v match
-      case a: Array[Byte] =>
-        a.toSeq
-      case other =>
-        other
 
 end BoxedKeys
 

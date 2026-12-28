@@ -1,5 +1,5 @@
 ---
-description: "Turn Wvlet queries into pipelines: models name what data to produce, wvlet build persists models in dependency order like dbt, and flows run stages with retries, schedules, sensors, and notifications."
+description: "Turn Wvlet queries into pipelines: models name what data to produce, wvlet build persists models in dependency order, and flows run stages with retries, schedules, sensors, and notifications."
 sidebar_label: Pipelines
 title: Pipelines
 ---
@@ -33,7 +33,7 @@ A plain model stores nothing. Wherever you reference it, Wvlet inlines its query
 
 ## wvlet build persists models in dependency order
 
-When a model is expensive or other tools read its result, mark it with `materialized:` and run `wvlet build`. The build works out the dependency graph from model references and writes each model after the models it reads, like a [dbt](https://www.getdbt.com/) project:
+When a model is expensive or other tools read its result, mark it with `materialized:` and run `wvlet build`. The build works out the dependency graph from model references and writes each model after the models it reads:
 
 ```wvlet
 model paid_orders with { materialized: 'table' } = {

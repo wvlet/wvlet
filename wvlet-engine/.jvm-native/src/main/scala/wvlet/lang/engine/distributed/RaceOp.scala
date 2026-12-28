@@ -16,6 +16,7 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.SpooledResult
+import wvlet.lang.engine.catalog.TableFolderMissing
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
@@ -149,6 +150,11 @@ class RaceOp(local: Operator, val remote: ClusterOp) extends WritingOperator wit
     catch
       case e: Throwable =>
         result.completeExceptionally(e)
+        e match
+          case m: TableFolderMissing =>
+            // So that later queries on the table don't race
+            remote.parts.foreach(_.remember(m))
+          case _ =>
 
   private def isCancellation(e: Throwable): Boolean =
     e match

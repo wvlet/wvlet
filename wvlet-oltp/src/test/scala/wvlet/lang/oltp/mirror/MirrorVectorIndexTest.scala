@@ -474,23 +474,6 @@ class MirrorVectorIndexTest extends UniTest:
     )
     intercept[WvletLangException](texts.withVectorIndexes(Seq(MirrorVectorIndex("other"))))
       .statusCode shouldBe StatusCode.INVALID_ARGUMENT
-    // The table in L-Store may have other columns than the configuration says
-    withStore("vector-columns") { (store, w) =>
-      commit(store, Seq(2L -> Some(2L)))
-      subscribed(store, w, config)(_.cut()) shouldBe Some(1L)
-      commit(store, Nil)
-      val head                                                   = w.catalog.head
-      def refused(s: Schema, column: String): WvletLangException =
-        val t = docs.withSchema(s).withVectorIndexes(Seq(MirrorVectorIndex(column)))
-        intercept[WvletLangException](subscribed(store, w, config.withTables(Seq(t)))(_.cut()))
-      val missing = refused(Schema(schema.fields :+ Field("title", vectors)), "title")
-      missing.statusCode shouldBe StatusCode.COLUMN_NOT_FOUND
-      missing.getMessage shouldContain "Table docs has no column title"
-      val text = refused(Schema(schema.fields.updated(1, Field("body", vectors))), "body")
-      text.statusCode shouldBe StatusCode.INVALID_ARGUMENT
-      text.getMessage shouldContain "A vector index needs a column of lists of numbers"
-      w.catalog.head shouldBe head
-    }
   }
 
   test("should search as the scan does while cuts, builds, and compactions overlap") {

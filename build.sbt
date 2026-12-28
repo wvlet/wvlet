@@ -7,7 +7,7 @@ import scala.scalanative.build.NativeConfig
 import scala.language.implicitConversions
 import WvletBuildKeys.*
 
-val UNI_VERSION = "2026.12.16"
+val UNI_VERSION = "2026.12.17"
 // The Kafka client of `wvlet changes --sink kafka://` (wvlet-kafka, JVM only)
 val KAFKA_CLIENTS_VERSION = "4.4.0"
 
@@ -46,6 +46,9 @@ Global / scalaVersion         := SCALA_3
 // One Scala.js link at a time: parallel links of the large test bundles overflowed CI's 4 GB heap
 Global / concurrentRestrictions +=
   Tags.limit(org.scalajs.sbtplugin.ScalaJSPlugin.autoImport.ScalaJSTags.Link, 1)
+
+// The same for Scala Native, whose CI job shares its machine with the test programs
+Global / concurrentRestrictions += Tags.limit(NativeTags.Link, 1)
 
 // Versions are YYYY.(milestone).patch, so the first two components form the binary-compatible series
 ThisBuild / versionScheme := Some("pvp")

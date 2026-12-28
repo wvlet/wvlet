@@ -115,6 +115,14 @@ case class FlowRunRecord(
     .minOption
     .getOrElse(startedAtMillis)
 
+  /**
+    * Whether a stage may have run: a process that died in the first stages leaves them as pending,
+    * and a run that was skipped, or cancelled while it waited for a slot, ends them
+    */
+  private[runner] def mayHaveRun: Boolean = stages.exists(s =>
+    s.attempts > 0 || s.startedAtMillis.isDefined || s.state == StageState.Pending.stateName
+  )
+
   /** True when the record claims to be running but its liveness lease has expired */
   def isStaleAt(nowMillis: Long): Boolean =
     !isTerminal && leaseExpiresAtMillis.exists(_ < nowMillis)

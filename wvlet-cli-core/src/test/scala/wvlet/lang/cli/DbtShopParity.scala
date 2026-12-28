@@ -1,6 +1,5 @@
 package wvlet.lang.cli
 
-import wvlet.lang.dbt.DbtImporter
 import wvlet.uni.io.IO
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
@@ -70,19 +69,6 @@ trait DbtShopParity:
       .foreach { f =>
         copy(IOPath.parse(f), dir.resolve(f.substring(f.indexOf(root) + root.length)))
       }
-    addTablesOfViews(dir)
-    dir.path
-
-  /** The converted dbt models, with the ones left as a TODO taken from the native project */
-  protected def importedProject(): String =
-    val dir    = IO.createTempDirectory(prefix = "dbt-shop-import").resolve("shop")
-    val result = DbtImporter.importProject(s"${spec}/dbt")
-    result.todos.map(_.file).filter(_.startsWith("models/")) shouldBe
-      List("models/stg_customers.wv")
-    DbtImporter.write(result, dir.path, force = false)
-    for file <- List("keys.wv", "staging/stg_customers.wv") do
-      val source = IOPath.parse(s"${spec}/wvlet/models/${file}")
-      copy(source, dir.resolve(s"models/${source.fileName}"))
     addTablesOfViews(dir)
     dir.path
 

@@ -183,6 +183,9 @@ class HttpClusterWorker(
   /** Call `f` on the task thread as each attempt starts (for tests) */
   def setOnTaskStart(f: AttemptId => Unit): Unit = worker.onTaskStart = f
 
+  private[distributed] def setOnFilesWritten(f: (AttemptId, Seq[WrittenFile]) => Unit): Unit =
+    worker.onFilesWritten = f
+
   /** Leave the cluster without disturbing its queries ([[ClusterWorker.drain]]) */
   def drain(timeoutMillis: Long): Boolean = worker.drain(timeoutMillis)
 

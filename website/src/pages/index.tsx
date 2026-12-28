@@ -316,7 +316,9 @@ function FlowSection(): React.ReactNode {
               <h3>Reusable, composable queries</h3>
               <p>
                 Define <Link to="/docs/syntax/data-models">data models</Link> and functions once,
-                then build on them across queries and pipelines.
+                then use them in the queries you explore with, in{' '}
+                <Link to="/docs/syntax/pipelines">pipelines</Link>, and in{' '}
+                <Link to="/docs/usage/federated-queries">queries across databases</Link>.
               </p>
             </div>
           </li>

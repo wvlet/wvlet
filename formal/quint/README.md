@@ -7,10 +7,10 @@
 ## Run
 
 ```bash
-formal/quint/check.sh            # every check: 4 to 5 minutes on a laptop, most of them for Faults
+formal/quint/check.sh            # every check: several minutes on a laptop, most of them for Faults
 formal/quint/check.sh LostLease  # those whose name matches
 SIZE=small formal/quint/check.sh # what CI runs in a pull request; it runs every check once a day
-formal/quint/traces.sh           # replays random traces on the Lean models, about 10 s
+formal/quint/traces.sh           # replays random traces on the Lean models, about 15 s
 ```
 
 It needs Node.js and Java 21 or later. The script pins the Quint version, installs it under `target/quint`, and keeps the logs there. Each check has an expected result, and some must find a violation: they are the broken variants, and the proof that the good ends can be reached at all.
@@ -42,3 +42,106 @@ Left out:
 - Pages. The second task finishes once the first one's output is in the store, or written on a live worker; losing a page halfway isn't a step.
 - Tasks that fail, the limit of attempts, and a query that starts over under a new id.
 - Drains, re-planning, writes, sweeps, purges, several queries, and two servers at once (`Exchange/Recovery.lean` has those).
+
+## `FlowRuns.qnt`
+
+One flow run whose first stage saves the run's table and whose second one appends to a table that stays, with one retry each. The process that executes the run may die, or stand still for longer than its lease; the run is then started again, while attempts of the execution before may go on in other processes. The steps follow `FlowExecutor`, `FlowRunState`, and `FlowRunStore`.
+
+- `safe`: each stage adds its rows once, a stage recorded as a success has added them, and a run recorded as skipped has added none.
+- `runEnds`: under weak fairness, the run succeeds, fails, or is skipped. This assumes that somebody starts the run again after each death, as nothing does by itself (`runEndsAlone` is violated), and that every attempt ends.
+- `successStays`: an execution that was replaced doesn't bring back a run that succeeded.
+
+| Module | What may happen | Result |
+| --- | --- | --- |
+| `RunDies` | a process dies, an attempt times out, and one fails before or after its commit | all hold |
+| `RunStalls` | a live process loses its lease, and the same | all hold |
+| `RunFaults` | all of these | all hold (`successStays` isn't checked) |
+| `RunFails` | attempts fail or time out until the run fails, and a person resumes it | `safe` and `successStays` hold |
+| `NoRequests` | an attempt times out, and attempts have no request id | rows land twice |
+| `ResumeMakesRequests` | a process dies, and a resumed run makes new ids, as before #3966 | rows land twice |
+| `RestartMakesRequests` | the same for a run that starts again, as before #3967 | rows land twice |
+| `RestartIsSkipped` | the same, and the run checks again whether it may run, as before #4088 | a skipped run has added rows |
+| `StaleSaves` | a replaced execution goes on saving | a run that succeeded runs again |
+
+`traces.sh` replays the starts, saves, and lease refreshes on `FlowRun/Ownership.lean`, and the commits on `LogCatalog/Requests.lean`.
+
+Left out:
+
+- Stages without a request id, which may run twice, as the docs say: activities, commands, and stages that write files or tables of other connectors. Builds have a spec of their own.
+- The horizon below which a request id is forgotten (7 days by default).
+- The file store, whose check and write are atomic only within one process. An execution that wakes up in another process just then can write over the record of its successor.
+- Cancels, the cleanup of old runs, a start whose answer gets lost, and what a timed-out attempt does in its own process.
+
+## `Build.qnt`
+
+One `wvlet build` of two models, the second reading the first, which commit in one transaction at the end. Attempts time out, their retries start beside them, the build may be cancelled, and its commit refused. The steps follow `FlowExecutor` with `forBuild`, `FlowRunLauncher`, and `LogWarehouse.stagingOnly`. No Lean model has them, so no trace is replayed.
+
+- `safe`: nothing commits outside the build's transaction, and the second model was built from the rows of the first that are published with it.
+- `historyIsTrue`: a build recorded as a success has published its tables.
+
+| Module | What is off | Result |
+| --- | --- | --- |
+| `BuildFaults` | nothing | both hold |
+| `LateWriteCommits` | a write that finds the transaction ended fails (#3952) | a stopped attempt commits by itself |
+| `LateSaveReplaces` | a stopped attempt may not save (#3954) | the published models don't agree |
+| `RecordsBeforePublish` | the record waits for the commit (#4082) | a success that published nothing |
+
+Left out: a process that dies, a commit whose outcome isn't known (the build is recorded as failed, but may be published), builds of several databases (one commit each, so not atomic together), copies of other connectors' tables, data tests, and incremental models.
+
+## `JobPools.qnt`
+
+Two tasks of a pool that runs one at a time, and the processes (queriers) that the server launches for them, twice per task at most. A launch may start no process, two, or one that comes late; the server may restart while the queriers go on. The steps follow `MachineTasks`, `TaskPlacement`, the `QuerierLauncher`s, and the class `Querier` of `runner.py`.
+
+- `tasksEnd`: under weak fairness, every accepted task ends. Fairness covers the server's own steps and a querier that lives, whose command ends too.
+- `safe`: a command runs in one process at most, the store knows which, a LOST task has a reason, and its command has stopped, unless its querier is out of the server's reach or its code was used twice.
+
+| Module | What may happen | Result |
+| --- | --- | --- |
+| `PoolLosses` | the server stops, and a launch starts nothing, reports an error, or both starts a process and reports an error | both hold |
+| `PoolRepeats` | a launch starts two processes, and an answer gets lost | both hold |
+| `PoolDeaths` | the server stops, and a querier dies | both hold |
+| `PoolCancels` | a live querier loses its lease, a task is canceled, and an answer gets lost | both hold |
+| `PoolLambda` | an event comes twice and a process dies, which the cloud doesn't tell | both hold |
+| `PoolFaults` | a stop, two processes, a lost answer, and a death | `safe` holds (`tasksEnd` takes 11 minutes, so the script leaves it out) |
+| `NoDeadline` | a launch that nobody answers isn't given up | a task waits forever |
+| `AnyProcessStarts` | the server doesn't check which process has the launch | a command runs twice |
+| `RefusedEndsTask` | the end of a refused process counts as the task's | LOST while its command runs |
+| `StopsRunning` | a launch whose answer got lost stops its querier, as before #4093 | LOST without a reason |
+
+`traces.sh` replays launches, claims, starts, and ends on `JobQueue/Launch.lean`, and the line for the pool on `JobQueue/Placement.lean`.
+
+Left out:
+
+- Time. So nothing here says that a lease is longer than a command takes to stop.
+- A store that refuses every write, after which no task ends until the server restarts.
+- Machines that run a runner of their own, memory and CPUs, exclusive tasks, priorities, a task's time limit, and the pause after a failed launch, which is bounded.
+- A stranger who uses a code first and reports an end (`design/jobs.md` says what stays open).
+
+## `OltpFailover.qnt`
+
+The OLTP store on its replicated log of three nodes, while up to three writers replace each other, also with two running at once. Each transaction reads the only key and writes it, so any two conflict; it may read at one writer and commit at another. The steps follow `OltpStore`, `ReplicatedCommitLog`, `EpochWriter`, and `LogNode`. It joins the check of a commit, the checks that go on during a sync, and the epochs of the log, which Lean proves apart.
+
+- `safe`: what a writer let anyone read or acknowledged is in every later writer's log (`visibleSurvives`), every visible commit read the version right before it (`noLostUpdate`), and a client that was told "committed" finds its commit.
+- `commitsEnd`: under weak fairness, every commit that was accepted is answered, if only with an error. It assumes that at most one node is down, and that a delivery is repeated until it arrives. The code tries each node once per append and stops the writer after a timeout instead, which `die` stands for. So it says that an answer comes, not that a writer stays up. Nothing in the code starts the next writer either.
+
+| Module | What may happen | Result |
+| --- | --- | --- |
+| `TwoWriters` | a node goes down, and the answer of one gets lost | both hold |
+| `ThreeWriters` | two failovers, without other faults | `safe` holds |
+| `NoPromise` | a node takes the log of an epoch before the one it promised | an acknowledged commit is gone |
+| `LongestLogWins` | recovery takes the longest log, not that of the latest epoch | a visible commit is gone |
+| `ReadsBeforeSync` | a new writer lets others read its log before a majority has it | a visible commit is gone |
+| `AnswersBeforeSync` | a commit is acknowledged before a majority has it | an acknowledged commit is gone |
+| `OldReadsPass` | the resolvers accept a read version from before their first check | an update is lost |
+
+`traces.sh` replays the nodes and logs on `Oltp/Epoch.lean`, and the decision about each commit on `Oltp/Commit.lean`. `LateDeaths` is only for that.
+
+`OltpSimulationTest` runs the real log nodes, on faulty disks and networks, and samples orders of events. This spec has every order, for two transactions and at most three writers, and none of the code.
+
+Left out:
+
+- The local log and the log on an object store. A node that restarts, loses its disk, or gets only the records after those it is known to hold: the spec, as Lean, always sends the whole log.
+- Three writers together with lost answers or a node that is down.
+- What a fenced writer's reads miss: it may serve an old state until its next commit.
+- The archive and truncation, runs on disk, checkpoints, and replicas.
+- Several keys, SI, and the memory limits of the resolvers, which only reject more.

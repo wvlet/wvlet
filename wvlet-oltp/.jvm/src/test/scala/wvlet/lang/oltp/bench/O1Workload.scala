@@ -13,7 +13,9 @@
  */
 package wvlet.lang.oltp.bench
 
+import java.util.Random
 import java.util.concurrent.ThreadLocalRandom
+import java.util.concurrent.atomic.AtomicReference
 import scala.collection.mutable
 
 /**
@@ -58,15 +60,28 @@ end O1Txn
   *
   * Amounts are in cents and taxes in hundredths of a percent, so every column is a `bigint` or
   * `text`.
+  *
+  * @param initialOrders
+  *   the orders of each district before the first transaction, each with 5 to 15 lines, at most
+  *   3,000 (TPC-C's number). None by default, since NewOrder and Payment don't read them
+  * @param seed
+  *   makes [[initialRows]] return the same rows each time
   */
 class O1Workload(
     val name: String,
     records: Int = 1000000,
     val warehouses: Int = 4,
     customersPerDistrict: Int = 3000,
-    items: Int = 100000
+    items: Int = 100000,
+    initialOrders: Int = 0,
+    seed: Option[Long] = None
 ):
   import O1Workload.*
+
+  require(
+    initialOrders >= 0 && initialOrders < firstOrderId,
+    s"initialOrders must be less than ${firstOrderId}: ${initialOrders}"
+  )
 
   require(Seq("ycsb-a", "ycsb-b", "tpcc").contains(name), s"Unknown workload: ${name}")
 
@@ -127,7 +142,7 @@ class O1Workload(
 
   /** The initial rows of each table, in batches of at most `batch` rows of one table */
   def initialRows(batch: Int = 1000): Iterator[(String, Seq[Array[Any]])] =
-    val rnd                                  = ThreadLocalRandom.current()
+    val rnd = seed.fold[Random](ThreadLocalRandom.current())(Random(_))
     def rows: Iterator[(String, Array[Any])] =
       if !isTpcc then
         Iterator.range(0, records).map(k => "usertable" -> Array[Any](k.toLong, value(rnd)))
@@ -155,7 +170,7 @@ class O1Workload(
                         Array[Any](
                           w.toLong,
                           d.toLong,
-                          3001L,
+                          firstOrderId,
                           3000000L,
                           rnd.nextLong(0, 2000),
                           pad(70)
@@ -166,11 +181,11 @@ class O1Workload(
                         .map(c =>
                           "customer" ->
                             Array[Any](w.toLong, d.toLong, c.toLong, -1000L, 1000L, 1L, pad(600))
-                        )
+                        ) ++ orders(w, d, rnd)
                   }
             }
-    // Consecutive rows of one table, cut into batches
-    val it = rows.buffered
+    // Rows of one table in a batch, for tables whose rows come in turns too (orders and their lines)
+    val it = byTable(rows, batch * 20).buffered
     Iterator
       .continually {
         if !it.hasNext then
@@ -189,6 +204,44 @@ class O1Workload(
 
   end initialRows
 
+  private def orders(w: Int, d: Int, rnd: Random): Iterator[(String, Array[Any])] = Iterator
+    .range(1, initialOrders + 1)
+    .flatMap { o =>
+      val lines = rnd.nextInt(5, 16)
+      val c     = rnd.nextLong(1, customersPerDistrict + 1)
+      Iterator(
+        "orders"    -> Array[Any](w.toLong, d.toLong, o.toLong, c, lines.toLong),
+        "new_order" -> Array[Any](w.toLong, d.toLong, o.toLong)
+      ) ++
+        Iterator
+          .range(1, lines + 1)
+          .map { n =>
+            val item     = rnd.nextLong(1, items + 1)
+            val quantity = rnd.nextLong(1, 11)
+            val price    = rnd.nextLong(100, 10000)
+            "order_line" ->
+              Array[Any](
+                w.toLong,
+                d.toLong,
+                o.toLong,
+                n.toLong,
+                item,
+                quantity,
+                quantity * price * 10000
+              )
+          }
+    }
+
+  /** Each `window` rows ordered by table, so that a batch of one table's rows gets full */
+  private def byTable(
+      rows: Iterator[(String, Array[Any])],
+      window: Int
+  ): Iterator[(String, Array[Any])] =
+    if initialOrders == 0 then
+      rows
+    else
+      rows.grouped(window).flatMap(_.sortBy(_._1))
+
 end O1Workload
 
 /** Digits of each literal kind of the workload's statements */
@@ -204,10 +257,41 @@ object O1Widths:
   val historyIds: Long = 1000000000000000000L
 
 object O1Workload:
+  /**
+    * Runs `write` on each batch with `threads` threads. The batches are in no order, so they must
+    * not write the same row
+    */
+  def loadInParallel(batches: Iterator[(String, Seq[Array[Any]])], threads: Int)(
+      write: (String, Seq[Array[Any]]) => Unit
+  ): Unit =
+    val error   = AtomicReference[Throwable]()
+    val workers = (0 until threads).map { i =>
+      val body: Runnable =
+        () =>
+          try
+            var next = nextOf(batches)
+            while error.get() == null && next.isDefined do
+              next.foreach((table, rows) => write(table, rows))
+              next = nextOf(batches)
+          catch
+            case e: Throwable =>
+              error.compareAndSet(null, e)
+      Thread(body, s"o1-load-${i}")
+    }
+    workers.foreach(_.start())
+    workers.foreach(_.join())
+    Option(error.get()).foreach(e => throw e)
+
+  private def nextOf[A](it: Iterator[A]): Option[A] = it.synchronized(it.nextOption())
+
   /** Read and Update, or NewOrder and Payment */
   private val kindsPerWorkload = 2
 
-  val districts: Int   = 10
+  val districts: Int = 10
+
+  /** The first order id that a NewOrder of each district takes */
+  val firstOrderId: Long = 3001L
+
   val valueBytes: Int  = 1000
   private val alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
@@ -215,7 +299,7 @@ object O1Workload:
   def digits(n: Long): Int = n.toString.length
 
   /** A YCSB value: letters and digits, so every value has the same statement shape in Wvlet */
-  def value(rnd: ThreadLocalRandom): String =
+  def value(rnd: Random): String =
     val a = new Array[Char](valueBytes)
     var i = 0
     while i < a.length do

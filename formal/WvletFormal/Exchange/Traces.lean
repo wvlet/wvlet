@@ -426,6 +426,7 @@ def eventJson : WriteTakeover.Event → String
   | .fail => jobj [("event", jstr "fail")]
   | .send => jobj [("event", jstr "send")]
   | .other b => jobj [("event", jstr "other"), ("replaces", jbool b)]
+  | .forget n => jobj [("event", jstr "forget"), ("commits", jnat n)]
   | .cleanup => jobj [("event", jstr "cleanup")]
 
 def decisionJson : Option Decision → String
@@ -438,7 +439,7 @@ def sysJson (c : WriteTakeover.Config) (s : WriteTakeover.Sys) : String :=
     ("markers", jarr (s.markers.map fun (t, a, n) => jnats [t, a, n])),
     ("store", jarr (s.store.map Wr.fileJson)),
     ("version", jnat s.log.length), ("commits", jnat (s.log.countP Write.Commit.isMine)),
-    ("refused", jbool (s.refused c)),
+    ("refused", jbool (s.refused c)), ("forgotten", jnat s.forgotten),
     ("view", jarr ((Write.view c.mode s.log).map Wr.entryJson))]
 
 def traceJson (name : String) (c : WriteTakeover.Config) (events : List WriteTakeover.Event) :
@@ -459,7 +460,7 @@ def pick (c : WriteTakeover.Config) (s : WriteTakeover.Sys) (r : Nat) : WriteTak
   match r % 16 with
   | 0 | 1 | 2 => .write ⟨t, a, has⟩
   | 3 | 4 | 5 | 6 => .commit t a has
-  | 7 => .other (q % 2 = 0)
+  | 7 => if q % 4 = 3 then .forget (q / 4 % 4) else .other (q % 2 = 0)
   | 8 | 9 => .cleanup
   | 10 => if q % 3 = 0 then .fail else .publish
   | 11 | 12 => .publish
@@ -485,6 +486,10 @@ def scripted : List String :=
     let c : WriteTakeover.Config := { tasks := 1, mode := m }
     [ traceJson s!"takeover-two-sends-{m.name}" c Necessity.twoSends,
       traceJson s!"takeover-fail-meanwhile-{m.name}" c Necessity.failMeanwhile,
+      traceJson s!"takeover-send-after-forgotten-{m.name}" c Necessity.sendAfterForgotten,
+      traceJson s!"takeover-forgotten-before-{m.name}" c
+        [.other false, .other true, .write ⟨0, 0, 0⟩, .commit 0 0 1, .publish, .forget 2, .send,
+          .cleanup, .send],
       traceJson s!"takeover-late-attempt-{m.name}" c
         [.write ⟨0, 0, 0⟩, .write ⟨0, 1, 0⟩, .commit 0 1 1, .commit 0 0 1, .publish, .cleanup, .send,
           .cleanup, .send, .fail, .cleanup],
