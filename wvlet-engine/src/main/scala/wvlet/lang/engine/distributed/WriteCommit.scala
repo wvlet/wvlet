@@ -55,6 +55,23 @@ object WriteFiles:
     else
       None
 
+/** Whether a durable write is published, which its coordinators decide once */
+enum WriteDecision:
+  /** Checked against version `base` of the target */
+  case Publish(base: Long)
+  case Fail
+
+/**
+  * Where the coordinators of a durable write decide its outcome: a coordinator that was paused may
+  * still work on it after another one took over (`WvletFormal/Exchange/WriteTakeover.lean`)
+  */
+trait WriteRecord:
+  /**
+    * Decide `d`, unless something was decided before: returns what holds. Throws if another
+    * coordinator took over
+    */
+  def decide(d: WriteDecision): WriteDecision
+
 /**
   * The coordinator's side of one distributed write (`design/distributed.md`, Distributed writes):
   * which attempt's files are each task's, and the one commit that publishes them. The Lean model is
@@ -62,8 +79,17 @@ object WriteFiles:
   *
   * [[start]], [[complete]], [[rerun]], and [[fail]] may be called from any thread. [[begin]],
   * [[publish]], and [[cleanup]] do I/O, and only the thread that runs the query calls them.
+  *
+  * @param isResumed
+  *   whether another coordinator started the write: it may be in the target, or its files may be
+  *   named, so none is deleted before [[resume]] gives the record
   */
-final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) extends LogSupport:
+final class WriteCommit(
+    val writeId: String,
+    target: WriteTarget,
+    tasks: Int,
+    isResumed: Boolean = false
+) extends LogSupport:
   import WriteCommit.*
 
   private var current = Phase.Running
@@ -73,6 +99,10 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
   private var floor     = 0
   private var committed = Map.empty[Int, Committed]
   private var base      = 0L
+  // Of a durable write, and whether an earlier coordinator may have sent its commit
+  private var record                = Option.empty[WriteRecord]
+  private var resumed               = isResumed
+  private def awaitsRecord: Boolean = resumed && record.isEmpty
 
   def phase: Phase = synchronized(current)
 
@@ -89,6 +119,28 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
       next += 1
       attempt
     }
+  }
+
+  /** Where it goes ([[WriteTarget.targetId]]) */
+  def targetId: String = target.targetId
+
+  /** The number of the next attempt: this write gave all lower ones */
+  def nextAttempt: Int = synchronized(next)
+
+  /** The outcome is decided in `r` from now on, until the query starts over */
+  def recordedIn(r: WriteRecord): Unit = synchronized {
+    record = Some(r)
+  }
+
+  /**
+    * Go on with a write that another coordinator started, whose outcome is decided in `r`. The
+    * query's attempts have the numbers from `from` on, and new ones those from `next` on
+    */
+  def resume(r: WriteRecord, from: Int, next: Int): Unit = synchronized {
+    record = Some(r)
+    resumed = true
+    floor = from
+    this.next = next
   }
 
   /**
@@ -116,21 +168,66 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
       planned = n
   }
 
-  /** The query starts over: attempts started before can't commit. False once publishing began */
-  def rerun(): Boolean = synchronized {
-    val running = current == Phase.Running
-    if running then
-      floor = next
-      committed = Map.empty
-    running
+  /**
+    * The query starts over: attempts started before can't commit. False once publishing began, here
+    * or by another coordinator of the query, which must not have ended yet
+    */
+  def rerun(): Boolean = synchronized(
+    Option.when(current == Phase.Running && !awaitsRecord)(record)
+  ).exists { r =>
+    val restarts = r.forall(isGivenUp)
+    synchronized {
+      if restarts then
+        floor = next
+        committed = Map.empty
+        record = None
+        resumed = false
+      else
+        current = Phase.Unknown
+    }
+    restarts
   }
 
+  // Whether no coordinator can publish what `r` decides about
+  private def isGivenUp(r: WriteRecord): Boolean =
+    try
+      r.decide(WriteDecision.Fail) == WriteDecision.Fail
+    catch
+      case NonFatal(e) =>
+        warn(s"Write ${writeId} isn't given up here: ${e.getMessage}")
+        false
+
   /** The query failed or was cancelled. False once publishing began, when the target decides */
-  def fail(): Boolean = synchronized {
-    val running = current == Phase.Running
-    if running then
-      current = Phase.Failed
-    running
+  def fail(): Boolean =
+    val undecided =
+      synchronized {
+        Option.when(current == Phase.Running) {
+          // Until the record says so
+          val awaits = awaitsRecord
+          current =
+            if record.isEmpty && !awaits then
+              Phase.Failed
+            else
+              Phase.Unknown
+          Option.when(!awaits)(record)
+        }
+      }.flatten
+    undecided.exists {
+      case None =>
+        true
+      case Some(r) =>
+        val failed = isGivenUp(r)
+        if failed then
+          synchronized {
+            current = Phase.Failed
+          }
+        failed
+    }
+
+  /** Another coordinator may go on with the write: this one leaves its files as they are */
+  def leave(): Unit = synchronized {
+    if current != Phase.Published then
+      current = Phase.Unknown
   }
 
   /** Read the version the commit is checked against. False unless every task has committed */
@@ -142,16 +239,45 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
       ready
     }
     if begins then
-      try
-        base = target.version()
-      catch
-        case e: Throwable =>
-          // No commit was sent
-          synchronized {
-            current = Phase.Failed
-          }
-          throw e
+      val now =
+        try
+          target.version()
+        catch
+          case e: Throwable =>
+            // No commit was sent. An earlier coordinator may have sent one
+            synchronized {
+              current =
+                if resumed then
+                  Phase.Unknown
+                else
+                  Phase.Failed
+            }
+            throw e
+      decideToPublish(now)
     begins
+
+  private def decideToPublish(now: Long): Unit =
+    val r = synchronized {
+      // Until the answer of the record
+      if record.isDefined then
+        current = Phase.Unknown
+      record
+    }
+    val decided = r.fold(WriteDecision.Publish(now))(_.decide(WriteDecision.Publish(now)))
+    synchronized {
+      decided match
+        case WriteDecision.Publish(b) =>
+          base = b
+          current =
+            if resumed then
+              Phase.Unknown
+            else
+              Phase.Publishing
+        case WriteDecision.Fail =>
+          current = Phase.Failed
+    }
+    if decided == WriteDecision.Fail then
+      throw StatusCode.QUERY_EXECUTION_FAILURE.newException(s"Write ${writeId} was given up before")
 
   /**
     * Send the commit after [[begin]], or again while its outcome is unknown: then the target is
@@ -172,7 +298,13 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
         if before == Phase.Unknown && target.landed() then
           PublishResult.Committed
         else
-          target.publish(base, committed.toSeq.sortBy(_._1).flatMap(_._2.files))
+          target.publish(base, committed.toSeq.sortBy(_._1).flatMap(_._2.files)) match
+            // Another coordinator's commit of this write may be what the target has changed by
+            case _: (PublishResult.Refused | PublishResult.NotSent)
+                if synchronized(record.isDefined) && target.landed() =>
+              PublishResult.Committed
+            case r =>
+              r
       catch
         case NonFatal(e) =>
           warn(s"The commit of write ${writeId} got no answer: ${e}")
@@ -184,6 +316,11 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
             Phase.Published
           case _: PublishResult.Refused =>
             Phase.Failed
+          case _: PublishResult.NotSent =>
+            if record.isDefined then
+              Phase.Unknown
+            else
+              Phase.Failed
           case _: PublishResult.Unknown =>
             Phase.Unknown
     }
@@ -193,9 +330,13 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
 
   /**
     * Publish the committed files once every task has committed, asking the target again while it
-    * gives no answer, or throw why they aren't in it
+    * gives no answer, or throw why they aren't in it. Does nothing if they are in it
     */
   def commit(): Unit =
+    if phase != Phase.Published then
+      commitNow()
+
+  private def commitNow(): Unit =
     if !begin() then
       throw StatusCode
         .UNEXPECTED_STATE
@@ -211,6 +352,8 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
     result match
       case PublishResult.Committed  =>
       case PublishResult.Refused(e) =>
+        throw e
+      case PublishResult.NotSent(e) =>
         throw e
       case PublishResult.Unknown(reason) =>
         throw StatusCode

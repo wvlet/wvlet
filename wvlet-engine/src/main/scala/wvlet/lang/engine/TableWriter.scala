@@ -18,6 +18,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.SourceIO
+import wvlet.lang.compiler.query.ResumedWrite
 import wvlet.lang.engine.catalog.CsvSource
 import wvlet.lang.engine.catalog.DataFileFormat
 import wvlet.lang.engine.catalog.DataFileWriter
@@ -301,7 +302,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
   private def writeFolder(path: String, query: Relation, append: Boolean, on: WvletEngine)(
       sinkOf: (Schema, FolderTarget) => WriteSink
   )(using ctx: Context): Unit =
-    val writeId         = ULID.newULIDString
+    val writeId         = newWriteId
     var sink: WriteSink = null
     val target          = FolderTarget(
       path,
@@ -309,7 +310,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       append,
       writeEmpty = file => sink.writeFile(file, Iterator.empty)
     )
-    target.check()
+    if !isResumed || !target.landed() then
+      target.check()
     writeFiles(path, target, writeId, query, on) { from =>
       sink = sinkOf(from, target)
       sink
@@ -327,9 +329,63 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       query: Relation,
       on: WvletEngine
   )(sinkOf: Schema => WriteSink)(using ctx: Context): Unit =
+    ctx.queryProgressMonitor.resumedWrite match
+      case Some(w) =>
+        goOnWriting(name, target, w, on)(sinkOf)
+      case None =>
+        startWriting(name, target, writeId, query, on)(sinkOf)
+
+  // Of the write that this statement goes on with, or a new one
+  private def newWriteId(using ctx: Context): String =
+    ctx.queryProgressMonitor.resumedWrite.fold(ULID.newULIDString)(_.writeId)
+
+  private def isResumed(using ctx: Context): Boolean =
+    ctx.queryProgressMonitor.resumedWrite.isDefined
+
+  // A write that ran on a cluster and may have landed must not run here from the start
+  private def checkNotResumed()(using Context): Unit =
+    if isResumed then
+      throw StatusCode
+        .QUERY_EXECUTION_FAILURE
+        .newException(
+          "The write can't go on after the restart, as the cluster's workers can't write its target now: look at the target before running it again"
+        )
+
+  // Finish write `w` of an earlier process: run the rest of its query, unless its commit landed
+  private def goOnWriting(name: String, target: WriteTarget, w: ResumedWrite, on: WvletEngine)(
+      sinkOf: Schema => WriteSink
+  )(using ctx: Context): Unit =
+    if target.landed() then
+      target.close()
+    else
+      val op = on
+        .accelerator
+        .flatMap(_.resumed(w.query))
+        .getOrElse(
+          throw StatusCode
+            .QUERY_EXECUTION_FAILURE
+            .newException(s"The write to ${name} can't go on: this engine has no cluster")
+        )
+      op.onDurableStart(ctx.queryProgressMonitor.durableWriteStarted(_, w.writeId))
+      val commit = WriteCommit(w.writeId, target, tasks = 1, isResumed = true)
+      try
+        target.prepare()
+        op.writeRows(sinkOf(op.schema), commit)
+        commit.commit()
+      finally
+        op.close()
+        commit.finish()
+
+  private def startWriting(
+      name: String,
+      target: WriteTarget,
+      writeId: String,
+      query: Relation,
+      on: WvletEngine
+  )(sinkOf: Schema => WriteSink)(using ctx: Context): Unit =
     val commit = WriteCommit(writeId, target, tasks = 1)
     // Returns why the query's tasks can't write the rows, if they can't
-    def run(tasksWrite: Boolean, placed: Option[String]): Option[String] =
+    def run(tasksWrite: Boolean, placed: Option[String]): Option[WriteFolderMissing] =
       on.runQuery(query) { (op, memory) =>
         val writes =
           op match
@@ -343,12 +399,14 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         val sink = sinkOf(op.schema)
         op match
           case w: WritingOperator if tasksWrite =>
+            if target.isResumable then
+              w.onDurableStart(ctx.queryProgressMonitor.durableWriteStarted(_, writeId))
             try
               w.writeRows(sink, commit)
               None
             catch
               case e: WriteFolderMissing =>
-                Some(e.getMessage)
+                Some(e)
           case _ =>
             commit.plan(1)
             commit
@@ -368,16 +426,21 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       }
     try
       target.prepare()
-      run(on.optimizer.isEnabled(Optimization.DistributedWrites), None).foreach { why =>
-        warn(s"The coordinator writes ${name}: ${why}")
+      run(on.optimizer.isEnabled(Optimization.DistributedWrites), None).foreach { e =>
+        warn(s"The coordinator writes ${name}: ${e.getMessage}")
         commit.rerun()
-        run(tasksWrite = false, Some(s"the cluster, and the coordinator writes the rows: ${why}"))
+        run(
+          tasksWrite = false,
+          Option.unless(e.readsHere)(
+            s"the cluster, and the coordinator writes the rows: ${e.getMessage}"
+          )
+        )
       }
       commit.commit()
     finally
       commit.finish()
 
-  end writeFiles
+  end startWriting
 
   // Every local table folder of the catalog, as a source that has read nothing yet. Paths aren't
   // compared: relative paths, symlinks, and letter case can name one folder in several ways
@@ -437,6 +500,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     reopenFolders()
 
   private def appendToDataFile(path: String, query: Relation)(using Context): Unit =
+    checkNotResumed()
     val result = engine.execute(query)
     if IcebergWriter.isTable(path) then
       // Read from the folder, not the session: it may be no table of this warehouse
@@ -552,6 +616,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
   def executeWithReads(query: Relation, on: WvletEngine)(using
       Context
   ): (EngineResult, Seq[TableRead]) =
+    checkNotResumed()
     val reads  = Reads(on)
     val result = reads.engine.execute(query)
     (result, reads.versions)
@@ -631,7 +696,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       on: WvletEngine,
       mustBeNew: Boolean = false
   )(columnsOf: Schema => (Schema, IndexedSeq[Int]))(using Context): WarehouseTable =
-    val writeId = ULID.newULIDString
+    val writeId = newWriteId
     val reads   = Reads(on)
     val target  = w.writeTarget(name, writeId, append, properties, mustBeNew, () => reads.versions)
     writeFiles(name, target, writeId, query, reads.engine) { from =>
@@ -653,7 +718,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       columns: Seq[String],
       on: WvletEngine
   )(targetOf: (String, () => Seq[TableRead]) => SinkTarget)(using Context): Unit =
-    val writeId = ULID.newULIDString
+    val writeId = newWriteId
     val reads   = Reads(on)
     val target  = targetOf(writeId, () => reads.versions)
     writeFiles(name, target, writeId, query, reads.engine) { from =>

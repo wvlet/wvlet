@@ -266,6 +266,13 @@ object ClusterWire:
 
   def readFiles(in: DataInputStream): Seq[WrittenFile] = FragmentCodec.decodeFiles(readBytes(in))
 
+  /** The files of an attempt, as the exchange store keeps them */
+  def writeTaskFiles(out: DataOutputStream, f: TaskFiles): Unit =
+    out.writeUTF(f.prefix)
+    writeFiles(out, f.files)
+
+  def readTaskFiles(in: DataInputStream): TaskFiles = TaskFiles(in.readUTF(), readFiles(in))
+
   def readLease(in: DataInputStream): TaskLease =
     val attempt  = readAttempt(in)
     val fragment = readBytes(in)
@@ -319,8 +326,12 @@ object ClusterWire:
       out.writeLong(k.max)
       out.writeInt(k.keys.fold(-1)(_.size))
       k.keys.foreach(_.foreach(out.writeLong))
-      out.writeBoolean(k.bloom.nonEmpty)
-      k.bloom.foreach(_.write(out, packed))
+      out.writeBoolean(k.bloom.nonEmpty || k.packed.nonEmpty)
+      k.packed match
+        case Some(p) =>
+          p.write(out)
+        case None =>
+          k.bloom.foreach(_.write(out, packed))
     }
 
   /** The keys of a build task's columns, by column. `packed`: see [[KeyBloom.write]] */
@@ -355,7 +366,11 @@ object ClusterWire:
         Option.when(n >= 0)(
           IndexedSeq.fill(WireInput.checkCount(n, 8, in.available()))(in.readLong())
         )
-      KeyStats(min, max, keys, Option.when(in.readBoolean())(KeyBloom.read(in)))
+      Option.when(in.readBoolean())(KeyBloom.readPacked(in)) match
+        case Some(Right(p)) =>
+          KeyStats(min, max, keys, packed = Some(p))
+        case b =>
+          KeyStats(min, max, keys, b.flatMap(_.left.toOption))
     }
 
   def writeLocation(out: DataOutputStream, l: ProducerLocation): Unit =

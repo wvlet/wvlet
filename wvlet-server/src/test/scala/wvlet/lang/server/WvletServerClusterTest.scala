@@ -212,7 +212,7 @@ class WvletServerClusterTest extends UniTest:
     }
   }
 
-  test("should run short queries and writes without the exchange location") {
+  test("should keep the exchanges of long queries and writes, not of short ones, in the location") {
     val out = java.nio.file.Files.createTempDirectory("wvlet-server-durable-write").toRealPath()
     withExchange(10.minutes) { (service, cluster, s3) =>
       val workers = launch(cluster, 1, environment = FakeS3Server.environment())
@@ -232,7 +232,7 @@ class WvletServerClusterTest extends UniTest:
         eventually("a worker")(cluster.cluster.get.coordinator.liveWorkers == 1)
         val d = run(service, s"from '${lineitem}'\nsave to '${out}/t/' with format: 'parquet'")
         d.errors shouldBe Nil
-        d.enginePlans.head shouldContain "Runs on the cluster, durability none"
+        d.enginePlans.head shouldContain "durability durable"
       finally
         workers.foreach(_.stop())
     }
@@ -328,8 +328,24 @@ class WvletServerClusterTest extends UniTest:
         )
         check.errors shouldBe Nil
         check.summary.resultRows shouldBe Some(0)
+        // Workers read the table too, also after a commit of this server
+        def total(factor: String) = run(
+          service,
+          s"""from items group by l_shipdate agg l_quantity.sum as q
+             |except all {
+             |  from '${lineitem}' group by l_shipdate agg (l_quantity * ${factor}).sum as q
+             |}""".stripMargin
+        )
+        val twice = total("2")
+        twice.errors shouldBe Nil
+        twice.enginePlans.head shouldContain "Runs on the cluster"
+        twice.enginePlans.head.contains("in part") shouldBe false
+        twice.summary.resultRows shouldBe Some(0)
+        run(service, s"${rows}\nappend to items").errors shouldBe Nil
+        total("3").summary.resultRows shouldBe Some(0)
       finally
         workers.foreach(_.stop())
+      end try
     }
   }
 

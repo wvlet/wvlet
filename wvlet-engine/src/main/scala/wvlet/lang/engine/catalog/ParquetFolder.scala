@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog
 
 import wvlet.lang.engine.exec.OperatorStats
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.exec.RemoteCall
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.expr.Kernels
 import wvlet.lang.engine.plan.Optimization
@@ -342,22 +343,25 @@ private[catalog] final class ParquetFolder(
         val file = starts.lastIndexWhere(_ <= g, files.size - 1)
         (file, (g - starts(file)).toInt)
       }
-    var sampled = 0L
-    picked
-      .groupBy(_._1)
-      .toSeq
-      .sortBy(_._1)
-      .iterator
-      .takeWhile(_ => sampled < ParquetSource.ValueSampleRows)
-      .flatMap((file, groups) =>
-        files(file)
-          .sampleRowGroups(physical(file, column), groups.map(_._2))
-          .map(b => Batch(Array(castColumn(file, column, b.column(0))), b.size))
-      )
-      .map { b =>
-        sampled += b.size
-        b
+    val groupsOf = picked.groupMap(_._1)(_._2).toIndexedSeq.sortBy(_._1)
+    val before   =
+      groupsOf.scanLeft(0L) { case (rows, (file, groups)) =>
+        rows + groups.map(files(file).rowGroupRows).sum
       }
+    val read = groupsOf
+      .zip(before)
+      .takeWhile((_, rows) => rows < ParquetSource.ValueSampleRows)
+      .map(_._1)
+    def sample(file: Int, groups: Seq[Int]): IndexedSeq[Batch] =
+      files(file)
+        .sampleRowGroups(physical(file, column), groups)
+        .map(b => Batch(Array(castColumn(file, column, b.column(0))), b.size))
+        .toIndexedSeq
+    if isRemote && ParquetSource.parallelSamples then
+      // Each file waits for its requests
+      RemoteCall.inParallel(read, RemoteTable.FooterParallelism)(sample(_, _)).iterator.flatten
+    else
+      read.iterator.flatMap(sample(_, _))
 
   end sampleColumn
 

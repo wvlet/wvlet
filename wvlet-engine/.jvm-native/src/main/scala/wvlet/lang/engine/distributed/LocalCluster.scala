@@ -121,6 +121,8 @@ class LocalCluster(engine: WvletEngine, clusterOptions: ClusterOptions = Cluster
   def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = coordinator
     .write(plan, write, cancel)
 
+  override def resumed(query: String): Option[WritingOperator] = Some(ResumedOp(coordinator, query))
+
   /**
     * Stop the coordinator and every worker as if the process died: a `durable` query's objects stay
     * for another cluster to [[ClusterCoordinator.resume]] (for tests)

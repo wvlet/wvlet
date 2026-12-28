@@ -16,6 +16,9 @@ package wvlet.lang.engine.exec
 import wvlet.lang.engine.expr.Const
 import wvlet.lang.engine.vector.*
 
+import java.util.concurrent.atomic.AtomicBoolean
+import scala.collection.mutable
+
 /**
   * The chunked input of a window under a rank bound ([[WindowOp.streamTopN]]): each chunk keeps
   * only the rows within the top of their partitions
@@ -197,3 +200,100 @@ object WindowTopN:
   end groupRows
 
 end WindowTopN
+
+/**
+  * The rows of `child` that can rank within `t` (see [[WindowTopN.keepTop]]), in input order:
+  * chunks of about `chunkRows` input rows keep their own top rows in tasks of `runner` while the
+  * next chunk is read. A row outside its chunk's top is outside the top of the whole input, as the
+  * rows ranked before it in the chunk are ranked before it in the input too. Once a chunk keeps
+  * most of its rows (many small partitions), the later chunks are kept whole. At most
+  * `runner.parallelism` chunks are held here, and one that no task has started is ranked by the
+  * thread that reads it, so that an input faster than a busy runner doesn't pile up in memory.
+  * Closing leaves `child` open
+  */
+private[exec] class WindowTopNInput(
+    child: Operator,
+    c: WindowCall,
+    t: WindowOp.TopN,
+    runner: TaskRunner,
+    chunkRows: Int
+) extends Operator:
+  private final class Chunk(input: Seq[Batch]):
+    // Dropped once ranked, as a finished chunk may wait for those before it
+    private var rows = input
+    private val top  = ComputeOnce { () =>
+      val in = rows
+      rows = null
+      keep(in)
+    }
+
+    private val handle = runner.submit(() => top.runUnless(() => closed))
+
+    def get(): Seq[Batch] =
+      try top.get()
+      finally handle.cancel()
+
+    def stop(): Unit =
+      handle.cancel()
+      top.awaitIfStarted()
+
+  private val chunks                 = mutable.Queue.empty[Chunk]
+  private var ready: Iterator[Batch] = Iterator.empty
+  private var inputEnded             = false
+  @volatile
+  private var closed = false
+
+  // Set by the chunk tasks
+  private val pruning = AtomicBoolean(true)
+
+  def schema: Schema = child.schema
+
+  private def keep(chunk: Seq[Batch]): Seq[Batch] =
+    if !pruning.get() then
+      chunk
+    else
+      val in   = chunk.map(_.size).sum
+      val tops = chunk.map(b => WindowTopN.keepTop(b, c, t))
+      val top  =
+        if tops.size > 1 then
+          // Each batch's top rows, then their top together
+          Seq(WindowTopN.keepTop(Batch.concat(schema, tops), c, t))
+        else
+          tops
+      if top.map(_.size).sum * 2 > in then
+        pruning.set(false)
+      top
+
+  private def readChunk(): Unit =
+    val rows = Seq.newBuilder[Batch]
+    var n    = 0
+    while n < chunkRows && !inputEnded do
+      val b = child.next()
+      if b == null then
+        inputEnded = true
+      else if b.size > 0 then
+        rows += b.compact()
+        n += b.size
+    if n > 0 then
+      chunks += Chunk(rows.result())
+
+  protected def nextBatch(): Batch =
+    while !ready.hasNext && (chunks.nonEmpty || !inputEnded) do
+      while !inputEnded && chunks.size < runner.parallelism do
+        readChunk()
+      if chunks.nonEmpty then
+        // Stays queued if the wait is interrupted, so that closing waits for its task
+        ready = chunks.head.get().iterator.filter(_.size > 0)
+        chunks.dequeue()
+    if ready.hasNext then
+      ready.next()
+    else
+      null
+
+  override def close(): Unit =
+    closed = true
+    chunks.foreach(_.stop())
+    chunks.clear()
+    ready = Iterator.empty
+
+end WindowTopNInput

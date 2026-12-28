@@ -584,6 +584,26 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       case _ =>
         None
 
+  // The save of `e` when it does nothing else, so that running `e` again repeats only the save
+  private def onlySave(e: ExecutionPlan): Option[Save] =
+    def doesNothing(e: ExecutionPlan): Boolean =
+      e match
+        case ExecuteTasks(tasks) =>
+          tasks.forall(doesNothing)
+        case other =>
+          other == ExecuteNothing
+    e match
+      case ExecuteSave(save, before) if doesNothing(before) =>
+        Some(save)
+      case ExecuteTasks(tasks) =>
+        tasks.filterNot(doesNothing) match
+          case List(one) =>
+            onlySave(one)
+          case _ =>
+            None
+      case _ =>
+        None
+
   /** The rows of a query result that are displayed and returned */
   protected def displayRowLimit: Int
 
@@ -711,6 +731,11 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     val tested      = testedQueries(executionPlan)
     val failing     = expectedToFail(executionPlan)
     // A debug block's last query isn't the script's
+    val soleSave =
+      if nested then
+        None
+      else
+        onlySave(executionPlan)
     val closing =
       if nested then
         None
@@ -862,6 +887,8 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
             GenSQL.checkTarget(save)
           // Evaluate test/debug if exists, which report their own results
           process(queryPlan)
+          if soleSave.exists(_ eq unbound) then
+            ctx.queryProgressMonitor.onlyWriteStarted()
           report(withOpenedTables(save)(executeSave))
         case d @ ExecuteDebug(debugPlan, debugExecutionPlan) =>
           val debugInput = lastResult

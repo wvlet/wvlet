@@ -29,7 +29,7 @@ import wvlet.lang.engine.vector.*
   * ([[WindowOp.sortByPrimitiveKey]]) instead of through the row comparator. With `sharePartitions`,
   * calls with the same PARTITION BY and ORDER BY are partitioned and sorted once
   * ([[WindowOp.callGroups]]). With `streamTopN` and a `topN`, the input is read in chunks that keep
-  * only their own top rows ([[WindowTopN.keepTop]]), in tasks of `runner`, instead of being
+  * only their own top rows ([[WindowTopNInput]]), in tasks of `runner`, instead of being
   * materialized in full.
   */
 class WindowOp(
@@ -161,19 +161,25 @@ class WindowOp(
 
   // The output in memory, or the batches of an empty or spilled one
   private def compute(): Either[Iterator[Batch], Batch] =
-    val keys = spillKeys
-    val all  =
+    val keys   = spillKeys
+    val ranked =
       topN match
         case Some(t) if streamTopN && (t.streamable || keys.isEmpty) =>
-          topInput(t)
-        case _ if keys.nonEmpty =>
-          WindowSpill.readInput(child, keys, calls.size, memory, runner, spillDepth) match
+          Some(WindowTopNInput(child, calls.head, t, runner, topNChunkRows))
+        case _ =>
+          None
+    val input = ranked.getOrElse(child)
+    val all   =
+      try
+        if keys.isEmpty then
+          memory.materialize(input)
+        else
+          WindowSpill.readInput(input, keys, calls.size, memory, runner, spillDepth) match
             case Left(files) =>
               return Left(WindowSpill.evaluate(files, memory, overFile))
             case Right(in) =>
               in
-        case _ =>
-          memory.materialize(child)
+      finally ranked.foreach(_.close())
     val n = all.size
     if n == 0 then
       return Left(Iterator.empty)
@@ -236,73 +242,6 @@ class WindowOp(
       Right(out)
 
   end compute
-
-  /**
-    * The input rows that can rank within `t` (see [[WindowTopN.keepTop]]), in input order: chunks
-    * of about `topNChunkRows` input rows keep their own top rows in tasks of `runner` while the
-    * next chunk is read. A row outside its chunk's top is outside the top of the whole input, as
-    * the rows ranked before it in the chunk are ranked before it in the input too. Once a chunk
-    * keeps most of its rows (many small partitions), the later chunks are kept whole. At most
-    * `runner.parallelism` chunks wait or run in tasks: beyond that this thread ranks the chunk
-    * itself, so that an input faster than a busy runner doesn't pile up in memory
-    */
-  private def topInput(t: WindowOp.TopN): Batch =
-    val c        = calls.head
-    val tasks    = Seq.newBuilder[TaskRunner.Handle[Seq[Batch]]]
-    val pending  = Seq.newBuilder[Batch]
-    var rows     = 0
-    val inFlight = java.util.concurrent.atomic.AtomicInteger()
-    // Set by the chunk tasks
-    val pruning                             = java.util.concurrent.atomic.AtomicBoolean(true)
-    def keep(chunk: Seq[Batch]): Seq[Batch] =
-      if !pruning.get() then
-        chunk
-      else
-        val in   = chunk.map(_.size).sum
-        val tops = chunk.map(b => WindowTopN.keepTop(b, c, t))
-        val top  =
-          if tops.size > 1 then
-            // Each batch's top rows, then their top together
-            Seq(WindowTopN.keepTop(Batch.concat(child.schema, tops), c, t))
-          else
-            tops
-        if top.map(_.size).sum * 2 > in then
-          pruning.set(false)
-        top
-    def submit(): Unit =
-      val chunk = pending.result()
-      pending.clear()
-      rows = 0
-      if inFlight.get() >= runner.parallelism then
-        tasks += TaskRunner.Sequential.submit(() => keep(chunk))
-      else
-        inFlight.incrementAndGet()
-        tasks +=
-          runner.submit { () =>
-            try keep(chunk)
-            finally inFlight.decrementAndGet()
-          }
-    var b = child.next()
-    while b != null do
-      if b.size > 0 then
-        pending += b.compact()
-        rows += b.size
-        if rows >= topNChunkRows then
-          submit()
-      b = child.next()
-    if rows > 0 then
-      submit()
-    // Only the kept rows stay: the chunks are dropped once ranked
-    val kept = tasks.result().flatMap(_.get()).filter(_.size > 0)
-    kept.foreach(memory.reserve)
-    if kept.isEmpty then
-      Batch.empty(child.schema)
-    else if kept.size == 1 then
-      kept.head
-    else
-      Batch.concat(child.schema, kept)
-
-  end topInput
 
   /**
     * The window partitions among `rows` (ascending row indexes of the input), each sorted by the
@@ -1124,8 +1063,8 @@ object WindowOp:
     * the rows before them, and a filter above drops the other rows. With
     * [[WindowTopN.prefixCall]]s, other calls over the same window keep their values too. With
     * `dense`, `limit` counts distinct ORDER BY keys (dense_rank() <= limit) and every tied row
-    * stays. Without `streamable`, a window that could spill its input materializes it instead of
-    * streaming the top-N, whose kept rows can't spill
+    * stays. Without `streamable`, a window that could spill its input reads it whole instead of
+    * streaming the top-N
     */
   case class TopN(limit: Long, ties: Boolean, dense: Boolean = false, streamable: Boolean = true)
 

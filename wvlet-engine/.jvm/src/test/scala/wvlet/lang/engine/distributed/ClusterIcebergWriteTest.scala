@@ -35,6 +35,8 @@ import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.ParquetWriteMode
+import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -118,7 +120,8 @@ class ClusterIcebergWriteTest extends UniTest:
       f: Session => A,
       w: IcebergWarehouse = newWarehouse(),
       optimizer: OptimizerOptions = OptimizerOptions(),
-      on: LocalCluster => QueryCluster = identity
+      on: LocalCluster => QueryCluster = identity,
+      options: ClusterOptions = options
   ): A =
     val cluster = LocalCluster(WvletEngine(optimizer = optimizer), options)
     try f(Session(w, cluster, on(cluster)))
@@ -368,6 +371,31 @@ class ClusterIcebergWriteTest extends UniTest:
         optimizer = keepBuckets
       )
     }
+  }
+
+  test("should not start a durable write over when a worker dies") {
+    val store = ExchangeStore(MemoryObjectStore(), ObjectUri("bucket", "exchange"))
+    withSession(
+      { s =>
+        val killed = AtomicBoolean(false)
+        s.cluster
+          .setOnAttemptStart { (a, worker) =>
+            if a.stage > 0 && killed.compareAndSet(false, true) then
+              s.cluster.killWorker(worker)
+          }
+        s.save(grouped)
+        killed.get() shouldBe true
+        s.cluster.stats.lostWorkers.get() shouldBe 1L
+        s.cluster.stats.queryRetries.get() shouldBe 0L
+        ids(s.w) shouldBe (0L until Rows.toLong)
+        stored(s.w) shouldBe files(s.w)
+      },
+      optimizer = keepBuckets,
+      options = options
+        .withDurability(ExchangeDurability.Durable)
+        .withExchangeStore(store)
+        .withStageByStage(true)
+    )
   }
 
   test("should leave the table and no files when the query fails or is cancelled") {
