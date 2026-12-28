@@ -152,9 +152,10 @@ enum Optimization(val name: String):
 
   /**
     * Read the row groups that a column's statistics (distinct strings, run lengths) come from as
-    * tasks of the engine's pool: planning the first query on a file waits for them. The statistics
-    * are shared by the process, so its `wvlet.engine.optimizer.disabled` system property (or
-    * environment variable) turns this off, not a query's options
+    * tasks of the engine's pool, and the files of a remote table at once, as each waits for its
+    * requests: planning the first query on a file waits for them. The statistics are shared by the
+    * process, so its `wvlet.engine.optimizer.disabled` system property (or environment variable)
+    * turns this off, not a query's options
     */
   case ParallelColumnSamples extends Optimization("parallel_column_samples")
 
