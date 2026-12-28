@@ -39,6 +39,11 @@ import java.time.Instant
   * @param benchCores
   *   the cores for a task that names `<name>-bench`, such as `5-9,15-19`; None if it has no such
   *   part
+  * @param launcher
+  *   for a pool, how the server starts a querier for each task, such as `local`; None for a machine
+  * @param maxRunning
+  *   for a pool, how many tasks it runs at a time at most. `cpus` and `memoryBytes` are what so
+  *   many queriers have together
   */
 case class MachineInfo(
     name: String,
@@ -49,7 +54,9 @@ case class MachineInfo(
     usedCpus: Int = 0,
     usedMemoryBytes: Long = 0,
     tasks: Int = 0,
-    benchCores: Option[String] = None
+    benchCores: Option[String] = None,
+    launcher: Option[String] = None,
+    maxRunning: Option[Int] = None
 )
 
 case class MachineList(machines: Seq[MachineInfo] = Nil)
@@ -98,7 +105,32 @@ case class TaskLeaseResponse(
     isReplaced: Boolean = false
 )
 
-case class TaskStartRequest(machine: String, attempt: TaskAttempt)
+/**
+  * @param tokenHash
+  *   the SHA-256, in hex, of `wvq_<job id>_<attempt id>_<secret>` with a random secret that the
+  *   querier made. The same request may be sent again, as its answer can be lost
+  */
+case class LaunchClaimRequest(tokenHash: String)
+
+/**
+  * @param reason
+  *   why the code is refused
+  */
+case class LaunchClaimResponse(accepted: Boolean, reason: Option[String] = None)
+
+/**
+  * Asks for the task that a querier of a pool was launched for, which it must then start like a
+  * leased one
+  */
+case class TaskFetchRequest(machine: String, attempt: TaskAttempt)
+
+/**
+  * @param runnerId
+  *   an id of the process that asks. Of several with the same attempt, the server lets one run the
+  *   task, which may ask again. A pool needs it, as `<launch id>.<an id of the process>`: a launch
+  *   may start two processes
+  */
+case class TaskStartRequest(machine: String, attempt: TaskAttempt, runnerId: Option[String] = None)
 
 /**
   * @param accepted
@@ -180,15 +212,32 @@ case class TaskFinishResponse(accepted: Boolean)
   * leases a task, takes the machine as the task needs it, reports the start, runs the command, and
   * reports its end. The runner calls need `serve` on the machine.
   *
+  * For a pool, the server itself launches a process per task, the querier, with the task's attempt.
+  * It fetches that one task, and goes on like a runner
+  *
   * The `attributes` are filled by the server with the caller's identity; clients leave them out
   */
 trait MachineApi:
-  /** The machines the caller may run tasks on or serve. Empty on a server without `--machines` */
+  /**
+    * The machines the caller may run tasks on or serve. Empty on a server without `machines.jsonc`
+    */
   def listMachines(attributes: RequestAttributes = RequestAttributes.empty): MachineList
 
   /** Waits for a task of a machine, which one runner serves at a time */
   def leaseTask(
       request: TaskLeaseRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): TaskLeaseResponse
+
+  /**
+    * Exchanges the code of a launch, sent as the bearer token, for a token that the querier made.
+    * All its other calls need that token
+    */
+  def claimLaunch(request: LaunchClaimRequest, attributes: RequestAttributes): LaunchClaimResponse
+
+  /** For a querier of a pool, in place of [[leaseTask]]. No task if the launch is given up */
+  def fetchTask(
+      request: TaskFetchRequest,
       attributes: RequestAttributes = RequestAttributes.empty
   ): TaskLeaseResponse
 

@@ -23,7 +23,7 @@ The models show up as views, with their columns and types. Tools query them by n
 
 ## Use a profile
 
-Add `profile=<name>` to reach the [connectors](../connectors/index.md) of a profile in `~/.wvlet/profiles.json` next to the folder's files:
+Add `profile=<name>` to reach the [connectors](../connectors/index.md) of a profile in `~/.wvlet/profiles.json` (or in the folder that the `WVLET_HOME` environment variable names) next to the folder's files:
 
 ```text
 jdbc:wvlet:/path/to/data?profile=dev
@@ -39,18 +39,18 @@ jdbc:wvlet:/path/to/data?profile=dev
 
 ## Connect to a server
 
-To query a [Wvlet server](../usage/remote-server.md) instead of an engine in the tool's process, use `jdbc:wvlet://host[:port]`. The port is 9090 by default.
+To query a [Wvlet server](../usage/remote-server.md) instead of an engine in the tool's process, use `jdbc:wvlet://host[:port]`.
 
 - Put the server's token or API key in the `token` property, or in the password field of tools that ask for a user and a password. The user name is ignored: the server identifies you by the token.
 - `profile=<name>` runs queries with one of the server's profiles. Only server admins may pick a profile.
-- `ssl=true` connects with HTTPS, on port 443 by default.
+- The driver connects with HTTPS on port 443, or with HTTP on port 9090 to a server on the same machine. `ssl=true` and `ssl=false` choose one yourself. Without HTTPS, the token crosses the network in clear text.
 - A connection is one session on the server, so `model` definitions and saved tables stay available to later statements on the same connection.
 - Rows come from the server in Arrow batches, several at a time, as the `ResultSet` is read. Nothing is written to the tool's disk.
 - `init`, `stream_results`, and user-defined functions are for the in-process engine only. To define models for a server, put them in the server's folder.
 - File paths in queries resolve on the server, against the folder it was started in.
 
 ```text
-jdbc:wvlet://wvlet.example.com?ssl=true&token=<api key>
+jdbc:wvlet://wvlet.example.com?token=<api key>
 ```
 
 ## Queries

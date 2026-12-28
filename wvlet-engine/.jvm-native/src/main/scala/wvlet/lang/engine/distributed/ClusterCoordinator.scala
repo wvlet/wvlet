@@ -28,9 +28,11 @@ import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.exec.Uninterruptible
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.SpillCompat
 import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.engine.exec.WireInput
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
@@ -213,14 +215,16 @@ object ClusterOptions:
 
 /**
   * A distributed query planned for a cluster: its stages, each stage's fragment as bytes, the local
-  * objects those bytes refer to, and, for each stage whose fragment can't leave this process, why
+  * objects those bytes refer to, and, for each stage whose fragment can't leave this process, why.
+  * `inputWorkers` is how many workers its input keeps busy, if the cluster can start some
   */
 final class ClusterPlan(
     val stages: StagePlan,
     val fragments: IndexedSeq[Array[Byte]],
     val locals: LocalTable,
     val processBound: Map[Int, String],
-    val durability: Option[ExchangeDurability] = None
+    val durability: Option[ExchangeDurability] = None,
+    val inputWorkers: Option[Int] = None
 ):
   /** This plan run at durability `d` instead of the cluster's ([[ClusterOptions.durability]]) */
   def withDurability(d: ExchangeDurability): ClusterPlan = ClusterPlan(
@@ -228,7 +232,8 @@ final class ClusterPlan(
     fragments,
     locals,
     processBound,
-    Some(d)
+    Some(d),
+    inputWorkers
   )
 
   def explain: String = stages
@@ -456,11 +461,20 @@ class ClusterCoordinator(
 
   val stats = ClusterStats()
 
-  // The options with the slots, tasks, and buckets of the next query
-  private def sizedOptions: ClusterOptions =
+  /** What starts workers when queries need them; None if only operators do */
+  @volatile
+  var supply: Option[WorkerSupply] = None
+
+  // While workers can't be started, only the live ones count
+  private def growing: Option[WorkerSupply] = supply.filter(_.failure.isEmpty)
+
+  // The options with the slots, tasks, and buckets of a query for the live workers, or for
+  // `inputWorkers` if those can start
+  private def sizedOptions(inputWorkers: Option[Int]): ClusterOptions =
     val live =
       if options.liveSizing && engine.optimizer.isEnabled(Optimization.DistributedSizedTasks) then
-        lock.synchronized(liveStates.map(_.slots).toIndexedSeq)
+        val now = lock.synchronized(liveStates.map(_.slots).toIndexedSeq)
+        growing.fold(now)(s => now.padTo(inputWorkers.getOrElse(1), s.slots))
       else
         IndexedSeq.empty
     if live.isEmpty then
@@ -472,8 +486,19 @@ class ClusterCoordinator(
         .withTasks(clusterOptions.tasks.getOrElse(live.sum))
         .resolved(engine.optimizer)
 
-  private def cutOptions: CutOptions =
-    val sized = sizedOptions
+  // The workers that the input of `plan` keeps busy
+  private def inputWorkersOf(plan: RuntimePlan): Option[Int] = supply.map { s =>
+    val input = InputSize.of(plan, engine.optimizer.isEnabled(Optimization.ParquetFooterCache))
+    if input.unknown > 0 then
+      s.maxWorkers
+    else
+      (
+        input.bytes / (options.minTaskBytes * s.slots) + 1
+      ).min(s.maxWorkers.toLong).toInt
+  }
+
+  private def cutOptions(inputWorkers: Option[Int]): CutOptions =
+    val sized = sizedOptions(inputWorkers)
     val c     = baseCutOptions
       .withTasks(sized.stageTasks)
       .withBuckets(sized.hashBuckets)
@@ -569,7 +594,7 @@ class ClusterCoordinator(
       JoinFilters.BloomProbeRatio
 
   // The copies of a broadcast build a worker holds: each of its slots builds its own
-  private def workerCopies: Long = sizedOptions.taskSlots.toLong
+  private def workerCopies: Long = sizedOptions(None).taskSlots.toLong
 
   // Query ids of a cluster that may run durable queries name object prefixes, so they differ
   // across coordinators
@@ -604,7 +629,8 @@ class ClusterCoordinator(
   monitor.start()
 
   def prepare(plan: RuntimePlan): ClusterPlan =
-    val stages = StageCutter(cutOptions).cut(plan)
+    val needed = inputWorkersOf(plan)
+    val stages = StageCutter(cutOptions(needed)).cut(plan)
     val start  = System.nanoTime()
     val locals = LocalObjects.table()
     val bound  = mutable.Map.empty[Int, String]
@@ -614,7 +640,7 @@ class ClusterCoordinator(
     stats.processBound.addAndGet(bound.size)
     stats.mergedInputs.addAndGet(stages.stages.map(s => mergedInputs(s.plan)).sum)
     stats.bucketJoins.addAndGet(stages.stages.map(s => bucketJoins(s.plan)).sum)
-    ClusterPlan(stages, bytes, locals, bound.toMap)
+    ClusterPlan(stages, bytes, locals, bound.toMap, inputWorkers = needed)
 
   private def mergedInputs(p: RuntimePlan): Int =
     p match
@@ -946,6 +972,73 @@ class ClusterCoordinator(
   /** The engine threads of the workers that take new tasks */
   def liveThreads: Int = lock.synchronized(liveStates.map(_.registration.threads).sum)
 
+  /** The engine threads of the workers that take new tasks, and of those that can be started */
+  def reachableThreads: Int = lock.synchronized {
+    liveThreads + growing.fold(0)(s =>
+      (
+        s.maxWorkers - liveStates.size
+      ).max(0) * s.threads
+    )
+  }
+
+  /**
+    * The task slots that running queries can fill now, up to those of the workers that their input
+    * needs. A query is cut for all live workers, so its tasks alone would keep every worker wanted
+    */
+  def wantedSlots: Int = lock.synchronized {
+    val queued = queue.groupMapReduce(_.run)(_ => 1)(_ + _)
+    runs
+      .iterator
+      .filter(r => !r.isDone && r.needsWorkers)
+      .map { r =>
+        // A resumed query's input isn't known. The tasks of all its stages are queued at once
+        val most = r
+          .inputWorkers
+          .flatMap(n => supply.map(n * _.slots))
+          .getOrElse(r.tasks.iterator.map(_.length).max)
+        (
+          r.runningTasks + queued.getOrElse(r, 0)
+        ).min(most).max(1)
+      }
+      .sum
+  }
+
+  /** Each known worker's status and slots, by id */
+  def members: Map[String, (ClusterWorkerStatus, Int)] = lock.synchronized(
+    workers.valuesIterator.map(w => w.info.id -> (w.status, w.slots)).toMap
+  )
+
+  /**
+    * Have up to `n` of the workers `ids` leave as if they drained, without a deadline: those that
+    * hold the least first. Each gets no new task, and is released once no query needs it. Returns
+    * their ids
+    */
+  def retire(ids: Set[String], n: Int): Seq[String] = lock.synchronized {
+    val chosen = present
+      .filter(w => ids.contains(w.info.id))
+      .sortBy(w =>
+        (holdsNeeded(w), runs.iterator.map(_.runningTasksOn(w)).sum, -w.registeredMillis)
+      )
+      .take(n)
+    chosen.foreach { w =>
+      w.drainingSince = System.currentTimeMillis()
+      w.isRetired = true
+    }
+    chosen.map(_.info.id)
+  }
+
+  /** Keep up to `n` of the workers that [[retire]] chose and that haven't left yet */
+  def recall(n: Int): Seq[String] = lock.synchronized {
+    val kept = workers.valuesIterator.filter(w => w.isRetired && !w.gone).take(n).toSeq
+    kept.foreach { w =>
+      w.drainingSince = 0L
+      w.isRetired = false
+    }
+    if kept.nonEmpty then
+      lock.notifyAll()
+    kept.map(_.info.id)
+  }
+
   // The workers that take new tasks. Called with the lock held
   private def liveStates: Iterator[WorkerState] =
     val (struck, healthy) = present.partition(_.isStruck)
@@ -998,7 +1091,7 @@ class ClusterCoordinator(
       val stop = ended.toSet ++ runs.filter(_.isDone).map(_.id)
       workers.get(worker) match
         // One that isn't draining took the id of the worker that left, and registers again
-        case Some(w) if w.left && draining =>
+        case Some(w) if w.left && (draining || w.isRetired) =>
           // The answer that released it got lost
           HeartbeatReply(stop, released = true)
         case Some(w) if !w.gone =>
@@ -1013,6 +1106,9 @@ class ClusterCoordinator(
           if draining && !w.draining then
             w.drainingSince = w.lastHeartbeat
             info(s"Worker ${w.info.id} is draining")
+          if draining then
+            // It was told to stop, so nobody can keep it
+            w.isRetired = false
           // Readers of ended or failed queries' attempts are dropped with them
           val readers = w.readerUpdates.toMap.filter((a, _) => !stop.contains(a.query))
           w.readerUpdates.clear()
@@ -1025,6 +1121,7 @@ class ClusterCoordinator(
         case _ =>
           // A lost worker's attempts were given to others: it registers again before leasing
           HeartbeatReply(stop, known = false)
+      end match
     }
 
   /**
@@ -1049,7 +1146,10 @@ class ClusterCoordinator(
       def state                                    = workers.get(worker).filter(!_.gone)
       def pick(w: WorkerState): Pending => Boolean =
         val may = mayRun(w)
-        p => (!leafOnly || isLeaf(p)) && may(p)
+        p =>
+          (
+            !leafOnly || isLeaf(p)
+          ) && may(p)
       state.foreach(_.contacted())
       def leasable = !closed && queue.nonEmpty && state.exists(w => queue.exists(pick(w)))
       if waitMillis > 0 && !leasable then
@@ -1118,7 +1218,10 @@ class ClusterCoordinator(
       var i        = first + 1
       while i < queue.size do
         val p = queue(i)
-        if (p.run eq run) && pick(p) then
+        if (
+            p.run eq run
+          ) && pick(p)
+        then
           val r = rank(p.stage)
           if r > bestRank || r == bestRank && p.stage < queue(best).stage then
             best = i
@@ -1292,29 +1395,28 @@ class ClusterCoordinator(
   // End a durable query and delete its objects. False if another coordinator took it over, or if
   // the store can't tell now
   private def end(query: String, ending: QueryEnding): Boolean =
-    // A cancelled query's thread is interrupted, which would fail the requests
-    val interrupted = Thread.interrupted()
-    try
-      val ended = ending.end()
-      if ended then
-        deleteObjects(query)
-      ended
-    catch
-      case e: Exception =>
-        warn(s"Failed to end query ${query} in the exchange store: ${e}")
-        if cleaner.isDefined then
-          unended.add(query -> ending)
-        false
-    finally
-      if interrupted then
-        Thread.currentThread().interrupt()
+    // The query's thread may be interrupted at any time, which would fail the requests
+    Uninterruptible {
+      try
+        val ended = ending.end()
+        if ended then
+          deleteObjects(query)
+        ended
+      catch
+        case e: Exception =>
+          warn(s"Failed to end query ${query} in the exchange store: ${e}")
+          if cleaner.isDefined then
+            unended.add(query -> ending)
+          false
+    }
 
   // Queries to end once the exchange store answers again
   private val unended = java.util.concurrent.ConcurrentLinkedQueue[(String, QueryEnding)]()
 
-  private def endLate(): Unit = (0 until unended.size).foreach(_ =>
-    Option(unended.poll()).foreach(end(_, _))
-  )
+  private def endLate(): Unit =
+    (
+      0 until unended.size
+    ).foreach(_ => Option(unended.poll()).foreach(end(_, _)))
 
   // Of a durable query that ended
   private def deleteObjects(query: String): Unit =
@@ -1429,6 +1531,9 @@ class ClusterCoordinator(
 
     def draining: Boolean = drainingSince != 0L
 
+    // Whether the coordinator chose it to leave: it doesn't know until it is released
+    var isRetired = false
+
     /** It runs no task and serves no page */
     def gone: Boolean = lost || left
 
@@ -1535,6 +1640,9 @@ class ClusterCoordinator(
 
     def runningTasks: Int = tasks.iterator.map(_.count(_.isRunning)).sum
 
+    def runningTasksOn(w: WorkerState): Int =
+      tasks.iterator.map(_.count(t => t.isRunning && (t.current.worker eq w))).sum
+
     // When a draining worker that may run this query was last there
     var drainingMillis = 0L
 
@@ -1554,6 +1662,9 @@ class ClusterCoordinator(
 
     // The plan as re-planned so far: stages not yet queued may change at a barrier
     var plan: ClusterPlan = initial
+
+    /** The workers its input keeps busy, if known */
+    def inputWorkers: Option[Int] = initial.inputWorkers
 
     // This query's durability: the plan's, or the cluster's
     val durability: ExchangeDurability = initial.durability.getOrElse(options.durability)
@@ -1624,7 +1735,11 @@ class ClusterCoordinator(
 
     /** Whether the result still depends on a worker, instead of only on pages in the store */
     def needsWorkers: Boolean =
-      !((durable || write.isDefined) && queued(stages.root.id) && committed(stages.root.id))
+      !(
+        (
+          durable || write.isDefined
+        ) && queued(stages.root.id) && committed(stages.root.id)
+      )
 
     /** Whether task `ts` of `stage` wrote its files: nothing of it is on its worker anymore */
     def wrote(stage: Int, ts: TaskState): Boolean =
@@ -1698,7 +1813,9 @@ class ClusterCoordinator(
                     else if done then
                       math.max(ts.committedNanos - ts.leasedNanos, 0L) / 1_000_000L
                     else
-                      (now - ts.leasedNanos) / 1_000_000L
+                      (
+                        now - ts.leasedNanos
+                      ) / 1_000_000L
                   ,
                   inputBytes =
                     if done || ts.isRunning && readsCommitted(ts) then
@@ -1756,7 +1873,11 @@ class ClusterCoordinator(
           .candidates(stages, maxBuildRows)
           .filter(fs => !inBroadcast(fs.head.build))
           // A build an earlier coordinator merged into its reader has no keys to wait for
-          .filter(fs => !(resumed && mayMerge(fs.head.build) && decidesMerge(fs.head.build, false)))
+          .filter(fs =>
+            !(
+              resumed && mayMerge(fs.head.build) && decidesMerge(fs.head.build, false)
+            )
+          )
           .filter(fs => !inBroadcast(fs.head.probe) || candidateFilters && waitsForSwitch(fs.head))
           .foreach { fs =>
             val f    = fs.head
@@ -1796,7 +1917,9 @@ class ClusterCoordinator(
       pendingFilters(f.probe) = fs
       filteredProbeRows(f.probe) = Stats.rows(stages.stages(f.probe).plan)
       keyColumns(f.build) =
-        (keyColumns.getOrElse(f.build, IndexedSeq.empty) ++ fs.map(_.buildColumn)).distinct
+        (
+          keyColumns.getOrElse(f.build, IndexedSeq.empty) ++ fs.map(_.buildColumn)
+        ).distinct
       if bloomJoinFilters then
         // A HAVING build bounded only by its input rows: its output is usually far smaller
         val maxWords =
@@ -1831,7 +1954,9 @@ class ClusterCoordinator(
     // the probe is, so that the probe doesn't wait for slots it would have had without its filter
     private def deferred(stage: Int): Boolean =
       bloomJoinFilters &&
-        !(buildFirstLeases && heldProbeRows(stage) > 0) &&
+        !(
+          buildFirstLeases && heldProbeRows(stage) > 0
+        ) &&
         pendingFilters.exists { (probe, fs) =>
           probe < stage && fs.head.build != stage && stages.stages(fs.head.build).inputs.isEmpty
         }
@@ -2001,7 +2126,9 @@ class ClusterCoordinator(
             if !queued(s.id) && !held(s.id) && !deferred(s.id) &&
               s.inputs.forall(i => queued(i.stage)) &&
               (!byStage || s.inputs.forall(i => committed(i.stage))) &&
-              !(mergesStages && mayMerge(s.id) && decidesMerge(s.id, false))
+              !(
+                mergesStages && mayMerge(s.id) && decidesMerge(s.id, false)
+              )
             then
               queued += s.id
               changed = true
@@ -2026,7 +2153,9 @@ class ClusterCoordinator(
     private def fitsBroadcast(build: Int): Boolean =
       val out = outputStats(build)
       if stages.stages(build).verifyBroadcast then
-        (out.totalBytes + out.totalRows * wvlet.lang.engine.exec.JoinBuild.IndexBytesPerRow) *
+        (
+          out.totalBytes + out.totalRows * wvlet.lang.engine.exec.JoinBuild.IndexBytesPerRow
+        ) *
           workerCopies <= options.broadcastWorkerBytes
       else
         out.totalRows <= options.adaptiveBroadcastRows
@@ -2340,7 +2469,9 @@ class ClusterCoordinator(
           val a = ts.current
           a != null &&
           (a.worker eq w) && !a.lost && needs(s.id) &&
-          !(durable && ts.committed >= 0) && !wrote(s.id, ts)
+          !(
+            durable && ts.committed >= 0
+          ) && !wrote(s.id, ts)
         }
       )
 
@@ -2679,25 +2810,34 @@ class ClusterCoordinator(
       runs
         .filter(r => workers.valuesIterator.exists(w => !w.gone && r.mayRunOn(w)))
         .foreach(_.drainingMillis = now)
-      runs
-        .toSeq
-        .filter(r =>
-          !r.isDone && r.needsWorkers &&
-            now -
-            r.startedMillis.max(lastLiveMillis).max(r.drainingMillis) >= options.noWorkerMillis
-        )
-        .foreach(
-          _.fail(
-            StatusCode
-              .QUERY_EXECUTION_FAILURE
-              .newException(
+      val stuck                                = runs.toSeq.filter(r => !r.isDone && r.needsWorkers)
+      def fail(r: QueryRun, why: String): Unit = r.fail(
+        StatusCode.QUERY_EXECUTION_FAILURE.newException(why),
+        retry = false
+      )
+      supply match
+        case Some(s) =>
+          // They wait as long as workers may still start
+          for
+            why <- s.failure
+            r   <- stuck
+            if r.drainingMillis != now
+          do
+            fail(r, s"No cluster worker is connected: ${why}")
+        case None =>
+          stuck
+            .filter(r =>
+              now - r.startedMillis.max(lastLiveMillis).max(r.drainingMillis) >=
+                options.noWorkerMillis
+            )
+            .foreach(
+              fail(
+                _,
                 s"No cluster worker is connected (waited ${options
                     .noWorkerMillis} ms). Start one " +
                   "with `wvlet cluster worker --coordinator <url>`"
-              ),
-            retry = false
-          )
-        )
+              )
+            )
   }
 
   // Worker `w` drained: no query needs its attempts, so none of them runs again
@@ -2838,7 +2978,7 @@ object ClusterCoordinator:
 
   def readAssignment(in: java.io.DataInputStream): Option[BucketAssignment] =
     Option.when(in.readBoolean()) {
-      val assign = IndexedSeq.fill(in.readInt())(ClusterWire.readInts(in))
+      val assign = IndexedSeq.fill(WireInput.count(in))(ClusterWire.readInts(in))
       val split  = in.readInt()
       BucketAssignment(assign, Option.when(split >= 0)(split))
     }

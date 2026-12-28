@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.engine.exec.FileSpillSpace
+
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
@@ -52,6 +54,7 @@ final class LocalExchangeSpool(val dir: File, concurrentReads: Boolean = true)
     if out == null then
       if !dir.isDirectory && !dir.mkdirs() && !dir.isDirectory then
         throw java.io.IOException(s"Cannot create spool folder ${dir}")
+      FileSpillSpace.ownerOnly(dir)
       out = FileOutputStream(dataFile)
     out.write(page.bytes)
     synchronized {

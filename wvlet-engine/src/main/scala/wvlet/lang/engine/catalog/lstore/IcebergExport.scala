@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.lstore.JsonRecord
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.lstore.LogBranches
@@ -731,7 +732,7 @@ object IcebergExport:
       def invalid = StatusCode
         .UNSUPPORTED_LOG_FORMAT
         .newException(s"Invalid export index ${path}: ${text}")
-      JSON.parse(text) match
+      JsonRecord.parse(s"export index ${path}", text) match
         case JSONObject(Seq(("iceberg", JSONArray(names)))) =>
           names.map {
             case JSONString(s) =>
@@ -770,7 +771,7 @@ object IcebergExport:
       def invalid = StatusCode
         .UNSUPPORTED_LOG_FORMAT
         .newException(s"Invalid Iceberg export: ${text}")
-      JSON.parse(text) match
+      JsonRecord.parse("Iceberg export", text) match
         case JSONObject(fields) =>
           val m                      = fields.toMap
           def str(k: String): String =

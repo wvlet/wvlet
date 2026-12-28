@@ -38,7 +38,17 @@ class EngineFlowStagingTest extends UniTest:
     schema = Some("main")
   )
 
-  private val profile  = Profile(name = "engine_staging", connectors = Seq(engine, remote))
+  // Another database, which takes rows of the engine's tables
+  private val accepting = remote.copy(
+    name = "accepting",
+    properties = Map("acceptLocalRows" -> true)
+  )
+
+  private val profile = Profile(
+    name = "engine_staging",
+    connectors = Seq(engine, remote, accepting)
+  )
+
   private val provider = ConnectorProvider(workEnv)
   private val executor = QueryExecutor(provider, profile, workEnv)
 
@@ -55,6 +65,19 @@ class EngineFlowStagingTest extends UniTest:
     lazyCatalogOf("memory"),
     "main",
     catalogProvider = Some(lazyCatalogOf)
+  )
+
+  private def acceptingCatalogOf(name: String): LazyCatalog = LazyCatalog(
+    name,
+    accepting.dbType,
+    () => provider.getDBConnector(accepting).getCatalog(name, "main")
+  )
+
+  compiler.addConnectorCatalog(
+    accepting.name,
+    acceptingCatalogOf("memory"),
+    "main",
+    catalogProvider = Some(acceptingCatalogOf)
   )
 
   provider
@@ -104,6 +127,34 @@ class EngineFlowStagingTest extends UniTest:
     // One part reading only the filtered column, instead of `select *` copied as JSON lines
     queries.exists(q => q.contains("select tag") && q.contains("where id = 2")) shouldBe true
     queries.exists(_.contains("select *")) shouldBe false
+  }
+
+  test("send an earlier stage's join keys only to a connector with acceptLocalRows") {
+    def queriesOf(c: ConnectorConfig): Seq[String] =
+      val db = provider.getDBConnector(c)
+      db.execute("create table key_facts as select range % 100 as k from range(2000)")
+      db.execute("call enable_logging('QueryLog')")
+      val result =
+        try run(
+            s"""flow keys_to_${c.name} = {
+              |  stage picked = from [[41], [43]] as t(k)
+              |  stage joined = from picked as p | join ${c
+                .name}.key_facts as f on p.k = f.k | select f.k
+              |}
+              |
+              |run flow keys_to_${c.name}""".stripMargin
+          )
+        finally db.execute("call disable_logging()")
+      result.isSuccess shouldBe true
+      result.toPrettyBox() shouldNotContain "failed"
+      db.queryJsonRows(
+        "select message from duckdb_logs where type = 'QueryLog' and message like '%key_facts%'"
+      )
+    val kept = queriesOf(remote)
+    kept.nonEmpty shouldBe true
+    kept.filter(q => q.contains(" in (41") || q.contains("between 41")) shouldBe Nil
+    val sent = queriesOf(accepting)
+    sent.exists(_.contains(" in (41, 43)")) shouldBe true
   }
 
 end EngineFlowStagingTest

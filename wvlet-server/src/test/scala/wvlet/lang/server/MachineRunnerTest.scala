@@ -47,6 +47,7 @@ class MachineRunnerTest extends UniTest:
     private val config = WvletServerConfig(
       workDir = dir.toString,
       jobsDir = Some(dir.resolve("jobs").toString),
+      projectsDir = Some(dir.resolve("projects").toString),
       authToken = Some(Token),
       machines = Some(
         Files

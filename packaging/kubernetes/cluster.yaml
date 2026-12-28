@@ -13,6 +13,24 @@ spec:
     - name: cluster
       port: 9091
 ---
+# The server's settings. Its users and grants are in the secret wvlet-access
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: wvlet-server
+data:
+  server.jsonc: |
+    {
+      "host": "0.0.0.0",
+      "clusterHost": "0.0.0.0",
+      "clusterPort": 9091,
+      // On the pod's disk, as the server can't write to WVLET_HOME
+      "projectsDir": "/home/wvlet/.wvlet/projects",
+      "jobsDir": "/home/wvlet/.wvlet/jobs"
+      // To read an object store:
+      // , "allowRemote": ["s3://my-bucket/data/"]
+    }
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -38,17 +56,15 @@ spec:
           image: ghcr.io/wvlet/wvlet:VERSION
           args:
             - server
-            # Job history, deployed projects, logs, and the files of L-Store tables
+            # Logs, and the files of L-Store tables
             - -w
             - /home/wvlet
-            - --host=0.0.0.0
-            - --api-keys=/etc/wvlet/access/api-keys.json
-            - --access-policy=/etc/wvlet/access/access.json
-            - --cluster-port=9091
-            - --cluster-host=0.0.0.0
-            # To read an object store:
-            # - --allow-remote=s3://my-bucket/data/
           env:
+            # The server reads its files from the folder server/ in it, and its profiles.json
+            - name: WVLET_HOME
+              value: /etc/wvlet
+            - name: WVLET_DRIVER_DIR
+              value: /home/wvlet/drivers
             - name: WVLET_CLUSTER_TOKEN_FILE
               value: /etc/wvlet/cluster/token
           ports:
@@ -78,8 +94,8 @@ spec:
             - name: cluster-token
               mountPath: /etc/wvlet/cluster
               readOnly: true
-            - name: access
-              mountPath: /etc/wvlet/access
+            - name: server
+              mountPath: /etc/wvlet/server
               readOnly: true
       volumes:
         - name: tmp
@@ -87,9 +103,13 @@ spec:
         - name: cluster-token
           secret:
             secretName: wvlet-cluster-token
-        - name: access
-          secret:
-            secretName: wvlet-access
+        - name: server
+          projected:
+            sources:
+              - configMap:
+                  name: wvlet-server
+              - secret:
+                  name: wvlet-access
   volumeClaimTemplates:
     - metadata:
         name: home

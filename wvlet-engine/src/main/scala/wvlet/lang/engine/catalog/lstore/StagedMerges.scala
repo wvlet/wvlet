@@ -1,5 +1,6 @@
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.lstore.JsonRecord
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.MemTable
@@ -778,7 +779,7 @@ object StagedMerges extends LogSupport:
         f.get("ours").map(entry),
         f.get("theirs").map(entry)
       )
-    val f = Fields(JSON.parse(text))
+    val f = Fields(JsonRecord.parse("staged merge record", text))
     f.str("kind") match
       case "run" | "pick" =>
         val pick =

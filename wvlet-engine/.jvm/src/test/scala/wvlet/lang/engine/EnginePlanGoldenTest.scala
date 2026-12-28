@@ -18,6 +18,7 @@ import wvlet.lang.engine.catalog.BenchmarkKeys
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.model.plan.Relation
+import wvlet.uni.log.LogSupport
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -73,7 +74,7 @@ class EnginePlanGoldenTest extends UniTest:
 end EnginePlanGoldenTest
 
 /** Writes the golden plan files: `./sbt "engineJVM/Test/runMain ..."` (see [[regenCommand]]) */
-object EnginePlanGolden:
+object EnginePlanGolden extends LogSupport:
   val regenCommand: String = """./sbt "engineJVM/Test/runMain wvlet.lang.engine.EnginePlanGolden""""
 
   val root: Path = Paths.get("spec/engine-plans")
@@ -163,7 +164,7 @@ object EnginePlanGolden:
       .filterNot(p => generated.contains(p.getFileName.toString))
       .foreach(Files.delete)
     generated.foreach((file, plan) => Files.write(suite.dir.resolve(file), plan.getBytes))
-    println(s"Wrote ${generated.size} plans to ${suite.dir}")
+    info(s"Wrote ${generated.size} plans to ${suite.dir}")
   }
 
 end EnginePlanGolden

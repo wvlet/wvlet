@@ -107,8 +107,8 @@ class WvletCatalogCompactTest extends UniTest:
     LogDatabases.setStore("s3://cli-profile", MemoryObjectStore())
     val db = "s3://cli-profile/warehouse/prod"
     LogWarehouse.create(db, DatabaseStoreOptions.default.withProfile("analytics"))
-    runCli("catalog", "check", "--profile", "analytics", db) shouldContain "OK"
-    runCli("catalog", "expire", db, "--profile", "analytics") shouldContain s"Expired ${db}"
+    runCli("catalog", "check", "--aws-profile", "analytics", db) shouldContain "OK"
+    runCli("catalog", "expire", db, "--aws-profile", "analytics") shouldContain s"Expired ${db}"
     val local = newDatabase()
     runCli("run", s"create database '${local}' as d\nfrom [[1]] as t(id)\nsave to d.main.orders")
     val e = intercept[WvletLangException] {

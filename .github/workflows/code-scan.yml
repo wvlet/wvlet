@@ -1,0 +1,53 @@
+name: Code scan
+
+# Shows a flaw on the pull request into develop. GitHub's own code scanning covers only main and
+# pull requests into it, so it would find the flaw after the merge. This uploads nothing there.
+# See "Code scanning" in design/testing.md
+on:
+  pull_request:
+    branches:
+      - develop
+      - 'topic/**'
+    # The files that scripts/code-scan picks its languages by
+    paths:
+      - '.github/**.yml'
+      - '.github/**.yaml'
+      - '**.c'
+      - '**.h'
+      - '**.cpp'
+      - '**.js'
+      - '**.cjs'
+      - '**.mjs'
+      - '**.jsx'
+      - '**.ts'
+      - '**.cts'
+      - '**.mts'
+      - '**.tsx'
+      - '**.html'
+      - '**.py'
+      - 'scripts/code-scan'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: Code scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The merge commit and its parents: the first one is the base
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: github/codeql-action/setup-codeql@v4
+        id: codeql
+      - name: Scan the languages that changed
+        env:
+          CODEQL: ${{ steps.codeql.outputs.codeql-path }}
+        run: scripts/code-scan --changed-since HEAD^1

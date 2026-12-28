@@ -21,6 +21,8 @@ import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.QueryToken
+import wvlet.lang.engine.exec.SharedMemoryLimit
+import wvlet.lang.engine.exec.SpillCompat
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.exec.ThreadPoolRunner
 import wvlet.lang.engine.plan.Optimization
@@ -195,6 +197,18 @@ class ClusterWorker(
       math.max(1L, (shareBytes - exchangeMemory.limitBytes) / options.taskSlots)
     )
 
+  // The most one query's tasks and buffered pages hold here, so that a query running alone, which the
+  // coordinator's low-memory killer spares, can't exhaust the heap. Tasks spill well below it
+  private val queryLimitBytes: Long =
+    val heap = SpillCompat.maxHeapBytes
+    if heap == Long.MaxValue then
+      Long.MaxValue
+    else
+      math.max(1L, (heap * memoryShare * WorkerLoad.QueryShareOfHeap).toLong)
+
+  // What each query holds here, until it ends
+  private val queryMemory = ConcurrentHashMap[String, SharedMemoryLimit]()
+
   // Each attempt's buffer limit: at most its slot's part of the exchange share
   private val bufferLimit: Long =
     if spills && exchangeMemory.limitBytes < Long.MaxValue then
@@ -357,6 +371,10 @@ class ClusterWorker(
     }
     released
 
+  /** Called when the coordinator released this worker without a [[drain]] here, maybe repeatedly */
+  @volatile
+  var onReleased: () => Unit = () => ()
+
   // Guards `draining` and `released`, and ends the heartbeat's sleep when they change
   private val wake = Object()
 
@@ -380,7 +398,7 @@ class ClusterWorker(
         case None =>
           Left(isDropped(attempt))
 
-  private final class RunningTask(val lease: TaskLease):
+  private final class RunningTask(val lease: TaskLease, val queryMemory: SharedMemoryLimit):
     @volatile
     var stopped = false
 
@@ -426,25 +444,32 @@ class ClusterWorker(
         false
 
   private def heartbeatLoop(): Unit =
+    // Whether the last reply may have been applied in part. The next one names ended queries again
+    var again = false
     try
       while alive do
         val reported = draining
         try
           val reply = coordinator.heartbeat(info.id, load(), reported)
           if alive then
-            reply.endedQueries.foreach(dropQuery)
+            reply.endedQueries.foreach(dropQuery(_, again))
+            again = false
             reply.readers.foreach(setReaders)
             if reply.released then
               wake.synchronized {
                 released = true
                 wake.notifyAll()
               }
+              if !draining then
+                // The coordinator chose it to leave
+                onReleased()
             if reply.known then
               lastContact = System.currentTimeMillis()
             else
               // Declared lost: every attempt here was given to another worker
               running.keys.asScala.foreach(a => dropAttempt(a))
               outputs.keys.asScala.foreach(a => dropAttempt(a))
+              queryMemory.clear()
               // A coordinator that stopped may have said that a query ended which this one resumes
               forgetDroppedQueries()
               if draining then
@@ -456,10 +481,14 @@ class ClusterWorker(
                   info(s"Worker ${info.id} joined the cluster")
                 else
                   warn(s"Worker ${info.id} was declared lost and registered again")
+          end if
           failures.reset()
         catch
           case e: Exception if !e.isInstanceOf[InterruptedException] =>
             failures.report(s"Worker ${info.id} heartbeat failed: ${e}")(warn(_))
+          // A query took the heap: without heartbeats the worker would be lost. Logging allocates
+          case _: OutOfMemoryError =>
+            again = true
         end try
         wake.synchronized {
           // Tell the coordinator about a drain at once
@@ -469,6 +498,9 @@ class ClusterWorker(
     catch
       case _: InterruptedException =>
         ()
+    end try
+
+  end heartbeatLoop
 
   // When the coordinator last answered that it knows this worker (0: never)
   @volatile
@@ -545,10 +577,11 @@ class ClusterWorker(
     dropped.contains(a.query) || dropped.contains(a.toString)
   )
 
-  private def dropQuery(query: String): Unit =
-    if dropped.synchronized(dropped.add(query)) then
+  private def dropQuery(query: String, again: Boolean): Unit =
+    if dropped.synchronized(dropped.add(query)) || again then
       sharedSources.foreach(_.drop(query))
       sharedBlooms.keySet().removeIf(_._1 == query)
+      queryMemory.remove(query)
       (running.keys.asScala ++ outputs.keys.asScala).filter(_.query == query).foreach(dropAttempt)
 
   // Their attempts stay dropped, whose ids no later coordinator uses
@@ -600,6 +633,7 @@ class ClusterWorker(
             ) +: objectTier.toIndexedSeq
           )
     val spool  = Option.when(tiers.nonEmpty)(TieredSpool(tiers))
+    val held   = queryMemory.computeIfAbsent(a.query, _ => SharedMemoryLimit(queryLimitBytes))
     val buffer = ExchangeBuffer(
       a.producer,
       lease.output.buckets,
@@ -607,11 +641,12 @@ class ClusterWorker(
       spool.orNull,
       bufferLimit,
       options.spillAfterMillis,
-      workerMemory = exchangeMemory
+      workerMemory = exchangeMemory,
+      queryMemory = Some(held)
     )
     lease.readers.foreach(_.zipWithIndex.foreach((r, b) => buffer.setReaders(b, r)))
     val out = AttemptOutput(buffer, spool, durable)
-    val rt  = RunningTask(lease)
+    val rt  = RunningTask(lease, held)
     running.put(a, rt)
     outputs.put(a, out)
     Option(earlyReaders.remove(a)).foreach(
@@ -620,6 +655,8 @@ class ClusterWorker(
     // Its query may have ended while the lease was on its way
     if isDropped(a) then
       dropAttempt(a)
+      if dropped.synchronized(dropped.contains(a.query)) then
+        queryMemory.remove(a.query)
     try
       rt.check()
       stats.tasks.incrementAndGet()
@@ -762,7 +799,7 @@ class ClusterWorker(
   ): Seq[WrittenFile] = engine.asQuery {
     QueryToken.asQuery { token =>
       rt.runsAs(token)
-      val memory = engine.newQueryMemory(taskSpillBytes)
+      val memory = engine.newQueryMemory(taskSpillBytes, Some(rt.queryMemory))
       rt.memory = memory
       try
         MemoryContext.withCurrent(memory) {

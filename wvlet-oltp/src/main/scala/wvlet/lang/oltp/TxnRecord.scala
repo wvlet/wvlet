@@ -108,16 +108,13 @@ object TxnRecordCodec:
           val writes  = IndexedSeq.newBuilder[Write]
           var i       = 0
           while i < n do
-            val k = new Array[Byte](buf.getInt())
-            buf.get(k)
+            val k    = readBytes(buf)
             val vLen = buf.getInt()
             val v    =
               if vLen < 0 then
                 None
               else
-                val va = new Array[Byte](vLen)
-                buf.get(va)
-                Some(Bytes.wrap(va))
+                Some(Bytes.wrap(readBytes(buf, vLen)))
             writes += Write(Bytes.wrap(k), v)
             i += 1
           if buf.position() - offset != headerSize + bodyLen then
@@ -125,9 +122,38 @@ object TxnRecordCodec:
           else
             Decoded.Record(TxnRecord(version, writes.result()), headerSize + bodyLen)
         catch
-          case e: (java.nio.BufferUnderflowException | NegativeArraySizeException) =>
+          case e: java.nio.BufferUnderflowException =>
             Decoded.Corrupt(e.toString)
       end if
+
+  /** As many bytes as the number before them says */
+  private[oltp] def readBytes(buf: ByteBuffer): Array[Byte] = readBytes(buf, buf.getInt())
+
+  /** Fails before it allocates more than the buffer holds */
+  private[oltp] def readBytes(buf: ByteBuffer, n: Int): Array[Byte] =
+    if n < 0 || n > buf.remaining() then
+      throw java.nio.BufferUnderflowException()
+    val a = new Array[Byte](n)
+    buf.get(a)
+    a
+
+  /** The number of elements that follow, of at least `minBytes` each */
+  private[oltp] def readCount(buf: ByteBuffer, minBytes: Int): Int =
+    val n = buf.getInt()
+    if n < 0 || n.toLong * minBytes > buf.remaining() then
+      throw java.nio.BufferUnderflowException()
+    n
+
+  /** Runs a decoder of `what`, giving bytes that end early as a damaged message */
+  private[oltp] def reading[A](what: String)(body: => A): A =
+    try
+      body
+    catch
+      case e @ (
+            _: java.nio.BufferUnderflowException | _: IndexOutOfBoundsException |
+            _: IllegalArgumentException | _: NoSuchElementException
+          ) =>
+        throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"${what} can't be read: ${e}", e)
 
   /** Every record of `a`, failing on anything but whole records */
   def decodeAll(a: Array[Byte]): IndexedSeq[TxnRecord] =

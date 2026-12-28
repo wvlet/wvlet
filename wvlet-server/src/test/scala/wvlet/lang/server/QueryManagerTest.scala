@@ -1,5 +1,8 @@
 package wvlet.lang.server
 
+import wvlet.lang.api.v1.job.JobInfo
+import wvlet.lang.runner.QueryResult
+import wvlet.lang.runner.ResultSink
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
@@ -25,6 +28,7 @@ import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceException
 import wvlet.uni.test.UniTest
 
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
@@ -51,7 +55,8 @@ class QueryManagerTest extends UniTest:
     schema = Some("main")
   )
 
-  private val profile       = Profile(name = "test", connectors = Seq(engine))
+  private val inProcess     = ConnectorConfig(name = "wvlet", `type` = "wvlet")
+  private val profile       = Profile(name = "test", connectors = Seq(engine, inProcess))
   private val provider      = ConnectorProvider(workEnv)
   private val threadManager = ThreadManager()
   private val sessions      = ScriptRunnerSessions(
@@ -166,6 +171,7 @@ class QueryManagerTest extends UniTest:
   test("kill the largest query when the pool stays over its capacity without new reservations") {
     val pool = QueryManagerConfig()
       .withMemoryPoolSize(100)
+      .withMaxQueryMemory(1000)
       .withLowMemoryKillerDelay(300.millis)
       .newMemoryPool()
     // Over the capacity, but not yet for the delay: only the service's timer can kill
@@ -215,6 +221,13 @@ class QueryManagerTest extends UniTest:
     val pool = QueryManagerConfig().withMemoryPoolSize(1024).withMaxQueryMemory(64).newMemoryPool()
     pool.capacityBytes shouldBe 1024L
     pool.newQuery().limitBytes shouldBe 64L
+  }
+
+  test("limit a query to the memory pool's size by default") {
+    val pool = QueryManagerConfig().newMemoryPool()
+    pool.capacityBytes shouldBe QueryManagerConfig.defaultMemoryPoolSize
+    pool.queryLimitBytes shouldBe pool.capacityBytes
+    QueryManagerConfig().withMemoryPoolSize(1024).newMemoryPool().queryLimitBytes shouldBe 1024L
   }
 
   test("reject submissions past the queue limit") {
@@ -328,6 +341,159 @@ class QueryManagerTest extends UniTest:
         awaitFinished(service, r.queryId).status shouldBe QueryStatus.FINISHED
       )
     }
+  }
+
+  test("parse run-time limits, 2 days by default") {
+    QueryManagerConfig().maxQueryRunTime shouldBe Some(2.days)
+    WvletServerConfig().queryManagerConfig.maxQueryRunTime shouldBe Some(2.days)
+    WvletServerConfig(maxQueryRunTime = Some("off")).queryManagerConfig.maxQueryRunTime shouldBe
+      None
+    QueryManagerConfig.parseRunTime("12h") shouldBe Some(12.hours)
+    Seq("0s", "-1s", "long", "3600").foreach { bad =>
+      intercept[WvletLangException] {
+        QueryManagerConfig.parseRunTime(bad)
+      }.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    }
+  }
+
+  private def shouldBeTimedOut(info: QueryInfo): Unit =
+    info.status shouldBe QueryStatus.FAILED
+    info.statusCode shouldBe StatusCode.OPERATION_TIMED_OUT
+    info.errors.head.message shouldContain "maxQueryRunTime"
+
+  test("fail a query at the run-time limit, and give its slot to the next one") {
+    // Start the second session's engine first, which can take longer than the limit
+    withService(QueryManagerConfig()) { (service, listener) =>
+      val id = service.enqueue(QueryRequest(query = "select 2", sessionId = Some("s2"))).queryId
+      listener.release(id)
+      awaitFinished(service, id).status shouldBe QueryStatus.FINISHED
+    }
+    val limits = QueryManagerConfig().withMaxRunningQueries(1).withMaxQueryRunTime(2.seconds)
+    withService(limits) { (service, listener) =>
+      val long = service.enqueue(QueryRequest(query = "select 1", sessionId = Some("s1")))
+      eventually(listener.started(long.queryId))
+      val next = service.enqueue(QueryRequest(query = "select 2", sessionId = Some("s2")))
+      listener.release(next.queryId)
+      shouldBeTimedOut(awaitFinished(service, long.queryId))
+      // It waited for the whole limit, which its own time doesn't include
+      awaitFinished(service, next.queryId).status shouldBe QueryStatus.FINISHED
+      listener.eventsOf(long.queryId).last shouldBe QueryEventType.COMPLETED
+    }
+  }
+
+  test("stop the statement of a query at the run-time limit or a cancel, on each engine") {
+    val rows = 1000000000000L
+    Seq(
+      "duckdb" -> s"select sum(a.range * 3) from range(${rows}) a",
+      "wvlet"  ->
+        """select count(*) from tpch.tiny.lineitem a, tpch.tiny.lineitem b, tpch.tiny.lineitem c
+          |where a.l_partkey + b.l_partkey < c.l_partkey""".stripMargin
+    ).foreach { (engine, sql) =>
+      withService(QueryManagerConfig().withMaxQueryRunTime(2.seconds)) { (service, listener) =>
+        def submit(query: String, language: Option[String]): String =
+          val id =
+            service
+              .enqueue(
+                QueryRequest(
+                  query = query,
+                  language = language,
+                  sessionId = Some(engine + "-limit")
+                )
+              )
+              .queryId
+          listener.release(id)
+          id
+        awaitFinished(service, submit(s"use ${engine}", None)).status shouldBe QueryStatus.FINISHED
+        val id = submit(sql, Some("sql"))
+        shouldBeTimedOut(awaitFinished(service, id))
+        // The worker returned, so the statement no longer runs
+        eventually(service.stats.running == 0, timeoutMillis = 10000)
+        (engine, service.stats.running) shouldBe (engine, 0)
+        // The error of the stopped statement didn't replace the limit's
+        shouldBeTimedOut(service.fetchNext(QueryInfoRequest(id, "0")))
+      }
+      withService(QueryManagerConfig()) { (service, listener) =>
+        val request = QueryRequest(
+          query = sql,
+          language = Some("sql"),
+          sessionId = Some(engine + "-limit")
+        )
+        val id = service.enqueue(request).queryId
+        listener.release(id)
+        eventually(listener.started(id))
+        // Let the statement start
+        Thread.sleep(500)
+        service.cancel(id).status shouldBe QueryStatus.CANCELED
+        eventually(service.stats.running == 0, timeoutMillis = 10000)
+        (engine, service.stats.running) shouldBe (engine, 0)
+      }
+    }
+  }
+
+  test("count the time before a restart, and don't keep a query that reached the limit") {
+    val stopped  = CountDownLatch(1)
+    val closing  = CountDownLatch(1)
+    val dropped  = ConcurrentLinkedQueue[String]()
+    val restored =
+      new DurableQueries:
+        def allowedSoFar: Option[Option[Seq[AllowedAccess]]]         = None
+        def keep(query: DurableQuery, clusterQuery: String): Boolean = false
+        def forget(queryId: String): Unit                            = dropped.add(queryId)
+        def left(job: JobInfo): Option[Either[String, LeftQuery]]    = None
+        def discard(left: LeftQuery): Unit                           = ()
+        def stopping(): Unit                                         = closing.countDown()
+        def run(left: LeftQuery, sink: Option[ResultSink], recorder: QueryRecorder): QueryResult =
+          try
+            Thread.sleep(30000)
+            throw IllegalStateException("not stopped")
+          catch
+            case e: InterruptedException =>
+              stopped.countDown()
+              // The server closes before the query has ended
+              while closing.getCount > 0 do
+                try
+                  closing.await()
+                catch
+                  case e: InterruptedException =>
+              throw StatusCode.QUERY_CANCELLED.newException("interrupted")
+    val service = QueryService(
+      sessions,
+      QueryManagerConfig().withMaxQueryRunTime(1.hour),
+      QueryEventListener.noOp,
+      QueryIdGenerator(),
+      MemoryPool(),
+      durable = Some(restored)
+    )
+    try
+      val startedAt = Instant.now().minusSeconds(3601)
+      service.resume(
+        LeftQuery(
+          DurableQuery(
+            DurableQuery.Build,
+            "q1",
+            QueryRequest(query = "select 1"),
+            "admin",
+            Nil,
+            None,
+            adminPrincipal = true,
+            admin = true,
+            allowed = None,
+            rowLimit = None,
+            slug = None,
+            queue = "default",
+            target = None,
+            createdAt = startedAt,
+            startedAt = startedAt
+          ),
+          "c1",
+          None
+        )
+      )
+      shouldBeTimedOut(awaitFinished(service, "q1"))
+      stopped.await(10, TimeUnit.SECONDS) shouldBe true
+    finally
+      service.close()
+    dropped.asScala.toList shouldBe List("q1")
   }
 
   test("drop a cancelled queued query without starting it") {

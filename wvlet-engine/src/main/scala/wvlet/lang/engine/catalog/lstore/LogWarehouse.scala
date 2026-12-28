@@ -232,18 +232,18 @@ class LogWarehouse(
     */
   private def partsOf(key: String): (Option[String], String) =
     val (schema, name) =
-      (alias, key.split("\\.").toList) match
+      (alias, key.split("\\.", -1).toList) match
         case (None, t :: Nil) =>
           (None, t)
         case (None, s :: t :: Nil) =>
           (Some(s), t)
-        case (Some(a), c :: s :: t :: Nil) if c.equalsIgnoreCase(a) =>
+        case (Some(a), c :: s :: t :: Nil) if Warehouse.sameName(c, a) =>
           (Some(s), t)
         case _ =>
           throw StatusCode
             .INVALID_ARGUMENT
             .newException(s"Table ${key} is outside the L-Store database at ${root}")
-    schema.filterNot(_.equalsIgnoreCase(defaultSchema)) match
+    schema.filterNot(Warehouse.sameName(_, defaultSchema)) match
       case Some(s) if !withSchemas =>
         throw StatusCode
           .NOT_IMPLEMENTED
@@ -285,7 +285,7 @@ class LogWarehouse(
         .tableNamed(name, schema)
         .orElse {
           rowsOf(view).collectFirst {
-            case (id, row) if row.schema == schema && row.name.equalsIgnoreCase(name) =>
+            case (id, row) if row.schema == schema && Warehouse.sameName(row.name, name) =>
               (id, row)
           }
         }
@@ -424,7 +424,8 @@ class LogWarehouse(
     defaultSchema +: created
 
   override def hasSchema(name: String): Boolean =
-    name.equalsIgnoreCase(defaultSchema) || withSchemas && schemaIn(current, Some(name)).isDefined
+    Warehouse.sameName(name, defaultSchema) ||
+      withSchemas && schemaIn(current, Some(name)).isDefined
 
   /**
     * Creates schema `name` unless it exists, staged inside a transaction block
@@ -442,7 +443,7 @@ class LogWarehouse(
 
   // A dot would split the schema's table keys
   private def checkSchemaName(name: String): Unit =
-    if CatalogSemantics.reservedSchemaName(name) || name.equalsIgnoreCase(defaultSchema) ||
+    if CatalogSemantics.reservedSchemaName(name) || Warehouse.sameName(name, defaultSchema) ||
       name.contains('.')
     then
       throw StatusCode
@@ -489,7 +490,7 @@ class LogWarehouse(
     (before, after)
 
   private def schemaTables(view: CatalogReader, name: String): (LogId, Seq[String]) =
-    if name.equalsIgnoreCase(defaultSchema) then
+    if Warehouse.sameName(name, defaultSchema) then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"The default schema ${name} can't be dropped or renamed")
@@ -1092,7 +1093,7 @@ class LogWarehouse(
     def wasIn(d: CatalogExpiry.Dropped): Boolean =
       d.schema.map(id => c.at(d.seq - 1).schemaName(id).map(CatalogSemantics.foldCase)) ==
         schema.map(Some(_))
-    CatalogExpiry.dropped(c, c.head).filter(d => d.name.equalsIgnoreCase(name) && wasIn(d))
+    CatalogExpiry.dropped(c, c.head).filter(d => Warehouse.sameName(d.name, name) && wasIn(d))
 
   // Fails with VERSION_EXPIRED when version `at` of relation `id`, last readable at `last`, is
   // below its floor and no snapshot pins it
@@ -1271,7 +1272,7 @@ class LogWarehouse(
               case _ =>
                 Nil
           all.collectFirst {
-            case (id, w) if w.schema == schema && w.name.equalsIgnoreCase(name) =>
+            case (id, w) if w.schema == schema && Warehouse.sameName(w.name, name) =>
               id
           }
         }
@@ -1456,7 +1457,7 @@ class LogWarehouse(
       files: Seq[LogWorkspaces.Upload],
       message: Option[String] = None
   ): LogWorkspaces.PutResult =
-    files.foreach(f => LogWorkspaces.checkPath(f.path))
+    files.foreach(f => LogWorkspaces.checkNewPath(f.path))
     files
       .groupBy(_.path)
       .collectFirst {
@@ -1753,7 +1754,7 @@ class LogWarehouse(
       deletes: Seq[String],
       message: Option[String]
   ): Long =
-    puts.foreach((f, _) => LogWorkspaces.checkPath(f.path))
+    puts.foreach((f, _) => LogWorkspaces.checkNewPath(f.path))
     deletes.foreach(p => LogWorkspaces.checkPath(p))
     if inTransaction then
       throw StatusCode
@@ -2169,14 +2170,25 @@ class LogWarehouse(
         tx.overlay
       case None =>
         LogWarehouse.checkMayCommitAlone(key)
-        val tx = catalog.begin()
-        try
-          body(tx, catalog.at(tx.base))
-        catch
-          case e: Throwable =>
-            tx.discard()
-            throw e
-        val seq = committedSeq(tx, s"the change of table ${key}")
+        // Maintenance, which leaves the pin alone, isn't the work of a request
+        val request = LogWarehouse.openRequest.filter(_ => advancePin)
+        val tx      = catalog.begin(requestId = request)
+        // Checked after the base is read: a base with the request's commit is never worked on
+        val seq =
+          request.flatMap(catalog.committedRequest) match
+            case Some(committed) =>
+              tx.discard()
+              committed
+            case None =>
+              try
+                body(tx, catalog.at(tx.base))
+              catch
+                case e: Throwable =>
+                  tx.discard()
+                  throw e
+              committedSeq(tx, s"the change of table ${key}")
+        if request.isDefined then
+          LogWarehouse.closeRequest()
         if advancePin then
           advancePinTo(seq, key)
         catalog.at(seq)
@@ -3303,6 +3315,16 @@ class LogWarehouse(
     }
 
   /**
+    * The version that last changed the rows of table `key`, and the latest version, which has the
+    * same rows. It reads the log and leaves the version of this warehouse's statements alone
+    */
+  def latestRowChange(key: String): Option[(Long, Long)] =
+    val view = catalog.latest
+    lookup(view, key).map((id, _) =>
+      (view.change(id).map(_.lastFileChangeSeq).getOrElse(id.seq), view.seq)
+    )
+
+  /**
     * When all rows of table `key` were last written anew, in epoch milliseconds: its creation, or
     * the latest `save to`. Appends, deletes, and compactions don't count. None when that commit
     * expired
@@ -3744,7 +3766,16 @@ class LogWarehouse(
       properties: Map[String, String],
       mustBeNew: Boolean,
       reads: () => Seq[TableRead]
-  ): TableTarget = LogTableTarget(this, key, writeId, append, properties, mustBeNew, reads)
+  ): TableTarget = LogTableTarget(
+    this,
+    key,
+    writeId,
+    append,
+    properties,
+    mustBeNew,
+    reads,
+    LogWarehouse.openRequest
+  )
 
   /** Table `key` after a write to it committed as version `seq` outside a transaction block */
   private[lstore] def tableAfter(key: String, seq: Long): WarehouseTable =
@@ -4235,6 +4266,28 @@ object LogWarehouse:
     try body
     finally stagesOnly.set(before)
 
+  // The request that the next commit of this thread outside a transaction block is for
+  private val request =
+    new ThreadLocal[Option[String]]:
+      override def initialValue(): Option[String] = None
+
+  /**
+    * Runs `body`, a statement whose rows this thread writes in one commit outside a transaction
+    * block, as an attempt of `requestId` ([[RequestId]]): when another attempt has committed, that
+    * commit adds nothing. Later commits, as of maintenance, aren't part of the request. A statement
+    * that writes rows in two commits must not run in here, since the first alone would count as all
+    * of its work
+    */
+  def asRequest[A](requestId: String)(body: => A): A =
+    val before = request.get()
+    request.set(Some(requestId))
+    try body
+    finally request.set(before)
+
+  private[lstore] def openRequest: Option[String] = request.get()
+
+  private[lstore] def closeRequest(): Unit = request.set(None)
+
   private def checkMayCommitAlone(key: String): Unit =
     if stagesOnly.get() then
       throw StatusCode
@@ -4494,6 +4547,13 @@ object LogWarehouse:
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(s"L-Store can't store a column of type ${t.name}: cast it to string")
+      case PType.Decimal(_, s) if s > PType.MaxDecimalScale =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"L-Store can't store a column of type ${t.name}: its scale is over ${PType
+                .MaxDecimalScale}"
+          )
       case _ =>
         t.name
 
@@ -4544,7 +4604,7 @@ object LogWarehouse:
         Some(PType.Null)
       case "any" =>
         Some(PType.AnyT)
-      case DecimalType(p, s) =>
+      case DecimalType(p, s) if s.toIntOption.exists(_ <= PType.MaxDecimalScale) =>
         Some(PType.Decimal(p.toInt, s.toInt))
       case _ =>
         None

@@ -15,7 +15,8 @@ package wvlet.lang.jdbc
 
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.catalog.Profile
+import wvlet.lang.catalog.{ConnectorConfig, Profile}
+import wvlet.lang.compiler.WvletHome
 import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.lang.runner.connector.WvletStatementClient
@@ -37,8 +38,7 @@ import scala.util.control.NonFatal
   *   - `jdbc:wvlet:<folder>` opens an engine in the application's process, the way `jdbc:duckdb:`
   *     does. Relative file paths in queries resolve against the folder (the current folder when it
   *     is empty)
-  *   - `jdbc:wvlet://host[:port]` connects to a Wvlet server (port 9090 by default) over its native
-  *     query protocol
+  *   - `jdbc:wvlet://host[:port]` connects to a Wvlet server over its native query protocol
   *
   * Properties, given in the URL (`jdbc:wvlet:data?init=setup.wv`) or as connection properties:
   *   - `language`: `auto` (default; SQL or Wvlet, detected per text), `sql`, or `wvlet`
@@ -50,7 +50,8 @@ import scala.util.control.NonFatal
   *     unset, for tools that only ask for a user and a password
   *   - `profile`: a profile whose connectors queries can reach, from `~/.wvlet/profiles.json` for
   *     an in-process engine, or the server's profile of that name
-  *   - `ssl` (server only): `true` to connect with HTTPS (port 443 by default)
+  *   - `ssl` (server only): whether to connect with HTTPS (port 443 by default) or HTTP (port
+  *     9090). HTTPS unless the server is on this machine
   *
   * @param findProfile
   *   looks up the profile of an in-process engine
@@ -92,15 +93,22 @@ class WvletDriverImpl private[jdbc] (findProfile: String => Option[Profile]) ext
     Seq("init", "stream_results")
       .filter(property(_).isDefined)
       .foreach(p => throw SQLException(s"${p} applies only to jdbc:wvlet:<folder>", "08001"))
-    val ssl = property("ssl").exists { v =>
+    val client = WvletStatementClient(
+      serverUri(authority, property),
+      token = property("token").orElse(property("password")),
+      profile = property("profile"),
+      source = Some("wvlet-jdbc")
+    )
+    WvletConnection(RemoteBackend(client), url, language)
+
+  end connectRemote
+
+  /** The URL of the server at `authority`, which is `host[:port]` */
+  private[jdbc] def serverUri(authority: String, property: String => Option[String]): String =
+    val sslSetting = property("ssl").map { v =>
       v.toBooleanOption
         .getOrElse(throw SQLException(s"Invalid ssl: ${v}. Use true or false", "08001"))
     }
-    val scheme =
-      if ssl then
-        "https"
-      else
-        "http"
     val hostPort = authority.stripSuffix("/")
     // The message names only the address: the URL may carry the token
     def invalid = SQLException(
@@ -109,13 +117,19 @@ class WvletDriverImpl private[jdbc] (findProfile: String => Option[Profile]) ext
     )
     val uri =
       try
-        java.net.URI(s"${scheme}://${hostPort}")
+        java.net.URI(s"https://${hostPort}")
       catch
         case _: java.net.URISyntaxException =>
           throw invalid
     if uri.getHost == null || Option(uri.getRawPath).exists(_.nonEmpty) || uri.getUserInfo != null
     then
       throw invalid
+    val ssl    = sslSetting.getOrElse(ConnectorConfig.serverUsesHttps(uri.getHost))
+    val scheme =
+      if ssl then
+        "https"
+      else
+        "http"
     val port =
       if uri.getPort >= 0 then
         uri.getPort
@@ -123,15 +137,9 @@ class WvletDriverImpl private[jdbc] (findProfile: String => Option[Profile]) ext
         443
       else
         WvletDriverImpl.DefaultServerPort
-    val client = WvletStatementClient(
-      s"${scheme}://${uri.getHost}:${port}",
-      token = property("token").orElse(property("password")),
-      profile = property("profile"),
-      source = Some("wvlet-jdbc")
-    )
-    WvletConnection(RemoteBackend(client), url, language)
+    s"${scheme}://${uri.getHost}:${port}"
 
-  end connectRemote
+  end serverUri
 
   private def connectEmbedded(
       url: String,
@@ -186,7 +194,7 @@ class WvletDriverImpl private[jdbc] (findProfile: String => Option[Profile]) ext
   private def openWithProfile(baseDir: String, name: String): WvletEmbed =
     try
       val profile = findProfile(name).getOrElse(
-        throw SQLException(s"No profile '${name}' in ~/.wvlet/profiles.json", "08001")
+        throw SQLException(s"No profile '${name}' in ${WvletHome.pathOf("profiles.json")}", "08001")
       )
       WvletEmbed.open(baseDir, profile)
     catch
@@ -216,9 +224,10 @@ class WvletDriverImpl private[jdbc] (findProfile: String => Option[Profile]) ext
     token.description = "jdbc:wvlet://host only: the server's bearer token or API key"
     val profile = DriverPropertyInfo("profile", null)
     profile.description =
-      "The profile to run queries with, from ~/.wvlet/profiles.json, or the server's"
-    val ssl = DriverPropertyInfo("ssl", "false")
-    ssl.description = "jdbc:wvlet://host only: connect with HTTPS"
+      "The profile to run queries with, from profiles.json in WVLET_HOME (default: ~/.wvlet), or the server's"
+    val ssl = DriverPropertyInfo("ssl", null)
+    ssl.description =
+      "jdbc:wvlet://host only: connect with HTTPS. By default true, except for this machine"
     ssl.choices = Array("true", "false")
     Array(init, language, stream, token, profile, ssl)
 
@@ -232,7 +241,7 @@ end WvletDriverImpl
 object WvletDriverImpl:
   val Prefix = "jdbc:wvlet:"
 
-  /** The port of `jdbc:wvlet://host` without one: the server's default */
+  /** The port of `jdbc:wvlet://host` without one and without HTTPS: the server's default */
   val DefaultServerPort = 9090
 
   /** The Wvlet version, e.g. `2026.12.1` */

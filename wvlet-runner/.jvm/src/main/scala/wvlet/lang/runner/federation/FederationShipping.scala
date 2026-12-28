@@ -78,11 +78,14 @@ object FederationShipping:
     * How a statement's inputs ship
     *
     * @param mayShip
-    *   whether every row of an input may leave its site (the data boundary)
+    *   whether every row of an input may go to a site ([[DataBoundary]])
     * @param inline
     *   the input's rows inlined for a site, or None when they don't fit the site's limits
     */
-  case class Shipper(mayShip: Relation => Boolean, inline: (String, Relation) => Option[InlineRows])
+  case class Shipper(
+      mayShip: (String, Relation) => Boolean,
+      inline: (String, Relation) => Option[InlineRows]
+  )
 
   /** One input shipped into a part */
   case class Shipment(site: String, input: Relation, rows: InlineRows)
@@ -125,7 +128,7 @@ object FederationShipping:
         case Some(List((qualifier, _)))
             if siteOf(small).exists(_ != site) && names.nonEmpty &&
               names.forall(FederationSplit.plainName) && names.distinct.size == names.size &&
-              !hasInlineRows(small) && shipper.mayShip(small) =>
+              !hasInlineRows(small) && shipper.mayShip(site, small) =>
           val probe = InlineRows("", small.relationType, 0, small.span)
           val runs  =
             val p = aliased(probe, qualifier, fields)
@@ -231,7 +234,7 @@ object FederationShipping:
         None
 
   /** A string literal escaped by the dialect's rules */
-  def quote(dbType: DBType, s: String): String = KeyFilterSQL.stringLiteral(s, dbType)
+  def quote(dbType: DBType, s: String): String = dbType.stringLiteral(s)
 
   /**
     * A value as a literal of type `t` with the engine's meaning, or None when it can't be written

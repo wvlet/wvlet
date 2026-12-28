@@ -87,6 +87,7 @@ class PlanScriptRunner(
         dbType = engine.dbType
       ).withTypeRemoteFiles(true).withSchemaFiles(profile.schemaFiles)
     )
+    c.setConnectionSchema(engine.connectionSchema)
     engineSession.foreach { session =>
       c.setDefaultCatalog(session.catalog)
       session.registerHostedCatalogs(c)

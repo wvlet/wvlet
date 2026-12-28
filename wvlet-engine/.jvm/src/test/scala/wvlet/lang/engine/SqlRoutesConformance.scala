@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.codegen.WvletGenerator
@@ -65,16 +67,20 @@ trait SqlRoutesConformance:
 
   /**
     * Check the rows of `sql` on each route against DuckDB's for it. `query` is what an error shows
-    * for it, and `checkSql` sees the SQL generated for a target
+    * for it, and `checkSql` sees the SQL generated for a target. Unless `isConvertible`, converting
+    * it to Wvlet has to end in an error
     */
   protected def checkRoutes(
       sql: String,
       query: String,
-      targets: Seq[DBType] = Seq(DBType.DuckDB, DBType.PostgreSQL)
+      targets: Seq[DBType] = Seq(DBType.DuckDB, DBType.PostgreSQL),
+      isConvertible: Boolean = true
   )(checkSql: (DBType, String) => Unit): Unit =
     val ordered  = "ORDER BY [^)]*$".r.findFirstIn(sql).isDefined
     val expected = show(duckdb(sql), ordered)
-    def flow     = WvletGenerator().print(ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql)))
+    def flow     = WvletGenerator(fromSQL = true).print(
+      ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
+    )
     def same(route: String, text: => String)(rows: => Rows): Unit =
       val actual =
         try
@@ -91,10 +97,13 @@ trait SqlRoutesConformance:
       checkSql(db, text)
       same(s"SQL for ${db}", text)(duckdb(text))
     }
-    same("flow on the engine", flow)(onEngine(CompilationUnit.fromWvletString(flow)))
-    same("flow on DuckDB", flow)(
-      duckdb(generated(CompilationUnit.fromWvletString(flow), DBType.DuckDB))
-    )
+    if isConvertible then
+      same("flow on the engine", flow)(onEngine(CompilationUnit.fromWvletString(flow)))
+      same("flow on DuckDB", flow)(
+        duckdb(generated(CompilationUnit.fromWvletString(flow), DBType.DuckDB))
+      )
+    else
+      intercept[WvletLangException](flow).statusCode shouldBe StatusCode.NOT_IMPLEMENTED
 
   end checkRoutes
 

@@ -1,0 +1,1 @@
+with recursive h as (select 1) select h

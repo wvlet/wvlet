@@ -108,6 +108,8 @@ flow daily_events(cutoff: int) = {
 }
 ```
 
+When a stage is retried, or its run is resumed, it runs again from the start. On the wvlet engine with an [L-Store database](../engines/wvlet-engine-lstore.md), its rows are still added once, in any table of such a database: if an earlier attempt had already committed them, the stage succeeds without running its query again. This holds for `append to` too, as long as the commit is within the database's retention period (7 days by default). A new run of the flow adds its rows again. On other engines, a stage that failed after its `append to` adds its rows twice when it is retried.
+
 On the wvlet engine, `run flow` inside a [`transaction { … }` block](../engines/wvlet-engine-lstore.md#transactions) commits the stages' writes to the L-Store database together with the block. The run's own stage tables aren't part of the commit. A failed stage doesn't fail `run flow`, so check its summary in the block to publish nothing when a stage fails:
 
 ```wvlet
@@ -158,6 +160,7 @@ run flow customer_pipeline(segment = 'premium', min_score = 50)
 - A missing required argument, an unknown argument name, or a mistyped literal is reported before any stage executes.
 - Inside stage bodies, a parameter name shadows a column of the same name, so pick parameter names that do not collide with the columns you query. Table and stage names (`from`, `merge` sources, route targets, and `->` jump targets) are never treated as parameter references.
 - Flow identity is by name only: `concurrency:` limits and cross-flow dependencies (`depends on X`, `if X.failed`) treat every run of a flow the same, regardless of the arguments it was run with.
+- Don't pass secrets as arguments: they are kept with the run, so that it can be resumed. Lists of runs show `***` for an argument with a name such as `token` or `password`. See [the job history of a server](../usage/remote-server.md#job-history) for safer ways.
 
 ### Run time: run_time and run_date {#run-time-run_time-and-run_date}
 
@@ -511,7 +514,7 @@ stage gate = from new_events | agg _.count as cnt | wait until _.cnt > 1000
 `activate('<target>', param = value, ...)` delivers the materialized stage output to an external target. Two sinks are built in:
 
 - `activate('file', path = 'out.csv')` exports to a local file. The format comes from the path extension or a `format` parameter (csv, parquet, or json). On DuckDB the file is written directly with `COPY TO`, and the wvlet engine writes it with its file writers; on engines without local file output (e.g. Trino) the stage output is streamed page by page into the wvlet engine's file writers, so large results export without holding all rows in memory.
-- `activate('webhook', url = 'https://...')` posts the rows to an HTTP endpoint as a JSON array, or as newline-delimited JSON with `format = 'ndjson'`. At most `max_rows` rows (1000 by default) are sent.
+- `activate('webhook', url = 'https://...')` posts the rows to an HTTP endpoint as a JSON array, or as newline-delimited JSON with `format = 'ndjson'`. At most `max_rows` rows (1000 by default) are sent. A redirect isn't followed. On a server, the operator must [allow the URL](../usage/remote-server.md#webhooks).
 
 Parameters are named with `=`, as in function calls. The spelling `path: 'out.csv'` works, too.
 
@@ -538,7 +541,7 @@ flow investigate_customers = {
 - Each item receives its key as the `item` input, plus `run_id` and `stage`. A bare `activity` without `for each` runs once; its input is evaluated but not shipped.
 - The stage output has one row per item: `item_key`, `state`, `attempts`, `output` (the activity's JSON result), and `error`. The stage fails if any item failed or has an unknown outcome.
 - An activity type runs on a registered `ActivityExecutor`, or on remote workers that poll the server's `TaskApi` when the flow runs with a task queue (runs resumed by the server do). Workers report results and heartbeats; `TaskApi.listItems` and `getItem` page through item states and results.
-- Items are durable per run: a resumed run reuses finished items and awaits attempts that workers still hold. An item whose worker stopped heartbeating becomes `uncertain`, and is never retried automatically unless `retry_uncertain: true` is set.
+- Items are durable per run: a resumed run reuses finished items and awaits attempts that workers still hold. A server keeps them with its [jobs](../usage/remote-server.md#server-state), and `wvlet flow` in the project's `target/` folder, so resume a run where it ran: elsewhere, its items run again. An item whose worker stopped heartbeating becomes `uncertain`, and is never retried automatically unless `retry_uncertain: true` is set.
 - A rerun reuses failed items, so a stage retry (`retries:`) repeats their failure. Set `retry_failed: true` to run them again under a new attempt. Cancelled items run again only when the run is resumed, not on a stage retry.
 - Cancelling a run stops admitting items and asks running ones to stop. An item stays `cancelling` until its worker confirms, then becomes `cancelled`; a late result still lands. The run waits up to 60s for confirmation, then ends with unconfirmed items still `cancelling`. Effects that already happened are not undone.
 
@@ -580,7 +583,7 @@ How commands run:
 - `timeout` is the time a command may run, from its start on the machine. Waiting for a free machine doesn't count.
 - Canceling the run stops its commands. When the server restarts, running commands go on, and resuming the run waits for them instead of starting them again. Resuming also runs failed commands again, but never those that succeeded.
 - All values are read before the first command starts. If one is `null` or can't be passed, or if two rows with the same key have different commands, the stage fails and no command runs.
-- Commands, with their values, are kept in the job history. One that seems to hold a password or a token is refused.
+- Commands, with their values, are kept in the job history. One that seems to hold a password or a token is refused, and so is one with the value of a flow parameter that has such a name.
 
 To pass data to later stages, a command writes text to the file `$WVLET_OUTPUT`. It becomes the `output` of its row. With JSON lines, for example, a flow can query the numbers of a benchmark:
 
@@ -688,10 +691,10 @@ Runs are managed with `wvlet flow session` subcommands:
 
 ### Flows of deployed projects
 
-A server runs the flows of [deployed projects](./model-pipelines.md#deploy). With an [access policy](../usage/remote-server.md#access-control), each run executes as the project's `runAs` user (else its owner) and is checked when each stage runs:
+A server runs the flows of [deployed projects](./model-pipelines.md#deploy). With an [access policy](../usage/remote-server.md#access-control), each run executes as the project's `runAs` user (else the user who deployed the active revision) and is checked when each stage runs:
 
-- Each stage needs `run_job` on the user's org, `usage` on the connection of `stage s in <connector>`, and the grants its body needs: `read` for the tables it reads (in `wait until` sensors too), and `write`, `append`, or `create` for `save to` and `append to`.
-- `activate('file', ...)` needs a server admin, `activate('webhook', ...)` needs nothing more, and any other target needs `usage` on the connection of its name. The same rules apply to `on_failure:`, `on_success:`, and `on_finish:` hooks, which skip a denied target with a warning.
+- Each stage needs `run_job` on the user's org, `usage` on the connection of `stage s in <connector>`, and the grants its body needs: `read` for the tables it reads (in `wait until` sensors too), and for `save to` and `append to`, `write` or `append` on a table that exists, or `create` on the schema of a new one. A table exists from its first run on, so a flow that saves it again needs `write` too.
+- `activate('file', ...)` needs a server admin, `activate('webhook', ...)` needs no grant, but the URL must be one that the server [allows](../usage/remote-server.md#webhooks), and any other target needs `usage` on the connection of its name. The same rules apply to `on_failure:`, `on_success:`, and `on_finish:` hooks, which skip a denied target with a warning.
 - Only admins can read the run-scoped `__wv_flow_*` tables by name, whatever the grants on their schema. To share a stage's rows, save them to a table.
 - Grants to groups apply when the access policy lists the user in the group; groups from the identity provider don't reach these runs.
 - A denied stage fails with `PERMISSION_DENIED`, without retries, and the error stays in the run's history. Revoking a grant stops the next stage that needs it.
@@ -725,7 +728,7 @@ Both flows and stages support `with { }` blocks for configuration, with one `key
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `retries` | Int | 0 | Max retry attempts |
-| `timeout` | Duration | none | Start-to-close timeout |
+| `timeout` | Duration | none | Start-to-close timeout, with the time that the stage waits. Without one, a `wvlet server` still stops each statement after [`maxQueryRunTime`](../usage/remote-server.md) (2 days by default) |
 | `retry_delay` | Duration | 1s | Initial retry delay |
 | `backoff` | String | `'exponential'` | Backoff strategy (`'constant'`, `'linear'`, `'exponential'`) |
 | `max_retry_delay` | Duration | none | Cap on backoff delay |
@@ -882,7 +885,7 @@ While a flow runs, the executor periodically refreshes a liveness lease on its r
 - cross-flow dependencies see it as failed (`if X.failed` recovery flows fire; `depends on X` stays unsatisfied)
 - `wvlet flow session list` and `show` mark it as `running (stale)`, `session resume <run_id>` accepts it like a failed run, and `session clean --stale` removes it
 
-A process that was only paused, for example on a sleeping laptop, goes on when it wakes up, unless another process resumed its run, marked it as failed, or deleted it in the meantime. In that case it stops its stages and fails with `FLOW_RUN_LOST`, and the run keeps the state the other process recorded. Statements that had already finished keep their effects, so write stages that can run twice. If two processes resume the same run at once, one of them gets this error.
+A process that was only paused, for example on a sleeping laptop, goes on when it wakes up, unless another process resumed its run, marked it as failed, or deleted it in the meantime. In that case it stops its stages and fails with `FLOW_RUN_LOST`, and the run keeps the state the other process recorded. Statements that had already finished keep their effects, so write stages that can run twice. Stages that write to an L-Store database on the wvlet engine already can: a retried or resumed stage adds its rows once. If two processes resume the same run at once, one of them gets this error.
 
 ### Complete examples
 

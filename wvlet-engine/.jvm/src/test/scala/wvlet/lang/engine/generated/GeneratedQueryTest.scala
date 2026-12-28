@@ -75,7 +75,7 @@ class GeneratedQueryTest extends UniTest:
     val report = DifferentialReport(runner)
     val start  = System.nanoTime()
     // First, so that a run that doesn't end can be replayed
-    println(s"GeneratedQueryTest: ${seeds.size} seeds from ${seeds.headOption.getOrElse("-")}")
+    info(s"${seeds.size} seeds from ${seeds.headOption.getOrElse("-")}")
     seeds.foreach(report.check)
     val text = report.summary((System.nanoTime() - start) / 1000000)
     val path = Path.of(

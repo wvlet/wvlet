@@ -118,6 +118,7 @@ import wvlet.lang.runner.BuiltTable
 import wvlet.lang.runner.ConsumedRows
 import wvlet.lang.runner.ResultSink
 import wvlet.lang.runner.SpooledRows
+import wvlet.lang.runner.StatementClock
 import wvlet.lang.runner.StreamedRows
 import wvlet.lang.runner.TableRows
 import wvlet.uni.json.JSON
@@ -202,7 +203,7 @@ class WvletEngineSession private (
     name == config.name && !isAttached(name) && !hosted.contains(name.toLowerCase)
 
   private def isOwnCatalog(name: String): Boolean =
-    name.equalsIgnoreCase(catalogName) || isConnectorName(name)
+    Warehouse.sameName(name, catalogName) || isConnectorName(name)
 
   // L-Store databases attached by alias (`use '<path>' as x`, `create database '<path>' as x`),
   // whose tables are keyed `<alias>.main.<table>`
@@ -408,6 +409,21 @@ class WvletEngineSession private (
                   schemaFolder(name).map(f => s"${root}/${f}")
               path
                 .filter(p => create || LogWarehouse.exists(p, s3 = s3Settings))
+                .filter { p =>
+                  // The file system may take another schema's folder for this name
+                  val isOwn =
+                    !SourceIO.existsFile(p) ||
+                      SourceIO
+                        .listFiles(root)
+                        .exists(f =>
+                          Warehouse.sameName(SourceIO.fileName(f.stripSuffix("/")), name)
+                        )
+                  if !isOwn && create then
+                    throw StatusCode
+                      .INVALID_ARGUMENT
+                      .newException(s"${schema} is another spelling of a schema that exists")
+                  isOwn
+                }
                 .map { path =>
                   val opened = LogWarehouse.openOrCreate(path, s3 = s3Settings)
                   val w      =
@@ -436,8 +452,8 @@ class WvletEngineSession private (
   // Whether `schema` names a database of the `lstoreSchemas` folder other than the connector's
   private def isOtherSchema(schema: String): Boolean =
     schemaDatabaseRoot.isDefined && !synchronized(replacedSchemas(schema.toLowerCase)) &&
-      !schema.equalsIgnoreCase(schemaName) &&
-      !schema.equalsIgnoreCase(WvletEngineSession.SystemSchema) && !schema.startsWith("$")
+      !Warehouse.sameName(schema, schemaName) &&
+      !Warehouse.sameName(schema, WvletEngineSession.SystemSchema) && !schema.startsWith("$")
 
   // Opens the databases of the schemas that the `lstoreSchemas` folder holds
   private def openSchemaDatabases(): Unit = schemaDatabaseRoot.foreach { root =>
@@ -624,7 +640,7 @@ class WvletEngineSession private (
             // A missing table is created from its declaration
             .orElse(
               TableBindings
-                .declarationFor(a.targetName)
+                .declarationAtRun(a.targetName)
                 .map(d => unconstrained(h, tableSpecOf(a.targetName, d.columns)))
             )
           val names = a.columns.map(_.leafName)
@@ -765,10 +781,11 @@ class WvletEngineSession private (
     * finishes, which also closes a source that is `AutoCloseable`. Holds the session lock, so
     * stages staging in parallel can register their tables
     */
-  def registerTemporary(table: TableSource): Unit = synchronized {
-    temporaries += table.name.toLowerCase
-    engine.catalog.register(table)
-  }
+  def registerTemporary(table: TableSource): Unit =
+    StatementClock.locked(this) {
+      temporaries += table.name.toLowerCase
+      engine.catalog.register(table)
+    }
 
   /** Drop a table registered with [[registerTemporary]]; a missing table is ignored */
   def dropTemporary(name: String): Unit =
@@ -1193,7 +1210,7 @@ class WvletEngineSession private (
     checkNotHosted(key)
     key.split("\\.").toList match
       case a :: s :: _ :: Nil if synchronized(memoryDatabases(a.toLowerCase)) =>
-        if !s.equalsIgnoreCase("main") then
+        if !Warehouse.sameName(s, "main") then
           throw StatusCode
             .SCHEMA_NOT_FOUND
             .newException(s"Schema ${s} not found: the in-memory database ${a} has only main")
@@ -3058,9 +3075,10 @@ class WvletEngineSession private (
   /**
     * Run a write statement: `save to <table>`, `append to <table>` (plain and keyed), and `delete`
     * on the session's in-memory tables, which later queries read, and `save to` / `append to` a
-    * data file path
+    * data file path. Attempts of one write to an L-Store table that pass the same `request` add its
+    * rows once ([[RequestId]])
     */
-  def save(save: Save)(using ctx: Context): Unit =
+  def save(save: Save, request: Option[String] = None)(using ctx: Context): Unit =
     save match
       case s: SaveTo if building && synchronized(incrementalBuild).modelOf(s.targetName).nonEmpty =>
         saveIncremental(s, synchronized(incrementalBuild))
@@ -3074,7 +3092,42 @@ class WvletEngineSession private (
         )
         recordDefinition(s.targetName)
       case _ =>
-        saveStatement(save)
+        saveStatement(save, request)
+
+  /** Whether this session writes some tables to an L-Store database */
+  def hasLogStore: Boolean = schemaDatabaseRoot.isDefined || logWarehouses.nonEmpty
+
+  /** The version at which a write of `request` to table `name` committed, if it did */
+  def committedRequest(name: String, request: String): Option[Long] =
+    // Unlocked, as a lookup of the log that leaves this session's tables alone
+    logOf(tableKey(name)).flatMap(_.catalog.committedRequest(request))
+
+  // Runs `write`, whose rows go to table `key` in one commit, as an attempt of `request`
+  private def asRequest(key: String, request: Option[String])(write: => Unit): Unit =
+    request.filter(_ => !inTransaction && !building) match
+      case None =>
+        write
+      case Some(id) =>
+        // None too while the database of the key's schema doesn't exist: the write creates it
+        def committed = logOf(key).flatMap(_.catalog.committedRequest(id))
+        if committed.isDefined then
+          refreshWarehouse()
+        else
+          try
+            LogWarehouse.asRequest(id)(write)
+          catch
+            // Another attempt may have won meanwhile, and its rows fail the checks of this one
+            case NonFatal(e) =>
+              val version =
+                try
+                  committed
+                catch
+                  case NonFatal(_) =>
+                    None
+              if version.isEmpty then
+                throw e
+              debug(s"Another attempt wrote ${key} at version ${version.get}: ${e.getMessage}")
+              refreshWarehouse()
 
   // Stages the definition of a model with the files that the open build wrote to its L-Store table.
   // Without new files, as for a snapshot whose source is unchanged, it stays as recorded
@@ -3146,7 +3199,7 @@ class WvletEngineSession private (
   end whyNotOnWorkers
 
   // Runs a save statement
-  private def saveStatement(save: Save)(using ctx: Context): Unit =
+  private def saveStatement(save: Save, request: Option[String] = None)(using ctx: Context): Unit =
     def tableName(s: Save): String = tableKey(s.targetName)
     guarded {
       val bound = GenSQL.bindSaveTarget(pinReads(save))
@@ -3156,63 +3209,70 @@ class WvletEngineSession private (
             if a.isForTable && !a.isMerge && hostedOf(a.targetName).isEmpty &&
               engine.catalog.find(tableName(a)).isEmpty =>
           TableBindings
-            .declarationFor(a.targetName)
+            .declarationAtRun(a.targetName)
             .foreach(d => writer.createTable(tableName(a), tableSpecOf(a.targetName, d.columns)))
         case _ =>
       if cluster.isDefined then
         whyNotOnWorkers(bound).foreach(why =>
           ctx.queryProgressMonitor.engineQueryPlaced(s"the local engine: ${why}")
         )
-      bound match
-        case s if s.isForTable && saveToHosted(s) =>
-        case s: SaveTo if s.isForFile             =>
-          writer
-            .saveToFile(ctx.dataFilePath(s.targetName), s.child, saveOptionsOf(s), writeEngine)
-            .foreach(registerSchema)
-        case a: AppendTo if a.isForFile && a.columns.isEmpty && a.keyColumns.isEmpty =>
-          writer.appendToFile(ctx.dataFilePath(a.targetName), a.child, writeEngine)
-        case s: SaveTo if s.isForTable =>
-          registerSchema(writer.saveTo(tableName(s), s.child, s.ifNotExists, tableWriteEngine))
-        case a: AppendTo if a.isForTable && a.isMerge =>
-          registerSchema(
-            writer.mergeInto(
-              tableName(a),
-              a.mergeAlias,
-              a.child,
-              a.keyColumns.map(_.leafName),
-              a.mergeClauses
-            )
-          )
-        case a: AppendTo if a.isForTable =>
-          registerSchema(
-            writer.appendTo(
-              tableName(a),
-              a.child,
-              columns = a.columns.map(_.leafName),
-              keys = a.keyColumns.map(_.leafName),
-              writeEngine = tableWriteEngine
-            )
-          )
-        case d: Delete if d.isForTable =>
-          registerSchema(writer.delete(tableName(d), d.child))
-        case u: UpdateColumns if u.isForTable =>
-          // Fails for an in-memory table in a transaction block, which couldn't roll it back
-          writerWarehouse(tableName(u))
-          registerSchema(writer.update(tableName(u), u.child, u.assignments))
-        case v: CreateView =>
-          createView(v)
-        case other =>
-          throw StatusCode
-            .NOT_IMPLEMENTED
-            .newException(
-              s"${other.nodeName} is not supported by the wvlet engine yet " +
-                "(supported: save to, append to, update, and delete on tables, save as view, and " +
-                "save to / append to a file)"
-            )
-      end match
+      // Creating a declared table above is a commit of its own, which an attempt may repeat
+      asRequest(tableName(bound), request.filter(_ => bound.isForTable))(writeRows(bound))
     }
 
   end saveStatement
+
+  private def writeRows(bound: Save)(using ctx: Context): Unit =
+    def tableName(s: Save): String = tableKey(s.targetName)
+    bound match
+      case s if s.isForTable && saveToHosted(s) =>
+      case s: SaveTo if s.isForFile             =>
+        writer
+          .saveToFile(ctx.dataFilePath(s.targetName), s.child, saveOptionsOf(s), writeEngine)
+          .foreach(registerSchema)
+      case a: AppendTo if a.isForFile && a.columns.isEmpty && a.keyColumns.isEmpty =>
+        writer.appendToFile(ctx.dataFilePath(a.targetName), a.child, writeEngine)
+      case s: SaveTo if s.isForTable =>
+        registerSchema(writer.saveTo(tableName(s), s.child, s.ifNotExists, tableWriteEngine))
+      case a: AppendTo if a.isForTable && a.isMerge =>
+        registerSchema(
+          writer.mergeInto(
+            tableName(a),
+            a.mergeAlias,
+            a.child,
+            a.keyColumns.map(_.leafName),
+            a.mergeClauses
+          )
+        )
+      case a: AppendTo if a.isForTable =>
+        registerSchema(
+          writer.appendTo(
+            tableName(a),
+            a.child,
+            columns = a.columns.map(_.leafName),
+            keys = a.keyColumns.map(_.leafName),
+            writeEngine = tableWriteEngine
+          )
+        )
+      case d: Delete if d.isForTable =>
+        registerSchema(writer.delete(tableName(d), d.child))
+      case u: UpdateColumns if u.isForTable =>
+        // Fails for an in-memory table in a transaction block, which couldn't roll it back
+        writerWarehouse(tableName(u))
+        registerSchema(writer.update(tableName(u), u.child, u.assignments))
+      case v: CreateView =>
+        createView(v)
+      case other =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"${other.nodeName} is not supported by the wvlet engine yet " +
+              "(supported: save to, append to, update, and delete on tables, save as view, and " +
+              "save to / append to a file)"
+          )
+    end match
+
+  end writeRows
 
   // Adds a build of a snapshot model to its history, by a keyed append of the versions the build
   // ends and starts. The first build creates the table
@@ -4098,6 +4158,40 @@ class WvletEngineSession private (
   /** Whether a table of this name is registered (in memory, in the warehouse, or from files) */
   def hasTable(name: String): Boolean = engine.catalog.find(tableKey(name)).isDefined
 
+  /** [[hasTable]] after reading what others committed, and with the tables of hosted catalogs */
+  def hasTableNow(name: String): Boolean =
+    val key = tableKey(name)
+    hostedOf(key) match
+      case Some((h, schema, table)) =>
+        hostedCatalog(h.name).tableExists(schema, table)
+      case None =>
+        // Opens the database of the key's schema, which another process may have created
+        logOf(key)
+        refreshWarehouse()
+        engine.catalog.find(key).isDefined
+
+  /**
+    * The database version of the last change of table `name`'s rows, from which it reads as it is
+    * now. None when it isn't an L-Store table
+    */
+  def storedVersion(name: String): Option[Long] = latestRowChange(name).map(_._1)
+
+  /**
+    * A version to read the rows at that table `name` had at version `written`. It is the latest one
+    * while they are unchanged, since `written` expires
+    */
+  def readableVersion(name: String, written: Long): Long = latestRowChange(name)
+    .collect {
+      case (changed, latest) if changed <= written =>
+        latest
+    }
+    .getOrElse(written)
+
+  // Safe while another thread runs a statement: it doesn't refresh the session
+  private def latestRowChange(name: String): Option[(Long, Long)] =
+    val key = tableKey(name)
+    logOf(key).flatMap(_.latestRowChange(key))
+
   /** The rows of the table from its metadata, or None when the table doesn't know them */
   def rowCount(name: String): Option[Long] = engine
     .catalog
@@ -4117,14 +4211,18 @@ class WvletEngineSession private (
     }
 
   /** Create or replace the table with the rows of the query (`create or replace table t as q`) */
-  def createTableAs(name: String, query: Relation)(using ctx: Context): Unit = guarded {
+  def createTableAs(name: String, query: Relation, request: Option[String] = None)(using
+      ctx: Context
+  ): Unit = guarded {
     // The stages of a flow stay on this process unless the run's queue targets the cluster
     val on =
       if ctx.requiredPlacement.contains(QueryPlacement.Cluster) then
         tableWriteEngine
       else
         engine
-    registerSchema(writer.saveTo(tableKey(name), pinReads(query), writeEngine = on))
+    asRequest(tableKey(name), request)(
+      registerSchema(writer.saveTo(tableKey(name), pinReads(query), writeEngine = on))
+    )
   }
 
   /** Drop the table if it exists */
@@ -4172,7 +4270,15 @@ class WvletEngineSession private (
   def tableKey(name: String): String =
     if name.startsWith(ShowKeyPrefix) then
       return name
-    val parts    = name.split("\\.").toList
+    val parts = name.split("\\.", -1).toList
+    if parts.exists(_.isEmpty) then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"A table name has an empty part: '${name}'")
+    // The access check takes such a name for one table of the default schema. Only a hosted catalog
+    // has more parts, for its nested namespaces
+    if parts.size > 3 && !isConnectorName(parts.head) && hostedOf(name).isEmpty then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"A table name has at most a catalog, a schema, and a table: '${name}'")
     val relative =
       parts match
         // information_schema reports the in-memory catalog name, `memory`, that tools qualify by,
@@ -4196,7 +4302,7 @@ class WvletEngineSession private (
         s"${db}.main.${t}"
       case (s :: t :: Nil, Some(db))
           if parts.size == 2 && (
-            s.equalsIgnoreCase("main") ||
+            Warehouse.sameName(s, "main") ||
               attached.get(db).exists(w => !s.equalsIgnoreCase(SystemSchema) && w.hasSchema(s))
           ) =>
         s"${db}.${s}.${t}"
@@ -4208,7 +4314,7 @@ class WvletEngineSession private (
           if parts.size == 2 && s.equalsIgnoreCase("system") &&
             !Set("catalogs", "branches")(rel.toLowerCase) =>
         s"${db}.system.${rel}"
-      case (s :: t :: Nil, _) if s.equalsIgnoreCase(schemaName) =>
+      case (s :: t :: Nil, _) if Warehouse.sameName(s, schemaName) =>
         t
       case (other, _) =>
         other.mkString(".")
@@ -4415,7 +4521,7 @@ class WvletEngineSession private (
           Catalog.TableSchema(Some(catalogName), name),
           Catalog.CreateMode.CREATE_IF_NOT_EXISTS
         )
-      case d: DropSchema if schemaKey(d.schema.fullName).equalsIgnoreCase(schemaName) =>
+      case d: DropSchema if Warehouse.sameName(schemaKey(d.schema.fullName), schemaName) =>
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(s"The default schema ${schemaName} can't be dropped on the wvlet engine")

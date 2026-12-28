@@ -14,8 +14,10 @@
 package wvlet.lang.server
 
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.access.AccessControl
 import wvlet.lang.test.WvletDITest
-import wvlet.uni.http.HttpServer
+import wvlet.uni.http.{HttpServer, Response}
+import wvlet.uni.rx.Rx
 
 import java.io.{ByteArrayOutputStream, IOException}
 import java.net.{InetSocketAddress, NetworkInterface, Socket}
@@ -145,3 +147,124 @@ class WvletServerHttpTest extends WvletDITest:
   }
 
 end WvletServerHttpTest
+
+/** A server on loopback with `--allowed-host`, as behind a proxy */
+class WvletServerAllowedHostTest extends WvletDITest:
+  private val config = WvletServerConfig(
+    authToken = Some("test-secret-token"),
+    allowedHosts = Seq("wvlet.example.com", "*.internal.example")
+  )
+
+  initDesign:
+    _.add(WvletServer.testDesign(config))
+
+  private def status(host: String): Int =
+    Using.resource(Socket("127.0.0.1", dep[HttpServer].localPort)) { socket =>
+      socket.setSoTimeout(10000)
+      val request = Seq("GET /ready HTTP/1.1", s"Host: ${host}", "Connection: close")
+      socket.getOutputStream.write(request.mkString("", "\r\n", "\r\n\r\n").getBytes(ISO_8859_1))
+      String(socket.getInputStream.readAllBytes(), ISO_8859_1).split(" ")(1).toInt
+    }
+
+  test("answer the allowed host names beside loopback, and no other") {
+    for host <- Seq(
+        "wvlet.example.com",
+        "WVLET.example.com:443",
+        "a.internal.example",
+        "localhost:1"
+      )
+    do
+      (host, status(host)) shouldBe (host, 200)
+    for host <- Seq("evil.example", "x.wvlet.example.com", "internal.example", "10.0.0.5") do
+      (host, status(host)) shouldBe (host, 403)
+  }
+
+  test("limit a server on another address to loopback and the names it is given") {
+    def hosts(names: String*) =
+      WvletServer
+        .httpServerConfig(0, _ => Rx.single(Response.ok), "0.0.0.0", names)
+        .effectiveAllowedHosts
+    hosts() shouldBe Seq("*")
+    hosts("wvlet.example.com").contains("*") shouldBe false
+    hosts("wvlet.example.com").toSet.intersect(Set("localhost", "wvlet.example.com")).size shouldBe
+      2
+  }
+
+  test("need authentication and names") {
+    def errorOf(c: WvletServerConfig): String =
+      intercept[WvletLangException](
+        c.checkAuthentication(c.loadAuthenticators(), AccessControl.allowAll)
+      ).getMessage
+    errorOf(config.copy(authToken = None)) shouldContain "--allowed-host needs WVLET_SERVER_TOKEN"
+    for name <- Seq("*", "*.", "https://wvlet.example.com", "wvlet.example.com:443", "a b", "") do
+      errorOf(config.copy(allowedHosts = Seq(name))) shouldContain "is not a host name"
+  }
+
+end WvletServerAllowedHostTest
+
+/** A server without a token, which any web page open on this host can send requests to */
+class WvletServerCrossSiteTest extends WvletDITest:
+
+  initDesign:
+    _.add(WvletServer.testDesign)
+
+  private val rpcPath = "/wvlet.lang.api.v1.frontend.FrontendApi/status"
+
+  /** The status of a POST by a page of another site, or by a client, to this server */
+  private def post(path: String, body: String, headers: String*): Int =
+    val port = dep[HttpServer].localPort
+    Using.resource(Socket("127.0.0.1", port)) { socket =>
+      socket.setSoTimeout(10000)
+      val head =
+        Seq(
+          s"POST ${path} HTTP/1.1",
+          s"Host: localhost:${port}",
+          "Content-Type: text/plain",
+          s"Content-Length: ${body.length}",
+          "Connection: close"
+        ) ++ headers
+      socket.getOutputStream.write(head.mkString("", "\r\n", "\r\n\r\n").getBytes(ISO_8859_1))
+      socket.getOutputStream.write(body.getBytes(ISO_8859_1))
+      String(socket.getInputStream.readAllBytes(), ISO_8859_1).split(" ")(1).toInt
+    }
+
+  private val requests = Seq(
+    "/v1/statement" -> """{"query":"select 1"}""",
+    rpcPath         -> """{"request":{}}"""
+  )
+
+  test("refuse a POST from a page of another site or port") {
+    val port = dep[HttpServer].localPort
+    for
+      (path, body) <- requests
+      headers      <- Seq(
+        Seq("Origin: https://evil.example"),
+        Seq("Origin: https://evil.example", "Sec-Fetch-Site: cross-site"),
+        Seq("Origin: http://localhost:3000", "Sec-Fetch-Site: same-site"),
+        Seq("Origin: http://localhost:3000"),
+        Seq(s"Origin: http://evil.example:${port}"),
+        Seq("Origin: null"),
+        Seq("Sec-Fetch-Site: cross-site")
+      )
+    do
+      (path, headers, post(path, body, headers*)) shouldBe (path, headers, 403)
+  }
+
+  test("answer a POST from the server's own pages and from clients that aren't browsers") {
+    val port = dep[HttpServer].localPort
+    for
+      (path, body) <- requests
+      headers      <- Seq(
+        Nil,
+        Seq(s"Origin: http://localhost:${port}"),
+        Seq(s"Origin: http://localhost:${port}", "Sec-Fetch-Site: same-origin"),
+        // A development proxy, or one that sends the server's own address as the Host
+        Seq("Origin: http://localhost:5173", "Sec-Fetch-Site: same-origin"),
+        // fetch of Node.js
+        Seq("Sec-Fetch-Mode: cors")
+      )
+    do
+      (path, headers, post(path, body, headers*)) shouldBe (path, headers, 200)
+  }
+
+end WvletServerCrossSiteTest

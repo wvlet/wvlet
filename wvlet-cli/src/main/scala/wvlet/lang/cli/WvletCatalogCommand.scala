@@ -33,7 +33,7 @@ import java.nio.file.Path
 case class WvletCatalogOption(
     @option(prefix = "-w", description = "Working folder")
     workFolder: String = ".",
-    @option(prefix = "--profile", description = "Profile to use")
+    @option(prefix = "-p,--profile", description = "Profile to use")
     profile: Option[String] = None,
     @option(prefix = "--catalog", description = "Catalog to import (default: profile catalog)")
     catalog: Option[String] = None,
@@ -51,7 +51,7 @@ case class WvletCatalogOption(
 case class WvletCatalogDiffOption(
     @option(prefix = "-w", description = "Working folder")
     workFolder: String = ".",
-    @option(prefix = "--profile", description = "Profile to use")
+    @option(prefix = "-p,--profile", description = "Profile to use")
     profile: Option[String] = None,
     @option(prefix = "--catalog", description = "Catalog to check (default: profile catalog)")
     catalog: Option[String] = None,
@@ -81,7 +81,7 @@ class WvletCatalogCommand(opts: WvletCliGlobalOption)
   @command(description = "Show the usage of catalog commands", isDefault = true)
   def help: Unit = info(
     "Usage: wvlet catalog (import|diff) [--profile p] [--catalog c] [--schema s], " +
-      "or wvlet catalog (compact-catalog|rewrite-files|export-iceberg|check|expire|remove-orphans) <database path> [--profile <AWS profile>]"
+      "or wvlet catalog (compact-catalog|rewrite-files|export-iceberg|check|expire|remove-orphans) <database path> [--aws-profile <name>]"
   )
 
   private def handleError[U](body: => U): U =

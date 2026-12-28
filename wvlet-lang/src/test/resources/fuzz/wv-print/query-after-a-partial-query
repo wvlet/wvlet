@@ -1,0 +1,4 @@
+def r=where q
+from
+select c
+save to j

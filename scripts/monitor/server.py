@@ -13,6 +13,7 @@ commands for it, asks for a key, and a runner per machine runs beside it. See de
 """
 import argparse
 import hashlib
+import io
 import json
 import os
 import plistlib
@@ -22,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import zipfile
 from pathlib import Path
 
 from collect import ssh
@@ -30,6 +32,12 @@ from install import archive, edit_crontab
 SCRIPTS = Path(__file__).resolve().parent
 RUNNER = SCRIPTS.parent / "runner/runner.py"
 MARK = "# wvlet-server-for-monitor"
+SERVER_FILES = "home/.wvlet/server"  # where the server looks for its settings, by fixed names
+STATE = "work/.wvlet"  # the server's projects and jobs, in a folder that an update backs up
+OLD_ITEMS = "home/.cache/wvlet/target/flow-runs/items.db"  # where builds before `server-state` kept the flows' items
+SERVER_FILES_CLASS = "wvlet/lang/server/ServerFiles.class"  # reads them. Builds without it ignore the folder
+OLD_BUILD = ("doesn't read the server's settings and keys, so it would start without keys. "
+             "Nothing was changed. Pass --package with a newer build")
 AGENTS = Path.home() / "Library/LaunchAgents"
 LOCAL = Path.home() / ".local/share/wvlet-monitor"
 LABEL = "org.xerial.wvlet-monitor"
@@ -38,15 +46,12 @@ LABEL = "org.xerial.wvlet-monitor"
 SERVER = """#!/bin/bash
 cd "$(dirname "$0")" && echo $$ > server.pid
 root=$PWD; cd work
+export WVLET_HOME=$root/home/.wvlet  # its server/ has the files of the server
 exec nice -n 19 {java}/bin/java -Xmx{memory} -XX:ActiveProcessorCount=2 -XX:+ExitOnOutOfMemoryError \\
   --enable-native-access=ALL-UNNAMED -Dprog.home="$root/current" -Duser.home="$root/home" \\
   -cp "$root/current/lib/*" wvlet.lang.cli.WvletMain \\
-  server --host 127.0.0.1 --port {port} --profile monitor -w "$root/work" \\
-  --max-running-queries 4 --job-retention {job_retention}{queue}
+  server -w "$root/work"
 """
-QUEUE = """ \\
-  --machines "$root/machines.json" --api-keys "$root/api-keys.json" --access-policy "$root/access.json" \\
-  --unrecorded-user collector"""
 COLLECTOR = """#!/bin/bash
 cd "$(dirname "$0")" && echo $$ > collector.pid
 exec nice -n 10 python3 -u scripts/collect.py collect.json
@@ -58,9 +63,15 @@ exec python3 -u scripts/runner.py --server http://127.0.0.1:{port} --token-file 
 """
 # The runner's key is made on the host and never leaves it
 RUNNER_KEY = """mkdir -p keys; [ -s keys/runner ] || head -c 32 /dev/urandom | base64 -w0 > keys/runner
-sed -i "s/RUNNER_SHA256/$(sha256sum < keys/runner | cut -d' ' -f1)/" new/api-keys.json
+sed -i "s/RUNNER_SHA256/$(sha256sum < keys/runner | cut -d' ' -f1)/" new/home/.wvlet/server/api-keys.json
 """
 KEYS = ("admin", "submit", "collector")  # made on this Mac
+# Resumed flow runs need the items of their earlier attempts
+KEEP_ITEMS = f"""if [ -f {OLD_ITEMS} ] && [ ! -f {STATE}/jobs/items.db ]; then
+  mkdir -p {STATE}/jobs
+  for s in -wal -shm ""; do [ ! -f {OLD_ITEMS}$s ] || cp -p {OLD_ITEMS}$s {STATE}/jobs/items.db$s; done
+fi
+"""
 # A process that holds its lock is the one that wrote the pid
 STOP = """stop() { flock -n $1.lock true || kill $(cat $1.pid) || true; for i in $(seq 120); do flock -n $1.lock true && return; sleep 0.5; done
   echo "$1 doesn't stop" >&2; exit 1; }
@@ -103,9 +114,9 @@ def queue_files(config, keys):
     for machine in machines:
         grants += [{"privilege": p, "on": f"machine {machine['name']}", "to": f"user {user}"}
                    for p, user in (("run_task", "submit"), ("serve", "runner"))]
-    files = {"machines.json": {"machines": {m["name"]: m["tasks"] for m in machines}},
+    files = {"machines.jsonc": {"machines": {m["name"]: m["tasks"] for m in machines}},
              "api-keys.json": {"keys": users}, "access.json": {"grants": grants}}
-    files = {name: json.dumps(content, indent=2).encode() for name, content in files.items()}
+    files = {f"{SERVER_FILES}/{name}": json.dumps(content, indent=2).encode() for name, content in files.items()}
     for machine in machines:
         options = ["--machine", machine["name"], "--folder", "~"]
         options += ["--lock", machine["locks"][0]] if machine.get("locks") else []
@@ -134,10 +145,15 @@ def host_files(config, keys=None):
     settings.update(server=f"http://127.0.0.1:{host['port']}", machines=machines)
     if keys:
         settings["token_file"] = "keys/collector"
+    server = {"host": "127.0.0.1", "port": host["port"], "profile": "monitor", "maxRunningQueries": 4,
+              "projectsDir": f"{folder}/{STATE}/projects", "jobsDir": f"{folder}/{STATE}/jobs",
+              "jobRetention": host.get("job_retention", "30d" if keys else "1d"),
+              # Without a queue, everyone with an account on the host is an admin (see the README)
+              **({"unrecordedUsers": ["collector"]} if keys else {"authentication": "none"})}
     java = host["java_home"]
     return {
-        "server.sh": SERVER.format(java=shlex.quote(java), memory=host.get("memory", "1g"), port=host["port"],
-                                    job_retention=host.get("job_retention", "30d" if keys else "1d"), queue=QUEUE if keys else "").encode(),
+        "server.sh": SERVER.format(java=shlex.quote(java), memory=host.get("memory", "1g")).encode(),
+        f"{SERVER_FILES}/server.jsonc": json.dumps(server, indent=2).encode(),
         "collector.sh": COLLECTOR.encode(),
         "collect.json": json.dumps(settings, indent=2).encode(),
         "profiles.json": json.dumps(profile, indent=2).encode(),
@@ -156,9 +172,26 @@ def crontab_lines(folder, runners=()):
     return [*start, f"7 * * * * cd {shlex.quote(folder)} && find {logs} -name 'query-events-*' -mtime +{30 if runners else 2} -delete {MARK}"]
 
 
+def reads_server_files(package):
+    """Whether the server in a package (.tar.gz) reads its files"""
+    with tarfile.open(package) as tar:
+        return any(SERVER_FILES_CLASS in zipfile.ZipFile(io.BytesIO(tar.extractfile(file).read())).namelist()
+                   for file in tar if file.isfile() and Path(file.name).match("lib/wvlet*.jar"))
+
+
+def check_current(folder):
+    """Shell that stops when the installed build doesn't read the server's files"""
+    check = ("import pathlib, sys, zipfile; sys.exit(not any(sys.argv[2] in zipfile.ZipFile(jar).namelist() "
+             "for jar in pathlib.Path(sys.argv[1]).glob('current/lib/wvlet*.jar')))")
+    return f"""python3 -c {shlex.quote(check)} {shlex.quote(folder)} {SERVER_FILES_CLASS} || {{
+  echo {shlex.quote(f"The build in {folder}/current {OLD_BUILD}")} >&2; exit 1; }}
+"""
+
+
 def install_script(folder, package, runners=()):
     """Shell that reads the files from stdin. The programs stop only after the new files are there, and cron starts them"""
     lines = "\n".join(crontab_lines(folder, runners))
+    check = "" if package else check_current(folder)
     folder = shlex.quote(folder)
     unpack = ""
     if package:
@@ -172,17 +205,18 @@ rm new/package.tar.gz; test -d "packages/$package/lib"
 for d in data work; do [ ! -d $d ] || cp -a $d $backup/; done; readlink current > $backup/package || true
 echo "The data before the update: $PWD/$backup"
 ls -d backups/* | head -n -2 | xargs -r rm -r
-""" if package else ""
+""" + KEEP_ITEMS if package else ""
     link = ('ln -sfn "packages/$package" current; '
-            'find packages -mindepth 1 -maxdepth 1 ! -name "$package" -exec rm -r {} +') if package else "test -d current"
-    return edit_crontab(MARK) + STOP + f"""mkdir -p {folder}; cd {folder}
+            'find packages -mindepth 1 -maxdepth 1 ! -name "$package" -exec rm -r {} +') if package else ""
+    return edit_crontab(MARK) + check + STOP + f"""mkdir -p {folder}; cd {folder}
 rm -rf new; mkdir -p new work home/.wvlet; tar -xf - -C new
 {unpack}trap 'crontab "$old"; rm -f "$old" "$new"' EXIT  # what ran before starts again if a step fails
 crontab "$new"
 stop collector; stop server
 {DRAIN}{keep}{link}
 sed "s|\\$HOME|$HOME|g" new/profiles.json > home/.wvlet/profiles.json; rm new/profiles.json
-{RUNNER_KEY if runners else ""}cp -r new/. .; rm -r new
+sed -i "s|\\$HOME|$HOME|g" new/{SERVER_FILES}/server.jsonc
+{RUNNER_KEY if runners else ""}rm -rf {SERVER_FILES}; cp -r new/. .; rm -r new
 for f in server collector; do [ ! -f $f.log ] || mv $f.log $f.log.old; done
 printf '%s\\n' {shlex.quote(lines)} >> "$new"; crontab "$new"
 trap 'rm -f "$old" "$new"' EXIT
@@ -268,13 +302,17 @@ def main():
         subprocess.run(ssh(host, "bash", "-c", remove_script(host["folder"])), check=True)
         print(f"removed. The data is still in {host['folder']}")
         return
+    if args.package and not reads_server_files(args.package):
+        sys.exit(f"The build in {args.package} {OLD_BUILD}")
     key_folder = Path(args.config).resolve().parent / "keys"
     runners = [f"runner-{m['name']}" for m in queued(config)]
     files, package = host_files(config, make_keys(key_folder) if runners else None), None
     if args.package:
         package = args.package.name.removesuffix(".tar.gz")
         files["package.tar.gz"] = args.package.read_bytes()
-    subprocess.run(ssh(host, "bash", "-c", install_script(host["folder"], package, runners)), input=archive(files), check=True)
+    done = subprocess.run(ssh(host, "bash", "-c", install_script(host["folder"], package, runners)), input=archive(files))
+    if done.returncode != 0:
+        sys.exit(done.returncode)  # the machine or ssh said why
     if "github" in config:
         install_agents(config, key_folder / "collector" if runners else None)
     if runners and args.package:

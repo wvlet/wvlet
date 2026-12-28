@@ -45,22 +45,22 @@ Rows of a DuckDB connector reach the engine as a temporary Parquet file, which i
 
 ## Sending small inputs to a connector
 
-When one side of a join is a remote table and the other side is small and comes from elsewhere (an imported L-Store table, a local file, `values`), the Wvlet engine reads the small side first and writes its rows into the remote query as `VALUES`. The join, and the aggregation above it, then run on the connector. A query whose every input ends up on one connector becomes a single remote query.
+When one side of a join is a remote table and the other side is small and comes from elsewhere (an imported L-Store table, a local file, `values`), and [the data boundary](federated-queries.md#the-data-boundary) lets its rows go to the connector, the Wvlet engine reads the small side first and writes its rows into the remote query as `VALUES`. The join, and the aggregation above it, then run on the connector. A query whose every input ends up on one connector becomes a single remote query.
 
 - Applies to inner joins, and to LEFT joins whose kept side is the remote table.
 - The small side may have at most `shipMaxRows` rows (default 1,000), and all inputs sent into one connector's queries of a statement at most `shipMaxBytes` of SQL text (default 262,144 bytes). Set both in the receiving connector's `properties`. TD's Trino accepts at most 1,000,000 characters of query text.
 - Columns of types without a SQL literal (`char`, `timestamp with time zone`, arrays, maps, structs, JSON) keep their input on the engine.
-- Which rows may be sent at all is decided by [the data boundary](federated-queries.md#the-data-boundary).
 
 When the small side isn't sent, the Wvlet engine reads it first and sends its join keys to the connector holding the large side as `where <key> in (…)`:
 
+- Only when the data boundary lets the rows of every other input of the query go to that connector, since keys are data too.
 - Only when the small side is estimated at most 10,000 rows and the large side at least ten times as many.
 - Integer and date keys turn into a `between` range past 10,000 keys.
 - String keys are sent up to 10,000 keys and 256 KB of text.
 
 ## Temporary copies for pinned models
 
-A [pinned model](federated-queries.md#run-part-of-a-query-in-a-warehouse-as-written) may read inputs from elsewhere. The Wvlet engine sends each one into the model's query:
+A [pinned model](federated-queries.md#run-part-of-a-query-in-a-warehouse-as-written) may read inputs from elsewhere, when [the data boundary](federated-queries.md#the-data-boundary) lets their rows go to its connector. The Wvlet engine sends each one into the model's query:
 
 1. As `VALUES`, within the connector's `shipMaxRows` and `shipMaxBytes`.
 2. Otherwise as a temporary table `_wv_copy_<id>`, loaded with batched `INSERT` statements and dropped when the statement ends, also when it fails or is cancelled. DuckDB connectors always take copies. Trino and Snowflake connectors take them only when their `properties` set `"stagingSchema"` to a schema Wvlet may create and drop tables in, such as `"memory.staging"` or `"analytics.tmp"`. A copy holds at most `copyMaxRows` rows (default 1,000,000).
@@ -85,7 +85,8 @@ Set these in a connector's `properties` in `~/.wvlet/profiles.json`:
 | Property | Default | Meaning |
 | --- | --- | --- |
 | `maxRemoteRows` | 1,000,000 for Trino and Snowflake, off for others | Rows a statement may read from this connector into the Wvlet engine; `0` turns the limit off |
-| `shipRows` | `false` | Allow this connector's rows to be sent into other connectors' queries and copies |
+| `acceptLocalRows` | `false` | Let rows and join keys of engine tables, imported databases, and local files be sent into this connector's queries and copies |
+| `shipRows` | `false` | Let this connector's rows and join keys be sent into other connectors' queries and copies |
 | `shipMaxRows` | 1,000 | Rows of one input sent into this connector's query as `VALUES`, and of each `INSERT` batch of a copy |
 | `shipMaxBytes` | 262,144 | Bytes of SQL text for all inputs sent into this connector's queries of a statement, and of each `INSERT` batch of a copy |
 | `stagingSchema` | none | `<schema>` or `<catalog>.<schema>` where Trino and Snowflake take temporary copies; DuckDB uses its current schema unless set |

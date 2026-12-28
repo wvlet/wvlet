@@ -31,10 +31,15 @@ import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.distributed.ClusterOptions
+import wvlet.lang.engine.distributed.ClusterTlsConfig
 import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.distributed.ClusterWorkerConfig
 import wvlet.lang.engine.distributed.ExecutionMode
+import wvlet.lang.engine.distributed.ScalerTimes
+import wvlet.lang.engine.distributed.ScalingPolicy
+import wvlet.lang.engine.distributed.StartedWorker
 import wvlet.lang.engine.distributed.WorkerLauncher
+import wvlet.lang.engine.distributed.WorkerStarter
 import wvlet.lang.server.auth.Authenticator
 import wvlet.lang.server.job.JobStore
 import wvlet.uni.design.Session
@@ -489,7 +494,10 @@ class WvletServerClusterTest extends UniTest:
       |}""".stripMargin
 
   // A server whose work folder has a flow, and the queues above
-  private def withQueues[A](cluster: Boolean)(f: Session => A): A =
+  private def withQueues[A](
+      cluster: Boolean,
+      configure: ServerClusterConfig => ServerClusterConfig = identity
+  )(f: Session => A): A =
     val work = java.nio.file.Files.createTempDirectory("wvlet-server-queues").toRealPath()
     java
       .nio
@@ -502,8 +510,10 @@ class WvletServerClusterTest extends UniTest:
     val file   = java.nio.file.Files.writeString(work.resolve("queues.jsonc"), queues)
     val config =
       Option.when(cluster)(
-        ServerClusterConfig("127.0.0.1", 0, ClusterToken(token)).withOptions(
-          ClusterOptions().withLiveSizing(true).withNoWorkerMillis(300)
+        configure(
+          ServerClusterConfig("127.0.0.1", 0, ClusterToken(token)).withOptions(
+            ClusterOptions().withLiveSizing(true).withNoWorkerMillis(300)
+          )
         )
       )
     WvletServer
@@ -622,19 +632,11 @@ class WvletServerClusterTest extends UniTest:
     val durable  = exchange.serverClusterConfig(Some(ClusterToken(token))).get
     durable.exchange.map(_.root) shouldBe Some("s3://bucket/exchange")
     durable.modeOptions.durableMillis shouldBe 3_600_000.0
-    exchange
-      .copy(clusterDurableAfter = Some("30m"))
-      .serverClusterConfig(Some(ClusterToken(token)))
-      .get
-      .modeOptions
-      .durableMillis shouldBe 1_800_000.0
     Seq(
-      exchange.copy(clusterPort = None)                 -> "--cluster-port",
-      c.copy(clusterDurableAfter = Some("30m"))         -> "needs --cluster-exchange",
-      exchange.copy(clusterDurableAfter = Some("long")) -> "Invalid --cluster-durable-after",
-      exchange.copy(allowRemote = Seq("s3://bucket/"))  -> "overlaps --allow-remote",
-      exchange.copy(duckdbExternalAccess = true)        -> "--duckdb-external-access",
-      exchange.copy(jobLog = Some("s3://bucket/exchange/jobs")) -> "overlaps --job-log",
+      exchange.copy(clusterPort = None)                         -> "--cluster-port",
+      exchange.copy(allowRemote = Seq("s3://bucket/"))          -> "overlaps --allow-remote",
+      exchange.copy(duckdbExternalAccess = true)                -> "--duckdb-external-access",
+      exchange.copy(jobLog = Some("s3://bucket/exchange/jobs")) -> "overlaps jobLog",
       c.copy(clusterExchange = Some("/data/exchange"))          -> "s3://"
     ).foreach { (config, message) =>
       val e = intercept[WvletLangException] {
@@ -644,6 +646,161 @@ class WvletServerClusterTest extends UniTest:
       e.getMessage shouldContain message
     }
     c.serverClusterConfig(Some(ClusterToken(token))).get.toString.contains(token) shouldBe false
+  }
+
+  // Workers on this machine that the server starts itself
+  private def selfScaling(max: Int, idleMillis: Long)(c: ServerClusterConfig): ServerClusterConfig =
+    c.withWorkers(
+      ServerWorkersConfig(
+        ScalingPolicy(maxWorkers = max, idleMillis = idleMillis),
+        s"target/server-cluster/auto-${System.nanoTime()}",
+        heapBytes = Some(512L << 20)
+      )
+    )
+
+  private def failingWorkers(c: ServerClusterConfig): ServerClusterConfig =
+    val starter =
+      new WorkerStarter:
+        val slots                            = 1
+        val threads                          = 1
+        def start(id: String): StartedWorker = throw java.io.IOException("no such command")
+    selfScaling(1, 0)(c).copy(workers =
+      selfScaling(1, 0)(c)
+        .workers
+        .map(_.withStarter(_ => starter).withTimes(ScalerTimes(retryMillis = 300)))
+    )
+
+  test("should start workers for a query, tell that it waits for them, and stop them") {
+    withServerJobs(Some(ExecutionMode.Distributed), configure = selfScaling(2, 500)) {
+      (service, cluster, jobs) =>
+        val coordinator = cluster.cluster.get.coordinator
+        coordinator.liveWorkers shouldBe 0
+        val id =
+          service.enqueue(QueryRequest(query = query, querySelection = QuerySelection.All)).queryId
+        eventually("the reason it waits")(
+          service.workerWaitOf(id).contains("a cluster worker is starting") ||
+            service.detail(id).summary.status.isFinished
+        )
+        service.detail(id).summary.status shouldBe QueryStatus.RUNNING
+        eventually("a wanted worker")(cluster.status.flatMap(_.scaling).exists(_.wanted == 1))
+        eventually("the query")(service.detail(id).summary.status.isFinished)
+        val d = service.detail(id)
+        d.errors shouldBe Nil
+        d.enginePlans.head shouldContain "Runs on the cluster"
+        service.workerWaitOf(id) shouldBe None
+        eventually("no worker")(coordinator.liveWorkers == 0)
+        coordinator.stats.lostWorkers.get() shouldBe 0L
+        coordinator.stats.queryRetries.get() shouldBe 0L
+    }
+  }
+
+  test("should fail queries and queued jobs when no worker can be started") {
+    withServerJobs(Some(ExecutionMode.Distributed), configure = failingWorkers) { (service, _, _) =>
+      val d = run(service, query)
+      d.summary.status shouldBe QueryStatus.FAILED
+      d.errors.mkString shouldContain "couldn't start one"
+    }
+    withQueues(cluster = true, configure = failingWorkers) { session =>
+      val service = session.build[QueryService]
+      session.build[ServerCluster].start()
+      val id =
+        service
+          .enqueue(
+            QueryRequest(
+              query = query,
+              querySelection = QuerySelection.All,
+              clientTag = Some("there")
+            )
+          )
+          .queryId
+      service.admission.waitingReason(id) shouldBe Some("a cluster worker is starting")
+      eventually("the job to fail")(service.detail(id).summary.status.isFinished)
+      service.detail(id).errors.mkString shouldContain "couldn't start one"
+    }
+  }
+
+  test("should start workers for the jobs and flow stages of a queue") {
+    withQueues(cluster = true, configure = selfScaling(2, 60_000)) { session =>
+      val service = session.build[QueryService]
+      val cluster = session.build[ServerCluster]
+      cluster.start()
+      val ids = (1 to 3).map { i =>
+        service
+          .enqueue(
+            QueryRequest(
+              query = query,
+              querySelection = QuerySelection.All,
+              sessionId = Some(s"s${i}"),
+              clientTag = Some("there")
+            )
+          )
+          .queryId
+      }
+      service.admission.waitingReason(ids.head) shouldBe Some("a cluster worker is starting")
+      // One for each job, up to the maximum
+      eventually("two wanted workers")(cluster.status.flatMap(_.scaling).exists(_.wanted == 2))
+      ids.foreach { id =>
+        eventually(s"job ${id}")(service.detail(id).summary.status.isFinished)
+        service.detail(id).errors shouldBe Nil
+      }
+    }
+  }
+
+  test("should read the options of the workers that the server starts") {
+    val c = WvletServerConfig(clusterPort = Some(0), clusterWorkers = Some("1-8"))
+    def workersOf(c: WvletServerConfig) =
+      c.serverClusterConfig(Some(ClusterToken(token))).flatMap(_.workers).get
+    workersOf(c).policy shouldBe ScalingPolicy(maxWorkers = 8, minWorkers = 1)
+    workersOf(c.copy(clusterWorkers = Some("4"))).policy shouldBe ScalingPolicy(maxWorkers = 4)
+    val set = workersOf(c.copy(clusterWorkerIdle = Some("30s"), clusterWorkerMemory = Some("2GB")))
+    set.policy.idleMillis shouldBe 30_000L
+    set.heapBytes shouldBe Some(2L << 30)
+    Seq(
+      c.copy(clusterPort = None)                                    -> "--cluster-port",
+      c.copy(clusterWorkers = None, clusterWorkerIdle = Some("1m")) -> "need --cluster-workers",
+      c.copy(clusterWorkers = Some("0"))                            -> "Invalid --cluster-workers",
+      c.copy(clusterWorkers = Some("4-1"))                          -> "Invalid --cluster-workers",
+      c.copy(clusterWorkers = Some("many"))                         -> "Invalid --cluster-workers",
+      c.copy(clusterWorkerIdle = Some("long"))                      -> "Invalid clusterWorkerIdle"
+    ).foreach { (config, message) =>
+      intercept[WvletLangException] {
+        config.serverClusterConfig(Some(ClusterToken(token)))
+      }.getMessage shouldContain message
+    }
+  }
+
+  test("should read the launcher of the workers, and check that they reach the cluster") {
+    val file = File("target/server-cluster/launcher.json")
+    file.getParentFile.mkdirs()
+    java
+      .nio
+      .file
+      .Files
+      .writeString(
+        file.toPath,
+        """{"launcher": "ecs", "region": "us-east-1", "cluster": "c", "taskDefinition": "w",
+          "container": "wvlet", "subnets": ["subnet-1"], "cpus": 4,
+          "coordinator": "http://10.0.1.5:9091", "launchTimeoutSeconds": 240}"""
+      )
+    val c = WvletServerConfig(
+      clusterPort = Some(9091),
+      clusterHost = "0.0.0.0",
+      clusterWorkers = Some("0-8"),
+      clusterWorkerLauncher = Some(file.getPath)
+    )
+    val workers = c.serverClusterConfig(Some(ClusterToken(token)), None).flatMap(_.workers).get
+    workers.starter.isDefined shouldBe true
+    workers.times.startTimeoutMillis shouldBe 240_000L
+    def errorOf(c: WvletServerConfig, tls: Option[ClusterTlsConfig] = None) =
+      intercept[WvletLangException](c.serverClusterConfig(Some(ClusterToken(token)), tls))
+        .getMessage
+    errorOf(c.copy(clusterWorkers = None)) shouldContain "needs --cluster-workers"
+    // A server without a cluster doesn't read its TLS settings, which may be incomplete
+    WvletServerConfig().serverClusterConfig(None, fail("not needed")) shouldBe None
+    errorOf(c.copy(clusterWorkerMemory = Some("2GB"))) shouldContain "The task definition sets"
+    errorOf(c.copy(clusterHost = "127.0.0.1")) shouldContain "can't reach clusterHost 127.0.0.1"
+    errorOf(c.copy(clusterWorkerLauncher = Some("no.json"))) shouldContain "not found: no.json"
+    errorOf(c, Some(ClusterTlsConfig("cert.pem", "key.pem"))) shouldContain "speaks https"
   }
 
 end WvletServerClusterTest

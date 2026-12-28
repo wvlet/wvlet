@@ -63,6 +63,9 @@ class AsOfJoinOp(
         .map(_.display)
         .mkString(",")}, ${leftValue.display} ${op} ${rightValue.display})"
 
+  // The query's memory budget, captured where the join is planned: the right rows and their index
+  private val memory = MemoryContext.current.child()
+
   private var build: Batch      = null
   private var table: GroupTable = null
   // Per group: right row indexes sorted by value, and the values in the same order
@@ -70,7 +73,8 @@ class AsOfJoinOp(
   private var groupValues: Array[Array[Any]] = null
 
   private def buildTable(): Unit =
-    build = Operator.materialize(right)
+    build = memory.materialize(right)
+    memory.reserve(build.size * AsOfJoinOp.IndexBytesPerRow)
     val keyVecs = rightKeys.map(_.eval(build)).toArray
     val values  = rightValue.eval(build)
     // Rows with NULL keys or values never match
@@ -88,6 +92,9 @@ class AsOfJoinOp(
         1
       else
         table.numGroups
+    memory.reserve(
+      numGroups * (AsOfJoinOp.IndexBytesPerGroup + MemoryContext.boxedRowBytes(keyVecs, build.size))
+    )
     val grouped = Array.fill(numGroups)(Array.newBuilder[Int])
     valid.indices.foreach(k => grouped(ids(k)) += valid(k))
     groupRows = grouped.map { b =>
@@ -183,3 +190,9 @@ class AsOfJoinOp(
   end probeBatch
 
 end AsOfJoinOp
+
+object AsOfJoinOp:
+  // A right row's position in its group while grouping and sorting, and its boxed value
+  private val IndexBytesPerRow = 72L
+  // A group's table entry, its two arrays, and the builder they come from
+  private val IndexBytesPerGroup = 160L

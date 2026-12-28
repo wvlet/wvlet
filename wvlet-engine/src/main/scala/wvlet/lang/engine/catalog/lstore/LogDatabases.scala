@@ -123,10 +123,10 @@ object LogDatabases:
     * Queries can't name it here: this skips the remote access policy, which limits what queries
     * read, and registers no database, so a query on the same path is still checked
     */
-  private[lang] def operatorStorage(root: String): LogStorage =
+  private[lang] def operatorStorage(root: String, s3: S3Settings = S3Settings.default): LogStorage =
     val uri = objectUri(root)
     new ObjectLogStorage(
-      storeFor(uri, accessOf(uri, DatabaseStoreOptions.default, S3Settings.default)),
+      storeFor(uri, accessOf(uri, DatabaseStoreOptions.default, s3)),
       uri,
       LogCatalog.parallelCalls
     )

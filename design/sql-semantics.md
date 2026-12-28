@@ -18,6 +18,14 @@ DuckDB, PostgreSQL, and Trino, and SQLite where its type rules apply. DuckDB is 
 
 Speed is not a reason to keep a result that rules 1, 2, or 5 call wrong. Under rule 6 the cheaper representation may stay.
 
+## Text in generated SQL
+
+Text of a query must stay text in the SQL of every target, as access checks run before SQL is generated.
+
+- Write a string with `DBType.stringLiteral`, never with quotes of your own. A backslash in a Wvlet or SQL string is a plain character, and `StringQuote` escapes it for the databases that read it as an escape.
+- Write a name with `NameExpr.toSQLAttributeName`, `DBType.identifierQuote`, or `DBType.qualifiedName` (a table to write to). A name in backquotes can be any text, also as a type or a struct field.
+- `StringLiteralSqlTest` covers each kind of text, and `AccessCheckTest` that it can't add a table the check doesn't see.
+
 ## Who decides
 
 | Tier | Rules | Decision |

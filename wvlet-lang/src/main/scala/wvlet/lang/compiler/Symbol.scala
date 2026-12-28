@@ -130,7 +130,7 @@ class Symbol(val id: Int, val span: Span) extends LogSupport:
   def tree_=(t: SyntaxTreeNode): Unit =
     t match
       case l: LogicalPlan =>
-        trace(s"Set Symbol(${id}) to ${l.pp}")
+        trace(s"Set Symbol(${id}) to ${l.nodeName} at ${l.span}")
       case _ =>
     _tree = t
 

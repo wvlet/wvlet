@@ -1,0 +1,1 @@
+from t where a > 100_000d

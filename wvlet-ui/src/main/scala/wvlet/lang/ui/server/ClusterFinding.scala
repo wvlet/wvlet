@@ -16,6 +16,7 @@ package wvlet.lang.ui.server
 import wvlet.lang.api.v1.frontend.ClusterActivity
 import wvlet.lang.api.v1.frontend.ClusterWorkerStatus
 import wvlet.lang.api.v1.frontend.ClusterTaskSpan
+import wvlet.lang.api.v1.frontend.WorkerCluster
 import wvlet.lang.api.v1.query.ClusterStage
 import wvlet.lang.api.v1.query.ClusterTask
 import wvlet.lang.api.v1.query.ClusterTaskStatus
@@ -216,6 +217,17 @@ object ClusterStory:
     else
       "The size of its input isn't known."
 
+  /** The workers there are and should be, of a server that starts them itself */
+  def scaling(c: WorkerCluster): Option[String] = c
+    .scaling
+    .map { s =>
+      val live = c.workers.count(w => w.live && w.status != ClusterWorkerStatus.DRAINING)
+      val all  =
+        s"Workers: ${s.wanted} wanted, ${live} live, ${s.starting} starting. The server keeps ${s
+            .minWorkers} to ${s.maxWorkers}."
+      s.failure.fold(all)(why => s"${all} No more can start: ${why}.")
+    }
+
   def of(a: ClusterActivity): ClusterStory =
     val live    = a.cluster.map(_.workers.filter(_.live)).getOrElse(Nil)
     val running = ClusterTimeline.isRunning(a)
@@ -224,6 +236,19 @@ object ClusterStory:
         "This server runs every query itself",
         "Start it with --cluster-port and connect workers to run large queries on several machines."
       )
+    else if live.isEmpty && a.cluster.exists(_.scaling.isDefined) && (running || a.query.isEmpty)
+    then
+      val s = a.cluster.flatMap(_.scaling).get
+      s.failure match
+        case Some(why) =>
+          ClusterStory("No worker is connected", s"Queries that need one fail: ${why}.")
+        case None if s.wanted > 0 =>
+          ClusterStory("A worker is starting", "Queries that need one wait for it.")
+        case None =>
+          ClusterStory(
+            "No worker runs now",
+            s"The server starts up to ${s.maxWorkers} when a query needs them."
+          )
     else if live.isEmpty && (running || a.query.isEmpty) then
       ClusterStory(
         "No worker is connected",

@@ -9,6 +9,7 @@ import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.transform.ExpressionEvaluator
+import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.ModelSymbolInfo
@@ -17,7 +18,6 @@ import wvlet.lang.compiler.SQLDialect
 import wvlet.lang.compiler.WvletEngineFunctionNames
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
-import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.expr.NameExpr.EmptyName
 import wvlet.lang.model.plan.JoinType.*
@@ -32,6 +32,7 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.codegen.CodeFormatter
 import wvlet.lang.compiler.codegen.CodeFormatter.*
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
+import wvlet.lang.compiler.parser.DataTypeParser
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
@@ -40,6 +41,14 @@ import wvlet.lang.model.plan.SamplingMethod.reservoir
 import scala.collection.immutable.ListMap
 
 object SqlGenerator:
+  /** The name without quotes that is `word` in any case */
+  private def isWord(e: Expression, word: String): Boolean =
+    e match
+      case u: UnquotedIdentifier =>
+        u.unquotedValue.equalsIgnoreCase(word)
+      case _ =>
+        false
+
   /** Databases that set a table comment with a separate `COMMENT ON TABLE t IS '...'` */
   val commentOnDBTypes: Set[DBType] = Set(
     DBType.DuckDB,
@@ -48,19 +57,37 @@ object SqlGenerator:
     DBType.Oracle
   )
 
-  /** A SQL string literal of `s`, doubling its single quotes */
-  def sqlStringLiteral(s: String): String = s"'${s.replace("'", "''")}'"
+  /**
+    * Whether `s` stays a type name in SQL: words, and a nested type as SqlParser keeps it, such as
+    * `row(id bigint, name varchar)`, which can't close a parenthesis it didn't open
+    */
+  private def isTypeName(s: String): Boolean =
+    var depth = 0
+    // int[], int[3]
+    s.replaceAll("\\[[0-9]*\\]", "")
+      .forall {
+        case '(' =>
+          depth += 1
+          true
+        case ')' =>
+          depth -= 1
+          depth >= 0
+        case ',' =>
+          depth > 0
+        case c =>
+          c.isLetterOrDigit || "_ .<>?*:".contains(c)
+      } && depth == 0
 
   /** `COMMENT ON TABLE t IS '...'` */
-  def commentOnTableSQL(tableName: String, comment: String): String =
-    s"comment on table ${tableName} is ${sqlStringLiteral(comment)}"
+  def commentOnTableSQL(dbType: DBType, tableName: String, comment: String): String =
+    s"comment on table ${tableName} is ${dbType.stringLiteral(comment)}"
 
   /**
     * The inline `COMMENT '...'` clause of CREATE TABLE in the given database, or None if it uses
     * COMMENT ON instead
     */
   def inlineTableCommentSQL(dbType: DBType, comment: String): Option[String] =
-    val literal = sqlStringLiteral(comment)
+    val literal = dbType.stringLiteral(comment)
     if commentOnDBTypes.contains(dbType) then
       None
     else
@@ -712,7 +739,90 @@ object SqlGenerator:
               outputName(item).map(_.toLowerCase)
         }
         .toSet
-    shadowed.isEmpty || referencedNames(e).forall(n => !shadowed.contains(n))
+    // `sum` of `sum(x)` is no column
+    def columns = e.transformExpression {
+      case f: FunctionApply if f.base.isInstanceOf[Identifier] =>
+        f.copy(base = Wildcard(f.span))
+    }
+    shadowed.isEmpty || referencedNames(columns).forall(n => !shadowed.contains(n))
+
+  /**
+    * The select items below `s` when its `key`, an expression of SQL's ORDER BY, reads an input
+    * column that one of them redefines. Otherwise empty: the key means the same over the output
+    */
+  private[compiler] def itemsRedefining(s: Sort, key: Expression): List[Attribute] =
+    // The tables that `key` names for a column, or None where it gives only the column
+    def tablesOf(column: String): List[Option[String]] =
+      def loop(e: Expression): List[Option[String]] =
+        e match
+          case DotRef(q: Identifier, c, _, _) if c.leafName.equalsIgnoreCase(column) =>
+            List(Some(q.leafName))
+          case i: Identifier if i.leafName.equalsIgnoreCase(column) =>
+            List(None)
+          case _ =>
+            e.children.toList.flatMap(loop)
+      loop(key)
+    def isInputColumn(p: Project, item: Attribute): Boolean =
+      item match
+        case SingleColumn(name, DotRef(q: Identifier, column, _, _), _) =>
+          (
+            name.isEmpty || name.leafName.equalsIgnoreCase(column.leafName)
+          ) &&
+          hasTable(p.child, q.leafName) &&
+          tablesOf(column.leafName).forall {
+            case Some(table) =>
+              table.equalsIgnoreCase(q.leafName)
+            case None =>
+              // The key of a USING join is a column of its own
+              !joinsOnNames(p.child)
+          }
+        case _ =>
+          false
+    s.child match
+      case SelectOf(p)
+          if s.readsInput && !key.isInstanceOf[Identifier] &&
+            !scopeSafe(key, p.selectItems.filterNot(isInputColumn(p, _))) =>
+        p.selectItems
+      case _ =>
+        Nil
+
+  end itemsRedefining
+
+  /** Whether `name.x` is a column of a table in the FROM clause, and not a field of a struct */
+  private def hasTable(from: Relation, name: String): Boolean =
+    from match
+      case a: AliasedRelation =>
+        a.alias.leafName.equalsIgnoreCase(name)
+      case t: TableRef =>
+        t.name.leafName.equalsIgnoreCase(name)
+      case _: Project | _: SetOperation | _: WithQuery =>
+        false
+      case r =>
+        r.children
+          .exists {
+            case c: Relation =>
+              hasTable(c, name)
+            case _ =>
+              false
+          }
+
+  private def joinsOnNames(r: Relation): Boolean =
+    var found = false
+    r.traverse {
+      case j: Join if j.cond.isInstanceOf[NaturalJoin | JoinOnTheSameColumns] =>
+        found = true
+    }
+    found
+
+  private object SelectOf:
+    def unapply(r: Relation): Option[Project] =
+      r match
+        case p: Project =>
+          Some(p)
+        case d: Distinct =>
+          Some(d.child)
+        case _ =>
+          None
 
   /**
     * The column name a select item outputs: its alias, or the field of an unaliased reference such
@@ -1032,6 +1142,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     ) ||
       ctx.global.getContextUnit.getOrElse(ctx.compilationUnit).isSQL
 
+  /** The catalog or schema of the session, if the SQL is printed within one */
+  private def defaultOf(name: CompilerOptions => Option[String]): Option[String] =
+    if ctx eq Context.NoContext then
+      None
+    else
+      name(ctx.global.compilerOptions)
+
   def print(e: Expression): String =
     val doc = expr(e)
     formatter.render(0, doc)
@@ -1063,16 +1180,87 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             ) :+ text(end),
             text(";") + linebreak
           )
+        case u: UseSchema if dbType == DBType.Snowflake =>
+          group(wl("use", "schema", expr(u.schema)))
+        case u: UseSchema =>
+          group(wl("use", expr(u.schema)))
+        case d: DescribeInput =>
+          group(wl("describe", "input", expr(d.name)))
+        case d: DescribeOutput =>
+          group(wl("describe", "output", expr(d.name)))
+        case e: ExplainPlan =>
+          explain(e, iter(e.child))
+        case d: DCL =>
+          prepared(d)(using InStatement)
         case other =>
-          warn(s"Unsupported logical plan: ${other.nodeName}")
-          text(s"-- ${other.nodeName}")
+          unsupportedNode(other.nodeName, other.span)
 
     val sql = iter(l)
-    trace(l.pp)
-    debug(sql)
+    trace(ctx.hideSecrets(l.pp))
+    debug(ctx.hideSecrets(sql.toString))
     sql
 
   end render
+
+  private def prepared(d: DCL)(using sc: SyntaxContext): Doc =
+    d match
+      case p: PrepareStatement =>
+        group(
+          wl(
+            "prepare",
+            expr(p.name),
+            if dbType == DBType.Trino then
+              "from"
+            else
+              "as"
+            ,
+            render(p.statement)
+          )
+        )
+      case e: ExecuteStatement =>
+        if dbType == DBType.Trino then
+          // Trino: USING p1, p2, ...
+          group(
+            wl(
+              "execute",
+              expr(e.name),
+              Option.when(e.parameters.nonEmpty)(wl("using", cl(e.parameters.map(expr))))
+            )
+          )
+        else
+          // DuckDB: execute func(p1, p2, ...)
+          group(
+            wl(
+              "execute",
+              cat(
+                expr(e.name),
+                Option.when(e.parameters.nonEmpty) {
+                  paren(cl(e.parameters.map(expr)*))
+                }
+              )
+            )
+          )
+      case d: DeallocateStatement =>
+        group(wl("deallocate", "prepare", expr(d.name)))
+      case other =>
+        unsupportedNode(other.nodeName, other.span)
+
+  private def explain(e: ExplainPlan, statement: Doc): Doc =
+    val options = e
+      .options
+      .map {
+        case ExplainFormat(format) =>
+          wl("format", format.toLowerCase)
+        case ExplainType(explainType) =>
+          wl("type", explainType.toLowerCase)
+      }
+    wl(
+      "explain",
+      Option.when(e.analyze)("analyze"),
+      Option.when(e.verbose)("verbose"),
+      Option.when(options.nonEmpty)(paren(cl(options))),
+      linebreak + statement
+    )
 
   private def wrapWithParenIfNecessary(body: Doc)(using sc: SyntaxContext): Doc =
     if sc.isNested then
@@ -1249,7 +1437,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     comment match
       case Some(c) if SqlGenerator.commentOnDBTypes.contains(dbType) =>
         create + text(";") + linebreak +
-          group(wl("comment on table", expr(table), "is", SqlGenerator.sqlStringLiteral(c)))
+          group(wl("comment on table", expr(table), "is", dbType.stringLiteral(c)))
       case _ =>
         create
 
@@ -1376,36 +1564,6 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     */
   private def query(r: Relation, block: SQLBlock)(using sc: SyntaxContext): Doc = relation(r, block)
 
-  /**
-    * Propagate the comments to the generated SQL
-    * @param n
-    * @param d
-    * @return
-    */
-  private def code(n: SyntaxTreeNode)(d: Doc): Doc =
-    def toSQLComment(s: String): Doc =
-      if s.startsWith("---") && s.endsWith("---") then
-        val comment = s.stripPrefix("---").stripSuffix("---").trim
-        text("/*") + linebreak + comment + linebreak + text("*/")
-      else
-        text(s)
-
-    // warn(s"${n.nodeName} ${n.comments}")
-    val dd =
-      if n.comments.isEmpty then
-        d
-      else
-        lines(n.comments.reverse.map(c => toSQLComment(c.str))) + linebreak + d
-
-    if n.postComments.isEmpty then
-      dd
-    else
-      val comments = n.postComments.reverse.map(c => toSQLComment(c.str))
-      if comments.size > 1 then
-        dd + wsOrNL + concat(comments, linebreak)
-      else
-        wl(dd, comments.head)
-
   def ddl(d: DDL)(using sc: SyntaxContext): Doc =
     d match
       case d: DropTable =>
@@ -1438,7 +1596,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               None
             ,
             expr(c.table) + columns,
-            inlineTableComment(c.comment)
+            inlineTableComment(c.comment),
+            tableProperties(c.properties)
           )
         )
         withCommentOn(create, c.table, c.comment)
@@ -1502,6 +1661,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                 text(opt.key.leafName.toUpperCase)
               case s: StringLiteral if opt.key.leafName.equalsIgnoreCase("engine") =>
                 // The engine name maps to ATTACH's TYPE option, which takes an identifier
+                if !NameExpr.isPlainName(s.unquotedValue) then
+                  syntaxError(s"The engine of attach must be a plain name: '${s.unquotedValue}'")
                 wl("TYPE", text(s.unquotedValue))
               case v =>
                 wl(text(opt.key.leafName.toUpperCase), expr(v))
@@ -1535,13 +1696,25 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             case r: RenameTableOp =>
               wl("rename", "to", expr(r.newName))
             case c: AddColumnOp =>
-              wl("add", "column", expr(c.column))
+              wl("add", "column", Option.when(c.ifNotExists)("if not exists"), expr(c.column))
             case d: DropColumnOp =>
-              wl("drop", "column", expr(d.column))
+              wl("drop", "column", Option.when(d.ifExists)("if exists"), expr(d.column))
             case r: RenameColumnOp =>
-              wl("rename", "column", expr(r.oldName), "to", expr(r.newName))
+              wl(
+                "rename",
+                "column",
+                Option.when(r.ifExists)("if exists"),
+                expr(r.oldName),
+                "to",
+                expr(r.newName)
+              )
             case c: AlterColumnSetDataTypeOp =>
-              wl("alter", expr(c.column), "type", c.dataType.sqlExpr)
+              val setType =
+                if dbType == DBType.Trino then
+                  wl("alter", "column", expr(c.column), "set", "data")
+                else
+                  wl("alter", expr(c.column))
+              wl(setType, "type", castTypeName(c.dataType), c.using.map(e => wl("using", expr(e))))
             case c: AlterColumnDropNotNullOp =>
               wl("alter", "column", expr(c.column), "drop", "not", "null")
             case c: AlterColumnSetDefaultOp =>
@@ -1589,27 +1762,27 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         )
         // One ALTER TABLE statement per operation (portable across engines)
         concat(a.operations.map(alterStmt), text(";") + linebreak)
-      case p: PrepareStatement =>
-        group(wl("prepare", expr(p.name), "as", render(p.statement)))
-      case e: ExecuteStatement =>
-        if dbType == DBType.Trino then
-          // Trino: USING p1, p2, ...
-          group(wl("execute", expr(e.name), "using", cl(e.parameters.map(expr))))
-        else
-          // DuckDB: execute func(p1, p2, ...)
-          group(
-            wl(
-              "execute",
-              cat(
-                expr(e.name),
-                Option.when(e.parameters.nonEmpty) {
-                  paren(cl(e.parameters.map(expr)*))
-                }
-              )
-            )
-          )
-      case d: DeallocateStatement =>
-        group(wl("deallocate", expr(d.name)))
+      case a: AlterVariable =>
+        val isSession   = a.alterType == AlterType.SESSION
+        val isSnowflake = dbType == DBType.Snowflake
+        val scope       =
+          if a.alterType == AlterType.SYSTEM then
+            Some("alter system")
+          else
+            Option.when(isSession && isSnowflake)("alter session")
+        // DuckDB and Trino name the session after the verb
+        val session = Option.when(isSession && !isSnowflake)("session")
+        a.value match
+          case Some(v) =>
+            group(wl(scope, "set", session, expr(a.identifier), "=", expr(v)))
+          case None if a.isReset && isSession =>
+            notSupported("ALTER SESSION RESET ALL")
+          case None if a.isReset =>
+            wl(scope, "reset", "all")
+          case None if isSession && isSnowflake =>
+            group(wl(scope, "unset", expr(a.identifier)))
+          case None =>
+            group(wl(scope, "reset", session, expr(a.identifier)))
       // Snowflake's zero-copy clone; a pinned clone (AT ...) has no portable spelling
       case c: CloneTable if c.pin.isEmpty =>
         group(wl("create", "table", expr(c.table), "clone", expr(c.source)))
@@ -1620,10 +1793,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   def update(u: Update)(using sc: SyntaxContext): Doc =
     u match
       case c: CreateTableAs =>
-        val sql    = query(c.child, SQLBlock())(using InStatement)
+        val sql =
+          query(c.child, SQLBlock(partitionOptions = c.partitionWriteOptions))(using InStatement)
         val create = group(
           wl(
             "create",
+            Option.when(c.createMode == CreateMode.Replace)("or replace"),
             "table",
             if c.createMode == CreateMode.IfNotExists then
               Some("if not exists")
@@ -1632,6 +1807,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             ,
             expr(c.target),
             inlineTableComment(c.comment),
+            tableProperties(c.properties),
             "as",
             linebreak + sql
           )
@@ -1654,16 +1830,51 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                 values(v)
             case _ =>
               // For other expressions, use the regular query generation
-              query(i.child, SQLBlock())(using InStatement)
-        group(wl("insert", "into", expr(i.target) + columns, linebreak + childSQL))
+              query(writtenRows(i.child), SQLBlock(partitionOptions = i.partitionWriteOptions))(
+                using InStatement
+              )
+        val insert = group(wl("insert", "into", expr(i.target) + columns, linebreak + childSQL))
+        hiveWithClause(i.child).fold(insert)(_ + linebreak + insert)
+      case i: InsertOverwrite =>
+        val keywords =
+          dbType match
+            case DBType.Hive =>
+              "insert overwrite table"
+            case DBType.Snowflake =>
+              "insert overwrite into"
+            case _ =>
+              notSupported("INSERT OVERWRITE")
+        val rows =
+          query(writtenRows(i.child), SQLBlock(partitionOptions = i.partitionWriteOptions))(using
+            InStatement
+          )
+        val insert = group(wl(keywords, expr(i.target), linebreak + rows))
+        hiveWithClause(i.child).fold(insert)(_ + linebreak + insert)
+      case u: UpdateRows =>
+        val sets = u.assignments.map(a => wl(expr(a.target), "=", writtenValue(a.expr)))
+        group(wl("update", expr(u.target), "set", cl(sets), u.cond.map(c => wl("where", expr(c)))))
       case d: Delete =>
-        val filteringQuery: Doc =
-          d.child match
+        @scala.annotation.tailrec
+        def conditions(r: LogicalPlan, found: List[Expression]): List[Expression] =
+          r match
             case f: Filter =>
-              wl(maybeNewline + "where", expr(f.filterExpr))
+              conditions(f.child, f.filterExpr :: found)
+            case q: Query =>
+              conditions(q.child, found)
+            case b: BracedRelation =>
+              conditions(b.child, found)
+            case _: TableInput =>
+              found
             case other =>
-              // TODO support DELETE FROM ... USING ...
-              empty
+              // Without its condition, the statement would delete every row
+              unsupportedNode(s"DELETE over ${other.nodeName}", other.span)
+
+        val filteringQuery =
+          conditions(d.child, Nil) match
+            case Nil =>
+              None
+            case conds =>
+              Some(wl(maybeNewline + "where", expr(Expression.concatWithAnd(conds))))
 
         group(wl("delete", "from", expr(d.target), filteringQuery))
 
@@ -1688,6 +1899,21 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case _ =>
         unsupportedNode(s"Update ${u.nodeName}", u.span)
 
+  /** Hive takes the WITH clause of the written rows before INSERT, and other databases after it */
+  private def hiveWithClause(rows: Relation)(using sc: SyntaxContext): Option[Doc] =
+    rows match
+      case w: WithQuery if dbType == DBType.Hive =>
+        Some(withClause(w))
+      case _ =>
+        None
+
+  private def writtenRows(rows: Relation): Relation =
+    rows match
+      case w: WithQuery if dbType == DBType.Hive =>
+        w.queryBody
+      case _ =>
+        rows
+
   private def withClause(q: WithQuery)(using sc: SyntaxContext): Doc =
     val subQueries: List[Doc] = q
       .queryDefs
@@ -1695,7 +1921,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val subQuery = query(w.child, SQLBlock())(using InStatement)
         wl(tableAliasOf(w), "as", indentedParen(subQuery))
       }
-    wl("with", concat(subQueries, text(",") + linebreak))
+    wl("with", Option.when(q.isRecursive)("recursive"), concat(subQueries, text(",") + linebreak))
 
   /**
     * Print Relation nodes while tracking the parent nodes (e.g., filter, sort) for merging them
@@ -1720,9 +1946,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case SelectOverGroupsAt(rewritten) =>
         relation(rewritten, block)
       case q: Query =>
-        code(q) {
-          relation(q.body, block)
-        }
+        relation(q.body, block)
+      case u: Update =>
+        // `WITH ... INSERT` is a query to the parser. An update has no rows to select from
+        if block.isEmpty && !sc.isNested then
+          update(u)
+        else
+          unsupportedNode(s"${u.nodeName} in a query", u.span)
       case e: EmptyRelation =>
         selectAll(empty, block)
       case q: WithQuery =>
@@ -1889,13 +2119,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               block
             )
       case p: BracedRelation =>
-        def inner = relation(p.child, block)
         p.child match
-          case v: Values =>
-            // No need to wrap values query
-            selectExpr(inner)
-          case AliasedRelation(v: Values, _, _, _) =>
-            selectExpr(inner)
+          case _: Values | AliasedRelation(_: Values, _, _, _) =>
+            // VALUES brings its own parentheses, and joins the block
+            val inner = relation(p.child, block)
+            if block.isEmpty then
+              selectExpr(inner)
+            else
+              inner
           case _ =>
             val body = query(p.child, SQLBlock())(using InSubQuery)
             selectExpr(body)
@@ -2083,14 +2314,17 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           // Both Trino and DuckDB support TABLESAMPLE in FROM clause, but with different percentage format
           val percentage =
             s.size match
+              case Rows(n) if samplingMethod != SamplingMethod.reservoir =>
+                // A number alone is a percentage for some readers
+                text(s"${n} rows")
               case Rows(n) =>
                 text(s"${n}")
               case Percentage(p) if dbType == DBType.DuckDB =>
                 // DuckDB: TABLESAMPLE BERNOULLI(5%) - percentage with % sign
-                text(s"${p.toString.stripSuffix(".0")}%")
+                text(s"${plainNumber(p)}%")
               case Percentage(p) =>
                 // Default for other databases (including Trino) - percentage without % sign
-                text(p.toString.stripSuffix(".0"))
+                text(plainNumber(p))
               case PercentageExpr(e) =>
                 expr(e)
 
@@ -2107,7 +2341,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                 child,
                 "tablesample",
                 text(samplingMethod.toString),
-                paren(text(percentage.toString.stripSuffix(".0")))
+                paren(percentage)
               )
             )
         end body
@@ -2118,9 +2352,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           selectExpr(body)
       case t: TestRelation =>
         // Skip test expression
-        code(t) {
-          relation(t.inputRelation, block)
-        }
+        relation(t.inputRelation, block)
       case s: SelectAsAlias =>
         // Just generate the inner bodSQL
         relation(s.child, block)
@@ -2145,8 +2377,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               fields.map { f =>
                 paren(
                   cl(
-                    text("'") + f.name.name + text("'"),
-                    text("'") + f.dataType.typeName.toString + text("'")
+                    text(dbType.stringLiteral(f.name.name)),
+                    text(dbType.stringLiteral(f.dataType.typeName.toString))
                   )
                 )
               }
@@ -2165,9 +2397,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val baseSql: Doc = wl("select", "table_name as name", "from", "information_schema.tables")
         val cond         = List.newBuilder[Expression]
 
-        val opts                    = ctx.global.compilerOptions
-        var catalog: Option[String] = opts.catalog
-        var schema: Option[String]  = opts.schema
+        var catalog: Option[String] = defaultOf(_.catalog)
+        var schema: Option[String]  = defaultOf(_.schema)
 
         s.inExpr match
           case i: Identifier if i.nonEmpty =>
@@ -2216,8 +2447,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           "information_schema.schemata"
         )
         val cond                    = List.newBuilder[Expression]
-        val opts                    = ctx.global.compilerOptions
-        var catalog: Option[String] = opts.catalog
+        var catalog: Option[String] = defaultOf(_.catalog)
 
         s.inExpr match
           case i: Identifier if i.nonEmpty =>
@@ -2336,7 +2566,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           .toSeq
           .map { m =>
             val e = ListMap.newBuilder[String, Any]
-            e += "name" -> s"'${m.name.name}'"
+            e += "name" -> dbType.stringLiteral(m.name.name)
 
             // model argument types
             val t                   = m.symbol.tree
@@ -2357,15 +2587,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                     )
                     .mkString("\n")
                     .trim
-                StringLiteral.fromString(desc, NoSpan).sqlExpr
+                stringLiteral(StringLiteral.fromString(desc, NoSpan))
 
             m.symbol.tree match
               case md: ModelDef if md.params.nonEmpty =>
                 val args: String = md
                   .params
                   .map(arg => s"${arg.name}:${arg.dataType.typeDescription}")
-                  .mkString("'", ", ", "'")
-                e += "args" -> args
+                  .mkString(", ")
+                e += "args" -> dbType.stringLiteral(args)
               case _ =>
                 e += "args" -> "cast(null as varchar)"
 
@@ -2375,7 +2605,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             if !m.owner.isNoSymbol && m.owner != ctx.global.defs.RootPackage &&
               !m.owner.name.isEmpty
             then
-              e += "package_name" -> s"'${m.owner.name}'"
+              e += "package_name" -> dbType.stringLiteral(m.owner.name.toString)
             else
               e += "package_name" -> "cast(null as varchar)"
 
@@ -2452,28 +2682,28 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case s: Show if s.showType == ShowType.createTable =>
         dbType match
           case DBType.Trino =>
-            val tableName = s.inExpr.nameParts.mkString(".")
+            val tableName = sqlName(s.inExpr)
             selectExpr(wl("show create table", tableName))
           case _ =>
             notSupported("SHOW CREATE TABLE")
       case s: Show if s.showType == ShowType.createSchema =>
         dbType match
           case DBType.Trino =>
-            val schemaName = s.inExpr.nameParts.mkString(".")
+            val schemaName = sqlName(s.inExpr)
             selectExpr(wl("show create schema", schemaName))
           case _ =>
             notSupported("SHOW CREATE SCHEMA")
       case s: Show if s.showType == ShowType.createMaterializedView =>
         dbType match
           case DBType.Trino =>
-            val viewName = s.inExpr.nameParts.mkString(".")
+            val viewName = sqlName(s.inExpr)
             selectExpr(wl("show create materialized view", viewName))
           case _ =>
             notSupported("SHOW CREATE MATERIALIZED VIEW")
       case s: Show if s.showType == ShowType.createFunction =>
         dbType match
           case DBType.Trino =>
-            val functionName = s.inExpr.nameParts.mkString(".")
+            val functionName = sqlName(s.inExpr)
             selectExpr(wl("show create function", functionName))
           case _ =>
             notSupported("SHOW CREATE FUNCTION")
@@ -2482,7 +2712,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           case DBType.Trino =>
             val sql =
               if s.inExpr != EmptyName then
-                val objectName = s.inExpr.nameParts.mkString(".")
+                val objectName = sqlName(s.inExpr)
                 wl("show grants on", objectName)
               else
                 wl("show grants")
@@ -2492,7 +2722,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case s: Show if s.showType == ShowType.stats =>
         dbType match
           case DBType.Trino =>
-            val tableName = s.inExpr.nameParts.mkString(".")
+            val tableName = sqlName(s.inExpr)
             selectExpr(wl("show stats for", tableName))
           case _ =>
             notSupported("SHOW STATS FOR")
@@ -2507,7 +2737,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           case DBType.Trino =>
             val sql =
               if s.inExpr != EmptyName then
-                val tableName = s.inExpr.nameParts.mkString(".")
+                val tableName = sqlName(s.inExpr)
                 wl("show branches from table", tableName)
               else
                 wl("show branches")
@@ -2519,7 +2749,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           case DBType.Trino =>
             val sql =
               if s.inExpr != EmptyName then
-                val catalog = s.inExpr.nameParts.mkString(".")
+                val catalog = sqlName(s.inExpr)
                 wl("show current roles from", catalog)
               else
                 wl("show current roles")
@@ -2531,7 +2761,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           case DBType.Trino =>
             val sql =
               if s.inExpr != EmptyName then
-                val catalog = s.inExpr.nameParts.mkString(".")
+                val catalog = sqlName(s.inExpr)
                 wl("show role grants from", catalog)
               else
                 wl("show role grants")
@@ -2558,8 +2788,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             lateralViewKeywords,
             cl(lv.exprs.map(expr)),
             expr(lv.tableAlias),
-            "as",
-            cl(lv.columnAliases.map(expr))
+            Option.when(lv.columnAliases.nonEmpty)(wl("as", cl(lv.columnAliases.map(expr))))
           )
         )
         selectAll(lateralViewExpr, block)
@@ -2578,6 +2807,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             s"Unresolved partial query: ${p.partialQueryRef.leafName}",
             ctx.sourceLocationAt(p.span)
           )
+      case s: Show =>
+        notSupported(s"SHOW ${s.showType}")
+      case r: Relation if block.isEmpty =>
+        // Rendering it again as a nested relation would come back here forever
+        unsupportedNode(r.nodeName, r.span)
       case r: Relation =>
         selectExpr(
           // Start a new nested SQLBlock
@@ -3416,6 +3650,150 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   private def indented(d: Doc): Doc = nest(maybeNewline + d)
 
+  /** Text of several lines is one literal per line, glued with chr(10), as SQL has no such text */
+  private def stringLiteral(s: StringLiteral): String =
+    s match
+      case t: TripleQuoteString =>
+        t.unquotedValue.split("\n", -1).map(dbType.stringLiteral).mkString(" || chr(10) || ")
+      case _ =>
+        dbType.stringLiteral(s.unquotedValue)
+
+  private def genericLiteral(g: GenericLiteral): String =
+    val name =
+      if g.literalType == DataType.DurationType then
+        g.literalType.sqlExpr
+      else
+        g.literalType.typeName.name
+    // Words before a value outside parentheses could be any clause
+    if !NameExpr.isPlainName(name) then
+      syntaxError(s"Invalid type name: ${name}")
+    g.value match
+      case s: StringLiteral =>
+        s"${name} ${stringLiteral(s)}"
+      case v =>
+        s"${name} ${v.sqlExpr}"
+
+  /** The type in SQL. Its name can be any text in backquotes, which must not run as SQL */
+  private def typeName(t: DataType): String = checkedType(t).sqlExpr
+
+  /** Without an exponent, which databases don't read in every place */
+  private def plainNumber(d: Double): String =
+    BigDecimal(d).bigDecimal.stripTrailingZeros.toPlainString
+
+  private def isStructType(t: DataType): Boolean =
+    t.typeName.name.equalsIgnoreCase("row") || t.typeName.name.equalsIgnoreCase("struct")
+
+  /** The fields of a struct type. SqlParser keeps `a int` of `row(a int)` as text */
+  private def structFields(t: DataType): List[DataType] =
+    if t.typeParams.exists(_.isInstanceOf[DataType.UnresolvedTypeParameter]) then
+      val fields = t.typeParams.map(_.typeName.name).mkString(", ")
+      DataTypeParser
+        .parseWhole(s"row(${fields})")
+        .getOrElse(syntaxError(s"Invalid type: ${t.typeName.name}(${fields})"))
+        .typeParams
+    else
+      t.typeParams
+
+  /** The clause of `properties` with a space before it, or nothing */
+  def printTableProperties(properties: List[(NameExpr, Expression)]): String = tableProperties(
+    properties
+  )(using InStatement).map(d => s" ${formatter.render(0, d)}").getOrElse("")
+
+  private def tableProperties(
+      properties: List[(NameExpr, Expression)]
+  )(using sc: SyntaxContext): Option[Doc] =
+    Option.when(properties.nonEmpty) {
+      if dbType == DBType.Hive || dbType == DBType.Snowflake then
+        notSupported("CREATE TABLE with properties")
+      // DuckDB reads the clause and tells which catalogs support it
+      wl("with", paren(cl(properties.map((k, v) => wl(expr(k), "=", expr(v))))))
+    }
+
+  /** The type in the words of the database, at every level of a nested type */
+  private def castTypeName(t: DataType): String =
+    // The wvlet engine and the in-memory catalog follow DuckDB, which runs their SQL
+    val duckTypes = dbType == DBType.DuckDB || dbType == DBType.InMemory || dbType == DBType.Wvlet
+    lazy val generic = typeName(t)
+    t match
+      // The generic form drops the time zone. DuckDB takes no precision with one
+      case ts: DataType.TimestampType if ts.withTimeZone && duckTypes =>
+        s"${ts.field.toString.toLowerCase} with time zone"
+      case ts: DataType.TimestampType if ts.withTimeZone =>
+        t.toString
+      // The parser keeps a nested type as text
+      case p: DataType.UnresolvedTypeParameter if p.typeName.name.exists("(<[ ".contains(_)) =>
+        DataTypeParser.parseWhole(p.typeName.name).map(castTypeName).getOrElse(generic)
+      case p: DataType.UnresolvedTypeParameter if dbType == DBType.Trino =>
+        DataTypeParser.parseWhole(p.typeName.name) match
+          case Some(named @ (DataType.StringType | DataType.FloatType)) =>
+            castTypeName(named)
+          case _ =>
+            generic
+      // DuckDB's list and array types, nested ones too: INT[], VARCHAR[3], INT[][]
+      case a: DataType.FixedSizeArrayType if duckTypes =>
+        s"${castTypeName(a.elemType)}[${a.size}]"
+      case a: DataType.ArrayType if duckTypes =>
+        s"${castTypeName(a.elemType)}[]"
+      case a: DataType.ArrayType if dbType == DBType.Hive =>
+        s"array<${castTypeName(a.elemType)}>"
+      case a: DataType.ArrayType if dbType == DBType.Trino =>
+        s"array(${castTypeName(a.elemType)})"
+      case m: DataType.MapType if dbType == DBType.Hive =>
+        s"map<${castTypeName(m.keyType)},${castTypeName(m.valueType)}>"
+      case m: DataType.MapType if duckTypes || dbType == DBType.Trino =>
+        s"map(${castTypeName(m.keyType)},${castTypeName(m.valueType)})"
+      case g: DataType.GenericType if isStructType(g) && g.typeParams.nonEmpty =>
+        val fields = structFields(g).map {
+          case f: DataType.NamedType =>
+            s"${sqlName(NameExpr.fromString(f.name.name))} ${castTypeName(f.dataType)}"
+          case f =>
+            castTypeName(f)
+        }
+        s"${
+            if duckTypes then
+              "struct"
+            else
+              "row"
+          }(${fields.mkString(", ")})"
+      case g: DataType.GenericType if g.typeParams.exists(isStructType) =>
+        checkedType(g)
+        s"${g.typeName.name}(${g.typeParams.map(castTypeName).mkString(",")})"
+      case DataType.StringType if dbType == DBType.Trino =>
+        // Trino has no string type
+        "varchar"
+      case DataType.FloatType if dbType == DBType.Trino =>
+        // Trino's name of a 32-bit float
+        "real"
+      case _ =>
+        generic
+    end match
+  end castTypeName
+
+  private def checkedType(t: DataType): DataType =
+    // A number is only a parameter, as in decimal(10,2)
+    val name    = t.typeName.name
+    val isValid = name
+      .dropWhile(_ == '_')
+      .headOption
+      .exists(c => c.isLetter || c.isDigit && name.startsWith("_"))
+    if !isValid && !t.isUnknownType then
+      syntaxError(s"Invalid type name: '${t.typeName.name}'")
+    checkedNames(t)
+
+  private def checkedNames(t: DataType): DataType =
+    if !SqlGenerator.isTypeName(t.typeName.name) then
+      syntaxError(s"Invalid type name: ${t.typeName.name}")
+    val isEnum = t.typeName.name.equalsIgnoreCase("enum")
+    t.typeParams
+      .filterNot(p => isEnum && p.typeName.name.matches("'([^']|'')*'"))
+      .foreach(checkedNames)
+    t
+
+  private def intervalLiteral(i: IntervalLiteral): String =
+    val sign = Option.when(i.sign != Sign.NoSign)(s"${i.sign.symbol} ").getOrElse("")
+    val end  = i.end.map(e => s" to ${e}").getOrElse("")
+    s"interval ${sign}${dbType.stringLiteral(i.value)} ${i.startField}${end}"
+
   // The SQL engine opens the path itself. A quoted name can be one too: DuckDB reads
   // `from "https://host/x.parquet"` as a file
   private def checkRemoteAccess(t: TableInput): Unit =
@@ -3448,6 +3826,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             projectFile(f.filePath)
           case f: FileScan if ctx.printsProjectPaths =>
             projectFile(f.writtenPath)
+          case TableFunctionCall(d @ DotRef(_, n: UnquotedIdentifier, _, _), _, _)
+              if SqlGenerator.operatorMethods.contains(n.unquotedValue) =>
+            // A function of a schema, not the operator of a value
+            val name = d.copy(name = NameExpr.quotedName(n.unquotedValue, n.span))
+            expr(t.asInstanceOf[TableFunctionCall].copy(name = name).sqlExpr)
           case _ =>
             expr(t.sqlExpr)
       case Some(TablePin.AtVersion(v)) if dbType == DBType.Trino || dbType == DBType.Generic =>
@@ -3458,6 +3841,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         notSupported(s"${f.function}() of an L-Store workspace")
       case Some(p) =>
         notSupported(s"Reading a table ${p.wvlet}")
+
+  end tableInput
 
   private def unnest(u: Unnest)(using sc: SyntaxContext): Doc =
     val call = text("unnest") + paren(cl(u.columns.map(c => expr(c))))
@@ -3506,6 +3891,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     def input(side: Relation, other: Relation): Doc =
       val names = outerNames ++ SqlGenerator.namesIn(other)
       side match
+        case c: Join if c.joinType == ImplicitJoin && j.joinType != ImplicitJoin =>
+          // `a, b right join c` would join b and c first
+          val cross = c.copy(joinType = CrossJoin)
+          cross.copyMetadataFrom(c)
+          input(cross, other)
         case nested: Join =>
           selectAll(joinedInputs(nested, names), SQLBlock())(using InFromClause)
         case _ =>
@@ -3513,9 +3903,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           JoinInput.addedName(side, names).fold(d)(n => group(wl(d, "as", expr(n))))
     val l          = input(j.left, j.right)
     val rightInput = input(j.right, j.left)
-    // Without a condition that follows, only parentheses keep the inputs of a nested join together
+    // Only a comma binds looser than the joins of its right side
     val r =
-      if isNatural && j.right.isInstanceOf[Join] then
+      if j.joinType != ImplicitJoin && j.right.isInstanceOf[Join] then
         paren(rightInput)
       else
         rightInput
@@ -3948,6 +4338,27 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case _ =>
         alias.fold(rows)(a => group(wl(rows, "as", tableAliasOf(a, columns))))
 
+  private def mapEntry(key: Expression, value: Expression)(using sc: SyntaxContext): Doc =
+    // `?:` is one operator to a scanner
+    val hasParameter =
+      (
+        key :: key.collectSubExpressions
+      ).exists(_.isInstanceOf[Parameter])
+    val k =
+      if hasParameter then
+        paren(expr(key))
+      else
+        expr(key)
+    group(wl(k + ":", expr(value)))
+
+  /** A value to write, where the word DEFAULT is the default of the column, not a name */
+  private def writtenValue(e: Expression)(using sc: SyntaxContext): Doc =
+    e match
+      case u: UnquotedIdentifier if isWord(u, "default") =>
+        text(u.unquotedValue)
+      case _ =>
+        expr(e)
+
   /** The rows of a table value, whose alias has the column names `aliased` */
   private def values(values: Values, aliased: Option[List[NamedType]] = None)(using
       sc: SyntaxContext
@@ -3969,11 +4380,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         .rows
         .map {
           case a: ArrayConstructor =>
-            paren(cl(a.values.map(expr)))
-          case other if dbType == DBType.Hive =>
-            paren(expr(other))
+            paren(cl(a.values.map(writtenValue)))
+          case r: RowConstructor if dbType != DBType.Hive =>
+            expr(r)
           case other =>
-            expr(other)
+            paren(expr(other))
         }
       text("values") + nest(wsOrNL + cl(rows))
 
@@ -4080,6 +4491,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             var trimChars: Option[Expression] = None
             var fromExpr: Option[Expression]  = None
 
+            // Without `from`, `leading` is a column
+            val hasFrom = f.args.exists(_.name.exists(_.name == "from"))
+
             f.args
               .foreach { arg =>
                 arg.name match
@@ -4087,16 +4501,25 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                     fromExpr = Some(arg.value)
                   case _ =>
                     arg.value match
-                      case id: UnquotedIdentifier if id.unquotedValue.toUpperCase == "LEADING" =>
+                      case id: UnquotedIdentifier
+                          if hasFrom && trimType.isEmpty && id
+                            .unquotedValue
+                            .toUpperCase == "LEADING" =>
                         trimType = Some("LEADING")
-                      case id: UnquotedIdentifier if id.unquotedValue.toUpperCase == "TRAILING" =>
+                      case id: UnquotedIdentifier
+                          if hasFrom && trimType.isEmpty && id
+                            .unquotedValue
+                            .toUpperCase == "TRAILING" =>
                         trimType = Some("TRAILING")
-                      case id: UnquotedIdentifier if id.unquotedValue.toUpperCase == "BOTH" =>
+                      case id: UnquotedIdentifier
+                          if hasFrom && trimType.isEmpty && id
+                            .unquotedValue
+                            .toUpperCase == "BOTH" =>
                         trimType = Some("BOTH")
                       case _ =>
                         if trimChars.isEmpty && fromExpr.isEmpty then
                           // First non-keyword argument is either trimChars or the string to trim
-                          if f.args.exists(_.name.exists(_.name == "from")) then
+                          if hasFrom then
                             trimChars = Some(arg.value)
                           else
                             fromExpr = Some(arg.value)
@@ -4125,6 +4548,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             f.window.map(w => wl(result, expr(w))).getOrElse(result)
 
           case baseId: Identifier if baseId.unquotedValue.toLowerCase == "map" =>
+            if f.window.nonEmpty || f.filter.nonEmpty then
+              syntaxError("map takes no OVER or FILTER")
             // Normalize MAP constructor across dialects and argument styles
             val args = f.args.map(_.value)
             args match
@@ -4135,7 +4560,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                     val entries = keys
                       .zip(values)
                       .map { case (k, v) =>
-                        group(wl(expr(k) + ":", expr(v)))
+                        mapEntry(k, v)
                       }
                     wl("MAP", brace(cl(entries)))
                   case SQLDialect.MapSyntax.ArrayPair =>
@@ -4151,17 +4576,19 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               // Variadic key/value arguments
               case _ =>
                 if args.length % 2 != 0 then
-                  throw IllegalArgumentException(
-                    s"The variadic map function must have an even number of arguments, but got ${args
-                        .length}"
-                  )
+                  throw StatusCode
+                    .INVALID_ARGUMENT
+                    .newException(
+                      s"map takes pairs of a key and a value, but has ${args.length} argument(s)",
+                      ctx.sourceLocationAt(f.span)
+                    )
                 dbType.mapConstructorSyntax match
                   case SQLDialect.MapSyntax.KeyValue =>
                     val entries: List[Doc] = args
                       .grouped(2)
                       .toList
                       .collect { case List(k, v) =>
-                        group(wl(expr(k) + ":", expr(v)))
+                        mapEntry(k, v)
                       }
                     wl("MAP", brace(cl(entries)))
                   case SQLDialect.MapSyntax.ArrayPair =>
@@ -4248,8 +4675,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               .filter
               .map(filterExpr => stem + wl("filter", paren(wl("where", expr(filterExpr)))))
               .getOrElse(stem)
-            val w = f.window.map(x => expr(x))
-            wl(withFilter, w)
+            wl(
+              withFilter,
+              f.window.map(x => expr(x)),
+              // The columns of a table function of Hive
+              f.columnAliases.map(names => wl("as", paren(cl(names.map(expr)))))
+            )
       case w: WindowApply =>
         val base   = expr(w.base)
         val window = expr(w.window)
@@ -4263,7 +4694,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                 // DuckDB style: function(... IGNORE NULLS) OVER (...)
                 // Modify the function to include null treatment inside the parentheses
                 w.base match
-                  case f: FunctionApply =>
+                  case f: FunctionApply if f.args.forall(_.name.isEmpty) =>
                     val functionName          = expr(f.base)
                     val argsWithNullTreatment =
                       if f.args.nonEmpty then
@@ -4273,8 +4704,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                           expr(f.args.last) + ws + text(nullTreatment.expr)
                         cl(regularArgs :+ lastArgWithNullTreatment)
                       else
-                        text(nullTreatment.expr)
-                    val funcCall = functionName + paren(argsWithNullTreatment)
+                        notSupported(s"${functionName}() with ${nullTreatment.expr}")
+                    val funcCall = wl(
+                      functionName + paren(argsWithNullTreatment),
+                      f.filter.map(c => wl("filter", paren(wl("where", expr(c)))))
+                    )
                     wl(funcCall, window)
                   case other =>
                     // Fall back to Trino-style for non-FunctionApply expressions
@@ -4341,12 +4775,23 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         a.sign match
           case Sign.NoSign =>
             expr(a.child)
-          case Sign.Positive =>
-            text("+") + operand(a.child, SqlPrecedence.Atom)
-          case Sign.Negative =>
-            text("-") + operand(a.child, SqlPrecedence.Atom)
+          case sign =>
+            val symbol =
+              if sign == Sign.Positive then
+                "+"
+              else
+                "-"
+            a.child match
+              case _: Parameter =>
+                // `-?` is one operator to a scanner
+                text(s"${symbol} ") + expr(a.child)
+              case _ =>
+                text(symbol) + operand(a.child, SqlPrecedence.Atom)
       case l: LikeExpression =>
-        val escapeClause = l.escape.map(e => ws + text("ESCAPE") + ws + expr(e)).getOrElse(empty)
+        val escapeClause = l
+          .escape
+          .map(e => ws + text("ESCAPE") + ws + operand(e, SqlPrecedence.Other))
+          .getOrElse(empty)
         operand(l.left, SqlPrecedence.Other) + ws + text(l.operatorName) + ws +
           operand(l.right, SqlPrecedence.Other) + escapeClause
       case r: RLikeExpression =>
@@ -4380,27 +4825,36 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case j: JsonLiteral =>
         dbType match
           case DBType.Trino =>
-            text(s"json '${j.value}'")
+            text(s"json ${dbType.stringLiteral(j.value)}")
           case DBType.DuckDB =>
-            text(s"'${j.value}'::JSON")
+            text(s"${dbType.stringLiteral(j.value)}::JSON")
           case _ =>
             // Default to Trino syntax for other databases
-            text(s"json '${j.value}'")
+            text(s"json ${dbType.stringLiteral(j.value)}")
       case i: IntervalLiteral =>
         dbType match
           case DBType.DuckDB =>
             // DuckDB reads neither `interval - '1' day` nor `year to month`
-            text(DurationText.of(i).map(d => s"interval '${d}'").getOrElse(i.sqlExpr))
+            text(DurationText.of(i).map(d => s"interval '${d}'").getOrElse(intervalLiteral(i)))
           case _ =>
             // Trino and others use INTERVAL '1' DAY (with quotes)
-            text(i.sqlExpr)
+            text(intervalLiteral(i))
       case l @ (_: DecimalLiteral | _: DoubleLiteral) if l.sqlExpr.startsWith(".") =>
         // Hive has no `.06`
         text(s"0${l.sqlExpr}")
+      case d: DecimalLiteral if d.stringValue.startsWith("DECIMAL ") =>
+        text(s"DECIMAL ${dbType.stringLiteral(d.value)}")
       case g: GenericLiteral if g.literalType == DataType.DurationType =>
         text(
-          DurationText.parse(g.value.unquotedValue).flatMap(_.toSql(dbType)).getOrElse(g.sqlExpr)
+          DurationText
+            .parse(g.value.unquotedValue)
+            .flatMap(_.toSql(dbType))
+            .getOrElse(genericLiteral(g))
         )
+      case g: GenericLiteral =>
+        text(genericLiteral(g))
+      case s: StringLiteral =>
+        text(stringLiteral(s))
       case b: BinaryLiteral if dbType == DBType.Hive =>
         text(s"unhex('${b.hex}')")
       case l: Literal =>
@@ -4410,7 +4864,18 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case i: Identifier =>
         text(sqlName(i))
       case s: SortItem =>
-        expr(s.sortKey) + s.ordering.map(x => ws + text(x.expr)) +
+        val key: Doc =
+          s.sortKey match
+            case u: UnquotedIdentifier
+                if (
+                  dbType == DBType.DuckDB || dbType == DBType.Snowflake
+                ) &&
+                  isWord(u, "all") =>
+              // All columns. Wvlet reserves the word, so it isn't a column
+              text(u.unquotedValue)
+            case k =>
+              expr(k)
+        key + s.ordering.map(x => ws + text(x.expr)) +
           s.nullOrdering.map(x => ws + text(x.expr))
       case s: SingleColumn =>
         expr(s.expr) match
@@ -4464,7 +4929,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case l: ListExpr =>
         cl(l.exprs.map(x => expr(x)))
       case d @ DotRef(qual: Expression, name: NameExpr, _, _) =>
-        expr(qual) + "." + expr(name)
+        val base =
+          qual match
+            case l: Literal =>
+              paren(expr(l))
+            case _ =>
+              operand(qual, SqlPrecedence.Atom)
+        base + "." + expr(name)
       case in: In =>
         val left  = operand(in.a, SqlPrecedence.Other)
         val right =
@@ -4516,13 +4987,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           List(
             j.returning
               .map { r =>
-                // Trino has no string type
-                val typeName =
-                  if r == DataType.StringType then
-                    "varchar"
-                  else
-                    r.sqlExpr
-                wl("returning", typeName)
+                wl("returning", castTypeName(r))
               },
             Option.when(j.wrapper != JsonWrapper.Without)(text(j.wrapper.sqlExpr)),
             Option.when(j.omitQuotes)(text("omit quotes")),
@@ -4534,7 +4999,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         // Special handling for JSON_OBJECT based on database type
         dbType match
           case DBType.DuckDB =>
-            // DuckDB always uses: json_object('key1', value1, 'key2', value2)
+            // DuckDB always uses: json_object('key1', value1, 'key2', value2), which keeps nulls
+            // and repeated keys
+            j.jsonObjectModifiers
+              .foreach {
+                case m @ (
+                      JsonObjectModifier.ABSENT_ON_NULL | JsonObjectModifier.WITH_UNIQUE_KEYS
+                    ) =>
+                  notSupported(s"JSON_OBJECT with ${m.expr}")
+                case _ =>
+              }
             val params = j
               .jsonParams
               .map { p =>
@@ -4555,9 +5029,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                   text(m.expr)
                 }
             )
-            text("json_object") + paren(wl(params, modifiers))
+            text("json_object") + paren(wl(cl(params), modifiers))
       case a: ArrayAccess =>
-        operand(a.arrayExpr, SqlPrecedence.Atom) + text("[") + expr(a.index) + text("]")
+        val array =
+          a.arrayExpr match
+            case j: JsonLiteral if dbType == DBType.DuckDB =>
+              // `'...'::JSON[1]` would be an array type
+              paren(expr(j))
+            case e =>
+              operand(e, SqlPrecedence.Atom)
+        array + text("[") + expr(a.index) + text("]")
       case c: CaseExpr =>
         wl(
           wl("case", c.target.map(expr)),
@@ -4573,7 +5054,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         )
       case l: LambdaExpr =>
         val args = cl(l.args.map(expr(_)))
-        if dbType == DBType.DuckDB then
+        if dbType == DBType.DuckDB && l.args.isEmpty then
+          notSupported("A lambda without arguments")
+        else if dbType == DBType.DuckDB then
           // DuckDB 2.0 rejects the deprecated arrow syntax (x -> body) in favor of `lambda x: body`
           text("lambda") + ws + args + ":" + wsOrNL + expr(l.body)
         else if l.args.size == 1 then
@@ -4590,8 +5073,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val schema = s
           .fields
           .map { f =>
-            val sqlType = DataType.toSQLType(f.value.dataType, dbType)
-            group(text(f.name) + ws + sqlType)
+            val sqlType = DataType.toSQLType(checkedType(f.value.dataType), dbType)
+            val name    =
+              if NameExpr.isPlainName(f.name) then
+                f.name
+              else
+                dbType.identifierQuote(f.name)
+            group(text(name) + ws + sqlType)
           }
         text("cast") +
           paren(
@@ -4602,7 +5090,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val fields = s
           .fields
           .map { f =>
-            group(text(f.name) + ":" + ws + expr(f.value))
+            // DuckDB and Snowflake take a string as the name of a field
+            val name =
+              if NameExpr.isPlainName(f.name) then
+                f.name
+              else
+                dbType.stringLiteral(f.name)
+            group(text(name) + ":" + ws + expr(f.value))
           }
         brace(cl(fields))
       case m: MapValue =>
@@ -4610,8 +5104,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           e match
             case d: DoubleQuotedIdentifier =>
               // Wvlet may produce DoubleQuotedIdentifier, which is not supported in SQL
-              val s = d.unquotedValue.replaceAll("'", "''")
-              SingleQuoteString(s, NoSpan)
+              SingleQuoteString(d.unquotedValue, NoSpan)
             case _ =>
               e
 
@@ -4620,7 +5113,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             val entries: List[Doc] = m
               .entries
               .map { e =>
-                group(wl(expr(keyExpr(e.key)) + ":", expr(e.value)))
+                mapEntry(keyExpr(e.key), e.value)
               }
             wl("MAP", brace(cl(entries)))
           case SQLDialect.MapSyntax.ArrayPair =>
@@ -4654,57 +5147,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           else
             "cast"
 
-        // The wvlet engine and the in-memory catalog follow DuckDB, which runs their SQL
-        val duckTypes =
-          dbType == DBType.DuckDB || dbType == DBType.InMemory ||
-            dbType == DBType.Wvlet
-        def isZonedTimestamp(t: DataType): Boolean =
-          t match
-            case ts: DataType.TimestampType =>
-              ts.withTimeZone
-            case _ =>
-              false
-        def formatTypeForDB(t: DataType): String =
-          val generic = t.sqlExpr
-          dbType match
-            // The generic form drops the time zone. DuckDB takes no precision with one
-            case _ if isZonedTimestamp(t) && duckTypes =>
-              "timestamp with time zone"
-            case _ if isZonedTimestamp(t) =>
-              t.toString
-            // DuckDB's list and array types, nested ones too: INT[], VARCHAR[3], INT[][]
-            case _ if duckTypes && t.isInstanceOf[DataType.ArrayType] =>
-              s"${formatTypeForDB(t.asInstanceOf[DataType.ArrayType].elemType)}[]"
-            case _ if duckTypes && t.isInstanceOf[DataType.FixedSizeArrayType] =>
-              val a = t.asInstanceOf[DataType.FixedSizeArrayType]
-              s"${formatTypeForDB(a.elemType)}[${a.size}]"
-            case _ if duckTypes =>
-              // Convert row(...) to struct(...), and array(T) to T[]
-              val rowToStruct = generic.replaceAll("(?i)\\brow\\(", "struct(")
-              // Use regex for a more robust array type conversion
-              val arrayPattern = "(?i)^array\\((.*)\\)$".r
-              rowToStruct match
-                case arrayPattern(inner) =>
-                  s"${inner}[]"
-                case _ =>
-                  rowToStruct
-            case DBType.Trino if t == DataType.FloatType =>
-              // Trino's name of a 32-bit float
-              "real"
-            case DBType.Trino if t.isInstanceOf[DataType.ArrayType] =>
-              s"array(${formatTypeForDB(t.asInstanceOf[DataType.ArrayType].elemType)})"
-            case DBType.Trino =>
-              // Trino has no string type, also inside array(...), map(...), and row(...)
-              SqlGenerator.stringToVarchar(generic)
-            case DBType.Hive if t.isInstanceOf[DataType.ArrayType] =>
-              s"array<${formatTypeForDB(t.asInstanceOf[DataType.ArrayType].elemType)}>"
-            case _ =>
-              generic
-          end match
-        end formatTypeForDB
-
         group(
-          wl(text(castKeyword) + paren(wl(expr(c.child), "as", text(formatTypeForDB(c.castType)))))
+          wl(text(castKeyword) + paren(wl(expr(c.child), "as", text(castTypeName(c.castType)))))
         )
       case c: Collate =>
         if !(
@@ -4717,10 +5161,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               s"COLLATE ${c.collation} has no translation to ${dbType}",
               ctx.sourceLocationAt(c.span)
             )
-        operand(c.child, SqlPrecedence.Atom) + ws + text("COLLATE") + ws + text(c.collation)
+        operand(c.child, SqlPrecedence.Atom) + ws + text("COLLATE") + ws + text(
+          dbType.qualifiedName(c.collation)
+        )
       case a: AtTimeZone =>
         operand(a.expr, SqlPrecedence.Atom) + ws + text("AT") + ws + text("TIME") + ws +
-          text("ZONE") + ws + expr(a.timezone)
+          text("ZONE") + ws + operand(a.timezone, SqlPrecedence.Atom)
       case n: NativeExpression if n.name == "ulid_string" =>
         text(ulidSql(n))
       case n: NativeExpression =>
@@ -4738,7 +5184,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case e: Exists =>
         wl(text("exists"), expr(e.child))
       case c: ColumnDef =>
-        val baseColumn       = wl(expr(c.columnName), text(c.columnType.sqlExpr))
+        val baseColumn       = wl(expr(c.columnName), text(castTypeName(c.columnType)))
         val columnAttributes =
           List(
             // Add key constraints
@@ -4747,7 +5193,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             // Add NOT NULL constraint
             Option.when(c.notNull)(text("not null")),
             // Add COMMENT attribute
-            c.comment.map(comment => wl(text("comment"), text(s"'${comment.replace("'", "''")}'"))),
+            c.comment.map(comment => wl(text("comment"), text(dbType.stringLiteral(comment)))),
             // Add DEFAULT value
             c.defaultValue.map(default => wl(text("default"), expr(default))),
             // Add WITH properties
@@ -4763,7 +5209,19 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                   )
                 )
               )
-            )
+            ),
+            c.position
+              .map { p =>
+                if dbType == DBType.DuckDB then
+                  notSupported("The position of a column")
+                p match
+                  case ColumnPosition.First =>
+                    text("first")
+                  case ColumnPosition.Last =>
+                    text("last")
+                  case ColumnPosition.After(column) =>
+                    wl("after", expr(column))
+              }
           ).flatten
 
         if columnAttributes.nonEmpty then
@@ -4782,6 +5240,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         text(s"$$${i.index}")
       case n: NamedParameter =>
         text(s"$$${n.name}")
+      case w: WhenClause =>
+        // Without its CASE, in the names of columns
+        wl("when", expr(w.condition), "then", expr(w.result))
       case other =>
         unsupportedNode(s"Expression ${other.nodeName}", other.span)
 
@@ -4806,10 +5267,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           paren(cl(list.map(x => expr(x))))
     wl(left, operator, right)
 
-  inline private def unsupportedNode(nodeType: String, span: Span): Doc =
-    val loc = ctx.sourceLocationAt(span)
-    val msg = s"Unsupported ${nodeType} (${loc})"
-    warn(msg)
-    text(s"-- ${msg}")
+  /** A comment in its place would run as a statement that does nothing, or as another query */
+  private def unsupportedNode(nodeType: String, span: Span): Nothing =
+    throw StatusCode
+      .NOT_IMPLEMENTED
+      .newException(s"No SQL for ${nodeType} on ${dbType}", ctx.sourceLocationAt(span))
 
 end SqlGenerator

@@ -286,7 +286,9 @@ abstract class FlowRunStoreSuite extends UniTest:
               table = Some("t"),
               startedAtMillis = Some(110L),
               finishedAtMillis = Some(180L),
-              rows = Some(12345L)
+              rows = Some(12345L),
+              version = Some(67L),
+              request = Some("01hzzzzzzzzzzzzzzzzzzzzzzz")
             ),
             StageRunRecord("out", "running", 1, startedAtMillis = Some(185L))
           )

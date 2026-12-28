@@ -336,6 +336,22 @@ object WvletToken:
     WvletToken.DOUBLE_QUOTE
   )
 
+  /** The operators that a function can be named after */
+  val functionNameSymbols = List(
+    WvletToken.PLUS,
+    WvletToken.MINUS,
+    WvletToken.STAR,
+    WvletToken.DIV,
+    WvletToken.MOD,
+    WvletToken.AMP,
+    WvletToken.EQ,
+    WvletToken.NEQ,
+    WvletToken.LT,
+    WvletToken.LTEQ,
+    WvletToken.GT,
+    WvletToken.GTEQ
+  )
+
   val allKeywordAndSymbol = keywords ++ literalStartKeywords ++ specialSymbols
 
   val joinKeywords = List(

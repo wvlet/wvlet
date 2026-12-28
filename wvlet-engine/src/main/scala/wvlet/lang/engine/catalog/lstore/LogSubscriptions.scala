@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.lstore.JsonRecord
 import wvlet.lang.compiler.pipeline.IncrementalState
 import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.LogStorage
@@ -599,7 +600,7 @@ object LogSubscriptions:
       .UNSUPPORTED_LOG_FORMAT
       .newException(s"Invalid subscription record: ${String(bytes, StandardCharsets.UTF_8)}")
     val m =
-      JSON.parse(String(bytes, StandardCharsets.UTF_8)) match
+      JsonRecord.parse("subscription record", bytes) match
         case JSONObject(e) =>
           e.toMap
         case _ =>

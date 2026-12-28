@@ -129,7 +129,10 @@ case class WvletCliCompileOption(
         "Target engine: wvlet (in-process engine, the default for run), duckdb (the default for compile), trino, ..."
     )
     targetDBType: Option[String] = None,
-    @option(prefix = "-p,--profile", description = "Profile name from ~/.wvlet/profiles.json")
+    @option(
+      prefix = "-p,--profile",
+      description = "Profile name from profiles.json in WVLET_HOME (default: ~/.wvlet)"
+    )
     profile: Option[String] = None,
     @option(prefix = "--catalog", description = "Context database catalog to use")
     catalog: Option[String] = None,
@@ -222,14 +225,17 @@ case class WvletCliRunOption(
     @option(
       prefix = "--port",
       description =
-        "Port of --host (default: 443 for Trino unless --no-https, then 8080; for a wvlet server 9090, or 443 with --https)"
+        "Port of --host (default: 443; without HTTPS, 8080 for Trino and 9090 for a wvlet server)"
     )
     port: Option[Int] = None,
     @option(prefix = "--user", description = "User name for Trino")
     user: Option[String] = None,
-    @option(prefix = "--https", description = "Use HTTPS to reach --host")
+    @option(
+      prefix = "--https",
+      description = "Use HTTPS to reach --host (default, except for a wvlet server on this machine)"
+    )
     useHttps: Boolean = false,
-    @option(prefix = "--no-https", description = "Use HTTP to reach a Trino --host")
+    @option(prefix = "--no-https", description = "Use HTTP to reach --host")
     noHttps: Boolean = false,
     @option(
       prefix = "--timeout",

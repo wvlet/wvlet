@@ -12,6 +12,10 @@ on:
       - 'sdks/python/**'
       - '.github/workflows/python-test.yml'
 
+permissions:
+  contents: read
+  actions: read # finds and downloads the packages of a native.yml run
+
 jobs:
   quick-test:
     name: Quick Python SDK Test

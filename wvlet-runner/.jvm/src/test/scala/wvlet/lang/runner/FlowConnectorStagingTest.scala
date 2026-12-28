@@ -23,7 +23,10 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.model.plan.FlowDef
 import wvlet.uni.test.UniTest
+
+import scala.concurrent.duration.*
 
 /**
   * Flows with per-stage engine selection (`stage x in <connector>`) and cross-connector staged
@@ -114,6 +117,43 @@ class FlowConnectorStagingTest extends UniTest:
         |
         |run flow four_part_flow""".stripMargin)
     result.isSuccess shouldBe true
+  }
+
+  test("should drop the copies of a stage that was stopped") {
+    val db = provider.getDBConnector(first)
+    db.execute("create table big as select range as id from range(1000000)")
+    val unit = CompilationUnit.fromWvletString("""flow stopped_flow = {
+        |  stage slow with { timeout: 60s } = from big as a
+        |    cross join big as b
+        |    cross join second.remote_events as e
+        |    select max(a.id * b.id * e.id) as m
+        |}""".stripMargin)
+    val context               = compiler.compileSingleUnit(unit).context.withCompilationUnit(unit)
+    var flow: Option[FlowDef] = None
+    unit
+      .resolvedPlan
+      .traverse { case f: FlowDef =>
+        flow = Some(f)
+      }
+    val result =
+      FlowExecutor(
+        db,
+        workEnv,
+        engineResolver = Some(name =>
+          provider.getDBConnector(profile.connectors.find(_.name == name).get)
+        ),
+        defaultEngineName = "first",
+        maxStatementTime = Some(1.second)
+      ).execute(flow.get)(using context)
+    result.stageResult("slow").flatMap(_.error).get.getMessage shouldContain "maxQueryRunTime"
+    // The attempt that was stopped cleans up by itself
+    def copies() = db.queryJsonRows(
+      "select table_name from duckdb_tables() where table_name like '%__src%'"
+    )
+    val until = System.currentTimeMillis() + 20000
+    while copies().nonEmpty && System.currentTimeMillis() < until do
+      Thread.sleep(50)
+    copies() shouldBe Nil
   }
 
   test("should run a stage on an explicitly selected engine") {

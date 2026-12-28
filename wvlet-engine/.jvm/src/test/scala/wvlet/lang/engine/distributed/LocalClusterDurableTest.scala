@@ -27,8 +27,10 @@ import wvlet.uni.cloud.storage.StorageException
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 
 /**
   * [[LocalCluster]] under `durable`: pages written behind to an object store, commits there, a lost
@@ -95,6 +97,32 @@ class LocalClusterDurableTest extends UniTest:
       keys.exists(_.contains("/seg-")) shouldBe true
       objects(store) shouldBe Nil
       cluster.stats.queryRetries.get() shouldBe 0L
+    finally
+      cluster.close()
+  }
+
+  test("should end a query in the store although its thread is interrupted meanwhile") {
+    val store   = MemoryObjectStore()
+    val e       = engine()
+    val cluster = LocalCluster(e, options(store))
+    try
+      val query       = Thread.currentThread()
+      val interrupted = AtomicBoolean(false)
+      store.beforeRequest =
+        (op, uri) =>
+          if op == "putIfAbsent" && uri.key.endsWith("/_epochs/1") then
+            interrupted.set(true)
+            query.interrupt()
+            // As a request that waits for its answer
+            Thread.sleep(20)
+      try
+        rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3")
+      catch
+        case NonFatal(_) | _: InterruptedException =>
+      finally
+        Thread.interrupted()
+      interrupted.get() shouldBe true
+      objects(store) shouldBe Nil
     finally
       cluster.close()
   }

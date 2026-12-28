@@ -403,7 +403,7 @@ Frames: `rows [,0]` (unbounded preceding to current), `rows [-1,1]`, `rows [0,]`
 | `_` | The input relation, e.g. `_.count`, `_.size` in tests |
 | `sql"..."` | Raw SQL expression; `${...}` interpolates |
 | `s"""..."""`, `sql"""..."""` | The same over several lines; `\${` is a literal `${` |
-| `stage x = sh"cmd ${p}"` | Experimental: a shell command as a flow stage (also `for each _.k sh"..."`); `${...}` is one word of data. Runs as a task on a machine of a `wvlet server --machines`; other places refuse it. One row per command (`item_key`, `state`, `exit_code`, `output`, ...), where `output` is what it wrote to the file `$WVLET_OUTPUT`; `retries` repeats only failed ones |
+| `stage x = sh"cmd ${p}"` | Experimental: a shell command as a flow stage (also `for each _.k sh"..."`); `${...}` is one word of data. Runs as a task on a machine of a `wvlet server` with a `machines.jsonc`; other places refuse it. One row per command (`item_key`, `state`, `exit_code`, `output`, ...), where `output` is what it wrote to the file `$WVLET_OUTPUT`; `retries` repeats only failed ones |
 
 ```wvlet run
 val t(score) = [[95], [85], [70], [null]]
@@ -612,10 +612,10 @@ tool `p` of connector `q`. L-Store runs on every CLI (JVM, npm,
 native), not in the browser playground, in local folders or under `s3://`, `gs://`, `az://` prefixes:
 `create database 's3://bucket/prefix/prod' as prod if not exists with profile: 'aws-profile'`
 (S3 options `profile`, `region`, `endpoint`, `path_style`; never credentials in a query; GCS and
-Azure use default credentials; `wvlet catalog <command> s3://… --profile <aws-profile>` takes the
+Azure use default credentials; `wvlet catalog <command> s3://… --aws-profile <name>` takes the
 same profiles). Guide: https://wvlet.org/wvlet/docs/engines/wvlet-engine-lstore
 
-## Access control (server with --access-policy)
+## Access control (server with an access.json)
 
 ```wvlet
 grant read, append on schema sales.analytics to group analysts
@@ -638,7 +638,7 @@ object or an admin and change the policy file, never the backend. `show grants o
 `ownership`, `show grants to <grantee>` membership, and bare `show grants` lists your own. Without
 a policy they fail with `NOT_IMPLEMENTED`, except SQL `show grants [on [table] t]`, which passes
 through to Trino. SQL: `GRANT SELECT ON t TO alice` (object kind defaults to `table`, grantee to
-`user`). A deployed project's flows run as its `runAs` (else its owner): each stage, sensor,
+`user`). A deployed project's flows run as its `runAs` (else the active revision's deployer): each stage, sensor,
 `save`/`append`, and activation is checked against that user's grants and `run_job` when it runs,
 and a denied stage fails with `PERMISSION_DENIED`.
 

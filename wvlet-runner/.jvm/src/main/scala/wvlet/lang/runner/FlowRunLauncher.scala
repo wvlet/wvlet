@@ -37,11 +37,13 @@ import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
+import wvlet.lang.runner.federation.DataBoundary
 import wvlet.uni.control.Control
 import wvlet.uni.log.LogSupport
 
 import java.time.ZonedDateTime
 import scala.collection.mutable
+import scala.concurrent.duration.FiniteDuration
 
 /**
   * Compiles the flows of a work folder and executes (or resumes) them with profile-selected
@@ -218,7 +220,10 @@ object FlowRunLauncher extends LogSupport:
         typeStage = typeStage,
         commandRunner = run.commandRunner,
         stageTests = stageTests,
-        forBuild = oneTransaction
+        forBuild = oneTransaction,
+        remoteStages = run.stageLauncher.map(RemoteStages(_, compileResult, profile)),
+        dataBoundary = DataBoundary(profile.connectors),
+        maxStatementTime = run.maxStatementTime
       )
       val result =
         try
@@ -265,6 +270,11 @@ end FlowRunLauncher
   *   The cluster that stages on the in-process wvlet engine must run on; None to run them here
   * @param commandRunner
   *   Runs the commands of `sh"..."` stages, which fail without one
+  * @param stageLauncher
+  *   Runs query stages in other processes, which share the tables through an L-Store database on an
+  *   object store; None to run them here
+  * @param maxStatementTime
+  *   How long a statement of a stage may run; None for no limit
   */
 case class FlowRunOptions(
     runTime: Option[ZonedDateTime] = None,
@@ -276,8 +286,14 @@ case class FlowRunOptions(
     isCancelRequested: () => Boolean = () => false,
     stageSlots: StageSlots = StageSlots.unlimited,
     cluster: Option[PlanAccelerator] = None,
-    commandRunner: Option[CommandRunner] = None
+    commandRunner: Option[CommandRunner] = None,
+    stageLauncher: Option[FlowStageLauncher] = None,
+    maxStatementTime: Option[FiniteDuration] = None
 ):
+  def withMaxStatementTime(d: FiniteDuration): FlowRunOptions = copy(maxStatementTime = Some(d))
+  def noMaxStatementTime(): FlowRunOptions                    = copy(maxStatementTime = None)
+  def withStageLauncher(l: FlowStageLauncher): FlowRunOptions = copy(stageLauncher = Some(l))
+  def noStageLauncher(): FlowRunOptions                       = copy(stageLauncher = None)
   def withCommandRunner(r: CommandRunner): FlowRunOptions     = copy(commandRunner = Some(r))
   def noCommandRunner(): FlowRunOptions                       = copy(commandRunner = None)
   def withRunTime(t: ZonedDateTime): FlowRunOptions           = copy(runTime = Some(t))
@@ -295,3 +311,5 @@ case class FlowRunOptions(
   def withStageSlots(slots: StageSlots): FlowRunOptions       = copy(stageSlots = slots)
   def withCluster(a: PlanAccelerator): FlowRunOptions         = copy(cluster = Some(a))
   def noCluster(): FlowRunOptions                             = copy(cluster = None)
+
+end FlowRunOptions

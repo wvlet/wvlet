@@ -742,4 +742,18 @@ object LogWorkspaces:
     if bad && !(folder && path == "/") then
       throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid workspace path: '${path}'")
 
+  /**
+    * Fails unless a user may put a file at `path`. A path that working copies leave out can still
+    * be deleted, or imported from git, whose repository would lose the file otherwise
+    */
+  def checkNewPath(path: String): Unit =
+    checkPath(path)
+    if WorkingCopy.isReserved(path) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Invalid workspace path: '${path}'. A folder can't hold it: .git and .wvlet hold the " +
+            "settings of tools, and a backslash or a drive name leads to another folder"
+        )
+
 end LogWorkspaces

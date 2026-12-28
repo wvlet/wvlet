@@ -21,10 +21,19 @@ You need the [JVM CLI](../usage/install.md) on every host, at the same version, 
    export WVLET_CLUSTER_TOKEN=$(openssl rand -hex 32)
    ```
 
-2. Start the server with a cluster port. Workers on other hosts must be able to reach `--cluster-host`.
+2. Give the server a cluster port, at an address that workers on other hosts can reach, in its [settings](../usage/remote-server.md#server-settings), and start it:
+
+   ```jsonc title='~/.wvlet/server/server.jsonc'
+   {
+     "clusterPort": 9091,
+     "clusterHost": "0.0.0.0",
+     // Only this host can send queries. For others, add users
+     "authentication": "none"
+   }
+   ```
 
    ```bash
-   wvlet server --cluster-port 9091 --cluster-host 0.0.0.0
+   wvlet server
    ```
 
 3. On each worker host, set the same `WVLET_CLUSTER_TOKEN` and join. `<server>` is the server's host name.
@@ -43,15 +52,38 @@ You need the [JVM CLI](../usage/install.md) on every host, at the same version, 
 
 To run the server and the workers as services, in containers, or on Kubernetes, see [Deploying a Cluster](wvlet-engine-cluster-deploy.md).
 
-To try it on one machine, leave out `--cluster-host` and start two workers in other terminals with `--advertise localhost`.
+To try it on one machine, you need no settings: run `wvlet server --cluster-port 9091`, and start two workers in other terminals with `--advertise localhost`.
 
 :::warning
 By default, the cluster port and the workers' ports use plain HTTP. The token keeps strangers out, but data and the token cross the network unencrypted. On a network you don't trust, [encrypt the connections](#encrypt-the-connections).
 :::
 
+## Let the server start the workers
+
+Instead of starting workers by hand, tell the server how many it may run on its own machine. It starts them when queries need them and stops them when none does:
+
+```bash
+export WVLET_CLUSTER_TOKEN=$(openssl rand -hex 32)
+wvlet server --cluster-port 9091 --cluster-workers 0-4
+```
+
+The names below are settings of [`server.jsonc`](../usage/remote-server.md#server-settings).
+
+- **Limits**: `0-4` keeps no worker while nothing runs, and at most four. `1-4` always keeps one, so that the first query doesn't wait for a start.
+- **Starting**: a query that needs a worker waits while one starts, a few seconds, and `wvlet job show <id>` says so. More workers start while running queries have more tasks than slots, or while jobs of a [queue](#send-a-queue-to-the-cluster) wait for a worker.
+- **Stopping**: a worker that wasn't needed for 5 minutes stops, once no query needs its output. No query fails or starts over because of it. Change the time with `clusterWorkerIdle`, such as `"30s"`.
+- **Size**: the workers share the machine. Each gets a quarter of the CPUs here, as there are at most four, and a quarter of half the memory. Set the heap of each with `clusterWorkerMemory`, such as `"8GB"`.
+- **Which queries**: by default, no query is sent to such workers, because they have no more CPUs than the server itself. Use `"clusterMode": "cluster"`, `use device cluster`, or a queue whose target is `cluster`. This keeps heavy queries out of the server's process.
+- **Workers on other hosts** can join too, and the server starts fewer of its own then.
+- **On AWS ECS**: with a `workers.jsonc`, each worker runs in [a container of its own](wvlet-engine-cluster-deploy.md#aws-ecs), with CPUs and memory that the server's machine doesn't have. Large queries then go to the workers by default too.
+
+The Cluster view of the web UI, `getClusterInfo`, and `/metrics` (`wvlet_cluster_workers_wanted`, `_starting`) show how many workers the server wants and has. The logs of the last 20 workers are in the `cluster-workers` folder of the server's target folder.
+
+If you [change the token](#change-the-token) while the cluster runs, restart the server too: its workers keep the token they started with.
+
 ## Choose where queries run
 
-`--cluster-mode` applies to every query that clients send to the server and that runs on the Wvlet engine. Flow runs stay on the server, unless their [queue](#send-a-queue-to-the-cluster) sends them to the cluster.
+The setting `clusterMode` applies to every query that clients send to the server and that runs on the Wvlet engine. Flow runs stay on the server, unless their [queue](#send-a-queue-to-the-cluster) sends them to the cluster.
 
 | Mode | Queries run |
 |------|-------------|
@@ -87,9 +119,9 @@ With [job queues](../usage/remote-server.md#queues), an admin can send batch wor
 }
 ```
 
-- `local` and `cluster` win over a session's `use device` and over `--cluster-mode`. With `auto`, or without a target, those two decide.
+- `local` and `cluster` win over a session's `use device` and over `clusterMode`. With `auto`, or without a target, those two decide.
 - What a worker can't run still runs on the server, such as `show tables` or a save to a CSV file. DuckDB, Trino, and Snowflake queries ignore the target.
-- The stages of a [deployed project](../usage/remote-server.md)'s flows run on the workers if every host sees the server's `--projects-dir` at the same path. Otherwise, the server writes their tables. Stages of flows in the server's work folder run on the server unless its profile keeps tables in L-Store or Iceberg.
+- The stages of a [deployed project](../usage/remote-server.md)'s flows run on the workers if every host sees the server's `projectsDir` at the same path. Otherwise, the server writes their tables. Stages of flows in the server's work folder run on the server unless its profile keeps tables in L-Store or Iceberg.
 - `cluster` applies to queries of any size, so small ones in that queue get slower.
 - Jobs of the queue wait while the cluster has no live worker, or while a worker is short of memory and another job runs on the cluster. `wvlet job show <id>` tells why, also for a running flow whose stage waits. This holds for every Wvlet engine query of the queue, even one that ends up running on the server, so keep interactive work in another queue.
 - Busy workers don't hold jobs back: queries share them. Set `maxRunning` to limit how many of the queue's jobs run at once.
@@ -152,12 +184,14 @@ The server itself runs every other write: to partitioned Iceberg tables, folders
 
 Queries that run at the same time share the slots evenly: a free slot goes to the query with the fewest running tasks. A short query still waits for a running task to end before it gets its first slot.
 
-Two server options also protect the workers' memory:
+A query that holds more than 70% of a worker's heap there fails. It isn't a setting: to run such a query, give the workers more memory. Most queries write to disk well before that. Those that can't, such as `array_agg` over a whole large table, are the ones that reach it.
 
-- `--cluster-max-query-memory` (default: no limit) fails a query once it holds more than that on all workers together. Workers write to disk by the size of their own heap, not by this limit, so set it well above what your largest queries need. `--max-query-memory` limits only what a query holds in the server process.
-- `--low-memory-killer-delay` (default `5s`) applies when queries hold more than 70% of a worker's heap for that long. The query that holds the most on such workers then fails, so that the others can finish. A query that runs alone isn't stopped. `--memory-pool-size` doesn't change the 70%.
+Two server settings also protect the workers' memory:
 
-Both errors are `RESOURCE_EXHAUSTED`. The server checks what workers report with each heartbeat, so it can miss a short peak.
+- `clusterMaxQueryMemory` (default: no limit) fails a query once it holds more than that on all workers together. Workers write to disk by the size of their own heap, not by this limit, so set it well above what your largest queries need. `maxQueryMemory` limits only what a query holds in the server process.
+- `lowMemoryKillerDelay` (default `5s`) applies when queries hold more than 70% of a worker's heap for that long. The query that holds the most on such workers then fails, so that the others can finish. A query that runs alone isn't stopped by this setting. `memoryPoolSize` doesn't change the 70%.
+
+All these errors are `RESOURCE_EXHAUSTED`. For the two settings, the server checks what workers report with each heartbeat, so it can miss a short peak.
 
 The server returns a query's rows after its last task ends. It keeps up to 64 MB of the result in memory and the rest in a temporary file, so a result can be larger than the server's memory, but the server's disk needs room for it.
 
@@ -165,13 +199,18 @@ The server returns a query's rows after its last task ends. It keeps up to 64 MB
 
 By default, a query may start over when a worker is lost, which hurts most for a query that ran for an hour. Give the server a folder on S3, Google Cloud Storage, or Azure Blob Storage, and long queries keep the output of their finished tasks there. After a worker is lost, only the tasks it was running start again. The queries also [go on after a restart of the server](#restart-the-server).
 
-```bash
-wvlet server --cluster-port 9091 --cluster-host 0.0.0.0 --cluster-exchange s3://my-private-bucket/wvlet-exchange
+```jsonc title='~/.wvlet/server/server.jsonc'
+{
+  "clusterPort": 9091,
+  "clusterHost": "0.0.0.0",
+  "clusterExchange": "s3://my-private-bucket/wvlet-exchange",
+  "authentication": "none"
+}
 ```
 
-- **Which queries**: those expected to run for 1 hour or longer on the cluster. A shorter one starts over when a worker is lost, and fails when the server restarts. The estimate comes from the size of the input and the number of workers' threads, so it can be far off for queries with large joins. Change the limit with `--cluster-durable-after`, such as `2h`, or `0s` for every query on the cluster. Set it lower, such as `10m`, if you often lose workers, for example on spot instances.
+- **Which queries**: those expected to run for 1 hour or longer on the cluster. A shorter one starts over when a worker is lost, and fails when the server restarts. The estimate comes from the size of the input and the number of workers' threads, so it can be far off for queries with large joins.
 - **Credentials**: the server and each worker sign in with their own, and need to read, list, create, and delete objects in the folder. Workers learn the folder from the server and need no option. The server doesn't start without access to it, and a worker doesn't join: the error says what it can't do.
-- **Make the bucket private.** The folder holds rows of all users' queries while they run. Queries can't read it, and the server doesn't start when an `--allow-remote` prefix or `--job-log` overlaps it, or with `--duckdb-external-access`.
+- **Make the bucket private.** The folder holds rows of all users' queries while they run. Queries can't read it, and the server doesn't start when an `allowRemote` prefix or `jobLog` overlaps it, or with `duckdbExternalAccess`.
 - **Cost**: such a query writes everything its tasks exchange to the object store, and a stage starts only when the ones it reads are done, so it takes longer than without the folder: 1.2 to 2.4 times as long in our tests (five queries with large joins on 1 TB, two hosts, and an S3 server on one of them).
 - **Cleanup**: the server deletes a query's objects when it ends. What a crashed server left is deleted after a day by any server that uses the folder. Don't expire objects sooner than your longest query with a lifecycle rule.
 - **Not covered**: statements that write tables or files start over, and so does a query that ran into a [faulty worker](#a-worker-keeps-failing).
@@ -189,7 +228,7 @@ A query's **Engine plan** says `durability durable` if it uses the folder.
 
 A query whose **Engine plan** says `durability durable` goes on after the server is restarted, or crashes and starts again. It keeps its query id, runs only the tasks that hadn't finished, and returns its rows to the client that waits for them. The `wvlet` CLI asks for them again for up to a minute while the server is away. After that, look for the query in the web UI: its result is kept for whoever could see the query before.
 
-Start the server with the same `--cluster-exchange`, `--jobs-dir`, and `--cluster-port`. A query fails with `SERVER_RESTARTED`, and the error says why, when:
+Start the server with the same `clusterExchange`, `jobsDir`, and `clusterPort`. A query fails with `SERVER_RESTARTED`, and the error says why, when:
 
 - its user may no longer read all of its tables, as the [access policy](../usage/remote-server.md#access-control) is checked again
 - the server runs another version of Wvlet: let long queries finish before you upgrade
@@ -204,10 +243,11 @@ Workers take these options:
 | Option | Description |
 |--------|-------------|
 | `--slots <n>` | Tasks the worker runs at once (default: one per two CPUs) |
-| `--advertise <host>` | Host name the server and other workers reach it by (default: its host name) |
+| `--advertise <host>` | Host name the server and other workers reach it by (default: its host name, or on AWS ECS the task's private IP address) |
 | `--port <port>` | Port of its pages (default: any free port). Set it to open one port in a firewall |
 | `--drain-seconds <n>` | How long a stopping worker may take to finish its tasks (default: 300) |
-| `--spool-dir <dir>` | Folder for pages that don't fit in memory (default: the system's temporary folder) |
+| `--max-silence-seconds <n>` | Exit once the server hasn't answered for this long (default: keep trying) |
+| `--spool-dir <dir>` | Folder for pages that don't fit in memory (default: the system's temporary folder). Each worker makes a folder of its own there, which only its user can read |
 
 A stopping worker waits up to 5 minutes; change that with `--drain-seconds`. Give the process manager at least as long before it kills the process: `TimeoutStopSec` in systemd (90 seconds by default) or `terminationGracePeriodSeconds` in Kubernetes (30 seconds by default).
 
@@ -270,10 +310,11 @@ Before you start the next step, check that the file has changed on every host, a
 
 ## Troubleshooting
 
-- **`No cluster worker is connected`**: with `--cluster-mode cluster`, a query fails after 60 seconds without a worker. Start one, or use `auto`.
+- **`No cluster worker is connected`**: with `"clusterMode": "cluster"`, a query fails after 60 seconds without a worker. Start one, or use `auto`.
+- **`No cluster worker is connected: the server couldn't start one`**: the workers of `--cluster-workers` ended or didn't join, three times in a row. The server's log names the log file of each. The server keeps trying, and later queries work once a worker starts.
 - **`The server can't reach worker … at http://…`**: the worker can't join until the server reaches it at that address. Set `--advertise` on the worker to a host name or address that the server and the other workers can reach, and check the firewall. The worker keeps trying, so it joins by itself once a DNS name or firewall rule is in place.
 - **`Worker … got no pages from worker … at http://…`**: the server reaches that worker, but another worker, or the server for the result, has failed to for a minute. Check the name and the firewall from the host in the message.
 - **`Worker … runs wvlet X, but the coordinator runs Y`**: install the same version on every host.
-- **A worker keeps logging `heartbeat failed`**: it can't reach the server, or its token differs. Check `--cluster-host`, the firewall, and the token on both hosts. If the message mentions a certificate or a handshake, check the [certificates](#encrypt-the-connections).
+- **A worker keeps logging `heartbeat failed`**: it can't reach the server, or its token differs. Check `clusterHost`, the firewall, and the token on both hosts. If the message mentions a certificate or a handshake, check the [certificates](#encrypt-the-connections).
 - **`The certificate of worker … isn't valid for https://…`**: the worker's certificate must name the host in that URL, which `--advertise` sets, and be signed by an authority in the other hosts' `WVLET_CLUSTER_TLS_CA`. A worker with such a certificate can't join. If its certificate expires later, queries that read from it fail with this message.
 - **A query fails with a missing file**: the path doesn't exist on that worker's host.

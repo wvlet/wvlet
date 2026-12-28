@@ -39,8 +39,12 @@ object WvletREPLMain extends LogSupport:
       case other =>
         error(other)
 
-  def main(args: Array[String]): Unit = wrap(launcher.execute(args))
-  def main(argLine: String): Unit     = wrap(launcher.execute(argLine))
+  def main(args: Array[String]): Unit = wrap {
+    UnknownOption.reject(launcher, args.toSeq, program = "wv")
+    launcher.execute(args)
+  }
+
+  def main(argLine: String): Unit = wrap(launcher.execute(argLine))
 
 @command(usage = "wv [options]", description = "Wvlet REPL (an alias of wvlet repl)")
 class WvletREPLMain(

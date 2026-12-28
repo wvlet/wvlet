@@ -17,6 +17,7 @@ import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.runtime.RuntimePlan
+import wvlet.lang.engine.exec.WireInput
 import wvlet.lang.engine.vector.Schema
 
 /**
@@ -60,8 +61,10 @@ object FragmentCodec:
       blooms: Long => KeyBloom = noBlooms
   ): RuntimePlan =
     val r = FragmentReader(bytes, locals, files, blooms)
-    r.header()
-    r.plan()
+    WireInput.reading("A plan fragment") {
+      r.header()
+      r.plan()
+    }
 
   /** The bytes of a write task's sink, read by [[decodeSink]] of the same build */
   def encodeSink(sink: WriteSink): Array[Byte] =
@@ -72,8 +75,10 @@ object FragmentCodec:
 
   def decodeSink(bytes: Array[Byte]): WriteSink =
     val r = FragmentReader(bytes, LocalObjects.none)
-    r.header()
-    r.sink()
+    WireInput.reading("A plan fragment") {
+      r.header()
+      r.sink()
+    }
 
   def encodeFiles(files: Seq[WrittenFile]): Array[Byte] =
     val w = FragmentWriter(LocalObjects.none)
@@ -83,8 +88,10 @@ object FragmentCodec:
 
   def decodeFiles(bytes: Array[Byte]): Seq[WrittenFile] =
     val r = FragmentReader(bytes, LocalObjects.none)
-    r.header()
-    r.writtenFiles()
+    WireInput.reading("A plan fragment") {
+      r.header()
+      r.writtenFiles()
+    }
 
   /** A folder of an object store and how to reach it, without credentials */
   def encodeFolder(d: ObjectDatabase): Array[Byte] =
@@ -95,8 +102,10 @@ object FragmentCodec:
 
   def decodeFolder(bytes: Array[Byte]): ObjectDatabase =
     val r = FragmentReader(bytes, LocalObjects.none)
-    r.header()
-    r.database()
+    WireInput.reading("A plan fragment") {
+      r.header()
+      r.database()
+    }
 
   /** For fragments with no Bloom filter written as an id */
   val noBlooms: Long => KeyBloom =

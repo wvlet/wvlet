@@ -1,5 +1,6 @@
 package wvlet.lang.cli
 
+import wvlet.uni.cli.launcher.CommandLineTokenizer
 import wvlet.uni.cli.launcher.Launcher
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.design.Design
@@ -17,7 +18,7 @@ import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.GpuPlugin
 import wvlet.lang.server.WvletServer
-import wvlet.lang.server.WvletServerConfig
+import wvlet.lang.server.WvletServerOptions
 
 import java.nio.file.Files
 
@@ -92,7 +93,9 @@ object WvletMain:
         WvletCliCommands.printError(e)
         sys.exit(1)
 
-  def main(argLine: String): Unit = wrap(launcher.execute(argLine))
+  def main(argLine: String): Unit = wrap(
+    WvletCli.execute(launcher, CommandLineTokenizer.tokenize(argLine))
+  )
 
   def isInSbt: Boolean = sys.props.getOrElse("wvlet.sbt.testing", "false").toBoolean
 
@@ -154,9 +157,9 @@ class WvletMain(opts: WvletCliGlobalOption) extends WvletCliCommands:
   end installComponent
 
   @command(description = "Start the wvlet server and its web UI")
-  def server(serverConfig: WvletServerConfig): Unit =
+  def server(options: WvletServerOptions): Unit =
     handleError(WvletServer.requireJdk())
-    WvletServer.startServer(serverConfig)
+    WvletServer.startServer(options)
 
   private def handleError[U](body: => U): U =
     try

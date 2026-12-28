@@ -22,6 +22,5 @@ int main(int argc, char** argv) {
   }
   ss << "]";
   std::string json = ss.str();
-  wvlet_compile_main(json.c_str());
-  return 0;
+  return wvlet_compile_main(json.c_str());
 }

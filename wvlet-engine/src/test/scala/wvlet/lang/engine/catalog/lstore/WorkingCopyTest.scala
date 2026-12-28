@@ -17,9 +17,12 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces.Upload
 import wvlet.lang.engine.catalog.lstore.WorkingCopy.*
+import wvlet.lang.engine.expr.Encoding
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+import wvlet.uni.io.ListOptions
 import wvlet.uni.test.UniTest
+import wvlet.uni.util.ULID
 
 import java.nio.charset.StandardCharsets
 
@@ -244,15 +247,109 @@ class WorkingCopyTest extends UniTest:
     wc.status().changes shouldBe Seq(Change("notes/b.md", ChangeKind.Modified))
   }
 
-  test("should never write workspace paths under .wvlet/ into the folder") {
+  // Puts a file without the checks of this version's writers, as an older one could
+  private def putUnchecked(root: String, path: String, text: String): Unit =
+    val w     = writer(root)
+    val c     = w.catalog
+    val id    = w.workspaceIdAt("docs", c.head).get
+    val bytes = text.getBytes(StandardCharsets.UTF_8)
+    val tx    = ULID.newULIDString
+    val file  = s"workspaces/test/${tx}-0"
+    write(IOPath.parse(root), file, text)
+    val entry = WorkspaceEntry(file, bytes.length, LogFiles.checksum(bytes), Encoding.sha256(bytes))
+    val put   = c.transaction(Seq(CatalogOp.PutFiles(id, Seq(path -> entry))), Nil, txId = tx)
+    c.commitAll(Seq(put)).head shouldMatch { case _: wvlet.lang.lstore.CommitResult.Committed =>
+    }
+
+  private val reservedPaths = Seq(
+    ".wvlet/workspace.json",
+    ".WVLET/index.json",
+    ".git/config",
+    ".Git/config",
+    "notes/.git/config",
+    "notes/.wvlet/workspace.json",
+    ".git",
+    ".git./config",
+    ".git /config",
+    ".git . /config",
+    "git~1/config",
+    ".git::$INDEX_ALLOCATION/config",
+    ".g\u200cit/config",
+    ".git\\config",
+    "notes\\.git\\config",
+    "..\\wv-escaped.md",
+    "C:wv-escaped.md"
+  )
+
+  test("should never write the metadata of git or of a working copy into the folder") {
     val root = database()
-    writer(root).putFiles("docs", Seq(upload(".wvlet/index.json", "{}")))
-    val dir = folder()
-    val wc  = WorkingCopy.clone(root, "docs", dir)
-    wc.status().changes shouldBe Nil
-    writer(root).putFiles("docs", Seq(upload(".wvlet/workspace.json", "{}")))
+    reservedPaths
+      .filter(_ != ".git")
+      .take(6)
+      .foreach(p => putUnchecked(root, p, "[core]\n\tfsmonitor = echo\n"))
+    val dir           = folder()
+    val wc            = WorkingCopy.clone(root, "docs", dir)
+    def check(): Unit =
+      FileSystem.exists(dir / ".git") shouldBe false
+      FileSystem.exists(dir / "notes/.git") shouldBe false
+      FileSystem.exists(dir / "notes/.wvlet") shouldBe false
+      FileSystem.readString(dir / ".wvlet/workspace.json") shouldNotContain "fsmonitor"
+      FileSystem.exists(dir / "../wv-escaped.md") shouldBe false
+      FileSystem.exists(IOPath.parse("wv-escaped.md")) shouldBe false
+      FileSystem.exists(IOPath.parse("C:wv-escaped.md")) shouldBe false
+      WorkingCopy.open(dir).status().changes shouldBe Nil
+    check()
+    // No version commits a path with a backslash
+    reservedPaths
+      .drop(7)
+      .filterNot(_.contains('\\'))
+      .foreach(p => putUnchecked(root, p, "fsmonitor"))
+    putUnchecked(root, "c.md", "C\n")
     wc.pull()
-    WorkingCopy.open(dir).status().changes shouldBe Nil
+    read(dir, "c.md") shouldBe "C\n"
+    check()
+    FileSystem.list(dir, ListOptions(includeHidden = true)).map(_.fileName).sorted shouldBe
+      Seq(".wvlet", "a.md", "c.md", "img.png", "notes")
+  }
+
+  test("should refuse to put a file at the metadata of git or of a working copy") {
+    val root = database()
+    val w    = writer(root)
+    for path <- reservedPaths do
+      intercept[WvletLangException](w.putFiles("docs", Seq(upload(path, "x")))).statusCode shouldBe
+        StatusCode.INVALID_ARGUMENT
+    // Names that only look alike are fine
+    val fine = Seq(".gitignore", ".github/ci.yml", ".gitattributes", "git/config", "x.git/a")
+    w.putFiles("docs", fine.map(upload(_, "x")))
+    val dir = folder()
+    WorkingCopy.clone(root, "docs", dir)
+    fine.foreach(p => read(dir, p) shouldBe "x")
+    // One that an older version put can be removed
+    putUnchecked(root, ".git/config", "x")
+    writer(root).removeFiles("docs", Seq(".git/config")).isDefined shouldBe true
+  }
+
+  test("should leave a repository inside the folder out of its commits") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    write(dir, ".git/config", "[core]\n")
+    write(dir, "notes/.git/config", "[core]\n")
+    wc.status().changes shouldBe Nil
+  }
+
+  test("should not delete from the workspace the metadata that an older clone tracks") {
+    val root = database()
+    putUnchecked(root, ".git/config", "x")
+    val dir = folder()
+    WorkingCopy.clone(root, "docs", dir)
+    // The index of a clone that an older version made names the file
+    val index = FileSystem.readString(dir / ".wvlet/index.json")
+    FileSystem.writeString(
+      dir / ".wvlet/index.json",
+      index.replace("\"path\":\"a.md\"", "\"path\":\".git/config\"")
+    )
+    WorkingCopy.open(dir).status().changes shouldBe Seq(Change("a.md", ChangeKind.Added))
   }
 
   test("should switch branches only without local changes") {

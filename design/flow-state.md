@@ -12,9 +12,12 @@ The npm and Native CLIs have only the file store, `FileFlowRunStore`, whose file
 - Taking a run over is the only way to end it for another process, so `FlowRunRetention` (the sweep and `session clean --stale`) does that too, under a new id. An expired lease alone changes no owner: a paused process that nobody replaced goes on.
 - An execution that lost its run (`FLOW_RUN_LOST`) cancels its stages and leaves the record, hooks, and jumps alone. It finds out at its next save or lease refresh.
 - A record without an owner is of a run that never executed, or from an older version. `save` creates only such records.
-- Ownership protects the record. Nothing here makes a stage's external effects happen once, and older versions sharing a store don't check it.
+- Ownership protects the record. It doesn't make a stage's external effects happen once, and older versions sharing a store don't check it.
 - The file store checks and writes atomically only within one process.
 - `latestExecutedRunOf` ignores skipped runs. `depends on X` compares two of its answers: X's latest run must be a success that ended after the flow's own latest run started (`FlowRunState.unmetDependency`). So `FlowRunRetention` keeps, of each flow, the latest finished run and the latest one that wasn't skipped.
+- A stage's `version` is the L-Store version its table was committed at, recorded only for runs whose [stages run in other processes](jobs.md#flow-stages-in-other-processes). It is optional: a record without it is from an older version or another kind of run.
+- A stage's `request` is the [request id](lstore-format.md#request-ids) that all attempts of its write to L-Store pass, so its rows are there once. `FlowRunState.start` makes the ids of all stages, so the first save of the run, which comes before any attempt, holds them. A resumed run takes them from the record, and so does a run that starts again under its id: a process lost in the first stages leaves a record in which nothing has started, though its stages may have written. A new run makes new ones. Never make one at a retry: two attempts would then both commit.
+- Only the query stages of a run on an L-Store connector get one. Activities and `sh` stages replace the table of their items, builds commit all their models in one transaction, and the external effects of a stage (activations, files, other connectors) still happen again.
 - `refreshLease` runs on another thread than `save`, so it may change only the lease.
 - A failed call may have taken effect, so `save` and `claimRunSlot` of one run must be repeatable. The executor repeats only a claim it waits for: a store on a network retries its own requests, and finishes a change even when the calling thread is interrupted (`LogFlowRunStore.request`).
 

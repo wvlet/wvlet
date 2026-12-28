@@ -108,7 +108,9 @@ object AccessControl:
   /** The error of `grant`, `revoke`, and `show grants` when no access policy is configured */
   def noPolicyError: WvletLangException = StatusCode
     .NOT_IMPLEMENTED
-    .newException("No access policy is configured; start the server with --access-policy")
+    .newException(
+      "No access policy is configured; a server reads it from access.json in its settings folder"
+    )
 
 /**
   * Grants with their admins and group memberships, evaluated in memory. No deny rules, so a check
@@ -176,6 +178,17 @@ case class AccessPolicy(
   def withoutGrant(g: Grant): AccessPolicy = copy(grants = grants.filterNot(_ == g))
 
 end AccessPolicy
+
+/**
+  * What a statement may do because its check passed
+  *
+  * @param isAdmin
+  *   whether it does something that only admins may
+  */
+case class AccessNeeds(
+    privileges: Set[(SecurableObject, Privilege)] = Set.empty,
+    isAdmin: Boolean = false
+)
 
 /** An [[AccessControl]] over a policy held in memory, for embedding and tests */
 class InMemoryAccessControl(initial: AccessPolicy) extends AccessControl:

@@ -230,8 +230,18 @@ class WvletJdbcTest extends UniTest:
 
   test("should cancel a running statement from another thread") {
     withConnection() { c =>
-      val s    = c.createStatement()
-      val call = java.util.concurrent.CompletableFuture.runAsync(() => s.executeQuery(slow))
+      val s = c.createStatement()
+      // Other suites of this JVM can fill the common pool, and a cancel before the start does nothing
+      val call = java
+        .util
+        .concurrent
+        .CompletableFuture
+        .runAsync(() => s.executeQuery(slow), r => Thread(r, "cancelled-query").start())
+      val connection = c.unwrap(classOf[WvletConnection])
+      val deadline   = System.nanoTime() + 30_000_000_000L
+      while !connection.isRunning(s) && System.nanoTime() < deadline do
+        Thread.sleep(10)
+      connection.isRunning(s) shouldBe true
       Thread.sleep(500)
       s.cancel()
       val e = intercept[java.util.concurrent.ExecutionException](
@@ -528,6 +538,18 @@ class WvletJdbcTest extends UniTest:
     Using.resource(connectProfile("profile=disk")) { c =>
       rows(c.createStatement().executeQuery(q)).map(_.map(_.toString)) shouldBe Seq(Seq("501"))
     }
+  }
+
+  test("should connect to a server with HTTPS, except on this machine") {
+    def uri(authority: String, props: (String, String)*) = WvletDriverImpl().serverUri(
+      authority,
+      props.toMap.get
+    )
+    uri("wvlet.example.com") shouldBe "https://wvlet.example.com:443"
+    uri("wvlet.example.com:8443") shouldBe "https://wvlet.example.com:8443"
+    uri("wvlet.example.com", "ssl" -> "false") shouldBe "http://wvlet.example.com:9090"
+    uri("localhost") shouldBe "http://localhost:9090"
+    uri("localhost", "ssl" -> "true") shouldBe "https://localhost:443"
   }
 
   test("should report a profile that is missing or can't open") {

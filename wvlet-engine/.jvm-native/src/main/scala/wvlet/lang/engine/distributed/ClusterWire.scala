@@ -16,6 +16,7 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ObjectDatabase
+import wvlet.lang.engine.exec.WireInput
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -40,16 +41,18 @@ object ClusterWire:
     bytes.toByteArray
 
   /** Read a message written by [[write]] with `f` */
-  def read[A](bytes: Array[Byte])(f: DataInputStream => A): A =
-    val in = DataInputStream(ByteArrayInputStream(bytes))
-    val v  = in.readInt()
-    if v != Version then
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException(
-          s"Cluster message version ${v} is not ${Version}: workers and coordinator must run the same build"
-        )
-    f(in)
+  def read[A](bytes: Array[Byte])(f: WireInput.Message => A): A =
+    WireInput.reading("A message of the cluster") {
+      val in = WireInput.Message(bytes)
+      val v  = in.readInt()
+      if v != Version then
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"Cluster message version ${v} is not ${Version}: workers and coordinator must run the same build"
+          )
+      f(in)
+    }
 
   def writeAttempt(out: DataOutputStream, a: AttemptId): Unit =
     out.writeUTF(a.query)
@@ -98,7 +101,7 @@ object ClusterWire:
     in.readLong(),
     in.readLong(),
     in.readLong(),
-    Seq.fill(in.readInt())(in.readUTF() -> in.readLong()).toMap
+    Seq.fill(WireInput.count(in))(in.readUTF() -> in.readLong()).toMap
   )
 
   def writeRegistration(out: DataOutputStream, r: WorkerRegistration): Unit =
@@ -128,7 +131,8 @@ object ClusterWire:
     out.writeInt(xs.size)
     xs.foreach(out.writeInt)
 
-  def readInts(in: DataInputStream): IndexedSeq[Int] = IndexedSeq.fill(in.readInt())(in.readInt())
+  def readInts(in: DataInputStream): IndexedSeq[Int] =
+    IndexedSeq.fill(WireInput.count(in))(in.readInt())
 
   def writePartitioning(out: DataOutputStream, p: ExchangePartitioning): Unit =
     p match
@@ -185,12 +189,12 @@ object ClusterWire:
 
   def readPlan(in: DataInputStream): ClusterPlan =
     val stages =
-      IndexedSeq.fill(in.readInt()) {
+      IndexedSeq.fill(WireInput.count(in)) {
         val id     = in.readInt()
         val output = readPartitioning(in)
         val tasks  = in.readInt()
         val inputs =
-          IndexedSeq.fill(in.readInt())(
+          IndexedSeq.fill(WireInput.count(in))(
             StageInput(in.readInt(), ExchangeMode.fromOrdinal(in.readByte()))
           )
         val replay   = in.readBoolean()
@@ -269,9 +273,9 @@ object ClusterWire:
     val output   = readPartitioning(in)
     val inputs   =
       Seq
-        .fill(in.readInt()) {
+        .fill(WireInput.count(in)) {
           val stage = in.readInt()
-          stage -> IndexedSeq.fill(in.readInt())((in.readInt(), in.readInt()))
+          stage -> IndexedSeq.fill(WireInput.count(in))((in.readInt(), in.readInt()))
         }
         .toMap
     val readers = Option.when(in.readBoolean())(readReaders(in))
@@ -286,7 +290,7 @@ object ClusterWire:
       ExchangeDurability.fromOrdinal(in.readByte()),
       in.readInt(),
       Some(in.readInt()).filter(_ >= 0),
-      IndexedSeq.fill(in.readInt())(in.readInt()),
+      IndexedSeq.fill(WireInput.count(in))(in.readInt()),
       in.readInt(),
       in.readBoolean(),
       Option.when(in.readBoolean())(readTaskWrite(in))
@@ -304,7 +308,7 @@ object ClusterWire:
     }
 
   def readStats(in: DataInputStream): IndexedSeq[BucketStats] =
-    IndexedSeq.fill(in.readInt())(
+    IndexedSeq.fill(WireInput.count(in))(
       BucketStats(in.readInt(), in.readLong(), in.readLong(), in.readLong())
     )
 
@@ -334,20 +338,23 @@ object ClusterWire:
         writeKeys(out, Some(k), packed)
       }
 
-  def readKeyColumns(in: DataInputStream): Map[Int, KeyStats] =
+  def readKeyColumns(in: WireInput.Message): Map[Int, KeyStats] =
     Seq
-      .fill(in.readInt()) {
+      .fill(WireInput.count(in)) {
         val c = in.readInt()
         c -> readKeys(in).get
       }
       .toMap
 
-  def readKeys(in: DataInputStream): Option[KeyStats] =
+  def readKeys(in: WireInput.Message): Option[KeyStats] =
     Option.when(in.readBoolean()) {
       val min  = in.readLong()
       val max  = in.readLong()
       val n    = in.readInt()
-      val keys = Option.when(n >= 0)(IndexedSeq.fill(n)(in.readLong()))
+      val keys =
+        Option.when(n >= 0)(
+          IndexedSeq.fill(WireInput.checkCount(n, 8, in.available()))(in.readLong())
+        )
       KeyStats(min, max, keys, Option.when(in.readBoolean())(KeyBloom.read(in)))
     }
 
@@ -389,7 +396,7 @@ object ClusterWire:
     }
 
   private def readReaders(in: DataInputStream): IndexedSeq[Set[String]] =
-    IndexedSeq.fill(in.readInt())(Seq.fill(in.readInt())(in.readUTF()).toSet)
+    IndexedSeq.fill(WireInput.count(in))(Seq.fill(WireInput.count(in))(in.readUTF()).toSet)
 
   def writeHeartbeat(out: DataOutputStream, r: HeartbeatReply): Unit =
     out.writeInt(r.endedQueries.size)
@@ -406,9 +413,9 @@ object ClusterWire:
     out.writeBoolean(r.released)
 
   def readHeartbeat(in: DataInputStream): HeartbeatReply =
-    val ended   = Seq.fill(in.readInt())(in.readUTF()).toSet
+    val ended   = Seq.fill(WireInput.count(in))(in.readUTF()).toSet
     val known   = in.readBoolean()
-    val readers = Seq.fill(in.readInt())(readAttempt(in) -> readReaders(in)).toMap
+    val readers = Seq.fill(WireInput.count(in))(readAttempt(in) -> readReaders(in)).toMap
     HeartbeatReply(ended, known, readers, released = in.readBoolean())
 
   /** A task failure: its status code and message, re-made as a [[WvletLangException]] */
@@ -431,10 +438,7 @@ object ClusterWire:
     out.writeInt(b.length)
     out.write(b)
 
-  private def readBytes(in: DataInputStream): Array[Byte] =
-    val b = new Array[Byte](in.readInt())
-    in.readFully(b)
-    b
+  private def readBytes(in: DataInputStream): Array[Byte] = WireInput.bytes(in)
 
   /** Text longer than writeUTF's 64 KB limit (error messages, plans) */
   def writeText(out: DataOutputStream, s: String): Unit = writeBytes(
@@ -470,7 +474,7 @@ object ClusterWire:
         val next     = in.readLong()
         val finished = in.readBoolean()
         val pages    =
-          IndexedSeq.fill(in.readInt()) {
+          IndexedSeq.fill(WireInput.count(in)) {
             ExchangePage.read(readBytes(in))
           }
         FetchResult.Pages(pages, next, finished)

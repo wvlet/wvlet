@@ -39,4 +39,15 @@ object SpillThreshold:
       val allowance = math.max(1, threads).toLong * math.max(0L, threadAllowance)
       math.max(maxHeap / 8, maxHeap / 2 - allowance)
 
+  /**
+    * The most a query with this memory limit may hold before it spills: three quarters of it, as
+    * spilling takes some memory itself. The default limit of a server, 70% of the heap, leaves this
+    * above [[withHeadroom]]
+    */
+  def belowLimit(limitBytes: Long): Long =
+    if limitBytes == Long.MaxValue then
+      Long.MaxValue
+    else
+      limitBytes - limitBytes / 4
+
 end SpillThreshold

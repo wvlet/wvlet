@@ -30,11 +30,20 @@ class SqlUnnestAndWindowConformanceTest extends UniTest with SqlRoutesConformanc
     """(values (1, 'a', 10), (2, 'a', 30), (3, 'b', 20), (4, 'b', NULL), (5, 'b', 5),
       |(6, NULL, 20)) t(id, k, x)""".stripMargin
 
-  private def checkAll(table: String, targets: Seq[DBType], queries: List[String]): Unit =
+  private def checkAll(
+      table: String,
+      targets: Seq[DBType],
+      queries: List[String],
+      isConvertible: Boolean = true
+  ): Unit =
     val failures = queries.flatMap { q =>
       scala
         .util
-        .Try(checkRoutes(q.replace("FROM t", s"FROM ${table}"), q, targets)((_, _) => ()))
+        .Try(
+          checkRoutes(q.replace("FROM t", s"FROM ${table}"), q, targets, isConvertible)((_, _) =>
+            ()
+          )
+        )
         .failed
         .toOption
         .map(_.getMessage)
@@ -112,7 +121,9 @@ class SqlUnnestAndWindowConformanceTest extends UniTest with SqlRoutesConformanc
       Seq(DBType.DuckDB),
       List(
         "SELECT id, first_value(x IGNORE NULLS) OVER w AS s FROM t WINDOW w AS (ORDER BY id DESC)"
-      )
+      ),
+      // Wvlet has no syntax for IGNORE NULLS
+      isConvertible = false
     )
   }
 

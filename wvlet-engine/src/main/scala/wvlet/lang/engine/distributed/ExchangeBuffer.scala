@@ -14,6 +14,7 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.exec.SharedMemoryLimit
 import wvlet.lang.engine.vector.Batch
 
 import scala.collection.mutable
@@ -48,6 +49,7 @@ enum FetchResult:
   *     in memory.
   *   - `workerMemory` counts the bytes in memory with the other buffers of the same worker, whose
   *     finished attempts the worker spills when they hold more than its share ([[ExchangeMemory]]).
+  *     `queryMemory` counts them with what the query's tasks hold on the worker.
   *   - A fetch's token acknowledges the reader's pages below it. Once every reader of a bucket
   *     ([[setReaders]]) acknowledged a page, it is released: from memory and the spool under
   *     `none`, from memory only (after its write-behind copy is persisted) otherwise.
@@ -63,7 +65,8 @@ final class ExchangeBuffer(
     spillAfterMillis: Long,
     latin1Strings: Boolean = true,
     clock: () => Long = () => System.currentTimeMillis(),
-    workerMemory: ExchangeMemory = ExchangeMemory.Unlimited
+    workerMemory: ExchangeMemory = ExchangeMemory.Unlimited,
+    queryMemory: Option[SharedMemoryLimit] = None
 ):
   require(
     durability == ExchangeDurability.None || spool != null,
@@ -128,7 +131,7 @@ final class ExchangeBuffer(
         bk.memory(seq) = page
         order += ((bucket, seq))
         inMemory += page.size
-        workerMemory.add(page.size)
+        countInMemory(page.size)
         bk.produced = seq + 1
         bk.rows += page.rows
         bk.bytes += page.size
@@ -207,11 +210,15 @@ final class ExchangeBuffer(
         fullSince = -1L
     }
 
+  private def countInMemory(delta: Long): Unit =
+    workerMemory.add(delta)
+    queryMemory.foreach(_.add(delta))
+
   private def dropFromMemory(bk: Bucket, seq: Long): Unit =
     bk.memory.remove(seq) match
       case Some(p) =>
         inMemory -= p.size
-        workerMemory.add(-p.size)
+        countInMemory(-p.size)
         order -= ((bk.index, seq))
       case scala.None =>
 
@@ -236,7 +243,7 @@ final class ExchangeBuffer(
     */
   def discard(): Unit = synchronized {
     discarded = true
-    workerMemory.add(-inMemory)
+    countInMemory(-inMemory)
     inMemory = 0L
     state.foreach(_.memory.clear())
     order.clear()

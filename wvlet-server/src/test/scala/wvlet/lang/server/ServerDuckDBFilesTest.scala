@@ -130,6 +130,12 @@ class ServerDuckDBFilesTest extends UniTest:
         sql(s"select * from read_csv('${csv}')"),
         sql(s"select * from '${csv}'"),
         sql(s"select * from read_text('${csv}')"),
+        // Functions that open files outside the readers, as sniff_csv once did in DuckDB itself
+        sql(s"select * from sniff_csv('${csv}')"),
+        sql(s"select * from read_blob('${csv}')"),
+        sql(s"select * from read_json('${csv}')"),
+        sql(s"select * from parquet_metadata('${csv}')"),
+        sql(s"select * from parquet_schema('${csv}')"),
         sql(s"select * from glob('${dir}/*')"),
         sql(s"select * from read_csv('${url}/x.csv')"),
         s"from read_csv('${csv}')",

@@ -15,6 +15,7 @@ package wvlet.lang.server.job
 
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Principal
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.flow.FlowApi
 import wvlet.lang.api.v1.flow.FlowApi.FlowRunRequest
@@ -69,12 +70,19 @@ class JobApiImpl(
     Principal(job.ownerUser, org = job.ownerOrg, isAdmin = job.ownerAdmin)
   )
 
+  // As an answer shows it: resuming a run reads its arguments from the store
+  private def shown(job: JobInfo): JobInfo =
+    if job.spec.flowArgs.isEmpty then
+      job
+    else
+      job.copy(spec = job.spec.copy(flowArgs = StatementSecrets.redactArgs(job.spec.flowArgs)))
+
   override def getJob(request: JobRequest, attributes: RequestAttributes): JobInfo =
     val viewer = principalOf(attributes)
     store
       .get(request.jobId)
       .filter(visibleTo(viewer))
-      .map(withReason(() => tasks.waitingReasons))
+      .map(job => shown(withReason(() => tasks.waitingReasons)(job)))
       // Others' jobs answer like missing ones, so their ids don't leak
       .getOrElse(throw ServiceStatus.NOT_FOUND_U5.newException(s"Job not found: ${request.jobId}"))
 
@@ -89,6 +97,8 @@ class JobApiImpl(
       (job.state == JobState.RUNNING && job.kind == JobKind.FLOW_RUN)
     then
       job.copy(waitingReason = admission.waitingReason(job.jobId))
+    else if job.state == JobState.RUNNING then
+      job.copy(waitingReason = queries.workerWaitOf(job.jobId))
     else
       job
 
@@ -100,7 +110,7 @@ class JobApiImpl(
     val page = store.list(request, visibleTo(principalOf(attributes)))
     // Once per page
     lazy val taskReasons = tasks.waitingReasons
-    page.copy(jobs = page.jobs.map(withReason(() => taskReasons)))
+    page.copy(jobs = page.jobs.map(job => shown(withReason(() => taskReasons)(job))))
 
   // A cancelled query is CANCELED in QueryService before its worker reports it to the store
   private def stateOf(job: JobInfo): JobState =
