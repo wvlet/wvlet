@@ -228,6 +228,10 @@ class ClusterWorker(
   @volatile
   var onTaskStart: AttemptId => Unit = _ => ()
 
+  /** Called when a task has written files, before any other process knows of them */
+  @volatile
+  var onFilesWritten: (AttemptId, Seq[WrittenFile]) => Unit = (_, _) => ()
+
   /** What this worker's tasks did, for benchmarks */
   val stats = WorkerStats()
 
@@ -687,6 +691,8 @@ class ClusterWorker(
           BucketStats(b, buffer.pages(b), buffer.rows(b), buffer.bytes(b))
         )
       val keyStats = keys.flatMap((c, k) => k.result.map(c -> _)).toMap
+      if files.nonEmpty then
+        onFilesWritten(a, files)
       if durable then
         if keyStats.nonEmpty then
           store

@@ -32,7 +32,8 @@ import java.util.concurrent.atomic.AtomicBoolean
   * coordinator's URL, where to listen and the host name other processes reach it by, task slots,
   * and the spool directory. The cluster token comes from the environment
   * ([[ClusterToken.fromEnv]]), so it never appears in a process list. `haltOnTask`
-  * (`<stage>.<task>`) makes the process exit as the first attempt of that task starts: a fault
+  * (`<stage>.<task>`) makes the process exit as the first attempt of that task starts, or with
+  * `<stage>.<task>:written` once it has written its files and before it reports them: a fault
   * injection for tests.
   */
 final case class ClusterWorkerConfig(
@@ -298,11 +299,13 @@ object ClusterWorkerMain extends LogSupport:
     config
       .haltOnTask
       .foreach { t =>
-        worker.setOnTaskStart { a =>
-          if s"${a.stage}.${a.task}" == t && a.attempt == 1 then
+        def haltAt(a: AttemptId, point: String, files: Seq[WrittenFile] = Nil): Unit =
+          if s"${a.stage}.${a.task}${point}" == t && a.attempt == 1 then
             warn(s"Halting worker ${id} at task ${a} (--halt-on-task)")
+            files.foreach(f => warn(s"Halted after writing ${f.path}"))
             Runtime.getRuntime.halt(3)
-        }
+        worker.setOnTaskStart(haltAt(_, ""))
+        worker.setOnFilesWritten(haltAt(_, ":written", _))
       }
     worker
 
