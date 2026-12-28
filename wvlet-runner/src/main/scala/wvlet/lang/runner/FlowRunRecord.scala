@@ -120,7 +120,7 @@ case class FlowRunRecord(
     * and a run that was skipped, or cancelled while it waited for a slot, ends them
     */
   private[runner] def mayHaveRun: Boolean = stages.exists(s =>
-    s.attempts > 0 || s.state == StageState.Pending.stateName
+    s.attempts > 0 || s.startedAtMillis.isDefined || s.state == StageState.Pending.stateName
   )
 
   /** True when the record claims to be running but its liveness lease has expired */
