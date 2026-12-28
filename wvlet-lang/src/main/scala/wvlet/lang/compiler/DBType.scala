@@ -73,6 +73,16 @@ enum DBType(
     */
   def qualifiedName(name: String): String = name.split("\\.", -1).map(namePart).mkString(".")
 
+  /** The [[qualifiedName]] of a table, without a catalog for databases that have none */
+  def tableName(name: String): String =
+    val parts = name.split("\\.", -1)
+    qualifiedName(
+      if supportCatalogNames then
+        name
+      else
+        parts.takeRight(2).mkString(".")
+    )
+
   /** One part of a [[qualifiedName]], in which a dot is a character as any other */
   def namePart(part: String): String =
     if NameExpr.isPlainName(part) && !identifierQuote.isRequiredFor(part) then

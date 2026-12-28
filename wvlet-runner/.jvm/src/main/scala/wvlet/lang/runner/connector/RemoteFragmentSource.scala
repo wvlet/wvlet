@@ -81,7 +81,12 @@ object RemoteFragmentSource:
     val strings = stringColumns(schemaFields)
     source match
       case db: DBConnector =>
-        val sql = s"select * from ${qualifiedName.map(quoted).mkString(".")}"
+        val table =
+          if db.dbType.supportCatalogNames then
+            qualifiedName
+          else
+            qualifiedName.takeRight(2)
+        val sql = s"select * from ${table.map(db.dbType.identifierQuote(_)).mkString(".")}"
         db.sqlConnector match
           case Some(sc) =>
             TrinoFragmentSource(name, db.name, sql, sc, declared, stringColumns = strings)
@@ -213,8 +218,6 @@ object RemoteFragmentSource:
     end match
 
   end ofSQL
-
-  private[connector] def quoted(identifier: String): String = KeyFilterSQL.quoted(identifier)
 
   /**
     * The columns declared as strings (varchar, char), which a scan may compare with string keys.
@@ -377,7 +380,7 @@ abstract class SqlFragmentSource(
       if columns.isEmpty then
         "1"
       else
-        columns.map(RemoteFragmentSource.quoted).mkString(", ")
+        columns.map(dialect.identifierQuote(_)).mkString(", ")
     val query = scanQuery(selected, spec)
     new Iterator[Batch]:
       private var opened: Option[OpenedFragment]  = None

@@ -76,6 +76,34 @@ class HiveSqlGeneratorTest extends UniTest:
     printSQL("select a from t order by a, a desc", DBType.Trino) shouldContain "a, a desc"
   }
 
+  test("should leave the catalog out of every table name") {
+    Seq(
+      "select a from c.s.t",
+      "create table c.s.t(a int)",
+      "create table c.s.t as select 1 as a",
+      "create view c.s.t as select 1 as a",
+      "drop table c.s.t",
+      "drop view c.s.t",
+      "insert into c.s.t select 1 as a",
+      "delete from c.s.t where a = 1",
+      "update c.s.t set a = 1"
+    ).foreach { sql =>
+      val hive = printSQL(sql)
+      hive shouldContain "s.t"
+      hive shouldNotContain "c.s"
+      printSQL(sql, DBType.Trino) shouldContain "c.s.t"
+    }
+    printSQL("create schema c.s") shouldContain "schema s"
+    printSQL("create schema c.s") shouldNotContain "c.s"
+    DBType.Hive.tableName("c.s.t") shouldBe "s.t"
+    DBType.Trino.tableName("c.s.t") shouldBe "c.s.t"
+  }
+
+  test("should name a raw SQL query that is joined") {
+    flowSQL("from sql\"select id from a\" join b on id = b_id") shouldContain
+      "from ( select id from a ) as wv_query join b"
+  }
+
   test("should quote names that start with an underscore") {
     flowSQL("from t select _a as __b") shouldContain "`_a` as `__b`"
     DBType.Hive.qualifiedName("s._t") shouldBe "s.`_t`"
@@ -87,6 +115,10 @@ class HiveSqlGeneratorTest extends UniTest:
     sql shouldContain "stored as orc tblproperties ('owner' = 'me')"
     intercept[WvletLangException](
       printSQL("create table t with (format = 'orc x') as select 1 as a")
+    ).statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    // Hive would keep it as a property and write no partitions
+    intercept[WvletLangException](
+      printSQL("create table t with (partition_by = 'dt') as select 1 as a")
     ).statusCode shouldBe StatusCode.NOT_IMPLEMENTED
   }
 

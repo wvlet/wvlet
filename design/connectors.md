@@ -17,7 +17,7 @@ This page owns how query execution reaches a database.
 - `HiveConnector` talks to HiveServer2. Statements share one session, checked after a minute without use; flow stages and exports open their own.
 - Hive has no name for a catalog and reads `a.b.c` as a metadata table `c` of `a.b`. The connector's `catalog` (its name by default) exists only in Wvlet: `DBType.supportCatalogNames` drops it from the SQL.
 - Metadata comes from JDBC's `DatabaseMetaData`, as `information_schema` exists only where an admin created it. `show tables` and the like fail at compile time for the same reason.
-- Hive reads a table whose name starts with `_` as empty, since its folder looks hidden. `HiveConnector.checkVisible` refuses to create one, so flows, whose tables are named `__wv_flow_*`, don't run on Hive.
+- Hive reads a table whose name starts with `_` as empty, since its folder looks hidden. `HiveConnector.checkVisible` refuses to create one, so flows, whose tables are named `__wv_flow_*`, don't run on Hive. `run flow` and `call` in a query are refused before they run.
 - The time, tasks, and input of a statement come from the log of its operation (`HiveQueryLog`), which has Tez's counters while `hive.tez.exec.print.summary` is on.
 - Nested values arrive as JSON text without the types of their elements.
 - Hive 4.2 returns wrong rows, without an error, in two cases that the connector works around: a window over an expression of another window's result (`hive.vectorized.execution.ptf.enabled` is off), and a sort key that is repeated with another direction (`SqlGenerator.sortKeys` leaves out the second one).

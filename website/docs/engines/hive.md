@@ -70,7 +70,8 @@ save to open_orders with
 ## Limits
 
 - `update`, `delete`, and `append to ... on <key>` need a [transactional table](https://hive.apache.org/docs/latest/user/hive-transactions/).
-- [Flows](../syntax/flow.md) don't run on Hive.
+- [Flows](../syntax/flow.md) and tool calls such as `call slack.post_message(...)` don't run on Hive.
+- Options that lay out a table, such as `partition_by`, aren't supported in `save to`.
 - `show tables` and other `show` commands of the catalog aren't supported. Use `describe` for the columns of a table.
 - Some [standard library](../syntax/stdlib.md) functions have no Hive version yet, and fail as unknown functions.
 - `pivot` and `unpivot` aren't supported.

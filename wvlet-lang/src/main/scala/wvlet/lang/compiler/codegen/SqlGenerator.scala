@@ -79,6 +79,16 @@ object SqlGenerator:
           c.isLetterOrDigit || "_ .<>?*:".contains(c)
       } && depth == 0
 
+  private val layoutOptions = Set(
+    "partition_by",
+    "partitioned_by",
+    "partitioning",
+    "bucketed_by",
+    "bucket_count",
+    "sorted_by",
+    "location"
+  )
+
   /** `COMMENT ON TABLE t IS '...'` */
   def commentOnTableSQL(dbType: DBType, tableName: String, comment: String): String =
     s"comment on table ${tableName} is ${dbType.stringLiteral(comment)}"
@@ -1394,7 +1404,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     comment match
       case Some(c) if SqlGenerator.commentOnDBTypes.contains(dbType) =>
         create + text(";") + linebreak +
-          group(wl("comment on table", expr(table), "is", dbType.stringLiteral(c)))
+          group(wl("comment on table", writtenName(table), "is", dbType.stringLiteral(c)))
       case _ =>
         create
 
@@ -1533,7 +1543,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             else
               None
             ,
-            expr(d.table)
+            writtenName(d.table)
           )
         )
       case c: CreateTable =>
@@ -1552,7 +1562,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             else
               None
             ,
-            expr(c.table) + columns,
+            writtenName(c.table) + columns,
             inlineTableComment(c.comment),
             tableProperties(c.properties)
           )
@@ -1566,7 +1576,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             Option.when(d.ifExists) {
               "if exists"
             },
-            expr(d.viewName)
+            writtenName(d.viewName)
           )
         )
       case c: CreateSchema =>
@@ -1590,7 +1600,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             else
               None
             ,
-            expr(c.schema),
+            writtenName(c.schema, maxParts = 1),
             propsDoc
           )
         )
@@ -1641,7 +1651,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             else
               None
             ,
-            expr(d.schema),
+            writtenName(d.schema, maxParts = 1),
             Option.when(d.cascade)("cascade")
           )
         )
@@ -1713,7 +1723,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             Option.when(a.ifExists) {
               "if exists"
             },
-            expr(a.table),
+            writtenName(a.table),
             group(alterOp(op))
           )
         )
@@ -1742,7 +1752,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             group(wl(scope, "reset", session, expr(a.identifier)))
       // Snowflake's zero-copy clone; a pinned clone (AT ...) has no portable spelling
       case c: CloneTable if c.pin.isEmpty =>
-        group(wl("create", "table", expr(c.table), "clone", expr(c.source)))
+        group(wl("create", "table", writtenName(c.table), "clone", writtenName(c.source)))
 
       case _ =>
         unsupportedNode(s"DDL ${d.nodeName}", d.span)
@@ -1762,7 +1772,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             else
               None
             ,
-            expr(c.target),
+            writtenName(c.target),
             inlineTableComment(c.comment),
             tableProperties(c.properties),
             "as",
@@ -1790,7 +1800,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               query(writtenRows(i.child), SQLBlock(partitionOptions = i.partitionWriteOptions))(
                 using InStatement
               )
-        val insert = group(wl("insert", "into", expr(i.target) + columns, linebreak + childSQL))
+        val insert = group(
+          wl("insert", "into", writtenName(i.target) + columns, linebreak + childSQL)
+        )
         hiveWithClause(i.child).fold(insert)(_ + linebreak + insert)
       case i: InsertOverwrite =>
         val keywords =
@@ -1805,11 +1817,19 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           query(writtenRows(i.child), SQLBlock(partitionOptions = i.partitionWriteOptions))(using
             InStatement
           )
-        val insert = group(wl(keywords, expr(i.target), linebreak + rows))
+        val insert = group(wl(keywords, writtenName(i.target), linebreak + rows))
         hiveWithClause(i.child).fold(insert)(_ + linebreak + insert)
       case u: UpdateRows =>
         val sets = u.assignments.map(a => wl(expr(a.target), "=", writtenValue(a.expr)))
-        group(wl("update", expr(u.target), "set", cl(sets), u.cond.map(c => wl("where", expr(c)))))
+        group(
+          wl(
+            "update",
+            writtenName(u.target),
+            "set",
+            cl(sets),
+            u.cond.map(c => wl("where", expr(c)))
+          )
+        )
       case d: Delete =>
         @scala.annotation.tailrec
         def conditions(r: LogicalPlan, found: List[Expression]): List[Expression] =
@@ -1833,10 +1853,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             case conds =>
               Some(wl(maybeNewline + "where", expr(Expression.concatWithAnd(conds))))
 
-        group(wl("delete", "from", expr(d.target), filteringQuery))
+        group(wl("delete", "from", writtenName(d.target), filteringQuery))
 
       case t: Truncate =>
-        group(wl("truncate", "table", expr(t.target)))
+        group(wl("truncate", "table", writtenName(t.target)))
 
       case c: CreateView =>
         val sql = query(c.child, SQLBlock())(using InStatement)
@@ -1847,7 +1867,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               "or replace"
             },
             "view",
-            expr(c.target),
+            writtenName(c.target),
             "as",
             linebreak + sql
           )
@@ -2036,8 +2056,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           val r = relation(s, SQLBlock())(using InSubQuery)
           // Wrap with a SELECT statement
           selectAll(derivedTable(r), block)
-      case r: RawSQL if block.isEmpty && sc.inFromClause =>
+      case r: RawSQL if block.isEmpty && sc == InNamedFromClause =>
         indentedParen(expr(r.sqlExpr))
+      case r: RawSQL if block.isEmpty && sc.inFromClause =>
+        derivedTable(indentedParen(expr(r.sqlExpr)))
       case r: RawSQL =>
         selectExpr(expr(r.sqlExpr))
       case t: TableInput =>
@@ -3701,6 +3723,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           l.unquotedValue
         case _ =>
           notSupported(s"A table property that is no literal (${k.fullName})")
+    // Hive takes any name as a property, and would ignore these without an error
+    properties
+      .find((k, _) => SqlGenerator.layoutOptions.contains(k.fullName.toLowerCase))
+      .foreach((k, _) => notSupported(s"The table option '${k.fullName}'"))
     val (formats, others) = properties.partition(_._1.fullName.equalsIgnoreCase("format"))
     val storedAs          = formats.map { (k, v) =>
       val format = valueOf(k, v)
@@ -3815,6 +3841,17 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         RemoteAccess.checkReference(r.name.fullName)
       case _ =>
 
+  /**
+    * The name of a table, or of a schema with one part at most, without its catalog for databases
+    * that have none
+    */
+  private def writtenName(name: Expression, maxParts: Int = 2)(using sc: SyntaxContext): Doc =
+    name match
+      case n: NameExpr if !dbType.supportCatalogNames && n.nameParts.size > maxParts =>
+        text(n.nameParts.takeRight(maxParts).map(dbType.namePart).mkString("."))
+      case _ =>
+        expr(name)
+
   // A pinned read (`from t at version 120`) is Trino's FOR VERSION AS OF; other engines have no
   // catalog versions
   private def tableInput(t: TableInput)(using sc: SyntaxContext): Doc =
@@ -3841,6 +3878,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             expr(t.asInstanceOf[TableFunctionCall].copy(name = name).sqlExpr)
           case s: TableScan =>
             expr(s.copy(name = s.name.in(dbType)).sqlExpr)
+          case r: TableRef =>
+            writtenName(r.name)
           case _ =>
             expr(t.sqlExpr)
       case Some(TablePin.AtVersion(v)) if dbType == DBType.Trino || dbType == DBType.Generic =>

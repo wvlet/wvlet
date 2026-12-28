@@ -113,4 +113,14 @@ class HiveConfigTest extends UniTest:
     ).foreach(HiveConnector.checkVisible)
   }
 
+  test("should hide the secrets of the driver's options") {
+    val c = HiveConfig("h")
+      .withPassword("p1")
+      .withDriverOptions(Map("sslTrustStore" -> "/x.jks", "trustStorePassword" -> "s3cret"))
+    val message = c.hideSecrets(s"Could not open ${c.jdbcUrl}")
+    message shouldContain "sslTrustStore=/x.jks"
+    message shouldContain "trustStorePassword=***"
+    message shouldNotContain "s3cret"
+  }
+
 end HiveConfigTest

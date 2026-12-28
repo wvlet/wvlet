@@ -30,7 +30,8 @@ class HiveBasicSpec extends ConnectorSpecRunner("spec/basic", _ != "concat-value
   if HiveTestEnv.address.isEmpty then
     skip(HiveTestEnv.missingMessage)
 
-  private val schema = "wv_basic_spec"
+  // Wvlet keeps the tables of a schema in a file for some minutes, also those of the last run
+  private val schema = s"wv_basic_spec_${System.currentTimeMillis()}"
 
   override protected def tags: Seq[TestTag] = Seq(TestTag.Integration)
 
@@ -140,7 +141,6 @@ class HiveBasicSpec extends ConnectorSpecRunner("spec/basic", _ != "concat-value
     try hive.engine.foreach(_.execute(sql)(using QueryProgressMonitor.noOp))
     finally hive.close()
 
-  withHive(s"drop schema if exists ${schema} cascade")
   withHive(s"create schema ${schema}")
 
   runSpecs(

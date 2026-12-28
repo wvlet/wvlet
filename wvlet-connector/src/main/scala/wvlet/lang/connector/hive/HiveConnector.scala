@@ -31,6 +31,7 @@ import wvlet.uni.control.Control.withResource
 import wvlet.uni.log.LogSupport
 
 import java.sql.ResultSet
+import java.sql.SQLException
 import java.sql.Statement
 import java.util.Properties
 import scala.util.Try
@@ -66,7 +67,7 @@ case class HiveConfig(
   def withDriverOptions(options: Map[String, String]): HiveConfig = copy(driverOptions = options)
   def withSession(session: Map[String, String]): HiveConfig       = copy(session = session)
 
-  /** The URL holds no password, so it can be logged */
+  /** The URL holds the driver's options, which can be secrets: see [[hideSecrets]] */
   def jdbcUrl: String =
     val options = driverOptions
       .toSeq
@@ -83,6 +84,15 @@ case class HiveConfig(
       throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid schema name for Hive: '${schema}'")
     s"jdbc:hive2://${host}:${port}/${schema}${options.mkString}"
 
+  /** `message` without the values of options such as `trustStorePassword` */
+  def hideSecrets(message: String): String = (
+    password.toSeq ++
+      driverOptions.collect {
+        case (k, v) if HiveConfig.secretOption.findFirstIn(k).isDefined =>
+          v
+      }
+  ).filter(_.nonEmpty).sortBy(-_.length).foldLeft(message)(_.replace(_, "***"))
+
   def jdbcProperties: Properties =
     val p = Properties()
     user.foreach(p.setProperty("user", _))
@@ -94,6 +104,8 @@ end HiveConfig
 
 object HiveConfig:
   val DefaultPort: Int = 10000
+
+  private val secretOption = "(?i)password|pwd|secret|token|jwt|cookie|credential".r
 
   val DefaultSession: Map[String, String] = Map(
     // Names the columns of `select * from t` as in the table, not `t.id`
@@ -121,10 +133,15 @@ class HiveConnector(val config: HiveConfig, workEnv: WorkEnv)
 
   private var shared: Option[DBConnection] = None
   private var lastUsedNanos                = 0L
+  private var statementsRunning            = 0
 
-  private[connector] override def newConnection: DBConnection = DBConnection(
-    JdbcDriver.hive.connect(config.jdbcUrl, config.jdbcProperties)
-  )
+  private[connector] override def newConnection: DBConnection =
+    try
+      DBConnection(JdbcDriver.hive.connect(config.jdbcUrl, config.jdbcProperties))
+    catch
+      case e: SQLException =>
+        // The driver puts the URL in its messages, also in those of the causes
+        throw SQLException(config.hideSecrets(s"${e.getMessage}"), e.getSQLState, e.getErrorCode)
 
   // HiveServer2 drops idle sessions, and all of them when it restarts
   private def sharedConnection: DBConnection = synchronized {
@@ -132,7 +149,8 @@ class HiveConnector(val config: HiveConfig, workEnv: WorkEnv)
     shared = shared.filter { c =>
       val alive =
         !c.jdbcConnection.isClosed && (
-          now - lastUsedNanos < HiveConnector.CheckAfterIdleNanos ||
+          // The check would close the session under a statement that runs
+          statementsRunning > 0 || now - lastUsedNanos < HiveConnector.CheckAfterIdleNanos ||
             Try(c.jdbcConnection.isValid(HiveConnector.CheckTimeoutSeconds)).getOrElse(false)
         )
       if !alive then
@@ -141,11 +159,17 @@ class HiveConnector(val config: HiveConfig, workEnv: WorkEnv)
     }
     val c = shared.getOrElse(newConnection)
     shared = Some(c)
-    lastUsedNanos = now
+    statementsRunning += 1
     c
   }
 
-  override protected def withConnection[U](body: DBConnection => U): U = body(sharedConnection)
+  override protected def withConnection[U](body: DBConnection => U): U =
+    val c = sharedConnection
+    try body(c)
+    finally synchronized {
+        statementsRunning -= 1
+        lastUsedNanos = System.nanoTime()
+      }
 
   override def close(): Unit = synchronized {
     shared.foreach(c => Try(c.close()))

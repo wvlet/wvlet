@@ -624,9 +624,7 @@ object GenSQL extends Phase("generate-sql"):
   end mergeSQL
 
   /** The name of a table that a statement writes to, which can be any text in backquotes */
-  private def sqlName(name: String)(using context: Context): String = context
-    .dbType
-    .qualifiedName(name)
+  private def sqlName(name: String)(using context: Context): String = context.dbType.tableName(name)
 
   /** A column of a table or a query in SQL, in the dialect's quotes when it needs them */
   private def sqlColumn(name: String)(using context: Context): String =

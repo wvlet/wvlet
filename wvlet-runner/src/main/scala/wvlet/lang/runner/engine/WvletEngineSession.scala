@@ -4943,11 +4943,13 @@ object WvletEngineSession:
 
   /**
     * The catalog name the compiler uses for a connector: its `catalog`, or `wvlet` for the
-    * in-process engine, whose tables need no catalog configuration
+    * in-process engine, whose tables need no catalog configuration. Hive has no catalogs, so its
+    * tables go by the connector's name
     */
   def defaultCatalogName(config: ConnectorConfig): Option[String] = config
     .catalog
     .orElse(Option.when(isInProcess(config))(connectorType))
+    .orElse(Option.when(config.dbType == DBType.Hive)(config.name))
 
   /** The error for SQL statements (DDL, `execute`), which the engine can't run */
   def sqlNotSupported(sqls: Seq[String])(using ctx: Context): Exception =

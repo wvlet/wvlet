@@ -89,7 +89,7 @@ class WvletCompiler(
         available
       }
       .foreach { catalog =>
-        val schema = defaultEngine.schema.getOrElse("main")
+        val schema = defaultEngine.schema.getOrElse(defaultEngine.connectionSchema)
         compiler.setDefaultCatalog(
           ConnectorCatalogs.catalogOf(
             dbConnectorProvider.getConnector(defaultEngine),
