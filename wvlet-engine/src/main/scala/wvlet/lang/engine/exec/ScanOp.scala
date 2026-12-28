@@ -148,6 +148,13 @@ class ScanOp(
         (rows, s.bytes.lift(k).orElse(rows.map(_ * rowBytes)))
       }
 
+  /** Count what reading all parts of `s` adds to the query's input */
+  private[exec] def countAll(s: ScanSplits): Unit =
+    if s.parts.nonEmpty && s.rows.isEmpty then
+      countInput()
+    else
+      s.parts.indices.foreach(countPart(s, _))
+
   // The estimated bytes of the columns read of one row
   private lazy val rowBytes: Long =
     columns

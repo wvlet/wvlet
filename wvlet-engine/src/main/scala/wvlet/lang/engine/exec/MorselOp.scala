@@ -534,6 +534,10 @@ class MorselOp(
           s
     // Slices of rows that were read ahead aren't input again
     countsParts = r eq s
+    // Parts of unknown sizes count together, unless a limit may leave some out
+    if countsParts && rowGoal < 0 && s.exists(_.rows.isEmpty) then
+      countsParts = false
+      s.foreach(seg.scan.countAll)
     r
 
   /** Whether `scan` has too few parts for the runner, few enough rows to hold, and many pairs */
@@ -563,7 +567,7 @@ class MorselOp(
         val read = scan.charge {
           s match
             case Some(sp) =>
-              sp.parts.indices.foreach(scan.countPart(sp, _))
+              scan.countAll(sp)
               TaskRunner.inParallel(runner, sp.parts.size)(k => readAhead(sp.parts(k)(), memory))
             case None =>
               scan.withDecodeRunner(runner)

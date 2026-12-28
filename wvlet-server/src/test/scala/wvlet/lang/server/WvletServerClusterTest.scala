@@ -459,7 +459,7 @@ class WvletServerClusterTest extends UniTest:
       try
         val coordinator = cluster.cluster.get.coordinator
         eventually("two workers")(coordinator.liveWorkers == 2)
-        val here = run(service, s"use device local\n${query}")
+        val here = run(service, s"use device local\n${query}", Some("local-usage"))
         here.errors shouldBe Nil
         val d = run(service, query)
         d.errors shouldBe Nil

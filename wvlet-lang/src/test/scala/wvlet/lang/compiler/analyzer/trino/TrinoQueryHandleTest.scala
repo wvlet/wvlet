@@ -100,7 +100,8 @@ class TrinoQueryHandleTest extends UniTest:
   }
 
   test("should report what a query used when it finished before its last rows were read") {
-    val page = s"""{"id":"q1","nextUri":"/p2",${lastStats}}"""
+    val page =
+      s"""{"id":"q1","columns":[{"name":"id","type":"bigint"}],"data":[[1]],"nextUri":"/p2",${lastStats}}"""
     usageOf(multiPage + ("/p1" -> page))(_.batches().next()).map(_.cpuNanos) shouldBe
       List(Some(12000000L))
   }
