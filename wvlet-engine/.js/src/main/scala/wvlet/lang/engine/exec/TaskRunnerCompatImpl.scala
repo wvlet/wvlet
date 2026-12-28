@@ -25,3 +25,5 @@ trait TaskRunnerCompatImpl extends TaskRunnerCompat:
   def takeInterrupt(): Boolean = false
 
   def restoreInterrupt(): Unit = ()
+
+  def threadCpuNanos(): Long = -1L

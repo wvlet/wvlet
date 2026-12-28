@@ -278,6 +278,8 @@ final class ExchangeSource(
     val mergeKey: Int = -1,
     parallel: Boolean = false
 ) extends TableSource:
+  override def isInput: Boolean = false
+
   // The streams of each producer task, in read order
   private lazy val groups: IndexedSeq[IndexedSeq[(ProducerTask, Int)]] =
     val out = IndexedSeq.newBuilder[IndexedSeq[(ProducerTask, Int)]]

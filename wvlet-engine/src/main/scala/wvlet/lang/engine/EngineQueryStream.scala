@@ -135,6 +135,8 @@ final class EngineQueryStream private[engine] (
         case e: Throwable =>
           throw QueryErrors.of(memory, e)
       finally
+        if token.resources != null then
+          memory.addTo(token.resources)
         memory.close()
 
   /** Stop the query and release its memory; reading after it fails */

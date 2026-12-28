@@ -237,3 +237,6 @@ trait TaskRunnerCompat:
 
   /** Set the current thread's interrupt flag again */
   def restoreInterrupt(): Unit
+
+  /** The CPU time the current thread has used, in nanoseconds; negative if it can't be told */
+  def threadCpuNanos(): Long

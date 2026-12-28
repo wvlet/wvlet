@@ -27,6 +27,8 @@ import wvlet.lang.engine.vector.*
 class BreakerSource(val op: Operator, val name: String) extends TableSource:
   def schema: Schema = op.schema
 
+  override def isInput: Boolean = false
+
   private var drained: IndexedSeq[Batch] = null
   private var closed                     = false
   // The query's memory budget, captured where the source is planned, the bytes of the drained rows

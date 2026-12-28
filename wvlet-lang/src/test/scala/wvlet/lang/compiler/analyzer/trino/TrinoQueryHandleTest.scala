@@ -1,5 +1,8 @@
 package wvlet.lang.compiler.analyzer.trino
 
+import wvlet.lang.compiler.query.QueryMetric
+import wvlet.lang.api.v1.query.ResourceUsage
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.compiler.query.QueryProgressMonitor
@@ -63,6 +66,64 @@ class TrinoQueryHandleTest extends UniTest:
         override protected def sendCancelRequest(uri: String): Unit = ()
     handle.consume(firstResponse)
     handle
+
+  // What each statement used, as its monitor was told
+  private class UsageMonitor extends QueryProgressMonitor:
+    var ended                                               = List.empty[ResourceUsage]
+    override def reportProgress(metric: QueryMetric): Unit  = ()
+    override def statementEnded(usage: ResourceUsage): Unit = ended :+= usage
+
+  private def usageOf(pages: Map[String, String])(
+      f: TrinoQueryHandle => Unit
+  ): List[ResourceUsage] =
+    val monitor = UsageMonitor()
+    val handle  =
+      new TrinoQueryHandle(FakePagingClient(pages), trinoConfig, monitor):
+        override protected def sendCancelRequest(uri: String): Unit = ()
+    handle.consume(firstResponse)
+    monitor.ended shouldBe Nil
+    f(handle)
+    handle.close()
+    monitor.ended
+
+  private val lastStats =
+    """"stats":{"state":"FINISHED","cpuTimeMillis":12,"processedRows":4,"processedBytes":40,
+      |"peakMemoryBytes":1000,"spilledBytes":0}""".stripMargin
+
+  test("should report what a query used once, when it ended") {
+    val used = ResourceUsage(Some(12000000L), Some(4L), Some(40L), Some(0L), Some(1000L))
+    usageOf(multiPage + ("/p3" -> s"""{"id":"q1",${lastStats}}"""))(_.await()) shouldBe List(used)
+    // A server that tells nothing leaves everything unknown
+    usageOf(multiPage)(_.await()) shouldBe List(ResourceUsage.unknown)
+    // Cancelled after its first page
+    usageOf(multiPage)(_ => ()).size shouldBe 1
+  }
+
+  test("should report what a query used when it finished before its last rows were read") {
+    val page =
+      s"""{"id":"q1","columns":[{"name":"id","type":"bigint"}],"data":[[1]],"nextUri":"/p2",${lastStats}}"""
+    usageOf(multiPage + ("/p1" -> page))(_.batches().next()).map(_.cpuNanos) shouldBe
+      List(Some(12000000L))
+  }
+
+  test("should tell a lack of memory and a time limit from other errors") {
+    def failing(name: String) = Map(
+      "/p1" -> s"""{"id":"q1","error":{"errorName":"${name}","message":"m"},${lastStats}}"""
+    )
+    List(
+      "EXCEEDED_LOCAL_MEMORY_LIMIT" -> StatusCode.RESOURCE_EXHAUSTED,
+      "EXCEEDED_TIME_LIMIT"         -> StatusCode.OPERATION_TIMED_OUT,
+      "DIVISION_BY_ZERO"            -> StatusCode.QUERY_EXECUTION_FAILURE
+    ).foreach { (name, code) =>
+      val used =
+        usageOf(failing(name)) { h =>
+          val e = intercept[WvletLangException](h.await())
+          e.statusCode shouldBe code
+          e.getMessage shouldContain name
+        }
+      used.map(_.peakMemoryBytes) shouldBe List(Some(1000L))
+    }
+  }
 
   test("should stream one batch per Trino page carrying column metadata") {
     val handle  = newHandle(multiPage)

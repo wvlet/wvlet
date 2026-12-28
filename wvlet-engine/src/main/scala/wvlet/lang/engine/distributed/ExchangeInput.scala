@@ -72,6 +72,8 @@ final class ExchangeInput(
   /** The same input, read merged by column `key` */
   def withMergeKey(key: Int): ExchangeInput = new ExchangeInput(stage, mode, schema, key)
 
+  override def isInput: Boolean = false
+
   def scan(spec: ScanSpec): Iterator[Batch] =
     throw StatusCode
       .UNEXPECTED_STATE

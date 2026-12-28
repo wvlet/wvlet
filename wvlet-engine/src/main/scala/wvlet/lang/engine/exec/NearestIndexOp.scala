@@ -144,6 +144,8 @@ class NearestIndexOp private (
 
   protected def nextBatch(): Batch =
     if result == null then
+      // How much of the index and the files the search reads isn't counted
+      QueryToken.countInput((None, None))
       result = search().iterator.filter(_.size > 0)
     if result.hasNext then
       result.next()

@@ -14,6 +14,9 @@
 package wvlet.lang.engine
 package bench
 
+import wvlet.lang.compiler.query.QueryMetric
+import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.catalog.BenchmarkKeys
@@ -1039,6 +1042,11 @@ object EngineBench extends LogSupport:
       compileMs: Double = 0
   )
 
+  private class CountingMonitor extends QueryProgressMonitor:
+    private val counted                                    = QueryResources()
+    override def resources: Option[QueryResources]         = Some(counted)
+    override def reportProgress(metric: QueryMetric): Unit = ()
+
   /**
     * Plans and runs a query on an engine through [[WvletEngine.runQuery]], as
     * [[WvletEngine.execute]] does (so an OutOfMemoryError fails it with RESOURCE_EXHAUSTED and
@@ -1048,7 +1056,9 @@ object EngineBench extends LogSupport:
   def plannedRun(engine: WvletEngine, q: Relation, keepResult: Boolean = false)(using
       ctx: Context
   ): PlannedRun =
-    val start = System.nanoTime()
+    // Counted as the server counts each query, so that a benchmark has the cost of it
+    val counted = CountingMonitor()
+    val start   = System.nanoTime()
     engine.runQuery(q) { (op, memory) =>
       val planned = System.nanoTime()
       val batches = memory.drain(op)
@@ -1061,7 +1071,7 @@ object EngineBench extends LogSupport:
         memory.spilledBytes / 1048576.0,
         Option.when(keepResult)(EngineResult(op.schema, batches))
       )
-    }
+    }(using ctx.withQueryProgressMonitor(counted))
 
   /**
     * Wall time, result rows, planning time, peak tracked memory, and MB written to spill files of

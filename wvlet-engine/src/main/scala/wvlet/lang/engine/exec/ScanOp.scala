@@ -128,8 +128,39 @@ class ScanOp(
 
   private def it: Iterator[Batch] =
     if opened == null then
+      countInput()
       opened = source.scan(spec)
     opened
+
+  /** Count what reading all of the source as one part adds to the query's input */
+  private[exec] def countInput(): Unit =
+    if source.isInput then
+      QueryToken.countInput {
+        val (rows, bytes) = source.scanned(spec)
+        (rows, bytes.orElse(rows.map(_ * rowBytes)))
+      }
+
+  /** Count what reading part `k` of `s` adds to the query's input */
+  private[exec] def countPart(s: ScanSplits, k: Int): Unit =
+    if source.isInput then
+      QueryToken.countInput {
+        val rows = s.rows.lift(k)
+        (rows, s.bytes.lift(k).orElse(rows.map(_ * rowBytes)))
+      }
+
+  /** Count what reading all parts of `s` adds to the query's input */
+  private[exec] def countAll(s: ScanSplits): Unit =
+    if s.parts.nonEmpty && s.rows.isEmpty then
+      countInput()
+    else
+      s.parts.indices.foreach(countPart(s, _))
+
+  // The estimated bytes of the columns read of one row
+  private lazy val rowBytes: Long =
+    columns
+      .getOrElse(source.schema.fields.indices)
+      .map(i => MemoryContext.valueBytes(source.schema(i).ptype))
+      .sum
 
   /** Closes a scan's rows that hold resources until read to the end (an exchange's streams) */
   override def close(): Unit =

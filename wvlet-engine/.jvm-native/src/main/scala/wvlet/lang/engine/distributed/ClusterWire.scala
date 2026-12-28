@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ObjectDatabase
@@ -265,6 +266,20 @@ object ClusterWire:
   )
 
   def readFiles(in: DataInputStream): Seq[WrittenFile] = FragmentCodec.decodeFiles(readBytes(in))
+
+  def writeUsage(out: DataOutputStream, u: ResourceUsage): Unit =
+    def number(n: Option[Long]): Unit =
+      out.writeBoolean(n.isDefined)
+      n.foreach(out.writeLong)
+    number(u.cpuNanos)
+    number(u.inputRows)
+    number(u.inputBytes)
+    number(u.spilledBytes)
+    number(u.peakMemoryBytes)
+
+  def readUsage(in: DataInputStream): ResourceUsage =
+    def number(): Option[Long] = Option.when(in.readBoolean())(in.readLong())
+    ResourceUsage(number(), number(), number(), number(), number())
 
   /** The files of an attempt, as the exchange store keeps them */
   def writeTaskFiles(out: DataOutputStream, f: TaskFiles): Unit =

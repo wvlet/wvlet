@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.connector
 
+import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.compiler.query.QueryMetric
 
 /**
@@ -119,8 +120,19 @@ case class QueryStats(
     bytesProcessed: Option[Long] = None,
     elapsedMs: Option[Long] = None,
     splitsCompleted: Option[Int] = None,
-    splitsTotal: Option[Int] = None
-) extends QueryMetric
+    splitsTotal: Option[Int] = None,
+    cpuMs: Option[Long] = None,
+    peakMemoryBytes: Option[Long] = None,
+    spilledBytes: Option[Long] = None
+) extends QueryMetric:
+  /** What the query used so far, as its engine reports it */
+  def usage: ResourceUsage = ResourceUsage(
+    cpuNanos = cpuMs.map(_ * 1000000L),
+    inputRows = rowsProcessed,
+    inputBytes = bytesProcessed,
+    spilledBytes = spilledBytes,
+    peakMemoryBytes = peakMemoryBytes
+  )
 
 object QueryStats:
   val empty: QueryStats = QueryStats(QueryState.Queued)

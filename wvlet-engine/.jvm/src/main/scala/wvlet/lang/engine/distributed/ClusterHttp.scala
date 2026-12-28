@@ -17,6 +17,7 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import com.sun.net.httpserver.HttpsConfigurator
 import com.sun.net.httpserver.HttpsServer
+import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.exec.WireInput
@@ -419,10 +420,10 @@ final class CoordinatorServer(
         val loc                 = api.locate(task, avoid, wait)
         Reply.ok(writeLocation(_, loc))
       case IndexedSeq("cluster", "complete") =>
-        val (worker, attempt, stats, keys, files) = in(i =>
-          (i.readUTF(), readAttempt(i), readStats(i), readKeyColumns(i), readFiles(i))
+        val (worker, attempt, stats, keys, files, used) = in(i =>
+          (i.readUTF(), readAttempt(i), readStats(i), readKeyColumns(i), readFiles(i), readUsage(i))
         )
-        api.complete(worker, attempt, stats, keys, files)
+        api.complete(worker, attempt, stats, keys, files, used)
         Reply.ok(_ => ())
       case IndexedSeq("cluster", "fail") =>
         val (worker, attempt, error, cause) = in(i =>
@@ -570,7 +571,8 @@ final class HttpCoordinatorClient(
       attempt: AttemptId,
       stats: IndexedSeq[BucketStats],
       keys: Map[Int, KeyStats],
-      files: Seq[WrittenFile]
+      files: Seq[WrittenFile],
+      used: ResourceUsage
   ): Unit =
     call("complete") { out =>
       out.writeUTF(worker)
@@ -578,6 +580,7 @@ final class HttpCoordinatorClient(
       writeStats(out, stats)
       writeKeyColumns(out, keys, packsBlooms)
       writeFiles(out, files)
+      writeUsage(out, used)
     }(_ => ())
 
   def fail(worker: String, attempt: AttemptId, error: Throwable, cause: TaskFailure): Unit =

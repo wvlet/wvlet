@@ -1,5 +1,11 @@
 package wvlet.lang.server
 
+import wvlet.lang.api.v1.query.ResourceUsage
+import wvlet.lang.api.v1.query.QueryUsage
+import wvlet.lang.api.v1.query.QueryStatus
+import wvlet.lang.api.v1.query.QueryOutcome
+import wvlet.lang.api.v1.query.QueryEngine
+import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.uni.test.UniTest
 
@@ -25,6 +31,80 @@ class QueryRecorderTest extends UniTest:
     )
     r.engineQueryMoved("the local engine")
     r.enginePlans.exists(_.contains("Moved")) shouldBe false
+  }
+
+  private def used(n: Long): ResourceUsage = ResourceUsage(
+    Some(n),
+    Some(n),
+    Some(n),
+    Some(n),
+    Some(n)
+  )
+
+  private def usageOf(r: QueryRecorder): QueryUsage = r.usage(QueryOutcome.FINISHED, None, None)
+
+  private val trino = QueryEngine.sql("trino", "prod")
+
+  test("should add up what the statements used, and take the largest peak") {
+    val r = QueryRecorder()
+    r.statementSent(trino)
+    r.statementEnded(used(3))
+    r.statementSent(trino)
+    r.statementEnded(used(4))
+    val u = usageOf(r)
+    u.engine shouldBe Some(trino)
+    u.resources shouldBe used(7).copy(peakMemoryBytes = Some(4L))
+    u.exchangedBytes shouldBe None
+  }
+
+  test("should leave out a number that one of the engines didn't report") {
+    val r = QueryRecorder()
+    r.engineQueryStarted("Scan a", MemoryContext.NoOp)
+    r.resources.get.add(used(5))
+    usageOf(r).resources shouldBe used(5)
+    usageOf(r).engine shouldBe Some(QueryEngine.Local)
+    r.statementSent(QueryEngine.sql("duckdb", "d"))
+    usageOf(r).resources shouldBe ResourceUsage.unknown
+    usageOf(r).engines.map(_.kind) shouldBe Seq("local", "duckdb")
+    usageOf(r).engine shouldBe None
+    // Before any statement
+    usageOf(QueryRecorder()).resources shouldBe ResourceUsage.unknown
+    usageOf(QueryRecorder()).engines shouldBe Nil
+  }
+
+  test("should not hide a statement without a report behind reports of other statements") {
+    val r = QueryRecorder()
+    r.statementSent(QueryEngine.sql("duckdb", "d"))
+    r.statementSent(trino)
+    Seq(1, 2, 3).foreach(_ => r.statementEnded(used(1)))
+    usageOf(r).resources shouldBe ResourceUsage.unknown
+  }
+
+  test("should tell which engines ran a statement on the cluster") {
+    def enginesOf(f: QueryRecorder => Unit): Seq[QueryEngine] =
+      val r = QueryRecorder()
+      f(r)
+      r.engineQueryStarted("Scan a", MemoryContext.NoOp)
+      usageOf(r).engines
+    enginesOf(_.clusterQueryPlanned(() => None)) shouldBe Seq(QueryEngine.Cluster)
+    enginesOf { r =>
+      r.clusterQueryPlanned(() => None)
+      r.engineQueryRunsHereToo()
+    } shouldBe Seq(QueryEngine.Cluster, QueryEngine.Local)
+  }
+
+  test("should tell how a query failed") {
+    def outcome(code: StatusCode, message: String = "m") = QueryRecorder.outcomeOf(
+      QueryStatus.FAILED,
+      code,
+      Some(message)
+    )
+    outcome(StatusCode.RESOURCE_EXHAUSTED) shouldBe QueryOutcome.OUT_OF_MEMORY
+    outcome(StatusCode.RESOURCE_EXHAUSTED, "raise maxRemoteRows") shouldBe QueryOutcome.FAILED
+    outcome(StatusCode.OPERATION_TIMED_OUT) shouldBe QueryOutcome.TIMED_OUT
+    outcome(StatusCode.SYNTAX_ERROR) shouldBe QueryOutcome.FAILED
+    outcome(StatusCode.SYNTAX_ERROR, "Out of Memory Error: failed to allocate") shouldBe
+      QueryOutcome.OUT_OF_MEMORY
   }
 
 end QueryRecorderTest

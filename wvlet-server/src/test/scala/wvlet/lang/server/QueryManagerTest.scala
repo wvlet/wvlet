@@ -1,5 +1,10 @@
 package wvlet.lang.server
 
+import wvlet.lang.api.v1.query.ResourceUsage
+import wvlet.lang.api.v1.query.QueryUsage
+import wvlet.lang.api.v1.query.QuerySelection
+import wvlet.lang.api.v1.query.QueryOutcome
+import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.ResultSink
@@ -553,6 +558,37 @@ class QueryManagerTest extends UniTest:
       val failed = listener.events.asScala.filter(_.queryId == bad.queryId).last
       failed.status shouldBe QueryStatus.FAILED
       failed.errorMessage.isDefined shouldBe true
+    }
+  }
+
+  test("report the engine and the resources of a query when it ended") {
+    withService(QueryManagerConfig()) { (service, listener) =>
+      def usageOf(q: String): QueryUsage =
+        val id =
+          service.enqueue(QueryRequest(query = q, querySelection = QuerySelection.All)).queryId
+        listener.release(id)
+        eventually(listener.eventsOf(id).size == 3)
+        val events = listener.events.asScala.filter(_.queryId == id).toList
+        events.init.flatMap(_.usage) shouldBe Nil
+        events.last.usage.get
+
+      val duck = usageOf("select 1 as x")
+      duck.engine shouldBe Some(QueryEngine.sql("duckdb", "duckdb"))
+      duck.outcome shouldBe QueryOutcome.FINISHED
+      duck.wallMillis.isDefined && duck.queuedMillis.isDefined shouldBe true
+      duck.resources shouldBe ResourceUsage.unknown
+
+      val local = usageOf("""use wvlet
+          |from tpch.tiny.lineitem group by l_orderkey agg l_quantity.sum as q order by q limit 3
+          |""".stripMargin)
+      local.engine shouldBe Some(QueryEngine.Local)
+      local.resources.inputRows.exists(n => n > 50000 && n < 70000) shouldBe true
+      local.resources.inputBytes.exists(_ > 100000) shouldBe true
+      local.resources.cpuNanos.exists(_ > 0) shouldBe true
+      local.resources.peakMemoryBytes.exists(_ > 0) shouldBe true
+      local.resources.spilledBytes shouldBe Some(0L)
+
+      usageOf("from table_that_does_not_exist_xyz").outcome shouldBe QueryOutcome.FAILED
     }
   }
 
