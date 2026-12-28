@@ -102,8 +102,8 @@ class DurableRestartTest extends UniTest:
         .mkString("""{"keys": [""", ",", "]}")
     )
 
-    /** Let alice read these tables, and nobody else any */
-    def grantAlice(tables: String*): Unit = write(
+    /** Let alice read these tables, and nobody else any. She may create tables if `creates` */
+    def grantAlice(tables: Seq[String], creates: Boolean = false): Unit = write(
       "home/.wvlet/server/access.json",
       (
         Seq("run_job on org acme", "usage on catalog wvlet", "usage on schema wvlet.main").map {
@@ -112,11 +112,14 @@ class DurableRestartTest extends UniTest:
         } ++
           tables.map(t =>
             s"""{"privilege": "read", "on": "table wvlet.main.${t}", "to": "user alice"}"""
+          ) ++
+          Option.when(creates)(
+            """{"privilege": "create", "on": "schema wvlet.main", "to": "user alice"}"""
           )
       ).mkString("""{"grants": [""", ",", "]}")
     )
 
-    grantAlice("items", "orders")
+    grantAlice(Seq("items", "orders"))
     write(
       "home/.wvlet/server/server.jsonc",
       """{"clusterMode": "cluster", "clusterExchange": "s3://restart-test/exchange"}"""
@@ -353,7 +356,7 @@ class DurableRestartTest extends UniTest:
       ran("from items save to stored", root) shouldBe ""
       // The access policy decides before workers get anything to read
       ran(stored, alice) shouldContain "stored"
-      site.grantAlice("orders", "stored")
+      site.grantAlice(Seq("orders", "stored"))
       ran(stored, bob) shouldContain "stored"
       val client   = site.client(alice)
       val expected = client.execute(stored).rows.toList
@@ -396,9 +399,9 @@ class DurableRestartTest extends UniTest:
         job.error.get
 
       // The policy at the time of the restart decides
-      val revoked = restartIn(join)(site.grantAlice("orders"))
+      val revoked = restartIn(join)(site.grantAlice(Seq("orders")))
       revoked shouldContain "may no longer read"
-      site.grantAlice("items", "orders")
+      site.grantAlice(Seq("items", "orders"))
 
       // Another build may read the plan differently
       val upgraded =
@@ -445,67 +448,84 @@ class DurableRestartTest extends UniTest:
   test("should finish a write after a restart, with each row once") {
     withSite(
       { site =>
-      val rows                                = join.linesIterator.toSeq.init.mkString("\n")
-      val folder                              = site.dir.resolve("out")
-      val client                              = site.client(root)
-      def read(query: String): List[Seq[Any]] =
-        val r = client.execute(query)
-        try r.rows.toList.map(_.toSeq)
-        finally r.close()
-      def counts(of: String): List[Seq[Any]] = read(
-        s"from ${of} group by o_orderpriority agg n.sum as n, _.count as c order by o_orderpriority"
-      )
-      val once = read(
-        s"${rows}\ngroup by o_orderpriority agg n.sum as n, _.count as c order by o_orderpriority"
-      )
-      once.size shouldBe 5
-      read(s"${rows}\nsave to added")
-
-      // After a task committed, before it is decided to publish, and once the target has the rows
-      val stops = Seq(("/_commit", 1), ("/decision/publish", 0), ("/_epochs/1", 0))
-      for
-        ((claim, free), i) <- stops.zipWithIndex
-        (write, target)    <- Seq(
-          s"save to saved_${i}"                               -> s"saved_${i}",
-          "append to added"                                   -> "added",
-          s"save to '${folder}-${i}/' with format: 'parquet'" -> s"'${folder}-${i}'"
+        val rows                                = join.linesIterator.toSeq.init.mkString("\n")
+        val folder                              = site.dir.resolve("out")
+        val client                              = site.client(root)
+        def read(query: String): List[Seq[Any]] =
+          val r = client.execute(query)
+          try r.rows.toList.map(_.toSeq)
+          finally r.close()
+        def counts(of: String): List[Seq[Any]] = read(
+          s"from ${of} group by o_orderpriority agg n.sum as n, _.count as c order by o_orderpriority"
         )
-      do
-        eventually("the exchange to go")(onlyEpochs(site.exchangeKeys))
-        val before =
-          if target == "added" then
-            counts(target)
-          else
-            Nil
-        val gate = CommitGate(site.s3, free, claim)
-        val id   = site.submit(root, s"${rows}\n${write}")
+        val once = read(
+          s"${rows}\ngroup by o_orderpriority agg n.sum as n, _.count as c order by o_orderpriority"
+        )
+        once.size shouldBe 5
+        read(s"${rows}\nsave to added")
+
+        // After a task committed, before it is decided to publish, and once the target has the rows
+        val stops = Seq(("/_commit", 1), ("/decision/publish", 0), ("/_epochs/1", 0))
+        for
+          ((claim, free), i) <- stops.zipWithIndex
+          (write, target)    <- Seq(
+            s"save to saved_${i}"                               -> s"saved_${i}",
+            "append to added"                                   -> "added",
+            s"save to '${folder}-${i}/' with format: 'parquet'" -> s"'${folder}-${i}'"
+          )
+        do
+          eventually("the exchange to go")(onlyEpochs(site.exchangeKeys))
+          val before =
+            if target == "added" then
+              counts(target)
+            else
+              Nil
+          val gate = CommitGate(site.s3, free, claim)
+          val id   = site.submit(root, s"${rows}\n${write}")
+          gate.awaitHeld()
+          site.exchangeKeys.count(_.contains("/_server/")) shouldBe 1
+          site.stopServer(kill = i != 0 || target != "added")
+          val written = ConcurrentLinkedQueue[String]()
+          site.s3.store.afterWrite = (_, uri) => written.add(uri.key)
+          gate.open()
+          site.startServer()
+          eventually(s"the end of ${write}")(site.job(root, id).state.isFinished)
+          site.job(root, id).error shouldBe None
+          site.job(root, id).state shouldBe JobState.FINISHED
+          // Of five groups with one row of each write
+          def total(rows: List[Seq[Any]], column: Int): Long =
+            rows.map(_(column).toString.toLong).sum
+          val after = counts(target)
+          after.map(_.head) shouldBe once.map(_.head)
+          total(after, 1) shouldBe total(before, 1) + total(once, 1)
+          total(after, 2) shouldBe total(before, 2) + total(once, 2)
+          // No task that committed ran again
+          gate
+            .committed
+            .asScala
+            .foreach { marker =>
+              written.asScala.filter(_.startsWith(marker.stripSuffix("_commit"))).toSeq shouldBe Nil
+            }
+          site.s3.store.afterWrite = (_, _) => ()
+        end for
+        site.dir.toFile.list.filter(_.startsWith(".out")).toSeq shouldBe Nil
+
+        // Who may no longer write there doesn't get the table
+        val tables = Seq("items", "orders")
+        site.grantAlice(tables, creates = true)
+        site.stopServer(kill = false)
+        site.startServer()
+        val gate = CommitGate(site.s3, free = 1)
+        val id   = site.submit(alice, s"${rows}\nsave to of_alice")
         gate.awaitHeld()
-        site.exchangeKeys.count(_.contains("/_server/")) shouldBe 1
-        site.stopServer(kill = i != 0 || target != "added")
-        val written = ConcurrentLinkedQueue[String]()
-        site.s3.store.afterWrite = (_, uri) => written.add(uri.key)
+        site.stopServer(kill = true)
+        site.grantAlice(tables)
         gate.open()
         site.startServer()
-        eventually(s"the end of ${write}")(site.job(root, id).state.isFinished)
-        site.job(root, id).error shouldBe None
-        site.job(root, id).state shouldBe JobState.FINISHED
-        // Of five groups with one row of each write
-        def total(rows: List[Seq[Any]], column: Int): Long = rows.map(_(column).toString.toLong).sum
-        val after                                          = counts(target)
-        after.map(_.head) shouldBe once.map(_.head)
-        total(after, 1) shouldBe total(before, 1) + total(once, 1)
-        total(after, 2) shouldBe total(before, 2) + total(once, 2)
-        // No task that committed ran again
-        gate
-          .committed
-          .asScala
-          .foreach { marker =>
-            written.asScala.filter(_.startsWith(marker.stripSuffix("_commit"))).toSeq shouldBe Nil
-          }
-        site.s3.store.afterWrite = (_, _) => ()
-      end for
-      site.dir.toFile.list.filter(_.startsWith(".out")).toSeq shouldBe Nil
-      client.close()
+        eventually("the end of the write")(site.job(alice, id).state.isFinished)
+        site.job(alice, id).error.get shouldContain "may no longer read or write"
+        intercept[Exception](read("from of_alice")).getMessage shouldContain "of_alice"
+        client.close()
       },
       storage = "lstore"
     )

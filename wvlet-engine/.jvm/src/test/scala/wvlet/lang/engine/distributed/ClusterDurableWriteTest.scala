@@ -146,6 +146,8 @@ class ClusterDurableWriteTest extends UniTest:
 
   private class ToTable(query: String, append: Boolean, exists: Boolean) extends Statement:
     targets += 1
+    // The table that the statement's name means
+    var table      = "t"
     private val db = dir.resolve(s"db-${targets}").toString
 
     // Each process has its own view of the database
@@ -177,9 +179,9 @@ class ClusterDurableWriteTest extends UniTest:
       val ctx    = c.withQueryProgressMonitor(m)
       val writer = TableWriter(base, Some(w))
       if append then
-        writer.appendTo("t", q, writeEngine = remote)(using ctx)
+        writer.appendTo(table, q, writeEngine = remote)(using ctx)
       else
-        writer.saveTo("t", q, writeEngine = remote)(using ctx)
+        writer.saveTo(table, q, writeEngine = remote)(using ctx)
 
     def rows: Seq[Seq[Long]] =
       val w = warehouse
@@ -367,6 +369,16 @@ class ClusterDurableWriteTest extends UniTest:
     // It doesn't stay for others either
     intercept[WvletLangException](goOn(s, store, w))
     objects(store).filterNot(_.contains("/_epochs/")) shouldBe Nil
+  }
+
+  test("should not go on with a write whose name means another table now") {
+    val s     = ToTable(copy, append = false, exists = false)
+    val store = MemoryObjectStore()
+    val w     = interrupted(s, store)(isMarker)
+    s.table = "u"
+    val e = intercept[WvletLangException](goOn(s, store, w))
+    e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    s.warehouse.tables shouldBe Nil
   }
 
   test("should not publish a write that its coordinator gave up") {

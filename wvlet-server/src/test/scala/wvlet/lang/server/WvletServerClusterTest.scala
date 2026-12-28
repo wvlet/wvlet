@@ -212,7 +212,7 @@ class WvletServerClusterTest extends UniTest:
     }
   }
 
-  test("should run short queries and writes without the exchange location") {
+  test("should keep the exchanges of long queries and writes, not of short ones, in the location") {
     val out = java.nio.file.Files.createTempDirectory("wvlet-server-durable-write").toRealPath()
     withExchange(10.minutes) { (service, cluster, s3) =>
       val workers = launch(cluster, 1, environment = FakeS3Server.environment())
@@ -232,7 +232,7 @@ class WvletServerClusterTest extends UniTest:
         eventually("a worker")(cluster.cluster.get.coordinator.liveWorkers == 1)
         val d = run(service, s"from '${lineitem}'\nsave to '${out}/t/' with format: 'parquet'")
         d.errors shouldBe Nil
-        d.enginePlans.head shouldContain "Runs on the cluster, durability none"
+        d.enginePlans.head shouldContain "durability durable"
       finally
         workers.foreach(_.stop())
     }
