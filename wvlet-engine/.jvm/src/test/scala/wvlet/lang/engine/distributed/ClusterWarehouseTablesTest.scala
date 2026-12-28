@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
@@ -45,6 +46,10 @@ import wvlet.uni.test.UniTest
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import scala.jdk.CollectionConverters.*
 
 /** Tables of an Iceberg warehouse read by cluster workers, at the snapshot a query planned with */
@@ -109,14 +114,18 @@ class ClusterWarehouseTablesTest extends UniTest:
   )
 
   /** A server's session over `w`, whose queries run on a cluster of three workers */
-  private class Session(w: IcebergWarehouse, o: OptimizerOptions, on: LocalCluster => QueryCluster)
-      extends AutoCloseable:
+  private class Session(
+      w: IcebergWarehouse,
+      o: OptimizerOptions,
+      on: LocalCluster => QueryCluster,
+      by: QueryCluster => ClusterAccelerator
+  ) extends AutoCloseable:
     val cluster = LocalCluster(
       WvletEngine(optimizer = o),
       ClusterOptions().withWorkers(3).withSlots(1).withTasks(3).withHeartbeatMillis(20)
     )
 
-    val engine = WvletEngine(optimizer = o, accelerator = Some(ClusterAccelerator(on(cluster))))
+    val engine = WvletEngine(optimizer = o, accelerator = Some(by(on(cluster))))
     // A write reads its own table on the server's engine
     private val base = WvletEngine(optimizer = o, catalog = engine.catalog)
     var placed       = Seq.empty[String]
@@ -160,9 +169,10 @@ class ClusterWarehouseTablesTest extends UniTest:
   private def withSession[A](
       w: IcebergWarehouse,
       o: OptimizerOptions = OptimizerOptions(),
-      on: LocalCluster => QueryCluster = identity
+      on: LocalCluster => QueryCluster = identity,
+      by: QueryCluster => ClusterAccelerator = ClusterAccelerator(_)
   )(f: Session => A): A =
-    val s = Session(w, o, on)
+    val s = Session(w, o, on, by)
     try f(s)
     finally s.close()
 
@@ -460,6 +470,137 @@ class ClusterWarehouseTablesTest extends UniTest:
         duckdb(duckT, "select t.id, u.id from t join t u on t.id = u.v")
       s.placed.head shouldContain "the cluster in part"
       s.moved.size shouldBe 1
+    }
+  }
+
+  test("should stop the other parts of a query once a part's table is hidden from the workers") {
+    val w = newWarehouse()
+    w.replace("s", two, rowsOf(0, 100))
+    val slowStarted = CountDownLatch(1)
+    val slowStopped = CountDownLatch(1)
+    val hiddenPlans = ConcurrentLinkedQueue[StagePlan]()
+    class Parts(c: LocalCluster) extends Delegate(c):
+      // The aggregations: the engine builds joins at once over a scan that it runs itself
+      override def accepts(plan: ClusterPlan): Boolean =
+        plan.stages.stages.size > 1 && !plan.explain.contains("Join")
+      override def prepare(plan: RuntimePlan): ClusterPlan =
+        // The workers see only `s`
+        if HiddenTables.tablesOf(plan).forall(_.contains("/s/")) then
+          c.prepare(plan)
+        else
+          val p = c.prepare(unmounted(plan))
+          hiddenPlans.add(p.stages)
+          p
+      override def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult =
+        if hiddenPlans.asScala.exists(_ eq plan.stages) then
+          slowStarted.await(20, TimeUnit.SECONDS)
+        else
+          slowStarted.countDown()
+          cancel.onCancel(() => slowStopped.countDown())
+          slowStopped.await(20, TimeUnit.SECONDS)
+        c.run(plan, cancel)
+    withSession(w, on = Parts(_)) { s =>
+      s.run("""from t
+          |join { from s group by v agg id.max as m } as a on t.id = a.m
+          |join { from t group by v agg id.min as n } as b on t.v = b.n
+          |select t.id, b.n""".stripMargin) shouldBe
+        duckdb(
+          duckT,
+          "create table s as select * from t where id < 100",
+          """select t.id, b.n from t
+          |join (select v, max(id) as m from s group by v) a on t.id = a.m
+          |join (select v, min(id) as n from t group by v) b on t.v = b.n""".stripMargin
+        )
+      slowStarted.getCount shouldBe 0
+      slowStopped.getCount shouldBe 0
+      s.placed.head shouldContain "the cluster in part"
+      s.moved shouldBe Seq(Hidden)
+    }
+  }
+
+  test("should move a query for a hidden table only before it returns rows") {
+    def cancelled = ClusterCancel.cancelled()
+    val hidden    = TableFolderMissing("hidden")
+
+    // A finished part isn't stopped, a running one is, and one not started yet doesn't start
+    val parts       = ClusterParts(_ => true)
+    val (done, run) = (ClusterCancel(), ClusterCancel())
+    parts.run(done)("rows") shouldBe "rows"
+    intercept[TableFolderMissing] {
+      parts.run(run) {
+        intercept[TableFolderMissing](parts.run(ClusterCancel())(throw hidden))
+        run.isCancelled shouldBe true
+        throw cancelled
+      }
+    } shouldBeTheSameInstanceAs hidden
+    done.isCancelled shouldBe false
+    intercept[TableFolderMissing](parts.run(ClusterCancel())(fail("started")))
+    parts.returnsRows() shouldBe false
+
+    // Once a row was returned, the other parts go on
+    val returning = ClusterParts(_ => true)
+    returning.returnsRows() shouldBe true
+    val other = ClusterCancel()
+    returning.run(other) {
+      intercept[TableFolderMissing](returning.run(ClusterCancel())(throw hidden))
+      other.isCancelled shouldBe false
+    }
+    returning.movesFor(hidden) shouldBe false
+
+    // A query that moves for one table does so whichever failure the engine raises
+    val both = ClusterParts(_ eq hidden)
+    both.movesFor(TableFolderMissing("gone")) shouldBe false
+    both.movesFor(hidden) shouldBe true
+    both.movesFor(TableFolderMissing("gone")) shouldBe true
+
+    // A table that this process doesn't see either stops nothing, and a cancellation stays one
+    val gone = ClusterParts(_ => false)
+    gone.run(other) {
+      intercept[TableFolderMissing](gone.run(ClusterCancel())(throw hidden))
+      other.isCancelled shouldBe false
+    }
+    intercept[WvletLangException](gone.run(ClusterCancel())(throw cancelled)).statusCode shouldBe
+      StatusCode.QUERY_CANCELLED
+  }
+
+  test("should remember the table that no worker sees when a raced query's local side wins") {
+    val asked = AtomicInteger()
+    val ended = CountDownLatch(1)
+    class Counting(c: LocalCluster) extends OtherHosts(c):
+      override def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult =
+        asked.incrementAndGet()
+        try c.run(plan, cancel)
+        finally ended.countDown()
+    // The local side waits for the cluster side to fail
+    class Racing(c: QueryCluster)
+        extends ClusterAccelerator(c, ModeOptions().withMode(ExecutionMode.Race)):
+      override def race(cpu: Operator, accelerated: Operator): Operator =
+        val waiting =
+          new Operator:
+            def schema: Schema               = cpu.schema
+            protected def nextBatch(): Batch =
+              ended.await(20, TimeUnit.SECONDS)
+              cpu.next()
+            override def close(): Unit = cpu.close()
+        super.race(waiting, accelerated)
+    withSession(newWarehouse(), on = Counting(_), by = Racing(_)) { s =>
+      val tasks = AtomicInteger()
+      s.cluster.setOnTaskStart((_, _, _, _) => tasks.incrementAndGet())
+      val rows = duckdb(duckT, "select id, v from t")
+      s.run("from t select id, v") shouldBe rows
+      s.placed.head shouldContain "at once"
+      (tasks.get() > 0) shouldBe true
+      asked.get() shouldBe 1
+
+      // The next query doesn't ask the workers again
+      s.placed = Nil
+      tasks.set(0)
+      s.run("from t select id, v") shouldBe rows
+      s.placed shouldBe Seq(Hidden)
+      tasks.get() shouldBe 0
+      asked.get() shouldBe 1
+      // The race gave the first query's rows, so it didn't start over
+      s.moved shouldBe Nil
     }
   }
 
