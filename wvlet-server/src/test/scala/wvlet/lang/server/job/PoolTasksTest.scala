@@ -319,6 +319,8 @@ class PoolTasksTest extends UniTest:
       // It hears of it with its next heartbeat, and its command may take 10 s to stop
       e.pass((e.tasks.heartbeatMillis / 1000).toInt + 10)
       e.job(a.jobId).state shouldBe JobState.RUNNING
+      // Showing the code again doesn't give the task more time
+      e.claim(a, 2).accepted shouldBe false
       e.pass(7)
       e.job(a.jobId).state shouldBe JobState.LOST
     }

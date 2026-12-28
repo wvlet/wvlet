@@ -400,8 +400,10 @@ class MachineTasks(
           if launchers.get(code.pool).forall(_.showsCode) then
             warn(s"Two processes showed the code of a launch of task ${a.jobId} on ${code.pool}")
             if t.isRunning then
-              store.write(Seq(JobWrite.Contest(a.jobId, a.attemptId)))
-              contested(t)
+              // Once, or repeated uses of the code would keep the task from ending
+              if !t.isContested then
+                store.write(Seq(JobWrite.Contest(a.jobId, a.attemptId)))
+                contested(t)
             else
               launchFailed(code.pool, a, CodeTaken)
           else
