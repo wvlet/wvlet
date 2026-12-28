@@ -221,3 +221,66 @@ model rc_largest_kinds with { materialized: 'incremental' } = {
   group by kind
   agg _.count as n, amount.sum as total
 }
+
+-- CTEs over CTEs, ending in an aggregation
+model rc_cte_kinds with { materialized: 'incremental' } = {
+  with priced as {
+    from rc_orders
+    where amount > 20
+    select id, customer, kind, amount
+  }
+  with named as {
+    from priced as p join rc_customers as c on p.customer = c.customer
+    select p.kind, c.region, p.amount
+  }
+  with final as {
+    from named
+    group by kind, region
+    agg _.count as n, amount.sum as total
+  }
+  from final
+}
+
+-- A CTE read twice, on both sides of a left join
+model rc_cte_pairs with { materialized: 'incremental' } = {
+  with known as {
+    from rc_orders
+    where customer is not null
+    select id, customer
+  }
+  from known as a left join known as b on a.customer = b.customer and b.id < a.id
+  select a.id, b.id as earlier_id
+}
+
+-- A CTE named as a table that the model reads too
+model rc_cte_shadow with { materialized: 'incremental' } = {
+  with rc_customers as {
+    from rc_orders
+    where kind = 'a'
+    select id, customer
+  }
+  from rc_customers as c join rc_big as b on c.id = b.id
+  select c.id, c.customer, b.doubled
+}
+
+-- The first row of each partition of a CTE, chosen in another CTE
+model rc_cte_latest with { materialized: 'incremental' } = {
+  with ranked as {
+    from rc_orders
+    select customer, id, row_number() over (partition by customer order by day desc, id) as pos
+  }
+  from ranked
+  where pos = 1
+  select customer, id
+}
+
+-- A time window in a CTE
+model rc_cte_recent with { materialized: 'incremental' } = {
+  with recent as {
+    from rc_orders
+    where day > current_date - '3 days':duration
+  }
+  from recent
+  group by kind
+  agg _.count as n
+}

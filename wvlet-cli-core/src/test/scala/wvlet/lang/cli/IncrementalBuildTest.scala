@@ -591,6 +591,65 @@ class IncrementalBuildTest extends UniTest with IncrementalBuildSupport:
     idsOf(dir, "lj_counts") shouldContain "[4]"
   }
 
+  test("refresh a model written with CTEs, and name the CTE that it is rebuilt for") {
+    val dir = project("""model ct_orders with { materialized: 'table' } = {
+        |  from [[1, 10, 5], [2, 20, 7], [3, 10, 9]] as t(id, customer_id, amount)
+        |}
+        |
+        |model ct_customers with { materialized: 'table' } = {
+        |  from [[10, 'a'], [20, 'b']] as t(customer_id, name)
+        |}
+        |
+        |model ct_totals with { materialized: 'incremental' } = {
+        |  with orders as { from ct_orders where amount > 5 }
+        |  with customers as { from ct_customers }
+        |  with final as {
+        |    from orders as o left join customers as c on o.customer_id = c.customer_id
+        |    group by c.name
+        |    agg _.count as n
+        |  }
+        |  from final
+        |}
+        |
+        |model ct_joined with { materialized: 'incremental' } = {
+        |  with totals as { from ct_orders group by customer_id agg amount.sum as total }
+        |  from ct_customers as c left join totals as t on c.customer_id = t.customer_id
+        |  select c.customer_id, t.total
+        |}
+        |
+        |model ct_random with { materialized: 'incremental' } = {
+        |  with drawn as { from ct_orders select id, random() as r }
+        |  from drawn select id
+        |}
+        |
+        |model ct_window with { materialized: 'incremental' } = {
+        |  with recent as { from ct_orders where '2026-01-01'::date < current_date }
+        |  from recent as a join recent as b on a.id = b.id select a.id
+        |}
+        |""".stripMargin)
+    val models = List("ct_totals", "ct_joined", "ct_random", "ct_window")
+    build(dir)
+    val same = build(dir, models)
+    actionOf(same, "ct_totals") shouldBe Some("no data")
+    actionOf(same, "ct_joined") shouldBe Some("no data")
+    actionOf(same, "ct_random") shouldBe Some("full (calls random() in the CTE drawn)")
+    actionOf(same, "ct_window") shouldBe
+      Some("full (calls current_date in more than one filter, as the CTE recent is read 2 times)")
+
+    runOn(
+      dir,
+      "from [[4, 20, 8], [5, 20, 1]] as t(id, customer_id, amount)\nappend to d.main.ct_orders"
+    )
+    val changed = build(dir, models)
+    actionOf(changed, "ct_totals") shouldBe Some("incremental (2 changes)")
+    actionOf(changed, "ct_joined") shouldBe
+      Some("full (ct_orders changed, aggregation in the CTE totals has no delta rule)")
+    def rows: List[String] = models.map(m => runOn(dir, s"from d.main.${m}\norder by 1"))
+    val refreshed          = rows
+    build(dir, models, fullRefresh = true)
+    rows shouldBe refreshed
+  }
+
   test("pass the difference of a rebuilt model to the models reading it") {
     // `order by ... limit` has no delta rule
     val dir = project("""model rd_src with { materialized: 'table' } = {

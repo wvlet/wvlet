@@ -58,7 +58,9 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   source changed, a model that only scans, filters, projects, `concat`s, and inner- or left-joins
   applies the changed rows (`incremental (N changes)`), and one ending in `group by ... agg`,
   `distinct`, or window functions with `partition by` (keep those columns in the output) updates
-  only the changed groups; others are rebuilt (`full (<reason>)`).
+  only the changed groups; others are rebuilt (`full (<reason>)`). `with` subqueries count as if
+  written where they are read; a join with an aggregated one rebuilds the model, so make that one an
+  incremental model of its own (the reason names it).
   `model m extends k with { materialized: 'incremental' }` applies changes by the `primary key`
   columns of declaration `k`; the build fails on a duplicate or missing key. Models
   on Iceberg,
