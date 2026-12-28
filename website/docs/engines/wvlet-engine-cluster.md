@@ -152,6 +152,7 @@ Workers open the data themselves, at the path the query names:
 - Parquet, CSV, and JSON files, and Iceberg tables, **on a local or shared file system**
 - Parquet files on S3 and https: a file (`s3://bucket/x.parquet`), or a glob on S3 (`s3://bucket/x/*.parquet`)
 - Iceberg tables on S3 and https, with their deletes, at the snapshot the query started with, even if others commit while it runs
+- The tables of a [`warehouse` folder](./wvlet-engine-tables-reference.md) on a file system that every host shares, at the snapshot the query started with
 - [L-Store](./wvlet-engine-lstore.md) tables, at the version the query started with, even if the table changes while it runs. The database may be in a folder on a shared file system, or on S3, GCS, or Azure
 
 If a file is replaced or removed while a query reads it, the query fails with an error that names the file, instead of mixing the two versions. Run it again. Files added to a folder and commits to an Iceberg table after the query started aren't read.
@@ -160,7 +161,7 @@ On a local or shared file system, a file's version is its size and modification 
 
 To read from an object store, each worker signs in with its own credentials: set up AWS, Google Cloud, or Azure credentials on the worker's host, including the AWS profile if `create database ... with profile:` names one. The server sends workers the region, endpoint, and profile name, never credentials.
 
-A file that exists only on the server's host fails a query sent to the cluster.
+If a worker doesn't see the folder of an Iceberg table, such as a `warehouse` on the server's own disk, the query runs without that worker. If a second worker doesn't see it either, the server runs the query itself, and so the later queries on that table for 10 minutes. The query's **Engine plan** says so. Any other file that exists only on the server's host fails a query sent to the cluster.
 
 A query that reads anything else, such as inline rows, or CSV or JSON files on S3, runs on the server, or runs there in part. The plan names what a worker can't run.
 
@@ -212,8 +213,9 @@ By default, a query may start over when a worker is lost, which hurts most for a
 - **Credentials**: the server and each worker sign in with their own, and need to read, list, create, and delete objects in the folder. Workers learn the folder from the server and need no option. The server doesn't start without access to it, and a worker doesn't join: the error says what it can't do.
 - **Make the bucket private.** The folder holds rows of all users' queries while they run. Queries can't read it, and the server doesn't start when an `allowRemote` prefix or `jobLog` overlaps it, or with `duckdbExternalAccess`.
 - **Cost**: such a query writes everything its tasks exchange to the object store, and a stage starts only when the ones it reads are done, so it takes longer than without the folder: 1.2 to 2.4 times as long in our tests (five queries with large joins on 1 TB, two hosts, and an S3 server on one of them).
-- **Cleanup**: the server deletes a query's objects when it ends. What a crashed server left is deleted after a day by any server that uses the folder. Don't expire objects sooner than your longest query with a lifecycle rule.
-- **Not covered**: statements that write tables or files start over, and so does a query that ran into a [faulty worker](#a-worker-keeps-failing).
+- **Cleanup**: the server deletes a query's objects when it ends. Any server that uses the folder also deletes what a crashed server left: after about an hour, or after 3 days for queries that the crashed server can go on with when it starts again. Don't expire objects sooner than your longest query with a lifecycle rule.
+- **A [faulty worker](#a-worker-keeps-failing)**, such as one with a full disk, costs only the tasks that failed there: they run again on other workers.
+- **Not covered**: statements that write tables or files start over.
 
 A query's **Engine plan** says `durability durable` if it uses the folder.
 

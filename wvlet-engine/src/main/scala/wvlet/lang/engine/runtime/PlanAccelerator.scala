@@ -81,9 +81,10 @@ trait PlanAccelerator:
   /**
     * Plan a query with `plan`, which returns its operators and the root plan they were lowered
     * from, then tell `monitor` where it runs and why, for query details. An accelerator that has
-    * nothing to say reports nothing
+    * nothing to say reports nothing. The operator returned may run `local`, the query planned
+    * without this accelerator, when it couldn't run it
     */
-  def reportPlacement(monitor: QueryProgressMonitor)(
+  def reportPlacement(monitor: QueryProgressMonitor, local: () => Operator)(
       plan: => (Operator, Option[RuntimePlan])
   ): Operator = plan._1
 

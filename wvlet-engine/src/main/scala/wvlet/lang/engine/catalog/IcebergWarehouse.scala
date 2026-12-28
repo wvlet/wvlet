@@ -60,6 +60,15 @@ class ManagedTable(name: String, path: String, openedAt: Option[IcebergState] = 
     val outdated = openedAt.filterNot(o => now.exists(_.hasColumnsOf(o)))
     Some(IcebergRead(path, outdated.orElse(now)))
 
+  /**
+    * Its pinned source is a plain one, which another process can re-open
+    * (`distributed_warehouse_tables`). A write still checks for conflicts from [[read]]
+    */
+  override private[engine] def isPinnable: Boolean = isUnpinnedLocal
+
+  override private[catalog] def keysOf(snapshot: LocalSnapshot): Seq[Seq[String]] = ManagedTable
+    .uniqueKeys(snapshot.tableProperties)
+
   /** The table properties */
   lazy val properties: Map[String, String] =
     val ds = ParquetSource.openDataset(path)
@@ -76,18 +85,22 @@ class ManagedTable(name: String, path: String, openedAt: Option[IcebergState] = 
     finally ds.close()
 
   /** The unique keys `create table` declared, kept in the table's spec property */
-  override lazy val uniqueKeys: Seq[Seq[String]] =
+  override lazy val uniqueKeys: Seq[Seq[String]] = ManagedTable.uniqueKeys(properties)
+
+end ManagedTable
+
+object ManagedTable:
+  // Of a table with these properties. The keys don't depend on the columns' types
+  private def uniqueKeys(properties: => Map[String, String]): Seq[Seq[String]] =
     try
       properties
         .get(wvlet.lang.engine.TableWriter.SpecProperty)
         .filter(_.nonEmpty)
-        .map(wvlet.lang.engine.TableWriter.specFromJson(_, schema).uniqueKeys)
+        .map(wvlet.lang.engine.TableWriter.specFromJson(_, Schema(IndexedSeq.empty)).uniqueKeys)
         .getOrElse(Nil)
     catch
       case NonFatal(_) =>
         Nil
-
-end ManagedTable
 
 /** One data file of a managed table, read with the table's columns */
 private[engine] class DataFilePart(

@@ -360,8 +360,12 @@ object IcebergSink:
   /** Iceberg's default target size of a data file */
   val DefaultFileBytes: Long = 512L << 20
 
-/** A process doesn't see the folder that a write's files go to */
-final class WriteFolderMissing(message: String) extends Exception(message)
+/**
+  * A process doesn't see the folder that a write's files go to, or with `readsHere`, one that the
+  * query of the write reads
+  */
+final class WriteFolderMissing(message: String, val readsHere: Boolean = false)
+    extends Exception(message)
 
 /** An operator whose rows several tasks can write, instead of returning them */
 trait WritingOperator extends Operator:

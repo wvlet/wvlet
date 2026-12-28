@@ -27,6 +27,7 @@ import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.SourceDescriptor
+import wvlet.lang.engine.catalog.TableFolderMissing
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.Uninterruptible
 import wvlet.lang.engine.exec.MemoryContext
@@ -393,6 +394,9 @@ trait QueryCluster:
   /** How this cluster runs queries */
   def options: ClusterOptions
 
+  /** The tables that workers of this cluster couldn't read for lack of their folder */
+  final val hiddenTables: HiddenTables = HiddenTables()
+
   /** The optimizer toggles of the engine this cluster plans with */
   def optimizer: wvlet.lang.engine.plan.OptimizerOptions
 
@@ -422,8 +426,9 @@ end QueryCluster
   * Under `durable`, workers write every page behind to `options.exchangeStore` and commit there
   * ([[ObjectStoreCommitMarkers]]); the marker, not this coordinator, says which attempt won. A lost
   * worker's committed output is read from the store ([[ProducerLocation.Stored]]), and its running
-  * tasks run again when they are replayable or no consumer reads them yet. A query's objects are
-  * deleted once it ends.
+  * tasks run again when they are replayable or no consumer reads them yet. So does a task that
+  * failed through what may be its worker's fault, on another worker. A query's objects are deleted
+  * once it ends.
   *
   * Coordinator recovery (`design/distributed.md`): under `durable`, each run of a query claims an
   * epoch in its [[QueryJournal]] and numbers attempts within it, and journals its plan and each
@@ -791,8 +796,8 @@ class ClusterCoordinator(
     lock.synchronized(asking += asked)
     // The runs before this one, whose tasks belong to the same query
     var failedIds = Seq.empty[String]
-    // The worker whose failure the query runs again without
-    var blamed = Option.empty[(WorkerState, TaskFailure)]
+    // The workers whose failures the query goes on without
+    var blamed = Map.empty[WorkerState, TaskFailure]
     try
       while result.isEmpty do
         if cancel.isCancelled then
@@ -805,7 +810,7 @@ class ClusterCoordinator(
             None
           ,
           asked,
-          blamed.map(_._1),
+          blamed,
           write,
           cancel.progress
         )
@@ -816,9 +821,8 @@ class ClusterCoordinator(
         cancel.onCancel(() => run.fail(ClusterCancel.cancelled(), retry = false))
         try
           result = Some(finished(run))
-          // The worker did its part this time, as no other one was left
-          if run.usedAvoided then
-            blamed = None
+          // Those that did their part after all, as no other one was left, are not at fault
+          blamed = run.avoid -- run.usedAvoided
         catch
           // The other coordinator deletes what this run reads, once it is done
           case _: RetryQuery if isReplaced(run) =>
@@ -828,7 +832,7 @@ class ClusterCoordinator(
             stats.queryRetries.incrementAndGet()
             write.foreach(_.commit.rerun())
             failedIds :+= run.id
-            blamed = blamed.orElse(run.blamed)
+            blamed = run.avoid ++ run.blamed
             attempt += 1
           // The task's own error, which a run elsewhere might have avoided
           case e: RetryQuery if run.blamed.isDefined =>
@@ -853,7 +857,7 @@ class ClusterCoordinator(
                 )
           )
       end while
-      // It worked without that worker, so the worker was at fault
+      // It worked without these workers, so they were at fault
       blamed.foreach((w, cause) => lock.synchronized(strike(w, cause)))
       result.get
     finally
@@ -1138,7 +1142,9 @@ class ClusterCoordinator(
       p => w.draining && p.run.mayRunOn(w)
     else if live.exists(_ eq w) then
       val alone = live.sizeIs == 1
-      p => alone || !p.run.avoid.contains(w)
+      p =>
+        alone || !p.run.avoid.contains(w) ||
+          live.forall(p.run.avoid.contains) && !p.run.tasks(p.stage)(p.task).failedOn.contains(w)
     else
       _ => false
 
@@ -1321,11 +1327,8 @@ class ClusterCoordinator(
         .find(_.id == attempt.query)
         .filter(!_.isDone)
         .foreach { run =>
-          // Once: a query that fails on a second worker too is at fault itself
-          val elsewhere =
-            cause.fault.isDefined && run.avoid.isEmpty && liveStates.exists(w => !on.contains(w))
+          val elsewhere = cause.fault.isDefined && liveStates.exists(w => !on.contains(w))
           if elsewhere then
-            run.blamed = on.map(_ -> cause)
             warn(s"Task ${attempt} failed on worker ${worker}, which ${cause.fault.get}: ${error}")
           if cause == TaskFailure.NoWriteFolder then
             run.fail(
@@ -1333,8 +1336,15 @@ class ClusterCoordinator(
               retry = false
             )
           else
-            run.fail(error, retry = elsewhere || cause == TaskFailure.LostInput)
+            val failure =
+              if cause == TaskFailure.NoTableFolder then
+                // As the worker raised it, which HTTP doesn't tell
+                TableFolderMissing(error.getMessage)
+              else
+                error
+            run.taskFailed(attempt, failure, cause, on, elsewhere)
         }
+      lock.notifyAll()
     }
 
   def bloom(query: String, id: Long): Array[Byte] = lock
@@ -1351,7 +1361,7 @@ class ClusterCoordinator(
       plan: ClusterPlan,
       resumeId: Option[String],
       asked: Long,
-      avoid: Option[WorkerState],
+      avoid: Map[WorkerState, TaskFailure],
       write: Option[ClusterWrite],
       progress: ClusterProgress
   ): QueryRun =
@@ -1617,6 +1627,8 @@ class ClusterCoordinator(
     var leasedNanos    = 0L
     var committedNanos = 0L
     var reads          = Map.empty[Int, IndexedSeq[(Int, Int)]]
+    // The worker an attempt failed on through what may be that worker's fault
+    var failedOn = Option.empty[WorkerState]
     // The bytes of `reads` once the task committed (-1: not summed yet)
     var inputBytes = -1L
 
@@ -1629,15 +1641,19 @@ class ClusterCoordinator(
       initial: ClusterPlan,
       resumed: Boolean,
       askedMillis: Long,
-      val avoid: Option[WorkerState],
+      startsWithout: Map[WorkerState, TaskFailure],
       write: Option[ClusterWrite]
   ):
     // The worker whose failure ended this run, if that may be the worker's fault
     var blamed = Option.empty[(WorkerState, TaskFailure)]
 
-    // Whether `avoid` got a task after all
+    /** The workers that get no task of this run while others do, and why tasks failed there */
     @volatile
-    var usedAvoided = false
+    var avoid: Map[WorkerState, TaskFailure] = startsWithout
+
+    /** Those of `avoid` that got a task after all */
+    @volatile
+    var usedAvoided = Set.empty[WorkerState]
 
     // The number of its latest lease among all queries' (0: none yet)
     var lastLease = 0L
@@ -2463,6 +2479,62 @@ class ClusterCoordinator(
               }
           }
 
+    /** Whether task `ts` of `stage` can run again on its own. Called with the lock held */
+    def mayRunAgain(stage: Int, ts: TaskState): Boolean =
+      val s = stages.stages(stage)
+      ts.attempts < options.taskAttempts && {
+        if durable then
+          s.replayable || !consumersLeased(stage)
+        else
+          s.replayable && s.inputs.isEmpty
+      }
+
+    /** Queue a task whose attempt is lost, before all others. Called with the lock held */
+    def runAgain(stage: Int, task: Int): Unit =
+      stats.taskRetries.incrementAndGet()
+      queue.insert(0, Pending(this, stage, task, retry = true))
+
+    /**
+      * An attempt failed on worker `on` with `e`; `elsewhere`, if that may be the worker's fault
+      * and another one can take its tasks. Under `durable`, what the task reads is in the exchange
+      * store, so only the task runs again. Otherwise the query does. Called with the lock held
+      */
+    def taskFailed(
+        attempt: AttemptId,
+        e: Throwable,
+        cause: TaskFailure,
+        on: Option[WorkerState],
+        elsewhere: Boolean
+    ): Unit =
+      val ts      = tasks(attempt.stage)(attempt.task)
+      val current = ts.attemptOf(attempt.attempt).filter(a => !a.lost && ts.committed < 0)
+      // Its readers may hold every slot of the other workers, where they run only leaf tasks
+      val blocked =
+        !byStage && stages.stages(attempt.stage).inputs.nonEmpty && consumersLeased(attempt.stage)
+      // A task that fails on a second worker too is at fault itself
+      val moves = elsewhere && ts.failedOn.isEmpty
+      if durable && current.isEmpty then
+        // Another attempt took its place, or the task committed
+        ()
+      else if durable && (moves || cause == TaskFailure.LostInput) &&
+        mayRunAgain(attempt.stage, ts) && !blocked
+      then
+        current.foreach { a =>
+          a.lost = true
+          a.end(ClusterTaskStatus.STOPPED)
+        }
+        if moves then
+          ts.failedOn = on
+          on.foreach(w => avoid = avoid.updatedWith(w)(_.orElse(Some(cause))))
+        runAgain(attempt.stage, attempt.task)
+      else
+        // Once: a query that fails again without that worker is at fault itself
+        val restarts = moves && startsWithout.isEmpty
+        if restarts then
+          blamed = on.map(_ -> cause)
+        fail(e, retry = restarts || cause == TaskFailure.LostInput)
+    end taskFailed
+
     def fail(e: Throwable, retry: Boolean): Unit = lock.synchronized {
       if failure == null then
         failure = e
@@ -2550,7 +2622,7 @@ class ClusterCoordinator(
       val ts = tasks(stage)(task)
       ts.attempts += 1
       if avoid.contains(w) then
-        usedAvoided = true
+        usedAvoided += w
       val number = journal.fold(ts.attempts)(_.attempt(epoch, ts.attempts))
       ts.current = Attempt(number, w, id, stage, task)
       remember(ts.current)
@@ -2914,14 +2986,8 @@ class ClusterCoordinator(
           ts.committed = -1
         if run.durable && ts.committed >= 0 then
           ()
-        else if run.durable &&
-          (s.replayable || !run.consumersLeased(s.id)) && ts.attempts < options.taskAttempts
-        then
-          stats.taskRetries.incrementAndGet()
-          queue.insert(0, Pending(run, s.id, t, retry = true))
-        else if s.replayable && s.inputs.isEmpty && ts.attempts < options.taskAttempts then
-          stats.taskRetries.incrementAndGet()
-          queue.insert(0, Pending(run, s.id, t, retry = true))
+        else if run.mayRunAgain(s.id, ts) then
+          run.runAgain(s.id, t)
         else
           run.fail(
             StatusCode.QUERY_EXECUTION_FAILURE.newException(s"Worker ${w.info.id} was lost"),

@@ -100,6 +100,13 @@ end FileVersion
 case class LocalVersions(files: IndexedSeq[(String, FileVersion)], metadata: Option[String] = None)
 
 /**
+  * This process doesn't have the metadata file that a query reads an Iceberg table at. The process
+  * that planned the query may still have it
+  */
+final class TableFolderMissing(message: String)
+    extends WvletLangException(StatusCode.QUERY_EXECUTION_FAILURE, message)
+
+/**
   * A local Parquet file, folder, glob, file list, or table as one query reads it
   * (`distributed_local_versions`). Each file has the version it was listed at, taken before
   * anything is read of it. A read returns only after the file is seen to still have that version,
@@ -303,6 +310,9 @@ private[catalog] final class LocalSnapshot private (
     // A view of the one dataset: closing it closes only what was opened through it
     dataset.withFiles(dataset.files)
 
+  /** The properties of the table at its version here */
+  def tableProperties: Map[String, String] = guarded(dataset.tableProperties)
+
   /** The schema of the dataset, computed once across queries while its files stay the same */
   def datasetSchema = guarded {
     ParquetFooterCache.datasetSchemaAt(
@@ -329,14 +339,20 @@ private[catalog] final class LocalSnapshot private (
       if !isIceberg then
         Some(LocalVersions(all))
       else
-        // uni reads one metadata file, that of the version it opens
-        whole.asScala.filter(isMetadataFile).toSeq match
-          case Seq(m) =>
-            // Commits rewrite the hint, and it isn't read again once the metadata file is known
-            Some(LocalVersions(all.filterNot(_._1.endsWith("/version-hint.text")), Some(m)))
-          case _ =>
-            None
+        // Commits rewrite the hint, and it isn't read again once the metadata file is known
+        metadataFile.map(m =>
+          LocalVersions(all.filterNot(_._1.endsWith("/version-hint.text")), Some(m))
+        )
   }
+
+  /** The metadata file of the version of an Iceberg table that this snapshot opened */
+  def metadataFile: Option[String] =
+    // uni reads one
+    whole.asScala.filter(isMetadataFile).toSeq match
+      case Seq(m) if isIceberg =>
+        Some(m)
+      case _ =>
+        None
 
   // The files as uni reads them
   private object Store extends ReadOnlyStore:
@@ -505,6 +521,26 @@ private[engine] object LocalSnapshot:
         "If it changed while the query was reading it, run the query again. " +
         "If each host has its own copy, copy the files with their modification times (rsync -a or cp -p)"
     )
+
+  /** Fail unless this process has the metadata file of the table that `versions` are of, if any */
+  private[catalog] def checkVisible(versions: LocalVersions): Unit =
+    for
+      m       <- versions.metadata
+      planned <- versions.files.find(_._1 == m).map(_._2)
+      if FileVersion.of(m).isEmpty
+    do
+      throw TableFolderMissing(differs(m, planned, None).getMessage)
+
+  /** The metadata file that `source`, an Iceberg table on a file system, is read at */
+  private[engine] def metadataFileOf(source: TableSource): Option[String] =
+    source match
+      case p: ParquetSource =>
+        p.local.flatMap(_.metadataFile)
+      case _ =>
+        None
+
+  /** Whether this process sees the file `path` */
+  private[engine] def sees(path: String): Boolean = FileVersion.of(path).isDefined
 
   /** `body` with the errors of a snapshot as they were raised, which uni may have wrapped */
   def guarded[A](body: => A): A =

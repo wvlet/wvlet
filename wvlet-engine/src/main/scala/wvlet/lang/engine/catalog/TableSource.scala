@@ -563,8 +563,13 @@ class ParquetSource(
     }
 
   /** Whether this source reads local files that [[pinned]] can hold to one version */
-  private[engine] def isPinnable: Boolean =
-    getClass == classOf[ParquetSource] && !isRemote && !path.contains("://") && local.isEmpty
+  private[engine] def isPinnable: Boolean = getClass == classOf[ParquetSource] && isUnpinnedLocal
+
+  private[catalog] def isUnpinnedLocal: Boolean =
+    !isRemote && !path.contains("://") && local.isEmpty
+
+  /** The keys declared for the rows that `snapshot` holds, which its [[pinned]] source has */
+  private[catalog] def keysOf(snapshot: LocalSnapshot): Seq[Seq[String]] = declaredKeys
 
   // The source that pinned gave last, reused with all it has read while its files stay the same
   @volatile
@@ -590,7 +595,7 @@ class ParquetSource(
       if last != null && last.local.exists(_ eq now) then
         last
       else
-        val s = copied(local = Some(now))
+        val s = copied(local = Some(now), declaredKeys = keysOf(now))
         lastPinned = s
         s
     catch
@@ -603,10 +608,11 @@ class ParquetSource(
 
   /** This source, reading the versions that `other`, a [[pinned]] source of its path, does */
   private[engine] def pinnedAs(other: ParquetSource): ParquetSource =
-    if name == other.name && declaredKeys == other.declaredKeys then
+    val keys = other.local.fold(declaredKeys)(keysOf)
+    if name == other.name && keys == other.declaredKeys then
       other
     else
-      copied(local = other.local)
+      copied(local = other.local, declaredKeys = keys)
 
   /** A file that this [[pinned]] source and `other` read at different versions */
   private[engine] def conflict(other: ParquetSource): Option[String] = local
@@ -618,7 +624,8 @@ class ParquetSource(
       datasetFiles: Boolean = datasetFiles,
       partitionRowFilters: Boolean = partitionRowFilters,
       icebergRowGroups: Boolean = icebergRowGroups,
-      local: Option[LocalSnapshot] = local
+      local: Option[LocalSnapshot] = local,
+      declaredKeys: Seq[Seq[String]] = declaredKeys
   ): ParquetSource = ParquetSource(
     name,
     path,
