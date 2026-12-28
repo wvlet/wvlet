@@ -23,26 +23,29 @@ import scala.collection.mutable
 /**
   * When an [[ExchangeCleaner]] works: a running query says it is alive every `aliveMillis`, an
   * ended query's folder is deleted again after `lateMillis` for what its workers wrote late, and
-  * every `sweepMillis` the folders of queries without a new object for `keptMillis` are deleted.
-  * Every `checkMillis` the coordinator looks whether another one took over a query it runs
+  * every `sweepMillis` the folders of queries without a new object for `idleMillis` are deleted, or
+  * for `keptMillis` if a server that restarts can go on with the query ([[ServerRecords]]). Every
+  * `checkMillis` the coordinator looks whether another one took over a query it runs
   */
 final case class CleanerOptions(
     aliveMillis: Long = 10L * 60 * 1000,
     lateMillis: Long = 10L * 60 * 1000,
-    sweepMillis: Long = 60L * 60 * 1000,
-    keptMillis: Long = 24L * 60 * 60 * 1000,
+    sweepMillis: Long = 15L * 60 * 1000,
+    idleMillis: Long = 60L * 60 * 1000,
+    keptMillis: Long = 3L * 24 * 60 * 60 * 1000,
     checkMillis: Long = 30L * 1000,
     deleteThreads: Int = 8
 ):
   def withAliveMillis(ms: Long): CleanerOptions = copy(aliveMillis = ms)
   def withLateMillis(ms: Long): CleanerOptions  = copy(lateMillis = ms)
   def withSweepMillis(ms: Long): CleanerOptions = copy(sweepMillis = ms)
+  def withIdleMillis(ms: Long): CleanerOptions  = copy(idleMillis = ms)
   def withKeptMillis(ms: Long): CleanerOptions  = copy(keptMillis = ms)
   def withCheckMillis(ms: Long): CleanerOptions = copy(checkMillis = ms)
   def withDeleteThreads(n: Int): CleanerOptions = copy(deleteThreads = n)
 
 /**
-  * Deletes the exchange objects of durable queries from `store`, on a thread of its own: of each
+  * Deletes the exchange objects of durable queries from `store`, on threads of its own: of each
   * query that ended, and of queries that a coordinator left behind when it died
   * (`design/distributed.md`, Durability levels). `running` gives the durable queries that run here
   * now. Coordinators may share a location: each keeps the others' running queries, as they say they
@@ -65,16 +68,18 @@ class ExchangeCleaner(
   @volatile
   private var closed = false
 
-  private var lastAlive = 0L
   private var lastCheck = 0L
   // Not at once: a server that starts first takes up the queries of its last run
   private var lastSweep =
     System.currentTimeMillis() - options.sweepMillis + options.lateMillis.min(options.sweepMillis)
 
   private val thread = Thread(() => loop(), "wvlet-exchange-cleaner")
-  thread.setDaemon(true)
+  // Apart from the deletes: other servers delete a query that gives no sign of life while they last
+  private val aliveThread = Thread(() => renew(), "wvlet-exchange-alive")
+  private val threads     = Seq(thread, aliveThread)
+  threads.foreach(_.setDaemon(true))
 
-  def start(): Unit = thread.start()
+  def start(): Unit = threads.foreach(_.start())
 
   /** Delete the objects of `query`, which this coordinator no longer runs */
   def queryEnded(query: String): Unit = lock.synchronized {
@@ -88,15 +93,21 @@ class ExchangeCleaner(
   def close(): Unit =
     closed = true
     lock.synchronized(lock.notifyAll())
-    thread.interrupt()
+    threads.foreach(_.interrupt())
+
+  private def renew(): Unit =
+    try
+      while !closed do
+        running().foreach(q => attempt(s"renew query ${q}")(store.journal(q).markAlive()))
+        Thread.sleep(options.aliveMillis)
+    catch
+      case _: InterruptedException =>
+        ()
 
   private def loop(): Unit =
     try
       while !closed do
-        val now = System.currentTimeMillis()
-        if now - lastAlive >= options.aliveMillis then
-          lastAlive = now
-          running().foreach(q => attempt(s"renew query ${q}")(store.journal(q).markAlive()))
+        val now   = System.currentTimeMillis()
         val ended = lock.synchronized {
           val (ready, later) = due.partition(_.at <= now)
           due.clear()
@@ -121,11 +132,7 @@ class ExchangeCleaner(
         lock.synchronized {
           val next = (
             due.iterator.map(_.at) ++
-              Iterator(
-                lastAlive + options.aliveMillis,
-                lastSweep + options.sweepMillis,
-                lastCheck + options.checkMillis
-              )
+              Iterator(lastSweep + options.sweepMillis, lastCheck + options.checkMillis)
           ).min
           val wait = next - System.currentTimeMillis()
           if !closed && wait > 0 then
@@ -157,7 +164,15 @@ class ExchangeCleaner(
       .lastModified
       .flatMap(ObjectLogStorage.parseTime)
       .exists(_ < millis)
-    def isOld(o: ObjectInfo): Boolean = isBefore(o, now - options.keptMillis)
+    val records                                              = store.serverRecords.all()
+    val recorded                                             = records.map(_._1.query).toSet
+    def isIdle(q: String, objects: Seq[ObjectInfo]): Boolean =
+      val millis =
+        if recorded.contains(q) then
+          options.keptMillis
+        else
+          options.idleMillis
+      objects.forall(isBefore(_, now - millis))
     def hasEnded(j: QueryJournal, objects: Seq[ObjectInfo]): Boolean =
       val epochs = objects.filter(_.uri.key.contains("/_epochs/"))
       epochs.nonEmpty && epochs.forall(isBefore(_, now - options.lateMillis)) && j.isEnded
@@ -172,7 +187,7 @@ class ExchangeCleaner(
       !live.contains(q) && {
         val journal = store.journal(q)
         val objects = journal.objects()
-        objects.nonEmpty && (objects.forall(isOld) || hasEnded(journal, objects))
+        objects.nonEmpty && (isIdle(q, objects) || hasEnded(journal, objects))
       }
     }
     abandoned.foreach { q =>
@@ -181,10 +196,8 @@ class ExchangeCleaner(
       delete(journal.purgeable())
       journal.deleteEpochs()
     }
-    store
-      .serverRecords
-      .all()
-      .filter((r, o) => isOld(o) && !live.contains(r.query))
+    records
+      .filter((r, o) => isBefore(o, now - options.keptMillis) && !live.contains(r.query))
       .filter((r, _) => store.journal(r.query).objects().isEmpty)
       .foreach((r, _) => store.serverRecords.delete(r))
     abandoned
