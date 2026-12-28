@@ -750,7 +750,6 @@ class RuntimeBinder(planner: Planner):
     val (schema, batch) = planner.valuesBatch(v, names)
     RuntimePlan.Values(columnsOf(schema), batch)
 
-  /** The same columns under new names and qualifiers, as a projection */
   /** A projection of `in`, which reads its columns by id, so their order below it doesn't matter */
   private def projection(
       in: RuntimePlan,
@@ -758,6 +757,7 @@ class RuntimeBinder(planner: Planner):
       columns: IndexedSeq[Column]
   ): RuntimePlan = RuntimePlan.Project(ReorderJoins.withoutOrder(in), exprs, columns)
 
+  /** The same columns under new names and qualifiers, as a projection */
   private def renamed(child: RuntimePlan, columns: IndexedSeq[Column]): RuntimePlan = projection(
     child,
     child
@@ -1289,11 +1289,24 @@ class RuntimeBinder(planner: Planner):
     * and join order sees their rewritten conditions
     */
   private def lowered(p: RuntimePlan): Lowered =
-    val o = planner.optimizeRuntime(p)
+    val optimized = planner.optimizeRuntime(p)
+    val o         =
+      if firstOfNameCounts(p) then
+        ReorderJoins.inWrittenOrder(p, optimized)
+      else
+        optimized
     if o ne p then
       // The first (innermost) bound plan, when an outer input optimizes to the same plan
       boundInputs.putIfAbsent(o, p)
     Lowered(o, planner.lower(o))
+
+  /** Whether two columns differ only in their order, so that a name reads the first one */
+  private def firstOfNameCounts(p: RuntimePlan): Boolean =
+    val names = p
+      .output
+      .map(_.toField)
+      .map(f => (f.name.toLowerCase, f.qualifiers.map(_.toLowerCase).toSet))
+    names.distinct.size < names.size
 
   /** [[lowered]] for an operator that reads the columns by position, or all of them */
   private def loweredInOrder(p: RuntimePlan): Lowered =

@@ -123,7 +123,18 @@ trait PlannerAggregations:
     }
     if reusedPlan.isDefined then
       return reusedPlan.get
-    val in                      = plan(inShare.map(_.rest).getOrElse(source), rowsOf.isDefined)
+    // SQL's `select *` lists the keys in the order of the input's columns
+    val readsRows =
+      rowsOf.isDefined ||
+        items.exists(
+          _.exists {
+            case s: SingleColumn =>
+              sqlStarQualifier(s.expr).isDefined
+            case _ =>
+              false
+          }
+        )
+    val in                      = plan(inShare.map(_.rest).getOrElse(source), readsRows)
     val inOp                    = builder.op(in)
     val scope                   = BindScope(inOp.schema)
     val binder                  = Binder(this, scope)

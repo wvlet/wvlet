@@ -41,7 +41,11 @@ class EngineReorderJoinsTest extends UniTest:
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   private def relation(query: String): (Relation, Context) =
-    val unit      = CompilationUnit.fromWvletString(query)
+    val unit =
+      if query.startsWith("select") then
+        CompilationUnit.fromSqlString(query)
+      else
+        CompilationUnit.fromWvletString(query)
     val r         = compiler.compileSingleUnit(unit)
     given Context = r.context
     val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
@@ -286,7 +290,17 @@ class EngineReorderJoinsTest extends UniTest:
     val exists = s"${join} where exists { from supplier where s_nationkey = n_nationkey }"
     val notIn  =
       s"${join} where n_nationkey not in (from nation where n_regionkey > 2 select n_nationkey)"
+    // Two columns named k, of which a name reads the first
+    val twoKs =
+      "from { from region select r_regionkey + 0 as k, r_name } " +
+        "join { from nation select n_nationkey + 0 as k, n_name } on r_name < n_name"
+    val sqlStar =
+      "select * from region join nation on r_regionkey < n_nationkey group by " +
+        "r_regionkey, r_name, r_comment, n_nationkey, n_name, n_regionkey, n_comment"
     val different = List(
+      sqlStar,
+      s"${twoKs} group by k agg _.count as c",
+      s"${twoKs} where exists { from supplier where s_nationkey = k }",
       join,
       s"${join} where r_name = 'ASIA'",
       s"${join} limit 1000",
