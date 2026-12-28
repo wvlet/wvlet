@@ -100,8 +100,8 @@ A model's config comes from these places. The first one that sets a key wins:
   `table` model named after the seed. The path is relative to the project folder. Column types are inferred from the
   rows, as integers, doubles, booleans, and strings. **Dates and times stay strings**, while dbt makes them dates
   and timestamps, so cast them in the seed model: `add valid_on::date as valid_on`. Do the same for the seed's `column_types`
-  (`rate::decimal[5,4] as rate`). A code such as `007` is read as the number 7, as in dbt. When `column_types` makes it a text, a cast comes too late: write the seed as values,
-  `from [['US', '007'], ['JP', '123']] as t(code: string, zip: string)`, or convert the file to Parquet.
+  (`rate::decimal[5,4] as rate`). A code such as `007` is read as the number 7, as in dbt. When `column_types` makes it a text,
+  cast it in the seed model, which reads the text in the file: `add zip::string as zip`.
 - **Snapshots:** a `snapshot` model `extends` a declaration with the `unique_key` as `primary key`:
 
   | dbt | Wvlet |

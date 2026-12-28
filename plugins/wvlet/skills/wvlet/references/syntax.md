@@ -9,6 +9,7 @@ Keywords are lower case. Each operator reads the output of the line above it. Sn
 from orders                       -- a table in the current schema
 from sales.orders                 -- schema.table
 from 'data/orders.parquet'        -- a file: Parquet, CSV, TSV, or JSON
+from 'stores.csv' select zip::string   -- the text in a CSV file, 007; plain `zip` is the number 7
 from 'logs/*.parquet'             -- a glob of Parquet files
 from sql"select * from orders"    -- raw SQL as a relation
 from sql"select * from t" in td   -- raw SQL sent to connector td, unparsed

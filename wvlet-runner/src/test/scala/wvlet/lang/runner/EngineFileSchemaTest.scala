@@ -22,6 +22,7 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.analyzer.duckdb.DuckDB
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.EngineCatalog
@@ -124,6 +125,14 @@ class EngineFileSchemaTest extends UniTest:
       "from 'c.csv' select zip + 1 as n\ntest _.rows should be [[8], [11], [null]]",
       "from 'c.csv' select zip::string as z, zip * 2 as n\ntest _.rows should be [['007', 14], ['010', 20], [null, null]]"
     )
+  }
+
+  test("keep the dates of a CSV file that DuckDB types") {
+    if !DuckDB.canExecute then
+      skip("libduckdb is not installed")
+    val dir = newFolder()
+    IO.writeString(IO.path(s"${dir}/d.csv"), "zip,d\n007,2024-03-05\n")
+    run(dir, "from 'd.csv' select d.year as y, zip + 1 as n\ntest _.rows should be [[2024, 8]]")
   }
 
   test("type CSV files from the engine") {
