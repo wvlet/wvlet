@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.parser
 
+import wvlet.lang.compiler.codegen.MapArguments
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.fusion.ExprKey
 import wvlet.lang.compiler.analyzer.GroupedRows
@@ -620,20 +621,18 @@ private class PlanShape:
       case g: UnresolvedGroupingKey =>
         write(g.child, out)
       case f: FunctionApply if isCallOf(f, "map") =>
-        val args  = f.args.map(_.value)
-        val pairs =
-          args match
-            case List(k: ArrayConstructor, v: ArrayConstructor) =>
-              k.values.zip(v.values)
-            case _ =>
-              args.grouped(2).map(p => p.head -> p.last).toList
-        val entries = pairs.map {
-          case (k: DoubleQuotedIdentifier, v) =>
-            MapEntry(UnquotedIdentifier(k.unquotedValue, NoSpan), v, NoSpan)
-          case (k, v) =>
-            MapEntry(k, v, NoSpan)
-        }
-        write(MapValue(entries, NoSpan), out)
+        MapArguments.of(f.args.map(_.value)) match
+          case MapArguments.Entries(entries) =>
+            val columns = entries.map {
+              case (k: DoubleQuotedIdentifier, v) =>
+                MapEntry(UnquotedIdentifier(k.unquotedValue, NoSpan), v, NoSpan)
+              case (k, v) =>
+                MapEntry(k, v, NoSpan)
+            }
+            write(MapValue(columns, NoSpan), out)
+          case _ =>
+            // `map(a, b)` can be a map of two lists, which `map {a: b}` isn't
+            write(("map", f.args.map(_.value)), out)
       case g @ GenericLiteral(_: DataType.DecimalType, _, _) =>
         write(DecimalLiteral(g.value.unquotedValue, g.value.unquotedValue, NoSpan), out)
       case AliasedRelation(Renamed(inner), alias, None, _)

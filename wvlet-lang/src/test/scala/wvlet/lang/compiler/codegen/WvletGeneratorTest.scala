@@ -899,6 +899,12 @@ class WvletGeneratorTest extends UniTest:
     fromSql("select map(array[1 + 1], array[2])") shouldContain "`map`([1 + 1], [2])"
     fromSql("select map {1: 'a'}") shouldContain "`map`([1], ['a'])"
     fromSql("select map {'k': 1}") shouldContain "map {\"k\": 1}"
+    // Can be a map of two lists
+    fromSql("select map(ks, vs) from t") shouldContain "`map`(ks, vs)"
+    fromSql("select map(\"ks\", vs) from t") shouldContain "`map`(`ks`, vs)"
+    fromSql("select map(array[1, 2], array[3])") shouldContain "`map`([1, 2], [3])"
+    fromSql("select map('k', a) from t") shouldContain "map {\"k\": a}"
+    fromSql("select map(1 + 1, 2, a, b) from t") shouldContain "`map`([1 + 1, a], [2, b])"
     for sql <- Seq("map {\"k\": 1}", "map([\"k\"], [1])") do
       fromSql(s"select ${sql}") shouldContain "map {`k`: 1}"
     fromSql("select (with a as (select 1) select * from a)") shouldContain "{ from {"

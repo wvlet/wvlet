@@ -32,7 +32,8 @@ enum DBType(
     // NATURAL joins are supported
     val supportNaturalJoin: Boolean = true,
     val arrayConstructorSyntax: SQLDialect.ArraySyntax = SQLDialect.ArraySyntax.ArrayLiteral,
-    // MAP {key: value, ...} syntax or MAP(ARRAY[k1, k2, ...], ARRAY[v1, v2, ...]) syntax
+    // MAP {key: value, ...} syntax or MAP(ARRAY[k1, k2, ...], ARRAY[v1, v2, ...]) syntax,
+    // or map(k1, v1, k2, v2, ...) syntax
     val mapConstructorSyntax: SQLDialect.MapSyntax = KeyValue,
     // values 1, 2, ...   or (values 1, 2, ...)
     val requireParenForValues: Boolean = false,
@@ -168,7 +169,7 @@ enum DBType(
         supportStructExpr = true,
         supportRowExpr = false,
         arrayConstructorSyntax = SQLDialect.ArraySyntax.ArrayPrefix,
-        mapConstructorSyntax = SQLDialect.MapSyntax.ArrayPair,
+        mapConstructorSyntax = SQLDialect.MapSyntax.Pairs,
         requireParenForValues = false,
         supportRLike = true,
         supportNaturalJoin = false,
@@ -304,5 +305,7 @@ object SQLDialect:
     case KeyValue
     // MAP(ARRAY[k1, k2, ...], ARRAY[v1, v2, ...]) syntax
     case ArrayPair
+    // map(k1, v1, k2, v2, ...) syntax
+    case Pairs
 
 end SQLDialect
