@@ -119,7 +119,6 @@ The engine that runs the query, or the database you compile it for, picks the va
 Pattern strings stay engine-specific even when Wvlet maps the function name:
 
 - `format` takes a strftime-style pattern on the Wvlet engine, DuckDB, and BigQuery (`'%Y-%m-%d'`), a MySQL-style pattern on Trino (`'%Y-%m-%d'` with `%i` for minutes), a Java SimpleDateFormat pattern on Hive (`'yyyy-MM-dd'`), and a SQL format model on Snowflake (`'YYYY-MM-DD'`).
-- Hive's `split` treats the separator as a regular expression.
 - Snowflake's JSON paths omit the leading `$.`.
 
 On the Wvlet engine, a call must name a standard library function or a function that the engine implements. Any other name fails with `FUNCTION_NOT_FOUND` when the query compiles. When you compile for DuckDB or Trino, their own functions are bundled with the standard library, so calls such as `bit_count(x)` type-check offline and pass through to the generated SQL. For other databases, or for user-defined functions of a database, import its function catalog with [`wvlet catalog import`](../usage/catalog-import.md).
@@ -556,7 +555,7 @@ All matches of the regular expression (the whole match, or the given capture gro
 
 Split the string around matches of the regular expression, keeping empty strings
 
-<StdlibMeta on={"string"} engines={"duckdb, trino"} />
+<StdlibMeta on={"string"} engines={"duckdb, trino, hive"} />
 
 - `'a1b22c'.regexp_split('[0-9]+')` → `['a', 'b', 'c']`
 
@@ -730,7 +729,7 @@ Inverse hyperbolic sine
 
 Inverse hyperbolic cosine (NaN below 1)
 
-<StdlibMeta on={"numeric"} engines={"duckdb, trino, snowflake, bigquery"} />
+<StdlibMeta on={"numeric"} engines={"duckdb, trino, snowflake, bigquery, hive"} />
 
 - `2.0.acosh` → `1.316958`
 
@@ -742,7 +741,7 @@ Inverse hyperbolic cosine (NaN below 1)
 
 Inverse hyperbolic tangent (NaN outside -1..1, infinite at -1 and 1)
 
-<StdlibMeta on={"numeric"} engines={"duckdb, trino, snowflake, bigquery"} />
+<StdlibMeta on={"numeric"} engines={"duckdb, trino, snowflake, bigquery, hive"} />
 
 - `0.5.atanh` → `0.549306`
 
@@ -878,7 +877,7 @@ Bitwise exclusive OR of the two longs
 
 True if this value is NaN (not a number)
 
-<StdlibMeta on={"float, double"} engines={"float: duckdb, trino, bigquery; double: duckdb, trino, bigquery"} />
+<StdlibMeta on={"float, double"} engines={"float: duckdb, trino, bigquery, hive; double: duckdb, trino, bigquery, hive"} />
 
 - `0.0.to_double.is_nan` → `false`
 
@@ -890,7 +889,7 @@ True if this value is NaN (not a number)
 
 True if this value is neither NaN nor infinite
 
-<StdlibMeta on={"float, double"} engines={"float: duckdb, trino, bigquery; double: duckdb, trino, bigquery"} />
+<StdlibMeta on={"float, double"} engines={"float: duckdb, trino, bigquery, hive; double: duckdb, trino, bigquery, hive"} />
 
 - `1.0.to_double.is_finite` → `true`
 
@@ -902,7 +901,7 @@ True if this value is neither NaN nor infinite
 
 True if this value is positive or negative infinity
 
-<StdlibMeta on={"float, double"} engines={"float: duckdb, trino, bigquery; double: duckdb, trino, bigquery"} />
+<StdlibMeta on={"float, double"} engines={"float: duckdb, trino, bigquery, hive; double: duckdb, trino, bigquery, hive"} />
 
 - `1.0.to_double.is_infinite` → `false`
 
@@ -1247,7 +1246,7 @@ Add n days (n can be negative)
 
 Add n months (n can be negative)
 
-<StdlibMeta on={"T: date, timestamp"} engines={"date: duckdb, trino, hive, snowflake, bigquery; timestamp: duckdb, trino, snowflake"} />
+<StdlibMeta on={"T: date, timestamp"} engines={"date: duckdb, trino, hive, snowflake, bigquery; timestamp: duckdb, trino, hive, snowflake"} />
 
 - `'2024-01-31'.to_date.add_months(1)` → `2024-02-29`
 - `'2024-03-15 10:30:45'.to_timestamp.add_months(1)` → `2024-04-15 10:30:45`
@@ -1260,7 +1259,7 @@ Add n months (n can be negative)
 
 Add n years (n can be negative)
 
-<StdlibMeta on={"T: date, timestamp"} engines={"date: duckdb, trino, hive, snowflake, bigquery; timestamp: duckdb, trino, snowflake"} />
+<StdlibMeta on={"T: date, timestamp"} engines={"date: duckdb, trino, hive, snowflake, bigquery; timestamp: duckdb, trino, hive, snowflake"} />
 
 - `'2024-02-29'.to_date.add_years(1)` → `2025-02-28`
 - `'2024-03-15 10:30:45'.to_timestamp.add_years(1)` → `2025-03-15 10:30:45`
@@ -1323,7 +1322,7 @@ Full English month name, such as 'January'
 
 ISO-8601 week-numbering year: the year of the Thursday of this date's ISO week
 
-<StdlibMeta on={"date, timestamp"} engines={"date: duckdb, trino, snowflake, bigquery; timestamp: duckdb, trino, snowflake, bigquery"} />
+<StdlibMeta on={"date, timestamp"} engines={"date: duckdb, trino, hive, snowflake, bigquery; timestamp: duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'2024-12-30'.to_date.iso_year` → `2025`
 
@@ -2149,7 +2148,7 @@ Number of rows where the condition is true
 
 Fast and memory-efficient approximate counting of distinct elements
 
-<StdlibMeta on={"array"} engines={"trino, duckdb, snowflake, bigquery"} />
+<StdlibMeta on={"array"} engines={"trino, duckdb, snowflake, bigquery, hive"} />
 
 - `from [[1], [2], [2]] as t(x) agg x.count_approx_distinct` → `2`
 
@@ -2351,7 +2350,7 @@ Average of the values
 
 `median: A`
 
-Median of the values (approximate on Trino, Hive, and BigQuery)
+Median of the values (approximate on Trino and BigQuery)
 
 <StdlibMeta on={"array"} />
 
@@ -2563,7 +2562,7 @@ Coefficient of determination of the least-squares line of this over x
 
 Number of (this, x) pairs with no NULL
 
-<StdlibMeta on={"array"} engines={"duckdb, hive, snowflake"} />
+<StdlibMeta on={"array"} engines={"duckdb, trino, hive, snowflake"} />
 
 - `from [[1, 2], [2, null], [3, 7]] as t(x, y) agg y.regr_count(x)` → `2`
 
@@ -3154,7 +3153,7 @@ Extract the JSON value at the JSONPath expression (e.g. '$.store.book')
 
 Extract the value at the JSONPath expression as a plain string
 
-<StdlibMeta on={"string, json"} engines={"string: duckdb, trino, hive, snowflake, bigquery; json: duckdb, trino"} />
+<StdlibMeta on={"string, json"} engines={"string: duckdb, trino, hive, snowflake, bigquery; json: duckdb, trino, hive"} />
 
 - `'{"name": "Ada", "age": 36}'.json_extract_string('$.name')` → `'Ada'`
 - `from [['{"a": {"b": "x"}}']] as t(j) select j.json_extract('$.a').json_extract_string('$.b')` → `'x'`
@@ -3165,7 +3164,7 @@ Extract the value at the JSONPath expression as a plain string
 
 Hash and encode values, and generate unique identifiers.
 
-<StdlibIndex items={[["encoding-to_big_endian_64", "to_big_endian_64"], ["encoding-md5", "md5"], ["encoding-sha256", "sha256"], ["encoding-sha1", "sha1"], ["encoding-to_base64", "to_base64"], ["encoding-from_base64", "from_base64"], ["encoding-to_hex", "to_hex"], ["encoding-from_hex", "from_hex"], ["encoding-to_uuid", "to_uuid"], ["encoding-url_encode", "url_encode"], ["encoding-url_decode", "url_decode"], ["encoding-from_base62", "from_base62"], ["encoding-to_utf8", "to_utf8"], ["encoding-length", "length"], ["encoding-substring", "substring(start, length)"], ["encoding-to_base64url", "to_base64url"], ["encoding-from_big_endian_64", "from_big_endian_64"], ["encoding-to_utf8_string", "to_utf8_string"], ["encoding-to_base62", "to_base62"], ["encoding-to_utf8-2", "to_utf8(s)"], ["encoding-from_hex-2", "from_hex(s)"], ["encoding-from_big_endian_64-2", "from_big_endian_64(b)"], ["encoding-to_big_endian_64-2", "to_big_endian_64(n)"], ["encoding-to_base64url-2", "to_base64url(b)"], ["encoding-ulid_string", "ulid_string"], ["encoding-uuid", "uuid"], ["encoding-uuidv7", "uuidv7"], ["encoding-nanoid", "nanoid"], ["encoding-nanoid", "nanoid(size)"], ["encoding-nanoid", "nanoid(size, alphabet)"]]} />
+<StdlibIndex items={[["encoding-to_big_endian_64", "to_big_endian_64"], ["encoding-md5", "md5"], ["encoding-sha256", "sha256"], ["encoding-sha1", "sha1"], ["encoding-to_base64", "to_base64"], ["encoding-from_base64", "from_base64"], ["encoding-to_hex", "to_hex"], ["encoding-from_hex", "from_hex"], ["encoding-to_uuid", "to_uuid"], ["encoding-url_encode", "url_encode"], ["encoding-url_decode", "url_decode"], ["encoding-to_utf8", "to_utf8"], ["encoding-from_base62", "from_base62"], ["encoding-length", "length"], ["encoding-substring", "substring(start, length)"], ["encoding-to_base64url", "to_base64url"], ["encoding-from_big_endian_64", "from_big_endian_64"], ["encoding-to_utf8_string", "to_utf8_string"], ["encoding-to_base62", "to_base62"], ["encoding-to_utf8-2", "to_utf8(s)"], ["encoding-from_hex-2", "from_hex(s)"], ["encoding-from_big_endian_64-2", "from_big_endian_64(b)"], ["encoding-to_big_endian_64-2", "to_big_endian_64(n)"], ["encoding-to_base64url-2", "to_base64url(b)"], ["encoding-ulid_string", "ulid_string"], ["encoding-uuid", "uuid"], ["encoding-uuidv7", "uuidv7"], ["encoding-nanoid", "nanoid"], ["encoding-nanoid", "nanoid(size)"], ["encoding-nanoid", "nanoid(size, alphabet)"]]} />
 
 <StdlibFn id={"encoding-to_big_endian_64"}>
 
@@ -3303,6 +3302,18 @@ Decode percent-encoded text, the inverse of url_encode
 
 </StdlibFn>
 
+<StdlibFn id={"encoding-to_utf8"}>
+
+`to_utf8: binary`
+
+The UTF-8 bytes of the string, as a binary value
+
+<StdlibMeta on={"string"} engines={"hive, duckdb, trino"} />
+
+- `'Hello'.to_utf8.to_hex` → `'48656c6c6f'`
+
+</StdlibFn>
+
 <StdlibFn id={"encoding-from_base62"}>
 
 `from_base62: uuid`
@@ -3312,18 +3323,6 @@ The UUID of a 22-character Base62 text made by uuid.to_base62
 <StdlibMeta on={"string"} engines={"wvlet"} />
 
 - `'7n42DGM5Tflk9n8mt7Fhc7'.from_base62` → `'ffffffff-ffff-ffff-ffff-ffffffffffff'`
-
-</StdlibFn>
-
-<StdlibFn id={"encoding-to_utf8"}>
-
-`to_utf8: binary`
-
-The UTF-8 bytes of the string, as a binary value
-
-<StdlibMeta on={"string"} engines={"duckdb, trino"} />
-
-- `'Hello'.to_utf8.to_hex` → `'48656c6c6f'`
 
 </StdlibFn>
 

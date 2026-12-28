@@ -48,7 +48,7 @@ class TestTrinoServer() extends AutoCloseable with LogSupport:
 
   /**
     * Adds the `iceberg` catalog over a file metastore in `metastore`, reading local `file:` paths,
-    * with `register_table` enabled
+    * with `register_table` and `add_files` enabled
     */
   def withIcebergPlugin(metastore: java.nio.file.Path): TestTrinoServer =
     trino.installPlugin(io.trino.plugin.iceberg.IcebergPlugin())
@@ -60,7 +60,8 @@ class TestTrinoServer() extends AutoCloseable with LogSupport:
         "hive.metastore.catalog.dir"               -> s"file://${metastore.toAbsolutePath}",
         "fs.local.enabled"                         -> "true",
         "local.location"                           -> "/",
-        "iceberg.register-table-procedure.enabled" -> "true"
+        "iceberg.register-table-procedure.enabled" -> "true",
+        "iceberg.add-files-procedure.enabled"      -> "true"
       ).asJava
     )
     this

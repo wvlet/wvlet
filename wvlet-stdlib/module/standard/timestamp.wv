@@ -106,6 +106,12 @@ trait timestamp in trino = {
   def add_months(n:int): timestamp = sql"date_add('month',${n},${this})"
   def add_years(n:int): timestamp = sql"date_add('year',${n},${this})"
 
+  -- Trino's date_diff counts whole units of time, and other engines count the unit's boundaries
+  def diff_seconds(other:timestamp): long = sql"date_diff('second',date_trunc('second',${this}),date_trunc('second',${other}))"
+  def diff_minutes(other:timestamp): long = sql"date_diff('minute',date_trunc('minute',${this}),date_trunc('minute',${other}))"
+  def diff_hours(other:timestamp): long = sql"date_diff('hour',date_trunc('hour',${this}),date_trunc('hour',${other}))"
+  def diff_days(other:timestamp): long = sql"date_diff('day',date_trunc('day',${this}),date_trunc('day',${other}))"
+
   -- Format the timestamp with a MySQL-style pattern (e.g. '%Y-%m-%d %H:%i:%S')
   def format(pattern:string): string = sql"date_format(${this},${pattern})"
 
@@ -126,6 +132,8 @@ trait timestamp in trino = {
   -- This UTC wall-clock time as wall-clock time in the zone (e.g. 'Asia/Tokyo'), and the inverse
   def to_time_zone(zone:string): timestamp = sql"cast(with_timezone(${this},'UTC') AT TIME ZONE ${zone} as timestamp(6))"
   def from_time_zone(zone:string): timestamp = sql"cast(with_timezone(${this},${zone}) AT TIME ZONE 'UTC' as timestamp(6))"
+  -- Trino takes only a keyword in extract(... from ...)
+  def extract(field:string): int = sql"case lower(${field}) when 'year' then year(${this}) when 'quarter' then quarter(${this}) when 'month' then month(${this}) when 'week' then week(${this}) when 'day' then day(${this}) when 'dow' then day_of_week(${this}) % 7 when 'isodow' then day_of_week(${this}) when 'doy' then day_of_year(${this}) when 'hour' then hour(${this}) when 'minute' then minute(${this}) when 'second' then second(${this}) else cast(fail('Unsupported field: ' || ${field}) as bigint) end"
 }
 
 trait timestamp in hive = {
@@ -133,17 +141,26 @@ trait timestamp in hive = {
   def day_of_week: int = sql"pmod(dayofweek(${this}) + 5, 7) + 1"
   def day_of_year: int = sql"cast(date_format(${this},'D') as int)"
 
-  -- Timestamp arithmetic via unix epoch seconds (Hive has no timestamp interval functions)
-  def add_seconds(n:int): timestamp = sql"cast(from_unixtime(unix_timestamp(${this}) + ${n}) as timestamp)"
-  def add_minutes(n:int): timestamp = sql"cast(from_unixtime(unix_timestamp(${this}) + ${n} * 60) as timestamp)"
-  def add_hours(n:int): timestamp = sql"cast(from_unixtime(unix_timestamp(${this}) + ${n} * 3600) as timestamp)"
-  def add_days(n:int): timestamp = sql"cast(from_unixtime(unix_timestamp(${this}) + ${n} * 86400) as timestamp)"
+  def add_seconds(n:int): timestamp = sql"cast(${this} + interval (${n}) second as timestamp)"
+  def add_minutes(n:int): timestamp = sql"cast(${this} + interval (${n}) minute as timestamp)"
+  def add_hours(n:int): timestamp = sql"cast(${this} + interval (${n}) hour as timestamp)"
+  def add_days(n:int): timestamp = sql"cast(${this} + interval (${n}) day as timestamp)"
+
+  def add_months(n:int): timestamp = sql"cast(${this} + interval (${n}) month as timestamp)"
+  def add_years(n:int): timestamp = sql"cast(${this} + interval (${n}) year as timestamp)"
+
+  def diff_seconds(other:timestamp): long = sql"(cast(datediff(${other},${this}) as bigint) * 86400 + (hour(${other}) - hour(${this})) * 3600 + (minute(${other}) - minute(${this})) * 60 + second(${other}) - second(${this}))"
+  def diff_minutes(other:timestamp): long = sql"(cast(datediff(${other},${this}) as bigint) * 1440 + (hour(${other}) - hour(${this})) * 60 + minute(${other}) - minute(${this}))"
+  def diff_hours(other:timestamp): long = sql"(cast(datediff(${other},${this}) as bigint) * 24 + hour(${other}) - hour(${this}))"
+  def diff_days(other:timestamp): long = sql"cast(datediff(${other},${this}) as bigint)"
+
+  def truncate_to(unit:string): timestamp = sql"cast(case lower(${unit}) when 'second' then date_format(${this},'yyyy-MM-dd HH:mm:ss') when 'minute' then date_format(${this},'yyyy-MM-dd HH:mm:00') when 'hour' then date_format(${this},'yyyy-MM-dd HH:00:00') when 'day' then date_format(${this},'yyyy-MM-dd 00:00:00') when 'week' then concat(date_sub(${this}, pmod(dayofweek(${this}) + 5, 7)), ' 00:00:00') when 'month' then concat(trunc(${this},'MONTH'), ' 00:00:00') when 'quarter' then concat(trunc(${this},'QUARTER'), ' 00:00:00') when 'year' then concat(trunc(${this},'YEAR'), ' 00:00:00') else cast(assert_true(lower(${unit}) is null) as string) end as timestamp)"
 
   -- Format the timestamp with a Java SimpleDateFormat pattern (e.g. 'yyyy-MM-dd HH:mm:ss')
   def format(pattern:string): string = sql"date_format(${this},${pattern})"
 
   -- Unix epoch seconds of this timestamp, evaluated in the session time zone
-  def to_unixtime: long = sql"cast(unix_timestamp(${this}) as bigint)"
+  def to_unixtime: long = sql"(cast(datediff(${this},cast('1970-01-01' as date)) as bigint) * 86400 + hour(${this}) * 3600 + minute(${this}) * 60 + second(${this}))"
 
   def to_string: string = sql"cast(${this} as string)"
 
@@ -154,6 +171,10 @@ trait timestamp in hive = {
   -- This UTC wall-clock time as wall-clock time in the zone (e.g. 'Asia/Tokyo'), and the inverse
   def to_time_zone(zone:string): timestamp = sql"from_utc_timestamp(${this},${zone})"
   def from_time_zone(zone:string): timestamp = sql"to_utc_timestamp(${this},${zone})"
+
+  -- ISO-8601 week-numbering year
+  def iso_year: int = sql"year(date_add(cast(${this} as date), 3 - pmod(dayofweek(${this}) + 5, 7)))"
+  def extract(field:string): int = sql"case lower(${field}) when 'year' then year(${this}) when 'quarter' then quarter(${this}) when 'month' then month(${this}) when 'week' then weekofyear(${this}) when 'day' then day(${this}) when 'dow' then dayofweek(${this}) - 1 when 'isodow' then pmod(dayofweek(${this}) + 5, 7) + 1 when 'doy' then cast(date_format(${this},'D') as int) when 'hour' then hour(${this}) when 'minute' then minute(${this}) when 'second' then second(${this}) else cast(assert_true(lower(${field}) is null) as int) end"
 }
 
 trait timestamp in snowflake = {

@@ -72,11 +72,11 @@ class HiveDialectResolutionTest extends UniTest:
         |""".stripMargin
     val sql = generateSQL(query)
     sql shouldContain "date_add(d,1)"
-    sql shouldContain "add_months(d,2)"
+    sql shouldContain "cast(d + interval (2) month as date)"
     sql shouldContain "datediff(cast('2024-03-25' as date),d)"
     sql shouldContain "pmod(dayofweek(d) + 5, 7) + 1"
     sql shouldContain "date_format(d,'yyyy-MM-dd')"
-    sql shouldContain "cast(unix_timestamp(tt) as bigint)"
+    sql shouldContain "datediff(tt,cast('1970-01-01' as date))"
   }
 
   test("select Hive array and aggregation variants") {
@@ -105,7 +105,7 @@ class HiveDialectResolutionTest extends UniTest:
         |""".stripMargin
     val sql = generateSQL(query)
     sql shouldContain "concat_ws('-',collect_list(s))"
-    sql shouldContain "percentile_approx(v, 0.5)"
+    sql shouldContain "percentile_cont(cast(v as double), 0.5)"
   }
 
   test("cast to string instead of varchar for Hive") {

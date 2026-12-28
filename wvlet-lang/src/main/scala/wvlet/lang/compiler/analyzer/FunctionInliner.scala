@@ -153,6 +153,9 @@ object FunctionInliner extends ContextLogSupport:
       case other =>
         List(other)
 
+  private def contextNamesOf(m: MethodSymbolInfo): Set[String] =
+    m.defContexts.map(_.contextType.leafName.toLowerCase).toSet
+
   /**
     * The dialect preference of a method definition for the current compile target: higher when one
     * of its `in <context>` scopes names a more specific context in the target's
@@ -164,7 +167,7 @@ object FunctionInliner extends ContextLogSupport:
     */
   private def dialectScore(m: MethodSymbolInfo, context: Context): Int =
     val chain = context.dbType.dialectContextChain
-    contextScore(m.defContexts.map(_.contextType.leafName.toLowerCase).toSet, context) match
+    contextScore(contextNamesOf(m), context) match
       case s
           // Inherited through the chain: scoped (> 1), not to the target's own context
           if s > 1 && s < chain.size + 1 && m.compilationUnit.isPreset && isEngineNative(m) && !(
@@ -203,7 +206,17 @@ object FunctionInliner extends ContextLogSupport:
     if context.dbType.checksFunctionNames then
       pool.filter(dialectScore(_, context) > 0)
     else
-      preferNonZero(pool, dialectScore(_, context))
+      pool.filter(dialectScore(_, context) > 0) match
+        case Nil =>
+          // Hive spells NaN, regular expressions, and dates in its own ways, so another engine
+          // could run its variant and return other rows
+          pool.filterNot(contextNamesOf(_).contains(DBType.Hive.toString.toLowerCase)) match
+            case Nil =>
+              pool
+            case others =>
+              others
+        case matching =>
+          matching
 
   private def preferNonZero(
       pool: List[MethodSymbolInfo],

@@ -69,10 +69,11 @@ class HiveSqlGeneratorTest extends UniTest:
   }
 
   test("should leave out a repeated sort key, whose last direction Hive takes") {
-    flowSQL(
+    compiledSQL(
       "from t select row_number() over (partition by g order by v, g, v desc) as r"
     ) shouldContain "order by v, g)"
-    flowSQL("from t select a, b order by a desc, b, a") shouldContain "order by a desc, b"
+    compiledSQL("from t select a, b order by a desc, b, a") shouldContain
+      "order by a desc nulls last, b"
     printSQL("select a from t order by a, a desc", DBType.Trino) shouldContain "a, a desc"
   }
 
@@ -102,6 +103,80 @@ class HiveSqlGeneratorTest extends UniTest:
   test("should name a raw SQL query that is joined") {
     flowSQL("from sql\"select id from a\" join b on id = b_id") shouldContain
       "from ( select id from a ) as wv_query join b"
+  }
+
+  private def compiledSQL(wvlet: String, dbType: DBType = DBType.Hive): String =
+    val unit   = CompilationUnit.fromWvletString(wvlet)
+    val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
+      .compileSingleUnit(unit)
+    GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+
+  test("should count the elements of an array from 1") {
+    val sql = compiledSQL(
+      "from [[[10, 20], 2]] as t(a, i) select a[1] as x, a[i] as y, a[i + 1] as z"
+    )
+    sql shouldContain "a[0] as x"
+    sql shouldContain "a[i - 1] as y"
+    sql shouldContain "a[i + 1 - 1] as z"
+    // The key of a map stays as it is
+    compiledSQL("select map {1: 'x'} as m select m[1] as x") shouldContain "m[1]"
+    // It may be an array or a map
+    intercept[WvletLangException](compiledSQL("from missing_t select a[1] as x"))
+      .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
+  test("should keep the array indexes and the order of NULLs of SQL written for Hive") {
+    val unit = CompilationUnit.fromSqlString(
+      "select a[0] as x, b[1] as y from (select array(1, 2) as a, c as b from t) s order by x desc"
+    )
+    val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Hive))
+      .compileSingleUnit(unit)
+    val sql = GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+    sql shouldContain "a[0] as x"
+    sql shouldContain "b[1] as y"
+    sql.contains("nulls last") shouldBe false
+  }
+
+  test("should put NULLs last in a descending order, as other engines do") {
+    compiledSQL("from t order by a desc, b") shouldContain "order by a desc nulls last, b"
+    compiledSQL("from t order by a desc nulls first") shouldContain "order by a desc nulls first"
+    compiledSQL("from t select row_number() over (order by a desc) as r") shouldContain
+      "order by a desc nulls last"
+  }
+
+  test("should use the sample variance and pick the row of min_by without NULLs") {
+    val sql = compiledSQL("from [[1, 2]] as t(x, y) agg x.variance as v, x.min_by(y) as m")
+    sql shouldContain "var_samp(x)"
+    sql shouldContain "min(case when (y) is not null and x is not null then struct(y, x) end).col2"
+  }
+
+  test("should compare with the rows of a query, not with its single value") {
+    val flow =
+      """from [[1], [2]] as t(x)
+        |where x.not_in(from [[2]] as u(y) select y) and x.in(from [[1]] as u(y) select y)"""
+        .stripMargin
+    Seq(DBType.Hive, DBType.Trino).foreach { db =>
+      val sql = compiledSQL(flow, db)
+      sql shouldContain "x not in (select y from"
+      sql shouldContain "x in (select y from"
+    }
+    compiledSQL("from [[1]] as t(x) where x.in(1, 2)") shouldContain "x in (1, 2)"
+  }
+
+  test("should write out a group key that the select list names") {
+    val flow = "from [[1, 2]] as t(x, y) group by k select k = x, total = y.sum"
+    Seq(DBType.Hive, DBType.Trino).foreach { db =>
+      compiledSQL(flow, db) shouldContain "group by x"
+    }
+    compiledSQL(flow, DBType.DuckDB) shouldContain "group by k"
+    // A column of the input comes before a name of the select list
+    compiledSQL("from [[1, 2]] as t(x, y) group by y select y = x.max") shouldContain "group by y"
+  }
+
+  test("should not lend the functions of Hive to another engine") {
+    val flow = "from [[1.0e0]] as t(x) select x.is_infinite as i"
+    compiledSQL(flow) shouldContain "'-Infinity'"
+    compiledSQL(flow, DBType.Snowflake) shouldNotContain "Infinity"
   }
 
   test("should quote names that start with an underscore") {

@@ -642,10 +642,30 @@ object ScalarFunctions:
           case 'j' =>
             val doy = day - ValueOps.daysFromCivil(y, 1, 1) + 1
             sb.append(f"${doy}%03d")
+          case 'I' =>
+            sb.append(p2((secs / 3600 + 11) % 12 + 1))
+          case 'p' =>
+            sb.append(
+              if secs < 43200 then
+                "AM"
+              else
+                "PM"
+            )
+          case 'f' =>
+            sb.append(f"${rest % ValueOps.MicrosPerSecond}%06d")
+          case 'B' =>
+            sb.append(DateTimeFunctions.monthName(micros))
+          case 'b' =>
+            sb.append(DateTimeFunctions.monthName(micros).take(3))
+          case 'A' =>
+            sb.append(DateTimeFunctions.dayName(micros))
+          case 'a' =>
+            sb.append(DateTimeFunctions.dayName(micros).take(3))
           case '%' =>
             sb.append('%')
           case other =>
             sb.append('%').append(other)
+        end match
         i += 2
       else
         sb.append(c)

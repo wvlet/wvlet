@@ -268,9 +268,8 @@ trait string in hive = {
   def contains(substr:string): boolean = sql"instr(${this},${substr}) > 0"
   def starts_with(prefix:string): boolean = sql"instr(${this},${prefix}) = 1"
   def ends_with(suffix:string): boolean = sql"substr(${this},-length(${suffix})) = ${suffix}"
-  -- Split the string by the separator into an array of strings. Note: Hive treats the
-  -- separator as a regular expression
-  def split(separator:string): array[string] = sql"split(${this},${separator})"
+  -- Hive's split takes a regular expression, so quote the separator
+  def split(separator:string): array[string] = sql"split(${this},concat(chr(92),'Q',${separator},chr(92),'E'))"
   -- Hex-encoded digest strings
   def md5: string = sql"md5(${this})"
   def sha256: string = sql"sha2(${this},256)"
@@ -297,6 +296,8 @@ trait string in hive = {
   def format(a:any, b:any, c:any): string = sql"case when (${a}) is null or (${b}) is null or (${c}) is null then null else printf(${this},${a},${b},${c}) end"
   def format(a:any, b:any, c:any, d:any): string = sql"case when (${a}) is null or (${b}) is null or (${c}) is null or (${d}) is null then null else printf(${this},${a},${b},${c},${d}) end"
   def format(a:any, b:any, c:any, d:any, e:any): string = sql"case when (${a}) is null or (${b}) is null or (${c}) is null or (${d}) is null or (${e}) is null then null else printf(${this},${a},${b},${c},${d},${e}) end"
+  def regexp_split(pattern:string): array[string] = sql"split(${this},${pattern})"
+  def to_utf8: binary = sql"encode(${this},'UTF-8')"
 }
 
 trait string in snowflake = {
