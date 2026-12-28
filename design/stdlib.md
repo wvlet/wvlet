@@ -37,10 +37,18 @@ CI has no Snowflake account and the repository no credentials. Emulators don't r
 - In CI, `SnowflakeSqlGoldenTest` pins the Snowflake SQL generated for `spec/basic/stdlib_*.wv` in `spec/snowflake-sql/`, so every change to it shows in the PR diff. A function with no `in snowflake` variant falls back to another engine's variant on Snowflake (`dialectCompatible`), and the golden SQL shows which one.
 - Before adding or changing an `in snowflake` variant, run the stdlib specs on Snowflake with your own account and note the result in the PR: `SNOWFLAKE_ACCOUNT=... SNOWFLAKE_USER=... SNOWFLAKE_DATABASE=... SNOWFLAKE_PRIVATE_KEY_FILE=... ./sbt "runnerJVM/testOnly *SnowflakeStdLibSpec"`. Snowflake no longer accepts a password alone (MFA for people, no passwords for service users), so use a key pair (`SNOWFLAKE_PRIVATE_KEY_FILE`) or a programmatic access token (`SNOWFLAKE_TOKEN`); the variables are listed in `SnowflakeTestEnv`. Without them it is skipped. The specs query literal tables only.
 
+## Agreement between engines
+
+`StdLibAgreementTest` runs every `-- @example`, and edge cases of its own, on Trino and Hive, and compares the rows with the Wvlet engine's. `spec/stdlib-agreement/<engine>.tsv` lists the examples that fail (`error`) or give other rows (`differs`); the test fails when the list is out of date in either direction. It is an `Integration` test, and Hive needs `WVLET_TEST_HIVE` ([testing](testing.md)).
+
+- A `differs` line is worse than an `error` line: the query runs and its rows are wrong. Fix it, or keep the query off that engine.
+- Not in the list, as it depends on the time zone of the client: Hive's JDBC driver reads a timestamp through `java.sql.Timestamp`, so a time that the local zone skips when daylight saving starts moves by an hour.
+
 ## Dialect contexts
 
 - `def ... in <context>` variants are selected by `DBType.dialectContextChain`, most specific first. Each engine has one context, except the wvlet engine: `type wvlet extends duckdb`, so `in wvlet` wins over `in duckdb`, which wins over a dialect-neutral def.
 - The wvlet engine inherits the hand-written `in duckdb` variants, but not the generated DuckDB catalog (`standard/duckdb/functions.wv`). A catalog def is kept only when the engine binds its name (`WvletEngineFunctionNames`), which keeps its typed signature.
+- A target with no variant of a function borrows another engine's, but not Hive's while there is any other: Hive spells NaN, regular expressions, and dates in its own ways, so its variant could run elsewhere and give other rows.
 - On the wvlet target, `EngineFunctionValidator` rejects a call that resolves to no def for the dialect and is not an engine function, with `FUNCTION_NOT_FOUND`. When the name is what another engine's stdlib variant expands to (e.g. Trino's `approx_distinct`), the message names that stdlib function. Other targets pass unknown names through as SQL. Raw `sql"..."` is not checked.
 
 ## Binary values

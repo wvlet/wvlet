@@ -158,7 +158,7 @@ bench/run.py wait <name>                                   # fetch runs.tsv and 
 
 ## Hive
 
-`HiveConnectorTest` and `HiveBasicSpec` need a HiveServer2, named by `WVLET_TEST_HIVE=<host>:<port>`, and skip without it. The daily tests start one in a container. Locally:
+`HiveConnectorTest`, `HiveBasicSpec`, and the Hive test of `StdLibAgreementTest` need a HiveServer2, named by `WVLET_TEST_HIVE=<host>:<port>`, and skip without it. The daily tests start one in a container. Locally:
 
 ```bash
 docker run --rm --name wvlet-hive -p 127.0.0.1:10000:10000 -e SERVICE_NAME=hiveserver2 apache/hive:4.2.1

@@ -72,7 +72,7 @@ class HiveSqlGeneratorTest extends UniTest:
     flowSQL(
       "from t select row_number() over (partition by g order by v, g, v desc) as r"
     ) shouldContain "order by v, g)"
-    flowSQL("from t select a, b order by a desc, b, a") shouldContain "order by a desc, b"
+    flowSQL("from t select a, b order by a desc, b, a") shouldContain "order by a desc nulls last, b"
     printSQL("select a from t order by a, a desc", DBType.Trino) shouldContain "a, a desc"
   }
 
@@ -104,9 +104,9 @@ class HiveSqlGeneratorTest extends UniTest:
       "from ( select id from a ) as wv_query join b"
   }
 
-  private def compiledSQL(wvlet: String): String =
+  private def compiledSQL(wvlet: String, dbType: DBType = DBType.Hive): String =
     val unit   = CompilationUnit.fromWvletString(wvlet)
-    val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Hive))
+    val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
       .compileSingleUnit(unit)
     GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
 
@@ -122,6 +122,25 @@ class HiveSqlGeneratorTest extends UniTest:
     // It may be an array or a map
     intercept[WvletLangException](compiledSQL("from missing_t select a[1] as x"))
       .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
+  test("should put NULLs last in a descending order, as other engines do") {
+    flowSQL("from t order by a desc, b") shouldContain "order by a desc nulls last, b"
+    flowSQL("from t order by a desc nulls first") shouldContain "order by a desc nulls first"
+    flowSQL("from t select row_number() over (order by a desc) as r") shouldContain
+      "order by a desc nulls last"
+  }
+
+  test("should use the sample variance and pick the row of min_by without NULLs") {
+    val sql = compiledSQL("from [[1, 2]] as t(x, y) agg x.variance as v, x.min_by(y) as m")
+    sql shouldContain "var_samp(x)"
+    sql shouldContain "min(case when (y) is not null and x is not null then struct(y, x) end).col2"
+  }
+
+  test("should not lend the functions of Hive to another engine") {
+    val flow = "from [[1.0e0]] as t(x) select x.is_infinite as i"
+    compiledSQL(flow) shouldContain "'-Infinity'"
+    compiledSQL(flow, DBType.Snowflake) shouldNotContain "Infinity"
   }
 
   test("should quote names that start with an underscore") {

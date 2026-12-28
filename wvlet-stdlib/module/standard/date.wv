@@ -88,8 +88,12 @@ trait date in trino = {
   def add_months(n:int): date = sql"date_add('month',${n},${this})"
   def add_years(n:int): date = sql"date_add('year',${n},${this})"
 
-  -- Format the date with a MySQL-style pattern (e.g. '%Y-%m-%d')
-  def format(pattern:string): string = sql"date_format(cast(${this} as timestamp),${pattern})"
+  -- Trino's date_diff counts whole months and years, and other engines count their boundaries
+  def diff_months(other:date): long = sql"date_diff('month',date_trunc('month',${this}),date_trunc('month',${other}))"
+  def diff_years(other:date): long = sql"date_diff('year',date_trunc('year',${this}),date_trunc('year',${other}))"
+
+  -- date_format takes MySQL's patterns, which write minutes as %i and names as %M and %W
+  def format(pattern:string): string = sql"date_format(cast(${this} as timestamp),replace(replace(replace(${pattern},'%M','%i'),'%B','%M'),'%A','%W'))"
 
   -- The last day of the month of this date
   def last_day: date = sql"last_day_of_month(${this})"
@@ -99,6 +103,8 @@ trait date in trino = {
   def month_name: string = sql"date_format(cast(${this} as timestamp),'%M')"
   -- ISO-8601 week-numbering year
   def iso_year: int = sql"year_of_week(${this})"
+  -- Trino takes only a keyword in extract(... from ...)
+  def extract(field:string): int = sql"case lower(${field}) when 'year' then year(${this}) when 'quarter' then quarter(${this}) when 'month' then month(${this}) when 'week' then week(${this}) when 'day' then day(${this}) when 'dow' then day_of_week(${this}) % 7 when 'isodow' then day_of_week(${this}) when 'doy' then day_of_year(${this}) else cast(fail('Unsupported field: ' || ${field}) as bigint) end"
 }
 
 trait date in hive = {
@@ -109,19 +115,20 @@ trait date in hive = {
   def day_of_week: int = sql"pmod(dayofweek(${this}) + 5, 7) + 1"
   def day_of_year: int = sql"cast(date_format(${this},'D') as int)"
 
-  -- Truncate with Hive's trunc() unit tokens ('YYYY', 'MM', 'Q')
-  def truncate_to(unit:string): date = sql"cast(trunc(${this},${unit}) as date)"
+  -- Hive's trunc has no week or day, and takes the other units in upper case
+  def truncate_to(unit:string): date = sql"case lower(${unit}) when 'day' then ${this} when 'week' then date_sub(${this}, pmod(dayofweek(${this}) + 5, 7)) else cast(trunc(${this},upper(${unit})) as date) end"
 
+  -- add_months moves the last day of a month to the last day of the other month, and an interval doesn't
   def add_days(n:int): date = sql"date_add(${this},${n})"
-  def add_months(n:int): date = sql"cast(add_months(${this},${n}) as date)"
-  def add_years(n:int): date = sql"cast(add_months(${this},${n} * 12) as date)"
+  def add_months(n:int): date = sql"cast(${this} + interval (${n}) month as date)"
+  def add_years(n:int): date = sql"cast(${this} + interval (${n}) year as date)"
 
   def diff_days(other:date): long = sql"cast(datediff(${other},${this}) as bigint)"
-  def diff_months(other:date): long = sql"cast(months_between(${other},${this}) as bigint)"
-  def diff_years(other:date): long = sql"cast(months_between(${other},${this}) / 12 as bigint)"
+  def diff_months(other:date): long = sql"cast((year(${other}) - year(${this})) * 12 + month(${other}) - month(${this}) as bigint)"
+  def diff_years(other:date): long = sql"cast(year(${other}) - year(${this}) as bigint)"
 
-  -- Format the date with a Java SimpleDateFormat pattern (e.g. 'yyyy-MM-dd')
-  def format(pattern:string): string = sql"date_format(${this},${pattern})"
+  -- date_format takes only a constant pattern of Java, so each code is replaced by its text
+  def format(pattern:string): string = sql"replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(${pattern},'%Y',date_format(${this},'yyyy')),'%y',date_format(${this},'yy')),'%m',date_format(${this},'MM')),'%d',date_format(${this},'dd')),'%j',date_format(${this},'DDD')),'%B',date_format(${this},'MMMM')),'%b',date_format(${this},'MMM')),'%A',date_format(${this},'EEEE')),'%a',date_format(${this},'EEE')),'%H','00'),'%M','00'),'%S','00')"
 
   -- The last day of the month of this date
   def last_day: date = sql"cast(last_day(${this}) as date)"
@@ -129,6 +136,10 @@ trait date in hive = {
   -- Full English day and month names ('Monday', 'January')
   def day_name: string = sql"date_format(${this},'EEEE')"
   def month_name: string = sql"date_format(${this},'MMMM')"
+  -- ISO-8601 week-numbering year
+  def iso_year: int = sql"year(date_add(cast(${this} as date), 3 - pmod(dayofweek(${this}) + 5, 7)))"
+
+  def extract(field:string): int = sql"case lower(${field}) when 'year' then year(${this}) when 'quarter' then quarter(${this}) when 'month' then month(${this}) when 'week' then weekofyear(${this}) when 'day' then day(${this}) when 'dow' then dayofweek(${this}) - 1 when 'isodow' then pmod(dayofweek(${this}) + 5, 7) + 1 when 'doy' then cast(date_format(${this},'D') as int) else cast(assert_true(lower(${field}) is null) as int) end"
 }
 
 trait date in snowflake = {

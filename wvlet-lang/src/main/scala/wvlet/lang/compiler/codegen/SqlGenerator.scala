@@ -4950,8 +4950,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               text(u.unquotedValue)
             case k =>
               expr(k)
-        key + s.ordering.map(x => ws + text(x.expr)) +
-          s.nullOrdering.map(x => ws + text(x.expr))
+        val nulls =
+          s.nullOrdering match
+            case None if isHive && s.ordering.contains(SortOrdering.Descending) =>
+              // Hive alone puts NULLs first in a descending order
+              Some(NullOrdering.NullIsLast)
+            case other =>
+              other
+        key + s.ordering.map(x => ws + text(x.expr)) + nulls.map(x => ws + text(x.expr))
       case s: SingleColumn =>
         expr(s.expr) match
           case left if s.nameExpr.isEmpty =>
