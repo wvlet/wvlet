@@ -154,7 +154,14 @@ class HttpClusterWorker(
         writesLarge = engine.optimizer.isEnabled(Optimization.DistributedLargeRequestWrites),
         packsBlooms = engine.optimizer.isEnabled(Optimization.DistributedPackedBlooms)
       ),
-      localPages(HttpPageTransport(token, pollMillis, tls)),
+      localPages(
+        HttpPageTransport(
+          token,
+          pollMillis,
+          tls,
+          blocking = engine.optimizer.isEnabled(Optimization.DistributedBlockingPageReads)
+        )
+      ),
       options,
       spoolDir
     )

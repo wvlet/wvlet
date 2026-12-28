@@ -2487,6 +2487,12 @@ enum Optimization(val name: String):
   case DistributedLocalPageReads extends Optimization("distributed_local_page_reads")
 
   /**
+    * Each thread of a worker process that reads another worker's pages reads them from the socket
+    * itself, instead of waiting for the one thread that reads all answers of the JDK's HTTP client
+    */
+  case DistributedBlockingPageReads extends Optimization("distributed_blocking_page_reads")
+
+  /**
     * A distributed probe stage whose Bloom join filter build is bounded only by its producer
     * stages' estimates waits until those producers commit, then waits for the build when their
     * committed rows bound it to the probe's share, and otherwise runs unfiltered
