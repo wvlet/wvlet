@@ -200,6 +200,9 @@ trait FlowStageRunner:
   *   stage's `timeout:` nor as a missed heartbeat
   * @param typeStage
   *   Types the remote files a stage reads, right before each attempt and sensor poll
+  * @param publish
+  *   Publishes what a build wrote. Runs once every stage has succeeded, before the run is recorded
+  *   as a success: a failure fails the run
   * @param rerunsOnSameUpstream
   *   Whether a flow that `depends on` another may run again without a new success of it, as each
   *   window of a backfill does
@@ -235,6 +238,7 @@ class FlowExecutor(
     // The stages that check rows and write none, by name
     stageTests: Map[String, StageTest] = Map.empty,
     forBuild: Boolean = false,
+    publish: () => Unit = () => (),
     rerunsOnSameUpstream: Boolean = false,
     // Runs the query stages that can leave this process in others
     remoteStages: Option[RemoteStages] = None,
@@ -1112,6 +1116,7 @@ class FlowExecutor(
     var runFinishedAt: Option[Long] = None
     // Set when the caller was interrupted while waiting for row counts
     var interrupted = false
+    var isPublished = false
 
     def runningRecord: FlowRunRecord = flowRun.runningRecord(
       System.currentTimeMillis() + config.leaseTimeoutMillis
@@ -1473,6 +1478,28 @@ class FlowExecutor(
         registry.foreach(checkCancelRequest)
         if cancelled && flowRun.isAllSuccess then
           flowRun = flowRun.cancelLastStage
+        if flowRun.isAllSuccess then
+          // Fails if the run was taken over or cleaned up while this process stood still
+          persistSnapshot()
+          try
+            publish()
+            isPublished = true
+          catch
+            case e: Throwable =>
+              registry.foreach { r =>
+                try
+                  if r.save(finishedRecord.copy(state = FlowRunRecord.STATE_FAILED)) then
+                    r.clearCancelRequest(runId)
+                catch
+                  case NonFatal(suppressed) =>
+                    e.addSuppressed(suppressed)
+              }
+              throw e
+    catch
+      case e: Throwable =>
+        if interrupted then
+          Thread.currentThread().interrupt()
+        throw e
     finally
       stopPools()
     end try
@@ -1481,6 +1508,10 @@ class FlowExecutor(
       persistSnapshot(finished = true)
       // The run reached a terminal state; a pending cancellation request is no longer relevant
       registry.foreach(_.clearCancelRequest(runId))
+    catch
+      // The tables matter more than the record of how they were built
+      case NonFatal(e) if isPublished =>
+        warn(s"The build ${runId} is published, but its run wasn't recorded: ${e.getMessage}")
     finally
       if interrupted then
         Thread.currentThread().interrupt()
