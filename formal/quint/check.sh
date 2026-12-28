@@ -26,6 +26,32 @@ ClusterLifecycle WaitsForGoneWorker invariant safe          ok        small
 ClusterLifecycle Restart            invariant neverFinishes violation small
 ClusterLifecycle Restart            invariant neverResumes  violation small
 ClusterLifecycle NoWorkers          invariant neverFails    violation small
+FlowRuns RunFaults            temporal  runEnds        ok        large
+FlowRuns RunDies              temporal  runEnds        ok        small
+FlowRuns RunStalls            temporal  runEnds        ok        small
+FlowRuns RunFaults            invariant safe           ok        large
+FlowRuns RunDies              invariant safe           ok        small
+FlowRuns RunStalls            invariant safe           ok        small
+FlowRuns RunStalls            temporal  successStays   ok        small
+FlowRuns StaleSaves           temporal  successStays   violation small
+FlowRuns RunFails             invariant safe           ok        small
+FlowRuns RunFails             temporal  successStays   ok        small
+FlowRuns RunDies              temporal  successStays   ok        small
+FlowRuns RunDies              temporal  runEndsAlone   violation small
+FlowRuns RestartIsSkipped     invariant safe           violation small
+FlowRuns RestartMakesRequests invariant safe           violation small
+FlowRuns ResumeMakesRequests  invariant safe           violation small
+FlowRuns NoRequests           invariant safe           violation small
+FlowRuns RunDies              invariant neverSucceeds  violation small
+FlowRuns RunStalls            invariant neverReplaced  violation small
+FlowRuns RunStalls            invariant neverRace      violation small
+Build    BuildFaults          invariant safe           ok        small
+Build    LateWriteCommits     invariant safe           violation small
+Build    LateSaveReplaces     invariant safe           violation small
+Build    BuildFaults          invariant historyIsTrue  ok        small
+Build    RecordsBeforePublish invariant historyIsTrue  violation small
+Build    BuildFaults          invariant neverPublishes violation small
+Build    BuildFaults          invariant neverLate      violation small
 '
 
 mkdir -p logs
