@@ -874,7 +874,12 @@ class ClusterCoordinator(
           case e: RetryQuery if attempt < options.queryAttempts =>
             warn(s"Running query ${run.id} again: ${e.getMessage}")
             stats.queryRetries.incrementAndGet()
-            write.foreach(_.commit.rerun())
+            if !write.forall(_.commit.rerun()) then
+              throw StatusCode
+                .QUERY_EXECUTION_FAILURE
+                .newException(
+                  s"Query ${run.id} can't start over, as its write was being published: look at the target before running it again"
+                )
             again = true
             failedIds :+= run.id
             blamed = run.avoid ++ run.blamed
@@ -891,6 +896,8 @@ class ClusterCoordinator(
           if run.durable && result.isEmpty && !again then
             write.foreach(w => giveUp(run, w.commit))
           isOver = finish(run)
+          if !isOver then
+            write.foreach(_.commit.leave())
         // Another coordinator may give the rows of a run that didn't end here
         if result.isEmpty && !isOver then
           throw (
@@ -915,10 +922,13 @@ class ClusterCoordinator(
 
   // Before the query ends, so that no other coordinator publishes the write
   private def giveUp(run: QueryRun, commit: WriteCommit): Unit =
-    if stays(run) then
-      commit.leave()
-    else if !run.missesFolder then
-      Uninterruptible(commit.fail())
+    if !stays(run) then
+      Uninterruptible {
+        if run.missesFolder then
+          commit.rerun()
+        else
+          commit.fail()
+      }
 
   private def strike(w: WorkerState, cause: TaskFailure): Unit =
     w.strikes += System.currentTimeMillis() -> cause

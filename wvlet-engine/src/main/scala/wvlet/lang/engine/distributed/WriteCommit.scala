@@ -155,17 +155,32 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
       planned = n
   }
 
-  /** The query starts over: attempts started before can't commit. False once publishing began */
-  def rerun(): Boolean = synchronized {
-    val running = current == Phase.Running
-    if running then
-      floor = next
-      committed = Map.empty
-      // Those of the query that ended
-      record = None
-      resumed = false
-    running
+  /**
+    * The query starts over: attempts started before can't commit. False once publishing began, here
+    * or by another coordinator of the query, which must not have ended yet
+    */
+  def rerun(): Boolean = synchronized(Option.when(current == Phase.Running)(record)).exists { r =>
+    val restarts = r.forall(isGivenUp)
+    synchronized {
+      if restarts then
+        floor = next
+        committed = Map.empty
+        record = None
+        resumed = false
+      else
+        current = Phase.Unknown
+    }
+    restarts
   }
+
+  // Whether no coordinator can publish what `r` decides about
+  private def isGivenUp(r: WriteRecord): Boolean =
+    try
+      r.decide(WriteDecision.Fail) == WriteDecision.Fail
+    catch
+      case NonFatal(e) =>
+        warn(s"Write ${writeId} isn't given up here: ${e.getMessage}")
+        false
 
   /** The query failed or was cancelled. False once publishing began, when the target decides */
   def fail(): Boolean =
@@ -184,13 +199,7 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
       case None =>
         true
       case Some(r) =>
-        val failed =
-          try
-            r.decide(WriteDecision.Fail) == WriteDecision.Fail
-          catch
-            case NonFatal(e) =>
-              warn(s"Write ${writeId} isn't given up here: ${e.getMessage}")
-              false
+        val failed = isGivenUp(r)
         if failed then
           synchronized {
             current = Phase.Failed
@@ -198,9 +207,9 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
         failed
     }
 
-  /** Another coordinator goes on with the write: this one leaves its files as they are */
+  /** Another coordinator may go on with the write: this one leaves its files as they are */
   def leave(): Unit = synchronized {
-    if current == Phase.Running then
+    if current != Phase.Published then
       current = Phase.Unknown
   }
 

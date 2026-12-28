@@ -15,6 +15,7 @@ test can replay them. Pages carry their seq as content (deterministic output).
 - `recoveries`: coordinator crashes and restarts, decisions, attempts (zombies included), writes,
   commits, losses, sweeps, and the final read of a durable query (`Recovery`), plus the scripted
   runs of `Recovery.Necessity`, with whether each event was accepted and the state after it.
+- `takeovers`: a durable write that several coordinators work on, for `WriteConformanceTest`.
 - `writes`: a distributed write's attempts, files, commits, re-runs, lost answers, concurrent
   writers, and cleanups (`Write`), plus the scripted runs of `Write.Necessity`, with whether each
   event was accepted and the state after it.
@@ -24,6 +25,7 @@ import WvletFormal.Exchange.Recovery
 import WvletFormal.Exchange.Replan
 import WvletFormal.Exchange.SplitJoin
 import WvletFormal.Exchange.Write
+import WvletFormal.Exchange.WriteTakeover
 
 namespace Wvlet.Exchange.Traces
 
@@ -410,6 +412,89 @@ def scripted : List String :=
 
 end Wr
 
+/-! ## Walks of a write whose coordinator is replaced -/
+
+namespace Take
+
+open WriteTakeover
+
+def eventJson : WriteTakeover.Event → String
+  | .write f => jobj [("event", jstr "write"), ("file", Wr.fileJson f)]
+  | .commit t a n =>
+    jobj [("event", jstr "commit"), ("task", jnat t), ("attempt", jnat a), ("files", jnat n)]
+  | .publish => jobj [("event", jstr "publish")]
+  | .fail => jobj [("event", jstr "fail")]
+  | .send => jobj [("event", jstr "send")]
+  | .other b => jobj [("event", jstr "other"), ("replaces", jbool b)]
+  | .cleanup => jobj [("event", jstr "cleanup")]
+
+def decisionJson : Option Decision → String
+  | none => jstr "none"
+  | some .fail => jstr "fail"
+  | some (.publish b) => jnat b
+
+def sysJson (c : WriteTakeover.Config) (s : WriteTakeover.Sys) : String :=
+  jobj [("decision", decisionJson s.decision),
+    ("markers", jarr (s.markers.map fun (t, a, n) => jnats [t, a, n])),
+    ("store", jarr (s.store.map Wr.fileJson)),
+    ("version", jnat s.log.length), ("commits", jnat (s.log.countP Write.Commit.isMine)),
+    ("refused", jbool (s.refused c)),
+    ("view", jarr ((Write.view c.mode s.log).map Wr.entryJson))]
+
+def traceJson (name : String) (c : WriteTakeover.Config) (events : List WriteTakeover.Event) :
+    String :=
+  let (_, steps) := events.foldl (init := (WriteTakeover.Sys.init, ([] : List String)))
+    fun (s, acc) e =>
+      let (ok, s') := e.apply c s
+      (s', acc ++ [jobj [("event", eventJson e), ("accepted", jbool ok), ("state", sysJson c s')]])
+  jobj [("name", jstr name), ("mode", jstr c.mode.name), ("tasks", jnat c.tasks),
+    ("steps", jarr steps)]
+
+/-- Attempts are numbered by task, so that no two tasks share one. -/
+def pick (c : WriteTakeover.Config) (s : WriteTakeover.Sys) (r : Nat) : WriteTakeover.Event :=
+  let q := r / 32
+  let t := ((List.range c.tasks).find? fun t => (s.marker t).isNone).getD (q % c.tasks)
+  let a := t + c.tasks * (q / 8 % 2)
+  let has := (s.store.filter fun f => f.attempt = a).length
+  match r % 16 with
+  | 0 | 1 | 2 => .write ⟨t, a, has⟩
+  | 3 | 4 | 5 | 6 => .commit t a has
+  | 7 => .other (q % 2 = 0)
+  | 8 | 9 => .cleanup
+  | 10 => if q % 3 = 0 then .fail else .publish
+  | 11 | 12 => .publish
+  | _ => .send
+
+def walk (c : WriteTakeover.Config) (seed len : Nat) : List WriteTakeover.Event :=
+  let rec go : Nat → Nat → WriteTakeover.Sys → List WriteTakeover.Event
+    | 0, _, _ => []
+    | k + 1, r, s =>
+      let r' := lcg r
+      let e := pick c s (r' / 65536)
+      e :: go k r' (e.step c s)
+  go len seed WriteTakeover.Sys.init
+
+def walks : List String :=
+  [Write.Mode.append, .replace].flatMap fun m =>
+    (List.range 60).map fun i =>
+      let c : WriteTakeover.Config := { tasks := 1 + i % 3, mode := m }
+      traceJson s!"takeover-walk-{m.name}-{i}" c (walk c (i * 7919 + 17) 40)
+
+def scripted : List String :=
+  [Write.Mode.append, .replace].flatMap fun m =>
+    let c : WriteTakeover.Config := { tasks := 1, mode := m }
+    [ traceJson s!"takeover-two-sends-{m.name}" c Necessity.twoSends,
+      traceJson s!"takeover-fail-meanwhile-{m.name}" c Necessity.failMeanwhile,
+      traceJson s!"takeover-late-attempt-{m.name}" c
+        [.write ⟨0, 0, 0⟩, .write ⟨0, 1, 0⟩, .commit 0 1 1, .commit 0 0 1, .publish, .cleanup, .send,
+          .cleanup, .send, .fail, .cleanup],
+      traceJson s!"takeover-other-between-{m.name}" c
+        [.write ⟨0, 0, 0⟩, .commit 0 0 1, .publish, .other false, .send, .cleanup, .send, .cleanup],
+      traceJson s!"takeover-other-after-{m.name}" c
+        [.write ⟨0, 0, 0⟩, .commit 0 0 1, .publish, .send, .other false, .send, .cleanup] ]
+
+end Take
+
 def fixture : String :=
   "{\n" ++
   "  \"generatedBy\": \"formal: lake exe exchange-traces (do not edit by hand)\",\n" ++
@@ -417,7 +502,8 @@ def fixture : String :=
   "  \"replans\": " ++ jarrayLines replans ++ ",\n" ++
   "  \"joinSplits\": " ++ jarrayLines joinSplits ++ ",\n" ++
   "  \"recoveries\": " ++ jarrayLines (Rec.scripted ++ Rec.walks) ++ ",\n" ++
-  "  \"writes\": " ++ jarrayLines (Wr.scripted ++ Wr.walks) ++ "\n" ++
+  "  \"writes\": " ++ jarrayLines (Wr.scripted ++ Wr.walks) ++ ",\n" ++
+  "  \"takeovers\": " ++ jarrayLines (Take.scripted ++ Take.walks) ++ "\n" ++
   "}\n"
 
 end Wvlet.Exchange.Traces
