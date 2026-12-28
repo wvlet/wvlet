@@ -34,7 +34,8 @@ class WvletBuildCommandTest extends UniTest:
   test("build on the wvlet engine, inlining the view model") {
     captureStdout {
       WvletMain.main(s"build -w ${projectDir}")
-    } shouldContain "inlined into the models that read them (the wvlet engine has no views): cli_names"
+    } shouldContain
+      "inlined into the models that read them (the wvlet engine has no views): cli_names"
   }
 
   test("build all materialized models on DuckDB with -t duckdb") {
