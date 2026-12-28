@@ -24,6 +24,7 @@ import java.lang.management.ManagementFactory
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 
@@ -606,7 +607,7 @@ object HtapBench extends LogSupport:
                 // In short steps, so that the round ends on time
                 val next = start + o.queryMillis * 1000000L
                 while !stop && System.nanoTime() < next do
-                  Thread.sleep(10)
+                  LockSupport.parkNanos(math.min(next - System.nanoTime(), 10000000L))
             }
           }
         }

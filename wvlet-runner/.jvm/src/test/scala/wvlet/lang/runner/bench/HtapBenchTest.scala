@@ -19,7 +19,6 @@ import wvlet.uni.test.UniTest
 class HtapBenchTest extends UniTest:
   private val tiny = HtapBench.Options(
     rounds = 2,
-    queryMillis = 1,
     clients = 2,
     transactions = Some(5),
     warehouses = 2,
@@ -38,6 +37,12 @@ class HtapBenchTest extends UniTest:
     r.rounds.filter(_.side == "direct").forall(_.samples.nonEmpty) shouldBe true
     // A direct scan sees every commit before it: the one heartbeat it may lack is still in flight
     r.rounds.flatMap(_.samples).forall(s => s.ageAtEnd >= 0) shouldBe true
+  }
+
+  test("should start queries at the given pace, and end the round without waiting for the next") {
+    val o = HtapBench.parse(Seq("--query-millis=600000", "--side=direct:tables"))
+    val r = HtapBench.run(tiny.copy(sides = o.sides, queryMillis = o.queryMillis))
+    r.rounds.map(_.samples.size) shouldBe Seq(1, 1)
   }
 
   test("should wait for the mirror, and end with the store's rows in it") {
