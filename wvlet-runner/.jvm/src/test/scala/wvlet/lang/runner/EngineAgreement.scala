@@ -56,12 +56,17 @@ object EngineAgreement:
     )
 
     /** The rows of the query, or the first line of the error */
-    def run(query: String): Either[String, Seq[Seq[Any]]] =
+    def run(query: String, isSQL: Boolean = false): Either[String, Seq[Seq[Any]]] =
       try
         val r =
-          runner.runStatement(QueryRequest(query = query, querySelection = QuerySelection.All))(
-            using QueryProgressMonitor.noOp
-          )
+          runner.runStatement(
+            QueryRequest(
+              query = query,
+              querySelection = QuerySelection.All,
+              maxRows = Some(10000),
+              language = Option.when(isSQL)("sql")
+            )
+          )(using QueryProgressMonitor.noOp)
         def rowsOf(q: QueryResult): Option[TableRows] =
           q match
             case t: TableRows =>

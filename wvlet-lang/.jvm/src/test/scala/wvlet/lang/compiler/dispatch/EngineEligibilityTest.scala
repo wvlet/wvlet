@@ -57,10 +57,20 @@ class EngineEligibilityTest extends UniTest:
   private def catalogOf(name: String, tables: Tables): InMemoryCatalog =
     val c = InMemoryCatalog(name, Nil, DBType.Trino)
     c.createSchema(Catalog.TableSchema(Some(name), "s"), Catalog.CreateMode.FAIL_IF_EXISTS)
-    tables.foreach { (t, columns) =>
+    c.createSchema(
+      Catalog.TableSchema(Some(name), "information_schema"),
+      Catalog.CreateMode.CREATE_IF_NOT_EXISTS
+    )
+    tables.foreach { (path, columns) =>
+      val (schema, t) =
+        path.split('.') match
+          case Array(s, n) =>
+            (s, n)
+          case _ =>
+            ("s", path)
       c.createTable(
         Catalog.TableDef(
-          TableName(Some(name), Some("s"), t),
+          TableName(Some(name), Some(schema), t),
           columns.map((n, tpe) => Catalog.TableColumn(n, DataType.parse(tpe)))
         ),
         Catalog.CreateMode.FAIL_IF_EXISTS
@@ -152,7 +162,8 @@ class EngineEligibilityTest extends UniTest:
   test("should refuse functions whose results differ or aren't known") {
     allowed("from t select d.year as y")
     refused("from t select d.format('%Y') as y", "calls format")
-    refused("from t group by v agg id.median as m", "calls median")
+    verdict("from t group by v agg id.median as m").reasons shouldContain
+      "calls median, which isn't known to agree"
     verdict("from t select no_such_function(id) as y").reasons shouldContain
       "calls no_such_function, which isn't known to agree"
     // A def of the project may hide one that agrees
@@ -172,7 +183,8 @@ class EngineEligibilityTest extends UniTest:
     refused("from t select ratio", "reads ratio of type double")
     refused("from t select tags", "reads tags of type")
     allowed("from t group by v agg amount.sum as a, amount.max as b")
-    refused("from t group by v agg amount.avg as a", "calls avg")
+    verdict("from t group by v agg amount.avg as a").reasons shouldContain
+      "calls avg, which isn't known to agree"
     // The average of a sum of averages is a float
     verdict("from t group by v agg id.avg as a select a.sum as s").reasons shouldContain
       "calls avg, which isn't known to agree"
@@ -184,9 +196,9 @@ class EngineEligibilityTest extends UniTest:
     verdict("from t select v.to_double as x").reasons shouldContain
       "calls to_double, which isn't known to agree"
     allowed("from t select amount * 2 as x")
-    refused("from t select id * 2 as x", "wraps on Hive")
-    refused("from t group by v agg id.sum as s", "wraps on Hive")
-    verdict("from t select id * 2 as x", connector("wvlet", "wvlet")).reasons shouldBe Nil
+    refused("from t select id * 2 as x", "may be too large for its type")
+    verdict("from t select id * 2 as x", connector("wvlet", "wvlet")).isEligible shouldBe false
+    refused("from t group by v agg id.sum as s", "whose sum may be too large")
     refused("from t select amount + wide as x", "more than 38 digits")
     refused("from t where v = 1 select id", "compares values")
     refused("from t select wide * 2 as x", "more than 38 digits")
@@ -243,8 +255,10 @@ class EngineEligibilityTest extends UniTest:
   }
 
   test("should refuse functions whose examples agree but whose results may not") {
-    refused("from t agg id.count_approx_distinct as n", "calls count_approx_distinct")
-    refused("from t group by v agg v.string_agg(',') as s", "calls string_agg")
+    verdict("from t agg id.count_approx_distinct as n").reasons shouldContain
+      "calls count_approx_distinct, which isn't known to agree"
+    verdict("from t group by v agg v.string_agg(',') as s").reasons shouldContain
+      "calls string_agg, which isn't known to agree"
     refused("from t select v.to_int as n", "calls to_int")
     refused("from t select v.upper as n", "calls upper")
   }
@@ -300,6 +314,205 @@ class EngineEligibilityTest extends UniTest:
   test("should refuse a table read through the name of a connector") {
     verdict("from other.t select id").reasons shouldBe
       List("reads other.s.t through the name of a connector")
+  }
+
+  test("should refuse to move a query from an engine that wasn't compared") {
+    val q = "from t select id order by id desc limit 10"
+    verdict(q, connector("wvlet", "wvlet")).reasons shouldBe Nil
+    verdict(q, connector("wvlet", "wvlet"), connector("snowflake", "snowflake")).isEligible shouldBe
+      false
+  }
+
+  test("should refuse tables that describe the engine") {
+    val q    = "from information_schema.tables select table_name"
+    val meta = Map("information_schema.tables" -> Seq("table_name" -> "string"))
+    verdict(q, tables = meta).reasons match
+      case List(r) =>
+        r shouldContain "describes the engine itself"
+      case other =>
+        fail(s"one reason expected: ${other}")
+  }
+
+  test("should refuse arguments that an engine converts or doesn't take") {
+    allowed("from t where v like '1%' select id")
+    refused("from t where id like '1%' select id", "a like of something but a string")
+    allowed("from t select d.diff_days(d) as n")
+    allowed("from t select d.diff_days('2024-01-31':date) as n")
+    refused("from t select d.diff_days(v) as n", "calls diff_days with arguments")
+    refused("from t where v.starts_with(id) select id", "calls starts_with with arguments")
+    refused("from t where v.starts_with('') select id", "calls starts_with with arguments")
+  }
+
+  private def sql(q: String): List[String] = verdict(q, isSQL = true).reasons
+
+  test("should check the arguments of functions called in SQL") {
+    sql("select count(distinct v) as n from t") shouldBe Nil
+    sql("select max(id) as m from t") shouldBe Nil
+    sql("select sum(amount) as s from t") shouldBe Nil
+    sql("select length(v) as n from t") shouldBe Nil
+    val refusals = List(
+      "select count(distinct v, d) as n from t",
+      "select max(id, 2) as m from t",
+      "select sum(amount order by id nulls last) as s from t",
+      "select sum(distinct amount) as s from t",
+      "select length(id) as n from t",
+      "select year(v) as n from t"
+    )
+    refusals.foreach(q => sql(q).exists(_.contains("with arguments that")) shouldBe true)
+  }
+
+  test("should not trust the digits of a name that the query gives to another value") {
+    val p = Map("p" -> Seq("id" -> "int", "price" -> "decimal(18,2)"))
+    verdict("from p group by id agg price.sum as s", tables = p).isEligible shouldBe true
+    val q = "from p group by price * price as price agg _.count as n group by n agg price.sum as s"
+    verdict(q, tables = p).isEligible shouldBe false
+  }
+
+  test("should refuse an alias in HAVING or GROUP BY of SQL") {
+    sql("select v, count(*) as n from t group by v having v = 'a'") shouldBe Nil
+    sql("select v, count(*) as id from t group by v having id > 1") shouldContain
+      "filters, groups, or sorts in SQL by an alias"
+    allowed("from t group by v agg _.count as n where n > 1")
+  }
+
+  test("should refuse to compare decimals that may not fit") {
+    val k = Map(
+      "t" -> Seq("id" -> "long", "amount" -> "decimal(15,2)"),
+      "k" -> Seq("r" -> "decimal(38,30)", "q" -> "decimal(10,2)")
+    )
+    verdict("from t join k on t.id = k.q select t.id", tables = k).reasons shouldBe Nil
+    verdict("from t join k on t.id = k.r select t.id", tables = k).reasons shouldBe
+      List("compares decimals that may not fit in 38 digits")
+    allowed("from t where amount between 0.05 and 24 select id")
+  }
+
+  test("should refuse joins and subqueries that some engine doesn't run") {
+    allowed("from t left join u on t.id = u.uid select t.id, u.w")
+    refused("from t full join u on t.id < u.uid select t.id, u.w", "has a full join")
+    allowed("from t where id in (from u select uid) and v = 'a' select id")
+    refused("from t where id in (from u select uid) or v = 'a' select id", "has a subquery")
+    verdict("from t where id in (from u where w = v select uid) select id").reasons shouldContain
+      "has a subquery that may read the columns around it"
+    refused("from t where exists { from u where uid = 1 } select id", "has a subquery")
+    sql("select count(*) as n from (select * from u a join u b on a.uid = b.uid) x") shouldContain
+      "joins relations that share a column name"
+  }
+
+  test("should refuse a sort by an expression over an alias in SQL") {
+    val wv                 = connector("wvlet", "wvlet")
+    def reasons(q: String) = verdict(q, wv, isSQL = true).reasons
+    reasons("select (case when uid > 1 then uid end) as uid from u order by uid") shouldBe Nil
+    reasons("select uid from u order by (case when uid > 1 then uid end)") shouldBe Nil
+    reasons(
+      "select (case when uid > 1 then uid end) as uid from u order by (case when uid > 1 then uid end)"
+    ) shouldBe List("filters, groups, or sorts in SQL by an alias")
+  }
+
+  test("should refuse a condition that isn't a boolean") {
+    val b = Map("b" -> Seq("id" -> "int", "ok" -> "boolean"))
+    verdict("from b where ok and not ok select id", tables = b).reasons shouldBe Nil
+    verdict("from b select (if ok then 1 else 0) as x", tables = b).reasons shouldBe Nil
+    val refusals = List(
+      "from t where id select v",
+      "from t where not id select v",
+      "from t where v = 'a' and id select v",
+      "from t select (if id then 1 else 0) as x",
+      "from t join u on t.id select u.w"
+    )
+    refusals.foreach(q => verdict(q).reasons shouldContain "has a condition that isn't a boolean")
+  }
+
+  test("should refuse an alias with a list of columns") {
+    sql("select x.uid from u as x") shouldBe Nil
+    sql("select a from u as x(a, b)") shouldContain "names the columns of a relation in its alias"
+  }
+
+  test("should refuse a subquery whose names hide a read of the columns around it") {
+    val reason = "has a subquery that may read the columns around it"
+    allowed("from t where id in (from u where w = 'a' select uid) select id")
+    verdict("from t where id in (from u where w = v select v = uid) select id")
+      .reasons shouldContain reason
+    val day = tables.updated("t", Seq("id" -> "long", "day" -> "long"))
+    verdict("from t where id in (from u where uid = day select uid) select id", tables = day)
+      .reasons shouldContain reason
+  }
+
+  test("should refuse text that Hive replaces") {
+    allowed("from t where v = 'a$b' select id")
+    verdict("select id from t where v = '${system:user.name}'", isSQL = true).reasons shouldContain
+      "has a ${ in a string"
+  }
+
+  test("should refuse a column outside an aggregate of its group") {
+    val reason = "reads a column of a group outside an aggregate"
+    allowed("from u agg _.count as n")
+    allowed("from u group by w agg (w is null) as x, _.count as n")
+    allowed("from u group by w where w is not null agg _.count as n")
+    sql("select w, count(*) as n from u group by w") shouldBe Nil
+    List(
+      "from u agg uid as x",
+      "from u agg (uid is null) as x",
+      "from u agg (if uid > 1 then 1 else 0) as x",
+      "from u group by w agg (uid is null) as x",
+      "from u group by w where uid is null agg _.count as n"
+    ).foreach(q => verdict(q).reasons shouldContain reason)
+    verdict("from u group by w").isEligible shouldBe false
+    sql("select uid, count(*) as n from u") shouldContain reason
+  }
+
+  test("should refuse to compare the order of texts") {
+    val reason = "compares the order of texts"
+    refused("from u where w < 'b' select uid", reason)
+    refused("from u where w between 'a' and 'b' select uid", reason)
+    allowed("from u where w = 'b' select uid")
+    allowed("from u where uid < 2 select uid")
+  }
+
+  test("should refuse to sort text on the Wvlet engine") {
+    val wv     = connector("wvlet", "wvlet")
+    val reason = "orders text, which the Wvlet engine does by other units"
+    List("from u agg w.max as m", "from u select uid, w order by w, uid limit 1").foreach { q =>
+      verdict(q, wv).reasons shouldBe List(reason)
+      allowed(q)
+    }
+    verdict("from u where w = 'b' select uid order by uid", wv).reasons shouldBe Nil
+    verdict("from u agg uid.max as m", wv).reasons shouldBe Nil
+  }
+
+  test("should refuse a condition that reads no column") {
+    allowed("from u group by w agg _.count as n where n > 1")
+    refused("from u agg _.count as n where 1.50 <= 0.0", "reads no column")
+    refused("from u where uid = 1 and 'a'.starts_with('A') select uid", "reads no column")
+  }
+
+  test("should refuse to go on after an order of the rows") {
+    allowed("from u select uid order by uid")
+    refused("from u order by uid, w exclude w", "goes on after it orders its rows")
+    refused("from u order by uid, w limit 2 select uid", "goes on after it orders its rows")
+  }
+
+  test("should refuse a part of a date beside a number that no date has") {
+    allowed("from t where d.year = 2024 select id")
+    refused("from t where d.year = 3000000000 select id", "a part of a date beside a number")
+  }
+
+  test("should refuse a query without columns") {
+    allowed("from u exclude w")
+    refused("from u exclude uid, w", "excludes every column")
+  }
+
+  test("should refuse a like pattern with characters outside the basic plane") {
+    val emoji = String(Character.toChars(0x1f600))
+    allowed("from u where w like 'é_' select uid")
+    refused(s"from u where w like '${emoji}_' select uid", "a like pattern")
+    refused(s"from u where w.like('${emoji}_') select uid", "calls like with arguments")
+  }
+
+  test("should refuse a sum of large literals") {
+    val q = "from n agg (if id > 0 then 9000000000000000000 else 0).sum as s"
+    val n = Map("n" -> Seq("id" -> "int"))
+    verdict(q, tables = n).isEligible shouldBe false
+    verdict("from n agg (if id > 0 then 9 else 0).sum as s", tables = n).reasons shouldBe Nil
   }
 
   test("should refuse a limit over two columns of one name") {
@@ -376,7 +589,7 @@ class EngineEligibilityTest extends UniTest:
           q
       }
     // TPCHAgreementTest: all but q1 and q14, whose averages and quotients of decimals are rounded
-    eligible(connector("wvlet", "wvlet")) shouldBe Seq("q5", "q6", "q12", "q13", "q19")
+    eligible(connector("wvlet", "wvlet")) shouldBe Seq("q6", "q13", "q19")
     eligible(hive) shouldBe Seq("q12", "q13")
   }
 
