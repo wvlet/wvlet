@@ -123,6 +123,8 @@ class ClusterWorker(
 
   private val spills = engine.optimizer.isEnabled(Optimization.DistributedExchangeSpill)
 
+  private val sparseBlooms = engine.optimizer.isEnabled(Optimization.DistributedSparseBlooms)
+
   private val parallelReads = engine
     .optimizer
     .isEnabled(Optimization.DistributedParallelExchangeReads)
@@ -669,7 +671,9 @@ class ClusterWorker(
         slice(rt)
       )
       stats.fragmentDecodeNanos.addAndGet(System.nanoTime() - start)
-      val keys  = lease.keyColumns.map(c => c -> KeyStatsCollector(c, lease.keyBloomWords))
+      val keys = lease
+        .keyColumns
+        .map(c => c -> KeyStatsCollector(c, lease.keyBloomWords, sparseBlooms))
       val files = runPlan(rt, out, plan, keys)
       rt.check()
       out.signal()

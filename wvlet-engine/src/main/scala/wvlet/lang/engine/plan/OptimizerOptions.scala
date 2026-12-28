@@ -2546,6 +2546,13 @@ enum Optimization(val name: String):
   case DistributedPackedBlooms extends Optimization("distributed_packed_blooms")
 
   /**
+    * A distributed build task that finds few join keys reports them without making the Bloom filter
+    * sized for all rows the build may have, and the coordinator merges the tasks' filters only when
+    * a probe reads by them
+    */
+  case DistributedSparseBlooms extends Optimization("distributed_sparse_blooms")
+
+  /**
     * In a distributed query, an aggregation without keys whose DISTINCT calls share their arguments
     * first aggregates by those arguments in every task, instead of reading all rows in one task
     */

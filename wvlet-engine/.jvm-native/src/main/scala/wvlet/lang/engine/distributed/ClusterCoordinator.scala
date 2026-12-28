@@ -577,6 +577,10 @@ class ClusterCoordinator(
         .optimizer
         .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedProvisionalJoinFilters)
 
+  private val sparseBlooms = engine
+    .optimizer
+    .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedSparseBlooms)
+
   private val candidateFilters =
     bloomJoinFilters &&
       engine
@@ -1736,6 +1740,25 @@ class ClusterCoordinator(
     // that one copy is held instead of one per task
     private val blooms = mutable.Map.empty[(Int, Int), KeyBloom]
 
+    // Tasks' filters not ORed into `blooms` yet: a build that is broadcast never needs them
+    private val packedBlooms = mutable.Map.empty[(Int, Int), mutable.ArrayBuffer[PackedBloom]]
+
+    private def addPacked(key: (Int, Int), p: PackedBloom): Unit =
+      val waiting = packedBlooms.getOrElseUpdate(key, mutable.ArrayBuffer.empty)
+      waiting += p
+      if !sparseBlooms || waiting.iterator.map(_.bytes.length.toLong).sum > p.words * 8L then
+        mergePacked(key)
+
+    // The filter of a build stage's key column, with every task's keys so far
+    private def mergePacked(key: (Int, Int)): Option[KeyBloom] =
+      packedBlooms
+        .remove(key)
+        .foreach { ps =>
+          val acc = blooms.getOrElseUpdate(key, KeyBloom.empty(ps.head.words))
+          ps.foreach(_.addTo(acc))
+        }
+      blooms.get(key)
+
     @volatile
     private var failure: Throwable = null
 
@@ -2027,15 +2050,21 @@ class ClusterCoordinator(
       ts.stats = bucketStats
       lazy val stage = tasks.indexWhere(_.contains(ts))
       ts.keys = keys.map { (c, k) =>
+        if keyColumns.contains(stage) then
+          k.packed
+            .filter(_.words == bloomWords.getOrElse(stage, 0))
+            .foreach { p =>
+              addPacked((stage, c), p)
+              ts.bloomed += c
+            }
         k.bloom match
           case Some(b) if keyColumns.contains(stage) =>
             val acc = blooms.getOrElseUpdate((stage, c), KeyBloom.empty(b.words.length))
             if acc.words.length == b.words.length then
               acc.addAll(b)
               ts.bloomed += c
-            c -> k.copy(bloom = None)
           case _ =>
-            c -> k.copy(bloom = None)
+        c -> k.noBlooms()
       }
       bucketStats.foreach { b =>
         stats.pages.addAndGet(b.pages)
@@ -2268,6 +2297,7 @@ class ClusterCoordinator(
           t.bloomed = Set.empty
         }
         blooms.filterInPlace((k, _) => k._1 != build)
+        packedBlooms.filterInPlace((k, _) => k._1 != build)
         keyColumns -= build
         bloomWords -= build
 
@@ -2292,9 +2322,9 @@ class ClusterCoordinator(
                 .map { k =>
                   val col = fs(i).buildColumn
                   k.copy(bloom =
-                    blooms
-                      .get((fs.head.build, col))
-                      .filter(_ => tasks(fs.head.build).forall(_.bloomed.contains(col)))
+                    mergePacked((fs.head.build, col)).filter(_ =>
+                      tasks(fs.head.build).forall(_.bloomed.contains(col))
+                    )
                   )
                 }
                 // Sized for the build's bound, folded to about its keys: a smaller filter probes
