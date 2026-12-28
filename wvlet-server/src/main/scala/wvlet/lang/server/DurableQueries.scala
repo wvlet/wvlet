@@ -10,6 +10,7 @@ import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.query.ResumedWrite
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.distributed.ClusterCoordinator
 import wvlet.lang.engine.distributed.ClusterWire
@@ -49,6 +50,8 @@ case class AllowedAccess(kind: String, name: List[String], privilege: String)
   *   the rows the query returns; None for all
   * @param slug
   *   of the result of a query of the native protocol
+  * @param writeId
+  *   of a statement that writes the rows: it runs again and goes on with this write
   */
 case class DurableQuery(
     build: String,
@@ -65,7 +68,8 @@ case class DurableQuery(
     queue: String,
     target: Option[String],
     createdAt: Instant,
-    startedAt: Instant
+    startedAt: Instant,
+    writeId: Option[String] = None
 ):
   def principal: Principal = Principal(user, groups.toSet, org, adminPrincipal)
 
@@ -74,7 +78,8 @@ object DurableQuery:
   val Build: String = s"${BuildInfo.version}/${ClusterWire.Version}"
 
 /** A durable query that a stopped server left; `refusal` says why it can't go on, if so */
-case class LeftQuery(query: DurableQuery, clusterQuery: String, refusal: Option[String])
+case class LeftQuery(query: DurableQuery, clusterQuery: String, refusal: Option[String]):
+  def write: Option[ResumedWrite] = query.writeId.map(ResumedWrite(_, clusterQuery))
 
 /** Keeps the durable queries of a server, and goes on with them after a restart */
 trait DurableQueries:
@@ -98,7 +103,10 @@ trait DurableQueries:
     */
   def left(job: JobInfo): Option[Either[String, LeftQuery]]
 
-  /** Run what is left of `left`: its rows go to `sink`, or are returned up to its row limit */
+  /**
+    * Run what is left of `left`, which only reads: its rows go to `sink`, or are returned up to its
+    * row limit
+    */
   def run(left: LeftQuery, sink: Option[ResultSink], recorder: QueryRecorder): QueryResult
 
   /** End a query that doesn't go on, and delete its exchanges */
@@ -204,7 +212,7 @@ class ClusterDurableQueries(
     else
       def recheck: Boolean = mayStillRun(q)
       val allowed          = audit.fold(recheck)(_.withQuery(q.queryId)(recheck))
-      Option.when(!allowed)(s"${q.principal} may no longer read all that it reads")
+      Option.when(!allowed)(s"${q.principal} may no longer read or write all that it uses")
 
   // Checks again what the compiler checked, with the policy of now
   private def mayStillRun(q: DurableQuery): Boolean =

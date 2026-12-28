@@ -878,7 +878,8 @@ class ClusterCoordinator(
               throw StatusCode
                 .QUERY_EXECUTION_FAILURE
                 .newException(
-                  s"Query ${run.id} can't start over, as its write was being published: look at the target before running it again"
+                  s"Query ${run
+                      .id} can't start over, as its write was being published: look at the target before running it again"
                 )
             again = true
             failedIds :+= run.id
@@ -898,6 +899,7 @@ class ClusterCoordinator(
           isOver = finish(run)
           if !isOver then
             write.foreach(_.commit.leave())
+        end try
         // Another coordinator may give the rows of a run that didn't end here
         if result.isEmpty && !isOver then
           throw (
@@ -1911,7 +1913,7 @@ class ClusterCoordinator(
         val sink   = FragmentCodec.encodeSink(w.sink)
         val record = s"${ClusterCoordinator.DecisionRecords}/write"
         if resumed then
-          val (first, was) = j
+          val (first, to, was) = j
             .recorded(record)
             .map(ClusterWire.read(_)(ClusterCoordinator.readWrite))
             .getOrElse(
@@ -1919,7 +1921,7 @@ class ClusterCoordinator(
                 .UNEXPECTED_STATE
                 .newException(s"Query ${id} has no write to go on with")
             )
-          if !was.sameElements(sink) then
+          if to != w.commit.targetId || !was.sameElements(sink) then
             throw StatusCode
               .COMMIT_CONFLICT
               .newException(
@@ -1928,7 +1930,10 @@ class ClusterCoordinator(
           w.commit.resume(outcome(j), first, first + j.attempt(epoch, 0))
         else
           val first = w.commit.nextAttempt
-          j.record(record, ClusterWire.write(ClusterCoordinator.writeWrite(_, first, sink)))
+          j.record(
+            record,
+            ClusterWire.write(ClusterCoordinator.writeWrite(_, first, w.commit.targetId, sink))
+          )
           w.commit.recordedIn(outcome(j))
 
     private def outcome(j: QueryJournal): WriteRecord =
@@ -3280,14 +3285,20 @@ object ClusterCoordinator:
   final val PlanRecord      = "plan"
   final val DecisionRecords = "decision"
 
-  // A write as its query started: the number of its first attempt, and its sink
-  private def writeWrite(out: java.io.DataOutputStream, first: Int, sink: Array[Byte]): Unit =
+  // A write as its query started: the number of its first attempt, its target, and its sink
+  private def writeWrite(
+      out: java.io.DataOutputStream,
+      first: Int,
+      target: String,
+      sink: Array[Byte]
+  ): Unit =
     out.writeInt(first)
+    out.writeUTF(target)
     out.writeInt(sink.length)
     out.write(sink)
 
-  private def readWrite(in: java.io.DataInputStream): (Int, Array[Byte]) =
-    (in.readInt(), in.readNBytes(in.readInt()))
+  private def readWrite(in: java.io.DataInputStream): (Int, String, Array[Byte]) =
+    (in.readInt(), in.readUTF(), in.readNBytes(in.readInt()))
 
   private def writeDecision(out: java.io.DataOutputStream, d: WriteDecision): Unit =
     d match

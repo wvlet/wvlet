@@ -7,6 +7,7 @@ import wvlet.lang.api.v1.query.QueryMemory
 import wvlet.lang.compiler.query.QueryMemoryUsage
 import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.compiler.query.ResumedWrite
 
 /**
   * Records what one server query sent to its engines: SQL statements for SQL engines, physical
@@ -20,16 +21,23 @@ import wvlet.lang.compiler.query.QueryProgressMonitor
   * @param durable
   *   called when the script's last query runs as the durable cluster query of the given id, with
   *   the number of rows the script returns (None for all); whether the query was kept for a restart
+  * @param durableWrite
+  *   the same for a script that only writes, with the id of its write
+  * @param resumedWrite
+  *   the write that the script started before the server restarted
   * @param secrets
   *   the secrets in the query's text ([[StatementSecrets.valuesIn]])
   */
 class QueryRecorder(
     placedBy: Option[String] = None,
     durable: (String, Option[Int]) => Boolean = (_, _) => false,
+    durableWrite: (String, String) => Boolean = (_, _) => false,
+    override val resumedWrite: Option[ResumedWrite] = None,
     secrets: StatementSecrets.Values = StatementSecrets.Values(Nil)
 ) extends QueryProgressMonitor:
   // The row limit of the script's last query, once it starts
   private var lastQuery = Option.empty[Option[Int]]
+  private var onlyWrites = false
   private var sqls      = Vector.empty[String]
   private var plans     = Vector.empty[String]
   // Whether the last of them is of the statement that started last
@@ -71,6 +79,13 @@ class QueryRecorder(
   override def durableQueryStarted(id: String): Boolean = synchronized(lastQuery).exists(
     durable(id, _)
   )
+
+  override def onlyWriteStarted(): Unit = synchronized {
+    onlyWrites = true
+  }
+
+  override def durableWriteStarted(id: String, writeId: String): Boolean =
+    synchronized(onlyWrites) && durableWrite(id, writeId)
 
   override def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = synchronized {
     if clusterParts.size < QueryRecorder.MaxStatements then

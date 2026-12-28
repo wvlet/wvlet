@@ -73,6 +73,8 @@ final class FolderTarget(
   // The names of the hidden folder and of the published files come from the write id
   override def isResumable: Boolean = true
 
+  override def targetId: String = s"folder ${root}, append=${append}"
+
   private def partName(i: Int): String = f"part-${i}%05d-${writeId}.parquet"
 
   /** Fail unless this write can go to the folder as it is now */

@@ -44,8 +44,13 @@ trait WriteTarget:
     */
   def isResumable: Boolean = false
 
+  /** What it writes to and how: another target for the same write must have the same */
+  def targetId: String = ""
+
   /** Remove what is left of the write but its files, once its outcome is known */
   def close(): Unit = ()
+
+end WriteTarget
 
 /** A table, as the target of one write */
 trait SinkTarget extends WriteTarget:

@@ -111,6 +111,9 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
     }
   }
 
+  /** Where it goes ([[WriteTarget.targetId]]) */
+  def targetId: String = target.targetId
+
   /** The number of the next attempt: this write gave all lower ones */
   def nextAttempt: Int = synchronized(next)
 
