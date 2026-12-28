@@ -399,6 +399,9 @@ trait QueryCluster:
     */
   def counters: Seq[(String, Long)] = Nil
 
+  /** How long a query that starts now waits for the first worker to start; 0 if one is there */
+  def waitMillis: Long = 0
+
   /** Whether this cluster can run `plan`; the planner runs it on the local engine otherwise */
   def accepts(plan: ClusterPlan): Boolean = true
 
@@ -1048,6 +1051,14 @@ class ClusterCoordinator(
   /** Whether a worker that takes new tasks last said it is short of memory */
   def isShortOfMemory: Boolean = lock.synchronized(liveStates.exists(_.shortSince != 0L))
 
+  /** How long until a worker takes tasks, if none does and one can be started */
+  def startMillis: Long = lock.synchronized {
+    if liveStates.isEmpty then
+      growing.fold(0L)(_.startMillis)
+    else
+      0L
+  }
+
   /** The engine threads of the workers that take new tasks */
   def liveThreads: Int = lock.synchronized(liveStates.map(_.registration.threads).sum)
 
@@ -1256,6 +1267,8 @@ class ClusterCoordinator(
       val p = queue.remove(i)
       val l = p.run.newAttempt(p.stage, p.task, w.get)
       p.run.lastLease = stats.tasks.incrementAndGet()
+      p.run.awaits.foreach(_.workerAwaited(System.currentTimeMillis() - p.run.startedMillis))
+      p.run.awaits = None
       w.get.answer(call, Some(l))
       lock.notifyAll()
       Some(l)
@@ -1510,6 +1523,8 @@ class ClusterCoordinator(
       if closed then
         throw StatusCode.QUERY_CANCELLED.newException("The cluster is closed")
       runs += run
+      if liveStates.isEmpty then
+        run.awaits = Some(progress)
       timings = None
       run.init()
       lock.notifyAll()
@@ -1822,6 +1837,9 @@ class ClusterCoordinator(
     /** Those of `avoid` that got a task after all */
     @volatile
     var usedAvoided = Set.empty[WorkerState]
+
+    // Whom to tell how long it waited for a worker, until its first task starts. With the lock
+    var awaits = Option.empty[ClusterProgress]
 
     // The number of its latest lease among all queries' (0: none yet)
     var lastLease = 0L

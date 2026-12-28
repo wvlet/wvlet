@@ -91,6 +91,8 @@ The setting `clusterMode` applies to every query that clients send to the server
 | `cluster` | On the cluster, whatever their size. Use it to test a cluster with small data |
 | `local` | On the server |
 
+If no worker is running and the server starts them itself, `auto` also counts the time that a worker takes to start.
+
 A session can choose for its own following queries, whatever the server's setting:
 
 ```wvlet skip
@@ -100,6 +102,21 @@ use device auto      -- by input size
 ```
 
 Smaller queries stay on the server because starting them on a cluster takes longer than running them.
+
+### Repeated queries
+
+In mode `auto`, the server learns from the past runs of a query. Runs count as the same query if they differ only in values, such as a date, and each user learns only from their own.
+
+- A query that ran out of memory or time in one place runs in the other next time.
+- A query that ran in both places goes where it was clearly faster.
+- To compare the two on its own, the server has to run a query where it hasn't run yet. It does so only with `"clusterLearning": "trials"`, for a few of its runs. It never runs a query twice for this, but a trial can be slower than usual.
+- `"clusterLearning": "off"` chooses by input size only.
+
+The query's details and `explain` show the choice and its reason:
+
+```text
+Runs on the local engine: local, durability none (input 1802800 bytes; ...); learned: local: faster in past runs; local 35 ms (2 runs), cluster 1957 ms (1 run)
+```
 
 ### Send a queue to the cluster
 

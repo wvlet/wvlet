@@ -97,9 +97,9 @@ object ResourceUsage:
   * @param engines
   *   What ran its statements, each once; empty when it ended before it ran any
   * @param queuedMillis
-  *   The time it waited in its queue
+  *   The time it waited in its queue, and for the first worker of a cluster to start
   * @param wallMillis
-  *   The time from its start to its end; None if it never started
+  *   The time from its start to its end, without that wait; None if it never started
   * @param exchangedBytes
   *   Bytes that the stages of its cluster queries read from each other; None without any
   * @param template

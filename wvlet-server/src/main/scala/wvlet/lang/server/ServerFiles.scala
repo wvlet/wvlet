@@ -248,6 +248,10 @@ object ServerFiles:
       "clusterMode",
       (c, v) => c.copy(clusterMode = v.parsedBy(ServerClusterConfig.parseMode))
     ),
+    Setting(
+      "clusterLearning",
+      (c, v) => c.copy(clusterLearning = v.parsedBy(ServerClusterConfig.parseLearning))
+    ),
     Setting("clusterWorkers", (c, v) => c.copy(clusterWorkers = Some(v.parsedBy(parseWorkers)))),
     Setting(
       "clusterWorkerIdle",

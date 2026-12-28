@@ -13,8 +13,15 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.v1.query.PastRun
+import wvlet.lang.api.v1.query.PlanFeatures
+import wvlet.lang.api.v1.query.QueryEngine
+import wvlet.lang.api.v1.query.QueryHistory
+import wvlet.lang.api.v1.query.QueryOutcome
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.compiler.query.QueryMetric
+import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.Optimization
@@ -121,6 +128,184 @@ class ClusterModeTest extends UniTest:
       cluster.stats.queries.get() shouldBe 1L
     finally
       cluster.close()
+  }
+
+  private val now = 1_800_000_000_000L
+
+  private def past(engine: QueryEngine, millis: Long*): Seq[PastRun] = millis
+    .zipWithIndex
+    .map { (ms, i) =>
+      PastRun(
+        engine,
+        QueryOutcome.FINISHED,
+        i + 1,
+        now - 60_000 * (millis.size - i),
+        Some(ms),
+        PlanFeatures().copy(inputBytes = Some(1L << 30))
+      )
+    }
+
+  private def failed(engine: QueryEngine, number: Long, outcome: QueryOutcome): PastRun = PastRun(
+    engine,
+    outcome,
+    number,
+    now - 1000,
+    Some(5000L),
+    PlanFeatures().copy(inputBytes = Some(1L << 30))
+  )
+
+  private def selector(o: ModeOptions, threads: Int = 20, waitMillis: Double = 0) = ModeSelector(
+    o,
+    o.localThreads.getOrElse(20),
+    threads,
+    hasExchangeStore = true,
+    waitMillis = waitMillis
+  )
+
+  private def learned(
+      s: ModeSelector,
+      runs: Seq[PastRun],
+      input: InputSize = InputSize(1L << 30, 1, 0)
+  ): ModeDecision = s.learn(s.decide(input), QueryHistory(PlanFeatures(), runs), now)
+
+  test("should run a query where its past runs were faster, and say so") {
+    val s    = selector(ModeOptions())
+    val runs =
+      past(QueryEngine.Local, 60_000, 61_000, 60_000) ++ past(QueryEngine.Cluster, 9000, 9100, 9000)
+    s.decide(InputSize(1L << 30, 1, 0)).mode shouldBe ExecutionMode.Local
+    val d = learned(s, runs)
+    d.mode shouldBe ExecutionMode.Distributed
+    d.explain shouldContain "learned: cluster"
+    // An unsized input says nothing against the runs
+    learned(s, runs, InputSize(0, 1, 1)).mode shouldBe ExecutionMode.Distributed
+    // The other way round, against the size rule
+    val eagerly = selector(eager.withLocalThreads(1), threads = 1000)
+    val back    = past(QueryEngine.Local, 900, 900, 910) ++ past(QueryEngine.Cluster, 9000, 9100)
+    eagerly.decide(InputSize(1L << 30, 1, 0)).mode shouldBe ExecutionMode.Distributed
+    learned(eagerly, back).mode shouldBe ExecutionMode.Local
+  }
+
+  test("should keep a query off the engine that ran out of memory or time") {
+    val s = selector(ModeOptions())
+    Seq(QueryOutcome.OUT_OF_MEMORY, QueryOutcome.TIMED_OUT).foreach { o =>
+      learned(s, Seq(failed(QueryEngine.Local, 1, o))).mode shouldBe ExecutionMode.Distributed
+    }
+    learned(s, Seq(failed(QueryEngine.Local, 1, QueryOutcome.FAILED))).mode shouldBe
+      ExecutionMode.Local
+  }
+
+  test("should learn nothing with a forced mode, without workers, or when turned off") {
+    val runs =
+      past(QueryEngine.Local, 60_000, 61_000, 60_000) ++ past(QueryEngine.Cluster, 9000, 9100, 9000)
+    Seq(
+      selector(ModeOptions().withMode(ExecutionMode.Local)),
+      selector(ModeOptions().withLearning(ModeLearning.Off)),
+      selector(ModeOptions(), threads = 0)
+    ).foreach { s =>
+      val d = learned(s, runs)
+      d.mode shouldBe ExecutionMode.Local
+      d.learned shouldBe None
+    }
+    // Without past runs, it is the rule's choice as before
+    val s = selector(ModeOptions())
+    learned(s, Nil) shouldBe s.decide(InputSize(1L << 30, 1, 0))
+  }
+
+  test("should not race on a cluster that past runs tell about") {
+    // 5 s here and there
+    val s = ModeSelector(
+      ModeOptions().withDistributeBytes(0).withScanBytesPerMilli(1e6).withClusterStartMillis(0),
+      20,
+      64,
+      hasExchangeStore = false,
+      races = true
+    )
+    val input                    = InputSize(100_000_000_000L, 1, 0)
+    def mode(runs: Seq[PastRun]) = learned(s, runs, input).mode
+    s.decide(input).mode shouldBe ExecutionMode.Race
+    mode(past(QueryEngine.Local, 5000)) shouldBe ExecutionMode.Race
+    mode(Seq(failed(QueryEngine.Cluster, 1, QueryOutcome.OUT_OF_MEMORY))) shouldBe
+      ExecutionMode.Local
+    mode(past(QueryEngine.Local, 5000, 5000) ++ past(QueryEngine.Cluster, 9000, 9000)) shouldBe
+      ExecutionMode.Local
+  }
+
+  test("should run a query that takes long on the cluster durable, whatever its size") {
+    val runs =
+      past(QueryEngine.Local, 9_000_000, 9_000_000) ++
+        past(QueryEngine.Cluster, 5_000_000, 5_000_000)
+    val d = learned(selector(ModeOptions()), runs)
+    d.mode shouldBe ExecutionMode.Distributed
+    d.durability shouldBe Some(ExchangeDurability.Durable)
+  }
+
+  test("should try the cluster for a repeated query only when asked to") {
+    val runs = past(QueryEngine.Local, 60_000)
+    learned(selector(ModeOptions()), runs).mode shouldBe ExecutionMode.Local
+    learned(selector(ModeOptions().withLearning(ModeLearning.Trials)), runs).mode shouldBe
+      ExecutionMode.Distributed
+  }
+
+  test("should count the start of the first worker") {
+    // 10 s here, 4 s on the cluster
+    val o     = ModeOptions().withDistributeBytes(0).withScanBytesPerMilli(1e6)
+    val input = InputSize(200_000_000_000L, 1, 0)
+    def mode(waitMillis: Double, runs: Seq[PastRun] = Nil) =
+      learned(selector(o, threads = 200, waitMillis = waitMillis), runs, input).mode
+    mode(0) shouldBe ExecutionMode.Distributed
+    mode(21_000) shouldBe ExecutionMode.Local
+    // Past runs don't tell of the wait either
+    val runs = (past(QueryEngine.Local, 10_000, 10_000) ++ past(QueryEngine.Cluster, 4000, 4000))
+      .map(_.copy(features = PlanFeatures().copy(inputBytes = Some(input.bytes))))
+    mode(0, runs) shouldBe ExecutionMode.Distributed
+    mode(21_000, runs) shouldBe ExecutionMode.Local
+  }
+
+  // A monitor that knows past runs, and keeps what the engine says
+  private class Knowing(runs: Seq[PastRun]) extends QueryProgressMonitor:
+    var placed                                              = Vector.empty[String]
+    override def reportProgress(metric: QueryMetric): Unit  = {}
+    override def engineQueryPlaced(placement: String): Unit = placed :+= placement
+    override def history: Option[QueryHistory] = Some(QueryHistory(PlanFeatures(), runs))
+
+  test("should move only the query itself by its past runs, and show why in explain") {
+    val runs = Seq(failed(QueryEngine.Local, 1, QueryOutcome.OUT_OF_MEMORY)).map(
+      _.copy(endedAt = System.currentTimeMillis() - 1000)
+    )
+    def run(o: OptimizerOptions, query: String): (Long, String, String) =
+      val e       = engine(o)
+      val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withWorkerThreads(2))
+      try
+        val a = e.withAccelerator(ClusterAccelerator(cluster, ModeOptions().withClusterThreads(4)))
+        val m = Knowing(runs)
+        val explain =
+          withQuery(query) { q =>
+            a.explainWithEstimates(GenSQL.expand(q, summon[Context]))(using
+              summon[Context].withQueryProgressMonitor(Knowing(runs))
+            )
+          }
+        cluster.stats.queries.get() shouldBe 0L
+        withQuery(query) { q =>
+          a.execute(GenSQL.expand(q, summon[Context]))(using
+            summon[Context].withQueryProgressMonitor(m)
+          )
+        }
+        (cluster.stats.queries.get(), m.placed.last, explain.linesIterator.next())
+      finally
+        cluster.close()
+    // q11 and q22 compute subqueries while planning, which have no runs of their own
+    Seq("q6", "q11", "q22").foreach { q =>
+      val (n, placed, explain) = run(OptimizerOptions(), q)
+      (q, n) shouldBe (q, 1L)
+      placed shouldContain "learned: cluster"
+      explain shouldContain "Runs on the cluster"
+      explain shouldContain "learned: cluster"
+    }
+    val off               = OptimizerOptions().withDisabled(Optimization.DistributedLearnedModes)
+    val (n, placed, plan) = run(off, "q6")
+    n shouldBe 0L
+    placed.contains("learned") shouldBe false
+    plan shouldContain "Runs on the local engine"
   }
 
   test("should plan a query kept local as the local engine does") {

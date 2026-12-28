@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.dispatch
 
+import wvlet.lang.api.v1.query.PastRun
 import wvlet.lang.api.v1.query.PlanFeatures
 import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.api.v1.query.QueryOutcome
@@ -20,33 +21,11 @@ import wvlet.lang.api.v1.query.ResourceUsage
 
 import scala.concurrent.duration.*
 
-/**
-  * One past run of a query template.
-  *
-  * @param number
-  *   How many runs of the template there were up to this one, on all engines. It tells how long ago
-  *   an engine last ran, when not all runs between are kept
-  * @param endedAt
-  *   When it ended, in epoch milliseconds
-  * @param wallMillis
-  *   Its time without the time in a queue
-  * @param features
-  *   The numbers of its plan, whose input bytes tell how much larger the next run is. What an
-  *   engine reports as read doesn't compare between engines
-  */
-case class PastRun(
-    engine: QueryEngine,
-    outcome: QueryOutcome,
-    number: Long,
-    endedAt: Long,
-    wallMillis: Option[Long],
-    features: PlanFeatures = PlanFeatures(),
-    resources: ResourceUsage = ResourceUsage.unknown
-):
+extension (r: PastRun)
   /** Its time, if it tells how long the query takes on this engine */
   private[dispatch] def finishedMillis: Option[Double] =
-    if outcome == QueryOutcome.FINISHED then
-      wallMillis.map(_.toDouble.max(1))
+    if r.outcome == QueryOutcome.FINISHED then
+      r.wallMillis.map(_.toDouble.max(1))
     else
       None
 
@@ -55,7 +34,7 @@ case class PastRun(
     * nothing about its engine
     */
   private[dispatch] def isEngineFailure: Boolean =
-    outcome == QueryOutcome.OUT_OF_MEMORY || outcome == QueryOutcome.TIMED_OUT
+    r.outcome == QueryOutcome.OUT_OF_MEMORY || r.outcome == QueryOutcome.TIMED_OUT
 
 /**
   * An engine that can run the query with the same result.
@@ -66,12 +45,16 @@ case class PastRun(
   *   The part of its time that doesn't grow with the input
   * @param memoryLimitBytes
   *   The most memory a query may use there
+  * @param waitMillis
+  *   What it waits for now before it starts, such as the first worker of a cluster. Neither past
+  *   runs nor `estimatedMillis` include it
   */
 case class EngineCandidate(
     engine: QueryEngine,
     estimatedMillis: Option[Double] = None,
     startMillis: Double = 0,
-    memoryLimitBytes: Option[Long] = None
+    memoryLimitBytes: Option[Long] = None,
+    waitMillis: Double = 0
 )
 
 /**
@@ -241,7 +224,7 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
       .sortBy(r => (-r.number, -r.endedAt, r.wallMillis, r.engine.toString))
     val failed    = q.candidates.filter(c => isAvoided(c.engine, runs, q))
     val allowed   = q.candidates.filterNot(failed.contains)
-    val predicted = allowed.flatMap(c => predict(c, runs, q)).sortBy(_.millis)
+    val predicted = allowed.flatMap(c => predict(c, runs, q).map(waiting(_, c))).sortBy(_.millis)
     def choice(engine: QueryEngine, reason: DispatchReason) = DispatchChoice(
       engine,
       reason,
@@ -393,7 +376,7 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
   private def uncorrected(p: EnginePrediction, q: DispatchRequest): EnginePrediction = q
     .candidates
     .find(_.engine == p.engine)
-    .flatMap(fromSimilar(_, q))
+    .flatMap(c => fromSimilar(c, q).map(waiting(_, c)))
     .filter(_.millis < p.millis)
     .getOrElse(p)
 
@@ -479,6 +462,12 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
       .map(corrected(_, fromSimilar(_, q)))
       .orElse(fromEstimate(c).map(corrected(_, fromEstimate)))
   }
+
+  private def waiting(p: EnginePrediction, c: EngineCandidate): EnginePrediction = p.copy(
+    millis = p.millis + c.waitMillis,
+    highMillis = p.highMillis + c.waitMillis,
+    latestMillis = p.latestMillis.map(_ + c.waitMillis)
+  )
 
   private def fromOwnRuns(
       c: EngineCandidate,

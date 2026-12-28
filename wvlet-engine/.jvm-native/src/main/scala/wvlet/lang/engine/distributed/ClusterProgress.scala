@@ -65,6 +65,17 @@ final class ClusterProgress:
     */
   def onDurableStart(f: String => Boolean): Unit = durable = f
 
+  @volatile
+  private var awaitedWorker: Long => Unit = _ => ()
+
+  /**
+    * Call `f` with the milliseconds a run of the query waited for a worker when it found none, as
+    * its first task starts
+    */
+  def onWorkerAwaited(f: Long => Unit): Unit = awaitedWorker = f
+
+  private[distributed] def workerAwaited(millis: Long): Unit = awaitedWorker(millis)
+
   private[distributed] def startedDurable(query: String): Boolean = durable(query)
 
   private[distributed] def end(query: ClusterQuery): Unit =

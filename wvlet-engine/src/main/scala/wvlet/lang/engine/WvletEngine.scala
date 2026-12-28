@@ -18,6 +18,7 @@ import wvlet.lang.engine.runtime.PlanAccelerator
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.query.QueryHistory
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Name
@@ -26,6 +27,8 @@ import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.parser.SqlParser
+import wvlet.lang.compiler.query.QueryMetric
+import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
@@ -312,6 +315,7 @@ class WvletEngine(
 
   /** The physical plan of a query about to run, telling its monitor where it runs */
   private def queryPlan(r: Relation)(using ctx: Context): Operator =
+    ctx.queryProgressMonitor.engineQueryPlanning()
     accelerator match
       case Some(a) =>
         a.reportPlacement(ctx.queryProgressMonitor, () => noAccelerator().physicalPlan(r)) {
@@ -740,13 +744,24 @@ class WvletEngine(
     withPlanningMemory(physicalPlan(expanded(r)).explain())
   }
 
-  /** The physical plan of a query with the rows the planner expects of each operator */
+  /**
+    * The physical plan of a query with the rows the planner expects of each operator, after where
+    * it would run and why, if an accelerator chooses
+    */
   def explainWithEstimates(r: Relation)(using ctx: Context): String = asQuery {
     QueryToken.asQuery { token =>
       token.profile = QueryProfile()
       withPlanningMemory {
-        val op = physicalPlan(expanded(r))
-        try op.explain()
+        var placed = Option.empty[String]
+        val asked  = ctx.queryProgressMonitor
+        // Nothing runs, so the statement's own monitor hears of nothing
+        val monitor =
+          new QueryProgressMonitor:
+            override def reportProgress(metric: QueryMetric): Unit  = {}
+            override def history: Option[QueryHistory]              = asked.history
+            override def engineQueryPlaced(placement: String): Unit = placed = Some(placement)
+        val op = queryPlan(expanded(r))(using ctx.withQueryProgressMonitor(monitor))
+        try placed.fold("")(p => s"Runs on ${p}\n") + op.explain()
         finally op.close()
       }
     }

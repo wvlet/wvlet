@@ -3,6 +3,7 @@ package wvlet.lang.compiler.query
 import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.v1.query.PlanFeatures
 import wvlet.lang.api.v1.query.QueryEngine
+import wvlet.lang.api.v1.query.QueryHistory
 import wvlet.lang.api.v1.query.QueryTemplate
 import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.api.v1.query.TemplateScope
@@ -72,8 +73,23 @@ trait QueryProgressMonitor extends AutoCloseable:
   /** Whose runs of a query are remembered under its template; None to not find the template */
   def templateScope: Option[TemplateScope] = None
 
-  /** The query or write that starts next is all that its script does, and has this template */
-  def templateFound(template: QueryTemplate, features: PlanFeatures): Unit = {}
+  /**
+    * The query or write that starts next is all that its script does, and has this template. With
+    * `isRun` false it is only explained
+    */
+  def templateFound(template: QueryTemplate, features: PlanFeatures, isRun: Boolean): Unit = {}
+
+  /** The query of the last [[templateFound]] was explained, and what starts next is another one */
+  def queryExplained(): Unit = {}
+
+  /** The past runs of the template found last; None without one */
+  def history: Option[QueryHistory] = None
+
+  /** The in-process engine plans a query, for which it may already compute parts of it */
+  def engineQueryPlanning(): Unit = {}
+
+  /** The query waited this long for a cluster's first worker to start */
+  def workerAwaited(millis: Long): Unit = {}
 
   /**
     * What the in-process engine is about to read for a query, estimated from its optimized plan.
@@ -133,6 +149,8 @@ object QueryProgressMonitor:
       override def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = m
         .clusterQueryPlanned(progress)
       override def engineQueryRunsHereToo(): Unit             = m.engineQueryRunsHereToo()
+      override def workerAwaited(millis: Long): Unit          = m.workerAwaited(millis)
+      override def engineQueryPlanning(): Unit                = m.engineQueryPlanning()
       override def resources: Option[QueryResources]          = m.resources
       override def statementSent(engine: QueryEngine): Unit   = m.statementSent(engine)
       override def statementEnded(usage: ResourceUsage): Unit = m.statementEnded(usage)

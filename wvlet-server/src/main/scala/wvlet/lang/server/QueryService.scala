@@ -16,6 +16,8 @@ import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryResponse
+import wvlet.lang.api.v1.query.PastRun
+import wvlet.lang.api.v1.query.QueryTemplate
 import wvlet.lang.api.v1.query.Column
 import wvlet.lang.api.v1.query.FacetCount
 import wvlet.lang.api.v1.query.QueryDetail
@@ -110,7 +112,9 @@ class QueryService(
     // What the workers of the server's cluster lack, each with the reason to show for it
     clusterShortage: () => Map[JobResource, String] = () => Map.empty,
     // With a location for the exchanges of the cluster: keeps queries that outlive the server
-    durable: Option[DurableQueries] = None
+    durable: Option[DurableQueries] = None,
+    // The past runs of a query template, which mode selection learns from
+    runsOf: QueryTemplate => Seq[PastRun] = _ => Nil
 ) extends LogSupport
     with AutoCloseable:
 
@@ -430,7 +434,8 @@ class QueryService(
               keepDurable(queryId, _, _),
               (query, write) => keepDurable(queryId, query, None, Some(write)),
               secrets = StatementSecrets.valuesIn(request.query),
-              templateScope = Some(JobStore.templateScope(principal, request.profile))
+              templateScope = Some(JobStore.templateScope(principal, request.profile)),
+              runsOf = runsOf
             ),
             Option.when(native)(
               NativeResult(

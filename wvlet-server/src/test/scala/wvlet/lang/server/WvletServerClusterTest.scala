@@ -33,6 +33,8 @@ import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.lstore.LogDatabases
+import wvlet.lang.engine.distributed.ModeLearning
+import wvlet.lang.engine.distributed.ModeOptions
 import wvlet.lang.engine.distributed.ClusterOptions
 import wvlet.lang.engine.distributed.ClusterTlsConfig
 import wvlet.lang.engine.distributed.ClusterToken
@@ -618,6 +620,48 @@ class WvletServerClusterTest extends UniTest:
     }
   }
 
+  // Estimates by which every query belongs on the cluster, which is slower for small ones
+  private def misjudging(l: ModeLearning)(c: ServerClusterConfig): ServerClusterConfig = c
+    .withModes(
+      ModeOptions()
+        .withDistributeBytes(0)
+        .withClusterStartMillis(0)
+        .withLocalThreads(1)
+        .withClusterThreads(1000)
+        .withLearning(l)
+    )
+
+  Seq(ModeLearning.Trials, ModeLearning.Off).foreach { learning =>
+    test(s"should run a repeated query where it is faster, with clusterLearning ${learning}") {
+      withServerJobs(None, configure = misjudging(learning)) { (service, cluster, jobs) =>
+        val workers = launch(cluster, 2)
+        try
+          eventually("two workers")(cluster.cluster.get.coordinator.liveWorkers == 2)
+          def runOnce(q: String): QueryDetail =
+            val d = run(service, q)
+            d.errors shouldBe Nil
+            eventually("the job history")(jobs.runOfJob(d.summary.queryId).isDefined)
+            d
+          val runs = (1 to 6).map(_ => runOnce(join))
+          debug(runs.map(d => (d.enginePlans.last.linesIterator.next(), usages.of(d).wallMillis)))
+          val isLocal = runs.map(_.enginePlans.last.contains("Runs on the local engine"))
+          // To explain it isn't a run
+          val explained = run(service, s"explain ${join}")
+          explained.errors shouldBe Nil
+          jobs.runOfJob(explained.summary.queryId) shouldBe None
+          if learning == ModeLearning.Off then
+            isLocal.contains(true) shouldBe false
+            runs.exists(_.enginePlans.last.contains("learned")) shouldBe false
+          else
+            isLocal.head shouldBe false
+            isLocal.drop(3) shouldBe Seq(true, true, true)
+            runs.last.enginePlans.last shouldContain "learned: local"
+        finally
+          workers.foreach(_.stop())
+      }
+    }
+  }
+
   test("should let a session choose where its queries run") {
     withServer(None) { (service, _) =>
       val a = Some("session-a")
@@ -846,6 +890,8 @@ class WvletServerClusterTest extends UniTest:
         d.errors shouldBe Nil
         d.enginePlans.head shouldContain "Runs on the cluster"
         service.workerWaitOf(id) shouldBe None
+        // The start of a worker process isn't time that the query took
+        usages.of(d).queuedMillis.exists(_ > 200) shouldBe true
         eventually("no worker")(coordinator.liveWorkers == 0)
         coordinator.stats.lostWorkers.get() shouldBe 0L
         coordinator.stats.queryRetries.get() shouldBe 0L

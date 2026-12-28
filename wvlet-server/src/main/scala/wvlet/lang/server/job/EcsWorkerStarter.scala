@@ -60,6 +60,9 @@ class EcsWorkerStarter(
   val threads: Int = config.cpus
   val slots: Int   = ClusterOptions.sizedSlots(threads)
 
+  // 18 to 24 seconds on Fargate
+  override def startMillis: Long = 21000
+
   private val api       = EcsApi(config.ecs, credentials, pauseMillis)
   private val startedBy = startedByOf(config.ecs.server)
 
