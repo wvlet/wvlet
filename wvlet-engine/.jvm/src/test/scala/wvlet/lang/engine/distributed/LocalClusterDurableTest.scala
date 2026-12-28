@@ -500,13 +500,16 @@ class LocalClusterDurableTest extends UniTest:
     }
   }
 
-  // Run q3 on 3 workers, where `fails` throws as an attempt starts
-  private def runFailing(stageByStage: Boolean)(fails: (AttemptId, Int) => Unit)(
+  // Run q3 on `workers` workers, where `fails` throws as an attempt starts
+  private def runFailing(stageByStage: Boolean, workers: Int = 3)(fails: (AttemptId, Int) => Unit)(
       check: (LocalCluster, () => Seq[String]) => Unit
   ): Unit =
     val store   = MemoryObjectStore()
     val e       = engine()
-    val cluster = LocalCluster(e, options(store).withWorkers(3).withStageByStage(stageByStage))
+    val cluster = LocalCluster(
+      e,
+      options(store).withWorkers(workers).withStageByStage(stageByStage)
+    )
     try
       cluster.setOnAttemptStart(fails)
       check(cluster, () => rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3"))
@@ -578,6 +581,22 @@ class LocalClusterDurableTest extends UniTest:
       run() shouldBe local
       cluster.stats.queryRetries.get() shouldBe 0L
       cluster.stats.taskRetries.get() shouldBe 1L
+    }
+  }
+
+  test("should go on when a task fails on each worker") {
+    val local  = rows(engine(), "q3")
+    val failed = ConcurrentHashMap.newKeySet[Int]()
+    val tasks  = ConcurrentHashMap[(Int, Int), Integer]()
+    // As when the object store fails for a moment
+    runFailing(stageByStage = true, workers = 2) { (a, worker) =>
+      if tasks.putIfAbsent((a.stage, a.task), worker) == null && failed.add(worker) then
+        diskFull()
+    } { (cluster, run) =>
+      run() shouldBe local
+      failed.size shouldBe 2
+      cluster.stats.queryRetries.get() shouldBe 0L
+      cluster.stats.taskRetries.get() shouldBe 2L
     }
   }
 

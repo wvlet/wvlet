@@ -1137,7 +1137,10 @@ class ClusterCoordinator(
     if live.isEmpty then
       p => w.draining && p.run.mayRunOn(w)
     else if live.exists(_ eq w) then
-      p => !p.run.avoid.contains(w) || live.forall(p.run.avoid.contains)
+      val alone = live.sizeIs == 1
+      p =>
+        alone || !p.run.avoid.contains(w) ||
+          live.forall(p.run.avoid.contains) && !p.run.tasks(p.stage)(p.task).failedOn.contains(w)
     else
       _ => false
 
@@ -1320,9 +1323,7 @@ class ClusterCoordinator(
         .find(_.id == attempt.query)
         .filter(!_.isDone)
         .foreach { run =>
-          val elsewhere =
-            cause.fault.isDefined &&
-              liveStates.exists(w => !on.contains(w) && !run.avoid.contains(w))
+          val elsewhere = cause.fault.isDefined && liveStates.exists(w => !on.contains(w))
           if elsewhere then
             warn(s"Task ${attempt} failed on worker ${worker}, which ${cause.fault.get}: ${error}")
           if cause == TaskFailure.NoWriteFolder then
@@ -1622,8 +1623,8 @@ class ClusterCoordinator(
     var leasedNanos    = 0L
     var committedNanos = 0L
     var reads          = Map.empty[Int, IndexedSeq[(Int, Int)]]
-    // Whether an attempt failed through what may be its worker's fault
-    var failedElsewhere = false
+    // The worker an attempt failed on through what may be that worker's fault
+    var failedOn = Option.empty[WorkerState]
     // The bytes of `reads` once the task committed (-1: not summed yet)
     var inputBytes = -1L
 
@@ -2477,20 +2478,23 @@ class ClusterCoordinator(
     ): Unit =
       val ts      = tasks(attempt.stage)(attempt.task)
       val current = ts.attemptOf(attempt.attempt).filter(a => !a.lost && ts.committed < 0)
+      // Its readers may hold every slot of the other workers, where they run only leaf tasks
+      val blocked =
+        !byStage && stages.stages(attempt.stage).inputs.nonEmpty && consumersLeased(attempt.stage)
       // A task that fails on a second worker too is at fault itself
-      val moves = elsewhere && !ts.failedElsewhere
+      val moves = elsewhere && ts.failedOn.isEmpty
       if durable && current.isEmpty then
         // Another attempt took its place, or the task committed
         ()
       else if durable && (moves || cause == TaskFailure.LostInput) &&
-        mayRunAgain(attempt.stage, ts)
+        mayRunAgain(attempt.stage, ts) && !blocked
       then
         current.foreach { a =>
           a.lost = true
           a.end(ClusterTaskStatus.STOPPED)
         }
         if moves then
-          ts.failedElsewhere = true
+          ts.failedOn = on
           on.foreach(w => avoid = avoid.updatedWith(w)(_.orElse(Some(cause))))
         runAgain(attempt.stage, attempt.task)
       else
