@@ -65,6 +65,7 @@ BEYOND_JVM_OPTS=${BEYOND_JVM_OPTS:-"-Xmx1g -XX:+UseG1GC"}
 BEYOND_BUFFER_MB=${BEYOND_BUFFER_MB:-400}
 # htap: 40 warehouses have 12M order lines. HTAP_SIDES are the ways to read of HtapBench's --side,
 # HTAP_ARGS more options of it for both systems, and HTAP_SYSTEMS which of the two run
+# (only wvlet takes --lookups)
 HTAP_WAREHOUSES=${HTAP_WAREHOUSES:-40}
 HTAP_SIDES=${HTAP_SIDES:-"txn:none direct:tables"}
 HTAP_ROUNDS=${HTAP_ROUNDS:-3}

@@ -377,10 +377,12 @@ object HtapBench extends LogSupport:
               lines +=
                 f"${s.name} vs ${base.name}: queries ${geomean(
                     ratios.map(_._2)
-                  )}%.2fx faster (${ratios
-                    .map((q, r) => f"${q} ${r}%.2fx")
-                    .mkString(", ")}), commits/s ${commitsPerSecond(s) /
-                    commitsPerSecond(base)}%.2fx"
+                  )}%.2fx faster (${ratios.map((q, r) => f"${q} ${r}%.2fx").mkString(", ")})" + (
+                  if o.clients == 0 then
+                    ""
+                  else
+                    f", commits/s ${commitsPerSecond(s) / commitsPerSecond(base)}%.2fx"
+                )
           }
         case _ =>
           ()
@@ -456,6 +458,8 @@ object HtapBench extends LogSupport:
       o.orders * o.warehouses >= 20,
       s"Too few orders for the queries: ${o.orders} per district of ${o.warehouses} warehouses"
     )
+    // A wrong name fails here, not after the load
+    sides.foreach(_.disabled)
     require(o.lookups == 0 || o.target == "wvlet", "Only the target wvlet runs lookups")
     o.target match
       case "wvlet" =>
@@ -657,17 +661,16 @@ object HtapBench extends LogSupport:
           }
         }
     val lookups       = HtapLookups.of(o)
-    val lookupTimes   = lookups.map(_ => LongBuffer())
+    val lookupTimes   = (0 until o.lookups).map(_ => lookups.map(_ => LongBuffer()))
     val lookupThreads = (0 until o.lookups).map { i =>
       background(s"htap-lookup-${i}") {
-        val times = lookups.map(_ => LongBuffer())
         closing(s.newLookupClient()) { client =>
           val rnd     = ThreadLocalRandom.current()
           var isFirst = true
           while isFirst || !stop do
             isFirst = false
             lookups
-              .zip(times)
+              .zip(lookupTimes(i))
               .foreach { (q, buf) =>
                 val statement = q.statement(rnd)
                 val start     = System.nanoTime()
@@ -680,9 +683,6 @@ object HtapBench extends LogSupport:
                 then
                   buf.add((end - start) / 1000)
               }
-        }
-        lookupTimes.synchronized {
-          lookupTimes.zip(times).foreach((all, mine) => mine.sorted.foreach(all.add))
         }
       }
     }
@@ -708,7 +708,12 @@ object HtapBench extends LogSupport:
       txns.copy(consistent = Some(consistent)),
       samples.toSeq,
       gc,
-      lookups.zip(lookupTimes).map((q, t) => O1Bench.Latency.of(q.name, t)).filter(_.count > 0)
+      lookups
+        .zipWithIndex
+        .map((q, k) =>
+          O1Bench.Latency.of(q.name, lookupTimes.map(_(k)).foldLeft(LongBuffer())(_ ++ _))
+        )
+        .filter(_.count > 0)
     )
 
   end runRound
