@@ -681,12 +681,20 @@ class ClusterWorker(
         IndexedSeq.tabulate(lease.output.buckets)(b =>
           BucketStats(b, buffer.pages(b), buffer.rows(b), buffer.bytes(b))
         )
+      val keyStats = keys.flatMap((c, k) => k.result.map(c -> _)).toMap
       if durable then
+        if keyStats.nonEmpty then
+          store
+            .get
+            .putKeys(
+              a.producer,
+              a.attempt,
+              ClusterWire.write(ClusterWire.writeKeyColumns(_, keyStats, packed = true))
+            )
         // The marker may name another attempt: the coordinator reads it either way
         buffer.commit(a.attempt, store.get.markers)
       else
         spool.foreach(sp => spilledBytes.addAndGet(sp.bytesWritten))
-      val keyStats = keys.flatMap((c, k) => k.result.map(c -> _)).toMap
       report(rt)(coordinator.complete(info.id, a, buckets, keyStats, files))
       if spills && exchangeMemory.limitBytes < Long.MaxValue then
         finished.synchronized {

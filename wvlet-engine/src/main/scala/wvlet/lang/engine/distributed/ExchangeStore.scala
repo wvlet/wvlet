@@ -19,6 +19,7 @@ import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.uni.cloud.CloudException
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.cloud.storage.StorageException
 
 /**
   * The object store where a cluster keeps `durable` exchanges (`design/distributed.md`, Durability
@@ -75,6 +76,28 @@ final case class ExchangeStore(
         token,
         maxBytes
       )
+
+  private def keysUri(task: ProducerTask, attempt: Int): ObjectUri = ExchangePaths.under(
+    root,
+    ExchangePaths.attemptPath(task, attempt) + "/keys"
+  )
+
+  /**
+    * Keep the join keys that `attempt` of `task` reports, before it commits: a coordinator that
+    * resumes the query filters the probe by them
+    */
+  def putKeys(task: ProducerTask, attempt: Int, keys: Array[Byte]): Unit = io.put(
+    keysUri(task, attempt),
+    keys
+  )
+
+  /** What [[putKeys]] kept, if anything */
+  def keys(task: ProducerTask, attempt: Int): Option[Array[Byte]] =
+    try
+      Some(io.get(keysUri(task, attempt)))
+    catch
+      case e: StorageException if e.isNotFound =>
+        None
 
   /** What the servers of this store keep to take up their durable queries after a restart */
   def serverRecords: ServerRecords = ServerRecords(store, root)

@@ -1265,7 +1265,10 @@ class ClusterCoordinator(
   ): Unit =
     // Under `durable` the worker committed in the store, and its marker names the winner, maybe
     // another attempt. Read outside the lock, as the store is remote
-    val durable = lock.synchronized(runs.find(_.id == attempt.query).exists(_.durable))
+    val (durable, open) = lock.synchronized {
+      val run = runs.find(_.id == attempt.query).filter(_.durable)
+      (run.isDefined, run.exists(_.tasks(attempt.stage)(attempt.task).committed < 0))
+    }
     val winner: Option[(Int, IndexedSeq[BucketStats], Map[Int, KeyStats])] =
       if !durable then
         None
@@ -1274,8 +1277,13 @@ class ClusterCoordinator(
           case Some(CommitRecord.Committed(w)) if w == attempt.attempt =>
             Some((w, bucketStats, keys))
           case Some(CommitRecord.Committed(w)) =>
-            val index = ObjectStoreSpool.readIndex(store.io, store.root, attempt.producer, w)
-            Some((w, index.stats, Map.empty))
+            val index      = ObjectStoreSpool.readIndex(store.io, store.root, attempt.producer, w)
+            val winnerKeys =
+              if open && keys.nonEmpty then
+                keysOf(attempt.producer, w)
+              else
+                Map.empty
+            Some((w, index.stats, winnerKeys))
           case _ =>
             None
     lock.synchronized {
@@ -1356,6 +1364,10 @@ class ClusterCoordinator(
 
   // The exchange store of a durable cluster
   private def store: ExchangeStore = options.exchangeStore.get
+
+  // The join keys that a committed attempt reported, or was about to
+  private def keysOf(task: ProducerTask, attempt: Int): Map[Int, KeyStats] =
+    store.keys(task, attempt).fold(Map.empty)(ClusterWire.read(_)(ClusterWire.readKeyColumns))
 
   private def start(
       plan: ClusterPlan,
@@ -1902,14 +1914,8 @@ class ClusterCoordinator(
       if adaptiveBuckets then
         stages.stages.filter(waitsForStatistics).foreach(s => unmapped += s.id)
       if joinFilters || bloomJoinFilters then
-        val maxBuildRows =
-          if bloomJoinFilters then
-            Double.MaxValue
-          else
-            options.joinFilterBuildRows
         // Each candidate filters by one key of a probe's join; the build reports them all
-        JoinFilters
-          .candidates(stages, maxBuildRows)
+        filterCandidates
           .filter(fs => !inBroadcast(fs.head.build))
           // A build an earlier coordinator merged into its reader has no keys to wait for
           .filter(fs =>
@@ -1942,9 +1948,20 @@ class ClusterCoordinator(
               hold(fs)
           }
       end if
+      // Of builds that no probe waits for after all
+      blooms.filterInPlace((k, _) => keyColumns.contains(k._1))
+      packedBlooms.filterInPlace((k, _) => keyColumns.contains(k._1))
       advance()
 
     end init
+
+    private def filterCandidates: IndexedSeq[IndexedSeq[StageJoinFilter]] = JoinFilters.candidates(
+      stages,
+      if bloomJoinFilters then
+        Double.MaxValue
+      else
+        options.joinFilterBuildRows
+    )
 
     // Whether the probe stage of `f` waits for the build of `f` as a broadcast candidate
     private def waitsForSwitch(f: StageJoinFilter): Boolean = broadcastStages.exists(
@@ -2049,23 +2066,10 @@ class ClusterCoordinator(
           0L
       ts.stats = bucketStats
       lazy val stage = tasks.indexWhere(_.contains(ts))
-      ts.keys = keys.map { (c, k) =>
+      if keys.nonEmpty then
         if keyColumns.contains(stage) then
-          k.packed
-            .filter(_.words == bloomWords.getOrElse(stage, 0))
-            .foreach { p =>
-              addPacked((stage, c), p)
-              ts.bloomed += c
-            }
-        k.bloom match
-          case Some(b) if keyColumns.contains(stage) =>
-            val acc = blooms.getOrElseUpdate((stage, c), KeyBloom.empty(b.words.length))
-            if acc.words.length == b.words.length then
-              acc.addAll(b)
-              ts.bloomed += c
-          case _ =>
-        c -> k.noBlooms()
-      }
+          ts.bloomed ++= mergeBlooms(stage, keys, Some(bloomWords.getOrElse(stage, 0)))
+        ts.keys = keys.map((c, k) => c -> k.noBlooms())
       bucketStats.foreach { b =>
         stats.pages.addAndGet(b.pages)
         stats.pageRows.addAndGet(b.rows)
@@ -2073,6 +2077,25 @@ class ClusterCoordinator(
       }
 
     end commit
+
+    // Add the Bloom filters of a build task's `keys` to those of its stage. The columns added. Packed
+    // filters must have `words` words, if given
+    private def mergeBlooms(stage: Int, keys: Map[Int, KeyStats], words: Option[Int]): Set[Int] =
+      keys
+        .filter { (c, k) =>
+          val key  = (stage, c)
+          val size = blooms
+            .get(key)
+            .map(_.words.length)
+            .orElse(packedBlooms.get(key).flatMap(_.headOption).map(_.words))
+          val sizes  = words.toSeq ++ size
+          val packed = k.packed.filter(p => sizes.forall(_ == p.words))
+          val bloom  = k.bloom.filter(b => size.forall(_ == b.words.length))
+          packed.foreach(addPacked(key, _))
+          bloom.foreach(b => blooms.getOrElseUpdate(key, KeyBloom.empty(b.words.length)).addAll(b))
+          packed.nonEmpty || bloom.nonEmpty
+        }
+        .keySet
 
     /** Whether some consumer may have read pages of `stage`: a task reading it was leased */
     def consumersLeased(stage: Int): Boolean =
@@ -2423,24 +2446,87 @@ class ClusterCoordinator(
           else
             j.record(record, make)
 
-    // When resuming, the commits an earlier coordinator's attempts made, by task: read before the
-    // run starts, as the store is remote
-    private val restored = mutable.Map.empty[ProducerTask, (Int, IndexedSeq[BucketStats])]
+    // A commit an earlier coordinator's attempt made. The Bloom filters of the columns `bloomed` are
+    // in `blooms` already
+    private case class Restored(
+        attempt: Int,
+        stats: IndexedSeq[BucketStats],
+        keys: Map[Int, KeyStats] = Map.empty,
+        bloomed: Set[Int] = Set.empty
+    )
 
-    /** Read the commits of the initial plan's tasks, when resuming. Without the lock */
+    // When resuming, by task: read before the run starts, as the store is remote
+    private val restored = mutable.Map.empty[ProducerTask, Restored]
+
+    /** Read the commits of the plan's tasks, when resuming. Without the lock */
     def prefetch(): Unit =
       if resumed then
+        val builds = undecidedBuilds
         for
-          s <- stages.stages
-          t <- 0 until s.tasks
+          s <- recordedSwitches.stages
+          t <- 0 until recordedTasks(s)
         do
           val task = ProducerTask(id, s.id, t)
-          committedIn(task).foreach(restored(task) = _)
+          committedIn(task, builds.contains(s.id)).foreach { r =>
+            // One by one, as each filter may take many megabytes
+            val bloomed = mergeBlooms(s.id, r.keys, None)
+            restored(task) = r.copy(
+              keys = r.keys.map((c, k) => c -> k.noBlooms()),
+              bloomed = bloomed
+            )
+          }
 
-    private def committedIn(task: ProducerTask): Option[(Int, IndexedSeq[BucketStats])] =
+    // The builds of join filters that the earlier coordinator hadn't decided
+    private def undecidedBuilds: Set[Int] =
+      if joinFilters || bloomJoinFilters then
+        filterCandidates
+          .map(_.head)
+          .filter(f => recordedDecision(s"filter-${f.probe}").isEmpty)
+          .map(_.build)
+          .toSet
+      else
+        Set.empty
+
+    // The plan with the broadcast switches that the earlier coordinator made, whose join stages have
+    // as many tasks as their probes
+    private def recordedSwitches: StagePlan =
+      if adaptiveBroadcast then
+        stages
+          .stages
+          .filter(b =>
+            b.broadcastCandidate && recordedDecision(s"broadcast-${b.id}").exists(_(0) != 0)
+          )
+          .foldLeft(stages)((p, b) => Replanner.broadcastSwitch(p, b.id).getOrElse(p))
+      else
+        stages
+
+    // The tasks of stage `s`, more than planned if the earlier coordinator split its buckets
+    private def recordedTasks(s: QueryStage): Int =
+      if adaptiveBuckets && s.inputs.nonEmpty then
+        recordedDecision(s"buckets-${s.id}")
+          .flatMap(ClusterWire.read(_)(ClusterCoordinator.readAssignment))
+          .fold(s.tasks)(_.tasks)
+      else
+        s.tasks
+
+    private def recordedDecision(name: String): Option[Array[Byte]] = journal.flatMap(
+      _.recorded(s"${ClusterCoordinator.DecisionRecords}/${name}")
+    )
+
+    private def committedIn(task: ProducerTask, withKeys: Boolean): Option[Restored] =
       store.markers.committed(task) match
         case Some(CommitRecord.Committed(a)) =>
-          Some((a, ObjectStoreSpool.readIndex(store.io, store.root, task, a).stats))
+          val stats = ObjectStoreSpool.readIndex(store.io, store.root, task, a).stats
+          Some(
+            Restored(
+              a,
+              stats,
+              if withKeys then
+                keysOf(task, a)
+              else
+                Map.empty
+            )
+          )
         case _ =>
           None
 
@@ -2451,12 +2537,14 @@ class ClusterCoordinator(
           .indices
           .foreach { t =>
             val task = ProducerTask(id, stage, t)
-            // A stage that a recorded decision gave more tasks has commits not read before
+            // One of its attempts may have committed since
             restored
-              .get(task)
-              .orElse(committedIn(task))
-              .foreach { (a, st) =>
-                commit(tasks(stage)(t), a, null, st, Map.empty)
+              .remove(task)
+              .orElse(committedIn(task, keyColumns.contains(stage)))
+              .foreach { r =>
+                val ts = tasks(stage)(t)
+                commit(ts, r.attempt, null, r.stats, r.keys)
+                ts.bloomed ++= r.bloomed
                 stats.restoredTasks.incrementAndGet()
               }
           }
