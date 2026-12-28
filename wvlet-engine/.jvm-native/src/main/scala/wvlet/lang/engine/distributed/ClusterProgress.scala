@@ -43,19 +43,9 @@ final class ClusterProgress:
 
   private[distributed] def startedDurable(query: String): Boolean = durable(query)
 
-  @volatile
-  private var ranHere: String => Unit = _ => ()
-
-  /** Call `f` with the reason when the server runs the query itself after its workers couldn't */
-  def onLocalRun(f: String => Unit): Unit = ranHere = f
-
-  private[distributed] def startedHere(why: String): Unit = ranHere(why)
-
   private[distributed] def end(query: ClusterQuery): Unit =
     val last = Some(query)
     read = () => last
-
-end ClusterProgress
 
 /**
   * Memory and spool use a worker reports with each heartbeat. `queryBytes` is what each query's

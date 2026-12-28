@@ -339,14 +339,20 @@ private[catalog] final class LocalSnapshot private (
       if !isIceberg then
         Some(LocalVersions(all))
       else
-        // uni reads one metadata file, that of the version it opens
-        whole.asScala.filter(isMetadataFile).toSeq match
-          case Seq(m) =>
-            // Commits rewrite the hint, and it isn't read again once the metadata file is known
-            Some(LocalVersions(all.filterNot(_._1.endsWith("/version-hint.text")), Some(m)))
-          case _ =>
-            None
+        // Commits rewrite the hint, and it isn't read again once the metadata file is known
+        metadataFile.map(m =>
+          LocalVersions(all.filterNot(_._1.endsWith("/version-hint.text")), Some(m))
+        )
   }
+
+  /** The metadata file of the version of an Iceberg table that this snapshot opened */
+  def metadataFile: Option[String] =
+    // uni reads one
+    whole.asScala.filter(isMetadataFile).toSeq match
+      case Seq(m) if isIceberg =>
+        Some(m)
+      case _ =>
+        None
 
   // The files as uni reads them
   private object Store extends ReadOnlyStore:
@@ -524,6 +530,17 @@ private[engine] object LocalSnapshot:
       if FileVersion.of(m).isEmpty
     do
       throw TableFolderMissing(differs(m, planned, None).getMessage)
+
+  /** The metadata file that `source`, an Iceberg table on a file system, is read at */
+  private[engine] def metadataFileOf(source: TableSource): Option[String] =
+    source match
+      case p: ParquetSource =>
+        p.local.flatMap(_.metadataFile)
+      case _ =>
+        None
+
+  /** Whether this process sees the file `path` */
+  private[engine] def sees(path: String): Boolean = FileVersion.of(path).isDefined
 
   /** `body` with the errors of a snapshot as they were raised, which uni may have wrapped */
   def guarded[A](body: => A): A =

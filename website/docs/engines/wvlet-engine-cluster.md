@@ -161,7 +161,7 @@ On a local or shared file system, a file's version is its size and modification 
 
 To read from an object store, each worker signs in with its own credentials: set up AWS, Google Cloud, or Azure credentials on the worker's host, including the AWS profile if `create database ... with profile:` names one. The server sends workers the region, endpoint, and profile name, never credentials.
 
-If a worker doesn't see the folder of an Iceberg table, such as a `warehouse` on the server's own disk, the query runs without that worker. If no worker sees it, the server runs the query itself, and the query's **Engine plan** starts with `Moved to the local engine`. Any other file that exists only on the server's host fails a query sent to the cluster.
+If a worker doesn't see the folder of an Iceberg table, such as a `warehouse` on the server's own disk, the query runs without that worker. If a second worker doesn't see it either, the server runs the query itself, and so the later queries on that table for 10 minutes. The query's **Engine plan** says so. Any other file that exists only on the server's host fails a query sent to the cluster.
 
 A query that reads anything else, such as inline rows, or CSV or JSON files on S3, runs on the server, or runs there in part. The plan names what a worker can't run.
 

@@ -16,6 +16,7 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.SpooledResult
+import wvlet.lang.engine.catalog.LocalSnapshot
 import wvlet.lang.engine.catalog.TableFolderMissing
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.QueryToken
@@ -63,35 +64,59 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
     val decisions = java.util.IdentityHashMap[RuntimePlan, ModeDecision]()
     // Why the cluster doesn't accept a plan
     val declined = java.util.IdentityHashMap[RuntimePlan, Seq[String]]()
+    // The metadata files of the tables on file systems that the query reads
+    val tables = scala.collection.mutable.LinkedHashSet.empty[String]
 
   private val planning = ThreadLocal[Planning]()
 
-  override def reportPlacement(monitor: QueryProgressMonitor)(
+  override def reportPlacement(monitor: QueryProgressMonitor, local: () => Operator)(
       plan: => (Operator, Option[RuntimePlan])
   ): Operator =
     val outer = planning.get()
     val p     = Planning()
     planning.set(p)
+    // Whether the query runs here instead, as workers don't see a table that this process does
+    def movesHere(e: TableFolderMissing): Boolean =
+      val hidden = p.tables.filter(t => e.getMessage.contains(t) && LocalSnapshot.sees(t))
+      hidden.foreach(cluster.hiddenTables.add)
+      if hidden.nonEmpty then
+        warn(s"The server runs a query itself, as ${HiddenTables.Reason}: ${e.getMessage}")
+        monitor.engineQueryMoved(s"the local engine: ${HiddenTables.Reason}")
+      hidden.nonEmpty
     try
-      val (op, root) = plan
+      val (op, root) =
+        try
+          plan
+        catch
+          // A subquery run while planning
+          case e: TableFolderMissing if movesHere(e) =>
+            return local()
       root.foreach(r => placement(p, r, op).foreach(monitor.engineQueryPlaced))
       clusterOps(op).foreach { c =>
         // Not the operator, which holds the plan
         val progress = c.progress
         monitor.clusterQueryPlanned(() => progress.current)
-        progress.onLocalRun(why => monitor.engineQueryMoved(s"the local engine: ${why}"))
       }
       op match
         // Its rows are the query's
         case c: ClusterOp =>
           c.progress.onDurableStart(monitor.durableQueryStarted)
         case _ =>
-      op
+      op match
+        case _ if p.tables.isEmpty || clusterOps(op).isEmpty =>
+          op
+        case w: WritingOperator =>
+          MovableWrite(w, movesHere, local)
+        case _ =>
+          MovableQuery(op, movesHere, local)
     finally
       if outer == null then
         planning.remove()
       else
         planning.set(outer)
+    end try
+
+  end reportPlacement
 
   private def clusterOps(o: Operator): Seq[ClusterOp] =
     o match
@@ -116,6 +141,8 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
         Some(s"the cluster and the local engine at once${why}")
       case _ if clusterOps(op).nonEmpty =>
         Some(s"the cluster in part${cannot}")
+      case _ if isHidden(root) =>
+        Some(s"the local engine: ${HiddenTables.Reason}")
       case _ if decided.exists(_.mode == ExecutionMode.Local) =>
         Some(s"the local engine${why}")
       case _ =>
@@ -148,9 +175,13 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
     .optimizer
     .isEnabled(Optimization.DistributedLocalVersions)
 
-  override def offers(root: RuntimePlan): Boolean = decision(root).forall(
-    _.mode != ExecutionMode.Local
-  )
+  private def isHidden(root: RuntimePlan): Boolean = HiddenTables
+    .tablesOf(root)
+    .exists(cluster.hiddenTables.contains)
+
+  override def offers(root: RuntimePlan): Boolean =
+    Option(planning.get()).foreach(_.tables ++= HiddenTables.tablesOf(root))
+    !isHidden(root) && decision(root).forall(_.mode != ExecutionMode.Local)
 
   override def races(root: RuntimePlan): Boolean = decision(root).exists(
     _.mode == ExecutionMode.Race
@@ -170,24 +201,18 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
     val accepted = cluster.accepts(plan)
     if !accepted then
       Option(planning.get()).foreach(_.declined.put(p, plan.processBound.values.toSeq.distinct))
-    Option.when(accepted)(ClusterOp(cluster, plan, p.schema, Some(() => cpu(p))))
+    Option.when(accepted)(ClusterOp(cluster, plan, p.schema))
 
 end ClusterAccelerator
 
 /**
   * The rows of a distributed query, run on `cluster` when first read. The whole result is read
   * before the first batch is returned, so that a query run again after a lost worker returns each
-  * row once. When the workers don't see the folder of a table it reads, `local` runs it here, on
-  * the same versions of the tables
+  * row once
   */
-class ClusterOp(
-    val cluster: QueryCluster,
-    val plan: ClusterPlan,
-    val schema: Schema,
-    local: Option[() => Operator] = None
-) extends ClusterRowsOp
-    with WritingOperator
-    with LogSupport:
+class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Schema)
+    extends ClusterRowsOp
+    with WritingOperator:
 
   override def name: String = s"Distributed[${plan.stages.stages.size} stages]"
 
@@ -198,23 +223,11 @@ class ClusterOp(
       "the cluster, durability none (a write runs again from the start after a lost worker)"
     )
 
-  def writeRows(sink: WriteSink, commit: WriteCommit): Unit =
-    try
-      cancellable(cluster.write(plan, ClusterWrite(sink, commit), _))
-    catch
-      case _: TableFolderMissing =>
-        throw WriteFolderMissing(ClusterOp.NoTableFolder)
-
-  override protected def runHere(e: TableFolderMissing): Operator =
-    val lower = local.getOrElse(throw e)
-    warn(s"The server runs a query itself, as ${ClusterOp.NoTableFolder}: ${e.getMessage}")
-    progress.startedHere(ClusterOp.NoTableFolder)
-    lower()
+  def writeRows(sink: WriteSink, commit: WriteCommit): Unit = cancellable(
+    cluster.write(plan, ClusterWrite(sink, commit), _)
+  )
 
 end ClusterOp
-
-object ClusterOp:
-  private val NoTableFolder = "the workers don't see the folder of a table that the query reads"
 
 /** The rows of the durable query `query`, which a coordinator that stopped left unfinished */
 class ResumedOp(coordinator: ClusterCoordinator, query: String) extends ClusterRowsOp:
@@ -234,12 +247,8 @@ trait ClusterRowsOp extends Operator:
   def plan: ClusterPlan
   protected def execute(cancel: ClusterCancel): SpooledResult
 
-  /** The operator that gives the rows after the workers failed with `e` */
-  protected def runHere(e: TableFolderMissing): Operator = throw e
-
   private var rows: Iterator[Batch] = null
   private var result: SpooledResult = null
-  private var here: Operator        = null
 
   /** The stages of this query while and after it runs */
   val progress: ClusterProgress = ClusterProgress()
@@ -250,13 +259,8 @@ trait ClusterRowsOp extends Operator:
 
   protected def nextBatch(): Batch =
     if rows == null then
-      try
-        result = cancellable(execute)
-        rows = result.batches
-      catch
-        case e: TableFolderMissing =>
-          here = runHere(e)
-          rows = Iterator.continually(here.next()).takeWhile(_ != null)
+      result = cancellable(execute)
+      rows = result.batches
     if rows.hasNext then
       rows.next()
     else
@@ -273,7 +277,5 @@ trait ClusterRowsOp extends Operator:
     rows = Iterator.empty
     if result != null then
       result.close()
-    if here != null then
-      here.close()
 
 end ClusterRowsOp

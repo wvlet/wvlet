@@ -314,7 +314,7 @@ class WvletEngine(
   private def queryPlan(r: Relation)(using ctx: Context): Operator =
     accelerator match
       case Some(a) =>
-        a.reportPlacement(ctx.queryProgressMonitor) {
+        a.reportPlacement(ctx.queryProgressMonitor, () => noAccelerator().physicalPlan(r)) {
           val planner = newPlanner
           val op      = planner.plan(lowerShow(r))
           (op, planner.rootPlans.map(_.optimized))

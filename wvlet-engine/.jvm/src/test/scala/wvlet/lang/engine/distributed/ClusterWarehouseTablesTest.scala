@@ -402,28 +402,50 @@ class ClusterWarehouseTablesTest extends UniTest:
       p.processBound shouldBe Map.empty
       p
 
-  test("should run a query itself, at the same snapshot, when no worker sees the folder") {
-    val w = newWarehouse()
-    withSession(w, on = OtherHosts(_)) { s =>
-      Seq(
-        "from t select id, v"                -> "select id, v from t",
-        "from t group by v agg _.count as n" -> "select v, count(*) from t group by v",
-        // `unmounted` doesn't reach the source of a CTE, but that of `t`
-        """with a as { from t where id < 10 }
-          |from a join a as b on a.id = b.id join t as c on a.id = c.id
-          |select a.id, b.v""".stripMargin -> "select id, v from t where id < 10"
-      ).foreach { (query, check) =>
-        s.moved = Nil
-        s.placed = Nil
+  test("should run a query itself when no worker sees the folder") {
+    val why = "the local engine: workers don't see the folder of a table that the query reads"
+    Seq(
+      "from t select id, v"                -> "select id, v from t",
+      "from t group by v agg _.count as n" -> "select v, count(*) from t group by v",
+      // `unmounted` doesn't reach the source of a CTE, but that of `t`
+      """with a as { from t where id < 10 }
+        |from a join a as b on a.id = b.id join t as c on a.id = c.id
+        |select a.id, b.v""".stripMargin -> "select id, v from t where id < 10"
+    ).foreach { (query, check) =>
+      withSession(newWarehouse(), on = OtherHosts(_)) { s =>
         s.run(query) shouldBe duckdb(duckT, check)
         s.placed.head shouldContain "the cluster"
-        s.moved shouldBe
-          Seq("the local engine: the workers don't see the folder of a table that the query reads")
+        s.moved shouldBe Seq(why)
+        // It tried another worker first
+        s.cluster.coordinator.stats.queryRetries.get() shouldBe 1
+
+        // The next query doesn't ask the workers again
+        s.placed = Nil
+        s.run(query) shouldBe duckdb(duckT, check)
+        s.placed shouldBe Seq(why)
+        s.moved.size shouldBe 1
+        s.cluster.coordinator.stats.queryRetries.get() shouldBe 1
       }
-      // It tried another worker first
-      s.cluster.coordinator.stats.queryRetries.get() > 0 shouldBe true
+    }
+  }
+
+  test("should run a query itself when no worker sees the folder that a part of it reads") {
+    class Parts(c: LocalCluster) extends OtherHosts(c):
+      override def accepts(plan: ClusterPlan): Boolean = !plan.explain.contains("Join")
+    withSession(newWarehouse(), on = Parts(_)) { s =>
+      s.run("from t join t as u on t.id = u.v select t.id, u.id") shouldBe
+        duckdb(duckT, "select t.id, u.id from t join t u on t.id = u.v")
+      s.placed.head shouldContain "the cluster in part"
+      s.moved.size shouldBe 1
+    }
+  }
+
+  test("should write the rows of a query itself when no worker sees the folder it reads") {
+    val w = newWarehouse()
+    withSession(w, on = OtherHosts(_)) { s =>
       s.save("from t where id < 10", "u")
       w.table("u").scan(ScanSpec()).map(_.size).sum shouldBe 10
+      s.cluster.coordinator.stats.queryRetries.get() <= 1L shouldBe true
     }
   }
 

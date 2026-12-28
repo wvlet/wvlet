@@ -394,6 +394,9 @@ trait QueryCluster:
   /** How this cluster runs queries */
   def options: ClusterOptions
 
+  /** The tables that workers of this cluster couldn't read for lack of their folder */
+  final val hiddenTables: HiddenTables = HiddenTables()
+
   /** The optimizer toggles of the engine this cluster plans with */
   def optimizer: wvlet.lang.engine.plan.OptimizerOptions
 

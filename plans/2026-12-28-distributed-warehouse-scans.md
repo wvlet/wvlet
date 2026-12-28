@@ -16,7 +16,7 @@ Lane: Standard, pre-approved by the goal's seventh run.
 - The planner pins a warehouse table as it pins a path: the query reads a plain source at one metadata file, with the table's declared keys. The descriptor and the codec don't change.
 - Toggle `distributed_warehouse_tables`, on.
 - The version that a write checks for conflicts is still taken before the pin, so a commit in between is a conflict and never a lost update.
-- A worker that has no such metadata file is at fault, not the query: the query runs again without that worker, and when no other worker has the table, the server runs it at the same snapshot and the query's details say why. Without this, a warehouse on the server's own disk, whose queries work today, would fail.
+- A worker that has no such metadata file is at fault, not the query: the query runs again without that worker, and when no other worker has the table, the server plans it again without the cluster, and the query's details say why. Later queries on the table stay on the server for 10 minutes. Without this, a warehouse on the server's own disk, whose queries work today, would fail.
 - No credential is involved: a warehouse is a folder. The access check runs on the query before planning, so it is the same on the cluster.
 
 ## Alternatives and Why Not?
