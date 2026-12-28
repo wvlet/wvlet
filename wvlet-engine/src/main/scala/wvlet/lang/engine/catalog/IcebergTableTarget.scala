@@ -22,7 +22,6 @@ import wvlet.lang.engine.distributed.WriteSink
 import wvlet.lang.engine.distributed.WrittenFile
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.iceberg.Iceberg
-import wvlet.uni.cloud.iceberg.IcebergCommitUncertain
 import wvlet.uni.cloud.iceberg.IcebergDataFile
 import wvlet.uni.cloud.iceberg.IcebergFileCommit
 import wvlet.uni.cloud.iceberg.IcebergSnapshotConflict
@@ -54,15 +53,23 @@ class IcebergTableTarget(
   warehouse.requireSchemaOf(key)
   private val path    = SourceDescriptor.absolute(warehouse.pathOf(key))
   private val existed = IcebergWriter.isTable(path)
+  private val uuid    =
+    if existed then
+      IcebergRead.metadataOf(path).flatMap(_.tableId)
+    else
+      None
+
+  private val id = IcebergWriteId(writeId, Iceberg.findCommit(path, _))
+
   // uni creates no table over Parquet files, unless a name in their path starts with `_`. A new
   // table's files have such a folder, so that those of a dead coordinator don't block the next one
   private val dataDir =
     if existed then
       DataDir
     else
-      s"${DataDir}/_${writeId}"
+      newTableDir(writeId)
 
-  private val marker = s"${dataDir}/.${writeId}"
+  private val marker = markerIn(dataDir, writeId)
 
   // The commit as the table was when the query started, which gives the files their field ids
   private var planned = Option.empty[(Schema, IcebergFileCommit)]
@@ -109,24 +116,36 @@ class IcebergTableTarget(
 
   private def fieldIds(c: IcebergFileCommit): IndexedSeq[Int] = DataFileWriter.fieldIdsOf(c.schema)
 
-  // uni compares versions when it commits
-  def version(): Long = 0L
+  /** The table's last sequence number: a commit of this write has a higher one */
+  def version(): Long =
+    if existed then
+      IcebergRead.metadataOf(path).fold(0L)(_.lastSequence)
+    else
+      0L
+
+  override def share(): Unit = id.share()
+
+  // A replace that read the table is checked from the snapshot it read, which only this process
+  // knows
+  override def isResumable: Boolean = (!existed || uuid.isDefined) && reads().isEmpty
+
+  override def targetId: String =
+    s"Iceberg table ${uuid.getOrElse("to create")} in ${path}, append=${append}"
 
   def publish(base: Long, files: Seq[WrittenFile]): PublishResult =
     val added = files.flatMap(_.iceberg)
     try
-      sending match
-        case Some(c) =>
-          // Sending again never commits twice
-          c.commit(added)
-        case None =>
-          commitNow(added)
-      PublishResult.Committed
+      id.publish(uuid, base) {
+        sending match
+          case Some(c) =>
+            // Sending again never commits twice
+            id.commit(c, added)
+          case None =>
+            commitNow(added)
+      }
     catch
-      case e: IcebergCommitUncertain =>
-        PublishResult.Unknown(e.getMessage)
       case e: ParquetException =>
-        PublishResult.Refused(
+        id.refused(
           try
             warehouse.checkUnchanged(key, reads())
             IcebergWriter.failed(path, e)
@@ -135,12 +154,12 @@ class IcebergTableTarget(
               c
         )
       case e: WvletLangException =>
-        PublishResult.Refused(e)
+        id.refused(e)
 
   private def send(c: IcebergFileCommit, added: Seq[IcebergDataFile]): Unit =
     sending = Some(c)
     try
-      c.commit(added)
+      id.commit(c, added)
     catch
       case e: IcebergSnapshotConflict =>
         // It didn't land, so another commit may be sent
@@ -191,13 +210,7 @@ class IcebergTableTarget(
       s"Cannot commit the change of table ${key}: the table ${what} while the query ran"
     )
 
-  def landed(): Boolean = sending.exists { c =>
-    try
-      c.landed().isDefined
-    catch
-      case _: IcebergCommitUncertain =>
-        false
-  }
+  def landed(): Boolean = id.landed(sending)
 
   def files(): Seq[String] =
     if FileSystem.isDirectory(pathOf(dataDir)) then
@@ -213,9 +226,12 @@ class IcebergTableTarget(
 
   override def close(): Unit =
     (planned.map(_._2) ++ sending).foreach(_.close())
-    FileSystem.deleteIfExists(pathOf(marker))
+    // Another coordinator may have started the write before the table was there
+    Seq(DataDir, newTableDir(writeId)).foreach(d =>
+      FileSystem.deleteIfExists(pathOf(markerIn(d, writeId)))
+    )
     // The write's own folder, and those of a table that wasn't created, unless they hold files
-    val own    = Option.when(!existed)(pathOf(dataDir))
+    val own    = Option(pathOf(newTableDir(writeId)))
     val tables =
       if IcebergWriter.isTable(path) then
         Nil
@@ -236,3 +252,7 @@ end IcebergTableTarget
 
 object IcebergTableTarget:
   private val DataDir = "data"
+
+  private def newTableDir(writeId: String): String = s"${DataDir}/_${writeId}"
+
+  private def markerIn(dir: String, writeId: String): String = s"${dir}/.${writeId}"

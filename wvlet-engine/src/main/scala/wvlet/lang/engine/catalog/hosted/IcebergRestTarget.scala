@@ -18,6 +18,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.IcebergCheckedCommit
+import wvlet.lang.engine.catalog.IcebergWriteId
 import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.TableRead
@@ -29,7 +30,6 @@ import wvlet.lang.engine.distributed.WriteSink
 import wvlet.lang.engine.distributed.WrittenFile
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.lstore.LogStorage
-import wvlet.uni.cloud.iceberg.IcebergCommitUncertain
 import wvlet.uni.cloud.iceberg.IcebergDataFile
 import wvlet.uni.cloud.iceberg.IcebergFileCommit
 import wvlet.uni.cloud.iceberg.IcebergLoadedTable
@@ -61,6 +61,13 @@ private[hosted] class IcebergRestFiles(
 private[hosted] object IcebergRestFiles:
   /** What tells the table from another one of the same name */
   def uuidOf(t: IcebergLoadedTable): Option[String] = text(t, "table-uuid")
+
+  def lastSequenceOf(t: IcebergLoadedTable): Long =
+    t.metadata.get("last-sequence-number") match
+      case Some(JSONLong(n)) =>
+        n
+      case _ =>
+        0L
 
   private def text(t: IcebergLoadedTable, key: String): Option[String] = t
     .metadata
@@ -132,6 +139,8 @@ private[hosted] class IcebergRestTarget(
       database: ObjectDatabase
   ):
     val storage: LogStorage = LogDatabases.unregistered(database)
+
+  private val commitId = IcebergWriteId(writeId, client.findCommit(id, _))
 
   // Only the coordinator creates it. Object stores have no hidden files that storage would list
   private val marker = s"data/${writeId}.writing"
@@ -242,8 +251,23 @@ private[hosted] class IcebergRestTarget(
                 false
         throw e
 
-  // The catalog compares versions when it commits
-  override def version(): Long = 0L
+  /** The table's last sequence number: a commit of this write has a higher one */
+  override def version(): Long =
+    if planned.exists(_.existed) then
+      current().fold(0L)(lastSequenceOf)
+    else
+      0L
+
+  override def share(): Unit = commitId.share()
+
+  // A replace that read the table is checked from the version it read, which only this process knows
+  override def isResumable: Boolean =
+    !ifNotExists && planned.exists(p => !p.existed || p.uuid.isDefined) &&
+      (append || !IcebergRestReads.isRead(name, reads()))
+
+  override def targetId: String =
+    val table = planned.flatMap(_.uuid).getOrElse("to create")
+    s"Iceberg table ${table} as ${name}, append=${append}"
 
   override def publish(base: Long, written: Seq[WrittenFile]): PublishResult =
     try
@@ -251,28 +275,25 @@ private[hosted] class IcebergRestTarget(
         own.explaining {
           writing {
             val added = written.flatMap(_.iceberg)
-            try
+            commitId.publish(planned.flatMap(_.uuid), base) {
               sending match
                 case Some(c) =>
                   // Sending again never commits twice
-                  c.commit(added)
+                  commitId.commit(c, added)
                 case None =>
                   commitNow(added)
-              PublishResult.Committed
-            catch
-              case e: IcebergCommitUncertain =>
-                PublishResult.Unknown(e.getMessage)
+            }
           }
         }
       }
     catch
       case e: WvletLangException =>
-        PublishResult.Refused(e)
+        commitId.refused(e)
 
   private def send(c: IcebergFileCommit, added: Seq[IcebergDataFile]): Unit =
     sending = Some(c)
     try
-      c.commit(added)
+      commitId.commit(c, added)
     catch
       case e: IcebergSnapshotConflict =>
         // It didn't land, so another commit may be sent
@@ -314,13 +335,7 @@ private[hosted] class IcebergRestTarget(
       s"Cannot commit the change of table ${name}: the table ${what} while the query ran"
     )
 
-  override def landed(): Boolean = sending.exists { c =>
-    try
-      c.landed().isDefined
-    catch
-      case _: IcebergCommitUncertain =>
-        false
-  }
+  override def landed(): Boolean = writing(commitId.landed(sending))
 
   override def files(): Seq[String] = planned
     .toSeq
@@ -330,6 +345,11 @@ private[hosted] class IcebergRestTarget(
 
   override def close(): Unit =
     (planned.map(_.commit) ++ sending).foreach(_.close())
-    planned.foreach(_.storage.delete(marker))
+    // Without a plan, another coordinator wrote the marker, and the table has its commit
+    planned.map(_.storage).orElse(landedIn()).foreach(_.delete(marker))
+
+  private def landedIn(): Option[LogStorage] = current().map(t =>
+    LogDatabases.unregistered(tables.storeOf(locationOf(t), Some(t)))
+  )
 
 end IcebergRestTarget

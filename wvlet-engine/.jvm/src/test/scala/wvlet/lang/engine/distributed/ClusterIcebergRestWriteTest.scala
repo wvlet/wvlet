@@ -40,6 +40,9 @@ import wvlet.uni.cloud.iceberg.IcebergTableId
 import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetSchema
 import wvlet.uni.cloud.parquet.ParquetType
+import wvlet.lang.compiler.query.ResumedWrite
+import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -117,8 +120,9 @@ class ClusterIcebergRestWriteTest extends UniTest:
       catalog = base.catalog
     )
 
-    var placed = Seq.empty[String]
-    var target = Option.empty[HostedTarget]
+    var placed  = Seq.empty[String]
+    var target  = Option.empty[HostedTarget]
+    var monitor = Option.empty[QueryProgressMonitor]
 
     private val see =
       new QueryProgressMonitor:
@@ -137,7 +141,7 @@ class ClusterIcebergRestWriteTest extends UniTest:
       TableWriter(base).writeToTarget("lake.sales.t", q, table, Nil, remote) { (id, reads) =>
         target = Some(w.fileTarget("sales", "t", id, append, ifNotExists, reads))
         target.get
-      }(using ctx.withQueryProgressMonitor(see))
+      }(using ctx.withQueryProgressMonitor(monitor.getOrElse(see)))
 
     /** Runs `change` once, while the query of a write runs */
     def during(change: => Unit): Unit =
@@ -317,6 +321,105 @@ class ClusterIcebergRestWriteTest extends UniTest:
       ids(s.c) shouldBe (-5L until Rows.toLong)
     }
   }
+
+  private class DurableRun(override val resumedWrite: Option[ResumedWrite] = None)
+      extends QueryProgressMonitor:
+    @volatile
+    var started = Option.empty[ResumedWrite]
+
+    override def reportProgress(metric: QueryMetric): Unit                 = ()
+    override def durableWriteStarted(id: String, writeId: String): Boolean =
+      started = Some(ResumedWrite(writeId, id))
+      true
+
+  // Whether a table is there first, and whether the write adds to it
+  Seq(
+    "create a table"    -> (false, false),
+    "replace a table"   -> (true, false),
+    "append to a table" -> (true, true)
+  ).foreach { case (name, (exists, append)) =>
+    // Runs the write until `stop` says so for an object that was just written, where the process
+    // dies, or goes on by itself if `isPaused`. Then `between` runs, and another process goes on
+    def restarted(isPaused: Boolean, stop: String => Boolean)(
+        between: HostedCatalog => Unit = _ => ()
+    )(check: (HostedCatalog, MemoryObjectStore, => Unit) => Unit): Unit =
+      fake.reset()
+      fake.vend = false
+      RemoteFiles.clear()
+      withCatalog() { c =>
+        if exists then
+          c.writer.create("sales", "t", longsAndNames, replace = false)
+          c.writer.append("sales", "t", longsAndNames, firstRow)
+        val store                                                  = MemoryObjectStore()
+        def run(m: DurableRun)(before: LocalCluster => Unit): Unit =
+          val durable = options
+            .withDurability(ExchangeDurability.Durable)
+            .withExchangeStore(ExchangeStore(store, ObjectUri("bucket", "exchange")))
+          val cluster = LocalCluster(WvletEngine(), durable)
+          val s       = Session(c, cluster)
+          s.monitor = Some(m)
+          before(cluster)
+          try
+            s.write(copy, append = append)
+          finally
+            store.afterWrite = (_, _) => ()
+            cluster.close()
+        val first = DurableRun()
+        try
+          run(first)(cluster =>
+            store.afterWrite =
+              (_, uri) =>
+                if stop(uri.key) then
+                  cluster.crash()
+                  if !isPaused then
+                    throw java.io.IOException("The process is gone")
+          )
+          isPaused shouldBe true
+        catch
+          case e: Exception if !isPaused =>
+            debug(e.getMessage)
+        first.started.isDefined shouldBe true
+        between(c)
+        check(c, store, run(DurableRun(first.started))(_ => ()))
+      }
+    end restarted
+
+    val want = (
+      (0 until Rows).map(_.toLong) ++ (
+        if append then
+          Seq(-1L)
+        else
+          Nil
+      )
+    ).sorted
+
+    test(s"should ${name} once, whenever the coordinator stops") {
+      Seq[(Boolean, String => Boolean)](
+        false -> (_.endsWith("/_commit")),
+        false -> (_.endsWith("/_journal/decision/publish")),
+        true  -> (_.endsWith("/_journal/decision/publish"))
+      ).foreach { (isPaused, stop) =>
+        restarted(isPaused, stop)() { (c, store, goOn) =>
+          val old = c.find("sales", "t", "t").map(_ => ids(c)).getOrElse(Nil)
+          (old == want) shouldBe isPaused
+          goOn
+          ids(c) shouldBe want
+          // The server deletes the exchange of a write that had landed
+          if !isPaused then
+            store.keys.filter(_.contains("/exchange/")).toSeq shouldBe Nil
+          stored.filter(_.contains(".writing")) shouldBe Set.empty
+        }
+      }
+    }
+  }
+
+  private lazy val longsAndNames = Schema(
+    IndexedSeq(Field("id", PType.Int64), Field("name", PType.Str))
+  )
+
+  private lazy val firstRow = Seq(
+    Batch(Array(Vec.fromValues(PType.Int64, Seq(-1L)), Vec.fromValues(PType.Str, Seq("a"))), 1)
+  )
 
   test("should let the coordinator write when a worker can't read the table's folder") {
     withSession() { s =>

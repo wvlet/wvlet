@@ -10,7 +10,11 @@ one that was paused can go on after another took over.
   `publish` with the target's version, once every task committed, or `fail`.
 - After `publish`, any coordinator may send the commit at any time, and as often as it likes. The
   target takes the commit of a write id once. A replace lands only on the recorded version.
-- A cleanup goes by the record and the target, never by what its coordinator did itself.
+- A target may forget the ids of old commits, as an Iceberg table does when their snapshots expire.
+  Then nobody can tell whether the write landed. A commit is sent only if the target knows the ids
+  of all its commits since the version in the record.
+- A cleanup goes by the record and the target, never by what its coordinator did itself. When the
+  target can't tell whether the write landed, it keeps every file.
 
 A coordinator that stops is not a step: it keeps nothing that the others need.
 Not modeled: a target that refuses a commit for another reason than its version (the table was
@@ -30,6 +34,8 @@ structure Config where
   recorded : Bool := true
   /-- The target takes the commit of a write id once. -/
   dedupes : Bool := true
+  /-- No commit is sent when the target may have forgotten that the write landed. -/
+  checksForgotten : Bool := true
   deriving DecidableEq, Repr
 
 inductive Decision where
@@ -43,9 +49,11 @@ structure Sys where
   store : List File
   decision : Option Decision
   log : List Commit
+  /-- The target doesn't know the write ids of its first `forgotten` commits anymore. -/
+  forgotten : Nat := 0
   deriving DecidableEq, Repr
 
-def Sys.init : Sys := ⟨[], [], none, []⟩
+def Sys.init : Sys := { markers := [], store := [], decision := none, log := [] }
 
 def Sys.marker (s : Sys) (t : Nat) : Option (Nat × Nat) := markerOf s.markers t
 
@@ -57,6 +65,12 @@ def Sys.manifest (c : Config) (s : Sys) : List File :=
 
 def Sys.landed (s : Sys) : Bool := s.log.any Commit.isMine
 
+/-- The write is in the target, and the target can tell. -/
+def Sys.found (s : Sys) : Bool := (s.log.drop s.forgotten).any Commit.isMine
+
+/-- Whether a commit decided on version `b` may be among those that the target forgot. -/
+def Sys.hides (s : Sys) (b : Nat) : Bool := decide (b < s.forgotten)
+
 def Sys.allCommitted (c : Config) (s : Sys) : Bool :=
   (List.range c.tasks).all fun t => (s.marker t).isSome
 
@@ -67,9 +81,23 @@ def Sys.refused (c : Config) (s : Sys) : Bool :=
   | some (.publish b) => !s.landed && c.mode = .replace && s.log.length ≠ b
   | none => false
 
+/-- A coordinator can't tell whether the write landed. -/
+def Sys.unsure (c : Config) (s : Sys) : Bool :=
+  match s.decision with
+  | some (.publish b) => c.checksForgotten && !s.found && s.hides b
+  | _ => false
+
+/-- `refused`, as a coordinator sees it that isn't unsure. -/
+def Sys.looksRefused (c : Config) (s : Sys) : Bool :=
+  match s.decision with
+  | some .fail => true
+  | some (.publish b) => !s.found && c.mode = .replace && s.log.length ≠ b
+  | none => false
+
 def Sys.keeps (c : Config) (s : Sys) (f : File) : Bool :=
-  if s.refused c then false
-  else if s.landed then (s.manifest c).contains f
+  if s.unsure c then true
+  else if s.looksRefused c then false
+  else if s.found then (s.manifest c).contains f
   else true
 
 inductive Event where
@@ -84,6 +112,8 @@ inductive Event where
   /-- A coordinator that read `publish` sends the commit. -/
   | send
   | other (replaces : Bool)
+  /-- The target forgets the ids of its first `n` commits. -/
+  | forget (n : Nat)
   | cleanup
   deriving DecidableEq, Repr
 
@@ -104,11 +134,13 @@ def Event.apply (c : Config) (e : Event) (s : Sys) : Bool × Sys :=
   | .send =>
     match s.decision with
     | some (.publish b) =>
-      if c.dedupes = true ∧ s.landed = true then (true, s)
+      if c.dedupes = true ∧ s.found = true then (true, s)
+      else if c.checksForgotten = true ∧ s.hides b = true then (false, s)
       else if c.mode = .replace ∧ s.log.length ≠ b then (false, s)
       else (true, { s with log := s.log ++ [.mine (s.manifest c)] })
     | _ => (false, s)
   | .other r => (true, { s with log := s.log ++ [.other r] })
+  | .forget n => (true, { s with forgotten := max s.forgotten (min n s.log.length) })
   | .cleanup => (true, { s with store := s.store.filter (s.keeps c) })
 
 def Event.step (c : Config) (e : Event) (s : Sys) : Sys := (e.apply c s).2
@@ -119,7 +151,8 @@ inductive Reachable (c : Config) : Sys → Prop where
   | init : Reachable c Sys.init
   | step {s : Sys} (e : Event) : Reachable c s → Reachable c (e.step c s)
 
-def Config.Shipping (c : Config) : Prop := c.recorded = true ∧ c.dedupes = true
+def Config.Shipping (c : Config) : Prop :=
+  c.recorded = true ∧ c.dedupes = true ∧ c.checksForgotten = true
 
 /-! ## The invariant -/
 
@@ -149,11 +182,58 @@ structure Inv (c : Config) (s : Sys) : Prop where
   stored : s.refused c = false → ∀ f ∈ s.manifest c, f ∈ s.store
   mine : ∀ fs, .mine fs ∈ s.log → (∃ b, s.decision = some (.publish b)) ∧ fs = s.manifest c
   once : s.log.countP Commit.isMine ≤ 1
+  /-- The write lands after the version in the record. -/
+  placed : ∀ (i : Nat) fs, s.log[i]? = some (.mine fs) →
+    ∃ b, s.decision = some (.publish b) ∧ b ≤ i
   based : c.mode = .replace → ∀ (i : Nat) fs, s.log[i]? = some (.mine fs) →
     s.decision = some (.publish i)
 
 theorem Inv.init (c : Config) : Inv c Sys.init := by
   constructor <;> simp [Sys.init, Sys.manifest, Sys.marker, markerOf]
+
+theorem found_landed {s : Sys} (h : s.found = true) : s.landed = true := by
+  obtain ⟨x, hx, hm⟩ := List.any_eq_true.mp h
+  exact List.any_eq_true.mpr ⟨x, List.mem_of_mem_drop hx, hm⟩
+
+/-- A target that knows the ids since the recorded version tells whether the write landed. -/
+theorem Inv.found_iff {c : Config} {s : Sys} (h : Inv c s) {b : Nat}
+    (hd : s.decision = some (.publish b)) (hh : s.hides b = false) : s.found = s.landed := by
+  cases hl : s.landed with
+  | false =>
+    cases hf : s.found with
+    | false => rfl
+    | true => rw [found_landed hf] at hl; exact hl.symm ▸ rfl
+  | true =>
+    obtain ⟨x, hx, hm⟩ := List.any_eq_true.mp hl
+    cases x with
+    | other => simp [Commit.isMine] at hm
+    | mine fs =>
+      obtain ⟨i, hi⟩ := List.getElem?_of_mem hx
+      obtain ⟨b', hb', hle⟩ := h.placed i fs hi
+      rw [hd] at hb'
+      cases hb'
+      have hle' : s.forgotten ≤ i := by simp [Sys.hides] at hh; omega
+      refine List.any_eq_true.mpr ⟨.mine fs, ?_, rfl⟩
+      refine List.mem_of_getElem? (i := i - s.forgotten) ?_
+      rw [List.getElem?_drop]
+      rwa [show s.forgotten + (i - s.forgotten) = i by omega]
+
+/-- What a coordinator sees is so, unless it is unsure. -/
+theorem Inv.looksRefused_eq {c : Config} (hc : c.checksForgotten = true) {s : Sys} (h : Inv c s)
+    (hu : s.unsure c = false) : s.looksRefused c = s.refused c := by
+  cases hd : s.decision with
+  | none => simp [Sys.looksRefused, Sys.refused, hd]
+  | some d =>
+    cases d with
+    | fail => simp [Sys.looksRefused, Sys.refused, hd]
+    | publish b =>
+      have : s.found = s.landed := by
+        cases hh : s.hides b with
+        | false => exact h.found_iff hd hh
+        | true =>
+          simp [Sys.unsure, hd, hc, hh] at hu
+          rw [hu, found_landed hu]
+      simp [Sys.looksRefused, Sys.refused, hd, this]
 
 theorem Inv.unlanded {c : Config} {s : Sys} (h : Inv c s)
     (hd : ∀ b, s.decision ≠ some (.publish b)) : s.landed = false := by
@@ -167,7 +247,7 @@ theorem Inv.unlanded {c : Config} {s : Sys} (h : Inv c s)
 
 theorem Inv.step {c : Config} (hc : c.Shipping) {s : Sys} (e : Event) (h : Inv c s) :
     Inv c (e.step c s) := by
-  obtain ⟨hrec, hded⟩ := hc
+  obtain ⟨hrec, hded, hchk⟩ := hc
   cases e with
   | write f =>
     exact { h with stored := fun hr g hg => List.mem_append_left _ (h.stored hr g hg) }
@@ -214,6 +294,7 @@ theorem Inv.step {c : Config} (hc : c.Shipping) {s : Sys} (e : Event) (h : Inv c
         stored := fun _ => h.stored (by simp [Sys.refused, hw.2])
         mine := fun fs hfs => absurd hfs (hnm fs)
         once := h.once
+        placed := fun i fs hi => absurd (List.mem_of_getElem? hi) (hnm fs)
         based := fun _ i fs hi => absurd (List.mem_of_getElem? hi) (hnm fs) }
     · exact h
   | fail =>
@@ -227,6 +308,7 @@ theorem Inv.step {c : Config} (hc : c.Shipping) {s : Sys} (e : Event) (h : Inv c
         stored := by intro hr; simp [Sys.refused] at hr
         mine := fun fs hfs => absurd hfs (hnm fs)
         once := h.once
+        placed := fun i fs hi => absurd (List.mem_of_getElem? hi) (hnm fs)
         based := fun _ i fs hi => absurd (List.mem_of_getElem? hi) (hnm fs) }
     · exact h
   | send =>
@@ -235,11 +317,16 @@ theorem Inv.step {c : Config} (hc : c.Shipping) {s : Sys} (e : Event) (h : Inv c
     · next b hb =>
       split
       · exact h
-      · next hl =>
+      · next hf =>
+       split
+       · exact h
+       · next hh =>
         split
         · exact h
         · next hv =>
-          have hl : s.landed = false := by simpa [hded] using hl
+          have hh : s.hides b = false := by simpa [hchk] using hh
+          have hl : s.landed = false := by
+            rw [← h.found_iff hb hh]; simpa [hded] using hf
           have hnm : ∀ fs, Commit.mine fs ∉ s.log := by
             intro fs hfs
             have : s.landed = true := List.any_eq_true.mpr ⟨_, hfs, rfl⟩
@@ -262,6 +349,13 @@ theorem Inv.step {c : Config} (hc : c.Shipping) {s : Sys} (e : Event) (h : Inv c
               · exact ⟨⟨b, hb⟩, rfl⟩
             once := by
               simp [List.countP_append, not_landed_iff.mp hl, Commit.isMine]
+            placed := by
+              intro i fs hi
+              have hle := (h.decided b hb).2
+              simp only [List.getElem?_append] at hi
+              split at hi
+              · exact absurd (List.mem_of_getElem? hi) (hnm fs)
+              · exact ⟨b, hb, by omega⟩
             based := by
               intro hm i fs hi
               simp only [List.getElem?_append] at hi
@@ -313,6 +407,13 @@ theorem Inv.step {c : Config} (hc : c.Shipping) {s : Sys} (e : Event) (h : Inv c
         exact h.mine fs hfs
       once := by
         simpa [Event.step, Event.apply, List.countP_append, Commit.isMine] using h.once
+      placed := by
+        intro i fs hi
+        simp only [Event.step, Event.apply, List.getElem?_append] at hi
+        split at hi
+        · exact h.placed i fs hi
+        · rw [List.getElem?_singleton] at hi
+          split at hi <;> simp at hi
       based := by
         intro hm i fs hi
         simp only [Event.step, Event.apply, List.getElem?_append] at hi
@@ -320,6 +421,7 @@ theorem Inv.step {c : Config} (hc : c.Shipping) {s : Sys} (e : Event) (h : Inv c
         · exact h.based hm i fs hi
         · rw [List.getElem?_singleton] at hi
           split at hi <;> simp at hi }
+  | forget n => exact { h with }
   | cleanup =>
     exact { h with
       stored := by
@@ -327,10 +429,14 @@ theorem Inv.step {c : Config} (hc : c.Shipping) {s : Sys} (e : Event) (h : Inv c
         have hr' : s.refused c = false := hr
         have hf' : f ∈ s.manifest c := hf
         refine List.mem_filter.mpr ⟨h.stored hr' f hf', ?_⟩
-        simp only [Sys.keeps, hr', Bool.false_eq_true, ite_false]
-        split
-        · exact List.contains_iff_mem.mpr hf'
-        · rfl }
+        cases hu : s.unsure c with
+        | true => simp [Sys.keeps, hu]
+        | false =>
+          have hs := (h.looksRefused_eq hchk hu).trans hr'
+          simp only [Sys.keeps, hu, hs, Bool.false_eq_true, ite_false]
+          split
+          · exact List.contains_iff_mem.mpr hf'
+          · rfl }
 
 /-! ## Guarantees -/
 
@@ -372,7 +478,7 @@ theorem committed_readable (hc : c.Shipping) (h : Reachable c s) {fs : List File
 theorem refused_stable (hc : c.Shipping) (h : Reachable c s) (hr : s.refused c = true) (e : Event) :
     (e.step c s).refused c = true := by
   have hi := h.inv hc
-  obtain ⟨hrec, hded⟩ := hc
+  obtain ⟨hrec, hded, hchk⟩ := hc
   cases hd : s.decision with
   | none => simp [Sys.refused, hd] at hr
   | some d =>
@@ -395,11 +501,20 @@ theorem refused_stable (hc : c.Shipping) (h : Reachable c s) (hr : s.refused c =
         simp only [hm, List.length_append, List.length_singleton]
         simp
         omega
-      | send => simp [Event.step, Event.apply, hd, hded, hl, hm, hne, hr0]
+      | send =>
+        simp only [Event.step, Event.apply, hd]
+        split
+        · exact hr0
+        · split
+          · exact hr0
+          · split
+            · exact hr0
+            · next hv => exact absurd ⟨hm, hne⟩ hv
       | publish => simp [Event.step, Event.apply, hd, hrec, hr0]
       | fail => simp [Event.step, Event.apply, hd, hrec, hr0]
       | commit t a n => simp only [Event.step, Event.apply]; split <;> exact hr0
       | write f => exact hr0
+      | forget n => exact hr0
       | cleanup => exact hr0
 
 /-- A replace lands on the version read when it was decided to publish. -/
@@ -429,6 +544,23 @@ def failMeanwhile : List Event :=
 theorem shipping_keeps_files :
     (run append1 failMeanwhile).log = [.mine [⟨0, 0, 0⟩]] ∧
       (run append1 failMeanwhile).store = [⟨0, 0, 0⟩] := by decide
+
+/-- The write lands, and another commit follows. The target forgets the write's id, as the snapshots
+before the last one expire, and another coordinator sends the commit and cleans up. -/
+def sendAfterForgotten : List Event :=
+  [.write ⟨0, 0, 0⟩, .commit 0 0 1, .publish, .send, .other false, .forget 1, .send, .cleanup]
+
+theorem shipping_once_after_forgotten :
+    ((run append1 sendAfterForgotten).log.countP Commit.isMine = 1) ∧
+      (run append1 sendAfterForgotten).store = [⟨0, 0, 0⟩] := by decide
+
+theorem without_check_lands_twice :
+    (run { append1 with checksForgotten := false } sendAfterForgotten).log.countP
+      Commit.isMine = 2 := by decide
+
+theorem without_check_loses_files :
+    (run { append1 with mode := .replace, checksForgotten := false } sendAfterForgotten).store =
+      [] := by decide
 
 theorem without_record_loses_files :
     (run { append1 with recorded := false } failMeanwhile).log = [.mine [⟨0, 0, 0⟩]] ∧

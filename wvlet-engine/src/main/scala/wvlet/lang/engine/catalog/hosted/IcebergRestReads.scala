@@ -36,10 +36,7 @@ private[hosted] class IcebergRestReads(
     requests: CatalogRequests,
     reads: Seq[TableRead]
 ):
-  private val own: Seq[HostedRead] = reads.collect {
-    case r: HostedRead if r.table == name =>
-      r
-  }
+  private val own: Seq[HostedRead] = IcebergRestReads.of(name, reads)
 
   private val replace = IcebergCheckedCommit(
     () => IcebergRead.changedMeanwhile(name),
@@ -107,3 +104,11 @@ private[hosted] class IcebergRestReads(
         throw e
 
 end IcebergRestReads
+
+private[hosted] object IcebergRestReads:
+  private def of(table: String, reads: Seq[TableRead]): Seq[HostedRead] = reads.collect {
+    case r: HostedRead if r.table == table =>
+      r
+  }
+
+  def isRead(table: String, reads: Seq[TableRead]): Boolean = of(table, reads).nonEmpty
