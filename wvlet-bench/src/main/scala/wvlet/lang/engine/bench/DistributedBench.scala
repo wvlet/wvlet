@@ -381,6 +381,17 @@ object DistributedBench extends LogSupport:
     (Seq(java, "-Xmx40g") ++ workerJvmOpts) ++
       Seq("-cp", cp, ClusterWorkerMain.getClass.getName.stripSuffix("$"))
 
+  /** The start of a command that gives a remote worker the TLS files this process uses */
+  private[bench] def tlsEnv(tls: Option[ClusterTlsConfig]): Seq[String] = tls
+    .toSeq
+    .flatMap { t =>
+      Seq(
+        "env",
+        s"${ClusterTlsConfig.CertEnv}=${t.cert}",
+        s"${ClusterTlsConfig.KeyEnv}=${t.key}"
+      ) ++ t.ca.map(ca => s"${ClusterTlsConfig.CaEnv}=${ca}")
+    }
+
   private def disabledNames(opts: DistBenchOption): String = opts
     .disabled
     .toSeq
@@ -392,7 +403,8 @@ object DistributedBench extends LogSupport:
       outDir: File,
       command: Seq[String],
       options: ClusterOptions,
-      opts: DistBenchOption
+      opts: DistBenchOption,
+      tls: Boolean
   ): Unit =
     val rt    = Runtime.getRuntime
     val lines =
@@ -403,7 +415,7 @@ object DistributedBench extends LogSupport:
             Seq(options.slots, options.tasks, options.buckets)
               .zip(Seq("slots", "tasks", "buckets"))
               .map((v, k) => s"${k} ${v.getOrElse("default")}")
-              .mkString(", ") + s", disabled ${disabledNames(opts)}"
+              .mkString(", ") + s", TLS ${tls}, disabled ${disabledNames(opts)}"
         )
     info(lines.mkString("Benchmark environment\n  ", "\n  ", ""))
     Files.writeString(File(outDir, "env.txt").toPath, lines.mkString("", "\n", "\n"))
@@ -431,15 +443,30 @@ object DistributedBench extends LogSupport:
     val coordinator = Option(opts.coordinator)
       .filter(_.nonEmpty)
       .getOrElse(ClusterWorkerConfig.localHostName)
-    val remote = Option(opts.remoteCommand)
-      .filter(_.nonEmpty)
-      .map(_.split(' ').toSeq.filter(_.nonEmpty))
-      .getOrElse(shipClasspath(workers, opts.workerJvmOpts))
+    val tls    = ClusterTlsConfig.fromEnv()
+    val remote =
+      tlsEnv(tls) ++
+        Option(opts.remoteCommand)
+          .filter(_.nonEmpty)
+          .map(_.split(' ').toSeq.filter(_.nonEmpty))
+          .getOrElse(shipClasspath(workers, opts.workerJvmOpts))
     val token  = java.util.UUID.randomUUID().toString
     val outDir = File(opts.outDir)
     outDir.mkdirs()
-    writeEnvironment(outDir, command, options, opts)
-    val cluster = HttpCluster(engine(opts), options, "0.0.0.0", 0, ClusterToken(token))
+    writeEnvironment(outDir, command, options, opts, tls.isDefined)
+    val cluster = HttpCluster(
+      engine(opts),
+      options,
+      "0.0.0.0",
+      0,
+      ClusterToken(token),
+      tls.map(ClusterTls(_))
+    )
+    val scheme =
+      if tls.isDefined then
+        "https"
+      else
+        "http"
     try
       val launched = WorkerLauncher.startAll(
         cluster,
@@ -458,7 +485,7 @@ object DistributedBench extends LogSupport:
               else
                 WorkerLauncher.Ssh(kind.stripPrefix("ssh:"), remote)
             launcher ->
-              ClusterWorkerConfig(s"http://${coordinator}:${cluster.boundPort}")
+              ClusterWorkerConfig(s"${scheme}://${coordinator}:${cluster.boundPort}")
                 .withId(s"w${i}-${address}")
                 .withAdvertisedHost(address)
                 .withSlots(slots)

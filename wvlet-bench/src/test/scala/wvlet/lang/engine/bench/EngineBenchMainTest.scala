@@ -14,6 +14,7 @@
 package wvlet.lang.engine
 package bench
 
+import wvlet.lang.engine.distributed.ClusterTlsConfig
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.uni.cloud.parquet.ColumnVector
@@ -264,6 +265,17 @@ class EngineBenchMainTest extends UniTest:
       ).validate()
     ).getMessage shouldContain "distributed rows"
     intercept[WvletLangException](DuckDBRowsOption(data = "spec/tpch").validate())
+  }
+
+  test("pass the cluster's TLS files to workers on other hosts") {
+    DistributedBench.tlsEnv(None) shouldBe Nil
+    DistributedBench.tlsEnv(Some(ClusterTlsConfig("c.pem", "k.pem").withCa("ca.pem"))) shouldBe
+      Seq(
+        "env",
+        "WVLET_CLUSTER_TLS_CERT=c.pem",
+        "WVLET_CLUSTER_TLS_KEY=k.pem",
+        "WVLET_CLUSTER_TLS_CA=ca.pem"
+      )
   }
 
   test("compile every query of the distributed suites and reject an unknown one") {
