@@ -209,20 +209,31 @@ private[catalog] final class DatasetFiles(
     val share  = math.max(1L, ParquetSource.ValueSampleRows / math.max(1, picked.size))
     val spec   = ScanSpec(Some(Seq(column)), dictionaryCodes = true)
     val (cols, types, options) = ParquetSource.readOptions(schema, spec, binaryAsString)
-    val sampled                = Vector.newBuilder[Batch]
-    picked.foreach { i =>
-      val ds = dataset.withFiles(Seq(files(i)))
-      try
-        val it   = guarded(files(i), ds.readBatches(options))
-        var rows = 0L
-        while rows < share && it.hasNext do
-          val b = ParquetSource.toBatch(it.next(), cols, types, dictionaryCodes = true)
-          rows += b.size
-          sampled += b
-      finally
-        ds.close()
-    }
-    sampled.result().iterator
+    // Remote files are read at once, as each waits for its requests
+    val parallelism =
+      if rowGroups.isDefined && ParquetSource.parallelSamples then
+        RemoteTable.FooterParallelism
+      else
+        1
+    RemoteCall
+      .inParallel(picked, parallelism) { i =>
+        val ds      = dataset.withFiles(Seq(files(i)))
+        val sampled = Vector.newBuilder[Batch]
+        try
+          val it   = guarded(files(i), ds.readBatches(options))
+          var rows = 0L
+          while rows < share && it.hasNext do
+            val b = ParquetSource.toBatch(it.next(), cols, types, dictionaryCodes = true)
+            rows += b.size
+            sampled += b
+          sampled.result()
+        finally
+          ds.close()
+      }
+      .iterator
+      .flatten
+
+  end sampleColumn
 
   /**
     * One part per file that the partition values and statistics don't skip, or with `rowGroups` one
