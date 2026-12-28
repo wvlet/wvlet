@@ -203,8 +203,18 @@ class ClusterWireTest extends UniTest:
     val byColumn = Map(0 -> KeyStats(-3, 7, None), 2 -> KeyStats(1, 10, None, Some(sparse)))
     Seq(Map.empty[Int, KeyStats], byColumn).foreach(k =>
       for packed <- Seq(false, true) do
-        roundTrip(ClusterWire.writeKeyColumns(_, _, packed), ClusterWire.readKeyColumns)(k) shouldBe
-          k
+        // A filter sent packed stays so
+        roundTrip(ClusterWire.writeKeyColumns(_, _, packed), ClusterWire.readKeyColumns)(k).map {
+          (c, r) =>
+            val b = r
+              .packed
+              .map { p =>
+                val b = KeyBloom.empty(p.words)
+                p.addTo(b)
+                b
+              }
+            c -> r.copy(bloom = r.bloom.orElse(b), packed = None)
+        } shouldBe k
     )
     val e =
       roundTrip(ClusterWire.writeError, ClusterWire.readError)(

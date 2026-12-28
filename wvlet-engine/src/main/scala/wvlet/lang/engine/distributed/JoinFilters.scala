@@ -26,15 +26,18 @@ import wvlet.lang.engine.vector.*
   * The integer join keys a build task wrote to its output column: their range, and their distinct
   * values when at most [[JoinFilters.MaxKeys]] (None: more). `min > max` when it wrote no key. With
   * `distributed_bloom_join_filters`, `bloom` also holds every key, for builds with more keys than a
-  * list takes
+  * list takes. A task may report its filter as `packed` instead
   */
 final case class KeyStats(
     min: Long,
     max: Long,
     keys: Option[IndexedSeq[Long]],
-    bloom: Option[KeyBloom] = None
+    bloom: Option[KeyBloom] = None,
+    packed: Option[PackedBloom] = None
 ):
   def isEmpty: Boolean = min > max
+
+  def noBlooms(): KeyStats = copy(bloom = None, packed = None)
 
   /** The keys of both tasks */
   def merge(o: KeyStats): KeyStats = KeyStats(
@@ -60,8 +63,10 @@ final case class KeyStats(
 final class KeyBloom(val words: Array[Long]):
   private val shift = 64 - Integer.numberOfTrailingZeros(words.length)
 
-  def add(x: Long): Unit =
-    val h = RowKeyFilter.mix(x)
+  def add(x: Long): Unit = addHash(RowKeyFilter.mix(x))
+
+  /** Adds the key whose [[RowKeyFilter.mix]] is `h` */
+  def addHash(h: Long): Unit =
     val i = (h >>> shift).toInt
     words(i) |= RowKeyFilter.maskOf(h)
 
@@ -108,11 +113,7 @@ final class KeyBloom(val words: Array[Long]):
       else
         Long.MaxValue
     if size < math.min(words.length * 8L, set * 12L) then
-      val bytes = pack(size.toInt)
-      out.writeInt(words.length)
-      out.writeInt(KeyBloom.Packed)
-      out.writeInt(bytes.length)
-      out.write(bytes)
+      PackedBloom(words.length, pack(size.toInt)).write(out)
     else
       writeWords(out, set)
 
@@ -125,56 +126,19 @@ final class KeyBloom(val words: Array[Long]):
       val w = words(i)
       if w != 0 then
         val bits = java.lang.Long.bitCount(w)
-        n += KeyBloom.gapBytes(i - last - 1) + KeyBloom.wordBytes(KeyBloom.kindOf(bits))
+        n += PackedBloom.gapBytes(i - last - 1) + PackedBloom.wordBytes(PackedBloom.kindOf(bits))
         last = i
       i += 1
     n
 
   private def pack(size: Int): Array[Byte] =
-    val a    = new Array[Byte](size)
-    var p    = 0
-    var last = -1
-    var i    = 0
+    val p = PackedBloom.Builder(size)
+    var i = 0
     while i < words.length do
-      val w = words(i)
-      if w != 0 then
-        val kind = KeyBloom.kindOf(java.lang.Long.bitCount(w))
-        val gap  = i - last - 1
-        last = i
-        a(p) = (kind << 6 | math.min(gap, KeyBloom.LongGap)).toByte
-        p += 1
-        if gap >= KeyBloom.LongGap then
-          var g = gap - KeyBloom.LongGap
-          while g >= 0x80 do
-            a(p) = (g | 0x80).toByte
-            p += 1
-            g >>>= 7
-          a(p) = g.toByte
-          p += 1
-        // The word, or the positions of its bits, 6 bits each, the last one repeated
-        var v = w
-        if kind != KeyBloom.WholeWord then
-          v = 0L
-          var rest = w
-          var bit  = 0
-          var n    = 0
-          while n < kind * 4 + 4 do
-            if rest != 0 then
-              bit = java.lang.Long.numberOfTrailingZeros(rest)
-              rest &= rest - 1
-            v |= bit.toLong << (6 * n)
-            n += 1
-        val end = p + KeyBloom.wordBytes(kind)
-        while p < end do
-          a(p) = v.toByte
-          v >>>= 8
-          p += 1
-      end if
+      if words(i) != 0 then
+        p.add(i, words(i))
       i += 1
-    end while
-    a
-
-  end pack
+    p.result
 
   private def writeWords(out: java.io.DataOutput, set: Int): Unit =
     val sparse = set < words.length / 2
@@ -242,18 +206,78 @@ object KeyBloom:
 
   def empty(words: Int): KeyBloom = KeyBloom(new Array[Long](words))
 
-  /**
-    * Written in place of the number of set words: a byte count and the set words follow. Each word
-    * is a byte of its kind (2 bits) and the clear words before it (6 bits, from [[LongGap]] on
-    * followed by the rest, 7 bits per byte), then the positions of its at most 4 or 8 bits in 3 or
-    * 6 bytes, or its 8 bytes. A word with one key takes 4 bytes instead of 12
-    */
-  private final val Packed = -2
+  /** A filter as [[KeyBloom.write]] wrote it */
+  def read(in: WireInput.Message): KeyBloom =
+    readPacked(in) match
+      case Left(b) =>
+        b
+      case Right(p) =>
+        in.expand(p.words * 8L)
+        val b = empty(p.words)
+        p.addTo(b)
+        b
 
-  private final val LongGap   = 63
-  private final val WholeWord = 2
+  /** A filter as [[KeyBloom.write]] wrote it, left packed when it came so */
+  def readPacked(in: WireInput.Message): Either[KeyBloom, PackedBloom] =
+    val n   = in.readInt()
+    val set = in.readInt()
+    // Few set words can make a large filter, but none larger than writers make
+    if Integer.bitCount(n) != 1 || n < 0 || n > LargeMaxWords then
+      WireInput.damaged(s"a filter of ${n} words")
+    if set == PackedBloom.Tag then
+      Right(PackedBloom.checked(n, WireInput.bytes(in)))
+    else
+      Left(readWords(in, n, set))
 
-  private def kindOf(bits: Int): Int =
+  private def readWords(in: WireInput.Message, n: Int, set: Int): KeyBloom =
+    if set < 0 then
+      WireInput.checkCount(n, 8, in.available())
+    in.expand(n * 8L)
+    val words = new Array[Long](n)
+    if set >= 0 then
+      for _ <- 0 until set do
+        val i = in.readInt()
+        words(i) = in.readLong()
+    else
+      words.indices.foreach(i => words(i) = in.readLong())
+    KeyBloom(words)
+
+end KeyBloom
+
+/**
+  * The set words of a [[KeyBloom]] of `words` words. Each is a byte of its kind (2 bits) and the
+  * clear words before it (6 bits, from `LongGap` on followed by the rest, 7 bits per byte), then
+  * the positions of its at most 4 or 8 bits in 3 or 6 bytes, or its 8 bytes. A word with one key
+  * takes 4 bytes instead of 12
+  */
+final class PackedBloom(val words: Int, val bytes: Array[Byte]):
+  /** Adds its keys to `b`, a filter of as many words */
+  def addTo(b: KeyBloom): Unit = PackedBloom.foreach(bytes)((i, w) => b.words(i) |= w)
+
+  /** Written in place of the words of a [[KeyBloom]], with a tag for the number of set words */
+  def write(out: java.io.DataOutput): Unit =
+    out.writeInt(words)
+    out.writeInt(PackedBloom.Tag)
+    out.writeInt(bytes.length)
+    out.write(bytes)
+
+  override def equals(o: Any): Boolean =
+    o match
+      case p: PackedBloom =>
+        words == p.words && java.util.Arrays.equals(bytes, p.bytes)
+      case _ =>
+        false
+
+  override def hashCode: Int = java.util.Arrays.hashCode(bytes)
+
+end PackedBloom
+
+object PackedBloom:
+  private[distributed] final val Tag = -2
+  private final val LongGap          = 63
+  private final val WholeWord        = 2
+
+  private[distributed] def kindOf(bits: Int): Int =
     if bits <= 4 then
       0
     else if bits <= 8 then
@@ -262,20 +286,103 @@ object KeyBloom:
       WholeWord
 
   // The bytes after a word's gap
-  private def wordBytes(kind: Int): Int =
+  private[distributed] def wordBytes(kind: Int): Int =
     if kind == WholeWord then
       8
     else
       3 * kind + 3
 
   // The bytes of a word's kind and gap
-  private def gapBytes(gap: Int): Int =
+  private[distributed] def gapBytes(gap: Int): Int =
     if gap < LongGap then
       1
     else
       1 + math.max(1, (38 - Integer.numberOfLeadingZeros(gap - LongGap)) / 7)
 
-  private def unpack(words: Array[Long], a: Array[Byte]): Unit =
+  /** Packs words added by rising index, into an array of `size` bytes that grows as needed */
+  private[distributed] final class Builder(size: Int):
+    private var a    = new Array[Byte](math.max(size, 16))
+    private var p    = 0
+    private var last = -1
+
+    def add(index: Int, w: Long): Unit =
+      val kind = kindOf(java.lang.Long.bitCount(w))
+      val gap  = index - last - 1
+      last = index
+      if p + 16 > a.length && p + gapBytes(gap) + wordBytes(kind) > a.length then
+        a = java.util.Arrays.copyOf(a, a.length * 2)
+      a(p) = (kind << 6 | math.min(gap, LongGap)).toByte
+      p += 1
+      if gap >= LongGap then
+        var g = gap - LongGap
+        while g >= 0x80 do
+          a(p) = (g | 0x80).toByte
+          p += 1
+          g >>>= 7
+        a(p) = g.toByte
+        p += 1
+      // The word, or the positions of its bits, 6 bits each, the last one repeated
+      var v = w
+      if kind != WholeWord then
+        v = 0L
+        var rest = w
+        var bit  = 0
+        var n    = 0
+        while n < kind * 4 + 4 do
+          if rest != 0 then
+            bit = java.lang.Long.numberOfTrailingZeros(rest)
+            rest &= rest - 1
+          v |= bit.toLong << (6 * n)
+          n += 1
+      val end = p + wordBytes(kind)
+      while p < end do
+        a(p) = v.toByte
+        v >>>= 8
+        p += 1
+
+    end add
+
+    def result: Array[Byte] =
+      if p == a.length then
+        a
+      else
+        java.util.Arrays.copyOf(a, p)
+
+  end Builder
+
+  /**
+    * The filter of `words` words of the keys whose [[RowKeyFilter.mix]] hashes are the first `n` of
+    * `hashes`, which it reorders: what adding them to a [[KeyBloom]] and packing that gives,
+    * without its array
+    */
+  def of(words: Int, hashes: Array[Long], n: Int): PackedBloom =
+    val shift = 64 - Integer.numberOfTrailingZeros(words)
+    // A hash's top bits are its word: sorted as unsigned, the words come by rising index
+    var i = 0
+    while i < n do
+      hashes(i) ^= Long.MinValue
+      i += 1
+    java.util.Arrays.sort(hashes, 0, n)
+    val out = Builder(math.min(n.toLong * 5, Int.MaxValue / 2).toInt)
+    i = 0
+    while i < n do
+      val index = ((hashes(i) ^ Long.MinValue) >>> shift).toInt
+      var w     = 0L
+      while i < n && ((hashes(i) ^ Long.MinValue) >>> shift).toInt == index do
+        w |= RowKeyFilter.maskOf(hashes(i) ^ Long.MinValue)
+        i += 1
+      out.add(index, w)
+    PackedBloom(words, out.result)
+
+  /** `bytes` as another process sent them, refused unless they hold words of a filter of `words` */
+  private[distributed] def checked(words: Int, bytes: Array[Byte]): PackedBloom =
+    foreach(bytes) { (i, _) =>
+      if i < 0 || i >= words then
+        WireInput.damaged(s"word ${i} of a filter of ${words} words")
+    }
+    PackedBloom(words, bytes)
+
+  private inline def foreach(a: Array[Byte])(inline f: (Int, Long) => Unit): Unit =
     var p = 0
     var i = -1
     while p < a.length do
@@ -306,32 +413,11 @@ object KeyBloom:
           w |= 1L << ((v >>> (6 * k)) & 63)
           k += 1
         v = w
-      words(i) = v
+      f(i, v)
 
-  end unpack
+  end foreach
 
-  /** A filter as [[KeyBloom.write]] wrote it */
-  def read(in: WireInput.Message): KeyBloom =
-    val n   = in.readInt()
-    val set = in.readInt()
-    // Few set words can make a large filter, but none larger than writers make
-    if Integer.bitCount(n) != 1 || n < 0 || n > LargeMaxWords then
-      WireInput.damaged(s"a filter of ${n} words")
-    if set != Packed && set < 0 then
-      WireInput.checkCount(n, 8, in.available())
-    in.expand(n * 8L)
-    val words = new Array[Long](n)
-    if set == Packed then
-      unpack(words, WireInput.bytes(in))
-    else if set >= 0 then
-      for _ <- 0 until set do
-        val i = in.readInt()
-        words(i) = in.readLong()
-    else
-      words.indices.foreach(i => words(i) = in.readLong())
-    KeyBloom(words)
-
-end KeyBloom
+end PackedBloom
 
 object KeyStats:
   /**
@@ -339,7 +425,7 @@ object KeyStats:
     * filter instead of a new one per task
     */
   def mergeAll(xs: Seq[KeyStats]): KeyStats =
-    val merged = xs.map(_.copy(bloom = None)).reduce(_.merge(_))
+    val merged = xs.map(_.noBlooms()).reduce(_.merge(_))
     val blooms = xs.flatMap(_.bloom)
     val bloom  =
       Option.when(
@@ -356,11 +442,24 @@ object KeyStats:
 /**
   * Collects the [[KeyStats]] of column `position` of a task's output batches; None when a value is
   * not an integer (a key type the filters don't cover). With `bloomWords > 0`, also a [[KeyBloom]]
-  * of that many words
+  * of that many words.
+  *
+  * The words are set for the most rows the build may have, up to 128 MB of them, and a task often
+  * finds few. With `sparse`, it keeps the hashes of its keys until they are
+  * [[KeyStatsCollector.WordsPerHash]] times fewer than the words, and reports them as a
+  * [[PackedBloom]]; only a task with more keys makes the filter
   */
-final class KeyStatsCollector(position: Int, bloomWords: Int = 0):
-  private val bloom =
-    if bloomWords > 0 then
+final class KeyStatsCollector(position: Int, bloomWords: Int = 0, sparse: Boolean = false):
+  private val maxHashes =
+    if sparse then
+      bloomWords / KeyStatsCollector.WordsPerHash
+    else
+      0
+
+  private var hashes          = new Array[Long](math.min(maxHashes, 1024))
+  private var hashed          = 0
+  private var bloom: KeyBloom =
+    if bloomWords > 0 && maxHashes == 0 then
       KeyBloom.empty(bloomWords)
     else
       null
@@ -407,17 +506,44 @@ final class KeyStatsCollector(position: Int, bloomWords: Int = 0):
       max = x
     if bloom != null then
       bloom.add(x)
+    else if maxHashes > 0 then
+      addHash(RowKeyFilter.mix(x))
     if keys != null then
       keys.update(x, ())
       if keys.size > JoinFilters.MaxKeys then
         keys = null
 
+  private def addHash(h: Long): Unit =
+    if hashed == maxHashes then
+      bloom = KeyBloom.empty(bloomWords)
+      var i = 0
+      while i < hashed do
+        bloom.addHash(hashes(i))
+        i += 1
+      bloom.addHash(h)
+      hashes = null
+    else
+      if hashed == hashes.length then
+        hashes = java.util.Arrays.copyOf(hashes, math.min(hashed * 2, maxHashes))
+      hashes(hashed) = h
+      hashed += 1
+
   def result: Option[KeyStats] =
     Option.when(!failed)(
-      KeyStats(min, max, Option(keys).map(_.keysIterator.toIndexedSeq.sorted), Option(bloom))
+      KeyStats(
+        min,
+        max,
+        Option(keys).map(_.keysIterator.toIndexedSeq.sorted),
+        Option(bloom),
+        Option.when(bloom == null && maxHashes > 0)(PackedBloom.of(bloomWords, hashes, hashed))
+      )
     )
 
 end KeyStatsCollector
+
+object KeyStatsCollector:
+  /** Up to one hash per so many words is kept as a hash: an eighth of the filter's bytes */
+  final val WordsPerHash = 8
 
 /**
   * A runtime join filter across stages: a partitioned join that drops unmatched probe rows reads
