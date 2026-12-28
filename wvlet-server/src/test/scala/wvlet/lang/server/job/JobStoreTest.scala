@@ -889,6 +889,44 @@ class JobStoreTest extends UniTest:
     }
   }
 
+  /** Runs the query as job `id`, which ran out of memory on the cluster first */
+  private def runTwice(s: JobStore, id: String, createdAt: Instant): Unit =
+    s.write(
+      Seq(
+        JobWrite.Create(job(id, createdAt)),
+        JobWrite.Start(id, s"${id}-a1", createdAt),
+        JobWrite.Finish(
+          id,
+          s"${id}-a1",
+          JobState.FINISHED,
+          createdAt.plusSeconds(1),
+          usage = Some(usage(QueryEngine.Local)),
+          earlierUsage = Seq(usage(QueryEngine.Cluster, QueryOutcome.OUT_OF_MEMORY))
+        )
+      )
+    ) shouldBe Seq(true, true, true)
+
+  test("should keep both runs of a job whose query ran out of memory on its first engine") {
+    withStore(newConfig().withRetention(Duration.ofDays(1))) { s =>
+      runTwice(s, "moved", t0)
+      s.runsOf(template).map(r => (r.jobId, r.number, r.engines.head, r.outcome)) shouldBe
+        Seq(
+          ("moved", 2L, QueryEngine.Local, QueryOutcome.FINISHED),
+          ("moved", 1L, QueryEngine.Cluster, QueryOutcome.OUT_OF_MEMORY)
+        )
+      s.runOfJob("moved").map(_.outcome) shouldBe Some(QueryOutcome.FINISHED)
+      // Its last run is one too many, and its first one stays
+      (1 to JobStore.RunsPerEngine).foreach(i =>
+        run(s, s"q${i}", QueryEngine.Local, t0.plus(Duration.ofDays(2)).plusSeconds(i))
+      )
+      s.runsOf(template).count(_.jobId == "moved") shouldBe 1
+      s.runOfJob("moved").map(_.outcome) shouldBe Some(QueryOutcome.OUT_OF_MEMORY)
+      runTwice(s, "again", t0.plusSeconds(1))
+      s.sweep(t0.plus(Duration.ofDays(2))) shouldBe 2
+      s.runsOf(template).map(_.jobId).toSet.intersect(Set("moved", "again")) shouldBe Set.empty
+    }
+  }
+
   test("should delete the runs of a query with their jobs, also from the mirror") {
     withStore(newConfig().withRetention(Duration.ofDays(1))) { s =>
       run(s, "old", QueryEngine.Local)

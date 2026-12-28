@@ -59,6 +59,30 @@ class QueryRecorderTest extends UniTest:
     u.exchangedBytes shouldBe None
   }
 
+  test("should report a run that ended on another engine on its own") {
+    val r = QueryRecorder()
+    r.templateFound(QueryTemplate(1, "abc"), PlanFeatures(scans = 2), isRun = true)
+    r.statementSent(trino)
+    r.statementEnded(used(3))
+    r.workerAwaited(15)
+    Thread.sleep(20)
+    r.queryRestarts(QueryOutcome.OUT_OF_MEMORY)
+    r.engineQueryStarted("Scan a", MemoryContext.NoOp)
+    val last = r.usage(QueryOutcome.FINISHED, Some(5L), Some(10_000L))
+    last.engine shouldBe Some(QueryEngine.Local)
+    last.outcome shouldBe QueryOutcome.FINISHED
+    val first = r.earlierUsage.head
+    r.earlierUsage.size shouldBe 1
+    first.engine shouldBe Some(trino)
+    first.outcome shouldBe QueryOutcome.OUT_OF_MEMORY
+    first.resources shouldBe used(3)
+    first.template shouldBe last.template
+    first.wallMillis.exists(_ >= 5) shouldBe true
+    // Each run has its own time, and the wait of the first isn't the last one's
+    last.wallMillis.get + first.wallMillis.get + 15 shouldBe 10_000L
+    last.queuedMillis shouldBe Some(5L)
+  }
+
   test("should count the wait for a worker as time in the queue") {
     val r = QueryRecorder()
     r.workerAwaited(21_000)

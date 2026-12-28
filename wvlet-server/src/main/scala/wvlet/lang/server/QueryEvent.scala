@@ -64,6 +64,8 @@ enum QueryEventType:
   *   What ran on the server's cluster and how it ended, on COMPLETED only
   * @param usage
   *   The engines, time, and resources of the query, on COMPLETED only
+  * @param earlierUsage
+  *   The same for its runs that ended on another engine before, on COMPLETED only
   */
 case class QueryEvent(
     eventType: QueryEventType,
@@ -91,7 +93,8 @@ case class QueryEvent(
     language: Option[String] = None,
     debugRun: Boolean = true,
     clusterQueries: Seq[ClusterQuery] = Nil,
-    usage: Option[QueryUsage] = None
+    usage: Option[QueryUsage] = None,
+    earlierUsage: Seq[QueryUsage] = Nil
 )
 
 /**

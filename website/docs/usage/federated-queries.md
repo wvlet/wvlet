@@ -238,6 +238,29 @@ Results don't depend on where each part runs: the same query returns the same ro
 - Each connector's part is a separate query, so parts don't share a snapshot: two parts reading the same connector may see different versions of a table that changes while the query runs.
 - `limit` without `order by` may return other rows than a single-engine run.
 
+## Let queries move between engines that share tables
+
+If Trino, Hive, and the Wvlet engine read the same tables, a query can run on the engine that suits it. Tell Wvlet which connectors share their tables by giving them the same `sharedTables` name in your profile:
+
+```json
+{
+  "name": "warehouse",
+  "connectors": [
+    { "name": "adhoc", "type": "trino", "host": "trino.example.com", "catalog": "lake", "schema": "sales", "default": true,
+      "properties": { "sharedTables": "lake" } },
+    { "name": "batch", "type": "hive", "host": "hive.example.com:10000", "catalog": "hive", "schema": "sales",
+      "properties": { "sharedTables": "lake" } }
+  ]
+}
+```
+
+- Set it only if these connectors have the same tables under the same schema and table names, and no views among them. Wvlet can't check this.
+- **Out of memory:** a query that runs out of memory on its engine runs again on another one.
+- **Repeated queries:** a [Wvlet server](./remote-server.md) learns from your past runs of a query, and runs it where it was clearly faster. To let it try an engine that hasn't run the query yet, set `"engineLearning": "trials"` in the `properties` of the default connector. `"off"` ignores past runs.
+- **Same rows only:** a query moves only if Wvlet knows that both engines return the same rows. Models, window functions, floating-point columns, a `limit` without a full order, and many functions keep a query where it is.
+- **To choose the engine yourself**, write `use batch` before the query. Such a query never moves, and neither does a script with several statements or one that writes a table.
+- A query's details on the server show the engine and the reason.
+
 ## Learn more
 
 - [Federated query reference](federated-queries-reference.md): what each connector runs, the size limits for sending inputs, connector properties, turning steps off, and current limitations.

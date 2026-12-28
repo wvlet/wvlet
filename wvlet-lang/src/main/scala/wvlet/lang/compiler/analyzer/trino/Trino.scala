@@ -228,6 +228,8 @@ object Trino extends LogSupport:
         StatusCode.RESOURCE_EXHAUSTED
       case "EXCEEDED_TIME_LIMIT" | "EXCEEDED_CPU_LIMIT" =>
         StatusCode.OPERATION_TIMED_OUT
+      case "USER_CANCELED" | "ADMINISTRATIVELY_KILLED" =>
+        StatusCode.QUERY_CANCELLED
       case _ =>
         StatusCode.QUERY_EXECUTION_FAILURE
 
