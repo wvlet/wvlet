@@ -196,9 +196,9 @@ class EngineEligibilityTest extends UniTest:
     verdict("from t select v.to_double as x").reasons shouldContain
       "calls to_double, which isn't known to agree"
     allowed("from t select amount * 2 as x")
-    refused("from t select id * 2 as x", "wraps on Hive")
+    refused("from t select id * 2 as x", "may be too large for its type")
+    verdict("from t select id * 2 as x", connector("wvlet", "wvlet")).isEligible shouldBe false
     refused("from t group by v agg id.sum as s", "wraps on Hive")
-    verdict("from t select id * 2 as x", connector("wvlet", "wvlet")).reasons shouldBe Nil
     refused("from t select amount + wide as x", "more than 38 digits")
     refused("from t where v = 1 select id", "compares values")
     refused("from t select wide * 2 as x", "more than 38 digits")
@@ -401,10 +401,11 @@ class EngineEligibilityTest extends UniTest:
   test("should refuse a sort by an expression over an alias in SQL") {
     val wv                 = connector("wvlet", "wvlet")
     def reasons(q: String) = verdict(q, wv, isSQL = true).reasons
-    reasons("select 0 - uid as uid from u order by uid") shouldBe Nil
-    reasons("select uid from u order by uid + 0") shouldBe Nil
-    reasons("select 0 - uid as uid from u order by uid + 0") shouldBe
-      List("filters, groups, or sorts in SQL by an alias")
+    reasons("select (case when uid > 1 then uid end) as uid from u order by uid") shouldBe Nil
+    reasons("select uid from u order by (case when uid > 1 then uid end)") shouldBe Nil
+    reasons(
+      "select (case when uid > 1 then uid end) as uid from u order by (case when uid > 1 then uid end)"
+    ) shouldBe List("filters, groups, or sorts in SQL by an alias")
   }
 
   test("should refuse a condition that isn't a boolean") {

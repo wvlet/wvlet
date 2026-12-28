@@ -321,6 +321,7 @@ object EngineEligibility:
         typed.flatMap(limitReason),
         typed.flatMap(comparisonReason),
         typed.flatMap(decimalReason),
+        typed.flatMap(overflowReason),
         typed.flatMap(argumentReason),
         typed.flatMap(conditionReason),
         typed.flatMap(duplicateReason),
@@ -1092,26 +1093,28 @@ object EngineEligibility:
         case _ =>
           None
 
-    /** Hive wraps a whole number that is too large, where the other engines fail */
-    private lazy val wraps: List[String] =
-      val computes = typed.exists {
+    /**
+      * Hive wraps a whole number that is too large. The other engines fail, but not for the same
+      * rows, since they evaluate the sides of `and` and the branches of a case in other orders
+      */
+    private def overflowReason(n: SyntaxTreeNode): Option[String] =
+      n match
         case a @ ArithmeticBinaryExpr(
               BinaryExprType.Add | BinaryExprType.Subtract | BinaryExprType.Multiply,
               _,
               _,
               _
-            ) =>
-          isWholeNumber(a) && digitsOf(a).forall(_._1 > 9)
+            ) if isWholeNumber(a) && digitsOf(a).forall(_._1 > 9) =>
+          Some("computes a whole number that may be too large for its type")
         case _ =>
-          false
-      }
+          None
+
+    private lazy val wraps: List[String] =
       val sums =
         calls.contains("sum") && readTypes.exists(_._2 == DataType.LongType) ||
           summed.flatten.exists((p, scale) => scale == 0 && p > 10)
       List(
-        Option.when(computes || sums)(
-          "computes a whole number, which wraps on Hive when it is too large"
-        ),
+        Option.when(sums)("sums whole numbers, which wraps on Hive when the sum is too large"),
         // A sum gets 10 digits more
         Option.when(summed.flatten.exists(_._1 > 28))(
           "has a sum that may pass 38 digits, which is NULL on Hive and fails elsewhere"
