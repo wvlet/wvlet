@@ -36,7 +36,10 @@ import wvlet.uni.test.UniTest
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import scala.util.Try
 
 /** Durable writes of a cluster, which another coordinator finishes after the first one stopped */
 class ClusterDurableWriteTest extends UniTest:
@@ -287,6 +290,70 @@ class ClusterDurableWriteTest extends UniTest:
         shouldHoldOnce(landed)
       }
     }
+  }
+
+  Seq("save to a folder", "append to a folder", "replace a table", "append to a table").foreach {
+    name =>
+      def make(): Statement = statements(grouped).toMap.apply(name)()
+
+      test(s"should ${name} without starting over when a worker dies") {
+        val s       = make()
+        val store   = MemoryObjectStore()
+        val cluster = LocalCluster(
+          WvletEngine(optimizer = optimizer),
+          options(store).withLeaseMillis(300).withStageByStage(true)
+        )
+        // Stage 1 writes what stage 0 aggregated in part
+        val killed = AtomicInteger(-1)
+        cluster.setOnTaskStart((stage, _, _, worker) =>
+          if stage == 1 && killed.compareAndSet(-1, worker) then
+            cluster.killWorker(worker)
+        )
+        try
+          s.run(cluster, Monitor())
+          cluster.stats.lostWorkers.get() shouldBe 1L
+          (cluster.stats.taskRetries.get() >= 1L) shouldBe true
+          cluster.stats.queryRetries.get() shouldBe 0L
+        finally
+          cluster.close()
+        shouldHoldOnce(s)
+        objects(store) shouldBe Nil
+      }
+
+      // The first coordinator goes on when the second one is done
+      Seq("a task committed" -> isMarker, "it decided to publish" -> isPublish).foreach {
+        (when, stops) =>
+          test(s"should ${name} once when a coordinator that paused after ${when} wakes up") {
+            val s       = make()
+            val old     = s.rows
+            val store   = MemoryObjectStore()
+            val first   = LocalCluster(WvletEngine(optimizer = optimizer), options(store))
+            val m       = Monitor()
+            val paused  = CountDownLatch(1)
+            val wakesUp = CountDownLatch(1)
+            store.afterWrite =
+              (_, uri) =>
+                if stops(uri.key) && paused.getCount > 0 then
+                  paused.countDown()
+                  wakesUp.await()
+            @volatile
+            var ended = Option.empty[Try[Unit]]
+            val run   = Thread(() => ended = Some(Try(s.run(first, m))))
+            run.start()
+            try
+              paused.await(30, TimeUnit.SECONDS) shouldBe true
+              s.rows shouldBe old
+              goOn(s, store, m.started.get)
+              shouldHoldOnce(s)
+              wakesUp.countDown()
+              run.join(30_000)
+              ended.isDefined shouldBe true
+              s.rows shouldBe (s.before ++ expected).sortBy(r => (r.head, r.last))
+            finally
+              wakesUp.countDown()
+              first.close()
+          }
+      }
   }
 
   test("should not go on with a write whose table changed") {
