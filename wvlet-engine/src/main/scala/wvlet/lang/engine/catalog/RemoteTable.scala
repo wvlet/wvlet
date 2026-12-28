@@ -145,6 +145,32 @@ private[catalog] final class RemoteTable(
     )
 
   /**
+    * What identifies the data of `files`, the (path, size) of the dataset's files, across queries:
+    * a digest of the S3 settings, credentials included, and each file's strong ETag, or a table's
+    * metadata file, whose data files never change. None without them. Every file is checked against
+    * the policies, as when it is read
+    */
+  def contentKey(files: Seq[(String, Long)]): Option[String] =
+    files.foreach((f, _) => RemoteAccess.check(RemoteAccess.check(locationOf(f)), within))
+    val versions: Option[Seq[String]] =
+      if !readsFiles || files.isEmpty then
+        None
+      else if isTable then
+        // Its files may redirect, which only the policy of the process that asks allows or refuses
+        Option
+          .when(!loc.isHttp || (within eq RemoteAccessPolicy.Open))(opened._1.metadataFile)
+          .flatten
+          .flatMap(m => digests.of(ObjectUri.parse(m).toString).map(Seq(m, _)))
+      else
+        val tags = files.map((f, _) => pins.expected(f).flatMap(_.strongETag))
+        Option.when(tags.forall(_.isDefined))(tags.flatten)
+    versions.map { vs =>
+      val parts = Seq(path, s3.toString) ++ files.flatMap((f, size) => Seq(f, size.toString)) ++ vs
+      // With their lengths, so that no two lists give the same text
+      Encoding.sha256(parts.map(p => s"${p.length}:${p}").mkString)
+    }
+
+  /**
     * What this query listed of a glob on S3, only `files` (paths of the dataset's files) and
     * folders, for another process to read the same versions; None when a file's version has no
     * strong ETag
@@ -257,6 +283,9 @@ private[catalog] object RemoteTable:
         throw RemoteHttp.changed(at)
       synchronized(contents(name) = bytes)
       bytes
+
+    /** The digest of file `name`, if it was read */
+    def of(name: String): Option[String] = synchronized(contents.get(name)).map(Encoding.sha256)
 
     /** The digests of the files read so far */
     def read: Seq[(String, String)] = synchronized(contents.toSeq)

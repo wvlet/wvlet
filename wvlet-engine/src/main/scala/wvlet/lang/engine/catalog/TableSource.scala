@@ -1486,17 +1486,40 @@ class ParquetSource(
     * A statistic `stat` of `column`, computed once per file version and shared by the sources of
     * the file (an LRU per statistic, [[ParquetSource.MaxDistinctEntries]] distinct estimates and
     * [[ParquetSource.MaxValueCountsEntries]] value samples); a file [[ParquetFooterCache]] wouldn't
-    * cache is computed once per source (a source lives for one query)
+    * cache is computed once per source (a source lives for one query). A folder keeps them per
+    * listing, and a remote one shares them by its [[folderStatPath]]
     */
   private def cachedPerVersion[A](column: String, stat: String)(compute: => Option[A]): Option[A] =
-    // A cancelled read gives no estimate: don't keep that for later queries
+    var failed              = false
     def computed: Option[A] =
-      val d = compute
+      val d =
+        try
+          compute
+        catch
+          case _: Exception =>
+            failed = true
+            None
+      // A cancelled read gives no estimate: don't keep that for later queries
       QueryToken.check()
       d
+    // Computed outside the cache's lock, so that a scan doesn't block other planners
+    def shared(path: String, v: (Long, Long), keepsFailures: Boolean): Option[A] =
+      ParquetSource.cachedStat(path, column, stat, v) match
+        case Some(d) =>
+          d.asInstanceOf[Option[A]]
+        case None =>
+          val d = computed
+          if keepsFailures || !failed then
+            ParquetSource.putStat(path, column, stat, v, d)
+          d
     if !isSingleFile then
-      // A folder read as its files: once per listing
-      folder.flatMap(_.cached(column, stat)(computed))
+      folder.flatMap { f =>
+        val path = folderStatPath
+        // A failed read gives this query no estimate, and later ones read again
+        f.cached(column, stat)(
+          path.fold(computed)(shared(_, ParquetSource.FolderVersion, keepsFailures = false))
+        )
+      }
     else
       fileVersion() match
         case None =>
@@ -1505,14 +1528,26 @@ class ParquetSource(
             .synchronized(localStats.getOrElseUpdate((column, stat), computed))
             .asInstanceOf[Option[A]]
         case Some(v) =>
-          ParquetSource.cachedStat(statPath, column, stat, v) match
-            case Some(d) =>
-              d.asInstanceOf[Option[A]]
-            case None =>
-              // Computed outside the lock, so that a scan doesn't block other planners
-              val d = computed
-              ParquetSource.putStat(statPath, column, stat, v, d)
-              d
+          shared(statPath, v, keepsFailures = true)
+
+  end cachedPerVersion
+
+  // What the statistics of a remote folder or table are cached under, which tells its files'
+  // versions and who may read them ([[RemoteTable.contentKey]]); None when they aren't shared
+  private lazy val folderStatPath: Option[String] =
+    if pinnedBy != null then
+      pinnedBy.folderStatPath
+    else if !isRemote || !footerCache || !ParquetSource.sharedRemoteStatistics then
+      // Without the footers kept, one read again may fail and leave a file out of an estimate
+      None
+    else
+      try
+        remoteFolder
+          .flatMap(f => queryTable.contentKey(f.listing.files))
+          .map(k => s"remote ${k} ${binaryAsString}")
+      catch
+        case _: Exception =>
+          None
 
   // What the statistics of this file are cached under: a remote file's version is its ETag
   private lazy val statPath: String =
@@ -1555,30 +1590,21 @@ class ParquetSource(
   // Estimates of a file without a trusted version, kept for this source only
   private val localStats = scala.collection.mutable.HashMap.empty[(String, String), Option[Any]]
 
-  private def computeValueCounts(column: String): Option[ValueCounts] =
-    try
-      ValueCounts.count(
-        sampleColumn(column, ParquetSource.ValueSampleRowGroups),
-        ParquetSource.MaxSampleValues
-      )
-    catch
-      case _: Exception =>
-        None
+  private def computeValueCounts(column: String): Option[ValueCounts] = ValueCounts.count(
+    sampleColumn(column, ParquetSource.ValueSampleRowGroups),
+    ParquetSource.MaxSampleValues
+  )
 
   private def computeRunLength(column: String): Option[Double] =
-    try
-      if isSingleFile then
-        val f = openFile(footerCache).file
-        try
-          val groups = sampledGroups(f, ParquetSource.ValueSampleRowGroups)
-          ColumnSample.meanOf(eachRowGroup(f, column, groups)(ColumnSample.runsOf))
-        finally
-          f.close()
-      else
-        ColumnSample.meanRunLength(sampleColumn(column, ParquetSource.ValueSampleRowGroups))
-    catch
-      case _: Exception =>
-        None
+    if isSingleFile then
+      val f = openFile(footerCache).file
+      try
+        val groups = sampledGroups(f, ParquetSource.ValueSampleRowGroups)
+        ColumnSample.meanOf(eachRowGroup(f, column, groups)(ColumnSample.runsOf))
+      finally
+        f.close()
+    else
+      ColumnSample.meanRunLength(sampleColumn(column, ParquetSource.ValueSampleRowGroups))
 
   /**
     * Column `column` of up to `samples` row groups spread over the file (or over a folder's files,
@@ -1703,25 +1729,21 @@ class ParquetSource(
       splits.close()
 
   private def computeDistinct(column: String): Option[Double] =
-    try
-      if !isSingleFile then
-        // A folder read as its files: their null counts aren't summed, so every row counts
-        folder
-          .flatMap(_.partitionDistinct(column))
-          .orElse(estimatedRows.flatMap(rows => distinctOf(column, rows, rows.toDouble)))
-      else
-        val opened = openFile(footerCache)
-        val f      = opened.file
-        try
-          val rows    = f.numRows
-          val stats   = opened.columnStatistics.get(column)
-          val nonNull = stats.flatMap(_.numNulls).map(n => rows - n).getOrElse(rows).toDouble
-          distinctOf(column, rows, nonNull)
-        finally
-          f.close()
-    catch
-      case _: Exception =>
-        None
+    if !isSingleFile then
+      // A folder read as its files: their null counts aren't summed, so every row counts
+      folder
+        .flatMap(_.partitionDistinct(column))
+        .orElse(estimatedRows.flatMap(rows => distinctOf(column, rows, rows.toDouble)))
+    else
+      val opened = openFile(footerCache)
+      val f      = opened.file
+      try
+        val rows    = f.numRows
+        val stats   = opened.columnStatistics.get(column)
+        val nonNull = stats.flatMap(_.numNulls).map(n => rows - n).getOrElse(rows).toDouble
+        distinctOf(column, rows, nonNull)
+      finally
+        f.close()
 
   /** [[estimatedDistinct]] of a column of `rows` rows, `nonNull` of them not null */
   private def distinctOf(column: String, rows: Long, nonNull: Double): Option[Double] =
@@ -2208,6 +2230,14 @@ object ParquetSource:
   private[catalog] lazy val parallelSamples: Boolean = OptimizerOptions
     .fromSystem()
     .isEnabled(Optimization.ParallelColumnSamples)
+
+  // As above, not a query's option
+  private[catalog] lazy val sharedRemoteStatistics: Boolean = OptimizerOptions
+    .fromSystem()
+    .isEnabled(Optimization.SharedRemoteStatistics)
+
+  // The version of a remote folder's statistics, whose path tells it
+  private val FolderVersion: (Long, Long) = (0L, 0L)
 
   /** Up to how many distinct strings a [[ValueCounts]] sample holds */
   val MaxSampleValues: Int = 4096
