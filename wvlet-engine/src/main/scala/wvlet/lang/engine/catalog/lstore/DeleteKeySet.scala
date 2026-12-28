@@ -156,9 +156,15 @@ object BoxedKeys:
       else
         vs.toList
 
-  // Binary values compare by content
+  private case object NaNKey
+
+  // Binary values compare by content, and NaN equals NaN, which it doesn't inside a list
   private def normalize(v: Any): Any =
     v match
+      case d: Double if d.isNaN =>
+        NaNKey
+      case f: Float if f.isNaN =>
+        NaNKey
       case a: Array[Byte] =>
         a.toSeq
       case other =>
