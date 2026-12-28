@@ -13,6 +13,8 @@
  */
 package wvlet.lang.runner.bench
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.oltp.bench.O1Txn
@@ -46,6 +48,12 @@ trait HtapSession extends AutoCloseable:
   /** Commits `micros` as the time in `heartbeat`. Called by one thread at a time */
   def beat(micros: Long): Unit
 
+  /**
+    * Waits until the copies that the side's queries may read have every commit so far. Without
+    * this, a round would measure how a mirror is made, or a query that reads the store meanwhile
+    */
+  def awaitCopies(): Unit = ()
+
   /** TPC-C consistency condition 1 */
   def isConsistent: Boolean
 
@@ -76,7 +84,7 @@ class WvletHtapSession(o: HtapBench.Options, side: HtapBench.Side, dir: String) 
   private val store      = provider.getConnector(oltp).keyedTables.get
   private val statements = O1Statements(oltp.name, o.workload.widths, fixedWidth = true)
 
-  private def newWvletClient(): WvletO1Client = WvletO1Client(
+  private def newWvletClient(engine: ConnectorConfig = engine): WvletO1Client = WvletO1Client(
     workEnv,
     oltp,
     provider,
@@ -84,6 +92,40 @@ class WvletHtapSession(o: HtapBench.Options, side: HtapBench.Side, dir: String) 
     planCache = true,
     engine = engine
   )
+
+  // The mirror is an L-Store database, so its own `heartbeat` tells which commits it has. An `oltp`
+  // table may read the store as long as the mirror isn't there
+  override def awaitCopies(): Unit = side
+    .connectorProperties(dir)
+    .get("mirror")
+    .foreach { mirror =>
+      val beat = System.currentTimeMillis() * 1000
+      this.beat(beat)
+      val client = newWvletClient(
+        ConnectorConfig(name = "wvlet", `type` = "wvlet", properties = Map("lstore" -> mirror))
+      )
+      try
+        val deadline                = System.nanoTime() + 900 * 1000000000L
+        var last: Option[Throwable] = None
+        def hasBeat: Boolean        =
+          try
+            WvletHtapSession.rowsOf(client.run("from heartbeat select beat")) ==
+              Seq(IndexedSeq(beat))
+          catch
+            // The first copy isn't done
+            case e: WvletLangException if e.statusCode == StatusCode.TABLE_NOT_FOUND =>
+              last = Some(e)
+              false
+        while !hasBeat do
+          if System.nanoTime() > deadline then
+            throw IllegalStateException(
+              s"The mirror ${mirror} still misses a commit after 15 minutes",
+              last.orNull
+            )
+          Thread.sleep(100)
+      finally
+        client.close()
+    }
 
   override def newTxnClient(): O1Client =
     if o.txn == "api" then

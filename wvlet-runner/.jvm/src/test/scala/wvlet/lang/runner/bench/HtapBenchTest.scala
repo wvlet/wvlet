@@ -39,6 +39,13 @@ class HtapBenchTest extends UniTest:
     r.rounds.flatMap(_.samples).forall(s => s.ageAtEnd >= 0) shouldBe true
   }
 
+  test("should wait for the mirror, and end with the store's rows in it") {
+    val mirror = HtapBench.Side.parse("mirror:lstore,mirror={dir}/lstore,mirrorInterval=50ms")
+    val r      = HtapBench.run(tiny.copy(sides = Seq(mirror)))
+    r.rounds.map(_.side) shouldBe Seq("mirror", "mirror")
+    r.rounds.forall(_.samples.nonEmpty) shouldBe true
+  }
+
   test("should return the rows that were loaded") {
     val r    = HtapBench.run(tiny.copy(rounds = 0))
     val rows = tiny.workload.initialRows().flatMap((t, rs) => rs.map(t -> _)).toSeq
