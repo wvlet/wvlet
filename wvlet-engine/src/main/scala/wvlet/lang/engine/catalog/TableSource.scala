@@ -74,7 +74,10 @@ case class ScanSpec(
     keyFilters: Seq[KeyFilter] = Nil,
     stringKeyFilters: Seq[StringKeyFilter] = Nil,
     flatFloatLists: Boolean = false
-)
+):
+  /** Whether a source may skip data by the spec */
+  def isFiltered: Boolean =
+    filter.nonEmpty || rowFilter.nonEmpty || keyFilters.nonEmpty || stringKeyFilters.nonEmpty
 
 /**
   * The non-NULL build keys of a hash join over an integer or date (epoch days) column of a probe
@@ -209,8 +212,16 @@ trait TableSource:
   /** Whether its rows are input of the query, not ones it made itself, as those of an exchange */
   def isInput: Boolean = true
 
-  /** About how many rows [[scan]] reads without a filter, to measure what a query uses */
-  def scannedRows: Option[Long] = estimatedRows
+  /**
+    * The rows and decoded bytes that [[scan]] reads before it tests rows, to measure what a query
+    * uses; None for what isn't known, as when the scan skips data by a filter
+    */
+  def scanned(spec: ScanSpec): (Option[Long], Option[Long]) =
+    val mayFilter = supportsFilter || supportsRowFilter || takesKeyRanges || takesKeyFilters
+    if mayFilter && spec.isFiltered then
+      (None, None)
+    else
+      (estimatedRows, None)
 
   /**
     * Estimate of the number of distinct non-null values of a column, for join ordering. None when
@@ -1821,6 +1832,14 @@ class ParquetSource(
           )
         )
       end if
+
+  // Selects the row groups again only when their footer is at hand
+  override def scanned(spec: ScanSpec): (Option[Long], Option[Long]) =
+    if isSingleFile && spec.isFiltered && spec.footerCache then
+      val groups = selectedRowGroups(spec)
+      (Some(groups.map(_._2).sum), Some(groups.map(_._3).sum))
+    else
+      super.scanned(spec)
 
   /**
     * The single file's row groups that `spec` doesn't skip, with their row counts and estimated

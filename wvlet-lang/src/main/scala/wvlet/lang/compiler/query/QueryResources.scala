@@ -16,6 +16,7 @@ package wvlet.lang.compiler.query
 import wvlet.lang.api.v1.query.ResourceUsage
 
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -30,6 +31,21 @@ final class QueryResources:
   private val bytes   = Total()
   private val spilled = Total()
   private val peak    = Total()
+
+  private val working = AtomicInteger()
+
+  /** A thread starts to work for the query, until its [[endWork]] */
+  def startWork(): Unit = working.incrementAndGet()
+
+  /**
+    * A thread stopped working, after it used `nanos` of CPU time; None if the platform can't tell
+    */
+  def endWork(nanos: Option[Long]): Unit =
+    addCpu(nanos)
+    working.decrementAndGet()
+
+  /** Whether threads still work for the query, so that its CPU time isn't complete */
+  def isWorking: Boolean = working.get() > 0
 
   /** A thread worked `nanos` of CPU time for the query; None if the platform can't tell */
   def addCpu(nanos: Option[Long]): Unit = cpu.add(nanos)
@@ -50,9 +66,12 @@ final class QueryResources:
     addInput(u.inputRows, u.inputBytes)
     addMemory(u.spilledBytes, u.peakMemoryBytes)
 
-  /** The totals so far. A query that read no table has an input of 0 */
+  /**
+    * The totals so far, without the CPU time while [[isWorking]]. A query that read no table has an
+    * input of 0
+    */
   def usage: ResourceUsage = ResourceUsage(
-    cpuNanos = cpu.get.filter(_ > 0),
+    cpuNanos = cpu.get.filter(_ > 0 && !isWorking),
     inputRows = rows.get,
     inputBytes = bytes.get,
     spilledBytes = spilled.get,

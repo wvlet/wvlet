@@ -474,6 +474,8 @@ class MorselOp(
               s
             else
               null
+          if countsParts then
+            seg.scan.countPart(s, k)
           val grant = Grant(bytes, decodeBudget, queryMemory)
           val h     =
             try
@@ -518,17 +520,21 @@ class MorselOp(
     s.foreach(x => slicedPartCount += x.parts.size)
     s
 
+  // Whether the parts of the open segment add to the query's input when they are submitted
+  private var countsParts = false
+
   /** The parts of a segment that run as tasks; None to run it as one part on the calling thread */
   private def partsOf(seg: Segment): Option[ScanSplits] =
     val s = seg.scan.charge(seg.scan.source.scanSplits(seg.scan.spec)).orElse(slices(seg.scan))
-    // A scan that runs as one part counts itself when it opens
-    if s.isDefined then
-      seg.scan.countInput(s)
-    seg.rangeRows match
-      case Some(rows) if rowGoal < 0 && slicesProbes(seg.scan, s, rows()) =>
-        probeSlices(seg.scan, s)
-      case _ =>
-        s
+    val r =
+      seg.rangeRows match
+        case Some(rows) if rowGoal < 0 && slicesProbes(seg.scan, s, rows()) =>
+          probeSlices(seg.scan, s)
+        case _ =>
+          s
+    // Slices of rows that were read ahead aren't input again
+    countsParts = r eq s
+    r
 
   /** Whether `scan` has too few parts for the runner, few enough rows to hold, and many pairs */
   private def slicesProbes(scan: ScanOp, s: Option[ScanSplits], rangeRows: Long): Boolean =
@@ -557,10 +563,11 @@ class MorselOp(
         val read = scan.charge {
           s match
             case Some(sp) =>
+              sp.parts.indices.foreach(scan.countPart(sp, _))
               TaskRunner.inParallel(runner, sp.parts.size)(k => readAhead(sp.parts(k)(), memory))
             case None =>
               scan.withDecodeRunner(runner)
-              scan.countInput(None)
+              scan.countInput()
               IndexedSeq(readAhead(scan.source.scan(scan.spec), memory))
         }
         val total = read.iterator.flatMap(_._1).map(_.size.toLong).sum

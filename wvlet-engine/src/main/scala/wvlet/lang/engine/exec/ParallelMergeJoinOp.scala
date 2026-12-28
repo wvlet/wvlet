@@ -204,8 +204,8 @@ class ParallelMergeJoinOp(
     opened ++= ls ++= rs
     (ls, rs) match
       case (Some(l), Some(r)) =>
-        left.scan.countInput(ls)
-        right.scan.countInput(rs)
+        l.parts.indices.foreach(left.scan.countPart(l, _))
+        r.parts.indices.foreach(right.scan.countPart(r, _))
         sides = (Side(left, leftColumn, l), Side(right, rightColumn, r))
       case _ =>
         // A scan of a single part: one merge

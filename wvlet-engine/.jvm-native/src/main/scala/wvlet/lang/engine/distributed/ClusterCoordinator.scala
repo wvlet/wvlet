@@ -1377,8 +1377,8 @@ class ClusterCoordinator(
         .find(_.id == attempt.query)
         .foreach { run =>
           val ts = run.tasks(attempt.stage)(attempt.task)
-          // Any attempt that ran used it, whether or not its output is
-          run.used.add(used)
+          // Whether or not its output is used
+          ts.attemptOf(attempt.attempt).foreach(_.reports(used))
           ts.attemptOf(attempt.attempt)
             .foreach { a =>
               // The first commit wins; a later attempt's output is abandoned
@@ -1726,9 +1726,18 @@ class ClusterCoordinator(
       val worker: WorkerState,
       query: String,
       stage: Int,
-      task: Int
+      task: Int,
+      used: QueryResources
   ):
     var lost = false
+
+    private var hasReported = false
+
+    /** Count what it used, unknown if it ended without telling. Only the first report counts */
+    def reports(u: ResourceUsage): Unit =
+      if !hasReported then
+        hasReported = true
+        used.add(u)
 
     // Its number in the query's write, if it writes files
     var writes = Option.empty[Int]
@@ -1743,6 +1752,7 @@ class ClusterCoordinator(
       if endedMillis == 0L then
         endedMillis = math.max(System.currentTimeMillis(), startedMillis)
         status = s
+        reports(ResourceUsage.unknown)
 
     def endedBefore(millis: Long): Boolean = endedMillis != 0L && endedMillis < millis
 
@@ -2917,7 +2927,9 @@ class ClusterCoordinator(
       if avoid.contains(w) then
         usedAvoided += w
       val number = journal.fold(ts.attempts)(_.attempt(epoch, ts.attempts))
-      ts.current = Attempt(number, w, id, stage, task)
+      if ts.current != null then
+        ts.current.reports(ResourceUsage.unknown)
+      ts.current = Attempt(number, w, id, stage, task, used)
       remember(ts.current)
       ts.leasedNanos = System.nanoTime()
       val s   = stages.stages(stage)

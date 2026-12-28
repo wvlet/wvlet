@@ -49,8 +49,8 @@ trait QueryProgressMonitor extends AutoCloseable:
     */
   def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = {}
 
-  /** The statement reported next runs on the cluster and on this process at once */
-  def engineQueryRaces(): Unit = {}
+  /** The statement reported next runs on the cluster only in part, or on this process at once */
+  def engineQueryRunsHereToo(): Unit = {}
 
   /**
     * What the in-process engine adds the query's CPU time, input, and memory to; None: not counted
@@ -117,7 +117,7 @@ object QueryProgressMonitor:
         .engineQueryStarted(plan, memory)
       override def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = m
         .clusterQueryPlanned(progress)
-      override def engineQueryRaces(): Unit                   = m.engineQueryRaces()
+      override def engineQueryRunsHereToo(): Unit             = m.engineQueryRunsHereToo()
       override def resources: Option[QueryResources]          = m.resources
       override def statementSent(engine: QueryEngine): Unit   = m.statementSent(engine)
       override def statementEnded(usage: ResourceUsage): Unit = m.statementEnded(usage)

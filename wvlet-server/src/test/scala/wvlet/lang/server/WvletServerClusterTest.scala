@@ -21,6 +21,9 @@ import wvlet.lang.api.v1.flow.FlowApi.FlowStartRequest
 import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.api.v1.query.ClusterTaskStatus
 import wvlet.lang.api.v1.query.QueryDetail
+import wvlet.lang.api.v1.query.QueryEngine
+import wvlet.lang.api.v1.query.QueryOutcome
+import wvlet.lang.api.v1.query.QueryUsage
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
@@ -47,6 +50,7 @@ import wvlet.uni.http.RequestAttributes
 import wvlet.uni.test.UniTest
 
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import scala.concurrent.duration.*
 
 /** Queries of a server that coordinates a cluster (`--cluster-port`) of worker processes */
@@ -56,6 +60,17 @@ class WvletServerClusterTest extends UniTest:
   private val lineitem = File("spec/tpch/data/lineitem.parquet").getAbsolutePath
   private val query    =
     s"from '${lineitem}' group by l_returnflag agg l_quantity.sum as q order by l_returnflag"
+
+  // What each query used, by query id, as the server's listeners are told
+  private object usages extends QueryCounters:
+    private val byQuery                       = ConcurrentHashMap[String, QueryUsage]()
+    override def onEvent(e: QueryEvent): Unit =
+      e.usage.foreach(byQuery.put(e.queryId, _))
+      super.onEvent(e)
+
+    def of(d: QueryDetail): QueryUsage =
+      eventually("the usage")(byQuery.containsKey(d.summary.queryId))
+      byQuery.get(d.summary.queryId)
 
   private def withServer[A](
       mode: Option[ExecutionMode],
@@ -80,6 +95,7 @@ class WvletServerClusterTest extends UniTest:
     WvletServer
       .testDesign
       .bindInstance[Profile](profile)
+      .bindInstance[QueryCounters](usages)
       .bindInstance[ServerCluster](ServerCluster(Some(configure(config))))
       .onShutdown(_.close())
       .withSession { session =>
@@ -443,6 +459,8 @@ class WvletServerClusterTest extends UniTest:
       try
         val coordinator = cluster.cluster.get.coordinator
         eventually("two workers")(coordinator.liveWorkers == 2)
+        val here = run(service, s"use device local\n${query}")
+        here.errors shouldBe Nil
         val d = run(service, query)
         d.errors shouldBe Nil
         d.summary.status shouldBe QueryStatus.FINISHED
@@ -450,6 +468,17 @@ class WvletServerClusterTest extends UniTest:
         d.enginePlans.head shouldContain "Runs on the cluster"
         d.enginePlans.head shouldContain "Distributed["
         coordinator.stats.tasks.get() > 0 shouldBe true
+
+        // The workers told what their tasks used, and the server's own engine reads as many rows
+        val used = usages.of(d)
+        used.engine shouldBe Some(QueryEngine.Cluster)
+        used.outcome shouldBe QueryOutcome.FINISHED
+        used.resources.cpuNanos.exists(_ > 0) shouldBe true
+        used.resources.peakMemoryBytes.exists(_ > 0) shouldBe true
+        used.exchangedBytes.exists(_ > 0) shouldBe true
+        usages.of(here).engine shouldBe Some(QueryEngine.Local)
+        usages.of(here).exchangedBytes shouldBe None
+        usages.of(here).resources.inputRows shouldBe used.resources.inputRows
 
         val c = d.clusterQueries.head
         c.running shouldBe false

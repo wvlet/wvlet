@@ -72,6 +72,14 @@ class QueryRecorderTest extends UniTest:
     usageOf(QueryRecorder()).engines shouldBe Nil
   }
 
+  test("should not hide a statement without a report behind reports of other statements") {
+    val r = QueryRecorder()
+    r.statementSent(QueryEngine.sql("duckdb", "d"))
+    r.statementSent(trino)
+    Seq(1, 2, 3).foreach(_ => r.statementEnded(used(1)))
+    usageOf(r).resources shouldBe ResourceUsage.unknown
+  }
+
   test("should tell which engines ran a statement on the cluster") {
     def enginesOf(f: QueryRecorder => Unit): Seq[QueryEngine] =
       val r = QueryRecorder()
@@ -81,7 +89,7 @@ class QueryRecorderTest extends UniTest:
     enginesOf(_.clusterQueryPlanned(() => None)) shouldBe Seq(QueryEngine.Cluster)
     enginesOf { r =>
       r.clusterQueryPlanned(() => None)
-      r.engineQueryRaces()
+      r.engineQueryRunsHereToo()
     } shouldBe Seq(QueryEngine.Cluster, QueryEngine.Local)
   }
 
@@ -92,6 +100,7 @@ class QueryRecorderTest extends UniTest:
       Some(message)
     )
     outcome(StatusCode.RESOURCE_EXHAUSTED) shouldBe QueryOutcome.OUT_OF_MEMORY
+    outcome(StatusCode.RESOURCE_EXHAUSTED, "raise maxRemoteRows") shouldBe QueryOutcome.FAILED
     outcome(StatusCode.OPERATION_TIMED_OUT) shouldBe QueryOutcome.TIMED_OUT
     outcome(StatusCode.SYNTAX_ERROR) shouldBe QueryOutcome.FAILED
     outcome(StatusCode.SYNTAX_ERROR, "Out of Memory Error: failed to allocate") shouldBe

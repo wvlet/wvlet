@@ -16,6 +16,7 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.exec.EndedUsage
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.SourceDescriptor
@@ -717,7 +718,7 @@ class ClusterWorker(
           used.addMemory(Some(sp.bytesWritten), Some(0L))
         }
       used.addMemory(Some(0L), Some(held.peakBytes))
-      report(rt)(coordinator.complete(info.id, a, buckets, keyStats, files, used.usage))
+      report(rt)(coordinator.complete(info.id, a, buckets, keyStats, files, EndedUsage.of(used)))
       if spills && exchangeMemory.limitBytes < Long.MaxValue then
         finished.synchronized {
           // Attempts dropped or with every page released hold nothing to spill

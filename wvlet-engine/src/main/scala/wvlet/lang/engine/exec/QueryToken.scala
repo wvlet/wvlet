@@ -232,12 +232,12 @@ object QueryToken:
     t.resources = resources
     resume(t)(body(t))
 
-  /** Count what a scan of the current thread's query reads; None for what it can't tell */
-  private[exec] def countInput(rows: => Option[Long], bytes: Option[Long] => Option[Long]): Unit =
+  /** Add the rows and bytes that a scan of the current thread's query reads; None: not known */
+  private[exec] def countInput(input: => (Option[Long], Option[Long])): Unit =
     val t = current
     if t != null && t.resources != null then
-      val n = rows
-      t.resources.addInput(n, bytes(n))
+      val (rows, bytes) = input
+      t.resources.addInput(rows, bytes)
 
   /** A token for a query run in several steps, each through [[resume]] */
   private[engine] def open(): QueryToken = QueryToken(current)

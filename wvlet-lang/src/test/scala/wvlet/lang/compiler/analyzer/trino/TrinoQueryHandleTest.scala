@@ -99,6 +99,12 @@ class TrinoQueryHandleTest extends UniTest:
     usageOf(multiPage)(_ => ()).size shouldBe 1
   }
 
+  test("should report what a query used when it finished before its last rows were read") {
+    val page = s"""{"id":"q1","nextUri":"/p2",${lastStats}}"""
+    usageOf(multiPage + ("/p1" -> page))(_.batches().next()).map(_.cpuNanos) shouldBe
+      List(Some(12000000L))
+  }
+
   test("should tell a lack of memory and a time limit from other errors") {
     def failing(name: String) = Map(
       "/p1" -> s"""{"id":"q1","error":{"errorName":"${name}","message":"m"},${lastStats}}"""

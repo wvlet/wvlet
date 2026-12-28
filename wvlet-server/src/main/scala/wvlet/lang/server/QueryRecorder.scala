@@ -1,5 +1,6 @@
 package wvlet.lang.server
 
+import wvlet.lang.engine.exec.EndedUsage
 import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
@@ -59,11 +60,13 @@ class QueryRecorder(
 
   private val counted = QueryResources()
   // What ran the statements so far, and whether each ran on the cluster alone or in part
-  private var engines       = Vector.empty[QueryEngine]
-  private var usesCluster   = false
-  private var races         = false
-  private var ranInProcess  = false
-  private var statements    = 0
+  private var engines      = Vector.empty[QueryEngine]
+  private var usesCluster  = false
+  private var runsHereToo  = false
+  private var ranInProcess = false
+  // Whether a statement was sent whose usage isn't reported, and whether one before it was
+  private var awaitsUsage   = false
+  private var hasSilent     = false
   private var reportedUsage = Vector.empty[ResourceUsage]
 
   override def resources: Option[QueryResources] = Some(counted)
@@ -74,16 +77,18 @@ class QueryRecorder(
       engines :+= e
 
   override def statementSent(engine: QueryEngine): Unit = synchronized {
-    statements += 1
+    hasSilent ||= awaitsUsage
+    awaitsUsage = true
     ranOn(engine)
   }
 
   override def statementEnded(usage: ResourceUsage): Unit = synchronized {
+    awaitsUsage = false
     reportedUsage :+= usage
   }
 
-  override def engineQueryRaces(): Unit = synchronized {
-    races = true
+  override def engineQueryRunsHereToo(): Unit = synchronized {
+    runsHereToo = true
   }
 
   /**
@@ -100,8 +105,8 @@ class QueryRecorder(
       q.stages.filter(s => read.contains(s.id)).map(_.outputBytes).sum
     }
     synchronized {
-      val silent = Option.when(reportedUsage.size < statements)(ResourceUsage.unknown)
-      val parts  = Option.when(ranInProcess)(counted.usage) ++ reportedUsage ++ silent
+      val silent = Option.when(hasSilent || awaitsUsage)(ResourceUsage.unknown)
+      val parts  = Option.when(ranInProcess)(EndedUsage.of(counted)) ++ reportedUsage ++ silent
       QueryUsage(
         engines,
         outcome,
@@ -171,10 +176,10 @@ class QueryRecorder(
       ranInProcess = true
       if usesCluster then
         ranOn(QueryEngine.Cluster)
-      if races || !usesCluster then
+      if runsHereToo || !usesCluster then
         ranOn(QueryEngine.Local)
       usesCluster = false
-      races = false
+      runsHereToo = false
       lastIsKept = text.isDefined && plans.size < QueryRecorder.MaxStatements
       text.foreach(t =>
         if plans.size < QueryRecorder.MaxStatements then
@@ -224,7 +229,8 @@ object QueryRecorder:
             QueryOutcome.TIMED_OUT
           case StatusCode.QUERY_CANCELLED =>
             QueryOutcome.CANCELED
-          case StatusCode.RESOURCE_EXHAUSTED =>
+          // The limit of rows from a remote connector isn't about memory
+          case StatusCode.RESOURCE_EXHAUSTED if !message.exists(_.contains("maxRemoteRows")) =>
             QueryOutcome.OUT_OF_MEMORY
           // DuckDB's error has no code of its own
           case _ if message.exists(_.contains("Out of Memory Error")) =>

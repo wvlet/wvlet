@@ -17,7 +17,8 @@ import wvlet.lang.compiler.query.QueryResources
 
 /**
   * Counts the CPU time that threads spend for a query. The thread's CPU clock is read when it
-  * starts and stops working for the query, so once per pool task and not per batch
+  * starts and stops working for the query, so once per pool task, and once per pull of a streamed
+  * query
   */
 private[exec] object CpuCharge:
   /** What a thread is charged to, and the CPU time in it that another query is charged for */
@@ -32,6 +33,7 @@ private[exec] object CpuCharge:
       body
     else
       val frame = Frame(resources)
+      resources.startWork()
       val start = TaskRunner.threadCpuNanos()
       running.set(frame)
       try
@@ -40,9 +42,9 @@ private[exec] object CpuCharge:
         running.set(outer)
         val end = TaskRunner.threadCpuNanos()
         if start < 0 || end < 0 then
-          resources.addCpu(None)
+          resources.endWork(None)
         else
-          resources.addCpu(Some(end - start - frame.excluded))
+          resources.endWork(Some(end - start - frame.excluded))
           if outer != null then
             outer.excluded += end - start
 

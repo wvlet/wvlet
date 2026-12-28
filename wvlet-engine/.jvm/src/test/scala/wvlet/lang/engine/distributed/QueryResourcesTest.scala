@@ -13,6 +13,10 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.engine.exec.EndedUsage
+import wvlet.lang.engine.SpooledResult
+import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
@@ -22,7 +26,13 @@ import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.exec.QueryToken
+import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
+import java.nio.file.Paths
+import java.sql.DriverManager
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** What the engine counts of a query's resources, on this process and on a cluster */
 class QueryResourcesTest extends UniTest:
@@ -42,12 +52,21 @@ class QueryResourcesTest extends UniTest:
     override def resources: Option[QueryResources]         = Some(counted)
     override def reportProgress(metric: QueryMetric): Unit = ()
 
+  // Run a query of spec/tpch, and return what was counted
+  private def counted(query: String)(run: Context ?=> Relation => Unit): ResourceUsage =
+    countedUnit(compiler.localCompilationUnits.find(_.sourceFile.fileName == s"${query}.wv").get)(
+      run
+    )
+
+  private def countedUnit(unit: CompilationUnit)(run: Context ?=> Relation => Unit): ResourceUsage =
+    val compiled = compiler.compileSingleUnit(unit).context
+    val monitor  = Counting()
+    val ctx      = compiled.withQueryProgressMonitor(monitor)
+    run(using ctx)(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))
+    EndedUsage.of(monitor.counted)
+
   private def usageOf(e: WvletEngine, query: String): ResourceUsage =
-    val unit    = compiler.localCompilationUnits.find(_.sourceFile.fileName == s"${query}.wv").get
-    val monitor = Counting()
-    given ctx: Context = compiler.compileSingleUnit(unit).context.withQueryProgressMonitor(monitor)
-    e.execute(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))
-    monitor.counted.usage
+    counted(query)(q => e.execute(q))
 
   private def rowsOf(tables: String*): Long =
     val e = engine()
@@ -59,16 +78,15 @@ class QueryResourcesTest extends UniTest:
   }
 
   test("should count a query whose rows are pulled one batch at a time") {
-    val e              = engine()
-    val unit           = compiler.localCompilationUnits.find(_.sourceFile.fileName == "q6.wv").get
-    val monitor        = Counting()
-    given ctx: Context = compiler.compileSingleUnit(unit).context.withQueryProgressMonitor(monitor)
-    val stream         = e.openStream(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))
-    while stream.next() != null do
-      (
-    )
-    stream.close()
-    val streamed = monitor.counted.usage
+    val e        = engine()
+    val streamed =
+      counted("q6") { q =>
+        val stream = e.openStream(q)
+        while stream.next() != null do
+          (
+        )
+        stream.close()
+      }
     streamed.inputRows shouldBe usageOf(engine(), "q6").inputRows
     streamed.cpuNanos.exists(_ > 0) shouldBe true
     streamed.peakMemoryBytes.exists(_ > 0) shouldBe true
@@ -79,7 +97,7 @@ class QueryResourcesTest extends UniTest:
     val e       = engine()
     val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withWorkerThreads(2))
     try
-      val distributed = e.withAccelerator(ClusterAccelerator(cluster))
+      val distributed = e.withAccelerator(ClusterAccelerator(cluster, ModeOptions.distributed))
       local.foreach { (q, l) =>
         val c = usageOf(distributed, q)
         (q, c.inputRows) shouldBe (q, l.inputRows)
@@ -92,6 +110,105 @@ class QueryResourcesTest extends UniTest:
       }
     finally
       cluster.close()
+  }
+
+  // 20480 rows in 10 row groups of 2048, with ascending ids
+  private lazy val rowGroups: String =
+    val dir  = Files.createDirectories(Paths.get("target/engine-test").toAbsolutePath)
+    val path = dir.resolve("query_resources.parquet")
+    Files.deleteIfExists(path)
+    Class.forName("org.duckdb.DuckDBDriver")
+    val conn = DriverManager.getConnection("jdbc:duckdb:")
+    try conn
+        .createStatement()
+        .execute(
+          s"copy (select range as id, range % 7 as k from range(20480)) to '${path}' (format parquet, row_group_size 2048)"
+        )
+    finally conn.close()
+    path.toString
+
+  test("should count only the row groups that a query reads") {
+    def rowsRead(q: String): Option[Long] =
+      val u =
+        countedUnit(CompilationUnit.fromWvletString(s"from '${rowGroups}' ${q}"))(q =>
+          WvletEngine().execute(q)
+        )
+      u.inputBytes.exists(_ > 0) shouldBe !u.inputRows.contains(0L)
+      u.inputRows
+    rowsRead("select id, k") shouldBe Some(20480L)
+    rowsRead("where id < 4096 select id, k") shouldBe Some(4096L)
+    // Fewer than two row groups are read as one part
+    rowsRead("where id < 100 select id, k") shouldBe Some(2048L)
+    rowsRead("where id < 0 select id, k") shouldBe Some(0L)
+    rowsRead("select id, k limit 10").exists(_ < 20480L) shouldBe true
+  }
+
+  test("should not tell what a query used when a task was lost with its worker") {
+    val e       = engine()
+    val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withWorkerThreads(2))
+    val lost    = AtomicBoolean()
+    cluster.setOnAttemptStart((_, i) =>
+      if lost.compareAndSet(false, true) then
+        cluster.killWorker(i)
+    )
+    try
+      usageOf(
+        e.withAccelerator(ClusterAccelerator(cluster, ModeOptions.distributed)),
+        "q3"
+      ) shouldBe ResourceUsage.unknown
+      lost.get() shouldBe true
+    finally
+      cluster.close()
+  }
+
+  test("should count a task once when a worker reports it twice") {
+    val e                             = engine()
+    val o                             = ClusterOptions().withWorkers(1).withWorkerThreads(1)
+    var worker: Option[ClusterWorker] = None
+    val transport                     =
+      new PageTransport:
+        def fetcher(w: WorkerInfo, task: ProducerTask, attempt: Int, consumer: String) =
+          PageTransport.direct(
+            worker.get.output,
+            AttemptId(task.query, task.stage, task.task, attempt),
+            consumer,
+            o.heartbeatMillis,
+            1
+          )
+    val c     = ClusterCoordinator(e, o, transport)
+    val twice =
+      new SwitchedCoordinator(c):
+        override def complete(
+            worker: String,
+            attempt: AttemptId,
+            stats: IndexedSeq[BucketStats],
+            keys: Map[Int, KeyStats],
+            files: Seq[WrittenFile],
+            used: ResourceUsage
+        ): Unit =
+          super.complete(worker, attempt, stats, keys, files, used)
+          super.complete(worker, attempt, stats, keys, files, used)
+    val w = ClusterWorker(WorkerInfo("w0", "local/w0"), e, twice, transport, o)
+    worker = Some(w)
+    w.start()
+    try
+      val cluster =
+        new QueryCluster:
+          def stats: ClusterStats                                          = c.stats
+          def optimizer: OptimizerOptions                                  = e.optimizer
+          def options: ClusterOptions                                      = c.options
+          def prepare(plan: RuntimePlan): ClusterPlan                      = c.prepare(plan)
+          def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = c.run(plan, cancel)
+          def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = c.write(
+            plan,
+            write,
+            cancel
+          )
+      usageOf(e.withAccelerator(ClusterAccelerator(cluster, ModeOptions.distributed)), "q3")
+        .inputRows shouldBe Some(rowsOf("customer", "orders", "lineitem"))
+    finally
+      w.close()
+      c.close()
   }
 
   test("should charge a thread's time to one query at a time") {

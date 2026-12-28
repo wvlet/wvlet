@@ -102,8 +102,8 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
         val progress = c.progress
         monitor.clusterQueryPlanned(() => progress.current)
       }
-      if op.isInstanceOf[RaceOp] then
-        monitor.engineQueryRaces()
+      if !op.isInstanceOf[ClusterOp] && clusterOps(op).nonEmpty then
+        monitor.engineQueryRunsHereToo()
       op match
         // Its rows are the query's
         case c: ClusterOp =>

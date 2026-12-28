@@ -29,12 +29,15 @@ final class ClusterProgress:
   @volatile
   private var read: () => Option[ClusterQuery] = () => None
 
-  /** What the tasks that completed used, with those of runs that started over */
+  /**
+    * What the task attempts used, with those of runs that started over. Unknown once an attempt
+    * ended without telling, as one that failed, was stopped, or was lost with its worker
+    */
   val used: QueryResources = QueryResources()
 
   /**
-    * Count what the cluster used for the current thread's query, which ended there. That of a query
-    * that failed is unknown, since its tasks that didn't complete reported nothing
+    * Count what the cluster used for the current thread's query, which ended there: unknown for one
+    * that failed, maybe before its tasks started
     */
   private[distributed] def countUsed(succeeded: Boolean): Unit = Option(QueryToken.current)
     .flatMap(t => Option(t.resources))

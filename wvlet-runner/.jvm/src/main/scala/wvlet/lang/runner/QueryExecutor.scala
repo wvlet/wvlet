@@ -1343,8 +1343,9 @@ class QueryExecutor(
         val batch  = StringRows.toBatch(schema, rows.map(_.map(v => Option(v).map(_.toString))))
         session.registerTemporary(MemTable(table, schema, Seq(batch)))
       case None =>
-        given QueryProgressMonitor = context.queryProgressMonitor
-        def lit(v: Any): String    =
+        given monitor: QueryProgressMonitor = context.queryProgressMonitor
+        monitor.statementSent(sqlEngine)
+        def lit(v: Any): String =
           v match
             case null =>
               "null"

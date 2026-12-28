@@ -71,13 +71,13 @@ final class BucketedSource(val inner: TableSource, val column: String, val bucke
   override def realRange(column: String): Option[(Double, Double)] = inner.realRange(column)
   override def estimatedRows: Option[Long]                         = inner.estimatedRows
   override def isInput: Boolean                                    = inner.isInput
-  override def scannedRows: Option[Long]                           = inner.scannedRows
-  override def estimatedDistinct(column: String): Option[Double]   = inner.estimatedDistinct(column)
-  override def valueCounts(column: String): Option[ValueCounts]    = inner.valueCounts(column)
-  override def keyRunLength(column: String): Option[Double]        = inner.keyRunLength(column)
-  override def uniqueKeys: Seq[Seq[String]]                        = inner.uniqueKeys
-  override def noNulls(column: String): Boolean                    = inner.noNulls(column)
-  override def bucketCount(column: String): Option[Int]            = inner.bucketCount(column)
+  override def scanned(spec: ScanSpec): (Option[Long], Option[Long]) = inner.scanned(spec)
+  override def estimatedDistinct(column: String): Option[Double] = inner.estimatedDistinct(column)
+  override def valueCounts(column: String): Option[ValueCounts]  = inner.valueCounts(column)
+  override def keyRunLength(column: String): Option[Double]      = inner.keyRunLength(column)
+  override def uniqueKeys: Seq[Seq[String]]                      = inner.uniqueKeys
+  override def noNulls(column: String): Boolean                  = inner.noNulls(column)
+  override def bucketCount(column: String): Option[Int]          = inner.bucketCount(column)
   override def bucketSplits(spec: ScanSpec, column: String): Option[ScanSplits] = inner
     .bucketSplits(spec, column)
 

@@ -252,7 +252,10 @@ class TrinoQueryHandle(
       try
         if !state.isTerminal then
           cancel()
-      finally client.close()
+        // Trino may have finished before its last rows were read
+        reportEnd()
+      finally
+        client.close()
 
   /**
     * Internal: fold one Trino response page into the handle's state and return the page's rows.

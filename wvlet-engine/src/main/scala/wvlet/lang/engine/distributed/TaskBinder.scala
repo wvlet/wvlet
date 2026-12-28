@@ -186,11 +186,11 @@ final class SlicedSource(val inner: TableSource, slice: Int, of: Int, chunks: Op
   override def estimatedRows: Option[Long]                         = inner.estimatedRows
   override def isInput: Boolean                                    = inner.isInput
   // The task of slice 0 counts a source that is read whole by each task
-  override def scannedRows: Option[Long] =
+  override def scanned(spec: ScanSpec): (Option[Long], Option[Long]) =
     if slice == 0 then
-      inner.scannedRows
+      inner.scanned(spec)
     else
-      Some(0L)
+      (Some(0L), Some(0L))
 
   override def estimatedDistinct(column: String): Option[Double] = inner.estimatedDistinct(column)
   override def valueCounts(column: String): Option[ValueCounts]  = inner.valueCounts(column)
