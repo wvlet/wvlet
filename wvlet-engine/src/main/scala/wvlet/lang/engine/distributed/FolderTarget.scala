@@ -15,22 +15,30 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.lstore.LogProtocol
+import wvlet.lang.engine.exec.Background
+import wvlet.lang.lstore.LogStorage
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
+import wvlet.uni.log.LogSupport
+
+import java.util.concurrent.ConcurrentHashMap
+import scala.util.control.NonFatal
 
 /**
   * A folder of Parquet files on a local or shared file system, as the target of one write
   * (`design/distributed.md`, Parquet folders). The files are written in a hidden folder next to it,
   * and one directory rename publishes them: onto the new or empty folder, or, for an `append` to a
   * folder with files, as a sub-folder of it. `writeEmpty` writes a file without rows, which keeps
-  * the columns of an empty result
+  * the columns of an empty result. `durableLocation` is where another process finds the durable
+  * query of the write
   */
 final class FolderTarget(
     folder: String,
     writeId: String,
     append: Boolean,
-    writeEmpty: String => Unit
+    writeEmpty: String => Unit,
+    durableLocation: Option[String] = None
 ) extends WriteTarget:
   import FolderTarget.*
 
@@ -50,8 +58,36 @@ final class FolderTarget(
   /** Whether the files join those of the folder, whose columns they must have */
   val adds: Boolean = append && !isEmpty(root)
 
+  /**
+    * Run the write as `body`, so that no other write takes its hidden folder for an abandoned one
+    */
+  def whileAlive[A](everyMillis: Long = AliveMillis)(body: => A): A =
+    running.add(staging)
+    signs = Some(Background.every(everyMillis, "wvlet-write-alive")(showAlive()))
+    try
+      body
+    finally
+      stopSigns()
+      running.remove(staging)
+
+  private var signs = Option.empty[AutoCloseable]
+
+  private def stopSigns(): Unit =
+    signs.foreach(_.close())
+    signs = None
+
+  private def showAlive(): Unit =
+    if FileSystem.isDirectory(staging) then
+      FileSystem.writeString(s"${staging}/${AliveFile}", "")
+
+  override def resumableAs(query: String): Unit = FileSystem.writeString(
+    s"${staging}/${ResumableFile}",
+    s"${durableLocation.getOrElse("")}\n${query}"
+  )
+
   override def prepare(): Unit =
     FileSystem.createDirectoryIfNotExists(attempts)
+    showAlive()
     if FileSystem.isDirectory(root) then
       // Now, not after the query
       val probe = s"${staging}/probe"
@@ -190,13 +226,93 @@ final class FolderTarget(
 
   /** Remove the hidden folder, once the write ended */
   override def close(): Unit =
+    // A sign would make the folder again
+    stopSigns()
     if FileSystem.exists(staging) then
       FileSystem.deleteRecursively(staging)
 
 end FolderTarget
 
-object FolderTarget:
+object FolderTarget extends LogSupport:
   private val all = ListOptions.default.withIncludeHidden(true)
+
+  // In the hidden folder of a write: rewritten while a process runs the write, and the location and
+  // the id of the durable query with which another process can finish it
+  private val AliveFile     = "alive"
+  private val ResumableFile = "resumable"
+  private val stagingFiles  = Set("attempts", "commit", "probe", AliveFile, ResumableFile)
+
+  private val AliveMillis: Long = 60L * 60 * 1000
+
+  /** How long a hidden folder stays after the last sign of its write */
+  val AbandonedMillis: Long = LogStorage.GraceMillis
+
+  // The hidden folders of the writes that this process runs
+  private val running = ConcurrentHashMap.newKeySet[String]()
+
+  private val WriteId = "[0-7][0-9a-hjkmnp-tv-z]{25}".r
+
+  /**
+    * Delete the hidden folders that earlier writes to `root` ([[FolderTarget.root]]) left behind:
+    * those without a new file for [[AbandonedMillis]] before `now`. One that another process may
+    * still finish stays, unless `isGone(location, query)` says that nobody can go on with its
+    * durable query. Returns the folders deleted
+    */
+  def deleteAbandoned(root: String, now: Long = System.currentTimeMillis())(
+      isGone: (String, String) => Boolean
+  ): Seq[String] =
+    val i      = root.lastIndexOf('/')
+    val prefix = s".${root.substring(i + 1)}."
+    try
+      FileSystem
+        .list(root.substring(0, i + 1), all)
+        .filter(p =>
+          p.fileName.startsWith(prefix) && WriteId.matches(p.fileName.stripPrefix(prefix))
+        )
+        .filter { p =>
+          try
+            isAbandoned(p, now, isGone) && {
+              info(s"Deleting ${p.posixPath}, which an unfinished write to ${root} left behind")
+              FileSystem.deleteRecursively(p)
+            }
+          catch
+            // Another write may be deleting it
+            case NonFatal(e) =>
+              warn(s"Failed to delete ${p.posixPath}, which an unfinished write left: ${e}")
+              false
+        }
+        .map(_.posixPath)
+    catch
+      case NonFatal(e) =>
+        warn(s"Failed to look for what unfinished writes to ${root} left: ${e}")
+        Nil
+      case _: InterruptedException =>
+        // The caller's write landed, so a cancel comes too late to fail it
+        Thread.currentThread().interrupt()
+        Nil
+
+  end deleteAbandoned
+
+  private def isAbandoned(p: IOPath, now: Long, isGone: (String, String) => Boolean): Boolean =
+    val dir                          = p.posixPath
+    def isOld(file: IOPath): Boolean = FileSystem
+      .info(file)
+      .lastModified
+      .exists(_.toEpochMilli < now - AbandonedMillis)
+    def cannotResume: Boolean =
+      val file = s"${dir}/${ResumableFile}"
+      !FileSystem.exists(file) || {
+        FileSystem.readString(file).split('\n') match
+          case Array(location, query) if location.nonEmpty =>
+            isGone(location, query)
+          case _ =>
+            false
+      }
+    !running.contains(dir) && linkOf(p).isEmpty && FileSystem.isDirectory(p) &&
+    FileSystem.list(p, all).forall(f => stagingFiles.contains(f.fileName)) && isOld(p) &&
+    FileSystem.list(p, all.withRecursive(true)).forall(isOld) && cannotResume
+
+  end isAbandoned
 
   /** Whether `folder` has nothing in it, or doesn't exist */
   def isEmpty(folder: String): Boolean =

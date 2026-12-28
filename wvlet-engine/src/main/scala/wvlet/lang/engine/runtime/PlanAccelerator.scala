@@ -44,6 +44,15 @@ trait PlanAccelerator:
     */
   def resumed(query: String): Option[WritingOperator] = None
 
+  /** Where this keeps the durable queries that another process can go on with, if it does */
+  def durableLocation: Option[String] = None
+
+  /**
+    * Whether no process goes on with the durable query `query` of [[durableLocation]] anymore. Only
+    * for a query that doesn't run
+    */
+  def isGone(query: String): Boolean = false
+
   /**
     * Whether the subtrees this accelerator runs compute the shared CTEs they read from the CTE
     * bodies, instead of reading the CPU's shared results. The planner then skips computing shared

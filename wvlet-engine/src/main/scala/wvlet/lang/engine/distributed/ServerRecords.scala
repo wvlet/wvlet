@@ -52,6 +52,9 @@ final class ServerRecords(store: ObjectStore, root: ObjectUri):
     ExchangePaths.under(root, s"${ServerRecords.Folder}/")
   )
 
+  /** Whether a server keeps the durable query `query` */
+  def isRecorded(query: String): Boolean = all().exists(_._1.query == query)
+
   private def list(folder: ObjectUri): Seq[(ServerRecord, ObjectInfo)] = store
     .list(folder, recursive = true)
     .filterNot(_.isDirectory)

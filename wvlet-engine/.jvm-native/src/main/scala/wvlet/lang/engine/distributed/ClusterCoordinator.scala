@@ -388,6 +388,9 @@ trait QueryCluster:
     */
   def resumed(query: String): Option[WritingOperator] = None
 
+  /** Where the durable queries of this cluster are, if it runs any */
+  def exchangeStore: Option[ExchangeStore] = None
+
   /**
     * Counters by name, for benchmarks: monotonic except those ending in `peak_bytes`. Empty for a
     * cluster that keeps none

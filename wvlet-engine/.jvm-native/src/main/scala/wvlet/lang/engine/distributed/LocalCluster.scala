@@ -123,6 +123,8 @@ class LocalCluster(engine: WvletEngine, clusterOptions: ClusterOptions = Cluster
 
   override def resumed(query: String): Option[WritingOperator] = Some(ResumedOp(coordinator, query))
 
+  override def exchangeStore: Option[ExchangeStore] = options.exchangeStore
+
   /**
     * Stop the coordinator and every worker as if the process died: a `durable` query's objects stay
     * for another cluster to [[ClusterCoordinator.resume]] (for tests)

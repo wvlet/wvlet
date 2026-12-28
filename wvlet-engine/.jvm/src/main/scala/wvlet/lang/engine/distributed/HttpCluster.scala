@@ -66,6 +66,8 @@ class HttpCluster(
 
   override def resumed(query: String): Option[WritingOperator] = Some(ResumedOp(coordinator, query))
 
+  override def exchangeStore: Option[ExchangeStore] = options.exchangeStore
+
   def close(): Unit =
     coordinator.close()
     server.close()

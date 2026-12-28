@@ -44,6 +44,21 @@ final case class ExchangeStore(
   def withLocation(l: ObjectDatabase): ExchangeStore = copy(location = Some(l))
   def noLocation(): ExchangeStore                    = copy(location = None)
 
+  /**
+    * What tells this location from every other one: the folder and the service that has it, as two
+    * services may have buckets of one name. None if the service isn't known
+    */
+  def identity: Option[String] =
+    for
+      l <- location
+      a = LogDatabases.resolved(l).access
+      endpoint <-
+        if root.scheme == "s3" then
+          Some(a.s3.endpoint.getOrElse("AWS"))
+        else
+          a.endpoint
+    yield s"${root} at ${endpoint}"
+
   /** `store`, counting requests */
   val io: CountingObjectStore = CountingObjectStore(store)
 
