@@ -691,7 +691,7 @@ The guide covers the order of work, dbt's configs, macros, `dbt_utils`, and test
 
 - **References are names.** `ref('orders')` is `orders`, and `source('raw', 'orders')` is the table `raw.orders`.
 - **Incremental models have no filter.** The `{% if is_incremental() %}` block goes away, because a Wvlet [incremental model](#incremental-models) finds the changed rows itself. A `unique_key` becomes the `primary key` of a declaration that the model `extends`.
-- **Tests on columns become [constraints](#data-tests)**, and other tests become queries in `tests/`.
+- **`unique` and `not_null` tests become [constraints](#data-tests)** on the model's declaration, and other tests become `test` queries.
 - **Macros become functions, query fragments, or models with parameters.** Wvlet has no text-template layer like Jinja. Templates would lose compile-time type checking, and with it the ability to compile one model to several SQL engines.
 - **Hooks, tags, grants, and exposures have no counterpart.** Ask the agent for a list of what it left out.
 

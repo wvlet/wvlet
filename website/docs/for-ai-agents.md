@@ -25,7 +25,7 @@ In Claude Code:
 
 Every CLI (npm, Homebrew, and the release packages) also embeds the skill of its own version, so agents without plugin support, or offline, read the guide that matches the installed compiler:
 
-- `wvlet skill` prints `SKILL.md`; `wvlet skill syntax` (or `models`, `testing`, `cli`) prints a reference; `wvlet skill files` lists the files.
+- `wvlet skill` prints `SKILL.md`; `wvlet skill syntax` (or `models`, `testing`, `cli`, `dbt-migration`) prints a reference, the last one a guide for rewriting a dbt project in Wvlet; `wvlet skill files` lists the files.
 - `wvlet skill install` installs the skill for Claude Code, Codex, and Pi. Choose agents with `--agent claude,codex,pi`, and install for every project with `--global`. Re-run it after upgrading wvlet to update the skill.
 
 | Agent | Project install | `--global` install |

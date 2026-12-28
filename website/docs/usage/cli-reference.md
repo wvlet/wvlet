@@ -311,7 +311,7 @@ Print or install the AI-agent skill embedded in this wvlet version, so coding ag
 
 ```bash
 wvlet skill                          # SKILL.md
-wvlet skill syntax                   # references/syntax.md (also models, testing, cli)
+wvlet skill syntax                   # references/syntax.md (also models, testing, cli, dbt-migration)
 wvlet skill files                    # list the files
 wvlet skill install                  # install for Claude Code, Codex, and Pi in this project
 wvlet skill install -a claude -g     # install for Claude Code in ~/.claude/skills
