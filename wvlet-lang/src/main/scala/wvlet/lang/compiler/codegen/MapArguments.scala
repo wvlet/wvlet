@@ -42,9 +42,6 @@ end MapArguments
 /** Decides what the arguments of a map are */
 object MapArguments:
 
-  /** `concat` and `reverse` have the type string also for lists */
-  private val alsoOfLists = Set("concat", "reverse")
-
   /** The meaning of `args`, by their types as far as they are known */
   def of(args: List[Expression]): MapArguments =
     args match
@@ -76,19 +73,29 @@ object MapArguments:
       case c: Cast =>
         isScalar(c.castType)
       case _ =>
-        isScalar(e.dataType) && !(e :: e.collectSubExpressions).exists(canBeListOfStringType)
+        isScalar(e.dataType) && !(e :: e.collectSubExpressions).exists(returnsUntypedList)
 
-  private def canBeListOfStringType(e: Expression): Boolean =
+  /**
+    * Whether a call can return a list that `BuiltinFunctions` gives the type of a single value:
+    * `concat` and `reverse` of lists, and `max(x, n)`, the n largest values
+    */
+  private def returnsUntypedList(e: Expression): Boolean =
     e match
-      case FunctionApply(base: NameExpr, args, _, _, _, _)
-          if alsoOfLists.contains(base.leafName.toLowerCase) =>
+      case FunctionApply(base: NameExpr, args, _, _, _, _) =>
         val receiver =
           base match
             case d: DotRef =>
               List(d.qualifier)
             case _ =>
               Nil
-        !(receiver ++ args.map(_.value)).exists(isScalar)
+        val operands = receiver ++ args.map(_.value)
+        base.leafName.toLowerCase match
+          case "concat" | "reverse" =>
+            !operands.forall(isScalar)
+          case "max" | "min" =>
+            operands.size > 1
+          case _ =>
+            false
       case _ =>
         false
 

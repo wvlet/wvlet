@@ -48,7 +48,7 @@ class TrinoMapTest extends WvletDITest:
       .toList
 
   test("should keep the rows of a map") {
-    for sql <- MapQueries.queries do
+    for sql <- MapQueries.queries ++ MapQueries.trinoQueries do
       val expected = rows(sql)
       expected.size shouldBe 1
       (sql, rows(MapQueries.printed(sql, Trino))) shouldBe (sql, expected)

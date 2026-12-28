@@ -47,6 +47,9 @@ class MapArgumentsTest extends UniTest:
     for (keys, values) <- Seq(
         "concat(ks, [3])"          -> "concat(vs, ['c'])",
         "reverse(ks)"              -> "reverse(vs)",
+        "concat(ks, 3)"            -> "concat(vs, 'c')",
+        "max(n, 2)"                -> "max(n, 2)",
+        "concat(max(n, 2), ks)"    -> "concat(vs, vs)",
         "coalesce(ks, [3])"        -> "coalesce(vs, ['c'])",
         "ks + ks"                  -> "vs + vs",
         "if n > 0 then ks else ks" -> "if n > 0 then vs else vs",

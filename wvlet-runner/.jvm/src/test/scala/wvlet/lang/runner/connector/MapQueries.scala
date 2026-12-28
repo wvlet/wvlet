@@ -43,11 +43,19 @@ object MapQueries:
     s"select map(case when n = 7 then ks end, vs) as m from ${lists}",
     s"select map(concat(ks, array[3]), concat(vs, array['c'])) as m from ${lists}",
     s"select map(coalesce(concat(ks, array[3]), ks), concat(vs, array['c'])) as m from ${lists}",
+    "select map(max(k, 2), max(v, 2)) as m from (values (1, 'a'), (2, 'b')) as t(k, v)",
+    s"select map(max(n, 2), array['x']) as m from ${lists}",
     s"select map(array_agg(n), array_agg(n)) as m from ${lists}",
     s"select map(ks, vs)[2] as m from ${lists}",
     s"select map(ks, null) as m from ${lists}",
     "select map(array[1, 2], array['a', 'b']) as m",
     "select map() as m"
+  )
+
+  /** Lists that only Trino joins with an element */
+  val trinoQueries: List[String] = List(
+    s"select map(concat(ks, 3), concat(vs, 'c')) as m from ${lists}",
+    s"select map(reverse(ks), reverse(vs)) as m from ${lists}"
   )
 
   /** Pairs of a key and a value, as Hive reads them, and a query of the same rows */
