@@ -20,7 +20,7 @@
 - Prediction, in this order: the template's own runs on the engine, scaled by input size; runs of similar plans; the rule of mode selection. The last two are corrected by how the template compares on an engine that did run it.
 - The median of the last ten runs, not the mean, so that a rare long run doesn't move a query. Three runs in a row that differ are a lasting change, and older ones no longer count.
 - The default engine stays unless another one saves at least 10% and 0.2 s, also in its slower runs.
-- An engine that ran out of memory or time is avoided for a week, then two, and so on. Other failures don't count against it.
+- An engine that ran out of memory or time is avoided for a month, then two. Other failures don't count against it.
 - Trials, off by default: up to the third run of a template (one more for each engine beyond two), a query of at least 0.4 s may run on another engine that is expected to take at most three times as long. It is the query's only run, never a second one.
 - Without trials, a faster engine is found only when the default fails, or when similar queries ran on both.
 

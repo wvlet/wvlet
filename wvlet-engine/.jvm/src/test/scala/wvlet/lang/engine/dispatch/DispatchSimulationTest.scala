@@ -28,6 +28,7 @@ class DispatchSimulationTest extends UniTest:
     SimulatedWorkload("noise", noise = 0.3),
     SimulatedWorkload("growing data", growth = 20),
     SimulatedWorkload("wrong statistics", statisticsError = 1.5),
+    SimulatedWorkload("a rule that misjudges engines", ruleError = 0.7),
     SimulatedWorkload("rare long runs", longRuns = 0.03),
     SimulatedWorkload("sudden changes", change = true),
     SimulatedWorkload("one template in most queries", skew = 2),

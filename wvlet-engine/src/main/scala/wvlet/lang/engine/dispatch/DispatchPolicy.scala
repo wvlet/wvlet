@@ -114,6 +114,8 @@ enum PredictionBasis:
   *
   * @param runs
   *   How many runs it is from
+  * @param latestMillis
+  *   The latest of them, if they are the template's own
   */
 case class EnginePrediction(
     engine: QueryEngine,
@@ -122,7 +124,8 @@ case class EnginePrediction(
     highMillis: Double,
     cpuNanos: Option[Double] = None,
     peakMemoryBytes: Option[Double] = None,
-    runs: Int = 0
+    runs: Int = 0,
+    latestMillis: Option[Double] = None
 )
 
 /** Why [[DispatchPolicy]] chose an engine */
@@ -194,7 +197,7 @@ case class DispatchChoice(
   * @param maxAge
   *   Older runs don't count
   * @param failureAge
-  *   How long an engine is avoided after its first failure. Each further one doubles it
+  *   How long an engine is avoided at least after its first failure. Each further one doubles it
   */
 case class DispatchOptions(
     trials: Boolean = false,
@@ -206,7 +209,7 @@ case class DispatchOptions(
     refreshRuns: Int = 20,
     window: Int = 10,
     maxAge: FiniteDuration = 60.days,
-    failureAge: FiniteDuration = 7.days
+    failureAge: FiniteDuration = 30.days
 ):
   def withTrials(b: Boolean): DispatchOptions            = copy(trials = b)
   def withTrialRuns(n: Int): DispatchOptions             = copy(trialRuns = n)
@@ -226,11 +229,16 @@ case class DispatchOptions(
 class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
   import DispatchPolicy.*
 
+  /**
+    * One of the candidates, for any history and whatever its order. Without
+    * [[DispatchOptions.trials]] a query leaves the default engine only for a predicted gain or
+    * after a failure, and returns to it at times to compare the two again
+    */
   def choose(q: DispatchRequest): DispatchChoice =
     val runs = q
       .runs
       .filter(r => q.now - r.endedAt <= options.maxAge.toMillis)
-      .sortBy(r => (-r.number, -r.endedAt))
+      .sortBy(r => (-r.number, -r.endedAt, r.wallMillis, r.engine.toString))
     val failed    = q.candidates.filter(c => isAvoided(c.engine, runs, q))
     val allowed   = q.candidates.filterNot(failed.contains)
     val predicted = allowed.flatMap(c => predict(c, runs, q)).sortBy(_.millis)
@@ -267,7 +275,7 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
           compare(d, predicted.filterNot(_.engine == q.default), runs, q, choice)
         case d =>
           // The default engine hasn't run the template, but others may have
-          coldChoice(d, predicted.filterNot(_.engine == q.default), q) match
+          coldChoice(d.map(uncorrected(_, q)), predicted.filterNot(_.engine == q.default), q) match
             case Some(p) =>
               choice(p.engine, DispatchReason.PredictedFaster)
             case None =>
@@ -284,10 +292,12 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
       choice: (QueryEngine, DispatchReason) => DispatchChoice
   ): DispatchChoice =
     val (known, cold) = others.partition(_.basis == PredictionBasis.OwnRuns)
-    val faster        = known.filter(isFaster(_, default, runs)).minByOption(_.millis)
-    val best          = faster.getOrElse(default)
-    val isTrialWorth  = options.trials && best.millis >= options.minGainMillis * 2
-    val trial         =
+    val faster        = known
+      .filter(p => fitsMemory(p, q) && isFaster(p, default, runs))
+      .minByOption(_.millis)
+    val best         = faster.getOrElse(default)
+    val isTrialWorth = options.trials && best.millis >= options.minGainMillis * 2
+    val trial        =
       if !isTrialWorth then
         None
       else if runs.head.number < options.trialRuns + math.max(0, q.candidates.size - 2) then
@@ -304,7 +314,7 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
           .filter(p =>
             p.engine == default.engine || isTrialWorth && p.millis <= default.millis * 1.1
           )
-          .filter(isOld(_, best, runs))
+          .filter(p => isOld(p, best, runs) || hasBecomeFaster(p, best))
           .minByOption(_.millis)
         old match
           case Some(p) =>
@@ -371,6 +381,22 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
       // The slower the engine, and the better it is known, the later
       since >= options.refreshRuns * (p.millis / best.millis) * math.max(1, p.runs / 2.0)
 
+  /** Whether the latest run of `p`, against the earlier ones, was faster than the best engine */
+  private def hasBecomeFaster(p: EnginePrediction, best: EnginePrediction): Boolean = p
+    .latestMillis
+    .exists(ms => ms * regimeFactor < p.millis && ms < best.millis)
+
+  /**
+    * The time of the default engine without what other engines' runs of the template tell. One that
+    * was wrongly expected to be faster would otherwise make the default engine look slow too
+    */
+  private def uncorrected(p: EnginePrediction, q: DispatchRequest): EnginePrediction = q
+    .candidates
+    .find(_.engine == p.engine)
+    .flatMap(fromSimilar(_, q))
+    .filter(_.millis < p.millis)
+    .getOrElse(p)
+
   private def fitsMemory(p: EnginePrediction, q: DispatchRequest): Boolean =
     val limit = q.candidates.find(_.engine == p.engine).flatMap(_.memoryLimitBytes)
     !p.peakMemoryBytes.exists(m => limit.exists(m > _))
@@ -405,16 +431,30 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
       .minByOption(_.millis)
   }
 
-  /** Whether the engine gave up on the query, for no more input than now and not long ago */
+  /**
+    * Whether the engine gave up on the query and hasn't finished it since on an input of that size.
+    * It is always avoided right after that, and then for some time and some runs, unless the input
+    * is much smaller now
+    */
   private def isAvoided(engine: QueryEngine, runs: Seq[PastRun], q: DispatchRequest): Boolean =
-    val own      = runs.filter(_.engine == engine)
-    val failures = own.takeWhile(_.finishedMillis.isEmpty).filter(_.isEngineFailure)
+    val own                   = runs.filter(_.engine == engine)
+    def isCleared(f: PastRun) = own.exists(r =>
+      r.number > f.number && r.outcome == QueryOutcome.FINISHED &&
+        growth(f.features, r.features).forall(_ > 0.5)
+    )
+    val failures = own.filter(r => r.isEngineFailure && !isCleared(r))
     failures
       .headOption
       .exists { last =>
-        val age     = options.failureAge.toMillis.toDouble * math.pow(2, failures.size - 1)
+        // The last run that tells anything about its engine
+        val isLatest = runs
+          .find(r => r.isEngineFailure || r.outcome == QueryOutcome.FINISHED)
+          .contains(last)
+        val age      = options.failureAge.toMillis.toDouble * math.pow(2, failures.size - 1)
+        val isRecent =
+          q.now - last.endedAt <= age || runs.head.number - last.number < runsAfterFailure
         val smaller = growth(last.features, q.features).exists(_ <= 0.5)
-        q.now - last.endedAt <= age && (runs.head == last || !smaller)
+        isLatest || isRecent && !smaller
       }
 
   private def predict(
@@ -479,7 +519,8 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
           high,
           of(_.cpuNanos),
           of(_.peakMemoryBytes),
-          since.size
+          since.size,
+          since.headOption
         )
       )
     end if
@@ -491,7 +532,7 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
       .similar
       .filter(r => r.engine == c.engine && r.finishedMillis.isDefined)
       .flatMap(r => distance(r.features, q.features).filter(_ <= maxDistance).map(_ -> r))
-      .sortBy(_._1)
+      .sortBy((d, r) => (d, -r.endedAt, r.wallMillis))
       .take(neighbors)
       .map(_._2)
     Option.when(near.size >= minNeighbors) {
@@ -516,6 +557,9 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
 end DispatchPolicy
 
 object DispatchPolicy:
+  // An engine that failed isn't tried again before the query ran this often elsewhere
+  private val runsAfterFailure = 5
+
   // Of the runs of similar queries
   private val neighbors    = 9
   private val minNeighbors = 5
@@ -549,9 +593,9 @@ object DispatchPolicy:
     }
 
   /**
-    * The latest of `values`, newest first, as far as they are of one kind: once two in a row are
-    * all above or all below what the ones before them were, the older ones no longer count. A
-    * single unusual run doesn't end them
+    * The latest of `values`, newest first, as far as they are of one kind: once three in a row are
+    * all above or all below what the ones before them were, the older ones no longer count. One or
+    * two unusual runs don't end them
     */
   private def sameRegime(values: Seq[Double]): Seq[Double] =
     if values.size < 5 then

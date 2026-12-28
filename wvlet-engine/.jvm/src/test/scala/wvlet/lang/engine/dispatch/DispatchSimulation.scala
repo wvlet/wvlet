@@ -28,6 +28,8 @@ import scala.util.Random
   *   The standard deviation of the logarithm of a run's time
   * @param statisticsError
   *   The same of the factor by which a template's input is misjudged
+  * @param ruleError
+  *   The same of the factor by which the rule without history misjudges an engine
   * @param growth
   *   How many times larger the inputs are at the end than at the start
   * @param longRuns
@@ -43,6 +45,7 @@ case class SimulatedWorkload(
     queries: Int = 4000,
     noise: Double = 0.1,
     statisticsError: Double = 0,
+    ruleError: Double = 0,
     growth: Double = 1,
     longRuns: Double = 0,
     change: Boolean = false,
@@ -100,6 +103,9 @@ case class SimulationResult(
 object DispatchSimulation:
   private val GB = 1e9
 
+  // 4000 queries take two months, so that failures and runs become too old
+  private val minutesApart = 20
+
   private case class Template(id: Int, bytes: Double, factors: Map[QueryEngine, Double]):
     val features: PlanFeatures = PlanFeatures(
       scans = 1 + id  % 5,
@@ -121,6 +127,7 @@ object DispatchSimulation:
       else
         t.factors
     )
+    val ruleErrors  = w.engines.map(e => e.engine -> spread(w.ruleError)).toMap
     val misjudge    = templates.map(_ => spread(w.statisticsError))
     val weights     = templates.map(t => 1 / math.pow(t.id + 1, w.skew)).scanLeft(0.0)(_ + _).tail
     val history     = mutable.Map.empty[Int, List[PastRun]].withDefaultValue(Nil)
@@ -155,14 +162,17 @@ object DispatchSimulation:
             .map(e =>
               EngineCandidate(
                 e.engine,
-                Some(e.startMillis + features.inputBytes.get / GB * e.millisPerGB),
+                Some(
+                  (e.startMillis + features.inputBytes.get / GB * e.millisPerGB) *
+                    ruleErrors(e.engine)
+                ),
                 e.startMillis
               )
             ),
           features,
           runs,
           history.iterator.filter(_._1 != t.id).flatMap(_._2.take(3)).toSeq,
-          now = i * 60000L
+          now = i * minutesApart * 60000L
         )
       )
       val engine = w.engines.find(_.engine == choice.engine).get
@@ -182,7 +192,7 @@ object DispatchSimulation:
           QueryOutcome.FINISHED
         ,
         counts(t.id),
-        i * 60000L,
+        i * minutesApart * 60000L,
         Some(took.toLong),
         features,
         ResourceUsage(peakMemoryBytes = Some((bytes / 2).toLong))

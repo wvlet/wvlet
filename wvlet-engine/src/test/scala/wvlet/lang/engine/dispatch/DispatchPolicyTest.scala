@@ -102,16 +102,54 @@ class DispatchPolicyTest extends UniTest:
     }
   }
 
-  test("should come back to an engine some time after its failure") {
-    def after(d: FiniteDuration, failures: Int) =
-      val runs = (0 until failures).map(i =>
-        ended(Local, QueryOutcome.OUT_OF_MEMORY).copy(endedAt = now - (d + i.hours).toMillis)
+  test("should come back to an engine some time after its failure and some runs elsewhere") {
+    def after(d: FiniteDuration, failures: Int, elsewhere: Int) =
+      val runs =
+        Seq.fill(elsewhere)(ran(Cluster, 9000)) ++
+          Seq.fill(failures)(ended(Local, QueryOutcome.OUT_OF_MEMORY).copy(endedAt = -1))
+      val at = history(runs*).map(r =>
+        if r.isEngineFailure then
+          r.copy(endedAt = now - d.toMillis)
+        else
+          r
       )
-      policy.choose(request(runs)).engine
-    after(6.days, 1) shouldBe Cluster
-    after(8.days, 1) shouldBe Local
-    after(8.days, 2) shouldBe Cluster
-    after(15.days, 2) shouldBe Local
+      policy.choose(request(at)).engine
+    after(29.days, 1, 5) shouldBe Cluster
+    after(31.days, 1, 5) shouldBe Local
+    after(31.days, 2, 5) shouldBe Cluster
+    // A query that runs once a month
+    after(31.days, 1, 0) shouldBe Cluster
+    after(31.days, 1, 1) shouldBe Cluster
+  }
+
+  test("should not clear a failure by a run on a much smaller input") {
+    val small = tenGB.withInputBytes(GB)
+    val runs  = history(
+      ran(Local, 400, small),
+      ran(Cluster, 9000),
+      ended(Local, QueryOutcome.OUT_OF_MEMORY)
+    )
+    policy.choose(request(runs)).engine shouldBe Cluster
+    policy.choose(request(runs, small)).engine shouldBe Local
+  }
+
+  test("should not move to an engine that lacks the memory for a larger input") {
+    val used  = ResourceUsage(peakMemoryBytes = Some(3 * GB))
+    val runs  = history(ran(Cluster, 2000).copy(resources = used), ran(Local, 6000))
+    val small = engines.map(_.copy(memoryLimitBytes = Some(4 * GB)))
+    policy.choose(request(runs).copy(candidates = small)).engine shouldBe Cluster
+    val large = request(runs, tenGB.withInputBytes(100 * GB)).copy(candidates = small)
+    policy.choose(large).engine shouldBe Local
+  }
+
+  test("should repeat a comparison that shows that the default engine became faster") {
+    val before               = Seq.fill(9)(ran(Cluster, 3000)) ++ Seq.fill(9)(ran(Local, 6000))
+    def next(runs: PastRun*) = choose(runs ++ before*)
+    next(ran(Local, 1000)).reason shouldBe DispatchReason.Refresh
+    next(ran(Local, 1000), ran(Local, 1000)).engine shouldBe Local
+    next(Seq.fill(3)(ran(Local, 1000))*).reason shouldBe DispatchReason.NoClearGain
+    // It was only one unusual run
+    next(ran(Local, 6000), ran(Local, 1000)).engine shouldBe Cluster
   }
 
   test("should come back to an engine for a much smaller input, but not right after its failure") {
@@ -215,6 +253,23 @@ class DispatchPolicyTest extends UniTest:
     val large = similar.map(_.copy(resources = ResourceUsage(peakMemoryBytes = Some(8 * GB))))
     val small = engines.map(_.copy(memoryLimitBytes = Some(4 * GB)))
     policy.choose(request(Nil).copy(similar = large, candidates = small)).engine shouldBe Local
+  }
+
+  test("should run the default engine once when a predicted gain didn't come true") {
+    val similar = (1 to 6).flatMap(i => history(ran(Local, 20000 + i), ran(Cluster, 3000 + i)))
+    val r       = request(history(ran(Cluster, 60000))).copy(similar = similar)
+    policy.choose(r).engine shouldBe Local
+    policy.choose(r.copy(runs = history(ran(Cluster, 3100)))).engine shouldBe Cluster
+  }
+
+  test("should not depend on the order of similar queries") {
+    val similar = (1 to 9).map(i => ran(Cluster, 1000).copy(endedAt = i)) ++
+      (1 to 9).map(i => ran(Cluster, 20000).copy(endedAt = 100 + i)) ++
+      (1 to 9).map(i => ran(Local, 9000).copy(endedAt = i))
+    Seq(similar, similar.reverse)
+      .map(s => policy.choose(request(Nil).copy(similar = s)))
+      .distinct
+      .size shouldBe 1
   }
 
   test("should forget old runs") {

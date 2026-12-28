@@ -257,7 +257,8 @@ A write under `durable` keeps its finished tasks when a worker is lost, and anot
 - A published file is `part-<n>-<write id>.parquet`, in task order, which is how `landed` recognizes the write. A result without rows is one file with its columns.
 - Only the coordinator creates the hidden folder, so a worker that doesn't see it doesn't share the path. Its task fails with `NoWriteFolder` before it reads anything, and the coordinator runs the query again and writes the rows itself, with the reason in the query details.
 - Object stores have no atomic rename. A plain folder there stays unsupported, as every write to a remote path.
-- A coordinator that dies leaves the hidden folder behind, and nothing deletes it unless another one finishes the write. Listings skip it, as they do every hidden folder.
+- A coordinator that dies leaves the hidden folder behind. Listings skip it, as they do every hidden folder. If no other coordinator finishes the write, a later one to the same folder deletes it when it ends (`FolderTarget.deleteAbandoned`): only a folder of exactly that name form, with nothing in it but what a write puts there, and without a new file for three days (`AbandonedMillis`).
+- The age alone doesn't show that a write is over: a query may run for days before it writes, and a server that was down for longer still goes on with its writes. So the process that runs a write rewrites `alive` in the hidden folder every hour, and before a server keeps a record of the write, `resumable` there names the exchange location, with its endpoint, and the durable query. A folder with that file goes only when the later write's cluster has the same exchange location and no server has a record of the query there. Any doubt keeps the folder. A process that is suspended for more than three days counts as dead: its write then fails.
 
 ### L-Store tables
 
@@ -407,7 +408,7 @@ A repeated query is recognized by its template (`engine/dispatch/QueryTemplates`
 - It needs the latest ten runs of the template on each engine, and the number of each run among all of the template's.
 - The caller gives only engines that return the same rows, and only runs that the user may see.
 - An engine's prediction comes from the template's own runs, or else from similar plans, or else from the size rule (`PredictionBasis`). An unknown input size scales nothing.
-- The default engine stays without a clear gain. An engine that ran out of memory or time isn't used for the next run, and is avoided for `failureAge`, doubled for each further failure. A query that failed for another reason says nothing about its engine.
+- The default engine stays without a clear gain. An engine that ran out of memory or time isn't used for the next run, and is avoided until `failureAge` has passed, doubled for each further failure, and the query ran elsewhere a few times. Only a run on an input of about the same size clears a failure. A query that failed for another reason says nothing about its engine.
 - Trials are off by default (`DispatchOptions.trials`). A trial is the only run of the query, never a second one.
 - Bars, checked by `DispatchSimulationTest` on simulated engines with noise, growing data, wrong statistics, rare long runs, sudden changes, and little memory: with trials, in total within 10% of the best engine per query from the fourth run on, and better than each single engine. Change the policy only with these passing.
 - Known limitation: when an engine that a query doesn't use becomes faster, the policy sees it at the next comparison, after 20 runs on another engine or more. An engine known to be slower is compared less often.
