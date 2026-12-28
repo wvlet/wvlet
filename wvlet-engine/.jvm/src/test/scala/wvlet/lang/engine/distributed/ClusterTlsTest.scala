@@ -214,13 +214,14 @@ class ClusterTlsTest extends UniTest:
       tls = Some(ClusterTls(rsa))
     )
     try
-      val w                          = WorkerInfo("w1", s"https://127.0.0.1:${server.boundPort}")
-      def fetch(c: ClusterTlsConfig) = HttpPageTransport(token, 10, Some(ClusterTls(c)))
-        .fetcher(w, ProducerTask("q1", 0, 0), 1, "c")
-        .fetch(0, 0, 100)
-      fetch(rsa)
-      intercept[WvletLangException](fetch(local)).getMessage shouldContain
-        "certificate of worker w1"
+      val w = WorkerInfo("w1", s"https://127.0.0.1:${server.boundPort}")
+      for blocking <- Seq(true, false) do
+        def fetch(c: ClusterTlsConfig) = HttpPageTransport(token, 10, Some(ClusterTls(c)), blocking)
+          .fetcher(w, ProducerTask("q1", 0, 0), 1, "c")
+          .fetch(0, 0, 100)
+        fetch(rsa) shouldBe FetchResult.Pages(IndexedSeq.empty, 0, false)
+        intercept[WvletLangException](fetch(local)).getMessage shouldContain
+          "certificate of worker w1"
     finally
       server.close()
   }

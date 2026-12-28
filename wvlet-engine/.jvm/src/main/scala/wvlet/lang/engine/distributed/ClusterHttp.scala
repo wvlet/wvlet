@@ -25,6 +25,7 @@ import wvlet.uni.log.LogSupport
 
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.URI
 import java.net.URLDecoder
@@ -39,6 +40,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Flow
 import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.HttpsURLConnection
 
 /**
   * Plain HTTP for a cluster whose workers run in other processes (`design/distributed.md`, Pull
@@ -225,6 +227,96 @@ object ClusterHttp:
 
   end largeWrites
 
+  /** Sends requests to [[Server]]s with the shared token */
+  trait Requests:
+    /**
+      * Send `body` to `uri` with `method`, waiting up to `timeoutMillis` for the answer. A failed
+      * request throws an IOException; an answer other than 200 throws the error in its body
+      */
+    def send(method: String, uri: URI, body: Array[Byte], timeoutMillis: Long): Array[Byte]
+
+  private def answer(uri: URI, status: Int, body: Array[Byte]): Array[Byte] =
+    status match
+      case 200 =>
+        body
+      case 401 =>
+        throw StatusCode
+          .PERMISSION_DENIED
+          .newException(s"${uri.getHost}:${uri.getPort} refused the cluster token")
+      case s if body.nonEmpty =>
+        throw ClusterWire.read(body)(ClusterWire.readError)
+      case s =>
+        throw java.io.IOException(s"HTTP ${s} from ${uri}")
+
+  /** Idle connections a [[BlockingClient]] keeps to each server; the JDK's default is 5 */
+  private final val IdleConnections = 64
+
+  // Set before the first HttpURLConnection of the process ends, which reads it once
+  private def keepConnections(): Unit =
+    val name = "http.maxConnections"
+    if System.getProperty(name) == null then
+      System.setProperty(name, IdleConnections.toString)
+
+  /**
+    * A client whose callers each read their answer from the socket themselves. The one selector
+    * thread of a [[Client]] reads the answers of all its callers, 2.6 GB/s at most on a DGX Spark.
+    * An interrupt doesn't end a request, and `timeoutMillis` limits each wait for bytes
+    */
+  final class BlockingClient(
+      token: ClusterToken,
+      tls: Option[ClusterTls] = None,
+      connectTimeoutMillis: Int = 5_000
+  ) extends Requests:
+    keepConnections()
+    // One instance: the JDK reuses a connection only for the same factory
+    private val sockets = tls.map(_.context.getSocketFactory)
+
+    def send(method: String, uri: URI, body: Array[Byte], timeoutMillis: Long): Array[Byte] =
+      tls.foreach(_.refresh())
+      val c = uri.toURL.openConnection().asInstanceOf[HttpURLConnection]
+      c match
+        case s: HttpsURLConnection =>
+          sockets.foreach(s.setSSLSocketFactory)
+        case _ =>
+      c.setRequestMethod(method)
+      c.setConnectTimeout(connectTimeoutMillis)
+      c.setReadTimeout(math.min(timeoutMillis, Int.MaxValue).toInt)
+      c.setInstanceFollowRedirects(false)
+      c.setUseCaches(false)
+      c.setRequestProperty(TokenHeader, token.current)
+      if method != "GET" then
+        c.setDoOutput(true)
+        val out = c.getOutputStream
+        out.write(body)
+        out.close()
+      val status = c.getResponseCode
+      answer(uri, status, readBody(uri, c, status))
+
+    // Read to the end and closed, so that the connection serves the next request
+    private def readBody(uri: URI, c: HttpURLConnection, status: Int): Array[Byte] =
+      val in =
+        if status >= 400 then
+          c.getErrorStream
+        else
+          c.getInputStream
+      if in == null then
+        Array.emptyByteArray
+      else
+        try
+          val n = c.getContentLength
+          if n < 0 then
+            in.readAllBytes()
+          else
+            val bytes = new Array[Byte](n)
+            val read  = in.readNBytes(bytes, 0, n)
+            if read < n then
+              throw java.io.EOFException(s"${uri} ended after ${read} of ${n} bytes")
+            bytes
+        finally
+          in.close()
+
+  end BlockingClient
+
   /**
     * A client of [[Server]]s, sending the shared `token`. With `writesLarge`, it writes large
     * bodies in pieces of [[WriteBytes]]
@@ -234,7 +326,7 @@ object ClusterHttp:
       tls: Option[ClusterTls] = None,
       connectTimeoutMillis: Long = 5_000,
       writesLarge: Boolean = true
-  ):
+  ) extends Requests:
     private val client =
       val b = HttpClient
         .newBuilder()
@@ -243,10 +335,6 @@ object ClusterHttp:
       tls.foreach(t => b.sslContext(t.context))
       b.build()
 
-    /**
-      * Send `body` to `uri` with `method`, waiting up to `timeoutMillis` for the answer. A failed
-      * request throws an IOException; an answer other than 200 throws the error in its body
-      */
     def send(method: String, uri: URI, body: Array[Byte], timeoutMillis: Long): Array[Byte] =
       tls.foreach(_.refresh())
       val req = HttpRequest
@@ -262,17 +350,7 @@ object ClusterHttp:
         )
         .build()
       val res = client.send(req, HttpResponse.BodyHandlers.ofByteArray())
-      res.statusCode() match
-        case 200 =>
-          res.body()
-        case 401 =>
-          throw StatusCode
-            .PERMISSION_DENIED
-            .newException(s"${uri.getHost}:${uri.getPort} refused the cluster token")
-        case s if res.body().nonEmpty =>
-          throw ClusterWire.read(res.body())(ClusterWire.readError)
-        case s =>
-          throw java.io.IOException(s"HTTP ${s} from ${uri}")
+      answer(uri, res.statusCode(), res.body())
 
   end Client
 
@@ -593,12 +671,22 @@ end WorkerServer
 
 /**
   * Fetches pages from [[WorkerServer]]s. A worker that can't be reached answers
-  * [[FetchResult.UnknownAttempt]], so the consumer asks the coordinator where the task runs now
+  * [[FetchResult.UnknownAttempt]], so the consumer asks the coordinator where the task runs now.
+  * With `blocking`, each caller reads its pages itself ([[ClusterHttp.BlockingClient]]), for
+  * callers that nothing interrupts
   */
-final class HttpPageTransport(token: ClusterToken, waitMillis: Long, tls: Option[ClusterTls] = None)
-    extends PageTransport
+final class HttpPageTransport(
+    token: ClusterToken,
+    waitMillis: Long,
+    tls: Option[ClusterTls] = None,
+    blocking: Boolean = false
+) extends PageTransport
     with LogSupport:
-  private val client = ClusterHttp.Client(token, tls)
+  private val client: ClusterHttp.Requests =
+    if blocking then
+      ClusterHttp.BlockingClient(token, tls)
+    else
+      ClusterHttp.Client(token, tls)
 
   override def probe(worker: WorkerInfo): WorkerProbe =
     val uri    = URI(worker.address)
