@@ -79,7 +79,8 @@ private[lang] object InputColumn:
       case _ =>
         ofType(r.relationType)
 
-  private def ofJoinInput(r: Relation): List[InputColumn] =
+  /** The columns of an input of a join, with the names that qualify them there */
+  def ofJoinInput(r: Relation): List[InputColumn] =
     JoinInput.hiddenName(r) match
       case Some(name) =>
         r.relationType.fields.map(f => InputColumn(f.name.name, List(name.leafName)))

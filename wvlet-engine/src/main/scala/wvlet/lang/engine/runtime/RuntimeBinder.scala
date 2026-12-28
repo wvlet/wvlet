@@ -57,6 +57,7 @@ import wvlet.lang.engine.plan.AggPlanBuilder
 import wvlet.lang.engine.plan.Binder
 import wvlet.lang.engine.plan.JoinOrderOptimizer
 import wvlet.lang.engine.plan.JoinPlanBuilder
+import wvlet.lang.engine.catalog.CsvText
 import wvlet.lang.engine.plan.ColumnNotFound
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.Planner
@@ -150,6 +151,18 @@ class RuntimeBinder(planner: Planner):
       case _ =>
         ()
 
+  private def withTexts(f: FileScan, source: TableSource): TableSource =
+    if f.texts.isEmpty then
+      source
+    else
+      source
+        .withTexts(f.texts.map(t => CsvText(t.column, t.name)))
+        .getOrElse(
+          throw StatusCode
+            .INTERNAL_ERROR
+            .newException(s"The scan of ${UrlRedaction.redactUrl(f.filePath)} can't give text")
+        )
+
   private def bindRelation(r: Relation): RuntimePlan =
     // The case order decides which path a relation takes (e.g., Count over an aggregation input)
     r match
@@ -196,7 +209,7 @@ class RuntimeBinder(planner: Planner):
       case f: FileScan =>
         val source = planner.fileSource(f.filePath)
         checkColumns(f, source)
-        scan(source, None)
+        scan(withTexts(f, source), None)
       case f: FileRef =>
         scan(planner.fileSource(f.filePath), None)
       case r: RawSQL =>

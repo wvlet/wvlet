@@ -22,6 +22,7 @@ import wvlet.lang.engine.catalog.RemoteTableVersion
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.CsvLayout
 import wvlet.lang.engine.catalog.CsvPart
+import wvlet.lang.engine.catalog.CsvText
 import wvlet.lang.engine.catalog.FileVersion
 import wvlet.lang.engine.catalog.JsonLayout
 import wvlet.lang.engine.catalog.JsonPart
@@ -184,7 +185,8 @@ private[distributed] class FragmentReader(
           bool(),
           opt(
             CsvLayout(seq(str()), seq(ptype()), seq(CsvPart(long(), long(), int())), int().toByte)
-          )
+          ),
+          seq(CsvText(str(), str()))
         )
       case 3 =>
         SourceDescriptor.Generated(str(), double(), str())

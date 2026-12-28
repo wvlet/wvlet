@@ -46,6 +46,7 @@ class SourceDescriptorTest extends UniTest:
   test("should open local text files and generated tables") {
     reopened(JsonSource("p", "spec/basic/person.json"))
     reopened(CsvSource("p", "spec/basic/people.csv"))
+    reopened(CsvSource("p", "spec/basic/people.csv", texts = Seq(CsvText("age", "t"))))
     BenchmarkCatalogs.find("tpch.tiny.nation").foreach(reopened)
   }
 

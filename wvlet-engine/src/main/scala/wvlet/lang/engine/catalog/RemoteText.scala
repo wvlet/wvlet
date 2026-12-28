@@ -176,7 +176,8 @@ object RemoteText:
       val path: String,
       val s3: S3Settings,
       memory: MemoryContext,
-      sharing: Option[Source]
+      sharing: Option[Source],
+      texts: Seq[CsvText] = Nil
   ) extends TableSource:
     /** This file, read for one query, whose memory holds it */
     def forQuery: Source = Source(name, path, s3, MemoryContext.current, None)
@@ -190,6 +191,19 @@ object RemoteText:
       Some(this)
     )
 
+    /** This file with text columns, parsed again from the bytes that `this` downloads */
+    override private[engine] def withTexts(added: Seq[CsvText]): Option[TableSource] = Some(
+      Source(name, path, s3, memory, Some(this), added)
+    )
+
+    private lazy val textFile: Option[TableSource] = sharing
+      .filter(_ => texts.nonEmpty)
+      .flatMap(_.file.withTexts(texts))
+      .map { f =>
+        f.scan(ScanSpec()).foreach(b => memory.reserve(MemoryContext.estimatedBytes(b)))
+        f
+      }
+
     // A failure is kept, too, so that nothing downloads the file again
     private lazy val loaded: Either[Throwable, TableSource] =
       try
@@ -201,7 +215,7 @@ object RemoteText:
     private def file: TableSource =
       sharing match
         case Some(s) =>
-          s.file
+          textFile.getOrElse(s.file)
         case None =>
           loaded.fold(e => throw e, identity)
 

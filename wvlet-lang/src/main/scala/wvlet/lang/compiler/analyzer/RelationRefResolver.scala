@@ -576,6 +576,8 @@ object RelationRefResolver extends ContextLogSupport:
               // A folder or a glob, which DuckDB's schemaOf doesn't describe. The engine will read
               // the analyzed path, which is resolved against the working folder
               scanOfCatalogFile(a.filePath, f.span).orElse(Some(a))
+            case Some(a) if context.catalog.dbType == DBType.Wvlet && isCsv(dataFile) =>
+              Some(withValuesOfEngine(a))
             case Some(a) =>
               Some(a)
             case None =>
@@ -587,6 +589,41 @@ object RelationRefResolver extends ContextLogSupport:
     resolved.map(_.copy(written = Some(f.filePath)))
 
   end resolveDataFileRef
+
+  private def isCsv(file: DataFilePath): Boolean =
+    file.format == DataFilePath.Format.CSV || file.format == DataFilePath.Format.TSV
+
+  /**
+    * The scan of a CSV file that DuckDB typed, for the Wvlet engine. DuckDB keeps codes such as
+    * `007` as text, while the engine reads them as numbers, so that `zip + 1` typed by DuckDB would
+    * join texts
+    */
+  private def withValuesOfEngine(f: FileScan)(using context: Context): FileScan =
+    val read =
+      if f.columns.exists(_.dataType == DataType.StringType) then
+        scanOfCatalogFile(f.filePath, f.span).map(_.columns).filter(_.size == f.columns.size)
+      else
+        None
+    read match
+      case Some(engineColumns) =>
+        val columns = f
+          .columns
+          .zip(engineColumns)
+          .map { (c, e) =>
+            e.dataType match
+              case DataType.LongType | DataType.DoubleType | DataType.BooleanType
+                  if c.dataType == DataType.StringType && c.name == e.name =>
+                e
+              case _ =>
+                c
+          }
+        f.schema match
+          case s: DataType.SchemaType if columns != f.columns =>
+            f.copy(schema = s.copy(columnTypes = columns), columns = columns)
+          case _ =>
+            f
+      case None =>
+        f
 
   // An Iceberg table's metadata, which is not a JSON data file
   private def isTableMetadata(path: String): Boolean = path.toLowerCase.endsWith(".metadata.json")

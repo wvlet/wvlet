@@ -69,7 +69,8 @@ enum SourceDescriptor:
       path: String,
       version: Option[FileVersion] = None,
       parallel: Boolean = true,
-      layout: Option[CsvLayout] = None
+      layout: Option[CsvLayout] = None,
+      texts: Seq[CsvText] = Nil
   )
 
   /** A table of a built-in benchmark catalog (`tpch`, `tpcds`) at a scale factor */
@@ -205,8 +206,8 @@ object SourceDescriptor:
           fromBytes = fromBytes,
           known = layout
         )
-      case Csv(name, path, version, parallel, layout) =>
-        CsvSource(name, path, version = version, parallel = parallel, known = layout)
+      case Csv(name, path, version, parallel, layout, texts) =>
+        CsvSource(name, path, version = version, parallel = parallel, known = layout, texts = texts)
       case Generated(catalog, sf, table) =>
         BenchmarkCatalogs
           .table(catalog, sf, table)

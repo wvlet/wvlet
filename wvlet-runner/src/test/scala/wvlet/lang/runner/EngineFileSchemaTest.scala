@@ -116,6 +116,16 @@ class EngineFileSchemaTest extends UniTest:
     run(dir, methodsOf("c.csv"), methodsOf(s"${dir}/c.csv"), methodsOf("t.tsv"))
   }
 
+  test("add numbers to a column of codes with leading zeros, which DuckDB reads as text") {
+    val dir = newFolder()
+    IO.writeString(IO.path(s"${dir}/c.csv"), "zip,t,d\n007,a,x\n010,b,\n\"\",c,\n")
+    run(
+      dir,
+      "from 'c.csv' select zip + 1 as n\ntest _.rows should be [[8], [11], [null]]",
+      "from 'c.csv' select zip::string as z, zip * 2 as n\ntest _.rows should be [['007', 14], ['010', 20], [null, null]]"
+    )
+  }
+
   test("type CSV files from the engine") {
     val dir = newFolder()
     IO.writeString(IO.path(s"${dir}/c.csv"), "n,s,d,b,m\n16,ab,1.5,true,1\n,,,,false\n")

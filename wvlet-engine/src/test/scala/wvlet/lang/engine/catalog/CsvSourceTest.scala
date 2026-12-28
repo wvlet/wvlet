@@ -196,6 +196,27 @@ class CsvSourceTest extends UniTest:
     else
       Seq.fill(r.nextInt(80))(pieces(r.nextInt(pieces.size))).mkString
 
+  test("give the text of a column's values next to the values") {
+    val rows  = (0 until 200).map(i => s"${i},00${i},${i}.50,\"TRUE\",\n")
+    val bytes = ("k,zip,amt,b,e\n" + rows.mkString).getBytes("UTF-8")
+    val texts = Seq("zip", "amt", "b", "e", "zip").zipWithIndex.map((c, i) => CsvText(c, s"t${i}"))
+    withFile(bytes) { path =>
+      for partBytes <- Seq(64, 1000000) do
+        val s     = CsvSource("x", path, partBytes = partBytes)
+        val added = s.withTexts(texts).get
+        added.schema.names shouldBe s.schema.names ++ texts.map(_.name)
+        added.schema.fields.drop(5).map(_.ptype).toSet shouldBe Set(PType.Str)
+        // The values stay as they are
+        rowsOf(added.scan(ScanSpec(Some(s.schema.names)))) shouldBe rowsOf(s.scan(ScanSpec()))
+        val want = (0 until 200).map(i =>
+          List(s"${i}.50", i.toLong, s"00${i}", "TRUE", null, s"00${i}")
+        )
+        val spec = ScanSpec(Some(IndexedSeq("t1", "zip", "t0", "t2", "t3", "t4")))
+        rowsOf(added.scan(spec)) shouldBe want.toList
+        splitTable(added, spec)._2 shouldBe want.toList
+    }
+  }
+
   test("read the rows of uni's parser from files cut into parts of any size") {
     (0 until 40).foreach { seed =>
       val r = Random(seed)

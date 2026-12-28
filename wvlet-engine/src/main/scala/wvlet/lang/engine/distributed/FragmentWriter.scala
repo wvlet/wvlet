@@ -194,7 +194,7 @@ private[distributed] class FragmentWriter(
           }
           seq(l.parts)(p => textPart(p.start, p.end, p.rows))
         }
-      case SourceDescriptor.Csv(name, path, version, parallel, layout) =>
+      case SourceDescriptor.Csv(name, path, version, parallel, layout, texts) =>
         str(name)
         str(path)
         opt(version)(fileVersion)
@@ -204,6 +204,10 @@ private[distributed] class FragmentWriter(
           seq(l.types)(ptype)
           seq(l.parts)(p => textPart(p.start, p.end, p.rows))
           int(l.delimiter)
+        }
+        seq(texts) { t =>
+          str(t.column)
+          str(t.name)
         }
       case SourceDescriptor.Generated(catalog, sf, table) =>
         str(catalog)

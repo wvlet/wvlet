@@ -297,9 +297,10 @@ trait Expression extends SyntaxTreeNode with LogSupport:
     * and rebuild this node when any child changes. Callers drive their own recursion, which enables
     * traversals that resolve certain parent-child pairs as a unit (e.g. a FunctionApply and its
     * base DotRef in the Typer's function inlining). A LogicalPlan child (e.g. a subquery
-    * expression's plan) has the function applied to each of its nodes' direct expressions.
+    * expression's plan) has the function applied to each of its nodes' direct expressions, unless
+    * `intoPlans` is false.
     */
-  def mapChildExpressions(f: Expression => Expression): Expression =
+  def mapChildExpressions(f: Expression => Expression, intoPlans: Boolean = true): Expression =
     var changed                = false
     def iter(arg: Any): AnyRef =
       arg match
@@ -308,6 +309,8 @@ trait Expression extends SyntaxTreeNode with LogSupport:
           if !(newExpr eq e) then
             changed = true
           newExpr
+        case l: LogicalPlan if !intoPlans =>
+          l
         case l: LogicalPlan =>
           val newPlan = l.transformUp { case n: LogicalPlan =>
             n.transformChildExpressions { case e: Expression =>

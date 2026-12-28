@@ -111,6 +111,20 @@ object ModelBuildSpec:
 
   val allowedKeys: Set[String] = materializationKeys ++ stageKeys ++ SnapshotConfig.keys
 
+  /** Whether a build persists the model. Doesn't check the rest of its config, unlike [[of]] */
+  def isMaterialized(m: ModelDef): Boolean = m
+    .config
+    .filter(_.key.unquotedValue == "materialized")
+    .map(_.value)
+    .exists {
+      case s: StringLiteral =>
+        s.unquotedValue != Materialization.Ephemeral.configName
+      case n: NameExpr =>
+        n.fullName != Materialization.Ephemeral.configName
+      case _ =>
+        true
+    }
+
   private def invalid(msg: String, m: ModelDef, span: Span)(using ctx: Context) = StatusCode
     .INVALID_MODEL_CONFIG
     .newException(s"model ${m.name.name}: ${msg}", ctx.sourceLocationAt(span))

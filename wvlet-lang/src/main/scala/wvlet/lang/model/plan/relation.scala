@@ -341,17 +341,30 @@ case class FileScan(
     columns: List[NamedType],
     span: Span,
     // The path that the query has, where `path` may be resolved against the work folder
-    written: Option[String] = None
+    written: Option[String] = None,
+    // Those of `columns` that have the text of another column in a CSV file
+    texts: List[FileScan.TextColumn] = Nil,
+    // The materialized model that this scan is inlined for, whose table has values and no text
+    valuesOf: Option[String] = None
 ) extends TableInput:
-  def filePath: String                    = path.unquotedValue
-  def writtenPath: String                 = written.getOrElse(filePath)
-  override def sqlExpr: Expression        = path
-  override def toString: String           = s"FileScan(${filePath})"
+  def filePath: String             = path.unquotedValue
+  def writtenPath: String          = written.getOrElse(filePath)
+  override def sqlExpr: Expression = path
+  override def toString: String    = s"FileScan(${filePath})"
+
+  /** The name that qualifies the columns: the file name without its extensions */
+  def tableName: String                   = filePath.split("[/\\\\]").last.takeWhile(_ != '.')
   override val relationType: RelationType =
     if columns.isEmpty then
       schema
     else
       ProjectedType(schema.typeName, columns, schema)
+
+end FileScan
+
+object FileScan:
+  /** The column `name`, which has the values of `column` as they are written in the file */
+  case class TextColumn(column: String, name: String)
 
 /**
   * Raw SQL sent to a connector unparsed: the active connector, or `connector` when pinned with
