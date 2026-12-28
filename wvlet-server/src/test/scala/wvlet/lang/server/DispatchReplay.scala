@@ -391,23 +391,32 @@ object DispatchReplay:
     * return an average of decimals with the scale of its input
     */
   def isSameButRounded(a: Seq[String], b: Seq[String]): Boolean =
-    def scale(s: String)                 = s.length - 1 - s.lastIndexOf('.', s.length - 1)
-    def isSameCell(x: String, y: String) =
+    val (as, bs) = (a.map(_.split("\\|", -1)), b.map(_.split("\\|", -1)))
+    // The digits after the point of each column, as single values may end with zeros
+    def decimals(rows: Seq[Array[String]]): Array[Int] =
+      Array.tabulate(rows.headOption.fold(0)(_.length)) { c =>
+        rows
+          .flatMap(_.lift(c))
+          .filter(x => x.contains('.') && x.toDoubleOption.isDefined)
+          .map(x => x.length - 1 - x.lastIndexOf('.'))
+          .maxOption
+          .getOrElse(0)
+      }
+    lazy val scale = decimals(as).zip(decimals(bs)).map(math.min(_, _))
+    def isSameCell(x: String, y: String, column: Int) =
       x == y || (
         (x.toDoubleOption, y.toDoubleOption) match
           case (Some(v), Some(w)) =>
-            val diff     = math.abs(v - w)
-            val decimals = Seq(x, y).filter(_.contains('.')).map(scale).minOption.getOrElse(0)
+            val diff = math.abs(v - w)
             diff <= 1e-5 * math.max(math.abs(v), math.abs(w)) ||
-            decimals >= 2 && diff <= 0.501 * math.pow(10, -decimals)
+            scale(column) >= 2 && diff <= 0.501 * math.pow(10, -scale(column))
           case _ =>
             false
       )
-    a.size == b.size &&
-    a.zip(b)
-      .forall { (l, r) =>
-        val (xs, ys) = (l.split("\\|", -1), r.split("\\|", -1))
-        xs.length == ys.length && xs.zip(ys).forall(isSameCell)
+    as.size == bs.size &&
+    as.zip(bs)
+      .forall { (xs, ys) =>
+        xs.length == ys.length && xs.indices.forall(c => isSameCell(xs(c), ys(c), c))
       }
 
   end isSameButRounded
