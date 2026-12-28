@@ -36,8 +36,9 @@ class SqlHiveSpec extends UniTest:
 
           // Check for Hive-specific syntax
           // Note: Function transformations require full compilation pipeline
-          hiveSql shouldContain "ARRAY["                  // Array syntax
-          hiveSql shouldContain "{name: 'John', age: 30}" // Struct syntax
+          hiveSql shouldContain "array("
+          hiveSql shouldNotContain "ARRAY["
+          hiveSql shouldContain "named_struct('name', 'John', 'age', 30)"
         }
       }
   }
