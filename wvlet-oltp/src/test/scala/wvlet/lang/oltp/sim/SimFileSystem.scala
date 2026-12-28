@@ -72,6 +72,12 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
     */
   var failSyncs: Boolean = false
 
+  /**
+    * Whether a failed sync marks the pages it didn't write as written, as Linux does: they still
+    * read back, but later syncs skip them until they are written again
+    */
+  var forgetFailedSyncs: Boolean = false
+
   /** The number of file handles opened and not yet closed */
   var openHandles: Int = 0
 
@@ -266,6 +272,7 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
             throw SimCrash(s"crash while writing ${path}")
           case _ =>
             target.data = next
+            target.forgotten = Set.empty
             if options.sync then
               target.synced = next
             if crash.nonEmpty then
@@ -343,6 +350,7 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
           throw SimCrash(s"crash after writing ${path}")
         case None =>
           f.data = next
+          f.forgotten --= pagesOf(position.toInt, end)
 
     override def read(position: Long, buffer: Array[Byte], offset: Int, length: Int): Int =
       check(false)
@@ -361,16 +369,21 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
     override def preallocate(size: Long): Unit =
       check(true)
       if size > f.data.length then
-        mutate(s"preallocate ${path}")(f.data = java.util.Arrays.copyOf(f.data, size.toInt))
+        mutate(s"preallocate ${path}") {
+          f.forgotten --= pagesOf(f.data.length, size.toInt)
+          f.data = java.util.Arrays.copyOf(f.data, size.toInt)
+        }
 
     override def sync(): Unit = datasync()
 
     override def datasync(): Unit =
       check(false)
       if failSyncs then
+        if forgetFailedSyncs then
+          f.forgotten ++= f.unsyncedPages
         throw wvlet.uni.io.IOOperationException(s"${path}: injected sync failure")
       if writable then
-        mutate(s"sync ${path}")(f.synced = f.data)
+        mutate(s"sync ${path}")(f.synced = f.syncable)
 
     override def close(): Unit =
       if !closed then
@@ -515,12 +528,52 @@ object SimFileSystem:
       Middle,
       After
 
+  /** The pages that hold the bytes from `from` until `until` */
+  private def pagesOf(from: Int, until: Int): Range =
+    from / pageSize until (until + pageSize - 1) / pageSize
+
   private sealed trait Entry
 
   /** A file's current bytes and the bytes a crash keeps */
-  private final class File(var data: Array[Byte], var synced: Array[Byte]) extends Entry
+  private final class File(var data: Array[Byte], var synced: Array[Byte]) extends Entry:
+    /** Pages that a failed sync lost, and that no later sync writes */
+    var forgotten: Set[Int] = Set.empty
+
+    private def page(bytes: Array[Byte], i: Int): Array[Byte] = bytes.slice(
+      i * pageSize,
+      (i + 1) * pageSize
+    )
+
+    def unsyncedPages: Seq[Int] = pagesOf(0, data.length).filterNot(i =>
+      java.util.Arrays.equals(page(data, i), page(synced, i))
+    )
+
+    /** What the disk holds after a sync that succeeds */
+    def syncable: Array[Byte] =
+      if forgotten.isEmpty then
+        data
+      else
+        val pages = pagesOf(0, data.length)
+        // The file's size is lost with its last pages
+        val size = pages
+          .filterNot(forgotten.contains)
+          .lastOption
+          .fold(0)(i => ((i + 1) * pageSize).min(data.length))
+          .max(synced.length.min(data.length))
+        val out = java.util.Arrays.copyOf(data, size)
+        pages
+          .filter(i => forgotten.contains(i) && i * pageSize < size)
+          .foreach { i =>
+            val old = java.util.Arrays.copyOf(page(synced, i), pageSize)
+            System.arraycopy(old, 0, out, i * pageSize, pageSize.min(size - i * pageSize))
+          }
+        out
+
+  end File
 
   /** A folder's current entries and the entries a crash keeps */
   private final class Dir extends Entry:
     var entries: TreeMap[String, Entry] = TreeMap.empty
     var synced: TreeMap[String, Entry]  = TreeMap.empty
+
+end SimFileSystem

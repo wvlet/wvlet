@@ -28,6 +28,12 @@ import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.api.v1.job.TaskSpec
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.oltp.CommitLog
+import wvlet.lang.oltp.LsmStore
+import wvlet.lang.oltp.OltpConfig
+import wvlet.lang.oltp.OltpStore
+import wvlet.lang.oltp.SegmentCommitLog
+import wvlet.lang.oltp.TxnRecord
 import wvlet.lang.server.auth.Authenticator
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceException
@@ -40,7 +46,10 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
+import scala.util.Try
 import scala.util.Using
 
 class JobStoreTest extends UniTest:
@@ -1044,5 +1053,61 @@ class JobStoreTest extends UniTest:
       e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
     }
   }
+
+  test("should keep the folder locked until a flush that outlives the close ends") {
+    val flushing = CountDownLatch(1)
+    val resume   = CountDownLatch(1)
+    // A flush ends with a truncation of the log
+    class HeldLog(log: CommitLog) extends CommitLog:
+      override def truncateBefore(version: Long): Unit =
+        flushing.countDown()
+        resume.await()
+        log.truncateBefore(version)
+      override def append(records: IndexedSeq[TxnRecord]): Unit = log.append(records)
+      override def readFrom(version: Long): Iterator[TxnRecord] = log.readFrom(version)
+      override def lastVersion: Long                            = log.lastVersion
+      override def close(): Unit                                = log.close()
+
+    val config = newConfig()
+    val store  = JobStore.openLocal(
+      config,
+      dir =>
+        val s = OltpStore(
+          OltpConfig().withMemtableBytes(1),
+          HeldLog(SegmentCommitLog(dir / "log")),
+          LsmStore.open(dir / "runs")
+        )
+        s.closeWaitMillis = 50
+        s
+    )
+    store.write(Seq(JobWrite.Create(job("q1")))) shouldBe Seq(true)
+    flushing.await(20, TimeUnit.SECONDS) shouldBe true
+    store.close()
+    checkLockedUntil(config)(resume.countDown())
+  }
+
+  test("should keep the folder locked until a mirror job that outlives the close ends") {
+    val config = newConfig()
+    val store  = JobStore.open(config)
+    store.closeWaitMillis = 50
+    store.write(Seq(JobWrite.Create(job("q1")))) shouldBe Seq(true)
+    val resume = CountDownLatch(1)
+    store.timers.execute(() => resume.await())
+    store.close()
+    checkLockedUntil(config)(resume.countDown())
+  }
+
+  /** The store with job q1 at `config` can't be opened until `end` */
+  private def checkLockedUntil(config: JobStoreConfig)(end: => Unit): Unit =
+    intercept[WvletLangException](JobStore.open(config)).statusCode shouldBe
+      StatusCode.INVALID_ARGUMENT
+    end
+    var reopened = Option.empty[JobStore]
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+    while reopened.isEmpty && System.nanoTime() < deadline do
+      reopened = Try(JobStore.open(config)).toOption
+      Thread.sleep(10)
+    reopened.flatMap(_.get("q1")).map(_.jobId) shouldBe Some("q1")
+    reopened.foreach(_.close())
 
 end JobStoreTest

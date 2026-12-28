@@ -535,7 +535,7 @@ class MachineTasks(
             ),
             createdAt = now
           )
-          store.write(Seq(JobWrite.Create(job)))
+          store.tryWrite(Seq(JobWrite.Create(job)))
           val live = Live(job, task)
           live.isStage = isStage
           tasks += id -> live

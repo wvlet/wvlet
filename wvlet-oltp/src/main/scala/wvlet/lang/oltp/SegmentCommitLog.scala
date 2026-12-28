@@ -34,8 +34,9 @@ import wvlet.uni.log.LogSupport
   *
   * On open, everything from the first invalid record of the last segment on is a torn tail of the
   * one unsynced group (a crash can save any of its pages): it was never acknowledged, so it is
-  * zeroed. The records before it are synced, as nothing may be read that a power loss still takes
-  * back. An earlier segment must hold only zeros after its records; anything else is an error.
+  * zeroed. The segment is then written again and synced, as nothing may be read that a power loss
+  * still takes back. An earlier segment must hold only zeros after its records; anything else is an
+  * error.
   *
   * @param fs
   *   where the segment files are; a simulation passes a faulty one
@@ -104,12 +105,13 @@ class SegmentCommitLog(
             handle.sync()
             fs.syncDirectory(dir)
           else
-            if n < tail then
-              // Zeroed rather than truncated, so the zero-filled region stays
-              writeZeros(handle, n, tail)
-            // A process killed before its sync leaves records, or a segment's name, that only the OS
-            // has. They are read from now on, so they must survive a power loss
-            handle.datasync()
+            // Zeroed rather than truncated, so the zero-filled region stays
+            java.util.Arrays.fill(bytes, n, tail.max(n), 0.toByte)
+            // A process that died before or after a failed sync leaves records, or a segment's name,
+            // that only the OS has. A sync alone would skip the pages that a failed one lost, so
+            // every page is written again, those of the zero-filled region too
+            writeAll(handle, bytes)
+            handle.sync()
             fs.syncDirectory(dir)
           zeroEnd = handle.size
         Segment(first, path, n)
@@ -248,14 +250,12 @@ object SegmentCommitLog:
   /** A segment file, its first version, and the end of its records */
   private case class Segment(first: Long, path: IOPath, end: Long)
 
-  private val zeroBuffer = new Array[Byte](64 << 10)
-
-  private def writeZeros(h: FileHandle, from: Long, until: Long): Unit =
-    var pos = from
-    while pos < until do
-      val n = (until - pos).min(zeroBuffer.length.toLong).toInt
-      h.write(pos, zeroBuffer, 0, n)
-      pos += n
+  // In pieces, since a write may copy its bytes to memory outside the heap
+  private def writeAll(h: FileHandle, bytes: Array[Byte]): Unit =
+    val step = 1 << 20
+    (0 until bytes.length by step).foreach { pos =>
+      h.write(pos, bytes, pos, step.min(bytes.length - pos))
+    }
 
   /** The position after the last non-zero byte */
   private def endOfData(bytes: Array[Byte]): Int =

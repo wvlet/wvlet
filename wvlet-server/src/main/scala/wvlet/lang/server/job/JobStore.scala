@@ -245,13 +245,17 @@ class JobStore private (
     with LogSupport:
   import JobStore.*
 
-  private val timers: ScheduledExecutorService = Executors.newScheduledThreadPool(
+  private[job] val timers: ScheduledExecutorService = Executors.newScheduledThreadPool(
     1,
     ThreadUtil.newDaemonThreadFactory("wvlet-job-store")
   )
 
   @volatile
   private var closed = false
+
+  /** How long [[close]] waits for a running cut or sweep; tests shorten it */
+  @volatile
+  private[job] var closeWaitMillis: Long = 60000
 
   /** Starts the mirror and retention timers */
   def start(): Unit =
@@ -278,9 +282,25 @@ class JobStore private (
 
   /**
     * Applies `writes` in one transaction, in order, and returns whether each one applied. A write
-    * that the job's state or attempt rejects is skipped; the others still apply
+    * that the job's state or attempt rejects is skipped; the others still apply. While the store
+    * refuses writes, such as on a full disk, this tries again until the store closes, since a lost
+    * change would leave a job in a state it isn't in
     */
-  def write(writes: Seq[JobWrite]): Seq[Boolean] = withTransaction { tx =>
+  def write(writes: Seq[JobWrite]): Seq[Boolean] =
+    var applied = Option.empty[Seq[Boolean]]
+    while applied.isEmpty do
+      try
+        applied = Some(tryWrite(writes))
+      catch
+        case e: WvletLangException if e.statusCode == StatusCode.RESOURCE_EXHAUSTED && !closed =>
+          debug(s"Trying again to write ${writes.size} job changes: ${e.getMessage}")
+    applied.get
+
+  /**
+    * [[write]] for a new request, which fails with RESOURCE_EXHAUSTED while the store refuses
+    * writes
+    */
+  def tryWrite(writes: Seq[JobWrite]): Seq[Boolean] = withTransaction { tx =>
     writes.map(applyWrite(tx, _))
   }
 
@@ -739,14 +759,14 @@ class JobStore private (
       closed = true
       // Not shutdownNow: a running cut or sweep finishes, and close's own cut never overlaps it
       timers.shutdown()
-      if !timers.awaitTermination(60, TimeUnit.SECONDS) then
+      if !timers.awaitTermination(closeWaitMillis, TimeUnit.MILLISECONDS) then
         warn("A job store mirror cut or sweep is still running at close")
       try
         quietly("mirror")(cut())
         mirror.foreach(_.close())
       finally
         try store.close()
-        finally lock.release()
+        finally lock.releaseWhen(store.hasStopped && timers.isTerminated)
 
   private def readJob(tx: Transaction, jobId: String): Option[JobInfo] = tx
     .get(rowKey(jobId))
@@ -1228,7 +1248,7 @@ object JobStore extends LogSupport:
       case Some(uri) =>
         openLog(config, uri)
       case None =>
-        openLocal(config)
+        openLocal(config, OltpStore.open(_))
 
   // Upgrades the label of a log that an older readable version wrote; otherwise moves or deletes
   // nothing, on the object store or in the folder's local store
@@ -1254,7 +1274,7 @@ object JobStore extends LogSupport:
       None
     )
 
-  private def openLocal(config: JobStoreConfig): JobStore =
+  private[job] def openLocal(config: JobStoreConfig, openStore: IOPath => OltpStore): JobStore =
     val dir = IOPath.parse(config.dir)
     FileSystem.createDirectoryIfNotExists(dir)
     val (opened, lock) =
@@ -1276,11 +1296,11 @@ object JobStore extends LogSupport:
             )
         val (store, aside2) =
           try
-            (OltpStore.open(dir / "store"), aside)
+            (openStore(dir / "store"), aside)
           catch
             case NonFatal(e) =>
               val moved = moveAside(dir, s"it failed to open: ${e.getMessage}")
-              (OltpStore.open(dir / "store"), aside.orElse(Some(moved)))
+              (openStore(dir / "store"), aside.orElse(Some(moved)))
         FileSystem.writeString(dir / "format.json", formatWeaver.toJson(StoreFormat(FormatVersion)))
         (store, aside2)
       }
