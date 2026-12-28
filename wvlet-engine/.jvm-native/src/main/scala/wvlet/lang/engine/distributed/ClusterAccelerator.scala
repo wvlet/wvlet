@@ -172,6 +172,8 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
     modes.withPlacement(p)
   )
 
+  override def resumed(query: String): Option[WritingOperator] = cluster.resumed(query)
+
   override def recomputesSharedCTEs: Boolean = true
 
   override def joinsScalarSubqueries: Boolean = true
@@ -223,10 +225,7 @@ class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Sc
 
   protected def execute(cancel: ClusterCancel): SpooledResult = cluster.run(plan, cancel)
 
-  override def writePlacement: Option[String] =
-    Option.when(plan.durability.contains(ExchangeDurability.Durable))(
-      "the cluster, durability none (a write runs again from the start after a lost worker)"
-    )
+  override def onDurableStart(f: String => Boolean): Unit = progress.onDurableStart(f)
 
   def writeRows(sink: WriteSink, commit: WriteCommit): Unit = cancellable(
     cluster.write(plan, ClusterWrite(sink, commit), _)
@@ -235,16 +234,24 @@ class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Sc
 end ClusterOp
 
 /** The rows of the durable query `query`, which a coordinator that stopped left unfinished */
-class ResumedOp(coordinator: ClusterCoordinator, query: String) extends ClusterRowsOp:
+class ResumedOp(coordinator: ClusterCoordinator, query: String)
+    extends ClusterRowsOp
+    with WritingOperator:
   val plan: ClusterPlan = coordinator.journaledPlan(query)
   val schema: Schema    = plan.stages.root.plan.schema
 
   override def name: String = s"Resumed[${plan.stages.stages.size} stages]"
 
+  override def onDurableStart(f: String => Boolean): Unit = progress.onDurableStart(f)
+
   protected def execute(cancel: ClusterCancel): SpooledResult = coordinator.resume(
     query,
     plan,
     cancel
+  )
+
+  def writeRows(sink: WriteSink, commit: WriteCommit): Unit = cancellable(
+    coordinator.resumeWrite(query, plan, ClusterWrite(sink, commit), _)
   )
 
 /** The result of a distributed query, read whole before the first batch is returned */

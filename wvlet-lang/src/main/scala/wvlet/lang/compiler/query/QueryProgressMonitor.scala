@@ -60,6 +60,15 @@ trait QueryProgressMonitor extends AutoCloseable:
     */
   def durableQueryStarted(id: String): Boolean = false
 
+  /**
+    * As [[durableQueryStarted]], for the query whose rows a statement writes to a table or folder
+    * as the write `writeId`. It goes on if the statement runs again with it as [[resumedWrite]]
+    */
+  def durableWriteStarted(id: String, writeId: String): Boolean = false
+
+  /** The write that the statement goes on with, which it started in an earlier process */
+  def resumedWrite: Option[ResumedWrite] = None
+
   def close(): Unit = {}
 
 end QueryProgressMonitor
@@ -68,6 +77,9 @@ object QueryProgressMonitor:
   def noOp: QueryProgressMonitor =
     new QueryProgressMonitor:
       override def reportProgress(metric: QueryMetric): Unit = {}
+
+/** Write `writeId`, whose rows the durable query `query` of a cluster computes */
+case class ResumedWrite(writeId: String, query: String)
 
 trait QueryMetric
 

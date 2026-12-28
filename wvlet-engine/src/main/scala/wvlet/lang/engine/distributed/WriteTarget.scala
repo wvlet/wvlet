@@ -37,6 +37,13 @@ trait WriteTarget:
   /** Make the target ready for files, or fail before the query runs */
   def prepare(): Unit = ()
 
+  /**
+    * Whether another process can finish the write with a target made for the same write id: that
+    * one tells whether the write landed, and the target takes it once. Asked when the query is
+    * planned
+    */
+  def isResumable: Boolean = false
+
   /** Remove what is left of the write but its files, once its outcome is known */
   def close(): Unit = ()
 

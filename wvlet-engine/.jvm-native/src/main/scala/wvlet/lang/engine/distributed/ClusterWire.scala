@@ -266,6 +266,13 @@ object ClusterWire:
 
   def readFiles(in: DataInputStream): Seq[WrittenFile] = FragmentCodec.decodeFiles(readBytes(in))
 
+  /** The files of an attempt, as the exchange store keeps them */
+  def writeTaskFiles(out: DataOutputStream, f: TaskFiles): Unit =
+    out.writeUTF(f.prefix)
+    writeFiles(out, f.files)
+
+  def readTaskFiles(in: DataInputStream): TaskFiles = TaskFiles(in.readUTF(), readFiles(in))
+
   def readLease(in: DataInputStream): TaskLease =
     val attempt  = readAttempt(in)
     val fragment = readBytes(in)
