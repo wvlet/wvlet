@@ -1935,18 +1935,8 @@ private[engine] enum SubqueryConjunct:
   def sub: Relation
 
 object Planner extends PhysicalWalkers:
-  /**
-    * The name by which a table reference may mean a CTE, in lower case. A qualified name, such as
-    * `raw.orders`, is always a table
-    */
-  private[engine] def cteNameOf(r: Relation): Option[String] =
-    r match
-      case t: TableRef if t.name.nameParts.size == 1 =>
-        Some(t.name.leafName.toLowerCase)
-      case t: TableScan if t.name.schema.isEmpty =>
-        Some(t.name.name.toLowerCase)
-      case _ =>
-        None
+  /** The name by which a table reference may mean a CTE ([[WithQuery.nameReadBy]]) */
+  private[engine] def cteNameOf(r: Relation): Option[String] = WithQuery.nameReadBy(r)
 
   /** Whether `e` runs a query of its own */
   private[engine] def hasSubquery(e: Expression): Boolean =

@@ -2227,3 +2227,17 @@ case class WithQuery(
   override def relationType: RelationType = queryBody.relationType
 
 end WithQuery
+
+object WithQuery:
+  /**
+    * The name by which a table reference may mean a CTE, in lower case. A qualified name, such as
+    * `raw.orders`, is always a table
+    */
+  def nameReadBy(r: Relation): Option[String] =
+    r match
+      case t: TableRef if t.name.nameParts.size == 1 =>
+        Some(t.name.leafName.toLowerCase)
+      case t: TableScan if t.name.schema.isEmpty =>
+        Some(t.name.name.toLowerCase)
+      case _ =>
+        None

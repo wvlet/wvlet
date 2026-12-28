@@ -454,6 +454,23 @@ object IncrementalDelta:
 
   /** Why `body` has no delta rule yet, or None when every operator has one */
   def noDeltaRule(body: Relation): Option[String] =
+    // A key-local operator at the top (an aggregation, `distinct`, or partitioned windows) needs a
+    // delta rule for its input
+    KeyedDelta.of(body) match
+      case Some(Right(k)) =>
+        noInputRule(k.input)
+      case Some(Left(reason)) =>
+        Some(reason)
+      case None =>
+        noInputRule(body)
+
+  end noDeltaRule
+
+  /**
+    * Why `body` has no delta rule as the input of another operator, where an aggregation,
+    * `distinct`, and window functions have none
+    */
+  private[pipeline] def noInputRule(body: Relation): Option[String] =
     def rel(r: Relation): Option[String] =
       r match
         case t: TableScan if t.pin.nonEmpty =>
@@ -495,17 +512,9 @@ object IncrementalDelta:
         case _ =>
           None
 
-    // A key-local operator at the top (an aggregation, `distinct`, or partitioned windows) needs a
-    // delta rule for its input
-    KeyedDelta.of(body) match
-      case Some(Right(k)) =>
-        rel(k.input)
-      case Some(Left(reason)) =>
-        Some(reason)
-      case None =>
-        rel(body)
+    rel(body)
 
-  end noDeltaRule
+  end noInputRule
 
   /**
     * Why expression `e` has no delta rule: a window function, a subquery, or an aggregation, unless

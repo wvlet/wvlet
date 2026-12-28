@@ -99,7 +99,7 @@ import wvlet.lang.compiler.pipeline.DeltaRead
 import wvlet.lang.compiler.pipeline.IncrementalDelta
 import wvlet.lang.compiler.pipeline.KeyedDelta
 import wvlet.lang.compiler.pipeline.IncrementalModel
-import wvlet.lang.compiler.pipeline.IncrementalSources
+import wvlet.lang.compiler.pipeline.IncrementalQuery
 import wvlet.lang.compiler.pipeline.IncrementalState
 import wvlet.lang.compiler.pipeline.BuiltDefinition
 import wvlet.lang.compiler.pipeline.RefreshAction
@@ -3408,11 +3408,12 @@ class WvletEngineSession private (
   private def refreshIncremental(s: SaveTo, build: IncrementalBuild)(using Context): Unit =
     val model   = build.modelOf(s.targetName).get
     val key     = tableKey(s.targetName)
-    val refresh = guarded(decide(s.child, model, build, Map.empty, create = true))
+    val query   = IncrementalQuery.of(s.child)
+    val refresh = guarded(decide(query, model, build, Map.empty, create = true))
     val action  =
       refresh.delta match
         case Some(delta) =>
-          applyDelta(s.child, key, delta, model.key)
+          applyDelta(query.body, key, delta, model.key)
         case None if refresh.action != RefreshAction.NoData =>
           val diffed =
             refresh.action match
@@ -3423,7 +3424,7 @@ class WvletEngineSession private (
           if !diffed then
             saveStatement(s)
             synchronized(buildChanges(key.toLowerCase) = WvletEngineSession.BuildChange.Rebuilt)
-          checkUniqueKey(s.child, key, model)
+          checkUniqueKey(query.body, key, model)
           refresh.action
         case None =>
           refresh.action
@@ -3730,12 +3731,12 @@ class WvletEngineSession private (
       upstream: Map[String, RefreshAction] = Map.empty,
       create: Boolean = false
   )(using Context): (RefreshAction, Option[IncrementalState]) =
-    val r = decide(body, model, build, upstream, create)
+    val r = decide(IncrementalQuery.of(body), model, build, upstream, create)
     (r.action, r.state)
 
   // The action, state, and (for an incremental refresh) the source changes of an incremental model
   private def decide(
-      body: Relation,
+      query: IncrementalQuery,
       model: IncrementalModel,
       build: IncrementalBuild,
       upstream: Map[String, RefreshAction],
@@ -3746,8 +3747,9 @@ class WvletEngineSession private (
       case Left(reason) =>
         WvletEngineSession.Refresh(RefreshAction.Full(reason), None, None)
       case Right(db) =>
-        val read = IncrementalSources
-          .of(body)
+        val body = query.body
+        val read = query
+          .sources
           .flatMap { names =>
             names.foldLeft[Either[String, List[(String, SourceState)]]](Right(Nil)) { (acc, name) =>
               acc.flatMap(states => sourceStateOf(name, db).map(states :+ (name, _)))
@@ -3819,7 +3821,7 @@ class WvletEngineSession private (
                     val names = (changed.map(_._1) ++ moved.map(_ => "the time window")).mkString(
                       ", "
                     )
-                    IncrementalDelta.noDeltaRule(body) match
+                    query.noDeltaRule match
                       case Some(op) =>
                         full(s"${names} changed, ${op} has no delta rule")
                       case None =>
