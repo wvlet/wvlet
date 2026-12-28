@@ -233,10 +233,11 @@ A query whose **Engine plan** says `durability durable` goes on after the server
 
 Start the server with the same `clusterExchange`, `jobsDir`, and `clusterPort`. A query fails with `SERVER_RESTARTED`, and the error says why, when:
 
-- its user may no longer read all of its tables, as the [access policy](../usage/remote-server.md#access-control) is checked again
+- its user may no longer read or write all of its tables, as the [access policy](../usage/remote-server.md#access-control) is checked again
 - the server runs another version of Wvlet: let long queries finish before you upgrade
 - a file it reads changed in the meantime
-- its script has other queries, or writes something
+- its script has other queries, or it is a [write that can't go on](#keep-long-queries-going-when-a-worker-is-lost)
+- it writes a table whose columns changed, or whose name now means another table
 - the server already restarted several times while it ran, as the query may be what stops the server
 
 Queries that wait in a queue, or run without the folder, fail as before. If a query had just finished, its result may be lost with the server's memory.
