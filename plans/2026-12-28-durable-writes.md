@@ -16,7 +16,7 @@
 - Whether the write is published or given up is decided once, in the query's journal. A paused coordinator and its successor then can't disagree, and none deletes files that the other publishes.
 - The write keeps its write id, and the target takes a write id once. No stored format of a table or a job changes.
 - After a restart, the server runs the kept statement again, but the cluster goes on with the journaled query. The compiler therefore checks reads and writes again, and a table whose columns changed fails the write.
-- In two PRs: the engine first, then the server, with tests that kill real processes.
+- Tests stop the coordinator at every task commit, and kill and restart a real server process.
 - Iceberg writes keep their tasks when a worker is lost, but don't go on after a restart yet: that needs a search for the write id in the table's snapshots.
 
 ## Alternatives and Why Not?

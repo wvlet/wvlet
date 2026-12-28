@@ -215,7 +215,8 @@ By default, a query may start over when a worker is lost, which hurts most for a
 - **Cost**: such a query writes everything its tasks exchange to the object store, and a stage starts only when the ones it reads are done, so it takes longer than without the folder: 1.2 to 2.4 times as long in our tests (five queries with large joins on 1 TB, two hosts, and an S3 server on one of them).
 - **Cleanup**: the server deletes a query's objects when it ends. Any server that uses the folder also deletes what a crashed server left: after about an hour, or after 3 days for queries that the crashed server can go on with when it starts again. Don't expire objects sooner than your longest query with a lifecycle rule.
 - **A [faulty worker](#a-worker-keeps-failing)**, such as one with a full disk, costs only the tasks that failed there: they run again on other workers.
-- **Not covered**: statements that write tables or files start over.
+- **Writes**: a `save to` or `append to` of a folder of Parquet files, an L-Store table, or an Iceberg table keeps its finished tasks when a worker is lost. After a server restart, one to a folder or an L-Store table goes on too, if it is the only statement of the query. Its target gets each row once.
+- **Not covered**: after a server restart, these writes fail and you run them again: one to an Iceberg table, one in a script with other statements, and a `save to` of a table that its own query reads. A write that fails because of the restart may still be in its table if the server stopped right at its end, so look at the table before you append again.
 
 A query's **Engine plan** says `durability durable` if it uses the folder.
 
