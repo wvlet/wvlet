@@ -2122,7 +2122,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
         case f: FunctionApply =>
           // Special handling for MAP(...) so we can emit Wvlet-native map { key: value, ... }
           f.base match
-            case id: Identifier if id.unquotedValue.equalsIgnoreCase("map") =>
+            case id: Identifier if id.unquotedValue.equalsIgnoreCase("map") && f.window.isEmpty =>
 
               val args    = f.args.map(a => mapArg(a.value))
               val isPlain =

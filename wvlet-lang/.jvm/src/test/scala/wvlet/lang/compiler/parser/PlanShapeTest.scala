@@ -13,6 +13,8 @@
  */
 package wvlet.lang.compiler.parser
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.uni.test.UniTest
 
@@ -84,6 +86,37 @@ class PlanShapeTest extends UniTest:
       )
     do
       (sql, shape(sql)) shouldBe (sql, shape(meaning))
+  }
+
+  test("should read a limit after a WITH query in parentheses as its last step") {
+    val query = "with c as (select * from t) select * from c"
+    shapeOf(s"(${query}) limit 1") shouldBe shapeOf(s"${query} limit 1")
+    shapeOf(s"(${query} limit 2) limit 1") shouldNotBe shapeOf(s"${query} limit 1")
+    for other <- Seq(
+        query,
+        s"${query} limit 2",
+        "with c as (select * from t limit 1) select * from c"
+      )
+    do
+      shapeOf(s"(${query}) limit 1") shouldNotBe shapeOf(other)
+  }
+
+  test("should refuse OVER after an expression that isn't a function call") {
+    for e <- Seq("case when a then 1 end", "(1)", "a::int", "[a]") do
+      val code =
+        try
+          shapeOf(s"select ${e} over (order by b) from t")
+        catch
+          case error: WvletLangException =>
+            error.statusCode
+      (e, code) shouldBe (e, StatusCode.SYNTAX_ERROR)
+    for call <- Seq(
+        "sum(a)",
+        "sum(a) filter (where b)",
+        "listagg(a, ',') within group (order by a)"
+      )
+    do
+      shapeOf(s"select ${call} over (order by b) from t") shouldContain "Window"
   }
 
 end PlanShapeTest

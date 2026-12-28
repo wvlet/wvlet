@@ -1,0 +1,1 @@
+select map() over (order by a) as b from t

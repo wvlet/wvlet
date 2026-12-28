@@ -461,6 +461,9 @@ private class PlanShape:
         write(v.copy(dataType = DataType.UnknownType), out)
       case w: WithQuery if w.isRecursive && !w.readsItself =>
         write(w.copy(isRecursive = false), out)
+      // `(with ... select ...) limit 1`
+      case l @ Limit(w: WithQuery, _, _) =>
+        write(w.copy(queryBody = l.copy(child = w.queryBody)), out)
       case WithQuery(false, defs, WithQuery(false, inner, body, _), _) =>
         write(WithQuery(false, defs ++ inner, body, NoSpan), out)
       case IsNotNull(e, _) =>

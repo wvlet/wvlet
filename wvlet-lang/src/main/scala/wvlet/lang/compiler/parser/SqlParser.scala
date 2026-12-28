@@ -3755,6 +3755,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case SqlToken.OVER =>
           window() match
             case Some(w) =>
+              if !expr.isInstanceOf[FunctionApply] then
+                unexpected(t, "OVER needs a function call before it")
               WindowApply(expr, w, None, spanFrom(t))
             case _ =>
               expr
@@ -3764,6 +3766,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           // parentheses, the caller reads the words
           if hasWindow(expr) then
             unexpected(t, "A call takes only one OVER clause")
+          if !expr.isInstanceOf[FunctionApply] then
+            unexpected(t, "IGNORE or RESPECT NULLS needs a function call before it")
           val nullTreatment = parseNullTreatment().get
           WindowApply(expr, window().get, Some(nullTreatment), spanFrom(t))
         case SqlToken.DOUBLE_COLON =>
