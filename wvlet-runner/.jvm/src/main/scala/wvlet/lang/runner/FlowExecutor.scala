@@ -200,6 +200,9 @@ trait FlowStageRunner:
   *   stage's `timeout:` nor as a missed heartbeat
   * @param typeStage
   *   Types the remote files a stage reads, right before each attempt and sensor poll
+  * @param publish
+  *   Publishes what a build wrote. Runs once every stage has succeeded, before the run is recorded
+  *   as a success: a failure fails the run
   * @param rerunsOnSameUpstream
   *   Whether a flow that `depends on` another may run again without a new success of it, as each
   *   window of a backfill does
@@ -235,6 +238,7 @@ class FlowExecutor(
     // The stages that check rows and write none, by name
     stageTests: Map[String, StageTest] = Map.empty,
     forBuild: Boolean = false,
+    publish: () => Unit = () => (),
     rerunsOnSameUpstream: Boolean = false,
     // Runs the query stages that can leave this process in others
     remoteStages: Option[RemoteStages] = None,
@@ -1473,6 +1477,20 @@ class FlowExecutor(
         registry.foreach(checkCancelRequest)
         if cancelled && flowRun.isAllSuccess then
           flowRun = flowRun.cancelLastStage
+        if flowRun.isAllSuccess then
+          try
+            publish()
+          catch
+            case e: Throwable =>
+              registry.foreach { r =>
+                try
+                  r.save(finishedRecord.copy(state = FlowRunRecord.STATE_FAILED))
+                  r.clearCancelRequest(runId)
+                catch
+                  case NonFatal(suppressed) =>
+                    e.addSuppressed(suppressed)
+              }
+              throw e
     finally
       stopPools()
     end try

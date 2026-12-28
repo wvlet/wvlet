@@ -5,6 +5,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.embedded.WvletEmbed
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.test.UniTest
@@ -92,6 +93,26 @@ class CancelledBuildTest extends UniTest:
     val result = ModelBuildLauncher.execute(p.plan, p.profile, p.workEnv, store)
     p.checkCancelled(result, store.get(result.runId).get, "success", "cancelled")
     store.cancelRequested(result.runId) shouldBe false
+  }
+
+  test("record a build as failed when its models can't be published") {
+    val p = Project(fast)
+    // Another process creates the table once every model was built, before the build commits
+    val store =
+      new FlowRunRegistry(Files.createTempDirectory("runs")):
+        private var isTaken                               = false
+        override def save(record: FlowRunRecord): Boolean =
+          if !isTaken && record.stages.forall(_.state == "success") then
+            isTaken = true
+            val e = WvletEmbed.open(p.dir.toString, p.profile)
+            try e.query("from [[9]] as t(id)\nsave to fast")
+            finally e.close()
+          super.save(record)
+    intercept[WvletLangException] {
+      ModelBuildLauncher.execute(p.plan, p.profile, p.workEnv, store)
+    }
+    store.list().map(_.state) shouldBe List(FlowRunRecord.STATE_FAILED)
+    p.rowCount("fast") shouldBe Some(1L)
   }
 
   /** Build one model at a time, and request the cancel while `slow` runs */

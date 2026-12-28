@@ -188,6 +188,13 @@ object FlowRunLauncher extends LogSupport:
         .newContext(Symbol.NoSymbol)
         .withRequiredPlacement(run.cluster.map(_ => QueryPlacement.Cluster))
 
+      var isFinished                           = false
+      var actions                              = Map.empty[String, RefreshAction]
+      def finishBuilds(publish: Boolean): Unit =
+        isFinished = true
+        actions = sessions.toSeq.flatMap(_.buildActions).toMap
+        WvletEngineSession.finishBuilds(sessions.toSeq, publish)
+
       val executor = FlowExecutor(
         connector,
         workEnv,
@@ -221,6 +228,7 @@ object FlowRunLauncher extends LogSupport:
         commandRunner = run.commandRunner,
         stageTests = stageTests,
         forBuild = oneTransaction,
+        publish = () => finishBuilds(publish = true),
         remoteStages = run.stageLauncher.map(RemoteStages(_, compileResult, profile)),
         dataBoundary = DataBoundary(profile.connectors),
         maxStatementTime = run.maxStatementTime
@@ -236,9 +244,9 @@ object FlowRunLauncher extends LogSupport:
           case e: Throwable =>
             WvletEngineSession.finishBuilds(sessions.toSeq, publish = false)
             throw e
-      val actions = sessions.toSeq.flatMap(_.buildActions).toMap
       // A failed or cancelled build publishes none of its models
-      WvletEngineSession.finishBuilds(sessions.toSeq, publish = !result.hasError)
+      if !isFinished then
+        finishBuilds(publish = !result.hasError)
       (result, actions)
     }
 
