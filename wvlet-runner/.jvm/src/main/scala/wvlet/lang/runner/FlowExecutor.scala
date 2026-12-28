@@ -444,10 +444,12 @@ class FlowExecutor(
     // What this execution starts from: the store refuses it if the run changed since then
     val seen = resumeFrom.orElse(registry.flatMap(_.get(runId)))
 
-    // Evaluate cross-flow dependencies against the run registry before scheduling any stage.
-    // A resumed run already passed this gate when it originally started
+    // Such a run passed its flow's dependency and concurrency limit, and may have written since
+    val hasStarted = resumeFrom.isDefined || seen.exists(_.mayHaveRun)
+
+    // Evaluate cross-flow dependencies against the run registry before scheduling any stage
     val unmet =
-      if resumeFrom.isEmpty then
+      if !hasStarted then
         FlowRunState.unmetDependency(
           flow,
           runId,
@@ -1309,10 +1311,10 @@ class FlowExecutor(
     val scheduleConfig = FlowScheduleConfig.fromFlow(flow)
 
     // Enforce the flow-level concurrency limit by atomically claiming a run slot in the run
-    // store. Resumed runs already own their slot (their record is re-marked as running)
+    // store. Runs that started before own their slot (their record is re-marked as running)
     val slotClaimed =
       (registry, scheduleConfig.concurrency) match
-        case (Some(reg), Some(limit)) if resumeFrom.isEmpty =>
+        case (Some(reg), Some(limit)) if !hasStarted =>
           // A run that can't be started any more would wait for a slot forever
           def claim(): Boolean =
             reg.claimRunSlot(runningRecord, limit, seen) match
