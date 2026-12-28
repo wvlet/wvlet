@@ -394,7 +394,7 @@ Frames: `rows [,0]` (unbounded preceding to current), `rows [-1,1]`, `rows [0,]`
 | `x::int`, `'2026-01-01'::date` | Cast |
 | `x::array[int]` | Cast to a list (SQL's `x::INT[]`; `int[]` is a syntax error) |
 | `'7 days':duration` | Duration literal (SQL's `interval`) |
-| `+`, `-`, `*`, `/`, `%` | Arithmetic; `/` keeps the fraction, and `trunc(a / b)::long` drops it |
+| `+`, `-`, `*`, `/`, `%` | Arithmetic; `/` keeps the fraction, and `a.div(b)` drops it for integers (`(-7).div(2)` is `-3`). There is no `//` |
 | `'a' + x`, `s"id-${x}"` | String concatenation; NULL counts as `''` |
 | `` s`events_${d}` `` | Interpolated identifier, e.g. a table name |
 | `[1, 2, 3]`, `arr[1]` | Array, 1-origin index |

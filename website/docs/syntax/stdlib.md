@@ -139,7 +139,7 @@ BigQuery).
 |----------|-----------|
 | [Text](#text) | 34 |
 | [Pattern Matching](#pattern-matching) | 10 |
-| [Numeric](#numeric) | 39 |
+| [Numeric](#numeric) | 40 |
 | [Date and Time](#date-time) | 40 |
 | [Units](#units) | 34 |
 | [Type Conversion](#conversion) | 10 |
@@ -565,7 +565,7 @@ Split the string around matches of the regular expression, keeping empty strings
 
 Arithmetic, rounding, and math functions of numeric values (int, long, float, double, decimal).
 
-<StdlibIndex items={[["numeric-round", "round(decimal)"], ["numeric-sqrt", "sqrt"], ["numeric-cbrt", "cbrt"], ["numeric-exp", "exp"], ["numeric-ln", "ln"], ["numeric-log10", "log10"], ["numeric-log2", "log2"], ["numeric-power", "power(exponent)"], ["numeric-sign", "sign"], ["numeric-sinh", "sinh"], ["numeric-cosh", "cosh"], ["numeric-tanh", "tanh"], ["numeric-asinh", "asinh"], ["numeric-acosh", "acosh"], ["numeric-atanh", "atanh"], ["numeric-cot", "cot"], ["numeric-round_half_even", "round_half_even"], ["numeric-round_half_even", "round_half_even(decimal)"], ["numeric-abs", "abs"], ["numeric-ceil", "ceil"], ["numeric-floor", "floor"], ["numeric-mod", "mod(divisor)"], ["numeric-gcd", "gcd(other)"], ["numeric-lcm", "lcm(other)"], ["numeric-factorial", "factorial"], ["numeric-xor", "xor(other)"], ["numeric-is_nan", "is_nan"], ["numeric-is_finite", "is_finite"], ["numeric-is_infinite", "is_infinite"], ["numeric-degrees", "degrees"], ["numeric-radians", "radians"], ["numeric-sin", "sin"], ["numeric-cos", "cos"], ["numeric-tan", "tan"], ["numeric-asin", "asin"], ["numeric-acos", "acos"], ["numeric-atan", "atan"], ["numeric-truncate", "truncate"], ["numeric-bitwise_xor", "bitwise_xor(a, b)"]]} />
+<StdlibIndex items={[["numeric-round", "round(decimal)"], ["numeric-sqrt", "sqrt"], ["numeric-cbrt", "cbrt"], ["numeric-exp", "exp"], ["numeric-ln", "ln"], ["numeric-log10", "log10"], ["numeric-log2", "log2"], ["numeric-power", "power(exponent)"], ["numeric-sign", "sign"], ["numeric-sinh", "sinh"], ["numeric-cosh", "cosh"], ["numeric-tanh", "tanh"], ["numeric-asinh", "asinh"], ["numeric-acosh", "acosh"], ["numeric-atanh", "atanh"], ["numeric-cot", "cot"], ["numeric-round_half_even", "round_half_even"], ["numeric-round_half_even", "round_half_even(decimal)"], ["numeric-abs", "abs"], ["numeric-ceil", "ceil"], ["numeric-floor", "floor"], ["numeric-mod", "mod(divisor)"], ["numeric-div", "div(divisor)"], ["numeric-gcd", "gcd(other)"], ["numeric-lcm", "lcm(other)"], ["numeric-factorial", "factorial"], ["numeric-xor", "xor(other)"], ["numeric-is_nan", "is_nan"], ["numeric-is_finite", "is_finite"], ["numeric-is_infinite", "is_infinite"], ["numeric-degrees", "degrees"], ["numeric-radians", "radians"], ["numeric-sin", "sin"], ["numeric-cos", "cos"], ["numeric-tan", "tan"], ["numeric-asin", "asin"], ["numeric-acos", "acos"], ["numeric-atan", "atan"], ["numeric-truncate", "truncate"], ["numeric-bitwise_xor", "bitwise_xor(a, b)"]]} />
 
 <StdlibFn id={"numeric-round"}>
 
@@ -820,6 +820,19 @@ Remainder of dividing this value by the divisor (SQL mod)
 - `17.mod(5)` → `2`
 - `7.5.to_double.mod(2)` → `1.5`
 - `10.5.mod(3)` → `1.5`
+
+</StdlibFn>
+
+<StdlibFn id={"numeric-div"}>
+
+`div(divisor: T): T`
+
+Quotient of dividing this value by the divisor, without the remainder (rounded toward zero: (-7).div(2) is -3). Division by zero is null or an error, depending on the engine
+
+<StdlibMeta on={"T: int, long"} />
+
+- `17.div(5)` → `3`
+- `(-7).div(2)` → `-3`
 
 </StdlibFn>
 

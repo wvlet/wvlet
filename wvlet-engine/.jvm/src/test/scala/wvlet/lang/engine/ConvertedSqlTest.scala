@@ -177,6 +177,9 @@ class ConvertedSqlTest extends UniTest:
     "SELECT date '1998-12-01' + interval '2 days 03:04:05' FROM t",
     "SELECT date '1998-12-01' + CAST('1 year' AS INTERVAL) FROM t",
     "SELECT date '1998-12-01' + a * interval '2' hour FROM t",
+    // Integer division
+    "SELECT 7 // 2, -7 // 2, 7 // -2, (1 + 8) // 2 * 2, a // 2 FROM t",
+    "SELECT CAST(b AS BIGINT) // 3 FROM t",
     // Binary literals
     "SELECT hex(X'DEADBEEF'), octet_length(x'00ff'), X'41'::VARCHAR, octet_length(X'') FROM t",
     "SELECT a FROM t WHERE encode(s) = X'37'",

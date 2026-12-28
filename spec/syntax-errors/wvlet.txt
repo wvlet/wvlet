@@ -330,6 +330,16 @@ from t where a = 1 || b = 2
    |                    ^^
    = hint: write 'or' for conditions, or '+' to join text
 
+=== integer division of a programming language
+from t select a // 2
+=>
+[SYNTAX_ERROR] There is no operator '//'
+  --> query.wv:1:17
+   |
+ 1 | from t select a // 2
+   |                 ^^
+   = hint: write 'a.div(b)' for the integer quotient
+
 === not without an operator
 from t where a not 1
 =>

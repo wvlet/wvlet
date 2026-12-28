@@ -92,7 +92,8 @@ A model's config comes from these places. The first one that sets a key wins:
   only in the call, `var('x', 10)`, goes there too. `vars` holds strings, numbers, and booleans: write a list out where
   it is used, or as a `def` that tests it: `def is_european(c: string): boolean = c in ('DE', 'FR')`.
 - **Division:** `/` on two integers gives a fraction in Wvlet and DuckDB, but drops it in Postgres,
-  Redshift, Trino, and SQL Server. If the dbt project runs there, write `trunc(a / b)::long`.
+  Redshift, Trino, and SQL Server. If the dbt project runs there, write `a.div(b)` for integer
+  columns, which drops it on every engine.
 
 ## Sources, seeds, and snapshots
 

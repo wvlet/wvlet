@@ -6,7 +6,7 @@ object KnownMistakes:
   // Operators of other languages
   private val operators = Map("==" -> "=", "===" -> "=", "!==" -> "!=", "&&" -> "and")
 
-  private val wvletOperators = operators ++ Map("<>" -> "!=", "||" -> "or")
+  private val wvletOperators = operators ++ Map("<>" -> "!=", "||" -> "or", "//" -> "div")
 
   // Words that start a statement, and words that go on with a query
   private val wvletStatements = List(
@@ -136,6 +136,8 @@ object KnownMistakes:
   def wvletOperatorHint(symbol: String): Option[String] = wvletOperators
     .get(symbol)
     .map {
+      case "div" =>
+        "write 'a.div(b)' for the integer quotient"
       case "or" =>
         "write 'or' for conditions, or '+' to join text"
       case o =>

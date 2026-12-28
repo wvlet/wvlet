@@ -2304,6 +2304,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
               text("not") + ws + text("regexp_matches") + paren(cl(expr(r.left), expr(r.right)))
         case c: LogicalConditionalExpression =>
           operand(c.left) + wsOrNL + text(c.operatorName) + ws + operand(c.right)
+        case ArithmeticBinaryExpr(BinaryExprType.DivideInt, l, r, _)
+            if WvletGenerator.isInteger(l) && WvletGenerator.isInteger(r) =>
+          receiver(l) + text(".div") + paren(expr(r))
         case ArithmeticBinaryExpr(BinaryExprType.DivideInt, l, r, _) =>
           sqlTemplate("(", hole(l), " // ", hole(r), ")")
         case a @ ArithmeticBinaryExpr(_, l, r, _)
@@ -2883,6 +2886,24 @@ object WvletGenerator:
     e.exprType == BinaryExprType.Add &&
       (e.left.dataType == DataType.StringType || e.right.dataType == DataType.StringType)
 
+  /**
+    * Whether `e` is an integer in Wvlet too, where `/` keeps the fraction. The type of other
+    * expressions, such as a call, may differ between SQL and Wvlet
+    */
+  private def isInteger(e: Expression): Boolean =
+    def hasIntegerType = e.dataType == DataType.IntType || e.dataType == DataType.LongType
+    e match
+      case p: ParenthesizedExpression =>
+        isInteger(p.child)
+      case a: ArithmeticUnaryExpr =>
+        isInteger(a.child)
+      case a: ArithmeticBinaryExpr =>
+        a.exprType != BinaryExprType.Divide && isInteger(a.left) && isInteger(a.right)
+      case _: LongLiteral | _: NameExpr | _: Cast =>
+        hasIntegerType
+      case _ =>
+        false
+
   private val workspaceFunctions = Set("files", "read_text", "read_bytes", "blame")
 
   /** The operators and keywords that a definition may use as its name without quotes */
@@ -2890,3 +2911,5 @@ object WvletGenerator:
     (
       WvletToken.keywords ++ WvletToken.functionNameSymbols
     ).map(_.str).toSet
+
+end WvletGenerator

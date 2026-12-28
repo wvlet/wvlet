@@ -78,6 +78,8 @@ class StdLibAgreementTest extends UniTest:
     "from [[2], [null], [1]] as t(x) order by x desc",
     "7 / 2",
     "7 % -3",
+    "7.div(-2)",
+    "(-9007199254740993).div(2)",
     "1 / 3.0",
     "'10'.to_int + 1",
     "2.5.round(0)",

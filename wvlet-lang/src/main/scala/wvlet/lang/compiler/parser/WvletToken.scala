@@ -140,11 +140,10 @@ enum WvletToken(val tokenType: TokenType, val str: String):
   case LTEQ extends WvletToken(Op, "<=")
   case GTEQ extends WvletToken(Op, ">=")
 
-  case PLUS    extends WvletToken(Op, "+")
-  case MINUS   extends WvletToken(Op, "-")
-  case DIV     extends WvletToken(Op, "/")
-  case DIV_INT extends WvletToken(Op, "//")
-  case MOD     extends WvletToken(Op, "%")
+  case PLUS  extends WvletToken(Op, "+")
+  case MINUS extends WvletToken(Op, "-")
+  case DIV   extends WvletToken(Op, "/")
+  case MOD   extends WvletToken(Op, "%")
 
   case EXCLAMATION extends WvletToken(Op, "!")
 
