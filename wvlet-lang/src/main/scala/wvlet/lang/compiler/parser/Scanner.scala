@@ -343,13 +343,14 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
         lineStartOffset
       else
         -1
-    trace(
-      sourceFile.hideSecrets(
-        s"fetchToken[${current}]: '${String.valueOf(
-            ch
-          )}' charOffset:${charOffset} lastCharOffset:${lastCharOffset}, lineStartOffset:${lineStartOffset}"
+    if config.debugScanner then
+      trace(
+        sourceFile.hideSecrets(
+          s"fetchToken[${current}]: '${String.valueOf(
+              ch
+            )}' charOffset:${charOffset} lastCharOffset:${lastCharOffset}, lineStartOffset:${lineStartOffset}"
+        )
       )
-    )
 
   protected def peekAhead(): Unit =
     prev.copyFrom(current)

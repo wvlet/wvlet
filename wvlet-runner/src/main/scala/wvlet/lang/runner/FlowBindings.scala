@@ -83,7 +83,7 @@ private[runner] object FlowBindings:
       val call = s"${flow.name.name}(${recorded.mkString(", ")})"
       try
         val unit                    = CompilationUnit.fromWvletString(s"run flow ${call}")
-        val plan                    = ParserPhase.parseOnly(unit)
+        val plan                    = ParserPhase.parseOnly(unit, isContextUnit = false)
         var args: List[FunctionArg] = Nil
         plan.traverse { case q: Query =>
           q.child match
@@ -97,7 +97,7 @@ private[runner] object FlowBindings:
           throw StatusCode
             .INVALID_ARGUMENT
             .newException(
-              s"Cannot re-bind the recorded arguments of run ${runId} (${call}): ${e.getMessage}",
+              s"Cannot re-bind the recorded arguments of run ${runId}: ${e.getMessage}",
               e
             )
 

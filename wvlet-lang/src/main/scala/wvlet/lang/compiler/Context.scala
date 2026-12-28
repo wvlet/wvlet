@@ -20,6 +20,7 @@ import wvlet.lang.access.AccessFilteredCatalog
 import wvlet.lang.access.Principal
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.catalog.Catalog
@@ -403,14 +404,34 @@ case class GlobalContext(compilerOptions: CompilerOptions):
     .map(_.compilationUnit)
     .filter(!_.isEmpty)
 
+  // Secrets that no compiled text has, such as those in the arguments of the flows that run
+  @volatile
+  private var addedSecrets = List.empty[StatementSecrets.Values]
+
+  /** Let [[hideSecrets]] also hide `values`, until [[removeSecrets]] gets the same instance */
+  def addSecrets(values: StatementSecrets.Values): Unit =
+    if !values.isEmpty then
+      synchronized {
+        addedSecrets = values :: addedSecrets
+      }
+
+  def removeSecrets(values: StatementSecrets.Values): Unit = synchronized {
+    addedSecrets = addedSecrets.filterNot(_ eq values)
+  }
+
+  /** Whether `text` has a secret of [[addSecrets]] */
+  def hasAddedSecret(text: String): Boolean = addedSecrets.exists(_.isIn(text))
+
   /**
     * `message`, such as an error or a log line, without the secrets of the texts that were compiled
-    * together
+    * together, and those of [[addSecrets]]
     */
   def hideSecrets(message: String): String =
-    getAllCompilationUnits
-      .filterNot(_.isPreset)
-      .foldLeft(UrlRedaction.redact(message))((m, unit) => unit.sourceFile.secretValues.hide(m))
+    val shown =
+      getAllCompilationUnits
+        .filterNot(_.isPreset)
+        .foldLeft(UrlRedaction.redact(message))((m, unit) => unit.sourceFile.secretValues.hide(m))
+    addedSecrets.foldLeft(shown)((m, values) => values.hide(m))
 
 end GlobalContext
 

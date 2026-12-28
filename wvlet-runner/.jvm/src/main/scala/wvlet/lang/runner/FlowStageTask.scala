@@ -23,6 +23,7 @@ import wvlet.lang.access.InMemoryAccessControl
 import wvlet.lang.access.Principal
 import wvlet.lang.access.Privilege
 import wvlet.lang.access.SecurableObject
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
@@ -190,6 +191,7 @@ object FlowStageTask:
       .context
       .withCompilationUnit(unit)
       .newContext(Symbol.NoSymbol)
+    ctx.global.addSecrets(StatementSecrets.valuesInArgs(task.args))
     val bindings =
       FlowBindings.runTimeBindings(task.runTime) ++
         FlowParams.bind(definition, FlowBindings.argsOf(definition, task.args, task.runId))
