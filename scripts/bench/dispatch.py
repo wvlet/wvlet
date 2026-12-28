@@ -110,6 +110,9 @@ def tables(data):
 def queries(data):
     suite, scale = data.split("-")
     names = sorted((f[:-3] for f in os.listdir(f"{o.spec}/{suite}") if re.fullmatch(r"q\d+\.wv", f)), key=lambda q: int(q[1:]))
+    if data == "tpch-1000":
+        # Returns more rows than the benchmark compares, since they grow with the scale
+        names.remove("q11")
     for q in names:
         text = open(f"{o.spec}/{suite}/{q}.wv").read()
         for i in range(3 if suite == "tpch" else 1):
@@ -315,6 +318,7 @@ def hive_container(i, name, command):
     env = " ".join(f"-e {k}='{v}'" for k, v in {
         "HADOOP_CONF_DIR": "/bench-conf", "HIVE_CONF_DIR": "/bench-conf", "TEZ_CONF_DIR": "/bench-conf", "HADOOP_USER_NAME": "hive",
         "HADOOP_HEAPSIZE_MAX": "4g" if name == "hs2" else "2g", "HADOOP_OPTS": OPENS, "HADOOP_LOG_DIR": "/bench/logs", "TZ": "UTC",
+        "HADOOP_CLIENT_OPTS": "-Dhive.log.dir=/bench/logs", "HIVESERVER2_PID_DIR": "/tmp",
         "HADOOP_CLASSPATH": "/opt/tez/*:/opt/tez/lib/*"}.items())
     run = (f"docker run -d --rm --init --name dispatch-{name} --network host --user $(id -u):$(id -g) {env} "
            f"-v {D}/hive/conf{i}:/bench-conf:ro -v {D}/hive/work:/bench -v {D}/tables:{D}/tables:ro "
@@ -323,13 +327,15 @@ def hive_container(i, name, command):
 
 
 def beeline(sql, check=True):
-    f = f"{D}/hive/work/statement.sql"
-    write(f, sql + "\n")
-    r = sh(["docker", "exec", "dispatch-hs2", "/opt/hive/bin/beeline", "-u", f"jdbc:hive2://{MASTER}:{HIVE}/default", "-n", "hive",
-            "--silent=true", "--outputformat=tsv2", "-f", "/bench/statement.sql"], check=False, capture_output=True, stdin=subprocess.DEVNULL)
-    if check and r.returncode:
-        sys.exit(f"{sql[:300]}: {r.stderr[-3000:]}")
-    return r
+    # beeline doesn't start without a terminal, on which docker puts the errors into the output. With
+    # one it ignores the statements of a file (-f), and still returns 0
+    r = sh(["docker", "exec", "-t", "-e", "TERM=xterm", "-e", "HOME=/tmp", "dispatch-hs2", "/opt/hive/bin/beeline",
+            "-u", f"jdbc:hive2://{MASTER}:{HIVE}/default", "-n", "hive", "-e", sql],
+           check=False, capture_output=True, stdin=subprocess.DEVNULL)
+    ok = r.returncode == 0 and "Connected to: Apache Hive" in r.stdout and "Error:" not in r.stdout
+    if check and not ok:
+        sys.exit(f"{sql[:300]}: {r.stdout[-3000:]}")
+    return ok, r.stdout
 
 
 def start_hive(datas):
@@ -356,7 +362,15 @@ def start_hive(datas):
     sh(["docker", "exec", "dispatch-nn", "/opt/hadoop/bin/hdfs", "dfs", "-chmod", "-R", "777", "/tmp", "/warehouse", "/user"])
     hive_container(0, "hs2", f"/opt/hive/bin/schematool -dbType derby -initOrUpgradeSchema > {log}/schema.log 2>&1; "
                    f"exec /opt/hive/bin/hive --skiphadoopversion --skiphbasecp --service hiveserver2 > {log}/hs2.log 2>&1")
-    wait("HiveServer2", 240, lambda: beeline("select 1;", check=False).returncode == 0)
+    last = []
+    def answers():
+        last[:] = [beeline("select 1;", check=False)]
+        return last[0][0]
+    try:
+        wait("HiveServer2", 240, answers)
+    except SystemExit:
+        print(last[0][1][-3000:], file=sys.stderr)
+        raise
     made = f"{D}/hive/work/made.json"
     done = json.load(open(made)) if os.path.exists(made) else []
     for data in datas:
