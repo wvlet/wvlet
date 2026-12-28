@@ -32,6 +32,7 @@ p.add_argument("--hive-image", default="apache/hive:4.2.1")
 p.add_argument("--memory", type=int, default=64, help="GB for the engine on each host")
 p.add_argument("--rounds", type=int, default=3)
 p.add_argument("--limit", type=int, default=600, help="seconds per query")
+p.add_argument("--no-warm-up", action="store_true", help="for data larger than the memory")
 p.add_argument("--out", default="runs.jsonl")
 o = p.parse_args()
 
@@ -255,7 +256,9 @@ def site(values):
 def hive_conf(i):
     me, c = HOSTS[i], f"{D}/hive/conf{i}"
     container = 4096
-    tez_cp = "/opt/tez/*:/opt/tez/lib/*:/opt/hadoop/share/hadoop/hdfs/*:/opt/hadoop/share/hadoop/hdfs/lib/*"
+    # The image's own jars, instead of an archive of Tez in HDFS
+    tez_cp = ":".join(["/bench-conf", "/opt/tez/*", "/opt/tez/lib/*", *(
+        f"/opt/hadoop/share/hadoop/{x}" for x in ("common/*", "common/lib/*", "hdfs/*", "hdfs/lib/*", "yarn/*", "yarn/lib/*", "mapreduce/*"))])
     return {
         f"{c}/core-site.xml": site({"fs.defaultFS": f"hdfs://{MASTER}:7620", "hadoop.tmp.dir": "/bench/tmp",
                                     "hadoop.proxyuser.hive.hosts": "*", "hadoop.proxyuser.hive.groups": "*"}),
@@ -404,8 +407,9 @@ def run(engine, wanted):
         # Round 0 warms up the engine and the page cache, and isn't replayed. Hive starts processes
         # for each query, so it needs only one
         warm = [x for x in qs if x[1] == "p0"][:1 if engine == "hive" else None]
-        lines += [f"{t}\t{ps}\t{engine}\t{r}\t{profile}\t{f}" for r in range(o.rounds + 1) for t, ps, f in (qs if r else warm)]
+        lines += [f"{t}\t{ps}\t{engine}\t{r}\t{profile}\t{f}" for r in range(1 if o.no_warm_up else 0, o.rounds + 1) for t, ps, f in (qs if r else warm)]
     listed = f"{D}/list-{engine}.tsv"
+    os.makedirs(f"{D}/work", exist_ok=True)
     write(listed, "\n".join(lines) + "\n")
     try:
         if engine == "trino":
@@ -426,7 +430,8 @@ def run(engine, wanted):
                            env=env, cwd=f"{D}/work", stderr=out, stdin=subprocess.DEVNULL)
         return r.returncode
     finally:
-        stop()
+        if engine != "local":
+            stop()
 
 
 if o.command == "setup":

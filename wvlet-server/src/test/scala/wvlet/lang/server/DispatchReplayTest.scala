@@ -110,4 +110,20 @@ class DispatchReplayTest extends UniTest:
     MeasuredRun.read(Seq(f)) shouldBe Seq(r)
   }
 
+  test("should take results that differ only in rounding as the same") {
+    val lines = Map(
+      "a" -> Seq("A|25.51|1.0"),
+      "b" -> Seq("A|25.5078|1.0"),
+      "c" -> Seq("A|25.62|1.0"),
+      "d" -> Seq("A|25.51|1.0", "B|1.0|1.0")
+    )
+    DispatchReplay.isSameButRounded(lines("a"), lines("b")) shouldBe true
+    DispatchReplay.isSameButRounded(lines("a"), lines("c")) shouldBe false
+    DispatchReplay.isSameButRounded(lines("a"), lines("d")) shouldBe false
+    DispatchReplay.isSameButRounded(Seq("0.0612"), Seq("0.0648")) shouldBe false
+    val runs = Seq("a", "b", "c", "d").flatMap(h => measured("q", s"on-${h}", 1, rows = h))
+    DispatchReplay.mergeRounded(runs, lines).map(r => r.engine -> r.rows.get).distinct shouldBe
+      Seq("on-a" -> "a", "on-b" -> "a", "on-c" -> "c", "on-d" -> "d")
+  }
+
 end DispatchReplayTest

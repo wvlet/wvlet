@@ -385,15 +385,77 @@ object DispatchReplay:
       f(a)
       a
 
-  /** `<queries> <seeds> <default,...> <engine,...> <file>...` */
+  /**
+    * Whether two results, as sorted lines of cells, differ at most in how the engine rounds: some
+    * return an average of decimals with the scale of its input
+    */
+  def isSameButRounded(a: Seq[String], b: Seq[String]): Boolean =
+    def scale(s: String)                 = s.length - 1 - s.lastIndexOf('.', s.length - 1)
+    def isSameCell(x: String, y: String) =
+      x == y || (
+        (x.toDoubleOption, y.toDoubleOption) match
+          case (Some(v), Some(w)) =>
+            val diff       = math.abs(v - w)
+            val isTwoDigit = Seq(x, y).exists(s => s.contains('.') && scale(s) <= 2)
+            diff <= 1e-5 * math.max(math.abs(v), math.abs(w)) || isTwoDigit && diff <= 0.00501
+          case _ =>
+            false
+      )
+    a.size == b.size &&
+    a.zip(b)
+      .forall { (l, r) =>
+        val (xs, ys) = (l.split("\\|", -1), r.split("\\|", -1))
+        xs.length == ys.length && xs.zip(ys).forall(isSameCell)
+      }
+
+  end isSameButRounded
+
+  /** Gives results of a query that are the same but for rounding the same hash */
+  def mergeRounded(runs: Seq[MeasuredRun], lines: String => Seq[String]): Seq[MeasuredRun] =
+    val merged = runs
+      .groupBy(r => (r.template, r.params))
+      .map { (q, rs) =>
+        val kept =
+          rs.flatMap(_.rows)
+            .distinct
+            .sorted
+            .foldLeft(List.empty[List[String]]) { (groups, h) =>
+              val (same, others) = groups.partition(g => isSameButRounded(lines(g.last), lines(h)))
+              (h :: same.flatten) :: others
+            }
+        q -> kept.flatMap(g => g.map(_ -> g.last)).toMap
+      }
+    runs.map(r => r.copy(rows = r.rows.map(merged((r.template, r.params)))))
+
+  /** `<queries> <seeds> <default,...> <engine,...> <file>...`, with `rows/` next to each file */
   def main(args: Array[String]): Unit =
     val n        = args(0).toInt
     val seeds    = args(1).toInt
     val defaults = args(2).split(",").toSeq
     val engines  = args(3).split(",").toSet
     // Round 0 warms up
-    val measured = MeasuredRun.read(args.drop(4).map(Path.of(_)).toSeq).filter(_.round > 0)
-    val replay   = DispatchReplay(measured.filter(r => engines(r.engine)))
+    val files    = args.drop(4).map(Path.of(_)).toSeq
+    val raw      = MeasuredRun.read(files).filter(r => r.round > 0 && engines(r.engine))
+    val measured = mergeRounded(
+      raw,
+      h =>
+        files
+          .map(_.resolveSibling("rows").resolve(s"${h}.txt"))
+          .find(Files.exists(_))
+          .map(Files.readAllLines(_).asScala.toSeq)
+          .getOrElse(throw IllegalArgumentException(s"No rows of ${h}"))
+    )
+    println("ROUNDED\ttemplate\tengine")
+    raw
+      .zip(measured)
+      .collect {
+        case (r, m) if r.rows != m.rows =>
+          (r.template, r.engine)
+      }
+      .distinct
+      .sorted
+      .foreach((t, e) => println(s"ROUNDED\t${t}\t${e}"))
+    val replay = DispatchReplay(measured)
     println("EXCLUDED\ttemplate\tengine\treason")
     replay
       .excluded
