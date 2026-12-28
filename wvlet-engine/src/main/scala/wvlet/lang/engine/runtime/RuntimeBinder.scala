@@ -249,11 +249,11 @@ class RuntimeBinder(planner: Planner):
       case g: GroupBy =>
         aggregation(g, None, defaultItems = true)
       case Agg(p: Pivot, _, items, _) =>
-        planner.pivot(p, items, r => lowered(bindWithKeys(r)), plans).plan
+        planner.pivot(p, items, r => loweredInOrder(bindWithKeys(r)), plans).plan
       case p: Pivot =>
-        planner.pivot(p, Nil, r => lowered(bindWithKeys(r)), plans).plan
+        planner.pivot(p, Nil, r => loweredInOrder(bindWithKeys(r)), plans).plan
       case u: Unpivot =>
-        planner.unpivot(u, r => lowered(bind(r)), plans).plan
+        planner.unpivot(u, r => loweredInOrder(bind(r)), plans).plan
       case r if planner.unnestCall(r).isDefined =>
         val (call, alias) = planner.unnestCall(r).get
         // Over one row without columns, as the planner plans it
@@ -825,7 +825,7 @@ class RuntimeBinder(planner: Planner):
           else
             filterInPlace(f.copy(filterExpr = rest.reduce((a, b) => And(a, b, NoSpan))))
         if opaque.exists(planner.hasSubquery) then
-          plans.conjuncts(lowered(below), opaque).plan
+          conjunctsOver(below, opaque)
         else
           filterOver(below, opaque)
       case _: GroupBy =>
@@ -851,10 +851,10 @@ class RuntimeBinder(planner: Planner):
           !planner.hasSubquery(c) && planner.bindsBeside(c, leftSchema, right)
         )
         if pushed.isEmpty then
-          plans.conjuncts(lowered(bindWithKeys(j)), conds).plan
+          conjunctsOver(bindWithKeys(j), conds)
         else
           val left = Filter(j.left, pushed.reduce((a, b) => And(a, b, NoSpan)), f.span)
-          plans.conjuncts(lowered(bindWithKeys(j.copy(left = left))), rest).plan
+          conjunctsOver(bindWithKeys(j.copy(left = left)), rest)
       case child =>
         // Common conjuncts of `or`s are factored by the Normalize pass
         val conds = planner.splitConjuncts(f.filterExpr)
@@ -863,7 +863,7 @@ class RuntimeBinder(planner: Planner):
           // semi and anti joins for [NOT] EXISTS / [NOT] IN conjuncts (plan-time constants for
           // uncorrelated ones with Decorrelate off), left joins for correlated scalar subqueries
           // and EXISTS under OR / NOT / CASE
-          plans.conjuncts(lowered(bindWithKeys(child)), planner.conjuncts(f.filterExpr)).plan
+          conjunctsOver(bindWithKeys(child), planner.conjuncts(f.filterExpr))
         else
           filterOver(bindWithKeys(child), conds)
 
@@ -936,7 +936,7 @@ class RuntimeBinder(planner: Planner):
     if conds.isEmpty then
       p
     else if conds.exists(planner.hasSubquery) then
-      plans.conjuncts(lowered(p), planner.factorOrs(conds)).plan
+      conjunctsOver(p, planner.factorOrs(conds))
     else
       // Common conjuncts of `or`s are factored by the Normalize pass
       filterOver(p, conds.flatMap(planner.splitConjuncts))
@@ -953,9 +953,15 @@ class RuntimeBinder(planner: Planner):
     else if isOuterJoinOn(j) && filters.isEmpty then
       outerJoin(j)
     else
-      val left  = lowered(bindWithKeys(j.left))
-      val right = lowered(bindWithKeys(j.right))
-      plans.conjuncts(planner.joinOn(j, planner.joinKind(j), left, right, plans), filters).plan
+      val left  = bindWithKeys(j.left)
+      val right = bindWithKeys(j.right)
+      val l     = lowered(left)
+      val r     = lowered(right)
+      ReorderJoins.inWrittenOrder(
+        left.output ++ right.output,
+        l.plan.output ++ r.plan.output,
+        plans.conjuncts(planner.joinOn(j, planner.joinKind(j), l, r, plans), filters).plan
+      )
 
   /**
     * An ASOF join: a [[RuntimePlan.AsOfJoin]] on the keys and the inequality that
@@ -981,8 +987,8 @@ class RuntimeBinder(planner: Planner):
     * merging them, as `Planner.usingJoin` plans it
     */
   private def usingJoin(j: Join): RuntimePlan =
-    val left  = lowered(bindWithKeys(j.left))
-    val right = lowered(bindWithKeys(j.right))
+    val left  = loweredInOrder(bindWithKeys(j.left))
+    val right = loweredInOrder(bindWithKeys(j.right))
     val names = planner
       .usingKeys(j, left.op.schema, right.op.schema)
       .getOrElse(throw StatusCode.UNEXPECTED_STATE.newException(s"Not a USING join: ${j.cond}"))
@@ -1133,11 +1139,16 @@ class RuntimeBinder(planner: Planner):
     if overTree.isEmpty && others.isEmpty then
       node
     else
-      val tree =
-        overTree.foldLeft(lowered(node)) { case (p, (in, inner, rows)) =>
+      val ordered = lowered(node)
+      val tree    =
+        overTree.foldLeft(ordered) { case (p, (in, inner, rows)) =>
           plans.inJoin(p, in.target, inner, rows)
         }
-      plans.conjuncts(tree, others).plan
+      ReorderJoins.inWrittenOrder(
+        node.output,
+        ordered.plan.output,
+        plans.conjuncts(tree, others).plan
+      )
 
   end innerJoins
 
@@ -1240,7 +1251,13 @@ class RuntimeBinder(planner: Planner):
         input,
         items,
         defaultItems,
-        r => lowered(bindWithKeys(r)),
+        (r, readsRows) =>
+          val in = bindWithKeys(r)
+          if readsRows then
+            loweredInOrder(in)
+          else
+            lowered(ReorderJoins.withoutOrder(in))
+        ,
         cond => lowered(bind(cond)),
         plans
       )
@@ -1271,6 +1288,21 @@ class RuntimeBinder(planner: Planner):
       // The first (innermost) bound plan, when an outer input optimizes to the same plan
       boundInputs.putIfAbsent(o, p)
     Lowered(o, planner.lower(o))
+
+  /** [[lowered]] for an operator that reads the columns by position, or all of them */
+  private def loweredInOrder(p: RuntimePlan): Lowered =
+    val l       = lowered(p)
+    val ordered = ReorderJoins.inWrittenOrder(p, l.plan)
+    if ordered eq l.plan then
+      l
+    else
+      boundInputs.putIfAbsent(ordered, p)
+      Lowered(ordered, planner.lower(ordered))
+
+  /** Conditions with subqueries over the optimized `p`, with the columns in the order of `p` */
+  private def conjunctsOver(p: RuntimePlan, conds: List[Expression]): RuntimePlan =
+    val in = lowered(p)
+    ReorderJoins.inWrittenOrder(p.output, in.plan.output, plans.conjuncts(in, conds).plan)
 
   // Inputs optimized while binding: the optimized plan -> the bound plan it came from
   private val boundInputs = java.util.IdentityHashMap[RuntimePlan, RuntimePlan]()
@@ -1681,7 +1713,7 @@ class RuntimeBinder(planner: Planner):
         val correlated = items.map(planner.hasCorrelatedSubquery)
         if !correlated.contains(true) then
           throw e
-        var current = lowered(in)
+        var current = loweredInOrder(in)
         // A subquery correlated to an enclosing query further out stays unbound, as before: the
         // caller (e.g. `isCorrelated` of that query's subquery) sees the same ColumnNotFound
         val rewritten =

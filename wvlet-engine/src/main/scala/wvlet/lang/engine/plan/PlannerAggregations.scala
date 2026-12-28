@@ -40,7 +40,8 @@ trait PlannerAggregations:
 
   /**
     * Plan an aggregation of `input` (a GROUP BY, possibly with HAVING, or a global aggregation)
-    * selecting `selected`, whose input is planned with `plan`. With grouping sets, one aggregation
+    * selecting `selected`, whose input is planned with `plan`, which is also told whether the
+    * aggregation reads whole rows, and so the order of columns. With grouping sets, one aggregation
     * per set reads a shared evaluation of the input, and a union combines them. A correlated scalar
     * subquery (or EXISTS) in a select item is a left join over the aggregation's output
     * (`rewriteSubqueries`), so that its outer references read the group's keys, NULL in a grouping
@@ -50,7 +51,7 @@ trait PlannerAggregations:
       input: Relation,
       selected: Option[List[Attribute]],
       defaultItems: Boolean,
-      plan: Relation => P,
+      plan: (Relation, Boolean) => P,
       filter: Filter => P,
       builder: JoinPlanBuilder[P] & AggPlanBuilder[P]
   ): P =
@@ -122,7 +123,7 @@ trait PlannerAggregations:
     }
     if reusedPlan.isDefined then
       return reusedPlan.get
-    val in                      = plan(inShare.map(_.rest).getOrElse(source))
+    val in                      = plan(inShare.map(_.rest).getOrElse(source), rowsOf.isDefined)
     val inOp                    = builder.op(in)
     val scope                   = BindScope(inOp.schema)
     val binder                  = Binder(this, scope)
@@ -495,7 +496,7 @@ trait PlannerAggregations:
                 val columns =
                   c.subqueries
                     .map { (name, sub) =>
-                      val (joined, ref) = rewriteSubqueries(builder, p, sub, plan, filter)
+                      val (joined, ref) = rewriteSubqueries(builder, p, sub, plan(_, false), filter)
                       p = joined
                       name -> ref
                     }

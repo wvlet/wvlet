@@ -84,17 +84,44 @@ object ReorderJoins extends Pass:
 
   end run
 
+  /** `optimized`, the plan of `written`, with its columns in the order of `written` */
+  def inWrittenOrder(written: RuntimePlan, optimized: RuntimePlan): RuntimePlan = inWrittenOrder(
+    written.output,
+    optimized.output,
+    optimized
+  )
+
   /**
-    * `optimized`, the plan of `written`, with its columns in the order of `written`, for a reader
-    * by position. Not for an input of an aggregation, whose rewrites look for the joins below it
+    * `p`, whose columns are those of `current` by position, with them in the order of `written`. It
+    * stays as it is when `written` has other columns
     */
-  def inWrittenOrder(written: RuntimePlan, optimized: RuntimePlan): RuntimePlan =
-    val columns = written.output
-    val ids     = optimized.output.map(_.id)
-    if ids == columns.map(_.id) || ids.toSet != columns.map(_.id).toSet then
-      optimized
+  def inWrittenOrder(
+      written: IndexedSeq[Column],
+      current: IndexedSeq[Column],
+      p: RuntimePlan
+  ): RuntimePlan =
+    val ids     = written.map(_.id)
+    val from    = current.map(_.id)
+    val columns = p.output
+    if ids == from || ids.toSet != from.toSet || columns.size != from.size then
+      p
     else
-      Project(optimized, columns.map(BExpr.ref), columns)
+      val at      = from.zipWithIndex.toMap
+      val ordered = ids.map(id => columns(at(id)))
+      Project(p, ordered.map(BExpr.ref), ordered)
+
+  /**
+    * `p` without a projection on top that only changes the order of columns, for an aggregation,
+    * which reads them by id and whose rewrites look for the joins below it
+    */
+  def withoutOrder(p: RuntimePlan): RuntimePlan =
+    p match
+      case Project(child, exprs, columns)
+          if exprs == columns.map(BExpr.ref) && columns.size == child.output.size &&
+            columns.toSet == child.output.toSet =>
+        child
+      case _ =>
+        p
 
   private def isOuterHashJoin(j: Join): Boolean =
     j.leftKeys.nonEmpty && !j.buildLeft &&

@@ -282,21 +282,40 @@ class EngineReorderJoinsTest extends UniTest:
         .sorted
     val join = "from region join nation on r_regionkey < n_nationkey"
     val cte  = s"with j as { ${join} }"
-    List(
+    // Conditions that apply over the ordered tree while the query is bound
+    val exists = s"${join} where exists { from supplier where s_nationkey = n_nationkey }"
+    val notIn  =
+      s"${join} where n_nationkey not in (from nation where n_regionkey > 2 select n_nationkey)"
+    val different = List(
       join,
       s"${join} where r_name = 'ASIA'",
       s"${join} limit 1000",
       s"${join} dedup",
+      s"${join} left join supplier on n_nationkey = s_nationkey",
+      s"${join} unpivot v for k in (n_nationkey, n_regionkey)",
+      s"${join} group by r_name",
       s"from { ${join} } concat { ${join} }",
+      s"from { ${join} } join { from nation select n_nationkey, n_name as other } on n_nationkey",
       // Read once, by two readers, and by a join that is planned again when its rows are known
       s"${cte} from j where r_regionkey = 0",
       s"${cte} from { from j where r_regionkey = 0 } concat { from j where r_regionkey = 1 }",
-      s"${cte} from j as a join j as b on a.n_nationkey < b.r_regionkey"
-    ).foreach { q =>
+      s"${cte} from j as a join j as b on a.n_nationkey < b.r_regionkey",
+      exists,
+      notIn,
+      s"from { ${notIn} } concat { ${join} }",
+      s"${exists} select *",
+      s"${exists} select *, r_regionkey as k",
+      s"${exists} add r_regionkey as k",
+      s"${exists} exclude r_name",
+      s"${exists} rename r_name as k",
+      s"${exists} dedup",
+      s"${exists} group by r_name",
+      s"${exists} group by r_name agg n_nationkey.sum as total"
+    ).filter { q =>
       val r = rows(engine, q)
-      r.nonEmpty shouldBe true
-      r shouldBe rows(written, q)
+      r.isEmpty || r != rows(written, q)
     }
+    different shouldBe Nil
   }
 
   test("join in written order without reorder_joins") {
