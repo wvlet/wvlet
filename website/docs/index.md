@@ -98,6 +98,7 @@ Wvlet reads SQL too. `.sql` files go through the same compiler as `.wv` files an
 | Learn the language in order | [How a query works](./syntax/how-queries-work.md), then the pages after it |
 | Query files and keep tables | [Tables and Files](./engines/wvlet-engine-tables.md) |
 | Build models and schedule jobs | [Pipelines](./syntax/pipelines.md): [models](./syntax/data-models.md), [builds](./syntax/model-pipelines.md), and [flows](./syntax/flow.md) |
+| Move a dbt project to Wvlet | [Coming from dbt](./syntax/coming-from-dbt.md) |
 | Join tables of several databases | [Connect Data Sources](./connectors/index.md) |
 | Let an AI agent write queries | [Wvlet for AI Agents](./for-ai-agents.md) |
 | Look up a command, or set up an editor | [CLI Reference](./usage/cli-reference.md) and the [VS Code Extension](./usage/vscode.md) |

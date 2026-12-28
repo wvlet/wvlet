@@ -13,7 +13,7 @@ import MovedAnchors from '@site/src/components/MovedAnchors';
 
 # Why Wvlet?
 
-SQL is 50 years old, and three of its problems show up in everyday analytics work: its syntax doesn't follow the data, it has no tools for managing many queries, and each engine speaks its own dialect. This page takes them in turn and shows what Wvlet does instead. Click **Run** to run an example in your browser.
+SQL is 50 years old, and three of its problems show up in everyday analytics work: its syntax doesn't follow the data, it has no tools for managing many queries, and each engine speaks its own dialect. This page takes them in turn and shows what Wvlet does instead: [one language](#one-language-for-the-whole-work) from the first look at the data to the tables you keep. Click **Run** to run an example in your browser.
 
 ## SQL's syntax doesn't follow the data flow
 
@@ -153,7 +153,7 @@ Modules resolve from the local project folder. To share models across projects, 
 
 ### Build models into tables, incrementally
 
-Mark models with `with { materialized: 'table' }` and run `wvlet build` to persist them in dependency order, like a dbt project. See [Model Pipelines](./syntax/model-pipelines).
+Mark models with `with { materialized: 'table' }` and run `wvlet build` to persist them in dependency order. See [Model Pipelines](./syntax/model-pipelines).
 
 Mark a model with `materialized: 'incremental'`, and `wvlet build` keeps its table up to date by applying only what changed in its sources since the last build. You write only the model's query, with no watermark columns or `is_incremental()` filters:
 
@@ -192,6 +192,22 @@ flow daily_report with {
 ```
 
 See [Flows](./syntax/flow).
+
+## One language for the whole work
+
+Work with data often needs one tool for exploring, another for building tables, another for testing them, and another for scheduling. A query then has to be rewritten each time it moves. In Wvlet, the query you explore with is the one you name, test, build, and schedule:
+
+| You want to | Write |
+| --- | --- |
+| Explore a table or a file | A query in the [REPL](./usage/repl.md), one operator at a time |
+| Use a query again | A [`model`](./syntax/data-models.md) with a name and parameters |
+| Check a result | A [`test`](./syntax/test-syntax.md) in the query, or on the rows that a build wrote |
+| Keep results as tables | A `materialized` model, built with [`wvlet build`](./syntax/model-pipelines.md) |
+| Run steps on a schedule | A [`flow`](./syntax/flow.md) |
+| Join tables of several databases | One [query across databases](./usage/federated-queries.md) |
+| Search text, or find similar items | [Full-text](./syntax/full-text-search.md), [vector](./syntax/vector-search.md), and [hybrid](./syntax/hybrid-search.md) search operators in a query |
+
+The compiler checks columns and types across all of them. Renaming a column in one model shows the queries, tests, and flows that still use the old name.
 
 ## One size doesn't fit all
 
