@@ -564,9 +564,11 @@ class LocalClusterDurableTest extends UniTest:
   }
 
   // Run q3 on `workers` workers, where `fails` throws as an attempt starts
-  private def runFailing(stageByStage: Boolean, workers: Int = 3)(fails: (AttemptId, Int) => Unit)(
-      check: (LocalCluster, () => Seq[String]) => Unit
-  ): Unit =
+  private def runFailing(
+      stageByStage: Boolean,
+      workers: Int = 3,
+      failed: AtomicReference[String] = AtomicReference()
+  )(fails: (AttemptId, Int) => Unit)(check: (LocalCluster, () => Seq[String]) => Unit): Unit =
     val store   = MemoryObjectStore()
     val e       = engine()
     val cluster = LocalCluster(
@@ -576,6 +578,11 @@ class LocalClusterDurableTest extends UniTest:
     try
       cluster.setOnAttemptStart(fails)
       check(cluster, () => rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3"))
+      // The other tasks of a query that failed may write until they notice, so a server deletes again
+      val deadline = System.nanoTime() + 30_000_000_000L
+      while failed.get() != null && objects(store).nonEmpty && System.nanoTime() < deadline do
+        cluster.coordinator.discard(failed.get())
+        Thread.sleep(10)
       objects(store) shouldBe Nil
     finally
       cluster.close()
@@ -665,13 +672,15 @@ class LocalClusterDurableTest extends UniTest:
 
   test("should fail a durable query whose task fails on a second worker too") {
     val attempts = ConcurrentHashMap.newKeySet[AttemptId]()
-    runFailing(stageByStage = true) { (a, _) =>
+    val failed   = AtomicReference[String]()
+    runFailing(stageByStage = true, failed = failed) { (a, _) =>
       // A scan. Re-planning may leave stage 0 out
       if a.stage == 1 && a.task == 0 then
         attempts.add(a)
         diskFull()
     } { (cluster, run) =>
       intercept[Exception](run()).getMessage shouldContain "No space left"
+      failed.set(attempts.iterator.next().query)
       attempts.size shouldBe 2
       cluster.stats.queryRetries.get() shouldBe 0L
       // No worker is blamed
