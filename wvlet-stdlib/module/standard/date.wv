@@ -128,7 +128,7 @@ trait date in hive = {
   def diff_years(other:date): long = sql"cast(year(${other}) - year(${this}) as bigint)"
 
   -- date_format takes only a constant pattern of Java, so each code is replaced by its text
-  def format(pattern:string): string = sql"replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(${pattern},'%Y',date_format(${this},'yyyy')),'%y',date_format(${this},'yy')),'%m',date_format(${this},'MM')),'%d',date_format(${this},'dd')),'%j',date_format(${this},'DDD')),'%B',date_format(${this},'MMMM')),'%b',date_format(${this},'MMM')),'%A',date_format(${this},'EEEE')),'%a',date_format(${this},'EEE')),'%H','00'),'%M','00'),'%S','00')"
+  def format(pattern:string): string = sql"replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(${pattern},'%Y',date_format(${this},'yyyy')),'%y',date_format(${this},'yy')),'%m',date_format(${this},'MM')),'%d',date_format(${this},'dd')),'%j',date_format(${this},'DDD')),'%B',date_format(${this},'MMMM')),'%b',date_format(${this},'MMM')),'%A',date_format(${this},'EEEE')),'%a',date_format(${this},'EEE')),'%H','00'),'%M','00'),'%S','00'),'%I','12'),'%p','AM'),'%f','000000')"
 
   -- The last day of the month of this date
   def last_day: date = sql"cast(last_day(${this}) as date)"

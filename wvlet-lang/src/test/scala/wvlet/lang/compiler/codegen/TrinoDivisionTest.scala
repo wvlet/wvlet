@@ -18,6 +18,7 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.model.plan.Query
 import wvlet.uni.test.UniTest
 
@@ -67,6 +68,17 @@ class TrinoDivisionTest extends UniTest:
   test("should keep the division of Trino in SQL text") {
     generate(CompilationUnit.fromSqlString("select 7 / 2 as x"), DBType.Trino) shouldNotContain
       "double"
+  }
+
+  test("should keep the integer division of SQL converted to Wvlet") {
+    def converted(sql: String, dbType: DBType = DBType.Trino) = WvletGenerator(
+      CodeFormatterConfig(sqlDBType = dbType),
+      fromSQL = true
+    ).print(ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql)))
+    converted("select a / b as x from t") shouldContain "sql\"("
+    converted("select a / b as x from t", DBType.DuckDB) shouldNotContain "sql\""
+    converted("select a / 2.0 as x from t") shouldNotContain "sql\""
+    converted("select cast(a as double) / b as x from t") shouldNotContain "sql\""
   }
 
 end TrinoDivisionTest

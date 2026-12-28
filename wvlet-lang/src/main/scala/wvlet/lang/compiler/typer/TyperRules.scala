@@ -267,7 +267,7 @@ object TyperRules:
 
   private[compiler] def isInteger(tpe: Type): Boolean =
     tpe match
-      case ShortType | IntType | LongType =>
+      case ByteType | ShortType | IntType | LongType =>
         true
       case _ =>
         false
