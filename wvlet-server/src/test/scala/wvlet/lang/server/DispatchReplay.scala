@@ -177,10 +177,11 @@ class DispatchReplay(measured: Seq[MeasuredRun], threads: Int = 20, clusterThrea
 
   private val sizeRule = ModeSelector(ModeOptions(), threads, clusterThreads, false)
 
-  private def features(q: Query): PlanFeatures = Seq("cluster", "local")
-    .flatMap(runs(q).get(_).toSeq.flatten.flatMap(_.usage.features))
-    .headOption
-    .getOrElse(PlanFeatures())
+  // A run on a forced engine has no estimated input, but the server has one when it chooses
+  private val features: Map[Query, PlanFeatures] = runs.map { (q, byEngine) =>
+    val fs = byEngine.toSeq.sortBy(_._1).flatMap(_._2).flatMap(_.usage.features)
+    q -> fs.find(_.inputBytes.isDefined).orElse(fs.headOption).getOrElse(PlanFeatures())
+  }
 
   /** The arrivals of a seed: templates of skewed frequency, each with one of its parameters */
   private def arrivals(templates: Seq[String], n: Int, seed: Long): Seq[Query] =

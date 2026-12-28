@@ -96,6 +96,16 @@ class DispatchReplayTest extends UniTest:
     replay.candidates shouldBe Map("a" -> Seq("local", "trino"), "b" -> Seq("local"))
   }
 
+  test("should know the input of a query when only one engine's runs tell it") {
+    val cluster = measured("a", "cluster", 2_000).map(r =>
+      r.copy(usage = r.usage.copy(features = Some(PlanFeatures(scans = 1))))
+    )
+    val r = replayed(measured("a", "local", 4_000) ++ cluster, default = "local")
+    // Without the input it has no estimate for the cluster, and never tries it
+    val engines = r("learned, trials").engines
+    (engines("cluster") > engines("local") * 10) shouldBe true
+  }
+
   test("should hold out the same queries at every scale") {
     DispatchReplay.isHeldOut("tpch-1/q3") shouldBe DispatchReplay.isHeldOut("tpch-100/q3")
     val heldOut = (1 to 22).count(i => DispatchReplay.isHeldOut(s"tpch-1/q${i}"))
