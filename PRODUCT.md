@@ -30,6 +30,7 @@ Wvlet is a flow-style query language with a columnar engine built in. The same q
 ## Non-goals
 
 - **Replacing every SQL file.** Plain SQL is fine for a single short `SELECT`, or where a project or tool [already standardizes on SQL](website/docs/for-ai-agents.md#when-should-i-choose-wvlet).
+- **Converting dbt projects automatically.** An AI agent rewrites a project with the [migration guide](plugins/wvlet/skills/wvlet/references/dbt-migration.md) of the bundled skill. A converter would cover less of a project, since macros and packages need judgment, and would need upkeep with each syntax change. Replacing dbt isn't what Wvlet is for: building tables is one part of [one language for the whole work](website/docs/why-wvlet.md#one-language-for-the-whole-work).
 - **Importing modules from remote repositories.** Modules resolve from local folders. [The decision](adr/2026-11-25-no-remote-imports.md) says what to add first if the need becomes real.
 - **An AI chat box in the server UI.** The UI shows state and takes actions, and agents appear in it as work to monitor. See [the recorded choice](plans/2026-11-28-server-ui-jobs-to-be-done.md#preferences-learned).
 - **Sandboxing user-defined functions.** Wvlet restricts which scripts may start, but an allowed script runs with the user's permissions. Isolation comes from [an OS sandbox](website/docs/syntax/udf-security.md#run-scripts-in-a-sandbox).

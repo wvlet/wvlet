@@ -30,8 +30,9 @@ const FeatureList: FeatureItem[] = [
     title: 'Functional Data Modeling',
     description: (
       <>
-        Wvlet enables to build functional (i.e., reusable and composable) data models, which
-          can be shared and extended to build reliable data pipelines as in <a href='https://www.getdbt.com'>dbt</a>.
+        Name a query as a <a href='./docs/syntax/data-models'>model</a>, reuse it in other queries, test it,
+        keep its result <a href='./docs/syntax/model-pipelines'>as a table</a>, and run it on
+        a schedule <a href='./docs/syntax/flow'>in a flow</a>.
       </>
     ),
   },

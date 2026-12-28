@@ -1,12 +1,25 @@
 ---
-description: "Build Wvlet models like a dbt project: mark models as view, table, incremental, or snapshot, and wvlet build persists them in dependency order, refreshes incremental models with only the changed rows, and deploys projects to a server."
+description: "Keep the results of your queries as tables: mark models as view, table, incremental, or snapshot, and wvlet build persists them in dependency order, refreshes incremental models with only the changed rows, and deploys projects to a server."
 sidebar_label: Model Pipelines
 title: Model Pipelines
 ---
 
+import MovedAnchors from '@site/src/components/MovedAnchors';
+
+<MovedAnchors
+  to="/docs/syntax/model-pipelines"
+  anchors={{
+    'migrating-from-dbt': '/docs/syntax/coming-from-dbt',
+    'dbt-snapshot-history': '/docs/syntax/coming-from-dbt',
+    'feature-parity-with-dbt': '/docs/syntax/coming-from-dbt',
+  }}
+/>
+
 # Model Pipelines
 
-A folder of `.wv` files can work like a [dbt](https://www.getdbt.com/) project. You define [models](data-models.md), mark the ones to persist, and `wvlet build` writes them as tables or views in dependency order. Use it when you want query results kept for dashboards and other tools, or refreshed without recomputing everything. Wvlet works out the dependency graph from model references, so you don't need `ref()` calls or a separate DAG file.
+A model pipeline keeps the results of your queries as tables. You write each query as a [model](data-models.md) in a folder of `.wv` files and mark the models to persist, and `wvlet build` writes them as tables or views. Use it when dashboards or other tools read the results, or when recomputing everything takes too long.
+
+A model reads another model by its name. Wvlet finds the dependencies from these names, builds each model after the models it reads, and tests the rows it built. If you know dbt, see [Coming from dbt](coming-from-dbt.md).
 
 ## Start a project {#start-a-project}
 
@@ -79,7 +92,7 @@ wvlet run "from daily_revenue"
 
 To make the project yours, replace `data/orders.csv`, or read a table instead of the file, and add a `.wv` file in `models/` for each new model. A model can read models defined in other `.wv` files of the project folder.
 
-This page explains how to choose what each model persists, how the build orders and selects models, how incremental models refresh, and how to organize, deploy, and migrate a project. The [Reference](#reference) at the end lists every config key and option.
+This page explains how to choose what each model persists, how the build orders and selects models, how incremental models refresh, and how to organize and deploy a project. The [Reference](#reference) at the end lists every config key and option.
 
 ## Mark the models to persist {#materializing-models}
 
@@ -101,7 +114,7 @@ Use `table` for results that are expensive to compute or that other tools read, 
 
 A model reference keeps the model's static type wherever it appears. Wvlet never looks the persisted relation up in the live database to type-check it. A joined model's columns can be qualified by the model's name (`stg_orders.customer_id`), whatever its `materialized:`, `schema:`, or `alias:`. What a reference reads depends on the command:
 
-- During `wvlet build`, a model that reads a materialized model reads its persisted table or view, as dbt's `ref()` does. This also applies when the read goes through ephemeral models without parameters.
+- During `wvlet build`, a model that reads a materialized model reads its persisted table or view. This also applies when the read goes through ephemeral models without parameters.
 - A model can also read another model's relation by its table name, such as `from main.orders` in a model with `schema: 'marts'`. The build still runs it after that model, and `-s +m` selects it.
 - `wvlet run` and the REPL read the tables that `wvlet build` wrote; see [Query what you built](#query-built-models).
 - Everywhere else (`wvlet compile`, flows, spec tests), models are inlined.
@@ -215,7 +228,7 @@ Compared with the last build:
 
 ### Test the built rows {#data-tests}
 
-`wvlet build` tests each model right after building it, as `dbt build` does. A failed test skips the models built on the tested rows, and the build fails. There are three ways to write a test:
+`wvlet build` tests each model right after building it. A failed test skips the models built on the tested rows, and the build fails. There are three ways to write a test:
 
 ```wvlet
 -- 1. Constraints on a declaration that the model extends
@@ -343,7 +356,7 @@ To recover from a failure, fix the model and run `wvlet build` again, or rerun o
 
 ## Incremental models
 
-An `incremental` model is a table that `wvlet build` keeps up to date by applying only what changed in its sources since its last build, and skips when nothing changed. You write only the model's query, with no watermark columns or `is_incremental()` filters:
+An `incremental` model is a table that `wvlet build` keeps up to date by applying only what changed in its sources since its last build, and skips when nothing changed. You write only the model's query, with no watermark columns or filters for new rows:
 
 ```wvlet
 model daily_sales with { materialized: 'incremental' } = {
@@ -490,7 +503,7 @@ Some models are rebuilt on every build, with the reason shown:
 
 ## Snapshots
 
-A `snapshot` model keeps the history of a source whose rows are updated or deleted in place, like a dbt snapshot. Each build compares the model's rows with the last ones it saw, and records what changed:
+A `snapshot` model keeps the history of a source whose rows are updated or deleted in place. Each build compares the model's rows with the last ones it saw, and records what changed:
 
 ```wvlet
 type customer_key = {
@@ -578,7 +591,7 @@ The test also fails when the source is empty. `now()` is in UTC, so compare it w
 
 ## Projects and `wvlet.json` {#projects}
 
-A `wvlet.json` file marks the root of a project and sets where its models and flows write, like dbt's target schema. It is JSONC: comments and trailing commas are allowed.
+A `wvlet.json` file marks the root of a project and sets where its models and flows write. It is JSONC: comments and trailing commas are allowed.
 
 ```jsonc
 {
@@ -593,7 +606,7 @@ A `wvlet.json` file marks the root of a project and sets where its models and fl
 - Without a `wvlet.json`, the folder is a project without a name, and the commands work as they did before.
 - `wvlet run` and the REPL read the models of `-w`, by default the current folder, and use `target` to find the [built tables](#query-built-models). `wvlet compile` ignores `target`.
 
-- With a `wvlet.json`, every command that reads the folder, such as `wvlet build`, `flow`, `run`, and `compile`, finds the `.wv` and `.sql` files of all its subfolders at any depth, so dbt's `models/staging` and `models/marts` layout works as is. `spec/`, `target/`, hidden folders, `node_modules`, and nested folders with a `wvlet.json` of their own are skipped.
+- With a `wvlet.json`, every command that reads the folder, such as `wvlet build`, `flow`, `run`, and `compile`, finds the `.wv` and `.sql` files of all its subfolders at any depth, so you can sort models into folders such as `models/staging` and `models/marts`. `spec/`, `target/`, hidden folders, `node_modules`, and nested folders with a `wvlet.json` of their own are skipped.
 - Without one, a subfolder is searched only when the folder above it has a source file, so that starting Wvlet in a large folder stays fast. `models/` is searched too when it holds a `.wv` file and the work folder has no source file itself.
 
 See [`wvlet.json` keys](#wvletjson-keys) for every key.
@@ -683,64 +696,6 @@ select ss_item_sk, paid
 A model of joined rows holds every row that any of its queries reads. When one query has no filter, the report warns that the model holds every joined row: [materialize](#materializing-models) it only if that size is acceptable.
 :::
 
-## Migrating from dbt
-
-An AI agent can rewrite a dbt project as a Wvlet project. It needs only the project's files, and dbt doesn't need to be installed. The [skill](../usage/cli-reference.md#wvlet-skill) that comes with `wvlet` has a guide for it: install the skill, and ask your agent to migrate the project.
-
-```bash
-wvlet skill install --agent claude   # or codex, pi
-```
-
-The guide covers the order of work, dbt's configs, macros, `dbt_utils`, and tests, and how to compare the rows with dbt's tables. `wvlet skill show dbt-migration` prints it, so you can also follow it yourself. Expect these differences from the dbt project:
-
-- **References are names.** `ref('orders')` is `orders`, and `source('raw', 'orders')` is the table `raw.orders`.
-- **Incremental models have no filter.** The `{% if is_incremental() %}` block goes away, because a Wvlet [incremental model](#incremental-models) finds the changed rows itself. A `unique_key` becomes the `primary key` of a declaration that the model `extends`.
-- **`unique` and `not_null` tests become [constraints](#data-tests)** on the model's declaration, and other tests become `test` queries.
-- **Macros become functions, query fragments, or models with parameters.** Wvlet has no text-template layer like Jinja. Templates would lose compile-time type checking, and with it the ability to compile one model to several SQL engines.
-- **Hooks, tags, grants, and exposures have no counterpart.** Ask the agent for a list of what it left out.
-
-For example, this dbt model:
-
-```sql
-{{ config(materialized='incremental', unique_key='order_id') }}
-
-select order_id, customer_id, order_date, amount
-from {{ ref('orders') }}
-where status in ('completed', 'shipped')
-{% if is_incremental() %}
-  and order_date > (select max(order_date) from {{ this }})
-{% endif %}
-```
-
-becomes:
-
-```wvlet
-type order_key = {
-  order_id: int primary key
-}
-
-model completed_order_totals extends order_key with { materialized: 'incremental' } = {
-  from orders
-  where status in ('completed', 'shipped')
-  select order_id, customer_id, order_date, amount
-}
-```
-
-[Feature parity with dbt](#feature-parity-with-dbt) maps each dbt feature to its Wvlet counterpart.
-
-### Keep the history of dbt snapshots {#dbt-snapshot-history}
-
-A migrated snapshot starts with an empty history. To continue the one that dbt recorded, copy its table before the first build, with the names of Wvlet's validity columns:
-
-```wvlet
-from dbt_history.customers_snapshot
-rename dbt_valid_from as valid_from, dbt_valid_to as valid_to
-exclude dbt_scd_id, dbt_updated_at
-save to customers_snapshot
-```
-
-Save it under the model's name, with its `schema` when it has one. The copy must have the columns and types of the model's query, and `timestamp` columns without a time zone, in UTC, for the validity. Otherwise the build says what differs and changes nothing.
-
 ## Reference
 
 ### Config keys
@@ -800,32 +755,8 @@ On the JVM CLI, a build runs on the flow executor as a flow named `build`, with 
 | Key | Description |
 |-----|-------------|
 | `name` | The project name: a letter or `_`, then letters, digits, and `_`. Optional for local use; required by `wvlet deploy` |
-| `target.catalog`, `target.schema` | The catalog and schema that models and flows write into by default, like dbt's target schema. Both are optional |
+| `target.catalog`, `target.schema` | The catalog and schema that models and flows write into by default. Both are optional |
 | `vars` | The project's [variables](#variables): the name and default value of each |
 | `runAs` | The principal a server runs the project's flows as, by default the user who deployed the revision. Unused by the CLI. Recorded with each [deployed revision](#deploy) |
 
 Unknown keys print a warning, so older `wvlet` releases can read manifests that use newer keys. Malformed JSON or an invalid `name` is an `INVALID_ARGUMENT` error that names the file.
-
-### Feature parity with dbt
-
-| dbt | Wvlet |
-|-----|-------|
-| `dbt init` | [`wvlet init`](#start-a-project), whose project builds with no profile |
-| Models and `ref()` | `model` definitions referenced by name, type-checked at compile time |
-| Materializations: view, table, ephemeral | `with { materialized: ... }` |
-| Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, inner and left join, aggregation, `distinct`, and partitioned window queries, with no `is_incremental()` filters to write. Rows deleted from a source leave the model too, which dbt needs a hook or `--full-refresh` for. Right and full joins, and joins with an aggregated CTE, are rebuilt for now: make such a CTE a model of its own to refresh them incrementally. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
-| `dbt build --select` | `wvlet build -s` |
-| `dbt ls --select state:modified+` with a saved manifest | [`wvlet build --dry-run`](#preview) compares with the built tables, column changes included, and `--rows` compares rows. Without `--rows`, an edit that keeps the columns shows only for incremental models |
-| Sources | [`table` declarations](types.md#declaring-table-schemas) bound to `catalog.schema`. [Check freshness](#source-freshness) with a test over the newest load time, in place of `freshness:` and `loaded_at_field` |
-| Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |
-| Snapshots (SCD2) | [`materialized: 'snapshot'`](#snapshots) on a model with a key: `updated_at:` is the timestamp strategy, `compare:` the check strategy, and `deleted_rows:` is `hard_deletes`, with `invalidate` as the default. On the wvlet engine and DuckDB |
-| Singular data tests | [`test` queries](#data-tests) on the built rows, run by `wvlet build` |
-| Generic tests (unique, not_null, relationships, accepted_values) | [`primary key`, `unique`, and `not null`](#data-tests) on a declaration that the model extends. Relationships and accepted values are [`test` queries](#data-tests) |
-| Test `severity` | [`test_severity: 'warn'`](#data-tests) on a model, or on a small model that holds a single test |
-| Jinja macros | Type-checked building blocks: reusable query fragments (`def is_adult = where age >= 18`) and scalar functions (`def double(x: int): int = x * 2`), parameterized models, [`for` loops](statements.md#for-loops), interpolated table names (``s`name_${x}` ``), and `import` |
-| `adapter.dispatch` | Engine-specific standard library and `trait ... in <dialect>` |
-| `var()` and `--vars` | [`var.<name>`](#variables) with typed defaults in `wvlet.json`, and `--var name=value` |
-| `env_var()` | [`--var name="$NAME"`](#variables) on the command line, and `${NAME}` in [profiles](../usage/connectors.md) |
-| Pre- and post-hooks | `execute` statements in flows. Model hooks are planned |
-| Docs and lineage | `---` doc comments. Generated docs and lineage are planned |
-| Targets and profiles | [Profiles](../usage/connectors.md) |
