@@ -233,27 +233,46 @@ class OltpStore(
     * misses a later version.
     */
   def changes(from: Long, to: Long): IndexedSeq[TxnRecord] =
+    changesWithin(from, to, Long.MaxValue).get
+
+  /**
+    * [[changes]], or None when they take more than `maxBytes` of memory, without reading the log
+    * much further than that
+    */
+  def changesWithin(from: Long, to: Long, maxBytes: Long): Option[IndexedSeq[TxnRecord]] =
     if from < 0 || to < from || to > applied then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"No changes from ${from} to ${to} (the latest version is ${applied})")
     if from == to then
-      IndexedSeq.empty
+      Some(IndexedSeq.empty)
     else
+      var left    = maxBytes
       def expired = StatusCode
         .VERSION_EXPIRED
         .newException(s"The log no longer holds version ${from + 1}")
       val records =
         try
-          log.readFrom(from + 1, to).toIndexedSeq
+          log
+            .readFrom(from + 1, to)
+            .takeWhile { r =>
+              left -= r.sizeBytes
+              left >= 0
+            }
+            .toIndexedSeq
         catch
           case e: java.io.IOException =>
             throw StatusCode
               .VERSION_EXPIRED
               .newException(s"The log no longer holds version ${from + 1}", e)
-      if records.headOption.forall(_.version != from + 1) || records.size != to - from then
+      if left < 0 then
+        None
+      else if records.headOption.forall(_.version != from + 1) || records.size != to - from then
         throw expired
-      records.map(HistoryMarks.hide)
+      else
+        Some(records.map(HistoryMarks.hide))
+
+  end changesWithin
 
   /**
     * Pins `version` under `name`: the log keeps every record after it until the pin moves or is

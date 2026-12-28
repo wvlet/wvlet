@@ -33,6 +33,9 @@ and log entries are natural numbers.
   rows a reader sees (`lmirror_at_cursor`), the files `[id, since]`, and the delete files
   `[seq, keys]` after it. The cases are hand-written, every compaction of the files after one to
   three cuts, and a cut from every pinned log and archive range.
+- `freshReads`: reads of the mirror after a cut at `cut` and the changes after it up to version `at`
+  (`FreshRead.freshRead`), of the rows whose value is below `below` when given: the sorted rows,
+  which are the store's at `at` (`fresh_read_snapshot`). Every cut and version of two logs.
 - `epochs`: runs of the epoch model over 3 nodes with majority quorums (`Epoch.step`): whether
   each step applies, the log each recovery starts from, and each node's promise, epoch, and log
   and each writer's log at the end.
@@ -64,6 +67,7 @@ import WvletFormal.Oltp.Replica
 import WvletFormal.Oltp.Compaction
 import WvletFormal.Oltp.Checkpoints
 import WvletFormal.Oltp.Mirror
+import WvletFormal.Oltp.FreshRead
 import WvletFormal.Oltp.History
 import WvletFormal.Oltp.Index
 import WvletFormal.Oltp.Epoch
@@ -351,6 +355,23 @@ def mirrorGenerated : List (String × List (Writes Nat Nat) × List (Bool × Nat
     (List.range (t1 + 1)).flatMap fun f2 => (List.range 5).map fun j =>
       let t2 := j + 1
       (s!"batch 0..{t1}, then {f2}..{t2}", mirrorLog, [(true, 0, t1), (true, f2, t2)])
+
+/-! ### Fresh reads -/
+
+open Wvlet.Oltp.Mirror Wvlet.Oltp.FreshRead in
+def freshReadJson (log : List (Writes Nat Nat)) : String :=
+  let reads := (List.range (log.length + 1)).flatMap fun c =>
+    ((List.range (log.length + 1)).filter (c ≤ ·)).flatMap fun v =>
+      [none, some 12, some 31].map fun (below : Option Nat) =>
+        let m : Mirror Nat Nat := ⟨rewrite [] (slice log 0 c).flatten, c⟩
+        let rows := freshRead log m (fun r => below.all (r.2 < ·)) v
+        jobj [("cut", toString c), ("at", toString v), ("below", jopt below), ("rows", jrows rows)]
+  jobj [("log", jarr (log.map fun ws => jarr (ws.map fun w => jarr [toString w.1, jopt w.2]))),
+    ("reads", jarr reads)]
+
+def freshReadLogs : List (List (Writes Nat Nat)) :=
+  [mirrorLog, [[(1, some 40), (2, some 5)], [(1, some 6), (2, some 50)], [(1, none)],
+    [(1, some 7), (3, some 8), (3, none)]]]
 
 /-! ### History marks -/
 
@@ -819,6 +840,7 @@ def fixture : String :=
   let index := (indexScenarios ++ indexGenerated).map fun (n, ts) => indexJson n ts
   let epochs := epochScenarios.map fun (n, acts) => epochJson n acts
   let mirror := (mirrorScenarios ++ mirrorGenerated).map fun (n, log, as) => mirrorJson n log as
+  let freshReads := freshReadLogs.map freshReadJson
   let marks := (marksScenarios ++ marksGenerated).map fun (n, s, as) => marksJson n s as
   let mirrorFiles := (filesScenarios ++ filesGenerated).map fun (n, log, st) => filesJson n log st
   let replicas := (replicaScenarios ++ replicaGenerated).map fun (n, f, h, st) =>
@@ -834,6 +856,7 @@ def fixture : String :=
   "  \"index\": [\n" ++ ",\n".intercalate (index.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"epochs\": [\n" ++ ",\n".intercalate (epochs.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"mirror\": [\n" ++ ",\n".intercalate (mirror.map ("    " ++ ·)) ++ "\n  ],\n" ++
+  "  \"freshReads\": [\n" ++ ",\n".intercalate (freshReads.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"mirrorMarks\": [\n" ++ ",\n".intercalate (marks.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"mirrorFiles\": [\n" ++ ",\n".intercalate (mirrorFiles.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"replicas\": [\n" ++ ",\n".intercalate (replicas.map ("    " ++ ·)) ++ "\n  ],\n" ++

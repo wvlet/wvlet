@@ -17,8 +17,10 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.catalog.lstore.MirrorSnapshot
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.mirror.MirrorConfig
+import wvlet.lang.oltp.mirror.MirrorReader
 import wvlet.lang.oltp.mirror.MirrorSubscriber
 import wvlet.lang.oltp.mirror.MirrorTable
 import wvlet.lang.oltp.table.OltpTable
@@ -129,6 +131,10 @@ private[connector] class StoreMirror(
   private var warned                      = Option.empty[(String, Long)]
   private var nextExpiry                  = System.nanoTime() + ExpiryInterval.toNanos
 
+  // Reads the mirror of the store it is paired with, without waiting for a cut
+  @volatile
+  private var reader = Option.empty[(OltpStore, MirrorReader)]
+
   @volatile
   private var version = Option.empty[Long]
 
@@ -146,6 +152,9 @@ private[connector] class StoreMirror(
     lastError
   )
 
+  /** The mirror as it is now, for reads; None before this process has opened it */
+  def open(): Option[MirrorSnapshot] = reader.filter(_._1 eq store()).flatMap(_._2.open())
+
   /** Starts the cuts, the first one at once */
   def start(): Unit = timer.scheduleWithFixedDelay(
     () => cutOrWarn(),
@@ -160,6 +169,8 @@ private[connector] class StoreMirror(
     val now = Instant.now()
     val s   = store()
     val sub = subscriberOf(s)
+    // Not up to the cut below: a statement may have opened the mirror before it
+    version.foreach(v => reader.foreach(_._2.release(v)))
     // An unchanged store needs no look at the database, which may be on an object store
     if version.isEmpty || lastError.isDefined || !version.contains(s.currentVersion) then
       val to = s.currentVersion
@@ -195,11 +206,11 @@ private[connector] class StoreMirror(
       subscriber.foreach(_.close())
       subscriber = None
       version = None
-      val sub = MirrorSubscriber(
-        s,
-        new LogWarehouse(setup.database, LogWarehouse.openOrCreate(setup.database, s3 = setup.s3)),
-        config
-      )
+      reader = None
+      val warehouse =
+        new LogWarehouse(setup.database, LogWarehouse.openOrCreate(setup.database, s3 = setup.s3))
+      val sub = MirrorSubscriber(s, warehouse, config)
+      reader = Some((s, MirrorReader(s, warehouse.sibling(), config)))
       subscriber = Some(sub)
       followed = Some(s)
       sub
@@ -248,6 +259,7 @@ private[connector] class StoreMirror(
       if !closed then
         cutOrWarn()
         closed = true
+        reader = None
         subscriber.foreach(_.close())
         subscriber = None
     }

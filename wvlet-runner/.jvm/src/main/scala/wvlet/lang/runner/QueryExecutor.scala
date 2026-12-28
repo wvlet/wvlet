@@ -73,6 +73,10 @@ import wvlet.lang.runner.federation.PartEstimator
 import wvlet.lang.runner.federation.PinnedCopies
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.StringRows
+import wvlet.lang.engine.catalog.lstore.MirroredTable
+import wvlet.lang.engine.catalog.lstore.MirroredTables
+import wvlet.lang.engine.catalog.lstore.MirrorSnapshot
+import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.json.JSON
@@ -368,6 +372,20 @@ class QueryExecutor(
             (t, txn, access)
           }
       }
+    // Opened before the statement's transaction begins, and once for all tables of a store, so that
+    // it isn't newer than the version the statement reads. A transaction block reads its own writes
+    val mirrors = scala.collection.mutable.Map.empty[String, Option[MirrorSnapshot]]
+    def mirrorOf(source: Connector, src: String, table: String): Option[MirroredTable] = source
+      .keyedTables
+      .flatMap {
+        case m: MirroredTables
+            if statementKeyedTxn(src, m).isEmpty &&
+              activeEngineSession.exists(_.optimizer.isEnabled(Optimization.OltpMirrorScans)) =>
+          mirrors.getOrElseUpdate(src, m.openMirror())
+        case _ =>
+          None
+      }
+      .flatMap(_.table(table))
     // Copies into a SQL engine hold their store's transaction until every table is copied, so
     // they read one version
     val copyTxns = scala.collection.mutable.Set.empty[SharedKeyedTransaction]
@@ -390,13 +408,18 @@ class QueryExecutor(
             val rowCount =
               activeEngineSession match
                 case Some(session) =>
+                  val keyed  = keyedOf(source, sourceName, t.name.name)
+                  val mirror = keyed
+                    .filterNot((table, _, access) => KeyAccess.isWholeKeys(access, table))
+                    .flatMap(_ => mirrorOf(source, sourceName, t.name.name))
                   SourceTableStaging.stageTableOnEngine(
                     source,
                     List(t.name.name),
                     session,
                     staging,
                     t.schema.fields,
-                    keyedOf(source, sourceName, t.name.name).map((_, txn, access) => (txn, access))
+                    keyed.map((_, txn, access) => (txn, access)),
+                    mirror
                   )
                 case None =>
                   keyedOf(source, sourceName, t.name.name) match
@@ -2370,8 +2393,8 @@ class QueryExecutor(
     )
     placement match
       case Placement.Active =>
-        val s = ships.result()
-        Option.when(s.nonEmpty)(s.mkString("\n"))
+        val lines = ships.result() ++ explainKeyedTables(plan)
+        Option.when(lines.nonEmpty)(lines.mkString("\n"))
       case Placement.Whole(site) =>
         withShips(List(s"-- runs whole on ${site}"))
       case Placement.Federated =>
@@ -2427,6 +2450,25 @@ class QueryExecutor(
     end match
 
   end explainFederation
+
+  /** The engine's plan of a query over OLTP tables, which tells how it reads each of them */
+  private def explainKeyedTables(plan: LogicalPlan)(using Context): Option[String] =
+    var found = false
+    plan.traverse { case TableScan(_, _, _, _, Some(source), _) =>
+      found ||= source != activeEngine.name && profileEngineResolver(source).keyedTables.isDefined
+    }
+    activeEngineSession
+      .filter(_ => found)
+      .flatMap { session =>
+        val (staged, tables) = stageSourceTables(plan)
+        try
+          staged match
+            case r: Relation =>
+              Some(s"-- engine plan:\n${session.explain(r)}")
+            case _ =>
+              None
+        finally tables.foreach(t => Try(session.dropTemporary(t)))
+      }
 
   override protected def runsOnEngine(r: Relation)(using context: Context): Boolean =
     super.runsOnEngine(r) && {

@@ -1186,6 +1186,15 @@ enum Optimization(val name: String):
     */
   case KeyRangeScans extends Optimization("key_range_scans")
 
+  /**
+    * A wide scan of an OLTP table that its connector mirrors into L-Store reads the mirror's
+    * columnar files and the rows changed after them
+    * ([[wvlet.lang.engine.catalog.lstore.FreshTable]], `Oltp/FreshRead.lean`), at the statement's
+    * version. Scans of few keys, and all reads of a transaction block, stay on the row store. Off,
+    * every scan reads the row store
+    */
+  case OltpMirrorScans extends Optimization("oltp_mirror_scans")
+
   // --- Physical: joins -------------------------------------------------------------------------
 
   /**

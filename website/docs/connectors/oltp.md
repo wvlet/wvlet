@@ -163,7 +163,7 @@ transaction {
 
 ## Copy the tables into L-Store
 
-Set `mirror` to keep a columnar copy of the tables in an [L-Store](../engines/wvlet-engine-lstore.md) database. Give the `wvlet` connector the same database to query the copy:
+Set `mirror` to keep a columnar copy of the tables in an [L-Store](../engines/wvlet-engine-lstore.md) database. Queries that read much of a table then run on the copy, while the application goes on writing rows. Give the `wvlet` connector the same database if you also want to query the copy itself:
 
 ```jsonc
 "connectors": [
@@ -186,10 +186,33 @@ The process that has the store open copies all tables once, then only the rows t
 ```wvlet
 -- The table, with every commit so far
 from app.accounts
+group by name
+agg sum(balance) as total
 
 -- Its copy, a few seconds behind
 from accounts
 ```
+
+### Analytic queries on fresh rows
+
+Keep querying `app.accounts`. Its rows are always those of the latest commit, whichever way Wvlet reads them:
+
+- **A query by key**, such as `where id = 42`, a short key range, or a join with a few rows of another table, reads the store.
+- **A query over much of the table** reads the copy, and takes the rows that changed after it from the store.
+- **A `transaction { … }` block**, and a statement that writes to the store, always reads the store.
+
+`explain` tells how each table is read:
+
+```wvlet
+explain from app.accounts group by name agg sum(balance) as total
+```
+
+A line such as `mirror at version 120, and 3 keys changed up to version 124` means that the query reads the copy and adds three changed rows. Without the copy, the plan shows `remote app: accounts`.
+
+- Only queries on the Wvlet engine use the copy. DuckDB still gets the rows from the store.
+- While the copy can't be read, or the changes after it take more than 128 MB, queries read the store: the rows are the same, but large scans take longer.
+
+### Keep the copy running
 
 - **Check the copy** with `call app.mirror_status()`. It returns the version of the store that the copy holds, how many commits it is behind, when it last had every commit, and why the last try failed.
 - **If the database can't be reached**, commits go on, and Wvlet tries again and logs a warning. The store's folder grows until the copy catches up.

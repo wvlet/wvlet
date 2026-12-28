@@ -29,6 +29,7 @@ import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.DBType
 import wvlet.lang.engine.catalog.lstore.DeletedLogTable
+import wvlet.lang.engine.catalog.lstore.FreshTable
 import wvlet.lang.engine.catalog.lstore.LogTable
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
@@ -1051,6 +1052,8 @@ class Planner(
           enabled(Optimization.LStoreMergedDeleteKeys),
           enabled(Optimization.LStoreHiddenRows)
         )
+      case f: FreshTable =>
+        f.withMirror(withFolderFiles(f.mirror))
       case l: LogTable if l.catalogStats && !enabled(Optimization.LogCatalogPruning) =>
         withFolderFiles(l.withoutCatalogStats)
       case l: LogTable if l.mapsColumns =>

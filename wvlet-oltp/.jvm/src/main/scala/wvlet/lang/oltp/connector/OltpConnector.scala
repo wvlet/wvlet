@@ -30,6 +30,8 @@ import wvlet.lang.connector.KeyedTransaction
 import wvlet.lang.connector.ToolResult
 import wvlet.lang.connector.ToolSpec
 import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.lstore.MirroredTables
+import wvlet.lang.engine.catalog.lstore.MirrorSnapshot
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
@@ -433,9 +435,10 @@ class OltpConnector(
   }
 
   override val keyedTables: Option[KeyedTableStore] = Some(
-    new KeyedTableStore:
-      override def tables: Seq[KeyedTable]   = keyed
-      override def begin(): KeyedTransaction = OltpTransaction(store().begin())
+    new KeyedTableStore with MirroredTables:
+      override def tables: Seq[KeyedTable]              = keyed
+      override def begin(): KeyedTransaction            = OltpTransaction(store().begin())
+      override def openMirror(): Option[MirrorSnapshot] = mirror().flatMap(_.open())
   )
 
   override val catalog: Option[CatalogProvider] = Some(

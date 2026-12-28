@@ -1095,6 +1095,9 @@ class WvletEngineSession private (
     gpuEngine = None
   }
 
+  /** The planner optimizations that the queries of this session run with */
+  def optimizer: OptimizerOptions = cpuEngine.optimizer
+
   @volatile
   private var cluster: Option[PlanAccelerator] = owner.flatMap(_.cluster)
 

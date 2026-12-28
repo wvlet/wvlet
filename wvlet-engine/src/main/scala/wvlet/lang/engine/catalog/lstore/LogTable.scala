@@ -121,7 +121,7 @@ trait LogTable extends WarehouseTable:
 
   // One check of every file of the version, shared by the pruned tables made from this one, which
   // the planner makes per query: a file of a committed version never changes
-  protected lazy val sizeCheck = version.sizes.getOrElse(LogTable.SizeCheck(name, allFiles))
+  private[lstore] lazy val sizeCheck = version.sizes.getOrElse(LogTable.SizeCheck(name, allFiles))
 
   /** Fails when a file of the version is missing or has another size, before a reader opens it */
   private[lstore] def checkSizes(): Unit = sizeCheck.run()
