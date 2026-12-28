@@ -1,8 +1,11 @@
 package wvlet.lang.compiler.query
 
 import wvlet.lang.api.v1.query.ClusterQuery
+import wvlet.lang.api.v1.query.PlanFeatures
 import wvlet.lang.api.v1.query.QueryEngine
+import wvlet.lang.api.v1.query.QueryTemplate
 import wvlet.lang.api.v1.query.ResourceUsage
+import wvlet.lang.api.v1.query.TemplateScope
 
 import wvlet.lang.compiler.CompilationUnit
 
@@ -65,6 +68,18 @@ trait QueryProgressMonitor extends AutoCloseable:
     * Called once for each
     */
   def statementEnded(usage: ResourceUsage): Unit = {}
+
+  /** Whose runs of a query are remembered under its template; None to not find the template */
+  def templateScope: Option[TemplateScope] = None
+
+  /** The query or write that starts next is all that its script does, and has this template */
+  def templateFound(template: QueryTemplate, features: PlanFeatures): Unit = {}
+
+  /**
+    * What the in-process engine is about to read for a query, estimated from its optimized plan.
+    * None: some table doesn't tell. Called only with a [[templateScope]]
+    */
+  def inputEstimated(bytes: Option[Long], rows: Option[Long]): Unit = {}
 
   /**
     * The query that starts next is the last thing its script does, and the script's result is its

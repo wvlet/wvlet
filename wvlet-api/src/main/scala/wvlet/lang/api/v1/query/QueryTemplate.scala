@@ -34,3 +34,11 @@ case class PlanFeatures(
   def noInputBytes(): PlanFeatures          = copy(inputBytes = None)
   def withInputRows(n: Long): PlanFeatures  = copy(inputRows = Some(n))
   def noInputRows(): PlanFeatures           = copy(inputRows = None)
+
+/**
+  * Whose runs share a template: the user who runs the query, and the profile it runs with
+  *
+  * @param owner
+  *   Tells two users apart who may not see each other's queries, so it isn't always a user's name
+  */
+case class TemplateScope(owner: String, profile: String)

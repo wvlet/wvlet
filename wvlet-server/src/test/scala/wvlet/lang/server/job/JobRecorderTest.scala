@@ -1,5 +1,8 @@
 package wvlet.lang.server.job
 
+import wvlet.lang.api.v1.query.QueryEngine
+import wvlet.lang.api.v1.query.QueryOutcome
+import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.access.Principal
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.job.JobKind
@@ -103,6 +106,49 @@ class JobRecorderTest extends UniTest:
     j.state shouldBe JobState.FINISHED
     j.ownerAdmin shouldBe true
     result.drop()
+  }
+
+  test("should keep what the runs of a repeated query used under one template") {
+    val alice = Principal("alice", org = Some("a"))
+    def run(
+        query: String,
+        user: Principal = alice,
+        language: String = "wvlet"
+    ): Option[TemplateRun] =
+      val id =
+        service
+          .enqueue(
+            QueryRequest(
+              query = query,
+              querySelection = QuerySelection.All,
+              language = Some(language)
+            ),
+            user
+          )
+          .queryId
+      await(id)
+      store.get(id).flatMap(_.error) shouldBe None
+      store.runOfJob(id)
+    val file = s"${workDir.getAbsolutePath}/numbers.parquet"
+    run(s"from [[1], [5]] as t(x)\nsave to '${file}'")
+    val first  = run(s"from '${file}' where x > 4").get
+    val second = run(s"-- the same\nselect * from '${file}' where x > 1", language = "sql").get
+    second.template shouldBe first.template
+    store.runsOf(first.template).map(_.jobId) shouldBe Seq(second.jobId, first.jobId)
+    second.number shouldBe 2L
+    second.engines shouldBe Seq(QueryEngine.Local)
+    second.outcome shouldBe QueryOutcome.FINISHED
+    second.wallMillis.isDefined shouldBe true
+    second.features.scans shouldBe 1
+    second.features.inputRows shouldBe Some(2L)
+    second.features.inputBytes.exists(_ > 0) shouldBe true
+    second.resources.inputRows.isDefined shouldBe true
+    // Another query, and another user
+    run(s"from '${file}' where x < 4").get.template shouldNotBe first.template
+    run(s"from '${file}' where x > 4", Principal("bob", org = Some("a"))).get.template shouldNotBe
+      first.template
+    // A script of several queries has no template
+    run(s"from '${file}' where x > 4\n\nfrom '${file}'") shouldBe None
   }
 
   test("should let an admin query the job history with import database") {

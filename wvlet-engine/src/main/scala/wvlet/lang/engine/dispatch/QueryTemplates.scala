@@ -19,6 +19,7 @@ import wvlet.lang.api.v1.query.QueryTemplate
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.analyzer.AggregationFunctions
 import wvlet.lang.engine.distributed.InputSize
+import wvlet.lang.api.v1.query.TemplateScope
 import wvlet.lang.engine.expr.Encoding
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.model.DataType
@@ -26,9 +27,6 @@ import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
 import scala.collection.mutable
-
-/** Whose runs share a template: the user who runs the query, and the profile it runs with */
-case class TemplateScope(owner: String, profile: String)
 
 /**
   * Finds the template of a query from its compiled plan, with its models expanded, so that it is
@@ -44,11 +42,23 @@ object QueryTemplates:
   /** Raise this whenever the hash of a query changes */
   val Version: Int = 1
 
-  /** The template of a query, and the numbers of its plan */
-  def of(query: Relation, scope: TemplateScope): (QueryTemplate, PlanFeatures) =
+  /**
+    * The template of a query, and the numbers of its plan. With `isWritten`, of the statement that
+    * writes its rows, which takes longer than to return them
+    */
+  def of(
+      query: Relation,
+      scope: TemplateScope,
+      isWritten: Boolean = false
+  ): (QueryTemplate, PlanFeatures) =
     val form = NormalForm()
     val text = form.write(query)
-    (hash("plan", scope, Seq(text)), form.features)
+    val kind =
+      if isWritten then
+        "write"
+      else
+        "plan"
+    (hash(kind, scope, Seq(text)), form.features)
 
   /**
     * The template of a flow stage by its name, which stays the same when its query is edited. Never

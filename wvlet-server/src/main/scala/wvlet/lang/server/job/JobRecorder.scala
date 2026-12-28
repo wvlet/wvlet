@@ -96,7 +96,8 @@ class JobRecorder(store: JobStore) extends QueryEventListener with LogSupport:
             Option.when(e.statusCode != StatusCode.OK)(e.statusCode.name),
             e.errorMessage,
             e.resultRows.map(_.toLong),
-            e.clusterQueries
+            e.clusterQueries,
+            usage = e.usage
           )
         }
 

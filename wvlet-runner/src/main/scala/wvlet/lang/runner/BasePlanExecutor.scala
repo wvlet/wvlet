@@ -28,6 +28,7 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.codegen.SqlGenerator
+import wvlet.lang.engine.dispatch.QueryTemplates
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.query.QuerySelector
@@ -584,6 +585,22 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       case _ =>
         None
 
+  private def reportTemplate(query: LogicalPlan, isWritten: Boolean)(using ctx: Context): Unit =
+    val monitor = ctx.queryProgressMonitor
+    for
+      scope <- monitor.templateScope
+      q     <- Some(query).collect { case r: Relation =>
+        r
+      }
+    do
+      try
+        val (template, features) = QueryTemplates.of(GenSQL.expand(q, ctx), scope, isWritten)
+        monitor.templateFound(template, features)
+      catch
+        // The query runs, or fails, without it
+        case NonFatal(e) =>
+          debug(ctx.hideSecrets(s"No template for the query: ${e.getMessage}"))
+
   // The save of `e` when it does nothing else, so that running `e` again repeats only the save
   private def onlySave(e: ExecutionPlan): Option[Save] =
     def doesNothing(e: ExecutionPlan): Boolean =
@@ -788,6 +805,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         ctx
           .queryProgressMonitor
           .lastQueryStarted(Option.when(!finalQuery.exists(_ eq q))(displayRowLimit))
+        reportTemplate(plan, isWritten = false)
       if finalQuery.exists(_ eq q) then
         report(executeFinalQuery(plan))
       else if tested.exists(_ eq q) then
@@ -889,6 +907,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           process(queryPlan)
           if soleSave.exists(_ eq unbound) then
             ctx.queryProgressMonitor.onlyWriteStarted()
+            reportTemplate(save.child, isWritten = true)
           report(withOpenedTables(save)(executeSave))
         case d @ ExecuteDebug(debugPlan, debugExecutionPlan) =>
           val debugInput = lastResult
