@@ -146,6 +146,26 @@ class ExchangeCleanerTest extends UniTest:
       cleaner.close()
   }
 
+  test("should soon try a failed sign of life again") {
+    val failed = java.util.concurrent.atomic.AtomicBoolean()
+    val store  = MemoryObjectStore(beforeRequest =
+      (r, _) =>
+        if r == "put" && failed.compareAndSet(false, true) then
+          throw StorageException(CloudErrorCode.AccessDenied, "expired", Some(403))
+    )
+    val cleaner = ExchangeCleaner(
+      ExchangeStore(store, root),
+      () => Set("qab-1"),
+      CleanerOptions().withCheckMillis(20)
+    )
+    cleaner.start()
+    try
+      eventually("a sign of life")(store.keys.contains("s3://bucket/exchange/qab-1/_alive"))
+      failed.get() shouldBe true
+    finally
+      cleaner.close()
+  }
+
   test("should delete an ended query's objects, and again what its workers wrote late") {
     val store = MemoryObjectStore()
     val now   = System.currentTimeMillis()

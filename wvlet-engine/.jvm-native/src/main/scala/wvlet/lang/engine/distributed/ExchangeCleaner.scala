@@ -98,8 +98,15 @@ class ExchangeCleaner(
   private def renew(): Unit =
     try
       while !closed do
-        running().foreach(q => attempt(s"renew query ${q}")(store.journal(q).markAlive()))
-        Thread.sleep(options.aliveMillis)
+        val renewed = running()
+          .toSeq
+          .map(q => attempt(s"renew query ${q}")(store.journal(q).markAlive()))
+        Thread.sleep(
+          if renewed.forall(identity) then
+            options.aliveMillis
+          else
+            options.checkMillis.min(options.aliveMillis)
+        )
     catch
       case _: InterruptedException =>
         ()
@@ -142,16 +149,19 @@ class ExchangeCleaner(
       case _: InterruptedException =>
         ()
 
-  // A store that fails now is asked again later
-  private def attempt(what: String)(f: => Unit): Unit =
-    if !closed then
+  // Whether it worked. A store that fails now is asked again later
+  private def attempt(what: String)(f: => Unit): Boolean =
+    !closed && {
       try
         f
+        true
       catch
         case e: Exception if !e.isInstanceOf[InterruptedException] && !closed =>
           warn(s"Failed to ${what}: ${e}")
+          false
         case _: Exception if closed =>
-          ()
+          false
+    }
 
   /**
     * Delete the folders of queries that ended a while ago, which a server that stopped had no time
