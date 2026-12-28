@@ -106,10 +106,7 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   for work that several queries repeat (same tables grouped by the same keys, or the same inner
   joins), rewriting each query as `from <model> | where <flag> | select ...`; run `--verify`
   before adopting them.
-- `wvlet import dbt <dbt project> -o <folder>` converts a dbt project: one `model` per dbt model
-  with its materialization, `ref()` and `source()` as names, `is_incremental()` blocks removed,
-  and `schema.yml` tests as `test _.size should be 0` queries. Rewrite the `TODO(dbt)` items
-  listed in `dbt-import-report.md` as [dbt-migration.md](dbt-migration.md) describes.
+- To rewrite a dbt project as a Wvlet project, follow [dbt-migration.md](dbt-migration.md).
 
 `model <name> in <connector>` runs the body on that connector of the profile as one query,
 compiled for its dialect; `wvlet build` materializes it there. Inputs from elsewhere (L-Store
