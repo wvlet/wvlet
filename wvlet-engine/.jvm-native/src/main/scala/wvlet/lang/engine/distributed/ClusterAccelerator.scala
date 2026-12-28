@@ -13,11 +13,13 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.v1.query.PlanFeatures
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.catalog.LocalSnapshot
 import wvlet.lang.engine.catalog.TableFolderMissing
+import wvlet.lang.engine.dispatch.QueryTemplates
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
@@ -96,7 +98,17 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
           case e: TableFolderMissing if p.parts.movesFor(e) =>
             monitor.engineQueryPlaced(HiddenTables.Placement)
             return local()
-      root.foreach(r => placement(p, r, op).foreach(monitor.engineQueryPlaced))
+      root.foreach { r =>
+        placement(p, r, op).foreach(monitor.engineQueryPlaced)
+        // A forced mode doesn't size its input
+        Option(p.decisions.get(r))
+          .map(_.input)
+          .filter(_.scans > 0)
+          .foreach { input =>
+            val f = QueryTemplates.withInput(PlanFeatures(), r, input)
+            monitor.inputEstimated(f.inputBytes, f.inputRows)
+          }
+      }
       clusterOps(op).foreach { c =>
         // Not the operator, which holds the plan
         val progress = c.progress

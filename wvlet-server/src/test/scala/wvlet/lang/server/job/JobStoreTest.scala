@@ -1,5 +1,14 @@
 package wvlet.lang.server.job
 
+import wvlet.lang.api.v1.query.PlanFeatures
+import wvlet.lang.api.v1.query.QueryEngine
+import wvlet.lang.api.v1.query.QueryOutcome
+import wvlet.lang.api.v1.query.QueryTemplate
+import wvlet.lang.api.v1.query.QueryUsage
+import wvlet.lang.api.v1.query.ResourceUsage
+import wvlet.lang.engine.dispatch.DispatchPolicy
+import wvlet.lang.engine.dispatch.DispatchRequest
+import wvlet.lang.engine.dispatch.EngineCandidate
 import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.v1.query.ClusterStage
 import wvlet.lang.api.v1.query.ClusterTask
@@ -747,6 +756,161 @@ class JobStoreTest extends UniTest:
     }
     FileSystem.readString(IOPath.parse(config.dir) / "format.json") shouldContain
       s"${JobStore.FormatVersion}"
+  }
+
+  test("should go on with a store of format version 7, which knows no runs of templates") {
+    val config = newConfig()
+    // Written by the last build of version 7
+    unzip("job-store-v7.zip", Path.of(config.dir))
+    val keep   = config.withRetention(Duration.ofDays(36500))
+    val mirror =
+      withStore(keep) { s =>
+        s.movedAside shouldBe None
+        s.get("pool-runs").map(_.state) shouldBe Some(JobState.RUNNING)
+        s.launchOf("pool-v7", "pool-v7-a1").map(_.pool) shouldBe Some("pool")
+        s.runsOf(template) shouldBe Nil
+        run(s, "new", QueryEngine.Local)
+        s.cut() shouldBe Some(s.version)
+        mirroredJobs(s.mirrorPath) shouldBe storedJobs(s)
+        s.mirrorPath
+      }
+    rows(mirror, "query_runs").map(_(1)) shouldBe Seq("new")
+    FileSystem.readString(IOPath.parse(config.dir) / "format.json") shouldContain
+      s"${JobStore.FormatVersion}"
+    withStore(keep)(_.runsOf(template).map(_.jobId) shouldBe Seq("new"))
+  }
+
+  private val template = QueryTemplate(1, "abc")
+
+  private def usage(engine: QueryEngine, outcome: QueryOutcome = QueryOutcome.FINISHED) =
+    QueryUsage(
+      Seq(engine),
+      outcome,
+      Some(5),
+      Some(1000),
+      ResourceUsage(cpuNanos = Some(70), peakMemoryBytes = Some(1L << 30)),
+      template = Some(template),
+      features = Some(PlanFeatures(scans = 2, joins = 1).withInputBytes(1000))
+    )
+
+  /** Runs the query of `template` as job `id` */
+  private def run(
+      s: JobStore,
+      id: String,
+      engine: QueryEngine,
+      createdAt: Instant = t0,
+      outcome: QueryOutcome = QueryOutcome.FINISHED
+  ): Unit =
+    val state =
+      if outcome == QueryOutcome.FINISHED then
+        JobState.FINISHED
+      else
+        JobState.FAILED
+    s.write(
+      Seq(
+        JobWrite.Create(job(id, createdAt)),
+        JobWrite.Start(id, s"${id}-a1", createdAt),
+        JobWrite.Finish(
+          id,
+          s"${id}-a1",
+          state,
+          createdAt.plusSeconds(1),
+          usage = Some(usage(engine, outcome))
+        )
+      )
+    ) shouldBe Seq(true, true, true)
+
+  test("should keep what the runs of a query used over a restart, without its text") {
+    val config = newConfig()
+    val runs   =
+      withStore(config) { s =>
+        run(s, "q1", QueryEngine.Local, outcome = QueryOutcome.OUT_OF_MEMORY)
+        run(s, "q2", QueryEngine.Cluster, t0.plusSeconds(60))
+        // A late report of the same job doesn't count
+        s.write(
+          Seq(
+            JobWrite.Finish(
+              "q2",
+              "q2-a1",
+              JobState.FINISHED,
+              t0,
+              usage = Some(usage(QueryEngine.Local))
+            )
+          )
+        ) shouldBe Seq(false)
+        s.runsOf(template)
+      }
+    runs.map(r => (r.jobId, r.number, r.outcome)) shouldBe
+      Seq(("q2", 2L, QueryOutcome.FINISHED), ("q1", 1L, QueryOutcome.OUT_OF_MEMORY))
+    withStore(config) { s =>
+      s.runsOf(template) shouldBe runs
+      s.runsOf(QueryTemplate(1, "ab")) shouldBe Nil
+      s.runsOf(QueryTemplate(2, "abc")) shouldBe Nil
+      // It is the history that the policy chooses from
+      DispatchPolicy()
+        .choose(
+          DispatchRequest(
+            QueryEngine.Local,
+            Seq(EngineCandidate(QueryEngine.Local), EngineCandidate(QueryEngine.Cluster)),
+            runs.head.features,
+            runs.flatMap(_.toPastRun),
+            Nil,
+            t0.plusSeconds(120).toEpochMilli
+          )
+        )
+        .engine shouldBe QueryEngine.Cluster
+    }
+  }
+
+  test("should keep the latest runs of a query on each engine, and read them quickly") {
+    withStore() { s =>
+      run(s, "slow", QueryEngine.Cluster)
+      (1 to 60).foreach(i => run(s, s"q${i}", QueryEngine.Local, t0.plusSeconds(i)))
+      val runs = s.runsOf(template)
+      runs.map(_.number) shouldBe (61L to 52L by -1) :+ 1L
+      runs.last.engines shouldBe Seq(QueryEngine.Cluster)
+      val micros = (1 to 2000).map { _ =>
+        val start = System.nanoTime()
+        s.runsOf(template)
+        (System.nanoTime() - start) / 1000
+      }
+      debug(s"history of a template: ${micros.sorted.apply(1000)} µs")
+      micros.min < 1000 shouldBe true
+    }
+  }
+
+  test("should delete the runs of a query with their jobs, also from the mirror") {
+    withStore(newConfig().withRetention(Duration.ofDays(1))) { s =>
+      run(s, "old", QueryEngine.Local)
+      run(s, "new", QueryEngine.Local, t0.plus(Duration.ofDays(2)))
+      s.cut()
+      val shown = rows(s.mirrorPath, "query_runs").sortBy(_(3).toString)
+      shown.map(r => (r(0), r(1), r(3), r(4), r(5))) shouldBe
+        Seq(
+          ("1/abc/1", "old", 1L, "local", "FINISHED"),
+          ("1/abc/2", "new", 2L, "local", "FINISHED")
+        )
+      // Not reported, so not 0
+      shown.head(11) shouldBe null
+      s.sweep(t0.plus(Duration.ofDays(2))) shouldBe 1
+      s.runsOf(template).map(_.jobId) shouldBe Seq("new")
+      s.cut()
+      rows(s.mirrorPath, "query_runs").map(_(1)) shouldBe Seq("new")
+    }
+  }
+
+  test("should tell apart the runs of users who may not see each other's queries") {
+    def scope(p: Principal) = JobStore.templateScope(p, None)
+    val users               = Seq(
+      Principal("alice"),
+      Principal("alice", isAdmin = true),
+      Principal("alice").withOrg("a"),
+      Principal("a/alice"),
+      Principal("b/alice").withOrg("a"),
+      Principal("alice").withOrg("a/b")
+    )
+    users.map(scope).distinct.size shouldBe users.size
+    scope(Principal("alice", Set("x"))) shouldBe scope(Principal("alice"))
   }
 
   test("should keep a launch with its attempt, and delete it with the job") {

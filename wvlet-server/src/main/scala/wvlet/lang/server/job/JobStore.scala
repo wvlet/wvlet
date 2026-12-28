@@ -23,10 +23,15 @@ import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.api.v1.job.TaskLabels
 import wvlet.lang.api.v1.job.TaskSpec
 import wvlet.lang.api.v1.query.ClusterQuery
+import wvlet.lang.access.Principal
 import wvlet.lang.api.v1.query.ClusterStage
+import wvlet.lang.api.v1.query.QueryTemplate
+import wvlet.lang.api.v1.query.QueryUsage
+import wvlet.lang.api.v1.query.TemplateScope
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.dispatch.DispatchOptions
 import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
@@ -126,7 +131,8 @@ enum JobWrite:
       error: Option[String] = None,
       resultRows: Option[Long] = None,
       clusterQueries: Seq[ClusterQuery] = Nil,
-      exitCode: Option[Int] = None
+      exitCode: Option[Int] = None,
+      usage: Option[QueryUsage] = None
   )
 
   /**
@@ -214,7 +220,8 @@ case class JobEvent(
   * The server's durable job store: an OLTP store in `<dir>/store`, mirrored into the L-Store
   * database `<dir>/wvlet_server` (tables `jobs`, the current row per job, `job_events`, its state
   * changes, `job_stages`, the cluster stages of finished jobs, `job_tasks`, what tasks asked for,
-  * and `job_labels`, their names and labels).
+  * `job_labels`, their names and labels, and `query_runs`, what the latest runs of repeated queries
+  * used).
   *
   *   - Every state change is a fenced transaction: it applies only to the job's current attempt and
   *     only along QUEUED → RUNNING → finished, so a late or repeated report changes nothing.
@@ -347,7 +354,8 @@ class JobStore private (
             error,
             rows,
             clusterQueries,
-            exitCode
+            exitCode,
+            usage
           ) =>
         require(state.isFinished, s"Not a final state: ${state}")
         val applied =
@@ -370,6 +378,11 @@ class JobStore private (
           do
             val s = JobStage(jobId, part, q.id, q.attempt, q.runMillis, stage)
             tx.put(stageKey(jobId, part, stage.id), Bytes(stageWeaver.toJson(s)))
+          for
+            u <- usage
+            t <- u.template
+          do
+            putRun(tx, t, TemplateRun.of(jobId, t, u, at))
         applied
       case JobWrite.Requeue(jobId, attemptId, newAttemptId, queue, target) =>
         update(tx, jobId, attemptId) { j =>
@@ -377,6 +390,43 @@ class JobStore private (
             j.copy(attemptId = newAttemptId, queue = queue, target = target)
           )
         }
+
+  // Adds a run to those of its template, and deletes the ones that are then too many
+  private def putRun(tx: Transaction, t: QueryTemplate, run: TemplateRun): Unit =
+    val before =
+      tx.scanPrefix(templatePrefix(t)).map((k, v) => k -> runWeaver.fromJson(v.utf8)).toSeq
+    val number = before.headOption.fold(0L)(_._2.number) + 1
+    val key    = templateKey(t, number)
+    tx.put(key, Bytes(runWeaver.toJson(run.copy(number = number))))
+    tx.put(runOfJobKey(run.jobId), key)
+    before
+      .groupBy(_._2.engines)
+      .foreach { (engines, runs) =>
+        val kept =
+          if engines == run.engines then
+            RunsPerEngine - 1
+          else
+            RunsPerEngine
+        runs
+          .drop(kept)
+          .foreach { (k, r) =>
+            tx.delete(k)
+            tx.delete(runOfJobKey(r.jobId))
+          }
+      }
+
+  /**
+    * The latest runs of a template on each engine, newest first. The template holds whose runs they
+    * are, so a caller who finds it with their own [[JobStore.templateScope]] sees only their own
+    */
+  def runsOf(template: QueryTemplate): Seq[TemplateRun] = reading {
+    _.scanPrefix(templatePrefix(template)).map((_, v) => runWeaver.fromJson(v.utf8)).toSeq
+  }
+
+  /** What the query of a job used, if it is among the kept runs of its template */
+  def runOfJob(jobId: String): Option[TemplateRun] = reading { tx =>
+    tx.get(runOfJobKey(jobId)).flatMap(tx.get).map(v => runWeaver.fromJson(v.utf8))
+  }
 
   private def putLaunch(tx: Transaction, l: TaskLaunch): Unit = tx.put(
     launchKey(l.jobId, l.attemptId),
@@ -647,6 +697,11 @@ class JobStore private (
               tx.delete(taskKey(jobId))
               tx.scanPrefix(labelPrefix(jobId)).foreach((lk, _) => tx.delete(lk))
               tx.scanPrefix(launchPrefix(jobId)).foreach((lk, _) => tx.delete(lk))
+            tx.get(runOfJobKey(jobId))
+              .foreach { rk =>
+                tx.delete(rk)
+                tx.delete(runOfJobKey(jobId))
+              }
             tx.scanPrefix(eventPrefix(jobId)).foreach((ek, _) => tx.delete(ek))
             tx.scanPrefix(stagePrefix(jobId)).foreach((sk, _) => tx.delete(sk))
             n += 1
@@ -724,15 +779,28 @@ end JobStore
 
 object JobStore extends LogSupport:
   /** The version of the store's layout and row encoding; another version moves the store aside */
-  val FormatVersion: Int = 7
+  val FormatVersion: Int = 8
 
   // The versions before have the same mirrored columns, and lack only optional fields and the keys
   // of what they didn't hold: flow runs (2), tasks (2 and 3), the labels of tasks (2 to 4),
-  // history marks (2 to 5), and launches. The mirror adds their tables with its next cut
-  private val ReadableVersions = Set(2, 3, 4, 5, 6, FormatVersion)
+  // history marks (2 to 5), launches (2 to 6), and the runs of templates. The mirror adds their tables with its next cut
+  private val ReadableVersions = Set(2, 3, 4, 5, 6, 7, FormatVersion)
 
   /** The folder name of the L-Store database the jobs are mirrored into */
   val MirrorDatabase: String = "wvlet_server"
+
+  /**
+    * The most runs of a template that are kept for each engine. [[DispatchOptions.window]] of them
+    * count
+    */
+  val RunsPerEngine: Int = DispatchOptions().window
+
+  /** Whose runs a query of `user` adds to: the ones of nobody else, even one of the same name */
+  def templateScope(user: Principal, profile: Option[String]): TemplateScope = TemplateScope(
+    // With the length, so that an organization and a user can't be read as two others
+    s"${user.isAdmin}/${user.org.fold("")(o => s"${o.length}:${o}")}/${user.user}",
+    profile.getOrElse("")
+  )
 
   /** The folder under [[JobStoreConfig.log]] and its layout version */
   val LogFolder: String = s"v${ObjectCommitLog.LayoutVersion}"
@@ -746,7 +814,7 @@ object JobStore extends LogSupport:
   private def logContentOf(version: Int): String = s"wvlet-jobs/${version}"
 
   // Logs on an object store came with version 3
-  private val ReadableLogContents = Set(3, 4, 5, 6).map(logContentOf)
+  private val ReadableLogContents = Set(3, 4, 5, 6, 7).map(logContentOf)
 
   /** The OLTP source id of the mirror */
   val SourceId: String = "wvlet_server.jobs"
@@ -763,6 +831,8 @@ object JobStore extends LogSupport:
   private val TaskPrefix     = Bytes("t/")
   private val LabelPrefix    = Bytes("l/")
   private val LaunchPrefix   = Bytes("p/")
+  private val TemplatePrefix = Bytes("u/")
+  private val RunOfJobPrefix = Bytes("v/")
   private val IndexPrefix    = Bytes("c/")
   private val ActivePrefix   = Bytes("a/")
   private val jobWeaver      = Weaver.of[JobInfo]
@@ -771,6 +841,7 @@ object JobStore extends LogSupport:
   private val taskWeaver     = Weaver.of[JobTask]
   private val labelWeaver    = Weaver.of[JobLabel]
   private val launchWeaver   = Weaver.of[TaskLaunch]
+  private val runWeaver      = Weaver.of[TemplateRun]
   private val limitsWeaver   = Weaver.of[StoredLimits]
   private val formatWeaver   = Weaver.of[StoreFormat]
   private val asideTimestamp = DateTimeFormatter
@@ -805,6 +876,14 @@ object JobStore extends LogSupport:
     IndexPrefix ++ Bytes.ofLong(descending(job.createdAt)) ++ Bytes(job.jobId)
 
   private def jobIdOfIndex(k: Bytes): String = k.slice(IndexPrefix.length + 8, k.length).utf8
+
+  private def templatePrefix(t: QueryTemplate): Bytes =
+    TemplatePrefix ++ Bytes(s"${t.version}/${t.hash}/")
+
+  private def templateKey(t: QueryTemplate, number: Long): Bytes =
+    templatePrefix(t) ++ Bytes.ofLong(Long.MaxValue - number)
+
+  private def runOfJobKey(jobId: String): Bytes = RunOfJobPrefix ++ Bytes(jobId)
 
   private def eventPrefix(jobId: String): Bytes = EventPrefix ++ Bytes(jobId) ++ Bytes("/")
 
@@ -928,6 +1007,37 @@ object JobStore extends LogSupport:
       Field("job_id", PType.Str),
       Field("key", PType.Str),
       Field("value", PType.Str)
+    )
+  )
+
+  /** The `query_runs` table of `wvlet_server`: the latest runs of each query template */
+  val queryRunsSchema: Schema = Schema(
+    IndexedSeq(
+      Field("run_id", PType.Str),
+      Field("job_id", PType.Str),
+      Field("template", PType.Str),
+      Field("number", PType.Int64),
+      Field("engines", PType.Str),
+      Field("outcome", PType.Str),
+      Field("ended_at", PType.TimestampTz),
+      Field("queued_millis", PType.Int64),
+      Field("wall_millis", PType.Int64),
+      Field("cpu_nanos", PType.Int64),
+      Field("peak_memory_bytes", PType.Int64),
+      Field("spilled_bytes", PType.Int64),
+      Field("input_rows", PType.Int64),
+      Field("input_bytes", PType.Int64),
+      Field("exchanged_bytes", PType.Int64),
+      Field("scans", PType.Int64),
+      Field("joins", PType.Int64),
+      Field("aggregates", PType.Int64),
+      Field("sorts", PType.Int64),
+      Field("windows", PType.Int64),
+      Field("estimated_input_rows", PType.Int64),
+      Field("estimated_input_bytes", PType.Int64),
+      Field("project", PType.Str),
+      Field("flow", PType.Str),
+      Field("stage", PType.Str)
     )
   )
 
@@ -1061,10 +1171,51 @@ object JobStore extends LogSupport:
       IndexedSeq(pk.utf8, l.jobId, l.key, l.value)
   )
 
+  // A run's primary key is the version and hash of its template, '/', and its number, descending
+  private def runIdOf(pk: Bytes): String =
+    s"${pk.slice(0, pk.length - 9).utf8}/${Long.MaxValue - Bytes.readLong(pk, pk.length - 8)}"
+
+  private val queryRunsTable = MirrorTable(
+    "query_runs",
+    TemplatePrefix,
+    queryRunsSchema,
+    "run_id",
+    runIdOf,
+    (pk, v) =>
+      val r = runWeaver.fromJson(v.utf8)
+      IndexedSeq(
+        runIdOf(pk),
+        r.jobId,
+        r.template.hash,
+        r.number,
+        r.engines.mkString(","),
+        r.outcome.toString,
+        micros(r.endedAt),
+        orNull(r.queuedMillis),
+        orNull(r.wallMillis),
+        orNull(r.resources.cpuNanos),
+        orNull(r.resources.peakMemoryBytes),
+        orNull(r.resources.spilledBytes),
+        orNull(r.resources.inputRows),
+        orNull(r.resources.inputBytes),
+        orNull(r.exchangedBytes),
+        r.features.scans.toLong,
+        r.features.joins.toLong,
+        r.features.aggregates.toLong,
+        r.features.sorts.toLong,
+        r.features.windows.toLong,
+        orNull(r.features.inputRows),
+        orNull(r.features.inputBytes),
+        orNull(r.project),
+        orNull(r.flow),
+        orNull(r.stage)
+      )
+  )
+
   /** The mirror of the store's tables into `wvlet_server` */
   val mirrorConfig: MirrorConfig = MirrorConfig(
     SourceId,
-    Seq(jobsTable, jobEventsTable, jobStagesTable, jobTasksTable, jobLabelsTable)
+    Seq(jobsTable, jobEventsTable, jobStagesTable, jobTasksTable, jobLabelsTable, queryRunsTable)
   ).withAuthor("wvlet-server")
 
   /**

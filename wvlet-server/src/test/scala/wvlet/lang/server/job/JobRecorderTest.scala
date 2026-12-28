@@ -1,5 +1,8 @@
 package wvlet.lang.server.job
 
+import wvlet.lang.api.v1.query.QueryEngine
+import wvlet.lang.api.v1.query.QueryOutcome
+import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.access.Principal
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.job.JobKind
@@ -103,6 +106,59 @@ class JobRecorderTest extends UniTest:
     j.state shouldBe JobState.FINISHED
     j.ownerAdmin shouldBe true
     result.drop()
+  }
+
+  test("should keep what the runs of a repeated query used under one template") {
+    val alice = Principal("alice", org = Some("a"))
+    def run(
+        query: String,
+        user: Principal = alice,
+        language: String = "wvlet"
+    ): Option[TemplateRun] =
+      val id =
+        service
+          .enqueue(
+            QueryRequest(
+              query = query,
+              querySelection = QuerySelection.All,
+              language = Some(language)
+            ),
+            user
+          )
+          .queryId
+      await(id)
+      store.get(id).flatMap(_.error) shouldBe None
+      store.runOfJob(id)
+    val file = s"${workDir.getAbsolutePath}/numbers.parquet"
+    val copy = s"${workDir.getAbsolutePath}/copy.parquet"
+    run(s"from [[1], [5]] as t(x)\nsave to '${file}'")
+    val first  = run(s"from '${file}' where x > 4").get
+    val second = run(s"-- the same\nselect * from '${file}' where x > 1", language = "sql").get
+    second.template shouldBe first.template
+    store.runsOf(first.template).map(_.jobId) shouldBe Seq(second.jobId, first.jobId)
+    second.number shouldBe 2L
+    second.engines shouldBe Seq(QueryEngine.Local)
+    second.outcome shouldBe QueryOutcome.FINISHED
+    second.wallMillis.isDefined shouldBe true
+    second.features.scans shouldBe 1
+    // Only mode selection sizes the input before it runs
+    second.features.inputBytes shouldBe None
+    second.resources.inputRows.isDefined shouldBe true
+    // Another query, and another user
+    run(s"from '${file}' where x < 4").get.template shouldNotBe first.template
+    run(s"from '${file}' where x > 4", Principal("bob", org = Some("a"))).get.template shouldNotBe
+      first.template
+    // How the rows are stored makes another template, and other changes have none
+    def save(to: String) = run(s"from '${file}' where x > 4\n${to}").map(_.template)
+    val writes           = Seq(s"save to '${copy}'", "save to stored", "append to stored").map(save)
+    (first.template +: writes.flatten).distinct.size shouldBe 4
+    save("save as view shown") shouldBe None
+    run("from stored where x > 4 delete") shouldBe None
+    // The time of these isn't that of their last query
+    run(s"val n = (from '${file}' select x.max)\nfrom '${file}' where x > 4") shouldBe None
+    run(s"-- a comment\nfrom '${file}' where x > 4").map(_.template) shouldBe Some(first.template)
+    // A script of several queries has no template
+    run(s"from '${file}' where x > 4\n\nfrom '${file}'") shouldBe None
   }
 
   test("should let an admin query the job history with import database") {

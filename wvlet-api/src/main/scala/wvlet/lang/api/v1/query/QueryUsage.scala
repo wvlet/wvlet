@@ -102,6 +102,10 @@ object ResourceUsage:
   *   The time from its start to its end; None if it never started
   * @param exchangedBytes
   *   Bytes that the stages of its cluster queries read from each other; None without any
+  * @param template
+  *   What it has in common with its other runs; None if it did more than run one query
+  * @param features
+  *   The numbers of its plan, given with `template`
   */
 case class QueryUsage(
     engines: Seq[QueryEngine],
@@ -109,7 +113,9 @@ case class QueryUsage(
     queuedMillis: Option[Long] = None,
     wallMillis: Option[Long] = None,
     resources: ResourceUsage = ResourceUsage.unknown,
-    exchangedBytes: Option[Long] = None
+    exchangedBytes: Option[Long] = None,
+    template: Option[QueryTemplate] = None,
+    features: Option[PlanFeatures] = None
 ):
   /** The engine that ran all of the query; None if there were several, or none */
   def engine: Option[QueryEngine] =

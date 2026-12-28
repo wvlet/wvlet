@@ -244,6 +244,17 @@ class JobLogTest extends UniTest:
           "task-runs"  -> JobState.RUNNING,
           "task-waits" -> JobState.QUEUED,
           "waits"      -> JobState.QUEUED
+        ),
+      7 ->
+        Seq(
+          "done"       -> JobState.FAILED,
+          "new"        -> JobState.QUEUED,
+          "pool-runs"  -> JobState.RUNNING,
+          "pool-v7"    -> JobState.QUEUED,
+          "task-done"  -> JobState.FAILED,
+          "task-runs"  -> JobState.RUNNING,
+          "task-waits" -> JobState.QUEUED,
+          "waits"      -> JobState.QUEUED
         )
     )
   do

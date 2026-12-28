@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.dispatch
 
+import wvlet.lang.api.v1.query.TemplateScope
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*

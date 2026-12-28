@@ -5,6 +5,9 @@ import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.query.QueryStatus
+import wvlet.lang.api.v1.query.TemplateScope
+import wvlet.lang.api.v1.query.QueryTemplate
+import wvlet.lang.api.v1.query.PlanFeatures
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.api.v1.query.QueryMemory
@@ -35,13 +38,16 @@ import wvlet.lang.compiler.query.ResumedWrite
   *   the write that the script started before the server restarted
   * @param secrets
   *   the secrets in the query's text ([[StatementSecrets.valuesIn]])
+  * @param templateScope
+  *   whose runs of the query are remembered under its template
   */
 class QueryRecorder(
     placedBy: Option[String] = None,
     durable: (String, Option[Int]) => Boolean = (_, _) => false,
     durableWrite: (String, String) => Boolean = (_, _) => false,
     override val resumedWrite: Option[ResumedWrite] = None,
-    secrets: StatementSecrets.Values = StatementSecrets.Values(Nil)
+    secrets: StatementSecrets.Values = StatementSecrets.Values(Nil),
+    override val templateScope: Option[TemplateScope] = None
 ) extends QueryProgressMonitor:
   // The row limit of the script's last query, once it starts
   private var lastQuery  = Option.empty[Option[Int]]
@@ -69,7 +75,20 @@ class QueryRecorder(
   private var hasSilent     = false
   private var reportedUsage = Vector.empty[ResourceUsage]
 
+  private var template = Option.empty[(QueryTemplate, PlanFeatures)]
+  // What each planned query is expected to read
+  private var inputs = Vector.empty[(Option[Long], Option[Long])]
+
   override def resources: Option[QueryResources] = Some(counted)
+
+  override def templateFound(t: QueryTemplate, features: PlanFeatures): Unit = synchronized {
+    template = Some(t -> features)
+  }
+
+  override def inputEstimated(bytes: Option[Long], rows: Option[Long]): Unit = synchronized {
+    if template.isDefined && inputs.size < QueryRecorder.MaxStatements then
+      inputs :+= (bytes, rows)
+  }
 
   // The caller holds this lock
   private def ranOn(e: QueryEngine): Unit =
@@ -113,9 +132,21 @@ class QueryRecorder(
         queuedMillis,
         wallMillis,
         parts.reduceOption(_ + _).getOrElse(ResourceUsage.unknown),
-        Option.when(exchanged.nonEmpty)(exchanged.sum)
+        Option.when(exchanged.nonEmpty)(exchanged.sum),
+        template.map(_._1),
+        template.map { (_, f) =>
+          // Of several, such as one for a subquery, the largest is the query itself, if all are known
+          def largest(ns: Seq[Option[Long]]) =
+            if ns.forall(_.isDefined) then
+              ns.flatten.maxOption
+            else
+              None
+          f.copy(inputBytes = largest(inputs.map(_._1)), inputRows = largest(inputs.map(_._2)))
+        }
       )
     }
+
+  end usage
 
   /** Whether the query's text holds secrets, which a message about it may quote in any way */
   def hasSecrets: Boolean = !secrets.isEmpty

@@ -37,6 +37,7 @@ import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
 import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.server.job.JobStore
 import wvlet.lang.server.job.CpuMonitor
 import wvlet.lang.server.job.JobAdmission
 import wvlet.lang.api.v1.job.JobInfo
@@ -428,7 +429,8 @@ class QueryService(
               placement.map(p => s"the target of queue '${queue}' is ${p.label}"),
               keepDurable(queryId, _, _),
               (query, write) => keepDurable(queryId, query, None, Some(write)),
-              secrets = StatementSecrets.valuesIn(request.query)
+              secrets = StatementSecrets.valuesIn(request.query),
+              templateScope = Some(JobStore.templateScope(principal, request.profile))
             ),
             Option.when(native)(
               NativeResult(

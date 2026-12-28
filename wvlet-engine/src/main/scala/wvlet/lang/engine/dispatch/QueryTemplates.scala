@@ -19,6 +19,7 @@ import wvlet.lang.api.v1.query.QueryTemplate
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.analyzer.AggregationFunctions
 import wvlet.lang.engine.distributed.InputSize
+import wvlet.lang.api.v1.query.TemplateScope
 import wvlet.lang.engine.expr.Encoding
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.model.DataType
@@ -26,9 +27,6 @@ import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
 import scala.collection.mutable
-
-/** Whose runs share a template: the user who runs the query, and the profile it runs with */
-case class TemplateScope(owner: String, profile: String)
 
 /**
   * Finds the template of a query from its compiled plan, with its models expanded, so that it is
@@ -44,11 +42,39 @@ object QueryTemplates:
   /** Raise this whenever the hash of a query changes */
   val Version: Int = 1
 
-  /** The template of a query, and the numbers of its plan */
-  def of(query: Relation, scope: TemplateScope): (QueryTemplate, PlanFeatures) =
+  /**
+    * The template of a query, and the numbers of its plan. With `write`, of the statement that
+    * writes its rows in that way ([[writeOf]]), which takes longer than to return them
+    */
+  def of(
+      query: Relation,
+      scope: TemplateScope,
+      write: Option[String] = None
+  ): (QueryTemplate, PlanFeatures) =
     val form = NormalForm()
     val text = form.write(query)
-    (hash("plan", scope, Seq(text)), form.features)
+    (hash("plan", scope, text +: write.toSeq), form.features)
+
+  /**
+    * How `save` stores the rows of its query; None for one that stores none, or that changes rows
+    * of a table, whose time isn't that of its query
+    */
+  def writeOf(save: Save): Option[String] =
+    val stores =
+      save match
+        case a: AppendTo =>
+          !a.isMerge
+        case _: SaveTo | _: CreateTableAs | _: InsertInto | _: InsertOverwrite | _: Insert =>
+          true
+        case _ =>
+          false
+    val to =
+      save.target match
+        case _: StringLiteral =>
+          "file"
+        case _ =>
+          "table"
+    Option.when(stores)(s"${save.nodeName} ${to}")
 
   /**
     * The template of a flow stage by its name, which stays the same when its query is edited. Never
