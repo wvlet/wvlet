@@ -15,6 +15,7 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.exec.EndedUsage
 import wvlet.lang.engine.SpooledResult
+import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.api.v1.query.ResourceUsage
@@ -30,6 +31,7 @@ import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.Paths
 import java.sql.DriverManager
 import java.util.concurrent.ConcurrentHashMap
@@ -161,8 +163,9 @@ class QueryResourcesTest extends UniTest:
   }
 
   // The usage of a query on a cluster of one worker, which reports its finished tasks through
-  // `report`: it takes the attempt and what sends the report
-  private def usageWithReports(query: String, threads: Int)(
+  // `report`: it takes the attempt and what sends the report. With `folder` the workers write the
+  // rows there
+  private def usageWithReports(query: String, threads: Int, folder: Option[Path] = None)(
       report: (AttemptId, () => Unit) => Unit
   ): ResourceUsage =
     val e                             = engine()
@@ -192,6 +195,7 @@ class QueryResourcesTest extends UniTest:
     val w = ClusterWorker(WorkerInfo("w0", "local/w0"), e, reporting, transport, o)
     worker = Some(w)
     w.start()
+    val wrote = AtomicBoolean()
     try
       val cluster =
         new QueryCluster:
@@ -200,15 +204,29 @@ class QueryResourcesTest extends UniTest:
           def options: ClusterOptions                                      = c.options
           def prepare(plan: RuntimePlan): ClusterPlan                      = c.prepare(plan)
           def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = c.run(plan, cancel)
-          def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = c.write(
-            plan,
-            write,
-            cancel
-          )
-      usageOf(e.withAccelerator(ClusterAccelerator(cluster, ModeOptions.distributed)), query)
+          def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit =
+            wrote.set(true)
+            c.write(plan, write, cancel)
+      val distributed = e.withAccelerator(ClusterAccelerator(cluster, ModeOptions.distributed))
+      folder match
+        case None =>
+          usageOf(distributed, query)
+        case Some(to) =>
+          val u =
+            counted(query)(q =>
+              TableWriter(distributed, _ => None).saveToFile(
+                s"${to}/",
+                q,
+                Map("format" -> "parquet"),
+                distributed
+              )
+            )
+          wrote.get() shouldBe true
+          u
     finally
       w.close()
       c.close()
+    end try
 
   end usageWithReports
 
@@ -221,26 +239,40 @@ class QueryResourcesTest extends UniTest:
     u.inputRows shouldBe Some(rowsOf("customer", "orders", "lineitem"))
   }
 
-  test("should count the tasks of each stage when they are reported after their rows were read") {
-    val local  = usageOf(engine(), "q15").inputRows
+  private def shouldCountLateReports(query: String, folder: => Option[Path]): Unit =
+    val local  = usageOf(engine(), query).inputRows
     val stages = ConcurrentHashMap.newKeySet[Int]()
-    usageWithReports("q15", 4) { (a, report) =>
+    usageWithReports(query, 4, folder) { (a, report) =>
       stages.add(a.stage)
       report()
     }
+    local.isDefined shouldBe true
+    (stages.size > 1) shouldBe true
     val counted = stages
       .asScala
       .toSeq
       .sorted
       .map { late =>
         late ->
-          usageWithReports("q15", 4) { (a, report) =>
+          usageWithReports(query, 4, folder) { (a, report) =>
             if a.stage == late then
               Thread.sleep(50)
             report()
           }.inputRows
       }
     counted shouldBe counted.map((s, _) => s -> local)
+
+  test("should count the tasks of each stage when they are reported after their rows were read") {
+    shouldCountLateReports("q15", None)
+  }
+
+  test("should count the tasks of each stage of a write when they are reported late") {
+    val dir = Files.createTempDirectory(
+      Files.createDirectories(Paths.get("target/engine-test").toAbsolutePath),
+      "late-reports"
+    )
+    val n = java.util.concurrent.atomic.AtomicInteger()
+    shouldCountLateReports("q15", Some(dir.resolve(s"w${n.incrementAndGet()}")))
   }
 
   test("should charge a thread's time to one query at a time") {
