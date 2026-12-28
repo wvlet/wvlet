@@ -41,6 +41,8 @@ object MapQueries:
     s"select map(cast(ks as array(bigint)), vs) as m from ${lists}",
     s"select map(coalesce(ks, ks), coalesce(vs, vs)) as m from ${lists}",
     s"select map(case when n = 7 then ks end, vs) as m from ${lists}",
+    s"select map(concat(ks, array[3]), concat(vs, array['c'])) as m from ${lists}",
+    s"select map(coalesce(concat(ks, array[3]), ks), concat(vs, array['c'])) as m from ${lists}",
     s"select map(array_agg(n), array_agg(n)) as m from ${lists}",
     s"select map(ks, vs)[2] as m from ${lists}",
     s"select map(ks, null) as m from ${lists}",

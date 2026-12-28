@@ -43,4 +43,34 @@ class MapArgumentsTest extends UniTest:
     sql(q, DBType.Hive) shouldContain "map(k, v)"
   }
 
+  test("should keep a map of lists that a function or an operator makes") {
+    for (keys, values) <- Seq(
+        "concat(ks, [3])"          -> "concat(vs, ['c'])",
+        "reverse(ks)"              -> "reverse(vs)",
+        "coalesce(ks, [3])"        -> "coalesce(vs, ['c'])",
+        "ks + ks"                  -> "vs + vs",
+        "if n > 0 then ks else ks" -> "if n > 0 then vs else vs",
+        "sql\"list_sort(${ks})\""  -> "sql\"list_sort(${vs})\"",
+        "array_agg(n)"             -> "array_agg(n)",
+        "max(ks)"                  -> "max(vs)"
+      )
+    do
+      val q =
+        s"from [[[1, 2], ['a', 'b'], 7]] as t(ks, vs, n) select `map`(${keys}, ${values}) as m"
+      val s = sql(q, DBType.DuckDB)
+      (keys, s, s.contains("MAP {")) shouldBe (keys, s, false)
+  }
+
+  test("should read the columns of a group as lists") {
+    val q = "from [['g', 1, 2]] as t(k, v, w) group by k select k, `map`(v, w) as m"
+    // Outside an aggregation, a column of the group is the list of its values
+    sql(q, DBType.DuckDB) shouldContain "map(list(v), list(w))"
+    sql(q, DBType.Trino) shouldContain "map(array_agg(v), array_agg(w))"
+  }
+
+  test("should read text as a key when a function also takes lists") {
+    val q = "from [['a', 'b']] as t(k, v) select `map`(concat(k, v), reverse(v)) as m"
+    sql(q, DBType.DuckDB) shouldContain "MAP {concat(k, v): reverse(v)}"
+  }
+
 end MapArgumentsTest

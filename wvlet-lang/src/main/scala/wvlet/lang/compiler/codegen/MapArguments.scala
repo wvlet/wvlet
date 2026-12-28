@@ -15,8 +15,7 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.*
-import wvlet.lang.model.expr.ArrayConstructor
-import wvlet.lang.model.expr.Expression
+import wvlet.lang.model.expr.*
 
 /**
   * What the arguments of `map(...)` mean. Two are a list of keys and a list of values in DuckDB and
@@ -40,8 +39,13 @@ enum MapArguments:
 
 end MapArguments
 
+/** Decides what the arguments of a map are */
 object MapArguments:
 
+  /** `concat` and `reverse` have the type string also for lists */
+  private val alsoOfLists = Set("concat", "reverse")
+
+  /** The meaning of `args`, by their types as far as they are known */
   def of(args: List[Expression]): MapArguments =
     args match
       case List(ArrayConstructor(keys, _), ArrayConstructor(values, _))
@@ -50,7 +54,7 @@ object MapArguments:
       case List(k, v) =>
         if isList(k.dataType) then
           Lists(k, v)
-        else if isScalar(k.dataType) || isScalar(v.dataType) then
+        else if isScalar(k) || isScalar(v) then
           Entries(List(k -> v))
         else
           Undecided(k, v)
@@ -66,7 +70,29 @@ object MapArguments:
       case _ =>
         false
 
-  /** Whether a value of the type is surely no list. NULL can be one */
+  /** Whether the value is surely no list */
+  private def isScalar(e: Expression): Boolean =
+    e match
+      case c: Cast =>
+        isScalar(c.castType)
+      case _ =>
+        isScalar(e.dataType) && !(e :: e.collectSubExpressions).exists(canBeListOfStringType)
+
+  private def canBeListOfStringType(e: Expression): Boolean =
+    e match
+      case FunctionApply(base: NameExpr, args, _, _, _, _)
+          if alsoOfLists.contains(base.leafName.toLowerCase) =>
+        val receiver =
+          base match
+            case d: DotRef =>
+              List(d.qualifier)
+            case _ =>
+              Nil
+        !(receiver ++ args.map(_.value)).exists(isScalar)
+      case _ =>
+        false
+
+  /** NULL can be a list */
   private def isScalar(t: DataType): Boolean =
     t match
       case UnknownType | AnyType | NullType =>

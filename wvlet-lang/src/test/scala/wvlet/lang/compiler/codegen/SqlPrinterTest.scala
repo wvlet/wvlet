@@ -281,6 +281,12 @@ class SqlPrinterTest extends UniTest:
     for (sql, duckdb, trino, hive) <- List(
         ("map('k', a)", "MAP {'k': a}", "MAP(ARRAY['k'], ARRAY[a])", "map('k', a)"),
         ("map(a, 1)", "MAP {a: 1}", "MAP(ARRAY[a], ARRAY[1])", "map(a, 1)"),
+        (
+          "map(cast(concat(a, b) as varchar), c)",
+          "MAP {cast(concat(a, b) as string): c}",
+          "MAP(ARRAY[cast(concat(a, b) as varchar)], ARRAY[c])",
+          "map(cast(concat(a, b) as string), c)"
+        ),
         ("map(a, b, c, d)", "MAP {a: b, c: d}", "MAP(ARRAY[a, c], ARRAY[b, d])", "map(a, b, c, d)"),
         ("map(array[a], array[b])", "MAP {a: b}", "MAP(ARRAY[a], ARRAY[b])", "map(a, b)"),
         ("map {a: b}", "MAP {a: b}", "MAP(ARRAY[a], ARRAY[b])", "map(a, b)"),
