@@ -52,10 +52,8 @@ trait HtapSession extends AutoCloseable:
 /** The store at `dir` through the `oltp` connector, and the Wvlet engine, in this process */
 class WvletHtapSession(o: HtapBench.Options, side: HtapBench.Side, dir: String) extends HtapSession:
   // An empty work folder, so compiling a statement reads no other source files
-  private val workEnv = WorkEnv(
-    path = FileSystem.createTempDirectory("htap-work").toString,
-    logLevel = LogLevel.WARN
-  )
+  private val workFolder = FileSystem.createTempDirectory("htap-work")
+  private val workEnv    = WorkEnv(path = workFolder.toString, logLevel = LogLevel.WARN)
 
   private val oltp = ConnectorConfig(
     name = "o1",
@@ -119,7 +117,9 @@ class WvletHtapSession(o: HtapBench.Options, side: HtapBench.Side, dir: String) 
 
   override def isConsistent: Boolean = O1Bench.oltpConsistent(store, o.warehouses)
 
-  override def close(): Unit = provider.close()
+  override def close(): Unit =
+    try provider.close()
+    finally FileSystem.deleteRecursively(workFolder)
 
 end WvletHtapSession
 
@@ -138,19 +138,14 @@ object WvletHtapSession:
       case other =>
         throw IllegalStateException(s"Not rows: ${other}")
 
-/** PostgreSQL over JDBC: a process of its own, which every statement reaches over a connection */
-class PgHtapSession(o: HtapBench.Options) extends HtapSession:
-  private val url = o
-    .pgUrl
-    .getOrElse(throw IllegalArgumentException("Set --url or OLTP_BENCH_PG_URL"))
-
-  private def connect(autoCommit: Boolean): Connection =
-    val p = Properties()
-    p.setProperty("user", o.pgUser)
-    p.setProperty("password", o.pgPassword)
-    p.setProperty("reWriteBatchedInserts", "true")
-    val c = DriverManager.getConnection(url, p)
-    c.setTransactionIsolation(PostgresTarget.jdbcLevel(o.isolation))
+/**
+  * The database `htap_<name>` of a PostgreSQL server over JDBC: a process of its own, which every
+  * statement reaches over a connection
+  */
+class PgHtapSession(o: HtapBench.Options, name: String) extends HtapSession:
+  private def connect(autoCommit: Boolean, isolation: Isolation = o.isolation): Connection =
+    val c = PgHtapSession.connect(o, PgHtapSession.urlOf(o, name))
+    c.setTransactionIsolation(PostgresTarget.jdbcLevel(isolation))
     c.setAutoCommit(autoCommit)
     c
 
@@ -159,10 +154,9 @@ class PgHtapSession(o: HtapBench.Options) extends HtapSession:
     "insert into heartbeat (id, beat) values (1, ?) on conflict (id) do update set beat = excluded.beat"
   )
 
-  /** Creates the tables again and fills them */
+  /** Creates the tables and fills them */
   def load(): Unit =
     val st = control.createStatement()
-    ("heartbeat" +: O1Workload.tables).foreach(t => st.execute(s"drop table if exists ${t}"))
     HtapBench.ddl.split(";").map(_.trim).filter(_.nonEmpty).foreach(st.execute)
     val connections = ThreadLocal.withInitial(() => connect(autoCommit = false))
     val opened      = java.util.concurrent.ConcurrentLinkedQueue[Connection]()
@@ -196,7 +190,8 @@ class PgHtapSession(o: HtapBench.Options) extends HtapSession:
 
   override def newAnalyst(): HtapAnalyst =
     new HtapAnalyst:
-      private val c = connect(autoCommit = true)
+      // One statement reads one snapshot. SERIALIZABLE would add only failures to retry
+      private val c = connect(autoCommit = true, isolation = Isolation.SI)
 
       override def run(query: HtapQuery): Seq[IndexedSeq[Long]] =
         val st = c.createStatement()
@@ -222,5 +217,41 @@ class PgHtapSession(o: HtapBench.Options) extends HtapSession:
     finally c.close()
 
   override def close(): Unit = control.close()
+
+end PgHtapSession
+
+object PgHtapSession:
+  /** Creates the database of `name` again, as a copy of that of `template` if one is given */
+  def create(o: HtapBench.Options, name: String, template: Option[String] = None): Unit =
+    drop(o, name)
+    onServer(o, s"create database htap_${name}${template.fold("")(t => s" template htap_${t}")}")
+
+  /** Drops the database of `name`, if there is one */
+  def drop(o: HtapBench.Options, name: String): Unit = onServer(
+    o,
+    s"drop database if exists htap_${name}"
+  )
+
+  private def onServer(o: HtapBench.Options, statement: String): Unit =
+    val c = connect(o, serverUrl(o))
+    try c.createStatement().execute(statement)
+    finally c.close()
+
+  private def connect(o: HtapBench.Options, url: String): Connection =
+    val p = Properties()
+    p.setProperty("user", o.pgUser)
+    p.setProperty("password", o.pgPassword)
+    p.setProperty("reWriteBatchedInserts", "true")
+    DriverManager.getConnection(url, p)
+
+  private def serverUrl(o: HtapBench.Options): String = o
+    .pgUrl
+    .getOrElse(throw IllegalArgumentException("Set --url or OLTP_BENCH_PG_URL"))
+
+  /** The server's URL with another database: `jdbc:postgresql://host:port/<database>[?options]` */
+  private def urlOf(o: HtapBench.Options, name: String): String = serverUrl(o).replaceFirst(
+    "/[^/?]*(\\?.*)?$",
+    s"/htap_${name}$$1"
+  )
 
 end PgHtapSession

@@ -370,7 +370,7 @@ object O1Bench extends LogSupport:
 
   end run
 
-  private[bench] def percentile(sorted: Array[Long], p: Double): Long =
+  private def percentile(sorted: Array[Long], p: Double): Long =
     if sorted.isEmpty then
       0
     else

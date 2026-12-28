@@ -18,15 +18,12 @@ package wvlet.lang.runner.bench
   * row of `heartbeat`, which the query reads at the same version as its other tables, so the column
   * tells how old the query's snapshot is.
   *
-  * @param scanned
-  *   the tables the query reads in full
   * @param check
   *   what must hold for the rows (without the heartbeat) at any one version of the store, however
   *   many transactions run; false means that the query mixed two versions or lost rows
   */
 case class HtapQuery(
     name: String,
-    scanned: Seq[String],
     wvlet: (String => String) => String,
     sql: String,
     check: Seq[IndexedSeq[Long]] => Boolean = _.nonEmpty
@@ -43,7 +40,6 @@ object HtapQueries:
   val all: Seq[HtapQuery] = Seq(
     HtapQuery(
       "lines",
-      Seq("order_line"),
       t => s"""from ${t("order_line")}
               |group by ol_number
               |agg ol_quantity.sum as quantity, ol_amount.sum as amount, _.count as lines
@@ -64,7 +60,6 @@ object HtapQueries:
     ),
     HtapQuery(
       "small-lines",
-      Seq("order_line"),
       t => s"""from ${t("order_line")}
               |where ol_quantity <= 2
               |agg ol_amount.sum as amount, _.count as lines
@@ -77,7 +72,6 @@ object HtapQueries:
     ),
     HtapQuery(
       "top-items",
-      Seq("order_line"),
       t => s"""from ${t("order_line")}
               |group by ol_i_id
               |agg ol_amount.sum as amount
@@ -95,7 +89,6 @@ object HtapQueries:
     ),
     HtapQuery(
       "order-sizes",
-      Seq("orders", "order_line"),
       t => s"""from ${t("orders")} as o
               |join ${t("order_line")} as l
               |  on o.o_w_id = l.ol_w_id and o.o_d_id = l.ol_d_id and o.o_id = l.ol_o_id
@@ -116,7 +109,6 @@ object HtapQueries:
     ),
     HtapQuery(
       "low-stock",
-      Seq("stock"),
       t => s"""from ${t("stock")}
               |where s_quantity < 20
               |agg _.count as items, s_ytd.sum as ytd, s_order_cnt.sum as orders
@@ -130,7 +122,6 @@ object HtapQueries:
     ),
     HtapQuery(
       "balances",
-      Seq("customer"),
       t => s"""from ${t("customer")}
               |group by c_d_id
               |agg c_balance.sum as balance, c_ytd_payment.sum as paid, _.count as customers

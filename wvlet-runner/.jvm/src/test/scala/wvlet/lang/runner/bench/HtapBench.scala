@@ -48,8 +48,8 @@ import scala.jdk.CollectionConverters.*
   * }}}
   *
   * With `--target=postgres` the same work runs on PostgreSQL over JDBC, whose sides are `none` and
-  * `tables`, on one database. Wvlet runs in the benchmark's process, so its numbers have no network
-  * or protocol in them, and PostgreSQL's do.
+  * `tables`, each on its own copy of one database. Wvlet runs in the benchmark's process, so its
+  * numbers have no network or protocol in them, and PostgreSQL's do.
   *
   * Options (`--name=value`): target (wvlet or postgres), side (repeatable), rounds, clients,
   * analysts, seconds and warmup (seconds, of each round), transactions (of each kind per client,
@@ -66,6 +66,9 @@ object HtapBench extends LogSupport:
       LStore
 
   case class Side(name: String, reads: Reads, properties: Map[String, String] = Map.empty):
+    /** Whether the queries read the row store with the connector's defaults */
+    def isPlainScan: Boolean = reads == Reads.Tables && properties.isEmpty
+
     private def in(dir: String, isEngine: Boolean): Map[String, String] = properties.collect {
       case (k, v) if k.startsWith(Side.enginePrefix) == isEngine =>
         k.stripPrefix(Side.enginePrefix) -> v.replace("{dir}", dir)
@@ -388,47 +391,83 @@ object HtapBench extends LogSupport:
       sides.map(_.name).distinct.size == sides.size,
       s"Two sides have one name: ${sides.mkString(" ")}"
     )
+    sides.foreach(s =>
+      require(
+        s.name.matches("[a-z][a-z0-9_]*") && s.name != loadedName,
+        s"Use lower-case letters, digits, and _ in a side's name, and not ${loadedName}: ${s.name}"
+      )
+    )
+    // The checks of the queries expect orders of every size
+    require(
+      o.orders * o.warehouses >= 20,
+      s"Too few orders for the queries: ${o.orders} per district of ${o.warehouses} warehouses"
+    )
     o.target match
       case "wvlet" =>
-        val root = o.dir.getOrElse(FileSystem.createTempDirectory("htap").toString)
-        val load = s"${root}/loaded"
-        timed(s"Loaded ${o.warehouses} warehouses") {
-          O1Store.load(IOPath.parse(s"${load}/store"), ddl, o.workload, loadThreads)
-        }
-        def dirOf(s: Side) = s"${root}/${s.name}"
-        sides.foreach(s => copyFolder(load, dirOf(s)))
-        val plain  = Side("loaded", Reads.Tables)
-        val result = runRounds(
-          o,
-          () => WvletHtapSession(o, plain, load),
-          s => WvletHtapSession(o, s, dirOf(s))
-        )
-        // Every path must end at the rows that a plain scan of the same store returns
-        sides
-          .filter(s =>
-            s.reads != Reads.None && (s.reads, s.properties) != (Reads.Tables, Map.empty)
-          )
-          .foreach { s =>
-            val rows     = closing(WvletHtapSession(o, s, dirOf(s)))(settledRows)
-            val expected = closing(WvletHtapSession(o, plain, dirOf(s)))(settledRows)
-            if rows != expected then
-              throw IllegalStateException(
-                s"Side ${s
-                    .name} returned other rows than the store holds:\n  ${rows}\n  ${expected}"
-              )
-          }
-        result
+        o.dir match
+          case Some(dir) =>
+            (loadedName +: sides.map(_.name))
+              .map(IOPath.parse(dir) / _)
+              .find(FileSystem.exists)
+              .foreach(d => throw IllegalArgumentException(s"${d} exists: use an empty --dir"))
+            runWvlet(o, dir)
+          case None =>
+            val dir = FileSystem.createTempDirectory("htap")
+            try runWvlet(o, dir.toString)
+            finally FileSystem.deleteRecursively(dir)
       case "postgres" =>
-        sides
-          .find(s => s.reads == Reads.LStore || s.properties.nonEmpty)
-          .foreach(s => throw IllegalArgumentException(s"PostgreSQL has no side ${s}"))
-        timed(s"Loaded ${o.warehouses} warehouses")(closing(PgHtapSession(o))(_.load()))
-        runRounds(o, () => PgHtapSession(o), _ => PgHtapSession(o))
+        runPostgres(o)
       case other =>
         throw IllegalArgumentException(s"Unknown target: ${other}")
-    end match
 
   end run
+
+  private val loadedName = "loaded"
+
+  private def runWvlet(o: Options, root: String): Result =
+    val sides = o.sidesOrDefault
+    val load  = s"${root}/${loadedName}"
+    timed(s"Loaded ${o.warehouses} warehouses") {
+      O1Store.load(IOPath.parse(s"${load}/store"), ddl, o.workload, loadThreads)
+    }
+    def dirOf(s: Side) = s"${root}/${s.name}"
+    sides.foreach(s => copyFolder(load, dirOf(s)))
+    val plain  = Side(loadedName, Reads.Tables)
+    val result = runRounds(
+      o,
+      () => WvletHtapSession(o, plain, load),
+      s => WvletHtapSession(o, s, dirOf(s))
+    )
+    // Every path must end at the rows that a plain scan of the same store returns
+    sides
+      .filter(s => s.reads != Reads.None && !s.isPlainScan)
+      .foreach { s =>
+        val rows     = closing(WvletHtapSession(o, s, dirOf(s)))(settledRows)
+        val expected = closing(WvletHtapSession(o, plain, dirOf(s)))(settledRows)
+        if rows != expected then
+          throw IllegalStateException(
+            s"Side ${s.name} returned other rows than the store holds:\n  ${rows}\n  ${expected}"
+          )
+      }
+    result
+
+  end runWvlet
+
+  private def runPostgres(o: Options): Result =
+    val sides = o.sidesOrDefault
+    sides
+      .find(s => s.reads == Reads.LStore || s.properties.nonEmpty)
+      .foreach(s => throw IllegalArgumentException(s"PostgreSQL has no side ${s}"))
+    val names = loadedName +: sides.map(_.name)
+    try
+      timed(s"Loaded ${o.warehouses} warehouses") {
+        PgHtapSession.create(o, loadedName)
+        closing(PgHtapSession(o, loadedName))(_.load())
+      }
+      sides.foreach(s => PgHtapSession.create(o, s.name, template = Some(loadedName)))
+      runRounds(o, () => PgHtapSession(o, loadedName), s => PgHtapSession(o, s.name))
+    finally
+      names.foreach(PgHtapSession.drop(o, _))
 
   private def closing[S <: AutoCloseable, A](s: S)(body: S => A): A =
     try body(s)
@@ -484,7 +523,8 @@ object HtapBench extends LogSupport:
           sides.reverse
       order.map { side =>
         val r = closing(open(side))(runRound(o, _, side, cursors(side.name)))
-        cursors(side.name) += r.samples.size
+        // Each analyst goes on where the one before it stopped, about
+        cursors(side.name) += Math.ceilDiv(r.samples.size, o.analysts)
         info(
           f"Round ${i + 1} of ${side.name}: ${r.txns.commitsPerSecond}%.0f commits/s, " +
             s"${r.samples.size} queries"
