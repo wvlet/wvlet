@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.v1.frontend.ClusterWorkerStatus
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
@@ -496,6 +497,103 @@ class LocalClusterDurableTest extends UniTest:
         objects(store) shouldBe Nil
       finally
         cluster.close()
+    }
+  }
+
+  // Run q3 on 3 workers, where `fails` throws as an attempt starts
+  private def runFailing(stageByStage: Boolean)(fails: (AttemptId, Int) => Unit)(
+      check: (LocalCluster, () => Seq[String]) => Unit
+  ): Unit =
+    val store   = MemoryObjectStore()
+    val e       = engine()
+    val cluster = LocalCluster(e, options(store).withWorkers(3).withStageByStage(stageByStage))
+    try
+      cluster.setOnAttemptStart(fails)
+      check(cluster, () => rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3"))
+      objects(store) shouldBe Nil
+    finally
+      cluster.close()
+
+  private def diskFull(): Nothing = throw java.io.IOException("No space left on device")
+
+  test("should run only the tasks that fail through their worker's fault on other workers") {
+    val local = rows(engine(), "q3")
+    val seen  = ConcurrentHashMap[(AttemptId, Int), Integer]()
+    // Worker 0 takes one task, and fails it and every later one
+    runFailing(stageByStage = true) { (a, worker) =>
+      seen.put((a, worker), 1)
+      if worker == 0 then
+        diskFull()
+    } { (cluster, run) =>
+      run() shouldBe local
+      cluster.stats.queryRetries.get() shouldBe 0L
+      val onW0   = seen.keySet.asScala.filter(_._2 == 0).map(_._1)
+      val starts = seen.keySet.asScala.toSeq.map(_._1).groupBy(a => (a.stage, a.task))
+      onW0.nonEmpty shouldBe true
+      onW0.map(_.query).toSet shouldBe seen.keySet.asScala.map(_._1.query).toSet
+      // Only its tasks ran twice, and it got no other once it had failed
+      starts.filter(_._2.size > 1).keySet.toSet shouldBe onW0.map(a => (a.stage, a.task)).toSet
+      cluster.stats.taskRetries.get() shouldBe onW0.size.toLong
+      onW0.size shouldBe 1
+      // Other queries go around it too, once enough of them did better without it
+      def suspended = cluster
+        .coordinator
+        .status("auto")
+        .workers
+        .exists(w => w.id == "w0" && w.status == ClusterWorkerStatus.SUSPENDED)
+      Iterator.continually(run()).take(50).takeWhile(_ => !suspended).foreach(_ shouldBe local)
+      suspended shouldBe true
+      cluster.stats.queryRetries.get() shouldBe 0L
+    }
+  }
+
+  test("should move a task in any stage to another worker, stage by stage") {
+    val local  = rows(engine(), "q3")
+    val stages = ConcurrentHashMap.newKeySet[Int]()
+    runFailing(stageByStage = true)((a, _) => stages.add(a.stage))((_, run) => run() shouldBe local)
+    stages.size > 3 shouldBe true
+    stages
+      .asScala
+      .foreach { stage =>
+        val failed = AtomicBoolean()
+        runFailing(stageByStage = true) { (a, _) =>
+          if a.stage == stage && failed.compareAndSet(false, true) then
+            diskFull()
+        } { (cluster, run) =>
+          run() shouldBe local
+          failed.get() shouldBe true
+          cluster.stats.queryRetries.get() shouldBe 0L
+          cluster.stats.taskRetries.get() shouldBe 1L
+        }
+      }
+  }
+
+  test("should move a scan whose readers have started") {
+    val local  = rows(engine(), "q3")
+    val failed = AtomicBoolean()
+    runFailing(stageByStage = false) { (_, _) =>
+      if failed.compareAndSet(false, true) then
+        diskFull()
+    } { (cluster, run) =>
+      run() shouldBe local
+      cluster.stats.queryRetries.get() shouldBe 0L
+      cluster.stats.taskRetries.get() shouldBe 1L
+    }
+  }
+
+  test("should fail a durable query whose task fails on a second worker too") {
+    val attempts = ConcurrentHashMap.newKeySet[AttemptId]()
+    runFailing(stageByStage = true) { (a, _) =>
+      // A scan. Re-planning may leave stage 0 out
+      if a.stage == 1 && a.task == 0 then
+        attempts.add(a)
+        diskFull()
+    } { (cluster, run) =>
+      intercept[Exception](run()).getMessage shouldContain "No space left"
+      attempts.size shouldBe 2
+      cluster.stats.queryRetries.get() shouldBe 0L
+      // No worker is blamed
+      cluster.coordinator.status("auto").workers.flatMap(_.statusReason) shouldBe Nil
     }
   }
 

@@ -214,7 +214,8 @@ By default, a query may start over when a worker is lost, which hurts most for a
 - **Make the bucket private.** The folder holds rows of all users' queries while they run. Queries can't read it, and the server doesn't start when an `allowRemote` prefix or `jobLog` overlaps it, or with `duckdbExternalAccess`.
 - **Cost**: such a query writes everything its tasks exchange to the object store, and a stage starts only when the ones it reads are done, so it takes longer than without the folder: 1.2 to 2.4 times as long in our tests (five queries with large joins on 1 TB, two hosts, and an S3 server on one of them).
 - **Cleanup**: the server deletes a query's objects when it ends. Any server that uses the folder also deletes what a crashed server left: after about an hour, or after 3 days for queries that the crashed server can go on with when it starts again. Don't expire objects sooner than your longest query with a lifecycle rule.
-- **Not covered**: statements that write tables or files start over, and so does a query that ran into a [faulty worker](#a-worker-keeps-failing).
+- **A [faulty worker](#a-worker-keeps-failing)**, such as one with a full disk, costs only the tasks that failed there: they run again on other workers.
+- **Not covered**: statements that write tables or files start over.
 
 A query's **Engine plan** says `durability durable` if it uses the folder.
 
