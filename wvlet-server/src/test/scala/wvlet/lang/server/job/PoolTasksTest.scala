@@ -41,13 +41,14 @@ class PoolTasksTest extends UniTest:
   private val runner = Principal("runner", org = Some("a"))
   private val GB     = 1L << 30
 
-  private class Env(val store: JobStore):
+  private class Env(val store: JobStore, leaseSeconds: Long):
     val clock    = AtomicLong(1000000L)
     val access   = InMemoryAccessControl(AccessPolicy())
     val launcher = FakeLauncher()
     val config   = MachineConfig(
       Map("box" -> MachineCapacity(4, 16 * GB), "pool" -> MachineCapacity(2, 4 * GB, queriers = 2)),
-      pools = Map("pool" -> PoolConfig(LocalLauncherConfig(Seq("x"), "x"), 120))
+      pools = Map("pool" -> PoolConfig(LocalLauncherConfig(Seq("x"), "x"), 120)),
+      leaseSeconds = leaseSeconds
     )
 
     for m <- config.names do
@@ -109,12 +110,14 @@ class PoolTasksTest extends UniTest:
 
   end Env
 
-  private def withEnv(body: Env => Unit): Unit =
+  private def withEnv(body: Env => Unit): Unit = withEnv(MachineConfig.DefaultLeaseSeconds)(body)
+
+  private def withEnv(leaseSeconds: Long)(body: Env => Unit): Unit =
     val store = JobStore.open(
       JobStoreConfig(FileSystem.createTempDirectory("jobs", Some(base)).toString)
     )
     try
-      val env = Env(store)
+      val env = Env(store, leaseSeconds)
       try body(env)
       finally env.tasks.close()
     finally
@@ -288,6 +291,41 @@ class PoolTasksTest extends UniTest:
     }
   }
 
+  test("should not stop a querier that runs its task when the answer to its launch is lost") {
+    withEnv { e =>
+      e.launcher.beforeLostAnswer = Some(l => e.start(l.attempt, "q1.1") shouldBe true)
+      val a = e.attempt(e.submit())
+      e.launcher.stopped.toSeq shouldBe Nil
+      e.finish(a) shouldBe true
+      e.job(a.jobId).state shouldBe JobState.FINISHED
+      // One that hasn't started its task is stopped, since the task is launched again
+      e.launcher.beforeLostAnswer = Some(_ => ())
+      val b       = e.submit()
+      val stopped = e.launcher.requests.last.attempt
+      e.launcher.stopped.toSet shouldBe Set(a -> true, stopped -> false)
+      e.start(stopped, "q2.1") shouldBe false
+      e.pass(3)
+      e.start(e.attempt(b), "q2.2") shouldBe true
+    }
+  }
+
+  test("should give a querier whose token is refused the time to hear of it and stop") {
+    withEnv(leaseSeconds = 300) { e =>
+      e.launcher.showsCode = true
+      val a = e.attempt(e.submit())
+      e.claim(a, 1).accepted shouldBe true
+      e.start(a, "q1.1") shouldBe true
+      e.claim(a, 2).accepted shouldBe false
+      // It hears of it with its next heartbeat, and its command may take 10 s to stop
+      e.pass((e.tasks.heartbeatMillis / 1000).toInt + 10)
+      e.job(a.jobId).state shouldBe JobState.RUNNING
+      // Showing the code again doesn't give the task more time
+      e.claim(a, 2).accepted shouldBe false
+      e.pass(7)
+      e.job(a.jobId).state shouldBe JobState.LOST
+    }
+  }
+
   test("should keep machines and pools apart") {
     withEnv { e =>
       val any = e.tasks.submit(TaskSpec("x").withMemoryBytes(GB), alice, ULID.newULID).jobId
@@ -419,7 +457,7 @@ class PoolTasksTest extends UniTest:
       e.pass(10)
       ids.map(e.job(_).state).toSet shouldBe Set(JobState.RUNNING)
       e.restart()
-      e.pass(17)
+      e.pass(22)
       for id <- ids do
         val job = e.job(id)
         (job.state, job.statusCode) shouldBe (JobState.LOST, Some("RUNNER_LOST"))

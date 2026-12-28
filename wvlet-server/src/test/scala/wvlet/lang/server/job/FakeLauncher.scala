@@ -30,6 +30,9 @@ class FakeLauncher extends QuerierLauncher:
   /** Why the next launches fail */
   var problem = Option.empty[String]
 
+  /** Runs after the next launch, whose answer is then lost */
+  var beforeLostAnswer = Option.empty[QuerierLaunch => Unit]
+
   val executor: Executor = r => synchronized(queue += r)
 
   def runAll(): Unit =
@@ -43,6 +46,11 @@ class FakeLauncher extends QuerierLauncher:
     problem.foreach(p => throw IllegalStateException(p))
     launched += launch.attempt
     requests += launch
+    beforeLostAnswer.foreach { body =>
+      beforeLostAnswer = None
+      body(launch)
+      throw IllegalStateException("no answer")
+    }
     Some(s"container-${launch.id}")
 
   override def check(attempts: Seq[TaskAttempt]): Map[TaskAttempt, LaunchedQueriers] =

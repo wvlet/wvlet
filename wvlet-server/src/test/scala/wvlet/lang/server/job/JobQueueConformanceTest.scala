@@ -412,7 +412,7 @@ class JobQueueConformanceTest extends UniTest:
                   (i, k, accepted) shouldBe (i, k, op.bool("accepted"))
                   // Until a contested one is given up
                   if wasRunning && !accepted then
-                    advance(16000)
+                    advance(tasks.heartbeatMillis + 16000)
                 case "start" =>
                   val a        = attempt(op.int("attempt"))
                   val accepted = tasks
