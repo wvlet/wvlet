@@ -12,6 +12,7 @@
 # another build's server classpath, to compare builds. PG_HOME holds
 # usr/lib/postgresql/16 and usr/lib/<arch>-linux-gnu/libpq.so.5; without root, unpack Ubuntu's packages there:
 #   apt-get download postgresql-16 postgresql-client-16 libpq5 && for f in *.deb; do dpkg -x $f "$PG_HOME"; done
+# htap also needs libllvm17t64 there: Postgres compiles its large queries, and fails without the library
 #
 # Each benchmark runs in its own JVM from the exported test classpath. Results go
 # to target/oltp-host-bench/results.log, Postgres's non-default settings to settings.log. The

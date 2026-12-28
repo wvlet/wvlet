@@ -26,6 +26,7 @@ import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.oltp.Isolation
 import wvlet.uni.io.FileSystem
+import wvlet.uni.json.JSON.*
 import wvlet.uni.log.LogLevel
 
 import java.sql.Connection
@@ -45,6 +46,12 @@ trait HtapSession extends AutoCloseable:
 
   /** Commits `micros` as the time in `heartbeat`. Called by one thread at a time */
   def beat(micros: Long): Unit
+
+  /**
+    * Waits until the copies that the side's queries may read have every commit so far. Without
+    * this, a round would measure how a mirror is made, or a query that reads the store meanwhile
+    */
+  def awaitCopies(): Unit = ()
 
   /** TPC-C consistency condition 1 */
   def isConsistent: Boolean
@@ -84,6 +91,26 @@ class WvletHtapSession(o: HtapBench.Options, side: HtapBench.Side, dir: String) 
     planCache = true,
     engine = engine
   )
+
+  override def awaitCopies(): Unit =
+    if side.properties.contains("mirror") then
+      // The queries need a heartbeat in the mirror
+      beat(System.currentTimeMillis() * 1000)
+      val deadline          = System.nanoTime() + 900 * 1000000000L
+      def status: JSONValue =
+        provider.getConnector(oltp).invoke("mirror_status", JSONObject(Nil)).content
+      def isUpToDate(status: JSONValue): Boolean =
+        status match
+          case o: JSONObject =>
+            o.get("behind").contains(JSONLong(0))
+          case _ =>
+            false
+      var last = status
+      while !isUpToDate(last) do
+        if System.nanoTime() > deadline then
+          throw IllegalStateException(s"The mirror misses commits after 15 minutes: ${last}")
+        Thread.sleep(100)
+        last = status
 
   override def newTxnClient(): O1Client =
     if o.txn == "api" then

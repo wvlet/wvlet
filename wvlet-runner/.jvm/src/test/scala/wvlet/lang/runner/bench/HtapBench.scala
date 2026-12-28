@@ -39,8 +39,9 @@ import scala.jdk.CollectionConverters.*
   *   - the keys are properties of the `oltp` connector, or with the prefix `engine.` those of the
   *     `wvlet` connector. `{dir}` in a value is the side's own folder
   *
-  * So a new way to read is a new side, not a change here. The store is loaded once, and each side
-  * works on its own copy. The sides take turns for `rounds` rounds in one process, every other
+  * So a new way to read is a new side, not a change here. A side with the connector's `mirror`
+  * property starts each round once the mirror has every commit. The store is loaded once, and each
+  * side works on its own copy. The sides take turns for `rounds` rounds in one process, every other
   * round in the reverse order, and open their store again each time:
   *
   * {{{
@@ -496,6 +497,7 @@ object HtapBench extends LogSupport:
 
   /** The rows of every query once all of them see a heartbeat written now, with no other writer */
   private def settledRows(s: HtapSession): Map[String, Seq[IndexedSeq[Long]]] =
+    s.awaitCopies()
     val beat = nowMicros()
     s.beat(beat)
     val deadline = System.nanoTime() + 300 * 1000000000L
@@ -522,7 +524,11 @@ object HtapBench extends LogSupport:
         else
           sides.reverse
       order.map { side =>
-        val r = closing(open(side))(runRound(o, _, side, cursors(side.name)))
+        val r =
+          closing(open(side)) { s =>
+            timed(s"Waited for the copies of ${side.name}")(s.awaitCopies())
+            runRound(o, s, side, cursors(side.name))
+          }
         // Each analyst goes on where the one before it stopped, about
         cursors(side.name) += Math.ceilDiv(r.samples.size, o.analysts)
         info(
@@ -533,6 +539,8 @@ object HtapBench extends LogSupport:
       }
     }
     Result(o, loaded, rounds)
+
+  end runRounds
 
   /** One turn of a side; its queries start with number `first`, so that rounds share them evenly */
   private def runRound(o: Options, s: HtapSession, side: Side, first: Int): Round =
