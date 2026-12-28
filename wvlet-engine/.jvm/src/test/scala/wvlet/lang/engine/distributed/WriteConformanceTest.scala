@@ -439,6 +439,36 @@ class WriteConformanceTest extends UniTest:
     other.start(0) shouldBe Some(10)
   }
 
+  test("should delete no file of a durable write that another coordinator may still publish") {
+    val file = pathOf(0, 0, 0)
+
+    // It ends before it reads the record
+    val target = MemoryTarget(replaces = false)
+    target.store += file -> 0
+    val resumed = WriteCommit(writeId, target, tasks = 1, isResumed = true)
+    resumed.rerun() shouldBe false
+    resumed.finish()
+    resumed.phase shouldBe WriteCommit.Phase.Unknown
+    target.store.keySet.toSet shouldBe Set(file)
+
+    // Its own try fails before the target could change
+    Seq(true -> Set(file), false -> Set.empty[String]).foreach { (recorded, left) =>
+      val failing =
+        new MemoryTarget(replaces = false):
+          override def publish(base: Long, files: Seq[WrittenFile]): PublishResult = PublishResult
+            .NotSent(StatusCode.QUERY_EXECUTION_FAILURE.newException("the disk is full"))
+      failing.store += file -> 0
+      val c = WriteCommit(writeId, failing, tasks = 1)
+      if recorded then
+        c.recordedIn(identity(_))
+      c.start(0) shouldBe Some(0)
+      c.complete(0, 0, Seq(WrittenFile(file, 1, 1))) shouldBe true
+      intercept[WvletLangException](c.commit()).getMessage shouldContain "the disk is full"
+      c.finish()
+      failing.store.keySet.toSet shouldBe left
+    }
+  }
+
   test("should fail a write whose target can't be read when publishing begins") {
     val target =
       new MemoryTarget(replaces = true):

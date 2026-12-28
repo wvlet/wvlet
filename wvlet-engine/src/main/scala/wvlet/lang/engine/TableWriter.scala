@@ -342,6 +342,15 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
   private def isResumed(using ctx: Context): Boolean =
     ctx.queryProgressMonitor.resumedWrite.isDefined
 
+  // A write that ran on a cluster and may have landed must not run here from the start
+  private def checkNotResumed()(using Context): Unit =
+    if isResumed then
+      throw StatusCode
+        .QUERY_EXECUTION_FAILURE
+        .newException(
+          "The write can't go on after the restart, as the cluster's workers can't write its target now: look at the target before running it again"
+        )
+
   // Finish write `w` of an earlier process: run the rest of its query, unless its commit landed
   private def goOnWriting(name: String, target: WriteTarget, w: ResumedWrite, on: WvletEngine)(
       sinkOf: Schema => WriteSink
@@ -358,7 +367,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
             .newException(s"The write to ${name} can't go on: this engine has no cluster")
         )
       op.onDurableStart(ctx.queryProgressMonitor.durableWriteStarted(_, w.writeId))
-      val commit = WriteCommit(w.writeId, target, tasks = 1)
+      val commit = WriteCommit(w.writeId, target, tasks = 1, isResumed = true)
       try
         target.prepare()
         op.writeRows(sinkOf(op.schema), commit)
@@ -491,6 +500,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     reopenFolders()
 
   private def appendToDataFile(path: String, query: Relation)(using Context): Unit =
+    checkNotResumed()
     val result = engine.execute(query)
     if IcebergWriter.isTable(path) then
       // Read from the folder, not the session: it may be no table of this warehouse
@@ -606,6 +616,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
   def executeWithReads(query: Relation, on: WvletEngine)(using
       Context
   ): (EngineResult, Seq[TableRead]) =
+    checkNotResumed()
     val reads  = Reads(on)
     val result = reads.engine.execute(query)
     (result, reads.versions)

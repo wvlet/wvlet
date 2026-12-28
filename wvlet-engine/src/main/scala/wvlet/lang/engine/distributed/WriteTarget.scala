@@ -75,5 +75,11 @@ enum PublishResult:
     */
   case Refused(error: wvlet.lang.api.WvletLangException)
 
+  /**
+    * This call failed before it could change the target. The commit that another coordinator of the
+    * same write sends may still land
+    */
+  case NotSent(error: wvlet.lang.api.WvletLangException)
+
   /** No answer: the commit may be in the target or not */
   case Unknown(reason: String)

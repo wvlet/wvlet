@@ -1456,18 +1456,30 @@ class ClusterCoordinator(
     val id  = resumeId.getOrElse(s"${idPrefix}${querySeq.incrementAndGet()}")
     val run = QueryRun(id, plan, resumed = resumeId.isDefined, asked, avoid, write)
     try
-      run.recordWrite()
+      launch(run, progress)
     catch
       case e: Exception =>
-        run.ending.foreach(end(run.id, _))
+        write
+          .filter(_ => run.durable)
+          .foreach { w =>
+            giveUp(run, w.commit)
+            if !endsHere(run) then
+              w.commit.leave()
+          }
         throw e
+    run
+
+  end start
+
+  private def launch(run: QueryRun, progress: ClusterProgress): Unit =
+    run.recordWrite()
     run.prefetch()
-    if run.durable && resumeId.isEmpty then
+    if run.durable && !run.resumed then
       ClusterCoordinator
-        .journaled(plan)
+        .journaled(run.initial)
         .foreach { b =>
-          store.journal(id).record(ClusterCoordinator.PlanRecord, b)
-          run.isKept = progress.startedDurable(id)
+          store.journal(run.id).record(ClusterCoordinator.PlanRecord, b)
+          run.isKept = progress.startedDurable(run.id)
         }
     lock.synchronized {
       if closed then
@@ -1477,9 +1489,8 @@ class ClusterCoordinator(
       run.init()
       lock.notifyAll()
     }
-    run
 
-  end start
+  end launch
 
   // Whether nobody else can go on with the run
   private def finish(run: QueryRun): Boolean =
@@ -1498,7 +1509,11 @@ class ClusterCoordinator(
         ended -= ended.head
       lock.notifyAll()
     }
-    run.ending.forall(e => !stays(run) && end(run.id, e))
+    endsHere(run)
+
+  private def endsHere(run: QueryRun): Boolean = run
+    .ending
+    .forall(e => !stays(run) && end(run.id, e))
 
   // Whether a server goes on with the run after a restart, so that it stays as it is
   private def stays(run: QueryRun): Boolean = crashed || (closed && cleaner.isDefined && run.isKept)
@@ -1735,8 +1750,8 @@ class ClusterCoordinator(
 
   private final class QueryRun(
       val id: String,
-      initial: ClusterPlan,
-      resumed: Boolean,
+      val initial: ClusterPlan,
+      val resumed: Boolean,
       askedMillis: Long,
       startsWithout: Map[WorkerState, TaskFailure],
       write: Option[ClusterWrite]

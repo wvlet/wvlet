@@ -79,8 +79,17 @@ trait WriteRecord:
   *
   * [[start]], [[complete]], [[rerun]], and [[fail]] may be called from any thread. [[begin]],
   * [[publish]], and [[cleanup]] do I/O, and only the thread that runs the query calls them.
+  *
+  * @param isResumed
+  *   whether another coordinator started the write: it may be in the target, or its files may be
+  *   named, so none is deleted before [[resume]] gives the record
   */
-final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) extends LogSupport:
+final class WriteCommit(
+    val writeId: String,
+    target: WriteTarget,
+    tasks: Int,
+    isResumed: Boolean = false
+) extends LogSupport:
   import WriteCommit.*
 
   private var current = Phase.Running
@@ -91,8 +100,9 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
   private var committed = Map.empty[Int, Committed]
   private var base      = 0L
   // Of a durable write, and whether an earlier coordinator may have sent its commit
-  private var record  = Option.empty[WriteRecord]
-  private var resumed = false
+  private var record                = Option.empty[WriteRecord]
+  private var resumed               = isResumed
+  private def awaitsRecord: Boolean = resumed && record.isEmpty
 
   def phase: Phase = synchronized(current)
 
@@ -162,7 +172,9 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
     * The query starts over: attempts started before can't commit. False once publishing began, here
     * or by another coordinator of the query, which must not have ended yet
     */
-  def rerun(): Boolean = synchronized(Option.when(current == Phase.Running)(record)).exists { r =>
+  def rerun(): Boolean = synchronized(
+    Option.when(current == Phase.Running && !awaitsRecord)(record)
+  ).exists { r =>
     val restarts = r.forall(isGivenUp)
     synchronized {
       if restarts then
@@ -187,17 +199,19 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
 
   /** The query failed or was cancelled. False once publishing began, when the target decides */
   def fail(): Boolean =
-    val undecided = synchronized {
-      Option.when(current == Phase.Running) {
-        // Until the record says so
-        current =
-          if record.isEmpty then
-            Phase.Failed
-          else
-            Phase.Unknown
-        record
-      }
-    }
+    val undecided =
+      synchronized {
+        Option.when(current == Phase.Running) {
+          // Until the record says so
+          val awaits = awaitsRecord
+          current =
+            if record.isEmpty && !awaits then
+              Phase.Failed
+            else
+              Phase.Unknown
+          Option.when(!awaits)(record)
+        }
+      }.flatten
     undecided.exists {
       case None =>
         true
@@ -286,7 +300,8 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
         else
           target.publish(base, committed.toSeq.sortBy(_._1).flatMap(_._2.files)) match
             // Another coordinator's commit of this write may be what the target has changed by
-            case r: PublishResult.Refused if synchronized(record.isDefined) && target.landed() =>
+            case _: (PublishResult.Refused | PublishResult.NotSent)
+                if synchronized(record.isDefined) && target.landed() =>
               PublishResult.Committed
             case r =>
               r
@@ -301,6 +316,11 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
             Phase.Published
           case _: PublishResult.Refused =>
             Phase.Failed
+          case _: PublishResult.NotSent =>
+            if record.isDefined then
+              Phase.Unknown
+            else
+              Phase.Failed
           case _: PublishResult.Unknown =>
             Phase.Unknown
     }
@@ -332,6 +352,8 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
     result match
       case PublishResult.Committed  =>
       case PublishResult.Refused(e) =>
+        throw e
+      case PublishResult.NotSent(e) =>
         throw e
       case PublishResult.Unknown(reason) =>
         throw StatusCode

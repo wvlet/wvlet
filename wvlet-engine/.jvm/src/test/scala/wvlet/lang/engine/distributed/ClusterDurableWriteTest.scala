@@ -148,6 +148,7 @@ class ClusterDurableWriteTest extends UniTest:
     targets += 1
     // The table that the statement's name means
     var table      = "t"
+    var onWorkers  = true
     private val db = dir.resolve(s"db-${targets}").toString
 
     // Each process has its own view of the database
@@ -175,13 +176,18 @@ class ClusterDurableWriteTest extends UniTest:
         catalog = base.catalog
       )
       w.tables.foreach(base.catalog.register)
+      val on =
+        if onWorkers then
+          remote
+        else
+          base
       val (q, c) = relation(query)
       val ctx    = c.withQueryProgressMonitor(m)
       val writer = TableWriter(base, Some(w))
       if append then
-        writer.appendTo(table, q, writeEngine = remote)(using ctx)
+        writer.appendTo(table, q, writeEngine = on)(using ctx)
       else
-        writer.saveTo(table, q, writeEngine = remote)(using ctx)
+        writer.saveTo(table, q, writeEngine = on)(using ctx)
 
     def rows: Seq[Seq[Long]] =
       val w = warehouse
@@ -356,6 +362,52 @@ class ClusterDurableWriteTest extends UniTest:
               first.close()
           }
       }
+  }
+
+  Seq("save to a folder", "append to a folder", "replace a table", "append to a table").foreach {
+    name =>
+      Seq(
+        // Before the write is known, and while what committed is read
+        "takes the query up"   -> ((op: String, key: String) => key.contains("/_epochs/1")),
+        "reads what committed" -> ((op: String, key: String) => key.endsWith("/files"))
+      ).foreach { (when, stops) =>
+        test(s"should ${name} once when a second coordinator stops as it ${when}") {
+          val s     = statements(grouped).toMap.apply(name)()
+          val store = MemoryObjectStore()
+          val n     = AtomicInteger()
+          // Two write tasks have committed
+          val w =
+            interrupted(s, store)(k => k.contains("/1/") && isMarker(k) && n.incrementAndGet() == 2)
+          val second  = LocalCluster(WvletEngine(optimizer = optimizer), options(store))
+          val stopped = AtomicInteger()
+          store.beforeRequest =
+            (op, uri) =>
+              if stops(op, uri.key) then
+                stopped.incrementAndGet()
+                second.crash()
+                throw java.io.IOException("The process is gone")
+          try
+            intercept[Exception](s.run(second, Monitor(Some(w))))
+          finally
+            store.beforeRequest = (_, _) => ()
+            second.close()
+          (stopped.get() > 0) shouldBe true
+          goOn(s, store, w)
+          shouldHoldOnce(s)
+        }
+      }
+  }
+
+  test("should not write again on the server what may have landed on the cluster") {
+    Seq(true, false).foreach { append =>
+      val s     = ToTable(copy, append = append, exists = true)
+      val store = MemoryObjectStore()
+      val w     = interrupted(s, store, isPaused = true)(isPublish)
+      shouldHoldOnce(s)
+      s.onWorkers = false
+      intercept[WvletLangException](goOn(s, store, w)).getMessage shouldContain "look at the target"
+      shouldHoldOnce(s)
+    }
   }
 
   test("should not go on with a write whose table changed") {

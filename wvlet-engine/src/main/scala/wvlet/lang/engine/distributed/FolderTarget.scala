@@ -119,7 +119,7 @@ final class FolderTarget(
             )
       ready match
         case Some(e) =>
-          PublishResult.Refused(e)
+          PublishResult.NotSent(e)
         case None =>
           rename()
 
@@ -166,7 +166,7 @@ final class FolderTarget(
         else if !adds && !isEmpty(root) then
           PublishResult.Refused(notEmpty)
         else if FileSystem.isDirectory(staged) then
-          PublishResult.Refused(
+          PublishResult.NotSent(
             StatusCode
               .QUERY_EXECUTION_FAILURE
               .newException(s"Failed to write ${folder}: ${e.getMessage}", e)
