@@ -198,7 +198,10 @@ class EngineMoveTest extends UniTest:
   test("should move queries between Trino and Hive", Integration) {
     if HiveTestEnv.address.isEmpty then
       skip(HiveTestEnv.missingMessage)
-    val hive = HiveTestEnv.connectorConfig.copy(catalog = Some("hive"))
+    val hive = HiveTestEnv.connectorConfig.copy(catalog = Some("hive"), schema = Some("main"))
+    val e    = Engine(profileOf(hive.copy(schema = None)), path = "target/engine-move/database")
+    try e.execute(List("create database if not exists main"))
+    finally e.close()
     withTrino() { trino =>
       createTables(trino)
       createTables(hive)
