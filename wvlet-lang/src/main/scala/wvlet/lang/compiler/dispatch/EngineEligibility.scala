@@ -73,6 +73,8 @@ object EngineEligibility:
     "extract"
   )
 
+  private val aggregates = Set("sum", "count", "count_distinct", "min", "max")
+
   // Every engine takes these fields of a date
   private val dateFields = Set("year", "quarter", "month", "day")
 
@@ -323,6 +325,7 @@ object EngineEligibility:
         typed.flatMap(conditionReason),
         typed.flatMap(duplicateReason),
         parsed.flatMap(callReason),
+        parsed.flatMap(groupReason),
         subQueryReasons,
         aliasReasons,
         sumReasons
@@ -580,11 +583,178 @@ object EngineEligibility:
           Option.when(columns(j.left).intersect(columns(j.right)).nonEmpty)(
             "joins relations that share a column name"
           )
+        // Without a column, the SQL would be `select *`
+        case e: ExcludeColumnsFromRelation if e.relationType.fields.isEmpty =>
+          Some("excludes every column")
         case r: Relation =>
           val columns = r.relationType.fields.map(_.name.name.toLowerCase)
           Option.when(columns.distinct.size != columns.size)("has two columns of one name")
         case _ =>
           None
+
+    /** Outside an aggregate, engines read a column that isn't a key as a list, or once per row */
+    private def groupReason(n: SyntaxTreeNode): Option[String] =
+      def check(keys: Set[String], es: Seq[SyntaxTreeNode]): Option[String] =
+        if es.exists(nestsAggregates) then
+          Some("has an aggregate of an aggregate")
+        else if es.flatMap(columnsOutsideAggregates).forall(keys.contains) then
+          None
+        else
+          Some("reads a column of a group outside an aggregate")
+      n match
+        case a: Agg =>
+          check(keysOf(a.child).getOrElse(Set.empty), a.aggExprs)
+        case p: Project if keysOf(p.child).isDefined =>
+          if p.selectItems.exists(_.isInstanceOf[AllColumns | AllColumnsWithModifiers]) then
+            Some("reads a column of a group outside an aggregate")
+          else
+            check(keysOf(p.child).get, p.selectItems)
+        case p: Project if p.selectItems.exists(hasAggregate) =>
+          check(Set.empty, p.selectItems)
+        case f: Filter if keysOf(f.child).isDefined =>
+          check(keysOf(f.child).get, List(f.filterExpr))
+        case r: Relation if !r.isInstanceOf[Project] =>
+          if r.children
+              .exists {
+                case c: Relation =>
+                  keysOf(c).isDefined;
+                case _ =>
+                  false
+              }
+          then
+            Some("has groups without aggregates")
+          else if ownExpressions(r).exists(hasAggregate) then
+            Some("has an aggregate outside agg and select")
+          else
+            None
+        case _ =>
+          None
+
+    end groupReason
+
+    /** The names of the keys, if the rows of the relation are groups */
+    private def keysOf(r: LogicalPlan): Option[Set[String]] =
+      r match
+        case g: GroupBy =>
+          Some(
+            g.groupingKeys
+              .map {
+                case k if k.name.nonEmpty =>
+                  k.name.leafName.toLowerCase
+                case UnresolvedGroupingKey(_, n: NameExpr, _) =>
+                  n.leafName.toLowerCase
+                case _ =>
+                  NameExpr.EmptyName.leafName
+              }
+              .toSet
+          )
+        case f: Filter =>
+          keysOf(f.child)
+        case _ =>
+          None
+
+    private def ownExpressions(r: Relation): List[SyntaxTreeNode] =
+      r.childNodes.filterNot(_.isInstanceOf[Relation]).toList
+
+    private def aggregated(n: SyntaxTreeNode): Option[List[SyntaxTreeNode]] =
+      def isTable(e: Expression) =
+        e match
+          case i: Identifier =>
+            val name = i.leafName.toLowerCase
+            aliases.contains(name) || tableNames.contains(name)
+          case _ =>
+            false
+      n match
+        case FunctionApply(f: Identifier, args, _, filter, _, _)
+            if aggregates.contains(f.leafName.toLowerCase) =>
+          Some(args ++ filter)
+        case FunctionApply(DotRef(q, f, _, _), args, _, filter, _, _)
+            if aggregates.contains(f.leafName.toLowerCase) && !isTable(q) =>
+          Some(q :: args ++ filter)
+        case DotRef(q, f, _, _) if aggregates.contains(f.leafName.toLowerCase) && !isTable(q) =>
+          Some(List(q))
+        case _ =>
+          None
+
+    private def hasAggregate(n: SyntaxTreeNode): Boolean =
+      n match
+        case _: Relation =>
+          false
+        case _ =>
+          aggregated(n).isDefined || n.childNodes.exists(hasAggregate)
+
+    private def nestsAggregates(n: SyntaxTreeNode): Boolean =
+      n match
+        case _: Relation =>
+          false
+        case _ =>
+          aggregated(n) match
+            case Some(inputs) =>
+              inputs.exists(hasAggregate)
+            case None =>
+              n.childNodes.exists(nestsAggregates)
+
+    private def columnsOutsideAggregates(n: SyntaxTreeNode): List[String] =
+      n match
+        case _: Relation =>
+          Nil
+        case _ if aggregated(n).isDefined =>
+          Nil
+        case c: SingleColumn =>
+          columnsOutsideAggregates(c.expr)
+        case FunctionApply(f: Identifier, args, _, filter, _, _) =>
+          (args ++ filter).flatMap(columnsOutsideAggregates)
+        // A method of a column, or a column of a table
+        case DotRef(q, f, _, _) if reviewedFunctions.contains(f.leafName.toLowerCase) =>
+          columnsOutsideAggregates(q)
+        case d: DotRef =>
+          List(d.name.leafName.toLowerCase)
+        case i: NameExpr =>
+          List(i.leafName.toLowerCase)
+        case _ =>
+          n.childNodes.flatMap(columnsOutsideAggregates).toList
+
+    /**
+      * The Wvlet engine orders text by UTF-16 units, and the others by bytes of UTF-8, which
+      * differs for characters outside the basic plane
+      */
+    private lazy val textOrder: List[String] =
+      def isText(e: Expression) = operandsOf(e).map(kindOf).contains("string")
+      val extremes              = typed.collect {
+        case FunctionApply(f: NameExpr, args, _, _, _, _)
+            if Set("min", "max").contains(f.leafName.toLowerCase) =>
+          args.map(_.value)
+        case s: InterpolatedString if Set("min(", "max(").exists(templateOf(s).startsWith) =>
+          argumentsOf(s)
+      }
+      val compares = typed.exists {
+        case LessThan(l, r, _) =>
+          isText(l) || isText(r)
+        case LessThanOrEq(l, r, _) =>
+          isText(l) || isText(r)
+        case GreaterThan(l, r, _) =>
+          isText(l) || isText(r)
+        case GreaterThanOrEq(l, r, _) =>
+          isText(l) || isText(r)
+        case Between(x, _, _, _) =>
+          isText(x)
+        case NotBetween(x, _, _, _) =>
+          isText(x)
+        case s: InterpolatedString if templateOf(s).trim.startsWith("between") =>
+          argumentsOf(s).exists(isText)
+        case o: SortItem =>
+          !Set("number", "date", "boolean").contains(kindOf(o.sortKey))
+        case _ =>
+          false
+      }
+      val usesExtremes = calls.contains("min") || calls.contains("max")
+      Option
+        .when(compares || usesExtremes && (extremes.isEmpty || extremes.flatten.exists(isText)))(
+          "orders text, which the Wvlet engine does by other units"
+        )
+        .toList
+
+    end textOrder
 
     private def callReason(n: SyntaxTreeNode): Option[String] =
       n match
@@ -602,8 +772,8 @@ object EngineEligibility:
         method.toLowerCase match
           case "like" =>
             values match
-              case List(_: StringLiteral) =>
-                true
+              case List(s: StringLiteral) =>
+                !s.unquotedValue.exists(_.isSurrogate)
               case _ =>
                 false
           // Hive finds an empty prefix at no position of an empty string
@@ -1018,8 +1188,15 @@ object EngineEligibility:
           wraps ++ sqlOrder
         else
           Nil
-      (shares ++ dialect ++ anywhere ++ functions ++ schema ++ catalog ++ hive ++ accessReasons(to))
-        .distinct
+      val wvlet =
+        if List(origin, to).exists(_.dbType == DBType.Wvlet) then
+          textOrder
+        else
+          Nil
+      (
+        shares ++ dialect ++ anywhere ++ functions ++ schema ++ catalog ++ hive ++ wvlet ++
+          accessReasons(to)
+      ).distinct
 
     end reasonsAgainst
 
@@ -1139,7 +1316,8 @@ object EngineEligibility:
 
   private def likeReason(pattern: Expression, escape: Option[Expression]): Option[String] =
     pattern match
-      case _: StringLiteral if escape.isEmpty =>
+      // The Wvlet engine matches `_` to a part of a character outside the basic plane
+      case s: StringLiteral if escape.isEmpty && !s.unquotedValue.exists(_.isSurrogate) =>
         None
       case _ =>
         Some("has a like pattern that isn't a literal, or an escape")

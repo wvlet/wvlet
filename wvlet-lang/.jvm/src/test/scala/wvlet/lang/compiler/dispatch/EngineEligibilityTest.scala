@@ -162,7 +162,8 @@ class EngineEligibilityTest extends UniTest:
   test("should refuse functions whose results differ or aren't known") {
     allowed("from t select d.year as y")
     refused("from t select d.format('%Y') as y", "calls format")
-    refused("from t group by v agg id.median as m", "calls median")
+    verdict("from t group by v agg id.median as m").reasons shouldContain
+      "calls median, which isn't known to agree"
     verdict("from t select no_such_function(id) as y").reasons shouldContain
       "calls no_such_function, which isn't known to agree"
     // A def of the project may hide one that agrees
@@ -182,7 +183,8 @@ class EngineEligibilityTest extends UniTest:
     refused("from t select ratio", "reads ratio of type double")
     refused("from t select tags", "reads tags of type")
     allowed("from t group by v agg amount.sum as a, amount.max as b")
-    refused("from t group by v agg amount.avg as a", "calls avg")
+    verdict("from t group by v agg amount.avg as a").reasons shouldContain
+      "calls avg, which isn't known to agree"
     // The average of a sum of averages is a float
     verdict("from t group by v agg id.avg as a select a.sum as s").reasons shouldContain
       "calls avg, which isn't known to agree"
@@ -253,8 +255,10 @@ class EngineEligibilityTest extends UniTest:
   }
 
   test("should refuse functions whose examples agree but whose results may not") {
-    refused("from t agg id.count_approx_distinct as n", "calls count_approx_distinct")
-    refused("from t group by v agg v.string_agg(',') as s", "calls string_agg")
+    verdict("from t agg id.count_approx_distinct as n").reasons shouldContain
+      "calls count_approx_distinct, which isn't known to agree"
+    verdict("from t group by v agg v.string_agg(',') as s").reasons shouldContain
+      "calls string_agg, which isn't known to agree"
     refused("from t select v.to_int as n", "calls to_int")
     refused("from t select v.upper as n", "calls upper")
   }
@@ -438,6 +442,51 @@ class EngineEligibilityTest extends UniTest:
       "has a ${ in a string"
   }
 
+  test("should refuse a column outside an aggregate of its group") {
+    val reason = "reads a column of a group outside an aggregate"
+    allowed("from u agg _.count as n")
+    allowed("from u group by w agg (w is null) as x, _.count as n")
+    allowed("from u group by w where w is not null agg _.count as n")
+    sql("select w, count(*) as n from u group by w") shouldBe Nil
+    List(
+      "from u agg uid as x",
+      "from u agg (uid is null) as x",
+      "from u agg (if uid > 1 then 1 else 0) as x",
+      "from u group by w agg (uid is null) as x",
+      "from u group by w where uid is null agg _.count as n"
+    ).foreach(q => verdict(q).reasons shouldContain reason)
+    verdict("from u group by w").isEligible shouldBe false
+    sql("select uid, count(*) as n from u") shouldContain reason
+  }
+
+  test("should refuse to order text on the Wvlet engine") {
+    val wv     = connector("wvlet", "wvlet")
+    val reason = "orders text, which the Wvlet engine does by other units"
+    List(
+      "from u agg w.max as m",
+      "from u where w < 'b' select uid",
+      "from u where w between 'a' and 'b' select uid",
+      "from u select uid, w order by w, uid limit 1"
+    ).foreach { q =>
+      verdict(q, wv).reasons shouldBe List(reason)
+      allowed(q)
+    }
+    verdict("from u where w = 'b' select uid order by uid", wv).reasons shouldBe Nil
+    verdict("from u agg uid.max as m", wv).reasons shouldBe Nil
+  }
+
+  test("should refuse a query without columns") {
+    allowed("from u exclude w")
+    refused("from u exclude uid, w", "excludes every column")
+  }
+
+  test("should refuse a like pattern with characters outside the basic plane") {
+    val emoji = String(Character.toChars(0x1f600))
+    allowed("from u where w like 'é_' select uid")
+    refused(s"from u where w like '${emoji}_' select uid", "a like pattern")
+    refused(s"from u where w.like('${emoji}_') select uid", "calls like with arguments")
+  }
+
   test("should refuse a sum of large literals on Hive") {
     val q = "from n agg (if id > 0 then 9000000000000000000 else 0).sum as s"
     val n = Map("n" -> Seq("id" -> "int"))
@@ -519,7 +568,7 @@ class EngineEligibilityTest extends UniTest:
           q
       }
     // TPCHAgreementTest: all but q1 and q14, whose averages and quotients of decimals are rounded
-    eligible(connector("wvlet", "wvlet")) shouldBe Seq("q5", "q6", "q12", "q13", "q19")
+    eligible(connector("wvlet", "wvlet")) shouldBe Seq("q6", "q13", "q19")
     eligible(hive) shouldBe Seq("q12", "q13")
   }
 
