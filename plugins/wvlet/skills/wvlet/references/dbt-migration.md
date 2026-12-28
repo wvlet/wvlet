@@ -35,7 +35,7 @@ snapshots, and variables, which this guide only names.
 7. **Compare the rows** (see [Compare with dbt](#compare-with-dbt)), and build a second time after the
    sources changed when the project has incremental models or snapshots.
 8. **Report** to the user: the counts of step 1 next to those of the new project (`wvlet build` counts a
-   `primary key` as two tests, unique and not null), each model that
+   `primary key` as two tests, unique and not null, and leaves inlined views out of the models built), each model that
    differs from dbt and why, and everything that was left out.
 
 ## Read the configs
@@ -175,10 +175,13 @@ Compare every table that people read, on the same source data:
   still a string looks the same in CSV output.
 - A column whose type you change after the first build moves to the end of its table. Build into an empty folder or schema for the
   comparison.
-- To see a second build, let the sources change, or change a copy of the project folder and its sources.
+- To see a second build, let the sources change, or change them in a copy of the project folder. A project only reads
+  source tables in `target/lstore/<schema>`, so change them from another folder:
+  `import database '<copy>/target/lstore/raw' as src`, then `append to src.main.orders on id { ... }` (inserts and updates by
+  key) and `from src.main.orders where id = 3 delete`.
 - When neither is possible, say so in the report. Check by hand: row counts against the sources, the sums of the
   amounts on both sides of a join, and rows that have a NULL or no match.
-- Differences to expect: the time in `valid_to` of a deleted row, the digits of a `double`, and the order of rows without `order by`.
+- Differences to expect: the time in `valid_to` of a deleted row (the build's, in UTC), the digits of a `double`, and the order of rows without `order by`.
   Types can differ in width: the `sum` of integers is a `long`, and a `HUGEINT` in DuckDB.
 
 ## Mappings

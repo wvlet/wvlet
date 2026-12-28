@@ -244,5 +244,7 @@ drop view active_users if exists
 import database 'archive.duckdb' as archive -- attach an external database (DuckDB)
 ```
 
+On the wvlet engine, `update` of a stored L-Store table fails: use `append to t on <key>` with the new rows.
+
 `save to t` creates or replaces `t`; `append to t` creates `t` if missing (with the declared
 shape when a `table` declaration is in scope).
