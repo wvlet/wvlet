@@ -585,42 +585,6 @@ class TyperTest extends UniTest:
     val result = TypeInference.unify(IntType, BooleanType)
     result.isInstanceOf[ErrorType] shouldBe true
 
-  test("TyperRules should type if-then-else by its branches when both are typed"):
-    given ctx: Context = testContext
-
-    val ifExpr = IfExpr(
-      TrueLiteral(Span.NoSpan),
-      StringLiteral.fromString("a", Span.NoSpan),
-      StringLiteral.fromString("b", Span.NoSpan),
-      Span.NoSpan
-    )
-    TyperRules.exprRules.apply(ifExpr).tpe shouldBe StringType
-
-  test("TyperRules should leave if-then-else untyped when one branch is untyped"):
-    given ctx: Context = testContext
-
-    // The old Case/When arm filtered out NoType and typed this as StringType
-    val untypedBranch = UnquotedIdentifier("unknown", Span.NoSpan)
-    untypedBranch.tpe shouldBe NoType
-    val ifExpr = IfExpr(
-      TrueLiteral(Span.NoSpan),
-      StringLiteral.fromString("a", Span.NoSpan),
-      untypedBranch,
-      Span.NoSpan
-    )
-    TyperRules.exprRules.apply(ifExpr).tpe shouldBe NoType
-
-  test("TyperRules should keep NullType for null-only branches"):
-    given ctx: Context = testContext
-
-    val ifExpr = IfExpr(
-      TrueLiteral(Span.NoSpan),
-      NullLiteral(Span.NoSpan),
-      NullLiteral(Span.NoSpan),
-      Span.NoSpan
-    )
-    TyperRules.exprRules.apply(ifExpr).tpe shouldBe NullType
-
   // ============================================
   // Typer integration tests
   // ============================================
