@@ -269,12 +269,14 @@ class EngineBenchMainTest extends UniTest:
 
   test("pass the cluster's TLS files to workers on other hosts") {
     DistributedBench.tlsEnv(None) shouldBe Nil
-    DistributedBench.tlsEnv(Some(ClusterTlsConfig("c.pem", "k.pem").withCa("ca.pem"))) shouldBe
+    DistributedBench.tlsEnv(
+      Some(ClusterTlsConfig("/tls/c.pem", "/tls/k.pem").withCa("ca.pem"))
+    ) shouldBe
       Seq(
         "env",
-        "WVLET_CLUSTER_TLS_CERT=c.pem",
-        "WVLET_CLUSTER_TLS_KEY=k.pem",
-        "WVLET_CLUSTER_TLS_CA=ca.pem"
+        "WVLET_CLUSTER_TLS_CERT=/tls/c.pem",
+        "WVLET_CLUSTER_TLS_KEY=/tls/k.pem",
+        s"WVLET_CLUSTER_TLS_CA=${Paths.get("ca.pem").toAbsolutePath}"
       )
   }
 

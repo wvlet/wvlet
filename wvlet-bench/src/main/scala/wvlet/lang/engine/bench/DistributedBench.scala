@@ -381,15 +381,16 @@ object DistributedBench extends LogSupport:
     (Seq(java, "-Xmx40g") ++ workerJvmOpts) ++
       Seq("-cp", cp, ClusterWorkerMain.getClass.getName.stripSuffix("$"))
 
-  /** The start of a command that gives a remote worker the TLS files this process uses */
+  /**
+    * The start of a command that gives a remote worker the TLS files this process uses, by absolute
+    * path since it starts in another folder
+    */
   private[bench] def tlsEnv(tls: Option[ClusterTlsConfig]): Seq[String] = tls
     .toSeq
     .flatMap { t =>
-      Seq(
-        "env",
-        s"${ClusterTlsConfig.CertEnv}=${t.cert}",
-        s"${ClusterTlsConfig.KeyEnv}=${t.key}"
-      ) ++ t.ca.map(ca => s"${ClusterTlsConfig.CaEnv}=${ca}")
+      def file(name: String, path: String) = s"${name}=${File(path).getAbsolutePath}"
+      Seq("env", file(ClusterTlsConfig.CertEnv, t.cert), file(ClusterTlsConfig.KeyEnv, t.key)) ++
+        t.ca.map(file(ClusterTlsConfig.CaEnv, _))
     }
 
   private def disabledNames(opts: DistBenchOption): String = opts
