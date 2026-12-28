@@ -2487,8 +2487,7 @@ enum Optimization(val name: String):
 
   /**
     * Each thread of a worker process that reads another worker's pages reads them from the socket
-    * itself, instead of waiting for the one thread that reads all answers of the JDK's HTTP client,
-    * which limits a worker to about 2.6 GB/s
+    * itself, instead of waiting for the one thread that reads all answers of the JDK's HTTP client
     */
   case DistributedBlockingPageReads extends Optimization("distributed_blocking_page_reads")
 

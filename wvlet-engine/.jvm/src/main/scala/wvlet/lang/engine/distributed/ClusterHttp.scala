@@ -259,8 +259,9 @@ object ClusterHttp:
 
   /**
     * A client whose callers each read their answer from the socket themselves. The one selector
-    * thread of a [[Client]] reads the answers of all its callers, 2.6 GB/s at most on a DGX Spark.
-    * An interrupt doesn't end a request, and `timeoutMillis` limits each wait for bytes
+    * thread of a [[Client]] reads the answers of all its callers, which limits them to what one
+    * core copies. An interrupt doesn't end a request, and `timeoutMillis` limits each wait for
+    * bytes
     */
   final class BlockingClient(
       token: ClusterToken,

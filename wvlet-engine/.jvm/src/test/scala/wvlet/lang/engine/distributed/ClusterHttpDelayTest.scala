@@ -128,10 +128,11 @@ class ClusterHttpDelayTest extends UniTest:
         .toSeq
     post() shouldBe Seq[Byte](1, 2)
     first.close()
-    intercept[java.io.IOException](post())
+    // The kept connection is dead, but the client finds out only as it sends
     val second = serve(port)
     try post() shouldBe Seq[Byte](1, 2)
     finally second.close()
+    intercept[java.io.IOException](post())
   }
 
   test("should publish a large body in pieces as they are asked for") {
