@@ -87,6 +87,14 @@ class LogTableTarget(
 
   def version(): Long = catalog.head
 
+  // The log takes the transaction `writeId` once. A replace that read the table is checked from the
+  // version it read, which only this process knows
+  override def isResumable: Boolean = request.isEmpty && (append || !warehouse.isRead(key, reads()))
+
+  // A new table's folder doesn't tell its name
+  override def targetId: String =
+    s"table ${key} of ${catalog.protocol.id}/${catalog.branch}, append=${append}, new=${mustBeNew}"
+
   def publish(base: Long, files: Seq[WrittenFile]): PublishResult =
     if sent then
       // The first request may still land, and a second one would then add the files twice

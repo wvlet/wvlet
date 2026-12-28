@@ -77,27 +77,43 @@ final case class ExchangeStore(
         maxBytes
       )
 
-  private def keysUri(task: ProducerTask, attempt: Int): ObjectUri = ExchangePaths.under(
-    root,
-    ExchangePaths.attemptPath(task, attempt) + "/keys"
-  )
+  private def besideOutput(task: ProducerTask, attempt: Int, name: String): ObjectUri =
+    ExchangePaths.under(root, s"${ExchangePaths.attemptPath(task, attempt)}/${name}")
+
+  private def getIfExists(uri: ObjectUri): Option[Array[Byte]] =
+    try
+      Some(io.get(uri))
+    catch
+      case e: StorageException if e.isNotFound =>
+        None
 
   /**
     * Keep the join keys that `attempt` of `task` reports, before it commits: a coordinator that
     * resumes the query filters the probe by them
     */
   def putKeys(task: ProducerTask, attempt: Int, keys: Array[Byte]): Unit = io.put(
-    keysUri(task, attempt),
+    besideOutput(task, attempt, "keys"),
     keys
   )
 
   /** What [[putKeys]] kept, if anything */
-  def keys(task: ProducerTask, attempt: Int): Option[Array[Byte]] =
-    try
-      Some(io.get(keysUri(task, attempt)))
-    catch
-      case e: StorageException if e.isNotFound =>
-        None
+  def keys(task: ProducerTask, attempt: Int): Option[Array[Byte]] = getIfExists(
+    besideOutput(task, attempt, "keys")
+  )
+
+  /**
+    * Keep the files that `attempt` of a write's `task` wrote to the target, before it commits: its
+    * marker then stands for them
+    */
+  def putFiles(task: ProducerTask, attempt: Int, files: Array[Byte]): Unit = io.put(
+    besideOutput(task, attempt, "files"),
+    files
+  )
+
+  /** What [[putFiles]] kept, if anything */
+  def files(task: ProducerTask, attempt: Int): Option[Array[Byte]] = getIfExists(
+    besideOutput(task, attempt, "files")
+  )
 
   /** What the servers of this store keep to take up their durable queries after a restart */
   def serverRecords: ServerRecords = ServerRecords(store, root)

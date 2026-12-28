@@ -101,6 +101,17 @@ final case class TaskLease(
 /** The files of a write's task attempt: their sink, and what their names start with */
 final case class TaskWrite(prefix: String, sink: WriteSink)
 
+/** The files that an attempt of a write's task wrote, whose names start with `prefix` */
+final case class TaskFiles(prefix: String, files: Seq[WrittenFile]):
+  /** The attempt's number in write `writeId` */
+  def attemptOf(writeId: String): Int = WriteFiles
+    .attemptOf(writeId, s"${prefix}0")
+    .getOrElse(
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException(s"The files ${prefix}* aren't those of write ${writeId}")
+    )
+
 /** Where a producer task's pages can be fetched now */
 enum ProducerLocation:
   /** From `attempt` on `worker` */

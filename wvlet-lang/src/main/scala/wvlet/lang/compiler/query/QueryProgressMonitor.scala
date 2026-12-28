@@ -60,6 +60,20 @@ trait QueryProgressMonitor extends AutoCloseable:
     */
   def durableQueryStarted(id: String): Boolean = false
 
+  /**
+    * The statement that starts next is all that its script does, and only writes a table or folder
+    */
+  def onlyWriteStarted(): Unit = {}
+
+  /**
+    * As [[durableQueryStarted]], for the query whose rows a statement writes to a table or folder
+    * as the write `writeId`. It goes on if the statement runs again with it as [[resumedWrite]]
+    */
+  def durableWriteStarted(id: String, writeId: String): Boolean = false
+
+  /** The write that the statement goes on with, which it started in an earlier process */
+  def resumedWrite: Option[ResumedWrite] = None
+
   def close(): Unit = {}
 
 end QueryProgressMonitor
@@ -68,6 +82,25 @@ object QueryProgressMonitor:
   def noOp: QueryProgressMonitor =
     new QueryProgressMonitor:
       override def reportProgress(metric: QueryMetric): Unit = {}
+
+  /** `m`, for writes that a statement makes on the way, which nothing goes on with */
+  def ofInnerWrite(m: QueryProgressMonitor): QueryProgressMonitor =
+    new QueryProgressMonitor:
+      override def startCompile(unit: CompilationUnit): Unit     = m.startCompile(unit)
+      override def engineProgressMillis: Option[Long]            = m.engineProgressMillis
+      override def lastQueryStarted(rowLimit: Option[Int]): Unit = m.lastQueryStarted(rowLimit)
+      override def durableQueryStarted(id: String): Boolean      = m.durableQueryStarted(id)
+      override def reportProgress(metric: QueryMetric): Unit     = m.reportProgress(metric)
+      override def newQuery(sql: String): Unit                   = m.newQuery(sql)
+      override def engineQueryPlaced(placement: String): Unit    = m.engineQueryPlaced(placement)
+      override def engineQueryMoved(placement: String): Unit     = m.engineQueryMoved(placement)
+      override def engineQueryStarted(plan: => String, memory: QueryMemoryUsage): Unit = m
+        .engineQueryStarted(plan, memory)
+      override def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = m
+        .clusterQueryPlanned(progress)
+
+/** Write `writeId`, whose rows the durable query `query` of a cluster computes */
+case class ResumedWrite(writeId: String, query: String)
 
 trait QueryMetric
 

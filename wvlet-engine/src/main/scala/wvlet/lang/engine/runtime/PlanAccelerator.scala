@@ -15,6 +15,7 @@ package wvlet.lang.engine.runtime
 
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.engine.distributed.WritingOperator
 import wvlet.lang.engine.exec.Operator
 
 /**
@@ -36,6 +37,12 @@ trait PlanAccelerator:
     * instead when the device fails at run time (e.g. out of memory)
     */
   def accelerate(p: RuntimePlan, cpu: RuntimePlan => Operator): Option[Operator]
+
+  /**
+    * The query `query` of a write that an earlier process ran here and left unfinished, if this
+    * keeps such queries
+    */
+  def resumed(query: String): Option[WritingOperator] = None
 
   /**
     * Whether the subtrees this accelerator runs compute the shared CTEs they read from the CTE

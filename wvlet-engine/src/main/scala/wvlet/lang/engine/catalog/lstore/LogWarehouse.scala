@@ -3607,21 +3607,30 @@ class LogWarehouse(
     .COMMIT_CONFLICT
     .newException(s"Another command made table ${key} meanwhile: run this one again")
 
+  // Those of `reads` that are of table `key`, or of one that had its name
+  private def readsOf(view: CatalogReader, key: String, reads: Seq[TableRead]): Seq[LogTableRead] =
+    val now         = lookup(view, key)
+    val (schema, t) = partsOf(key)
+    val name        = (schema.toSeq :+ t).mkString(".")
+    reads.collect {
+      case r: LogTableRead
+          if r.database == catalog.protocol.id && r.branch == catalog.branch &&
+            (now.exists(_._1 == r.table) || r.name.equalsIgnoreCase(name)) =>
+        r
+    }
+
+  /** Whether `reads` has one of table `key` */
+  private[lstore] def isRead(key: String, reads: Seq[TableRead]): Boolean =
+    reads.nonEmpty && readsOf(catalog.latest, key, reads).nonEmpty
+
   /**
     * The version since which table `key` must not have changed, for a write of rows made from the
     * table versions `reads`: the oldest one of this table, or None when there is none. Fails when
     * the rows were read from another table of this name, or with other columns than in `view`
     */
   private def readAt(view: CatalogReader, key: String, reads: Seq[TableRead]): Option[Long] =
-    val now         = lookup(view, key)
-    val (schema, t) = partsOf(key)
-    val name        = (schema.toSeq :+ t).mkString(".")
-    val own         = reads.collect {
-      case r: LogTableRead
-          if r.database == catalog.protocol.id && r.branch == catalog.branch &&
-            (now.exists(_._1 == r.table) || r.name.equalsIgnoreCase(name)) =>
-        r
-    }
+    val now = lookup(view, key)
+    val own = readsOf(view, key, reads)
     own.foreach { r =>
       now match
         case Some((id, row)) if id == r.table =>

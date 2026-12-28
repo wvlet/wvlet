@@ -427,7 +427,8 @@ class QueryService(
             QueryRecorder(
               placement.map(p => s"the target of queue '${queue}' is ${p.label}"),
               keepDurable(queryId, _, _),
-              StatementSecrets.valuesIn(request.query)
+              (query, write) => keepDurable(queryId, query, None, Some(write)),
+              secrets = StatementSecrets.valuesIn(request.query)
             ),
             Option.when(native)(
               NativeResult(
@@ -467,7 +468,12 @@ class QueryService(
   end admit
 
   // On the thread of the query, before its tasks start
-  private def keepDurable(queryId: String, clusterQuery: String, rowLimit: Option[Int]): Boolean =
+  private def keepDurable(
+      queryId: String,
+      clusterQuery: String,
+      rowLimit: Option[Int],
+      writeId: Option[String] = None
+  ): Boolean =
     val kept =
       for
         d       <- durable
@@ -492,7 +498,8 @@ class QueryService(
             s.queue.toString,
             s.target,
             s.createdAt,
-            info.startedAt.getOrElse(Instant.now())
+            info.startedAt.getOrElse(Instant.now()),
+            writeId
           ),
           clusterQuery
         )
@@ -558,6 +565,8 @@ class QueryService(
         q.createdAt,
         QueryRecorder(
           durable = keepDurable(id, _, _),
+          durableWrite = (query, write) => keepDurable(id, query, None, Some(write)),
+          resumedWrite = left.write,
           secrets = StatementSecrets.valuesIn(q.request.query)
         ),
         native,
@@ -1066,7 +1075,14 @@ class QueryService(
       durable.foreach { d =>
         // Its time before the restart counts too
         withinRunTime(s, left.query.startedAt) {
-          finishQuery(s, d.run(left, s.native.map(_.sink(config.resultBatchBytes)), s.recorder))
+          if left.write.isEmpty then
+            finishQuery(s, d.run(left, s.native.map(_.sink(config.resultBatchBytes)), s.recorder))
+          else
+            try runStatement(s)
+            finally
+              // It may have ended before it took up its query
+              if !closing then
+                d.discard(left)
         }
       }
 
@@ -1081,9 +1097,12 @@ class QueryService(
       withinRunTime(s, started.startedAt.getOrElse(Instant.now()))(runStarted(s, started))
 
   private def runStarted(s: Submitted, started: QueryInfo): Unit =
+    emit(event(QueryEventType.STARTED, s, started))
+    runStatement(s)
+
+  private def runStatement(s: Submitted): Unit =
     val queryId = s.queryId
     val request = s.request
-    emit(event(QueryEventType.STARTED, s, started))
 
     // Route the query to the runner owning the client's session (and requested profile), so
     // `use` statements switch the engine/catalog only for that session. The dispatcher already
@@ -1115,7 +1134,7 @@ class QueryService(
     }
     finishQuery(s, queryResult)
 
-  end runStarted
+  end runStatement
 
   private def finishQuery(s: Submitted, queryResult: QueryResult): Unit =
     val queryId = s.queryId

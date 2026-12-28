@@ -375,5 +375,11 @@ trait WritingOperator extends Operator:
     */
   def writeRows(sink: WriteSink, commit: WriteCommit): Unit
 
+  /**
+    * Call `f` with the id of the durable query that computes the rows, before its tasks start. It
+    * returns whether another process goes on with the query when this one stops
+    */
+  def onDurableStart(f: String => Boolean): Unit = ()
+
   /** Where [[writeRows]] runs, if not where the query's rows would be computed */
   def writePlacement: Option[String] = None

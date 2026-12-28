@@ -42,6 +42,7 @@ import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.analyzer.TableBindings
 import wvlet.lang.engine.EngineResult
+import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.ColumnNotFound
@@ -4220,8 +4221,11 @@ class WvletEngineSession private (
         tableWriteEngine
       else
         engine
+    val inner = ctx.withQueryProgressMonitor(
+      QueryProgressMonitor.ofInnerWrite(ctx.queryProgressMonitor)
+    )
     asRequest(tableKey(name), request)(
-      registerSchema(writer.saveTo(tableKey(name), pinReads(query), writeEngine = on))
+      registerSchema(writer.saveTo(tableKey(name), pinReads(query), writeEngine = on)(using inner))
     )
   }
 

@@ -691,6 +691,17 @@ class ClusterWorker(
               a.attempt,
               ClusterWire.write(ClusterWire.writeKeyColumns(_, keyStats, packed = true))
             )
+        lease
+          .write
+          .foreach(w =>
+            store
+              .get
+              .putFiles(
+                a.producer,
+                a.attempt,
+                ClusterWire.write(ClusterWire.writeTaskFiles(_, TaskFiles(w.prefix, files)))
+              )
+          )
         // The marker may name another attempt: the coordinator reads it either way
         buffer.commit(a.attempt, store.get.markers)
       else

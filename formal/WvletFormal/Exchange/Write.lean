@@ -18,7 +18,8 @@ data files, and the coordinator publishes them in one commit of the target.
 
 The guarantees are at the end of the file, and `Necessity` shows that each rule is needed.
 Not modeled: a target's own cleanup of old files that no commit names, which must spare the files of
-a running write by their age, and a coordinator that restarts in the middle of a write.
+a running write by their age. `WriteTakeover.lean` has a coordinator that is replaced in the middle of a
+write.
 -/
 import WvletFormal.Exchange.Recovery
 
