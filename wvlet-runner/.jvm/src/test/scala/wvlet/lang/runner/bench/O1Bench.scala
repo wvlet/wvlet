@@ -196,7 +196,7 @@ object O1Bench extends LogSupport:
     }
 
   /** TPC-C consistency condition 1: each warehouse's YTD is the sum of its districts' YTDs */
-  private def oltpConsistent(store: KeyedTableStore, warehouses: Int): Boolean =
+  private[bench] def oltpConsistent(store: KeyedTableStore, warehouses: Int): Boolean =
     val t = store.begin()
     try (1L to warehouses).forall { w =>
         val wYtd = t.get("warehouse", Seq(w)).get(1).asInstanceOf[Long]
@@ -256,9 +256,15 @@ object O1Bench extends LogSupport:
 
   /**
     * Runs `o.clients` threads, each with its own client, for the warm-up and measured seconds, or
-    * until each has committed `o.transactions` of each kind
+    * until each has committed `o.transactions` of each kind. Calls `onStart` with the start and the
+    * end of the measured time (of `System.nanoTime`) once every client is ready
     */
-  def run(o: Options, workload: O1Workload, newClient: () => O1Client): Result =
+  def run(
+      o: Options,
+      workload: O1Workload,
+      newClient: () => O1Client,
+      onStart: (Long, Long) => Unit = (_, _) => ()
+  ): Result =
     val kinds    = Array.fill(o.clients)(mutable.HashMap.empty[String, LongBuffer])
     val attempts = Array.fill(o.clients)(mutable.HashMap.empty[String, LongBuffer])
     val retries  = Array.fill(o.clients)(0L)
@@ -332,6 +338,7 @@ object O1Bench extends LogSupport:
       else
         start
     endAt = measureAt + TimeUnit.SECONDS.toNanos(o.seconds)
+    onStart(measureAt, endAt)
     go.countDown()
     done.await()
     val elapsed = (System.nanoTime() - start) / 1e9
@@ -363,7 +370,7 @@ object O1Bench extends LogSupport:
 
   end run
 
-  private def percentile(sorted: Array[Long], p: Double): Long =
+  private[bench] def percentile(sorted: Array[Long], p: Double): Long =
     if sorted.isEmpty then
       0
     else

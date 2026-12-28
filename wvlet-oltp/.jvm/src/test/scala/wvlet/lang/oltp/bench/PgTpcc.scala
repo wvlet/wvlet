@@ -142,26 +142,26 @@ object PgTpcc:
   /** Loads the workload's initial rows in batches, committing each */
   def load(c: Connection, workload: O1Workload): Unit =
     c.setAutoCommit(false)
-    workload
-      .initialRows()
-      .foreach { (table, rows) =>
-        val p = c.prepareStatement(
-          s"insert into ${table} values (${Seq.fill(rows.head.length)("?").mkString(", ")})"
-        )
-        rows.foreach { r =>
-          r.zipWithIndex
-            .foreach {
-              case (v: Long, i) =>
-                p.setLong(i + 1, v)
-              case (v, i) =>
-                p.setString(i + 1, v.toString)
-            }
-          p.addBatch()
+    workload.initialRows().foreach((table, rows) => insert(c, table, rows))
+
+  /** Inserts and commits one batch of rows; `c` is not in autocommit */
+  def insert(c: Connection, table: String, rows: Seq[Array[Any]]): Unit =
+    val p = c.prepareStatement(
+      s"insert into ${table} values (${Seq.fill(rows.head.length)("?").mkString(", ")})"
+    )
+    rows.foreach { r =>
+      r.zipWithIndex
+        .foreach {
+          case (v: Long, i) =>
+            p.setLong(i + 1, v)
+          case (v, i) =>
+            p.setString(i + 1, v.toString)
         }
-        p.executeBatch()
-        p.close()
-        c.commit()
-      }
+      p.addBatch()
+    }
+    p.executeBatch()
+    p.close()
+    c.commit()
 
   /** TPC-C consistency condition 1: each warehouse's YTD is the sum of its districts' YTDs */
   def consistent(c: Connection, warehouses: Int): Boolean =
