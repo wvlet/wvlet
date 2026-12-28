@@ -135,6 +135,19 @@ The `mirror` setting of an `oltp` connector copies all its tables into an L-Stor
 - The last cut runs outside the lock of `OpenStores`, or a slow database would block the stores of all folders. The folder stays locked, and whoever opens it meanwhile waits.
 - `mirror_status` and `rebuild_mirror` are tools of the connector. The rebuild replaces tables, so [it needs an admin](access-control.md#contracts). `wvlet server` opens mirrored stores when it starts, not at their first query.
 
+### Fresh reads
+
+A wide scan of a mirrored OLTP table reads the mirror and the store's changes after it (`oltp_mirror_scans`), and returns what the store has at the statement's version. The model is `Oltp/FreshRead.lean`.
+
+- `FreshTable` (engine) is the table: the mirror's files at version M without the rows of any key that (M, V] wrote, plus those keys' rows at V. The changed keys are one more delete set over the files whose statistics may hold them (`DeletedLogTable.withoutKeys`), so pruning, row filters, and parallel scans work as on any table with delete files. A key must hide its old row even when its new row fails the scan's filter (`filtered_changes_wrong`).
+- M must not be past V (`newer_mirror_wrong`), so a statement opens the mirror once per store, before its transaction begins. `MirrorReader` checks the history mark and the columns, and sees the cuts of its own process without a request to the database's storage.
+- `MirrorReader` reads the changes from the store's log, and keeps them for the next statement. The scan falls back to the store when the log no longer has them, or they take more than `maxBytes`. It also does when the mirror's database or files can't be opened, so a fallback changes the speed and never the rows. A file that disappears after the first scan of a version checked it still fails the query, as for any L-Store table.
+- The runner chooses at each scan (`KeyAccess.readsFewRows`), after the join builds above it: whole keys stay on the store; key ranges and index lookups do too while the mirror's statistics estimate at most 20,000 rows, or can't tell, as for text columns, whose values nobody counts for this. A scan with no key to read by takes the mirror.
+- Everything inside a transaction block or an OLTP write statement stays on the store: it must see its own writes, and SSI checks what it read. So do copies into a SQL engine.
+- The runner knows a mirror only through the engine's `MirroredTables`, which the connector's `KeyedTableStore` also implements.
+- Statistics are the mirror's, so they may miss the newest rows. Only `noNulls` must hold for every row, and checks them.
+- Gates: `FreshReadTest` (the model's traces; random writes with concurrent cuts and compactions, read in every way a scan can) and `OltpMirrorQueryTest` (queries with the toggle on and off, and the choice for each kind of scan).
+
 ## Tables and keys
 
 Tables are declared with `CREATE TABLE`/`CREATE INDEX` DDL (`TableDdl`) and encoded by `TableCodec` (`wvlet.lang.oltp.table`).

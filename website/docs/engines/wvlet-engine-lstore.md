@@ -880,6 +880,7 @@ Each refresh writes a new metadata file and deletes the one it replaces, so re-r
 
 ## Next
 
+- [OLTP Tables](../connectors/oltp.md#copy-the-tables-into-l-store): run analytics on tables that an application writes row by row.
 - [Tables and Files](wvlet-engine-tables.md): query files, save results, and choose where to keep tables.
 - [Managing Tables and Schemas](../syntax/table-management.md): the statements that create, write, and change tables.
 - [Table and File Reference](wvlet-engine-tables-reference.md): connector properties.

@@ -19,6 +19,9 @@ import wvlet.lang.connector.CatalogProvider
 import wvlet.lang.connector.Connector
 import wvlet.lang.connector.DBConnector
 import wvlet.lang.connector.KeyedTable
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.lstore.FreshTable
+import wvlet.lang.engine.catalog.lstore.MirroredTable
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -97,7 +100,8 @@ object SourceTableStaging extends LogSupport:
     * Register a source connector's table as `stagingTable` on the in-process wvlet engine
     * `session`, read from the connector when a query scans it ([[RemoteFragmentSource]]). Columns
     * follow `schemaFields` (the compile-time table schema) when given; otherwise they come from the
-    * connector. Returns the number of rows when known without reading the table
+    * connector. Returns the number of rows when known without reading the table. Wide scans of a
+    * keyed table read its `mirror` when given ([[FreshTable]])
     */
   def stageTableOnEngine(
       source: Connector,
@@ -105,23 +109,32 @@ object SourceTableStaging extends LogSupport:
       session: WvletEngineSession,
       stagingTable: String,
       schemaFields: Seq[NamedType],
-      keyed: Option[(SharedKeyedTransaction, KeyAccess)] = None
+      keyed: Option[(SharedKeyedTransaction, KeyAccess)] = None,
+      mirror: Option[MirroredTable] = None
   ): Option[Long] =
     val table =
       keyed match
         case Some((txn, access)) =>
-          RemoteFragmentSource.ofKeyedTable(
+          val rows = RemoteFragmentSource.ofKeyedTable(
             source,
             stagingTable,
             qualifiedName.last,
             schemaFields,
             Some(txn),
-            access
+            access,
+            mirror.map(_.mirror)
           )
+          mirror
+            // A key read that the statement itself tells needs no more than the store
+            .filterNot(_ => access != KeyAccess.all && rows.readsFewRows(ScanSpec()))
+            .flatMap(FreshTable.of(stagingTable, _, () => txn.read(_.readVersion), rows))
+            .getOrElse(rows)
         case None =>
           RemoteFragmentSource.ofTable(source, stagingTable, qualifiedName, schemaFields)
     session.registerTemporary(table)
     table.estimatedRows
+
+  end stageTableOnEngine
 
   /** The log line for a staged table, with its row count when known */
   def stagedMessage(table: String, stagingTable: String, rowCount: Option[Long]): String =

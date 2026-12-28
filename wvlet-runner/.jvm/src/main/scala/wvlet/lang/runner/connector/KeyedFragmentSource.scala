@@ -20,6 +20,8 @@ import wvlet.lang.connector.KeyedTableStore
 import wvlet.lang.connector.KeyedTransaction
 import wvlet.lang.engine.catalog.KeyFilter
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.catalog.lstore.KeyedReads
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.Schema
@@ -50,7 +52,7 @@ object KeyAccess:
     a match
       case Keys(keys) =>
         (0, keys.size, 0)
-      case Range(b) if b.prefix.size == table.key.size =>
+      case a if isWholeKeys(a, table) =>
         (0, 1, 0)
       case Range(b) if b.prefix.nonEmpty =>
         (1, 1, -b.prefix.size)
@@ -65,12 +67,85 @@ object KeyAccess:
       case _ =>
         (3, 0, 0)
 
+  /** Whether `a` reads rows by all their key columns, and so one row per key at most */
+  def isWholeKeys(a: KeyAccess, table: KeyedTable): Boolean =
+    a match
+      case Keys(_) =>
+        true
+      case Range(b) =>
+        b.prefix.size == table.key.size
+      case _ =>
+        false
+
   /** The access of the two that reads fewer rows by [[rank]]; `a` when they are equal */
   def narrower(a: KeyAccess, b: KeyAccess, table: KeyedTable): KeyAccess =
     if summon[Ordering[(Int, Int, Int)]].lteq(rank(a, table), rank(b, table)) then
       a
     else
       b
+
+  // Up to about how many rows a scan by key reads from the row store rather than from the mirror
+  private val maxKeyedRows = 20000.0
+
+  /**
+    * Whether `a` reads few enough rows of `table` by key to read them from the row store, by the
+    * statistics of its mirror: whole keys always, a scan of the whole table never, and key ranges
+    * and index lookups when they are estimated to, or nothing tells how many rows they find
+    */
+  def readsFewRows(a: KeyAccess, table: KeyedTable, mirror: TableSource): Boolean =
+    // The fraction of the rows with one value of `column`. Only of columns with a range in the
+    // catalog, since the distinct values of others are counted by reading the column
+    def oneOf(column: String): Option[Double] = mirror
+      .columnRange(column)
+      .flatMap(_ => mirror.estimatedDistinct(column))
+      .map(1.0 / _.max(1))
+    def longOf(b: KeyBound): Option[Long] =
+      b.value match
+        case n: Int =>
+          Some(n.toLong)
+        case n: Long =>
+          Some(n)
+        case _ =>
+          None
+    def within(b: KeyBounds): Option[Double] =
+      val prefix =
+        table
+          .key
+          .take(b.prefix.size)
+          .foldLeft(Option(1.0))((f, c) => f.flatMap(x => oneOf(c).map(_ * x)))
+      if b.lower.isEmpty && b.upper.isEmpty then
+        prefix
+      else
+        for
+          p        <- prefix
+          (lo, hi) <- mirror.columnRange(table.key(b.prefix.size))
+          from     <- b.lower.fold(Option(lo))(longOf)
+          to       <- b.upper.fold(Option(hi))(longOf)
+        yield p * ((to.min(hi).toDouble - from.max(lo) + 1) / (hi.toDouble - lo + 1)).max(0)
+    val fraction =
+      a match
+        case a if isWholeKeys(a, table) =>
+          None
+        case Range(b) =>
+          within(b)
+        case Ranges(bs) =>
+          bs.headOption.flatMap(within).map(_ * bs.size)
+        case Index(column, _) =>
+          oneOf(column)
+        case IndexKeys(column, values) =>
+          oneOf(column).map(_ * values.size)
+        case Keys(_) =>
+          None
+    a != all && {
+      val rows =
+        for
+          f <- fraction
+          n <- mirror.estimatedRows
+        yield f * n
+      rows.forall(_ <= maxKeyedRows)
+    }
+
+  end readsFewRows
 
 end KeyAccess
 
@@ -503,7 +578,8 @@ end SharedKeyedTransaction
 
 /**
   * A table of a keyed-table store read by the wvlet engine: the rows within `bounds`, read in the
-  * statement's transaction when the engine first scans it
+  * statement's transaction when the engine first scans it. With a `mirror` of the table, its
+  * statistics tell which scans read few rows by key
   */
 class KeyedFragmentSource(
     val name: String,
@@ -511,8 +587,10 @@ class KeyedFragmentSource(
     table: KeyedTable,
     txn: SharedKeyedTransaction,
     access: KeyAccess,
-    declared: Option[Schema]
-) extends RemoteFragmentSource:
+    declared: Option[Schema],
+    mirror: Option[TableSource] = None
+) extends RemoteFragmentSource
+    with KeyedReads:
   txn.acquire()
 
   override def fragment: String =
@@ -575,6 +653,10 @@ class KeyedFragmentSource(
         spec.filter.map(KeyFilters.accessOf(_, table)).getOrElse(access)
       case other =>
         other
+
+  override def readsFewRows(spec: ScanSpec): Boolean = mirror.forall(
+    KeyAccess.readsFewRows(accessOf(spec), table, _)
+  )
 
   override def estimatedRows: Option[Long] = None
 

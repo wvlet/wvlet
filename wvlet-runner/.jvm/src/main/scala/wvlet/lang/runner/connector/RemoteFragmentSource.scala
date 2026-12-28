@@ -104,7 +104,8 @@ object RemoteFragmentSource:
 
   /**
     * A source reading the rows of a keyed table that `access` finds, in `txn` when given (shared by
-    * the scans of one statement), else in a transaction of its own
+    * the scans of one statement), else in a transaction of its own. `mirror` is the table's mirror,
+    * whose statistics tell which scans read few rows by key
     */
   def ofKeyedTable(
       source: Connector,
@@ -112,7 +113,8 @@ object RemoteFragmentSource:
       table: String,
       schemaFields: Seq[NamedType],
       txn: Option[SharedKeyedTransaction],
-      access: KeyAccess
+      access: KeyAccess,
+      mirror: Option[TableSource] = None
   ): KeyedFragmentSource =
     val store = source
       .keyedTables
@@ -140,7 +142,8 @@ object RemoteFragmentSource:
       t,
       txn.getOrElse(SharedKeyedTransaction(store)),
       access,
-      declared
+      declared,
+      mirror
     )
 
   end ofKeyedTable

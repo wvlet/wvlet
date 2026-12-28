@@ -15,6 +15,7 @@ package wvlet.lang.engine.runtime
 
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.lstore.DeletedLogTable
+import wvlet.lang.engine.catalog.lstore.FreshTable
 import wvlet.lang.engine.catalog.lstore.LogTable
 import wvlet.lang.engine.plan.Optimization
 
@@ -40,6 +41,8 @@ object PruneLogFiles extends Pass:
       case s @ Scan(t: LogTable, _, _, Some(f)) =>
         withSource(s, t.pruned(f), ctx)
       case s @ Scan(t: DeletedLogTable, _, _, Some(f)) =>
+        withSource(s, t.pruned(f), ctx)
+      case s @ Scan(t: FreshTable, _, _, Some(f)) =>
         withSource(s, t.pruned(f), ctx)
       case _ =>
         p.withChildren(p.children.map(prune(_, ctx)))

@@ -189,6 +189,7 @@ class OptimizerOptionsTest extends UniTest:
         "parallel_string_decode",
         "sample_scan_parts",
         "key_range_scans",
+        "oltp_mirror_scans",
         "runtime_join_filters",
         "row_join_filters",
         "build_side_join_filters",

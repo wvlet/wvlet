@@ -188,10 +188,15 @@ end DeleteKeyCache
 
 /**
   * The delete files that apply to one data file of the table at `location`, resolved and read
-  * through `cache` when the file is scanned
+  * through `cache` when the file is scanned, and the keys `changed` after the table's version
+  * ([[FreshTable]])
   */
-class FileDeletes(location: String, cache: DeleteKeyCache, resolve: () => Seq[LogDeleteFile])
-    extends (() => AppliedDeletes):
+class FileDeletes(
+    location: String,
+    cache: DeleteKeyCache,
+    resolve: () => Seq[LogDeleteFile],
+    val changed: Option[DeleteKeys] = None
+) extends (() => AppliedDeletes):
   /** The delete files, or why the table's schema can't read them */
   lazy val files: Seq[LogDeleteFile] = resolve()
 
@@ -206,8 +211,20 @@ class FileDeletes(location: String, cache: DeleteKeyCache, resolve: () => Seq[Lo
         .groupBy(_.keyColumns)
         .toSeq
         .sortBy(_._1.map(_.id).mkString(","))
-        .map((cols, ds) => cols.map(_.name) -> keysOf(ds))
+        .map((cols, ds) => cols.map(_.name) -> keysOf(ds)) ++ changed.map(k => k.columns -> Seq(k))
     )
+
+  /** The key columns that hiding the file's rows reads; none when nothing hides any */
+  def keyColumns: Seq[String] =
+    (files.flatMap(_.keyColumns.map(_.name)) ++ changed.toSeq.flatMap(_.columns)).distinct
+
+  /** These deletes, which also hide the rows of `keys` */
+  def withChanged(keys: DeleteKeys): FileDeletes = FileDeletes(
+    location,
+    cache,
+    () => files,
+    Some(keys)
+  )
 
   /** Where the rows that delete files hide are remembered */
   def hiddenRows: HiddenRowCache = cache.hiddenRows
@@ -228,6 +245,9 @@ class FileDeletes(location: String, cache: DeleteKeyCache, resolve: () => Seq[Lo
 end FileDeletes
 
 object LogDeletes:
+  /** For tables without delete files */
+  private[lstore] val noKeys: DeleteKeyCache = DeleteKeyCache(0)
+
   /**
     * The delete files that apply to data file `f` (with row `p`): those dated after its rows, and
     * with `pruning` (`lstore_delete_pruning`), only those whose key statistics overlap the file's
@@ -348,7 +368,7 @@ class DeletedLogPart(val base: LogPart, val applied: () => RowFilter) extends Wa
   def keyColumns: Seq[String] =
     applied match
       case d: FileDeletes =>
-        d.files.flatMap(_.keyColumns.map(_.name)).distinct
+        d.keyColumns
       case f =>
         f().columns
 
@@ -378,7 +398,8 @@ class DeletedLogPart(val base: LogPart, val applied: () => RowFilter) extends Wa
   /** Where the rows that its delete files hide are remembered; None when none applies to it */
   private[lstore] def hiddenRowCache: Option[HiddenRowCache] =
     applied match
-      case d: FileDeletes if d.files.nonEmpty =>
+      // The changed keys are of one statement
+      case d: FileDeletes if d.files.nonEmpty && d.changed.isEmpty =>
         Some(d.hiddenRows)
       case _ =>
         None
@@ -406,7 +427,8 @@ end DeletedLogPart
   * With `hiddenRows` (`lstore_hidden_rows`), a scan reads no key columns of a file whose hidden
   * rows earlier scans found ([[HiddenRowCache]]).
   *
-  * `whole` is the table before [[pruned]] left files out
+  * `whole` is the table before [[pruned]] left files out, and `opened` reads the same data files,
+  * to share what it has read of their footers
   */
 class DeletedLogTable(
     val name: String,
@@ -423,7 +445,8 @@ class DeletedLogTable(
     parallelOpen: Boolean = false,
     mergedKeys: Boolean = true,
     hiddenRows: Boolean = true,
-    override val read: Option[TableRead] = None
+    override val read: Option[TableRead] = None,
+    opened: Option[LogTable] = None
 ) extends WarehouseTable:
   override def hasNoFiles: Boolean          = false
   override def uniqueKeys: Seq[Seq[String]] = keys
@@ -435,19 +458,22 @@ class DeletedLogTable(
   private[lstore] def checkSizes(): Unit = sizeCheck.run()
 
   // The data files with the rows that delete files hide
-  private lazy val files: LogTable = LogTable(
-    LogTableVersion(
-      name,
-      path,
-      parts.map(_.base.file),
-      columns,
-      keys,
-      properties,
-      catalogStats,
-      sizes = Some(sizeCheck),
-      olderFiles = parts.map(_.base).filter(_.isOlder).map(_.filePath).toSet,
-      parallelOpen = parallelOpen,
-      written = parts.map(_.base).filter(_.written.nonEmpty).map(p => p.filePath -> p.written).toMap
+  private lazy val files: LogTable = opened.getOrElse(
+    LogTable(
+      LogTableVersion(
+        name,
+        path,
+        parts.map(_.base.file),
+        columns,
+        keys,
+        properties,
+        catalogStats,
+        sizes = Some(sizeCheck),
+        olderFiles = parts.map(_.base).filter(_.isOlder).map(_.filePath).toSet,
+        parallelOpen = parallelOpen,
+        written =
+          parts.map(_.base).filter(_.written.nonEmpty).map(p => p.filePath -> p.written).toMap
+      )
     )
   )
 
@@ -463,7 +489,8 @@ class DeletedLogTable(
       mergedKeys: Boolean = mergedKeys,
       hiddenRows: Boolean = hiddenRows,
       sizes: Option[LogTable.SizeCheck] = sizes,
-      whole: Option[DeletedLogTable] = None
+      whole: Option[DeletedLogTable] = None,
+      opened: Option[LogTable] = None
   ): DeletedLogTable = DeletedLogTable(
     name,
     path,
@@ -479,8 +506,23 @@ class DeletedLogTable(
     parallelOpen,
     mergedKeys,
     hiddenRows,
-    read
+    read,
+    opened
   )
+
+  /** This table without the rows of `keys`, which can only be in the files that `holds` accepts */
+  private[lstore] def withoutKeys(keys: DeleteKeys, holds: DataFile => Boolean): DeletedLogTable =
+    like(
+      parts = parts.map { p =>
+        p.applied match
+          case d: FileDeletes if holds(p.file._1) =>
+            DeletedLogPart(p.base, d.withChanged(keys))
+          case _ =>
+            p
+      },
+      sizes = Some(sizeCheck),
+      opened = Some(files)
+    )
 
   private lazy val withoutFileScans: DeletedLogTable = like(fileScans = false)
   // By `catalogStats`, `mergedKeys`, and `hiddenRows`
@@ -779,7 +821,7 @@ class DeletedLogTable(
   override def descriptor: Option[SourceDescriptor] =
     val described = parts.flatMap(p =>
       p.applied match
-        case d: FileDeletes =>
+        case d: FileDeletes if d.changed.isEmpty =>
           val (file, older) = p.file
           Some(LogDataFile(file, older, d.files, p.base.written))
         case _ =>
