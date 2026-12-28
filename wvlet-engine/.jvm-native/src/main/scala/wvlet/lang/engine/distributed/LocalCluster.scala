@@ -123,11 +123,7 @@ class LocalCluster(engine: WvletEngine, clusterOptions: ClusterOptions = Cluster
 
   override def resumed(query: String): Option[WritingOperator] = Some(ResumedOp(coordinator, query))
 
-  override def durableLocation: Option[String] = options.exchangeStore.map(_.root.toString)
-
-  override def isGone(query: String): Boolean = options
-    .exchangeStore
-    .exists(!_.serverRecords.all().exists(_._1.query == query))
+  override def exchangeStore: Option[ExchangeStore] = options.exchangeStore
 
   /**
     * Stop the coordinator and every worker as if the process died: a `durable` query's objects stay

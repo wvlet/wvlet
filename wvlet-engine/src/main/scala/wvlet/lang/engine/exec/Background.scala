@@ -17,7 +17,7 @@ package wvlet.lang.engine.exec
 trait BackgroundCompat:
   /**
     * Run `f` every `millis` until the result is closed, the first time after `millis`. What `f`
-    * throws doesn't stop it
+    * throws doesn't stop it. `f` doesn't run anymore once `close` returns
     */
   def every(millis: Long, name: String)(f: => Unit): AutoCloseable
 

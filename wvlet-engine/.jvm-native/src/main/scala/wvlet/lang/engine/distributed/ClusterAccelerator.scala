@@ -174,9 +174,11 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
 
   override def resumed(query: String): Option[WritingOperator] = cluster.resumed(query)
 
-  override def durableLocation: Option[String] = cluster.durableLocation
+  override def durableLocation: Option[String] = cluster.exchangeStore.flatMap(_.identity)
 
-  override def isGone(query: String): Boolean = cluster.isGone(query)
+  override def isGone(query: String): Boolean = cluster
+    .exchangeStore
+    .exists(!_.serverRecords.isRecorded(query))
 
   override def recomputesSharedCTEs: Boolean = true
 

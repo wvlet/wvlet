@@ -389,10 +389,7 @@ trait QueryCluster:
   def resumed(query: String): Option[WritingOperator] = None
 
   /** Where the durable queries of this cluster are, if it runs any */
-  def durableLocation: Option[String] = None
-
-  /** Whether no server has a record of the durable query `query`, to go on with it */
-  def isGone(query: String): Boolean = false
+  def exchangeStore: Option[ExchangeStore] = None
 
   /**
     * Counters by name, for benchmarks: monotonic except those ending in `peak_bytes`. Empty for a

@@ -63,12 +63,18 @@ final class FolderTarget(
     */
   def whileAlive[A](everyMillis: Long = AliveMillis)(body: => A): A =
     running.add(staging)
-    val signs = Background.every(everyMillis, "wvlet-write-alive")(showAlive())
+    signs = Some(Background.every(everyMillis, "wvlet-write-alive")(showAlive()))
     try
       body
     finally
-      signs.close()
+      stopSigns()
       running.remove(staging)
+
+  private var signs = Option.empty[AutoCloseable]
+
+  private def stopSigns(): Unit =
+    signs.foreach(_.close())
+    signs = None
 
   private def showAlive(): Unit =
     if FileSystem.isDirectory(staging) then
@@ -220,6 +226,8 @@ final class FolderTarget(
 
   /** Remove the hidden folder, once the write ended */
   override def close(): Unit =
+    // A sign would make the folder again
+    stopSigns()
     if FileSystem.exists(staging) then
       FileSystem.deleteRecursively(staging)
 
@@ -277,6 +285,10 @@ object FolderTarget extends LogSupport:
     catch
       case NonFatal(e) =>
         warn(s"Failed to look for what unfinished writes to ${root} left: ${e}")
+        Nil
+      case _: InterruptedException =>
+        // The caller's write landed, so a cancel comes too late to fail it
+        Thread.currentThread().interrupt()
         Nil
 
   end deleteAbandoned

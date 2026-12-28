@@ -19,13 +19,19 @@ import scala.util.control.NonFatal
 
 trait BackgroundCompatImpl extends BackgroundCompat with LogSupport:
   def every(millis: Long, name: String)(f: => Unit): AutoCloseable =
+    // Held while `f` runs
+    val lock   = Object()
+    var closed = false
     val thread = Thread(
       () =>
         try
-          while !Thread.currentThread().isInterrupted do
+          while true do
             Thread.sleep(millis)
             try
-              f
+              lock.synchronized {
+                if !closed then
+                  f
+              }
             catch
               case NonFatal(e) =>
                 debug(s"${name} failed: ${e}")
@@ -37,4 +43,12 @@ trait BackgroundCompatImpl extends BackgroundCompat with LogSupport:
     )
     thread.setDaemon(true)
     thread.start()
-    () => thread.interrupt()
+    () =>
+      lock.synchronized {
+        closed = true
+      }
+      thread.interrupt()
+
+  end every
+
+end BackgroundCompatImpl

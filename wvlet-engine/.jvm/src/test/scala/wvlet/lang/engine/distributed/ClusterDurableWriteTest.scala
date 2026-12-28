@@ -23,9 +23,13 @@ import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.IcebergWarehouse
+import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.TableAlteration
+import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -394,8 +398,15 @@ class ClusterDurableWriteTest extends UniTest:
     */
   private def interrupted(s: Statement, store: MemoryObjectStore, isPaused: Boolean = false)(
       stop: String => Boolean
-  ): ResumedWrite =
-    val cluster = LocalCluster(WvletEngine(optimizer = optimizer), options(store))
+  ): ResumedWrite = interruptedOn(options(store), s, store, isPaused)(stop)
+
+  private def interruptedOn(
+      options: ClusterOptions,
+      s: Statement,
+      store: MemoryObjectStore,
+      isPaused: Boolean = false
+  )(stop: String => Boolean): ResumedWrite =
+    val cluster = LocalCluster(WvletEngine(optimizer = optimizer), options)
     val m       = Monitor()
     store.afterWrite =
       (_, uri) =>
@@ -703,20 +714,44 @@ class ClusterDurableWriteTest extends UniTest:
     }
   }
 
+  // One that processes find by its location, with `store` as what is there
+  private def exchange(
+      store: MemoryObjectStore,
+      bucket: String = "abandoned-writes",
+      endpoint: String = "http://one:9000"
+  ): ExchangeStore =
+    LogDatabases.setStore(s"s3://${bucket}", store)
+    ExchangeStore.open(
+      ObjectDatabase(
+        s"s3://${bucket}/exchange",
+        StoreAccess(S3Settings.default.withEndpoint(endpoint).withResolved(true))
+      )
+    )
+
   // A write to a folder that dies as it commits, whose server kept a record of it
   private def abandoned(s: ToFolder, store: MemoryObjectStore): ServerRecord =
-    val w = interrupted(s, store)(isPublish)
+    val at = exchange(store)
+    val w  = interruptedOn(options(store).withExchangeStore(at), s, store)(isPublish)
     s.leftovers.size shouldBe 1
     val r = ServerRecord("server-query", w.query)
-    ExchangeStore(store, root).serverRecords.put(r, Array.emptyByteArray)
+    at.serverRecords.put(r, Array.emptyByteArray)
     r
 
-  private def writeAgain(s: ToFolder, store: MemoryObjectStore, at: ObjectUri = root): Unit =
+  private def writeAgain(s: ToFolder, store: MemoryObjectStore): Unit = writeAgain(
+    s,
+    exchange(store)
+  )
+
+  private def writeAgain(
+      s: ToFolder,
+      at: ExchangeStore,
+      resumed: Option[ResumedWrite] = None
+  ): Unit =
     val cluster = LocalCluster(
       WvletEngine(optimizer = optimizer),
-      options(store).withExchangeStore(ExchangeStore(store, at))
+      options(MemoryObjectStore()).withExchangeStore(at)
     )
-    try s.run(cluster, Monitor())
+    try s.run(cluster, Monitor(resumed))
     finally cluster.close()
 
   test("should delete the hidden folder of a write that nobody can finish, after three days") {
@@ -724,7 +759,7 @@ class ClusterDurableWriteTest extends UniTest:
     val store = MemoryObjectStore()
     val r     = abandoned(s, store)
     val left  = s.leftovers
-    ExchangeStore(store, root).serverRecords.delete(r)
+    exchange(store).serverRecords.delete(r)
     s.writtenBefore(71.hours)
     writeAgain(s, store)
     s.leftovers shouldBe left
@@ -742,12 +777,33 @@ class ClusterDurableWriteTest extends UniTest:
     s.writtenBefore(1000.hours)
     writeAgain(s, store)
     s.leftovers shouldBe left
-    // A cluster with another exchange location can't tell
-    writeAgain(s, store, ObjectUri("bucket", "elsewhere"))
-    s.leftovers shouldBe left
-    goOn(s, store, ResumedWrite(left.head.split('.').last, r.query))
+    // A cluster with another exchange location, or one that nobody knows, can't tell
+    val empty     = MemoryObjectStore()
+    val elsewhere = Seq(
+      exchange(empty, bucket = "other-writes"),
+      exchange(empty, endpoint = "http://two:9000"),
+      ExchangeStore(empty, root)
+    )
+    elsewhere.foreach { e =>
+      s.writtenBefore(1000.hours)
+      writeAgain(s, e)
+      s.leftovers shouldBe left
+    }
+    writeAgain(s, exchange(store), Some(ResumedWrite(left.head.split('.').last, r.query)))
     s.leftovers shouldBe Nil
-    s.rows.size shouldBe s.before.size + 3 * expected.size
+    s.rows.size shouldBe s.before.size + 5 * expected.size
+  }
+
+  test("should not fail a write that landed when a cancel stops the cleanup after it") {
+    val parent = Files.createTempDirectory(dir, "cancelled")
+    val left   = Files.createDirectories(parent.resolve(s".out.${ULID.newULIDString}"))
+    Files.writeString(left.resolve("resumable"), "somewhere\nq1-1")
+    setAge(left, 100.hours)
+    FolderTarget.deleteAbandoned(s"${parent}/out")((_, _) =>
+      throw InterruptedException("cancelled")
+    ) shouldBe Nil
+    Thread.interrupted() shouldBe true
+    Files.exists(left) shouldBe true
   }
 
   test("should keep the hidden folder of a running write, and folders with other names") {
