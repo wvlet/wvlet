@@ -134,6 +134,7 @@ class JoinFiltersTest extends UniTest:
         all
           .grouped(700)
           .foreach(k => c.add(Batch(Array[Vec](LongVec(PType.Int64, k, null)), k.length)))
+        c.result shouldBe c.result
         c.result.get
       val dense  = collect(false)
       val sparse = collect(true)

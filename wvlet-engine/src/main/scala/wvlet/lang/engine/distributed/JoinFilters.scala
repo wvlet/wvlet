@@ -103,7 +103,7 @@ final class KeyBloom(val words: Array[Long]):
 
   /**
     * Its words, by index when under half are set (a build task's filter sets few). With `packed`,
-    * the set words as [[KeyBloom.Packed]] when that is smaller
+    * the set words as [[PackedBloom]] when that is smaller
     */
   def write(out: java.io.DataOutput, packed: Boolean = false): Unit =
     val set  = words.count(_ != 0)
@@ -351,11 +351,11 @@ object PackedBloom:
   end Builder
 
   /**
-    * The filter of `words` words of the keys whose [[RowKeyFilter.mix]] hashes are the first `n` of
-    * `hashes`, which it reorders: what adding them to a [[KeyBloom]] and packing that gives,
-    * without its array
+    * The filter of `words` words of the keys whose [[RowKeyFilter.mix]] hashes are `hashes`, which
+    * it reorders: what adding them to a [[KeyBloom]] and packing that gives, without its array
     */
-  def of(words: Int, hashes: Array[Long], n: Int): PackedBloom =
+  def of(words: Int, hashes: Array[Long]): PackedBloom =
+    val n     = hashes.length
     val shift = 64 - Integer.numberOfTrailingZeros(words)
     // A hash's top bits are its word: sorted as unsigned, the words come by rising index
     var i = 0
@@ -535,7 +535,9 @@ final class KeyStatsCollector(position: Int, bloomWords: Int = 0, sparse: Boolea
         max,
         Option(keys).map(_.keysIterator.toIndexedSeq.sorted),
         Option(bloom),
-        Option.when(bloom == null && maxHashes > 0)(PackedBloom.of(bloomWords, hashes, hashed))
+        Option.when(bloom == null && maxHashes > 0)(
+          PackedBloom.of(bloomWords, java.util.Arrays.copyOf(hashes, hashed))
+        )
       )
     )
 
