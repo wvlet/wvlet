@@ -1267,6 +1267,8 @@ class ClusterCoordinator(
       val p = queue.remove(i)
       val l = p.run.newAttempt(p.stage, p.task, w.get)
       p.run.lastLease = stats.tasks.incrementAndGet()
+      p.run.awaits.foreach(_.workerAwaited(System.currentTimeMillis() - p.run.startedMillis))
+      p.run.awaits = None
       w.get.answer(call, Some(l))
       lock.notifyAll()
       Some(l)
@@ -1521,6 +1523,8 @@ class ClusterCoordinator(
       if closed then
         throw StatusCode.QUERY_CANCELLED.newException("The cluster is closed")
       runs += run
+      if liveStates.isEmpty then
+        run.awaits = Some(progress)
       timings = None
       run.init()
       lock.notifyAll()
@@ -1833,6 +1837,9 @@ class ClusterCoordinator(
     /** Those of `avoid` that got a task after all */
     @volatile
     var usedAvoided = Set.empty[WorkerState]
+
+    // Whom to tell how long it waited for a worker, until its first task starts. With the lock
+    var awaits = Option.empty[ClusterProgress]
 
     // The number of its latest lease among all queries' (0: none yet)
     var lastLease = 0L

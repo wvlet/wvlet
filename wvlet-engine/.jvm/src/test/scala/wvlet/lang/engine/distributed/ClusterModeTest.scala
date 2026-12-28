@@ -211,6 +211,25 @@ class ClusterModeTest extends UniTest:
     learned(s, Nil) shouldBe s.decide(InputSize(1L << 30, 1, 0))
   }
 
+  test("should not race on a cluster that past runs tell about") {
+    // 5 s here and there
+    val s = ModeSelector(
+      ModeOptions().withDistributeBytes(0).withScanBytesPerMilli(1e6).withClusterStartMillis(0),
+      20,
+      64,
+      hasExchangeStore = false,
+      races = true
+    )
+    val input                    = InputSize(100_000_000_000L, 1, 0)
+    def mode(runs: Seq[PastRun]) = learned(s, runs, input).mode
+    s.decide(input).mode shouldBe ExecutionMode.Race
+    mode(past(QueryEngine.Local, 5000)) shouldBe ExecutionMode.Race
+    mode(Seq(failed(QueryEngine.Cluster, 1, QueryOutcome.OUT_OF_MEMORY))) shouldBe
+      ExecutionMode.Local
+    mode(past(QueryEngine.Local, 5000, 5000) ++ past(QueryEngine.Cluster, 9000, 9000)) shouldBe
+      ExecutionMode.Local
+  }
+
   test("should run a query that takes long on the cluster durable, whatever its size") {
     val runs =
       past(QueryEngine.Local, 9_000_000, 9_000_000) ++
@@ -244,14 +263,10 @@ class ClusterModeTest extends UniTest:
 
   // A monitor that knows past runs, and keeps what the engine says
   private class Knowing(runs: Seq[PastRun]) extends QueryProgressMonitor:
-    var placed       = Vector.empty[String]
-    private var left = Option(QueryHistory(PlanFeatures(), runs))
+    var placed                                              = Vector.empty[String]
     override def reportProgress(metric: QueryMetric): Unit  = {}
     override def engineQueryPlaced(placement: String): Unit = placed :+= placement
-    override def takeHistory(): Option[QueryHistory]        =
-      val h = left
-      left = None
-      h
+    override def history: Option[QueryHistory] = Some(QueryHistory(PlanFeatures(), runs))
 
   test("should move only the query itself by its past runs, and show why in explain") {
     val runs = Seq(failed(QueryEngine.Local, 1, QueryOutcome.OUT_OF_MEMORY)).map(

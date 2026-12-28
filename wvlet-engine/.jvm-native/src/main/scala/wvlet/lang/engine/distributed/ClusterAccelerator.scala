@@ -93,8 +93,9 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
   ): Operator =
     val outer = planning.get()
     val p     = Planning(
-      if learns then
-        monitor.takeHistory()
+      // Not for a query of its own that runs while another is planned
+      if learns && outer == null then
+        monitor.history
       else
         None
     )
@@ -124,6 +125,7 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
         // Not the operator, which holds the plan
         val progress = c.progress
         monitor.clusterQueryPlanned(() => progress.current)
+        progress.onWorkerAwaited(monitor.workerAwaited)
       }
       if !op.isInstanceOf[ClusterOp] && clusterOps(op).nonEmpty then
         monitor.engineQueryRunsHereToo()
@@ -194,7 +196,8 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
   }
 
   private def learns: Boolean =
-    selector.isDefined && cluster.optimizer.isEnabled(Optimization.DistributedLearnedModes)
+    selector.isDefined && modes.mode.isEmpty && modes.learning != ModeLearning.Off &&
+      cluster.optimizer.isEnabled(Optimization.DistributedLearnedModes)
 
   // Past runs tell about the whole query, not about its subqueries
   override def offersQuery(root: RuntimePlan): Boolean =

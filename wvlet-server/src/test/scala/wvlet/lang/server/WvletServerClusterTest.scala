@@ -890,6 +890,8 @@ class WvletServerClusterTest extends UniTest:
         d.errors shouldBe Nil
         d.enginePlans.head shouldContain "Runs on the cluster"
         service.workerWaitOf(id) shouldBe None
+        // The start of a worker process isn't time that the query took
+        usages.of(d).queuedMillis.exists(_ > 200) shouldBe true
         eventually("no worker")(coordinator.liveWorkers == 0)
         coordinator.stats.lostWorkers.get() shouldBe 0L
         coordinator.stats.queryRetries.get() shouldBe 0L

@@ -315,6 +315,7 @@ class WvletEngine(
 
   /** The physical plan of a query about to run, telling its monitor where it runs */
   private def queryPlan(r: Relation)(using ctx: Context): Operator =
+    ctx.queryProgressMonitor.engineQueryPlanning()
     accelerator match
       case Some(a) =>
         a.reportPlacement(ctx.queryProgressMonitor, () => noAccelerator().physicalPlan(r)) {
@@ -757,7 +758,7 @@ class WvletEngine(
         val monitor =
           new QueryProgressMonitor:
             override def reportProgress(metric: QueryMetric): Unit  = {}
-            override def takeHistory(): Option[QueryHistory]        = asked.takeHistory()
+            override def history: Option[QueryHistory]              = asked.history
             override def engineQueryPlaced(placement: String): Unit = placed = Some(placement)
         val op = queryPlan(expanded(r))(using ctx.withQueryProgressMonitor(monitor))
         try placed.fold("")(p => s"Runs on ${p}\n") + op.explain()

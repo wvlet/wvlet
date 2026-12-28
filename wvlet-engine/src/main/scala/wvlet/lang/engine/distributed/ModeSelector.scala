@@ -20,6 +20,7 @@ import wvlet.lang.engine.dispatch.DispatchOptions
 import wvlet.lang.engine.dispatch.DispatchPolicy
 import wvlet.lang.engine.dispatch.DispatchRequest
 import wvlet.lang.engine.dispatch.EngineCandidate
+import wvlet.lang.engine.dispatch.PredictionBasis
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.lstore.DeletedLogTable
@@ -341,8 +342,13 @@ class ModeSelector(
       val mode =
         if choice.engine == QueryEngine.Cluster then
           ExecutionMode.Distributed
-        // A race runs here too, unless this engine fails
-        else if d.mode == ExecutionMode.Race && choice.engine == default then
+        // The past runs don't tell which is faster, and the cluster didn't fail
+        else if d.mode == ExecutionMode.Race && choice.engine == default &&
+          choice
+            .predictions
+            .find(_.engine == QueryEngine.Cluster)
+            .exists(_.basis != PredictionBasis.OwnRuns)
+        then
           ExecutionMode.Race
         else
           ExecutionMode.Local

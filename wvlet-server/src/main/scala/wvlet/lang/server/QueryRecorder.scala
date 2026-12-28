@@ -87,6 +87,10 @@ class QueryRecorder(
   private var template = Option.empty[(QueryTemplate, PlanFeatures)]
   // Of the query that runs or is explained next
   private var known = Option.empty[(QueryTemplate, PlanFeatures)]
+  // Whether the in-process engine plans a query that it hasn't started
+  private var isPlanning = false
+  // How long its cluster queries waited for a first worker
+  private var awaitedMillis = 0L
   // What each planned query is expected to read
   private var inputs = Vector.empty[(Option[Long], Option[Long])]
 
@@ -99,11 +103,11 @@ class QueryRecorder(
         template = known
     }
 
-  override def takeHistory(): Option[QueryHistory] = synchronized {
-    val taken = known
+  override def queryExplained(): Unit = synchronized {
     known = None
-    taken
-  }.flatMap { (t, features) =>
+  }
+
+  override def history: Option[QueryHistory] = synchronized(known).flatMap { (t, features) =>
     try
       Some(QueryHistory(features, runsOf(t)))
     catch
@@ -111,6 +115,14 @@ class QueryRecorder(
       case NonFatal(e) =>
         warn(s"Can't read the past runs of a query: ${e.getMessage}")
         None
+  }
+
+  override def engineQueryPlanning(): Unit = synchronized {
+    isPlanning = true
+  }
+
+  override def workerAwaited(millis: Long): Unit = synchronized {
+    awaitedMillis += millis
   }
 
   override def inputEstimated(bytes: Option[Long], rows: Option[Long]): Unit = synchronized {
@@ -152,13 +164,16 @@ class QueryRecorder(
       q.stages.filter(s => read.contains(s.id)).map(_.outputBytes).sum
     }
     synchronized {
+      // It failed while this process computed a part of it to plan the rest
+      if isPlanning && outcome != QueryOutcome.FINISHED then
+        ranOn(QueryEngine.Local)
       val silent = Option.when(hasSilent || awaitsUsage)(ResourceUsage.unknown)
       val parts  = Option.when(ranInProcess)(EndedUsage.of(counted)) ++ reportedUsage ++ silent
       QueryUsage(
         engines,
         outcome,
-        queuedMillis,
-        wallMillis,
+        queuedMillis.map(_ + awaitedMillis),
+        wallMillis.map(w => (w - awaitedMillis).max(0)),
         parts.reduceOption(_ + _).getOrElse(ResourceUsage.unknown),
         Option.when(exchanged.nonEmpty)(exchanged.sum),
         template.map(_._1),
@@ -233,6 +248,7 @@ class QueryRecorder(
         Some(plan)
     synchronized {
       ranInProcess = true
+      isPlanning = false
       if usesCluster then
         ranOn(QueryEngine.Cluster)
       if runsHereToo || !usesCluster then

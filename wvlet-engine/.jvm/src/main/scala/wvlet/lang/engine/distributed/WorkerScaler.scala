@@ -122,8 +122,9 @@ final class WorkerScaler(
   @volatile
   private var current = WorkerScaling(policy.minWorkers, policy.maxWorkers)
 
+  // Of the last few, so that one slow start doesn't keep queries off the cluster
   @volatile
-  private var lastStartMillis = starter.startMillis
+  private var starts = Vector(starter.startMillis)
 
   @volatile
   private var startingIds: Seq[String] = Nil
@@ -131,7 +132,7 @@ final class WorkerScaler(
   def maxWorkers: Int         = policy.maxWorkers
   def slots: Int              = starter.slots
   def threads: Int            = starter.threads
-  def startMillis: Long       = lastStartMillis
+  def startMillis: Long       = starts.sorted.apply((starts.size - 1) / 2)
   def failure: Option[String] = current.failure
 
   /** What it wants, and what it waits for */
@@ -293,7 +294,7 @@ final class WorkerScaler(
         if w.joinedMillis.isEmpty then
           w.joinedMillis = Some(now)
           failedStarts = 0
-          lastStartMillis = now - w.startedMillis
+          starts = (starts :+ (now - w.startedMillis)).takeRight(5)
           info(s"Cluster worker ${w.id} joined after ${now - w.startedMillis} ms")
         if !alive then
           State.Failed("ended")

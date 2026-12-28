@@ -419,7 +419,7 @@ class WorkerScalerTest extends UniTest:
       cluster.waitMillis shouldBe 0L
       mode shouldBe Some(ExecutionMode.Distributed)
       // Later queries expect what this start took
-      eventually("the time of the start")(cluster.coordinator.supply.get.startMillis != 3000L)
+      eventually("the time of the start")(cluster.coordinator.supply.get.startMillis < 3000L)
     }
   }
 

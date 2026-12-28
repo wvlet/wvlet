@@ -1063,13 +1063,14 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         QueryResult.empty
       case e @ ExplainPlan(r: Relation, _, _, _, _) if runsOnEngine(r) =>
         val session = activeEngineSession.get
-        reportTemplate(r, isRun = false)
         printOutput(
           withOpenedTables(r) { r =>
             if e.analyze then
               session.explainAnalyze(r)
             else
-              session.explain(r)
+              reportTemplate(r, isRun = false)
+              try session.explain(r)
+              finally context.queryProgressMonitor.queryExplained()
           }
         )
         QueryResult.empty

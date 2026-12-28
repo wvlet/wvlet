@@ -4,6 +4,8 @@ import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.api.v1.query.QueryUsage
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.api.v1.query.QueryOutcome
+import wvlet.lang.api.v1.query.PlanFeatures
+import wvlet.lang.api.v1.query.QueryTemplate
 import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.exec.MemoryContext
@@ -55,6 +57,40 @@ class QueryRecorderTest extends UniTest:
     u.engine shouldBe Some(trino)
     u.resources shouldBe used(7).copy(peakMemoryBytes = Some(4L))
     u.exchangedBytes shouldBe None
+  }
+
+  test("should count the wait for a worker as time in the queue") {
+    val r = QueryRecorder()
+    r.workerAwaited(21_000)
+    val u = r.usage(QueryOutcome.FINISHED, Some(5L), Some(31_000L))
+    u.queuedMillis shouldBe Some(21_005L)
+    u.wallMillis shouldBe Some(10_000L)
+  }
+
+  test("should blame the server's own engine for a query that fails while it is planned") {
+    val r = QueryRecorder()
+    r.engineQueryPlanning()
+    r.usage(QueryOutcome.OUT_OF_MEMORY, None, None).engine shouldBe Some(QueryEngine.Local)
+  }
+
+  test("should tell no other query the past runs of an explained one") {
+    var reads = 0
+    val r     = QueryRecorder(runsOf =
+      _ =>
+        reads += 1
+        Nil
+    )
+    r.history shouldBe None
+    r.templateFound(QueryTemplate(1, "a"), PlanFeatures(), isRun = false)
+    r.history.isDefined shouldBe true
+    r.queryExplained()
+    r.history shouldBe None
+    reads shouldBe 1
+    usageOf(r).template shouldBe None
+    // A store that can't be read doesn't fail the query
+    val broken = QueryRecorder(runsOf = _ => throw IllegalStateException("closed"))
+    broken.templateFound(QueryTemplate(1, "a"), PlanFeatures(), isRun = true)
+    broken.history shouldBe None
   }
 
   test("should leave out a number that one of the engines didn't report") {

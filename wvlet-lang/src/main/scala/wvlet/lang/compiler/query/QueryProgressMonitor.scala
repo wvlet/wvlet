@@ -79,8 +79,17 @@ trait QueryProgressMonitor extends AutoCloseable:
     */
   def templateFound(template: QueryTemplate, features: PlanFeatures, isRun: Boolean): Unit = {}
 
-  /** The past runs of the template found last, for the query that is planned next and no other */
-  def takeHistory(): Option[QueryHistory] = None
+  /** The query of the last [[templateFound]] was explained, and what starts next is another one */
+  def queryExplained(): Unit = {}
+
+  /** The past runs of the template found last; None without one */
+  def history: Option[QueryHistory] = None
+
+  /** The in-process engine plans a query, for which it may already compute parts of it */
+  def engineQueryPlanning(): Unit = {}
+
+  /** The query waited this long for a cluster's first worker to start */
+  def workerAwaited(millis: Long): Unit = {}
 
   /**
     * What the in-process engine is about to read for a query, estimated from its optimized plan.
@@ -140,6 +149,8 @@ object QueryProgressMonitor:
       override def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = m
         .clusterQueryPlanned(progress)
       override def engineQueryRunsHereToo(): Unit             = m.engineQueryRunsHereToo()
+      override def workerAwaited(millis: Long): Unit          = m.workerAwaited(millis)
+      override def engineQueryPlanning(): Unit                = m.engineQueryPlanning()
       override def resources: Option[QueryResources]          = m.resources
       override def statementSent(engine: QueryEngine): Unit   = m.statementSent(engine)
       override def statementEnded(usage: ResourceUsage): Unit = m.statementEnded(usage)
