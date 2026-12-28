@@ -125,7 +125,7 @@ class ClusterTlsTest extends UniTest:
     token,
     timeoutMillis = 5_000,
     tls = tls
-  ).lease("w", leafOnly = false, 0)
+  ).lease("w", leafOnly = false, 0, LeaseCall(1, 1))
 
   private def message(e: Throwable): String = Iterator
     .iterate(e)(_.getCause)

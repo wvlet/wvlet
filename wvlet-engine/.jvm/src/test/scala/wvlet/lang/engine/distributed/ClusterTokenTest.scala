@@ -84,17 +84,17 @@ class ClusterTokenTest extends UniTest:
         val worker = HttpCoordinatorClient(uri, token(onWorker))
         def refused(token: String): Unit =
           val c = HttpCoordinatorClient(uri, ClusterToken(token))
-          intercept[WvletLangException](c.lease("w", leafOnly = false, 0)).statusCode shouldBe
-            StatusCode.PERMISSION_DENIED
+          intercept[WvletLangException](c.lease("w", leafOnly = false, 0, LeaseCall(1, 1)))
+            .statusCode shouldBe StatusCode.PERMISSION_DENIED
         try
-          worker.lease("w", leafOnly = false, 0) shouldBe None
+          worker.lease("w", leafOnly = false, 0, LeaseCall(1, 1)) shouldBe None
           refused("new")
           for
             step <- Seq(Seq("old", "new"), Seq("new", "old"), Seq("new"))
             host <- Seq(onServer, onWorker)
           do
             write(step*)(host)
-            worker.lease("w", leafOnly = false, 0) shouldBe None
+            worker.lease("w", leafOnly = false, 0, LeaseCall(1, 1)) shouldBe None
           refused("old")
         finally
           api.close()

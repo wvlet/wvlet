@@ -29,7 +29,7 @@ import java.io.DataOutputStream
   * of another build is rejected, as fragments are.
   */
 object ClusterWire:
-  final val Version: Int = 13
+  final val Version: Int = 14
 
   /** Write a message with `f` */
   def write(f: DataOutputStream => Unit): Array[Byte] =

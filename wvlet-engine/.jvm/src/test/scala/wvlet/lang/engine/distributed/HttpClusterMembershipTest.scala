@@ -627,8 +627,8 @@ class HttpClusterMembershipTest extends UniTest:
     withCluster(options.withLeaseMillis(200)) { cluster =>
       val c = cluster.coordinator
       c.register(WorkerRegistration(WorkerInfo("w1", "local"), slots = 1, threads = 1))
-      (0 until 30).foreach { _ =>
-        c.lease("w1", leafOnly = false, 0)
+      (0 until 30).foreach { i =>
+        c.lease("w1", leafOnly = false, 0, LeaseCall(1, i))
         Thread.sleep(20)
       }
       c.liveWorkers shouldBe 1

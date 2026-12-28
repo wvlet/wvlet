@@ -222,6 +222,13 @@ enum WorkerProbe:
   case Unknown
 
 /**
+  * Tells a worker's calls of [[CoordinatorApi.lease]] apart: call `number` of `caller`, which makes
+  * one at a time. A call without an answer is made again under the same number, and gets the task
+  * that the first one leased, if any. Otherwise the coordinator would wait for that task forever
+  */
+final case class LeaseCall(caller: Long, number: Long)
+
+/**
   * The control plane between workers and the coordinator (`design/distributed.md`, Leases and
   * retry). [[ClusterCoordinator]] implements it; a worker in the coordinator's process calls it
   * directly, and a worker in another process through a client of the same calls.
@@ -245,7 +252,7 @@ trait CoordinatorApi:
     * Lease the next queued task, waiting up to `waitMillis` for one. With `leafOnly`, only a task
     * that reads no exchange, which a consumer waiting for a lost producer may run on its own thread
     */
-  def lease(worker: String, leafOnly: Boolean, waitMillis: Long): Option[TaskLease]
+  def lease(worker: String, leafOnly: Boolean, waitMillis: Long, call: LeaseCall): Option[TaskLease]
 
   /**
     * Where to fetch `task`'s pages, waiting up to `waitMillis` for a live attempt. `avoid` is an

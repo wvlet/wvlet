@@ -72,6 +72,37 @@ class LocalClusterDurableTest extends UniTest:
     .withDurability(ExchangeDurability.Durable)
     .withExchangeStore(ExchangeStore(store, root).withSegmentBytes(4096))
 
+  private def clusterOf(
+      c: ClusterCoordinator,
+      e: WvletEngine,
+      onRun: ClusterPlan => Unit = _ => ()
+  ): QueryCluster =
+    new QueryCluster:
+      def stats: ClusterStats                                          = c.stats
+      def optimizer: OptimizerOptions                                  = e.optimizer
+      def options: ClusterOptions                                      = c.options
+      def prepare(plan: RuntimePlan): ClusterPlan                      = c.prepare(plan)
+      def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult =
+        onRun(plan)
+        c.run(plan, cancel)
+      def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = c.write(
+        plan,
+        write,
+        cancel
+      )
+
+  // The pages of a cluster's only worker
+  private def pagesOf(worker: () => ClusterWorker, o: ClusterOptions): PageTransport =
+    new PageTransport:
+      def fetcher(w: WorkerInfo, task: ProducerTask, attempt: Int, consumer: String) = PageTransport
+        .direct(
+          worker().output,
+          AttemptId(task.query, task.stage, task.task, attempt),
+          consumer,
+          o.heartbeatMillis,
+          1
+        )
+
   private def objects(store: MemoryObjectStore): Seq[ObjectUri] = store
     .list(root.copy(key = "exchange/"), recursive = true)
     .filterNot(_.isDirectory)
@@ -338,19 +369,10 @@ class LocalClusterDurableTest extends UniTest:
     val e         = engine()
     val o         = options(store).withWorkers(1)
     var worker    = Option.empty[ClusterWorker]
-    val transport =
-      new PageTransport:
-        def fetcher(w: WorkerInfo, task: ProducerTask, attempt: Int, consumer: String) =
-          PageTransport.direct(
-            worker.get.output,
-            AttemptId(task.query, task.stage, task.task, attempt),
-            consumer,
-            o.heartbeatMillis,
-            1
-          )
-    val first = ClusterCoordinator(e, o, transport)
-    val api   = SwitchedCoordinator(first)
-    val w     = ClusterWorker(WorkerInfo("w0", "local/w0"), e, api, transport, o)
+    val transport = pagesOf(() => worker.get, o)
+    val first     = ClusterCoordinator(e, o, transport)
+    val api       = SwitchedCoordinator(first)
+    val w         = ClusterWorker(WorkerInfo("w0", "local/w0"), e, api, transport, o)
     worker = Some(w)
     val seen = java.util.concurrent.atomic.AtomicInteger()
     w.onTaskStart =
@@ -360,16 +382,7 @@ class LocalClusterDurableTest extends UniTest:
     w.start()
     val second = ClusterCoordinator(e, o, transport)
     try
-      val cluster =
-        new QueryCluster:
-          def stats: ClusterStats                                          = first.stats
-          def optimizer: OptimizerOptions                                  = e.optimizer
-          def options: ClusterOptions                                      = first.options
-          def prepare(plan: RuntimePlan): ClusterPlan                      = first.prepare(plan)
-          def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = first.run(plan, cancel)
-          def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = first
-            .write(plan, write, cancel)
-      intercept[Exception](rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3"))
+      intercept[Exception](rows(e.withAccelerator(ClusterAccelerator(clusterOf(first, e))), "q3"))
       val query    = objects(store).head.key.split('/')(1)
       val deadline = System.currentTimeMillis() + 10_000
       while !api.ended.contains(query) && System.currentTimeMillis() < deadline do
@@ -385,6 +398,108 @@ class LocalClusterDurableTest extends UniTest:
     finally
       w.close()
       second.close()
+  }
+
+  test("should repeat a lease call that got no answer") {
+    val calls                    = LeaseCalls()
+    def fails(leafOnly: Boolean) =
+      var sent = LeaseCall(0, 0)
+      intercept[java.io.IOException](
+        calls.run(leafOnly) { c =>
+          sent = c
+          throw java.io.IOException("connection reset")
+        }
+      )
+      sent
+    val first = calls.run(leafOnly = false)(identity)
+    val any   = fails(leafOnly = false)
+    any shouldBe first.copy(number = first.number + 1)
+    // Its answer may be a task that a waiting one can't run
+    val leaf = fails(leafOnly = true)
+    leaf.caller == any.caller shouldBe false
+    calls.run(leafOnly = true)(identity) shouldBe leaf
+    calls.run(leafOnly = false)(identity) shouldBe any
+    calls.run(leafOnly = false)(identity).number shouldBe any.number + 1
+  }
+
+  Seq(ExchangeDurability.None, ExchangeDurability.Durable).foreach { durability =>
+    test(s"should run a task whose lease never reached its worker under ${durability}") {
+      val e           = engine()
+      val expected    = rows(e, "q3")
+      val o           = options(MemoryObjectStore()).withWorkers(1).withDurability(durability)
+      var worker      = Option.empty[ClusterWorker]
+      val transport   = pagesOf(() => worker.get, o)
+      val coordinator = ClusterCoordinator(e, o, transport)
+      val api         = SwitchedCoordinator(coordinator)
+      api.leasesToLose.set(2)
+      api.repeatsCalls = true
+      val w = ClusterWorker(WorkerInfo("w0", "local/w0"), e, api, transport, o)
+      worker = Some(w)
+      w.start()
+      try
+        val accelerated = e.withAccelerator(ClusterAccelerator(clusterOf(coordinator, e)))
+        val answer      = java
+          .util
+          .concurrent
+          .CompletableFuture
+          .supplyAsync(() => rows(accelerated, "q3"))
+        answer.get(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe expected
+        api.leasesToLose.get() shouldBe 0
+      finally
+        w.close()
+        coordinator.close()
+    }
+  }
+
+  test("should not wait for a lost worker's task that nobody reads anymore") {
+    val e         = engine()
+    val expected  = rows(e, "q6")
+    val o         = options(MemoryObjectStore()).withLeaseMillis(1000)
+    val workers   = ConcurrentHashMap[String, ClusterWorker]()
+    val transport =
+      new PageTransport:
+        def fetcher(w: WorkerInfo, task: ProducerTask, attempt: Int, consumer: String) = pagesOf(
+          () => workers.get(w.id),
+          o
+        ).fetcher(w, task, attempt, consumer)
+    val coordinator = ClusterCoordinator(e, o, transport)
+    // The outcome of w0's first task, a scan, never arrives. Its pages do
+    val api0 = SwitchedCoordinator(coordinator)
+    api0.losesReports = true
+    val api1                                         = SwitchedCoordinator(coordinator)
+    def worker(id: String, api: SwitchedCoordinator) =
+      val w = ClusterWorker(WorkerInfo(id, s"local/${id}"), e, api, transport, o)
+      workers.put(id, w)
+      w
+    val w0      = worker("w0", api0)
+    val w1      = worker("w1", api1)
+    val scanned = java.util.concurrent.CountDownLatch(1)
+    w0.onTaskStart = _ => scanned.countDown()
+    val root    = AtomicReference[QueryStage]()
+    val cluster = clusterOf(coordinator, e, plan => root.set(plan.stages.root))
+    w0.start()
+    try
+      val answer = java
+        .util
+        .concurrent
+        .CompletableFuture
+        .supplyAsync(() => rows(e.withAccelerator(ClusterAccelerator(cluster)), "q6"))
+      scanned.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+      w1.start()
+      def isRead =
+        root.get() != null &&
+          api1.completed.asScala.count(_.stage == root.get().id) == root.get().tasks
+      val deadline = System.currentTimeMillis() + 10_000
+      while !isRead && System.currentTimeMillis() < deadline do
+        Thread.sleep(5)
+      isRead shouldBe true
+      answer.isDone shouldBe false
+      w0.kill()
+      answer.get(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe expected
+    finally
+      w0.close()
+      w1.close()
+      coordinator.close()
   }
 
   test("should delete what a query wrote when it isn't resumed") {
@@ -712,7 +827,8 @@ end LocalClusterDurableTest
 private class SwitchedCoordinator(
     @volatile
     var to: CoordinatorApi
-) extends CoordinatorApi:
+) extends CoordinatorApi
+    with wvlet.uni.test.Assertions:
   /** The queries that a coordinator told workers to drop */
   val ended = ConcurrentHashMap.newKeySet[String]()
 
@@ -722,11 +838,28 @@ private class SwitchedCoordinator(
     r.endedQueries.foreach(ended.add)
     r
 
-  def lease(worker: String, leafOnly: Boolean, waitMillis: Long) = to.lease(
-    worker,
-    leafOnly,
-    waitMillis
-  )
+  /** The attempts whose completion arrived */
+  val completed = ConcurrentHashMap.newKeySet[AttemptId]()
+
+  /** Whether reports of finished tasks get lost */
+  @volatile
+  var losesReports = false
+
+  /** Whether the call before each lease call arrives once more after it */
+  @volatile
+  var repeatsCalls = false
+
+  /** How many leases still get lost on their way to a worker */
+  val leasesToLose = java.util.concurrent.atomic.AtomicInteger()
+
+  def lease(worker: String, leafOnly: Boolean, waitMillis: Long, call: LeaseCall) =
+    val l = to.lease(worker, leafOnly, waitMillis, call)
+    if repeatsCalls && call.number > 1 then
+      // It would lease a task that no worker gets
+      to.lease(worker, leafOnly, 0, call.copy(number = call.number - 1)) shouldBe None
+    if l.isDefined && leasesToLose.getAndUpdate(n => math.max(0, n - 1)) > 0 then
+      throw CoordinatorUnreachable(java.io.IOException("connection reset"))
+    l
 
   def locate(task: ProducerTask, avoid: Int, waitMillis: Long) = to.locate(task, avoid, waitMillis)
   def complete(
@@ -735,7 +868,11 @@ private class SwitchedCoordinator(
       stats: IndexedSeq[BucketStats],
       keys: Map[Int, KeyStats],
       files: Seq[WrittenFile]
-  ): Unit = to.complete(worker, attempt, stats, keys, files)
+  ): Unit =
+    if losesReports then
+      throw CoordinatorUnreachable(java.io.IOException("connection reset"))
+    to.complete(worker, attempt, stats, keys, files)
+    completed.add(attempt)
 
   def fail(worker: String, attempt: AttemptId, error: Throwable, cause: TaskFailure): Unit = to
     .fail(worker, attempt, error, cause)

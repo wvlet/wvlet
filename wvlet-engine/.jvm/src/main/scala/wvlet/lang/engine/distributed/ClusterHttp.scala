@@ -406,8 +406,10 @@ final class CoordinatorServer(
         val r                        = api.heartbeat(worker, load, draining)
         Reply.ok(writeHeartbeat(_, r))
       case IndexedSeq("cluster", "lease") =>
-        val (worker, leafOnly, wait) = in(i => (i.readUTF(), i.readBoolean(), i.readLong()))
-        val lease                    = api.lease(worker, leafOnly, wait)
+        val (worker, leafOnly, wait, call) = in(i =>
+          (i.readUTF(), i.readBoolean(), i.readLong(), LeaseCall(i.readLong(), i.readLong()))
+        )
+        val lease = api.lease(worker, leafOnly, wait, call)
         Reply.ok { out =>
           out.writeBoolean(lease.isDefined)
           lease.foreach(writeLease(out, _))
@@ -537,11 +539,18 @@ final class HttpCoordinatorClient(
       }
     )(readHeartbeat)
 
-  def lease(worker: String, leafOnly: Boolean, waitMillis: Long): Option[TaskLease] =
+  def lease(
+      worker: String,
+      leafOnly: Boolean,
+      waitMillis: Long,
+      leaseCall: LeaseCall
+  ): Option[TaskLease] =
     call("lease", waitMillis) { out =>
       out.writeUTF(worker)
       out.writeBoolean(leafOnly)
       out.writeLong(waitMillis)
+      out.writeLong(leaseCall.caller)
+      out.writeLong(leaseCall.number)
     } { in =>
       if in.readBoolean() then
         Some(readLease(in))

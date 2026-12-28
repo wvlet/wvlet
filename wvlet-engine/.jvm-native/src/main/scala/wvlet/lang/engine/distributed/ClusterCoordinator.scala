@@ -1217,30 +1217,44 @@ class ClusterCoordinator(
   // Whether a query still needs an attempt on `w`
   private def holdsNeeded(w: WorkerState): Boolean = runs.exists(r => !r.isDone && r.needs(w))
 
-  def lease(worker: String, leafOnly: Boolean, waitMillis: Long): Option[TaskLease] = lock
-    .synchronized {
-      def state                                    = workers.get(worker).filter(!_.gone)
-      def pick(w: WorkerState): Pending => Boolean =
-        val may = mayRun(w)
-        p =>
-          (
-            !leafOnly || isLeaf(p)
-          ) && may(p)
-      state.foreach(_.contacted())
-      def leasable = !closed && queue.nonEmpty && state.exists(w => queue.exists(pick(w)))
-      if waitMillis > 0 && !leasable then
-        lock.wait(waitMillis)
-      val w = state
-      val i = w.fold(-1)(s => next(pick(s)))
-      if closed || i < 0 then
-        None
+  def lease(
+      worker: String,
+      leafOnly: Boolean,
+      waitMillis: Long,
+      call: LeaseCall
+  ): Option[TaskLease] = lock.synchronized {
+    def answered = workers.get(worker).filter(!_.gone).flatMap(_.answerTo(call))
+    def state    = workers.get(worker).filter(!_.gone)
+    def pick(w: WorkerState): Pending => Boolean =
+      val may = mayRun(w)
+      p =>
+        (
+          !leafOnly || isLeaf(p)
+        ) && may(p)
+    state.foreach(_.contacted())
+    def leasable = !closed && queue.nonEmpty && state.exists(w => queue.exists(pick(w)))
+    if waitMillis > 0 && answered.isEmpty && !leasable then
+      lock.wait(waitMillis)
+    val w       = state
+    val earlier = answered
+    val i       =
+      if closed || earlier.isDefined then
+        -1
       else
-        val p = queue.remove(i)
-        val l = p.run.newAttempt(p.stage, p.task, w.get)
-        p.run.lastLease = stats.tasks.incrementAndGet()
-        lock.notifyAll()
-        Some(l)
-    }
+        w.fold(-1)(s => next(pick(s)))
+    if earlier.isDefined then
+      earlier.flatten
+    else if i < 0 then
+      w.foreach(_.answer(call, None))
+      None
+    else
+      val p = queue.remove(i)
+      val l = p.run.newAttempt(p.stage, p.task, w.get)
+      p.run.lastLease = stats.tasks.incrementAndGet()
+      w.get.answer(call, Some(l))
+      lock.notifyAll()
+      Some(l)
+  }
 
   // The first queued task to pick, of the run with the fewest tasks running, and of those the one
   // that got a slot the longest ago. A lost worker's task goes first, as its consumers hold slots
@@ -1503,6 +1517,7 @@ class ClusterCoordinator(
         .tasks
         .foreach(_.foreach(ts => Option(ts.current).foreach(_.end(ClusterTaskStatus.STOPPED))))
       runs -= run
+      workers.values.foreach(_.forgetLeases(run.id))
       queue.filterInPlace(_.run ne run)
       ended += run.id
       while ended.size > ClusterCoordinator.EndedQueriesKept do
@@ -1672,6 +1687,25 @@ class ClusterCoordinator(
         ClusterWorkerStatus.DRAINING
       else
         ClusterWorkerStatus.ACTIVE
+
+    // The last lease call of each of its callers, and the answer
+    private val leaseCalls = mutable.HashMap.empty[Long, (Long, Option[TaskLease])]
+
+    /**
+      * The answer that `call` already got, or no task if its caller has made a later one since.
+      * None for a new call
+      */
+    def answerTo(call: LeaseCall): Option[Option[TaskLease]] = leaseCalls
+      .get(call.caller)
+      .filter((number, _) => call.number <= number)
+      .map((number, lease) => lease.filter(_ => call.number == number))
+
+    def answer(call: LeaseCall, lease: Option[TaskLease]): Unit =
+      leaseCalls(call.caller) = (call.number, lease)
+
+    def forgetLeases(query: String): Unit = leaseCalls.mapValuesInPlace { case (_, (n, l)) =>
+      (n, l.filter(_.attempt.query != query))
+    }
 
     // Readers decided after this worker leased their attempts, sent with the next heartbeat
     val readerUpdates = mutable.LinkedHashMap.empty[AttemptId, IndexedSeq[Set[String]]]
@@ -2927,9 +2961,10 @@ class ClusterCoordinator(
         else
           ProducerLocation.Wait
 
-    // An uncommitted task whose attempt may still write to the store
+    // An uncommitted task whose attempt may still write to the store. An attempt that nobody reads
+    // anymore isn't marked lost with its worker, which never reports it
     private def writing(ts: TaskState): Boolean =
-      ts.committed < 0 && ts.current != null && !ts.current.lost
+      ts.committed < 0 && ts.current != null && !ts.current.lost && !ts.current.worker.gone
 
     /** Wait until every task of the root stage committed its files */
     def awaitFiles(): Unit =
