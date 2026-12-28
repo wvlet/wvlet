@@ -94,7 +94,12 @@ case class ReplayResult(
   * An engine that can't run a query, or returns other rows than most engines do, is no candidate
   * for its template.
   */
-class DispatchReplay(measured: Seq[MeasuredRun], threads: Int = 20, clusterThreads: Int = 40):
+class DispatchReplay(
+    measured: Seq[MeasuredRun],
+    threads: Int = 20,
+    clusterThreads: Int = 40,
+    options: DispatchOptions = DispatchOptions()
+):
   private type Query = (String, String)
 
   private def isEngineFailure(r: MeasuredRun): Boolean =
@@ -249,7 +254,7 @@ class DispatchReplay(measured: Seq[MeasuredRun], threads: Int = 20, clusterThrea
         else
           Nil
       val learned = Seq(false, true).map { trials =>
-        val policy = DispatchPolicy(DispatchOptions(trials = trials))
+        val policy = DispatchPolicy(options.withTrials(trials))
         run(
           if trials then
             "learned, trials"
@@ -466,7 +471,13 @@ object DispatchReplay:
       .distinct
       .sorted
       .foreach((t, e) => println(s"ROUNDED\t${t}\t${e}"))
-    val replay = DispatchReplay(measured)
+    // Choose a value by the tuning part only
+    val options =
+      sys
+        .props
+        .get("replay.minGainMillis")
+        .fold(DispatchOptions())(ms => DispatchOptions().withMinGainMillis(ms.toDouble))
+    val replay = DispatchReplay(measured, options = options)
     println("EXCLUDED\ttemplate\tengine\treason")
     replay
       .excluded
