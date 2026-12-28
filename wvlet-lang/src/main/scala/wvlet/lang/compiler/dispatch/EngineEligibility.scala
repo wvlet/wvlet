@@ -320,6 +320,7 @@ object EngineEligibility:
         typed.flatMap(comparisonReason),
         typed.flatMap(decimalReason),
         typed.flatMap(argumentReason),
+        typed.flatMap(conditionReason),
         typed.flatMap(duplicateReason),
         parsed.flatMap(callReason),
         subQueryReasons,
@@ -516,6 +517,41 @@ object EngineEligibility:
         case _ =>
           isWholeNumber(e)
 
+    /** The Wvlet engine takes a number for a condition, and Trino refuses it */
+    private def conditionReason(n: SyntaxTreeNode): Option[String] =
+      val conditions =
+        n match
+          case f: Filter =>
+            List(f.filterExpr)
+          case JoinOn(e, _) =>
+            List(e)
+          case And(l, r, _) =>
+            List(l, r)
+          case Or(l, r, _) =>
+            List(l, r)
+          case Not(e, _) =>
+            List(e)
+          case i: IfExpr =>
+            List(i.cond)
+          case w: WhenClause =>
+            List(w.condition)
+          case f: FunctionApply =>
+            f.filter.toList
+          case _ =>
+            Nil
+      Option.unless(conditions.forall(isCondition))("has a condition that isn't a boolean")
+
+    private def isCondition(e: Expression): Boolean =
+      e match
+        case ParenthesizedExpression(c, _) =>
+          isCondition(c)
+        case _: NullLiteral =>
+          false
+        case _: ConditionalExpression =>
+          true
+        case _ =>
+          kindOf(e) == "boolean"
+
     /** Hive converts an argument of another type, where the other engines fail */
     private def argumentReason(n: SyntaxTreeNode): Option[String] =
       n match
@@ -680,30 +716,44 @@ object EngineEligibility:
       val tables = nodes.collect { case t: TableRef =>
         t.name.leafName.toLowerCase
       }
-      val read  = scans.filter(s => tables.contains(s.name.name.toLowerCase))
-      val named =
-        nodes
-          .collect {
-            case c: SingleColumn =>
-              c.nameExpr.leafName.toLowerCase
-            case a: AliasedRelation =>
-              a.alias.leafName.toLowerCase
-          }
-          .toSet
+      val read    = scans.filter(s => tables.contains(s.name.name.toLowerCase))
+      val aliases = nodes.collect { case a: AliasedRelation =>
+        a.alias.leafName.toLowerCase
+      }
+      // Names that give or call something instead of reading a column
+      val notRead = nodes.flatMap {
+        case c: SingleColumn if !isColumn(c.expr, c.nameExpr.leafName) =>
+          List(c.nameExpr)
+        case FunctionApply(f: Identifier, _, _, _, _, _) =>
+          List(f)
+        case DotRef(_, f, _, _) =>
+          List(f)
+        case _ =>
+          Nil
+      }
       val known =
-        read.flatMap(_.relationType.fields).map(_.name.name.toLowerCase).toSet ++ named ++ tables ++
-          read.flatMap(s => s.name.catalog.toList ++ s.name.schema).map(_.toLowerCase) ++
-          reviewedFunctions ++ unnamed.map(_.toLowerCase)
+        read.flatMap(_.relationType.fields).map(_.name.name.toLowerCase).toSet ++ aliases ++
+          tables ++ read.flatMap(s => s.name.catalog.toList ++ s.name.schema).map(_.toLowerCase) ++
+          unnamed.map(_.toLowerCase)
       tables.forall(t => read.exists(_.name.name.equalsIgnoreCase(t))) &&
-      nodes
-        .collect { case n: NameExpr =>
-          n.leafName.toLowerCase
-        }
-        .forall(known.contains)
+      nodes.forall {
+        case n: NameExpr if notRead.exists(_ eq n) =>
+          true
+        case d: DotRef =>
+          val name = d.name.leafName.toLowerCase
+          known.contains(name) || reviewedFunctions.contains(name)
+        case n: NameExpr =>
+          known.contains(n.leafName.toLowerCase)
+        case _ =>
+          true
+      }
 
     end readsOnlyItsTables
 
-    /** Engines read an alias of the select list in HAVING and GROUP BY of SQL differently */
+    /**
+      * Engines read an alias of the select list in HAVING, GROUP BY, and the expressions of ORDER
+      * BY differently
+      */
     private def aliasReasons: List[String] =
       def namesAlias(e: SyntaxTreeNode): Boolean = nodesOf(e).exists {
         case n: NameExpr =>
@@ -719,10 +769,12 @@ object EngineEligibility:
                 namesAlias(f.filterExpr)
               case k: UnresolvedGroupingKey =>
                 namesAlias(k.child)
+              case o: SortItem if !o.sortKey.isInstanceOf[Identifier] =>
+                namesAlias(o.sortKey)
               case _ =>
                 false
             }
-        )("filters or groups in SQL by an alias")
+        )("filters, groups, or sorts in SQL by an alias")
         .toList
 
     private def firstTypeOf(r: Relation): Option[DataType] =
@@ -1009,6 +1061,11 @@ object EngineEligibility:
       case FunctionApply(n: Identifier, _, _, _, _, _)
           if !sqlFunctions.contains(n.leafName.toLowerCase) =>
         Some(s"calls ${n.leafName}, which isn't known to agree")
+      case a: AliasedRelation if a.columnNames.isDefined =>
+        Some("names the columns of a relation in its alias")
+      // Hive replaces it, also in quotes
+      case s: StringLiteral if s.unquotedValue.contains("${") =>
+        Some("has a ${ in a string")
       case Join(JoinType.FullOuterJoin, _, _, _, _, _) =>
         Some("has a full join")
       case a: AllColumnsWithModifiers if a.renames.nonEmpty || a.replaces.nonEmpty =>

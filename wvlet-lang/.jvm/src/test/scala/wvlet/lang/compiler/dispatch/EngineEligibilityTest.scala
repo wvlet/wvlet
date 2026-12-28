@@ -367,7 +367,7 @@ class EngineEligibilityTest extends UniTest:
   test("should refuse an alias in HAVING or GROUP BY of SQL") {
     sql("select v, count(*) as n from t group by v having v > 'a'") shouldBe Nil
     sql("select v, count(*) as id from t group by v having id > 1") shouldContain
-      "filters or groups in SQL by an alias"
+      "filters, groups, or sorts in SQL by an alias"
     allowed("from t group by v agg _.count as n where n > 1")
   }
 
@@ -392,6 +392,50 @@ class EngineEligibilityTest extends UniTest:
     refused("from t where exists { from u where uid = 1 } select id", "has a subquery")
     sql("select count(*) as n from (select * from u a join u b on a.uid = b.uid) x") shouldContain
       "joins relations that share a column name"
+  }
+
+  test("should refuse a sort by an expression over an alias in SQL") {
+    val wv                 = connector("wvlet", "wvlet")
+    def reasons(q: String) = verdict(q, wv, isSQL = true).reasons
+    reasons("select 0 - uid as uid from u order by uid") shouldBe Nil
+    reasons("select uid from u order by uid + 0") shouldBe Nil
+    reasons("select 0 - uid as uid from u order by uid + 0") shouldBe
+      List("filters, groups, or sorts in SQL by an alias")
+  }
+
+  test("should refuse a condition that isn't a boolean") {
+    val b = Map("b" -> Seq("id" -> "int", "ok" -> "boolean"))
+    verdict("from b where ok and not ok select id", tables = b).reasons shouldBe Nil
+    verdict("from b select (if ok then 1 else 0) as x", tables = b).reasons shouldBe Nil
+    val refusals = List(
+      "from t where id select v",
+      "from t where not id select v",
+      "from t where v = 'a' and id select v",
+      "from t select (if id then 1 else 0) as x",
+      "from t join u on t.id select u.w"
+    )
+    refusals.foreach(q => verdict(q).reasons shouldContain "has a condition that isn't a boolean")
+  }
+
+  test("should refuse an alias with a list of columns") {
+    sql("select x.uid from u as x") shouldBe Nil
+    sql("select a from u as x(a, b)") shouldContain "names the columns of a relation in its alias"
+  }
+
+  test("should refuse a subquery whose names hide a read of the columns around it") {
+    val reason = "has a subquery that may read the columns around it"
+    allowed("from t where id in (from u where w = 'a' select uid) select id")
+    verdict("from t where id in (from u where w = v select v = uid) select id")
+      .reasons shouldContain reason
+    val day = tables.updated("t", Seq("id" -> "long", "day" -> "long"))
+    verdict("from t where id in (from u where uid = day select uid) select id", tables = day)
+      .reasons shouldContain reason
+  }
+
+  test("should refuse text that Hive replaces") {
+    allowed("from t where v = 'a$b' select id")
+    verdict("select id from t where v = '${system:user.name}'", isSQL = true).reasons shouldContain
+      "has a ${ in a string"
   }
 
   test("should refuse a sum of large literals on Hive") {
