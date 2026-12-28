@@ -253,8 +253,8 @@ trait LogTable extends WarehouseTable:
       Option.when(ranges.forall(_.isDefined))(ranges.flatten.flatten)
     }
 
-  // The min, the max, and the non-null rows of a column over all files, by its name in lower case.
-  // Every key or index lookup of a mirrored OLTP table asks for them
+  // The union of a column's file ranges, with all rows of those files. Kept, since every key-prefix
+  // or index lookup of a mirrored OLTP table asks for it
   private lazy val totals = TrieMap.empty[String, Option[ColumnPartRange]]
 
   private def totalOf(column: String): Option[ColumnPartRange] = totals.getOrElseUpdate(
