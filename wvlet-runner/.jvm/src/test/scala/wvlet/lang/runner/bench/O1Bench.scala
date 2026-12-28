@@ -119,6 +119,11 @@ object O1Bench extends LogSupport:
   case class Latency(kind: String, count: Long, p50Micros: Long, p99Micros: Long):
     override def toString: String = s"${kind}: n=${count} p50=${p50Micros}us p99=${p99Micros}us"
 
+  object Latency:
+    def of(kind: String, micros: LongBuffer): Latency =
+      val s = micros.sorted
+      Latency(kind, s.length, percentile(s, 0.50), percentile(s, 0.99))
+
   /**
     * @param kinds
     *   committed transactions by kind, each latency including its retries
@@ -341,6 +346,9 @@ object O1Bench extends LogSupport:
     onStart(measureAt, endAt)
     go.countDown()
     done.await()
+    // Without clients, the measured time is for what the caller runs meanwhile
+    if o.clients == 0 && timed then
+      TimeUnit.NANOSECONDS.sleep(endAt - System.nanoTime())
     val elapsed = (System.nanoTime() - start) / 1e9
     Option(error.get()).foreach(e => throw e)
 
@@ -350,8 +358,7 @@ object O1Bench extends LogSupport:
       .toSeq
       .sortBy(_._1)
       .map { (kind, buf) =>
-        val s = buf.sorted
-        Latency(kind, s.length, percentile(s, 0.50), percentile(s, 0.99))
+        Latency.of(kind, buf)
       }
     val ks = latencies(kinds)
     Result(

@@ -15,6 +15,7 @@ package wvlet.lang.runner.bench
 
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.oltp.bench.O1Txn
 import wvlet.lang.oltp.bench.O1Workload
 import wvlet.lang.oltp.bench.PgTpcc
@@ -24,6 +25,7 @@ import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.oltp.Isolation
 import wvlet.uni.io.FileSystem
 import wvlet.uni.json.JSON.*
@@ -39,10 +41,16 @@ trait HtapAnalyst extends AutoCloseable:
   /** The rows of `query`, with the heartbeat it saw as the last column */
   def run(query: HtapQuery): Seq[IndexedSeq[Long]]
 
+/** Runs the lookups of one thread of [[HtapBench]] */
+trait HtapLookupClient extends AutoCloseable:
+  /** The number of rows that `statement` returns */
+  def count(statement: String): Int
+
 /** An open database under one side's settings */
 trait HtapSession extends AutoCloseable:
   def newTxnClient(): O1Client
   def newAnalyst(): HtapAnalyst
+  def newLookupClient(): HtapLookupClient
 
   /** Commits `micros` as the time in `heartbeat`. Called by one thread at a time */
   def beat(micros: Long): Unit
@@ -67,7 +75,7 @@ class WvletHtapSession(o: HtapBench.Options, side: HtapBench.Side, dir: String) 
     `type` = "oltp",
     properties =
       Map(
-        "ddl"       -> HtapBench.ddl,
+        "ddl"       -> o.ddl,
         "isolation" -> o.isolation.toString.toLowerCase,
         "path"      -> s"${dir}/store"
       ) ++ side.connectorProperties(dir)
@@ -79,8 +87,15 @@ class WvletHtapSession(o: HtapBench.Options, side: HtapBench.Side, dir: String) 
     properties = side.engineProperties(dir)
   )
 
-  private val provider   = ConnectorProvider(workEnv)
-  private val store      = provider.getConnector(oltp).keyedTables.get
+  private val provider = ConnectorProvider(workEnv)
+  private val store    = provider.getConnector(oltp).keyedTables.get
+  if side.disabled.nonEmpty then
+    provider.getConnector(engine) match
+      case w: WvletEngineConnector =>
+        w.session.setOptimizer(OptimizerOptions.fromSystem().withDisabled(side.disabled.toSeq*))
+      case other =>
+        throw IllegalStateException(s"Not the wvlet engine: ${other}")
+
   private val statements = O1Statements(oltp.name, o.workload.widths, fixedWidth = true)
 
   private def newWvletClient(): WvletO1Client = WvletO1Client(
@@ -134,6 +149,14 @@ class WvletHtapSession(o: HtapBench.Options, side: HtapBench.Side, dir: String) 
 
       override def close(): Unit = client.close()
 
+  override def newLookupClient(): HtapLookupClient =
+    new HtapLookupClient:
+      private val client                         = newWvletClient()
+      override def count(statement: String): Int =
+        WvletHtapSession.rowsOf(client.run(statement)).size
+
+      override def close(): Unit = client.close()
+
   override def beat(micros: Long): Unit =
     val t = store.begin()
     try
@@ -184,7 +207,7 @@ class PgHtapSession(o: HtapBench.Options, name: String) extends HtapSession:
   /** Creates the tables and fills them */
   def load(): Unit =
     val st = control.createStatement()
-    HtapBench.ddl.split(";").map(_.trim).filter(_.nonEmpty).foreach(st.execute)
+    o.ddl.split(";").map(_.trim).filter(_.nonEmpty).foreach(st.execute)
     val connections = ThreadLocal.withInitial(() => connect(autoCommit = false))
     val opened      = java.util.concurrent.ConcurrentLinkedQueue[Connection]()
     try
@@ -233,6 +256,9 @@ class PgHtapSession(o: HtapBench.Options, name: String) extends HtapSession:
           st.close()
 
       override def close(): Unit = c.close()
+
+  override def newLookupClient(): HtapLookupClient =
+    throw UnsupportedOperationException("Lookups run only on the target wvlet")
 
   override def beat(micros: Long): Unit =
     upsertBeat.setLong(1, micros)

@@ -13,9 +13,12 @@
  */
 package wvlet.lang.runner.bench
 
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.bench.O1Store
 import wvlet.lang.oltp.bench.O1Workload
+import wvlet.lang.oltp.bench.OltpBench.LongBuffer
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.log.LogSupport
@@ -23,6 +26,7 @@ import wvlet.uni.log.LogSupport
 import java.lang.management.ManagementFactory
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.LockSupport
 import scala.collection.mutable
@@ -39,6 +43,7 @@ import scala.jdk.CollectionConverters.*
   *     connector), or `lstore` (they read the L-Store database at `{dir}/lstore`)
   *   - the keys are properties of the `oltp` connector, or with the prefix `engine.` those of the
   *     `wvlet` connector. `{dir}` in a value is the side's own folder
+  *   - `disable=<optimization>[+<optimization>...]` turns optimizations of the engine off
   *
   * So a new way to read is a new side, not a change here. A side with the connector's `mirror`
   * property starts each round once the mirror has every commit. The store is loaded once, and each
@@ -54,16 +59,20 @@ import scala.jdk.CollectionConverters.*
   * numbers have no network or protocol in them, and PostgreSQL's do.
   *
   * Options (`--name=value`): target (wvlet or postgres), side (repeatable), rounds, clients,
-  * analysts, seconds and warmup (seconds, of each round), transactions (of each kind per client,
-  * run instead of the seconds), query-millis (see below), beat-millis (the time between
-  * heartbeats), warehouses, customers (per district), items, orders (per district, before the first
-  * transaction), txn (wvlet: statements, or api: the keyed-table API), iso (si or ssi), dir (for
-  * the stores), and url, user, password (postgres).
+  * analysts, lookups (see below), seconds and warmup (seconds, of each round), transactions (of
+  * each kind per client, run instead of the seconds), query-millis (see below), beat-millis (the
+  * time between heartbeats), warehouses, customers (per district), items, orders (per district,
+  * before the first transaction), txn (wvlet: statements, or api: the keyed-table API), iso (si or
+  * ssi), dir (for the stores), and url, user, password (postgres).
   *
   * An analyst starts a query as soon as the one before it ends, so a side with fast queries runs
   * many more of them, and their work takes CPU from the transactions. With `query-millis`, it
   * starts them that far apart. Every side then does the same analytic work, if all can keep that
   * pace.
+  *
+  * With `lookups` (wvlet only), that many threads each run the single-statement queries of
+  * [[HtapLookups]] in turn without pauses, on every side, and `item` and `orders` get an index.
+  * `clients=0` runs them on an idle store: no transactions, and no heartbeats after the first.
   */
 object HtapBench extends LogSupport:
   /** What the analytic queries of a side read */
@@ -77,7 +86,7 @@ object HtapBench extends LogSupport:
     def isPlainScan: Boolean = reads == Reads.Tables && properties.isEmpty
 
     private def in(dir: String, isEngine: Boolean): Map[String, String] = properties.collect {
-      case (k, v) if k.startsWith(Side.enginePrefix) == isEngine =>
+      case (k, v) if k != Side.disableKey && k.startsWith(Side.enginePrefix) == isEngine =>
         k.stripPrefix(Side.enginePrefix) -> v.replace("{dir}", dir)
     }
 
@@ -91,6 +100,12 @@ object HtapBench extends LogSupport:
           Map.empty
       lstore ++ in(dir, isEngine = true)
 
+    /** The optimizations of the engine that this side runs without */
+    def disabled: Set[Optimization] =
+      properties
+        .get(Side.disableKey)
+        .fold(Set.empty)(names => OptimizerOptions.parse(names.replace('+', ',')).disabled)
+
     override def toString: String =
       (s"${name}:${reads.toString.toLowerCase}" +: properties.toSeq.map((k, v) => s"${k}=${v}"))
         .mkString(",")
@@ -99,6 +114,7 @@ object HtapBench extends LogSupport:
 
   object Side:
     private val enginePrefix = "engine."
+    private val disableKey   = "disable"
 
     def parse(s: String): Side =
       def invalid = IllegalArgumentException(
@@ -131,6 +147,7 @@ object HtapBench extends LogSupport:
       rounds: Int = 3,
       clients: Int = 16,
       analysts: Int = 1,
+      lookups: Int = 0,
       seconds: Int = 60,
       warmup: Int = 10,
       transactions: Option[Int] = None,
@@ -152,6 +169,12 @@ object HtapBench extends LogSupport:
         Seq(Side("txn", Reads.None), Side("direct", Reads.Tables))
       else
         sides
+
+    def ddl: String =
+      if lookups > 0 then
+        HtapBench.ddl + HtapLookups.indexDdl
+      else
+        HtapBench.ddl
 
     /** The same initial rows every time, so that two targets can be compared */
     lazy val workload: O1Workload = O1Workload(
@@ -190,6 +213,8 @@ object HtapBench extends LogSupport:
           o.copy(clients = v.toInt)
         case Array("analysts", v) =>
           o.copy(analysts = v.toInt)
+        case Array("lookups", v) =>
+          o.copy(lookups = v.toInt)
         case Array("seconds", v) =>
           o.copy(seconds = v.toInt)
         case Array("warmup", v) =>
@@ -242,7 +267,13 @@ object HtapBench extends LogSupport:
   case class Sample(query: String, millis: Double, ageAtStart: Double, ageAtEnd: Double)
 
   /** One side's turn in one round */
-  case class Round(side: String, txns: O1Bench.Result, samples: Seq[Sample], gcMillis: Long)
+  case class Round(
+      side: String,
+      txns: O1Bench.Result,
+      samples: Seq[Sample],
+      gcMillis: Long,
+      lookups: Seq[O1Bench.Latency] = Nil
+  )
 
   /**
     * @param loadedRows
@@ -274,8 +305,9 @@ object HtapBench extends LogSupport:
       val lines = Seq.newBuilder[String]
       lines +=
         s"target=${o.target} (${where}) warehouses=${o.warehouses} orders=${o.orders} clients=${o
-            .clients} analysts=${o.analysts} seconds=${o.seconds} warmup=${o.warmup} rounds=${o
-            .rounds} iso=${o.isolation} beat-millis=${o.beatMillis} query-millis=${o.queryMillis}"
+            .clients} analysts=${o.analysts} lookups=${o.lookups} seconds=${o.seconds} warmup=${o
+            .warmup} rounds=${o.rounds} iso=${o.isolation} beat-millis=${o
+            .beatMillis} query-millis=${o.queryMillis}"
       lines += s"loaded-rows=${loadedDigest}"
       rounds.foreach { r =>
         lines +=
@@ -299,6 +331,18 @@ object HtapBench extends LogSupport:
               f"  ${kind}: p50=${median(ls.map(_.p50Micros.toDouble))}%.0fus p99=${median(
                   ls.map(_.p99Micros.toDouble)
                 )}%.0fus"
+          }
+        roundsOf(s)
+          .flatMap(_.lookups)
+          .groupBy(_.kind)
+          .toSeq
+          .sortBy(_._1)
+          .foreach { (kind, ls) =>
+            def micros(of: O1Bench.Latency => Long): String =
+              val xs = ls.map(of)
+              f"${median(xs.map(_.toDouble))}%.0fus (${xs.min} to ${xs.max})"
+            lines += s"  lookup ${kind}: n=${ls.map(_.count).sum} p50=${micros(_.p50Micros)} " +
+              s"p99=${micros(_.p99Micros)}"
           }
         val byQuery = roundsOf(s).flatMap(_.samples).groupBy(_.query)
         if s.reads != Reads.None then
@@ -412,6 +456,7 @@ object HtapBench extends LogSupport:
       o.orders * o.warehouses >= 20,
       s"Too few orders for the queries: ${o.orders} per district of ${o.warehouses} warehouses"
     )
+    require(o.lookups == 0 || o.target == "wvlet", "Only the target wvlet runs lookups")
     o.target match
       case "wvlet" =>
         o.dir match
@@ -438,7 +483,7 @@ object HtapBench extends LogSupport:
     val sides = o.sidesOrDefault
     val load  = s"${root}/${loadedName}"
     timed(s"Loaded ${o.warehouses} warehouses") {
-      O1Store.load(IOPath.parse(s"${load}/store"), ddl, o.workload, loadThreads)
+      O1Store.load(IOPath.parse(s"${load}/store"), o.ddl, o.workload, loadThreads)
     }
     def dirOf(s: Side) = s"${root}/${s.name}"
     sides.foreach(s => copyFolder(load, dirOf(s)))
@@ -575,7 +620,7 @@ object HtapBench extends LogSupport:
     s.beat(nowMicros())
     val heart =
       background("htap-beat") {
-        while !stop do
+        while !stop && o.clients > 0 do
           s.beat(nowMicros())
           Thread.sleep(o.beatMillis)
       }
@@ -611,6 +656,36 @@ object HtapBench extends LogSupport:
             }
           }
         }
+    val lookups       = HtapLookups.of(o)
+    val lookupTimes   = lookups.map(_ => LongBuffer())
+    val lookupThreads = (0 until o.lookups).map { i =>
+      background(s"htap-lookup-${i}") {
+        val times = lookups.map(_ => LongBuffer())
+        closing(s.newLookupClient()) { client =>
+          val rnd     = ThreadLocalRandom.current()
+          var isFirst = true
+          while isFirst || !stop do
+            isFirst = false
+            lookups
+              .zip(times)
+              .foreach { (q, buf) =>
+                val statement = q.statement(rnd)
+                val start     = System.nanoTime()
+                val rows      = client.count(statement)
+                val end       = System.nanoTime()
+                if !q.rows(rows) then
+                  throw IllegalStateException(s"${rows} rows returned by: ${statement}")
+                if o.transactions.isDefined ||
+                  measured.exists((from, until) => start >= from && end <= until)
+                then
+                  buf.add((end - start) / 1000)
+              }
+        }
+        lookupTimes.synchronized {
+          lookupTimes.zip(times).foreach((all, mine) => mine.sorted.foreach(all.add))
+        }
+      }
+    }
     val gcBefore = gcMillis()
     val txns     =
       try
@@ -622,13 +697,19 @@ object HtapBench extends LogSupport:
         )
       finally
         stop = true
-        (heart +: analysts).foreach(_.join())
+        (heart +: (analysts ++ lookupThreads)).foreach(_.join())
     val gc = gcMillis() - gcBefore
     Option(error.get()).foreach(e => throw e)
     val consistent = s.isConsistent
     if !consistent then
       throw IllegalStateException(s"The tables are inconsistent after a round of ${side.name}")
-    Round(side.name, txns.copy(consistent = Some(consistent)), samples.toSeq, gc)
+    Round(
+      side.name,
+      txns.copy(consistent = Some(consistent)),
+      samples.toSeq,
+      gc,
+      lookups.zip(lookupTimes).map((q, t) => O1Bench.Latency.of(q.name, t)).filter(_.count > 0)
+    )
 
   end runRound
 
