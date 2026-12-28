@@ -69,14 +69,14 @@ trait numeric = {
   def acosh in trino: double = sql"ln(cast(${this} as double) + sqrt(cast(${this} as double) - 1) * sqrt(cast(${this} as double) + 1))"
   def acosh in snowflake: double = sql"acosh(${this})"
   def acosh in bigquery: double = sql"acosh(${this})"
-  def acosh in hive: double = sql"ln(cast(${this} as double) + sqrt(cast(${this} as double) - 1) * sqrt(cast(${this} as double) + 1))"
+  def acosh in hive: double = sql"case when cast(${this} as double) < 1 then cast('NaN' as double) else ln(cast(${this} as double) + sqrt(cast(${this} as double) - 1) * sqrt(cast(${this} as double) + 1)) end"
   -- Inverse hyperbolic tangent (NaN outside -1..1, infinite at -1 and 1)
   -- @example 0.5.atanh
   def atanh in duckdb: double = sql"atanh(${this})"
   def atanh in trino: double = sql"(0.5 * ln((1 + cast(${this} as double)) / (1 - cast(${this} as double))))"
   def atanh in snowflake: double = sql"atanh(${this})"
   def atanh in bigquery: double = sql"atanh(${this})"
-  def atanh in hive: double = sql"(0.5 * ln((1 + cast(${this} as double)) / (1 - cast(${this} as double))))"
+  def atanh in hive: double = sql"case when abs(cast(${this} as double)) > 1 then cast('NaN' as double) when cast(${this} as double) = 1 then cast('Infinity' as double) when cast(${this} as double) = -1 then cast('-Infinity' as double) else (0.5 * ln((1 + cast(${this} as double)) / (1 - cast(${this} as double)))) end"
   -- Cotangent (1 / tan)
   -- @example 1.0.cot
   def cot: double = sql"cot(${this})"

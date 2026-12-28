@@ -116,7 +116,7 @@ trait date in hive = {
   def day_of_year: int = sql"cast(date_format(${this},'D') as int)"
 
   -- Hive's trunc has no week or day, and takes the other units in upper case
-  def truncate_to(unit:string): date = sql"case lower(${unit}) when 'day' then ${this} when 'week' then date_sub(${this}, pmod(dayofweek(${this}) + 5, 7)) else cast(trunc(${this},upper(${unit})) as date) end"
+  def truncate_to(unit:string): date = sql"case lower(${unit}) when 'day' then ${this} when 'week' then date_sub(${this}, pmod(dayofweek(${this}) + 5, 7)) when 'month' then cast(trunc(${this},'MONTH') as date) when 'quarter' then cast(trunc(${this},'QUARTER') as date) when 'year' then cast(trunc(${this},'YEAR') as date) else cast(cast(assert_true(lower(${unit}) is null) as string) as date) end"
 
   -- add_months moves the last day of a month to the last day of the other month, and an interval doesn't
   def add_days(n:int): date = sql"date_add(${this},${n})"

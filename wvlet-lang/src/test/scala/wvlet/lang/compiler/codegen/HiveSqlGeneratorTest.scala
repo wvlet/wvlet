@@ -69,10 +69,10 @@ class HiveSqlGeneratorTest extends UniTest:
   }
 
   test("should leave out a repeated sort key, whose last direction Hive takes") {
-    flowSQL(
+    compiledSQL(
       "from t select row_number() over (partition by g order by v, g, v desc) as r"
     ) shouldContain "order by v, g)"
-    flowSQL("from t select a, b order by a desc, b, a") shouldContain
+    compiledSQL("from t select a, b order by a desc, b, a") shouldContain
       "order by a desc nulls last, b"
     printSQL("select a from t order by a, a desc", DBType.Trino) shouldContain "a, a desc"
   }
@@ -125,10 +125,22 @@ class HiveSqlGeneratorTest extends UniTest:
       .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
   }
 
+  test("should keep the array indexes and the order of NULLs of SQL written for Hive") {
+    val unit = CompilationUnit.fromSqlString(
+      "select a[0] as x, b[1] as y from (select array(1, 2) as a, c as b from t) s order by x desc"
+    )
+    val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Hive))
+      .compileSingleUnit(unit)
+    val sql = GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+    sql shouldContain "a[0] as x"
+    sql shouldContain "b[1] as y"
+    sql.contains("nulls last") shouldBe false
+  }
+
   test("should put NULLs last in a descending order, as other engines do") {
-    flowSQL("from t order by a desc, b") shouldContain "order by a desc nulls last, b"
-    flowSQL("from t order by a desc nulls first") shouldContain "order by a desc nulls first"
-    flowSQL("from t select row_number() over (order by a desc) as r") shouldContain
+    compiledSQL("from t order by a desc, b") shouldContain "order by a desc nulls last, b"
+    compiledSQL("from t order by a desc nulls first") shouldContain "order by a desc nulls first"
+    compiledSQL("from t select row_number() over (order by a desc) as r") shouldContain
       "order by a desc nulls last"
   }
 

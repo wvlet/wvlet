@@ -108,6 +108,22 @@ object EngineAgreement:
 
   def canonical(r: Either[String, Seq[Seq[Any]]]): Any = r.map(_.map(_.map(value)))
 
+  /** Whether the rows are the same up to the last digit that the less exact number of a pair has */
+  def sameWhenRounded(a: Seq[Seq[Any]], b: Seq[Seq[Any]]): Boolean =
+    a.size == b.size && a.zip(b).forall((x, y) => x.size == y.size && x.zip(y).forall(sameNumber))
+
+  private def sameNumber(a: Any, b: Any): Boolean =
+    value(a) == value(b) || {
+      (
+        scala.util.Try(BigDecimal(String.valueOf(a))),
+        scala.util.Try(BigDecimal(String.valueOf(b)))
+      ) match
+        case (scala.util.Success(x), scala.util.Success(y)) =>
+          (x - y).abs <= BigDecimal(1, x.scale.min(y.scale).max(1))
+        case _ =>
+          false
+    }
+
   /** A value without what only its printing decides: the form of a list, zeros, the last digits */
   private def value(v: Any): Any =
     v match

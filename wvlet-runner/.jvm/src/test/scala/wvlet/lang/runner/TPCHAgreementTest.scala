@@ -45,7 +45,7 @@ class TPCHAgreementTest extends UniTest:
     .toList
 
   // Trino and Hive round the average and the quotient of decimals to a scale they derive
-  private val roundedDecimals = Map("q1" -> "differs", "q14" -> "differs")
+  private val roundedDecimals = Map("q1" -> "rounded", "q14" -> "rounded")
 
   private def wvletEngine = Engine(
     WvletEngineProfiles.of(Map("dataDir" -> "data")),
@@ -96,6 +96,8 @@ class TPCHAgreementTest extends UniTest:
               e
             case Right(_) if canonical(actual) == canonical(expected) =>
               "same"
+            case Right(other) if sameWhenRounded(rows, other) =>
+              "rounded"
             case Right(_) =>
               "differs"
         info(s"${connector.name} ${name}: ${state} (${rows.size} rows)")

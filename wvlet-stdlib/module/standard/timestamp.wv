@@ -149,12 +149,12 @@ trait timestamp in hive = {
   def add_months(n:int): timestamp = sql"cast(${this} + interval (${n}) month as timestamp)"
   def add_years(n:int): timestamp = sql"cast(${this} + interval (${n}) year as timestamp)"
 
-  def diff_seconds(other:timestamp): long = sql"unix_timestamp(${other}) - unix_timestamp(${this})"
-  def diff_minutes(other:timestamp): long = sql"cast(floor(unix_timestamp(${other}) / 60) - floor(unix_timestamp(${this}) / 60) as bigint)"
-  def diff_hours(other:timestamp): long = sql"cast(floor(unix_timestamp(${other}) / 3600) - floor(unix_timestamp(${this}) / 3600) as bigint)"
+  def diff_seconds(other:timestamp): long = sql"(cast(datediff(${other},${this}) as bigint) * 86400 + (hour(${other}) - hour(${this})) * 3600 + (minute(${other}) - minute(${this})) * 60 + second(${other}) - second(${this}))"
+  def diff_minutes(other:timestamp): long = sql"(cast(datediff(${other},${this}) as bigint) * 1440 + (hour(${other}) - hour(${this})) * 60 + minute(${other}) - minute(${this}))"
+  def diff_hours(other:timestamp): long = sql"(cast(datediff(${other},${this}) as bigint) * 24 + hour(${other}) - hour(${this}))"
   def diff_days(other:timestamp): long = sql"cast(datediff(${other},${this}) as bigint)"
 
-  def truncate_to(unit:string): timestamp = sql"cast(case lower(${unit}) when 'second' then date_format(${this},'yyyy-MM-dd HH:mm:ss') when 'minute' then date_format(${this},'yyyy-MM-dd HH:mm:00') when 'hour' then date_format(${this},'yyyy-MM-dd HH:00:00') when 'day' then date_format(${this},'yyyy-MM-dd 00:00:00') when 'week' then concat(date_sub(${this}, pmod(dayofweek(${this}) + 5, 7)), ' 00:00:00') else concat(trunc(${this},upper(${unit})), ' 00:00:00') end as timestamp)"
+  def truncate_to(unit:string): timestamp = sql"cast(case lower(${unit}) when 'second' then date_format(${this},'yyyy-MM-dd HH:mm:ss') when 'minute' then date_format(${this},'yyyy-MM-dd HH:mm:00') when 'hour' then date_format(${this},'yyyy-MM-dd HH:00:00') when 'day' then date_format(${this},'yyyy-MM-dd 00:00:00') when 'week' then concat(date_sub(${this}, pmod(dayofweek(${this}) + 5, 7)), ' 00:00:00') when 'month' then concat(trunc(${this},'MONTH'), ' 00:00:00') when 'quarter' then concat(trunc(${this},'QUARTER'), ' 00:00:00') when 'year' then concat(trunc(${this},'YEAR'), ' 00:00:00') else cast(assert_true(lower(${unit}) is null) as string) end as timestamp)"
 
   -- Format the timestamp with a Java SimpleDateFormat pattern (e.g. 'yyyy-MM-dd HH:mm:ss')
   def format(pattern:string): string = sql"date_format(${this},${pattern})"

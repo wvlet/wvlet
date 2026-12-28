@@ -5001,8 +5001,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               expr(k)
         val nulls =
           s.nullOrdering match
-            case None if isHive && s.ordering.contains(SortOrdering.Descending) =>
-              // Hive alone puts NULLs first in a descending order
+            case None if isHive && !ofSqlText && s.ordering.contains(SortOrdering.Descending) =>
+              // Hive alone puts NULLs first in a descending order. Its own SQL means that
               Some(NullOrdering.NullIsLast)
             case other =>
               other
@@ -5176,7 +5176,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             case e =>
               operand(e, SqlPrecedence.Atom)
         val index =
-          if isHive then
+          if isHive && !ofSqlText then
             hiveIndex(a)
           else
             expr(a.index)
