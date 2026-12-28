@@ -86,7 +86,7 @@ The table is for a store on `SegmentCommitLog`. The other logs also keep records
 - After each checkpoint, `LogRoots` keeps the two latest and deletes the log objects before both that are older than 3 days, as for the [flow run log](flow-state.md#object-store-log): roots, mark (`truncations/<n>`), deletes. An unreadable checkpoint means the older one, then the whole log, and a clear failure when neither is there.
 - `LayoutVersion` stays 1: a version without checkpoints reads a log that was never truncated and ignores the roots, and refuses a truncated one because of its marks.
 - `truncateBefore` drops records from memory only.
-- The model is `formal/WvletFormal/Oltp/ObjectLog.lean`, over a serial log (`LogCatalog/Commit.lean` models that layer), and `LogRoots/Truncation.lean` for the deletes. Gate: `./sbt "oltpJVM/testOnly *ObjectLogConformanceTest *ObjectCommitLogTest"`.
+- The model is `formal/WvletFormal/Oltp/ObjectLog.lean`, over a serial log (that conditional creates make it one is tested, not modeled), and `LogRoots/Truncation.lean` for the deletes. Gate: `./sbt "oltpJVM/testOnly *ObjectLogConformanceTest *ObjectCommitLogTest"`.
 
 ## Reads and replicas
 

@@ -646,10 +646,12 @@ The model proves today's behavior. These are left for follow-ups:
 
 ## Known gaps of the L-Store catalog model
 
-- Root adoption (a base of Parquet segments at S plus recent rows with `seq > S` reads like full replay) is not modeled yet.
-- The commit protocol below the record is out of scope: put-if-absent races, lost races replayed and re-validated at `seq + 1`, and `Unknown` results are `LogCommitFaultTest`'s, not the model's.
-- Schemas, `SetSchema`, `RetireFiles` / `RetireAll`, entry files, snapshots, clones, and branches are not modeled; a drop removes the table's row and leaves its files' rows, which the plan does not change either.
-- Transactions refer to tables by id, so one that uses a table created in the same batch relies on the id `(seq, transaction, ordinal)` it predicts, which shifts when another transaction is accepted before it; read conditions beyond each operation's own (`save to`'s "no file changed since base") are not modeled.
+- The commit protocol below the record is not modeled: every model starts from one sequence of batches, and `Requests.lean` assumes that put-if-absent makes it. That a batch lands once when several committers put at the same seq, that a lost race is replayed and validated again at `seq + 1`, and that a lost answer is resolved or reported `Unknown` rest on `LogCommitFaultTest`, which runs four committers against dropped answers, delayed and duplicated puts, and crashes.
+- No model has every operation, so a transaction that mixes operations of two models is only tested. `Commit.lean` has tables, their appends, and schemas. `SetSchema` is in `Schema.lean` (column ids and widenings, without the check of the base version), `RetireFiles` / `RetireAll`, clones, and partition sets in `PartitionSets.lean`, `RewriteFiles` in `Rewrite.lean`, `AddDeletes` in `DeleteFiles.lean`, workspaces in `Workspace.lean`, restores of tables in `Expiry.lean`, and `SetHorizon` in `Horizon.lean`. A drop in `Commit.lean` leaves the rows of the table's files, which the code does not change either.
+- Snapshots and branches are modeled by the versions that they keep (`Expiry.lean`, `FullRoots.lean`, `Horizon.lean`) and merge (`MergeBase.lean`), not by name: that a snapshot's or a branch's name is free is only tested. `SetProperties` is not modeled.
+- `Commit.lean` names a table that the same transaction created by the id `(seq, transaction, ordinal)` it will get. The log writes `[0, 0, ordinal]` there, so that the id doesn't depend on which transactions are accepted before it; resolving that is not modeled.
+- The conditions of a commit are modeled apart from the operations of `Commit.lean`: `NoFileChangeSince` and `NoMatchingFileSince` in `DeleteFiles.lean`, `Rewrite.lean`, and `Pruning.lean`, `NoPathChangeSince` and `ReusesObjects` in `Workspace.lean`.
+- Reading through a root is modeled (`Roots.lean`, `FullRoots.lean`, `ColumnarRoots.lean`); how a node finds the newest usable root, and the encoding of roots, are not.
 
 ## Known gaps of the federated pushdown model
 
@@ -670,5 +672,5 @@ The model proves today's behavior. These are left for follow-ups:
 - `Compaction.lean` models which entries a merge keeps, and `read_per_key` why sorting them by key is safe (a merge must keep each key's entries in order); duplicate writes of a key in one version must keep their order too.
 - One non-unique index per table; unique indexes and their constraint checks are not modeled.
 - The mirror over files (`Mirror.lean`) models one table, one commit per seq, and non-null keys. L-Store's rule for several transactions of one batch (`AddDeletes` before `AddFiles`, another order deferred to the next batch) and null keys, which no delete matches, are the implementation's.
-- The log on an object store (`ObjectLog.lean`) starts from a serial log: that a conditional create lands once, and how a lost answer is resolved, are `LogCatalog/Commit.lean`'s and `Committer`'s. An append holds one version.
+- The log on an object store (`ObjectLog.lean`) starts from a serial log: that a conditional create lands once, and how a lost answer is resolved, are not modeled here or in `LogCatalog/Commit.lean`, which also starts from one sequence. `ObjectCommitLogTest` and `LogCommitFaultTest` test them. An append holds one version.
 - The archive in `feed` is one contiguous range of the log's versions; a hole between segments (`CORRUPTED_LOG_RECORD`) is `LogArchive`'s check, and that the archive agrees with the log is the epoch model's `acked_in_later`.
