@@ -1,4 +1,4 @@
-# A jaffle_shop-style dbt project for testing `wvlet import dbt`
+# A jaffle_shop-style dbt project for trials of the migration guide (design/dbt-comparison.md)
 name: 'jaffle_shop'
 version: '1.0.0'
 config-version: 2

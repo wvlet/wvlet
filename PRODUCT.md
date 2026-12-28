@@ -25,7 +25,7 @@ Wvlet is a flow-style query language with a columnar engine built in. The same q
 - **A failed build must not look like a finished one.** On the Wvlet engine, a failed build or data test publishes nothing. SQL engines write each model as it is built, so don't promise this for every target. See [when a build fails](website/docs/syntax/model-pipelines.md#when-a-build-fails).
 - **Activity that isn't recorded can't be improved.** Query logs, usage logs, and telemetry are part of a feature, not a later addition: without them, nobody can analyze or optimize the system. Accept their storage and upkeep cost. Collect them in [L-Store](website/docs/engines/wvlet-engine-lstore.md), so that Wvlet queries its own history. See [activity logs](design/principles.md#activity-logs).
 - **Safe pipelines over a fast start.** A pipeline spends its time in its queries, so a second of startup matters little. Put checks before a build, previews of an edit, and correct rows first, in the work and in comparisons with other tools.
-- **Report what can't be converted.** A migration tool leaves a visible TODO instead of guessing, although the converted project then needs manual work. See [dbt import](design/dbt-import.md#contract).
+- **Report what can't be converted.** A conversion of SQL to Wvlet fails with a message instead of guessing, and a migration ends with a list of what was left out, although that leaves manual work. See the [dbt migration guide](plugins/wvlet/skills/wvlet/references/dbt-migration.md).
 
 ## Non-goals
 

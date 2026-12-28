@@ -14,7 +14,7 @@
   a connector's `gpu: false|true` sets the default (`wvlet server` needs `gpu: true`), and
   `WVLET_GPU=off` skips the plugin.
 - `npm install -g @wvlet/cli` (Node.js 22+): `wvlet version`, `compile`, `to_wvlet`, `run`, `repl`,
-  `build`, `skill`, `import dbt`, `model extract`, with no JDK and no bundled DuckDB (`-t duckdb` there needs a
+  `build`, `skill`, `model extract`, with no JDK and no bundled DuckDB (`-t duckdb` there needs a
   system libduckdb, e.g. `brew install duckdb`, or `WVLET_LIBDUCKDB`); its `install` says it needs
   the JVM CLI. Its `build` runs one model at a time, doesn't enforce `timeout`, and records no runs.
   `server`, `flow`, and `catalog` there exit with a message naming the JVM CLI.
@@ -31,7 +31,6 @@
 | `wvlet run --timeout 30s "<query>"` | Stop a run that takes longer (`500ms`, `5m`, `1h`) with `OPERATION_TIMED_OUT` and exit 1. `wvlet repl --timeout 30s` applies it to each query |
 | `wvlet run -f q.wv --format csv` | Print every row of the last result as CSV. The default box shows 40 rows, and `10,000+ rows` means the total was not counted |
 | `wvlet to_wvlet "<sql>"` | Convert SQL to Wvlet |
-| `wvlet import dbt <dbt project> -o <folder> [--force]` | Convert a dbt project into Wvlet models (`models/`), seeds as values (`seeds/`), snapshots (`snapshots/`), and `test` queries (`tests/`); what it can't convert stays as a `TODO(dbt)` comment listed in `dbt-import-report.md` |
 | `wvlet model extract <files or folders> [-o <folder>] [--verify] [-p profile]` | Propose shared models for the scans, joins, and aggregations that several `.wv`/`.sql` queries repeat, with each query rewritten to read one; `--verify` compares each query's rows with its rewrite's (DuckDB or Trino profile) |
 | `wvlet init <folder>` | Create a small project in a new or empty folder: `wvlet.json`, a CSV file, two models with keys, a data test, and a README. `wvlet build` builds it with no profile |
 | `wvlet build [-s sel] [--dry-run [--sql] [--rows]] [--full-refresh] [--skip-tests] [--var name=value]` | Build materialized models in dependency order and run their data tests on the built rows; `--dry-run` shows what an edit changes instead, and `--rows` with it also compares rows (runs the queries); `--full-refresh` rebuilds `incremental` models instead of skipping them or applying only changed rows |

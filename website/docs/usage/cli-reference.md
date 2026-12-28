@@ -540,19 +540,6 @@ wvlet logout --server https://wvlet.example.com   # delete the saved tokens
 
 The npm CLI can use a saved sign-in but can't run `wvlet login`.
 
-### `wvlet import dbt`
-
-Convert a dbt project into a folder of Wvlet models, seeds, and data tests, with a report of what needs a manual fix. See [Migrating from dbt](../syntax/model-pipelines.md#migrating-from-dbt).
-
-```bash
-wvlet import dbt <dbt project folder> -o <output folder> [--force]
-```
-
-| Option | Description |
-|--------|-------------|
-| `-o, --output <folder>` | Folder to write the Wvlet project to. It must be empty or missing |
-| `--force` | Write into a non-empty folder, overwriting the files the import writes |
-
 ### `wvlet model extract`
 
 Read query files and propose shared models for the scans, joins, and aggregations that several of them repeat, with each query rewritten to read its model. See [Extract models from your queries](../syntax/model-pipelines.md#extracting-models).

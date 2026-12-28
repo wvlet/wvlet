@@ -27,8 +27,7 @@ mkdir -p "$here/jaffle_shop/expected"
 import sys, duckdb
 db, out = sys.argv[1], sys.argv[2]
 con = duckdb.connect(db, read_only=True)
-# Models the Wvlet test runs: order_columns stays a TODO, and payments_by_method reads a source
-# table that only exists after a build
+# order_columns and payments_by_method aren't in expected/: add them here for a trial of the guide
 models = ["stg_customers", "stg_orders", "stg_payments", "orders", "customers",
           "completed_order_totals"]
 for m in models:

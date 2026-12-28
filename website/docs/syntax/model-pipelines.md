@@ -417,7 +417,7 @@ model active_users extends user_key with { materialized: 'incremental' } = {
 
 Its changes are then applied by key: a changed row replaces the stored row of its key, and only files whose statistics may hold a changed key are rewritten.
 
-- The model must have every column of the declarations it extends, with a compatible type, or it fails to compile. A column declared as `any` matches any type, which `wvlet import dbt` uses for a dbt `unique_key`.
+- The model must have every column of the declarations it extends, with a compatible type, or it fails to compile. A column declared as `any` matches any type.
 - A build fails without changing the table when the change inserts a key the table already holds or deletes a key it doesn't hold; `--full-refresh` rebuilds it.
 - A full build fails the same way when the query returns two rows with the same key, so fix the query or the declared key before building again.
 
@@ -681,26 +681,19 @@ A model of joined rows holds every row that any of its queries reads. When one q
 
 ## Migrating from dbt
 
-`wvlet import dbt` turns a dbt project into a folder of Wvlet models that `wvlet build` builds in the same order dbt does. dbt doesn't need to be installed:
+An AI agent can rewrite a dbt project as a Wvlet project. It needs only the project's files, and dbt doesn't need to be installed. The [skill](../usage/cli-reference.md#wvlet-skill) that comes with `wvlet` has a guide for it: install the skill, and ask your agent to migrate the project.
 
 ```bash
-wvlet import dbt ~/jaffle_shop -o jaffle_wv
+wvlet skill install --agent claude   # or codex, pi
 ```
 
-```
-Converted dbt project jaffle_shop to jaffle_wv: 7 models, 3 seeds, 15 data tests
-1 TODO(s) need a manual fix:
-  models/order_columns.wv (models/marts/order_columns.sql): line 2: `adapter` is not supported
-See jaffle_wv/dbt-import-report.md
-```
+The guide covers the order of work, dbt's configs, macros, `dbt_utils`, and tests, and how to compare the rows with dbt's tables. `wvlet skill show dbt-migration` prints it, so you can also follow it yourself. Expect these differences from the dbt project:
 
-The folder holds:
-
-- `models/<name>.wv`: one model per dbt model, with its materialization from `config()`, `schema.yml`, or the `+materialized` folders of `dbt_project.yml` (dbt's default is `view`). The SQL is converted to flow style as [`wvlet to_wvlet`](coming-from-sql.md#convert-a-query-to-flow-style) does.
-- `seeds/<name>.wv`: each seed CSV as a `table` model with its rows inlined as values and the column types inferred (integer, double, boolean, date, timestamp, or string; `column_types` overrides them). Seeds over 1,000 rows read a copy of the CSV file instead.
-- `tests/<model>.wv`: the `unique`, `not_null`, `accepted_values`, and `relationships` tests that `schema.yml` declares for models, seeds, and sources, and the singular tests of `tests/*.sql`, as queries that return the failing rows followed by `test _.size should be 0`. A test with `severity: warn`, or of a source, is written as [a model of its own](#data-tests).
-- `snapshots/<name>.wv`: each dbt snapshot as a [`snapshot` model](#snapshots). The `timestamp` strategy becomes `updated_at:`, the `check` strategy `compare:`, and `deleted_rows: 'ignore'` keeps dbt's default for deleted rows. Models that read a snapshot get `valid_from` and `valid_to` in place of `dbt_valid_from` and `dbt_valid_to`. A model that reads another `dbt_` column of a snapshot, such as `dbt_scd_id`, stays a TODO. See [Keep the history of dbt snapshots](#dbt-snapshot-history).
-- `dbt-import-report.md`: what needs a manual fix, what changed meaning, and what was left out, such as descriptions, tags, hooks, source freshness, exposures, and packages.
+- **References are names.** `ref('orders')` is `orders`, and `source('raw', 'orders')` is the table `raw.orders`.
+- **Incremental models have no filter.** The `{% if is_incremental() %}` block goes away, because a Wvlet [incremental model](#incremental-models) finds the changed rows itself. A `unique_key` becomes the `primary key` of a declaration that the model `extends`.
+- **Tests on columns become [constraints](#data-tests)**, and other tests become queries in `tests/`.
+- **Macros become functions, query fragments, or models with parameters.** Wvlet has no text-template layer like Jinja. Templates would lose compile-time type checking, and with it the ability to compile one model to several SQL engines.
+- **Hooks, tags, grants, and exposures have no counterpart.** Ask the agent for a list of what it left out.
 
 For example, this dbt model:
 
@@ -718,40 +711,22 @@ where status in ('completed', 'shipped')
 becomes:
 
 ```wvlet
-type completed_order_totals_key = {
-  order_id: any primary key
+type order_key = {
+  order_id: int primary key
 }
 
-model completed_order_totals extends completed_order_totals_key with { materialized: 'incremental' } = {
+model completed_order_totals extends order_key with { materialized: 'incremental' } = {
   from orders
   where status in ('completed', 'shipped')
   select order_id, customer_id, order_date, amount
 }
 ```
 
-The import renders the Jinja that dbt models commonly use: `ref()`, `source()` (as the table's `schema.identifier`), `var()` (see below), `config()`, `{% if %}`, `{% for %}`, `{% set %}`, and the macros of the project's `macros/` folder. It removes `{% if is_incremental() %}` blocks, because a Wvlet incremental model applies only the changed rows without a filter (see [Incremental models](#incremental-models)). The `unique_key` of an incremental model becomes the model's key: a declaration with `any primary key` columns that the model `extends`.
-
-A dbt variable that is a whole value of a query, such as `amount > {{ var('min_amount') }}` or `day >= '{{ var("start_date") }}'`, becomes a [variable](#variables), `var.min_amount`, with its default in the `wvlet.json` of the converted project. Elsewhere, such as in a list, a decimal number, a part of a string, or an `{% if %}`, the import writes the value itself and names the variable in the report, since `--var` doesn't change it there.
-
-:::warning
-Anything else, such as `adapter`, `run_query()`, `env_var()`, or macros of packages like `dbt_utils`, is not guessed. The model stays in its file as a commented-out `TODO(dbt)` with the original code, the model definition to write, and the models it reads, and the report lists it. Models that read a TODO model fail to compile until you rewrite it in Wvlet. An AI agent can do the rewrite: `wvlet skill show dbt-migration` prints the guide it follows, with dbt-to-Wvlet mappings for macros and `dbt_utils`.
-:::
-
-SQL's `a || b` isn't converted either, because it differs from Wvlet's `+`: `||` returns NULL when either side is NULL, and [`+` counts NULL as an empty string](expressions.md#concatenate-strings). Write `a + b`, or `if a is null or b is null then null else a + b` where a side can be NULL and the result must be too.
-
-After fixing the TODOs, build and test the project:
-
-```bash
-wvlet build -w jaffle_wv               # view models are inlined; -t duckdb creates them as views
-```
-
-The build also runs the converted [data tests](#data-tests) in `tests/` on the built rows. The import refuses to write into a folder that isn't empty; `--force` overwrites the files it writes.
-
-Wvlet doesn't add a text-template layer like Jinja. Templates would lose compile-time type checking, and with it the ability to compile one model to several SQL engines. [Feature parity with dbt](#feature-parity-with-dbt) maps each dbt feature to its Wvlet counterpart.
+[Feature parity with dbt](#feature-parity-with-dbt) maps each dbt feature to its Wvlet counterpart.
 
 ### Keep the history of dbt snapshots {#dbt-snapshot-history}
 
-A converted snapshot starts with an empty history. To continue the one that dbt recorded, copy its table before the first build, with the names of Wvlet's validity columns:
+A migrated snapshot starts with an empty history. To continue the one that dbt recorded, copy its table before the first build, with the names of Wvlet's validity columns:
 
 ```wvlet
 from dbt_history.customers_snapshot
@@ -841,7 +816,7 @@ Unknown keys print a warning, so older `wvlet` releases can read manifests that 
 | Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |
 | Snapshots (SCD2) | [`materialized: 'snapshot'`](#snapshots) on a model with a key: `updated_at:` is the timestamp strategy, `compare:` the check strategy, and `deleted_rows:` is `hard_deletes`, with `invalidate` as the default. On the wvlet engine and DuckDB |
 | Singular data tests | [`test` queries](#data-tests) on the built rows, run by `wvlet build` |
-| Generic tests (unique, not_null, relationships, accepted_values) | [`primary key`, `unique`, and `not null`](#data-tests) on a declaration that the model extends. Relationships and accepted values are [`test` queries](#data-tests), which `wvlet import dbt` writes |
+| Generic tests (unique, not_null, relationships, accepted_values) | [`primary key`, `unique`, and `not null`](#data-tests) on a declaration that the model extends. Relationships and accepted values are [`test` queries](#data-tests) |
 | Test `severity` | [`test_severity: 'warn'`](#data-tests) on a model, or on a small model that holds a single test |
 | Jinja macros | Type-checked building blocks: reusable query fragments (`def is_adult = where age >= 18`) and scalar functions (`def double(x: int): int = x * 2`), parameterized models, [`for` loops](statements.md#for-loops), interpolated table names (``s`name_${x}` ``), and `import` |
 | `adapter.dispatch` | Engine-specific standard library and `trait ... in <dialect>` |
