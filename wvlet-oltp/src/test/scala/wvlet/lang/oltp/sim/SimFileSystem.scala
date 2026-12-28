@@ -15,11 +15,13 @@ package wvlet.lang.oltp.sim
 
 import wvlet.uni.io.CopyOptions
 import wvlet.uni.io.FileAlreadyExistsException
+import wvlet.uni.io.FileErrorCode
 import wvlet.uni.io.FileHandle
 import wvlet.uni.io.FileInfo
 import wvlet.uni.io.FileLock
 import wvlet.uni.io.FileSystemBase
 import wvlet.uni.io.FileType
+import wvlet.uni.io.IOOperationException
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
 import wvlet.uni.io.NoSuchFileException
@@ -104,7 +106,9 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
     lookup(p) match
       case Some(f: File) =>
         f
-      case _ =>
+      case Some(_: Dir) =>
+        throw IOOperationException(s"${p} is a directory", FileErrorCode.IsDirectory)
+      case None =>
         throw NoSuchFileException(s"No file ${p}")
 
   // Set by an injected crash: the clean-up code of a dead process changes nothing

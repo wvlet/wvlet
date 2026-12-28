@@ -16,6 +16,7 @@ package wvlet.lang.oltp
 import wvlet.lang.api.StatusCode
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+import wvlet.uni.io.NoSuchFileException
 import wvlet.uni.io.WriteMode
 import wvlet.uni.io.WriteOptions
 
@@ -76,24 +77,28 @@ object LogPins:
 
   /** The pins kept in `file`, one `<name> <version>` per line */
   def open(file: IOPath): LogPins =
+    // Not by `exists`, which is also false when the disk fails: the log would drop pinned records
+    val bytes =
+      try
+        FileSystem.readBytes(file)
+      catch
+        case _: NoSuchFileException =>
+          Array.emptyByteArray
+    // Bytes that aren't UTF-8 are an invalid line, not an I/O error as in readString
     val pins =
-      if FileSystem.exists(file) then
-        // Bytes that aren't UTF-8 are an invalid line, not the I/O error of readString
-        String(FileSystem.readBytes(file), StandardCharsets.UTF_8)
-          .linesIterator
-          .filter(_.nonEmpty)
-          .map { line =>
-            line.split(" ") match
-              case Array(n, v) if isValidName(n) && v.toLongOption.exists(_ >= 0) =>
-                n -> v.toLong
-              case _ =>
-                throw StatusCode
-                  .CORRUPTED_LOG_RECORD
-                  .newException(s"Invalid line in ${file}: ${line}")
-          }
-          .toMap
-      else
-        Map.empty
+      String(bytes, StandardCharsets.UTF_8)
+        .linesIterator
+        .filter(_.nonEmpty)
+        .map { line =>
+          line.split(" ") match
+            case Array(n, v) if isValidName(n) && v.toLongOption.exists(_ >= 0) =>
+              n -> v.toLong
+            case _ =>
+              throw StatusCode
+                .CORRUPTED_LOG_RECORD
+                .newException(s"Invalid line in ${file}: ${line}")
+        }
+        .toMap
     LogPins(Some(file), pins)
 
   /** Pin names: letters, digits, and `_ : . -` */

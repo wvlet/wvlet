@@ -1310,36 +1310,36 @@ object JobStore extends LogSupport:
     FileSystem.createDirectoryIfNotExists(dir)
     val lock  = StoreLock.acquire(config.dir)
     var store = Option.empty[OltpStore]
+    // The folder that this open moved files to
+    var aside = Option.empty[String]
     try
-      val found =
-        if FileSystem.exists(dir / "store") then
+      // One listing, which fails when the disk does. `exists` would take a store for a missing one
+      val names  = FileSystem.list(dir).map(_.fileName).toSet
+      val format =
+        if names.contains("store") then
           readFormat(dir)
         else
           None
-      val aside =
-        if !FileSystem.exists(dir / "store") then
-          // A move aside that a crash cut short: a mirror can't follow another store
-          Option.when(FileSystem.exists(dir / MirrorDatabase))(
-            moveAside(dir, "its mirror was left without the store")
+      if !names.contains("store") then
+        // A move aside that a crash cut short: a mirror can't follow another store
+        if names.contains(MirrorDatabase) then
+          aside = Some(moveAside(dir, "its mirror was left without the store"))
+      else if !format.exists(ReadableVersions.contains) then
+        aside = Some(
+          moveAside(
+            dir,
+            s"format version ${format.map(_.toString).getOrElse("unknown")}, " +
+              s"this build reads ${ReadableVersions.toSeq.sorted.mkString(" and ")}"
           )
-        else
-          Option.when(!found.exists(ReadableVersions.contains))(
-            moveAside(
-              dir,
-              s"format version ${found.map(_.toString).getOrElse("unknown")}, " +
-                s"this build reads ${ReadableVersions.toSeq.sorted.mkString(" and ")}"
-            )
-          )
-      val aside2 =
-        try
+        )
+      try
+        store = Some(openStore(dir / "store"))
+      catch
+        case e: WvletLangException if isUnreadable(e) =>
+          val moved = moveAside(dir, s"it failed to open: ${e.getMessage}")
+          aside = aside.orElse(Some(moved))
           store = Some(openStore(dir / "store"))
-          aside
-        catch
-          case e: WvletLangException if isUnreadable(e) =>
-            val moved = moveAside(dir, s"it failed to open: ${e.getMessage}")
-            store = Some(openStore(dir / "store"))
-            aside.orElse(Some(moved))
-      if aside2.isDefined || !found.contains(FormatVersion) then
+      if aside.isDefined || !format.contains(FormatVersion) then
         writeFormat(dir)
       JobStore(
         config,
@@ -1347,7 +1347,7 @@ object JobStore extends LogSupport:
         lock,
         openMirror(store.get, config.dir),
         s"${config.dir}/${MirrorDatabase}",
-        aside2
+        aside
       )
     catch
       case e: Throwable =>
@@ -1362,7 +1362,8 @@ object JobStore extends LogSupport:
             throw StatusCode
               .INTERNAL_ERROR
               .newException(
-                s"Can't open the job store in ${config.dir}: ${e}. The job history was kept. " +
+                s"Can't open the job store in ${config.dir}: ${e}. " +
+                  s"Its history is kept${aside.fold("")(a => s" in ${a}")}. " +
                   "Start the server again once the cause is fixed",
                 e
               )

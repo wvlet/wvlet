@@ -1148,15 +1148,7 @@ class JobStoreTest extends UniTest:
   /** A closed store with job q1, whose runs and log both hold data */
   private def recorded(): JobStoreConfig =
     val config = newConfig()
-    val store  = JobStore.openLocal(
-      config,
-      dir =>
-        OltpStore(
-          OltpConfig().withMemtableBytes(1),
-          SegmentCommitLog(dir / "log"),
-          LsmStore.open(dir / "runs")
-        )
-    )
+    val store  = JobStore.openLocal(config, OltpStore.open(_, OltpConfig().withMemtableBytes(1)))
     store.write(Seq(JobWrite.Create(job("q1")))) shouldBe Seq(true)
     val runs = IOPath.parse(config.dir) / "store" / "runs"
     eventually(FileSystem.list(runs).find(_.fileName.endsWith(".run")))
@@ -1190,7 +1182,8 @@ class JobStoreTest extends UniTest:
       FileSystem.createDirectory(file)
       val e = intercept[WvletLangException](JobStore.open(config))
       e.getMessage shouldContain config.dir
-      e.getMessage shouldContain file.fileName
+      e.getMessage shouldContain e.getCause.getMessage
+      e.getCause.isInstanceOf[java.io.IOException] shouldBe true
       movedFolders(config) shouldBe Nil
 
       FileSystem.delete(file)
@@ -1237,6 +1230,17 @@ class JobStoreTest extends UniTest:
       }
       withStore(config)(_.movedAside shouldBe None)
     }
+  }
+
+  test("should name the folder of a store it moved aside when the empty one can't start") {
+    val config = recorded()
+    FileSystem.writeString(IOPath.parse(config.dir) / "format.json", """{"version":999}""")
+    val e = intercept[WvletLangException](
+      JobStore.openLocal(config, _ => throw IllegalStateException("no space"))
+    )
+    val moved = movedFolders(config)
+    moved.size shouldBe 1
+    e.getMessage shouldContain moved.head
   }
 
   test("should not write format.json again when its version is the same") {
