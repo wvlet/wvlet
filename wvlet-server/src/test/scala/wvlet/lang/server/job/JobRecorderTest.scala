@@ -130,6 +130,7 @@ class JobRecorderTest extends UniTest:
       store.get(id).flatMap(_.error) shouldBe None
       store.runOfJob(id)
     val file = s"${workDir.getAbsolutePath}/numbers.parquet"
+    val copy = s"${workDir.getAbsolutePath}/copy.parquet"
     run(s"from [[1], [5]] as t(x)\nsave to '${file}'")
     val first  = run(s"from '${file}' where x > 4").get
     val second = run(s"-- the same\nselect * from '${file}' where x > 1", language = "sql").get
@@ -140,13 +141,22 @@ class JobRecorderTest extends UniTest:
     second.outcome shouldBe QueryOutcome.FINISHED
     second.wallMillis.isDefined shouldBe true
     second.features.scans shouldBe 1
-    second.features.inputRows shouldBe Some(2L)
-    second.features.inputBytes.exists(_ > 0) shouldBe true
+    // Only mode selection sizes the input before it runs
+    second.features.inputBytes shouldBe None
     second.resources.inputRows.isDefined shouldBe true
     // Another query, and another user
     run(s"from '${file}' where x < 4").get.template shouldNotBe first.template
     run(s"from '${file}' where x > 4", Principal("bob", org = Some("a"))).get.template shouldNotBe
       first.template
+    // How the rows are stored makes another template, and other changes have none
+    def save(to: String) = run(s"from '${file}' where x > 4\n${to}").map(_.template)
+    val writes           = Seq(s"save to '${copy}'", "save to stored", "append to stored").map(save)
+    (first.template +: writes.flatten).distinct.size shouldBe 4
+    save("save as view shown") shouldBe None
+    run("from stored where x > 4 delete") shouldBe None
+    // The time of these isn't that of their last query
+    run(s"val n = (from '${file}' select x.max)\nfrom '${file}' where x > 4") shouldBe None
+    run(s"-- a comment\nfrom '${file}' where x > 4").map(_.template) shouldBe Some(first.template)
     // A script of several queries has no template
     run(s"from '${file}' where x > 4\n\nfrom '${file}'") shouldBe None
   }

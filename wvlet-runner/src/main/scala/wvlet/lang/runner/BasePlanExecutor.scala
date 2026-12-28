@@ -585,7 +585,9 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       case _ =>
         None
 
-  private def reportTemplate(query: LogicalPlan, isWritten: Boolean)(using ctx: Context): Unit =
+  private def reportTemplate(query: LogicalPlan, write: Option[String] = None)(using
+      ctx: Context
+  ): Unit =
     val monitor = ctx.queryProgressMonitor
     for
       scope <- monitor.templateScope
@@ -594,32 +596,42 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       }
     do
       try
-        val (template, features) = QueryTemplates.of(GenSQL.expand(q, ctx), scope, isWritten)
+        val (template, features) = QueryTemplates.of(GenSQL.expand(q, ctx), scope, write)
         monitor.templateFound(template, features)
       catch
         // The query runs, or fails, without it
-        case NonFatal(e) =>
+        case e @ (NonFatal(_) | _: StackOverflowError) =>
           debug(ctx.hideSecrets(s"No template for the query: ${e.getMessage}"))
 
   // The save of `e` when it does nothing else, so that running `e` again repeats only the save
-  private def onlySave(e: ExecutionPlan): Option[Save] =
-    def doesNothing(e: ExecutionPlan): Boolean =
-      e match
-        case ExecuteTasks(tasks) =>
-          tasks.forall(doesNothing)
-        case other =>
-          other == ExecuteNothing
+  private def onlySave(e: ExecutionPlan): Option[Save] = onlyTask(e).collect {
+    case ExecuteSave(save, before) if doesNothing(before) =>
+      save
+  }
+
+  // The query of `e` when it does nothing else, so that the time of `e` is the query's
+  private def onlyQuery(e: ExecutionPlan): Option[ExecuteQuery] = onlyTask(e).collect {
+    case q: ExecuteQuery =>
+      q
+  }
+
+  private def doesNothing(e: ExecutionPlan): Boolean =
     e match
-      case ExecuteSave(save, before) if doesNothing(before) =>
-        Some(save)
+      case ExecuteTasks(tasks) =>
+        tasks.forall(doesNothing)
+      case other =>
+        other == ExecuteNothing
+
+  private def onlyTask(e: ExecutionPlan): Option[ExecutionPlan] =
+    e match
       case ExecuteTasks(tasks) =>
         tasks.filterNot(doesNothing) match
           case List(one) =>
-            onlySave(one)
+            onlyTask(one)
           case _ =>
             None
-      case _ =>
-        None
+      case one =>
+        Some(one)
 
   /** The rows of a query result that are displayed and returned */
   protected def displayRowLimit: Int
@@ -753,6 +765,11 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         None
       else
         onlySave(executionPlan)
+    val soleQuery =
+      if nested then
+        None
+      else
+        onlyQuery(executionPlan)
     val closing =
       if nested then
         None
@@ -801,11 +818,12 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       withOpenedTables(q.plan)(runQuery(q, _))
 
     def runQuery(q: ExecuteQuery, plan: LogicalPlan)(using ctx: Context): QueryResult =
+      if soleQuery.exists(_ eq q) then
+        reportTemplate(plan)
       if closing.exists(_ eq q) then
         ctx
           .queryProgressMonitor
           .lastQueryStarted(Option.when(!finalQuery.exists(_ eq q))(displayRowLimit))
-        reportTemplate(plan, isWritten = false)
       if finalQuery.exists(_ eq q) then
         report(executeFinalQuery(plan))
       else if tested.exists(_ eq q) then
@@ -907,7 +925,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           process(queryPlan)
           if soleSave.exists(_ eq unbound) then
             ctx.queryProgressMonitor.onlyWriteStarted()
-            reportTemplate(save.child, isWritten = true)
+            QueryTemplates.writeOf(save).foreach(write => reportTemplate(save.child, Some(write)))
           report(withOpenedTables(save)(executeSave))
         case d @ ExecuteDebug(debugPlan, debugExecutionPlan) =>
           val debugInput = lastResult

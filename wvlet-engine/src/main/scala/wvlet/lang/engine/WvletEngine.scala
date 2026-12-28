@@ -18,7 +18,6 @@ import wvlet.lang.engine.runtime.PlanAccelerator
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.api.v1.query.PlanFeatures
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Name
@@ -29,8 +28,6 @@ import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.catalog.*
-import wvlet.lang.engine.dispatch.QueryTemplates
-import wvlet.lang.engine.distributed.InputSize
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.plan.*
 import wvlet.lang.engine.vector.*
@@ -315,30 +312,15 @@ class WvletEngine(
 
   /** The physical plan of a query about to run, telling its monitor where it runs */
   private def queryPlan(r: Relation)(using ctx: Context): Operator =
-    val monitor                                 = ctx.queryProgressMonitor
-    def reportInput(p: Option[RootPlans]): Unit =
-      if monitor.templateScope.isDefined then
-        p.foreach { root =>
-          val f = QueryTemplates.withInput(
-            PlanFeatures(),
-            root.optimized,
-            InputSize.of(root.optimized, optimizer.isEnabled(Optimization.ParquetFooterCache))
-          )
-          monitor.inputEstimated(f.inputBytes, f.inputRows)
-        }
     accelerator match
       case Some(a) =>
         a.reportPlacement(ctx.queryProgressMonitor, () => noAccelerator().physicalPlan(r)) {
           val planner = newPlanner
           val op      = planner.plan(lowerShow(r))
-          reportInput(planner.rootPlans)
           (op, planner.rootPlans.map(_.optimized))
         }
       case None =>
-        val planner = newPlanner
-        val op      = planner.plan(lowerShow(r))
-        reportInput(planner.rootPlans)
-        op
+        physicalPlan(r)
 
   /** A planner for one query over this engine's catalog and options */
   private[engine] def newPlanner(using ctx: Context): Planner = Planner(

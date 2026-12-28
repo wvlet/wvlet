@@ -603,6 +603,9 @@ class WvletServerClusterTest extends UniTest:
       d.summary.status shouldBe QueryStatus.FINISHED
       d.enginePlans.head shouldContain "Runs on the local engine"
       d.enginePlans.head shouldContain "no live worker"
+      val features = usages.of(d).features.get
+      features.inputBytes.exists(_ > 0) shouldBe true
+      features.inputRows.exists(_ > 0) shouldBe true
 
       // The reason is the whole query's, not that of the subquery planned before it
       def bytes(q: String): Long =

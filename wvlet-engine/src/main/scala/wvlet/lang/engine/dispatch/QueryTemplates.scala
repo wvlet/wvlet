@@ -43,22 +43,38 @@ object QueryTemplates:
   val Version: Int = 1
 
   /**
-    * The template of a query, and the numbers of its plan. With `isWritten`, of the statement that
-    * writes its rows, which takes longer than to return them
+    * The template of a query, and the numbers of its plan. With `write`, of the statement that
+    * writes its rows in that way ([[writeOf]]), which takes longer than to return them
     */
   def of(
       query: Relation,
       scope: TemplateScope,
-      isWritten: Boolean = false
+      write: Option[String] = None
   ): (QueryTemplate, PlanFeatures) =
     val form = NormalForm()
     val text = form.write(query)
-    val kind =
-      if isWritten then
-        "write"
-      else
-        "plan"
-    (hash(kind, scope, Seq(text)), form.features)
+    (hash("plan", scope, text +: write.toSeq), form.features)
+
+  /**
+    * How `save` stores the rows of its query; None for one that stores none, or that changes rows
+    * of a table, whose time isn't that of its query
+    */
+  def writeOf(save: Save): Option[String] =
+    val stores =
+      save match
+        case a: AppendTo =>
+          !a.isMerge
+        case _: SaveTo | _: CreateTableAs | _: InsertInto | _: InsertOverwrite | _: Insert =>
+          true
+        case _ =>
+          false
+    val to =
+      save.target match
+        case _: StringLiteral =>
+          "file"
+        case _ =>
+          "table"
+    Option.when(stores)(s"${save.nodeName} ${to}")
 
   /**
     * The template of a flow stage by its name, which stays the same when its query is edited. Never

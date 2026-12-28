@@ -212,9 +212,10 @@ With a `FlowStageLauncher` (`FlowRunOptions.stageLauncher`), the query stages of
 What the runs of a repeated query used, so that its next run can go to the engine that fits it ([learned choices](distributed.md#learned-choices)).
 
 - A job that ends as a run of a [query template](distributed.md#query-templates) adds a `TemplateRun` in the transaction that ends it: the engines, outcome, time, resources, and the numbers of the plan. Never add query text, literals, table names, or messages to it.
-- A script has a template only if it runs one query or one write, so that the time is that query's. A query that went on after a restart has none, since its time isn't one run's.
+- A script has a template only if it does nothing but run one query, or store the rows of one, so that the time is that query's. How the rows are stored is part of the template. A query that went on after a restart has none, since its time isn't one run's.
 - The newest `RunsPerEngine` runs on each engine are kept, and `number` counts all of them. A failed run stays beside the ones after it.
 - The template's hash holds its owner and profile (`JobStore.templateScope`), and the scope tells apart everyone who can't see each other's jobs (`QueryService.canSee`). So a reader who computes the hash with their own scope finds only their own runs. Don't add a lookup by the text or plan alone.
+- The input of a run is known only on a server with a cluster in mode `auto`, where mode selection sizes it. Sizing it elsewhere would read files that a query with a limit doesn't.
 - The runs go with their jobs: with retention, and never written for a job that isn't recorded (`unrecordedUsers`).
 
 ## Access

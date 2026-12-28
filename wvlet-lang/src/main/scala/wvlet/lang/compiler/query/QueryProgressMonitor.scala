@@ -77,7 +77,7 @@ trait QueryProgressMonitor extends AutoCloseable:
 
   /**
     * What the in-process engine is about to read for a query, estimated from its optimized plan.
-    * None: some table doesn't tell. Called only with a [[templateScope]]
+    * None: some table doesn't tell. Called only when a cluster's mode selection sized the input
     */
   def inputEstimated(bytes: Option[Long], rows: Option[Long]): Unit = {}
 
