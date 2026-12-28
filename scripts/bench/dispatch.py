@@ -322,7 +322,7 @@ def hive_container(i, name, command):
         "HADOOP_CLASSPATH": "/opt/tez/*:/opt/tez/lib/*"}.items())
     run = (f"docker run -d --rm --init --name dispatch-{name} --network host --user $(id -u):$(id -g) {env} "
            f"-v {D}/hive/conf{i}:/bench-conf:ro -v {D}/hive/work:/bench -v {D}/tables:{D}/tables:ro "
-           f"-v /etc/passwd:/etc/passwd:ro --entrypoint bash {o.hive_image} -c \"{command}\"")
+           f"-v /etc/passwd:/etc/passwd:ro -v {D}/hive/conf{i}/hosts:/etc/hosts:ro --entrypoint bash {o.hive_image} -c \"{command}\"")
     (sh if i == 0 else other)(run + " > /dev/null")
 
 
@@ -331,7 +331,7 @@ def beeline(sql, check=True):
     # one it ignores the statements of a file (-f), and still returns 0
     r = sh(["docker", "exec", "-t", "-e", "TERM=xterm", "-e", "HOME=/tmp", "dispatch-hs2", "/opt/hive/bin/beeline",
             "-u", f"jdbc:hive2://{MASTER}:{HIVE}/default", "-n", "hive", "-e", sql],
-           check=False, capture_output=True, stdin=subprocess.DEVNULL)
+           check=False, capture_output=True, stdin=subprocess.DEVNULL, timeout=600)
     ok = r.returncode == 0 and "Connected to: Apache Hive" in r.stdout and "Error:" not in r.stdout
     if check and not ok:
         sys.exit(f"{sql[:300]}: {r.stdout[-3000:]}")
@@ -339,7 +339,11 @@ def beeline(sql, check=True):
 
 
 def start_hive(datas):
+    # Tez's master tells its clients the address of the host's name, often 127.0.0.1 in the host's file
+    names = [run("hostname").stdout.strip() for run in (lambda c: sh(c, capture_output=True), lambda c: other(c, capture_output=True))]
+    hosts = "127.0.0.1 localhost\n" + "".join(f"{ip} {name}\n" for ip, name in zip(HOSTS, names))
     for i in (0, 1):
+        write(f"{D}/hive/conf{i}/hosts", hosts)
         for path, text in hive_conf(i).items():
             write(path, text)
     both(f"mkdir -p {D}/hive/work/logs {D}/hive/work/tmp {D}/hive/work/hive-tmp")
