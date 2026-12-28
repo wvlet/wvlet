@@ -1265,7 +1265,10 @@ class ClusterCoordinator(
   ): Unit =
     // Under `durable` the worker committed in the store, and its marker names the winner, maybe
     // another attempt. Read outside the lock, as the store is remote
-    val durable = lock.synchronized(runs.find(_.id == attempt.query).exists(_.durable))
+    val (durable, open) = lock.synchronized {
+      val run = runs.find(_.id == attempt.query).filter(_.durable)
+      (run.isDefined, run.exists(_.tasks(attempt.stage)(attempt.task).committed < 0))
+    }
     val winner: Option[(Int, IndexedSeq[BucketStats], Map[Int, KeyStats])] =
       if !durable then
         None
@@ -1274,8 +1277,13 @@ class ClusterCoordinator(
           case Some(CommitRecord.Committed(w)) if w == attempt.attempt =>
             Some((w, bucketStats, keys))
           case Some(CommitRecord.Committed(w)) =>
-            val index = ObjectStoreSpool.readIndex(store.io, store.root, attempt.producer, w)
-            Some((w, index.stats, keysOf(attempt.producer, w)))
+            val index      = ObjectStoreSpool.readIndex(store.io, store.root, attempt.producer, w)
+            val winnerKeys =
+              if open && keys.nonEmpty then
+                keysOf(attempt.producer, w)
+              else
+                Map.empty
+            Some((w, index.stats, winnerKeys))
           case _ =>
             None
     lock.synchronized {
@@ -1906,14 +1914,8 @@ class ClusterCoordinator(
       if adaptiveBuckets then
         stages.stages.filter(waitsForStatistics).foreach(s => unmapped += s.id)
       if joinFilters || bloomJoinFilters then
-        val maxBuildRows =
-          if bloomJoinFilters then
-            Double.MaxValue
-          else
-            options.joinFilterBuildRows
         // Each candidate filters by one key of a probe's join; the build reports them all
-        JoinFilters
-          .candidates(stages, maxBuildRows)
+        filterCandidates
           .filter(fs => !inBroadcast(fs.head.build))
           // A build an earlier coordinator merged into its reader has no keys to wait for
           .filter(fs =>
@@ -1952,6 +1954,14 @@ class ClusterCoordinator(
       advance()
 
     end init
+
+    private def filterCandidates: IndexedSeq[IndexedSeq[StageJoinFilter]] = JoinFilters.candidates(
+      stages,
+      if bloomJoinFilters then
+        Double.MaxValue
+      else
+        options.joinFilterBuildRows
+    )
 
     // Whether the probe stage of `f` waits for the build of `f` as a broadcast candidate
     private def waitsForSwitch(f: StageJoinFilter): Boolean = broadcastStages.exists(
@@ -2452,7 +2462,7 @@ class ClusterCoordinator(
       if resumed then
         val builds = undecidedBuilds
         for
-          s <- stages.stages
+          s <- recordedSwitches.stages
           t <- 0 until recordedTasks(s)
         do
           val task = ProducerTask(id, s.id, t)
@@ -2468,14 +2478,26 @@ class ClusterCoordinator(
     // The builds of join filters that the earlier coordinator hadn't decided
     private def undecidedBuilds: Set[Int] =
       if joinFilters || bloomJoinFilters then
-        JoinFilters
-          .candidates(stages, Double.MaxValue)
+        filterCandidates
           .map(_.head)
           .filter(f => recordedDecision(s"filter-${f.probe}").isEmpty)
           .map(_.build)
           .toSet
       else
         Set.empty
+
+    // The plan with the broadcast switches that the earlier coordinator made, whose join stages have
+    // as many tasks as their probes
+    private def recordedSwitches: StagePlan =
+      if adaptiveBroadcast then
+        stages
+          .stages
+          .filter(b =>
+            b.broadcastCandidate && recordedDecision(s"broadcast-${b.id}").exists(_(0) != 0)
+          )
+          .foldLeft(stages)((p, b) => Replanner.broadcastSwitch(p, b.id).getOrElse(p))
+      else
+        stages
 
     // The tasks of stage `s`, more than planned if the earlier coordinator split its buckets
     private def recordedTasks(s: QueryStage): Int =
