@@ -20,7 +20,7 @@ jobs:
   check:
     name: Quint specs
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -62,7 +62,8 @@ jobs:
           path: |
             ~/.elan
             formal/.lake
-          key: lean-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}
+          # Not the key of formal.yml, whose cache holds every proof
+          key: quint-lean-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}
       - name: Install elan
         env:
           ELAN_VERSION: v4.2.4
@@ -78,3 +79,23 @@ jobs:
           SEED: ${{ github.event_name == 'pull_request' && '1' || github.run_number }}
           TRACES: ${{ github.event_name == 'pull_request' && '60' || '1000' }}
         run: formal/quint/traces.sh
+  report:
+    name: Report a failure
+    needs: [check, traces]
+    # A dispatched run has someone watching it. A job that timed out is cancelled, not failed
+    if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ github.workflow }}
+          RESULTS: ${{ toJSON(needs) }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: .github/scripts/report-scheduled-failure.sh

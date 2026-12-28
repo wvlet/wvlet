@@ -15,7 +15,7 @@ formal/quint/traces.sh           # replays random traces on the Lean models, abo
 
 It needs Node.js and Java 21 or later. The script pins the Quint version, installs it under `target/quint`, and keeps the logs there. Each check has an expected result, and some must find a violation: they are the broken variants, and the proof that the good ends can be reached at all.
 
-`traces.sh` needs elan too. It fails when Lean refuses a step that a spec takes or the other way around, when the traces miss a kind of step, and when Lean accepts the traces of a broken variant.
+`traces.sh` needs elan too. It fails when Lean refuses a step that a spec takes, when the two states differ after a step, when the traces miss a kind of step, and when Lean accepts the traces of a broken variant. It can't tell that a spec takes too few steps: only the checks that must find a violation can.
 
 ## `ClusterLifecycle.qnt`
 

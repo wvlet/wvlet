@@ -38,10 +38,9 @@ for dir in traces/*-agree; do
 done
 for dir in traces/*-disagree; do
   spec=$(basename "$dir" -disagree)
-  # The exit status 1 is a disagreement. Any other is a broken check
-  status=0
-  "$REPLAY" "$spec" "$dir"/*.json > traces/refused.txt || status=$?
-  if [ $status = 1 ]; then echo "$spec: Lean refuses the broken variant, as expected"
+  "$REPLAY" "$spec" "$dir"/*.json > traces/refused.txt 2>&1 || true
+  # Not for another reason, such as a trace that can't be read
+  if grep -q "^DISAGREE .*, and Lean doesn't" traces/refused.txt; then echo "$spec: Lean refuses the broken variant, as expected"
   else echo "$spec: Lean must refuse the broken variant:"; cat traces/refused.txt; failed=1; fi
 done
 exit $failed

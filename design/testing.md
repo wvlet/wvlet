@@ -240,7 +240,7 @@ Where a test runs depends on what only it can find and on what it costs:
 
 A PR into `develop` runs none of these tiers, only [the short check](#develop-and-main). Where this page says what PRs run in `test.yml`, it means full CI.
 
-A failure of a lower tier is found after `main` moved. A failed scheduled daily run opens an issue ("Daily tests failed on main"), or comments on the open one; close it once the tests are fixed. `fuzz.yml` does the same. Nothing reports the other nightly and weekly runs in GitHub Actions. So run the `Integration` tests before merging a change of what they test (`logictest/`, `TpcdsGen`, `WvletGenerator`), and `engineJS/test` and `engineNative/test` for a change of the engine's `.js`, `.native`, or `.jvm-native` sources, or of numeric and text formatting. Or dispatch it: `gh workflow run daily-tests.yml --ref <branch>`. A test is tagged `Integration` with the reason in the PR, and never because it fails.
+A failure of a lower tier is found after `main` moved. A failed scheduled daily run opens an issue ("Daily tests failed on main"), or comments on the open one; close it once the tests are fixed. `fuzz.yml` and `quint.yml` do the same. Nothing reports the other nightly and weekly runs in GitHub Actions. So run the `Integration` tests before merging a change of what they test (`logictest/`, `TpcdsGen`, `WvletGenerator`), and `engineJS/test` and `engineNative/test` for a change of the engine's `.js`, `.native`, or `.jvm-native` sources, or of numeric and text formatting. Or dispatch it: `gh workflow run daily-tests.yml --ref <branch>`. A test is tagged `Integration` with the reason in the PR, and never because it fails.
 
 ## develop and main
 

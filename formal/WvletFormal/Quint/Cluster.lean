@@ -62,6 +62,10 @@ def Replay.start (r : Replay) (attempt : Json) : Result Replay := do
         if all.sys.markers = r.sys.markers ∧ all.sys.coords.length = r.sys.coords.length then
           pure { r with sys := all.sys, events := events, seen := "start after an unseen commit" :: r.seen }
         else throw "A start before the commit changes the commit"
+  -- A new coordinator counts from the start again, so only the epoch tells its attempts apart
+  let id := (← nat (← field attempt "epoch"), (← nat (← field attempt "n")) - 1)
+  if started.sys.runs.getLast?.map (·.id) != some id then
+    throw s!"Lean gives {attempt.compress} another id: {repr (started.sys.runs.getLast?.map (·.id))}"
   pure { started with attempts := r.attempts ++ [attempt] }
 
 /-- The attempts of `task` that worker `w` runs in `phase`. -/
