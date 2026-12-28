@@ -175,7 +175,9 @@ class EngineEligibilityTest extends UniTest:
   }
 
   test("should refuse division, whose result differs") {
-    refused("from t select id / 2 as h", "has the operator /")
+    // Its type, a double, is refused as well
+    verdict("from t select id / 2 as h").reasons shouldContain
+      "has the operator /, whose result differs"
     refused("from t select id % 2 as h", "has the operator %")
   }
 
@@ -217,7 +219,7 @@ class EngineEligibilityTest extends UniTest:
 
   test("should check the body of a model") {
     allowed("model m = { from t select id }\nfrom m select id")
-    refused("model m = { from t select id / 2 as h }\nfrom m select h", "has the operator /")
+    refused("model m = { from t select id % 2 as h }\nfrom m select h", "has the operator %")
     refused(
       "model m = { from t select d.format('%Y') as y }\nmodel k = { from m }\nfrom k select y",
       "calls format"

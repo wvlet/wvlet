@@ -282,6 +282,7 @@ object AgreedFunctions:
     "factorial",
     "first_value",
     "floor",
+    "format",
     "from_base64",
     "from_hex",
     "from_time_zone",
