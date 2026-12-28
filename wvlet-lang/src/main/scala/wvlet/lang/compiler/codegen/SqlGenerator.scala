@@ -17,6 +17,7 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.SQLDialect
 import wvlet.lang.compiler.SQLDialect.MapSyntax
 import wvlet.lang.compiler.WvletEngineFunctionNames
+import wvlet.lang.compiler.typer.TyperRules
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.expr.*
@@ -1121,6 +1122,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       ctx eq Context.NoContext
     ) ||
       ctx.global.getContextUnit.getOrElse(ctx.compilationUnit).isSQL
+
+  /**
+    * Whether Trino would drop the fraction of a flow's division, which it does for integers. SQL
+    * text keeps Trino's own division: the Typer gives it an integer type
+    */
+  private def dropsFraction(a: ArithmeticBinaryExpr): Boolean =
+    dbType == DBType.Trino && a.exprType == BinaryExprType.Divide &&
+      TyperRules.isInteger(a.left.dataType) && TyperRules.isInteger(a.right.dataType) &&
+      !TyperRules.isInteger(a.tpe) && (a.tpe == DataType.DoubleType || !ofSqlText)
 
   /** The catalog or schema of the session, if the SQL is printed within one */
   private def defaultOf(name: CompilerOptions => Option[String]): Option[String] =
@@ -4969,6 +4979,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         // For adding optional newlines for AND/OR
         val p = SqlPrecedence.of(c)
         operand(c.left, p) + wsOrNL + text(c.operatorName) + ws + operand(c.right, p)
+      case a: ArithmeticBinaryExpr if dropsFraction(a) =>
+        val left = text("CAST") + paren(wl(expr(a.left), "AS", "double"))
+        wl(left, a.operatorName, operand(a.right, SqlPrecedence.of(a) + 1))
       case a: ArithmeticBinaryExpr =>
         // Operators of the same level associate to the left
         val p = SqlPrecedence.of(a)

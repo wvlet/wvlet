@@ -3014,11 +3014,33 @@ class ClusterCoordinator(
       lock.synchronized {
         while !written && failure == null && !closed do
           lock.wait(options.heartbeatMillis)
+      }
+      awaitInnerReports()
+      lock.synchronized {
         if failure == null && !written then
           failure = ClusterCancel.cancelled()
         resultRead = failure == null
       }
       check()
+
+    // A worker reports a task after its last page, so its rows can be read first
+    private def awaitReports(awaited: => Iterator[TaskState], millis: Long): Unit =
+      val until = System.currentTimeMillis() + millis
+      lock.synchronized {
+        def left = until - System.currentTimeMillis()
+        while awaited.exists(_.isRunning) && failure == null && !closed && left > 0 do
+          lock.wait(left.max(1L))
+      }
+
+    // Tasks below a limit may run on, as nobody needs their rows
+    private def awaitInnerReports(): Unit = awaitReports(
+      if stages.stages.exists(s => ClusterCoordinator.stopsEarly(s.plan)) then
+        Iterator.empty
+      else
+        tasks.iterator.flatten
+      ,
+      ClusterCoordinator.InnerReportMillis
+    )
 
     /** Read the root stage's rows, in task order */
     def readResult(): SpooledResult =
@@ -3078,13 +3100,8 @@ class ClusterCoordinator(
           if closed || !ending.forall(_.end()) then
             throw ClusterCoordinator.replaced(id)
         else
-          // A worker reports a task after its last page, so the result can be here first
-          val until = System.currentTimeMillis() + ClusterCoordinator.LastReportMillis
-          lock.synchronized {
-            def left = until - System.currentTimeMillis()
-            while tasks(root.id).exists(_.isRunning) && failure == null && !closed && left > 0 do
-              lock.wait(left.max(1L))
-          }
+          awaitReports(tasks(root.id).iterator, ClusterCoordinator.LastReportMillis)
+          awaitInnerReports()
         resultRead = true
         kept = true
         rows
@@ -3349,6 +3366,20 @@ object ClusterCoordinator:
 
   /** How long a finished result waits for the root tasks' own reports, which carry their counts */
   final val LastReportMillis: Long = 500L
+
+  /**
+    * How long it then waits for those of the other tasks. Short, as one whose reader ended early,
+    * such as a join without matches, may still run
+    */
+  final val InnerReportMillis: Long = 150L
+
+  // Whether `plan` may end before it has read all of its input
+  private def stopsEarly(plan: RuntimePlan): Boolean =
+    plan match
+      case RuntimePlan.Limit(_, _, _) =>
+        true
+      case p =>
+        p.children.exists(stopsEarly)
 
   /**
     * The fewest words (512 KB) of a Bloom filter that fragments name by id for workers to fetch
