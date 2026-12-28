@@ -1103,6 +1103,24 @@ object WvletServer extends LogSupport:
           workFolderRuns.bodyOf(job.spec)
       }
 
+  // Opens the OLTP stores that are mirrored, so that a mirror goes on after a restart without
+  // waiting for the first query of its store
+  private def openMirrors(session: Session): Unit =
+    val provider = session.build[ConnectorProvider]
+    session
+      .build[Profile]
+      .connectors
+      .filter(_.properties.contains("mirror"))
+      .foreach { c =>
+        try
+          provider.getConnector(c)
+        catch
+          case NonFatal(e) =>
+            warn(
+              s"Connector '${c.name}' could not be opened, so it isn't mirrored: ${e.getMessage}"
+            )
+      }
+
   // Apart from `design`, as each `build` expands to the description of its type
   private def clusterOf(session: Session): ServerCluster = session.build[ServerCluster]
 
@@ -1208,6 +1226,7 @@ object WvletServer extends LogSupport:
         val cluster = clusterOf(session)
         cluster.start()
         recoverJobs(session)
+        openMirrors(session)
         session.build[ProjectFlowRuns].start()
         val staticApi = session.build[StaticContentApi]
         val rpc       = rpcHandler(session, frontendApi, access, audit)

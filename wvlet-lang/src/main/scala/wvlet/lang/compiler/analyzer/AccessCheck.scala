@@ -218,6 +218,12 @@ object AccessCheck extends Phase("access-check"):
     PinnedCopyPrefix
   )
 
+  // The first names files that this process then reads for every reader of the table, the second
+  // takes rows out of it, and the last replaces the mirrored tables of a store
+  private val adminTools = Set("add_files", "remove_files", "rebuild_mirror")
+
+  private def isAdminTool(name: String): Boolean = adminTools.contains(name.toLowerCase)
+
   private[analyzer] def isStatementTable(name: String): Boolean =
     val n = name.toLowerCase
     statementTablePrefixes.exists(n.startsWith)
@@ -471,6 +477,8 @@ object AccessCheck extends Phase("access-check"):
           // Local or remote, the file is written with the server's own credentials
           requireAdmin(s"write ${params.getOrElse("path", "a file")}", span)
         case other =>
+          // The target runs this tool, as `call <target>.<tool>(...)` does
+          params.get("tool").filter(isAdminTool).foreach(t => requireAdmin(s"call ${t}", span))
           require(SecurableObject.connection(other), Privilege.usage, span)
 
     /** What the strict checks so far asked for */
@@ -944,10 +952,7 @@ object AccessCheck extends Phase("access-check"):
           true
         case c: CallTool =>
           c.qualifier match
-            // One names files that this process then reads for every reader of the table, and the
-            // other takes rows out of it
-            case Some(_)
-                if Set("add_files", "remove_files").contains(c.toolName.fullName.toLowerCase) =>
+            case Some(_) if isAdminTool(c.toolName.fullName) =>
               requireAdmin(s"call ${c.toolName.fullName}", c.span)
             case Some(q) =>
               require(SecurableObject.connection(q.fullName), Privilege.usage, c.span)

@@ -2044,7 +2044,15 @@ class LogWarehouse(
       batches: Seq[Batch]
   ): Seq[DataFile] =
     val order = LogWarehouse.tableOrder(columnIds(tx.overlay.schema(tx.overlayId(t)), schema))
-    writeFiles(tx, t, Schema(order.map(schema.fields)), batches.map(_.select(order.toArray)))
+    val at    = order.toArray
+    // By the iterator, so that batches made as they are read don't gather in memory
+    writeChunks(
+      tx,
+      t,
+      Schema(order.map(schema.fields)),
+      batches.iterator.map(_.select(at)),
+      maxDataFileBytes
+    )
 
   /**
     * [[writeFiles]] of the rows `chunks` yields, starting another file once one has `fileBytes`.

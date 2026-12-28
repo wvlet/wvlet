@@ -13,6 +13,7 @@
  */
 package wvlet.lang.access
 
+import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog
@@ -24,6 +25,7 @@ import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.SourceFile
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.model.DataType
 import wvlet.lang.model.plan.*
@@ -514,6 +516,27 @@ class AccessCheckTest extends UniTest:
       )
     do
       codeOf(ac, q, isSQL = true) shouldBe Some(StatusCode.PERMISSION_DENIED)
+  }
+
+  test("should let only an admin rebuild the mirror of a store") {
+    val ac = InMemoryAccessControl(policy)
+    ac.grant(grantOf("usage on connection app to user alice"))
+    codeOf(ac, "call app.mirror_status()") shouldBe None
+    codeOf(ac, "call app.rebuild_mirror()") shouldBe Some(StatusCode.PERMISSION_DENIED)
+    codeOf(ac, "call app.REBUILD_MIRROR()") shouldBe Some(StatusCode.PERMISSION_DENIED)
+    // As a flow's activate('app', tool: ...) runs it
+    def sinkCode(who: Principal, tool: String): Option[StatusCode] =
+      val unit   = CompilationUnit.fromWvletString("from daily")
+      val result = newCompiler(who, ac).compileSingleUnit(unit)
+      try
+        AccessCheck.checkSink("app", Map("tool" -> tool), Span.NoSpan)(using result.context)
+        None
+      catch
+        case e: WvletLangException =>
+          Some(e.statusCode)
+    sinkCode(alice, "mirror_status") shouldBe None
+    sinkCode(alice, "rebuild_mirror") shouldBe Some(StatusCode.PERMISSION_DENIED)
+    sinkCode(Principal.admin, "rebuild_mirror") shouldBe None
   }
 
   test("should need usage on the connection for functions that take names as text") {
