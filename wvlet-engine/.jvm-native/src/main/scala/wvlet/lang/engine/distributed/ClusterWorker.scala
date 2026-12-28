@@ -424,10 +424,15 @@ class ClusterWorker(
       if stopped || !alive then
         throw TaskStopped()
 
+  private val leaseCalls = LeaseCalls()
+
+  private def lease(leafOnly: Boolean, waitMillis: Long): Option[TaskLease] =
+    leaseCalls.run(leafOnly)(coordinator.lease(info.id, leafOnly, waitMillis, _))
+
   private def loop(): Unit =
     while alive do
       try
-        coordinator.lease(info.id, leafOnly = false, options.heartbeatMillis).foreach(run)
+        lease(leafOnly = false, options.heartbeatMillis).foreach(run)
       catch
         case e: Throwable if alive =>
           leaseFailures.report(s"Worker ${info.id} failed to lease a task: ${e}")(warn(_))
@@ -437,7 +442,7 @@ class ClusterWorker(
 
   /** Run a queued task that reads no exchange on this thread, if there is one */
   private def helpLeaf(): Boolean =
-    coordinator.lease(info.id, leafOnly = true, 0) match
+    lease(leafOnly = true, 0) match
       case Some(l) =>
         // Stopping the waiting task, maybe of another query, must not stop this one
         QueryToken.withCurrent(null)(run(l))
@@ -886,6 +891,51 @@ class ClusterWorker(
   }
 
 end ClusterWorker
+
+/**
+  * Numbers a worker's lease calls. A call that failed may have leased a task, so the next call of
+  * any thread repeats it. One that waits for a producer repeats only calls for leaf tasks, as it
+  * can't run another task
+  */
+private[distributed] final class LeaseCalls:
+  // The next call of each caller that has none in progress
+  private var idle = List.empty[LeaseCall]
+  // Calls to repeat, and whether they were for leaf tasks only
+  private var failed = List.empty[(LeaseCall, Boolean)]
+  // Random, since a process that restarts under the same id must not repeat an earlier one's calls
+  private var callers = scala.util.Random.nextLong()
+
+  private def next(leafOnly: Boolean): LeaseCall = synchronized {
+    failed.find((_, leaf) => leaf || !leafOnly) match
+      case Some(f) =>
+        failed = failed.filterNot(_ eq f)
+        f._1
+      case None =>
+        idle match
+          case c :: rest =>
+            idle = rest
+            c
+          case Nil =>
+            callers += 1
+            LeaseCall(callers, 1)
+  }
+
+  def run[A](leafOnly: Boolean)(send: LeaseCall => A): A =
+    val call     = next(leafOnly)
+    var answered = false
+    try
+      val a = send(call)
+      answered = true
+      a
+    finally
+      synchronized {
+        if answered then
+          idle = call.copy(number = call.number + 1) :: idle
+        else
+          failed = failed :+ (call, leafOnly)
+      }
+
+end LeaseCalls
 
 /**
   * Reports a failure that repeats many times a second at most once per `intervalMillis`, until

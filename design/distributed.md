@@ -291,6 +291,8 @@ A write under `durable` keeps its finished tasks when a worker is lost, and anot
 ## Leases and retry
 
 - Workers pull tasks from the coordinator and hold a lease renewed by heartbeat, using the lease and fencing model of `ItemStore` / `TaskQueue` / `TaskApi` (its Lean model is in [formal verification](formal-verification.md)). Tasks are sized from data (row-group bytes, measured bucket bytes), many more than workers.
+- A lease call whose answer gets lost is made again under the same number (`LeaseCall`), and the coordinator repeats its answer. Otherwise the task would hang the query: its worker is alive and never heard of it. An earlier number leases nothing, as its request came late. Repeating an answer starts no attempt, so it adds no step to the Lean model; `LostLeases` in the [Quint spec](../formal/quint/README.md) shows that the query ends. Test: `LocalClusterDurableTest`.
+- The result of a durable query waits for attempts that may still write to the store, but not for one whose worker is gone. Such an attempt isn't marked lost when the tasks that read it have committed, and its report never comes (`WaitsForGoneWorker` in the Quint spec).
 - Unlike activity items, task attempts are idempotent: an expired lease starts a new attempt at once, and a straggler may get a speculative attempt while the first keeps running.
 - A heartbeat from an attempt whose task committed or was superseded is answered with *cancel*.
 - A worker stops a task by ending its `QueryToken`, not only between its output batches: an aggregation or a join build reads its whole input before its first batch, and would hold its slot and memory until then.
