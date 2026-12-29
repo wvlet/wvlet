@@ -236,7 +236,7 @@ drop branch exp
 ```
 
 - Versions keep counting on a branch: one started at version 120 commits 121, 122, and so on, independent of `main`'s.
-- `drop branch` refuses `main`, the branch the session uses, and a branch that other branches start from.
+- `drop branch` refuses `main`, the branch that your session or another session of the same server uses, and a branch that other branches start from.
 - `from system.tables at branch exp` reads a branch's catalog.
 
 ### Find forgotten branches {#forgotten-branches}

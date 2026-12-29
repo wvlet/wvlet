@@ -219,6 +219,14 @@ class WvletEngineSession private (
     */
   def forClient(): WvletEngineSession = new WvletEngineSession(config, baseDir, None, Some(this))
 
+  // The clients of this session that are on a branch of their own
+  private val branchClients = mutable.Set.empty[WvletEngineSession]
+
+  private def sharedSession: WvletEngineSession = owner.orElse(shared).fold(this)(_.sharedSession)
+
+  /** Ends the session of a client, whose branches others may drop then. Closes nothing shared */
+  def endClient(): Unit = shared.foreach(s => lock.synchronized(s.branchClients -= this))
+
   private val s3Settings: S3Settings = S3Settings.of(config)
 
   val engine: WvletEngine =
@@ -2791,32 +2799,33 @@ class WvletEngineSession private (
         w.useBranch(name)
         w
       }
+    // Before taking the session lock, which a table's lookup under the writer's lock may take
+    writer.dropOwn(inDatabase)
     lock.synchronized {
       ownBranches = ownBranches.removed(alias)
       LayeredMap.dropOwn(attached)(_ == alias)
       engine.catalog.dropOwn(inDatabase)
-      writer.dropOwn(inDatabase)
       catalog.dropOwn(
         isSchemaOf(alias, _),
         (schema, table) => inDatabase(compiledKey(schema, table))
       )
       branch.foreach { w =>
-        // Files and tables in memory are on no branch
+        // Files and tables in memory are on no branch. Those of running statements (`__wv_…`,
+        // `__wvlet_…`) go away with them
         val unbranched = engine
           .catalog
           .sharedTables(inDatabase)
-          .filterNot(t =>
-            session.isLogTable(t) ||
-              Seq(AccessCheck.StagedSourcePrefix, AccessCheck.RemotePartPrefix).exists(
-                t.name.startsWith
-              )
-          )
+          .filterNot(t => session.isLogTable(t) || t.name.startsWith("__wv"))
         ownBranches = ownBranches.updated(alias, w)
         if alias.nonEmpty then
           attached(alias) = w
         unbranched.foreach(register)
         w.tables.foreach(register)
       }
+      if ownBranches.isEmpty then
+        session.branchClients -= this
+      else
+        session.branchClients += this
     }
 
   end useOwnBranch
@@ -2973,6 +2982,20 @@ class WvletEngineSession private (
 
   end createSubscription
 
+  // Whether the shared session or another client of it is on `branch` of the database at `root`
+  private def isUsedByOthers(root: String, branch: String): Boolean = lock.synchronized {
+    val session = sharedSession
+    val opened  =
+      session.openedWarehouse.iterator ++ session.attached.valuesIterator ++
+        session.branchClients.iterator.filterNot(_ eq this).flatMap(_.ownBranches.valuesIterator)
+    opened.exists {
+      case w: LogWarehouse =>
+        w.root == root && w.branch == branch
+      case _ =>
+        false
+    }
+  }
+
   private def dropBranch(d: DropBranch)(using Context): Unit =
     val w    = currentLog("drop branch")
     val name = branchName(d.name)
@@ -2981,6 +3004,14 @@ class WvletEngineSession private (
         .INVALID_ARGUMENT
         .newException(
           s"Branch ${name} is in use: switch to another one with use branch <name> first",
+          d.sourceLocation
+        )
+    if isUsedByOthers(w.root, name) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Branch ${name} is in use by another session of the server: drop it once that one has " +
+            "switched to another branch or ended",
           d.sourceLocation
         )
     w.catalog.dropBranch(name)

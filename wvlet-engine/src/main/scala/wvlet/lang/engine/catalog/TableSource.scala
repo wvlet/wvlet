@@ -3091,7 +3091,7 @@ class EngineCatalog private (
     tables.remove(name.toLowerCase)
   }
 
-  def find(name: String): Option[TableSource] = tables
+  def find(name: String): Option[TableSource] = lock
     .synchronized(tables.get(name.toLowerCase))
     .orElse(fallback.flatMap(_(name)))
     .map {

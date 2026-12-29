@@ -36,6 +36,7 @@ import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
+import scala.concurrent.duration.Duration
 
 /**
   * `use database` and `use branch` of one client of a server, which must not change what the names
@@ -46,8 +47,11 @@ class ServerUseStatementsTest extends UniTest:
 
   private val carol = Principal("carol", org = Some("acme"))
 
-  private class Server(properties: Map[String, Any], policy: Option[AccessPolicy] = None)
-      extends AutoCloseable:
+  private class Server(
+      properties: Map[String, Any],
+      policy: Option[AccessPolicy] = None,
+      idleTimeout: Duration = ScriptRunnerSessions.DefaultIdleTimeout
+  ) extends AutoCloseable:
     private val workEnv = WorkEnv(path = Files.createTempDirectory("wv-use").toString)
     private val engine  = ConnectorConfig(
       name = "wvlet",
@@ -73,7 +77,7 @@ class ServerUseStatementsTest extends UniTest:
       provider,
       threadManager,
       TaskQueue(InMemoryItemStore()),
-      ScriptRunnerSessions.DefaultIdleTimeout
+      idleTimeout
     )
 
     def result(client: String, query: String, principal: Principal = Principal.admin): QueryResult =
@@ -229,6 +233,31 @@ class ServerUseStatementsTest extends UniTest:
       s.run("a", "from other.main.copies") shouldBe Seq("3")
       s.run("b", "from copies") shouldBe Seq("1", "1")
     }
+  }
+
+  test("should refuse to drop a branch that another client is on") {
+    withServer { s =>
+      s.run("a", "from [[1]] as t(id) save to events")
+      s.run("a", "create branch dev\nuse branch dev")
+      s.result("b", "drop branch dev").getError.get.getMessage shouldContain
+        "in use by another session"
+      s.run("a", "from [[2]] as t(id) append to events")
+      s.run("a", "from events order by id") shouldBe Seq("1", "2")
+
+      s.run("a", "use branch main")
+      s.run("b", "drop branch dev")
+    }
+  }
+
+  test("should drop the branch of a client that ended") {
+    val s = Server(Map("lstore" -> tempFolder("own")), idleTimeout = Duration(200, "ms"))
+    try
+      s.run("a", "from [[1]] as t(id) save to events\ncreate branch dev\nuse branch dev")
+      Thread.sleep(300)
+      s.run("b", "drop branch dev")
+      s.run("b", "from events") shouldBe Seq("1")
+    finally
+      s.close()
   }
 
   test("should give two clients on one branch the same tables") {

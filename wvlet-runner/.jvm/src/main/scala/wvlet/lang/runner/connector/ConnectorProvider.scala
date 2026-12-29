@@ -172,4 +172,4 @@ object ConnectorProvider:
 
     override def forClient(): ConnectorProvider = shared.forClient()
 
-    override def close(): Unit = ()
+    override def close(): Unit = sessions.values().forEach(_.session.endClient())
