@@ -197,6 +197,7 @@ class NameLookupConformanceTest extends UniTest:
     globals.foreach { c =>
       val global = newGlobal
       val labels = Map.newBuilder[Symbol, String]
+      val units  = Map.newBuilder[String, (CompilationUnit, Symbol)]
       arr(c("units"))
         .zipWithIndex
         .foreach { (u, ui) =>
@@ -204,13 +205,15 @@ class NameLookupConformanceTest extends UniTest:
           val pkg    = Option(fields(1)).filterNot(isNull).map(strOf)
           // Distinct folders, so that equal basenames are distinct files
           val unit = unitIn(s"d${ui}/${strOf(fields(0))}", pkg)
+          unit.sessionOrder = optInt(fields(3)).map(_.toLong)
           arr(fields(2))
             .map(strOf)
             .zipWithIndex
             .foreach { (name, di) =>
               val sym = namedSymbol(1000 + ui * 10 + di, name)
               global.symbolIndex.add(unit, sym)
-              labels += sym -> s"${ui}.${di}"
+              labels += sym           -> s"${ui}.${di}"
+              units += s"${ui}.${di}" -> (unit, sym)
             }
         }
       val label   = labels.result()
@@ -235,6 +238,17 @@ class NameLookupConformanceTest extends UniTest:
       clue(s"case ${c("units").toJSON} ${cur} ${imports}") {
         global.symbolIndex.visibleEntries(n0, cur, imports).map(e => label(e.symbol)) shouldBe
           c.strs("visible")
+        val unitOf = units.result()
+        arr(c("current"))
+          .map(arr(_).map(strOf))
+          .foreach {
+            case List(typedWith, current) =>
+              val (unit, sym) = unitOf(typedWith)
+              global.symbolIndex.currentOf(unit, sym).map(e => label(e.symbol)) shouldBe
+                Some(current)
+            case other =>
+              fail(s"Unexpected case: ${other}")
+          }
         val accepted = c.strs("found")
         ctx.findSymbolByName(n0).map(show) match
           case None =>
@@ -244,6 +258,37 @@ class NameLookupConformanceTest extends UniTest:
       }
     }
   end replayGlobals
+
+  test("replay the choice among definitions in the text of a reference") {
+    import RelationRefResolver.OwnDefinition
+    import RelationRefResolver.Place
+    val picks = cases("picks")
+    picks.nonEmpty shouldBe true
+    picks.foreach { c =>
+      val own = arr(c("own"))
+        .map(arr)
+        .zipWithIndex
+        .map {
+          case (List(isResult, place), i) =>
+            val at =
+              strOf(place) match
+                case "before" =>
+                  Place.Before
+                case "around" =>
+                  Place.Around
+                case "after" =>
+                  Place.After
+            OwnDefinition(isResult == JSONBoolean(true), at, s"own ${i}")
+          case (other, _) =>
+            fail(s"Unexpected definition: ${other}")
+        }
+      clue(s"case ${c("own").toJSON} outside ${c("outside").toJSON}") {
+        RelationRefResolver
+          .pickDefinition(own, Option.when(c.bool("outside"))("outside"))
+          .getOrElse("none") shouldBe c.str("pick")
+      }
+    }
+  }
 
   private val rowSchema = SchemaType(
     None,
@@ -294,7 +339,7 @@ class NameLookupConformanceTest extends UniTest:
         ModelSymbolInfo(Symbol.NoSymbol, sym, n0, rowSchema, unit)
       case "alias" =>
         sym.tree = aliasedRelation
-        RelationAliasSymbolInfo(Symbol.NoSymbol, sym, n0, unit)
+        RelationAliasSymbolInfo(Symbol.NoSymbol, sym, n0, unit, NoSpan)
       case "other" =>
         SavedRelationSymbolInfo(Symbol.NoSymbol, sym, n0, unit)
       case other =>
@@ -444,7 +489,16 @@ class NameLookupConformanceTest extends UniTest:
         rowSchema
       )
       scope.add(Name.typeName("n0"), tableType)
-      val ctx      = Context(global = newGlobal, scope = scope)
+      val outer = Context(global = newGlobal, scope = scope)
+      val ctx   =
+        if c.bool("parameter") then
+          val owner = Symbol(3, NoSpan)
+          owner.tree = modelWithParameter.copy(params =
+            List(DefArg(n0, DataType.AnyType, None, NoSpan))
+          )
+          outer.copy(owner = owner)
+        else
+          outer
       val ref      = TableRef(UnquotedIdentifier("n0", NoSpan), NoSpan)
       val resolved =
         withSymbol(c, scope) { _ =>

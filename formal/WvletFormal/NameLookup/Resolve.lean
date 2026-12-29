@@ -73,11 +73,11 @@ theorem findSymbol_add_ne (env : Env) {n m : Name} (x : Sym) (h : m ≠ n) :
     findSymbol { env with scope := env.scope.add n x } m = findSymbol env m := by
   simp [findSymbol, Scope.lookup_add_ne _ _ h]
 
-/-- Without a local binding, the visible definition with the strictly smallest basename wins. -/
+/-- Without a local binding, the visible definition with the strictly smallest rank wins. -/
 theorem findSymbol_global (env : Env) (n : Name) (w : GEntry) (hs : env.scope.lookup n = none)
     (hw : w ∈ entriesIn env.units n (visiblePackages env.pkg env.imports))
     (hmin : ∀ e ∈ entriesIn env.units n (visiblePackages env.pkg env.imports), e ≠ w →
-      w.file < e.file) :
+      w.rank < e.rank) :
     findSymbol env n = [.global w] := by
   have hh := visibleEntries_unique_min env.units n env.pkg env.imports w hw hmin
   unfold findSymbol; rw [hs]; simp only
@@ -290,6 +290,104 @@ theorem resolveRelation_table_iff (isLocal : Bool) (found : Option Info) :
     | some i =>
       simp only [resolveRelation]
       cases hc : i.completing <;> cases hk : i.kind <;> simp [hc, hk]
+
+/-! ## Named results
+
+`from a select ... select as a` reads the `a` from before the statement, and a text may define a
+name several times. `RelationRefResolver.pickDefinition` chooses among the definitions of the
+name in the text that has the reference, and those outside it.
+-/
+
+/-- Where a definition is, relative to the reference: it ends before it, has it inside, or follows. -/
+inductive Place where
+  | before
+  | around
+  | after
+deriving Repr, DecidableEq
+
+/-- A definition in the reference's own text. A named result isn't known before its query ends. -/
+structure OwnDef where
+  isResult : Bool
+  place : Place
+deriving Repr, DecidableEq
+
+inductive Pick where
+  | own (i : Nat)  -- the i-th definition of the text
+  | outside        -- the first definition of another statement or file
+  | none
+deriving Repr, DecidableEq
+
+/-- The index of the last definition that satisfies `p`. -/
+def lastIdx (p : OwnDef → Bool) (own : List OwnDef) : Option Nat :=
+  ((own.zipIdx.filter fun (d, _) => p d).getLast?).map (·.2)
+
+/--
+The last definition before the reference; else a model of the text, which may be written after its
+use or read itself; else a definition outside; else a named result that follows. A result never
+reads itself.
+-/
+def pickDefinition (own : List OwnDef) (outside : Bool) : Pick :=
+  match lastIdx (·.place == .before) own with
+  | some i => .own i
+  | Option.none =>
+    match lastIdx (!·.isResult) own with
+    | some i => .own i
+    | Option.none =>
+      if outside then .outside else
+      match lastIdx (·.place == .after) own with
+      | some i => .own i
+      | Option.none => .none
+
+theorem lastIdx_sat (p : OwnDef → Bool) (own : List OwnDef) (i : Nat)
+    (h : lastIdx p own = some i) : ∃ d, own[i]? = some d ∧ p d = true := by
+  simp only [lastIdx, Option.map_eq_some_iff] at h
+  obtain ⟨⟨d, j⟩, hl, rfl⟩ := h
+  have hm := List.mem_of_getLast? hl
+  simp only [List.mem_filter] at hm
+  exact ⟨d, by simpa using List.mem_zipIdx_iff_getElem?.1 hm.1, hm.2⟩
+
+/-- A named result never reads itself. -/
+theorem pickDefinition_not_self (own : List OwnDef) (outside : Bool) (i : Nat)
+    (h : pickDefinition own outside = .own i) :
+    own[i]? ≠ some { isResult := true, place := .around } := by
+  intro hc
+  unfold pickDefinition at h
+  split at h
+  · rename_i j hj; cases h
+    obtain ⟨d, hd, hp⟩ := lastIdx_sat _ _ _ hj
+    rw [hc] at hd; cases hd; simp at hp
+  · split at h
+    · rename_i j hj; cases h
+      obtain ⟨d, hd, hp⟩ := lastIdx_sat _ _ _ hj
+      rw [hc] at hd; cases hd; simp at hp
+    · split at h
+      · cases h
+      · split at h
+        · rename_i j hj; cases h
+          obtain ⟨d, hd, hp⟩ := lastIdx_sat _ _ _ hj
+          rw [hc] at hd; cases hd; simp at hp
+        · cases h
+
+/-- `from a ... select as a` alone in its text reads the definition from before it. -/
+theorem pickDefinition_self_reads_outside :
+    pickDefinition [{ isResult := true, place := .around }] true = .outside := by decide
+
+/--
+`RelationRefResolver.isParameter`: in the body of a model with a parameter `x` of type `any`,
+`from x` reads the parameter, so a definition of the name is not found. Once the model expands, the
+name has the argument.
+-/
+def relationSymbol (isParameter : Bool) (found : Option Info) : Option Info :=
+  if isParameter then found.filter (·.isArgument) else found
+
+/-- A definition never takes the place of a parameter, whatever the session defines. -/
+theorem relationSymbol_parameter (found : Option Info) (h : ∀ i, found = some i → i.isArgument = false) :
+    resolveRelation false (relationSymbol true found) = .table := by
+  cases found with
+  | none => rfl
+  | some i =>
+    have hi := h i rfl
+    simp [relationSymbol, Option.filter, hi, resolveRelation]
 
 /-! ## Qualified table names
 

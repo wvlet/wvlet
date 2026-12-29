@@ -2580,13 +2580,18 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               }
           }
 
-        // Deduplicate models by name. Since SymbolLabeler updates existing symbols when
-        // models are redefined, all duplicate ModelSymbolInfo instances will reference
-        // the latest definition, so picking any one (head) is sufficient.
+        // Of the definitions of a name, show the one that a query finds
         val modelsByName                      = allModels.groupBy(_.name.name)
         val models: Seq[ListMap[String, Any]] = modelsByName
           .values
-          .map(_.head)
+          .map(ms =>
+            ctx
+              .global
+              .symbolIndex
+              .findFirstAnywhere(ms.head.name)
+              .flatMap(e => ms.find(_.symbol eq e.symbol))
+              .getOrElse(ms.head)
+          )
           .toSeq
           .map { m =>
             val e = ListMap.newBuilder[String, Any]

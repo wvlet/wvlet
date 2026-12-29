@@ -123,6 +123,18 @@ class AccessCheckTest extends UniTest:
     sqlOf(newCompiler(Principal.admin), "from hr.daily") shouldContain "daily"
   }
 
+  test("should check each of two models with the same name in different packages") {
+    def query(principal: Principal): String =
+      val c = newCompiler(principal)
+      Seq("model x = { from raw.events }\nmodel y = { from x }", "package p1\nmodel x = { from y }")
+        .foreach { text =>
+          c.compileStatement(CompilationUnit.fromWvletString(text)).hasFailures shouldBe false
+        }
+      sqlOf(c, "package p1\nfrom x")
+    query(Principal.admin) shouldContain "events"
+    intercept[WvletLangException](query(bob)).statusCode shouldBe StatusCode.PERMISSION_DENIED
+  }
+
   test("should deny reading a visible table without read") {
     val e = failure(newCompiler(bob), "from raw.events")
     e.statusCode shouldBe StatusCode.PERMISSION_DENIED

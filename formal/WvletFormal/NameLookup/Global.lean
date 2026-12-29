@@ -17,12 +17,14 @@ abbrev Pkg := List String
 A compilation unit as the index sees it. `file` ranks the source file basename (`f0.wv` sorts
 before `f1.wv`; two units may share a basename in different folders). `pkg = none` marks a preset
 (standard library) unit, which every package sees. `defs` are the unit's top-level term names in
-registration order.
+registration order. `stmt` numbers the statements of a session in the order they ran
+(`CompilationUnit.sessionOrder`); it is `none` for a file.
 -/
 structure Unit where
   file : Nat
   pkg : Option Pkg
   defs : List Name
+  stmt : Option Nat := none
 deriving Repr
 
 /-- A top-level definition: the `idx`-th definition of unit `unit`. -/
@@ -32,11 +34,21 @@ structure GEntry where
   file : Nat
   pkg : Option Pkg
   name : Name
+  stmt : Option Nat := none
 deriving Repr, DecidableEq
+
+/--
+`Entry.precedes` as a number: the smallest rank wins a lookup. The statements of a session come
+before every file, the newest one first; files follow by basename.
+-/
+def GEntry.rank (e : GEntry) : Int :=
+  match e.stmt with
+  | some k => -(k : Int) - 1
+  | none => e.file
 
 /-- Every definition, in registration order (units in list order, definitions in order). -/
 def entriesOf (units : List Unit) : List GEntry :=
-  units.zipIdx.flatMap fun (u, ui) => u.defs.zipIdx.map fun (n, di) => ⟨ui, di, u.file, u.pkg, n⟩
+  units.zipIdx.flatMap fun (u, ui) => u.defs.zipIdx.map fun (n, di) => ⟨ui, di, u.file, u.pkg, n, u.stmt⟩
 
 /-- `PackageIndex.get`: the definitions of a name in one bucket, newest first. -/
 def bucket (units : List Unit) (b : Option Pkg) (n : Name) : List GEntry :=
@@ -57,12 +69,12 @@ def visiblePackages (cur : Pkg) (imports : List Pkg) : List Pkg :=
 def entriesIn (units : List Unit) (n : Name) (pkgs : List Pkg) : List GEntry :=
   bucket units none n ++ pkgs.flatMap fun p => bucket units (some p) n
 
-/-- Stable insertion by basename: `e` goes before the first entry whose basename is not smaller. -/
+/-- Stable insertion by rank: `e` goes before the first entry whose rank is not smaller. -/
 def insertByFile (e : GEntry) : List GEntry → List GEntry
   | [] => [e]
-  | y :: ys => if y.file < e.file then y :: insertByFile e ys else e :: y :: ys
+  | y :: ys => if y.rank < e.rank then y :: insertByFile e ys else e :: y :: ys
 
-/-- `sortedByFileName`: a stable sort by basename, as Scala's `sortBy`. -/
+/-- `GlobalSymbolIndex.sorted`: a stable sort by rank, as Scala's `sortBy`. -/
 def sortByFile : List GEntry → List GEntry
   | [] => []
   | e :: es => insertByFile e (sortByFile es)
@@ -73,12 +85,12 @@ def visibleEntries (units : List Unit) (n : Name) (cur : Pkg) (imports : List Pk
 
 /--
 `findFirstAnywhere` ignores package visibility and takes the first definition with the smallest
-basename, iterating package buckets in hash-map order. The model keeps every definition it may
-pick: those of the name with the smallest basename.
+rank, iterating package buckets in hash-map order. The model keeps every definition it may
+pick: those of the name with the smallest rank.
 -/
 def anywhereCandidates (units : List Unit) (n : Name) : List GEntry :=
   let es := (entriesOf units).filter (·.name == n)
-  es.filter fun e => es.all fun y => e.file ≤ y.file
+  es.filter fun e => es.all fun y => e.rank ≤ y.rank
 
 /-! ## Sorting -/
 
@@ -100,24 +112,24 @@ theorem mem_sortByFile (x : GEntry) (l : List GEntry) : x ∈ sortByFile l ↔ x
   | cons e es ih => simp [sortByFile, mem_insertByFile, ih]
 
 theorem insertByFile_head (e : GEntry) (l : List GEntry) :
-    ∃ w, (insertByFile e l).head? = some w ∧ w.file ≤ e.file ∧
-      ∀ h, l.head? = some h → w.file ≤ h.file := by
+    ∃ w, (insertByFile e l).head? = some w ∧ w.rank ≤ e.rank ∧
+      ∀ h, l.head? = some h → w.rank ≤ h.rank := by
   cases l with
-  | nil => exact ⟨e, rfl, Nat.le_refl _, by simp⟩
+  | nil => exact ⟨e, rfl, Int.le_refl _, by simp⟩
   | cons y ys =>
     simp only [insertByFile]; split
     · rename_i hlt
       cases ys with
-      | nil => exact ⟨y, rfl, Nat.le_of_lt hlt, by simp⟩
+      | nil => exact ⟨y, rfl, Int.le_of_lt hlt, by simp⟩
       | cons z zs =>
-        refine ⟨y, ?_, Nat.le_of_lt hlt, by simp⟩
+        refine ⟨y, ?_, Int.le_of_lt hlt, by simp⟩
         cases h : insertByFile e (z :: zs) <;> simp
     · rename_i hge
-      exact ⟨e, rfl, Nat.le_refl _, by simp; omega⟩
+      exact ⟨e, rfl, Int.le_refl _, by simp; omega⟩
 
-/-- The head of a sorted list has the smallest basename. -/
+/-- The head of a sorted list has the smallest rank. -/
 theorem sortByFile_head_le (l : List GEntry) (w : GEntry) (hw : (sortByFile l).head? = some w) :
-    ∀ e ∈ l, w.file ≤ e.file := by
+    ∀ e ∈ l, w.rank ≤ e.rank := by
   induction l generalizing w with
   | nil => simp [sortByFile] at hw
   | cons e es ih =>
@@ -132,7 +144,7 @@ theorem sortByFile_head_le (l : List GEntry) (w : GEntry) (hw : (sortByFile l).h
       | none =>
         have : sortByFile es = [] := by cases h : sortByFile es <;> simp_all
         have := (mem_sortByFile x es).2 hx; simp_all
-      | some h => exact Nat.le_trans (hhead h hs) (ih h hs x hx)
+      | some h => exact Int.le_trans (hhead h hs) (ih h hs x hx)
 
 /-! ## Visibility -/
 
@@ -205,23 +217,23 @@ theorem mem_entriesIn (units : List Unit) (n : Name) (pkgs : List Pkg) (e : GEnt
 
 /-! ## The definition `findSymbolByName` uses -/
 
-/-- The winner is a visible definition with the smallest basename among the visible ones. -/
+/-- The winner is a visible definition with the smallest rank among the visible ones. -/
 theorem visibleEntries_head (units : List Unit) (n : Name) (cur : Pkg) (imports : List Pkg)
     (w : GEntry) (hw : (visibleEntries units n cur imports).head? = some w) :
     w ∈ entriesIn units n (visiblePackages cur imports) ∧
-      ∀ e ∈ entriesIn units n (visiblePackages cur imports), w.file ≤ e.file := by
+      ∀ e ∈ entriesIn units n (visiblePackages cur imports), w.rank ≤ e.rank := by
   refine ⟨?_, sortByFile_head_le _ w hw⟩
   rw [← mem_sortByFile]; exact List.mem_of_mem_head? hw
 
 /--
-Order independence: when one visible definition has a strictly smallest basename, it wins,
+Order independence: when one visible definition has a strictly smallest rank, it wins,
 whatever order the units were registered in. Registration order (newest first) breaks ties only
-among definitions with the same basename: in one file, or in same-named files of different
-folders.
+among definitions with the same rank: in one file or statement, or in same-named files of
+different folders.
 -/
 theorem visibleEntries_unique_min (units : List Unit) (n : Name) (cur : Pkg)
     (imports : List Pkg) (w : GEntry) (hw : w ∈ entriesIn units n (visiblePackages cur imports))
-    (hmin : ∀ e ∈ entriesIn units n (visiblePackages cur imports), e ≠ w → w.file < e.file) :
+    (hmin : ∀ e ∈ entriesIn units n (visiblePackages cur imports), e ≠ w → w.rank < e.rank) :
     (visibleEntries units n cur imports).head? = some w := by
   cases h : (visibleEntries units n cur imports).head? with
   | none =>
@@ -235,14 +247,60 @@ theorem visibleEntries_unique_min (units : List Unit) (n : Name) (cur : Pkg)
     · rw [hvw]
     · have := hmin v hv hvw; have := hle w hw; omega
 
-/-- `findFirstAnywhere` picks a definition of the name with the smallest basename. -/
+/-- `findFirstAnywhere` picks a definition of the name with the smallest rank. -/
 theorem mem_anywhereCandidates (units : List Unit) (n : Name) (e : GEntry) :
     e ∈ anywhereCandidates units n ↔
       e ∈ entriesOf units ∧ e.name = n ∧
-        ∀ y ∈ entriesOf units, y.name = n → e.file ≤ y.file := by
+        ∀ y ∈ entriesOf units, y.name = n → e.rank ≤ y.rank := by
   simp only [anywhereCandidates, List.mem_filter, List.all_eq_true, decide_eq_true_eq, beq_iff_eq]
   constructor
   · rintro ⟨⟨h1, h2⟩, h3⟩; exact ⟨h1, h2, fun y hy hn => h3 y ⟨hy, hn⟩⟩
   · rintro ⟨h1, h2, h3⟩; exact ⟨⟨h1, h2⟩, fun y ⟨hy, hn⟩ => h3 y hy hn⟩
+
+/--
+The newest definition of a session wins: a visible definition of statement `k` is the result when
+every other visible one is of an earlier statement or of a file.
+-/
+theorem visibleEntries_newest_statement (units : List Unit) (n : Name) (cur : Pkg)
+    (imports : List Pkg) (w : GEntry) (k : Nat) (hk : w.stmt = some k)
+    (hw : w ∈ entriesIn units n (visiblePackages cur imports))
+    (hnew : ∀ e ∈ entriesIn units n (visiblePackages cur imports), e ≠ w →
+      ∀ j, e.stmt = some j → j < k) :
+    (visibleEntries units n cur imports).head? = some w := by
+  refine visibleEntries_unique_min units n cur imports w hw fun e he hne => ?_
+  cases h : e.stmt with
+  | none => simp only [GEntry.rank, hk, h]; omega
+  | some j => have := hnew e he hne j h; simp only [GEntry.rank, hk, h]; omega
+
+/-- Among files alone the rank is the basename, whatever ran in a session before. -/
+theorem rank_file (e : GEntry) (h : e.stmt = none) : e.rank = e.file := by
+  simp [GEntry.rank, h]
+
+/-! ## The definition a model scan expands to -/
+
+/--
+`GlobalSymbolIndex.currentOf`: the body of a model is read when the statement runs, later than the
+scan `e` was typed. For a model of a file, it is the first definition of the name in the package of
+`e`, so a session can define a model again that another file's model reads, and a same-named model
+of another package never takes its place. A scan of a session's model keeps the definition it was
+typed with, as the statements that use a redefined name are typed again (`Context.findModelOf`).
+-/
+def currentOf (units : List Unit) (e : GEntry) : Option GEntry :=
+  (sortByFile (bucket units e.pkg e.name)).head?
+
+/-- The body comes from the package and has the name that the scan was typed with. -/
+theorem currentOf_same_package (units : List Unit) (e w : GEntry)
+    (h : currentOf units e = some w) : w.pkg = e.pkg ∧ w.name = e.name := by
+  have hm := (mem_sortByFile w _).1 (List.mem_of_mem_head? h)
+  exact ((mem_bucket units e.pkg e.name w).1 hm).2
+
+/-- While `e` is held, a scan typed with it has a definition to expand to. -/
+theorem currentOf_isSome (units : List Unit) (e : GEntry) (h : e ∈ entriesOf units) :
+    (currentOf units e).isSome := by
+  have hm := (mem_sortByFile e _).2 ((mem_bucket units e.pkg e.name e).2 ⟨h, rfl, rfl⟩)
+  unfold currentOf
+  cases hs : sortByFile (bucket units e.pkg e.name) with
+  | nil => simp [hs] at hm
+  | cons => simp
 
 end Wvlet.NameLookup

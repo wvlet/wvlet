@@ -1420,7 +1420,7 @@ object GenSQL extends Phase("generate-sql"):
 
   /** The typed body of the referenced model, or None when the model can't be inlined */
   private def inlineModel(m: ModelScan)(using ctx: Context): Option[Relation] =
-    lookupType(Name.termName(m.name.name), ctx) match
+    ctx.findModelOf(m) match
       case Some(sym) =>
         ctx
           .global

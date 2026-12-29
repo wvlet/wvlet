@@ -125,7 +125,7 @@ class PlanScriptRunner(
           return ErrorResult(e)
     try
       queryProgressMonitor.startCompile(newUnit)
-      val compileResult = compiler.compileSingleUnit(contextUnit = newUnit)
+      val compileResult = compiler.compileStatement(newUnit)
       if compileResult.hasFailures then
         ErrorResult(compileResult.failureException)
       else

@@ -280,7 +280,19 @@ object SymbolLabeler extends Phase("symbol-labeler"):
   private def registerSelectAsAlias(s: SelectAsAlias)(using ctx: Context): Symbol =
     val aliasName = s.target.toTermName
     val sym       = Symbol(ctx.global.newSymbolId, s.span)
-    sym.symbolInfo = RelationAliasSymbolInfo(ctx.owner, sym, aliasName, ctx.compilationUnit)
+    // The span of the node starts at `select as`
+    var start = s.span.start
+    s.traverse {
+      case p if p.span.nonEmpty =>
+        start = start.min(p.span.start)
+    }
+    sym.symbolInfo = RelationAliasSymbolInfo(
+      ctx.owner,
+      sym,
+      aliasName,
+      ctx.compilationUnit,
+      s.span.withStart(start)
+    )
     s.symbol = sym
     sym.tree = s.child
     ctx.enterGlobalSymbol(sym)

@@ -701,7 +701,8 @@ case class Context(
       if foundSymbol.isDefined && global.needsDuplicateCheck(name) then
         // Preset (standard library) units define the same function name once per target
         // engine on purpose, so they never count as user-visible duplicates
-        val definingFiles = entries.filterNot(_.unit.isPreset).map(_.fileName).distinct
+        val definingFiles =
+          entries.filterNot(e => e.unit.isPreset || e.isOfSession).map(_.fileName).distinct
         if definingFiles.size > 1 then
           global.addDuplicateDefinition(name, definingFiles)
           if global.compilerOptions.logDiagnostics then
@@ -720,6 +721,26 @@ case class Context(
       trace(s"Looked up ${name} in ${compilationUnit.sourceFile.fileName} => ${foundSymbol}")
     foundSymbol
   end findSymbolByName
+
+  /**
+    * The definition whose body a scan of a model reads: the one it was typed with, in a session's
+    * statement. A file may have been compiled again since, or a statement may have replaced its
+    * model, so for a model of a file it is the current one of the name in the same package
+    */
+  def findModelOf(m: ModelScan): Option[Symbol] =
+    val name = Name.termName(m.name.name)
+    scope
+      .lookupSymbol(name)
+      .orElse {
+        m.symbol match
+          case s if s.isNoSymbol || s.isCompleting || s.name != name =>
+            None
+          case s if s.compilationUnit.sessionOrder.isDefined =>
+            Some(s)
+          case s =>
+            global.symbolIndex.currentOf(s.compilationUnit, s).map(_.symbol)
+      }
+      .orElse(global.symbolIndex.findFirstAnywhere(name).map(_.symbol))
 
   def findDataFile(path: String): Option[String] = Some(dataFilePath(path)).filter(
     SourceIO.existsFile

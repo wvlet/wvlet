@@ -80,12 +80,24 @@ For every row: update the Lean model first, regenerate the fixture with `cd form
 Term names and type names never compete. A bare identifier in an expression resolves to the first of:
 
 1. A binding of the current scope. `Scope.add` shadows; `Scope.enter` binds only an unbound name. A child scope sees a snapshot of its parent.
-2. The visible top-level definition (preset, default package, the unit's own package, an imported package or one of its enclosing packages) whose file basename sorts first. Within a file the newest wins.
-3. After `import x`, a definition named `x` in any package, the first by basename.
+2. The visible top-level definition (preset, default package, the unit's own package, an imported package or one of its enclosing packages) that comes first: those of a session's statements, the newest first, then those of files by basename (`GlobalSymbolIndex.Entry.lookupOrder`). Within a file the newest wins.
+3. After `import x`, a definition named `x` in any package, the first in the same order.
 4. A column of the input relation, including virtual columns. Then, in the Typer, a parameter of the enclosing model, of its declared type (unknown for `any`).
 
 A column shadows a function definition found by 1–3, unless its completion is running. A column, of any type, also shadows a model argument that isn't a relation. GenSQL rejects a model parameter named like a column of the input it is read over (`checkParameterColumns`), so an argument beside a column belongs to a model that reads this one, and must not give the column its type. Over an input of unknown schema (`sql"..."`, a table missing from the catalog) there is no column, and the name is the parameter. The argument still hides the definitions of 2 and 3. A model's parameter also shadows a function definition and a `val` of the same name; in a call, the name is the function. Any other definition shadows the column.
 
-`from x` resolves to a CTE or flow stage of the enclosing query (the later one), then the symbol of 1–3 (model, table value constant, or `as` alias), then a table declaration or the catalog. A plain val, or a symbol being completed, leaves `x` unresolved. `a.b` skips the symbol lookup. When `a` names a catalog of the session (a profile connector, or a database imported on the in-process engine, which carries site `engine` in its `ConnectorCatalogEntry`), `a.b.c` resolves in that catalog whatever connector is active and no table declaration binds it; otherwise a declaration bound to `a.b` and then the active connector's catalog.
+`from x` resolves to a CTE or flow stage of the enclosing query (the later one), then the symbol of 1–3 (model, table value constant, or `as` alias), then a table declaration or the catalog. A plain val, or a symbol being completed, leaves `x` unresolved. Two rules come before the symbol of 1–3:
 
-Deliberate, not bugs to fix: `val age = 3` changes the type of `select age`; `enter` never shadows, so a model re-declared in a for-loop body is the outer one; packages don't rank definitions (basename alone does, and same-named files fall back to registration order); a later pass that picks the column leaves the symbol an earlier pass attached; `from x` with a plain `val x` doesn't fall through to a table.
+- In the body of a model with a parameter `x: any`, `from x` is the parameter, never a definition of the name.
+- When the text has a result named `x`, the last definition of `x` before the reference counts, then a model of the text, then a definition outside it, then a result that follows. So `from x ... select as x` reads the `x` from before it.
+
+A session (`Compiler.compileStatement`) keeps these rules:
+
+- A statement that doesn't compile defines nothing. One that compiles defines its names, also when it then fails to run.
+- A model reads the newest definitions. When a name it uses is defined again, it is typed again with that statement (`UnitNames.usersOf`), and an error in it fails only the queries that read it.
+- A named result keeps the definitions it was made with. A `ModelScan` has the symbol it was typed with, and SQL generation, the access check, and the engine choice all ask `Context.findModelOf` for its body.
+- A statement is released once each of its names is defined again and no held statement could have read them.
+
+`a.b` skips the symbol lookup. When `a` names a catalog of the session (a profile connector, or a database imported on the in-process engine, which carries site `engine` in its `ConnectorCatalogEntry`), `a.b.c` resolves in that catalog whatever connector is active and no table declaration binds it; otherwise a declaration bound to `a.b` and then the active connector's catalog.
+
+Deliberate, not bugs to fix: `val age = 3` changes the type of `select age`; `enter` never shadows, so a model re-declared in a for-loop body is the outer one; packages don't rank definitions (the order of 2 alone does, and same-named files fall back to registration order); a later pass that picks the column leaves the symbol an earlier pass attached; `from x` with a plain `val x` doesn't fall through to a table.

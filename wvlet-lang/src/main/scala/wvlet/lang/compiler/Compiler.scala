@@ -251,6 +251,83 @@ class Compiler(
     */
   def releaseUnit(unit: CompilationUnit): Unit = globalContext.releaseUnit(unit)
 
+  private var lastSessionOrder = 0L
+
+  /**
+    * Compile a statement of the session this compiler serves. Its definitions replace those of the
+    * statements before it, or none when it fails to compile, by an exception or in the result
+    */
+  def compileStatement(unit: CompilationUnit): CompileResult =
+    lastSessionOrder += 1
+    unit.sessionOrder = Some(lastSessionOrder)
+    val mappings = globalContext.typeClassMappings.toMap
+    // Parsed first, for the names it defines. The compilation reports the error of a failed parsing
+    ParserPhase.runOn(List(unit), globalContext.getRootContext)
+    val users = earlierUsersOf(unit)
+    // The models that use a name are typed with its definition, so type them again. Their errors are
+    // for the statements that read them
+    def compileWithUsers(statement: Option[CompilationUnit]): CompileResult =
+      users.foreach(_.reload())
+      val result = compileInternal(compilationUnitsInSourcePaths ++ users ++ statement, statement)
+      result.copy(units = result.units.filterNot(users.contains))
+
+    var isCompiled = false
+    try
+      val result = compileWithUsers(Some(unit))
+      isCompiled = !result.hasFailures
+      result
+    finally
+      if !isCompiled then
+        releaseUnit(unit)
+        globalContext.typeClassMappings ++= mappings
+        if users.nonEmpty then
+          compileWithUsers(None)
+
+  end compileStatement
+
+  /** The earlier statements whose models use a name that `unit` defines, also through others */
+  private def earlierUsersOf(unit: CompilationUnit): List[CompilationUnit] =
+    val earlier = globalContext
+      .getAllCompilationUnits
+      .filter(u => u.sessionOrder.isDefined && (u ne unit) && u.hasDefinitions)
+      .sortBy(_.sessionOrder)
+    if earlier.isEmpty then
+      Nil
+    else
+      val users = UnitNames.usersOf(unit, earlier)
+      earlier.filter(users.contains)
+
+  /**
+    * Release the statements of the session whose definitions have all been replaced by later ones.
+    * A query that reads a named result has its plan, whose errors and secrets refer to the text, so
+    * a statement stays while one that could read it is held
+    */
+  def releaseReplacedStatements(): Unit =
+    val (statements, files) = globalContext
+      .getAllCompilationUnits
+      .filterNot(_.isPreset)
+      .partition(_.sessionOrder.isDefined)
+    // The newest first, as the release of a statement ends its use of older ones
+    statements
+      .sortBy(-_.sessionOrder.get)
+      .foldLeft(files) { (held, unit) =>
+        val names                           = unit.replaceableNames
+        def isReplaced(name: Name): Boolean = globalContext
+          .symbolIndex
+          .nextDefinitionOf(unit, name)
+          .exists { next =>
+            !held.exists { u =>
+              u.sessionOrder.forall(o => o <= next.sessionOrder.get) &&
+              u.readRelations.contains(name)
+            }
+          }
+        if names.nonEmpty && names.forall(isReplaced) then
+          releaseUnit(unit)
+          held
+        else
+          unit :: held
+      }
+
   /** The number of compilation units this compiler holds, the standard library's included */
   def heldUnitCount: Int = globalContext.getAllContexts.size
 
@@ -484,7 +561,9 @@ case class CompileResult(
       fresh.setAccessControl(context.global.principal, context.global.accessControl)
       def copyOf(u: CompilationUnit): CompilationUnit =
         val text = u.sourceFile.getContentAsString
-        CompilationUnit(SourceFile(LoadedFile(u.sourceFile.file, text)))
+        val copy = CompilationUnit(SourceFile(LoadedFile(u.sourceFile.file, text)))
+        copy.sessionOrder = u.sessionOrder
+        copy
       val typed = copyOf(unit)
       try
         val result = compileWith(fresh, () => fresh.compileMultipleUnits(others.map(copyOf), typed))

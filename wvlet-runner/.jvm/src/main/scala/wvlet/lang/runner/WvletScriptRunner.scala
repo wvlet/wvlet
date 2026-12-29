@@ -79,8 +79,8 @@ class WvletScriptRunner(
 ) extends ScriptRunner
     with LogSupport:
 
-  // What the running statement compiled
-  private val compiledUnits = ConcurrentLinkedQueue[CompilationUnit]()
+  // What the running statement compiled again for another engine
+  private val recompiledUnits = ConcurrentLinkedQueue[CompilationUnit]()
 
   // A CLI shows every result, while other clients ask per request
   private val previewsGroups = queryExecutor.isGroupPreview
@@ -159,13 +159,13 @@ class WvletScriptRunner(
       else
         CompilationUnit.fromWvletString(text)
     newUnit.dbTypeOverride = Some(dbType)
-    compiledUnits.add(newUnit)
-    val result = compiler.compileSingleUnit(contextUnit = newUnit)
+    val result = compiler.compileStatement(newUnit)
     if result.hasFailures then
       // Another statement of the unit may not compile for the dialect
       debug(s"Not compiled for ${dbType}: ${result.failureException.getMessage}")
       None
     else
+      recompiledUnits.add(newUnit)
       val newContext = result
         .context
         .global
@@ -243,7 +243,6 @@ class WvletScriptRunner(
       catch
         case NonFatal(e) =>
           return ErrorResult(e)
-    compiledUnits.add(newUnit)
 
     try
       queryProgressMonitor.startCompile(newUnit)
@@ -252,7 +251,7 @@ class WvletScriptRunner(
           case Some((_, ctx)) =>
             Right(ctx)
           case None =>
-            val compileResult = compiler.compileSingleUnit(contextUnit = newUnit)
+            val compileResult = compiler.compileStatement(newUnit)
             if compileResult.hasFailures then
               Left(compileResult.failureException)
             else
@@ -282,19 +281,22 @@ class WvletScriptRunner(
       case NonFatal(e) =>
         ErrorResult(e)
     finally
-      releaseCompiled()
+      releaseCompiled(newUnit)
       queryProgressMonitor.close()
     end try
 
   end runStatement
 
   // A session can run statements for months, so it keeps only those that later ones may refer to
-  private def releaseCompiled(): Unit =
-    var unit = compiledUnits.poll()
+  private def releaseCompiled(statement: CompilationUnit): Unit =
+    var unit = recompiledUnits.poll()
     while unit != null do
-      if !unit.leavesNames then
-        compiler.releaseUnit(unit)
-      unit = compiledUnits.poll()
+      compiler.releaseUnit(unit)
+      unit = recompiledUnits.poll()
+    if statement.leavesNames then
+      compiler.releaseReplacedStatements()
+    else
+      compiler.releaseUnit(statement)
 
   /** The number of compilation units the session holds, those of its source folder included */
   private[runner] def heldUnitCount: Int = compiler.heldUnitCount

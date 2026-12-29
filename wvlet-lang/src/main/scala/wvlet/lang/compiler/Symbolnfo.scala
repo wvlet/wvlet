@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler
 
+import wvlet.lang.api.Span
 import wvlet.lang.model.DataType
 import wvlet.lang.model.Type
 import Type.FunctionType
@@ -261,11 +262,18 @@ case class MultipleSymbolInfo(s1: SymbolInfo, s2: SymbolInfo)
     extends SymbolInfo(s1.symbolType, s1.owner, s1.symbol, s1.name, s1.tpe):
   override def compilationUnit: CompilationUnit = s1.compilationUnit
 
+/**
+  * A result named with `select as`
+  *
+  * @param querySpan
+  *   the text from the start of the query to the end of the name
+  */
 case class RelationAliasSymbolInfo(
     override val owner: Symbol,
     override val symbol: Symbol,
     override val name: Name,
-    override val compilationUnit: CompilationUnit
+    override val compilationUnit: CompilationUnit,
+    querySpan: Span
 ) extends SymbolInfo(SymbolType.Relation, owner, symbol, name, DataType.UnknownType)
 
 case class SavedRelationSymbolInfo(

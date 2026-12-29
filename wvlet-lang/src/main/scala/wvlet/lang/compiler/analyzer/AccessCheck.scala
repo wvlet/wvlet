@@ -30,6 +30,7 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Phase
+import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
@@ -432,7 +433,8 @@ object AccessCheck extends Phase("access-check"):
     private val principal = g.principal
     private val ac        = g.accessControl
     // Models being expanded on the current path, to stop at a recursive reference
-    private var modelPath = List.empty[String]
+    // The definitions, as two models may have one name
+    private var modelPath = List.empty[Symbol]
     private var lenient   = false
     // The connector a model body is pinned to (`model m in <connector>`)
     private var pinnedConnection = Option.empty[String]
@@ -1067,19 +1069,17 @@ object AccessCheck extends Phase("access-check"):
           .newException(s"Table ${name.fullName} is not found", ctx.sourceLocationAt(span))
 
     private def checkModel(m: ModelScan): Unit =
-      val key = m.name.fullName
-      if !modelPath.contains(key) then
-        val definition = ctx
-          .findSymbolByName(Name.termName(m.name.name))
-          .flatMap { sym =>
-            // Force a pending lazy completion so that the tree is the typed definition
-            sym.symbolInfo
-            sym.tree match
-              case md: ModelDef =>
-                Some(md)
-              case _ =>
-                None
-          }
+      val symbol = ctx.findModelOf(m)
+      if !symbol.exists(modelPath.contains) then
+        val definition = symbol.flatMap { sym =>
+          // Force a pending lazy completion so that the tree is the typed definition
+          sym.symbolInfo
+          sym.tree match
+            case md: ModelDef =>
+              Some(md)
+            case _ =>
+              None
+        }
         val pinned = m
           .connector
           .orElse(definition.flatMap(_.connector).map(_.fullName))
@@ -1091,12 +1091,12 @@ object AccessCheck extends Phase("access-check"):
             .flatMap(ctx.connectorCatalog)
             .map(ctx.withPinnedCatalog)
             .getOrElse(ctx)
-          Checker(using bodyCtx).inherit(this, key, pinned).visit(md.child)
+          Checker(using bodyCtx).inherit(this, symbol, pinned).visit(md.child)
         }
 
-    private def inherit(parent: Checker, model: String, pinned: Option[String]): Checker =
+    private def inherit(parent: Checker, model: Option[Symbol], pinned: Option[String]): Checker =
       lenient = parent.lenient
-      modelPath = model :: parent.modelPath
+      modelPath = model.toList ++ parent.modelPath
       pinnedConnection = pinned.orElse(parent.pinnedConnection)
       switchedConnections = parent.switchedConnections
       switchedSchema = parent.switchedSchema

@@ -377,6 +377,8 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
     val replaced = newDefs.flatMap((key, _) => definitions.remove(key).map(key -> _))
     // Released before compiling, so the new definitions take effect within this call too
     replaced.foreach((_, u) => compiler.releaseUnit(u))
+    if newDefs.nonEmpty then
+      typeDefinitionsAgain()
     try
       val compileResult = compileWithDefinitions(unit)
       // A broken earlier definition fails only the queries that use it
@@ -406,6 +408,8 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
         replaced.foreach((key, u) =>
           definitions(key) = CompilationUnit.fromWvletString(u.sourceFile.getContentAsString)
         )
+        if newDefs.nonEmpty then
+          typeDefinitionsAgain()
         throw e
     finally
       executor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Display)
@@ -413,6 +417,12 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
     end try
 
   end compileAndRun
+
+  // A model is typed with the definitions it uses, so with new ones the next compile types it again
+  private def typeDefinitionsAgain(): Unit = definitions.mapValuesInPlace { (_, u) =>
+    compiler.releaseUnit(u)
+    CompilationUnit.fromWvletString(u.sourceFile.getContentAsString)
+  }
 
   /**
     * Execute a compiled unit and return the cursor of its last query. `onSuccess` runs once every

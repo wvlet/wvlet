@@ -20,6 +20,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler
 import wvlet.lang.compiler.SourceFile.NoSourceFile
 import wvlet.lang.compiler.analyzer.DependencyDAG
+import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.plan.Command
 import wvlet.lang.model.plan.DCL
 import wvlet.lang.model.plan.DDL
@@ -33,6 +34,8 @@ import wvlet.lang.model.plan.PackageDef
 import wvlet.lang.model.plan.Query
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.SelectAsAlias
+import wvlet.lang.model.plan.TableFunctionCall
+import wvlet.lang.model.plan.TableRef
 import wvlet.lang.model.plan.TransactionBlock
 import wvlet.lang.model.plan.TypeDef
 import wvlet.lang.model.plan.Update
@@ -67,6 +70,13 @@ case class CompilationUnit(
 
   /** The syntax errors of a unit that keeps its intact statements */
   var syntaxErrors: List[WvletLangException] = Nil
+
+  /**
+    * The position of this unit among the statements of its session, set by
+    * [[Compiler.compileStatement]]. A later statement's definition of a name replaces an earlier
+    * one's. None for a file
+    */
+  private[compiler] var sessionOrder: Option[Long] = None
 
   // Untyped plan tree
   var unresolvedPlan: LogicalPlan = LogicalPlan.empty
@@ -152,6 +162,57 @@ case class CompilationUnit(
     // A unit that failed to parse has no plan
     unresolvedPlan.nonEmpty && leaves(unresolvedPlan)
 
+  /**
+    * The names this unit defines, when they are models and named results only, so that the unit has
+    * no use once each of them is defined again. Functions and types of one name add up instead:
+    * each may be for another engine or other arguments
+    */
+  private[compiler] def replaceableNames: Set[Name] =
+    def isReplaceable(plan: LogicalPlan): Boolean =
+      plan match
+        case p: PackageDef =>
+          p.statements.forall(isReplaceable)
+        case _: ModelDef | _: Query =>
+          true
+        case _ =>
+          false
+    if isReplaceable(unresolvedPlan) then
+      knownSymbols.filterNot(_.tree.isInstanceOf[Query]).map(_.name).toSet
+    else
+      Set.empty
+
+  /** The names that `select as` gives to results in this parsed unit */
+  private[compiler] def namedResults: Set[Name] =
+    val names = Set.newBuilder[Name]
+    unresolvedPlan.traverse { case s: SelectAsAlias =>
+      names += s.target.toTermName
+    }
+    names.result()
+
+  // The last answer of readRelations, with the plan it is of
+  private var cachedReadRelations: Option[(LogicalPlan, Set[Name])] = None
+
+  /** The names of the relations that the text reads, also in subqueries and definitions */
+  private[compiler] def readRelations: Set[Name] =
+    val plan = unresolvedPlan
+    cachedReadRelations match
+      case Some((p, names)) if p eq plan =>
+        names
+      case _ =>
+        val found                          = Set.newBuilder[Name]
+        def visit(n: SyntaxTreeNode): Unit =
+          n match
+            case r: TableRef =>
+              found += Name.termName(r.name.leafName)
+            case r: TableFunctionCall =>
+              found += Name.termName(r.name.leafName)
+            case _ =>
+          n.childNodes.foreach(visit)
+        visit(plan)
+        val names = found.result()
+        cachedReadRelations = Some((plan, names))
+        names
+
   // The last names of this unit, with the plan they are of
   private var cachedNames: Option[(LogicalPlan, UnitNames)] = None
 
@@ -227,6 +288,7 @@ case class CompilationUnit(
     cachedPackageName = null
     cachedDefinitions = None
     cachedNames = None
+    cachedReadRelations = None
     isTypedWithRemoteFiles = false
     compiledVariables = None
     this

@@ -278,11 +278,13 @@ behavior as traces:
 - `lake exe name-lookup-traces` writes
   `wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/lookup/name-lookup-traces.json`: every
   scope program of up to three operations over three handles and two names; global lookups over
-  one or two units (two basenames; preset, default, `p`, and `q.r` packages) from five package and
-  import contexts, with and without a local binding; and every symbol kind, completing or not,
+  one or two units (two basenames; preset, default, `p`, and `q.r` packages), and over two statements
+  of a session with and without a file, from five package and import contexts, with and without a
+  local binding, and the definition that a scan typed with each one expands to; the choice among up to
+  two definitions in the text of a reference and one outside it; and every symbol kind, completing or not,
   with no same-named column, one of unknown type, one of known type, and a parameter of the enclosing
   model (identifiers), and with a
-  table (relation names); and qualified names `<head>.s.t` whose head names a connector, an
+  table, inside and outside a model with a parameter of the name (relation names); and qualified names `<head>.s.t` whose head names a connector, an
   imported database, or neither, with and without a bound table declaration and the table in the
   named and the active catalog (qualified names).
   `NameLookupConformanceTest` (langJVM) replays it against the real `Scope`, `GlobalSymbolIndex`,

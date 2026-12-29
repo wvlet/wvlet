@@ -108,6 +108,21 @@ class WvletEmbedTest extends UniTest:
     }
   }
 
+  test("should type the models that read a replaced definition again") {
+    withEngine { engine =>
+      engine.query("model a = { select '1' as x, '2' as y }")
+      engine.query("model d = { from a select x + y as z }")
+      engine.query("from d").rows shouldBe IndexedSeq(IndexedSeq("12"))
+      engine.query("model a = { select 1 as x, 2 as y }")
+      engine.query("from d").rows.map(_.map(_.toString)) shouldBe IndexedSeq(IndexedSeq("3"))
+      // A failed call changes nothing
+      intercept[WvletLangException] {
+        engine.query("model a = { select '1' as x, '2' as y }\nfrom no_such_table")
+      }
+      engine.query("from d").rows.map(_.map(_.toString)) shouldBe IndexedSeq(IndexedSeq("3"))
+    }
+  }
+
   test("should keep defs that start with a query operator, and package names") {
     withEngine { engine =>
       engine.query("def big = where x > 1")
