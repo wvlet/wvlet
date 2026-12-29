@@ -16,8 +16,12 @@ package wvlet.lang.engine
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.analyzer.GroupedRows
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.engine.generated.DuckDB
+import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /**
@@ -639,6 +643,120 @@ class GroupedRowsTest extends UniTest:
       unordered(FlowRows.engine(flow)) shouldBe unordered(expected)
       unordered(FlowRows.generated(flow)) shouldBe unordered(expected)
     }
+
+  /** The names of the columns that `flow` returns, and its rows without the grouped ones */
+  private def columnsOf(
+      flow: String,
+      dbType: DBType,
+      isPreview: Boolean
+  ): (List[String], List[List[String]]) =
+    FlowRows.compiled(CompilationUnit.fromWvletString(flow), dbType) { (unit, context) =>
+      given Context = context
+      val written   = EngineTPCHBench.queryOf(unit).get
+      val query     =
+        if isPreview then
+          GroupedRows.preview(written).asInstanceOf[Relation]
+        else
+          written
+      val (names, rows) =
+        if dbType == DBType.Wvlet then
+          val result = WvletEngine().execute(GenSQL.expand(query, context))
+          (
+            result.schema.fields.map(_.name).toList,
+            result.rows.map(r => r.indices.map(i => String.valueOf(r(i))).toList).toList
+          )
+        else
+          val conn = DuckDB.connect()
+          try
+            val rs = conn
+              .createStatement()
+              .executeQuery(GenSQL.generateSQLFromRelation(query, addHeader = false).sql)
+            val indexes = (1 to rs.getMetaData.getColumnCount).toList
+            val rows    = List.newBuilder[List[String]]
+            while rs.next() do
+              rows += indexes.map(rs.getString(_))
+            (indexes.map(rs.getMetaData.getColumnLabel(_)), rows.result())
+          finally
+            conn.close()
+      val shown = names.indices.filter(names(_) != GroupedRows.ColumnName).toList
+      (names, rows.map(r => shown.map(r(_))))
+    }
+
+  private val oneRow     = "from [[1, 10]] as a(id, k)\n"
+  private val joinedRows = s"${oneRow}join [[7, 20]] as b(id, v) on a.id < b.id\n"
+
+  for (flow, names, row) <- List(
+      (s"${oneRow}group by a.id", "id, _", "1"),
+      (s"${oneRow}group by a.id as x\nexclude id", "x, _", "1"),
+      (s"${joinedRows}group by a.id", "id, _", "1"),
+      (s"${joinedRows}group by b.id", "id, _", "7"),
+      (s"${joinedRows}group by a.id, b.id", "id, id, _", "1, 7"),
+      (s"${joinedRows}group by b.id, a.id", "id, id, _", "7, 1"),
+      (s"${joinedRows}group by a.id, b.id as y", "id, y, _", "1, 7"),
+      (s"${joinedRows}group by a.id, b.id\nselect a.id, b.id", "id, id", "1, 7"),
+      (s"${joinedRows}group by a.id, b.id, v\nexclude id", "v, _", "20"),
+      (s"${joinedRows}group by a.id, b.id, v\nlimit 5\nexclude id", "v, _", "20"),
+      (s"${joinedRows}group by a.id, b.id, v\nlimit 5\nrename v as z", "id, id, z, _", "1, 7, 20"),
+      (s"${joinedRows}group by a.id, b.id, v\norder by b.id\nshift v", "v, id, id, _", "20, 1, 7"),
+      (s"${joinedRows}group by a.id, v\nrename a.id as z", "z, v, _", "1, 20"),
+      (s"${oneRow}group by a.id, a.k\norder by a.k\nexclude k", "id, _", "1"),
+      (s"${oneRow}group by a.id + 1 as x, k\nlimit 5\nexclude k", "x, _", "2")
+    )
+  do
+    test(s"name qualified keys by their columns: ${flow.replace("\n", " | ")}") {
+      for dbType <- List(DBType.Wvlet, DBType.DuckDB) do
+        columnsOf(flow, dbType, isPreview = false) shouldBe
+          (names.split(", ").toList, List(row.split(", ").toList))
+    }
+
+  for (flow, names, row) <- List(
+      (s"${oneRow}group by a.id", "id, arbitrary(id), arbitrary(k)", "1, 1, 10"),
+      (
+        s"${joinedRows}group by a.id, b.id",
+        "id, id, arbitrary(a.id), arbitrary(k), arbitrary(b.id), arbitrary(v)",
+        "1, 7, 1, 10, 7, 20"
+      )
+    )
+  do
+    test(s"show samples next to qualified keys: ${flow.replace("\n", " | ")}") {
+      for dbType <- List(DBType.Wvlet, DBType.DuckDB) do
+        columnsOf(flow, dbType, isPreview = true) shouldBe
+          (names.split(", ").toList, List(row.split(", ").toList))
+    }
+
+  // The keys k = 1 and n = 10, each of one group
+  private val twoColumns = "from [[1, 10]] as t(k, n)\n"
+
+  for (flow, names, row) <- List(
+      ("group by k as x\nlimit 5\nrename x as y", "y, _", "1"),
+      ("group by k as x, n\nlimit 5\nexclude n", "x, _", "1"),
+      ("group by k as x, n\nlimit 5\nshift n", "n, x, _", "10, 1"),
+      ("group by k + 1 as k, k as orig, n\nlimit 5\nexclude n", "k, orig, _", "2, 1"),
+      ("group by k as n, n as k\nlimit 5\nshift k", "k, n, _", "10, 1"),
+      ("group by k as x, n\norder by x\nexclude n", "x, _", "1"),
+      ("group by k as x, n\nlimit 5\nwhere x = 1\norder by x\nexclude x", "n, _", "10"),
+      ("group by k, n\nlimit 5\nexclude n, `_`", "k", "1")
+    )
+  do
+    test(s"edit the columns of limited groups by their new names: ${flow.replace("\n", " | ")}") {
+      for dbType <- List(DBType.Wvlet, DBType.DuckDB) do
+        columnsOf(s"${twoColumns}${flow}", dbType, isPreview = false) shouldBe
+          (names.split(", ").toList, List(row.split(", ").toList))
+    }
+
+  for op <- List("rename id as z", "limit 5\nrename id as z", "limit 5\nshift id") do
+    test(s"reject the name of two keys: ${op.replace("\n", " | ")}") {
+      val flow = s"${joinedRows}group by a.id, b.id\n${op}"
+      for dbType <- List(DBType.Wvlet, DBType.DuckDB) do
+        intercept[WvletLangException](columnsOf(flow, dbType, isPreview = false))
+          .getMessage shouldContain "Ambiguous column reference: id"
+    }
+
+  test("exclude a key after a limit on Trino without reading the rows in the SELECT of the keys") {
+    val sql = sqlFor(DBType.Trino, "from t\ngroup by k, s\nlimit 5\nexclude s")
+    sql shouldContain
+      """select k, __wv_value1 as "_" from ( select k, s, array_agg(row(k as "k", s as "s", n as "n")) as __wv_value1 from"""
+  }
 
   for q <- List(
       "select * from t group by s, k, n",
