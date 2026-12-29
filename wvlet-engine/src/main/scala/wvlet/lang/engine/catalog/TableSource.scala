@@ -3290,6 +3290,8 @@ object EngineCatalog:
     new wvlet.lang.catalog.InMemoryCatalog(catalogName, Nil, dbType, shared):
       override def currentDatabase: Option[String] = extra.current
 
+      override def database(name: String): Option[Catalog] = extra.database(name)
+
       override def findFileSchema(path: String): Option[DataType.SchemaType] = fileSchema(path)
 
       override def findRemoteFileSchema(path: String): Option[DataType.SchemaType] =
@@ -3347,6 +3349,9 @@ object EngineCatalog:
 
     /** The imported database that names without a catalog part resolve in, if any */
     def current: Option[String] = None
+
+    /** The catalog of the imported database `name` */
+    def database(name: String): Option[wvlet.lang.catalog.Catalog] = None
 
     /**
       * A table at a pinned version, or a relation computed for each statement such as

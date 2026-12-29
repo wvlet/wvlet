@@ -35,7 +35,8 @@ class InMemoryCatalog(
 ) extends Catalog:
   import InMemoryCatalog.SchemaHolder
 
-  override def currentDatabase: Option[String] = None
+  override def currentDatabase: Option[String]         = None
+  override def database(name: String): Option[Catalog] = None
 
   // Held while using the tables, by this catalog and those that share them
   private val lock: AnyRef = shared.fold(this)(_.catalog.lock)

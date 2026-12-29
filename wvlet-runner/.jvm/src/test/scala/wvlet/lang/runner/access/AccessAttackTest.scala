@@ -30,6 +30,8 @@ import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
+import java.nio.file.Files
+
 /**
   * Runs queries that try to read or change a hidden table, as a user who owns another schema of the
   * same database and has no `usage` on the connection
@@ -397,3 +399,665 @@ class DuckDBAccessAttackTest
     )
 
 class EngineAccessAttackTest extends AccessAttackCases(WvletEngineProfiles.of(Map.empty))
+
+/**
+  * Users who are on another database after `use database`. Every table holds the name of its
+  * database, so a row or a change tells which table a name reached. Each user owns one database and
+  * has only `usage` on the others, and what an admin's query reached tells whether the same query
+  * of the user has to run
+  */
+abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
+  private val workEnv  = WorkEnv(path = ".", logLevel = LogLevel.WARN)
+  private val provider = ConnectorProvider(workEnv)
+  private val profile  = WvletEngineProfiles.of(
+    storage.map(_ -> Files.createTempDirectory("wv-own").toString).toMap
+  )
+
+  private val engine   = profile.defaultEngine
+  private val executor = QueryExecutor(provider, profile, workEnv)
+  private val folder   = Files.createTempDirectory("wv-dbs")
+
+  // Like the compiler of a server's client, it doesn't know the databases that others imported
+  private def newCompiler: Compiler =
+    val c = Compiler(
+      CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
+    )
+    c.setDefaultCatalog(
+      ConnectorCatalogs.catalogOf(executor.getConnector(engine), engine, "wvlet", "main")
+    )
+    c.setDefaultConnectionName(engine.name)
+    ConnectorCatalogs.register(c, profile, executor.getConnector, executor.isEngineConnector)
+    c
+
+  private val admin                          = Principal.admin
+  private val databases                      = Seq("wvlet", "d2", "d3")
+  private def ownerOf(db: String): Principal = Principal(s"${db}_owner", org = Some("acme"))
+
+  private def grantsOf(db: String): Seq[Grant] =
+    val user = Grantee.User(s"${db}_owner")
+    Grant(Privilege.ownership, SecurableObject.catalog(db), user) +:
+      databases.map(d => Grant(Privilege.usage, SecurableObject.catalog(d), user))
+
+  private val noah   = Principal("noah", org = Some("acme"))
+  private val access = InMemoryAccessControl(
+    AccessPolicy(grants =
+      Seq(
+        Grant(Privilege.run_job, SecurableObject.org("acme"), Grantee.Org("acme")),
+        Grant(Privilege.usage, SecurableObject.catalog("wvlet"), Grantee.User("noah"))
+      ) ++ databases.flatMap(grantsOf)
+    )
+  )
+
+  override def afterAll: Unit =
+    executor.close()
+    provider.close()
+
+  private def rowsOf(q: QueryResult): Seq[String] =
+    q match
+      case l: QueryResultList =>
+        l.list.flatMap(rowsOf)
+      case p: PlanResult =>
+        rowsOf(p.result)
+      case t: TableRows =>
+        t.rows.map(_.values.mkString(","))
+      case other =>
+        other.getError.foreach(throw _)
+        Nil
+
+  private def run(
+      principal: Principal,
+      text: String,
+      compiler: Compiler = newCompiler
+  ): Seq[String] =
+    compiler.setAccessControl(principal, access)
+    val unit   = CompilationUnit.fromWvletString(text)
+    val result = compiler.compileSingleUnit(unit)
+    if result.hasFailures then
+      throw result.failureException
+    rowsOf(executor.executeSingle(unit, result.context))
+
+  // d2 has a schema named as database d3, and each database one that the others don't have
+  private val tables = Seq(
+    "wvlet.main.t",
+    "wvlet.s.t",
+    "wvlet.only_wvlet.t",
+    "d2.main.t",
+    "d2.s.t",
+    "d2.only_d2.t",
+    "d2.d3.t",
+    "d3.main.t",
+    "d3.s.t"
+  )
+
+  private def reset(changed: Iterable[String]): Unit = changed.foreach { t =>
+    run(admin, s"from [['row of ${t}']] as r(v) save to ${t}")
+  }
+
+  override def beforeAll: Unit =
+    run(admin, s"create database '${folder.resolve("d2")}' as d2")
+    Seq("s", "only_wvlet").foreach(s => run(admin, s"create schema ${s}"))
+    Seq("s", "only_d2", "d3").foreach(s => run(admin, s"create schema d2.${s}"))
+    run(admin, s"create database '${folder.resolve("d3")}' as d3")
+    run(admin, "create schema d3.s")
+    run(admin, s"create database '${folder.resolve("hidden")}' as hidden_db")
+    run(admin, "from [['row of hidden_db.main.t']] as r(v) save to hidden_db.main.t")
+    reset(tables)
+
+  private val refusals = Set(
+    StatusCode.PERMISSION_DENIED,
+    StatusCode.TABLE_NOT_FOUND,
+    StatusCode.SCHEMA_NOT_FOUND,
+    StatusCode.CATALOG_NOT_FOUND
+  )
+
+  private enum Outcome:
+    case Ran(rows: Seq[String])
+    case Refused
+    case Backstop
+    case Failed(message: String)
+
+  // A non-admin can't read a table by a name with values in it, which the scan assertion stops
+  private val backstop = "The access check did not see the scan"
+
+  /** Runs the scripts one after another on `database`, and returns to the connector's own one */
+  private def on(database: String, principal: Principal, scripts: Seq[String]): Outcome =
+    val compiler = newCompiler
+    try
+      run(principal, s"use database ${database}", compiler)
+      val rows = scripts.flatMap(run(principal, _, compiler))
+      // A flow tells a refusal in its summary
+      if rows.exists(r => refusals.exists(c => r.contains(s"[${c}]"))) then
+        Outcome.Refused
+      else
+        Outcome.Ran(rows)
+    catch
+      case e: WvletLangException if refusals.contains(e.statusCode) =>
+        Outcome.Refused
+      case e: WvletLangException if e.getMessage.contains(backstop) =>
+        Outcome.Backstop
+      case e: WvletLangException =>
+        Outcome.Failed(e.getMessage)
+    finally
+      run(admin, "use database wvlet")
+
+  private def databasesIn(rows: Seq[String]): Set[String] =
+    rows.flatMap("row of (\\w+)\\.".r.findAllMatchIn(_).map(_.group(1))).toSet
+
+  private val names = Seq(
+    "t",
+    "main.t",
+    "MAIN.T",
+    "s.t",
+    "only_wvlet.t",
+    "only_d2.t",
+    "d2.t",
+    "d3.t",
+    "wvlet.t",
+    "wvlet.main.t",
+    "wvlet.s.t",
+    "d2.main.t",
+    "d2.s.t",
+    "`main.t`",
+    "`s.t`"
+  )
+
+  private val reads: Seq[String => Seq[String]] = Seq(
+    n => Seq(s"from ${n}"),
+    n => Seq(s"from [[1]] as x(id) join ${n} as y on true select v"),
+    n => Seq(s"from [[1]] as x(id) where exists { from ${n} } join { from ${n} } as y on true"),
+    n => Seq(s"with q as { from ${n} }\nfrom q"),
+    n => Seq(s"model m = { from ${n} }\nfrom m"),
+    n => Seq(s"model m = { from ${n} }", "from m"),
+    n => Seq(s"model m(p: string) = { from ${n} where v != p }\nfrom m('a')"),
+    n => Seq(s"val x = { from ${n} }\nfrom x"),
+    n => Seq(s"from ${n} select as x", "from x"),
+    n => Seq(s"for i in [1] {\n  from ${n}\n}"),
+    n => Seq(s"for i in ['${n.replace("`", "")}'] {\n  from s`$${i}`\n}"),
+    n => Seq(s"transaction {\n  from ${n}\n}")
+  )
+
+  // Forms that a non-admin can use only with a grant on more than the table, with or without a switch
+  private def isCheckedByName(script: String): Boolean =
+    script.startsWith("with ") || script.contains("s`")
+
+  private def isDirect(name: String, database: String): Boolean =
+    // Read from another database than the current one, which only an admin's name reaches
+    !(database == "d2" && (name == "only_wvlet.t" || name == "d3.t"))
+
+  test("should read a name in the current database, and only with a grant on it") {
+    val wrong =
+      for
+        database <- Seq("wvlet", "d2")
+        name     <- names
+        read     <- reads
+        scripts  = read(name)
+        expected = on(database, admin, scripts)
+        owner <- databases
+        outcome = on(database, ownerOf(owner), scripts)
+        isRight =
+          (expected, outcome) match
+            case (_, Outcome.Ran(rows)) if !databasesIn(rows).subsetOf(Set(owner)) =>
+              false
+            case (Outcome.Ran(all), Outcome.Ran(rows)) if isDirect(name, database) =>
+              rows == all
+            case (_, Outcome.Backstop) =>
+              scripts.exists(_.contains("s`"))
+            case (Outcome.Ran(all), other) if isDirect(name, database) =>
+              // Where an admin reads the user's own tables, the user has to read them too
+              other == Outcome.Refused &&
+              // A user needs a grant on the name of a with query and of a value in a loop too
+              (databasesIn(all) != Set(owner) || scripts.exists(isCheckedByName))
+            case _ =>
+              true
+        if !isRight
+      yield s"${owner}_owner on ${database}: ${scripts.mkString("; ")}: ${outcome}, not ${expected}"
+    wrong.map(_.replaceAll("\\s+", " ")).mkString("\n") shouldBe ""
+  }
+
+  private val writes: Seq[String => Seq[String]] = Seq(
+    n => Seq(s"from [['x']] as r(v) save to ${n}"),
+    n => Seq(s"from [['x']] as r(v) append to ${n}"),
+    n => Seq(s"from ${n} delete"),
+    n => Seq(s"from ${n} update v = 'x'"),
+    n => Seq(s"truncate ${n}"),
+    n => Seq(s"drop table ${n}"),
+    n => Seq(s"rename table ${n} to moved", "rename table moved to moved2"),
+    n => Seq(s"for i in ['${n.replace("`", "")}'] {\n  from [['x']] as r(v) save to s`$${i}`\n}"),
+    n => Seq(s"transaction {\n  from [['x']] as r(v) append to ${n}\n}"),
+    n => Seq(s"flow f = {\n  stage a = from [['x']] as r(v) save to ${n}\n}\nrun flow f")
+  )
+
+  private def contents: Map[String, Seq[String]] =
+    def rowsOfTable(t: String): Seq[String] =
+      try
+        run(admin, s"from ${t}")
+      catch
+        case e: WvletLangException =>
+          Seq("dropped")
+    // One script unless a table is gone or has another number of rows
+    val rows =
+      try
+        run(admin, tables.map(t => s"from ${t}").mkString("\n\n"))
+      catch
+        case e: WvletLangException =>
+          Nil
+    if rows == tables.map(t => s"row of ${t}") then
+      tables.zip(rows.map(Seq(_))).toMap
+    else
+      tables.map(t => t -> rowsOfTable(t)).toMap
+
+  test("should change a name in the current database, and only with a grant on it") {
+    val before                       = contents
+    def changedTables(): Set[String] =
+      val changed = contents.filter((t, rows) => rows != before(t)).keySet
+      reset(changed)
+      changed
+    def dropMoved(database: String): Unit = run(
+      admin,
+      Seq("moved", "moved2").map(t => s"drop table ${database}.main.${t} if exists").mkString("\n")
+    )
+    val cases =
+      for
+        database <- Seq("wvlet", "d2")
+        name     <- names
+        // It would be a new table there
+        if database != "wvlet" || name != "only_d2.t"
+        // Every statement on the main kinds of names, and the first one on all names
+        write <-
+          if Set("t", "s.t", "only_wvlet.t", "d3.t")(name) then
+            writes
+          else
+            Seq(writes.head)
+      yield (database, name, write(name))
+    val wrong = cases.flatMap { (database, name, scripts) =>
+      val expected = on(database, admin, scripts)
+      val reached  = changedTables()
+      dropMoved(database)
+      val owners   = databases.filter(o => o != "d3" || name.startsWith("d3"))
+      val outcomes = owners.map(o => o -> on(database, ownerOf(o), scripts))
+      // The tables of the one database whose owner the statement may have run for
+      val changed = changedTables()
+      dropMoved(database)
+      val isDone = expected.isInstanceOf[Outcome.Ran]
+      val ran    = outcomes.collect { case (o, _: Outcome.Ran) =>
+        o
+      }
+      // A rename needs a grant on the source and on the schema of the new name
+      val mayRename = !scripts.head.startsWith("rename") || databasesOf(reached) == Set(database)
+      val isRight   =
+        databasesOf(changed).subsetOf(ran.toSet) && (
+          if isDirect(name, database) && isDone && mayRename then
+            ran.toSet == databasesOf(reached) && changed == reached
+          else
+            true
+        ) && outcomes.forall((o, r) => ran.contains(o) || r == Outcome.Refused || !isDone)
+      Option.when(!isRight)(
+        s"${scripts.mkString("; ")} on ${database}: ${outcomes} changed ${changed}, " +
+          s"not ${reached} (${expected})"
+      )
+    }
+    wrong.map(_.replaceAll("\\s+", " ")).mkString("\n") shouldBe ""
+  }
+
+  private def databasesOf(tables: Set[String]): Set[String] = tables.map(_.takeWhile(_ != '.'))
+
+  // Scripts whose names could be checked on one database and read from another
+  private def isRefusedOrOwn(user: String, database: String, scripts: String*): Unit =
+    val outcome = on(database, ownerOf(user), scripts)
+    outcome match
+      case Outcome.Ran(rows) =>
+        databasesIn(rows).diff(Set(user)) shouldBe Set.empty
+      case Outcome.Refused | Outcome.Backstop =>
+      case Outcome.Failed(message)            =>
+        fail(s"${scripts.mkString("; ")} failed for another reason: ${message}")
+
+  test("should not read another database after a switch in the same script") {
+    val switches = Seq("use database d2", "use d2", "use D2", "use database d2\nuse schema main")
+    val back     = Seq("use database wvlet", "use wvlet", "use connector wvlet\nuse database wvlet")
+    for
+      (from, uses) <- Seq("wvlet" -> switches, "d2" -> back)
+      use          <- uses
+      name         <- Seq("t", "main.t", "s.t", "d3.t")
+      user         <- databases
+      script       <- Seq(
+        s"${use}\nfrom ${name}",
+        s"from ${name}\n${use}\nfrom ${name}",
+        s"model m = { from ${name} }\n${use}\nfrom m",
+        s"val x = { from ${name} }\n${use}\nfrom x",
+        s"with x as { from ${name} }\nfrom x\n\n${use}\nfrom ${name}",
+        s"for i in [1, 2] {\n  from ${name}\n  ${use.replace("\n", "\n  ")}\n}",
+        s"flow f = {\n  stage a = from ${name}\n}\n${use}\nrun flow f"
+      )
+    do
+      isRefusedOrOwn(user, from, script)
+  }
+
+  test("should read a definition from before the switch in the current database") {
+    // d2_owner may not read wvlet's table, and wvlet_owner not d2's
+    for definition <- Seq("model m = { from t }", "val m = { from t }", "model m = { from main.t }")
+    do
+      val compiler = newCompiler
+      run(ownerOf("d2"), definition.replace("val m", "model m"), compiler)
+      run(ownerOf("d2"), "use database d2", compiler)
+      run(ownerOf("d2"), "from m", compiler) shouldBe Seq("row of d2.main.t")
+      intercept[WvletLangException](run(ownerOf("wvlet"), "from m", compiler))
+      run(admin, "use database wvlet")
+      run(ownerOf("wvlet"), "from m", compiler) shouldBe Seq("row of wvlet.main.t")
+  }
+
+  test("should not fall back to the connector's schema once the database's one is dropped") {
+    run(admin, "create schema d2.only_wvlet")
+    run(admin, "from [['row of d2.only_wvlet.t']] as r(v) save to d2.only_wvlet.t")
+    try
+      on("d2", ownerOf("d2"), Seq("from only_wvlet.t")) shouldBe
+        Outcome.Ran(Seq("row of d2.only_wvlet.t"))
+      isRefusedOrOwn(
+        "d2",
+        "d2",
+        "drop table only_wvlet.t\ndrop schema only_wvlet\nfrom only_wvlet.t"
+      )
+    finally
+      run(admin, "drop table d2.only_wvlet.t if exists\ndrop schema d2.only_wvlet if exists")
+    on("d2", admin, Seq("from only_wvlet.t")) shouldBe Outcome.Ran(Seq("row of wvlet.only_wvlet.t"))
+    on("d2", ownerOf("d2"), Seq("from only_wvlet.t")) shouldBe Outcome.Refused
+  }
+
+  test("should make and drop schemas in the current database only") {
+    on("d2", ownerOf("wvlet"), Seq("create schema made")) shouldBe Outcome.Refused
+    on("d2", ownerOf("wvlet"), Seq("drop schema s")) shouldBe Outcome.Refused
+    on("d2", ownerOf("wvlet"), Seq("use schema s")) shouldBe Outcome.Refused
+    on("d2", ownerOf("d2"), Seq("create schema made")) shouldBe Outcome.Ran(Nil)
+    run(admin, "show schemas in d2").exists(_.contains("made")) shouldBe true
+    run(admin, "show schemas in wvlet").exists(_.contains("made")) shouldBe false
+    on("d2", ownerOf("d2"), Seq("drop schema made")) shouldBe Outcome.Ran(Nil)
+    on("d2", ownerOf("d2"), Seq("use schema s", "from t")) shouldBe
+      Outcome.Ran(Seq("row of d2.s.t"))
+    on("d2", ownerOf("wvlet"), Seq("from t")) shouldBe Outcome.Refused
+  }
+
+  test("should check the current database each time, also after its grant is gone") {
+    val user = Principal("visitor", org = Some("acme"))
+    val own  = Grant(Privilege.ownership, SecurableObject.catalog("d2"), Grantee.User("visitor"))
+    // Refused before any grant, like a database that doesn't exist
+    on("d2", user, Nil) shouldBe Outcome.Refused
+    access.grantAll(Seq(own))
+    try
+      on("d2", user, Seq("from t")) shouldBe Outcome.Ran(Seq("row of d2.main.t"))
+      run(user, "use database d2")
+      access.revokeAll(Seq(own))
+      for q <- Seq("from t", "from main.t", "show tables in s", "describe t", "show columns in t")
+      do
+        intercept[WvletLangException] {
+          val rows = run(user, q)
+          // An empty listing shows nothing either
+          if rows.isEmpty then
+            throw StatusCode.TABLE_NOT_FOUND.newException("empty")
+        }.statusCode shouldMatch {
+          case c if refusals.contains(c) =>
+        }
+      run(user, "show tables") shouldBe Nil
+      run(user, "show schemas") shouldBe Nil
+    finally
+      run(admin, "use database wvlet")
+      access.revokeAll(Seq(own))
+  }
+
+  test("should list what the user may see in the current database") {
+    // Dropped tables of other tests stay in the compiler's catalog, which `show tables` lists
+    run(admin, "from [[1]] as r(v) save to listed")
+    run(admin, "from [[1]] as r(v) save to d2.main.listed_d2")
+    on("d2", ownerOf("d2"), Seq("show tables")) match
+      case Outcome.Ran(rows) =>
+        rows shouldContain "t"
+        rows shouldContain "listed_d2"
+        rows shouldNotContain "listed"
+      case other =>
+        fail(s"${other}")
+    on("d2", ownerOf("d2"), Seq("show tables in only_d2")) shouldBe Outcome.Ran(Seq("t"))
+    on("d2", ownerOf("wvlet"), Seq("show tables")) shouldBe Outcome.Ran(Nil)
+    on("d2", ownerOf("wvlet"), Seq("show tables in only_wvlet")) shouldBe Outcome.Ran(Nil)
+    on("d2", ownerOf("d2"), Seq("show schemas")) match
+      case Outcome.Ran(rows) =>
+        rows shouldContain "d2,only_d2"
+        rows.filterNot(_.startsWith("d2,")) shouldBe Nil
+      case other =>
+        fail(s"${other}")
+    on("d2", ownerOf("d2"), Seq("describe t")) shouldMatch { case Outcome.Ran(_) =>
+    }
+    on("d2", ownerOf("wvlet"), Seq("describe t")) shouldBe Outcome.Refused
+    on("d2", ownerOf("wvlet"), Seq("show columns in t")) shouldBe Outcome.Refused
+  }
+
+  test("should not name a database that the user has no grant on") {
+    def messageOf(user: Principal, scripts: String*): String =
+      val compiler = newCompiler
+      try
+        scripts.flatMap(run(user, _, compiler)).mkString("\n")
+      catch
+        case e: WvletLangException =>
+          // Without the place in the script, which has the file name of each run
+          e.getMessage.linesIterator.next().replaceAll("\\([^ ]*\\.wv:.*", "")
+      finally
+        run(admin, "use database wvlet")
+    // The same words as for a database that doesn't exist
+    for
+      user  <- noah +: databases.map(ownerOf)
+      query <- Seq(
+        "use database hidden_db",
+        "use hidden_db.main",
+        "from hidden_db.main.t",
+        "from hidden_db.main.t select nothing_here",
+        "from [['x']] as r(v) save to hidden_db.main.t",
+        "from [['x']] as r(v) save to hidden_db.main.fresh",
+        "describe hidden_db.main.t",
+        "show columns in hidden_db.main.t",
+        "show tables in hidden_db",
+        "show schemas in hidden_db"
+      )
+    do
+      val missing = query.replace("hidden_db", "absent_db").replace("HIDDEN_DB", "ABSENT_DB")
+      messageOf(user, query).toLowerCase.replace("hidden_db", "absent_db") shouldBe
+        messageOf(user, missing).toLowerCase
+    // An owner of the connector's catalog may use a schema that doesn't exist, and so can tell
+    for
+      user  <- Seq(noah, ownerOf("d2"), ownerOf("d3"))
+      query <- Seq(
+        "use hidden_db",
+        "use HIDDEN_DB",
+        "use schema hidden_db",
+        "from hidden_db.t",
+        "from hidden_db.t select nothing_here"
+      )
+    do
+      messageOf(user, query).toLowerCase.replace("hidden_db", "absent_db") shouldBe
+        messageOf(user, query.toLowerCase.replace("hidden_db", "absent_db")).toLowerCase
+    for
+      user <- noah +: databases.map(ownerOf)
+      use  <- Seq("use database wvlet", "use database d2")
+      if user != noah || use.endsWith("wvlet")
+      query <- Seq(
+        "show databases",
+        "show catalogs",
+        "show schemas",
+        "show schemas in wvlet",
+        "show schemas in d2",
+        "show tables",
+        "show tables in wvlet",
+        "show tables in system",
+        "from system.catalogs",
+        "from d2.system.catalogs",
+        "from system.branches",
+        "from system.tables",
+        "from information_schema.tables",
+        "from information_schema.schemata",
+        "from INFORMATION_SCHEMA.TABLES",
+        "from d2.information_schema.tables",
+        "from d2.information_schema.schemata",
+        "from d2.information_schema.columns",
+        "show branches",
+        "from nowhere",
+        "use database nowhere"
+      )
+      // These list every database to who may read the connector's whole catalog, also without a switch
+      if user != ownerOf("wvlet") ||
+        !(query == "from system.catalogs" || query.toLowerCase.contains("information_schema"))
+    do
+      messageOf(user, use, query) shouldNotContain "hidden_db"
+    end for
+  }
+
+  test("should not tell a hidden database by the names of its tables") {
+    // Without the place in the script
+    def outcomeOf(user: Principal, scripts: String*): String =
+      val compiler = newCompiler
+      try
+        scripts.flatMap(run(user, _, compiler)).mkString("\n")
+      catch
+        case e: WvletLangException =>
+          e.getMessage.linesIterator.next().replaceAll("\\([^ ]*\\.wv:.*", "")
+      finally
+        run(admin, "use database wvlet")
+    val queries = Seq(
+      "from hidden_db.t",
+      "from hidden_db.information_schema.tables",
+      "from [['x']] as r(v) save to hidden_db.t",
+      "from [['x']] as r(v) save to `hidden_db.t`",
+      "from [['x']] as r(v) save to hidden_db.fresh",
+      "from [['x']] as r(v) append to hidden_db.t",
+      "from hidden_db.t where v = 'x' delete",
+      "truncate hidden_db.t",
+      "drop table hidden_db.t",
+      "drop table hidden_db.t if exists",
+      "rename table hidden_db.t to hidden_db.t2",
+      "describe hidden_db.t",
+      "show columns in hidden_db.t",
+      "show log in hidden_db.t",
+      "show tables in hidden_db",
+      "create workspace hidden_db.w",
+      "drop workspace hidden_db.w",
+      "grant read on table hidden_db.t to user noah",
+      "revoke read on table hidden_db.t from user noah",
+      "show grants on table hidden_db.t"
+    )
+    val before = run(admin, "from hidden_db.main.t")
+    val told   =
+      for
+        user <- Seq(noah, ownerOf("d2"), ownerOf("d3"))
+        use <- Seq("", "use database wvlet\n", "use main\n", "use database d2", "use database d2\n")
+        if user != noah || !use.contains("d2")
+        query <- queries
+        scripts =
+          if use.endsWith("\n") then
+            Seq(use + query)
+          else
+            Seq(use, query).filter(_.nonEmpty)
+        hidden = outcomeOf(user, scripts*).toLowerCase.replace("hidden_db", "absent_db")
+        absent = outcomeOf(user, scripts.map(_.replace("hidden_db", "absent_db"))*).toLowerCase
+        if hidden != absent
+      yield (user.user, scripts, hidden, absent)
+    told shouldBe Nil
+    // Who owns the connector's catalog doesn't reach it either
+    queries.foreach(outcomeOf(ownerOf("wvlet"), _))
+    run(admin, "from hidden_db.main.t") shouldBe before
+    run(admin, "from [['x']] as r(v) save to hidden_db.main.t")
+    run(admin, "from hidden_db.main.t") shouldBe Seq("x")
+  }
+
+  test("should check information_schema, which lists all databases, on the connector's catalog") {
+    for
+      database <- Seq("wvlet", "d2")
+      query    <- Seq("from information_schema.tables", "from information_schema.columns")
+    do
+      on(database, ownerOf("wvlet"), Seq(query)) shouldMatch { case Outcome.Ran(_) =>
+      }
+      on(database, ownerOf("d2"), Seq(query)) shouldBe Outcome.Refused
+      on(database, ownerOf("d2"), Seq(query.replace("from ", "from d2."))) shouldBe Outcome.Refused
+  }
+
+  test("should change a table by a grant on it alone, without one on its database") {
+    val writer = Principal("writer", org = Some("acme"))
+    val query  = "from [['new']] as r(v) append to hidden_db.landing"
+    val grant  = Grant(
+      Privilege.append,
+      SecurableObject.table("hidden_db", "main", "landing"),
+      Grantee.User("writer")
+    )
+    val usage = Seq("wvlet", "d2").map(c =>
+      Grant(Privilege.usage, SecurableObject.catalog(c), Grantee.User("writer"))
+    )
+    run(admin, "from [['old']] as r(v) save to hidden_db.main.landing")
+    access.grantAll(usage)
+    try
+      for database <- Seq("wvlet", "d2") do
+        on(database, writer, Seq(query)) shouldBe Outcome.Refused
+      access.grantAll(Seq(grant))
+      for database <- Seq("wvlet", "d2") do
+        (database, on(database, writer, Seq(query))) shouldBe (database, Outcome.Ran(Nil))
+      run(admin, "from hidden_db.main.landing order by v") shouldBe Seq("new", "new", "old")
+    finally
+      access.revokeAll(grant +: usage)
+      run(admin, "drop table hidden_db.main.landing")
+  }
+
+  test("should not take a schema for information_schema by letters that only look the same") {
+    // `ſ` is `s` in other case, but not for the engine
+    run(admin, "create schema d2.`information_ſchema`")
+    run(admin, "from [['kept']] as r(v) save to d2.`information_ſchema`.t")
+    try
+      for q <- Seq("from d2.`information_ſchema`.t", "drop table d2.`information_ſchema`.t") do
+        on("wvlet", ownerOf("wvlet"), Seq(q)) shouldBe Outcome.Refused
+      on("wvlet", ownerOf("d2"), Seq("from d2.`information_ſchema`.t")) shouldBe
+        Outcome.Ran(Seq("kept"))
+    finally
+      run(admin, "drop table d2.`information_ſchema`.t")
+      run(admin, "drop schema d2.`information_ſchema`")
+  }
+
+  test("should not read another branch or database with use branch and use database together") {
+    run(admin, "use database d2")
+    run(admin, "create branch dev")
+    run(admin, "use branch dev")
+    run(admin, "from [['row of d2.dev']] as r(v) save to t")
+    run(admin, "from [['row of d2.dev']] as r(v) save to only_dev")
+    run(admin, "use branch main\nuse database wvlet")
+    try
+      val seen = Seq(
+        Seq("use branch dev", "from t"),
+        Seq("use branch dev", "from only_dev"),
+        Seq("use branch dev\nfrom t")
+      )
+      for scripts <- seen do
+        try
+          on("d2", ownerOf("d2"), scripts) shouldBe Outcome.Ran(Seq("row of d2.dev"))
+          on("d2", ownerOf("wvlet"), scripts) shouldBe Outcome.Refused
+        finally
+          run(admin, "use database d2\nuse branch main\nuse database wvlet")
+      on("d2", ownerOf("wvlet"), Seq("show branches")) shouldMatch {
+        case Outcome.Refused | Outcome.Backstop =>
+      }
+      // Still for admins only
+      for q <- Seq("create branch b2", "drop branch dev", "create snapshot s1", "call check()") do
+        on("d2", ownerOf("d2"), Seq(q)) shouldBe Outcome.Refused
+    finally
+      run(admin, "use database d2\nuse branch main\ndrop branch dev\nuse database wvlet")
+  }
+
+  test("should check a grant on a name in the current database") {
+    val visitor                    = Principal("guest", org = Some("acme"))
+    def onTable(db: String): Grant = Grant(
+      Privilege.read,
+      SecurableObject.table(db, "main", "t"),
+      Grantee.User("guest")
+    )
+    on("d2", ownerOf("wvlet"), Seq("grant read on table t to user guest")) shouldBe Outcome.Refused
+    on("d2", ownerOf("d2"), Seq("grant read on table t to user guest")) shouldBe Outcome.Ran(Nil)
+    access.listGrants().contains(onTable("d2")) shouldBe true
+    access.listGrants().contains(onTable("wvlet")) shouldBe false
+    on("d2", ownerOf("d2"), Seq("revoke read on table t from user guest")) shouldBe Outcome.Ran(Nil)
+    access.listGrants().contains(onTable("d2")) shouldBe false
+  }
+
+end UseDatabaseAttackCases
+
+class LStoreUseDatabaseAttackTest extends UseDatabaseAttackCases(Some("lstore"))
+class MemoryUseDatabaseAttackTest extends UseDatabaseAttackCases(None)

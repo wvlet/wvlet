@@ -1777,6 +1777,9 @@ class WvletEngineSession private (
 
     override def current: Option[String] = currentDb
 
+    override def database(name: String): Option[Catalog] =
+      Option.when(WvletEngineSession.this.isAttached(name))(databaseCatalog(name.toLowerCase))
+
     override def find(
         name: Catalog.TableName,
         defaultSchema: String,
@@ -1972,6 +1975,26 @@ class WvletEngineSession private (
   def databaseCatalog(alias: String): Catalog =
     val name = alias.toLowerCase
     new LazyCatalog(alias, DBType.Wvlet, () => catalog):
+      // Its names are its own, whichever database is the current one
+      override def currentDatabase: Option[String]         = None
+      override def database(name: String): Option[Catalog] = None
+
+      // The compile-time catalog has the schemas of all databases, as `<alias>.<schema>`
+      override def listSchemas: Seq[Catalog.TableSchema] = catalog
+        .listSchemas
+        .filter(_.name.startsWith(s"${name}."))
+        .map(s => s.copy(catalog = Some(alias), name = s.name.stripPrefix(s"${name}.")))
+
+      override def listSchemaNames: Seq[String] = listSchemas.map(_.name)
+
+      override def schemaExists(schemaName: String): Boolean = catalog.schemaExists(
+        s"${name}.${schemaName}"
+      )
+
+      override def listCurrentTableNames(schemaName: String): Seq[String] = listTableNames(
+        schemaName
+      )
+
       override def findTable(schemaName: String, tableName: String): Option[Catalog.TableDef] =
         catalog.findTable(Catalog.TableName(Some(name), Some(schemaName), tableName), schemaName)
 
@@ -1996,6 +2019,9 @@ class WvletEngineSession private (
 
       override def tableExists(schemaName: String, tableName: String): Boolean =
         findTable(schemaName, tableName).isDefined
+    end new
+
+  end databaseCatalog
 
   /** Whether `name` is a database imported with `import database '<path>' as name` */
   def isImported(name: String): Boolean = isAttached(name)

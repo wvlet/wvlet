@@ -100,12 +100,96 @@ object AccessCheck extends Phase("access-check"):
     if ctx.global.isAccessControlled then
       Checker().checkNames(statement)
 
+  /**
+    * The database that the in-process engine looks a name without one up in, after `use database`
+    */
+  private def engineDatabase(using ctx: Context): Option[String] =
+    if ctx.catalog.dbType == DBType.Wvlet then
+      ctx.catalog.currentDatabase
+    else
+      None
+
+  /** The catalog of a database that a client imported on the in-process engine */
+  private def databaseCatalog(name: String)(using ctx: Context): Option[Catalog] = ctx
+    .connectorCatalog(name)
+    .filter(_ => ctx.isEngineDatabase(name))
+    .map(_.catalog)
+    .orElse {
+      if ctx.catalog.dbType == DBType.Wvlet then
+        ctx.catalog.database(name)
+      else
+        None
+    }
+
+  // The catalog to look for the target of a write in. A hidden database is one that the compiler can't
+  // look into, like one that doesn't exist, so that no error tells them apart
+  private def visibleDatabase(name: String)(using ctx: Context): Option[Catalog] =
+    if ctx.global.accessControl.isVisible(ctx.global.principal, SecurableObject.catalog(name)) then
+      databaseCatalog(name)
+    else
+      None
+
+  private def isDatabase(name: String)(using ctx: Context): Boolean =
+    databaseCatalog(name).isDefined
+
+  /**
+    * Whether `database.table` is in a database that the principal must not learn of. Not so with a
+    * grant on the table, or one to create it, which work without a grant on the whole database
+    */
+  def isHiddenTable(database: String, table: String)(using ctx: Context): Boolean =
+    val g                                                = ctx.global
+    def has(obj: SecurableObject, p: Privilege): Boolean = g
+      .accessControl
+      .check(g.principal, obj, p)
+    isDatabase(database) && visibleDatabase(database).isEmpty &&
+    !has(SecurableObject.schema(database, "main"), Privilege.create) &&
+    !Privilege.values.exists(has(SecurableObject.table(database, "main", table), _))
+
+  /** Whether the engine takes `schema` for `information_schema` */
+  def isInformationSchema(schema: String): Boolean = schema.toLowerCase == "information_schema"
+
+  /**
+    * The database, the schema, and the table that the in-process engine reads for a name without a
+    * catalog, when they aren't the connector's own
+    */
+  private def inEngineDatabase(parts: List[String], bareSchema: String = "main")(using
+      ctx: Context
+  ): Option[(String, String, String)] =
+    parts match
+      case c :: t :: Nil if engineDatabase.isDefined && ctx.isActiveWvlet(c) =>
+        // The connector's name leads to its own tables on any database
+        Some((ctx.catalog.catalogName, ctx.connectorCatalog(c).get.defaultSchema, t))
+      case d :: t :: Nil if isDatabase(d) =>
+        Some((d, "main", t))
+      case s :: t :: Nil =>
+        engineDatabase.map((_, s, t))
+      case t :: Nil =>
+        engineDatabase.map((_, bareSchema, t))
+      case _ =>
+        None
+
+  // The in-process engine has one `information_schema`, which lists the tables of all its databases
+  // whatever database is written before it
+  private def isSharedSchema(parts: List[String])(using ctx: Context): Boolean =
+    parts match
+      case c :: s :: _ :: Nil =>
+        isInformationSchema(s) && isDatabase(c)
+      case s :: _ :: Nil =>
+        isInformationSchema(s) && engineDatabase.isDefined
+      case _ =>
+        false
+
   /** The table a resolved scan reads, qualified with the context's catalog and schema */
   def qualify(name: TableName)(using ctx: Context): SecurableObject =
     val parts = name.qName
     parts match
+      case _ if ctx.catalog.dbType == DBType.Wvlet && isSharedSchema(parts) =>
+        SecurableObject.table(ctx.catalog.catalogName, "information_schema", name.name)
       case c :: s :: t :: Nil =>
         SecurableObject.table(c, s, t)
+      case _ if inEngineDatabase(parts).isDefined =>
+        val (d, s, t) = inEngineDatabase(parts).get
+        SecurableObject.table(d, s, t)
       case s :: t :: Nil =>
         SecurableObject.table(ctx.catalog.catalogName, s, t)
       case _ =>
@@ -272,6 +356,8 @@ object AccessCheck extends Phase("access-check"):
     def inDefault(s: String, t: String) =
       (Some(ctx.catalog), SecurableObject.table(ctx.catalog.catalogName, s, t))
     parts match
+      case _ if ctx.catalog.dbType == DBType.Wvlet && isSharedSchema(parts) =>
+        inDefault("information_schema", parts.last)
       case first :: rest
           if rest.nonEmpty && ctx.connectorCatalog(first).isDefined &&
             !ctx.isOtherWvlet(first, active) =>
@@ -289,12 +375,18 @@ object AccessCheck extends Phase("access-check"):
           case _ =>
             inDefault(defaultSchema, q.fullName)
       case c :: s :: t :: Nil =>
-        val cat = Option.when(c.equalsIgnoreCase(ctx.catalog.catalogName))(ctx.catalog)
+        val cat = Option
+          .when(c.equalsIgnoreCase(ctx.catalog.catalogName))(ctx.catalog)
+          .orElse(visibleDatabase(c))
         (cat, SecurableObject.table(c, s, t))
+      case _ if inEngineDatabase(parts).isDefined =>
+        val (d, s, t) = inEngineDatabase(parts, bareSchema.getOrElse("main")).get
+        (visibleDatabase(d), SecurableObject.table(d, s, t))
       case s :: t :: Nil =>
         inDefault(s, t)
       case _ =>
         inDefault(defaultSchema, q.fullName)
+    end match
 
   end targetTable
 
@@ -312,7 +404,7 @@ object AccessCheck extends Phase("access-check"):
           s
         )
       case _ =>
-        SecurableObject.schema(ctx.catalog.catalogName, q.fullName)
+        SecurableObject.schema(engineDatabase.getOrElse(ctx.catalog.catalogName), q.fullName)
 
   /**
     * The object a `grant`, `revoke`, or `show grants` names, qualified with the context's catalog
@@ -330,7 +422,17 @@ object AccessCheck extends Phase("access-check"):
       case "schema" if parts <= 2 =>
         schemaOf(name)
       case "table" if parts <= 3 =>
-        targetTable(name, bareSchema = Some(ctx.defaultSchema))._2
+        val chosen =
+          if engineDatabase.isDefined then
+            ctx.global.chosenSchema
+          else
+            Some(ctx.defaultSchema)
+        partsOf(name) match
+          // Named as with a database that doesn't exist
+          case s :: t :: Nil if !ctx.global.isAdmin && isHiddenTable(s, t) =>
+            SecurableObject.table(engineDatabase.getOrElse(ctx.catalog.catalogName), s, t)
+          case _ =>
+            targetTable(name, bareSchema = chosen)._2
       case "connection" if parts == 1 =>
         SecurableObject.connection(name.fullName)
       case "org" if parts == 1 =>
@@ -341,6 +443,8 @@ object AccessCheck extends Phase("access-check"):
         SecurableObject.machine(name.fullName)
       case _ =>
         invalid
+
+  end securableObject
 
   /** Whether the principal may read the file at `path`: a local file needs an admin */
   def mayReadPath(path: String)(using ctx: Context): Boolean =
@@ -440,6 +544,8 @@ object AccessCheck extends Phase("access-check"):
     private var pinnedConnection = Option.empty[String]
     // The schema that a `use` in the statements so far chose
     private var switchedSchema = Option.empty[String]
+    // Whether a `use` in the statements so far may have switched to another database
+    private var switchedDatabase = false
     // The connections that `use` in the statements so far may have switched to. Several when a block,
     // which may repeat or stop halfway, has a `use`
     private var switchedConnections = Set.empty[String]
@@ -580,35 +686,82 @@ object AccessCheck extends Phase("access-check"):
         follow(c)
       }
 
-    // The database that the engine looks names without a catalog up in, for this session. The check
-    // takes such a name for one of the engine's own database
-    private def requireOwnDatabase(name: String, span: Span): Unit =
+    // The engine looks a name without a database up in the current one, which the check follows. Not so
+    // for a name after a switch in the same script, as the script was compiled before it, nor for the
+    // engine of a stage that is on another database than the script. The name of a schema other than
+    // main has its database written into it by QualifyTableNames, or is of a definition from before
+    private def requireSettledDatabase(name: String, schema: Option[String], span: Span): Unit =
       if !lenient && !g.isAdmin then
-        pinnedConnection
-          .flatMap(ctx.connectorCatalog)
-          .map(_.catalog)
-          .orElse(Some(ctx.catalog))
-          .filter(_.dbType == DBType.Wvlet)
-          .flatMap(_.currentDatabase)
-          .foreach { db =>
-            throw StatusCode
-              .PERMISSION_DENIED
-              .newException(
-                s"Can't check ${name} while database ${db} is in use: write the database before it, " +
-                  s"such as ${db}.main.t",
-                ctx.sourceLocationAt(span)
-              )
-          }
+        def refuse(reason: String): Nothing =
+          throw StatusCode
+            .PERMISSION_DENIED
+            .newException(s"Can't check ${name} ${reason}", ctx.sourceLocationAt(span))
+        if switchedDatabase then
+          refuse(
+            "after a switch to another database in the same script: write the database before it, " +
+              "or run the use statement by itself first"
+          )
+        engineDatabase.foreach { db =>
+          if schema.exists(_.toLowerCase != "main") then
+            refuse(
+              s"while database ${db} is in use: write the database before it, such as ${db}.main.t"
+            )
+        }
+        if mayRunOnOtherDatabase then
+          refuse("while another database is in use: write the connector and the schema before it")
+
+    // A model or a stage pinned to an in-process engine that isn't the active one may run on another
+    // of the profile's engines, whose current database isn't the one that the check follows
+    private def mayRunOnOtherDatabase: Boolean = pinnedConnection.exists { p =>
+      val engines = g
+        .connectorCatalogs
+        .toList
+        .collect {
+          case (name, e)
+              if e.site == CatalogSite.Connector && !e.isHosted &&
+                e.catalog.dbType == DBType.Wvlet =>
+            name -> e.catalog
+        }
+      p != defaultConnection && engines.exists(_._1 == p) &&
+      engines.exists(_._2.currentDatabase.isDefined)
+    }
+
+    // Whether a `use` makes other names of the script mean the tables of another database
+    private def switchesDatabase(p: LogicalPlan): Boolean =
+      def isOwn(name: String): Boolean =
+        name.equalsIgnoreCase(ctx.catalog.catalogName) || ctx.isActiveWvlet(name)
+      def isCurrent(name: String): Boolean =
+        engineDatabase.fold(isOwn(name))(_.equalsIgnoreCase(name))
+      p match
+        case u: UseDatabase =>
+          !isCurrent(u.name.leafName)
+        case u: UseSchema
+            if !u.explicit && u.schema.nameParts.size == 1 && ctx.catalog.dbType == DBType.Wvlet =>
+          val name = u.schema.fullName
+          if isDatabase(name) || isOwn(name) then
+            !isCurrent(name)
+          else
+            // An unknown name may be a database by the time that the statement runs
+            !Set("gpu", "cpu")(name.toLowerCase) && ctx.connectorCatalog(name).isEmpty &&
+            !engineDatabase.flatMap(databaseCatalog).getOrElse(ctx.catalog).schemaExists(name)
+        case _ =>
+          false
 
     // The same for a table name without a schema after `use schema`
     private def requireSettledSchema(name: String, span: Span): Unit =
       name.split("\\.").toList match
         // The engine takes the name of another Wvlet connector for a schema
         case first :: _ :: Nil
-            if ctx.connectorCatalog(first).isDefined &&
+            if ctx.connectorCatalog(first).exists(_.site == CatalogSite.Connector) &&
               !ctx.isOtherWvlet(first, pinnedConnection) =>
-        case parts if parts.size < 3 =>
-          requireOwnDatabase(name, span)
+        // The same on every database of the engine
+        case first :: _ :: Nil
+            if pinnedConnection.isEmpty && ctx.catalog.dbType == DBType.Wvlet &&
+              isInformationSchema(first) =>
+        case first :: _ :: Nil =>
+          requireSettledDatabase(name, Some(first), span)
+        case _ :: Nil =>
+          requireSettledDatabase(name, None, span)
         case _ =>
       if !lenient && !g.isAdmin && !name.contains('.') then
         switchedSchema.foreach { s =>
@@ -653,13 +806,20 @@ object AccessCheck extends Phase("access-check"):
           connections.foreach(c => require(SecurableObject.connection(c), Privilege.usage, span))
         case _ =>
 
+    // With another connector active, no grant here stands for the engine's own catalog
+    private def requireOwnSharedSchema(parts: List[String], span: Span): Unit =
+      if ctx.catalog.dbType != DBType.Wvlet && isSharedSchema(parts) then
+        requireAdmin(s"read ${parts.mkString(".")}", span)
+
     private def readTable(s: TableScan): Unit =
+      requireOwnSharedSchema(s.name.qName, s.span)
       val obj         = qualify(s.name)
       val connections =
         (s.connectorName, obj) match
           case (Some(name), _) =>
             Set(name)
-          case (None, SecurableObject.Table(c, _, _)) if isEngineCatalog(c) =>
+          case (None, SecurableObject.Table(c, _, _))
+              if s.name.catalog.isDefined && isEngineCatalog(c) =>
             Set.empty
           case _ =>
             requireSettledSchema(s.name.fullName, s.span)
@@ -686,12 +846,13 @@ object AccessCheck extends Phase("access-check"):
       .getOrElse(ctx.catalog.catalogName)
 
     // A database imported on the in-process engine, by its alias or its catalog name
-    private def isEngineCatalog(name: String): Boolean = g
-      .connectorCatalogs
-      .exists { (alias, e) =>
-        e.site == CatalogSite.Engine &&
-        (alias.equalsIgnoreCase(name) || e.catalog.catalogName.equalsIgnoreCase(name))
-      }
+    private def isEngineCatalog(name: String): Boolean =
+      isDatabase(name) ||
+        g.connectorCatalogs
+          .exists { (alias, e) =>
+            e.site == CatalogSite.Engine &&
+            (alias.equalsIgnoreCase(name) || e.catalog.catalogName.equalsIgnoreCase(name))
+          }
 
     // The connections a name may be sent to: its connector prefix, else the active connections.
     // None for databases imported on the engine, which no connection serves
@@ -777,7 +938,7 @@ object AccessCheck extends Phase("access-check"):
     private def schemaTarget(q: NameExpr): SecurableObject =
       requireClearName(q, 2)
       if q.nameParts.size < 2 then
-        requireOwnDatabase(q.fullName, q.span)
+        requireSettledDatabase(q.fullName, None, q.span)
       val obj = schemaOf(q, pinnedConnection)
       requireServed(obj, connectionsOf(q), q.span)
       obj
@@ -821,6 +982,7 @@ object AccessCheck extends Phase("access-check"):
         requireAdmin(s"read ${r.name.fullName}", r.span)
       else
         requireClearName(r.name, 3)
+        requireOwnSharedSchema(partsOf(r.name), r.span)
         requireSettledSchema(r.name.fullName, r.span)
         val (catalog, obj) = targetTable(r.name)
         val connections    = connectionsOf(r.name)
@@ -837,8 +999,13 @@ object AccessCheck extends Phase("access-check"):
           withLenient(visit(plan))
         case other =>
           followUse(other)
+          // A block may repeat, so a `use` in it holds for all its names
+          other.traverseChildren { case c: Command =>
+            switchedDatabase ||= switchesDatabase(c)
+          }
           // After the data checks, so hidden objects stay not found
           visit(other)
+          switchedDatabase ||= switchesDatabase(other)
           if isJob(other) then
             requireRunJob(other.span)
 
@@ -994,17 +1161,18 @@ object AccessCheck extends Phase("access-check"):
         case _ =>
           true
 
-    // The switch holds for every session on the engine, so it would change what others' names mean
+    // The switch holds for the client alone, and the names after it are checked in the database
     private def checkUseDatabase(name: NameExpr, span: Span): Unit =
-      val obj = SecurableObject.catalog(name.fullName)
+      val obj = SecurableObject.catalog(
+        if ctx.isActiveWvlet(name.fullName) then
+          ctx.catalog.catalogName
+        else
+          name.fullName
+      )
       if hiddenStrictly(obj, isServed(obj, activeConnections)) then
         throw StatusCode
           .CATALOG_NOT_FOUND
           .newException(s"Catalog ${name.fullName} is not found", ctx.sourceLocationAt(span))
-      requireAdmin(
-        s"use database ${name.fullName}: write ${name.fullName}.<schema>.<table> instead",
-        span
-      )
 
     // `show` of one table or schema answers from the backend's metadata, so a hidden one must be
     // reported as not found before the name gets there
@@ -1016,9 +1184,9 @@ object AccessCheck extends Phase("access-check"):
           case ShowType.schemas =>
             s.inExpr.nonEmpty
           case _ =>
-            s.inExpr.nameParts.size > 1 || ctx.isEngineDatabase(s.inExpr.fullName)
+            s.inExpr.nameParts.size > 1 || visibleDatabase(s.inExpr.fullName).isDefined
       if !namesDatabase then
-        requireOwnDatabase(s"show ${s.showType}", s.span)
+        requireSettledDatabase(s"show ${s.showType}", None, s.span)
       if s.inExpr.nonEmpty then
         s.showType match
           case ShowType.columns | ShowType.createTable | ShowType.createView | ShowType
@@ -1100,6 +1268,7 @@ object AccessCheck extends Phase("access-check"):
       pinnedConnection = pinned.orElse(parent.pinnedConnection)
       switchedConnections = parent.switchedConnections
       switchedSchema = parent.switchedSchema
+      switchedDatabase = parent.switchedDatabase
       this
 
     private def checkPath(path: String, span: Span): Unit =
@@ -1251,7 +1420,8 @@ object AccessCheck extends Phase("access-check"):
         case d: DropSchema =>
           require(schemaTarget(d.schema), Privilege.ownership, d.span)
         case u: UseBranch =>
-          require(SecurableObject.catalog(ctx.catalog.catalogName), Privilege.usage, u.span)
+          val database = engineDatabase.getOrElse(ctx.catalog.catalogName)
+          require(SecurableObject.catalog(database), Privilege.usage, u.span)
         case c: CreateWorkspace =>
           targetOf(c.name)._2 match
             case SecurableObject.Table(cn, s, _) =>
@@ -1268,6 +1438,10 @@ object AccessCheck extends Phase("access-check"):
         case other                          =>
           // Databases, snapshots, and branches change a whole catalog or attach new ones
           requireAdmin(s"run ${other.nodeName}", other.span)
+
+    private def schemaNotFound(u: UseSchema): Throwable = StatusCode
+      .SCHEMA_NOT_FOUND
+      .newException(s"Schema ${u.schema.fullName} is not found", ctx.sourceLocationAt(u.span))
 
     // The new name of `source`. A database keeps the parts of the source that the name leaves out,
     // while the Wvlet engine and Snowflake read the name like any other
@@ -1298,19 +1472,22 @@ object AccessCheck extends Phase("access-check"):
                 .exists(_.site == CatalogSite.Connector) =>
           // `use <connector>[.<catalog>].<schema>` switches the connection, as `use connector`
           checkUseConnector(u.schema, u.span)
-        case u: UseSchema if !u.explicit && ctx.isEngineDatabase(u.schema.fullName) =>
+        case u: UseSchema
+            if !u.explicit && (
+              isDatabase(u.schema.fullName) ||
+                engineDatabase.isDefined &&
+                u.schema.fullName.equalsIgnoreCase(ctx.catalog.catalogName)
+            ) =>
+          // Not told from a schema that doesn't exist, which the user may take it for
+          if hiddenStrictly(SecurableObject.catalog(u.schema.fullName)) then
+            schemaTarget(u.schema)
+            throw schemaNotFound(u)
           checkUseDatabase(u.schema, u.span)
         case u: UseSchema =>
           // Resolving a hidden schema fails as not found when the statement runs; this check
           // makes `use` of a visible schema without usage fail here too
-          val obj = schemaTarget(u.schema)
-          if hiddenStrictly(obj) then
-            throw StatusCode
-              .SCHEMA_NOT_FOUND
-              .newException(
-                s"Schema ${u.schema.fullName} is not found",
-                ctx.sourceLocationAt(u.span)
-              )
+          if hiddenStrictly(schemaTarget(u.schema)) then
+            throw schemaNotFound(u)
         case u: UseDatabase =>
           checkUseDatabase(u.name, u.span)
         case u: UseConnector =>
@@ -1445,7 +1622,11 @@ object AccessCheck extends Phase("access-check"):
       case Some(n) if n.equalsIgnoreCase(ctx.catalog.catalogName) =>
         Some(ctx.catalog)
       case Some(n) =>
-        ctx.connectorCatalog(n).map(_.catalog).orElse(ctx.catalog.builtInCatalog(n))
+        ctx
+          .connectorCatalog(n)
+          .map(_.catalog)
+          .orElse(databaseCatalog(n))
+          .orElse(ctx.catalog.builtInCatalog(n))
 
   private def visibleTables(s: Show)(using ctx: Context): Seq[String] =
     val (catalog, schema) =
@@ -1455,12 +1636,16 @@ object AccessCheck extends Phase("access-check"):
         else
           Nil
       ) match
+        case Nil if engineDatabase.isDefined =>
+          (engineDatabase.flatMap(databaseCatalog), ctx.global.chosenSchema.getOrElse("main"))
         case Nil =>
           (catalogNamed(None), ctx.defaultSchema)
         case c :: Nil if ctx.isActiveWvlet(c) =>
           (catalogNamed(None), ctx.connectorCatalog(c).get.defaultSchema)
+        case db :: Nil if visibleDatabase(db).isDefined =>
+          (databaseCatalog(db), "main")
         case sc :: Nil =>
-          (catalogNamed(None), sc)
+          (engineDatabase.map(databaseCatalog).getOrElse(catalogNamed(None)), sc)
         case c :: sc :: _ =>
           (catalogNamed(Some(c)), sc)
     catalog
@@ -1483,7 +1668,17 @@ object AccessCheck extends Phase("access-check"):
           catalogNamed(Some(c))
     catalog
       .toSeq
-      .flatMap(c => c.listSchemaNames.map(sc => List(c.catalogName, sc)))
+      .flatMap(c =>
+        c.listSchemaNames
+          .map { sc =>
+            // The engine's catalog lists the schemas of the imported databases too
+            sc.split("\\.", 2).toList match
+              case db :: s :: Nil if isDatabase(db) =>
+                List(db, s)
+              case _ =>
+                List(c.catalogName, sc)
+          }
+      )
       .sortBy(_.mkString("."))
 
   private def visibleCatalogs(using ctx: Context): Seq[String] =

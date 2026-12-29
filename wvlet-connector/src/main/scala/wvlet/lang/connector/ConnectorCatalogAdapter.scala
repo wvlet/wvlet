@@ -28,7 +28,8 @@ import wvlet.lang.model.DataType.SchemaType
 class ConnectorCatalogAdapter(override val catalogName: String, provider: CatalogProvider)
     extends Catalog:
 
-  override def currentDatabase: Option[String] = None
+  override def currentDatabase: Option[String]         = None
+  override def database(name: String): Option[Catalog] = None
 
   override def dbType: DBType = DBType.Generic
 
