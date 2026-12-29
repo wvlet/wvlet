@@ -9,6 +9,7 @@ import wvlet.lang.api.v1.query.QueryTemplate
 import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.exec.MemoryContext
+import wvlet.lang.server.job.TemplateRun
 import wvlet.uni.test.UniTest
 
 class QueryRecorderTest extends UniTest:
@@ -115,6 +116,25 @@ class QueryRecorderTest extends UniTest:
     val broken = QueryRecorder(runsOf = _ => throw IllegalStateException("closed"))
     broken.templateFound(QueryTemplate(1, "a"), PlanFeatures(), isRun = true)
     broken.history shouldBe None
+  }
+
+  test("should tell which engines ran a query, also when several ran it at once") {
+    val t                          = QueryTemplate(1, "a")
+    def run(engines: QueryEngine*) = TemplateRun(
+      "q",
+      t,
+      1,
+      engines,
+      QueryOutcome.FINISHED,
+      java.time.Instant.EPOCH
+    )
+    val trino = QueryEngine.sql("trino", "adhoc")
+    val r     = QueryRecorder(runsOf =
+      _ => Seq(run(QueryEngine.Local, QueryEngine.Cluster), run(trino))
+    )
+    r.templateFound(t, PlanFeatures(), isRun = true)
+    r.history.get.runs.map(_.engine) shouldBe Seq(trino)
+    r.history.get.tried shouldBe Set(QueryEngine.Local, QueryEngine.Cluster, trino)
   }
 
   test("should leave out a number that one of the engines didn't report") {

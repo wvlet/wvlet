@@ -95,4 +95,21 @@ class EngineRouterTest extends UniTest:
     moved(EngineRouter(hive, Seq(wvlet)), slow) shouldBe Some("lake")
   }
 
+  private def trying(c: ConnectorConfig) = c.withProperty("engineLearning", "trials")
+
+  test("should try another connector, not another engine of the same one") {
+    val local = ok(QueryEngine.Local, 60_000)
+    moved(EngineRouter(trying(wvlet), Seq(hive)), runs(local)) shouldBe Some("batch")
+    val slower = runs(ok(onTrino, 60_000), ok(QueryEngine.Local, 300_000))
+    moved(EngineRouter(trying(trino), Seq(wvlet)), slower) shouldBe None
+    moved(EngineRouter(trying(trino), Seq(wvlet, hive)), slower) shouldBe Some("batch")
+  }
+
+  test("should try each connector, also after one failed and when the query already ran often") {
+    val failed = runs(ok(onTrino, 60_000), (onHive, QueryOutcome.FAILED, 10L), ok(onTrino, 60_000))
+    moved(EngineRouter(trying(trino), Seq(hive, wvlet)), failed) shouldBe Some("lake")
+    val often = runs(Seq.fill(10)(ok(onTrino, 60_000))*)
+    moved(EngineRouter(trying(trino), Seq(hive)), often) shouldBe Some("batch")
+  }
+
 end EngineRouterTest

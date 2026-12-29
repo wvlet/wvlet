@@ -44,5 +44,11 @@ case class PastRun(
   *   The numbers of its plan, without its input
   * @param runs
   *   The past runs of its template that the user may see: at least the latest ten on each engine
+  * @param tried
+  *   Every engine that ran it, also those of runs on several engines, which aren't among `runs`
   */
-case class QueryHistory(features: PlanFeatures, runs: Seq[PastRun])
+case class QueryHistory(
+    features: PlanFeatures,
+    runs: Seq[PastRun],
+    tried: Set[QueryEngine] = Set.empty
+)
