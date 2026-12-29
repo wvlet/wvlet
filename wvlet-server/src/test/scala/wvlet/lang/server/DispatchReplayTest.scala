@@ -45,8 +45,8 @@ class DispatchReplayTest extends UniTest:
   )
 
   private def replayed(runs: Seq[MeasuredRun], default: String): Map[String, ReplayResult] =
-    DispatchReplay(runs)
-      .replay(default, runs.map(_.engine).toSet, _ => true, 2000, 1)
+    DispatchReplay(runs, default)
+      .replay(runs.map(_.engine).toSet, _ => true, 2000, 1)
       .map(r => r.policy -> r)
       .toMap
 
@@ -90,10 +90,12 @@ class DispatchReplayTest extends UniTest:
       measured("a", "local", 1_000) ++ measured("a", "trino", 1_000) ++
         measured("a", "hive", 10, rows = "b") ++ measured("b", "local", 1_000) ++
         measured("b", "trino", 10, QueryOutcome.FAILED)
-    val replay = DispatchReplay(runs)
+    val replay = DispatchReplay(runs, "local")
     replay.excluded shouldBe
       Map(("a", "hive") -> "other rows", ("b", "trino") -> "fails", ("b", "hive") -> "not measured")
     replay.candidates shouldBe Map("a" -> Seq("local", "trino"), "b" -> Seq("local"))
+    // The rows of the default engine count, not those of the most engines
+    DispatchReplay(runs, "hive").candidates("a") shouldBe Seq("hive")
   }
 
   test("should know the input of a query when only one engine's runs tell it") {
@@ -139,6 +141,7 @@ class DispatchReplayTest extends UniTest:
     ) shouldBe true
     DispatchReplay.isSameButRounded(Seq("25.5|0.05"), Seq("25.4994|0.0500022")) shouldBe true
     DispatchReplay.isSameButRounded(Seq("3"), Seq("4")) shouldBe false
+    DispatchReplay.isSameButRounded(Seq("99998"), Seq("99999")) shouldBe false
     val runs = Seq("a", "b", "c", "d").flatMap(h => measured("q", s"on-${h}", 1, rows = h))
     DispatchReplay.mergeRounded(runs, lines).map(r => r.engine -> r.rows.get).distinct shouldBe
       Seq("on-a" -> "a", "on-b" -> "a", "on-c" -> "c", "on-d" -> "d")

@@ -83,8 +83,8 @@ Measured on 2026-12-28 with `scripts/bench/dispatch.py`: how close learned choic
 Setup:
 
 - Two DGX Sparks (20 threads and 121 GB each, a direct link), with nothing else running. Every engine reads the same Parquet files on local disks.
-- Wvlet `local` uses one host with a 64 GB heap; `cluster` uses a worker with 64 GB on each. Trino 484 has two nodes with 64 GB, and allows 32 GB per query and node. Hive 4.2.1 runs on Tez, YARN, and HDFS with 64 GB of containers per host.
-- TPC-H SF10, SF100, and SF1000 with three parameter sets per query, TPC-DS SF10 and SF100 with one. A warm-up, then three rounds: two at SF1000 on local and cluster, one on Trino, both without a warm-up. Hive ran one round, without TPC-DS SF100 and TPC-H SF1000, to save time.
+- Wvlet `local` uses one host with a 64 GB heap; `cluster` uses a worker with 64 GB on each. The server, on the first host, has another 16 GB with the cluster. Trino 484 has two nodes with 64 GB, allows 32 GB per query and node and 64 GB per query, and doesn't spill to disk, its default; Wvlet spills. Hive 4.2.1 runs on Tez, YARN, and HDFS with 64 GB of containers per host.
+- TPC-H SF10, SF100, and SF1000 with three parameter sets per query, TPC-DS SF10 and SF100 with one. A warm-up, then three rounds: two at SF1000 on local and cluster, one on Trino, both without a warm-up. Hive ran one round after a single warm-up query, without TPC-DS SF100 and TPC-H SF1000, to save time.
 - Left out: TPC-H q11 and q20 at SF1000, which return more than the 100,000 rows that the benchmark keeps.
 - `distributed_local_versions` is off, since the copies of a file on the two hosts may have other times.
 
@@ -98,28 +98,35 @@ Sum of the median seconds of the queries that all listed engines finished:
 | TPC-DS SF100 | 89 | 68.6 | 76.3 | 211.0 | | 59.1 |
 | TPC-H SF1000 | 18 | 416.0 | 273.5 | 455.8 | | 268.9 |
 
-`DispatchReplay` runs the policies over these measurements: 4,000 queries per order, some templates far more often than others, from the fourth run of a template on. Two thirds of the query names were held out before any result was seen, at every scale. `minGainMillis` was chosen on the others. Medians of 9 orders on the held-out part, with the lowest and highest order:
+`DispatchReplay` runs the policies over these measurements: 4,000 queries per order, some templates far more often than others, counted from the fourth run of a template on. Two thirds of the query names were held out before any result was seen, at every scale. `minGainMillis` was chosen on the others. The results of the held-out part, over 9 orders:
 
-| Default engine | Policy | Time over the best engine per query | Over the best single engine | Slower than 1.2x the default + 1 s | Failures, repeated |
+| Default engine | Policy | Time over the best engine per query: median (lowest to highest) | Over the best single engine: median | Slow choices, total | Failures, total (repeated) |
 | --- | --- | --- | --- | --- | --- |
-| local | stay | 1.534 (1.215 to 1.942) | 1.277 | | 205, 205 |
-| local | learned | 1.362 (1.118 to 1.920) | 1.178 | 0 | 4, 0 |
-| local | learned, trials | 1.040 (1.015 to 1.147) | 0.904 | 1 | 4, 0 |
-| Trino | stay | 2.430 (1.767 to 2.806) | 2.118 | | 323, 323 |
-| Trino | learned | 2.234 (1.528 to 2.792) | 1.976 | 0 | 8, 0 |
-| Trino | learned, trials | 1.063 (1.023 to 1.136) | 0.949 | 22 | 8, 0 |
-| Hive | stay | 30.0 (16.5 to 57.4) | 22.0 | | 0, 0 |
-| Hive | learned, trials | 1.107 (1.054 to 1.205) | 0.847 | 0 | 0, 0 |
+| local (184 templates) | stay | 1.338 (1.156 to 1.739) | 1.206 | | 188 (188) |
+| | learned | 1.233 (1.155 to 1.676) | 1.129 | 0 | 6 (0) |
+| | learned, trials | 1.042 (1.005 to 1.060) | 0.957 | 4 | 6 (0) |
+| Trino (172) | stay | 2.245 (1.896 to 3.009) | 1.846 | | 458 (458) |
+| | learned | 2.240 (1.352 to 3.005) | 1.841 | 0 | 4 (0) |
+| | learned, trials | 1.055 (1.025 to 1.102) | 0.927 | 20 | 4 (0) |
+| Hive (98) | stay | 22.5 (7.0 to 37.0) | 20.3 | | 0 |
+| | learned | 22.5 (7.0 to 37.0) | 20.3 | 0 | 0 |
+| | learned, trials | 1.069 (1.025 to 1.141) | 0.992 | 0 | 0 |
+
+- A slow choice takes over 1.2 times the default engine's time plus 1 s. The totals are of about 32,000 counted queries per row.
+- The best single engine is the one with the least time in that order, known only afterwards. The fastest other engine runs what it can't.
+- A template counts for a default engine that can run it, so the rows of two default engines cover other queries and can't be compared.
+- The size rule for local and cluster chooses local for each of these queries, so it equals `stay`.
 
 Misses and limits:
 
-- With Hive as the default, the total is 10.7% above the best engine per query, over the goal of 10%. Single orders exceed 10% with every default.
+- These aren't results on unseen data. Held-out results for local and Trino were seen before #4127 fixed how trials start. A review then found two faults in the replay: engines that disagreed two against two about a query's rows were left out by chance, and a slow default engine ran what a single engine couldn't. With them, the medians with trials were 1.040 (local), 1.063 (Trino), and 1.107 (Hive), so Hive missed the goal of 1.10 that it now meets.
+- Single orders still exceed 1.10 with Trino and Hive as the default, and with Hive the gain over always using the best single engine, Wvlet's local one, is under 1%.
 - Without trials, which is the default, the policy leaves an engine only after a failure. It then saves little, since it never sees the other engines' times.
-- 23 of about 96,000 runs broke the limit for slow choices.
-- The replay lets a query move only to an engine that returned the same rows, which a server can't check. A server moves far fewer queries, only those that `EngineEligibility` allows, so these numbers are a bound for moves between connectors. Between local and cluster, every query may move.
+- The first three runs of a template aren't counted. With trials, they take 1.3 times the best engine's time with local as the default, 1.6 times with Trino, and 6.3 times with Hive (18.5 times without trials).
+- The replay lets a query move only to an engine that returned the same rows, which a server can't check. A server moves far fewer queries between connectors, only those that `EngineEligibility` allows, so the numbers for Trino and Hive are a bound. Between local and cluster, every query may move.
 - The replay gives the policy the size rule's estimates for local and cluster, also where the default is Trino or Hive. `EngineRouter` has none, and tries each engine once instead.
 
-Other rows, compared with six digits and as sets:
+Other rows, compared as sets, where numbers may differ by 0.001% or by the rounding of the coarser engine:
 
 - Hive returns wrong subtotals for the rollups with a limit in TPC-DS q05, q14, and q80, without an error. The cause isn't known. `EngineEligibility` refuses every rollup, cube, and grouping set.
 - Trino rounds averages and quotients of decimals, which changes the rows of TPC-DS q44, q49, and q78, and of TPC-H q22 at SF100 and SF1000 (a balance between the two thresholds). Hive agrees with Trino on q49 and q78, and with Wvlet on q44.

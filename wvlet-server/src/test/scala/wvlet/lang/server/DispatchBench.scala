@@ -66,7 +66,7 @@ object DispatchBench:
         Set.empty
     val runs = Files.readAllLines(Path.of(list)).asScala.filter(_.nonEmpty).map(_.split("\t"))
     // The engine `auto` is the server's choice between local and cluster. It learns only from its
-    // own runs
+    // own runs, which an output file has apart from those of another
     val isAuto = runs.exists(_(2) == "auto")
     val base   = WvletServerConfig(
       port = 0,
@@ -75,7 +75,7 @@ object DispatchBench:
         dir
           .resolve(
             if isAuto then
-              "jobs-auto"
+              s"jobs-${output.getFileName}"
             else
               "jobs"
           )

@@ -73,6 +73,8 @@ object MeasuredRun:
   *   Queries that took over 1.2 times the default engine's mean time plus one second
   * @param repeatedFailures
   *   Queries that ran out of memory or time where their template's last run did
+  * @param earlyMillis
+  *   The time of the first three runs of each template, which the other numbers leave out
   */
 case class ReplayResult(
     policy: String,
@@ -82,7 +84,9 @@ case class ReplayResult(
     regressions: Int = 0,
     failures: Int = 0,
     repeatedFailures: Int = 0,
-    engines: Map[String, Int] = Map.empty
+    engines: Map[String, Int] = Map.empty,
+    earlyMillis: Double = 0,
+    earlyBestMillis: Double = 0
 ):
   def overBest: Double = millis / bestMillis
 
@@ -96,6 +100,7 @@ case class ReplayResult(
   */
 class DispatchReplay(
     measured: Seq[MeasuredRun],
+    default: String,
     threads: Int = 20,
     clusterThreads: Int = 40,
     options: DispatchOptions = DispatchOptions()
@@ -110,14 +115,10 @@ class DispatchReplay(
     .groupBy(r => (r.template, r.params))
     .map((q, rs) => q -> rs.groupBy(_.engine))
 
-  // The rows that most engines return; of two that disagree alone, those of the first one
-  private def agreed(q: Query): Option[String] = runs(q)
-    .toSeq
-    .sortBy(_._1)
-    .flatMap((_, rs) => rs.flatMap(_.rows).distinct.take(1))
-    .groupBy(identity)
-    .maxByOption((rows, es) => es.size)
-    .map(_._1)
+  // The rows of the default engine, or of the first one by name if that one has none
+  private def agreed(q: Query): Option[String] =
+    val es = runs(q)
+    (default +: es.keys.toSeq.sorted).flatMap(es.get).flatMap(_.flatMap(_.rows)).headOption
 
   private val paramsOf: Map[String, Seq[String]] = runs
     .keys
@@ -207,7 +208,6 @@ class DispatchReplay(
     *   Those that may be chosen
     */
   def replay(
-      default: String,
       engines: Set[String],
       templates: String => Boolean,
       n: Int,
@@ -230,12 +230,12 @@ class DispatchReplay(
         .toSeq
         .sorted
         .map(e =>
-          // The default engine runs what this one can't
+          // The fastest other engine runs what this one can't, which makes this harder to beat
           run(s"only ${e}", default, stream, seed, allowed)((q, _, _) =>
             if allowed(q._1).contains(e) then
               e
             else
-              default
+              allowed(q._1).minBy(cost(q, _))
           )
         )
       val rule =
@@ -335,16 +335,22 @@ class DispatchReplay(
             r.usage.resources
           ) :: history(q._1)
         ).groupBy(_.engine).values.flatMap(_.take(10)).toList.sortBy(-_.number)
-        if counts(q._1) > 3 then
-          val took =
-            if isFailure then
-              cost(q, engine)
-            else
-              r.millis
+        val took =
+          if isFailure then
+            cost(q, engine)
+          else
+            r.millis
+        val best = allowed(q._1).map(cost(q, _)).min
+        if counts(q._1) <= 3 then
+          result = result.copy(
+            earlyMillis = result.earlyMillis + took,
+            earlyBestMillis = result.earlyBestMillis + best
+          )
+        else
           used(engine) += 1
           result = result.copy(
             millis = result.millis + took,
-            bestMillis = result.bestMillis + allowed(q._1).map(cost(q, _)).min,
+            bestMillis = result.bestMillis + best,
             queries = result.queries + 1,
             // By the mean times, so that the noise of one run doesn't count
             regressions =
@@ -477,18 +483,16 @@ object DispatchReplay:
         .props
         .get("replay.minGainMillis")
         .fold(DispatchOptions())(ms => DispatchOptions().withMinGainMillis(ms.toDouble))
-    val replay = DispatchReplay(measured, options = options)
-    println("EXCLUDED\ttemplate\tengine\treason")
-    replay
-      .excluded
-      .toSeq
-      .sorted
-      .foreach { case ((t, e), why) =>
-        println(s"EXCLUDED\t${t}\t${e}\t${why}")
-      }
+    val replays = defaults.map(d => d -> DispatchReplay(measured, d, options = options)).toMap
+    println("EXCLUDED\tdefault\ttemplate\tengine\treason")
+    for
+      d             <- defaults
+      ((t, e), why) <- replays(d).excluded.toSeq.sorted
+    do
+      println(s"EXCLUDED\t${d}\t${t}\t${e}\t${why}")
     println(
       "REPLAY\tpart\tdefault\tpolicy\tover_best\tmin\tmax\tover_best_single\tregressions\t" +
-        "failures\trepeated_failures\tqueries\tengines"
+        "failures\trepeated_failures\tqueries\tengines\ttemplates\tfirst_three_over_best"
     )
     for
       (part, templates) <- Seq[(String, String => Boolean)](
@@ -498,7 +502,7 @@ object DispatchReplay:
       default <- defaults
     do
       val bySeed = (1 to seeds)
-        .map(s => replay.replay(default, engines, templates, n, s))
+        .map(s => replays(default).replay(engines, templates, n, s))
         .filter(_.nonEmpty)
       bySeed
         .transpose
@@ -522,7 +526,9 @@ object DispatchReplay:
               rs.map(_.failures).sum,
               rs.map(_.repeatedFailures).sum,
               rs.map(_.queries).sum,
-              engineRuns.map((e, c) => s"${e}:${c}").mkString(" ")
+              engineRuns.map((e, c) => s"${e}:${c}").mkString(" "),
+              replays(default).candidates.count((t, es) => templates(t) && es.contains(default)),
+              f"${median(rs.map(r => r.earlyMillis / r.earlyBestMillis.max(1)))}%.3f"
             ).mkString("\t")
           )
         }
