@@ -36,11 +36,17 @@ import wvlet.lang.compiler.typer.TyperState
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.Type
 import wvlet.lang.model.expr.NameExpr
-import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.ExtendDef
+import wvlet.lang.model.plan.FlowDef
+import wvlet.lang.model.plan.FunctionDef
 import wvlet.lang.model.plan.Import
+import wvlet.lang.model.plan.LogicalPlan
+import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.model.plan.ModelScan
+import wvlet.lang.model.plan.PartialQueryDef
 import wvlet.lang.model.plan.Relation
+import wvlet.lang.model.plan.TopLevelFunctionDef
+import wvlet.lang.model.plan.TypeDef
 import wvlet.uni.log.LogSupport
 
 import java.util.concurrent.ConcurrentHashMap
@@ -60,6 +66,17 @@ case class TypeClassMapping(definition: ExtendDef, unit: CompilationUnit)
 case class GlobalContext(compilerOptions: CompilerOptions):
   // Used for specifying a context file to lookup queries, types, and models
   private var contextUnit: Option[CompilationUnit] = None
+  // The number of statements of the session that were compiled
+  private var statementCount = 0L
+
+  private[compiler] def nextStatementOrder(): Long =
+    statementCount += 1
+    statementCount
+
+  /** Whether a statement of the session came after `unit`. All of them come after a file */
+  private[compiler] def hasStatementAfter(unit: CompilationUnit): Boolean =
+    unit.sessionOrder.getOrElse(0L) < statementCount
+
   // Atomic, as threads that run a compiled plan may load a file of the standard library
   private val symbolCount          = java.util.concurrent.atomic.AtomicInteger()
   private var rootContext: Context = null
@@ -677,31 +694,83 @@ case class Context(
     * compilation units (e.g. per-engine standard library files)
     */
   def findAllSymbolsByName(name: Name): List[Symbol] =
-    val fromScope = scope.lookupSymbol(name).toList
-    val fromIndex = global
+    val visible   = visibleDefinitions(name)
+    val fromScope = scope.lookupSymbol(name).map(s => newerThan(s, name, visible).getOrElse(s))
+    (fromScope ++ visible.map(_.symbol)).toList.distinct
+
+  /**
+    * The top-level definitions of the name that this unit sees, in lookup order. A session's
+    * statement that is compiled again sees what was defined before it, and in the body of a model
+    * or function also what was defined later
+    */
+  private[compiler] def visibleDefinitions(name: Name): List[GlobalSymbolIndex.Entry] =
+    val entries = global
       .symbolIndex
       .visibleEntries(name, compilationUnit.packageName, importDefs.map(_.importRef.fullName))
-      .map(_.symbol)
-    (fromScope ++ fromIndex).distinct
+    compilationUnit.sessionOrder match
+      case None =>
+        entries
+      case Some(order) =>
+        def isOther(e: GlobalSymbolIndex.Entry) = e.unit ne compilationUnit
+        if entries.exists(e => isOther(e) && e.unit.sessionOrder.exists(_ >= order)) then
+          val seesLater = isInDefinition
+          entries.filter { e =>
+            // One of the same order is this statement, compiled for another engine
+            !isOther(e) || e.unit.sessionOrder.forall(o => o < order || (seesLater && o > order))
+          }
+        else
+          entries
+
+  private def isInDefinition: Boolean = outersIterator
+    .map(_.owner.tree)
+    .exists {
+      case _: ModelDef | _: FunctionDef | _: TopLevelFunctionDef | _: PartialQueryDef | _: TypeDef |
+          _: ExtendDef | _: FlowDef =>
+        true
+      case _ =>
+        false
+    }
+
+  /** Whether a statement of the session after this unit has the definition */
+  private[compiler] def isLater(e: GlobalSymbolIndex.Entry): Boolean = e
+    .unit
+    .sessionOrder
+    .exists(o => compilationUnit.sessionOrder.forall(_ < o))
+
+  // The later definition that replaces `symbol` of this unit, which its scope has
+  private def newerThan(
+      symbol: Symbol,
+      name: Name,
+      visible: => List[GlobalSymbolIndex.Entry]
+  ): Option[Symbol] =
+    if !name.isTermName || !global.hasStatementAfter(compilationUnit) then
+      None
+    else
+      visible
+        .headOption
+        .filter(isLater)
+        .map(_.symbol)
+        .filter(_ => visible.exists(_.symbol eq symbol))
 
   def findSymbolByName(name: Name): Option[Symbol] =
     // Search the current scope first
-    var foundSymbol: Option[Symbol] = scope.lookupSymbol(name)
+    var foundSymbol: Option[Symbol] = scope
+      .lookupSymbol(name)
+      .map(s => newerThan(s, name, visibleDefinitions(name)).getOrElse(s))
 
     if foundSymbol.isEmpty then
       // Search the global symbols visible from this unit's package (#93). The index returns
       // the definitions in source file name order so that a name defined in multiple files
       // resolves deterministically
-      val entries = global
-        .symbolIndex
-        .visibleEntries(name, compilationUnit.packageName, importDefs.map(_.importRef.fullName))
+      val entries = visibleDefinitions(name)
       foundSymbol = entries.headOption.map(_.symbol)
       // A top-level name defined in multiple files still shadows the later definitions
       // (#93). Warn once per name
       if foundSymbol.isDefined && global.needsDuplicateCheck(name) then
         // Preset (standard library) units define the same function name once per target
         // engine on purpose, so they never count as user-visible duplicates
-        val definingFiles = entries.filterNot(_.unit.isPreset).map(_.fileName).distinct
+        val definingFiles =
+          entries.filterNot(e => e.unit.isPreset || e.isOfSession).map(_.fileName).distinct
         if definingFiles.size > 1 then
           global.addDuplicateDefinition(name, definingFiles)
           if global.compilerOptions.logDiagnostics then
@@ -720,6 +789,26 @@ case class Context(
       trace(s"Looked up ${name} in ${compilationUnit.sourceFile.fileName} => ${foundSymbol}")
     foundSymbol
   end findSymbolByName
+
+  /**
+    * The definition whose body a scan of a model reads: the one it was typed with. When it is of a
+    * file that was read again since, see [[GlobalSymbolIndex.currentOf]]
+    */
+  def findModelOf(m: ModelScan): Option[Symbol] =
+    val name = Name.termName(m.name.name)
+    scope
+      .lookupSymbol(name)
+      .orElse {
+        m.symbol match
+          case s if s.isNoSymbol || s.isCompleting || s.name != name =>
+            None
+          case s
+              if s.compilationUnit.sessionOrder.isDefined || s.compilationUnit.isOfPresentText(s) =>
+            Some(s)
+          case s =>
+            global.symbolIndex.currentOf(s.compilationUnit, s).map(_.symbol)
+      }
+      .orElse(global.symbolIndex.findFirstAnywhere(name).map(_.symbol))
 
   def findDataFile(path: String): Option[String] = Some(dataFilePath(path)).filter(
     SourceIO.existsFile

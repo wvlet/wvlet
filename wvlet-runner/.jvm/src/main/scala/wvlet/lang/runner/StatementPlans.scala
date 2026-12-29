@@ -92,6 +92,9 @@ class StatementPlans(
     */
   def remember(shape: Option[StatementShape], unit: CompilationUnit, rootContext: Context): Unit =
     unit.resolvedPlan match
+      case _ if unit.leavesNames =>
+        // A cached plan wouldn't define the names, and one may read an earlier definition of them
+        planCache.clear()
       case p: PackageDef if p.statements.size == 1 =>
         val statement = p.statements.head
         if touchesOnlyKeyedTables(statement) then

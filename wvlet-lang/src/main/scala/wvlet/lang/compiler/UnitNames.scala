@@ -96,6 +96,12 @@ private[compiler] object UnitNames:
   def reachedFrom(from: CompilationUnit, units: List[CompilationUnit]): Set[CompilationUnit] =
     closure(List(from), units)((known, u) => known.names.mayUse(u.names))
 
+  /** Of `units`, those that may use a definition or a named result of `unit`, or of another user */
+  def usersOf(unit: CompilationUnit, units: List[CompilationUnit]): Set[CompilationUnit] =
+    closure(List(unit), units)((known, u) =>
+      u.names.mayUse(known.names) || known.namedResults.exists(u.readRelations.contains)
+    ) - unit
+
   private def closure[A](start: List[A], units: List[A])(isNext: (A, A) => Boolean): Set[A] =
     val found = scala.collection.mutable.LinkedHashSet.from(start)
     var queue = start

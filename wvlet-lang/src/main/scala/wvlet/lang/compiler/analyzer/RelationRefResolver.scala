@@ -30,6 +30,7 @@ import wvlet.lang.compiler.analyzer.duckdb.DuckDB
 import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.compiler.typer.ArgumentTypeCheck
 import wvlet.lang.compiler.typer.TableShapeDeclaredAsType
+import wvlet.lang.compiler.typer.TyperRules
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.DataType.SchemaType
@@ -59,6 +60,94 @@ object RelationRefResolver extends ContextLogSupport:
         None
       case _ =>
         None
+
+  /** Where a definition is, relative to a reference in the same text */
+  private[compiler] enum Place:
+    case Before,
+      Around,
+      After
+
+  /** A definition in the text of the reference. A result is one named with `select as` */
+  private[compiler] case class OwnDefinition[A](isResult: Boolean, place: Place, value: A)
+
+  /**
+    * The definition that `from <name>` reads: the last one before it in its text, else a model of
+    * the text, else one from outside the text, else a result that follows. `from a select ...
+    * select as a` reads the `a` from before it, as a result isn't known until its query ends
+    */
+  private[compiler] def pickDefinition[A](
+      own: List[OwnDefinition[A]],
+      outside: Option[A]
+  ): Option[A] =
+    def last(p: OwnDefinition[A] => Boolean): Option[A] = own.findLast(p).map(_.value)
+    last(_.place == Place.Before)
+      .orElse(last(!_.isResult))
+      .orElse(outside)
+      .orElse(last(_.place == Place.After))
+
+  /**
+    * Whether the reference is to a parameter of the enclosing model, not to a definition of the
+    * name. While the model expands, the scope has the argument, and the reference is what it names
+    */
+  private def isParameter(ref: NameExpr)(using context: Context): Boolean =
+    val name = Name.termName(ref.leafName)
+    TyperRules.enclosingParameterType(name).contains(DataType.UnknownType) &&
+    !context.outersIterator.exists(c => isArgument(c.scope.lookupSymbol(name)))
+
+  private def isArgument(symbol: Option[Symbol]): Boolean = symbol
+    .filterNot(_.isCompleting)
+    .map(_.symbolInfo)
+    .exists {
+      case v: ValSymbolInfo =>
+        v.isModelArgument
+      case _ =>
+        false
+    }
+
+  private def textSpanOf(definition: Symbol): Span =
+    // The info of a definition whose completion is running can't be read
+    if definition.isCompleting then
+      definition.span
+    else
+      definition.symbolInfo match
+        case a: RelationAliasSymbolInfo =>
+          a.querySpan
+        case _ =>
+          definition.span
+
+  private def lookupRelation(name: NameExpr, span: Span, context: Context): Option[Symbol] =
+    val found = lookup(name, context).filterNot(_ => isParameter(name)(using context))
+    found match
+      case Some(sym) =>
+        val visible       = context.visibleDefinitions(sym.name)
+        val (own, others) = visible.partition(_.unit eq context.compilationUnit)
+        // A name bound in the scope alone, such as a model's parameter, comes first. Without a named
+        // result, a definition in the text does
+        if !own.exists(_.symbol.isRelationAlias) || !visible.exists(_.symbol eq sym) ||
+          visible.headOption.exists(context.isLater)
+        then
+          found
+        else
+          val definitions = own
+            .map(_.symbol)
+            .distinct
+            .map(s => (s, textSpanOf(s)))
+            .sortBy(_._2.start)
+            .map { (s, definedAt) =>
+              val place =
+                if definedAt.end <= span.start then
+                  Place.Before
+                else if definedAt.start >= span.end then
+                  Place.After
+                else
+                  Place.Around
+              OwnDefinition(s.isRelationAlias, place, s)
+            }
+          pickDefinition(definitions, others.headOption.map(_.symbol))
+      case None =>
+        None
+    end match
+  end lookupRelation
 
   /**
     * Resolve a TableRef into a ModelScan, Values (table value constant), aliased relation, or
@@ -112,7 +201,7 @@ object RelationRefResolver extends ContextLogSupport:
   private def resolveUnpinned(ref: TableRef, resolveAsTable: => Relation)(using
       context: Context
   ): Relation =
-    lookup(ref.name, context) match
+    lookupRelation(ref.name, ref.span, context) match
       case Some(sym) if sym.isCompleting =>
         // A reference to a definition whose lazy completion is in progress, i.e. a recursive
         // model reference. Leave it unresolved here so that model expansion can report the
@@ -125,12 +214,15 @@ object RelationRefResolver extends ContextLogSupport:
           case mi: ModelSymbolInfo =>
             mi.dataType match
               case r: RelationType =>
-                ModelScan(
-                  TableName(ref.name.fullName),
-                  Nil,
-                  resolveNominalRelationType(r, context),
-                  ref.span,
-                  connector = modelConnector(sym)
+                scanOf(
+                  sym,
+                  ModelScan(
+                    TableName(ref.name.fullName),
+                    Nil,
+                    resolveNominalRelationType(r, context),
+                    ref.span,
+                    connector = modelConnector(sym)
+                  )
                 )
               case _ =>
                 ref
@@ -485,7 +577,7 @@ object RelationRefResolver extends ContextLogSupport:
     * Resolve a table function call (e.g. a parameterized model reference) into a ModelScan
     */
   def resolveTableFunctionCall(ref: TableFunctionCall)(using context: Context): Relation =
-    lookup(ref.name, context) match
+    lookupRelation(ref.name, ref.span, context) match
       case Some(sym) if sym.isCompleting =>
         // A recursive parameterized-model reference; leave unresolved (see resolveTableRef)
         ref
@@ -498,12 +590,15 @@ object RelationRefResolver extends ContextLogSupport:
               case md: ModelDef =>
                 ArgumentTypeCheck.report(md.name.name, boundArgs(md.params, ref.args))
               case _ =>
-            ModelScan(
-              TableName(sym.name.name),
-              ref.args,
-              resolveNominalRelationType(r, context),
-              ref.span,
-              connector = modelConnector(sym)
+            scanOf(
+              sym,
+              ModelScan(
+                TableName(sym.name.name),
+                ref.args,
+                resolveNominalRelationType(r, context),
+                ref.span,
+                connector = modelConnector(sym)
+              )
             )
           case _ =>
             ref
@@ -519,6 +614,11 @@ object RelationRefResolver extends ContextLogSupport:
       .flatMap { (arg, i) =>
         arg.name.fold(params.lift(i))(n => params.find(_.name == n)).map(_ -> arg.value)
       }
+
+  // [[Context.findModelOf]] reads the symbol
+  private def scanOf(model: Symbol, scan: ModelScan): ModelScan =
+    scan.symbol = model
+    scan
 
   /** The connector of `model <name> in <connector>` */
   private def modelConnector(sym: Symbol): Option[String] =
@@ -541,8 +641,7 @@ object RelationRefResolver extends ContextLogSupport:
               schema = resolveNominalRelationType(md.relationType, context),
               connector = md.connector.map(_.fullName)
             )
-            newModelScan.symbol = md.child.symbol
-            newModelScan
+            scanOf(sym, newModelScan)
           case _ =>
             m
       case _ =>

@@ -39,7 +39,7 @@ class ModelDependencyAnalyzer extends Phase("model-dependency-analyzer"):
     val edges = ListMap.newBuilder[Symbol, List[Symbol]]
     l.traverse { case m: ModelScan =>
       val dependentModels = List.newBuilder[Symbol]
-      ctx.findTermSymbolByName(m.name.name) match
+      ctx.findModelOf(m) match
         case Some(s) =>
           dependentModels += s
         case None =>

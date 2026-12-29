@@ -368,6 +368,23 @@ class EditorSessionTest extends UniTest:
     }
   }
 
+  test("read the definitions of the text as it is now") {
+    withFolder() { (s, _) =>
+      Seq(1, 2).foreach { i =>
+        rows(s.all(s"select ${i} as x select as a\n\nfrom a")).map(_.last) shouldBe
+          List(List(s"${i}"), List(s"${i}"))
+        rows(s.all(s"model m = { select ${i} as x }\n\nfrom m")) shouldBe List(List(List(s"${i}")))
+      }
+      s.all("from no_such_table select as b").status shouldBe "error"
+      rows(s.at(3, "select 3 as x select as b\n\nfrom b")) shouldBe List(List(List("3")))
+      // Nothing of the earlier runs is left
+      s.all("from m").status shouldBe "error"
+      val twice = "select 1 as x select as a\n\nfrom a\n\nfrom [[2]] as t(x) select as a\n\nfrom a"
+      rows(s.at(3, twice)) shouldBe List(List(List("1")))
+      rows(s.at(7, twice)) shouldBe List(List(List("2")))
+    }
+  }
+
   test("cut rows at the limit") {
     withFolder() { (s, _) =>
       val t = s.all("from [[1], [2], [3]] as t(a)", maxRows = 2).outputs.head

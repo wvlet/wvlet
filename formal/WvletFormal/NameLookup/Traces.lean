@@ -72,17 +72,28 @@ def unitDomain : List Unit :=
     [none, some [], some ["p"], some ["q", "r"]].flatMap fun pkg =>
       [[0], [1], [0, 0]].map fun defs => { file, pkg, defs }
 
+/-- Two statements of a session and a file that all define `n0`, in packages `[]` and `p`. -/
+def sessionSets : List (List Unit) :=
+  let pkgs : List (Option Pkg) := [some [], some ["p"]]
+  [(1, 2), (2, 1), (1, 1)].flatMap fun (s1, s2) => pkgs.flatMap fun p1 => pkgs.flatMap fun p2 =>
+    let a : Unit := { file := 1, pkg := p1, defs := [0], stmt := some s1 }
+    let b : Unit := { file := 0, pkg := p2, defs := [0], stmt := some s2 }
+    [[a, b], [a, b, { file := 0, pkg := some [], defs := [0] }],
+      [{ file := 0, pkg := none, defs := [0] }, a, b]]
+
 /-- One unit, or two units where the second defines `n0` once (both orders occur). -/
 def unitSets : List (List Unit) :=
   unitDomain.map ([·]) ++
-    unitDomain.flatMap fun a => (unitDomain.filter (·.defs == [0])).map fun b => [a, b]
+    (unitDomain.flatMap fun a => (unitDomain.filter (·.defs == [0])).map fun b => [a, b]) ++
+    sessionSets
 
 /-- The unit's package and its imports (newest first). -/
 def contexts : List (Pkg × List Pkg) :=
   [([], []), ([], [["q"]]), ([], [["q", "r"]]), (["p"], []), ([], [["s", "n0"]])]
 
 def unitJson (u : Unit) : String :=
-  jarr [jstr s!"f{u.file}.wv", pkgStr u.pkg, jarr (u.defs.map (jstr ∘ nameStr))]
+  jarr [jstr s!"f{u.file}.wv", pkgStr u.pkg, jarr (u.defs.map (jstr ∘ nameStr)),
+    jopt u.stmt]
 
 def entryStr (e : GEntry) : String := jstr s!"{e.unit}.{e.idx}"
 
@@ -93,6 +104,14 @@ def bindingStr : Binding → String
 /-- The symbol id of the local binding in the global cases that have one. -/
 def localSym : Sym := 99
 
+/-- What each statement sees of `n0` when it is compiled again, outside and inside a body. -/
+def seenCases (units : List Unit) : List String :=
+  units.zipIdx.flatMap fun (u, ui) =>
+    if u.stmt.isNone then [] else [false, true].map fun inDefinition =>
+      jobj [("unit", jnum ui), ("inDefinition", jbool inDefinition),
+        ("sees", jarr ((seenBy ui u.stmt inDefinition
+          (visibleEntries units 0 (u.pkg.getD []) [])).map entryStr))]
+
 def globalCase (units : List Unit) (cur : Pkg) (imports : List Pkg) (isLocal : Bool) : String :=
   let scope := if isLocal then Scope.empty.add 0 localSym else Scope.empty
   let env : Env := { scope, units, pkg := cur, imports }
@@ -100,7 +119,10 @@ def globalCase (units : List Unit) (cur : Pkg) (imports : List Pkg) (isLocal : B
     ("imports", jarr (imports.map fun r => jstr (".".intercalate r))),
     ("local", jbool isLocal),
     ("visible", jarr ((visibleEntries units 0 cur imports).map entryStr)),
-    ("found", jarr ((findSymbol env 0).map bindingStr))]
+    ("found", jarr ((findSymbol env 0).map bindingStr)),
+    ("seen", jarr (seenCases units)),
+    ("current", jarr (((entriesOf units).filter (·.name == 0)).map fun e =>
+      jarr [entryStr e, ((currentOf units e).map entryStr).getD "null"]))]
 
 def globalCases : List String :=
   (unitSets.flatMap fun us => contexts.map fun (cur, imports) => globalCase us cur imports false) ++
@@ -154,7 +176,30 @@ def relStr : RelResult → String
 
 /-- Local relation names live in `Typer.prepare`, outside the replayed resolver. -/
 def relationCases : List String :=
-  infos.map fun found => jobj (infoFields found ++ [("result", jstr (relStr (resolveRelation false found)))])
+  infos.flatMap fun found => [false, true].map fun isParameter =>
+    jobj (infoFields found ++ [("parameter", jbool isParameter),
+      ("result", jstr (relStr (resolveRelation false (relationSymbol isParameter found))))])
+
+def placeStr : Place → String
+  | .before => "before"
+  | .around => "around"
+  | .after => "after"
+
+def pickStr : Pick → String
+  | .own i => jstr s!"own {i}"
+  | .outside => jstr "outside"
+  | .none => jstr "none"
+
+def ownDefs : List OwnDef :=
+  [true, false].flatMap fun isResult => [Place.before, .around, .after].map fun place =>
+    { isResult, place }
+
+/-- Up to two definitions in the text of the reference, with and without one outside. -/
+def pickCases : List String :=
+  let lists := [[]] ++ ownDefs.map ([·]) ++ ownDefs.flatMap fun a => ownDefs.map fun b => [a, b]
+  lists.flatMap fun own => [false, true].map fun outside =>
+    jobj [("own", jarr (own.map fun d => jarr [jbool d.isResult, jstr (placeStr d.place)])),
+      ("outside", jbool outside), ("pick", pickStr (pickDefinition own outside))]
 
 def headStr : Head → String
   | .connector => "connector"
@@ -187,6 +232,7 @@ def fixture : String :=
   "  \"globals\": " ++ jarrayLines globalCases ++ ",\n" ++
   "  \"identifiers\": " ++ jarrayLines identifierCases ++ ",\n" ++
   "  \"relations\": " ++ jarrayLines relationCases ++ ",\n" ++
+  "  \"picks\": " ++ jarrayLines pickCases ++ ",\n" ++
   "  \"qualified\": " ++ jarrayLines qualifiedCases ++ "\n" ++
   "}\n"
 

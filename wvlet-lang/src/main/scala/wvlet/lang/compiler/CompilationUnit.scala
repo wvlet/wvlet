@@ -20,19 +20,25 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler
 import wvlet.lang.compiler.SourceFile.NoSourceFile
 import wvlet.lang.compiler.analyzer.DependencyDAG
+import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.plan.Command
 import wvlet.lang.model.plan.DCL
 import wvlet.lang.model.plan.DDL
 import wvlet.lang.model.plan.ExecutionPlan
+import wvlet.lang.model.plan.ExtendDef
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.ForLoop
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.model.plan.NamedRelation
 import wvlet.lang.model.plan.PackageDef
+import wvlet.lang.model.plan.PartialQueryDef
 import wvlet.lang.model.plan.Query
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.SelectAsAlias
+import wvlet.lang.model.plan.TableFunctionCall
+import wvlet.lang.model.plan.TableRef
+import wvlet.lang.model.plan.TopLevelFunctionDef
 import wvlet.lang.model.plan.TransactionBlock
 import wvlet.lang.model.plan.TypeDef
 import wvlet.lang.model.plan.Update
@@ -67,6 +73,13 @@ case class CompilationUnit(
 
   /** The syntax errors of a unit that keeps its intact statements */
   var syntaxErrors: List[WvletLangException] = Nil
+
+  /**
+    * The position of this unit among the statements of its session, set by
+    * [[Compiler.compileStatement]]. A later statement's definition of a name replaces an earlier
+    * one's. None for a file
+    */
+  private[compiler] var sessionOrder: Option[Long] = None
 
   // Untyped plan tree
   var unresolvedPlan: LogicalPlan = LogicalPlan.empty
@@ -152,6 +165,69 @@ case class CompilationUnit(
     // A unit that failed to parse has no plan
     unresolvedPlan.nonEmpty && leaves(unresolvedPlan)
 
+  /**
+    * Whether the unit defines something whose body reads the newest definitions of the names in it
+    */
+  private[compiler] def definesBodies: Boolean =
+    var found = false
+    unresolvedPlan.traverse {
+      case _: ModelDef | _: TypeDef | _: ExtendDef | _: FlowDef | _: TopLevelFunctionDef |
+          _: PartialQueryDef =>
+        found = true
+    }
+    found
+
+  /**
+    * The names this unit defines, when they are models and named results only, so that the unit has
+    * no use once each of them is defined again. Functions and types of one name add up instead:
+    * each may be for another engine or other arguments
+    */
+  private[compiler] def replaceableNames: Set[Name] =
+    def isReplaceable(plan: LogicalPlan): Boolean =
+      plan match
+        case p: PackageDef =>
+          p.statements.forall(isReplaceable)
+        case _: ModelDef | _: Query =>
+          true
+        case _ =>
+          false
+    if isReplaceable(unresolvedPlan) then
+      knownSymbols.filterNot(_.tree.isInstanceOf[Query]).map(_.name).toSet
+    else
+      Set.empty
+
+  /** The names that `select as` gives to results in this parsed unit */
+  private[compiler] def namedResults: Set[Name] =
+    val names = Set.newBuilder[Name]
+    unresolvedPlan.traverse { case s: SelectAsAlias =>
+      names += s.target.toTermName
+    }
+    names.result()
+
+  // The last answer of readRelations, with the plan it is of
+  private var cachedReadRelations: Option[(LogicalPlan, Set[Name])] = None
+
+  /** The names of the relations that the text reads, also in subqueries and definitions */
+  private[compiler] def readRelations: Set[Name] =
+    val plan = unresolvedPlan
+    cachedReadRelations match
+      case Some((p, names)) if p eq plan =>
+        names
+      case _ =>
+        val found                          = Set.newBuilder[Name]
+        def visit(n: SyntaxTreeNode): Unit =
+          n match
+            case r: TableRef =>
+              found += Name.termName(r.name.leafName)
+            case r: TableFunctionCall =>
+              found += Name.termName(r.name.leafName)
+            case _ =>
+          n.childNodes.foreach(visit)
+        visit(plan)
+        val names = found.result()
+        cachedReadRelations = Some((plan, names))
+        names
+
   // The last names of this unit, with the plan they are of
   private var cachedNames: Option[(LogicalPlan, UnitNames)] = None
 
@@ -222,11 +298,13 @@ case class CompilationUnit(
     modelDependencies = DependencyDAG.empty
     executionPlan = ExecutionPlan.empty
     knownSymbols = List.empty
+    firstSymbolId = None
     typerErrors = Nil
     // The unit will be re-parsed, so the package declaration may change
     cachedPackageName = null
     cachedDefinitions = None
     cachedNames = None
+    cachedReadRelations = None
     isTypedWithRemoteFiles = false
     compiledVariables = None
     this
@@ -239,7 +317,23 @@ case class CompilationUnit(
     * Record a top-level symbol of this unit. Use [[Context.enterGlobalSymbol]] instead when a
     * Context is available, so the symbol is also registered to the global symbol index
     */
-  private[compiler] def enter(symbol: Symbol): Unit = knownSymbols = symbol :: knownSymbols
+  private[compiler] def enter(symbol: Symbol): Unit =
+    knownSymbols = symbol :: knownSymbols
+    firstSymbolId = firstSymbolId.orElse(Some(symbol.id))
+
+  // The first symbol of the present text, which may have been typed several times
+  private var firstSymbolId: Option[Int] = None
+
+  /** Whether the symbol, of this unit, was made from the text the unit has now */
+  private[compiler] def isOfPresentText(symbol: Symbol): Boolean = firstSymbolId.exists(
+    _ <= symbol.id
+  )
+
+  /** Compile the unit again because a definition it uses was replaced */
+  private[compiler] def typeAgain(): Unit =
+    val first = firstSymbolId.filterNot(_ => sourceFile.isChanged)
+    reload()
+    firstSymbolId = first
 
   def toSourceLocation(nodeLocation: LinePosition) =
     val codeLineAt: String = nodeLocation

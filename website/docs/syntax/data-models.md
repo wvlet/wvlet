@@ -145,6 +145,12 @@ limit 5
 
 The name stands for the query, as the name of a [model](#define-a-model) does. The query runs again each time you read the name, so it returns the current rows of its tables, and `random()` returns a new number. Unlike SQL views, which are registered in the system catalog, the name is available only in the current scope, such as the current `wvlet` shell session. To keep the rows of a result, save it as a table; see [Managing Tables and Schemas](./table-management.md).
 
+To correct a query or a model in a session, define its name again. Later queries read the newest definition:
+
+- The new query can read the earlier one of the same name: `from a where x > 1 select as a` narrows `a`.
+- Models that read the name use its new definition from then on. A query named with `select as` keeps the definitions it was written with.
+- If the new definition doesn't compile, the earlier one stays.
+
 ## Save a query in a .wv file {#save-a-query-in-a-wv-file}
 
 To reuse a query in other sessions or share it with others, save it in a file with the `.wv` extension:

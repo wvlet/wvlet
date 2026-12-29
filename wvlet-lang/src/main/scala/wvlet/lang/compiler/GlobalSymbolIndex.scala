@@ -23,8 +23,31 @@ object GlobalSymbolIndex:
     * @param symbol
     */
   case class Entry(unit: CompilationUnit, symbol: Symbol):
-    // Cached because the file name is the sort key of every lookup
-    val fileName: String = unit.fileName
+    // Cached because they are the sort key of every lookup
+    val fileName: String                   = unit.fileName
+    private val sessionOrder: Option[Long] = unit.sessionOrder
+
+    /** Whether a statement of a session has the definition, not a file */
+    def isOfSession: Boolean = sessionOrder.isDefined
+
+  object Entry:
+    /**
+      * The order in which definitions of one name are looked up: those of a session's statements,
+      * the newest first, then those of files by file name
+      */
+    given lookupOrder: Ordering[Entry] =
+      (a, b) =>
+        (a.sessionOrder, b.sessionOrder) match
+          case (Some(x), Some(y)) =>
+            y.compare(x)
+          case (Some(_), None) =>
+            -1
+          case (None, Some(_)) =>
+            1
+          case (None, None) =>
+            a.fileName.compareTo(b.fileName)
+
+end GlobalSymbolIndex
 
 /**
   * A package-level index of the top-level symbols of all compilation units, following the
@@ -41,8 +64,8 @@ class GlobalSymbolIndex:
 
   /**
     * Index of the top-level names defined in one package. The entries of each name are kept
-    * newest-first (matching the order of CompilationUnit.knownSymbols); [[sortedByFileName]]
-    * restores the deterministic file-name resolution order on lookup
+    * newest-first (matching the order of CompilationUnit.knownSymbols); [[sorted]] restores the
+    * deterministic resolution order on lookup
     */
   private class PackageIndex:
     val members = ConcurrentHashMap[Name, List[Entry]]()
@@ -142,8 +165,8 @@ class GlobalSymbolIndex:
 
   /**
     * All definitions of the given name that are visible from a unit in `currentPackage` with the
-    * given import references, ordered by the defining source file name. Preset units and units in
-    * the default package are always visible; other units are visible only from the same package or
+    * given import references, in the order of [[Entry.lookupOrder]]. Preset units and units in the
+    * default package are always visible; other units are visible only from the same package or
     * through an import of the package or one of its members (#93)
     */
   def visibleEntries(name: Name, currentPackage: String, importRefs: List[String]): List[Entry] =
@@ -164,16 +187,31 @@ class GlobalSymbolIndex:
       .result()
       .distinct
       .flatMap(pkg => Option(packageIndexes.get(pkg)))
-    sortedByFileName(entriesIn(name, visibleIndexes))
+    sorted(entriesIn(name, visibleIndexes))
 
   /**
-    * The first definition of the given name across all packages in file-name order, ignoring
-    * package visibility. Used for names explicitly made visible by an import of the name itself
+    * The first definition of the given name across all packages in the order of
+    * [[Entry.lookupOrder]], ignoring package visibility. Used for names explicitly made visible by
+    * an import of the name itself
     */
-  def findFirstAnywhere(name: Name): Option[Entry] = entriesIn(
-    name,
-    packageIndexes.values().asScala
-  ).minByOption(_.fileName)
+  def findFirstAnywhere(name: Name): Option[Entry] =
+    entriesIn(name, packageIndexes.values().asScala).minOption
+
+  /**
+    * The definition that a scan typed with `symbol` of the file `unit` expands to once the file was
+    * read again: the one the file has now, else the first one of the name in the unit's package.
+    * None when the package has none anymore
+    */
+  def currentOf(unit: CompilationUnit, symbol: Symbol): Option[Entry] =
+    val entries = indexOf(unit).get(symbol.name)
+    entries.find(_.unit eq unit).orElse(entries.minOption)
+
+  /** The next statement of the session after `unit` that defines the name, in its package */
+  def nextDefinitionOf(unit: CompilationUnit, name: Name): Option[CompilationUnit] = indexOf(unit)
+    .get(name)
+    .map(_.unit)
+    .filter(_.sessionOrder.exists(order => unit.sessionOrder.exists(_ < order)))
+    .minByOption(_.sessionOrder)
 
   // Ordered by path, as preset units are loaded in any order, and the files of two engines can have
   // the same name
@@ -195,14 +233,11 @@ class GlobalSymbolIndex:
     indexes.iterator.foreach(index => entries ++= index.get(name))
     entries.result()
 
-  /**
-    * Order the merged bucket entries by the defining source file name. The sort is stable, so
-    * entries of the same unit stay newest-first
-    */
-  private def sortedByFileName(entries: List[Entry]): List[Entry] =
+  // The sort is stable, so entries of the same unit stay newest-first
+  private def sorted(entries: List[Entry]): List[Entry] =
     if entries.sizeIs <= 1 then
       entries
     else
-      entries.sortBy(_.fileName)
+      entries.sorted
 
 end GlobalSymbolIndex
