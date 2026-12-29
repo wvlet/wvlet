@@ -85,10 +85,16 @@ object QueryTemplates:
 
   /**
     * `features` with the input of the query's optimized plan, whose [[InputSize]] mode selection
-    * also uses. A number that some table doesn't tell stays unknown
+    * also uses. A number that some table doesn't tell stays unknown. `size` includes `computed`,
+    * the scans of subqueries that the plan no longer has
     */
-  def withInput(features: PlanFeatures, plan: RuntimePlan, size: InputSize): PlanFeatures =
-    val rows = InputSize.scansOf(plan).map(_.source.estimatedRows)
+  def withInput(
+      features: PlanFeatures,
+      plan: RuntimePlan,
+      size: InputSize,
+      computed: Seq[RuntimePlan.Scan] = Nil
+  ): PlanFeatures =
+    val rows = (InputSize.scansOf(plan) ++ computed).map(_.source.estimatedRows)
     features.copy(
       inputBytes = Option.when(size.unknown == 0)(size.bytes),
       inputRows = Option.when(rows.forall(_.isDefined))(rows.flatten.sum)

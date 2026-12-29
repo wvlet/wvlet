@@ -266,9 +266,59 @@ class ClusterModeTest extends UniTest:
     var placed                                              = Vector.empty[String]
     override def reportProgress(metric: QueryMetric): Unit  = {}
     override def engineQueryPlaced(placement: String): Unit = placed :+= placement
+    var inputs                                              = Vector.empty[Option[Long]]
+    override def inputEstimated(bytes: Option[Long], rows: Option[Long]): Unit = inputs :+= bytes
     override def history: Option[QueryHistory] = Some(QueryHistory(PlanFeatures(), runs))
 
-  test("should move only the query itself by its past runs, and show why in explain") {
+  test("should try the cluster for a query whose subqueries are computed while planning") {
+    // The rest of q11 and q22 reads little or nothing, which says nothing about the whole query
+    Seq("q11", "q22").foreach { query =>
+      val e       = engine()
+      val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withWorkerThreads(2))
+      def run(runs: Seq[PastRun]): Knowing =
+        val a = e.withAccelerator(
+          ClusterAccelerator(
+            cluster,
+            ModeOptions().withClusterThreads(4).withLearning(ModeLearning.Trials)
+          )
+        )
+        val m = Knowing(runs)
+        withQuery(query) { q =>
+          a.execute(GenSQL.expand(q, summon[Context]))(using
+            summon[Context].withQueryProgressMonitor(m)
+          )
+        }
+        m
+      try
+        val first = run(Nil)
+        first.placed.last shouldContain "the local engine"
+        cluster.stats.queries.get() shouldBe 0L
+        val bytes = first.inputs.last.get
+        bytes >= inputOf(e, query).bytes shouldBe true
+        bytes > 100_000 shouldBe true
+        val second = run(
+          Seq(
+            PastRun(
+              QueryEngine.Local,
+              QueryOutcome.FINISHED,
+              1,
+              System.currentTimeMillis() - 1000,
+              Some(2000L),
+              PlanFeatures().copy(inputBytes = Some(bytes))
+            )
+          )
+        )
+        second.placed.last shouldContain "a trial run"
+        second.placed.last shouldContain "the cluster"
+        second.inputs.last shouldBe Some(bytes)
+        // Its subqueries ran there too
+        cluster.stats.queries.get() > 1L shouldBe true
+      finally
+        cluster.close()
+    }
+  }
+
+  test("should move a query by its past runs, with its subqueries, and show why in explain") {
     val runs = Seq(failed(QueryEngine.Local, 1, QueryOutcome.OUT_OF_MEMORY)).map(
       _.copy(endedAt = System.currentTimeMillis() - 1000)
     )
@@ -284,19 +334,22 @@ class ClusterModeTest extends UniTest:
               summon[Context].withQueryProgressMonitor(Knowing(runs))
             )
           }
-        cluster.stats.queries.get() shouldBe 0L
+        // Only the subqueries that a plan needs run
+        val explained = cluster.stats.queries.get()
+        (query, explained > 0) shouldBe
+          (query, query != "q6" && o.isEnabled(Optimization.DistributedLearnedModes))
         withQuery(query) { q =>
           a.execute(GenSQL.expand(q, summon[Context]))(using
             summon[Context].withQueryProgressMonitor(m)
           )
         }
-        (cluster.stats.queries.get(), m.placed.last, explain.linesIterator.next())
+        (cluster.stats.queries.get() - explained, m.placed.last, explain.linesIterator.next())
       finally
         cluster.close()
-    // q11 and q22 compute subqueries while planning, which have no runs of their own
+    // q11 and q22 compute subqueries while planning, which go where the query goes
     Seq("q6", "q11", "q22").foreach { q =>
       val (n, placed, explain) = run(OptimizerOptions(), q)
-      (q, n) shouldBe (q, 1L)
+      (q, n > 1) shouldBe (q, q != "q6")
       placed shouldContain "learned: cluster"
       explain shouldContain "Runs on the cluster"
       explain shouldContain "learned: cluster"
