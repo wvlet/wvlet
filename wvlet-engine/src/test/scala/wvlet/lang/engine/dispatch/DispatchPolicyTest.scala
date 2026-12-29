@@ -232,6 +232,12 @@ class DispatchPolicyTest extends UniTest:
     c.predictions.find(_.engine == Cluster).get.millis shouldBe 750.0 + 350 * 8
     c.engine shouldBe Cluster
     c.reason shouldBe DispatchReason.Trial
+    // The faster a run on the cluster, the faster the local engine is expected to be
+    val local = Seq(400L, 749L, 751L, 1100L, 3000L).map { ms =>
+      val d = trials.choose(request(history(ran(Cluster, ms))).copy(candidates = rule))
+      d.predictions.find(_.engine == Local).get.millis
+    }
+    local shouldBe local.sorted
   }
 
   test("should end the trials with the third run, however many engines there are") {

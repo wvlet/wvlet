@@ -64,7 +64,7 @@ TPCH = {
     "q9": [("green", "dim", "rosy", "navy", "peru")],
     "q10": [("1994-01-01", "1993-06-01", "1995-01-01", "1993-09-01", "1994-05-01"), ("1993-10-01", "1993-03-01", "1994-10-01", "1993-06-01", "1994-02-01")],
     "q11": [("GERMANY", "PERU", "CANADA", "JAPAN", "FRANCE")],
-    "q12": [("MAIL", "RAIL", "AIR", "REG AIR", "SHIP"), ("SHIP", "FOB", "TRUCK", "TRUCK", "RAIL"), ("1995-01-01", "1994-01-01x", "1997-01-01", "1996-01-01x", "1994-01-01x"), ("1994-01-01'", "1993-01-01'", "1996-01-01'", "1995-01-01'", "1993-01-01'")],
+    "q12": [("MAIL", "RAIL", "AIR", "REG AIR", "FOB"), ("SHIP", "FOB", "TRUCK", "TRUCK", "RAIL"), ("1995-01-01", "1994-01-01x", "1997-01-01", "1996-01-01x", "1994-01-01x"), ("1994-01-01'", "1993-01-01'", "1996-01-01'", "1995-01-01'", "1993-01-01'")],
     "q13": [("special", "pending", "express", "unusual", "special"), ("requests", "accounts", "packages", "deposits", "packages")],
     "q14": [("1995-10-01", "1994-04-01", "1997-07-01", "1996-02-01", "1993-06-01"), ("1995-09-01", "1994-03-01", "1997-06-01", "1996-01-01", "1993-05-01")],
     "q15": [("1996-04-01", "1993-08-01", "1997-10-01", "1994-11-01", "1997-02-01"), ("1996-01-01", "1993-05-01", "1997-07-01", "1994-08-01", "1996-11-01")],
@@ -132,7 +132,12 @@ def other_months(text, i):
     """The query for the next year (1) or the one before (2), within the five years of the sales"""
     year = r"(?<![\d.])(199[89]|200[0-3])(?=['\-Q\s,)+]|$)"
     years = [int(y) for y in re.findall(year, text)]
+    # Those that the query computes, such as 1999 + 1
+    years += [int(y) + int(sign + n) for y, sign, n in re.findall(r"(?<![\d.])(199[89]|200[0-3]) *([+-]) *(1)\b", text)]
     step = {1: 1, 2: -1}[i]
+    if "+ 23" in text and not years:
+        # Two years of months, of which the later ones would be after the sales
+        step = -i
     if years and not (1998 <= min(years) + step and max(years) + step <= 2002):
         # Two years the other way
         step *= -2

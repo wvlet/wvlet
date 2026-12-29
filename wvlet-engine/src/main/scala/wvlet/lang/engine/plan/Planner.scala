@@ -336,7 +336,9 @@ class Planner(
       if planDepth == 1 then
         planRoot(r)
       else
-        optimizePhysical(planRelation(r))
+        val optimized = runtimePlan(r)
+        computesSubquery(optimized)
+        optimizePhysical(lower(optimized))
     finally
       planDepth -= 1
     end try
@@ -772,6 +774,11 @@ class Planner(
   private[plan] def namedColumns(r: Relation): Schema =
     collectQualifiedNames(r)
     lower(optimizeRuntime(runtimeBinder.bindWithKeys(r))).schema
+
+  /** Tells the accelerator that `p` is computed at plan time */
+  private[engine] def computesSubquery(p: RuntimePlan): Unit =
+    if enabled(Optimization.GpuOffload) && !cpuRoot then
+      accelerator.foreach(_.computesSubquery(p))
 
   /** The optimized runtime plan of a relation */
   def runtimePlan(rel: Relation): RuntimePlan =

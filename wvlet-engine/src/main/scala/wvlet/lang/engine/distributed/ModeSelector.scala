@@ -379,13 +379,14 @@ class ModeSelector(
     .maxByOption(_.number)
     .map { last =>
       val input = last.features.inputBytes.fold(InputSize(0, 1, 1))(InputSize(_, 1, 0))
-      // The cluster is the default only of a query that no run on the local engine is known of
+      val d     = decide(input)
+      // The size rule decides for each part, so a large query may have run on the local engine
       val mode =
         if history.runs.forall(_.engine == QueryEngine.Cluster) then
-          ExecutionMode.Distributed
+          d.mode
         else
           ExecutionMode.Local
-      learn(decide(input).copy(mode = mode), history, now)
+      learn(d.copy(mode = mode), history, now)
     }
     .filter(_.learned.isDefined)
 

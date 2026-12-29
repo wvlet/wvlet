@@ -263,16 +263,24 @@ class ClusterModeTest extends UniTest:
 
   // A monitor that knows past runs, and keeps what the engine says
   private class Knowing(runs: Seq[PastRun]) extends QueryProgressMonitor:
-    var placed                                              = Vector.empty[String]
-    override def reportProgress(metric: QueryMetric): Unit  = {}
-    override def engineQueryPlaced(placement: String): Unit = placed :+= placement
-    var inputs                                              = Vector.empty[Option[Long]]
-    override def inputEstimated(bytes: Option[Long], rows: Option[Long]): Unit = inputs :+= bytes
+    var placed                                                          = Vector.empty[String]
+    override def reportProgress(metric: QueryMetric): Unit              = {}
+    override def engineQueryPlaced(placement: String): Unit             = placed :+= placement
+    var inputs                                                          = Vector.empty[Option[Long]]
+    var rows                                                            = Vector.empty[Option[Long]]
+    override def inputEstimated(b: Option[Long], r: Option[Long]): Unit =
+      inputs :+= b
+      rows :+= r
+
     override def history: Option[QueryHistory] = Some(QueryHistory(PlanFeatures(), runs))
 
   test("should try the cluster for a query whose subqueries are computed while planning") {
     // The rest of q11 and q22 reads little or nothing, which says nothing about the whole query
-    Seq("q11", "q22").foreach { query =>
+    val read = Seq(
+      "q11" -> Seq("partsupp", "supplier", "nation"),
+      "q22" -> Seq("customer", "orders", "customer")
+    )
+    read.foreach { (query, tables) =>
       val e       = engine()
       val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withWorkerThreads(2))
       def run(runs: Seq[PastRun]): Knowing =
@@ -294,8 +302,8 @@ class ClusterModeTest extends UniTest:
         first.placed.last shouldContain "the local engine"
         cluster.stats.queries.get() shouldBe 0L
         val bytes = first.inputs.last.get
-        bytes >= inputOf(e, query).bytes shouldBe true
-        bytes > 100_000 shouldBe true
+        // The total of q11 comes from its groups, so that it reads each table once
+        first.rows.last shouldBe Some(tables.map(t => e.catalog.find(t).get.estimatedRows.get).sum)
         val second = run(
           Seq(
             PastRun(
@@ -316,6 +324,20 @@ class ClusterModeTest extends UniTest:
       finally
         cluster.close()
     }
+  }
+
+  test("should decide ahead of the plan as with it") {
+    val s                                        = selector(ModeOptions())
+    def ahead(runs: Seq[PastRun]): ExecutionMode =
+      s.learnAhead(QueryHistory(PlanFeatures(), runs), now).get.mode
+    s.learnAhead(QueryHistory(PlanFeatures(), Nil), now) shouldBe None
+    ahead(
+      past(QueryEngine.Local, 10_000) ++ past(QueryEngine.Cluster, 10_000, 2000).drop(1)
+    ) shouldBe ExecutionMode.Distributed
+    ahead(Seq(failed(QueryEngine.Local, 1, QueryOutcome.OUT_OF_MEMORY))) shouldBe
+      ExecutionMode.Distributed
+    // Run there once on request, which doesn't make the cluster the default of a small query
+    ahead(past(QueryEngine.Cluster, 2000)) shouldBe ExecutionMode.Local
   }
 
   test("should move a query by its past runs, with its subqueries, and show why in explain") {

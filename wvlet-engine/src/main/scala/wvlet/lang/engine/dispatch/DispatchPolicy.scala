@@ -59,8 +59,8 @@ case class EngineCandidate(
   /** How many times longer a run took than expected, apart from the start, which stays the same */
   private[dispatch] def workFactor(millis: Double, expected: Double): Double =
     val factor =
-      if millis > startMillis && expected > startMillis then
-        (millis - startMillis) / (expected - startMillis)
+      if expected > startMillis then
+        math.max(0, millis - startMillis) / (expected - startMillis)
       else
         millis / expected
     factor.max(1.0 / DispatchPolicy.maxCorrection).min(DispatchPolicy.maxCorrection)

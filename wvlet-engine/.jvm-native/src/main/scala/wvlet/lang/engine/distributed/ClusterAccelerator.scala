@@ -80,14 +80,6 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
       .zip(history)
       .flatMap((s, h) => s.learnAhead(h, System.currentTimeMillis()))
 
-    /** Counts what a subquery reads, unless it is planned again */
-    def compute(input: InputSize, scans: Seq[RuntimePlan.Scan]): Unit =
-      def isSame(a: RuntimePlan.Scan, b: RuntimePlan.Scan) =
-        (a.source eq b.source) && a.read == b.read && a.filter == b.filter
-      if !scans.forall(s => computed.exists(isSame(_, s))) then
-        computed ++= scans
-        computedInput += input
-
     /** The past runs' decision to run the whole query on the cluster, its subqueries included */
     def movesAll: Option[ModeDecision] = ofQuery
       .orElse(ahead)
@@ -237,15 +229,25 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
       val d       = s.decide(root)
       val read    = d.input + p.computedInput
       val learned =
-        p.ahead.filter(_ => p.computed.nonEmpty) match
+        p.movesAll.filter(_ => p.computed.nonEmpty) match
           // Some of the query ran there already
-          case Some(a) if d.mode == ExecutionMode.Local || a.mode == ExecutionMode.Distributed =>
+          case Some(a) =>
             d.copy(mode = a.mode, durability = a.durability, learned = a.learned)
-          case _ =>
+          case None =>
             p.history.fold(d)(s.learn(d, _, System.currentTimeMillis(), Some(read)))
       p.decisions.put(root, learned)
       p.ofQuery = Some(learned.copy(input = read))
     offers(root)
+
+  // Those computed after the decision for the query are still in its plan
+  override def computesSubquery(root: RuntimePlan): Unit = Option(planning.get())
+    .filter(p => learns && p.ofQuery.isEmpty)
+    .foreach(p =>
+      decision(root).foreach { d =>
+        p.computed ++= InputSize.scansOf(root)
+        p.computedInput += d.input
+      }
+    )
 
   override def withPlacement(p: QueryPlacement): ClusterAccelerator = ClusterAccelerator(
     cluster,
@@ -273,11 +275,7 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
     .exists(cluster.hiddenTables.contains)
 
   override def offers(root: RuntimePlan): Boolean =
-    Option(planning.get()).foreach { p =>
-      p.tables ++= HiddenTables.tablesOf(root)
-      if learns && p.ofQuery.isEmpty then
-        decision(root).foreach(d => p.compute(d.input, InputSize.scansOf(root)))
-    }
+    Option(planning.get()).foreach(_.tables ++= HiddenTables.tablesOf(root))
     !isHidden(root) && decision(root).forall(_.mode != ExecutionMode.Local)
 
   override def races(root: RuntimePlan): Boolean = decision(root).exists(
