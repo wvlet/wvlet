@@ -64,10 +64,28 @@ object DispatchBench:
         MeasuredRun.read(Seq(output)).map(r => (r.template, r.params, r.engine, r.round)).toSet
       else
         Set.empty
-    val base = WvletServerConfig(
+    val runs = Files.readAllLines(Path.of(list)).asScala.filter(_.nonEmpty).map(_.split("\t"))
+    // The engine `auto` is the server's choice between local and cluster. It learns only from its
+    // own runs
+    val isAuto = runs.exists(_(2) == "auto")
+    val base   = WvletServerConfig(
       port = 0,
       workDir = dir.resolve("work").toString,
-      jobsDir = Some(dir.resolve("jobs").toString)
+      jobsDir = Some(
+        dir
+          .resolve(
+            if isAuto then
+              "jobs-auto"
+            else
+              "jobs"
+          )
+          .toString
+      ),
+      clusterLearning =
+        if isAuto then
+          "trials"
+        else
+          "on"
     )
     val config =
       if clusterPort == "0" then
@@ -85,39 +103,32 @@ object DispatchBench:
         val cluster = session.build[ServerCluster]
         cluster.start()
         awaitWorkers(cluster, workers.toInt)
-        Files
-          .readAllLines(Path.of(list))
-          .asScala
-          .filter(_.nonEmpty)
-          .map(_.split("\t"))
-          .foreach { case Array(template, params, engine, round, profile, file) =>
-            if !done((template, params, engine, round.toInt)) then
-              val r = run(
-                service,
-                MeasuredRun(
-                  template,
-                  params,
-                  engine,
-                  round.toInt,
-                  QueryUsage(Nil, QueryOutcome.FAILED)
-                ),
-                profile,
-                Files.readString(Path.of(file)),
-                seconds.toInt * 1000L,
-                output.resolveSibling("rows")
-              )
-              println(
-                Seq(template, params, engine, round, r.usage.outcome, r.millis.toLong).mkString(
-                  "\t"
-                )
-              )
-              Files.writeString(
-                output,
-                s"${MeasuredRun.toJson(r)}\n",
-                StandardOpenOption.CREATE,
-                StandardOpenOption.APPEND
-              )
-          }
+        runs.foreach { case Array(template, params, engine, round, profile, file) =>
+          if !done((template, params, engine, round.toInt)) then
+            val r = run(
+              service,
+              MeasuredRun(
+                template,
+                params,
+                engine,
+                round.toInt,
+                QueryUsage(Nil, QueryOutcome.FAILED)
+              ),
+              profile,
+              Files.readString(Path.of(file)),
+              seconds.toInt * 1000L,
+              output.resolveSibling("rows")
+            )
+            println(
+              Seq(template, params, engine, round, r.usage.outcome, r.millis.toLong).mkString("\t")
+            )
+            Files.writeString(
+              output,
+              s"${MeasuredRun.toJson(r)}\n",
+              StandardOpenOption.CREATE,
+              StandardOpenOption.APPEND
+            )
+        }
       }
 
   end main
@@ -158,8 +169,10 @@ object DispatchBench:
     val info  = service.fetchNext(wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest(id, ""))
     val usage = usages.of(id)
     // A time of something else would look like a fast engine
-    if usage.outcome == QueryOutcome.FINISHED &&
-      (usage.engines.map(_.kind) != Seq(r.engine) || info.result.forall(_.isTruncated))
+    if usage.outcome == QueryOutcome.FINISHED && (
+        r.engine != "auto" && usage.engines.map(_.kind) != Seq(r.engine) ||
+          info.result.forall(_.isTruncated)
+      )
     then
       throw IllegalStateException(s"${r.template} on ${r.engine} ran as ${usage}")
     r.copy(

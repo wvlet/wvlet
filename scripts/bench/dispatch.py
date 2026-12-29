@@ -5,6 +5,9 @@ for DispatchReplay, which compares policies that choose among them. See design/d
 
   dispatch.py setup                   link the tables' files into folders, and write the settings
   dispatch.py run <engine> <list>     start the engine on both hosts, run the list, and stop it
+                                      `auto` lets the server choose between local and cluster, with
+                                      trials, from its own runs. Its first host has two heaps of
+                                      --memory, so compare it with runs at the same --memory
   dispatch.py stop                    stop what a killed run left
 
 <list> is comma-separated <suite>-<scale>[/<query>], such as tpch-10 or tpcds-100/q03.
@@ -436,17 +439,17 @@ def run(engine, wanted):
             start_trino(datas)
         elif engine == "hive":
             start_hive(datas)
-        elif engine == "cluster":
+        elif engine in ("cluster", "auto"):
             start_workers()
         elif engine != "local":
             sys.exit(f"No engine {engine}")
         env = {**os.environ, "JAVA_HOME": o.jdk, "WVLET_HOME": f"{D}/home/.wvlet", "WVLET_CLUSTER_TOKEN": TOKEN, "BENCH_CLUSTER_HOST": MASTER}
         out = open(f"{D}/server-{engine}.log", "a")
-        r = subprocess.run([JAVA, f"-Xmx{o.memory if engine == 'local' else 16}g", f"-Duser.home={D}/home", 
+        r = subprocess.run([JAVA, f"-Xmx{o.memory if engine in ('local', 'auto') else 16}g", f"-Duser.home={D}/home", 
                             # The copies of a file on two hosts may have other times
                             "-Dwvlet.engine.optimizer.disabled=distributed_local_versions", "-cp",
                             f"{CP}:{os.path.abspath(o.bench_jar)}", "wvlet.lang.server.DispatchBench", D, listed, f"{D}/{o.out}", str(o.limit),
-                            str(CLUSTER if engine in ("local", "cluster") else 0), str(2 if engine == "cluster" else 0)],
+                            str(CLUSTER if engine in ("local", "cluster", "auto") else 0), str(2 if engine in ("cluster", "auto") else 0)],
                            env=env, cwd=f"{D}/work", stderr=out, stdin=subprocess.DEVNULL)
         return r.returncode
     finally:
