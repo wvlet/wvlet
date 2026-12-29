@@ -35,7 +35,8 @@ A repeated query is recognized by its template (`engine/dispatch/QueryTemplates`
 ## Local engine or cluster
 
 - `distributed_learned_modes` off, `clusterLearning: off`, a forced mode (`clusterMode`, `use device`, a queue's target), no worker, or no past run each leave the size rule's choice as it was.
-- Only the plan of the whole query is changed (`PlanAccelerator.offersQuery`). The past runs say nothing about a subquery computed while planning.
+- Past runs decide for the whole query (`PlanAccelerator.offersQuery`). Subqueries computed while planning come before its plan, so they are decided by the input of the latest run (`ModeSelector.learnAhead`), and the query then stays with that. They follow it to the cluster; otherwise the size rule decides for each of them.
+- The input of a query includes that of those subqueries, in the decision and in the history.
 - The runs come from the job store ([usage history](jobs.md#usage-history)) through `QueryProgressMonitor.history`, and only when they can change the choice. A query that can't read them runs without them. Runs outside a server have none.
 - Durability follows the predicted cluster time instead of the size rule's. The wait for a first worker is added to every prediction of the cluster, since past runs count it as time in the queue (`QueryProgressMonitor.workerAwaited`).
 - A run that used both engines (a race, or a plan that the cluster ran in part) teaches nothing. A race goes on until past runs tell the cluster's time, or that it failed.
