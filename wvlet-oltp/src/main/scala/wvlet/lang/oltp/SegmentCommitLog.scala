@@ -280,7 +280,18 @@ object SegmentCommitLog:
   private def listSegments(fs: FileSystemBase, dir: IOPath): Vector[(Long, IOPath)] = fs
     .list(dir)
     .filter(_.fileName.endsWith(suffix))
-    .map(p => p.fileName.stripSuffix(suffix).toLong -> p)
+    .map { p =>
+      val first = p
+        .fileName
+        .stripSuffix(suffix)
+        .toLongOption
+        .getOrElse {
+          throw StatusCode
+            .CORRUPTED_LOG_RECORD
+            .newException(s"${p} is not named by the first version of a segment")
+        }
+      first -> p
+    }
     .toVector
     .sortBy(_._1)
 

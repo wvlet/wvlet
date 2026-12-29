@@ -13,6 +13,8 @@
  */
 package wvlet.lang.oltp
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.oltp.sim.SimCrash
 import wvlet.lang.oltp.sim.SimFileSystem
 import wvlet.uni.io.IOPath
@@ -115,7 +117,7 @@ class RunCrashTest extends UniTest:
         throw wvlet.uni.io.IOOperationException("injected rename failure")
       super.atomicReplace(source, target)
 
-  private def crashes(fs: SimFileSystem)(body: => Unit): Unit =
+  private def crashes(fs: SimFileSystem, powerLoss: Boolean = true)(body: => Unit): Unit =
     fs.armed = true
     try
       body
@@ -123,7 +125,10 @@ class RunCrashTest extends UniTest:
       case _: SimCrash =>
         ()
     fs.armed = false
-    fs.crash()
+    if powerLoss then
+      fs.crash()
+    else
+      fs.restart()
 
   test("should keep every acknowledged commit through crashes in flushes and compactions") {
     var merges   = 0
@@ -141,6 +146,59 @@ class RunCrashTest extends UniTest:
     }
     (merges > 1000) shouldBe true
     (injected > 400) shouldBe true
+  }
+
+  test("should keep every acknowledged commit when a kill comes before the power loss") {
+    (0 until 200).foreach { seed =>
+      val rng = Random(seed)
+      val fs  = SimFileSystem(rng, crashRate = 0.02, keepUnsynced = 0.5)
+      val h   = History(seed)
+      val p   = Progress()
+      (0 until 8).foreach { i =>
+        // The kills leave names that only the OS has, which the next process builds on
+        crashes(fs, powerLoss = i % 2 == 1)(live(fs, h, p, rng, 40))
+      }
+      live(fs, h, p, rng, 10)
+      fs.openHandles shouldBe 0
+    }
+  }
+
+  test("should open with a durable manifest after a kill between its rename and its sync") {
+    (0 until 50).foreach { seed =>
+      var dying = false
+      var saved = false
+      val fs    =
+        new SimFileSystem(Random(seed), crashRate = 0, keepUnsynced = 0.5):
+          override def atomicReplace(source: IOPath, target: IOPath): Unit =
+            super.atomicReplace(source, target)
+            saved = target.fileName == LsmStore.manifestName
+
+          override def syncDirectory(path: IOPath): Unit =
+            if dying && saved then
+              throw SimCrash("killed before the manifest's sync")
+            super.syncDirectory(path)
+      val h      = History(seed)
+      def open() = LsmStore.open(dir, BlockCache(4096), fs = fs)
+      val lsm    = open()
+      (1L to 3L).foreach { v =>
+        lsm.apply(h.records(v, v))
+        lsm.freezeIfAbove(0)
+        lsm.flushOldest()
+      }
+      saved = false
+      dying = true
+      intercept[SimCrash](lsm.compact(3))
+      dying = false
+      lsm.close()
+
+      // The next process deletes the runs that the merged one replaced
+      open().close()
+      fs.crash()
+      val last = open()
+      last.flushedVersion shouldBe 3L
+      last.scan(Bytes.empty, None, 3).toList shouldBe h.rows(3)
+      last.close()
+    }
   }
 
   test("should let go of merged runs after a manifest that could not be saved") {
@@ -222,6 +280,50 @@ class RunCrashTest extends UniTest:
     val last = open()
     last.currentVersion shouldBe 0L
     last.close()
+  }
+
+  test("should call runs that can't be read corrupted, and a failing disk not") {
+    def opened(break: SimFileSystem => Unit): Throwable =
+      val fs  = SimFileSystem(Random(0), crashRate = 0, keepUnsynced = 0)
+      val lsm = LsmStore.open(dir, BlockCache(4096), fs = fs)
+      lsm.apply(History(1).records(1, 3))
+      lsm.freezeIfAbove(0)
+      lsm.flushOldest()
+      lsm.close()
+      break(fs)
+      val e = intercept[Throwable](LsmStore.open(dir, BlockCache(4096), fs = fs))
+      fs.openHandles shouldBe 0
+      e
+    val manifest                         = dir / LsmStore.manifestName
+    def runOf(fs: SimFileSystem): IOPath =
+      fs.list(dir).find(_.fileName.endsWith(RunFile.suffix)).get
+    def write(fs: SimFileSystem, path: IOPath, bytes: Array[Byte]): Unit = fs.writeBytes(
+      path,
+      bytes,
+      wvlet.uni.io.WriteMode.Create
+    )
+    Seq[SimFileSystem => Unit](
+      write(_, manifest, Array.emptyByteArray),
+      write(_, manifest, "wvlet-oltp-runs 2\n".getBytes),
+      // Of a later build
+      write(_, manifest, "wvlet-oltp-runs 99\n3\n".getBytes),
+      write(_, manifest, Array[Byte](-1, -2, 0, 10, -3)),
+      fs => fs.delete(runOf(fs)),
+      fs => write(fs, runOf(fs), "short".getBytes),
+      fs => write(fs, runOf(fs), Array.fill[Byte](4096)(7))
+    ).foreach { break =>
+      opened(break) match
+        case e: WvletLangException =>
+          e.statusCode shouldBe StatusCode.CORRUPTED_DATA_FILE
+        case e =>
+          fail(s"Not reported as corrupted: ${e}")
+    }
+    // A folder in place of the file fails like a disk
+    val e = opened { fs =>
+      fs.delete(manifest)
+      fs.createDirectory(manifest)
+    }
+    e.isInstanceOf[java.io.IOException] shouldBe true
   }
 
   test("should convert an older store through crashes") {
