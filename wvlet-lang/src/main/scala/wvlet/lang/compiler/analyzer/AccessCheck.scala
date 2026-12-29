@@ -132,9 +132,18 @@ object AccessCheck extends Phase("access-check"):
   private def isDatabase(name: String)(using ctx: Context): Boolean =
     databaseCatalog(name).isDefined
 
-  /** Whether `name` is a database that the principal must not learn of */
-  def isHiddenDatabase(name: String)(using ctx: Context): Boolean =
-    isDatabase(name) && visibleDatabase(name).isEmpty
+  /**
+    * Whether `database.table` is in a database that the principal must not learn of. Not so with a
+    * grant on the table, or one to create it, which work without a grant on the whole database
+    */
+  def isHiddenTable(database: String, table: String)(using ctx: Context): Boolean =
+    val g                                                = ctx.global
+    def has(obj: SecurableObject, p: Privilege): Boolean = g
+      .accessControl
+      .check(g.principal, obj, p)
+    isDatabase(database) && visibleDatabase(database).isEmpty &&
+    !has(SecurableObject.schema(database, "main"), Privilege.create) &&
+    !Privilege.values.exists(has(SecurableObject.table(database, "main", table), _))
 
   /** Whether the engine takes `schema` for `information_schema` */
   def isInformationSchema(schema: String): Boolean = schema.toLowerCase == "information_schema"
@@ -418,7 +427,12 @@ object AccessCheck extends Phase("access-check"):
             ctx.global.chosenSchema
           else
             Some(ctx.defaultSchema)
-        targetTable(name, bareSchema = chosen)._2
+        partsOf(name) match
+          // Named as with a database that doesn't exist
+          case s :: t :: Nil if !ctx.global.isAdmin && isHiddenTable(s, t) =>
+            SecurableObject.table(engineDatabase.getOrElse(ctx.catalog.catalogName), s, t)
+          case _ =>
+            targetTable(name, bareSchema = chosen)._2
       case "connection" if parts == 1 =>
         SecurableObject.connection(name.fullName)
       case "org" if parts == 1 =>
@@ -429,6 +443,8 @@ object AccessCheck extends Phase("access-check"):
         SecurableObject.machine(name.fullName)
       case _ =>
         invalid
+
+  end securableObject
 
   /** Whether the principal may read the file at `path`: a local file needs an admin */
   def mayReadPath(path: String)(using ctx: Context): Boolean =

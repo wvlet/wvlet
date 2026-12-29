@@ -931,14 +931,20 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
       "rename table hidden_db.t to hidden_db.t2",
       "describe hidden_db.t",
       "show columns in hidden_db.t",
-      "show tables in hidden_db"
+      "show log in hidden_db.t",
+      "show tables in hidden_db",
+      "create workspace hidden_db.w",
+      "drop workspace hidden_db.w",
+      "grant read on table hidden_db.t to user noah",
+      "revoke read on table hidden_db.t from user noah",
+      "show grants on table hidden_db.t"
     )
     val before = run(admin, "from hidden_db.main.t")
     val told   =
       for
         user <- Seq(noah, ownerOf("d2"), ownerOf("d3"))
-        use  <- Seq("", "use database d2", "use database d2\n")
-        if user != noah || use.isEmpty
+        use <- Seq("", "use database wvlet\n", "use main\n", "use database d2", "use database d2\n")
+        if user != noah || !use.contains("d2")
         query <- queries
         scripts =
           if use.endsWith("\n") then
@@ -966,6 +972,31 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
       }
       on(database, ownerOf("d2"), Seq(query)) shouldBe Outcome.Refused
       on(database, ownerOf("d2"), Seq(query.replace("from ", "from d2."))) shouldBe Outcome.Refused
+  }
+
+  test("should change a table by a grant on it alone, without one on its database") {
+    val writer = Principal("writer", org = Some("acme"))
+    val query  = "from [['new']] as r(v) append to hidden_db.landing"
+    val grant  = Grant(
+      Privilege.append,
+      SecurableObject.table("hidden_db", "main", "landing"),
+      Grantee.User("writer")
+    )
+    val usage = Seq("wvlet", "d2").map(c =>
+      Grant(Privilege.usage, SecurableObject.catalog(c), Grantee.User("writer"))
+    )
+    run(admin, "from [['old']] as r(v) save to hidden_db.main.landing")
+    access.grantAll(usage)
+    try
+      for database <- Seq("wvlet", "d2") do
+        on(database, writer, Seq(query)) shouldBe Outcome.Refused
+      access.grantAll(Seq(grant))
+      for database <- Seq("wvlet", "d2") do
+        (database, on(database, writer, Seq(query))) shouldBe (database, Outcome.Ran(Nil))
+      run(admin, "from hidden_db.main.landing order by v") shouldBe Seq("new", "new", "old")
+    finally
+      access.revokeAll(grant +: usage)
+      run(admin, "drop table hidden_db.main.landing")
   }
 
   test("should not take a schema for information_schema by letters that only look the same") {

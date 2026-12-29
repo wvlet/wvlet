@@ -123,10 +123,10 @@ object QualifyTableNames extends Phase("qualify-table-names"):
 
     // The catalog and the schema of `schema.table`, when the connection has another catalog than the
     // chosen one
-    def located(schema: String): Option[(String, String)] =
+    def located(schema: String, table: String): Option[(String, String)] =
       if qualifier.size != 2 then
         None
-      else if inDatabase && AccessCheck.isHiddenDatabase(schema) then
+      else if inDatabase && AccessCheck.isHiddenTable(schema, table) then
         Some((qualifier.head, schema))
       else
         ctx.connectorCatalog(schema) match
@@ -145,14 +145,17 @@ object QualifyTableNames extends Phase("qualify-table-names"):
       .map(n => UnquotedIdentifier(n, span): NameExpr)
       .reduceLeft((a, b) => DotRef(a, b, DataType.UnknownType, span))
 
-    // Reading or showing a table of a hidden database already fails as with a missing one
-    def changed(schema: String): Option[(String, String)] =
-      if hiding && AccessCheck.isHiddenDatabase(schema) then
+    // Reading a table of a hidden database already fails as with a missing one
+    def changed(schema: String, table: String): Option[(String, String)] =
+      if hiding && AccessCheck.isHiddenTable(schema, table) then
         Some((ctx.catalog.catalogName, schema))
       else
-        located(schema)
+        located(schema, table)
 
-    def named(q: NameExpr, locate: String => Option[(String, String)] = changed): NameExpr =
+    def named(
+        q: NameExpr,
+        locate: (String, String) => Option[(String, String)] = changed
+    ): NameExpr =
       q match
         case _: BackquoteInterpolatedIdentifier =>
           q
@@ -161,12 +164,14 @@ object QualifyTableNames extends Phase("qualify-table-names"):
         case i: Identifier if i.nonEmpty && isBare(i.fullName) =>
           DotRef(dotted(qualifier, i.span), i, DataType.UnknownType, i.span)
         case d @ DotRef(s: Identifier, t: Identifier, _, _) =>
-          locate(s.leafName).fold(q)((c, sc) => d.copy(qualifier = dotted(List(c, sc), d.span)))
+          locate(s.leafName, t.leafName).fold(q)((c, sc) =>
+            d.copy(qualifier = dotted(List(c, sc), d.span))
+          )
         // The runner splits a name in one pair of quotes, `s.t`, at its dot
         case i: Identifier if inDatabase || hiding =>
           i.fullName.split("\\.").toList match
             case s :: t :: Nil =>
-              locate(s).fold(q)((c, sc) => dotted(List(c, sc, t), i.span))
+              locate(s, t).fold(q)((c, sc) => dotted(List(c, sc, t), i.span))
             case _ =>
               q
         case _ =>
@@ -195,8 +200,9 @@ object QualifyTableNames extends Phase("qualify-table-names"):
         s.copy(name =
           s.name.copy(catalog = qualifier.init.lastOption, schema = qualifier.lastOption)
         )
-      case s: TableScan if s.name.catalog.isEmpty && s.name.schema.exists(located(_).isDefined) =>
-        val (c, sc) = located(s.name.schema.get).get
+      case s: TableScan
+          if s.name.catalog.isEmpty && s.name.schema.exists(located(_, s.name.name).isDefined) =>
+        val (c, sc) = located(s.name.schema.get, s.name.name).get
         s.copy(name = s.name.copy(catalog = Some(c), schema = Some(sc)))
       case r: TableRef
           if !r.relationType.isResolved && !localNames.contains(r.name.fullName.toLowerCase) =>
@@ -236,7 +242,24 @@ object QualifyTableNames extends Phase("qualify-table-names"):
       case r: RestoreTable =>
         r.copy(table = named(r.table), as = r.as.map(named(_)))
       case s: Show if tableShows.contains(s.showType) =>
-        s.copy(inExpr = named(s.inExpr, located))
+        val isLog = s.showType == ShowType.log
+        s.copy(inExpr =
+          named(
+            s.inExpr,
+            if isLog then
+              changed
+            else
+              located
+          )
+        )
+      case w: CreateWorkspace if hiding =>
+        w.copy(name = named(w.name))
+      case w: DropWorkspace if hiding =>
+        w.copy(name = named(w.name))
+      case w: PutWorkspaceFiles if hiding =>
+        w.copy(workspace = named(w.workspace))
+      case w: RemoveWorkspaceFiles if hiding =>
+        w.copy(workspace = named(w.workspace))
       case c: CreateTable =>
         c.copy(
           table = named(c.table),
@@ -326,7 +349,7 @@ object QualifyTableNames extends Phase("qualify-table-names"):
     def statement(s: LogicalPlan): LogicalPlan =
       s match
         case u: UseSchema =>
-          hiding &&= u.explicit
+          hiding &&= !leavesConnector(u)
           qualifier =
             schemaChosenBy(u) match
               case _ if qualifier.isEmpty && !isNeeded =>
@@ -345,12 +368,15 @@ object QualifyTableNames extends Phase("qualify-table-names"):
           u
         case _: UseDatabase | _: UseConnector =>
           qualifier = Nil
-          hiding = false
+          hiding &&= !leavesConnector(s)
           s
         case _ =>
           if isChecked && hasUse(s) then
             qualifier = Nil
-            hiding = false
+            s.traverseChildren {
+              case u if leavesConnector(u) =>
+                hiding = false
+            }
           if qualifier.isEmpty && !hiding then
             s
           else
@@ -372,6 +398,20 @@ object QualifyTableNames extends Phase("qualify-table-names"):
     if !copy.eq(original) then
       copy.copyMetadataFrom(original)
     copy
+
+  // AccessCheck refuses the names after such a statement
+  private def leavesConnector(p: LogicalPlan)(using ctx: Context): Boolean =
+    def isOwn(name: String) =
+      name.equalsIgnoreCase(ctx.catalog.catalogName) || ctx.isActiveWvlet(name)
+    p match
+      case u: UseDatabase =>
+        !isOwn(u.name.leafName)
+      case u: UseConnector =>
+        !isOwn(u.connector.fullName)
+      case u: UseSchema =>
+        !u.explicit && !isOwn(u.schema.fullName) && !ctx.catalog.schemaExists(u.schema.fullName)
+      case _ =>
+        false
 
   private def hasUse(s: LogicalPlan): Boolean =
     var found = false
