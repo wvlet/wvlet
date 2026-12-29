@@ -288,6 +288,7 @@ class TableWriter private (
       options: Map[String, Any] = Map.empty,
       folderEngine: WvletEngine = engine
   )(using Context): Seq[TableSource] =
+    checkKeyNames(query)
     if TableWriter.isParquetFolder(path, options) then
       val opts = options.map((k, v) => k.toLowerCase -> v)
       opts
@@ -318,6 +319,9 @@ class TableWriter private (
         reopenFolders()
       else
         Nil
+    end if
+
+  end saveToFile
 
   /**
     * Write the rows of `query`, run on `on`, to a folder of Parquet files in one commit. `sinkOf`
@@ -678,6 +682,7 @@ class TableWriter private (
   private def replaceWith(name: String, query: Relation, on: WvletEngine, mustBeNew: Boolean)(using
       Context
   ): TableSource =
+    checkKeyNames(query)
     openTarget(name)
     val existing = catalog.find(name)
     existing.foreach(checkNotView(_, "save to"))
@@ -802,6 +807,8 @@ class TableWriter private (
       writeEngine: WvletEngine = engine
   )(using Context): TableSource =
     openTarget(name)
+    if columns.isEmpty then
+      checkKeyNames(query)
     val warehouse =
       if keys.isEmpty then
         workersWriteTo(name, append = true, writeEngine)
@@ -2275,6 +2282,23 @@ class TableWriter private (
 end TableWriter
 
 object TableWriter:
+  /**
+    * Fails if several grouping keys of `query` have one name, such as `id` after `group by a.id,
+    * b.id`: a table has one column of a name
+    */
+  def checkKeyNames(query: Relation): Unit = query
+    .relationType
+    .sharedKeys
+    .headOption
+    .foreach { k =>
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Can't save several columns named ${k.name}. " +
+            s"Name the grouping keys: group by ${k.suggestion}"
+        )
+    }
+
   // The rows of one data file, in the queries of a delete whose condition has a subquery
   private val PartName = "__wv_delete_part"
 

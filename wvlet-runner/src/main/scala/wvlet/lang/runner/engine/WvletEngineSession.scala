@@ -693,6 +693,7 @@ class WvletEngineSession private (
           unsupported(s"The option ${s.saveOptions.head.key.fullName} of save to")
         case s: SaveTo =>
           if !s.ifNotExists || h.find(schema, table, name).isEmpty then
+            TableWriter.checkKeyNames(s.child)
             if w.whyNotInTasks(schema, table).isEmpty then
               writeFiles(None, Nil, append = false, ifNotExists = s.ifNotExists)
             else
@@ -3440,6 +3441,7 @@ class WvletEngineSession private (
     hostedOf(s.targetName).foreach((h, _, _) =>
       throw HostedCompileCatalog.notSupported(h, "A snapshot model")
     )
+    TableWriter.checkKeyNames(s.child)
     val micros = contextMicros(lock.synchronized(incrementalBuild))
     val key    = tableKey(s.targetName)
     // The rows are read once, so the checks and the history see the same ones

@@ -38,7 +38,7 @@ import scala.util.control.NonFatal
 /**
   * Finds the columns that a typed query reads but its input doesn't have. They are warnings, and
   * errors with `--strict`. It also reports set operations whose sides have different numbers of
-  * columns, which are always errors.
+  * columns, and names that several grouping keys have, which are always errors.
   *
   * A column is missing only when every column of the input is known. An input of unknown columns (a
   * table no catalog has, raw SQL, a pivot) reports nothing, and so does a name that some target may
@@ -79,6 +79,11 @@ private[lang] object MissingColumnCheck:
             ColumnCountMismatch(op.toWvOp, m.left, m.right, SourceLocator.locationOf(op), op.span)
           )
         }
+      finder
+        .ambiguousKeys
+        .foreach((name, key) =>
+          ctx.addTyperError(AmbiguousKeyName(key, SourceLocator.locationOf(name), name.span))
+        )
       finder
         .result
         .foreach { m =>
@@ -322,6 +327,9 @@ private[lang] object MissingColumnCheck:
     private val mismatches                   = List.newBuilder[CountMismatch]
     def countMismatches: List[CountMismatch] = mismatches.result()
 
+    private val ambiguous                              = List.newBuilder[(NameExpr, SharedKeyName)]
+    def ambiguousKeys: List[(NameExpr, SharedKeyName)] = ambiguous.result()
+
     // `group by k | select k = upper(name)`: a key can name an item of the select it is grouped for
     private val selectAliases = java.util.IdentityHashMap[GroupBy, Set[String]]()
 
@@ -418,9 +426,25 @@ private[lang] object MissingColumnCheck:
         case t: Transform =>
           visitItems(t.transformItems, inputs)
         case g: GroupBy =>
+          // A select that repeats the key's name isn't an alias for it
+          g.groupingKeys
+            .map(_.child)
+            .foreach {
+              case i: Identifier =>
+                checkSharedKey(i, inputs, bound)
+              case _ =>
+            }
           visitItems(g.groupingKeys, inputs, selectAliases.getOrDefault(g, Set.empty))
         case a: Agg =>
           visitItems(a.keys ++ a.aggExprs, inputs)
+        case p: Pivot =>
+          (p.pivotKeys.map(_.name) ++ p.groupingKeys.map(_.child)).foreach {
+            case i: Identifier =>
+              checkSharedKey(i, inputs, bound)
+            case _ =>
+          }
+        case u: Unpivot =>
+          u.unpivotKey.targetColumns.foreach(checkSharedKey(_, inputs, bound))
         case s: FlowShell if s.forEachKey.isDefined =>
           visitItems(s.forEachKey.toList ++ ShellStage.holesOf(s), inputs)
         case s: Sort =>
@@ -525,11 +549,25 @@ private[lang] object MissingColumnCheck:
                 BackquoteInterpolatedIdentifier
             ) =>
         case i: Identifier =>
+          checkSharedKey(i, scope, bound)
           missingIn(i, scope, bound).foreach(missing += _)
         case other =>
           other.children.foreach(visit)
       end match
     end visitExpr
+
+    /** Report a name that several grouping keys have in the nearest input that has it */
+    private def checkSharedKey(n: NameExpr, scope: List[RelationType], bound: Set[String]): Unit =
+      if !bound.contains(lower(n)) then
+        scope
+          .find(t => t.fields.exists(isNamed(_, n)) || t.sharedKeys.exists(isSharedAs(_, n)))
+          .flatMap(_.sharedKeys.find(isSharedAs(_, n)))
+          .filterNot(_.hasOneValue)
+          .foreach(k => ambiguous += n -> k)
+
+    private def isSharedAs(k: SharedKeyName, n: NameExpr): Boolean = k
+      .name
+      .equalsIgnoreCase(n.leafName)
 
     private def missingIn(
         i: Identifier,
@@ -570,6 +608,8 @@ private[lang] object MissingColumnCheck:
             .iterator
             .flatMap(RelationType.findRelation(_, q.leafName))
             .nextOption()
+          if !isValue then
+            relation.foreach(r => checkSharedKey(d.name, List(r), Set.empty))
           if !isValue && relation.isEmpty then
             visitReceiver(q, scope, bound)(isMethodName(d.name))
           else if !isValue && d.tpe.isInstanceOf[ErrorType] then

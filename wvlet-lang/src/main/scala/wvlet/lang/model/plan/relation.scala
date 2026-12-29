@@ -513,7 +513,8 @@ case class Project(child: Relation, selectItems: List[Attribute], span: Span)
       case a =>
         NamedType(Name.termName(Project.columnName(a, child.relationType)), a.dataType)
     },
-    child.relationType
+    child.relationType,
+    SharedKeys.of(this)
   )
 
 object Project:
@@ -1072,7 +1073,8 @@ case class Agg(child: Relation, keys: List[Attribute], aggExprs: List[Attribute]
       case a =>
         NamedType(Name.termName(Project.columnName(a, child.relationType)), a.dataType)
     },
-    child.relationType
+    child.relationType,
+    SharedKeys.of(this)
   )
 
 case class Pivot(
@@ -1459,6 +1461,8 @@ object SetOperation:
         }
       if merged == fields then
         head
+      else if head.sharedKeys.nonEmpty then
+        ProjectedType(head.typeName, merged, head)
       else
         SchemaType(None, head.typeName, merged)
 
