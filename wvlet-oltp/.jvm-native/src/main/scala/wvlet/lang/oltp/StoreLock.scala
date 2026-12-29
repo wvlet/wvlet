@@ -17,14 +17,35 @@ import wvlet.lang.api.StatusCode
 import wvlet.uni.io.FileLock
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+import wvlet.uni.log.LogSupport
 
 /**
   * The lock on an OLTP store folder (its `LOCK` file), held while one process has the store open: a
   * second process, such as a second Wvlet process, would run a second sequencer over the same log.
   */
-class StoreLock private (lock: FileLock):
+class StoreLock private (path: String, lock: FileLock) extends LogSupport:
   /** Releases the lock and closes its file */
   def release(): Unit = lock.close()
+
+  /**
+    * Releases the lock once `stopped` holds, which says that nothing in this process writes to the
+    * folder any more: now, or later on a thread of its own. The end of the process releases it too
+    */
+  def releaseWhen(stopped: => Boolean): Unit =
+    if stopped then
+      release()
+    else
+      warn(s"The OLTP store at ${path} still writes its files. Its folder stays locked until then")
+      val t = Thread(
+        () =>
+          while !stopped do
+            Thread.sleep(100)
+          release()
+        ,
+        "oltp-unlock"
+      )
+      t.setDaemon(true)
+      t.start()
 
 object StoreLock:
 
@@ -45,7 +66,7 @@ object StoreLock:
             .newException(s"Can't lock the OLTP store at ${path}: ${e.getMessage}", e)
     lock match
       case Some(l) =>
-        StoreLock(l)
+        StoreLock(path, l)
       case None =>
         throw StatusCode
           .INVALID_ARGUMENT

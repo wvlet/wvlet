@@ -1,5 +1,8 @@
 package wvlet.lang.server.job
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.api.v1.query.QueryOutcome
 import wvlet.lang.api.v1.query.QuerySelection
@@ -21,9 +24,15 @@ import wvlet.lang.server.QueryIdGenerator
 import wvlet.lang.server.QueryManagerConfig
 import wvlet.lang.server.QueryService
 import wvlet.lang.server.ScriptRunnerSessions
+import wvlet.lang.oltp.LsmStore
+import wvlet.lang.oltp.OltpConfig
+import wvlet.lang.oltp.OltpStore
+import wvlet.lang.oltp.SegmentCommitLog
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
+
+import java.time.Instant
 
 /** Queries and native statements of a [[QueryService]] become jobs in the job store */
 class JobRecorderTest extends UniTest:
@@ -71,6 +80,60 @@ class JobRecorderTest extends UniTest:
     // The query's status changes before the event the job is recorded from
     while !store.get(queryId).exists(_.state.isFinished) && System.currentTimeMillis() < deadline do
       Thread.sleep(20)
+
+  test("should keep the changes that the store refuses while its flushes fail") {
+    val dir    = FileSystem.createTempDirectory("full", Some(base))
+    def open() = JobStore.openLocal(
+      JobStoreConfig(dir.toString),
+      d =>
+        val s = OltpStore(
+          OltpConfig().withMemtableBytes(1),
+          SegmentCommitLog(d / "log"),
+          LsmStore.open(d / "runs")
+        )
+        s.flushPatienceMillis = 100
+        s
+    )
+    // The first commit writes to the runs' folder itself
+    val first = open()
+    first.write(Seq(JobWrite.Create(JobRecorderTest.job("first"))))
+    first.close()
+
+    val full    = open()
+    val r       = JobRecorder(full)
+    val queries = QueryService(sessions, QueryManagerConfig(), r, QueryIdGenerator())
+    try
+      // Flushes fail while their folder is a file
+      val runs = dir / "store" / "runs"
+      FileSystem.move(runs, dir / "away")
+      FileSystem.writeString(runs, "")
+      var refused = false
+      var version = 0L
+      while !refused && version < 100 do
+        try
+          version += 1
+          full.tryWrite(Seq(JobWrite.Create(JobRecorderTest.job(s"filler${version}"))))
+        catch
+          case e: WvletLangException =>
+            e.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+            refused = true
+      refused shouldBe true
+      val id = queries.enqueue(QueryRequest(query = "select 1 as x"), Principal("alice")).queryId
+      // Longer than the store takes to refuse a write
+      Thread.sleep(2500)
+      full.get(id) shouldBe None
+      FileSystem.delete(runs)
+      FileSystem.move(dir / "away", runs)
+      val deadline = System.currentTimeMillis() + 30000
+      while !full.get(id).exists(_.state.isFinished) && System.currentTimeMillis() < deadline do
+        Thread.sleep(20)
+      full.events(id).map(_.state) shouldBe
+        Seq(JobState.QUEUED, JobState.RUNNING, JobState.FINISHED)
+    finally
+      queries.close()
+      full.close()
+    end try
+  }
 
   test("should record a query as a job from QUEUED to FINISHED") {
     val alice = Principal("alice", org = Some("a"))
@@ -198,3 +261,15 @@ class JobRecorderTest extends UniTest:
   }
 
 end JobRecorderTest
+
+object JobRecorderTest:
+  private def job(id: String): JobInfo = JobInfo(
+    jobId = id,
+    kind = JobKind.QUERY,
+    state = JobState.QUEUED,
+    queue = JobRecorder.DefaultQueue,
+    target = JobRecorder.LocalTarget,
+    attemptId = s"${id}-a1",
+    ownerUser = "alice",
+    createdAt = Instant.now()
+  )

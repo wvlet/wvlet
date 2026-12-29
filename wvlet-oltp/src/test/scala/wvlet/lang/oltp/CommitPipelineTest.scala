@@ -15,12 +15,20 @@ package wvlet.lang.oltp
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.oltp.sim.SimFileSystem
+import wvlet.uni.io.FileHandle
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.OpenOptions
+import wvlet.uni.log.Logger
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.logging as jl
 import scala.util.Failure
+import scala.util.Random
 import scala.util.Success
 import scala.util.Try
 
@@ -91,6 +99,24 @@ class CommitPipelineTest extends UniTest:
   }
 
   test("should answer a commit that arrives together with a failed append") {
+    answerWithFailedAppend()
+  }
+
+  test("should answer every commit when the failure can't be logged") {
+    val logger  = Logger(classOf[OltpStore].getName)
+    val handler =
+      new jl.Handler:
+        override def publish(r: jl.LogRecord): Unit =
+          if r.getMessage.startsWith("Commit failed") then
+            throw IllegalStateException("injected logging failure")
+        override def flush(): Unit = ()
+        override def close(): Unit = ()
+    logger.addHandler(handler)
+    try answerWithFailedAppend()
+    finally logger.clearHandlers
+  }
+
+  private def answerWithFailedAppend(): Unit =
     val log                = HeldLog()
     val checking           = CountDownLatch(1)
     val resume             = CountDownLatch(1)
@@ -114,6 +140,39 @@ class CommitPipelineTest extends UniTest:
     Seq(a, slow, late).foreach(_.get(20, TimeUnit.SECONDS).isFailure shouldBe true)
     s.close()
     log.lastVersion shouldBe 1L
+
+  test("should fail commits while flushes keep failing, and take them again afterwards") {
+    val fs = SimFileSystem(Random(0), crashRate = 0.0, keepUnsynced = 0.0)
+    val s  = OltpStore(
+      OltpConfig().withMemtableBytes(1),
+      MemoryCommitLog(),
+      LsmStore.open(IOPath.parse("/store/runs"), fs = fs)
+    )
+    s.flushPatienceMillis = 100
+    fs.failWrites = true
+    // More frozen memtables than may wait for a flush
+    (1 to 3).foreach(i => commitLater(s, s"k${i}").get(20, TimeUnit.SECONDS) shouldBe Success(i))
+    Seq("a", "b")
+      .map(commitLater(s, _))
+      .foreach { c =>
+        c.get(20, TimeUnit.SECONDS) match
+          case Failure(e: WvletLangException) =>
+            e.getMessage shouldContain "injected write failure"
+          case other =>
+            fail(s"Unexpected answer: ${other}")
+      }
+    (s.hasFailed, s.currentVersion) shouldBe (false, 3L)
+    fs.failWrites = false
+    var again = commitLater(s, "c").get(20, TimeUnit.SECONDS)
+    // The flush that succeeds may come after this commit is refused
+    eventually("the store takes no commits again") {
+      if again.isFailure then
+        again = commitLater(s, "c").get(20, TimeUnit.SECONDS)
+      again.isSuccess
+    }
+    again shouldBe Success(4L)
+    s.get(Bytes("a"), 4) shouldBe None
+    s.close()
   }
 
   test("should acknowledge the group before the one that fails") {
@@ -204,6 +263,37 @@ class CommitPipelineTest extends UniTest:
     again.readFrom(1).map(HistoryMarks.hide(_).writes.map(_.key.utf8)).toList shouldBe
       List(IndexedSeq("first"), IndexedSeq("c"))
     again.close()
+  }
+
+  test("should not fail commits that wait for a slow flush after an old failure") {
+    val opens = AtomicInteger(0)
+    val held  = CountDownLatch(1)
+    val fs    =
+      new SimFileSystem(Random(0), crashRate = 0.0, keepUnsynced = 0.0):
+        override def openFile(path: IOPath, options: OpenOptions): FileHandle =
+          // The first flush fails, and the second one is slow
+          if opens.incrementAndGet() == 1 then
+            throw java.io.IOException("injected open failure")
+          held.await()
+          super.openFile(path, options)
+    val s = OltpStore(
+      OltpConfig().withMemtableBytes(1),
+      MemoryCommitLog(),
+      LsmStore.open(IOPath.parse("/store/runs"), fs = fs)
+    )
+    s.flushPatienceMillis = 100
+    def commit(i: Int) = commitLater(s, s"k${i}")
+    commit(1).get(20, TimeUnit.SECONDS) shouldBe Success(1L)
+    eventually("no flush failed")(opens.get == 1)
+    Thread.sleep(200)
+    (2 to 3).foreach(i => commit(i).get(20, TimeUnit.SECONDS) shouldBe Success(i))
+    val waiting = commit(4)
+    // Longer than the store takes to look at a flush again
+    Thread.sleep(1500)
+    waiting.isDone shouldBe false
+    held.countDown()
+    waiting.get(20, TimeUnit.SECONDS) shouldBe Success(4L)
+    s.close()
   }
 
   /** Commits one at a time until the sequencer appends by itself; returns the last version */

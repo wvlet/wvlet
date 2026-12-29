@@ -2315,6 +2315,13 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
             ) && WvletGenerator.isTextAddition(a) =>
           // The + of Wvlet would join the text
           sqlTemplate("(", hole(l), " + ", hole(r), ")")
+        case ArithmeticBinaryExpr(BinaryExprType.Divide, l, r, _)
+            if (
+              fromSQL || ctx.compilationUnit.isSQL
+            ) && config.sqlDBType == DBType.Trino &&
+              !WvletGenerator.isFraction(l) && !WvletGenerator.isFraction(r) =>
+          // Trino drops the fraction if both are integers, and the / of Wvlet doesn't
+          sqlTemplate("(", hole(l), " / ", hole(r), ")")
         case b: BinaryExpression =>
           wl(operand(b.left), b.operatorName, operand(b.right))
         case s: StringPart =>
@@ -2881,6 +2888,24 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
 end WvletGenerator
 
 object WvletGenerator:
+  /** Whether the text of an operand shows that it isn't an integer */
+  private def isFraction(e: Expression): Boolean =
+    e match
+      case _: DoubleLiteral | _: DecimalLiteral =>
+        true
+      case c: Cast =>
+        c.castType match
+          case DataType.DoubleType | DataType.FloatType | _: DataType.DecimalType =>
+            true
+          case _ =>
+            false
+      case p: ParenthesizedExpression =>
+        isFraction(p.child)
+      case ArithmeticBinaryExpr(_, l, r, _) =>
+        isFraction(l) || isFraction(r)
+      case _ =>
+        false
+
   /** Whether `e` is a `+` with a text, which adds numbers in SQL and joins texts in Wvlet */
   private[compiler] def isTextAddition(e: ArithmeticBinaryExpr): Boolean =
     e.exprType == BinaryExprType.Add &&

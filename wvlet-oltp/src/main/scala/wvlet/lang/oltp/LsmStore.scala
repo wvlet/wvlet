@@ -19,6 +19,7 @@ import wvlet.uni.log.LogSupport
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.FileSystemBase
 import wvlet.uni.io.IOPath
+import wvlet.uni.io.NoSuchFileException
 import wvlet.uni.io.WriteOptions
 
 import java.nio.charset.StandardCharsets
@@ -385,6 +386,18 @@ object LsmStore:
     marksRequired = false
   )
 
+  private def corrupted(path: IOPath, reason: String, cause: Throwable = null) = StatusCode
+    .CORRUPTED_DATA_FILE
+    .newException(s"${path}: ${reason}", cause)
+
+  /** Opens a run file that the manifest lists */
+  private def openListed[A](path: IOPath)(open: => A): A =
+    try
+      open
+    catch
+      case e: NoSuchFileException =>
+        throw corrupted(path, "the manifest lists this run, but the file is missing", e)
+
   /**
     * The LSM in `dir`, with the runs its manifest lists. Run files the manifest does not list (left
     * by a crash during a flush or a compaction) are deleted. Runs of older builds are converted to
@@ -394,6 +407,9 @@ object LsmStore:
     *   the buffer that reads page the runs through
     * @param maxFileBytes
     *   the size at which a run continues in another file
+    * @throws wvlet.lang.api.WvletLangException
+    *   CORRUPTED_DATA_FILE when this build can't read the files. An I/O error is thrown as it is,
+    *   since the files may be fine
     */
   def open(
       dir: IOPath,
@@ -403,6 +419,9 @@ object LsmStore:
   ): LsmStore =
     // The log drops what the runs hold, so the folder's name must survive a power loss too
     SegmentCommitLog.createDirectoryDurably(fs, dir)
+    // So must the manifest's: a process that died before syncing it leaves one that only the OS
+    // has, while the deletes below and a truncation of the log rely on it
+    fs.syncDirectory(dir)
     var manifest = readManifest(fs, dir)
     val listed   = manifest.runs.flatten.toSet
     fs.list(dir)
@@ -419,8 +438,10 @@ object LsmStore:
         if names.exists(_.endsWith(OldRunFile.suffix)) then
           val old   = dir / names.head
           val files =
-            OldRunFile.read(old, fs) { (maxVersion, entries) =>
-              RunFile.write(entries, maxVersion, dir, cache, maxFileBytes, fs)
+            openListed(old) {
+              OldRunFile.read(old, fs) { (maxVersion, entries) =>
+                RunFile.write(entries, maxVersion, dir, cache, maxFileBytes, fs)
+              }
             }
           files.foreach(_.close())
           manifest = manifest.copy(runs = manifest.runs.updated(i, files.map(_.path.fileName)))
@@ -433,7 +454,7 @@ object LsmStore:
         .runs
         .map { names =>
           val files = names.map { n =>
-            val f = RunFile.open(dir / n, cache, fs)
+            val f = openListed(dir / n)(RunFile.open(dir / n, cache, fs))
             opened += f
             f
           }
@@ -458,19 +479,30 @@ object LsmStore:
 
   private def readManifest(fs: FileSystemBase, dir: IOPath): Manifest =
     val path = dir / manifestName
-    if !fs.exists(path) then
-      Manifest(0L, Vector.empty)
-    else
-      val lines = fs.readString(path).split("\n").map(_.trim).toVector
-      if lines.head == manifestHeader || lines.head == markedHeader then
-        Manifest(
-          lines(1).toLong,
-          lines.drop(2).map(_.split(" ").filter(_.nonEmpty).toVector).filter(_.nonEmpty),
-          lines.head == markedHeader
-        )
-      else
-        // An older build's: the flushed version, then one file per run
-        Manifest(lines.head.toLong, lines.tail.filter(_.nonEmpty).map(Vector(_)))
+    // Not by `exists`, which is also false when the disk fails: every run would be deleted
+    val bytes =
+      try
+        Some(fs.readBytes(path))
+      catch
+        case _: NoSuchFileException =>
+          None
+    bytes.fold(Manifest(0L, Vector.empty)) { b =>
+      // Bytes that aren't UTF-8 don't fail here, as readString would with an I/O error
+      val lines   = String(b, StandardCharsets.UTF_8).split("\n").map(_.trim).toVector
+      val head    = lines.headOption.getOrElse("")
+      val current = head == manifestHeader || head == markedHeader
+      // An older build's manifest starts with the flushed version, then has one file per run
+      val (version, runs) =
+        if current then
+          (lines.lift(1), lines.drop(2).map(_.split(" ").filter(_.nonEmpty).toVector))
+        else
+          (Some(head), lines.drop(1).filter(_.nonEmpty).map(Vector(_)))
+      version.flatMap(_.toLongOption) match
+        case Some(v) =>
+          Manifest(v, runs.filter(_.nonEmpty), head == markedHeader)
+        case None =>
+          throw corrupted(path, "this build can't read the list of runs")
+    }
 
   private def writeManifest(fs: FileSystemBase, dir: IOPath, m: Manifest): Unit =
     // A run without entries has no file

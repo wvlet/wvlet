@@ -50,11 +50,13 @@ class LogDurabilityTest extends UniTest:
     SegmentCommitLog(dir, fs = fs).lastVersion shouldBe 5L
   }
 
-  test("should keep what a reopened log shows through a power loss, after a kill before the sync") {
-    // The killed process left the group in the last segment, or in a new one of its own
+  /** What a reopened log shows, and what is committed after it, survives a power loss */
+  private def checkReopened(forgetFailedSyncs: Boolean): Unit =
+    // The dead process left the group in the last segment, or in a new one of its own
     Seq(64L << 20, 1L).foreach { segmentBytes =>
       Seq(0, 2).foreach { acknowledged =>
-        val fs     = disk()
+        val fs = disk()
+        fs.forgetFailedSyncs = forgetFailedSyncs
         def open() = SegmentCommitLog(
           IOPath.parse("/store/log"),
           segmentBytes = segmentBytes,
@@ -62,7 +64,6 @@ class LogDurabilityTest extends UniTest:
         )
         val log = open()
         log.append(records(1 to acknowledged))
-        // The OS still has the group, as after a kill between its write and its sync
         fs.failSyncs = true
         intercept[Exception](log.append(records(acknowledged + 1 to acknowledged + 1)))
         fs.failSyncs = false
@@ -79,6 +80,45 @@ class LogDurabilityTest extends UniTest:
         open().readFrom(1).map(_.version).toList shouldBe (1L to acknowledged + 2L).toList
       }
     }
+
+  test("should keep what a reopened log shows through a power loss, after a kill before the sync") {
+    // The OS still has the group to write, as after a kill between its write and its sync
+    checkReopened(forgetFailedSyncs = false)
+  }
+
+  test("should keep what a reopened log shows through a power loss, after a failed sync") {
+    checkReopened(forgetFailedSyncs = true)
+  }
+
+  test("should keep commits acknowledged after a restart that followed a failed sync") {
+    val fs = disk()
+    fs.forgetFailedSyncs = true
+    def open() = OltpStore(
+      OltpConfig(),
+      SegmentCommitLog(IOPath.parse("/store/log"), fs = fs),
+      LsmStore.open(IOPath.parse("/store/runs"), fs = fs)
+    )
+    def commit(s: OltpStore, key: String): Unit =
+      val t = s.begin()
+      t.put(Bytes(key), Bytes("v"))
+      t.commit()
+    val failed = open()
+    commit(failed, "a")
+    fs.failSyncs = true
+    intercept[Exception](commit(failed, "b"))
+    fs.failSyncs = false
+    failed.close()
+
+    // A new process knows nothing of the failure
+    val restarted = open()
+    commit(restarted, "c")
+    restarted.close()
+    fs.crash()
+
+    val s = open()
+    s.get(Bytes("a"), s.currentVersion) shouldBe Some(Bytes("v"))
+    s.get(Bytes("c"), s.currentVersion) shouldBe Some(Bytes("v"))
+    s.close()
   }
 
   test("should cut a group whose sync failed, and keep later ones through a power loss") {

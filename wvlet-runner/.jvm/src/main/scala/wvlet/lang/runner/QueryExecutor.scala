@@ -14,6 +14,7 @@
 package wvlet.lang.runner
 
 import wvlet.lang.api.v1.query.QueryEngine
+import wvlet.lang.api.v1.query.QueryOutcome
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.udf.UdfCalls
 import wvlet.lang.connector.codec.JDBCCodec
@@ -38,6 +39,7 @@ import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.model.DataType.UnresolvedType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
+import wvlet.lang.compiler.dispatch.EngineEligibility
 import wvlet.lang.compiler.connector.QueryResult as XPQueryResult
 import wvlet.lang.connector.DBConnector
 import wvlet.lang.connector.Connector
@@ -304,6 +306,19 @@ class QueryExecutor(
               s"Invalid connector reference: ${parts.mkString(".")}. " +
                 "Expected format: <connector>, <connector>.<schema>, or <connector>.<catalog>.<schema>"
             )
+    connectTo(config, catalogName, schemaName, parts.tail)
+    workEnv.info(s"Switched to connector: ${connectorName}")
+    QueryResult.empty
+
+  end switchConnector
+
+  /** Make `config` the active connection, with what a `use` statement wrote after its name */
+  private def connectTo(
+      config: ConnectorConfig,
+      catalogName: Option[String],
+      schemaName: Option[String],
+      written: List[String] = Nil
+  )(using context: Context): Unit =
     val schema  = schemaName.getOrElse(config.connectionSchema)
     val catalog = catalogName
       .orElse(WvletEngineSession.defaultCatalogName(config))
@@ -313,8 +328,8 @@ class QueryExecutor(
         throw StatusCode
           .INVALID_ARGUMENT
           .newException(
-            s"Connector '${connectorName}' has no catalog configured. Add \"catalog\" to its " +
-              s"profile entry or switch with `use ${connectorName}.<catalog>.<schema>`"
+            s"Connector '${config.name}' has no catalog configured. Add \"catalog\" to its " +
+              s"profile entry or switch with `use ${config.name}.<catalog>.<schema>`"
           )
       )
     // Resolve the connector and its catalog BEFORE committing any state, so a connection
@@ -322,13 +337,11 @@ class QueryExecutor(
     val newCatalog = ConnectorCatalogs.catalogOf(connectorOf(config), config, catalog, schema)
     activeEngine = config
     context.global.defaultCatalog = newCatalog
-    context.global.useConnection(config, parts.tail.dropRight(1).headOption, parts.tail.lastOption)
+    context.global.useConnection(config, written.dropRight(1).headOption, written.lastOption)
     // Raw SQL and names without a connector prefix now reach this connection
     context.global.defaultConnectionName = Some(config.name)
-    workEnv.info(s"Switched to connector: ${connectorName}")
-    QueryResult.empty
 
-  end switchConnector
+  end connectTo
 
   // Every profile connector becomes an activation target under its instance name, delivering
   // stage outputs through its MCP-shaped tools (e.g. activate('slack', tool: 'post_message'))
@@ -2112,19 +2125,7 @@ class QueryExecutor(
             c
       compiled
         .flatMap { (executionPlan, newContext) =>
-          def find(e: Any): Option[LogicalPlan] =
-            e match
-              case ExecuteQuery(p) if p.span == plan.span && p.getClass == plan.getClass =>
-                Some(p)
-              case _: LogicalPlan =>
-                None
-              case e: ExecutionPlan =>
-                e.productIterator.flatMap(find).nextOption()
-              case s: Iterable[?] =>
-                s.iterator.flatMap(find).nextOption()
-              case _ =>
-                None
-          find(executionPlan).map(_ -> newContext)
+          sameStatement(plan, executionPlan).map(_ -> newContext)
         }
         .getOrElse {
           debug(s"Running a statement compiled for ${context.dbType} on ${dbType}")
@@ -2515,7 +2516,261 @@ class QueryExecutor(
       if UdfCalls.inPlan(plan0) then
         stopScriptFunctions()
 
-  private def executeQueryOnSites(plan0: LogicalPlan)(using context: Context): QueryResult =
+  // Whether the query that starts next may run on another connector as a whole
+  private var isSoleQuery = false
+
+  override protected def soleQueryStarts(): Unit = isSoleQuery = true
+
+  private def executeQueryOnSites(plan: LogicalPlan)(using context: Context): QueryResult =
+    val targets =
+      if isSoleQuery then
+        moveTargets(plan)
+      else
+        Nil
+    isSoleQuery = false
+    if targets.isEmpty then
+      executeOnItsSites(plan)
+    else
+      executeOnAnyOf(plan, targets)
+
+  /** The other connectors that may run the query of the statement with the same rows */
+  private def moveTargets(plan: LogicalPlan)(using context: Context): List[ConnectorConfig] =
+    val origin                      = activeEngine
+    val global                      = context.global
+    def groupOf(c: ConnectorConfig) = c
+      .properties
+      .get(EngineEligibility.SharedTables)
+      .map(_.toString.trim)
+    val group  = groupOf(origin).filter(_.nonEmpty)
+    val others = defaultProfile.connectors.filter(c => c.name != origin.name && groupOf(c) == group)
+    // A `use` statement names the engine or the schema, and a sink of the wvlet engine takes more
+    // rows than another engine returns
+    val isMovable =
+      group.isDefined && others.nonEmpty &&
+        (origin eq defaultProfile.defaultEngine) && blockConnector.isEmpty &&
+        global.chosenSchema.isEmpty && global.chosenCatalog.isEmpty &&
+        global.queryPlacement.isEmpty && context.requiredPlacement.isEmpty &&
+        recompiler.isDefined && !context.compilationUnit.isEmpty &&
+        (finalSink.isEmpty && finalSpool.isEmpty || !WvletEngineSession.isInProcess(origin))
+    if !isMovable || !isWholeStatement(plan) || readsModel(plan) ||
+      placementOf(plan) != Placement.Active
+    then
+      Nil
+    else
+      try
+        EngineEligibility
+          .of(context.compilationUnit, origin, others)
+          .flatMap { v =>
+            if !v.isEligible then
+              debug(s"The query stays off ${v.connector}: ${v.reasons.mkString("; ")}")
+            others.find(_.name == v.connector && v.isEligible)
+          }
+      catch
+        // The query runs where it was written for
+        case scala.util.control.NonFatal(e) =>
+          warn(context.hideSecrets(s"Can't tell where else a query may run: ${e.getMessage}"))
+          Nil
+
+  end moveTargets
+
+  // A selected part of a statement has the span of the whole one, which would run in its place
+  private def isWholeStatement(plan: LogicalPlan)(using context: Context): Boolean =
+    var isFound = false
+    context
+      .compilationUnit
+      .resolvedPlan
+      .traverse { case p: LogicalPlan =>
+        isFound ||= p eq plan
+      }
+    isFound
+
+  // The body of a model stays compiled for the dialect of the origin
+  private def readsModel(plan: LogicalPlan): Boolean =
+    var isFound = false
+    plan.traverse { case _: ModelScan =>
+      isFound = true
+    }
+    isFound
+
+  /**
+    * Run a query on the connector that its past runs choose, and when an engine runs out of memory,
+    * on the next one. The rows of a query are returned at its end, so no row is sent twice
+    */
+  private def executeOnAnyOf(plan: LogicalPlan, targets: List[ConnectorConfig])(using
+      context: Context
+  ): QueryResult =
+    val origin  = activeEngine
+    val monitor = context.queryProgressMonitor
+    val chosen  = monitor
+      .history
+      .flatMap(EngineRouter(origin, targets).choose(_, System.currentTimeMillis()))
+
+    /** The first of the connectors that takes the query, with what runs it there */
+    def firstOf(connectors: List[(ConnectorConfig, String)]): Option[(String, () => QueryResult)] =
+      connectors
+        .iterator
+        .flatMap { (c, why) =>
+          if c eq origin then
+            Some(c.name -> (() => executeOnItsSites(plan)))
+          else
+            moveTo(c, plan, why).map(c.name -> _)
+        }
+        .nextOption()
+
+    // The errors so far by connector, the latest last
+    def run(
+        name: String,
+        body: () => QueryResult,
+        errors: List[(String, Throwable, Boolean)]
+    ): QueryResult =
+      try
+        body()
+      catch
+        case scala.util.control.NonFatal(e) if !isStopped(e) =>
+          val failed = errors :+ (name, e, isOutOfMemory(e))
+          val tried  = failed.map(_._1).toSet
+          val rest   =
+            if failed.exists(_._3) then
+              origin :: targets
+            else
+              // A move must not make a query fail
+              List(origin)
+          val why =
+            if failed.last._3 then
+              s"${name} ran out of memory"
+            else
+              s"it failed on ${name}"
+          firstOf(rest.filterNot(c => tried.contains(c.name)).map(_ -> why)) match
+            case Some((next, again)) =>
+              warn(
+                context.hideSecrets(s"Running a query again on ${next}, as ${why}: ${e.getMessage}")
+              )
+              monitor.queryRestarts(
+                if failed.last._3 then
+                  QueryOutcome.OUT_OF_MEMORY
+                else
+                  QueryOutcome.FAILED
+              )
+              run(next, again, failed)
+            case None =>
+              // The error of the engine that the query was written for tells its author more
+              val shown = failed.collectFirst { case (origin.name, error, _) =>
+                error
+              }
+              throw shown.getOrElse(e)
+
+    val (name, body) = firstOf(chosen.toList :+ (origin -> "")).get
+    // The access check of another connector's compile replaces the origin's
+    val checked = context.global.checkedTableNames
+    try run(name, body, Nil)
+    finally context.global.setCheckedTables(checked)
+
+  end executeOnAnyOf
+
+  // By the user, or at its time limit
+  private def isStopped(e: Throwable): Boolean =
+    Thread.currentThread().isInterrupted ||
+      Iterator
+        .iterate(e)(_.getCause)
+        .takeWhile(_ != null)
+        .take(20)
+        .exists {
+          case _: InterruptedException =>
+            true
+          case w: WvletLangException =>
+            w.statusCode == StatusCode.QUERY_CANCELLED ||
+            w.statusCode == StatusCode.OPERATION_TIMED_OUT
+          case _ =>
+            false
+        }
+
+  private def isOutOfMemory(e: Throwable): Boolean =
+    e match
+      case w: WvletLangException =>
+        QueryOutcome.isOutOfMemory(w.statusCode, Option(w.getMessage))
+      case other =>
+        QueryOutcome.isOutOfMemory(StatusCode.UNEXPECTED_STATE, Option(other.getMessage))
+
+  /**
+    * What runs the query on another connector, compiled as if that one were in use. None if its
+    * engine has no room, or the query doesn't compile there
+    */
+  private def moveTo(to: ConnectorConfig, plan: LogicalPlan, why: String)(using
+      context: Context
+  ): Option[() => QueryResult] =
+    val monitor = context.queryProgressMonitor
+    monitor
+      .roomOn(to.name)
+      .flatMap { room =>
+        var isTaken = false
+        try
+          val origin   = context.global.checkedTableNames
+          val compiled =
+            try onConnection(to)(compiledOn(to, plan)).map((_, context.global.checkedTableNames))
+            finally context.global.setCheckedTables(origin)
+          compiled.map { case ((moved, ctx), checked) =>
+            isTaken = true
+            () =>
+              try
+                // Other engines return at most the row limit, so the wvlet engine does too
+                finalSink = None
+                finalSpool = None
+                onConnection(to) {
+                  logStatement(s"Running on ${to.name}: ${why}")
+                  monitor.queryMoved(to.name, why)
+                  context.global.setCheckedTables(checked)
+                  executeOnItsSites(moved)(using ctx)
+                }
+              finally
+                context.global.setCheckedTables(origin)
+                room.close()
+          }
+        catch
+          case scala.util.control.NonFatal(e) if !isStopped(e) =>
+            warn(context.hideSecrets(s"Can't run a query on ${to.name}: ${e.getMessage}"))
+            None
+        finally
+          if !isTaken then
+            room.close()
+      }
+
+  end moveTo
+
+  private def onConnection[A](to: ConnectorConfig)(body: => A)(using context: Context): A =
+    val saved = activeEngine
+    try context
+        .global
+        .keepingConnection {
+          connectTo(to, to.catalog, to.schema)
+          body
+        }
+    finally activeEngine = saved
+
+  private def compiledOn(to: ConnectorConfig, plan: LogicalPlan)(using
+      context: Context
+  ): Option[(LogicalPlan, Context)] = recompiler
+    .flatMap(_(context.compilationUnit, dialectOf(siteOf(to)), context))
+    .flatMap { (unit, ctx) =>
+      sameStatement(plan, ExecutionPlanner.plan(unit, ctx)).map(_ -> ctx)
+    }
+
+  /** The query of `plan` in the execution plan of its unit that was compiled again */
+  private def sameStatement(plan: LogicalPlan, compiled: ExecutionPlan): Option[LogicalPlan] =
+    def find(e: Any): Option[LogicalPlan] =
+      e match
+        case ExecuteQuery(p) if p.span == plan.span && p.getClass == plan.getClass =>
+          Some(p)
+        case _: LogicalPlan =>
+          None
+        case e: ExecutionPlan =>
+          e.productIterator.flatMap(find).nextOption()
+        case s: Iterable[?] =>
+          s.iterator.flatMap(find).nextOption()
+        case _ =>
+          None
+    find(compiled)
+
+  private def executeOnItsSites(plan0: LogicalPlan)(using context: Context): QueryResult =
     remoteQueries.clear()
     val inlined                                                   = withModelsInlined(plan0)
     def inlinedFor(plan: LogicalPlan)(using Context): LogicalPlan =

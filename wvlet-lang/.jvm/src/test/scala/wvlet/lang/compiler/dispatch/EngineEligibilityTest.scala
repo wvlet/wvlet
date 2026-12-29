@@ -175,7 +175,9 @@ class EngineEligibilityTest extends UniTest:
   }
 
   test("should refuse division, whose result differs") {
-    refused("from t select id / 2 as h", "has the operator /")
+    // Its type, a double, is refused as well
+    verdict("from t select id / 2 as h").reasons shouldContain
+      "has the operator /, whose result differs"
     refused("from t select id % 2 as h", "has the operator %")
   }
 
@@ -217,7 +219,7 @@ class EngineEligibilityTest extends UniTest:
 
   test("should check the body of a model") {
     allowed("model m = { from t select id }\nfrom m select id")
-    refused("model m = { from t select id / 2 as h }\nfrom m select h", "has the operator /")
+    refused("model m = { from t select id % 2 as h }\nfrom m select h", "has the operator %")
     refused(
       "model m = { from t select d.format('%Y') as y }\nmodel k = { from m }\nfrom k select y",
       "calls format"
@@ -558,6 +560,41 @@ class EngineEligibilityTest extends UniTest:
     // The same table under the other connector's catalog
     verdict(q, to = hive.withCatalog("lake"), access = Some(bob -> policy(read :+ usage*)))
       .reasons shouldBe List("the user may not read lake.s.t on hive")
+  }
+
+  // Hive lost rows of the subtotals of TPC-DS q05 and q14, without an error
+  test("should refuse subtotals") {
+    def sql(groupBy: String) =
+      verdict(s"select id, v, count(*) as n from t group by ${groupBy}", isSQL = true).reasons
+    allowed("from t group by id, v agg _.count as n")
+    sql("id, v") shouldBe Nil
+    verdict("from t group by rollup(id, v) agg _.count as n").reasons shouldContain
+      "calls rollup, which isn't known to agree"
+    verdict("from t group by cube(id, v) agg _.count as n").reasons shouldContain
+      "calls cube, which isn't known to agree"
+    verdict("from { from t group by rollup(id, v) agg _.count as n } select n")
+      .reasons shouldContain "calls rollup, which isn't known to agree"
+    for (groupBy, name) <- Seq(
+        "rollup(id, v)"                 -> "Rollup",
+        "cube(id, v)"                   -> "Cube",
+        "grouping sets ((id, v), (id))" -> "GroupingSets"
+      )
+    do
+      val reasons = sql(groupBy)
+      debug(s"${groupBy}: ${reasons}")
+      reasons.exists(_.contains(name)) shouldBe true
+  }
+
+  test("should refuse the TPC-DS queries with subtotals") {
+    val rollups = Seq(5, 14, 18, 22, 67, 70, 77, 80, 86)
+    for
+      i  <- rollups
+      to <- Seq(hive, connector("wvlet", "wvlet"))
+    do
+      val q       = Files.readString(Paths.get(f"spec/tpcds/q${i}%02d.wv"))
+      val reasons = verdict(q, to).reasons
+      debug(s"q${i} to ${to.name}: ${reasons.mkString("; ")}")
+      reasons shouldContain "calls rollup, which isn't known to agree"
   }
 
   test("should allow only the TPC-H queries that were measured to agree") {

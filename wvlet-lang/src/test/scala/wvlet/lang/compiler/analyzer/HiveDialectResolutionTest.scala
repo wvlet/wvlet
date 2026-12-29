@@ -67,7 +67,7 @@ class HiveDialectResolutionTest extends UniTest:
         |  d.add_months(2) as am,
         |  d.diff_days('2024-03-25'.to_date) as dd,
         |  d.day_of_week as dow,
-        |  d.format('yyyy-MM-dd') as f,
+        |  d.format('%Y-%m-%d') as f,
         |  tt.to_unixtime as ut,
         |""".stripMargin
     val sql = generateSQL(query)
@@ -75,7 +75,7 @@ class HiveDialectResolutionTest extends UniTest:
     sql shouldContain "cast(d + interval (2) month as date)"
     sql shouldContain "datediff(cast('2024-03-25' as date),d)"
     sql shouldContain "pmod(dayofweek(d) + 5, 7) + 1"
-    sql shouldContain "date_format(d,'yyyy-MM-dd')"
+    sql shouldContain "replace('%Y-%m-%d','%Y',date_format(d,'yyyy'))"
     sql shouldContain "datediff(tt,cast('1970-01-01' as date))"
   }
 

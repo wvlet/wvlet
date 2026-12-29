@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.LinePosition
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.ConnectorConfig
@@ -56,17 +57,24 @@ object EngineAgreement:
     )
 
     /** The rows of the query, or the first line of the error */
-    def run(query: String, isSQL: Boolean = false): Either[String, Seq[Seq[Any]]] =
+    def run(
+        query: String,
+        isSQL: Boolean = false,
+        monitor: QueryProgressMonitor = QueryProgressMonitor.noOp,
+        selection: QuerySelection = QuerySelection.All,
+        linePosition: LinePosition = LinePosition.NoPosition
+    ): Either[String, Seq[Seq[Any]]] =
       try
         val r =
           runner.runStatement(
             QueryRequest(
               query = query,
-              querySelection = QuerySelection.All,
+              querySelection = selection,
+              linePosition = linePosition,
               maxRows = Some(10000),
               language = Option.when(isSQL)("sql")
             )
-          )(using QueryProgressMonitor.noOp)
+          )(using monitor)
         def rowsOf(q: QueryResult): Option[TableRows] =
           q match
             case t: TableRows =>

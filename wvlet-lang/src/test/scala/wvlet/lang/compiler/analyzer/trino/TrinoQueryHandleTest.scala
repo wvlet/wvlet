@@ -113,6 +113,8 @@ class TrinoQueryHandleTest extends UniTest:
     List(
       "EXCEEDED_LOCAL_MEMORY_LIMIT" -> StatusCode.RESOURCE_EXHAUSTED,
       "EXCEEDED_TIME_LIMIT"         -> StatusCode.OPERATION_TIMED_OUT,
+      "USER_CANCELED"               -> StatusCode.QUERY_CANCELLED,
+      "ADMINISTRATIVELY_KILLED"     -> StatusCode.QUERY_CANCELLED,
       "DIVISION_BY_ZERO"            -> StatusCode.QUERY_EXECUTION_FAILURE
     ).foreach { (name, code) =>
       val used =

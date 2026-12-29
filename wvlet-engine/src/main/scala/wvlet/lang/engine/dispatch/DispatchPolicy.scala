@@ -55,7 +55,22 @@ case class EngineCandidate(
     startMillis: Double = 0,
     memoryLimitBytes: Option[Long] = None,
     waitMillis: Double = 0
-)
+):
+  /** How many times longer a run took than expected, apart from the start, which stays the same */
+  private[dispatch] def workFactor(millis: Double, expected: Double): Double =
+    val factor =
+      if expected > startMillis then
+        math.max(0, millis - startMillis) / (expected - startMillis)
+      else
+        millis / expected
+    factor.max(1.0 / DispatchPolicy.maxCorrection).min(DispatchPolicy.maxCorrection)
+
+  /** An expected time for a query whose work takes `factor` times longer than expected */
+  private[dispatch] def corrected(expected: Double, factor: Double): Double =
+    val start = math.min(startMillis, expected)
+    start + (expected - start) * factor
+
+end EngineCandidate
 
 /**
   * What [[DispatchPolicy]] chooses from.
@@ -69,6 +84,9 @@ case class EngineCandidate(
   *   Runs of other templates that the user may learn from
   * @param now
   *   Epoch milliseconds
+  * @param tried
+  *   Engines that ran the query, also in runs that tell nothing about one engine and aren't among
+  *   `runs`. A trial isn't repeated there
   */
 case class DispatchRequest(
     default: QueryEngine,
@@ -76,7 +94,8 @@ case class DispatchRequest(
     features: PlanFeatures,
     runs: Seq[PastRun],
     similar: Seq[PastRun],
-    now: Long
+    now: Long,
+    tried: Set[QueryEngine] = Set.empty
 )
 
 /** Where a prediction comes from */
@@ -186,7 +205,7 @@ case class DispatchOptions(
     trials: Boolean = false,
     trialRuns: Int = 3,
     trialBand: Double = 3.0,
-    minGainMillis: Double = 200,
+    minGainMillis: Double = 50,
     margin: Double = 0.1,
     coldMargin: Double = 0.5,
     refreshRuns: Int = 20,
@@ -225,6 +244,13 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
     val failed    = q.candidates.filter(c => isAvoided(c.engine, runs, q))
     val allowed   = q.candidates.filterNot(failed.contains)
     val predicted = allowed.flatMap(c => predict(c, runs, q).map(waiting(_, c))).sortBy(_.millis)
+    // Only a run can tell their time, which may be many times the default's. So they are tried
+    // only when no estimate tells which engine is worth it, and once, also if the query failed
+    val unpredicted =
+      if q.candidates.exists(_.estimatedMillis.isDefined) then
+        Nil
+      else
+        allowed.map(_.engine).filterNot(e => predicted.exists(_.engine == e) || wasTried(e, q))
     def choice(engine: QueryEngine, reason: DispatchReason) = DispatchChoice(
       engine,
       reason,
@@ -242,7 +268,14 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
       predicted.find(_.basis == PredictionBasis.OwnRuns) match
         case Some(p) =>
           // The best of the others takes the place of the default engine
-          val c = compare(p, predicted.filterNot(_.engine == p.engine), runs, q, choice)
+          val c = compare(
+            p,
+            predicted.filterNot(_.engine == p.engine),
+            unpredicted,
+            runs,
+            q,
+            choice
+          )
           if c.reason == DispatchReason.NoClearGain then
             c.copy(reason = DispatchReason.AvoidsFailure)
           else
@@ -255,7 +288,7 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
     else
       predicted.find(_.engine == q.default) match
         case Some(d) if d.basis == PredictionBasis.OwnRuns =>
-          compare(d, predicted.filterNot(_.engine == q.default), runs, q, choice)
+          compare(d, predicted.filterNot(_.engine == q.default), unpredicted, runs, q, choice)
         case d =>
           // The default engine hasn't run the template, but others may have
           coldChoice(d.map(uncorrected(_, q)), predicted.filterNot(_.engine == q.default), q) match
@@ -270,6 +303,7 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
   private def compare(
       default: EnginePrediction,
       others: Seq[EnginePrediction],
+      unpredicted: Seq[QueryEngine],
       runs: Seq[PastRun],
       q: DispatchRequest,
       choice: (QueryEngine, DispatchReason) => DispatchChoice
@@ -283,13 +317,21 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
     val trial        =
       if !isTrialWorth then
         None
-      else if runs.head.number < options.trialRuns + math.max(0, q.candidates.size - 2) then
-        surprising(default +: known, q).orElse(untried(best, cold, q))
       else
-        None
+        val isEarly = runs.head.number < options.trialRuns
+        Option
+          .when(isEarly)(
+            surprising(default +: known, q).orElse(
+              untried(best, cold.filterNot(p => q.tried.contains(p.engine)), q)
+            )
+          )
+          .flatten
+          .map(_.engine)
+          // Later, only if the query takes longer than another engine may need to start
+          .orElse(unpredicted.headOption.filter(_ => isEarly || best.millis >= lateTrialMillis))
     trial match
-      case Some(p) =>
-        choice(p.engine, DispatchReason.Trial)
+      case Some(engine) =>
+        choice(engine, DispatchReason.Trial)
       case None =>
         val old = (default +: known)
           .filter(p => p.engine != best.engine && fitsMemory(p, q))
@@ -309,22 +351,23 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
 
   end compare
 
+  private def wasTried(engine: QueryEngine, q: DispatchRequest): Boolean =
+    q.tried.contains(engine) || q.runs.exists(_.engine == engine)
+
   /** An untried engine that may be faster than the best known one, by its prediction or the rule */
   private def untried(
       best: EnginePrediction,
       cold: Seq[EnginePrediction],
       q: DispatchRequest
   ): Option[EnginePrediction] =
-    def estimated(engine: QueryEngine) = q
+    def candidate(engine: QueryEngine) = q
       .candidates
-      .find(_.engine == engine)
-      .flatMap(_.estimatedMillis)
+      .find(c => c.engine == engine && c.estimatedMillis.exists(_ > 0))
     def byRule(p: EnginePrediction): Option[Double] =
       for
-        a <- estimated(p.engine)
-        b <- estimated(best.engine)
-        if b > 0
-      yield best.millis * a / b
+        a <- candidate(p.engine)
+        b <- candidate(best.engine)
+      yield a.corrected(a.estimatedMillis.get, b.workFactor(best.millis, b.estimatedMillis.get))
     cold
       .filter(fitsMemory(_, q))
       .map(p => p -> byRule(p).fold(p.millis)(math.min(_, p.millis)))
@@ -453,11 +496,10 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
         .sortBy(-_._2.runs)
         .headOption
     def corrected(p: EnginePrediction, of: EngineCandidate => Option[EnginePrediction]) =
-      val factor =
-        known
-          .flatMap((k, own) => of(k).map(own.millis / _.millis))
-          .fold(1.0)(_.max(1.0 / maxCorrection).min(maxCorrection))
-      p.copy(millis = p.millis * factor, highMillis = p.highMillis * factor)
+      val factor = known
+        .flatMap((k, own) => of(k).map(p => k.workFactor(own.millis, p.millis)))
+        .getOrElse(1.0)
+      p.copy(millis = c.corrected(p.millis, factor), highMillis = c.corrected(p.highMillis, factor))
     fromSimilar(c, q)
       .map(corrected(_, fromSimilar(_, q)))
       .orElse(fromEstimate(c).map(corrected(_, fromEstimate)))
@@ -555,10 +597,13 @@ object DispatchPolicy:
   private val maxDistance  = 3.0
 
   // How far one template may be from what others of its kind take
-  private val maxCorrection = 10.0
+  private[dispatch] val maxCorrection = 10.0
 
   // One engine's run that took this many times longer than another's, relative to the rule's estimates
   private val surprise = 3.0
+
+  // Another engine may need this long to start, which a shorter query can't win back
+  private val lateTrialMillis = 1000.0
 
   // The spread of one run, relative to it. That of n runs is assumed to be an n-th of it
   private val unknownSpread = 0.25

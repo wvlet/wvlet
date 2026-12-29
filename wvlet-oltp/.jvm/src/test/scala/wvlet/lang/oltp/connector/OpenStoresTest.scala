@@ -15,15 +15,19 @@ package wvlet.lang.oltp.connector
 
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.oltp.CommitLog
+import wvlet.lang.oltp.HeldLog
+import wvlet.lang.oltp.HeldTruncations
 import wvlet.lang.oltp.LsmStore
 import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.SegmentCommitLog
+import wvlet.lang.oltp.StoreLock
 import wvlet.lang.oltp.TxnRecord
 import wvlet.lang.oltp.table.TableDdl
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
+import scala.util.Try
 
 /** Connectors of one process sharing a store that fails */
 class OpenStoresTest extends UniTest:
@@ -156,6 +160,30 @@ class OpenStoresTest extends UniTest:
       Thread.interrupted() shouldBe true
     ids(a) shouldBe List(1L)
     a.close()
+  }
+
+  test("should keep the folder locked until a flush that outlives the close ends") {
+    val path   = Files.createTempDirectory("open-stores").toString
+    val config = OltpConfig().withMemtableBytes(1)
+    var log    = Option.empty[HeldTruncations]
+    val stores = OpenStores { (dir, config, _) =>
+      val held = HeldTruncations(SegmentCommitLog(dir.resolve("log")))
+      log = Some(held)
+      val s = OltpStore(config, held, LsmStore.open(dir.resolve("runs")))
+      s.closeWaitMillis = 50
+      s
+    }
+    val setup = OpenStores.Setup(
+      TableDdl.parse("create table t (id bigint primary key, v bigint);"),
+      config
+    )
+    val use = stores.acquire(path, setup)
+    put(OltpConnector("app", () => use.store, setup.tables, () => use.release()), 1L)
+    HeldLog.eventually("nothing is flushed")(log.get.reached)
+    use.release()
+    intercept[WvletLangException](StoreLock.acquire(path)).getMessage shouldContain "already open"
+    log.get.release()
+    HeldLog.eventually("the folder stays locked")(Try(StoreLock.acquire(path).release()).isSuccess)
   }
 
 end OpenStoresTest

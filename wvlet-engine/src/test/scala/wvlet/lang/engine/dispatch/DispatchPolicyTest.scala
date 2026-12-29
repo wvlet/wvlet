@@ -74,7 +74,7 @@ class DispatchPolicyTest extends UniTest:
       "cluster: faster in past runs; cluster 2000 ms (1 run), local 6000 ms (1 run)"
     choose(ran(Cluster, 5700), ran(Local, 6000)).engine shouldBe Local
     // A few milliseconds aren't worth it
-    choose(ran(Cluster, 50), ran(Local, 150)).engine shouldBe Local
+    choose(ran(Cluster, 20), ran(Local, 60)).engine shouldBe Local
   }
 
   test("should not depend on the order of the history") {
@@ -215,11 +215,74 @@ class DispatchPolicyTest extends UniTest:
     c.engine shouldBe Cluster
     c.reason shouldBe DispatchReason.Trial
     trials.choose(request(Nil)).engine shouldBe Local
-    trials.choose(request(history(ran(Local, 100)))).engine shouldBe Local
+    trials.choose(request(history(ran(Local, 90)))).engine shouldBe Local
     trials.choose(request(history(Seq.fill(3)(ran(Local, 6000))*))).engine shouldBe Local
     // Not one that is expected to take much longer
     val slow = engines.updated(1, EngineCandidate(Cluster, Some(40000)))
     trials.choose(request(first).copy(candidates = slow)).engine shouldBe Local
+  }
+
+  test("should not expect the start of an engine to take longer with the work") {
+    // The rule expected 200 ms on the local engine, and 750 + 350 ms on the cluster
+    val rule = Seq(
+      EngineCandidate(Local, Some(200)),
+      EngineCandidate(Cluster, Some(1100), startMillis = 750)
+    )
+    val c = trials.choose(request(history(ran(Local, 1600))).copy(candidates = rule))
+    c.predictions.find(_.engine == Cluster).get.millis shouldBe 750.0 + 350 * 8
+    c.engine shouldBe Cluster
+    c.reason shouldBe DispatchReason.Trial
+    // The faster a run on the cluster, the faster the local engine is expected to be
+    val local = Seq(400L, 749L, 751L, 1100L, 3000L).map { ms =>
+      val d = trials.choose(request(history(ran(Cluster, ms))).copy(candidates = rule))
+      d.predictions.find(_.engine == Local).get.millis
+    }
+    local shouldBe local.sorted
+  }
+
+  test("should end the trials with the third run, however many engines there are") {
+    val trino = QueryEngine("trino")
+    val all   = engines :+ EngineCandidate(trino, Some(4000))
+    // The run on Trino took far longer than the rule makes expect, which may have been unusual
+    val runs = Seq(ran(trino, 30_000), ran(Cluster, 3000), ran(Local, 4000))
+    trials.choose(request(history(runs*)).copy(candidates = all)).engine shouldBe Cluster
+  }
+
+  test("should try an unknown engine late only for a query that takes long") {
+    val trino                      = QueryEngine("trino")
+    val unknown                    = Seq(EngineCandidate(Local), EngineCandidate(trino))
+    def next(millis: Long, n: Int) =
+      trials
+        .choose(request(history(Seq.fill(n)(ran(Local, millis))*)).copy(candidates = unknown))
+        .engine
+    next(300, 1) shouldBe trino
+    next(300, 5) shouldBe Local
+    next(3000, 5) shouldBe trino
+  }
+
+  test("should try each engine once when nothing predicts their times") {
+    val hive               = QueryEngine.sql("hive", "batch")
+    val unknown            = Seq(Local, Cluster, hive).map(EngineCandidate(_))
+    def next(rs: PastRun*) = trials.choose(request(history(rs*)).copy(candidates = unknown))
+    val c                  = next(ran(Local, 6000))
+    c.engine shouldBe Cluster
+    c.reason shouldBe DispatchReason.Trial
+    next(ran(Cluster, 2000), ran(Local, 6000)).engine shouldBe hive
+    next(ran(hive, 90000), ran(Cluster, 2000), ran(Local, 6000)).engine shouldBe Cluster
+    for o <- Seq(QueryOutcome.OUT_OF_MEMORY, QueryOutcome.FAILED) do
+      next(ended(hive, o), ran(Cluster, 2000), ran(Local, 6000)).engine shouldBe Cluster
+    // A run that also used another engine isn't among the runs, but counts as a try
+    val mixed = request(history(ran(Local, 6000))).copy(tried = Set(Local, Cluster))
+    trials.choose(mixed).engine shouldBe Local
+    trials.choose(mixed.copy(candidates = unknown)).engine shouldBe hive
+    trials.choose(mixed.copy(candidates = unknown.take(2))).engine shouldBe Local
+    // Not for a short query, or without being asked
+    next(ran(Local, 90)).engine shouldBe Local
+    policy.choose(request(history(ran(Local, 6000))).copy(candidates = unknown)).engine shouldBe
+      Local
+    // An engine without an estimate beside those with one may be far slower
+    val some = request(history(ran(Cluster, 2000), ran(Local, 6000)))
+    trials.choose(some.copy(candidates = engines :+ EngineCandidate(hive))).engine shouldBe Cluster
   }
 
   test("should repeat a run that was unusually long before learning from it") {

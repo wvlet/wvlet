@@ -89,6 +89,12 @@ trait PlanAccelerator:
   def offersQuery(root: RuntimePlan): Boolean = offers(root)
 
   /**
+    * Tells that the subquery `root` is computed while its query is planned. Other plans may be
+    * offered without being run, such as to find the names of their columns
+    */
+  def computesSubquery(root: RuntimePlan): Unit = ()
+
+  /**
     * Whether to run `root`, which this accelerator [[offers]], both accelerated and on the CPU at
     * once ([[race]]). The CPU side is planned as if `offers` were false
     */

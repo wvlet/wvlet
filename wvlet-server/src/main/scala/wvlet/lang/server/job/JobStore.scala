@@ -47,10 +47,13 @@ import wvlet.lang.oltp.mirror.MirrorSubscriber
 import wvlet.lang.oltp.mirror.MirrorTable
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+import wvlet.uni.io.NoSuchFileException
+import wvlet.uni.io.WriteOptions
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ThreadUtil
 import wvlet.uni.weaver.Weaver
 
+import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
@@ -132,7 +135,8 @@ enum JobWrite:
       resultRows: Option[Long] = None,
       clusterQueries: Seq[ClusterQuery] = Nil,
       exitCode: Option[Int] = None,
-      usage: Option[QueryUsage] = None
+      usage: Option[QueryUsage] = None,
+      earlierUsage: Seq[QueryUsage] = Nil
   )
 
   /**
@@ -226,8 +230,8 @@ case class JobEvent(
   *   - Every state change is a fenced transaction: it applies only to the job's current attempt and
   *     only along QUEUED → RUNNING → finished, so a late or repeated report changes nothing.
   *   - `<dir>/format.json` records [[JobStore.FormatVersion]]. A store of another version, or one
-  *     that fails to open, moves aside with its mirror to `<dir>/unreadable-<time>/`, and an empty
-  *     store starts.
+  *     whose files are damaged, moves aside with its mirror to `<dir>/unreadable-<time>/`, and an
+  *     empty store starts. After any other failure, such as an I/O error, opening fails.
   *   - One process owns the folder (`<dir>/LOCK`).
   *   - With [[JobStoreConfig.log]], every commit is an object under `<log>/v1` instead, and the
   *     mirror is `<dir>/object-log-v1/<log id>/wvlet_server`. A server that opens the log takes it
@@ -245,13 +249,17 @@ class JobStore private (
     with LogSupport:
   import JobStore.*
 
-  private val timers: ScheduledExecutorService = Executors.newScheduledThreadPool(
+  private[job] val timers: ScheduledExecutorService = Executors.newScheduledThreadPool(
     1,
     ThreadUtil.newDaemonThreadFactory("wvlet-job-store")
   )
 
   @volatile
   private var closed = false
+
+  /** How long [[close]] waits for a running cut or sweep; tests shorten it */
+  @volatile
+  private[job] var closeWaitMillis: Long = 60000
 
   /** Starts the mirror and retention timers */
   def start(): Unit =
@@ -278,9 +286,25 @@ class JobStore private (
 
   /**
     * Applies `writes` in one transaction, in order, and returns whether each one applied. A write
-    * that the job's state or attempt rejects is skipped; the others still apply
+    * that the job's state or attempt rejects is skipped; the others still apply. While the store
+    * refuses writes, such as on a full disk, this tries again until the store closes, since a lost
+    * change would leave a job in a state it isn't in
     */
-  def write(writes: Seq[JobWrite]): Seq[Boolean] = withTransaction { tx =>
+  def write(writes: Seq[JobWrite]): Seq[Boolean] =
+    var applied = Option.empty[Seq[Boolean]]
+    while applied.isEmpty do
+      try
+        applied = Some(tryWrite(writes))
+      catch
+        case e: WvletLangException if e.statusCode == StatusCode.RESOURCE_EXHAUSTED && !closed =>
+          debug(s"Trying again to write ${writes.size} job changes: ${e.getMessage}")
+    applied.get
+
+  /**
+    * [[write]] for a new request, which fails with RESOURCE_EXHAUSTED while the store refuses
+    * writes
+    */
+  def tryWrite(writes: Seq[JobWrite]): Seq[Boolean] = withTransaction { tx =>
     writes.map(applyWrite(tx, _))
   }
 
@@ -355,7 +379,8 @@ class JobStore private (
             rows,
             clusterQueries,
             exitCode,
-            usage
+            usage,
+            earlierUsage
           ) =>
         require(state.isFinished, s"Not a final state: ${state}")
         val applied =
@@ -379,7 +404,8 @@ class JobStore private (
             val s = JobStage(jobId, part, q.id, q.attempt, q.runMillis, stage)
             tx.put(stageKey(jobId, part, stage.id), Bytes(stageWeaver.toJson(s)))
           for
-            u <- usage
+            // The runs that ended on another engine first, so that the job shows its last one
+            u <- earlierUsage ++ usage
             t <- u.template
           do
             putRun(tx, t, TemplateRun.of(jobId, t, u, at))
@@ -399,21 +425,33 @@ class JobStore private (
     val key    = templateKey(t, number)
     tx.put(key, Bytes(runWeaver.toJson(run.copy(number = number))))
     tx.put(runOfJobKey(run.jobId), key)
-    before
+    val dropped = before
       .groupBy(_._2.engines)
-      .foreach { (engines, runs) =>
-        val kept =
+      .toSeq
+      .flatMap { (engines, runs) =>
+        runs.drop(
           if engines == run.engines then
             RunsPerEngine - 1
           else
             RunsPerEngine
-        runs
-          .drop(kept)
-          .foreach { (k, r) =>
-            tx.delete(k)
-            tx.delete(runOfJobKey(r.jobId))
-          }
+        )
       }
+    dropped.foreach((k, _) => tx.delete(k))
+    // A job may have several runs, and names the last of them that is kept
+    val kept = before.filterNot((k, _) => dropped.exists(_._1 == k))
+    dropped
+      .map(_._2.jobId)
+      .distinct
+      .filterNot(_ == run.jobId)
+      .foreach { jobId =>
+        kept.find(_._2.jobId == jobId) match
+          case Some((k, _)) =>
+            tx.put(runOfJobKey(jobId), k)
+          case None =>
+            tx.delete(runOfJobKey(jobId))
+      }
+
+  end putRun
 
   /**
     * The latest runs of a template on each engine, newest first. The template holds whose runs they
@@ -699,7 +737,14 @@ class JobStore private (
               tx.scanPrefix(launchPrefix(jobId)).foreach((lk, _) => tx.delete(lk))
             tx.get(runOfJobKey(jobId))
               .foreach { rk =>
-                tx.delete(rk)
+                tx.get(rk)
+                  .map(v => runWeaver.fromJson(v.utf8).template)
+                  .foreach { t =>
+                    tx.scanPrefix(templatePrefix(t))
+                      .filter((_, v) => runWeaver.fromJson(v.utf8).jobId == jobId)
+                      .toSeq
+                      .foreach((k, _) => tx.delete(k))
+                  }
                 tx.delete(runOfJobKey(jobId))
               }
             tx.scanPrefix(eventPrefix(jobId)).foreach((ek, _) => tx.delete(ek))
@@ -739,14 +784,14 @@ class JobStore private (
       closed = true
       // Not shutdownNow: a running cut or sweep finishes, and close's own cut never overlaps it
       timers.shutdown()
-      if !timers.awaitTermination(60, TimeUnit.SECONDS) then
+      if !timers.awaitTermination(closeWaitMillis, TimeUnit.MILLISECONDS) then
         warn("A job store mirror cut or sweep is still running at close")
       try
         quietly("mirror")(cut())
         mirror.foreach(_.close())
       finally
         try store.close()
-        finally lock.release()
+        finally lock.releaseWhen(store.hasStopped && timers.isTerminated)
 
   private def readJob(tx: Transaction, jobId: String): Option[JobInfo] = tx
     .get(rowKey(jobId))
@@ -785,6 +830,8 @@ object JobStore extends LogSupport:
   // of what they didn't hold: flow runs (2), tasks (2 and 3), the labels of tasks (2 to 4),
   // history marks (2 to 5), launches (2 to 6), and the runs of templates. The mirror adds their tables with its next cut
   private val ReadableVersions = Set(2, 3, 4, 5, 6, 7, FormatVersion)
+
+  private val FormatFile = "format.json"
 
   /** The folder name of the L-Store database the jobs are mirrored into */
   val MirrorDatabase: String = "wvlet_server"
@@ -1228,7 +1275,7 @@ object JobStore extends LogSupport:
       case Some(uri) =>
         openLog(config, uri)
       case None =>
-        openLocal(config)
+        openLocal(config, OltpStore.open(_))
 
   // Upgrades the label of a log that an older readable version wrote; otherwise moves or deletes
   // nothing, on the object store or in the folder's local store
@@ -1254,47 +1301,82 @@ object JobStore extends LogSupport:
       None
     )
 
-  private def openLocal(config: JobStoreConfig): JobStore =
+  /**
+    * Moves the store aside and starts an empty one only when its files are unreadable to this build
+    * ([[isUnreadable]]). Any other failure, such as an I/O error, leaves them and is thrown
+    */
+  private[job] def openLocal(config: JobStoreConfig, openStore: IOPath => OltpStore): JobStore =
     val dir = IOPath.parse(config.dir)
     FileSystem.createDirectoryIfNotExists(dir)
-    val (opened, lock) =
-      StoreLock.openWith(config.dir) {
-        val aside =
-          if !FileSystem.exists(dir / "store") then
-            // A move aside that a crash cut short: a mirror can't follow another store
-            Option.when(FileSystem.exists(dir / MirrorDatabase))(
-              moveAside(dir, "its mirror was left without the store")
-            )
-          else
-            val version = readFormat(dir)
-            Option.when(!version.exists(ReadableVersions.contains))(
-              moveAside(
-                dir,
-                s"format version ${version.map(_.toString).getOrElse("unknown")}, " +
-                  s"this build reads ${ReadableVersions.toSeq.sorted.mkString(" and ")}"
+    val lock  = StoreLock.acquire(config.dir)
+    var store = Option.empty[OltpStore]
+    // The folder that this open moved files to
+    var aside = Option.empty[String]
+    try
+      // One listing, which fails when the disk does. `exists` would take a store for a missing one
+      val names  = FileSystem.list(dir).map(_.fileName).toSet
+      val format =
+        if names.contains("store") then
+          readFormat(dir)
+        else
+          None
+      if !names.contains("store") then
+        // A move aside that a crash cut short: a mirror can't follow another store
+        if names.contains(MirrorDatabase) then
+          aside = Some(moveAside(dir, "its mirror was left without the store"))
+      else if !format.exists(ReadableVersions.contains) then
+        aside = Some(
+          moveAside(
+            dir,
+            s"format version ${format.map(_.toString).getOrElse("unknown")}, " +
+              s"this build reads ${ReadableVersions.toSeq.sorted.mkString(" and ")}"
+          )
+        )
+      try
+        store = Some(openStore(dir / "store"))
+      catch
+        case e: WvletLangException if isUnreadable(e) =>
+          val moved = moveAside(dir, s"it failed to open: ${e.getMessage}")
+          aside = aside.orElse(Some(moved))
+          store = Some(openStore(dir / "store"))
+      if aside.isDefined || !format.contains(FormatVersion) then
+        writeFormat(dir)
+      JobStore(
+        config,
+        store.get,
+        lock,
+        openMirror(store.get, config.dir),
+        s"${config.dir}/${MirrorDatabase}",
+        aside
+      )
+    catch
+      case e: Throwable =>
+        try
+          store.foreach(_.close())
+        catch
+          case NonFatal(x) =>
+            e.addSuppressed(x)
+        lock.releaseWhen(store.forall(_.hasStopped))
+        e match
+          case NonFatal(_) =>
+            throw StatusCode
+              .INTERNAL_ERROR
+              .newException(
+                s"Can't open the job store in ${config.dir}: ${e}. " +
+                  s"Its history is kept${aside.fold("")(a => s" in ${a}")}. " +
+                  "Start the server again once the cause is fixed",
+                e
               )
-            )
-        val (store, aside2) =
-          try
-            (OltpStore.open(dir / "store"), aside)
-          catch
-            case NonFatal(e) =>
-              val moved = moveAside(dir, s"it failed to open: ${e.getMessage}")
-              (OltpStore.open(dir / "store"), aside.orElse(Some(moved)))
-        FileSystem.writeString(dir / "format.json", formatWeaver.toJson(StoreFormat(FormatVersion)))
-        (store, aside2)
-      }
-    val (store, aside) = opened
-    JobStore(
-      config,
-      store,
-      lock,
-      openMirror(store, config.dir),
-      s"${config.dir}/${MirrorDatabase}",
-      aside
-    )
+          case _ =>
+            throw e
+    end try
 
   end openLocal
+
+  /** Whether the store found that its files are damaged, or of a format this build can't read */
+  private def isUnreadable(e: WvletLangException): Boolean =
+    e.statusCode == StatusCode.CORRUPTED_LOG_RECORD ||
+      e.statusCode == StatusCode.CORRUPTED_DATA_FILE
 
   // The mirror of `store` in folder `dir`; None, with a warning, when it can't be opened
   private def openMirror(store: OltpStore, dir: String): Option[MirrorSubscriber] =
@@ -1322,23 +1404,39 @@ object JobStore extends LogSupport:
         warn(s"Job history won't be mirrored into ${MirrorDatabase}: ${e.getMessage}")
         None
 
+  // The version in format.json: None without the file, and -1 when it holds something else. An I/O
+  // error is thrown
   private def readFormat(dir: IOPath): Option[Int] =
-    val f = dir / "format.json"
-    if FileSystem.exists(f) then
+    try
+      // Not readString, which reports bytes that aren't UTF-8 as an I/O error
+      val json = String(FileSystem.readBytes(dir / FormatFile), StandardCharsets.UTF_8)
       try
-        Some(formatWeaver.fromJson(FileSystem.readString(f)).version)
+        Some(formatWeaver.fromJson(json).version)
       catch
         case NonFatal(_) =>
           Some(-1)
-    else
-      None
+    catch
+      case _: NoSuchFileException =>
+        None
+
+  // Replaced as a whole: a file cut short by a full disk or a power loss would make the next open
+  // move a good store aside
+  private def writeFormat(dir: IOPath): Unit =
+    val tmp = dir / s"${FormatFile}.tmp"
+    FileSystem.writeString(
+      tmp,
+      formatWeaver.toJson(StoreFormat(FormatVersion)),
+      WriteOptions.default.withSync(true)
+    )
+    FileSystem.atomicReplace(tmp, dir / FormatFile)
+    FileSystem.syncDirectory(dir)
 
   // Moves `names`, by default the OLTP store and its mirror, to unreadable-<time>/, and returns that
   // folder
   private def moveAside(
       dir: IOPath,
       reason: String,
-      names: Seq[String] = Seq("store", MirrorDatabase, "format.json")
+      names: Seq[String] = Seq("store", MirrorDatabase, FormatFile)
   ): String =
     val aside = dir / s"unreadable-${asideTimestamp.format(Instant.now())}"
     FileSystem.createDirectoryIfNotExists(aside)

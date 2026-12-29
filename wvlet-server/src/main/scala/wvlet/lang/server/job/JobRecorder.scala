@@ -97,7 +97,8 @@ class JobRecorder(store: JobStore) extends QueryEventListener with LogSupport:
             e.errorMessage,
             e.resultRows.map(_.toLong),
             e.clusterQueries,
-            usage = e.usage
+            usage = e.usage,
+            earlierUsage = e.earlierUsage
           )
         }
 

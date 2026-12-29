@@ -585,6 +585,9 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       case _ =>
         None
 
+  /** The query that runs next is all that its script does, and nothing reads its rows later */
+  protected def soleQueryStarts(): Unit = {}
+
   private def reportTemplate(
       query: LogicalPlan,
       write: Option[String] = None,
@@ -822,6 +825,8 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     def runQuery(q: ExecuteQuery, plan: LogicalPlan)(using ctx: Context): QueryResult =
       if soleQuery.exists(_ eq q) then
         reportTemplate(plan)
+        if !tested.exists(_ eq q) then
+          soleQueryStarts()
       if closing.exists(_ eq q) then
         ctx
           .queryProgressMonitor
