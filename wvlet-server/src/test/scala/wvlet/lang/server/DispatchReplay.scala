@@ -90,6 +90,18 @@ case class ReplayResult(
 ):
   def overBest: Double = millis / bestMillis
 
+/** A run that took over 1.2 times the default engine's time plus one second, and why it was made */
+case class SlowChoice(
+    policy: String,
+    template: String,
+    params: String,
+    run: Int,
+    engine: String,
+    millis: Double,
+    defaultMillis: Double,
+    reason: String
+)
+
 /**
   * Runs policies over measured runs, without the engines. Each arrival takes one of the measured
   * times of its query on the engine that the policy chose; a failure costs its time and a run
@@ -156,6 +168,10 @@ class DispatchReplay(
       .map(t => t -> engines.filterNot(e => excluded.contains((t, e))))
       .filter(_._2.nonEmpty)
       .toMap
+
+  /** The choices so far that were slower than the limit, from the fourth run of a template on */
+  var slow               = Vector.empty[SlowChoice]
+  private var lastReason = ""
 
   private def mean(rs: Seq[MeasuredRun]): Double = rs.map(_.millis).sum / rs.size
 
@@ -270,13 +286,29 @@ class DispatchReplay(
           val byName  = allowed(q._1).map(e => engineOf(e) -> e).toMap
           val request = DispatchRequest(
             engineOf(default),
-            byName.keys.toSeq.sortBy(_.toString).map(e => EngineCandidate(e, estimate(e, f))),
+            byName
+              .keys
+              .toSeq
+              .sortBy(_.toString)
+              .map(e =>
+                EngineCandidate(
+                  e,
+                  estimate(e, f),
+                  startMillis =
+                    if e == QueryEngine.Cluster then
+                      ModeOptions().clusterStartMillis
+                    else
+                      0
+                )
+              ),
             f,
             history(q._1),
             history.iterator.filter(_._1 != q._1).flatMap(_._2.take(3)).toSeq,
             now
           )
-          byName(policy.choose(request).engine)
+          val c = policy.choose(request)
+          lastReason = c.explain
+          byName(c.engine)
         )
       }
       singles ++ rule ++ learned
@@ -341,6 +373,18 @@ class DispatchReplay(
           else
             r.millis
         val best = allowed(q._1).map(cost(q, _)).min
+        if counts(q._1) > 3 && cost(q, engine) > cost(q, default) * 1.2 + 1000 then
+          slow :+=
+            SlowChoice(
+              name,
+              q._1,
+              q._2,
+              counts(q._1),
+              engine,
+              cost(q, engine),
+              cost(q, default),
+              lastReason
+            )
         if counts(q._1) <= 3 then
           result = result.copy(
             earlyMillis = result.earlyMillis + took,
@@ -533,6 +577,18 @@ object DispatchReplay:
           )
         }
     end for
+    println(
+      "SLOW\tdefault\tpolicy\ttemplate\tparameters\trun\tengine\tmillis\tdefault_millis\treason"
+    )
+    for
+      d <- defaults
+      c <- replays(d).slow
+      if c.policy.startsWith("learned")
+    do
+      println(
+        s"SLOW\t${d}\t${c.policy}\t${c.template}\t${c.params}\t${c.run}\t${c.engine}\t" +
+          f"${c.millis}%.0f\t${c.defaultMillis}%.0f\t${c.reason}"
+      )
 
   end main
 

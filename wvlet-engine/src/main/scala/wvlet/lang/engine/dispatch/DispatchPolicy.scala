@@ -55,7 +55,22 @@ case class EngineCandidate(
     startMillis: Double = 0,
     memoryLimitBytes: Option[Long] = None,
     waitMillis: Double = 0
-)
+):
+  /** How many times longer a run took than expected, apart from the start, which stays the same */
+  private[dispatch] def workFactor(millis: Double, expected: Double): Double =
+    val factor =
+      if expected > startMillis then
+        math.max(0, millis - startMillis) / (expected - startMillis)
+      else
+        millis / expected
+    factor.max(1.0 / DispatchPolicy.maxCorrection).min(DispatchPolicy.maxCorrection)
+
+  /** An expected time for a query whose work takes `factor` times longer than expected */
+  private[dispatch] def corrected(expected: Double, factor: Double): Double =
+    val start = math.min(startMillis, expected)
+    start + (expected - start) * factor
+
+end EngineCandidate
 
 /**
   * What [[DispatchPolicy]] chooses from.
@@ -303,7 +318,7 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
       if !isTrialWorth then
         None
       else
-        val isEarly = runs.head.number < options.trialRuns + math.max(0, q.candidates.size - 2)
+        val isEarly = runs.head.number < options.trialRuns
         Option
           .when(isEarly)(
             surprising(default +: known, q).orElse(
@@ -312,7 +327,8 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
           )
           .flatten
           .map(_.engine)
-          .orElse(unpredicted.headOption)
+          // Later, only if the query takes longer than another engine may need to start
+          .orElse(unpredicted.headOption.filter(_ => isEarly || best.millis >= lateTrialMillis))
     trial match
       case Some(engine) =>
         choice(engine, DispatchReason.Trial)
@@ -344,16 +360,14 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
       cold: Seq[EnginePrediction],
       q: DispatchRequest
   ): Option[EnginePrediction] =
-    def estimated(engine: QueryEngine) = q
+    def candidate(engine: QueryEngine) = q
       .candidates
-      .find(_.engine == engine)
-      .flatMap(_.estimatedMillis)
+      .find(c => c.engine == engine && c.estimatedMillis.exists(_ > 0))
     def byRule(p: EnginePrediction): Option[Double] =
       for
-        a <- estimated(p.engine)
-        b <- estimated(best.engine)
-        if b > 0
-      yield best.millis * a / b
+        a <- candidate(p.engine)
+        b <- candidate(best.engine)
+      yield a.corrected(a.estimatedMillis.get, b.workFactor(best.millis, b.estimatedMillis.get))
     cold
       .filter(fitsMemory(_, q))
       .map(p => p -> byRule(p).fold(p.millis)(math.min(_, p.millis)))
@@ -482,11 +496,10 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
         .sortBy(-_._2.runs)
         .headOption
     def corrected(p: EnginePrediction, of: EngineCandidate => Option[EnginePrediction]) =
-      val factor =
-        known
-          .flatMap((k, own) => of(k).map(own.millis / _.millis))
-          .fold(1.0)(_.max(1.0 / maxCorrection).min(maxCorrection))
-      p.copy(millis = p.millis * factor, highMillis = p.highMillis * factor)
+      val factor = known
+        .flatMap((k, own) => of(k).map(p => k.workFactor(own.millis, p.millis)))
+        .getOrElse(1.0)
+      p.copy(millis = c.corrected(p.millis, factor), highMillis = c.corrected(p.highMillis, factor))
     fromSimilar(c, q)
       .map(corrected(_, fromSimilar(_, q)))
       .orElse(fromEstimate(c).map(corrected(_, fromEstimate)))
@@ -584,10 +597,13 @@ object DispatchPolicy:
   private val maxDistance  = 3.0
 
   // How far one template may be from what others of its kind take
-  private val maxCorrection = 10.0
+  private[dispatch] val maxCorrection = 10.0
 
   // One engine's run that took this many times longer than another's, relative to the rule's estimates
   private val surprise = 3.0
+
+  // Another engine may need this long to start, which a shorter query can't win back
+  private val lateTrialMillis = 1000.0
 
   // The spread of one run, relative to it. That of n runs is assumed to be an n-th of it
   private val unknownSpread = 0.25

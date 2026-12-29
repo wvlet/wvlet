@@ -1409,9 +1409,10 @@ class RuntimeBinder(planner: Planner):
       val p = RuntimePlan.Values(columnsOf(schema), rows)
       Lowered(p, planner.lower(p))
 
-    override def compute(p: Lowered): Batch = Operator.materialize(
-      planner.physical(lowered(p.plan).op)
-    )
+    override def compute(p: Lowered): Batch =
+      val l = lowered(p.plan)
+      planner.computesSubquery(l.plan)
+      Operator.materialize(planner.physical(l.op))
 
     override def union(inputs: IndexedSeq[Lowered], schema: Schema): Lowered = Lowered(
       RuntimePlan.Union(inputs.map(_.plan), columnsOf(schema)),

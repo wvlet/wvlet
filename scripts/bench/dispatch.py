@@ -37,6 +37,7 @@ p.add_argument("--rounds", type=int, default=3)
 p.add_argument("--limit", type=int, default=600, help="seconds per query")
 p.add_argument("--no-warm-up", action="store_true", help="for data larger than the memory")
 p.add_argument("--out", default="runs.jsonl")
+p.add_argument("--parameters", choices=["old", "new"], default="old", help="which parameter sets of the queries")
 o = p.parse_args()
 
 D = os.path.abspath(o.dir)
@@ -49,29 +50,46 @@ TOKEN = "dispatch-bench"
 CORES = os.cpu_count()
 
 # TPC-H 2.4: the values that the specification lets vary, as (text in spec/tpch, other values)
+# The parameters of each query: those of the spec folder, then other sets, which replace them. The
+# sets `old` were used to develop the policy, and `new` only to confirm it
 TPCH = {
-    "q1": [("1998-09-02", "1998-08-15", "1998-09-28")],
-    "q2": [("p_size = 15", "p_size = 38", "p_size = 7"), ("BRASS", "TIN", "STEEL"), ("EUROPE", "ASIA", "AMERICA")],
-    "q3": [("BUILDING", "MACHINERY", "HOUSEHOLD"), ("1995-03-15", "1995-03-05", "1995-03-28")],
-    "q4": [("1993-07-01", "1995-02-01", "1997-05-01"), ("1993-10-01", "1995-05-01", "1997-08-01")],
-    "q5": [("ASIA", "AFRICA", "EUROPE"), ("1995-01-01", "1994-01-01x", "1997-01-01"), ("1994-01-01'", "1993-01-01'", "1996-01-01'")],
-    "q6": [("1995-01-01", "1994-01-01x", "1997-01-01"), ("1994-01-01'", "1993-01-01'", "1996-01-01'"), ("0.05", "0.02", "0.07"), ("0.07\n", "0.04\n", "0.09\n"), ("< 24", "< 25", "< 24")],
-    "q7": [("FRANCE", "JAPAN", "KENYA"), ("GERMANY", "INDIA", "PERU")],
-    "q8": [("AMERICA", "ASIA", "AFRICA"), ("BRAZIL", "INDIA", "KENYA"), ("ECONOMY ANODIZED STEEL", "SMALL PLATED COPPER", "PROMO BRUSHED NICKEL")],
-    "q9": [("green", "dim", "rosy")],
-    "q10": [("1994-01-01", "1993-06-01", "1995-01-01"), ("1993-10-01", "1993-03-01", "1994-10-01")],
-    "q11": [("GERMANY", "PERU", "CANADA")],
-    "q12": [("MAIL", "RAIL", "AIR"), ("SHIP", "FOB", "TRUCK"), ("1995-01-01", "1994-01-01x", "1997-01-01"), ("1994-01-01'", "1993-01-01'", "1996-01-01'")],
-    "q13": [("special", "pending", "express"), ("requests", "accounts", "packages")],
-    "q14": [("1995-10-01", "1994-04-01", "1997-07-01"), ("1995-09-01", "1994-03-01", "1997-06-01")],
-    "q15": [("1996-04-01", "1993-08-01", "1997-10-01"), ("1996-01-01", "1993-05-01", "1997-07-01")],
-    "q16": [("Brand#45", "Brand#21", "Brand#53"), ("MEDIUM POLISHED", "STANDARD BURNISHED", "LARGE BRUSHED")],
-    "q17": [("Brand#23", "Brand#42", "Brand#15"), ("MED BOX", "JUMBO JAR", "LG CAN")],
-    "q18": [("> 300", "> 313", "> 315")],
-    "q19": [("Brand#12", "Brand#41", "Brand#55"), ("Brand#23", "Brand#14", "Brand#31"), ("Brand#34", "Brand#25", "Brand#52")],
-    "q20": [("forest", "azure", "ivory"), ("1995-01-01", "1994-01-01x", "1997-01-01"), ("1994-01-01'", "1993-01-01'", "1996-01-01'"), ("CANADA", "EGYPT", "IRAN")],
-    "q21": [("SAUDI ARABIA", "CHINA", "ROMANIA")],
-    "q22": [("'13', '31', '23', '29', '30', '18', '17'", "'20', '14', '32', '25', '11', '27', '33'", "'10', '22', '28', '16', '34', '19', '12'")],
+    "q1": [("1998-09-02", "1998-08-15", "1998-09-28", "1998-09-10", "1998-08-28")],
+    "q2": [("p_size = 15", "p_size = 38", "p_size = 7", "p_size = 24", "p_size = 41"), ("BRASS", "TIN", "STEEL", "COPPER", "NICKEL"), ("EUROPE", "ASIA", "AMERICA", "AFRICA", "MIDDLE EAST")],
+    "q3": [("BUILDING", "MACHINERY", "HOUSEHOLD", "AUTOMOBILE", "FURNITURE"), ("1995-03-15", "1995-03-05", "1995-03-28", "1995-03-10", "1995-03-21")],
+    "q4": [("1993-07-01", "1995-02-01", "1997-05-01", "1994-03-01", "1996-08-01"), ("1993-10-01", "1995-05-01", "1997-08-01", "1994-06-01", "1996-11-01")],
+    "q5": [("ASIA", "AFRICA", "EUROPE", "AMERICA", "MIDDLE EAST"), ("1995-01-01", "1994-01-01x", "1997-01-01", "1996-01-01x", "1994-01-01x"), ("1994-01-01'", "1993-01-01'", "1996-01-01'", "1995-01-01'", "1993-01-01'")],
+    "q6": [("1995-01-01", "1994-01-01x", "1997-01-01", "1996-01-01x", "1994-01-01x"), ("1994-01-01'", "1993-01-01'", "1996-01-01'", "1995-01-01'", "1993-01-01'"), ("0.05", "0.02", "0.07", "0.03", "0.06"), ("0.07\n", "0.04\n", "0.09\n", "0.05\n", "0.08\n"), ("< 24", "< 25", "< 24", "< 25", "< 24")],
+    "q7": [("FRANCE", "JAPAN", "KENYA", "CHINA", "BRAZIL"), ("GERMANY", "INDIA", "PERU", "EGYPT", "CANADA")],
+    "q8": [("AMERICA", "ASIA", "AFRICA", "EUROPE", "AFRICA"), ("BRAZIL", "INDIA", "KENYA", "ROMANIA", "MOROCCO"), ("ECONOMY ANODIZED STEEL", "SMALL PLATED COPPER", "PROMO BRUSHED NICKEL", "STANDARD POLISHED TIN", "MEDIUM ANODIZED BRASS")],
+    "q9": [("green", "dim", "rosy", "navy", "peru")],
+    "q10": [("1994-01-01", "1993-06-01", "1995-01-01", "1993-09-01", "1994-05-01"), ("1993-10-01", "1993-03-01", "1994-10-01", "1993-06-01", "1994-02-01")],
+    "q11": [("GERMANY", "PERU", "CANADA", "JAPAN", "FRANCE")],
+    "q12": [("MAIL", "RAIL", "AIR", "REG AIR", "FOB"), ("SHIP", "FOB", "TRUCK", "TRUCK", "RAIL"), ("1995-01-01", "1994-01-01x", "1997-01-01", "1996-01-01x", "1994-01-01x"), ("1994-01-01'", "1993-01-01'", "1996-01-01'", "1995-01-01'", "1993-01-01'")],
+    "q13": [("special", "pending", "express", "unusual", "special"), ("requests", "accounts", "packages", "deposits", "packages")],
+    "q14": [("1995-10-01", "1994-04-01", "1997-07-01", "1996-02-01", "1993-06-01"), ("1995-09-01", "1994-03-01", "1997-06-01", "1996-01-01", "1993-05-01")],
+    "q15": [("1996-04-01", "1993-08-01", "1997-10-01", "1994-11-01", "1997-02-01"), ("1996-01-01", "1993-05-01", "1997-07-01", "1994-08-01", "1996-11-01")],
+    "q16": [("Brand#45", "Brand#21", "Brand#53", "Brand#13", "Brand#34"), ("MEDIUM POLISHED", "STANDARD BURNISHED", "LARGE BRUSHED", "ECONOMY PLATED", "SMALL ANODIZED")],
+    "q17": [("Brand#23", "Brand#42", "Brand#15", "Brand#31", "Brand#54"), ("MED BOX", "JUMBO JAR", "LG CAN", "SM PACK", "WRAP CASE")],
+    "q18": [("> 300", "> 313", "> 315", "> 312", "> 314")],
+    "q19": [("Brand#12", "Brand#41", "Brand#55", "Brand#22", "Brand#43"), ("Brand#23", "Brand#14", "Brand#31", "Brand#51", "Brand#24"), ("Brand#34", "Brand#25", "Brand#52", "Brand#15", "Brand#33")],
+    "q20": [("forest", "azure", "ivory", "salmon", "linen"), ("1995-01-01", "1994-01-01x", "1997-01-01", "1996-01-01x", "1994-01-01x"), ("1994-01-01'", "1993-01-01'", "1996-01-01'", "1995-01-01'", "1993-01-01'"), ("CANADA", "EGYPT", "IRAN", "PERU", "KENYA")],
+    "q21": [("SAUDI ARABIA", "CHINA", "ROMANIA", "INDIA", "GERMANY")],
+    "q22": [("'13', '31', '23', '29', '30', '18', '17'", "'20', '14', '32', '25', '11', '27', '33'", "'10', '22', '28', '16', '34', '19', '12'", "'15', '21', '26', '12', '24', '33', '30'", "'31', '19', '23', '13', '27', '10', '29'")],
+}
+
+# Of the TPC-DS queries without a year or month
+TPCDS = {
+    "q03": [("i_manufact_id = 128", "i_manufact_id = 436", "i_manufact_id = 77")],
+    "q09": [("between 1 and 20", "between 2 and 19", "between 1 and 18")],
+    "q24": [("'peach'", "'pale'", "'chiffon'")],
+    "q28": [("between 0 and 5", "between 1 and 5", "between 0 and 4")],
+    "q41": [("738", "700", "850")],
+    "q44": [("ss_store_sk = 4", "ss_store_sk = 7", "ss_store_sk = 10")],
+    "q84": [("'Edgewood'", "'Fairview'", "'Midway'"), ("38128", "30128", "50128")],
+    "q88": [("hd_dep_count = 4", "hd_dep_count = 3", "hd_dep_count = 1")],
+    "q90": [("hd_dep_count = 6", "hd_dep_count = 3", "hd_dep_count = 8")],
+    "q93": [("'reason 28'", "'reason 30'", "'reason 12'")],
+    "q96": [("t_hour = 20", "t_hour = 8", "t_hour = 16")],
 }
 
 
@@ -110,6 +128,25 @@ def tables(data):
     return sorted(os.listdir(f"{D}/tables/{data}"))
 
 
+def other_months(text, i):
+    """The query for the next year (1) or the one before (2), within the five years of the sales"""
+    year = r"(?<![\d.])(199[89]|200[0-3])(?=['\-Q\s,)+]|$)"
+    years = [int(y) for y in re.findall(year, text)]
+    # Those that the query computes, such as 1999 + 1
+    years += [int(y) + int(sign + n) for y, sign, n in re.findall(r"(?<![\d.])(199[89]|200[0-3]) *([+-]) *(1)\b", text)]
+    step = {1: 1, 2: -1}[i]
+    if "+ 23" in text and not years:
+        # Two years of months, of which the later ones would be after the sales
+        step = -i
+    if years and not (1998 <= min(years) + step and max(years) + step <= 2002):
+        # Two years the other way
+        step *= -2
+        if not (1998 <= min(years) + step and max(years) + step <= 2002):
+            return text
+    text = re.sub(year, lambda m: str(int(m[1]) + step), text)
+    return re.sub(r"(?<![\d.])(11[789]\d|12[012]\d)(?![\d.])", lambda m: str(int(m[1]) + 12 * step), text) if "month_seq" in text else text
+
+
 def queries(data):
     suite, scale = data.split("-")
     names = sorted((f[:-3] for f in os.listdir(f"{o.spec}/{suite}") if re.fullmatch(r"q\d+\.wv", f)), key=lambda q: int(q[1:]))
@@ -118,13 +155,19 @@ def queries(data):
         names = [q for q in names if q not in ("q11", "q20")]
     for q in names:
         text = open(f"{o.spec}/{suite}/{q}.wv").read()
-        for i in range(3 if suite == "tpch" else 1):
+        tpch = suite == "tpch"
+        for i in {"old": (0, 1, 2) if tpch else (0,), "new": (3, 4) if tpch else (1, 2)}[o.parameters]:
             t = text
-            for old, *new in TPCH[q] if suite == "tpch" else []:
+            for old, *new in (TPCH[q] if tpch else TPCDS.get(q, [])):
                 if old not in t:
                     sys.exit(f"{q} has no {old!r}")
                 # An x keeps a value from being replaced again by the next pair
                 t = t.replace(old, new[i - 1]) if i else t
+            if not tpch and i:
+                t = other_months(t, i)
+                if t == text:
+                    print(f"{q} has no parameter to change")
+                    continue
             t = re.sub(r"(\d)x'", r"\1'", t)
             if q == "q11" and suite == "tpch":
                 t = t.replace("0.0001000000", f"{0.0001 / float(scale):.10f}")
@@ -138,7 +181,7 @@ def setup():
         data, folder = d.split("=")
         for f in os.listdir(folder):
             t = f.removesuffix(".parquet")
-            if f != t or os.path.isdir(f"{folder}/{f}"):
+            if not t.startswith("_") and (f != t or os.path.isdir(f"{folder}/{f}")):
                 files = f"{folder}/{f}" if f != t else f"{folder}/{f}/*.parquet"
                 both(f"mkdir -p {D}/tables/{data}/{t} && ln -f {files} {D}/tables/{data}/{t}/")
     profiles = []
@@ -429,7 +472,7 @@ def run(engine, wanted):
         profile = f"{engine if engine in ('trino', 'hive') else 'wvlet'}-{data}"
         # Round 0 warms up the engine and the page cache, and isn't replayed. Hive starts processes
         # for each query, so it needs only one
-        warm = [x for x in qs if x[1] == "p0"][:1 if engine == "hive" else None]
+        warm = [x for n, x in enumerate(qs) if n == 0 or qs[n - 1][0] != x[0]][:1 if engine == "hive" else None]
         lines += [f"{t}\t{ps}\t{engine}\t{r}\t{profile}\t{f}" for r in range(1 if o.no_warm_up else 0, o.rounds + 1) for t, ps, f in (qs if r else warm)]
     listed = f"{D}/list-{engine}.tsv"
     os.makedirs(f"{D}/work", exist_ok=True)

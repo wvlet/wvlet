@@ -308,13 +308,20 @@ class ModeSelector(
 
   /**
     * `d`, changed by what the past runs of the query say: never a forced mode, and nothing without
-    * a worker to compare with
+    * a worker to compare with. `read` is what the whole query reads, with the subqueries that the
+    * plan of `d` no longer has, as they were computed while planning
     */
-  def learn(d: ModeDecision, history: QueryHistory, now: Long): ModeDecision =
+  def learn(
+      d: ModeDecision,
+      history: QueryHistory,
+      now: Long,
+      read: Option[InputSize] = None
+  ): ModeDecision =
     if d.forced || noWorkers || options.learning == ModeLearning.Off || history.runs.isEmpty then
       d
     else
-      val isSized = d.input.unknown == 0
+      val input   = read.getOrElse(d.input)
+      val isSized = input.unknown == 0
       val policy = DispatchPolicy(DispatchOptions(trials = options.learning == ModeLearning.Trials))
       val default =
         if d.mode == ExecutionMode.Distributed then
@@ -325,15 +332,15 @@ class ModeSelector(
         DispatchRequest(
           default,
           Seq(
-            EngineCandidate(QueryEngine.Local, Option.when(isSized)(d.localMillis)),
+            EngineCandidate(QueryEngine.Local, Option.when(isSized)(localMillis(input.bytes))),
             EngineCandidate(
               QueryEngine.Cluster,
-              Option.when(isSized)(runMillis(d.input.bytes)),
+              Option.when(isSized)(runMillis(input.bytes)),
               startMillis = options.clusterStartMillis,
               waitMillis = waitMillis
             )
           ),
-          history.features.copy(inputBytes = Option.when(isSized)(d.input.bytes)),
+          history.features.copy(inputBytes = Option.when(isSized)(input.bytes)),
           history.runs,
           Nil,
           now,
@@ -360,5 +367,27 @@ class ModeSelector(
         durability = options.durability.orElse(Some(durabilityOf(mode, millis))),
         learned = Some(choice.explain)
       )
+
+  end learn
+
+  /**
+    * The decision for a query before its plan is known, for the subqueries computed while planning:
+    * by its past runs, on the input of the latest one. None without past runs
+    */
+  def learnAhead(history: QueryHistory, now: Long): Option[ModeDecision] = history
+    .runs
+    .maxByOption(_.number)
+    .map { last =>
+      val input = last.features.inputBytes.fold(InputSize(0, 1, 1))(InputSize(_, 1, 0))
+      val d     = decide(input)
+      // The size rule decides for each part, so a large query may have run on the local engine
+      val mode =
+        if history.runs.forall(_.engine == QueryEngine.Cluster) then
+          d.mode
+        else
+          ExecutionMode.Local
+      learn(d.copy(mode = mode), history, now)
+    }
+    .filter(_.learned.isDefined)
 
 end ModeSelector

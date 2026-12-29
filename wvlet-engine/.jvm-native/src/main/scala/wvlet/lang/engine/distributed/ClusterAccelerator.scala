@@ -70,6 +70,21 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
     var ofQuery = Option.empty[ModeDecision]
 
     val decisions = java.util.IdentityHashMap[RuntimePlan, ModeDecision]()
+
+    // The scans of the subqueries computed before the query itself was planned, and their input
+    var computed      = Vector.empty[RuntimePlan.Scan]
+    var computedInput = InputSize.empty
+
+    // What the past runs say, for those subqueries
+    lazy val ahead: Option[ModeDecision] = selector
+      .zip(history)
+      .flatMap((s, h) => s.learnAhead(h, System.currentTimeMillis()))
+
+    /** The past runs' decision to run the whole query on the cluster, its subqueries included */
+    def movesAll: Option[ModeDecision] = ofQuery
+      .orElse(ahead)
+      .filter(d => d.learned.isDefined && d.mode == ExecutionMode.Distributed)
+
     // Why the cluster doesn't accept a plan
     val declined = java.util.IdentityHashMap[RuntimePlan, Seq[String]]()
     // The metadata files of the tables on file systems that the query reads
@@ -85,6 +100,8 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
       if hidden.nonEmpty then
         warn(s"The server runs a query itself, as ${HiddenTables.Reason}: ${e.getMessage}")
       hidden.nonEmpty
+
+  end Planning
 
   private val planning = ThreadLocal[Planning]()
 
@@ -117,7 +134,7 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
           .map(_.input)
           .filter(_.scans > 0)
           .foreach { input =>
-            val f = QueryTemplates.withInput(PlanFeatures(), r, input)
+            val f = QueryTemplates.withInput(PlanFeatures(), r, input, p.computed)
             monitor.inputEstimated(f.inputBytes, f.inputRows)
           }
       }
@@ -188,7 +205,10 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
     val p = Option(planning.get())
     p.flatMap(q => Option(q.decisions.get(root)))
       .getOrElse {
-        val d = s.decide(root)
+        val own = s.decide(root)
+        val d   =
+          p.flatMap(_.movesAll)
+            .fold(own)(m => own.copy(mode = m.mode, durability = m.durability, learned = m.learned))
         debug(s"Mode of a plan of ${root.schema.size} columns: ${d.explain}")
         p.foreach(_.decisions.put(root, d))
         d
@@ -199,17 +219,35 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
     selector.isDefined && modes.mode.isEmpty && modes.learning != ModeLearning.Off &&
       cluster.optimizer.isEnabled(Optimization.DistributedLearnedModes)
 
-  // Past runs tell about the whole query, not about its subqueries
+  // Past runs tell about the whole query, so its subqueries go where they send it. Those computed
+  // before this are only in `computed`
   override def offersQuery(root: RuntimePlan): Boolean =
     for
       p <- Option(planning.get())
       s <- selector
-      d <- decision(root)
     do
-      val learned = p.history.fold(d)(s.learn(d, _, System.currentTimeMillis()))
+      val d       = s.decide(root)
+      val read    = d.input + p.computedInput
+      val learned =
+        p.movesAll.filter(_ => p.computed.nonEmpty) match
+          // Some of the query ran there already
+          case Some(a) =>
+            d.copy(mode = a.mode, durability = a.durability, learned = a.learned)
+          case None =>
+            p.history.fold(d)(s.learn(d, _, System.currentTimeMillis(), Some(read)))
       p.decisions.put(root, learned)
-      p.ofQuery = Some(learned)
+      p.ofQuery = Some(learned.copy(input = read))
     offers(root)
+
+  // Those computed after the decision for the query are still in its plan
+  override def computesSubquery(root: RuntimePlan): Unit = Option(planning.get())
+    .filter(p => learns && p.ofQuery.isEmpty)
+    .foreach(p =>
+      decision(root).foreach { d =>
+        p.computed ++= InputSize.scansOf(root)
+        p.computedInput += d.input
+      }
+    )
 
   override def withPlacement(p: QueryPlacement): ClusterAccelerator = ClusterAccelerator(
     cluster,
