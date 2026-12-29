@@ -308,25 +308,37 @@ theorem seenBy_body (self o : Nat) (es : List GEntry) (e : GEntry) (he : e ∈ e
 
 /--
 `GlobalSymbolIndex.currentOf`: a scan of a model keeps the definition it was typed with. When the
-text of that definition's file changed since, the scan reads the first definition of the name in
-the package of `e` instead, so a same-named model of another package never takes its place.
+file of that definition was read again since, the scan reads what the file defines now, else the
+first definition of the name in the package of `e`, so a same-named model of another package never
+takes its place.
 -/
 def currentOf (units : List Unit) (e : GEntry) : Option GEntry :=
-  (sortByFile (bucket units e.pkg e.name)).head?
+  ((bucket units e.pkg e.name).find? (·.unit == e.unit)).or
+    (sortByFile (bucket units e.pkg e.name)).head?
 
 /-- The body comes from the package and has the name that the scan was typed with. -/
 theorem currentOf_same_package (units : List Unit) (e w : GEntry)
     (h : currentOf units e = some w) : w.pkg = e.pkg ∧ w.name = e.name := by
-  have hm := (mem_sortByFile w _).1 (List.mem_of_mem_head? h)
-  exact ((mem_bucket units e.pkg e.name w).1 hm).2
+  have hw : w ∈ bucket units e.pkg e.name := by
+    unfold currentOf at h
+    cases hf : (bucket units e.pkg e.name).find? (·.unit == e.unit) with
+    | some x =>
+      rw [hf] at h
+      simp only [Option.some_or, Option.some.injEq] at h
+      exact h ▸ List.mem_of_find?_eq_some hf
+    | none =>
+      rw [hf] at h
+      simp only [Option.none_or] at h
+      exact (mem_sortByFile w _).1 (List.mem_of_mem_head? h)
+  exact ((mem_bucket units e.pkg e.name w).1 hw).2
 
-/-- While `e` is held, a scan typed with it has a definition to expand to. -/
-theorem currentOf_isSome (units : List Unit) (e : GEntry) (h : e ∈ entriesOf units) :
-    (currentOf units e).isSome := by
-  have hm := (mem_sortByFile e _).2 ((mem_bucket units e.pkg e.name e).2 ⟨h, rfl, rfl⟩)
+/-- While `e` is held, a scan typed with it reads a definition of the same unit. -/
+theorem currentOf_same_unit (units : List Unit) (e : GEntry) (h : e ∈ entriesOf units) :
+    ∃ w, currentOf units e = some w ∧ w.unit = e.unit := by
+  have hm := (mem_bucket units e.pkg e.name e).2 ⟨h, rfl, rfl⟩
   unfold currentOf
-  cases hs : sortByFile (bucket units e.pkg e.name) with
-  | nil => simp [hs] at hm
-  | cons => simp
+  cases hf : (bucket units e.pkg e.name).find? (·.unit == e.unit) with
+  | some x => exact ⟨x, by simp, by simpa using List.find?_some hf⟩
+  | none => exact absurd (List.find?_eq_none.1 hf e hm) (by simp)
 
 end Wvlet.NameLookup

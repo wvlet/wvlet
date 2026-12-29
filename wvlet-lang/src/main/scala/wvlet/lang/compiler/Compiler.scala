@@ -261,6 +261,7 @@ class Compiler(
   def compileStatement(unit: CompilationUnit): CompileResult =
     unit.sessionOrder = Some(globalContext.nextStatementOrder())
     val mappings = globalContext.typeClassMappings.toMap
+    forgetEditedFiles()
     // Parsed first, for the names it defines. The compilation reports the error of a failed parsing
     ParserPhase.runOn(List(unit), globalContext.getRootContext)
     val files = localCompilationUnits
@@ -290,21 +291,31 @@ class Compiler(
 
   end compileStatement
 
+  // An edited file has errors of its own
+  private def forgetEditedFiles(): Unit =
+    brokenByStatements = brokenByStatements.filterNot(_.needsRecompile)
+
+  // The type classes of the definitions that copies of a statement replaced
+  private var mappingsBeforeCopies: Option[Map[(String, String), TypeClassMapping]] = None
+
   /**
     * Compile `copy`, the text of `unit` for another engine. It sees the definitions that `unit`
-    * saw, and replaces none of them. The caller releases it, unless it fails to compile
+    * saw, and replaces none of them. The caller ends its use with [[releaseCopies]], also when it
+    * failed
     */
   def compileCopyOf(unit: CompilationUnit, copy: CompilationUnit): CompileResult =
     copy.sessionOrder = unit.sessionOrder
-    var isCompiled = false
-    try
-      val result = compileSingleUnit(copy)
-      val own    = result.copy(units = result.units.filterNot(brokenByStatements.contains))
-      isCompiled = !own.hasFailures
-      own
-    finally
-      if !isCompiled then
-        releaseUnit(copy)
+    if mappingsBeforeCopies.isEmpty then
+      mappingsBeforeCopies = Some(globalContext.typeClassMappings.toMap)
+    forgetEditedFiles()
+    val result = compileSingleUnit(copy)
+    result.copy(units = result.units.filterNot(brokenByStatements.contains))
+
+  /** Release the copies of a statement that ran */
+  def releaseCopies(copies: List[CompilationUnit]): Unit =
+    copies.foreach(releaseUnit)
+    mappingsBeforeCopies.foreach(globalContext.typeClassMappings ++= _)
+    mappingsBeforeCopies = None
 
   /**
     * Release a statement of the session that ran, or keep it for the names it defines and release

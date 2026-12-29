@@ -198,12 +198,13 @@ class GlobalSymbolIndex:
     entriesIn(name, packageIndexes.values().asScala).minOption
 
   /**
-    * The definition that a scan typed with `symbol` of the file `unit` expands to: the first one of
-    * the name in the unit's package, as the name may have been defined again since. None when the
-    * package has none anymore
+    * The definition that a scan typed with `symbol` of the file `unit` expands to once the file was
+    * read again: the one the file has now, else the first one of the name in the unit's package.
+    * None when the package has none anymore
     */
   def currentOf(unit: CompilationUnit, symbol: Symbol): Option[Entry] =
-    indexOf(unit).get(symbol.name).minOption
+    val entries = indexOf(unit).get(symbol.name)
+    entries.find(_.unit eq unit).orElse(entries.minOption)
 
   /** The next statement of the session after `unit` that defines the name, in its package */
   def nextDefinitionOf(unit: CompilationUnit, name: Name): Option[CompilationUnit] = indexOf(unit)

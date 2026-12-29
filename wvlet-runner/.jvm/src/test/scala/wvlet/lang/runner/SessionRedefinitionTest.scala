@@ -472,6 +472,49 @@ class SessionRedefinitionTest extends UniTest:
       }
     }
 
+  test("should copy the columns of the newest table declaration") {
+    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
+    val units    = Seq("table src = { x: int }", "table copied like src", "table src = { y: int }")
+      .map(CompilationUnit.fromWvletString)
+    units.foreach(u => compiler.compileStatement(u).hasFailures shouldBe false)
+    units(1).knownSymbols.map(_.dataType.toString).mkString shouldContain "y"
+  }
+
+  test("should report the error of a file that was edited after a statement broke it") {
+    val dir = s"target/redefinition-test/${ULID.newULIDString}"
+    FileSystem.createDirectoryIfNotExists(IOPath.parse(dir))
+    SourceIO.writeString(s"${dir}/a.wv", "model a = { select 'p' as x }\n")
+    SourceIO.writeString(s"${dir}/d.wv", "model d = { from a select x.upper as y }\n")
+    val compiler = Compiler(CompilerOptions(sourceFolders = List(dir), workEnv = WorkEnv(dir)))
+    def fails(text: String): Boolean =
+      compiler.compileStatement(CompilationUnit.fromWvletString(text)).hasFailures
+    fails("from d") shouldBe false
+    fails("model a = { select ['p'] as x }") shouldBe false
+    fails("select 1 as x") shouldBe false
+    SourceIO.writeString(s"${dir}/d.wv", "model d = { from where ( }\n")
+    java.io.File(s"${dir}/d.wv").setLastModified(System.currentTimeMillis() + 5000)
+    fails("select 1 as x") shouldBe true
+  }
+
+  test("should keep the type classes of a statement compiled for another engine") {
+    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
+    val text     = "extend tc_link as edge[long] = {\n  def edge_src = a\n  def edge_dst = b\n}"
+    val unit     = CompilationUnit.fromWvletString(text)
+    val r        = compiler.compileStatement(unit)
+    r.hasFailures shouldBe false
+    val mappings = r.context.global.typeClassMappings
+    val before   = mappings.toMap
+    before.isEmpty shouldBe false
+    val copies = List(DBType.Trino, DBType.DuckDB).map { t =>
+      val copy = CompilationUnit.fromWvletString(text)
+      copy.dbTypeOverride = Some(t)
+      compiler.compileCopyOf(unit, copy)
+      copy
+    }
+    compiler.releaseCopies(copies)
+    mappings.toMap shouldBe before
+  }
+
   test("should leave the definitions alone when a statement is compiled for another engine") {
     val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.DuckDB))
     def sqlOf(unit: CompilationUnit, r: CompileResult): String =
@@ -490,7 +533,7 @@ class SessionRedefinitionTest extends UniTest:
     // It reads the earlier `a`, not the one of the statement it is a copy of
     val sql = sqlOf(copy, result)
     sql.split("""\+ 1""", -1).length shouldBe 2
-    compiler.releaseUnit(copy)
+    compiler.releaseCopies(List(copy))
     def body(sql: String) = sql.linesIterator.filterNot(_.startsWith("--")).mkString("\n")
     body(sqlOf.tupled(statement("from d"))) shouldBe body(before)
   }

@@ -526,6 +526,11 @@ object SymbolLabeler extends Phase("symbol-labeler"):
       ctx: Context
   ): TypeSymbolInfo =
     val typeName = t.name
+    // The names in the definition are looked up as its own
+    def findSymbol(name: Name): Option[Symbol] = ctx
+      .scope
+      .lookupSymbol(name)
+      .orElse(ctx.newContext(sym).findSymbolByName(name))
 
     // Register method defs to the type scope
     t.elems
@@ -567,7 +572,7 @@ object SymbolLabeler extends Phase("symbol-labeler"):
       .toList
       .flatMap { src =>
         val srcName = Name.typeName(src.leafName)
-        ctx.scope.lookupSymbol(srcName).orElse(ctx.findSymbolByName(srcName)) match
+        findSymbol(srcName) match
           case Some(srcSym) if srcSym.isCompleting =>
             throw StatusCode
               .CYCLIC_SYMBOL_REFERENCE
@@ -608,7 +613,7 @@ object SymbolLabeler extends Phase("symbol-labeler"):
     // cycle (#2017), reported at the declaration that closes it
     val parentTypeSymbols: List[(NameExpr, Symbol)] = t
       .parents
-      .map(p => p -> registerParentSymbols(p))
+      .map(p => p -> registerParentSymbols(p, findSymbol))
     val mixinColumns: List[NamedType] = parentTypeSymbols.flatMap { (p, psym) =>
       if psym.isCompleting then
         val cycle =
@@ -699,12 +704,14 @@ object SymbolLabeler extends Phase("symbol-labeler"):
     else
       "type"
 
-  private def registerParentSymbols(parent: NameExpr)(using ctx: Context): Symbol =
+  private def registerParentSymbols(parent: NameExpr, findSymbol: Name => Option[Symbol])(using
+      ctx: Context
+  ): Symbol =
     // TODO support full type path
     val typeName = Name.typeName(parent.leafName)
     // This runs from a completer after all units are labeled, so consult the global scope as
     // well: the parent type may be defined in another compilation unit
-    ctx.scope.lookupSymbol(typeName).orElse(ctx.findSymbolByName(typeName)) match
+    findSymbol(typeName) match
       case Some(s) =>
         s
       case None =>

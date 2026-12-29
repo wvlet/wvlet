@@ -792,7 +792,7 @@ case class Context(
 
   /**
     * The definition whose body a scan of a model reads: the one it was typed with. When it is of a
-    * file that changed since, it is the current one of the name in the same package
+    * file that was read again since, see [[GlobalSymbolIndex.currentOf]]
     */
   def findModelOf(m: ModelScan): Option[Symbol] =
     val name = Name.termName(m.name.name)
