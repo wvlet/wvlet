@@ -80,6 +80,12 @@ class ConnectorProvider(
   )
 
   /**
+    * The connectors of this provider for one client of a server. What `use` changes in a session of
+    * the in-process engine holds for that client alone. Closing it closes no connector
+    */
+  def forClient(): ConnectorProvider = ConnectorProvider.OfClient(this, workEnv)
+
+  /**
     * Whether this provider can create connectors of the type, directly or (for a type that is not
     * an optional module) through the generic DuckDB fallback
     */
@@ -148,3 +154,22 @@ end ConnectorProvider
 object ConnectorProvider:
   /** The connector factories registered on the classpath through `META-INF/services` */
   def defaultFactories: Seq[ConnectorFactory] = ConnectorFactoryRegistry.factories
+
+  private class OfClient(shared: ConnectorProvider, workEnv: WorkEnv)
+      extends ConnectorProvider(workEnv):
+    private val sessions = ConcurrentHashMap[ConnectorConfig, WvletEngineConnector]()
+
+    override def getConnector(config: ConnectorConfig): Connector =
+      shared.getConnector(config) match
+        case w: WvletEngineConnector =>
+          sessions.computeIfAbsent(config, c => WvletEngineConnector(c, w.session.forClient()))
+        case other =>
+          other
+
+    override def isEngineType(connectorType: String): Boolean = shared.isEngineType(connectorType)
+
+    override def isAvailable(connectorType: String): Boolean = shared.isAvailable(connectorType)
+
+    override def forClient(): ConnectorProvider = shared.forClient()
+
+    override def close(): Unit = sessions.values().forEach(_.session.endClient())

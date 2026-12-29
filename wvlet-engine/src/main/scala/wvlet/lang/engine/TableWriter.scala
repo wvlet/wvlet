@@ -19,6 +19,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.query.ResumedWrite
+import wvlet.lang.catalog.LayeredMap
 import wvlet.lang.engine.catalog.CsvSource
 import wvlet.lang.engine.catalog.DataFileFormat
 import wvlet.lang.engine.catalog.DataFileWriter
@@ -72,7 +73,19 @@ import scala.util.control.NonFatal
   * `append to` (plain and keyed), `update`, and `delete`. Tables backed by files are read-only:
   * writes to them fail instead of silently replacing the files' rows with an in-memory copy
   */
-class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse]) extends LogSupport:
+class TableWriter private (
+    engine: WvletEngine,
+    warehouseOf: String => Option[Warehouse],
+    // Declared shapes (defaults and constraints) of tables made by `create table`, by lower-case
+    // name. A warehouse table keeps its shape in a table property, read when first needed
+    specs: mutable.Map[String, Option[TableWriter.TableSpec]]
+) extends LogSupport:
+
+  def this(engine: WvletEngine, warehouseOf: String => Option[Warehouse]) = this(
+    engine,
+    warehouseOf,
+    mutable.HashMap.empty
+  )
 
   def this(engine: WvletEngine, warehouse: Option[Warehouse] = None) = this(engine, _ => warehouse)
 
@@ -80,11 +93,22 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
 
   private def catalog = engine.catalog
 
-  // Declared shapes (defaults and constraints) of tables made by `create table`, by lower-case name.
-  // A warehouse table keeps its shape in a table property, read when first needed
-  private val specs = mutable.HashMap.empty[String, Option[TableSpec]]
+  private val specsLock: AnyRef = LayeredMap.lockOf(specs)
 
-  private def specOf(name: String): Option[TableSpec] = specs.synchronized(
+  /**
+    * A writer into the catalog of `engine` that shares the declared shapes of this one, except
+    * those of the tables whose keys `isOwn` picks
+    */
+  def layered(
+      engine: WvletEngine,
+      warehouseOf: String => Option[Warehouse],
+      isOwn: String => Boolean
+  ): TableWriter = new TableWriter(engine, warehouseOf, LayeredMap(specs, isOwn))
+
+  /** Forgets the shapes that this [[layered]] writer kept to itself and that `p` picks by key */
+  def dropOwn(p: String => Boolean): Unit = specsLock.synchronized(LayeredMap.dropOwn(specs)(p))
+
+  private def specOf(name: String): Option[TableSpec] = specsLock.synchronized(
     specs.getOrElseUpdate(
       name.toLowerCase,
       catalog.find(name) match
@@ -166,9 +190,9 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         None
 
   /** Forgets the cached declared shape of a table that another writer may have changed */
-  def forgetSpec(name: String): Unit = specs.synchronized(specs.remove(name.toLowerCase))
+  def forgetSpec(name: String): Unit = specsLock.synchronized(specs.remove(name.toLowerCase))
 
-  private def setSpec(name: String, spec: Option[TableSpec]): Unit = specs.synchronized(
+  private def setSpec(name: String, spec: Option[TableSpec]): Unit = specsLock.synchronized(
     specs(name.toLowerCase) = spec
   )
 
@@ -241,7 +265,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
             wh(name).drop(name)
           case _ =>
         catalog.drop(name)
-        specs.synchronized(specs.remove(name.toLowerCase))
+        specsLock.synchronized(specs.remove(name.toLowerCase))
         true
 
   /** `truncate <name>`: remove every row, keeping the table's columns and constraints */
@@ -1360,13 +1384,13 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         val spec    = specOf(name)
         val renamed = wh(name).rename(name, to)
         catalog.drop(name)
-        specs.synchronized(specs.remove(name.toLowerCase))
+        specsLock.synchronized(specs.remove(name.toLowerCase))
         setSpec(to, spec)
         register(renamed)
       case _ =>
         val spec = specOf(name)
         catalog.drop(name)
-        specs.synchronized(specs.remove(name.toLowerCase))
+        specsLock.synchronized(specs.remove(name.toLowerCase))
         setSpec(to, spec)
         register(MemTable(to, table.schema, batchesOf(table)))
 

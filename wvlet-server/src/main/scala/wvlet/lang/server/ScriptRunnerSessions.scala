@@ -38,9 +38,10 @@ import scala.util.control.NonFatal
 /**
   * One [[WvletScriptRunner]] (compiler + query executor) per client session, so `use` statements —
   * which switch the session's active engine and mutate the compiler's default catalog/schema — do
-  * not leak between concurrent clients (#1867). Heavy resources (database connections through the
-  * shared [[ConnectorProvider]], the background thread pool) stay shared; only the per-session
-  * compilation and engine-selection state is isolated.
+  * not leak between concurrent clients (#1867). Nor do those that a session of the in-process
+  * engine holds, as each runner has its own view of it ([[ConnectorProvider.forClient]]). Heavy
+  * resources (database connections through the shared [[ConnectorProvider]], the background thread
+  * pool) stay shared; only the per-session compilation and engine-selection state is isolated.
   *
   * Sessions belong to a principal: the key includes it, so two users sending the same session id
   * get separate runners, each compiling as its own principal. Requests without a session id share
@@ -58,16 +59,20 @@ class ScriptRunnerSessions(
 ) extends AutoCloseable
     with LogSupport:
 
-  private class Entry(val runner: WvletScriptRunner):
+  private class Entry(val runner: WvletScriptRunner, connectors: ConnectorProvider):
     @volatile
     var lastAccessMillis: Long = System.currentTimeMillis()
 
     def touch(): Unit = lastAccessMillis = System.currentTimeMillis()
 
+    def close(): Unit =
+      try runner.close()
+      finally connectors.close()
+
   private val sessions = ConcurrentHashMap[SessionKey, Entry]()
 
   override def close(): Unit =
-    sessions.values().asScala.foreach(e => e.runner.close())
+    sessions.values().asScala.foreach(_.close())
     sessions.clear()
 
   /**
@@ -105,7 +110,8 @@ class ScriptRunnerSessions(
       (k, existing) =>
         if existing == null then
           debug(s"Creating a new script-runner session: ${k}")
-          Entry(newRunner(profile, principal))
+          val connectors = connectorProvider.forClient()
+          Entry(newRunner(profile, principal, connectors), connectors)
         else
           existing.touch()
           existing
@@ -159,7 +165,11 @@ class ScriptRunnerSessions(
   /** The number of live sessions (for monitoring and tests) */
   def sessionCount: Int = sessions.size()
 
-  private def newRunner(profile: Profile, principal: Principal): WvletScriptRunner =
+  private def newRunner(
+      profile: Profile,
+      principal: Principal,
+      connectors: ConnectorProvider
+  ): WvletScriptRunner =
     val sessionConfig =
       if profile eq config.profile then
         // Session runners are created on demand by the first request, so a background source
@@ -178,7 +188,7 @@ class ScriptRunnerSessions(
       workEnv,
       sessionConfig,
       QueryExecutor(
-        connectorProvider,
+        connectors,
         profile,
         workEnv,
         QueryExecutorConfig()
@@ -188,6 +198,8 @@ class ScriptRunnerSessions(
       ),
       threadManager
     )
+
+  end newRunner
 
   private def evictIdleSessions(): Unit =
     val cutoff = System.currentTimeMillis() - idleTimeout.toMillis
@@ -207,7 +219,7 @@ class ScriptRunnerSessions(
                 debug(s"Evicting idle script-runner session: ${k}")
                 // Closing the runner is safe for in-flight queries: the underlying database
                 // connections belong to the shared ConnectorProvider and stay open
-                entry.runner.close()
+                entry.close()
                 null
               else
                 entry
