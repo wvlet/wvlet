@@ -290,8 +290,10 @@ def hive_conf(i):
             "yarn.scheduler.capacity.root.queues": "default", "yarn.scheduler.capacity.root.default.capacity": 100,
             "yarn.scheduler.capacity.maximum-am-resource-percent": "0.5",
             "yarn.scheduler.capacity.resource-calculator": "org.apache.hadoop.yarn.util.resource.DefaultResourceCalculator"}),
-        f"{c}/mapred-site.xml": site({"mapreduce.framework.name": "yarn", "mapreduce.shuffle.port": 7638}),
+        f"{c}/mapred-site.xml": site({"mapreduce.framework.name": "yarn", "mapreduce.job.counters.max": 10000, "mapreduce.shuffle.port": 7638}),
         f"{c}/tez-site.xml": site({
+            # A plan with many stages fails at the default of 120
+            "tez.counters.max": 10000, "tez.counters.max.groups": 3000,
             "tez.ignore.lib.uris": "true", "tez.local.mode": "false", "tez.cluster.additional.classpath.prefix": tez_cp, "tez.am.resource.memory.mb": 4096,
             "tez.am.launch.cmd-opts": f"-Xmx3200m {OPENS}", "tez.task.launch.cmd-opts": OPENS, "tez.staging-dir": "/tmp/tez",
             "tez.runtime.io.sort.mb": 1024, "tez.runtime.unordered.output.buffer.size-mb": 256,
