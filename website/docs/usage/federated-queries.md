@@ -243,3 +243,4 @@ Results don't depend on where each part runs: the same query returns the same ro
 - [Federated query reference](federated-queries-reference.md): what each connector runs, the size limits for sending inputs, connector properties, turning steps off, and current limitations.
 - [Working with Multiple Connectors](connectors.md): profiles, connector names, and `use`.
 - [Trino](../engines/trino.md) and [Snowflake](../engines/snowflake.md): connector setup.
+- [Which engine runs my query?](../engines/which-engine.md): let whole queries move between connectors that share the same tables.

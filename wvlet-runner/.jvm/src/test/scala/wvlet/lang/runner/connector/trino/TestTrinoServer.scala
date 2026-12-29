@@ -21,7 +21,9 @@ import wvlet.uni.log.Logger
 import java.util.logging.Level
 import scala.jdk.CollectionConverters.*
 
-class TestTrinoServer() extends AutoCloseable with LogSupport:
+class TestTrinoServer(properties: Map[String, String] = Map.empty)
+    extends AutoCloseable
+    with LogSupport:
   private def setLogLevel(loggerName: String, level: Level): Unit =
     val l = java.util.logging.Logger.getLogger(loggerName)
     l.setLevel(level)
@@ -30,7 +32,7 @@ class TestTrinoServer() extends AutoCloseable with LogSupport:
     .rootLogger
     .suppressLogs {
       setLogLevel("io.airlift", Level.WARNING)
-      val server = TestingTrinoServer.create()
+      val server = TestingTrinoServer.builder().setProperties(properties.asJava).build()
       setLogLevel("io.trino", Level.WARNING)
       setLogLevel("Bootstrap", Level.WARNING)
       server

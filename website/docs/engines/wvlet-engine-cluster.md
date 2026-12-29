@@ -118,6 +118,8 @@ The query's details and `explain` show the choice and its reason:
 Runs on the local engine: local, durability none (input 1802800 bytes; ...); learned: local: faster in past runs; local 35 ms (2 runs), cluster 1957 ms (1 run)
 ```
 
+To let queries also move to Trino or Hive, see [Which engine runs my query?](./which-engine.md)
+
 ### Send a queue to the cluster
 
 With [job queues](../usage/remote-server.md#queues), an admin can send batch work and flows to the cluster and keep dashboards on the server, without changing any client. Set a `target` on the queues:

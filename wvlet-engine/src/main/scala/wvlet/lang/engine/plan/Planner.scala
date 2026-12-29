@@ -38,6 +38,7 @@ import wvlet.lang.engine.runtime.RuntimeBinder
 import wvlet.lang.engine.runtime.CTEJoinKeys
 import wvlet.lang.engine.runtime.BExpr
 import wvlet.lang.engine.runtime.Optimizer
+import wvlet.lang.engine.runtime.ReorderJoins
 import wvlet.lang.engine.runtime.PlanAccelerator
 import wvlet.lang.engine.runtime.PlanValidator
 import wvlet.lang.engine.runtime.RuntimePlan
@@ -350,7 +351,7 @@ class Planner(
   private def planRoot(r: Relation): Operator =
     try
       var bound     = cteJoinKeys(runtimeBinder.bind(r))
-      var optimized = optimizeRuntime(bound)
+      var optimized = optimizeResult(bound)
       cpuRoot = accelerator.exists(a =>
         enabled(Optimization.GpuOffload) && !a.offersQuery(optimized)
       )
@@ -360,7 +361,7 @@ class Planner(
         noScalarJoins = true
         runtimeBinder.clearBoundInputs()
         bound = cteJoinKeys(runtimeBinder.bind(r))
-        optimized = optimizeRuntime(bound)
+        optimized = optimizeResult(bound)
       rootPlans = Some(RootPlans(bound, optimized))
       // A raced root is lowered accelerated first, then on the CPU as if declined
       val raced = accelerator
@@ -561,7 +562,7 @@ class Planner(
       val rebound = refresh(bound)
       if options.validatePlans then
         PlanValidator.validate(rebound)
-      val replanned = optimizer.run(rebound)
+      val replanned = ReorderJoins.inWrittenOrder(bound, optimizer.run(rebound))
       if replanned == optimized then
         None
       else
@@ -778,13 +779,19 @@ class Planner(
     if !sqlNames then
       collectJoinKeys(r)
     collectQualifiedNames(r)
-    optimizeRuntime(runtimeBinder.bind(r))
+    optimizeResult(runtimeBinder.bind(r))
 
   /** Run the logical passes over a bound runtime plan (and validate it, with `validatePlans`) */
   private[engine] def optimizeRuntime(p: RuntimePlan): RuntimePlan =
     if options.validatePlans then
       PlanValidator.validate(p)
     runtimeOptimizer.run(p)
+
+  /** [[optimizeRuntime]] for a plan whose columns are read by position, such as a query's result */
+  private def optimizeResult(p: RuntimePlan): RuntimePlan = ReorderJoins.inWrittenOrder(
+    p,
+    optimizeRuntime(p)
+  )
 
   /** How many times each logical rule fired in the runtime plans of this planner, by rule name */
   def firedRules: Map[String, Int] = runtimeOptimizer.firedRules
@@ -813,7 +820,7 @@ class Planner(
               bindingCTEs = c :: bindingCTEs
               try
                 c.bound = runtimeBinder.bind(d)
-                c.body = optimizeRuntime(c.bound)
+                c.body = optimizeResult(c.bound)
                 c.visibleColumns = c.body.output.size
               catch
                 case e: Throwable =>

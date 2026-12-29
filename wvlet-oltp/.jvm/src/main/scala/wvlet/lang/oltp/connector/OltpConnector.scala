@@ -288,7 +288,7 @@ private[connector] class OpenStores(open: (IOPath, OltpConfig, Option[Long]) => 
         finally OpenStores.this.synchronized {
             try
               try entry.store.close()
-              finally entry.lock.release()
+              finally entry.lock.releaseWhen(entry.store.hasStopped)
             finally
               entries.remove(key)
               OpenStores.this.notifyAll()
@@ -344,7 +344,7 @@ private[connector] class OpenStores(open: (IOPath, OltpConfig, Option[Long]) => 
         catch
           case e: Throwable =>
             try store.close()
-            finally lock.release()
+            finally lock.releaseWhen(store.hasStopped)
             throw e
       }
     )

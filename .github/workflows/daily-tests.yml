@@ -71,7 +71,7 @@ jobs:
           WVLET_TEST_HIVE: localhost:10000
         run: |
           .github/scripts/copy-tpch-to-hive.sh "${{ job.services.hive.id }}"
-          ./sbt "runnerJVM/testOnly *HiveConnectorTest *HiveBasicSpec *StdLibAgreementTest *TPCHAgreementTest *EligibilityAgreementTest"
+          ./sbt "runnerJVM/testOnly *HiveConnectorTest *HiveBasicSpec *StdLibAgreementTest *TPCHAgreementTest *EligibilityAgreementTest *EngineMoveTest"
   native:
     name: Scala Native
     runs-on: ubuntu-latest

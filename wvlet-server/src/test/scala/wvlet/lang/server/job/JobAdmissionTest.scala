@@ -365,4 +365,33 @@ class JobAdmissionTest extends UniTest:
     e.started.toList shouldBe List("a", "c")
   }
 
+  test("should let a running query move to another engine only below that engine's limit") {
+    val hive      = JobEngine.Remote("hive")
+    var isShort   = false
+    val started   = mutable.ListBuffer.empty[String]
+    val admission = JobAdmission(
+      QueueLimits(Some(10), Some(100)),
+      QueueConfig.parse("""{"queues": {"batch": {}}, "engines": {"hive": {"maxRunning": 2}}}"""),
+      shortage = () => Map(JobResource.Memory -> "no memory").filter(_ => isShort)
+    )
+    def submit(id: String): Unit =
+      admission.submit(id, batch, id, engine = hive)(() => started += id) shouldBe None
+      admission.ready(id)
+    submit("q1")
+    val room = admission.roomOn(hive)
+    room.isDefined shouldBe true
+    admission.roomOn(hive) shouldBe None
+    // A job waits for the query that moved, too
+    submit("q2")
+    started.toList shouldBe List("q1")
+    room.get.close()
+    room.get.close()
+    started.toList shouldBe List("q1", "q2")
+    admission.roomOn(hive) shouldBe None
+
+    admission.roomOn(JobEngine.Local).isDefined shouldBe true
+    isShort = true
+    admission.roomOn(JobEngine.Local) shouldBe None
+  }
+
 end JobAdmissionTest

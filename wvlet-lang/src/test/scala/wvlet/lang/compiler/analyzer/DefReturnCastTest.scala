@@ -39,18 +39,20 @@ class DefReturnCastTest extends UniTest:
         |""".stripMargin
     for dbType <- List(DBType.DuckDB, DBType.Hive, DBType.Snowflake) do
       generateSQL(query, dbType) shouldContain "cast(cast(x as int) / cast(y as int) as int)"
-    // Trino divides integers as integers
-    generateSQL(query, DBType.Trino) shouldContain "select cast(x as int) / cast(y as int) as r"
+    // Trino's own `/` drops the fraction
+    generateSQL(query, DBType.Trino) shouldContain
+      "cast(cast(cast(x as int) as double) / cast(y as int) as int)"
   }
 
-  test("cast a quotient of integers to double where the engine divides integers") {
+  test("divide as doubles where the engine divides integers") {
     val query =
       """def ratio_rd(a: int, b: int): double = a / b
         |from [[7, 2]] as t_rc(x, y)
         |select ratio_rd(x::int, y::int) as r
         |""".stripMargin
     generateSQL(query) shouldContain "select cast(x as int) / cast(y as int) as r"
-    generateSQL(query, DBType.Trino) shouldContain "cast(cast(x as int) / cast(y as int) as double)"
+    generateSQL(query, DBType.Trino) shouldContain
+      "select cast(cast(x as int) as double) / cast(y as int) as r"
   }
 
   test("add no cast when the body already has the declared type") {

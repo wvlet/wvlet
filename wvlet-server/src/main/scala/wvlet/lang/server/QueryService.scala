@@ -245,6 +245,16 @@ class QueryService(
     else
       None
 
+  private def roomOn(connector: String): Option[AutoCloseable] =
+    val config = sessions.connectorNamed(Some(connector))
+    admission.roomOn(
+      if config.name == connector then
+        JobEngine.of(config)
+      else
+        // Of another profile
+        JobEngine.Remote(connector)
+    )
+
   private def shortage: Map[JobResource, String] =
     val memory =
       Option.when(memoryPool.isOverCapacity) {
@@ -435,7 +445,8 @@ class QueryService(
               (query, write) => keepDurable(queryId, query, None, Some(write)),
               secrets = StatementSecrets.valuesIn(request.query),
               templateScope = Some(JobStore.templateScope(principal, request.profile)),
-              runsOf = runsOf
+              runsOf = runsOf,
+              room = roomOn
             ),
             Option.when(native)(
               NativeResult(
@@ -1293,7 +1304,12 @@ class QueryService(
               queuedMillis,
               runMillis
             )
-        )
+        ),
+      earlierUsage =
+        if eventType == QueryEventType.COMPLETED then
+          s.recorder.earlierUsage
+        else
+          Nil
     )
 
   end event

@@ -234,6 +234,7 @@ const sidebars: SidebarsConfig = {
         'engines/trino',
         'engines/snowflake',
         'engines/hive',
+        'engines/which-engine',
         'usage/cli',
         {
           type: 'category',

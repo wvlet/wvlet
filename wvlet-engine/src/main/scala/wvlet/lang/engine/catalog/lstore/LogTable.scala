@@ -27,7 +27,7 @@ import wvlet.lang.lstore.LogValue.DoubleValue
 import wvlet.lang.lstore.LogValue.LongValue
 import wvlet.uni.cloud.parquet.ParquetFilter
 
-import scala.collection.concurrent.TrieMap
+import java.util.concurrent.ConcurrentHashMap
 import scala.collection.mutable
 
 /** A column of an L-Store table's current schema */
@@ -255,13 +255,14 @@ trait LogTable extends WarehouseTable:
 
   // The union of a column's file ranges, with all rows of those files. Kept, since every key-prefix
   // or index lookup of a mirrored OLTP table asks for it
-  private lazy val totals = TrieMap.empty[String, Option[ColumnPartRange]]
+  private lazy val totals = ConcurrentHashMap[String, Option[ColumnPartRange]]()
 
-  private def totalOf(column: String): Option[ColumnPartRange] = totals.getOrElseUpdate(
+  private def totalOf(column: String): Option[ColumnPartRange] = totals.computeIfAbsent(
     column.toLowerCase,
-    fileRanges(column)
-      .filter(_.nonEmpty)
-      .map(rs => ColumnPartRange(rs.map(_.min).min, rs.map(_.max).max, rs.map(_.rows).sum))
+    _ =>
+      fileRanges(column)
+        .filter(_.nonEmpty)
+        .map(rs => ColumnPartRange(rs.map(_.min).min, rs.map(_.max).max, rs.map(_.rows).sum))
   )
 
   override def columnRange(column: String): Option[(Long, Long)] =

@@ -38,7 +38,8 @@ import scala.util.control.NonFatal
   * sequencer checks the next ones. Once a group is durable, the sequencer applies it to the LSM and
   * then acknowledges it. A background thread flushes memtables into sorted runs and truncates the
   * log behind them, and another one compacts the runs. Commits wait only when memtables are frozen
-  * faster than they are flushed, so that they don't fill the heap.
+  * faster than they are flushed, so that they don't fill the heap. While flushes keep failing, such
+  * as on a full disk, they fail with `RESOURCE_EXHAUSTED` until one succeeds.
   *
   * With `checkpoints`, a third thread publishes the runs and a [[Checkpoint]] after flushes, so
   * client replicas can start without the whole database, and then deletes the checkpoints and runs
@@ -86,8 +87,9 @@ class OltpStore(
   private val wakeUp  = Pending(null, CompletableFuture[Long]())
   private val queue   = LinkedBlockingQueue[Pending]()
   private val running = AtomicBoolean(true)
+  // The error that stopped the store, or null
   @volatile
-  private var failure: Option[Throwable] = None
+  private var failure: Throwable = null
 
   // Recent committed records for client replicas, oldest first
   private val tail      = mutable.ArrayDeque.empty[TxnRecord]
@@ -134,6 +136,12 @@ class OltpStore(
   private val publishQueued = AtomicBoolean(false)
   // Notified after each flush and append, for a sequencer that waits for a flush
   private val flushes = Object()
+  // The error of the last flush and its System.nanoTime, unless it succeeded
+  @volatile
+  private var flushFailure: Option[(Long, Throwable)] = None
+
+  // Since when the sequencer waits for a flush, as a System.nanoTime
+  private var behindSince: Option[Long] = None
 
   private val sequencer = Thread(() => runSequencer(), "oltp-sequencer")
   sequencer.setDaemon(true)
@@ -192,10 +200,13 @@ class OltpStore(
   end recover
 
   /** Whether a commit failed in a way that stopped the store: it still reads, but never commits */
-  def hasFailed: Boolean = failure.nonEmpty
+  def hasFailed: Boolean = failure != null
 
-  /** Whether the store is closed and no longer writes to its folder */
-  private[oltp] def hasStopped: Boolean =
+  /**
+    * Whether the store is closed and no longer writes to its folder. A flush, a compaction, or an
+    * upload may outlive [[close]], so keep the folder locked until then
+    */
+  def hasStopped: Boolean =
     !running.get() && logWriter.hasStopped &&
       Seq(background, compactor, uploader).forall(_.isTerminated)
 
@@ -224,6 +235,14 @@ class OltpStore(
   /** Whether a commit that has the store to itself skips the log thread; tests turn it off */
   @volatile
   private[oltp] var appendsAlone: Boolean = true
+
+  /** How long commits wait for a flush that keeps failing before they fail; tests shorten it */
+  @volatile
+  private[lang] var flushPatienceMillis: Long = 10000
+
+  /** How long [[close]] waits for each background thread; tests shorten it */
+  @volatile
+  private[lang] var closeWaitMillis: Long = 60000
 
   /**
     * The committed transactions with versions after `from` up to `to`, in order: the change feed a
@@ -462,7 +481,8 @@ class OltpStore(
 
   /** Commits `req` and returns its version; blocks until the version is durable and readable */
   override private[oltp] def commit(req: CommitRequest): Long =
-    failure.foreach(e => throw StatusCode.INTERNAL_ERROR.newException("The store failed", e))
+    if hasFailed then
+      throw StatusCode.INTERNAL_ERROR.newException("The store failed", failure)
     if !running.get() then
       throw StatusCode.UNEXPECTED_STATE.newException("The store is closed")
     HistoryMarks.checkWrites(req.writes)
@@ -482,8 +502,11 @@ class OltpStore(
       var next: Pending = null
       stopOnError {
         if isBehind then
+          behindSince = behindSince.orElse(Some(System.nanoTime()))
           awaitFlush()
+          refuseWaiting()
         else
+          behindSince = None
           next = queue.poll(50, TimeUnit.MILLISECONDS)
       }
       stopOnError(publishAppended())
@@ -515,10 +538,28 @@ class OltpStore(
       body
     catch
       case e: Throwable =>
-        fail(e)
+        val first = failure == null
+        if first then
+          failure = e
+        // Tried again when it fails itself, such as on a full heap: each call answers some commits
+        var answered = false
+        while !answered do
+          try
+            failUnacknowledged()
+            answered = true
+          catch
+            case _: Throwable =>
+              ()
+        if first then
+          try
+            error("Commit failed; the store stops accepting commits", e)
+          catch
+            case _: Throwable =>
+              // The sequencer must go on, since it answers the commits that still wait
+              ()
 
   private def isBehind: Boolean =
-    lsm.current.frozen.size > config.maxFrozenMemtables && running.get() && failure.isEmpty
+    lsm.current.frozen.size > config.maxFrozenMemtables && running.get() && !hasFailed
 
   // A flush that failed, such as on a full disk, is tried again each second meanwhile
   private def awaitFlush(): Unit =
@@ -529,6 +570,29 @@ class OltpStore(
     if isBehind && appended.isEmpty then
       submit(background)(flush())
 
+  // They have no version yet, so the log never sees them
+  private def refuseWaiting(): Unit =
+    for
+      since       <- behindSince
+      (failed, e) <- flushFailure
+      // An older failure says nothing about the flush that commits wait for now
+      if isBehind && failed - since >= 0 &&
+        System.nanoTime() - since >= flushPatienceMillis * 1000000
+    do
+      // Before the poll: a commit that is off the queue must get its answer
+      val refusal = StatusCode
+        .RESOURCE_EXHAUSTED
+        .newException(
+          s"The store takes no commits until it can write its files again: ${e.getMessage}",
+          e
+        )
+      var p = queue.poll()
+      while p != null do
+        // Appends that a wake-up stands for are published next in any case
+        if !(p eq wakeUp) then
+          p.result.completeExceptionally(refusal)
+        p = queue.poll()
+
   private def onAppend(a: LogWriter.Appended): Unit =
     appended.add(a)
     queue.put(wakeUp)
@@ -536,10 +600,10 @@ class OltpStore(
 
   private def check(p: Pending): Unit =
     failure match
-      case Some(e) =>
+      case e: Throwable =>
         p.result
           .completeExceptionally(StatusCode.INTERNAL_ERROR.newException("The store failed", e))
-      case None =>
+      case null =>
         commitCheck.check(p.req, checked + 1) match
           case None =>
             unacknowledged += p
@@ -570,11 +634,11 @@ class OltpStore(
     var a     = appended.poll()
     while a != null do
       // A failed store acknowledges nothing more; a restart replays or cuts what the log holds
-      if failure.isEmpty then
+      if !hasFailed then
         a.failure.foreach(e => throw e)
         publish(a.records)
       a = appended.poll()
-    if ended && failure.isEmpty then
+    if ended && !hasFailed then
       throw StatusCode.INTERNAL_ERROR.newException("The log thread ended")
 
   /** Applies durable records, makes them readable, and acknowledges them */
@@ -606,31 +670,31 @@ class OltpStore(
     if lsm.freezeIfAbove(config.memtableBytes) then
       submit(background)(flush())
 
-  /** Stops the store: the log may or may not hold the unacknowledged commits */
-  private def fail(e: Throwable): Unit =
-    val first = failure.isEmpty
-    if first then
-      failure = Some(e)
+  /** Answers what waits in a failed store: the log may or may not hold these commits */
+  private def failUnacknowledged(): Unit =
     logWriter.abandon()
-    // Before logging, which may fail too when the heap is full
-    unacknowledged.foreach(_.result.completeExceptionally(e))
-    unacknowledged.clear()
+    while unacknowledged.nonEmpty do
+      unacknowledged.head.result.completeExceptionally(failure)
+      unacknowledged.removeHead()
+    answerRejected(Long.MaxValue)
+
+  private def flushOldest(): Option[Long] =
     try
-      answerRejected(Long.MaxValue)
+      val flushed = lsm.flushOldest()
+      flushFailure = None
+      flushed
     catch
-      case _: Throwable =>
-        rejected.foreach(_.pending.result.completeExceptionally(e))
-        rejected.clear()
-    if first then
-      error("Commit failed; the store stops accepting commits", e)
+      case e: Throwable =>
+        flushFailure = Some((System.nanoTime(), e))
+        throw e
 
   private def flush(): Unit =
     try
-      var flushed = lsm.flushOldest()
+      var flushed = flushOldest()
       while flushed.nonEmpty do
         flushes.synchronized(flushes.notifyAll())
         log.truncateBefore(truncationPoint(flushed.get + 1))
-        flushed = lsm.flushOldest()
+        flushed = flushOldest()
       scheduleCompaction()
       schedulePublish()
     catch
@@ -705,11 +769,11 @@ class OltpStore(
       )
       lsm.stopCompaction()
       background.shutdown()
-      uninterruptibly(background.awaitTermination(1, TimeUnit.MINUTES))
+      uninterruptibly(background.awaitTermination(closeWaitMillis, TimeUnit.MILLISECONDS))
       compactor.shutdown()
-      uninterruptibly(compactor.awaitTermination(1, TimeUnit.MINUTES))
+      uninterruptibly(compactor.awaitTermination(closeWaitMillis, TimeUnit.MILLISECONDS))
       uploader.shutdown()
-      uninterruptibly(uploader.awaitTermination(1, TimeUnit.MINUTES))
+      uninterruptibly(uploader.awaitTermination(closeWaitMillis, TimeUnit.MILLISECONDS))
       log.close()
       closeRunsIfUnused()
 
