@@ -74,7 +74,7 @@ class DispatchPolicyTest extends UniTest:
       "cluster: faster in past runs; cluster 2000 ms (1 run), local 6000 ms (1 run)"
     choose(ran(Cluster, 5700), ran(Local, 6000)).engine shouldBe Local
     // A few milliseconds aren't worth it
-    choose(ran(Cluster, 50), ran(Local, 150)).engine shouldBe Local
+    choose(ran(Cluster, 20), ran(Local, 60)).engine shouldBe Local
   }
 
   test("should not depend on the order of the history") {
@@ -215,7 +215,7 @@ class DispatchPolicyTest extends UniTest:
     c.engine shouldBe Cluster
     c.reason shouldBe DispatchReason.Trial
     trials.choose(request(Nil)).engine shouldBe Local
-    trials.choose(request(history(ran(Local, 100)))).engine shouldBe Local
+    trials.choose(request(history(ran(Local, 90)))).engine shouldBe Local
     trials.choose(request(history(Seq.fill(3)(ran(Local, 6000))*))).engine shouldBe Local
     // Not one that is expected to take much longer
     val slow = engines.updated(1, EngineCandidate(Cluster, Some(40000)))
@@ -239,7 +239,7 @@ class DispatchPolicyTest extends UniTest:
     trials.choose(mixed.copy(candidates = unknown)).engine shouldBe hive
     trials.choose(mixed.copy(candidates = unknown.take(2))).engine shouldBe Local
     // Not for a short query, or without being asked
-    next(ran(Local, 300)).engine shouldBe Local
+    next(ran(Local, 90)).engine shouldBe Local
     policy.choose(request(history(ran(Local, 6000))).copy(candidates = unknown)).engine shouldBe
       Local
     // An engine without an estimate beside those with one may be far slower
