@@ -22,6 +22,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.InMemoryCatalog
+import wvlet.lang.catalog.LayeredMap
 import wvlet.lang.catalog.LazyCatalog
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.Context
@@ -163,26 +164,75 @@ import scala.util.control.NonFatal
   * Tables of the profile's hosted catalogs (`Profile.withHostedCatalogs`) are read as
   * `<catalog>.<schema>.<table>`.
   *
-  * Clients of a server share a session. A `transaction { … }` block runs on a session of its own
-  * ([[transaction]]): a copy of its `owner` with separate staged writes and table registrations.
+  * Clients of a server share a session, each through one of its own ([[forClient]]) over the
+  * `shared` one: its tables, imported databases, and schemas are the shared ones, while the current
+  * database, the branches, and the device are the client's.
+  *
+  * A `transaction { … }` block runs on a session of its own ([[transaction]]): a copy of its
+  * `owner` with separate staged writes and table registrations.
   */
 class WvletEngineSession private (
     config: ConnectorConfig,
     baseDir: String,
-    owner: Option[WvletEngineSession]
+    owner: Option[WvletEngineSession],
+    shared: Option[WvletEngineSession]
 ) extends LogSupport:
-  def this(config: ConnectorConfig, baseDir: String) = this(config, baseDir, None)
+  def this(config: ConnectorConfig, baseDir: String) = this(config, baseDir, None, None)
+
+  /** Held while changing the session, by all clients that share it */
+  private[runner] val lock: AnyRef = shared.fold(this)(_.lock)
+
+  // The databases of which this client chose another branch than the shared session has, by alias
+  // (empty for the connector's own one). Their tables are registered for this client alone
+  @volatile
+  private var ownBranches = Map.empty[String, LogWarehouse]
+
+  // Whether table `key` is in the database `alias`, by its name alone, as it's asked under the locks
+  // of the catalogs
+  private def isInDatabase(alias: String, key: String): Boolean =
+    key.count(_ == '.') match
+      case 0 =>
+        alias.isEmpty
+      case 1 =>
+        // One of the `lstoreSchemas` folder's other databases
+        alias.isEmpty && schemaDatabaseRoot.isEmpty
+      case _ =>
+        key.takeWhile(_ != '.').equalsIgnoreCase(alias)
+
+  private def isOwnKey(key: String): Boolean = ownBranches.keysIterator.exists(isInDatabase(_, key))
+
+  // The key of a table that the compile-time catalog has in schema `schema`
+  private def compiledKey(schema: String, table: String): String =
+    if schema == schemaName then
+      table
+    else
+      s"${schema}.${table}"
+
+  // Whether all tables of the compile-time catalog's schema `schema` are in the database `alias`. The
+  // default schema has those of files too
+  private def isSchemaOf(alias: String, schema: String): Boolean =
+    schema != schemaName && isInDatabase(alias, compiledKey(schema, "t"))
+
+  /**
+    * A session for one client over this one. `use database`, `use branch`, `use gpu`, and `use cpu`
+    * on it change nothing for the others, and everything else is shared
+    */
+  def forClient(): WvletEngineSession = new WvletEngineSession(config, baseDir, None, Some(this))
 
   private val s3Settings: S3Settings = S3Settings.of(config)
 
   val engine: WvletEngine =
-    owner.fold(
-      WvletEngine(
-        baseDir = baseDir,
-        s3 = s3Settings,
-        binaryAsString = booleanProperty("binaryAsString")
-      )
-    )(o => o.engine.withCatalog(o.engine.catalog.snapshot()))
+    (owner, shared) match
+      case (Some(o), _) =>
+        o.engine.withCatalog(o.engine.catalog.snapshot())
+      case (_, Some(s)) =>
+        s.engine.withCatalog(s.engine.catalog.layered(isOwnKey))
+      case _ =>
+        WvletEngine(
+          baseDir = baseDir,
+          s3 = s3Settings,
+          binaryAsString = booleanProperty("binaryAsString")
+        )
 
   private val catalogName = config.catalog.getOrElse(WvletEngineSession.connectorType)
   private val schemaName  = config.schema.getOrElse("main")
@@ -196,24 +246,31 @@ class WvletEngineSession private (
 
   // L-Store databases attached by alias (`use '<path>' as x`, `create database '<path>' as x`),
   // whose tables are keyed `<alias>.main.<table>`
-  private val attached = mutable.LinkedHashMap.empty[String, LogWarehouse]
+  private val attached: mutable.Map[String, LogWarehouse] =
+    shared.fold(mutable.LinkedHashMap.empty[String, LogWarehouse])(s =>
+      LayeredMap(s.attached, a => ownBranches.contains(a))
+    )
 
   // In-memory databases of this session (`import ':memory:' as x`), whose tables are keyed as above
-  private val memoryDatabases = mutable.LinkedHashSet.empty[String]
+  private val memoryDatabases: mutable.Set[String] =
+    shared.fold(mutable.LinkedHashSet.empty[String])(_.memoryDatabases)
 
-  private def isAttached(alias: String): Boolean = synchronized {
+  private def isAttached(alias: String): Boolean = lock.synchronized {
     val a = alias.toLowerCase
     attached.contains(a) || memoryDatabases(a)
   }
 
   // The profile's hosted catalogs, by lower-case name
   private val hosted: Map[String, HostedCatalog] =
-    owner.fold(config.hostedCatalogs.map(c => c.name.toLowerCase -> HostedCatalog.of(c)).toMap)(
-      _.hosted
-    )
+    owner
+      .orElse(shared)
+      .fold(config.hostedCatalogs.map(c => c.name.toLowerCase -> HostedCatalog.of(c)).toMap)(
+        _.hosted
+      )
 
   // One open catalog per database id, shared by the aliases and paths of one database
-  private val openCatalogs = mutable.HashMap.empty[String, LogCatalog]
+  private val openCatalogs: mutable.Map[String, LogCatalog] =
+    shared.fold(mutable.HashMap.empty[String, LogCatalog])(_.openCatalogs)
 
   // Table references resolve with the same naming as writes (see tableKey); versions and the
   // catalog relations resolve on demand
@@ -228,7 +285,14 @@ class WvletEngineSession private (
     DBType.Wvlet,
     engine.fileSchema,
     compileTables,
-    engine.remoteFileSchema
+    engine.remoteFileSchema,
+    shared.map(s =>
+      InMemoryCatalog.Shared(
+        s.catalog,
+        schema => ownBranches.keysIterator.exists(isSchemaOf(_, schema)),
+        (schema, table) => isOwnKey(compiledKey(schema, table))
+      )
+    )
   )
 
   catalog.createSchema(
@@ -290,29 +354,37 @@ class WvletEngineSession private (
 
   // The folder of one L-Store database per schema (`lstoreSchemas`)
   private val schemaDatabaseRoot: Option[String] =
-    owner.fold(storageFolder("lstoreSchemas"))(_.schemaDatabaseRoot)
+    owner.orElse(shared).fold(storageFolder("lstoreSchemas"))(_.schemaDatabaseRoot)
 
   // The L-Store databases of the schemas other than the connector's, by lower-case schema name
-  private val schemaDatabases = mutable.LinkedHashMap.empty[String, LogWarehouse]
+  private val schemaDatabases: mutable.Map[String, LogWarehouse] =
+    shared.fold(mutable.LinkedHashMap.empty[String, LogWarehouse])(_.schemaDatabases)
 
   // Schemas of a folder that is only read whose name a statement gave to a database it imported
-  private val replacedSchemas = mutable.Set.empty[String]
+  private val replacedSchemas: mutable.Set[String] =
+    shared.fold(mutable.Set.empty[String])(_.replacedSchemas)
 
   /**
     * The persistent tables: Iceberg tables in the folder of the connector's `warehouse` property,
     * an L-Store database in the folder of its `lstore` property, or the database of the connector's
     * schema in the folder of its `lstoreSchemas` property
     */
-  val warehouse: Option[Warehouse] =
-    owner.fold(openWarehouse())(
-      _.warehouse
-        .map {
-          case l: LogWarehouse =>
-            l.sibling()
-          case w =>
-            w
-        }
-    )
+  def warehouse: Option[Warehouse] = ownBranches.get("").orElse(openedWarehouse)
+
+  private val openedWarehouse: Option[Warehouse] =
+    (owner, shared) match
+      case (Some(o), _) =>
+        o.warehouse
+          .map {
+            case l: LogWarehouse =>
+              l.sibling()
+            case w =>
+              w
+          }
+      case (_, Some(s)) =>
+        s.openedWarehouse
+      case _ =>
+        openWarehouse()
 
   // Whether the tables of the `lstoreSchemas` folder are only read, and what the session saves stays
   // in memory: queries of a project over what its `wvlet build` wrote
@@ -386,7 +458,7 @@ class WvletEngineSession private (
     schemaDatabaseRoot
       .filter(_ => isOtherSchema(schema))
       .flatMap { root =>
-        synchronized {
+        lock.synchronized {
           val name = schema.toLowerCase
           schemaDatabases
             .get(name)
@@ -440,7 +512,7 @@ class WvletEngineSession private (
 
   // Whether `schema` names a database of the `lstoreSchemas` folder other than the connector's
   private def isOtherSchema(schema: String): Boolean =
-    schemaDatabaseRoot.isDefined && !synchronized(replacedSchemas(schema.toLowerCase)) &&
+    schemaDatabaseRoot.isDefined && !lock.synchronized(replacedSchemas(schema.toLowerCase)) &&
       !Warehouse.sameName(schema, schemaName) &&
       !Warehouse.sameName(schema, WvletEngineSession.SystemSchema) && !schema.startsWith("$")
 
@@ -453,7 +525,7 @@ class WvletEngineSession private (
       .foreach(schemaDatabase(_, create = false))
   }
 
-  if owner.isEmpty then
+  if owner.isEmpty && shared.isEmpty then
     registerConfiguredTables()
     registerBenchmarkTables()
     registerWarehouseTables()
@@ -770,14 +842,14 @@ class WvletEngineSession private (
     * stages staging in parallel can register their tables
     */
   def registerTemporary(table: TableSource): Unit =
-    StatementClock.locked(this) {
+    StatementClock.locked(lock) {
       temporaries += table.name.toLowerCase
       engine.catalog.register(table)
     }
 
   /** Drop a table registered with [[registerTemporary]]; a missing table is ignored */
   def dropTemporary(name: String): Unit =
-    synchronized(temporaries -= name.toLowerCase)
+    lock.synchronized(temporaries -= name.toLowerCase)
     dropAndClose(name)
 
   // Closes a source holding connections (remote fragments), e.g. scans a LIMIT stopped early
@@ -791,7 +863,8 @@ class WvletEngineSession private (
     }
 
   // Session tables (tool summaries, staged sources) keep their names under `use <alias>`
-  private val temporaries = mutable.Set.empty[String]
+  private val temporaries: mutable.Set[String] =
+    shared.fold(mutable.Set.empty[String])(_.temporaries)
 
   // A table whose schema can't be read stays queryable (the engine reports the error at scan
   // time) but untyped at compile time
@@ -820,7 +893,10 @@ class WvletEngineSession private (
       case NonFatal(e) =>
         warn(s"Failed to read the schema of table ${source.name}: ${e.getMessage}")
 
-  private val writer = TableWriter(engine, writerWarehouse)
+  private val writer: TableWriter =
+    shared.fold(TableWriter(engine, writerWarehouse))(
+      _.writer.layered(engine, writerWarehouse, isOwnKey)
+    )
 
   // Registers the warehouse tables that other writers changed since the last statement
   private def refreshWarehouse(): Unit = (warehouse.toSeq ++ schemaDatabaseList ++ attached.values)
@@ -903,7 +979,9 @@ class WvletEngineSession private (
         l
       } ++ schemaDatabaseList ++ attached.values
 
-  private def schemaDatabaseList: Seq[LogWarehouse] = synchronized(schemaDatabases.values.toSeq)
+  private def schemaDatabaseList: Seq[LogWarehouse] = lock.synchronized(
+    schemaDatabases.values.toSeq
+  )
 
   // Database `w`, which a write to `key` in the open transaction block stages into
   private def staging(w: LogWarehouse, key: String): LogWarehouse =
@@ -955,12 +1033,12 @@ class WvletEngineSession private (
   // changes are based on
   private def openBlock(): WvletEngineSession =
     refreshWarehouse()
-    val block = synchronized {
+    val block = lock.synchronized {
       if building && logWarehouses.nonEmpty then
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException("A transaction block can't run while a build is open on its session")
-      val b = new WvletEngineSession(config, baseDir, Some(this))
+      val b = new WvletEngineSession(config, baseDir, Some(this), None)
       b.openCatalogs ++= openCatalogs
       b.attached ++= attached.map((alias, w) => alias -> w.sibling())
       b.memoryDatabases ++= memoryDatabases
@@ -993,7 +1071,7 @@ class WvletEngineSession private (
     inheritedSchemas = schemas.toSet
 
   private def isLogTable(t: TableSource): Boolean =
-    t.isInstanceOf[WarehouseTable] && !synchronized(temporaries(t.name.toLowerCase)) &&
+    t.isInstanceOf[WarehouseTable] && !lock.synchronized(temporaries(t.name.toLowerCase)) &&
       logOf(t.name).isDefined
 
   // The registered tables that no L-Store database holds, by lower-case name
@@ -1033,7 +1111,7 @@ class WvletEngineSession private (
 
   // Takes over what `block` made that isn't part of its transaction: tables in memory, such as the
   // summary of a flow run, and the databases of new schemas
-  private def adoptSessionTables(block: WvletEngineSession): Unit = synchronized {
+  private def adoptSessionTables(block: WvletEngineSession): Unit = lock.synchronized {
     block
       .schemaDatabases
       .foreach { (schema, w) =>
@@ -1068,7 +1146,7 @@ class WvletEngineSession private (
   // ---- GPU offload: the `gpu` connector property, `use gpu`, and `use cpu` ----
 
   @volatile
-  private var gpuOn: Boolean = owner.fold(gpuRequested)(_.gpuOn)
+  private var gpuOn: Boolean = owner.orElse(shared).fold(gpuRequested)(_.gpuOn)
 
   private def gpuRequested: Boolean =
     val requested = property("gpu", "true or false")(_.toBooleanOption)
@@ -1084,13 +1162,14 @@ class WvletEngineSession private (
 
   // The engine running queries on the CPU: `engine`, or a copy with other planner optimizations
   @volatile
-  private var cpuEngine: WvletEngine = owner.fold(engine)(_.cpuEngine.withCatalog(engine.catalog))
+  private var cpuEngine: WvletEngine =
+    owner.orElse(shared).fold(engine)(_.cpuEngine.withCatalog(engine.catalog))
 
   /**
     * Run the following queries with only the planner optimizations `o` enables, e.g. to compare a
     * query with an optimization off
     */
-  def setOptimizer(o: OptimizerOptions): Unit = synchronized {
+  def setOptimizer(o: OptimizerOptions): Unit = lock.synchronized {
     cpuEngine = engine.withOptimizer(o)
     gpuEngine = None
   }
@@ -1099,7 +1178,7 @@ class WvletEngineSession private (
   def optimizer: OptimizerOptions = cpuEngine.optimizer
 
   @volatile
-  private var cluster: Option[PlanAccelerator] = owner.flatMap(_.cluster)
+  private var cluster: Option[PlanAccelerator] = owner.orElse(shared).flatMap(_.cluster)
 
   /** Offer the queries of this session that don't use the GPU to the cluster behind `a` */
   def useCluster(a: PlanAccelerator): Unit = cluster = Some(a)
@@ -1117,7 +1196,7 @@ class WvletEngineSession private (
       cluster.fold(cpuEngine)(a => cpuEngine.withAccelerator(placement.fold(a)(a.withPlacement)))
     else
       gpuEngine.getOrElse {
-        synchronized {
+        lock.synchronized {
           gpuEngine.getOrElse {
             Accelerators.gpu() match
               case Right(a) =>
@@ -1150,14 +1229,17 @@ class WvletEngineSession private (
             .newException("Can't use the GPU: WVLET_GPU is off for this process")
         Accelerators.gpu() match
           case Right(a) =>
-            synchronized {
-              if gpuEngine.isEmpty then
-                gpuEngine = Some(cpuEngine.withAccelerator(a))
-              gpuOn = true
-            }
+            useGpu(a)
             "Switched to the GPU"
           case Left(why) =>
             throw StatusCode.INVALID_ARGUMENT.newException(s"Can't use the GPU: ${why}")
+
+  /** Run the following queries of this session on the GPU accelerator `a` */
+  private[runner] def useGpu(a: PlanAccelerator): Unit = lock.synchronized {
+    if gpuEngine.isEmpty then
+      gpuEngine = Some(cpuEngine.withAccelerator(a))
+    gpuOn = true
+  }
 
   // ---- L-Store databases: attach, versions, snapshots, clones ----
 
@@ -1200,7 +1282,7 @@ class WvletEngineSession private (
   private def targetWarehouse(key: String): Option[Warehouse] =
     checkNotHosted(key)
     key.split("\\.").toList match
-      case a :: s :: _ :: Nil if synchronized(memoryDatabases(a.toLowerCase)) =>
+      case a :: s :: _ :: Nil if lock.synchronized(memoryDatabases(a.toLowerCase)) =>
         if !Warehouse.sameName(s, "main") then
           throw StatusCode
             .SCHEMA_NOT_FOUND
@@ -1394,7 +1476,7 @@ class WvletEngineSession private (
         case sc :: _ :: Nil if !sc.startsWith("$") =>
           sc
       }
-    val created = synchronized(schemas.toSeq)
+    val created = lock.synchronized(schemas.toSeq)
     (
       schemaName +: (
         created ++ warehouse.toSeq.flatMap(_.schemas) ++ schemaDatabaseList.map(_.defaultSchema) ++
@@ -1799,7 +1881,7 @@ class WvletEngineSession private (
 
   // Registers database `w` under `alias`
   private def install(alias: String, w: LogWarehouse): Unit =
-    synchronized {
+    lock.synchronized {
       attached(alias) = w
     }
     w.tables.foreach(register)
@@ -1812,7 +1894,7 @@ class WvletEngineSession private (
     if readsSchemasOnly then
       schemaDatabase(name, create = false).foreach { w =>
         w.tables.foreach(t => engine.catalog.drop(t.name))
-        synchronized {
+        lock.synchronized {
           schemaDatabases.remove(name)
           replacedSchemas += name
         }
@@ -1858,7 +1940,7 @@ class WvletEngineSession private (
   private def attachAt(root: String, alias: String, catalog: LogCatalog): Unit =
     checkAlias(alias)
     val name   = alias.toLowerCase
-    val shared = synchronized(openCatalogs.getOrElseUpdate(catalog.id, catalog))
+    val shared = lock.synchronized(openCatalogs.getOrElseUpdate(catalog.id, catalog))
     install(
       name,
       new LogWarehouse(
@@ -1873,7 +1955,7 @@ class WvletEngineSession private (
 
   // The database that names without a catalog part resolve in: one imported, after `use <alias>`
   @volatile
-  private var currentDb: Option[String] = owner.flatMap(_.currentDb)
+  private var currentDb: Option[String] = owner.orElse(shared).flatMap(_.currentDb)
 
   /**
     * The compile-time catalog of database `alias`, imported on this session:
@@ -1916,7 +1998,7 @@ class WvletEngineSession private (
     * (for the shorthand `use <name>`, only when another database is current). False when `name` is
     * neither, leaving it to the connector and schema forms of `use`
     */
-  def useDatabase(name: String, explicit: Boolean = false): Boolean = synchronized {
+  def useDatabase(name: String, explicit: Boolean = false): Boolean = lock.synchronized {
     val n = name.toLowerCase
     if isAttached(n) then
       outsideTransaction(s"use ${name}")
@@ -1945,11 +2027,13 @@ class WvletEngineSession private (
     val w    = c
       .qualifier
       .map(q =>
-        synchronized(attached.get(q.fullName.toLowerCase)).getOrElse(
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(s"Database ${q.fullName} is not imported", loc)
-        )
+        lock
+          .synchronized(attached.get(q.fullName.toLowerCase))
+          .getOrElse(
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"Database ${q.fullName} is not imported", loc)
+          )
       )
       .getOrElse(
         logOf(currentDb.fold("t")(d => s"${d}.main.t")).getOrElse(
@@ -2519,7 +2603,7 @@ class WvletEngineSession private (
           )
       }
     checkAlias(alias)
-    synchronized(memoryDatabases += alias.toLowerCase)
+    lock.synchronized(memoryDatabases += alias.toLowerCase)
     addCompileSchema(s"${alias.toLowerCase}.main")
 
   // In-memory databases have only schema `main`
@@ -2530,7 +2614,7 @@ class WvletEngineSession private (
           Some(a.toLowerCase)
         case _ =>
           databaseOfSchema(schema.fullName)
-    db.filter(d => synchronized(memoryDatabases(d)))
+    db.filter(d => lock.synchronized(memoryDatabases(d)))
       .foreach { d =>
         throw StatusCode
           .NOT_IMPLEMENTED
@@ -2546,7 +2630,7 @@ class WvletEngineSession private (
       attachAt(root, alias, LogWarehouse.create(root, options, s3Settings))
     else
       val root = folderRoot(c.path)
-      val same = synchronized(attached.get(alias.toLowerCase).exists(_.root == root))
+      val same = lock.synchronized(attached.get(alias.toLowerCase).exists(_.root == root))
       if !same then
         checkAlias(alias)
         attachAt(root, alias, LogWarehouse.openOrCreate(root, options, s3Settings))
@@ -2679,13 +2763,63 @@ class WvletEngineSession private (
 
   // `use branch b`: registers the tables of branch b in place of the current branch's
   private def useBranch(u: UseBranch): Unit =
-    val w      = currentLog("use branch")
-    val before = w.useBranch(branchName(u.name))
-    before.foreach { t =>
-      engine.catalog.drop(t)
-      writer.forgetSpec(t)
+    val w    = currentLog("use branch")
+    val name = branchName(u.name)
+    shared match
+      case Some(s) =>
+        useOwnBranch(s, currentDb.getOrElse(""), name)
+      case None =>
+        w.useBranch(name).foreach(unregisterTable)
+        w.tables.foreach(register)
+
+  // Switches this client to branch `name` of database `alias`, whose tables it then has to itself. On
+  // the branch of the shared session, it shares them again
+  private def useOwnBranch(session: WvletEngineSession, alias: String, name: String): Unit =
+    val base =
+      session
+        .logOf(
+          if alias.isEmpty then
+            "t"
+          else
+            s"${alias}.main.t"
+        )
+        .get
+    def inDatabase(key: String): Boolean = isInDatabase(alias, key)
+    val branch                           =
+      Option.when(name != base.branch) {
+        val w = base.sibling()
+        w.useBranch(name)
+        w
+      }
+    lock.synchronized {
+      ownBranches = ownBranches.removed(alias)
+      LayeredMap.dropOwn(attached)(_ == alias)
+      engine.catalog.dropOwn(inDatabase)
+      writer.dropOwn(inDatabase)
+      catalog.dropOwn(
+        isSchemaOf(alias, _),
+        (schema, table) => inDatabase(compiledKey(schema, table))
+      )
+      branch.foreach { w =>
+        // Files and tables in memory are on no branch
+        val unbranched = engine
+          .catalog
+          .sharedTables(inDatabase)
+          .filterNot(t =>
+            session.isLogTable(t) ||
+              Seq(AccessCheck.StagedSourcePrefix, AccessCheck.RemotePartPrefix).exists(
+                t.name.startsWith
+              )
+          )
+        ownBranches = ownBranches.updated(alias, w)
+        if alias.nonEmpty then
+          attached(alias) = w
+        unbranched.foreach(register)
+        w.tables.foreach(register)
+      }
     }
-    w.tables.foreach(register)
+
+  end useOwnBranch
 
   // `merge branch b [into main]`: an error when paths conflict, so a script stops there
   private def mergeBranch(m: MergeBranch)(using Context): Unit =
@@ -2858,7 +2992,7 @@ class WvletEngineSession private (
     * does but over any number of databases, until [[finishBuild]]. Reads see the staged writes.
     * Other databases write as they go
     */
-  def beginBuild(incremental: IncrementalBuild = IncrementalBuild.empty): Unit = synchronized {
+  def beginBuild(incremental: IncrementalBuild = IncrementalBuild.empty): Unit = lock.synchronized {
     building = true
     buildStartedAt = System.currentTimeMillis()
     incrementalBuild = incremental
@@ -2890,7 +3024,7 @@ class WvletEngineSession private (
   private val buildChanges = mutable.HashMap.empty[String, WvletEngineSession.BuildChange]
 
   /** The action of each incremental model the last build saved, by target name */
-  def buildActions: Map[String, RefreshAction] = synchronized(refreshActions.toMap)
+  def buildActions: Map[String, RefreshAction] = lock.synchronized(refreshActions.toMap)
 
   /**
     * Commits the staged writes at one version per database when `publish`, otherwise discards them,
@@ -2904,8 +3038,8 @@ class WvletEngineSession private (
 
   // Ends the build's transactions and adds the maintenance of each database that committed to
   // `maintenance`, which the caller runs once every session committed
-  private def commitBuild(publish: Boolean, maintenance: mutable.Buffer[() => Unit]): Unit =
-    synchronized {
+  private def commitBuild(publish: Boolean, maintenance: mutable.Buffer[() => Unit]): Unit = lock
+    .synchronized {
       building = false
       // The change sets downstream models read are only for this build
       buildChanges.clear()
@@ -3071,14 +3205,15 @@ class WvletEngineSession private (
     */
   def save(save: Save, request: Option[String] = None)(using ctx: Context): Unit =
     save match
-      case s: SaveTo if building && synchronized(incrementalBuild).modelOf(s.targetName).nonEmpty =>
-        saveIncremental(s, synchronized(incrementalBuild))
+      case s: SaveTo
+          if building && lock.synchronized(incrementalBuild).modelOf(s.targetName).nonEmpty =>
+        saveIncremental(s, lock.synchronized(incrementalBuild))
       case s: SaveSnapshot =>
         saveSnapshot(GenSQL.bindSaveTarget(s).asInstanceOf[SaveSnapshot])
         recordDefinition(s.targetName)
       case s: SaveTo if building =>
         saveStatement(save)
-        synchronized(buildChanges(tableKey(s.targetName).toLowerCase) =
+        lock.synchronized(buildChanges(tableKey(s.targetName).toLowerCase) =
           WvletEngineSession.BuildChange.Rebuilt
         )
         recordDefinition(s.targetName)
@@ -3125,9 +3260,9 @@ class WvletEngineSession private (
   private def recordDefinition(targetName: String): Unit =
     val key = tableKey(targetName)
     for
-      fingerprint <- synchronized(Option.when(building)(incrementalBuild)).flatMap(
-        _.definitions.get(targetName)
-      )
+      fingerprint <- lock
+        .synchronized(Option.when(building)(incrementalBuild))
+        .flatMap(_.definitions.get(targetName))
       w <- logOf(key)
       t <- w.tableState(key)
       if w.transactionBase.exists(t.lastFileChange > _)
@@ -3274,7 +3409,7 @@ class WvletEngineSession private (
     hostedOf(s.targetName).foreach((h, _, _) =>
       throw HostedCompileCatalog.notSupported(h, "A snapshot model")
     )
-    val micros = contextMicros(synchronized(incrementalBuild))
+    val micros = contextMicros(lock.synchronized(incrementalBuild))
     val key    = tableKey(s.targetName)
     // The rows are read once, so the checks and the history see the same ones
     val rows    = QueryClock.at(micros)(run(s.child))
@@ -3299,7 +3434,7 @@ class WvletEngineSession private (
           case None =>
             // Fails when another build has created the table, where saveTo would replace it
             registerSchema(writer.appendTo(key, query(sql.firstVersions(quoted(name)))))
-            synchronized {
+            lock.synchronized {
               if building then
                 buildChanges(key.toLowerCase) = WvletEngineSession.BuildChange.Rebuilt
             }
@@ -3413,7 +3548,9 @@ class WvletEngineSession private (
                 false
           if !diffed then
             saveStatement(s)
-            synchronized(buildChanges(key.toLowerCase) = WvletEngineSession.BuildChange.Rebuilt)
+            lock.synchronized(buildChanges(key.toLowerCase) =
+              WvletEngineSession.BuildChange.Rebuilt
+            )
           checkUniqueKey(query.body, key, model)
           refresh.action
         case None =>
@@ -3425,7 +3562,7 @@ class WvletEngineSession private (
         t  <- w.tableState(key)
       do
         w.setProperties(key, st.withTable(tableVersionOf(t)).properties)
-    synchronized {
+    lock.synchronized {
       // A retried stage finds the state its failed attempt staged: keep that attempt's action
       if !(action == RefreshAction.NoData && refreshActions.contains(model.targetName)) then
         refreshActions(model.targetName) = action
@@ -3490,7 +3627,7 @@ class WvletEngineSession private (
         )
       )
     )
-    synchronized(buildChanges(key.toLowerCase) =
+    lock.synchronized(buildChanges(key.toLowerCase) =
       WvletEngineSession
         .BuildChange
         .Applied(before, schema, insert, ZSet.batchOf(schema, ZSet.copiesOf(deleted)))
@@ -3589,7 +3726,7 @@ class WvletEngineSession private (
     finally
       // Unregister only: the file diffs and old versions are views of warehouse tables, which must
       // stay
-      synchronized(tables.foreach(t => temporaries -= t.name.toLowerCase))
+      lock.synchronized(tables.foreach(t => temporaries -= t.name.toLowerCase))
       tables.foreach(t => engine.catalog.drop(t.name))
     end try
 
@@ -3754,7 +3891,7 @@ class WvletEngineSession private (
         val recorded = table.flatMap(t => IncrementalState.fromProperties(t.properties))
         val written  =
           upstream.map((k, a) => k.toLowerCase -> a) ++
-            synchronized(buildChanges.toMap).map((k, c) => k -> c.action)
+            lock.synchronized(buildChanges.toMap).map((k, c) => k -> c.action)
         // The table still holds the rows of its last build, so a rebuild can write the difference
         val diffable =
           !build.fullRefresh && model.hasReaders &&
@@ -3898,7 +4035,7 @@ class WvletEngineSession private (
           0L
         )
         val recorded = before(s.name)
-        val passed   = synchronized(buildChanges.get(s.name))
+        val passed   = lock.synchronized(buildChanges.get(s.name))
         // A moved time window reads every source at its old version
         val readOld = readAllOld || readsOld.contains(s.name)
         if !changed.contains(s.name) then
@@ -4294,7 +4431,8 @@ class WvletEngineSession private (
       case (c :: t :: Nil, _) if parts.size == 2 && isConnectorName(c) =>
         t
       // Names without a catalog part resolve in the current database (`use <alias>`)
-      case (t :: Nil, Some(db)) if parts.size == 1 && !synchronized(temporaries(t.toLowerCase)) =>
+      case (t :: Nil, Some(db))
+          if parts.size == 1 && !lock.synchronized(temporaries(t.toLowerCase)) =>
         s"${db}.main.${t}"
       case (s :: t :: Nil, Some(db))
           if parts.size == 2 && (
@@ -4512,7 +4650,7 @@ class WvletEngineSession private (
             schemaDatabase(name, create = true)
           else
             warehouse.foreach(_.createSchema(name))
-        synchronized(schemas += name.toLowerCase)
+        lock.synchronized(schemas += name.toLowerCase)
         catalog.createSchema(
           Catalog.TableSchema(Some(catalogName), name),
           Catalog.CreateMode.CREATE_IF_NOT_EXISTS
@@ -4543,7 +4681,7 @@ class WvletEngineSession private (
             dropSchemaDatabase(name)
           else
             warehouse.foreach(_.dropSchema(name))
-          synchronized(schemas -= name.toLowerCase)
+          lock.synchronized(schemas -= name.toLowerCase)
       case a: AlterTable =>
         checkNotHosted(a.table.fullName, "alter table")
         val key = tableKey(a.table.fullName)
@@ -4654,10 +4792,12 @@ class WvletEngineSession private (
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(s"Schema ${name} can't be dropped inside a build or a transaction block")
-    synchronized(schemaDatabases.remove(name.toLowerCase)).foreach { w =>
-      synchronized(openCatalogs.remove(w.catalog.id))
-      wvlet.uni.io.FileSystem.deleteRecursively(wvlet.uni.io.IOPath.parse(w.root))
-    }
+    lock
+      .synchronized(schemaDatabases.remove(name.toLowerCase))
+      .foreach { w =>
+        lock.synchronized(openCatalogs.remove(w.catalog.id))
+        wvlet.uni.io.FileSystem.deleteRecursively(wvlet.uni.io.IOPath.parse(w.root))
+      }
 
   private def hasSchema(name: String): Boolean =
     schemas.contains(name.toLowerCase) || warehouse.exists(_.hasSchema(name)) ||
@@ -4705,7 +4845,7 @@ class WvletEngineSession private (
   end alterOpOf
 
   // Schemas made by `create schema`; tables of a schema are keyed `<schema>.<table>`
-  private val schemas = mutable.Set.empty[String]
+  private val schemas: mutable.Set[String] = shared.fold(mutable.Set.empty[String])(_.schemas)
 
   // The engine table spec of declared columns: types, literal defaults, and constraints
   private def tableSpecOf(name: String, columns: List[ColumnDef])(using

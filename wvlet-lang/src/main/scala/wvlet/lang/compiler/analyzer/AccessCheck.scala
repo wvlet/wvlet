@@ -578,8 +578,8 @@ object AccessCheck extends Phase("access-check"):
         follow(c)
       }
 
-    // The database that the engine looks names without a catalog up in, for all of its sessions. The
-    // check takes such a name for one of the engine's own database
+    // The database that the engine looks names without a catalog up in, for this session. The check
+    // takes such a name for one of the engine's own database
     private def requireOwnDatabase(name: String, span: Span): Unit =
       if !lenient && !g.isAdmin then
         pinnedConnection

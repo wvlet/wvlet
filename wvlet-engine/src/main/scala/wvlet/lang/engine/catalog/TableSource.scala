@@ -17,6 +17,7 @@ import wvlet.lang.engine.udf.ScriptFunctions
 import wvlet.lang.engine.udf.UserFunction
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.catalog.LayeredMap
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
@@ -3066,10 +3067,19 @@ object ParquetSource:
 end ParquetSource
 
 /** Named tables visible to queries */
-class EngineCatalog:
-  private val tables = mutable.LinkedHashMap.empty[String, TableSource]
+class EngineCatalog private (
+    private val tables: mutable.Map[String, TableSource],
+    // User-defined functions that the host registered on this session, by name
+    private val functions: mutable.Map[String, UserFunction]
+):
+  def this() = this(
+    mutable.LinkedHashMap.empty[String, TableSource],
+    mutable.LinkedHashMap.empty[String, UserFunction]
+  )
 
-  def register(source: TableSource): Unit = tables.synchronized {
+  private val lock: AnyRef = LayeredMap.lockOf(tables)
+
+  def register(source: TableSource): Unit = lock.synchronized {
     tables(source.name.toLowerCase) = source
   }
 
@@ -3077,7 +3087,7 @@ class EngineCatalog:
   def registerParquet(name: String, path: String, uniqueKeys: Seq[Seq[String]] = Nil): Unit =
     register(ParquetSource(name, path, declaredKeys = uniqueKeys))
 
-  def drop(name: String): Unit = tables.synchronized {
+  def drop(name: String): Unit = lock.synchronized {
     tables.remove(name.toLowerCase)
   }
 
@@ -3092,10 +3102,10 @@ class EngineCatalog:
         t
     }
 
-  def tableNames: Seq[String] = tables.synchronized(tables.values.map(_.name).toSeq)
+  def tableNames: Seq[String] = lock.synchronized(tables.values.map(_.name).toSeq)
 
   /** The registered tables, as registered (not prepared for a query, as [[find]] does) */
-  def registeredTables: Seq[TableSource] = tables.synchronized(tables.values.toSeq)
+  def registeredTables: Seq[TableSource] = lock.synchronized(tables.values.toSeq)
 
   // Maps a (possibly qualified) table reference to its catalog key, when the owner of this
   // catalog names tables by a scheme of its own (e.g. relative to a default schema)
@@ -3143,7 +3153,7 @@ class EngineCatalog:
 
   private def copyOfTables(): EngineCatalog =
     val c = EngineCatalog()
-    tables.synchronized(c.tables ++= tables)
+    lock.synchronized(c.tables ++= tables)
     c.nameKey = nameKey
     c.fallback = fallback
     c.viewColumns = viewColumns
@@ -3156,10 +3166,31 @@ class EngineCatalog:
     */
   def snapshot(): EngineCatalog =
     val c = EngineCatalog()
-    tables.synchronized(c.tables ++= tables)
+    lock.synchronized(c.tables ++= tables)
     functions.synchronized(c.functions ++= functions)
     c.viewColumns = viewColumns
     c
+
+  /**
+    * A catalog over the tables and user-defined functions of this one, for an owner that names
+    * tables itself. It keeps the tables whose keys `isOwn` picks to itself; changes of the others
+    * are seen by both
+    */
+  def layered(isOwn: String => Boolean): EngineCatalog =
+    val c = new EngineCatalog(LayeredMap(tables, isOwn), functions)
+    c.viewColumns = viewColumns
+    c
+
+  /** Forgets the tables that this [[layered]] catalog kept to itself and that `p` picks by key */
+  def dropOwn(p: String => Boolean): Unit = lock.synchronized(LayeredMap.dropOwn(tables)(p))
+
+  /** The registered tables that the catalog under this [[layered]] one has for keys `p` picks */
+  def sharedTables(p: String => Boolean): Seq[TableSource] =
+    tables match
+      case l: LayeredMap[TableSource @unchecked] =>
+        lock.synchronized(l.shared.iterator.filter((k, _) => p(k)).map(_._2).toSeq)
+      case _ =>
+        Nil
 
   /**
     * The table a reference (`name`, qualified as `fullName`) points to. A registered table comes
@@ -3177,13 +3208,13 @@ class EngineCatalog:
     }
 
   /** Whether a view is registered */
-  def hasViews: Boolean = tables.synchronized(
+  def hasViews: Boolean = lock.synchronized(
     tables.valuesIterator.exists(_.isInstanceOf[ViewSource])
   )
 
   /** The view a reference points to, if [[lookup]] finds a view */
   def findView(name: String, fullName: String): Option[ViewSource] =
-    def registered(key: String) = tables.synchronized(tables.get(key.toLowerCase))
+    def registered(key: String) = lock.synchronized(tables.get(key.toLowerCase))
     val found                   =
       nameKey match
         case Some(key) =>
@@ -3215,9 +3246,6 @@ class EngineCatalog:
     throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${name}")
   }
 
-  // User-defined functions that the host registered on this session, by name
-  private val functions = mutable.LinkedHashMap.empty[String, UserFunction]
-
   /** Register a user-defined function, replacing one of the same name */
   def registerFunction(f: UserFunction): Unit = functions.synchronized {
     functions(f.name) = f
@@ -3248,17 +3276,18 @@ object EngineCatalog:
     * An empty compile-time catalog named `catalogName` that also resolves the built-in benchmark
     * tables (`tpch.sf1.lineitem`, see [[BenchmarkCatalogs]]), so the typer knows their columns, and
     * those of data files through `fileSchema` and `remoteFileSchema` (see
-    * [[WvletEngine.fileSchema]])
+    * [[WvletEngine.fileSchema]]). With `shared`, it has the tables of another one
     */
   def compileCatalog(
       catalogName: String,
       dbType: wvlet.lang.compiler.DBType = wvlet.lang.compiler.DBType.Wvlet,
       fileSchema: String => Option[DataType.SchemaType] = _ => None,
       extra: CompileTables = CompileTables.none,
-      remoteFileSchema: String => Option[DataType.SchemaType] = _ => None
+      remoteFileSchema: String => Option[DataType.SchemaType] = _ => None,
+      shared: Option[wvlet.lang.catalog.InMemoryCatalog.Shared] = None
   ): wvlet.lang.catalog.InMemoryCatalog =
     import wvlet.lang.catalog.Catalog
-    new wvlet.lang.catalog.InMemoryCatalog(catalogName, Nil, dbType):
+    new wvlet.lang.catalog.InMemoryCatalog(catalogName, Nil, dbType, shared):
       override def currentDatabase: Option[String] = extra.current
 
       override def findFileSchema(path: String): Option[DataType.SchemaType] = fileSchema(path)

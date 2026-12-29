@@ -38,9 +38,10 @@ import scala.util.control.NonFatal
 /**
   * One [[WvletScriptRunner]] (compiler + query executor) per client session, so `use` statements —
   * which switch the session's active engine and mutate the compiler's default catalog/schema — do
-  * not leak between concurrent clients (#1867). Heavy resources (database connections through the
-  * shared [[ConnectorProvider]], the background thread pool) stay shared; only the per-session
-  * compilation and engine-selection state is isolated.
+  * not leak between concurrent clients (#1867). Nor do those that a session of the in-process
+  * engine holds, as each runner has its own view of it ([[ConnectorProvider.forClient]]). Heavy
+  * resources (database connections through the shared [[ConnectorProvider]], the background thread
+  * pool) stay shared; only the per-session compilation and engine-selection state is isolated.
   *
   * Sessions belong to a principal: the key includes it, so two users sending the same session id
   * get separate runners, each compiling as its own principal. Requests without a session id share
@@ -178,7 +179,7 @@ class ScriptRunnerSessions(
       workEnv,
       sessionConfig,
       QueryExecutor(
-        connectorProvider,
+        connectorProvider.forClient(),
         profile,
         workEnv,
         QueryExecutorConfig()

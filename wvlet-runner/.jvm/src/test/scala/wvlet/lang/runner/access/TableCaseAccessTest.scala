@@ -146,7 +146,7 @@ abstract class TableCaseAccessCases(storage: Option[String]) extends UniTest:
       )
     )
     run(carol, "from shared") shouldBe Seq(Seq(1))
-    // The switch would hold for every session on the engine
+    // Only an admin may switch
     for q <- Seq(
         "use database d2",
         "use d2",
