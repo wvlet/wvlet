@@ -75,3 +75,53 @@ A repeated query is recognized by its template (`engine/dispatch/QueryTemplates`
 - Policy: `./sbt "engineJVM/testOnly *DispatchPolicyTest *DispatchSimulationTest *QueryTemplatesTest"`.
 - Same rows: `./sbt "langJVM/testOnly *EngineEligibilityTest *AgreedFunctionsTest"`. The TPC-H queries it allows must be among those that `TPCHAgreementTest` finds to agree. After a change of the check, also run `EligibilityAgreementTest` on Trino and Hive ([Hive](testing.md#hive)).
 - Moves: `./sbt "runnerJVM/testOnly *EngineRouterTest *EngineMoveTest"`. `EngineMoveTest` runs moves, reruns, and their controls on Trino, Hive, and the Wvlet engine (daily tier).
+
+## Four engines
+
+Measured on 2026-12-28 with `scripts/bench/dispatch.py`: how close learned choices come to the best engine of each query. The numbers are for these machines, data sizes, and settings, and don't rank the engines.
+
+Setup:
+
+- Two DGX Sparks (20 threads and 121 GB each, a direct link), with nothing else running. Every engine reads the same Parquet files on local disks.
+- Wvlet `local` uses one host with a 64 GB heap; `cluster` uses a worker with 64 GB on each. Trino 484 has two nodes with 64 GB, and allows 32 GB per query and node. Hive 4.2.1 runs on Tez, YARN, and HDFS with 64 GB of containers per host.
+- TPC-H SF10, SF100, and SF1000 with three parameter sets per query, TPC-DS SF10 and SF100 with one. A warm-up, then three rounds: two at SF1000 on local and cluster, one on Trino, both without a warm-up. Hive ran one round, without TPC-DS SF100 and TPC-H SF1000, to save time.
+- Left out: TPC-H q11 and q20 at SF1000, which return more than the 100,000 rows that the benchmark keeps.
+- `distributed_local_versions` is off, since the copies of a file on the two hosts may have other times.
+
+Sum of the median seconds of the queries that all listed engines finished:
+
+| Data | Queries | local | cluster | Trino | Hive | Best per query |
+| --- | --- | --- | --- | --- | --- | --- |
+| TPC-H SF10 | 22 | 3.1 | 5.7 | 11.8 | 163.0 | 3.0 |
+| TPC-DS SF10 | 87 | 9.3 | 24.7 | 47.1 | 405.3 | 9.2 |
+| TPC-H SF100 | 22 | 30.7 | 30.7 | 76.8 | 601.7 | 25.8 |
+| TPC-DS SF100 | 89 | 68.6 | 76.3 | 211.0 | | 59.1 |
+| TPC-H SF1000 | 18 | 416.0 | 273.5 | 455.8 | | 268.9 |
+
+`DispatchReplay` runs the policies over these measurements: 4,000 queries per order, some templates far more often than others, from the fourth run of a template on. Two thirds of the query names were held out before any result was seen, at every scale. `minGainMillis` was chosen on the others. Medians of 9 orders on the held-out part, with the lowest and highest order:
+
+| Default engine | Policy | Time over the best engine per query | Over the best single engine | Slower than 1.2x the default + 1 s | Failures, repeated |
+| --- | --- | --- | --- | --- | --- |
+| local | stay | 1.534 (1.215 to 1.942) | 1.277 | | 205, 205 |
+| local | learned | 1.362 (1.118 to 1.920) | 1.178 | 0 | 4, 0 |
+| local | learned, trials | 1.040 (1.015 to 1.147) | 0.904 | 1 | 4, 0 |
+| Trino | stay | 2.430 (1.767 to 2.806) | 2.118 | | 323, 323 |
+| Trino | learned | 2.234 (1.528 to 2.792) | 1.976 | 0 | 8, 0 |
+| Trino | learned, trials | 1.063 (1.023 to 1.136) | 0.949 | 22 | 8, 0 |
+| Hive | stay | 30.0 (16.5 to 57.4) | 22.0 | | 0, 0 |
+| Hive | learned, trials | 1.107 (1.054 to 1.205) | 0.847 | 0 | 0, 0 |
+
+Misses and limits:
+
+- With Hive as the default, the total is 10.7% above the best engine per query, over the goal of 10%. Single orders exceed 10% with every default.
+- Without trials, which is the default, the policy leaves an engine only after a failure. It then saves little, since it never sees the other engines' times.
+- 23 of about 96,000 runs broke the limit for slow choices.
+- The replay lets a query move only to an engine that returned the same rows, which a server can't check. A server moves far fewer queries, only those that `EngineEligibility` allows, so these numbers are a bound for moves between connectors. Between local and cluster, every query may move.
+- The replay gives the policy the size rule's estimates for local and cluster, also where the default is Trino or Hive. `EngineRouter` has none, and tries each engine once instead.
+
+Other rows, compared with six digits and as sets:
+
+- Hive returns wrong subtotals for the rollups with a limit in TPC-DS q05, q14, and q80, without an error. The cause isn't known. `EngineEligibility` refuses every rollup, cube, and grouping set.
+- Trino rounds averages and quotients of decimals, which changes the rows of TPC-DS q44, q49, and q78, and of TPC-H q22 at SF100 and SF1000 (a balance between the two thresholds). Hive agrees with Trino on q49 and q78, and with Wvlet on q44.
+- Trino refuses ten TPC-DS queries as Wvlet writes them, and Hive four.
+- TPC-H q18 at SF1000 runs out of memory on local and Trino, and q9 on Trino.

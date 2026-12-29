@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Measures the same queries on Wvlet (this machine, or a cluster of two), Trino, and Hive on Tez,
-for DispatchReplay, which compares policies that choose among them. See design/distributed.md,
+for DispatchReplay, which compares policies that choose among them. See design/dispatch.md,
 "Four engines".
 
   dispatch.py setup                   link the tables' files into folders, and write the settings
