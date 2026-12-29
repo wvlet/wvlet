@@ -106,13 +106,13 @@ Sum of the median seconds of the queries that all listed engines finished:
 | --- | --- | --- | --- | --- | --- |
 | local (184 templates) | stay | 1.338 (1.156 to 1.739) | 1.206 | | 188 (188) |
 | | learned | 1.233 (1.155 to 1.676) | 1.129 | 0 | 6 (0) |
-| | learned, trials | 1.042 (1.005 to 1.060) | 0.957 | 4 | 6 (0) |
+| | learned, trials | 1.019 (1.007 to 1.044) | 0.941 | 0 | 6 (0) |
 | Trino (172) | stay | 2.245 (1.896 to 3.009) | 1.846 | | 458 (458) |
 | | learned | 2.240 (1.352 to 3.005) | 1.841 | 0 | 4 (0) |
-| | learned, trials | 1.055 (1.025 to 1.102) | 0.927 | 20 | 4 (0) |
+| | learned, trials | 1.033 (1.016 to 1.098) | 0.903 | 0 | 4 (0) |
 | Hive (98) | stay | 22.5 (7.0 to 37.0) | 20.3 | | 0 |
 | | learned | 22.5 (7.0 to 37.0) | 20.3 | 0 | 0 |
-| | learned, trials | 1.069 (1.025 to 1.141) | 0.992 | 0 | 0 |
+| | learned, trials | 1.074 (1.023 to 1.138) | 0.991 | 0 | 0 |
 
 - A slow choice takes over 1.2 times the default engine's time plus 1 s. The totals are of about 32,000 counted queries per row.
 - The best single engine is the one with the least time in that order, known only afterwards. The fastest other engine runs what it can't.
@@ -122,21 +122,22 @@ Sum of the median seconds of the queries that all listed engines finished:
 Misses and limits:
 
 - These aren't results on unseen data. Held-out results for local and Trino were seen before #4127 fixed how trials start. A review then found two faults in the replay: engines that disagreed two against two about a query's rows were left out by chance, and a slow default engine ran what a single engine couldn't. With them, the medians with trials were 1.040 (local), 1.063 (Trino), and 1.107 (Hive), so Hive missed the goal of 1.10 that it now meets.
-- Single orders still exceed 1.10 with Trino and Hive as the default, and with Hive the gain over always using the best single engine, Wvlet's local one, is under 1%.
+- The table is a third look, after #4130 fixed the policy with the other part. Before it, the medians with trials were 1.042, 1.055, and 1.069, with 4 slow choices for local and 20 for Trino, which were trials in the fourth run or later. [New parameters](#new-parameters) are the test on unseen ones.
+- Single orders still exceed 1.10 with Hive as the default, and there the gain over always using the best single engine, Wvlet's local one, is under 1%.
 - Without trials, which is the default, the policy leaves an engine only after a failure. It then saves little, since it never sees the other engines' times.
-- The long queries of SF1000 dominate the sums. With only local and cluster, local as the default, and trials, TPC-DS SF100 alone gets 1.106 on the tuning part and 1.076 on the held-out part, since the policy never tries the cluster for many queries of 1 to 3 seconds.
-- The first three runs of a template aren't counted. With trials, they take 1.3 times the best engine's time with local as the default, 1.6 times with Trino, and 6.3 times with Hive (18.5 times without trials).
+- The long queries of SF1000 dominate the sums, so look at each data size alone, as below.
+- The first three runs of a template aren't counted. With trials, they take 1.3 times the best engine's time with local as the default, 1.6 times with Trino, and 6.4 times with Hive (18.5 times without trials).
 - The replay lets a query move only to an engine that returned the same rows, which a server can't check. A server moves far fewer queries between connectors, only those that `EngineEligibility` allows, so the numbers for Trino and Hive are a bound. Between local and cluster, every query may move.
 - The replay gives the policy the size rule's estimates for local and cluster, also where the default is Trino or Hive. `EngineRouter` has none, and tries each engine once instead.
 
-A live run, where a server with an empty history chose between local and cluster with trials on (all queries, 48 GB per engine as both share the first host, compared from the fourth run of a template on with one run of each query on each engine):
+A live run before #4130, where a server with an empty history chose between local and cluster with trials on (all queries, 48 GB per engine as both share the first host, compared from the fourth run of a template on with one run of each query on each engine):
 
 | Data | Runs, compared | Over the better engine per query | Always local | Always cluster | Slow choices |
 | --- | --- | --- | --- | --- | --- |
 | TPC-H SF100 | 198, 132 | 1.047 | 1.127 | 1.334 | 0 |
 | TPC-DS SF100 | 792, 495 | 1.123 | 1.135 | 1.561 | 0 |
 
-- TPC-DS misses the goal of 1.10. The server tried the cluster for 36 of 99 queries, and most of the time lost is in queries that it never tried there. The size rule expects the cluster to be too slow for them.
+- TPC-DS missed the goal of 1.10. The server tried the cluster for 36 of 99 queries, and most of the time lost is in queries that it never tried there. The size rule expects the cluster to be too slow for them.
 - Each of these runs finished, with the same rows as on the other engine.
 - Four TPC-H queries at SF1000, three parameter sets, three rounds: q18 ran out of memory on local in its first run, and its eight later runs finished on the cluster. From the fourth run of each on, q13 and q16 ran on the cluster (17 and 5.4 s; at 64 GB, local takes 31 to 40 and 11 to 14 s) and q22 on local (4.9 s). All rows were the same as before.
 
@@ -146,3 +147,31 @@ Other rows, compared as sets, where numbers may differ by 0.001% or by the round
 - Trino rounds averages and quotients of decimals, which changes the rows of TPC-DS q44, q49, and q78, and of TPC-H q22 at SF100 and SF1000 (a balance between the two thresholds). Hive agrees with Trino on q49 and q78, and with Wvlet on q44.
 - Trino refuses ten TPC-DS queries as Wvlet writes them, and Hive four.
 - TPC-H q18 at SF1000 runs out of memory on local and Trino, and q9 on Trino.
+
+### New parameters
+
+Local and cluster again, after #4130, with two parameter sets per query that no earlier run used (`dispatch.py --parameters new`; the query names are the same). Each control ran twice per query after a warm-up, once at SF1000 without one. No option was changed afterwards.
+
+Replayed with trials and local as the default, median over 9 orders (highest), with no slow choice in any row:
+
+| Data | Tuning names | Held-out names | Always local, held-out names |
+| --- | --- | --- | --- |
+| All | 1.022 (1.036) | 1.021 (1.035) | 1.527 |
+| TPC-H SF10 | 1.027 (1.088) | 1.000 (1.001) | 1.000 |
+| TPC-DS SF10 | 0.999 (1.002) | 1.008 (1.020) | 1.008 |
+| TPC-H SF100 | 1.001 (1.003) | 1.006 (1.009) | 1.190 |
+| TPC-DS SF100 | 1.080 (1.245) | 1.030 (1.102) | 1.146 |
+| TPC-H SF1000 | 1.009 (1.011) | 1.011 (1.014) | 1.804 |
+
+Live, from an empty history, five rounds, compared from the fourth run of a template on:
+
+| Data | Runs, compared | Over the better engine per query | Its choices at the controls' times | Always local | Always cluster | Runs over 1.2 times local plus 1 s |
+| --- | --- | --- | --- | --- | --- | --- |
+| TPC-H SF100 | 220, 154 | 1.075 | 1.079 | 1.151 | 1.231 | 0 |
+| TPC-DS SF100 | 980, 686 | 1.170 | 1.068 | 1.148 | 1.382 | 3 |
+
+- **Live TPC-DS SF100 still misses the goal of 1.10**, and took longer than always using local. The replay meets it.
+- Of the 72 s over the better engine, 29 s come from the choices: 52 of 98 queries were never tried on the cluster, and q23 stayed on local. The other 43 s are runs that took longer than the control on the same engine.
+- The cluster was slower than its control in both suites: 1.16 to 1.19 times on TPC-DS and 1.21 to 1.31 on TPC-H, summed per round from the third round on. Local was 1.06 to 1.12 on TPC-DS and 0.95 to 0.96 on TPC-H. The cause isn't known. The live run had no warm-up and sent far fewer queries to the workers, which may leave their code less compiled. The replay can't show this, since it uses the controls' times.
+- The three runs over the limit all ran on local, the default, so no choice of another engine caused them. Two are q23, which had half of its usual peak memory and spilled 11.6 GB instead of 0.2 GB. One is q78, which used three times its usual CPU time.
+- All runs finished, except q18 on local at SF1000 (out of memory). The rows are equal but for the last of six digits in averages of TPC-DS q47, q53, q57, and q63.
