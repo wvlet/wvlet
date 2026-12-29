@@ -77,6 +77,11 @@ class EngineRouterTest extends UniTest:
   test("should try another connector only when asked to") {
     val h = runs(ok(onTrino, 60_000))
     moved(EngineRouter(trino, Seq(hive)), h) shouldBe None
+    val trying = EngineRouter(trino.withProperty("engineLearning", "trials"), Seq(hive))
+    moved(trying, h) shouldBe Some("batch")
+    // Once is enough to tell that it is slower
+    moved(trying, runs(ok(onTrino, 60_000), ok(onHive, 200_000))) shouldBe None
+    moved(trying, runs(ok(onTrino, 100))) shouldBe None
     val e = intercept[WvletLangException] {
       moved(EngineRouter(trino.withProperty("engineLearning", "maybe"), Seq(hive)), h)
     }
