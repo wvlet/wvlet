@@ -122,9 +122,21 @@ Misses and limits:
 - These aren't results on unseen data. Held-out results for local and Trino were seen before #4127 fixed how trials start. A review then found two faults in the replay: engines that disagreed two against two about a query's rows were left out by chance, and a slow default engine ran what a single engine couldn't. With them, the medians with trials were 1.040 (local), 1.063 (Trino), and 1.107 (Hive), so Hive missed the goal of 1.10 that it now meets.
 - Single orders still exceed 1.10 with Trino and Hive as the default, and with Hive the gain over always using the best single engine, Wvlet's local one, is under 1%.
 - Without trials, which is the default, the policy leaves an engine only after a failure. It then saves little, since it never sees the other engines' times.
+- The long queries of SF1000 dominate the sums. With only local and cluster, local as the default, and trials, TPC-DS SF100 alone gets 1.106 on the tuning part and 1.076 on the held-out part, since the policy never tries the cluster for many queries of 1 to 3 seconds.
 - The first three runs of a template aren't counted. With trials, they take 1.3 times the best engine's time with local as the default, 1.6 times with Trino, and 6.3 times with Hive (18.5 times without trials).
 - The replay lets a query move only to an engine that returned the same rows, which a server can't check. A server moves far fewer queries between connectors, only those that `EngineEligibility` allows, so the numbers for Trino and Hive are a bound. Between local and cluster, every query may move.
 - The replay gives the policy the size rule's estimates for local and cluster, also where the default is Trino or Hive. `EngineRouter` has none, and tries each engine once instead.
+
+A live run, where a server with an empty history chose between local and cluster with trials on (all queries, 48 GB per engine as both share the first host, compared from the fourth run of a template on with one run of each query on each engine):
+
+| Data | Runs, compared | Over the better engine per query | Always local | Always cluster | Slow choices |
+| --- | --- | --- | --- | --- | --- |
+| TPC-H SF100 | 198, 132 | 1.047 | 1.127 | 1.334 | 0 |
+| TPC-DS SF100 | 792, 495 | 1.123 | 1.135 | 1.561 | 0 |
+
+- TPC-DS misses the goal of 1.10. The server tried the cluster for 36 of 99 queries, and most of the time lost is in queries that it never tried there. The size rule expects the cluster to be too slow for them.
+- Each of these runs finished, with the same rows as on the other engine.
+- Four TPC-H queries at SF1000, three parameter sets, three rounds: q18 ran out of memory on local in its first run, and its eight later runs finished on the cluster. From the fourth run of each on, q13 and q16 ran on the cluster (17 and 5.4 s; at 64 GB, local takes 31 to 40 and 11 to 14 s) and q22 on local (4.9 s). All rows were the same as before.
 
 Other rows, compared as sets, where numbers may differ by 0.001% or by the rounding of the coarser engine:
 
