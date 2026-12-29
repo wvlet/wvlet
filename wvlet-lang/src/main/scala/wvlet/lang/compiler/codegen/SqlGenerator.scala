@@ -1948,6 +1948,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     r match
       case SelectOverGroupsAt(rewritten) =>
         relation(rewritten, block)
+      case EditOverGroupsAt(select) =>
+        relation(select, block)
       case q: Query =>
         relation(q.body, block)
       case u: Update =>
@@ -3218,28 +3220,42 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case _ =>
         columns.map(_ -> None)
 
+  /** The columns that a rename or a shift names, which have to be found and unambiguous */
+  private def editedNames(s: Selection): List[NameExpr] =
+    s match
+      case r: RenameColumnsFromRelation =>
+        r.renames.map(_._1)
+      case m: ShiftColumns =>
+        m.shiftItems
+      case _ =>
+        Nil
+
+  private def checkEditedNames(s: Selection, columns: List[InputColumn]): Unit =
+    val names = editedNames(s)
+    InputColumn.checkAmbiguity(names, columns, ctx.sourceLocationAt(_))
+    InputColumn.checkQualifiedNames(names, columns, ctx.sourceLocationAt(_))
+
   /**
     * The items of exclude, rename, or shift, when a column it keeps can't be read by its name:
     * another one has the same name, or only the target names it, such as a value of a pivot. They
     * use star modifiers, or qualified names if the dialect has no such modifier. None if all
     * columns can be read by name, or neither form works
+    *
+    * @param isGrouped
+    *   whether `columns` are those of a `group by`, whose column `_` has the rows
     */
   private def starItems(
       s: Selection,
       child: Relation,
       columns: List[InputColumn],
-      kept: List[(InputColumn, Option[NameExpr])]
+      kept: List[(InputColumn, Option[NameExpr])],
+      isGrouped: Boolean
   ): Option[List[Attribute]] =
-    val isPivoted = AddedColumns.isPivoted(child)
-    val hasNames  = !isPivoted && !columns.exists(c => AddedColumns.isPlaceholder(c.name))
-    val items     =
-      s match
-        case r: RenameColumnsFromRelation =>
-          r.renames.map(_._1)
-        case m: ShiftColumns =>
-          m.shiftItems
-        case _ =>
-          Nil
+    val isPivoted              = AddedColumns.isPivoted(child)
+    def isRows(c: InputColumn) = isGrouped && c.name == GroupedRows.ColumnName
+    val hasNames               =
+      !isPivoted && !columns.exists(c => AddedColumns.isPlaceholder(c.name) && !isRows(c))
+    val items = editedNames(s)
     // DuckDB ignores a name in `* rename` that isn't there, or that a subquery hides
     if hasNames then
       InputColumn.checkQualifiedNames(items, columns, ctx.sourceLocationAt(_))
@@ -3338,17 +3354,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     def edited(child: Relation): List[Attribute] =
       val group = groupColumns(child)
       val input = group.map(_.map(InputColumn(_))).getOrElse(InputColumn.of(child))
-      s match
-        case r: RenameColumnsFromRelation =>
-          InputColumn.checkAmbiguity(r.renames.map(_._1), input, ctx.sourceLocationAt(_))
-        case m: ShiftColumns =>
-          InputColumn.checkAmbiguity(m.shiftItems, input, ctx.sourceLocationAt(_))
-        case _ =>
+      InputColumn.checkAmbiguity(editedNames(s), input, ctx.sourceLocationAt(_))
       if group.isEmpty && child.relationType.hasUnknownColumns then
         s.selectItems
       else
         val columns = editedColumns(s, input)
-        starItems(s, child, input, columns).getOrElse {
+        starItems(s, child, input, columns, isGrouped = group.isDefined).getOrElse {
           if group.isEmpty then
             s.selectItems
           else
@@ -4257,6 +4268,43 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       e => formatter.render(0, expr(e)),
       returnsGroupedRows
     )
+
+  /**
+    * An exclude, rename, or shift over the sorted or limited groups of a `group by`, as a select of
+    * the columns that it returns
+    */
+  private object EditOverGroupsAt:
+    def unapply(s: Selection)(using SyntaxContext): Option[Project] =
+      s match
+        case _: ExcludeColumnsFromRelation | _: RenameColumnsFromRelation | _: ShiftColumns =>
+          val child = s.children.head.asInstanceOf[Relation]
+          SelectOverGroups
+            .groupingUnderOperators(child)
+            .map { g =>
+              val rows = SingleColumn(
+                NameExpr.EmptyName,
+                ContextInputRef(DataType.UnknownType, NoSpan),
+                NoSpan
+              )
+              val items =
+                groupKeyItems(g).map(k => k.nameExpr -> k) :+
+                  (NameExpr.fromString(GroupedRows.ColumnName) -> rows)
+              val columns = items.map((name, _) => InputColumn(name.leafName))
+              checkEditedNames(s, columns)
+              val selected = editedColumns(s, columns).map { (c, to) =>
+                val (name, item) = items(columns.indexWhere(_ eq c))
+                item match
+                  case k: SingleColumn =>
+                    k.copy(nameExpr = to.getOrElse(name))
+                  case other =>
+                    other
+              }
+              Project(child, selected, s.span)
+            }
+        case _ =>
+          None
+
+  end EditOverGroupsAt
 
   /** The keys of `g`, named as an aggregation names them */
   private def groupKeyItems(g: GroupBy)(using sc: SyntaxContext): List[Attribute] = GroupedRows

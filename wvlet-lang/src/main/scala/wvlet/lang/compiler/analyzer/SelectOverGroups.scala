@@ -109,6 +109,16 @@ object SelectOverGroups:
       case _ =>
         false
 
+  /**
+    * The flow `group by` of `r` when a sort, a limit, or another operator that keeps its columns is
+    * over it, so that a selection over `r` can't share the SELECT of the grouping
+    */
+  def groupingUnderOperators(r: Relation): Option[GroupBy] =
+    if isGrouping(r) then
+      None
+    else
+      groupingBelow(r).filterNot(_.isSql)
+
   @scala.annotation.tailrec
   private def groupingBelow(r: Relation): Option[GroupBy] =
     r match
