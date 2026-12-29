@@ -13,6 +13,8 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.api.Span
+import wvlet.lang.compiler.CatalogSite
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
@@ -24,16 +26,38 @@ import wvlet.lang.model.plan.*
 /**
   * Writes the schema that `use schema` chose into the table names without one. The connection
   * doesn't know the chosen schema, so it would take such a name for a table of its own one. A name
-  * that this phase leaves alone is checked by [[AccessCheck]] as the connection reads it
+  * that this phase leaves alone is checked by [[AccessCheck]] as the connection reads it.
+  *
+  * For a non-admin under an access policy, it also writes the database that `use database` chose,
+  * so that the engine reads the table that was checked. The engine itself would look `s.t` up in
+  * the connector's own schema `s` when the database has none, which may change after the check
   */
 object QualifyTableNames extends Phase("qualify-table-names"):
 
   /** Whether the connection would look up a name without a schema in another one than chosen */
   def isNeeded(using ctx: Context): Boolean =
-    ctx.global.chosenSchema.isDefined && (
-      ctx.global.chosenCatalog.isDefined ||
-        !ctx.defaultSchema.equalsIgnoreCase(ctx.connectionSchema)
-    )
+    checkedDatabase.isDefined ||
+      ctx.global.chosenSchema.isDefined && (
+        ctx.global.chosenCatalog.isDefined ||
+          !ctx.defaultSchema.equalsIgnoreCase(ctx.connectionSchema)
+      )
+
+  /** The database to write into the names of a non-admin's statement, under an access policy */
+  def checkedDatabase(using ctx: Context): Option[String] =
+    if !ctx.global.isAccessControlled || ctx.global.isAdmin || ctx.dbType != DBType.Wvlet then
+      None
+    else
+      ctx.catalog.currentDatabase
+
+  /**
+    * What a name without a schema gets: a schema, after its catalog if that has to be written too
+    */
+  def chosenQualifier(using ctx: Context): List[String] =
+    checkedDatabase match
+      case Some(db) =>
+        List(db, ctx.global.chosenSchema.getOrElse("main"))
+      case None =>
+        ctx.global.chosenCatalog.toList :+ ctx.defaultSchema
 
   /** The schema that a `use` chooses. None for the shorthand of a device, connector, or database */
   def schemaChosenBy(u: UseSchema)(using ctx: Context): Option[String] =
@@ -47,16 +71,13 @@ object QualifyTableNames extends Phase("qualify-table-names"):
   override def run(unit: CompilationUnit, context: Context): CompilationUnit =
     given Context = context
     if !unit.isPreset && isNeeded then
-      unit.resolvedPlan = qualify(
-        unit.resolvedPlan,
-        context.global.chosenCatalog.toList :+ context.defaultSchema
-      )
+      unit.resolvedPlan = qualify(unit.resolvedPlan, chosenQualifier)
     unit
 
   /** The same for the names of a statement that are known only as it runs */
   def atRun(statement: LogicalPlan)(using ctx: Context): LogicalPlan =
     if isNeeded then
-      qualify(statement, ctx.global.chosenCatalog.toList :+ ctx.defaultSchema, onlyTargets = true)
+      qualify(statement, chosenQualifier, onlyTargets = true)
     else
       statement
 
@@ -87,23 +108,52 @@ object QualifyTableNames extends Phase("qualify-table-names"):
 
     def isBare(name: String): Boolean = name.nonEmpty && !name.contains('.')
 
-    // The connection has another catalog than the chosen one
-    def needsCatalog(schema: String): Boolean =
-      qualifier.size == 2 && ctx.connectorCatalog(schema).isEmpty
+    val inDatabase = checkedDatabase.isDefined
+
+    // The catalog and the schema of `schema.table`, when the connection has another catalog than the
+    // chosen one
+    def located(schema: String, table: String): Option[(String, String)] =
+      if qualifier.size != 2 then
+        None
+      else
+        ctx.connectorCatalog(schema) match
+          case Some(e) if inDatabase && (e.isHosted || e.site == CatalogSite.Engine) =>
+            Some((schema, e.defaultSchema))
+          case Some(_) =>
+            None
+          case None if inDatabase && ctx.catalog.database(schema).isDefined =>
+            Some((schema, "main"))
+          // Relations of the session, not of its database
+          case None
+              if inDatabase && schema.equalsIgnoreCase("system") &&
+                Set("catalogs", "branches")(table.toLowerCase) =>
+            None
+          case None if inDatabase && schema.equalsIgnoreCase("information_schema") =>
+            None
+          case None =>
+            Some((qualifier.head, schema))
+
+    def dotted(parts: List[String], span: Span): NameExpr = parts
+      .map(n => UnquotedIdentifier(n, span): NameExpr)
+      .reduceLeft((a, b) => DotRef(a, b, DataType.UnknownType, span))
 
     def named(q: NameExpr): NameExpr =
       q match
         case _: BackquoteInterpolatedIdentifier =>
           q
         case i: Identifier if i.nonEmpty && isBare(i.fullName) =>
-          val prefix = qualifier
-            .map(n => UnquotedIdentifier(n, i.span): NameExpr)
-            .reduceLeft((a, b) => DotRef(a, b, DataType.UnknownType, i.span))
-          DotRef(prefix, i, DataType.UnknownType, i.span)
-        case d @ DotRef(s: Identifier, _: Identifier, _, _) if needsCatalog(s.leafName) =>
-          d.copy(qualifier =
-            DotRef(UnquotedIdentifier(qualifier.head, d.span), s, DataType.UnknownType, d.span)
+          DotRef(dotted(qualifier, i.span), i, DataType.UnknownType, i.span)
+        case d @ DotRef(s: Identifier, t: Identifier, _, _) =>
+          located(s.leafName, t.leafName).fold(q)((c, sc) =>
+            d.copy(qualifier = dotted(List(c, sc), d.span))
           )
+        // The runner splits a name in one pair of quotes, `s.t`, at its dot
+        case i: Identifier if inDatabase =>
+          i.fullName.split("\\.").toList match
+            case s :: t :: Nil =>
+              located(s, t).fold(q)((c, sc) => dotted(List(c, sc, t), i.span))
+            case _ =>
+              q
         case _ =>
           q
 
@@ -128,8 +178,10 @@ object QualifyTableNames extends Phase("qualify-table-names"):
         s.copy(name =
           s.name.copy(catalog = qualifier.init.lastOption, schema = qualifier.lastOption)
         )
-      case s: TableScan if s.name.catalog.isEmpty && s.name.schema.exists(needsCatalog) =>
-        s.copy(name = s.name.copy(catalog = qualifier.headOption))
+      case s: TableScan
+          if s.name.catalog.isEmpty && s.name.schema.exists(located(_, s.name.name).isDefined) =>
+        val (c, sc) = located(s.name.schema.get, s.name.name).get
+        s.copy(name = s.name.copy(catalog = Some(c), schema = Some(sc)))
       case r: TableRef
           if !r.relationType.isResolved && !localNames.contains(r.name.fullName.toLowerCase) =>
         named(r.name) match

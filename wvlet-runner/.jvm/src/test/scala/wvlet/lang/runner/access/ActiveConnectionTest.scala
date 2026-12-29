@@ -29,6 +29,178 @@ import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
+import java.nio.file.Files
+
+/**
+  * Names on several connectors, one of which was left on another database by `use database`. Each
+  * table holds the name of its catalog
+  */
+class ConnectorDatabaseAccessTest extends UniTest:
+  private val workEnv = WorkEnv(path = ".", logLevel = LogLevel.WARN)
+  private val profile = Profile(
+    "engines",
+    Seq(
+      ConnectorConfig(name = "w1", `type` = "wvlet", default = true),
+      ConnectorConfig(name = "w2", `type` = "wvlet", catalog = Some("w2cat")),
+      ConnectorConfig(
+        name = "duck",
+        `type` = "duckdb",
+        catalog = Some("memory"),
+        schema = Some("main")
+      )
+    )
+  )
+
+  private val engine   = profile.defaultEngine
+  private val provider = ConnectorProvider(workEnv)
+  private val executor = QueryExecutor(provider, profile, workEnv)
+  private val compiler =
+    val c = Compiler(
+      CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
+    )
+    c.setDefaultCatalog(
+      ConnectorCatalogs.catalogOf(executor.getConnector(engine), engine, "wvlet", "main")
+    )
+    c.setDefaultConnectionName(engine.name)
+    ConnectorCatalogs.register(c, profile, executor.getConnector, executor.isEngineConnector)
+    c
+
+  private val catalogs = Seq("wvlet", "w2cat", "memory", "d2")
+  private val access   = InMemoryAccessControl(
+    AccessPolicy(grants =
+      Grant(Privilege.run_job, SecurableObject.org("acme"), Grantee.Org("acme")) +:
+        catalogs.flatMap { c =>
+          val owner = Grantee.User(s"${c}_owner")
+          Grant(Privilege.ownership, SecurableObject.catalog(c), owner) +:
+            catalogs.map(o => Grant(Privilege.usage, SecurableObject.catalog(o), owner))
+        }
+    )
+  )
+
+  private val admin = Principal.admin
+
+  override def afterAll: Unit =
+    executor.close()
+    provider.close()
+
+  private def rowsOf(q: QueryResult): Seq[String] =
+    q match
+      case l: QueryResultList =>
+        l.list.flatMap(rowsOf)
+      case p: PlanResult =>
+        rowsOf(p.result)
+      case t: TableRows =>
+        t.rows.map(_.values.mkString(","))
+      case other =>
+        other.getError.foreach(throw _)
+        Nil
+
+  private def run(principal: Principal, text: String): Seq[String] =
+    compiler.setAccessControl(principal, access)
+    val unit   = CompilationUnit.fromWvletString(text)
+    val result = compiler.compileSingleUnit(unit)
+    if result.hasFailures then
+      throw result.failureException
+    rowsOf(executor.executeSingle(unit, result.context))
+
+  test("should check the names of each connector where that connector reads them") {
+    val folder = Files.createTempDirectory("wv-connectors").resolve("d2")
+    run(admin, s"create database '${folder}' as d2")
+    run(admin, "from [['d2']] as r(v) save to d2.main.t")
+    for (connector, catalog) <- Seq("duck" -> "memory", "w2" -> "w2cat", "w1" -> "wvlet") do
+      run(admin, s"use connector ${connector}")
+      run(admin, s"from [['${catalog}']] as r(v) save to t")
+    run(admin, "use database d2")
+    val names = Seq("t", "main.t", "w1.t", "w1.main.t", "w2.t", "duck.t", "d2.t", "d2.main.t")
+    val forms =
+      names.map(n => s"from ${n}") ++
+        names.map(n => s"from ${n} as a join ${n} as b on a.v = b.v select a.v") ++
+        Seq("w1", "w2", "duck").flatMap(c =>
+          Seq("t", "main.t").map(n => s"model m in ${c} = { from ${n} }\nfrom m")
+        )
+    val answers =
+      for
+        connector <- Seq("w1", "w2", "duck")
+        query     <- forms
+      yield
+        run(admin, s"use connector ${connector}")
+        def resultFor(p: Principal): Either[String, Seq[String]] =
+          try
+            Right(run(p, query))
+          catch
+            case e: WvletLangException =>
+              Left(e.getMessage)
+        val expected = resultFor(admin)
+        val users = catalogs.map(c => c -> resultFor(Principal(s"${c}_owner", org = Some("acme"))))
+        for (c, r) <- users do
+          // Never a row of another catalog
+          (connector, query, c, r.getOrElse(Nil).filter(_ != c)) shouldBe (connector, query, c, Nil)
+        expected.foreach { rows =>
+          // An owner reads the tables of their catalog by the names that an admin has for them. For a
+          // pinned model, the check may refuse a name that the model could read
+          if !query.startsWith("model") then
+            users.collect {
+              case (c, Left(e)) if rows == Seq(c) =>
+                (connector, query, c, e)
+            } shouldBe Nil
+        }
+        expected
+    // The admin's queries ran, so that the refusals above mean something
+    answers.count(_.isRight) shouldMatch {
+      case n: Int if n > 50 =>
+    }
+  }
+
+  test("should not list all databases to the owner of one") {
+    for connector <- Seq("w1", "w2", "duck") do
+      run(admin, s"use connector ${connector}")
+      val e = intercept[WvletLangException](
+        run(Principal("d2_owner", org = Some("acme")), "from d2.information_schema.tables")
+      )
+      Set(StatusCode.PERMISSION_DENIED, StatusCode.TABLE_NOT_FOUND) shouldContain e.statusCode
+  }
+
+  test("should check the names of a flow's stages where their connector reads them") {
+    val outputs = Seq("wvlet" -> "w1.main.out", "w2cat" -> "w2.main.out", "d2" -> "d2.main.out")
+    var count   = 0
+    for
+      active <- Seq("w1", "w2")
+      stage  <- Seq("w1", "w2")
+      name   <- Seq("t", "main.t")
+      out    <- Seq("out", "main.out")
+    do
+      val id   = s"out${count}"
+      val flow =
+        s"flow f = {\n  stage a in ${stage} = from ${name} save to ${out.replace(
+            "out",
+            id
+          )}\n}\nrun flow f"
+      count += 1
+      for c <- catalogs do
+        run(admin, s"use connector ${active}")
+        val user = Principal(s"${c}_owner", org = Some("acme"))
+        try
+          run(user, flow)
+        catch
+          case e: WvletLangException =>
+        run(admin, "use connector w1")
+        val seen = outputs.flatMap { (catalog, table) =>
+          try
+            run(admin, s"from ${table.replace("out", id)}").map(catalog -> _)
+          catch
+            case e: WvletLangException =>
+              Nil
+        }
+        // Read and written only in the user's own catalog
+        (active, flow, c, seen.filter(_ != (c -> c))) shouldBe (active, flow, c, Nil)
+        outputs.foreach((_, table) =>
+          run(admin, s"drop table ${table.replace("out", id)} if exists")
+        )
+    end for
+  }
+
+end ConnectorDatabaseAccessTest
+
 /** `use <connector>` moves raw SQL's `usage` check to the connection it switched to */
 class ActiveConnectionTest extends UniTest:
   private val workEnv = WorkEnv(path = ".", logLevel = LogLevel.WARN)

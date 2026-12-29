@@ -40,14 +40,40 @@ class AccessFilteredCatalog(
 ) extends Catalog:
   override def currentDatabase: Option[String] = underlying.currentDatabase
   override def catalogName: String             = underlying.catalogName
-  override def dbType: DBType                  = underlying.dbType
+
+  override def database(name: String): Option[Catalog] = underlying
+    .database(name)
+    .map(AccessFilteredCatalog(_, principal, accessControl))
+
+  override def dbType: DBType = underlying.dbType
 
   private def visible(obj: SecurableObject): Boolean =
     (served || accessControl.isAdmin(principal)) && accessControl.isVisible(principal, obj)
 
-  private def schemaVisible(catalog: String, schema: String): Boolean = visible(
-    SecurableObject.schema(catalog, schema)
-  )
+  // The engine's catalog has the schemas of the imported databases too, as `<database>.<schema>`
+  private def schemaVisible(catalog: String, schema: String): Boolean =
+    schema.split("\\.", 2) match
+      case Array(db, s) if underlying.database(db).isDefined =>
+        visible(SecurableObject.schema(db, s))
+      case _ =>
+        visible(SecurableObject.schema(catalog, schema))
+
+  // The name with the database that it is looked up in, so that the grants on that one count. As the
+  // access check, this never takes a name for one of the connector's own schemas instead
+  private def inDatabase(name: Catalog.TableName): Catalog.TableName =
+    if name.catalog.isDefined || accessControl.isAdmin(principal) then
+      name
+    else
+      name.schema match
+        case Some(db) if underlying.database(db).isDefined =>
+          name.copy(catalog = Some(db), schema = Some("main"))
+        // One for all databases of the engine
+        case Some(s) if s.equalsIgnoreCase("information_schema") =>
+          name
+        case schema =>
+          underlying
+            .currentDatabase
+            .fold(name)(db => name.copy(catalog = Some(db), schema = schema.orElse(Some("main"))))
 
   private def tableVisible(t: Catalog.TableDef): Boolean =
     val c = t.tableName.catalog.getOrElse(catalogName)
@@ -55,6 +81,17 @@ class AccessFilteredCatalog(
 
   private def keepVisible(t: Option[Catalog.TableDef], schema: String): Option[Catalog.TableDef] = t
     .filter(tbl => schemaVisible(tbl.tableName.catalog.getOrElse(catalogName), schema))
+
+  // A name with a catalog was checked in that one
+  private def keepVisible(
+      t: Option[Catalog.TableDef],
+      name: Catalog.TableName,
+      schema: String
+  ): Option[Catalog.TableDef] =
+    if name.catalog.isDefined then
+      t
+    else
+      keepVisible(t, schema)
 
   override def listSchemaNames: Seq[String] = underlying
     .listSchemaNames
@@ -104,20 +141,24 @@ class AccessFilteredCatalog(
       tableName: Catalog.TableName,
       defaultSchema: String
   ): Option[Catalog.TableDef] =
-    val schema = tableName.schema.getOrElse(defaultSchema)
-    if tableName.catalog.exists(!schemaVisible(_, schema)) then
+    val name   = inDatabase(tableName)
+    val schema = name.schema.getOrElse(defaultSchema)
+    if name.catalog.exists(!schemaVisible(_, schema)) then
       None
     else
-      keepVisible(underlying.findTable(tableName, defaultSchema), schema)
+      keepVisible(underlying.findTable(name, defaultSchema), name, schema)
 
   override def findTableAt(
       tableName: Catalog.TableName,
       defaultSchema: String,
       pin: TablePin
-  ): Option[Catalog.TableDef] = keepVisible(
-    underlying.findTableAt(tableName, defaultSchema, pin),
-    tableName.schema.getOrElse(defaultSchema)
-  )
+  ): Option[Catalog.TableDef] =
+    val name   = inDatabase(tableName)
+    val schema = name.schema.getOrElse(defaultSchema)
+    if name.catalog.exists(!schemaVisible(_, schema)) then
+      None
+    else
+      keepVisible(underlying.findTableAt(name, defaultSchema, pin), name, schema)
 
   override def findFileSchema(path: String): Option[DataType.SchemaType] = underlying
     .findFileSchema(path)

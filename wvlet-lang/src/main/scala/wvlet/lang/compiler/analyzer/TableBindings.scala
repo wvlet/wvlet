@@ -90,8 +90,11 @@ object TableBindings:
     // QualifyTableNames writes the chosen schema into names without one
     def isBare(qualifier: List[String]): Boolean =
       qualifier.isEmpty ||
-        QualifyTableNames.isNeeded &&
-        qualifier.size == 1 && qualifier.head.equalsIgnoreCase(ctx.defaultSchema)
+        QualifyTableNames.isNeeded && (
+          qualifier.size == 1 && qualifier.head.equalsIgnoreCase(ctx.defaultSchema) ||
+            QualifyTableNames.checkedDatabase.isDefined &&
+            qualifier.map(_.toLowerCase) == QualifyTableNames.chosenQualifier.map(_.toLowerCase)
+        )
     val target    = TableName.parse(targetName)
     val qualifier = List(target.catalog, target.schema).flatten
     declarationOf(target.name).flatMap { td =>

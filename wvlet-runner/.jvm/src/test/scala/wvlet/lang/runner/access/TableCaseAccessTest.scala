@@ -146,45 +146,66 @@ abstract class TableCaseAccessCases(storage: Option[String]) extends UniTest:
       )
     )
     run(carol, "from shared") shouldBe Seq(Seq(1))
-    // Only an admin may switch
+    // Names after a switch in the same script were looked up before it
     for q <- Seq(
-        "use database d2",
-        "use d2",
         "use database d2\nfrom main.shared",
+        "use d2\nfrom main.shared",
         "use database d2\nuse schema main\nfrom shared",
         "model m = { from shared }\nuse database d2\nfrom m"
       )
     do
       intercept[WvletLangException](run(carol, q)).statusCode shouldBe StatusCode.PERMISSION_DENIED
+    run(admin, s"use database ${catalog}")
     run(carol, "from shared") shouldBe Seq(Seq(1))
-    run(admin, "use database d2")
-    try
-      run(admin, "from shared") shouldBe Seq(Seq(2))
-      for q <- Seq(
-          "from shared",
-          "from main.shared",
-          "from [[3]] as t(id) save to made",
-          "model m = { from shared }\nfrom m",
-          "create schema other",
-          "show tables"
-        )
-      do
-        intercept[WvletLangException](run(carol, q)).statusCode shouldBe
-          StatusCode.PERMISSION_DENIED
-      access.grantAll(
-        Seq(
-          Grant(Privilege.usage, SecurableObject.schema("d2", "main"), Grantee.User("carol")),
-          Grant(Privilege.read, SecurableObject.schema("d2", "main"), Grantee.User("carol"))
-        )
+    // The switch itself grants nothing
+    for switch <- Seq("use database d2", "use d2", "use D2") do
+      run(carol, switch)
+      try
+        for q <- Seq(
+            "from shared",
+            "from Shared",
+            "from main.shared",
+            "from [[3]] as t(id) save to made",
+            "from [[3]] as t(id) save to shared",
+            "from [[3]] as t(id) append to SHARED",
+            "drop table shared",
+            "model m = { from shared }\nfrom m",
+            "create schema other"
+          )
+        do
+          refusalOf(q)
+        run(carol, "show tables") shouldBe Nil
+        run(carol, s"from ${catalog}.main.shared") shouldBe Seq(Seq(1))
+      finally
+        run(admin, s"use database ${catalog}")
+    access.grantAll(
+      Seq(
+        Grant(Privilege.usage, SecurableObject.schema("d2", "main"), Grantee.User("carol")),
+        Grant(Privilege.read, SecurableObject.schema("d2", "main"), Grantee.User("carol")),
+        Grant(Privilege.create, SecurableObject.schema("d2", "main"), Grantee.User("carol"))
       )
-      run(carol, "show tables in d2")
-      run(carol, "show schemas in d2")
-      run(carol, "from d2.main.shared") shouldBe Seq(Seq(2))
-      run(carol, s"from ${catalog}.main.shared") shouldBe Seq(Seq(1))
+    )
+    run(carol, "from d2.main.shared") shouldBe Seq(Seq(2))
+    run(carol, "show tables in d2") shouldBe Seq(Seq("shared"))
+    run(carol, "use database d2")
+    try
+      for q <- Seq("from shared", "from main.shared", "model m = { from shared }\nfrom m") do
+        run(carol, q) shouldBe Seq(Seq(2))
+      run(carol, "show tables") shouldBe Seq(Seq("shared"))
+      // carol may create a table, but not replace one by its name in other case
+      for name <- Seq("shared", "Shared", "main.SHARED", "D2.main.Shared") do
+        refusalOf(s"from [[9]] as t(id) save to ${name}")
+      run(carol, "from [[3]] as t(id) save to made")
+      run(admin, "from d2.main.made") shouldBe Seq(Seq(3))
+      run(admin, "from shared") shouldBe Seq(Seq(2))
     finally
       run(admin, s"use database ${catalog}")
     run(carol, "from shared") shouldBe Seq(Seq(1))
   }
+
+  private def refusalOf(query: String): Unit =
+    val refusals = Set(StatusCode.PERMISSION_DENIED, StatusCode.TABLE_NOT_FOUND)
+    refusals.contains(intercept[WvletLangException](run(carol, query)).statusCode) shouldBe true
 
 end TableCaseAccessCases
 

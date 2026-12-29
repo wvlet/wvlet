@@ -32,7 +32,8 @@ class LazyCatalog(
 
   private lazy val underlying: Catalog = build()
 
-  override def currentDatabase: Option[String] = underlying.currentDatabase
+  override def currentDatabase: Option[String]         = underlying.currentDatabase
+  override def database(name: String): Option[Catalog] = underlying.database(name)
 
   override def listSchemaNames: Seq[String]                       = underlying.listSchemaNames
   override def listSchemas: Seq[Catalog.TableSchema]              = underlying.listSchemas

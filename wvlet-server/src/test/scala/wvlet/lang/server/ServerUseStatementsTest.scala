@@ -360,12 +360,78 @@ class ServerUseStatementsTest extends UniTest:
       s.run("a", "from events") shouldBe Seq("2")
       s.run("c", "from events", carol) shouldBe Seq("1")
       s.result("c", "from other.main.events", carol).isSuccess shouldBe false
-      // Still for admins only
+      // Not without usage on it
       s.result("c", "use database other", carol).isSuccess shouldBe false
       s.run("a", "create branch dev\nuse branch dev")
       s.run("a", "use database wvlet\ncreate branch dev\nuse branch dev")
       s.run("a", "from [[5]] as t(id) append to events")
       s.run("c", "from events", carol) shouldBe Seq("1")
+    }
+  }
+
+  test("should let a user switch the database for their own client only") {
+    val dave = Principal("dave", org = Some("acme"))
+    def on(user: Principal, grants: (Privilege, SecurableObject)*): Seq[Grant] = grants.map(
+      (p, o) => Grant(p, o, Grantee.User(user.user))
+    )
+    val own    = SecurableObject.catalog("wvlet")
+    val other  = SecurableObject.catalog("other")
+    val policy = AccessPolicy(grants =
+      Seq(Grant(Privilege.run_job, SecurableObject.org("acme"), Grantee.Org("acme"))) ++
+        // carol may do everything in the other database, and dave everything in the connector's own
+        on(carol, Privilege.usage -> own, Privilege.ownership -> other) ++
+        on(dave, Privilege.ownership -> own, Privilege.usage -> other)
+    )
+    val flow =
+      """flow copy = {
+        |  stage src = from events
+        |  stage out = from src
+        |    append to copies
+        |}
+        |run flow copy""".stripMargin
+    val block = "transaction { from [[4]] as t(id) append to events }"
+    withServer(Some(policy)) { s =>
+      s.run("a", "from [[1]] as t(id) save to events")
+      s.run("a", s"create database '${tempFolder("other")}' as other")
+      s.run("a", "from [[2]] as t(id) save to other.main.events")
+      s.result("c", "from events", carol).isSuccess shouldBe false
+      // The compilers of these clients didn't see the import
+      s.run("c", "use other", carol)
+      s.run("d", "use database other", dave)
+      s.run("c", "from events", carol) shouldBe Seq("2")
+      s.run("c", "show tables", carol) shouldBe Seq("events")
+      s.run("a", "from events") shouldBe Seq("1")
+
+      // A block and a flow run on the database too, and are refused without a grant on it
+      s.run("c", block, carol)
+      s.run("c", flow, carol)
+      s.run("a", "from other.main.copies order by id") shouldBe Seq("2", "4")
+      s.run("a", "from events") shouldBe Seq("1")
+      for q <- Seq(
+          "from events",
+          "from other.events",
+          "from main.events",
+          block,
+          "drop table events"
+        )
+      do
+        s.result("d", q, dave).isSuccess shouldBe false
+      s.run("d", flow, dave).mkString shouldContain "failed"
+      s.run("a", "from other.main.events order by id") shouldBe Seq("2", "4")
+      s.run("a", "from other.main.copies order by id") shouldBe Seq("2", "4")
+
+      // Together with a branch, which stays with the client as well
+      s.run("a", "use database other\ncreate branch dev\nuse database wvlet")
+      s.run("c", "use branch dev", carol)
+      s.run("c", "from [[5]] as t(id) append to events", carol)
+      s.run("c", "from events order by id", carol) shouldBe Seq("2", "4", "5")
+      s.run("a", "from other.main.events order by id") shouldBe Seq("2", "4")
+      s.result("d", "use branch dev\nfrom events", dave).isSuccess shouldBe false
+
+      s.run("d", "use database wvlet", dave)
+      s.run("d", "from events", dave) shouldBe Seq("1")
+      s.run("d", block, dave)
+      s.run("a", "from events order by id") shouldBe Seq("1", "4")
     }
   }
 
