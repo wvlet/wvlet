@@ -68,7 +68,7 @@ class AccessFilteredCatalog(
         case Some(db) if underlying.database(db).isDefined =>
           name.copy(catalog = Some(db), schema = Some("main"))
         // One for all databases of the engine
-        case Some(s) if s.equalsIgnoreCase("information_schema") =>
+        case Some(s) if s.toLowerCase == "information_schema" =>
           name
         case schema =>
           underlying

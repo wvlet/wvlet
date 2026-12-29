@@ -906,6 +906,57 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
     end for
   }
 
+  test("should not tell a hidden database by the names of its tables") {
+    // Without the place in the script
+    def outcomeOf(user: Principal, scripts: String*): String =
+      val compiler = newCompiler
+      try
+        scripts.flatMap(run(user, _, compiler)).mkString("\n")
+      catch
+        case e: WvletLangException =>
+          e.getMessage.linesIterator.next().replaceAll("\\([^ ]*\\.wv:.*", "")
+      finally
+        run(admin, "use database wvlet")
+    val queries = Seq(
+      "from hidden_db.t",
+      "from hidden_db.information_schema.tables",
+      "from [['x']] as r(v) save to hidden_db.t",
+      "from [['x']] as r(v) save to `hidden_db.t`",
+      "from [['x']] as r(v) save to hidden_db.fresh",
+      "from [['x']] as r(v) append to hidden_db.t",
+      "from hidden_db.t where v = 'x' delete",
+      "truncate hidden_db.t",
+      "drop table hidden_db.t",
+      "drop table hidden_db.t if exists",
+      "rename table hidden_db.t to hidden_db.t2",
+      "describe hidden_db.t",
+      "show columns in hidden_db.t",
+      "show tables in hidden_db"
+    )
+    val before = run(admin, "from hidden_db.main.t")
+    val told   =
+      for
+        user <- Seq(noah, ownerOf("d2"), ownerOf("d3"))
+        use  <- Seq("", "use database d2", "use database d2\n")
+        if user != noah || use.isEmpty
+        query <- queries
+        scripts =
+          if use.endsWith("\n") then
+            Seq(use + query)
+          else
+            Seq(use, query).filter(_.nonEmpty)
+        hidden = outcomeOf(user, scripts*).toLowerCase.replace("hidden_db", "absent_db")
+        absent = outcomeOf(user, scripts.map(_.replace("hidden_db", "absent_db"))*).toLowerCase
+        if hidden != absent
+      yield (user.user, scripts, hidden, absent)
+    told shouldBe Nil
+    // Who owns the connector's catalog doesn't reach it either
+    queries.foreach(outcomeOf(ownerOf("wvlet"), _))
+    run(admin, "from hidden_db.main.t") shouldBe before
+    run(admin, "from [['x']] as r(v) save to hidden_db.main.t")
+    run(admin, "from hidden_db.main.t") shouldBe Seq("x")
+  }
+
   test("should check information_schema, which lists all databases, on the connector's catalog") {
     for
       database <- Seq("wvlet", "d2")
@@ -915,6 +966,20 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
       }
       on(database, ownerOf("d2"), Seq(query)) shouldBe Outcome.Refused
       on(database, ownerOf("d2"), Seq(query.replace("from ", "from d2."))) shouldBe Outcome.Refused
+  }
+
+  test("should not take a schema for information_schema by letters that only look the same") {
+    // `ſ` is `s` in other case, but not for the engine
+    run(admin, "create schema d2.`information_ſchema`")
+    run(admin, "from [['kept']] as r(v) save to d2.`information_ſchema`.t")
+    try
+      for q <- Seq("from d2.`information_ſchema`.t", "drop table d2.`information_ſchema`.t") do
+        on("wvlet", ownerOf("wvlet"), Seq(q)) shouldBe Outcome.Refused
+      on("wvlet", ownerOf("d2"), Seq("from d2.`information_ſchema`.t")) shouldBe
+        Outcome.Ran(Seq("kept"))
+    finally
+      run(admin, "drop table d2.`information_ſchema`.t")
+      run(admin, "drop schema d2.`information_ſchema`")
   }
 
   test("should not read another branch or database with use branch and use database together") {

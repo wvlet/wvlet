@@ -42,6 +42,12 @@ object QualifyTableNames extends Phase("qualify-table-names"):
           !ctx.defaultSchema.equalsIgnoreCase(ctx.connectionSchema)
       )
 
+  // Whether to write the connector's catalog into a non-admin's `hidden.t` that is changed, so
+  // that it means and fails the same as with a database that doesn't exist
+  private def hidesDatabases(using ctx: Context): Boolean =
+    ctx.global.isAccessControlled && !ctx.global.isAdmin && ctx.dbType == DBType.Wvlet &&
+      ctx.catalog.currentDatabase.isEmpty
+
   /** The database to write into the names of a non-admin's statement, under an access policy */
   def checkedDatabase(using ctx: Context): Option[String] =
     if !ctx.global.isAccessControlled || ctx.global.isAdmin || ctx.dbType != DBType.Wvlet then
@@ -70,13 +76,13 @@ object QualifyTableNames extends Phase("qualify-table-names"):
 
   override def run(unit: CompilationUnit, context: Context): CompilationUnit =
     given Context = context
-    if !unit.isPreset && isNeeded then
+    if !unit.isPreset && (isNeeded || hidesDatabases) then
       unit.resolvedPlan = qualify(unit.resolvedPlan, chosenQualifier)
     unit
 
   /** The same for the names of a statement that are known only as it runs */
   def atRun(statement: LogicalPlan)(using ctx: Context): LogicalPlan =
-    if isNeeded then
+    if isNeeded || hidesDatabases then
       qualify(statement, chosenQualifier, onlyTargets = true)
     else
       statement
@@ -95,8 +101,13 @@ object QualifyTableNames extends Phase("qualify-table-names"):
   private def qualify(plan: LogicalPlan, chosen: List[String], onlyTargets: Boolean = false)(using
       ctx: Context
   ): LogicalPlan =
-    // A catalog, if chosen, and a schema. Empty after a `use` whose names stay as they are
-    var qualifier = chosen
+    // A catalog, if chosen, and a schema. Empty when names without a schema stay as they are
+    var qualifier =
+      if isNeeded then
+        chosen
+      else
+        Nil
+    var hiding = hidesDatabases
     // The names that the enclosing query, flow, or definition gives its own relations and parameters
     var localNames = Set.empty[String]
 
@@ -112,9 +123,11 @@ object QualifyTableNames extends Phase("qualify-table-names"):
 
     // The catalog and the schema of `schema.table`, when the connection has another catalog than the
     // chosen one
-    def located(schema: String, table: String): Option[(String, String)] =
+    def located(schema: String): Option[(String, String)] =
       if qualifier.size != 2 then
         None
+      else if inDatabase && AccessCheck.isHiddenDatabase(schema) then
+        Some((qualifier.head, schema))
       else
         ctx.connectorCatalog(schema) match
           case Some(e) if inDatabase && (e.isHosted || e.site == CatalogSite.Engine) =>
@@ -123,12 +136,7 @@ object QualifyTableNames extends Phase("qualify-table-names"):
             None
           case None if inDatabase && ctx.catalog.database(schema).isDefined =>
             Some((schema, "main"))
-          // Relations of the session, not of its database
-          case None
-              if inDatabase && schema.equalsIgnoreCase("system") &&
-                Set("catalogs", "branches")(table.toLowerCase) =>
-            None
-          case None if inDatabase && schema.equalsIgnoreCase("information_schema") =>
+          case None if inDatabase && AccessCheck.isInformationSchema(schema) =>
             None
           case None =>
             Some((qualifier.head, schema))
@@ -137,21 +145,28 @@ object QualifyTableNames extends Phase("qualify-table-names"):
       .map(n => UnquotedIdentifier(n, span): NameExpr)
       .reduceLeft((a, b) => DotRef(a, b, DataType.UnknownType, span))
 
-    def named(q: NameExpr): NameExpr =
+    // Reading or showing a table of a hidden database already fails as with a missing one
+    def changed(schema: String): Option[(String, String)] =
+      if hiding && AccessCheck.isHiddenDatabase(schema) then
+        Some((ctx.catalog.catalogName, schema))
+      else
+        located(schema)
+
+    def named(q: NameExpr, locate: String => Option[(String, String)] = changed): NameExpr =
       q match
         case _: BackquoteInterpolatedIdentifier =>
+          q
+        case i: Identifier if i.nonEmpty && isBare(i.fullName) && qualifier.isEmpty =>
           q
         case i: Identifier if i.nonEmpty && isBare(i.fullName) =>
           DotRef(dotted(qualifier, i.span), i, DataType.UnknownType, i.span)
         case d @ DotRef(s: Identifier, t: Identifier, _, _) =>
-          located(s.leafName, t.leafName).fold(q)((c, sc) =>
-            d.copy(qualifier = dotted(List(c, sc), d.span))
-          )
+          locate(s.leafName).fold(q)((c, sc) => d.copy(qualifier = dotted(List(c, sc), d.span)))
         // The runner splits a name in one pair of quotes, `s.t`, at its dot
-        case i: Identifier if inDatabase =>
+        case i: Identifier if inDatabase || hiding =>
           i.fullName.split("\\.").toList match
             case s :: t :: Nil =>
-              located(s, t).fold(q)((c, sc) => dotted(List(c, sc, t), i.span))
+              locate(s).fold(q)((c, sc) => dotted(List(c, sc, t), i.span))
             case _ =>
               q
         case _ =>
@@ -174,17 +189,18 @@ object QualifyTableNames extends Phase("qualify-table-names"):
         named(n)
 
     val rule: PartialFunction[LogicalPlan, LogicalPlan] = {
-      case s: TableScan if s.name.catalog.isEmpty && s.name.schema.isEmpty && isBare(s.name.name) =>
+      case s: TableScan
+          if qualifier.nonEmpty && s.name.catalog.isEmpty && s.name.schema.isEmpty &&
+            isBare(s.name.name) =>
         s.copy(name =
           s.name.copy(catalog = qualifier.init.lastOption, schema = qualifier.lastOption)
         )
-      case s: TableScan
-          if s.name.catalog.isEmpty && s.name.schema.exists(located(_, s.name.name).isDefined) =>
-        val (c, sc) = located(s.name.schema.get, s.name.name).get
+      case s: TableScan if s.name.catalog.isEmpty && s.name.schema.exists(located(_).isDefined) =>
+        val (c, sc) = located(s.name.schema.get).get
         s.copy(name = s.name.copy(catalog = Some(c), schema = Some(sc)))
       case r: TableRef
           if !r.relationType.isResolved && !localNames.contains(r.name.fullName.toLowerCase) =>
-        named(r.name) match
+        named(r.name, located) match
           case q: QualifiedName if q ne r.name =>
             r.copy(name = q)
           case _ =>
@@ -218,9 +234,9 @@ object QualifyTableNames extends Phase("qualify-table-names"):
       case c: CloneTable =>
         c.copy(table = named(c.table), source = named(c.source))
       case r: RestoreTable =>
-        r.copy(table = named(r.table), as = r.as.map(named))
+        r.copy(table = named(r.table), as = r.as.map(named(_)))
       case s: Show if tableShows.contains(s.showType) =>
-        s.copy(inExpr = named(s.inExpr))
+        s.copy(inExpr = named(s.inExpr, located))
       case c: CreateTable =>
         c.copy(
           table = named(c.table),
@@ -240,7 +256,7 @@ object QualifyTableNames extends Phase("qualify-table-names"):
               if localNames.contains(n.fullName.toLowerCase) then
                 n
               else
-                named(n)
+                named(n, located)
             )
         )
       case d: DropTable =>
@@ -310,8 +326,11 @@ object QualifyTableNames extends Phase("qualify-table-names"):
     def statement(s: LogicalPlan): LogicalPlan =
       s match
         case u: UseSchema =>
+          hiding &&= u.explicit
           qualifier =
             schemaChosenBy(u) match
+              case _ if qualifier.isEmpty && !isNeeded =>
+                Nil
               case Some(schema) if schema.equalsIgnoreCase(chosen.last) =>
                 chosen
               case Some(schema) if !isChecked =>
@@ -326,11 +345,13 @@ object QualifyTableNames extends Phase("qualify-table-names"):
           u
         case _: UseDatabase | _: UseConnector =>
           qualifier = Nil
+          hiding = false
           s
         case _ =>
           if isChecked && hasUse(s) then
             qualifier = Nil
-          if qualifier.isEmpty then
+            hiding = false
+          if qualifier.isEmpty && !hiding then
             s
           else
             rewrite(s)

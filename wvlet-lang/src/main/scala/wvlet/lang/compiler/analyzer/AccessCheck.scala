@@ -132,6 +132,13 @@ object AccessCheck extends Phase("access-check"):
   private def isDatabase(name: String)(using ctx: Context): Boolean =
     databaseCatalog(name).isDefined
 
+  /** Whether `name` is a database that the principal must not learn of */
+  def isHiddenDatabase(name: String)(using ctx: Context): Boolean =
+    isDatabase(name) && visibleDatabase(name).isEmpty
+
+  /** Whether the engine takes `schema` for `information_schema` */
+  def isInformationSchema(schema: String): Boolean = schema.toLowerCase == "information_schema"
+
   /**
     * The database, the schema, and the table that the in-process engine reads for a name without a
     * catalog, when they aren't the connector's own
@@ -157,9 +164,9 @@ object AccessCheck extends Phase("access-check"):
   private def isSharedSchema(parts: List[String])(using ctx: Context): Boolean =
     parts match
       case c :: s :: _ :: Nil =>
-        s.equalsIgnoreCase("information_schema") && isDatabase(c)
+        isInformationSchema(s) && isDatabase(c)
       case s :: _ :: Nil =>
-        s.equalsIgnoreCase("information_schema") && engineDatabase.isDefined
+        isInformationSchema(s) && engineDatabase.isDefined
       case _ =>
         false
 
@@ -679,7 +686,7 @@ object AccessCheck extends Phase("access-check"):
               "or run the use statement by itself first"
           )
         engineDatabase.foreach { db =>
-          if schema.exists(!_.equalsIgnoreCase("main")) then
+          if schema.exists(_.toLowerCase != "main") then
             refuse(
               s"while database ${db} is in use: write the database before it, such as ${db}.main.t"
             )
@@ -734,7 +741,7 @@ object AccessCheck extends Phase("access-check"):
         // The same on every database of the engine
         case first :: _ :: Nil
             if pinnedConnection.isEmpty && ctx.catalog.dbType == DBType.Wvlet &&
-              first.equalsIgnoreCase("information_schema") =>
+              isInformationSchema(first) =>
         case first :: _ :: Nil =>
           requireSettledDatabase(name, Some(first), span)
         case _ :: Nil =>
@@ -1161,7 +1168,7 @@ object AccessCheck extends Phase("access-check"):
           case ShowType.schemas =>
             s.inExpr.nonEmpty
           case _ =>
-            s.inExpr.nameParts.size > 1 || isDatabase(s.inExpr.fullName)
+            s.inExpr.nameParts.size > 1 || visibleDatabase(s.inExpr.fullName).isDefined
       if !namesDatabase then
         requireSettledDatabase(s"show ${s.showType}", None, s.span)
       if s.inExpr.nonEmpty then
