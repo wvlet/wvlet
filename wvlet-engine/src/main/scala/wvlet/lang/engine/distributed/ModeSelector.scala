@@ -336,7 +336,8 @@ class ModeSelector(
           history.features.copy(inputBytes = Option.when(isSized)(d.input.bytes)),
           history.runs,
           Nil,
-          now
+          now,
+          history.tried
         )
       )
       val mode =

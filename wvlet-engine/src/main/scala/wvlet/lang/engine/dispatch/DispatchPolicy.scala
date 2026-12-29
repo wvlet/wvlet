@@ -69,6 +69,9 @@ case class EngineCandidate(
   *   Runs of other templates that the user may learn from
   * @param now
   *   Epoch milliseconds
+  * @param tried
+  *   Engines that ran the query, also in runs that tell nothing about one engine and aren't among
+  *   `runs`. A trial isn't repeated there
   */
 case class DispatchRequest(
     default: QueryEngine,
@@ -76,7 +79,8 @@ case class DispatchRequest(
     features: PlanFeatures,
     runs: Seq[PastRun],
     similar: Seq[PastRun],
-    now: Long
+    now: Long,
+    tried: Set[QueryEngine] = Set.empty
 )
 
 /** Where a prediction comes from */
@@ -231,9 +235,7 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
       if q.candidates.exists(_.estimatedMillis.isDefined) then
         Nil
       else
-        allowed
-          .map(_.engine)
-          .filterNot(e => predicted.exists(_.engine == e) || runs.exists(_.engine == e))
+        allowed.map(_.engine).filterNot(e => predicted.exists(_.engine == e) || wasTried(e, q))
     def choice(engine: QueryEngine, reason: DispatchReason) = DispatchChoice(
       engine,
       reason,
@@ -300,13 +302,17 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
     val trial        =
       if !isTrialWorth then
         None
-      else if runs.head.number < options.trialRuns + math.max(0, q.candidates.size - 2) then
-        surprising(default +: known, q)
-          .orElse(untried(best, cold, q))
+      else
+        val isEarly = runs.head.number < options.trialRuns + math.max(0, q.candidates.size - 2)
+        Option
+          .when(isEarly)(
+            surprising(default +: known, q).orElse(
+              untried(best, cold.filterNot(p => q.tried.contains(p.engine)), q)
+            )
+          )
+          .flatten
           .map(_.engine)
           .orElse(unpredicted.headOption)
-      else
-        None
     trial match
       case Some(engine) =>
         choice(engine, DispatchReason.Trial)
@@ -328,6 +334,9 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
             choice(default.engine, DispatchReason.NoClearGain)
 
   end compare
+
+  private def wasTried(engine: QueryEngine, q: DispatchRequest): Boolean =
+    q.tried.contains(engine) || q.runs.exists(_.engine == engine)
 
   /** An untried engine that may be faster than the best known one, by its prediction or the rule */
   private def untried(

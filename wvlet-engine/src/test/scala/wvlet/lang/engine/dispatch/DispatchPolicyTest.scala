@@ -233,6 +233,11 @@ class DispatchPolicyTest extends UniTest:
     next(ran(hive, 90000), ran(Cluster, 2000), ran(Local, 6000)).engine shouldBe Cluster
     for o <- Seq(QueryOutcome.OUT_OF_MEMORY, QueryOutcome.FAILED) do
       next(ended(hive, o), ran(Cluster, 2000), ran(Local, 6000)).engine shouldBe Cluster
+    // A run that also used another engine isn't among the runs, but counts as a try
+    val mixed = request(history(ran(Local, 6000))).copy(tried = Set(Local, Cluster))
+    trials.choose(mixed).engine shouldBe Local
+    trials.choose(mixed.copy(candidates = unknown)).engine shouldBe hive
+    trials.choose(mixed.copy(candidates = unknown.take(2))).engine shouldBe Local
     // Not for a short query, or without being asked
     next(ran(Local, 300)).engine shouldBe Local
     policy.choose(request(history(ran(Local, 6000))).copy(candidates = unknown)).engine shouldBe
