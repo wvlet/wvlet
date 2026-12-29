@@ -29,3 +29,9 @@
 
 - Published numbers of other systems: other machines and data.
 - Only a live run: hours per policy and seed, so no comparison of policies.
+
+## The least gain, chosen before the held-out queries were replayed with it
+
+- `minGainMillis` 50 instead of 200, from the tuning part only (9 orders, learned with trials, median over the best engine per query). Default local: 1.017 at 200 ms, 1.014 at 50. Default Trino: 1.046 and 1.034. Default Hive: 1.058 and 1.053.
+- 25 ms adds at most 0.001 and makes 3 queries slower than the limit with local as the default.
+- Seen earlier on the held-out part, for a smaller set of runs and before the fix of #4127: local and Trino as defaults, at 200 ms.
