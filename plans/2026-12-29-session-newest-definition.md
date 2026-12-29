@@ -17,7 +17,7 @@
 - Lane: Express. A fix with a reproduced cause, pre-approved in the goal.
 - The compiler knows which units are statements of a session. Their definitions come before those of files, the newest first. The order of files stays as it is.
 - A statement that doesn't compile defines nothing, so the earlier definition stays.
-- Models follow the newest definitions: those that use a redefined name are typed again.
+- Models and functions follow the newest definitions: those that use a redefined name are typed again, also those in files.
 - A result named with `select as` keeps the definitions it was made with, so `from a ... select as a` reads the earlier `a`.
 - A parameter of a model comes before a definition of the same name.
 - Definitions that nothing can read any more are released, so a long session doesn't grow.

@@ -249,6 +249,20 @@ class NameLookupConformanceTest extends UniTest:
             case other =>
               fail(s"Unexpected case: ${other}")
           }
+        arr(c("seen"))
+          .map(obj)
+          .foreach { s =>
+            val (unit, _) = unitOf(s"${s("unit")}.0")
+            val statement = Context(global, scope = Scope.newScope(0), compilationUnit = unit)
+            val seeing    =
+              if s.bool("inDefinition") then
+                val owner = Symbol(3, NoSpan)
+                owner.tree = modelWithParameter
+                statement.newContext(owner)
+              else
+                statement
+            seeing.visibleDefinitions(n0).map(e => label(e.symbol)) shouldBe s.strs("sees")
+          }
         val accepted = c.strs("found")
         ctx.findSymbolByName(n0).map(show) match
           case None =>

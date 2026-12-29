@@ -276,14 +276,40 @@ theorem visibleEntries_newest_statement (units : List Unit) (n : Name) (cur : Pk
 theorem rank_file (e : GEntry) (h : e.stmt = none) : e.rank = e.file := by
   simp [GEntry.rank, h]
 
+/-! ## What a statement of a session sees when it is compiled again -/
+
+/--
+`Context.visibleDefinitions`: a statement is compiled again when a definition it uses is replaced,
+or for another engine. Then unit `self` sees what was defined before it, and in the body of a
+definition also what was defined later. Another unit of the same order is the same statement,
+compiled for another engine, and is never seen. A file (`order = none`) sees everything.
+-/
+def seenBy (self : Nat) (order : Option Nat) (inDefinition : Bool) (es : List GEntry) :
+    List GEntry :=
+  match order with
+  | none => es
+  | some o => es.filter fun e => e.unit == self ||
+      match e.stmt with
+      | none => true
+      | some k => decide (k < o) || (inDefinition && decide (o < k))
+
+/-- A named result keeps the definitions it was made with: outside a body, nothing later is seen. -/
+theorem seenBy_result (self o : Nat) (es : List GEntry) (e : GEntry)
+    (h : e ∈ seenBy self (some o) false es) (hs : e.unit ≠ self) (k : Nat) (hk : e.stmt = some k) :
+    k < o := by
+  simpa [seenBy, hs, hk] using (List.mem_filter.1 h).2
+
+/-- In a body, every later definition is seen, so the newest one, which sorts first, is read. -/
+theorem seenBy_body (self o : Nat) (es : List GEntry) (e : GEntry) (he : e ∈ es) (k : Nat)
+    (hk : e.stmt = some k) (hlt : o < k) : e ∈ seenBy self (some o) true es :=
+  List.mem_filter.2 ⟨he, by simp [hk, hlt]⟩
+
 /-! ## The definition a model scan expands to -/
 
 /--
-`GlobalSymbolIndex.currentOf`: the body of a model is read when the statement runs, later than the
-scan `e` was typed. For a model of a file, it is the first definition of the name in the package of
-`e`, so a session can define a model again that another file's model reads, and a same-named model
-of another package never takes its place. A scan of a session's model keeps the definition it was
-typed with, as the statements that use a redefined name are typed again (`Context.findModelOf`).
+`GlobalSymbolIndex.currentOf`: a scan of a model keeps the definition it was typed with. When the
+text of that definition's file changed since, the scan reads the first definition of the name in
+the package of `e` instead, so a same-named model of another package never takes its place.
 -/
 def currentOf (units : List Unit) (e : GEntry) : Option GEntry :=
   (sortByFile (bucket units e.pkg e.name)).head?

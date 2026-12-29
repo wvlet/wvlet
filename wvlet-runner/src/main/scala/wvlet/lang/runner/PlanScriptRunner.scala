@@ -98,6 +98,8 @@ class PlanScriptRunner(
   override def getCurrentCatalog: String = compiler.getDefaultCatalog.catalogName
   override def getCurrentSchema: String  = compiler.getDefaultSchema
 
+  private[runner] def heldUnitCount: Int = compiler.heldUnitCount
+
   // Compile the .wv files of the work folder before the first statement, so it can reference
   // their models. Compilation errors are reported once, without stopping the REPL
   private lazy val precompile: Unit =
@@ -144,6 +146,7 @@ class PlanScriptRunner(
       case NonFatal(e) =>
         ErrorResult(e)
     finally
+      compiler.releaseStatement(newUnit)
       queryProgressMonitor.close()
     end try
 

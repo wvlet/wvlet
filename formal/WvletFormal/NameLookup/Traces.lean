@@ -75,7 +75,7 @@ def unitDomain : List Unit :=
 /-- Two statements of a session and a file that all define `n0`, in packages `[]` and `p`. -/
 def sessionSets : List (List Unit) :=
   let pkgs : List (Option Pkg) := [some [], some ["p"]]
-  [(1, 2), (2, 1)].flatMap fun (s1, s2) => pkgs.flatMap fun p1 => pkgs.flatMap fun p2 =>
+  [(1, 2), (2, 1), (1, 1)].flatMap fun (s1, s2) => pkgs.flatMap fun p1 => pkgs.flatMap fun p2 =>
     let a : Unit := { file := 1, pkg := p1, defs := [0], stmt := some s1 }
     let b : Unit := { file := 0, pkg := p2, defs := [0], stmt := some s2 }
     [[a, b], [a, b, { file := 0, pkg := some [], defs := [0] }],
@@ -104,6 +104,14 @@ def bindingStr : Binding → String
 /-- The symbol id of the local binding in the global cases that have one. -/
 def localSym : Sym := 99
 
+/-- What each statement sees of `n0` when it is compiled again, outside and inside a body. -/
+def seenCases (units : List Unit) : List String :=
+  units.zipIdx.flatMap fun (u, ui) =>
+    if u.stmt.isNone then [] else [false, true].map fun inDefinition =>
+      jobj [("unit", jnum ui), ("inDefinition", jbool inDefinition),
+        ("sees", jarr ((seenBy ui u.stmt inDefinition
+          (visibleEntries units 0 (u.pkg.getD []) [])).map entryStr))]
+
 def globalCase (units : List Unit) (cur : Pkg) (imports : List Pkg) (isLocal : Bool) : String :=
   let scope := if isLocal then Scope.empty.add 0 localSym else Scope.empty
   let env : Env := { scope, units, pkg := cur, imports }
@@ -112,6 +120,7 @@ def globalCase (units : List Unit) (cur : Pkg) (imports : List Pkg) (isLocal : B
     ("local", jbool isLocal),
     ("visible", jarr ((visibleEntries units 0 cur imports).map entryStr)),
     ("found", jarr ((findSymbol env 0).map bindingStr)),
+    ("seen", jarr (seenCases units)),
     ("current", jarr (((entriesOf units).filter (·.name == 0)).map fun e =>
       jarr [entryStr e, ((currentOf units e).map entryStr).getD "null"]))]
 

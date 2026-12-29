@@ -18,8 +18,14 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.CompileResult
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.io.FileSystem
@@ -201,6 +207,56 @@ class SessionRedefinitionTest extends UniTest:
       "6"
     ),
     Session(
+      "a result named like the model it calls",
+      Seq("model a(k: int) = { select k as x }", "from a(1) select x + 1 as x select as a"),
+      "from a",
+      "2"
+    ),
+    Session(
+      "a function that calls a redefined one",
+      Seq(
+        "def f(x: int): int = x + 1",
+        "def g(x: int): int = f(x) * 2",
+        "model d = { select g(1) as x }",
+        "from d",
+        "def f(x: int): int = x + 2"
+      ),
+      "from d",
+      "6"
+    ),
+    Session(
+      "a model beside the definition it reads",
+      Seq(
+        "model m = { select 1 as x }\nmodel d = { from m select x + 10 as x }",
+        "from d",
+        "model m = { select 2 as x }"
+      ),
+      "from d",
+      "12"
+    ),
+    Session(
+      "a named result beside a model",
+      Seq(
+        "model a = { select 1 as x }\n\nselect 7 as x select as c",
+        "model z = { from a }\n\nfrom c select x + 4 as x select as b",
+        "model a = { select 2 as x }",
+        "select 0 as x select as c"
+      ),
+      "from b",
+      "11"
+    ),
+    Session(
+      "a result made twice from itself, beside a model",
+      Seq(
+        "select 1 as x select as a",
+        "model z = { from c }\nmodel c = { select 1 as x }\n\nfrom a select x + 1 as x select as a",
+        "from a select x + 1 as x select as a",
+        "model c = { select 2 as x }"
+      ),
+      "from a",
+      "3"
+    ),
+    Session(
       "a model of the same name in another package",
       Seq(
         "model m = { select 1 as x }",
@@ -319,6 +375,43 @@ class SessionRedefinitionTest extends UniTest:
         r.run("from dup") shouldBe Seq("1")
       }
     }
+
+    test(s"should type a file's model again when the session replaces its input, on ${runner}") {
+      val files = Seq(
+        "a.wv" -> "model a = { select '1' as x, '2' as y }\n",
+        "d.wv" -> "model d = { from a select x + y as z }\nmodel e = { from d }\n"
+      )
+      withRunner(runner, files) { r =>
+        r.run("from e") shouldBe Seq("12")
+        r.run("model a = { select 1 as x, 2 as y }")
+        r.run("from e") shouldBe Seq("3")
+        r.run("model a = { select '3' as x, '4' as y }")
+        r.run("from e") shouldBe Seq("34")
+        // A named result keeps the definitions it was made with, also those of files
+        r.run("from e select z + '!' as w select as r")
+        r.run("model a = { select 1 as x, 2 as y }")
+        r.run("from r") shouldBe Seq("34!")
+        r.run("model e = { select 0 as z }")
+        r.run("from r") shouldBe Seq("34!")
+        r.run("from e") shouldBe Seq("0")
+      }
+    }
+
+    test(s"should fail only the queries of a file's model that a statement broke, on ${runner}") {
+      val files = Seq(
+        "a.wv" -> "model a = { select 'p' as x }\n",
+        "d.wv" -> "model d = { from a select x.upper as y }\n"
+      )
+      withRunner(runner, files) { r =>
+        r.run("from d") shouldBe Seq("P")
+        r.run("model a = { select ['p'] as x }")
+        r.run("select 5 as x") shouldBe Seq("5")
+        intercept[Exception](r.run("from d"))
+        r.run("select 6 as x select as d6") shouldBe Seq("6")
+        r.run("model a = { select 'q' as x }")
+        r.run("from d") shouldBe Seq("Q")
+      }
+    }
   end for
 
   test("should show the newest definition in show models") {
@@ -342,23 +435,64 @@ class SessionRedefinitionTest extends UniTest:
     }
   }
 
-  test("should not grow with the definitions of a name") {
-    withRunner("wvlet") { runner =>
-      val r                        = runner.asInstanceOf[WvletScriptRunner]
-      def statements(i: Int): Unit =
-        r.run(s"model m = { select ${i} as x }")
-        r.run("from m select x + 1 as x select as a")
-        r.run(s"select ${i} as x select as b")
-        r.run("from a") shouldBe Seq(s"${i + 1}")
-        r.run("from user_of_m") shouldBe Seq(s"${i}")
-        intercept[Exception](r.run("model broken = { from where ( }"))
-      r.run("model m = { select 0 as x }")
-      r.run("model user_of_m = { from m }")
-      (0 until 5).foreach(statements)
-      val held = r.heldUnitCount
-      (5 until 60).foreach(statements)
-      r.heldUnitCount shouldBe held
+  test("should read a definition of the session from a file compiled after it") {
+    withRunner("wvlet", Seq("d.wv" -> "model d = { from m }\n")) { r =>
+      r.run("model m = { select 1 as x }")
+      r.run("model m = { select 2 as x }")
+      r.run("from d") shouldBe Seq("2")
     }
+  }
+
+  for runner <- Seq("wvlet", "shared") do
+    test(s"should not grow with the definitions of a name, on ${runner}") {
+      val files = Seq("f.wv" -> "model file_user = { from m }\n")
+      withRunner(runner, files) { r =>
+        def held: Int =
+          r match
+            case w: WvletScriptRunner =>
+              w.heldUnitCount
+            case p: PlanScriptRunner =>
+              p.heldUnitCount
+            case _ =>
+              fail("Unexpected runner")
+        def statements(i: Int): Unit =
+          r.run(s"model m = { select ${i} as x }")
+          r.run("from m select x + 1 as x select as a")
+          r.run(s"select ${i} as x select as b")
+          r.run("from a") shouldBe Seq(s"${i + 1}")
+          r.run("from user_of_m") shouldBe Seq(s"${i}")
+          r.run("from file_user select as c") shouldBe Seq(s"${i}")
+          intercept[Exception](r.run("model broken = { from where ( }"))
+        r.run("model m = { select 0 as x }")
+        r.run("model user_of_m = { from m }")
+        (0 until 5).foreach(statements)
+        val before = held
+        (5 until 30).foreach(statements)
+        held shouldBe before
+      }
+    }
+
+  test("should leave the definitions alone when a statement is compiled for another engine") {
+    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.DuckDB))
+    def sqlOf(unit: CompilationUnit, r: CompileResult): String =
+      GenSQL.generateSQL(unit)(using r.context.global.getContextOf(unit))
+    def statement(text: String): (CompilationUnit, CompileResult) =
+      val unit = CompilationUnit.fromWvletString(text)
+      unit -> compiler.compileStatement(unit)
+    statement("from [[1]] as t(x) select as a")
+    val text      = "model d = { from a }\n\nfrom a select x + 1 as x select as a"
+    val (unit, _) = statement(text)
+    val before    = sqlOf.tupled(statement("from d"))
+    val copy      = CompilationUnit.fromWvletString(text)
+    copy.dbTypeOverride = Some(DBType.Trino)
+    val result = compiler.compileCopyOf(unit, copy)
+    result.hasFailures shouldBe false
+    // It reads the earlier `a`, not the one of the statement it is a copy of
+    val sql = sqlOf(copy, result)
+    sql.split("""\+ 1""", -1).length shouldBe 2
+    compiler.releaseUnit(copy)
+    def body(sql: String) = sql.linesIterator.filterNot(_.startsWith("--")).mkString("\n")
+    body(sqlOf.tupled(statement("from d"))) shouldBe body(before)
   }
 
 end SessionRedefinitionTest

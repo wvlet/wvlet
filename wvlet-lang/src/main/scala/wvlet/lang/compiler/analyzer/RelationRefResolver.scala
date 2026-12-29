@@ -89,8 +89,8 @@ object RelationRefResolver extends ContextLogSupport:
     * Whether the reference is to a parameter of the enclosing model, not to a definition of the
     * name. While the model expands, the scope has the argument, and the reference is what it names
     */
-  private def isParameter(ref: TableRef)(using context: Context): Boolean =
-    val name = Name.termName(ref.name.leafName)
+  private def isParameter(ref: NameExpr)(using context: Context): Boolean =
+    val name = Name.termName(ref.leafName)
     TyperRules.enclosingParameterType(name).contains(DataType.UnknownType) &&
     !context.outersIterator.exists(c => isArgument(c.scope.lookupSymbol(name)))
 
@@ -115,22 +115,17 @@ object RelationRefResolver extends ContextLogSupport:
         case _ =>
           definition.span
 
-  private def lookupRelation(ref: TableRef, context: Context): Option[Symbol] =
-    val found = lookup(ref.name, context).filterNot(_ => isParameter(ref)(using context))
+  private def lookupRelation(name: NameExpr, span: Span, context: Context): Option[Symbol] =
+    val found = lookup(name, context).filterNot(_ => isParameter(name)(using context))
     found match
       case Some(sym) =>
-        val (own, others) = context
-          .global
-          .symbolIndex
-          .visibleEntries(
-            sym.name,
-            context.compilationUnit.packageName,
-            context.importDefs.map(_.importRef.fullName)
-          )
-          .partition(_.unit eq context.compilationUnit)
+        val visible       = context.visibleDefinitions(sym.name)
+        val (own, others) = visible.partition(_.unit eq context.compilationUnit)
         // A name bound in the scope alone, such as a model's parameter, comes first. Without a named
         // result, a definition in the text does
-        if !own.exists(_.symbol.isRelationAlias) || !(own ++ others).exists(_.symbol eq sym) then
+        if !own.exists(_.symbol.isRelationAlias) || !visible.exists(_.symbol eq sym) ||
+          visible.headOption.exists(context.isLater)
+        then
           found
         else
           val definitions = own
@@ -138,11 +133,11 @@ object RelationRefResolver extends ContextLogSupport:
             .distinct
             .map(s => (s, textSpanOf(s)))
             .sortBy(_._2.start)
-            .map { (s, span) =>
+            .map { (s, definedAt) =>
               val place =
-                if span.end <= ref.span.start then
+                if definedAt.end <= span.start then
                   Place.Before
-                else if span.start >= ref.span.end then
+                else if definedAt.start >= span.end then
                   Place.After
                 else
                   Place.Around
@@ -206,7 +201,7 @@ object RelationRefResolver extends ContextLogSupport:
   private def resolveUnpinned(ref: TableRef, resolveAsTable: => Relation)(using
       context: Context
   ): Relation =
-    lookupRelation(ref, context) match
+    lookupRelation(ref.name, ref.span, context) match
       case Some(sym) if sym.isCompleting =>
         // A reference to a definition whose lazy completion is in progress, i.e. a recursive
         // model reference. Leave it unresolved here so that model expansion can report the
@@ -582,7 +577,7 @@ object RelationRefResolver extends ContextLogSupport:
     * Resolve a table function call (e.g. a parameterized model reference) into a ModelScan
     */
   def resolveTableFunctionCall(ref: TableFunctionCall)(using context: Context): Relation =
-    lookup(ref.name, context) match
+    lookupRelation(ref.name, ref.span, context) match
       case Some(sym) if sym.isCompleting =>
         // A recursive parameterized-model reference; leave unresolved (see resolveTableRef)
         ref

@@ -251,25 +251,30 @@ class Compiler(
     */
   def releaseUnit(unit: CompilationUnit): Unit = globalContext.releaseUnit(unit)
 
-  private var lastSessionOrder = 0L
+  // The units that failed once a statement of the session replaced a definition they use
+  private var brokenByStatements = Set.empty[CompilationUnit]
 
   /**
     * Compile a statement of the session this compiler serves. Its definitions replace those of the
     * statements before it, or none when it fails to compile, by an exception or in the result
     */
   def compileStatement(unit: CompilationUnit): CompileResult =
-    lastSessionOrder += 1
-    unit.sessionOrder = Some(lastSessionOrder)
+    unit.sessionOrder = Some(globalContext.nextStatementOrder())
     val mappings = globalContext.typeClassMappings.toMap
     // Parsed first, for the names it defines. The compilation reports the error of a failed parsing
     ParserPhase.runOn(List(unit), globalContext.getRootContext)
-    val users = earlierUsersOf(unit)
+    val files = localCompilationUnits
+    val users = earlierUsersOf(unit, files)
     // The models that use a name are typed with its definition, so type them again. Their errors are
-    // for the statements that read them
+    // for the statements that read them, but a file that failed before still fails each statement
+    val typed = users.filter(u => !u.isFailed || brokenByStatements.contains(u))
     def compileWithUsers(statement: Option[CompilationUnit]): CompileResult =
-      users.foreach(_.reload())
-      val result = compileInternal(compilationUnitsInSourcePaths ++ users ++ statement, statement)
-      result.copy(units = result.units.filterNot(users.contains))
+      users.foreach(_.typeAgain())
+      val statements = users.filter(_.sessionOrder.isDefined) ++ statement
+      val result     = compileInternal(presetLibraries ++ files ++ statements, statement)
+      brokenByStatements =
+        brokenByStatements.filter(files.contains) -- typed ++ typed.filter(_.isFailed)
+      result.copy(units = result.units.filterNot(brokenByStatements.contains))
 
     var isCompiled = false
     try
@@ -285,24 +290,58 @@ class Compiler(
 
   end compileStatement
 
-  /** The earlier statements whose models use a name that `unit` defines, also through others */
-  private def earlierUsersOf(unit: CompilationUnit): List[CompilationUnit] =
-    val earlier = globalContext
+  /**
+    * Compile `copy`, the text of `unit` for another engine. It sees the definitions that `unit`
+    * saw, and replaces none of them. The caller releases it, unless it fails to compile
+    */
+  def compileCopyOf(unit: CompilationUnit, copy: CompilationUnit): CompileResult =
+    copy.sessionOrder = unit.sessionOrder
+    var isCompiled = false
+    try
+      val result = compileSingleUnit(copy)
+      val own    = result.copy(units = result.units.filterNot(brokenByStatements.contains))
+      isCompiled = !own.hasFailures
+      own
+    finally
+      if !isCompiled then
+        releaseUnit(copy)
+
+  /**
+    * Release a statement of the session that ran, or keep it for the names it defines and release
+    * those it replaces
+    */
+  def releaseStatement(unit: CompilationUnit): Unit =
+    if unit.leavesNames then
+      releaseReplacedStatements()
+    else
+      releaseUnit(unit)
+
+  /**
+    * The files compiled before and the earlier statements with models that use a name that `unit`
+    * defines, also through others
+    */
+  private def earlierUsersOf(
+      unit: CompilationUnit,
+      files: List[CompilationUnit]
+  ): List[CompilationUnit] =
+    val statements = globalContext
       .getAllCompilationUnits
-      .filter(u => u.sessionOrder.isDefined && (u ne unit) && u.hasDefinitions)
+      .filter(u => u.sessionOrder.isDefined && (u ne unit) && u.leavesNames)
       .sortBy(_.sessionOrder)
+    val earlier = files.filter(_.unresolvedPlan.nonEmpty) ++ statements
     if earlier.isEmpty then
       Nil
     else
       val users = UnitNames.usersOf(unit, earlier)
-      earlier.filter(users.contains)
+      // A statement with named results only keeps the definitions it was made with
+      earlier.filter(u => users.contains(u) && (u.sessionOrder.isEmpty || u.definesBodies))
 
   /**
     * Release the statements of the session whose definitions have all been replaced by later ones.
     * A query that reads a named result has its plan, whose errors and secrets refer to the text, so
     * a statement stays while one that could read it is held
     */
-  def releaseReplacedStatements(): Unit =
+  private def releaseReplacedStatements(): Unit =
     val (statements, files) = globalContext
       .getAllCompilationUnits
       .filterNot(_.isPreset)
@@ -310,15 +349,20 @@ class Compiler(
     // The newest first, as the release of a statement ends its use of older ones
     statements
       .sortBy(-_.sessionOrder.get)
-      .foldLeft(files) { (held, unit) =>
-        val names                           = unit.replaceableNames
+      .foldLeft(List.empty[CompilationUnit]) { (held, unit) =>
+        val names = unit.replaceableNames
+        // A file is typed again with each new definition, but a statement may have read it before
+        def reads(u: CompilationUnit, name: Name): Boolean =
+          u.readRelations.contains(name) || {
+            val readers = files.filter(_.readRelations.contains(name))
+            readers.nonEmpty && UnitNames.reachedFrom(u, files).exists(readers.contains)
+          }
         def isReplaced(name: Name): Boolean = globalContext
           .symbolIndex
           .nextDefinitionOf(unit, name)
           .exists { next =>
             !held.exists { u =>
-              u.sessionOrder.forall(o => o <= next.sessionOrder.get) &&
-              u.readRelations.contains(name)
+              u.sessionOrder.exists(_ <= next.sessionOrder.get) && reads(u, name)
             }
           }
         if names.nonEmpty && names.forall(isReplaced) then
@@ -327,6 +371,12 @@ class Compiler(
         else
           unit :: held
       }
+
+  end releaseReplacedStatements
+
+  /** Of `units`, those that may use what `definition` defines, themselves or through others */
+  def usersOf(definition: CompilationUnit, units: List[CompilationUnit]): Set[CompilationUnit] =
+    UnitNames.usersOf(definition, units)
 
   /** The number of compilation units this compiler holds, the standard library's included */
   def heldUnitCount: Int = globalContext.getAllContexts.size

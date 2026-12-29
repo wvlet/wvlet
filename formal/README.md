@@ -280,7 +280,8 @@ behavior as traces:
   scope program of up to three operations over three handles and two names; global lookups over
   one or two units (two basenames; preset, default, `p`, and `q.r` packages), and over two statements
   of a session with and without a file, from five package and import contexts, with and without a
-  local binding, and the definition that a scan typed with each one expands to; the choice among up to
+  local binding, the definition that a scan typed with each one expands to, and what each statement
+  sees when it is compiled again; the choice among up to
   two definitions in the text of a reference and one outside it; and every symbol kind, completing or not,
   with no same-named column, one of unknown type, one of known type, and a parameter of the enclosing
   model (identifiers), and with a

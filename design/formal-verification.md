@@ -94,8 +94,9 @@ A column shadows a function definition found by 1–3, unless its completion is 
 A session (`Compiler.compileStatement`) keeps these rules:
 
 - A statement that doesn't compile defines nothing. One that compiles defines its names, also when it then fails to run.
-- A model reads the newest definitions. When a name it uses is defined again, it is typed again with that statement (`UnitNames.usersOf`), and an error in it fails only the queries that read it.
-- A named result keeps the definitions it was made with. A `ModelScan` has the symbol it was typed with, and SQL generation, the access check, and the engine choice all ask `Context.findModelOf` for its body.
+- The body of a definition reads the newest definitions. When a name it uses is defined again, its statement or file is typed again with that statement (`Compiler.earlierUsersOf`), and an error in it fails only the queries that read it.
+- A named result keeps the definitions it was made with. A statement that is compiled again, for this or for another engine, sees only what was defined before it, except in the body of a definition (`Context.visibleDefinitions`).
+- A `ModelScan` has the symbol it was typed with, and SQL generation, the access check, and the engine choice all ask `Context.findModelOf` for its body.
 - A statement is released once each of its names is defined again and no held statement could have read them.
 
 `a.b` skips the symbol lookup. When `a` names a catalog of the session (a profile connector, or a database imported on the in-process engine, which carries site `engine` in its `ConnectorCatalogEntry`), `a.b.c` resolves in that catalog whatever connector is active and no table declaration binds it; otherwise a declaration bound to `a.b` and then the active connector's catalog.

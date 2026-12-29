@@ -159,7 +159,7 @@ class WvletScriptRunner(
       else
         CompilationUnit.fromWvletString(text)
     newUnit.dbTypeOverride = Some(dbType)
-    val result = compiler.compileStatement(newUnit)
+    val result = compiler.compileCopyOf(unit, newUnit)
     if result.hasFailures then
       // Another statement of the unit may not compile for the dialect
       debug(s"Not compiled for ${dbType}: ${result.failureException.getMessage}")
@@ -293,10 +293,7 @@ class WvletScriptRunner(
     while unit != null do
       compiler.releaseUnit(unit)
       unit = recompiledUnits.poll()
-    if statement.leavesNames then
-      compiler.releaseReplacedStatements()
-    else
-      compiler.releaseUnit(statement)
+    compiler.releaseStatement(statement)
 
   /** The number of compilation units the session holds, those of its source folder included */
   private[runner] def heldUnitCount: Int = compiler.heldUnitCount

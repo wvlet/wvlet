@@ -25,17 +25,20 @@ import wvlet.lang.model.plan.Command
 import wvlet.lang.model.plan.DCL
 import wvlet.lang.model.plan.DDL
 import wvlet.lang.model.plan.ExecutionPlan
+import wvlet.lang.model.plan.ExtendDef
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.ForLoop
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.model.plan.NamedRelation
 import wvlet.lang.model.plan.PackageDef
+import wvlet.lang.model.plan.PartialQueryDef
 import wvlet.lang.model.plan.Query
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.SelectAsAlias
 import wvlet.lang.model.plan.TableFunctionCall
 import wvlet.lang.model.plan.TableRef
+import wvlet.lang.model.plan.TopLevelFunctionDef
 import wvlet.lang.model.plan.TransactionBlock
 import wvlet.lang.model.plan.TypeDef
 import wvlet.lang.model.plan.Update
@@ -163,6 +166,18 @@ case class CompilationUnit(
     unresolvedPlan.nonEmpty && leaves(unresolvedPlan)
 
   /**
+    * Whether the unit defines something whose body reads the newest definitions of the names in it
+    */
+  private[compiler] def definesBodies: Boolean =
+    var found = false
+    unresolvedPlan.traverse {
+      case _: ModelDef | _: TypeDef | _: ExtendDef | _: FlowDef | _: TopLevelFunctionDef |
+          _: PartialQueryDef =>
+        found = true
+    }
+    found
+
+  /**
     * The names this unit defines, when they are models and named results only, so that the unit has
     * no use once each of them is defined again. Functions and types of one name add up instead:
     * each may be for another engine or other arguments
@@ -283,6 +298,7 @@ case class CompilationUnit(
     modelDependencies = DependencyDAG.empty
     executionPlan = ExecutionPlan.empty
     knownSymbols = List.empty
+    firstSymbolId = None
     typerErrors = Nil
     // The unit will be re-parsed, so the package declaration may change
     cachedPackageName = null
@@ -301,7 +317,23 @@ case class CompilationUnit(
     * Record a top-level symbol of this unit. Use [[Context.enterGlobalSymbol]] instead when a
     * Context is available, so the symbol is also registered to the global symbol index
     */
-  private[compiler] def enter(symbol: Symbol): Unit = knownSymbols = symbol :: knownSymbols
+  private[compiler] def enter(symbol: Symbol): Unit =
+    knownSymbols = symbol :: knownSymbols
+    firstSymbolId = firstSymbolId.orElse(Some(symbol.id))
+
+  // The first symbol of the present text, which may have been typed several times
+  private var firstSymbolId: Option[Int] = None
+
+  /** Whether the symbol, of this unit, was made from the text the unit has now */
+  private[compiler] def isOfPresentText(symbol: Symbol): Boolean = firstSymbolId.exists(
+    _ <= symbol.id
+  )
+
+  /** Compile the unit again because a definition it uses was replaced */
+  private[compiler] def typeAgain(): Unit =
+    val first = firstSymbolId.filterNot(_ => sourceFile.isChanged)
+    reload()
+    firstSymbolId = first
 
   def toSourceLocation(nodeLocation: LinePosition) =
     val codeLineAt: String = nodeLocation
