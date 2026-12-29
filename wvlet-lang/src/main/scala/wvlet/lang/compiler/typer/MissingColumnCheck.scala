@@ -589,12 +589,14 @@ private[lang] object MissingColumnCheck:
     /** The value that a method is called on, which must be a column if it is a plain name */
     private def visitReceiver(q: Identifier, scope: List[RelationType], bound: Set[String])(
         isMethod: => Boolean
-    ): Unit = missingIn(q, scope, bound)
-      .filter(_ => isMethod && !isNamespace(q))
-      .foreach { m =>
-        receivers.put(m.name, true)
-        missing += m
-      }
+    ): Unit =
+      checkSharedKey(q, scope, bound)
+      missingIn(q, scope, bound)
+        .filter(_ => isMethod && !isNamespace(q))
+        .foreach { m =>
+          receivers.put(m.name, true)
+          missing += m
+        }
 
     /**
       * `t.x`, where t is a relation of the input, or `x.f`, where f is a method. Any other
@@ -608,8 +610,12 @@ private[lang] object MissingColumnCheck:
             .iterator
             .flatMap(RelationType.findRelation(_, q.leafName))
             .nextOption()
-          if !isValue then
-            relation.foreach(r => checkSharedKey(d.name, List(r), Set.empty))
+          relation match
+            case Some(r) if !isValue =>
+              checkSharedKey(d.name, List(r), Set.empty)
+            case None if isValue =>
+              checkSharedKey(q, scope, bound)
+            case _ =>
           if !isValue && relation.isEmpty then
             visitReceiver(q, scope, bound)(isMethodName(d.name))
           else if !isValue && d.tpe.isInstanceOf[ErrorType] then

@@ -106,7 +106,10 @@ sealed abstract class RelationType(
     */
   def hasUnknownColumns: Boolean = false
 
-  /** The names in [[fields]] that several grouping keys have */
+  /**
+    * The names in [[fields]] that several grouping keys have. Computed once for each type, as types
+    * of self-joins share their inputs
+    */
   def sharedKeys: List[DataType.SharedKeyName] = Nil
 
   /**
@@ -189,8 +192,9 @@ end RelationType
 
 case class RelationTypeList(override val typeName: TypeName, inputRelationTypes: List[RelationType])
     extends RelationType(typeName, Nil):
-  override def isResolved: Boolean                      = inputRelationTypes.forall(_.isResolved)
-  override def sharedKeys: List[DataType.SharedKeyName] = inputRelationTypes.flatMap(_.sharedKeys)
+  override def isResolved: Boolean = inputRelationTypes.forall(_.isResolved)
+  override lazy val sharedKeys: List[DataType.SharedKeyName] =
+    inputRelationTypes.flatMap(_.sharedKeys).distinct
 
   override def bind(typeArgMap: Map[TypeName, DataType]): RelationTypeList =
     val inputTypes = inputRelationTypes.map(_.bind(typeArgMap))
@@ -389,11 +393,11 @@ object DataType extends LogSupport:
       extends RelationType(baseType.typeName, Nil):
     override def toString = s"${alias}:=${baseType}"
 
-    override def fields: List[NamedType]         = baseType.fields
-    override def sharedKeys: List[SharedKeyName] = baseType.sharedKeys
-    override def typeDescription: String         = typeName.name
-    override def isResolved: Boolean             = baseType.isResolved
-    override def resolved: RelationType          = baseType
+    override def fields: List[NamedType]              = baseType.fields
+    override lazy val sharedKeys: List[SharedKeyName] = baseType.sharedKeys
+    override def typeDescription: String              = typeName.name
+    override def isResolved: Boolean                  = baseType.isResolved
+    override def resolved: RelationType               = baseType
 
     override def hasUnknownColumns: Boolean          = baseType.hasUnknownColumns
     override def unknownColumnSource: Option[String] = baseType.unknownColumnSource
@@ -409,9 +413,9 @@ object DataType extends LogSupport:
       ownSharedKeys: List[SharedKeyName] = Nil
   ) extends RelationType(typeName, Nil):
 
-    override def fields: List[NamedType]         = projectedColumns
-    override def isResolved: Boolean             = projectedColumns.forall(_.isResolved)
-    override def sharedKeys: List[SharedKeyName] =
+    override def fields: List[NamedType]              = projectedColumns
+    override def isResolved: Boolean                  = projectedColumns.forall(_.isResolved)
+    override lazy val sharedKeys: List[SharedKeyName] =
       ownSharedKeys ++ SharedKeyName.keptBy(projectedColumns, baseType)
 
   /**
@@ -421,8 +425,7 @@ object DataType extends LogSupport:
     * @param suggestion
     *   the keys with a name for each: `a.id as a_id, b.id as b_id`
     * @param hasOneValue
-    *   whether the keys are equal in every row, by the condition of a join, so that the name can be
-    *   read
+    *   whether the keys read as one column, since they are the same or a join equates them
     */
   case class SharedKeyName(name: String, suggestion: String, hasOneValue: Boolean)
 
@@ -447,12 +450,12 @@ object DataType extends LogSupport:
       knownColumns: List[NamedType],
       baseType: RelationType
   ) extends RelationType(typeName, Nil):
-    override def fields: List[NamedType]             = knownColumns
-    override def isResolved: Boolean                 = knownColumns.forall(_.isResolved)
-    override def hasUnknownColumns: Boolean          = true
-    override def unknownColumnSource: Option[String] = baseType.unknownColumnSource
-    override def sharedKeys: List[SharedKeyName]     = SharedKeyName.keptBy(knownColumns, baseType)
-    override def typeDescription: String             =
+    override def fields: List[NamedType]              = knownColumns
+    override def isResolved: Boolean                  = knownColumns.forall(_.isResolved)
+    override def hasUnknownColumns: Boolean           = true
+    override def unknownColumnSource: Option[String]  = baseType.unknownColumnSource
+    override lazy val sharedKeys: List[SharedKeyName] = SharedKeyName.keptBy(knownColumns, baseType)
+    override def typeDescription: String              =
       s"${typeName}(${(knownColumns.map(_.typeDescription) :+ "*").mkString(", ")})"
 
   /**
@@ -505,7 +508,7 @@ object DataType extends LogSupport:
 
     override def isResolved: Boolean = groupingKeyTypes.forall(_.isResolved) && valueType.isResolved
 
-    override def sharedKeys: List[SharedKeyName] = valueType
+    override lazy val sharedKeys: List[SharedKeyName] = valueType
       .sharedKeys
       .filterNot(k => groupingKeyTypes.exists(_.name.name.equalsIgnoreCase(k.name)))
 
@@ -530,8 +533,8 @@ object DataType extends LogSupport:
   ) extends RelationType(typeName, Nil):
 
     override def fields: List[NamedType] = mergedColumns.getOrElse(inputTypes.flatMap(_.fields))
-    override def sharedKeys: List[SharedKeyName] = inputTypes.flatMap(_.sharedKeys)
-    override def isResolved: Boolean             = inputTypes.forall(_.isResolved)
+    override lazy val sharedKeys: List[SharedKeyName] = inputTypes.flatMap(_.sharedKeys).distinct
+    override def isResolved: Boolean                  = inputTypes.forall(_.isResolved)
 
     override def hasUnknownColumns: Boolean          = inputTypes.exists(_.hasUnknownColumns)
     override def unknownColumnSource: Option[String] =

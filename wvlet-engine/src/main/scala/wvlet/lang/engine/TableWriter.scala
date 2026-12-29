@@ -553,12 +553,15 @@ class TableWriter private (
         val schema = unqualified(ParquetSource(path, target.root).schema)
         WriteSink(target.attempts, schema, positionalSources(path, schema, from, Nil).toIndexedSeq)
       else
+        checkKeyNames(query)
         WriteSink.of(target.attempts, from, None)
     }
     reopenFolders()
 
   private def appendToDataFile(path: String, query: Relation)(using Context): Unit =
     checkNotResumed()
+    if !IcebergWriter.isTable(path) && !SourceIO.existsFile(path) then
+      checkKeyNames(query)
     val result = engine.execute(query)
     if IcebergWriter.isTable(path) then
       // Read from the folder, not the session: it may be no table of this warehouse
@@ -807,7 +810,7 @@ class TableWriter private (
       writeEngine: WvletEngine = engine
   )(using Context): TableSource =
     openTarget(name)
-    if columns.isEmpty then
+    if catalog.find(name).isEmpty then
       checkKeyNames(query)
     val warehouse =
       if keys.isEmpty then

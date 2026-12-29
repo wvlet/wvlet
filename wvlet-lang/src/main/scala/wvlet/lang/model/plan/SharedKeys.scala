@@ -77,10 +77,13 @@ private[plan] object SharedKeys:
     }
     .mkString(", ")
 
+  /** `a.id`, or `id` with an empty qualifier */
   private def columnOf(e: Expression): Option[Column] =
     e match
       case DotRef(q: Identifier, n, _, _) =>
         Some((q.leafName.toLowerCase, n.leafName.toLowerCase))
+      case i: Identifier =>
+        Some(("", i.leafName.toLowerCase))
       case _ =>
         None
 
@@ -93,54 +96,79 @@ private[plan] object SharedKeys:
       case _ =>
         None
 
-  /** Whether the keys are one column, or columns that join conditions make equal */
+  /**
+    * Whether the first key, which a read of the shared name returns, has the value of all of them:
+    * they are the same column, or join conditions equate them
+    */
   private def hasOneValue(keys: List[Expression], input: Option[Relation]): Boolean =
     val columns = keys.flatMap(columnOf).distinct
-    keys.forall(columnOf(_).isDefined) && {
-      lazy val equal = input.toList.flatMap(equalColumns)
-      // The columns reachable from the first one
-      var one  = Set(columns.head)
-      var more = columns.size > 1
-      while more do
+    columns.nonEmpty && keys.forall(columnOf(_).isDefined) && {
+      lazy val stands = input
+        .toList
+        .flatMap(r => standsFor(r) ++ columns.filter(_._1.isEmpty).flatMap(c => sourceOf(c, r)))
+      @annotation.tailrec
+      def reachable(from: Set[Column]): Set[Column] =
         val next =
-          equal
-            .collect {
-              case (a, b) if one.contains(a) != one.contains(b) =>
-                Set(a, b)
+          from ++
+            stands.collect {
+              case (a, b) if from.contains(a) =>
+                b
             }
-            .flatten
-            .toSet
-        more = !next.subsetOf(one)
-        one ++= next
-      columns.forall(one.contains)
+        if next.size == from.size then
+          from
+        else
+          reachable(next)
+      columns.sizeIs == 1 || columns.toSet.subsetOf(reachable(Set(columns.head)))
     }
 
-  /** The pairs of columns that inner and left joins equate, which flow reads as one column */
-  private def equalColumns(r: Relation): List[(Column, Column)] =
+  private def bothWays(a: Column, b: Column): List[(Column, Column)] = List(a -> b, b -> a)
+
+  /** The input's column that an unqualified name reads: the first one, or that of a merged key */
+  private def sourceOf(c: Column, input: Relation): List[(Column, Column)] = InputColumn
+    .of(input)
+    .find(_.hasName(c._2))
+    .flatMap(_.source)
+    .toList
+    .flatMap(relation => bothWays(c, (relation.toLowerCase, c._2)))
+
+  /**
+    * Pairs of columns whose first can be read for the second. The left key of a left join has the
+    * value also in unmatched rows, where the right one is NULL
+    */
+  private def standsFor(r: Relation): List[(Column, Column)] =
     r match
       case j: Join =>
-        val own =
-          j.joinType match
-            case JoinType.InnerJoin | JoinType.ImplicitJoin | JoinType.LeftOuterJoin =>
-              j.cond match
-                case JoinOn(e, _) =>
-                  equalitiesOf(e)
-                case JoinOnEq(keys, _) =>
-                  equalitiesOf(Expression.concatWithEq(keys))
-                case on: JoinOnTheSameColumns =>
-                  on.columns.flatMap(c => sameColumns(j, c.leafName))
-                case _ =>
-                  Nil
+        val equal =
+          j.cond match
+            case JoinOn(e, _) =>
+              equalitiesOf(e)
+            case JoinOnEq(keys, _) =>
+              equalitiesOf(Expression.concatWithEq(keys))
+            case on: JoinOnTheSameColumns =>
+              on.columns.flatMap(c => sameColumns(j, c.leafName))
             case _ =>
               Nil
-        own ++ equalColumns(j.left) ++ equalColumns(j.right)
+        val own =
+          j.joinType match
+            case JoinType.InnerJoin | JoinType.ImplicitJoin =>
+              equal.flatMap(bothWays)
+            case JoinType.LeftOuterJoin =>
+              val left  = relationsOf(j.left)
+              val right = relationsOf(j.right)
+              equal.flatMap(bothWays).filter((a, b) => left.contains(a._1) && right.contains(b._1))
+            case _ =>
+              Nil
+        own ++ standsFor(j.left) ++ standsFor(j.right)
       case _: AliasedRelation =>
         // Hides the names inside
         Nil
       case u: UnaryRelation =>
-        equalColumns(u.child)
+        standsFor(u.child)
       case _ =>
         Nil
+
+  private def relationsOf(input: Relation): Set[String] =
+    InputColumn.ofJoinInput(input).flatMap(_.relations).map(_.toLowerCase).toSet
 
   /** Column `name` of the left input with that of the right one */
   private def sameColumns(j: Join, name: String): List[(Column, Column)] =

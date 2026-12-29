@@ -778,6 +778,42 @@ class GroupedRowsTest extends UniTest:
           "Ambiguous column reference: id. Name the grouping keys: group by a.id as a_id, b.id as b_id"
     }
 
+  // The first key is NULL in an unmatched row, or the condition doesn't equate the two keys
+  for flow <- List(
+      s"${oneRow}left join [[2, 20]] as b(id, v) on a.id = b.id\ngroup by b.id, a.id",
+      s"${joinedRows}left join [[10, 0]] as c(x, y) on a.id = b.id and c.x = a.k\ngroup by a.id, b.id"
+    )
+  do
+    test(
+      s"reject the name of keys that a left join doesn't make equal: ${flow.replace("\n", " | ")}"
+    ) {
+      for dbType <- List(DBType.Wvlet, DBType.DuckDB) do
+        intercept[WvletLangException](
+          columnsOf(s"${flow}\nagg _.count as c\nselect id", dbType, isPreview = false)
+        ).getMessage shouldContain "Ambiguous column reference: id"
+    }
+
+  test("reject a field and a method of the name of two keys") {
+    val structs = "from [[{x: 1}, 1]] as a(id, k)\njoin [[{x: 2}, 1]] as b(id, v) on a.k = b.v\n"
+    for read <- List("id.x", "id.to_string") do
+      intercept[WvletLangException](
+        columnsOf(
+          s"${structs}group by a.id, b.id\nagg _.count as c\nselect ${read} as r",
+          DBType.DuckDB,
+          isPreview = false
+        )
+      ).getMessage shouldContain "Ambiguous column reference: id"
+  }
+
+  test("check the names of keys once for each query of a chain of self-joins") {
+    val chain = (1 to 40)
+      .map(i =>
+        s"t${i} as {\nfrom t${i - 1} as a\njoin t${i - 1} as b on a.k = b.k\nselect a.k as k\n}"
+      )
+      .mkString("with t0 as {\nfrom [[1]] as t(k)\n}\nwith ", "\nwith ", "\nfrom t40\nselect k")
+    FlowRows.sql(chain) shouldContain "t40"
+  }
+
   for (op, error) <- List(
       "rename b.id as z" -> "Column not found: b.id",
       "rename id as z"   -> "Ambiguous column reference: id",
@@ -795,7 +831,9 @@ class GroupedRowsTest extends UniTest:
       "join [[1, 20]] as b(id, v) on a.id = b.id"           -> "a.id, b.id",
       "left join [[1, 20]] as b(id, v) on a.id = b.id"      -> "a.id, b.id",
       "join [[1, 20]] as b(id, v) on id"                    -> "a.id, b.id",
-      "join [[1, 20]] as b(id, v) on a.id = b.id and v > k" -> "a.id, a.id"
+      "join [[1, 20]] as b(id, v) on a.id = b.id and v > k" -> "a.id, a.id",
+      "join [[1, 20]] as b(id, v) on id"                    -> "id, b.id",
+      "join [[1, 20]] as b(id, v) on id"                    -> "id, id"
     )
   do
     test(s"read keys that are one column by their name: ${join} | group by ${keys}") {
