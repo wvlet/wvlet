@@ -42,6 +42,14 @@ class TrinoDivisionTest extends UniTest:
       "10 - cast(a as double) / b"
   }
 
+  test("should drop the fraction in div, also of sums and next to a division") {
+    val t = "from [[7, 2]] as t(a, b) select x = "
+    flow(s"${t}a.div(b)") shouldContain "(a / b)"
+    flow(s"${t}a.div(b)") shouldNotContain "double"
+    flow(s"${t}(a + 1).div(b + 1)") shouldContain "((a + 1) / (b + 1))"
+    flow(s"${t}a.div(b) / b") shouldContain "cast((a / b) as double) / b"
+  }
+
   test("should keep the fraction in the body of a def") {
     val q = "def ratio(a: int, b: int) = a / b\nfrom [[7, 2]] as t(a, b) select x = ratio(a, b)"
     flow(q) shouldContain "as double) / "
