@@ -652,8 +652,11 @@ object GroupedRows:
     /** A key with its text, its name, and the column that has it below other operators */
     private case class Key(key: GroupingKey, text: String, name: NameExpr, column: NameExpr)
 
-    /** The keys as columns that each have a name of their own */
-    def columnItems: List[SingleColumn] = all.map(k => SingleColumn(k.column, k.key.child, NoSpan))
+    /**
+      * The keys as columns that each have a name of their own. As a [[GroupingKey]], `k` is the
+      * column of the input also when another key has that name: `group by k + 1 as k, k as orig`
+      */
+    def columnItems: List[SingleColumn] = all.map(k => SingleColumn(k.column, k.key, NoSpan))
 
     /** The keys by their names, read from [[columnItems]] */
     def outputItems: List[SingleColumn] = all.map(k => SingleColumn(k.name, k.column, NoSpan))

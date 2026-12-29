@@ -724,6 +724,26 @@ class GroupedRowsTest extends UniTest:
           (names.split(", ").toList, List(row.split(", ").toList))
     }
 
+  // The keys k = 1 and n = 10, each of one group
+  private val twoColumns = "from [[1, 10]] as t(k, n)\n"
+
+  for (flow, names, row) <- List(
+      ("group by k as x\nlimit 5\nrename x as y", "y, _", "1"),
+      ("group by k as x, n\nlimit 5\nexclude n", "x, _", "1"),
+      ("group by k as x, n\nlimit 5\nshift n", "n, x, _", "10, 1"),
+      ("group by k + 1 as k, k as orig, n\nlimit 5\nexclude n", "k, orig, _", "2, 1"),
+      ("group by k as n, n as k\nlimit 5\nshift k", "k, n, _", "10, 1"),
+      ("group by k as x, n\norder by x\nexclude n", "x, _", "1"),
+      ("group by k as x, n\nlimit 5\nwhere x = 1\norder by x\nexclude x", "n, _", "10"),
+      ("group by k, n\nlimit 5\nexclude n, `_`", "k", "1")
+    )
+  do
+    test(s"edit the columns of limited groups by their new names: ${flow.replace("\n", " | ")}") {
+      for dbType <- List(DBType.Wvlet, DBType.DuckDB) do
+        columnsOf(s"${twoColumns}${flow}", dbType, isPreview = false) shouldBe
+          (names.split(", ").toList, List(row.split(", ").toList))
+    }
+
   for op <- List("rename id as z", "limit 5\nrename id as z", "limit 5\nshift id") do
     test(s"reject the name of two keys: ${op.replace("\n", " | ")}") {
       val flow = s"${joinedRows}group by a.id, b.id\n${op}"

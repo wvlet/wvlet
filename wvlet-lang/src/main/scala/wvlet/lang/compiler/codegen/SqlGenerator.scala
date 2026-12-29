@@ -4278,29 +4278,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       s match
         case _: ExcludeColumnsFromRelation | _: RenameColumnsFromRelation | _: ShiftColumns =>
           val child = s.children.head.asInstanceOf[Relation]
-          SelectOverGroups
-            .groupingUnderOperators(child)
-            .map { g =>
-              val rows = SingleColumn(
-                NameExpr.EmptyName,
-                ContextInputRef(DataType.UnknownType, NoSpan),
-                NoSpan
-              )
-              val items =
-                groupKeyItems(g).map(k => k.nameExpr -> k) :+
-                  (NameExpr.fromString(GroupedRows.ColumnName) -> rows)
-              val columns = items.map((name, _) => InputColumn(name.leafName))
-              checkEditedNames(s, columns)
-              val selected = editedColumns(s, columns).map { (c, to) =>
-                val (name, item) = items(columns.indexWhere(_ eq c))
-                item match
-                  case k: SingleColumn =>
-                    k.copy(nameExpr = to.getOrElse(name))
-                  case other =>
-                    other
-              }
-              Project(child, selected, s.span)
-            }
+          SelectOverGroups.selectColumns(
+            child,
+            e => formatter.render(0, expr(e)),
+            returnsGroupedRows,
+            s.span
+          ) { names =>
+            val columns = names.map(n => InputColumn(n.leafName))
+            checkEditedNames(s, columns)
+            editedColumns(s, columns).map((c, to) => columns.indexWhere(_ eq c) -> to)
+          }
         case _ =>
           None
 

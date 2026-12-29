@@ -16,6 +16,7 @@ package wvlet.lang.compiler.analyzer
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.compiler.codegen.SqlGenerator
+import wvlet.lang.model.DataType.UnknownType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
@@ -110,14 +111,24 @@ object SelectOverGroups:
         false
 
   /**
-    * The flow `group by` of `r` when a sort, a limit, or another operator that keeps its columns is
-    * over it, so that a selection over `r` can't share the SELECT of the grouping
+    * A select of some columns of `child`, the groups of a flow `group by` with a sort, a limit, or
+    * another operator over them. None if `child` is something else
+    *
+    * @param select
+    *   the positions of the columns to select, with a new name if any, from the names of all
     */
-  def groupingUnderOperators(r: Relation): Option[GroupBy] =
-    if isGrouping(r) then
+  def selectColumns(
+      child: Relation,
+      textOf: Expression => String,
+      returnsRows: Boolean,
+      span: Span
+  )(select: List[NameExpr] => List[(Int, Option[NameExpr])]): Option[Project] =
+    if isGrouping(child) then
       None
     else
-      groupingBelow(r).filterNot(_.isSql)
+      groupingBelow(child)
+        .filterNot(_.isSql)
+        .map(g => Rewriter(textOf, returnsRows).selectColumns(child, g, select, span))
 
   @scala.annotation.tailrec
   private def groupingBelow(r: Relation): Option[GroupBy] =
@@ -159,6 +170,30 @@ object SelectOverGroups:
               (replaced(r => Project(r, keys.columnItems ++ values, g.span)), selected)
             }
         }
+
+    def selectColumns(
+        child: Relation,
+        g: GroupBy,
+        select: List[NameExpr] => List[(Int, Option[NameExpr])],
+        span: Span
+    ): Project =
+      val keys     = GroupedRows.GroupKeys(g, textOf)
+      val outputs  = keys.outputItems
+      val rowsName = NameExpr.fromString(GroupedRows.ColumnName)
+      val selected = select(outputs.map(_.nameExpr) :+ rowsName).map { (i, to) =>
+        val column = outputs
+          .lift(i)
+          .getOrElse(SingleColumn(rowsName, valueOf(ContextInputRef(UnknownType, NoSpan)), NoSpan))
+        to.fold(column)(name => column.copy(nameExpr = name))
+      }
+      val replaced = operators(child, keys)
+      Project(replaced(r => Project(r, keys.columnItems ++ values, g.span)), selected, span)
+
+    /** The name of the column that computes `e` at the grouping */
+    private def valueOf(e: Expression): NameExpr =
+      val name = NameExpr.fromString(s"__wv_value${values.size + 1}")
+      values = values :+ SingleColumn(name, e, NoSpan)
+      name
 
     /** The operators over the grouping, as a function of what computes the values at it */
     private def operators(
@@ -203,13 +238,7 @@ object SelectOverGroups:
 
     private def readValue(e: Expression, keys: GroupedRows.GroupKeys): Expression =
       if readsRows(e, keys) then
-        keys
-          .nameOf(e)
-          .getOrElse {
-            val name = NameExpr.fromString(s"__wv_value${values.size + 1}")
-            values = values :+ SingleColumn(name, e, NoSpan)
-            name
-          }
+        keys.nameOf(e).getOrElse(valueOf(e))
       else
         e.transformExpression {
           case d: DotRef if keys.nameOf(d).isDefined =>
