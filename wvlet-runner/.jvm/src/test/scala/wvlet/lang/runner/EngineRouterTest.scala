@@ -77,6 +77,11 @@ class EngineRouterTest extends UniTest:
   test("should try another connector only when asked to") {
     val h = runs(ok(onTrino, 60_000))
     moved(EngineRouter(trino, Seq(hive)), h) shouldBe None
+    val trying = EngineRouter(trino.withProperty("engineLearning", "trials"), Seq(hive))
+    moved(trying, h) shouldBe Some("batch")
+    // Once is enough to tell that it is slower
+    moved(trying, runs(ok(onTrino, 60_000), ok(onHive, 200_000))) shouldBe None
+    moved(trying, runs(ok(onTrino, 100))) shouldBe None
     val e = intercept[WvletLangException] {
       moved(EngineRouter(trino.withProperty("engineLearning", "maybe"), Seq(hive)), h)
     }
@@ -88,6 +93,23 @@ class EngineRouterTest extends UniTest:
     moved(EngineRouter(wvlet, Seq(hive)), h) shouldBe None
     val slow = runs(ok(onHive, 60_000), ok(QueryEngine.Cluster, 5000), ok(onHive, 60_000))
     moved(EngineRouter(hive, Seq(wvlet)), slow) shouldBe Some("lake")
+  }
+
+  private def trying(c: ConnectorConfig) = c.withProperty("engineLearning", "trials")
+
+  test("should try another connector, not another engine of the same one") {
+    val local = ok(QueryEngine.Local, 60_000)
+    moved(EngineRouter(trying(wvlet), Seq(hive)), runs(local)) shouldBe Some("batch")
+    val slower = runs(ok(onTrino, 60_000), ok(QueryEngine.Local, 300_000))
+    moved(EngineRouter(trying(trino), Seq(wvlet)), slower) shouldBe None
+    moved(EngineRouter(trying(trino), Seq(wvlet, hive)), slower) shouldBe Some("batch")
+  }
+
+  test("should try each connector, also after one failed and when the query already ran often") {
+    val failed = runs(ok(onTrino, 60_000), (onHive, QueryOutcome.FAILED, 10L), ok(onTrino, 60_000))
+    moved(EngineRouter(trying(trino), Seq(hive, wvlet)), failed) shouldBe Some("lake")
+    val often = runs(Seq.fill(10)(ok(onTrino, 60_000))*)
+    moved(EngineRouter(trying(trino), Seq(hive)), often) shouldBe Some("batch")
   }
 
 end EngineRouterTest

@@ -45,7 +45,7 @@ class EngineRouter(origin: ConnectorConfig, targets: Seq[ConnectorConfig]):
       None
     else
       val connectors = origin +: targets.filterNot(hasJustFailed(_, history, now))
-      val candidates = connectors.flatMap(c => enginesOf(c).map(c -> _)).distinctBy(_._2)
+      val candidates = connectors.flatMap(c => offeredBy(c, history).map(c -> _)).distinctBy(_._2)
       val ownEngines = enginesOf(origin)
       // The cluster and the server's process are one connector, whose mode selection chooses later
       val default =
@@ -61,7 +61,8 @@ class EngineRouter(origin: ConnectorConfig, targets: Seq[ConnectorConfig]):
           history.features,
           history.runs,
           Nil,
-          now
+          now,
+          history.tried
         )
       )
       candidates.collectFirst {
@@ -70,6 +71,19 @@ class EngineRouter(origin: ConnectorConfig, targets: Seq[ConnectorConfig]):
       }
 
   end choose
+
+  /**
+    * The engines of a connector that may be chosen. Its mode selection compares them with each
+    * other, so one that never ran the query counts only while no other did, or after one gave up
+    */
+  private def offeredBy(c: ConnectorConfig, history: QueryHistory): Seq[QueryEngine] =
+    val engines = enginesOf(c)
+    val runs    = history.runs.filter(r => engines.contains(r.engine))
+    val gaveUp  = Set(QueryOutcome.OUT_OF_MEMORY, QueryOutcome.TIMED_OUT)
+    if runs.isEmpty || runs.exists(r => gaveUp.contains(r.outcome)) then
+      engines
+    else
+      engines.filter(e => runs.exists(_.engine == e))
 
   /**
     * Whether the latest run on a connector failed there, but not for memory or time, which the

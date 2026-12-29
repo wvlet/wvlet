@@ -59,6 +59,13 @@ case class TemplateRun(
     )
 
 object TemplateRun:
+  /**
+    * Finds the latest runs of a template on each engine. As a function type, it would put the
+    * fields of a run into the generated code of `WvletServer`, which is near the JVM's limit
+    */
+  trait Lookup:
+    def of(template: QueryTemplate): Seq[TemplateRun]
+
   /** The run of job `jobId`, not numbered yet */
   def of(jobId: String, template: QueryTemplate, usage: QueryUsage, endedAt: Instant): TemplateRun =
     TemplateRun(

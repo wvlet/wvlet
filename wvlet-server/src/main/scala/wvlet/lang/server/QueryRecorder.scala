@@ -11,7 +11,7 @@ import wvlet.lang.api.v1.query.PlanFeatures
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.api.v1.query.QueryMemory
-import wvlet.lang.api.v1.query.PastRun
+import wvlet.lang.server.job.TemplateRun
 import wvlet.lang.api.v1.query.QueryHistory
 import wvlet.lang.api.v1.query.QueryOutcome
 import wvlet.lang.api.v1.query.QueryUsage
@@ -57,7 +57,7 @@ class QueryRecorder(
     override val resumedWrite: Option[ResumedWrite] = None,
     secrets: StatementSecrets.Values = StatementSecrets.Values(Nil),
     override val templateScope: Option[TemplateScope] = None,
-    runsOf: QueryTemplate => Seq[PastRun] = _ => Nil,
+    runsOf: TemplateRun.Lookup = _ => Nil,
     room: String => Option[AutoCloseable] = _ => Some(() => ())
 ) extends QueryProgressMonitor
     with LogSupport:
@@ -157,7 +157,8 @@ class QueryRecorder(
 
   override def history: Option[QueryHistory] = synchronized(known).flatMap { (t, features) =>
     try
-      Some(QueryHistory(features, runsOf(t)))
+      val runs = runsOf.of(t)
+      Some(QueryHistory(features, runs.flatMap(_.toPastRun), runs.flatMap(_.engines).toSet))
     catch
       // The query runs without it
       case NonFatal(e) =>

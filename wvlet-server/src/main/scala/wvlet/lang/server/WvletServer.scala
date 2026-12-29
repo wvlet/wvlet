@@ -990,7 +990,7 @@ object WvletServer extends LogSupport:
           Option.when(cluster.hasExchange)(
             ClusterDurableQueries(cluster, access, Some(audit), resolvedConf.unrecordedUsers.toSet)
           ),
-          jobs.runsOf(_).flatMap(_.toPastRun)
+          jobs.runsOf(_)
         )
         cluster.watchWaiting { () =>
           val waits = queries.admission.heldBack
