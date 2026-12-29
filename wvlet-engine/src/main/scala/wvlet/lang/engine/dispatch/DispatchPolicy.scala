@@ -225,6 +225,15 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
     val failed    = q.candidates.filter(c => isAvoided(c.engine, runs, q))
     val allowed   = q.candidates.filterNot(failed.contains)
     val predicted = allowed.flatMap(c => predict(c, runs, q).map(waiting(_, c))).sortBy(_.millis)
+    // Only a run can tell their time, which may be many times the default's. So they are tried
+    // only when no estimate tells which engine is worth it, and once, also if the query failed
+    val unpredicted =
+      if q.candidates.exists(_.estimatedMillis.isDefined) then
+        Nil
+      else
+        allowed
+          .map(_.engine)
+          .filterNot(e => predicted.exists(_.engine == e) || runs.exists(_.engine == e))
     def choice(engine: QueryEngine, reason: DispatchReason) = DispatchChoice(
       engine,
       reason,
@@ -242,7 +251,14 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
       predicted.find(_.basis == PredictionBasis.OwnRuns) match
         case Some(p) =>
           // The best of the others takes the place of the default engine
-          val c = compare(p, predicted.filterNot(_.engine == p.engine), runs, q, choice)
+          val c = compare(
+            p,
+            predicted.filterNot(_.engine == p.engine),
+            unpredicted,
+            runs,
+            q,
+            choice
+          )
           if c.reason == DispatchReason.NoClearGain then
             c.copy(reason = DispatchReason.AvoidsFailure)
           else
@@ -255,7 +271,7 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
     else
       predicted.find(_.engine == q.default) match
         case Some(d) if d.basis == PredictionBasis.OwnRuns =>
-          compare(d, predicted.filterNot(_.engine == q.default), runs, q, choice)
+          compare(d, predicted.filterNot(_.engine == q.default), unpredicted, runs, q, choice)
         case d =>
           // The default engine hasn't run the template, but others may have
           coldChoice(d.map(uncorrected(_, q)), predicted.filterNot(_.engine == q.default), q) match
@@ -270,6 +286,7 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
   private def compare(
       default: EnginePrediction,
       others: Seq[EnginePrediction],
+      unpredicted: Seq[QueryEngine],
       runs: Seq[PastRun],
       q: DispatchRequest,
       choice: (QueryEngine, DispatchReason) => DispatchChoice
@@ -284,12 +301,15 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
       if !isTrialWorth then
         None
       else if runs.head.number < options.trialRuns + math.max(0, q.candidates.size - 2) then
-        surprising(default +: known, q).orElse(untried(best, cold, q))
+        surprising(default +: known, q)
+          .orElse(untried(best, cold, q))
+          .map(_.engine)
+          .orElse(unpredicted.headOption)
       else
         None
     trial match
-      case Some(p) =>
-        choice(p.engine, DispatchReason.Trial)
+      case Some(engine) =>
+        choice(engine, DispatchReason.Trial)
       case None =>
         val old = (default +: known)
           .filter(p => p.engine != best.engine && fitsMemory(p, q))

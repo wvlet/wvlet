@@ -27,6 +27,7 @@ A repeated query is recognized by its template (`engine/dispatch/QueryTemplates`
 - An engine's prediction comes from the template's own runs, or else from similar plans, or else from the size rule (`PredictionBasis`). An unknown input size scales nothing.
 - The default engine stays without a clear gain. An engine that ran out of memory or time isn't used for the next run, and is avoided until `failureAge` has passed, doubled for each further failure, and the query ran elsewhere a few times. Only a run on an input of about the same size clears a failure. A query that failed for another reason says nothing about its engine.
 - Trials are off by default (`DispatchOptions.trials`). A trial is the only run of the query, never a second one.
+  - An engine is tried by its estimate, or by similar queries. When no engine has an estimate, as between connectors (`EngineRouter`) or for an input of unknown size, each engine that never ran the query is tried once.
 - Bars, checked by `DispatchSimulationTest` on simulated engines with noise, growing data, wrong statistics, rare long runs, sudden changes, and little memory: with trials, in total within 10% of the best engine per query from the fourth run on, and better than each single engine. Change the policy only with these passing.
 - Known limitation: when an engine that a query doesn't use becomes faster, the policy sees it at the next comparison, after 20 runs on another engine or more. An engine known to be slower is compared less often.
 

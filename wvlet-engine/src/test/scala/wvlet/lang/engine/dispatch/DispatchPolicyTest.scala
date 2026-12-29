@@ -222,6 +222,26 @@ class DispatchPolicyTest extends UniTest:
     trials.choose(request(first).copy(candidates = slow)).engine shouldBe Local
   }
 
+  test("should try each engine once when nothing predicts their times") {
+    val hive               = QueryEngine.sql("hive", "batch")
+    val unknown            = Seq(Local, Cluster, hive).map(EngineCandidate(_))
+    def next(rs: PastRun*) = trials.choose(request(history(rs*)).copy(candidates = unknown))
+    val c                  = next(ran(Local, 6000))
+    c.engine shouldBe Cluster
+    c.reason shouldBe DispatchReason.Trial
+    next(ran(Cluster, 2000), ran(Local, 6000)).engine shouldBe hive
+    next(ran(hive, 90000), ran(Cluster, 2000), ran(Local, 6000)).engine shouldBe Cluster
+    for o <- Seq(QueryOutcome.OUT_OF_MEMORY, QueryOutcome.FAILED) do
+      next(ended(hive, o), ran(Cluster, 2000), ran(Local, 6000)).engine shouldBe Cluster
+    // Not for a short query, or without being asked
+    next(ran(Local, 300)).engine shouldBe Local
+    policy.choose(request(history(ran(Local, 6000))).copy(candidates = unknown)).engine shouldBe
+      Local
+    // An engine without an estimate beside those with one may be far slower
+    val some = request(history(ran(Cluster, 2000), ran(Local, 6000)))
+    trials.choose(some.copy(candidates = engines :+ EngineCandidate(hive))).engine shouldBe Cluster
+  }
+
   test("should repeat a run that was unusually long before learning from it") {
     val c = trials.choose(request(history(ran(Cluster, 2000), ran(Local, 60000))))
     c.engine shouldBe Local
