@@ -190,7 +190,7 @@ case class DispatchOptions(
     trials: Boolean = false,
     trialRuns: Int = 3,
     trialBand: Double = 3.0,
-    minGainMillis: Double = 200,
+    minGainMillis: Double = 50,
     margin: Double = 0.1,
     coldMargin: Double = 0.5,
     refreshRuns: Int = 20,
