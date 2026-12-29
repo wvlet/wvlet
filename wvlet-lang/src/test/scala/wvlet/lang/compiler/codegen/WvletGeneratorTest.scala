@@ -892,7 +892,13 @@ class WvletGeneratorTest extends UniTest:
     // `with` would start the options of the schema
     fromSql("drop schema s; with a as (select 1) select * from a") shouldContain ";\n"
     fromSql("select * group by a") shouldContain "from [[1]]"
-    fromSql("select 10 // 3") shouldContain "sql\"(${10} // ${3})\""
+    fromSql("select 10 // 3") shouldContain "10.div(3)"
+    fromSql("select (1 + 6) div -2") shouldContain "(1 + 6).div(-2)"
+    fromSql("select -7 // 2") shouldContain "(-7).div(2)"
+    // The type of a or 7 / 2 isn't known to be an integer in Wvlet
+    fromSql("select a // 3") shouldContain "sql\"(${a} // ${3})\""
+    fromSql("select 7.5 // 2") shouldContain "sql\"(${7.5} // ${2})\""
+    fromSql("select (7 / 2) // 2") shouldContain "sql\"(${(7 / 2)} // ${2})\""
     fromSql("select cast(x as timestamp(3) with time zone)") shouldContain "with time zone"
     fromSql("select a in (1, x and y)") shouldContain "(x and y)"
     fromSql("select * from (values (1), (f(2))) t") shouldContain "[[1], [f(2)]]"

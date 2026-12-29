@@ -500,6 +500,9 @@ private class PlanShape:
             case v =>
               v
         write((name.leafName, e, value), out)
+      case FunctionApply(DotRef(e, name, _, _), List(arg), None, None, None, _)
+          if name.leafName == "div" && arg.isPlainArg =>
+        write(ArithmeticBinaryExpr(BinaryExprType.DivideInt, e, arg.value, NoSpan), out)
       case GenericLiteral(DataType.DurationType, s, _) =>
         out ++= interval(s.unquotedValue)
       case MapEntry(k: DoubleQuotedIdentifier, v, _) =>

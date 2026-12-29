@@ -31,6 +31,15 @@ trait int = {
   -- Remainder of dividing this value by the divisor (SQL mod)
   -- @example 17.mod(5)
   def mod(divisor:int): int = sql"mod(${this},${divisor})"
+  -- Quotient of dividing this value by the divisor, without the remainder (rounded toward zero:
+  -- (-7).div(2) is -3). Division by zero is null or an error, depending on the engine
+  -- @example 17.div(5)
+  -- @example (-7).div(2)
+  def div(divisor:int): int = sql"(${this} // ${divisor})"
+  def div(divisor:int) in trino: int = sql"(${this} / ${divisor})"
+  def div(divisor:int) in hive: int = sql"(${this} div ${divisor})"
+  def div(divisor:int) in snowflake: int = sql"cast((${this} - mod(${this}, ${divisor})) / ${divisor} as bigint)"
+  def div(divisor:int) in bigquery: int = sql"div(${this}, ${divisor})"
 
   -- Greatest common divisor (non-negative; 0 when both are 0)
   -- @example 12.gcd(18)

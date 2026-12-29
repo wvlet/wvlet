@@ -1,0 +1,17 @@
+-- Integer division: rounds toward zero, and is exact above 2^53
+from [[7, 2], [-7, 2], [7, -2], [9007199254740993, 1]] as t(a, b)
+select
+  a.div(b) as q,
+  a.mod(b) as r,
+  a.div(b) * b + a.mod(b) = a as same,
+  (a + b).div(b) as sum_first,
+  100.div(a.div(b)) as nested,
+  a.to_long.div(b.to_long) as l,
+
+test _.size should be 4
+test _.rows should be [
+  [3, 1, true, 4, 33, 3],
+  [-3, -1, true, -2, -33, -3],
+  [-3, 1, true, -2, -33, -3],
+  [9007199254740993, 0, true, 9007199254740994, 0, 9007199254740993],
+]

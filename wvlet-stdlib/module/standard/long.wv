@@ -22,6 +22,13 @@ trait long = {
   def ceil: long = sql"ceil(${this})"
   def floor: long = sql"floor(${this})"
   def mod(divisor:long): long = sql"mod(${this},${divisor})"
+  -- Quotient of dividing this value by the divisor, without the remainder (rounded toward zero:
+  -- (-7).div(2) is -3). Division by zero is null or an error, depending on the engine
+  def div(divisor:long): long = sql"(${this} // ${divisor})"
+  def div(divisor:long) in trino: long = sql"(${this} / ${divisor})"
+  def div(divisor:long) in hive: long = sql"(${this} div ${divisor})"
+  def div(divisor:long) in snowflake: long = sql"cast((${this} - mod(${this}, ${divisor})) / ${divisor} as bigint)"
+  def div(divisor:long) in bigquery: long = sql"div(${this}, ${divisor})"
 
   -- Bitwise exclusive OR of the two longs
   -- @example 12.xor(10)

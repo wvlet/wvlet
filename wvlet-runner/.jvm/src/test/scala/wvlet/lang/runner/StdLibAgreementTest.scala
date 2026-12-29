@@ -82,6 +82,8 @@ class StdLibAgreementTest extends UniTest:
     "from [[7, 2]] as t(a, b) select x = (a + 1) / (b + 1), y = 10 - a / b",
     "7 / 0",
     "7 % -3",
+    "7.div(-2)",
+    "(-9007199254740993).div(2)",
     "1 / 3.0",
     "'10'.to_int + 1",
     "2.5.round(0)",
