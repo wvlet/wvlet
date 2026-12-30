@@ -21,8 +21,16 @@ import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.transform.RewriteExpr
 import wvlet.lang.model.expr.DotRef
 import wvlet.lang.model.expr.Expression
+import wvlet.lang.model.expr.Attribute
 import wvlet.lang.model.expr.FunctionApply
+import wvlet.lang.model.expr.Identifier
+import wvlet.lang.model.expr.SingleColumn
+import wvlet.lang.model.expr.UnresolvedGroupingKey
+import wvlet.lang.model.plan.Filter
+import wvlet.lang.model.plan.GroupBy
 import wvlet.lang.model.plan.LogicalPlan
+import wvlet.lang.model.plan.Project
+import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.Sample
 import wvlet.lang.model.plan.SamplingSize
 import wvlet.lang.model.plan.SetOperation
@@ -68,6 +76,44 @@ object PrintedSql:
       s"${kind} ${gist(before, i)} -> ${gist(after, i)}",
       s"${text}\n  0: ${before.slice(i - 60, i + 80)}\n  1: ${after.slice(i - 60, i + 80)}"
     )
+
+  /**
+    * GROUP BY over expressions instead of the names that the SELECT gives them, which Trino can't
+    * read. GroupByNameQueries checks the rows
+    */
+  private def withoutAliasKeys(plan: LogicalPlan): LogicalPlan =
+    def writeOut(r: Relation, items: List[Attribute]): Relation =
+      r match
+        case g: GroupBy =>
+          val columns = g.child.relationType
+          g.copy(groupingKeys =
+            g.groupingKeys
+              .map {
+                case k @ UnresolvedGroupingKey(_, id: Identifier, _)
+                    if columns.isResolved && columns.fields.nonEmpty &&
+                      !columns.fields.exists(_.name.name.equalsIgnoreCase(id.leafName)) =>
+                  items.collect {
+                    case SingleColumn(name, e, _)
+                        if !name.isEmpty && name.leafName.equalsIgnoreCase(id.leafName) =>
+                      e
+                  } match
+                    case List(e) =>
+                      k.copy(child = e)
+                    case _ =>
+                      k
+                case k =>
+                  k
+              }
+          )
+        case f: Filter =>
+          f.copy(child = writeOut(f.child, items))
+        case other =>
+          other
+    plan.transform { case p: Project =>
+      p.copy(child = writeOut(p.child, p.selectItems))
+    }
+
+  end withoutAliasKeys
 
   def isUserError(e: Throwable): Boolean =
     e match
@@ -133,7 +179,12 @@ object PrintedSql:
               // Gets casts to a common type
               hasRewrite = true
           }
-          val before = PlanShape.of(plan)
+          val expected =
+            if db == DBType.Trino then
+              withoutAliasKeys(plan)
+            else
+              plan
+          val before = PlanShape.of(expected)
           val after  = PlanShape.of(again)
           if !hasRewrite && before != after then
             Some(difference(s"shape ${db}", before, after, text))

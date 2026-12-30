@@ -2932,14 +2932,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           if (
             dbType == DBType.Trino || dbType == DBType.Hive
           ) && isUnknownTo(id, input) =>
-        items
-          .collectFirst {
-            case item @ SingleColumn(_, e, _)
-                if !SqlGenerator.passesThrough(item) &&
-                  SqlGenerator.outputName(item).exists(_.equalsIgnoreCase(id.leafName)) =>
-              k.copy(child = e)
-          }
-          .getOrElse(k)
+        items.filter(SqlGenerator.outputName(_).exists(_.equalsIgnoreCase(id.leafName))) match
+          case List(item @ SingleColumn(_, e, _)) if !SqlGenerator.passesThrough(item) =>
+            k.copy(child = e)
+          case _ =>
+            k
       case other =>
         other
 

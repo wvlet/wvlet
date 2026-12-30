@@ -1,0 +1,1 @@
+select Cast(1, 2), Try_Cast(a) from t
