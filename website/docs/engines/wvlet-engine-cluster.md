@@ -208,6 +208,8 @@ Queries that run at the same time share the slots evenly: a free slot goes to th
 
 A query that holds more than 70% of a worker's heap there fails. It isn't a setting: to run such a query, give the workers more memory. Most queries write to disk well before that. Those that can't, such as `array_agg` over a whole large table, are the ones that reach it.
 
+A worker keeps the memory that its queries needed, up to its heap size (`-Xmx`), also between queries, since growing the heap again slows each query down. To give memory back to other programs on the machine instead, start the worker with `JAVA_OPTS="-XX:MaxHeapFreeRatio=70"`.
+
 Two server settings also protect the workers' memory:
 
 - `clusterMaxQueryMemory` (default: no limit) fails a query once it holds more than that on all workers together. Workers write to disk by the size of their own heap, not by this limit, so set it well above what your largest queries need. `maxQueryMemory` limits only what a query holds in the server process.

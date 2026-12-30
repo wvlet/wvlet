@@ -184,6 +184,7 @@ object ClusterWorkerMain extends LogSupport:
                     .FileEnv}"
               )
           }
+    WorkerHeap.keep()
     val spool  = newSpoolFolder(config.spoolDir)
     val worker =
       try
