@@ -1,0 +1,1 @@
+insert into u(ulid_string, a) select id, a from t

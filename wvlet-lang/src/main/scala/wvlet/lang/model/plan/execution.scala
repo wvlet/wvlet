@@ -100,7 +100,7 @@ sealed trait ExecutionPlan extends TreeNode with Product:
     catch
       case e: IllegalArgumentException =>
         throw StatusCode
-          .COMPILATION_FAILURE
+          .INTERNAL_ERROR
           .newException(
             s"Failed to create ${this.getClass.getSimpleName} node with args: ${newArgs.mkString(
                 ", "

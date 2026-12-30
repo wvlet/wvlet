@@ -38,6 +38,7 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Phase
 import wvlet.lang.compiler.PinnedModels
+import wvlet.lang.compiler.QueryLimits
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.Symbol
@@ -191,7 +192,7 @@ object GenSQL extends Phase("generate-sql"):
   ): GeneratedSQL =
     val expanded =
       if ctx.dbType == DBType.Hive then
-        HiveHoistCTEs.hoist(expand(q, ctx))
+        QueryLimits.withinStack("hoist CTEs")(HiveHoistCTEs.hoist(expand(q, ctx)))
       else
         expand(q, ctx)
     val gen = sqlGeneratorFor(ctx.dbType)
@@ -791,6 +792,8 @@ object GenSQL extends Phase("generate-sql"):
       .eval(v.expr)
       .transformUpExpression(rename)
       .transformUpExpression(bind)
+    if QueryLimits.growthByVals.isTooLarge(v.expr, expr) then
+      throw valsTooLarge(s"val ${v.name.name} is", v)
     val value = evaluate(expr)
     v.symbol.symbolInfo = ValSymbolInfo(
       ctx.owner,
@@ -802,6 +805,13 @@ object GenSQL extends Phase("generate-sql"):
       isEvaluated = value ne expr
     )
     ctx.enter(v.symbol)
+
+  private def valsTooLarge(what: String, at: LogicalPlan)(using Context): Throwable = StatusCode
+    .INLINE_EXPANSION_LIMIT_EXCEEDED
+    .newException(
+      s"${what} too large: vals are repeated in it too many times",
+      SourceLocator.locationOf(at)
+    )
 
   /**
     * Create the context of one for-loop iteration: a child context where the loop variable is bound
@@ -1291,7 +1301,10 @@ object GenSQL extends Phase("generate-sql"):
     * @return
     */
   def expand(relation: Relation, ctx: Context): Relation =
-    val expanded = expandRelation(relation)(using ctx)
+    QueryLimits.withinStack("expand models")(expandAndCheck(relation, ctx))
+
+  private def expandAndCheck(relation: Relation, ctx: Context): Relation =
+    val expanded = expandRelation(relation, QueryLimits.growthByDefinitions)(using ctx)
     checkRawSQL(expanded)(using ctx)
     // Every scan that reaches a backend must have passed the access check
     AccessCheck.assertScansChecked(expanded)(using ctx)
@@ -1324,12 +1337,14 @@ object GenSQL extends Phase("generate-sql"):
     * Context owned by the model symbol, so nested expansions can detect cycles and resolve local
     * bindings in the right frame.
     */
-  private def expandRelation(relation: Relation)(using ctx: Context): Relation =
+  private def expandRelation(relation: Relation, growth: QueryLimits.Growth)(using
+      ctx: Context
+  ): Relation =
     // Substitute identifiers bound in the current context (vals, model args) and evaluate
     // backquote interpolations exactly once for this region. As ModelScan is a leaf plan,
     // unexpanded model bodies are not in the tree yet, while ModelScan.modelArgs are. This
     // resolves model arguments in the caller's context before they are bound in the callee.
-    val expanded = expandAllModels(substituteContextBindings(relation))
+    val expanded = expandAllModels(substituteContextBindings(relation), growth)
     // In SQL, a cast reads the value of a column, as in DuckDB
     if ctx.compilationUnit.isSQL then
       expanded
@@ -1339,7 +1354,9 @@ object GenSQL extends Phase("generate-sql"):
   end expandRelation
 
   /** Inline the models that a relation reads, also in the subqueries of its expressions */
-  private def expandAllModels(substituted: Relation)(using ctx: Context): Relation =
+  private def expandAllModels(substituted: Relation, growth: QueryLimits.Growth)(using
+      ctx: Context
+  ): Relation =
     // transformOnce of expandModels doesn't visit the plans in expressions, so expand the models of
     // subqueries first, the innermost ones before those around them. Inlined bodies come later, and
     // have theirs expanded in a context of their own
@@ -1347,18 +1364,20 @@ object GenSQL extends Phase("generate-sql"):
       .transformUpExpressions { case e: Expression =>
         e.mapPlans {
           case r: Relation =>
-            expandModels(r)
+            expandModels(r, growth)
           case other =>
             other
         }
       }
       .asInstanceOf[Relation]
-    expandModels(subqueriesExpanded)
+    expandModels(subqueriesExpanded, growth)
 
   end expandAllModels
 
   /** Inline the models that a relation reads, other than in the subqueries of its expressions */
-  private def expandModels(substituted: Relation)(using ctx: Context): Relation =
+  private def expandModels(substituted: Relation, growth: QueryLimits.Growth)(using
+      ctx: Context
+  ): Relation =
     val repeated = repeatedModelScans(substituted)
     // Inline model scans. Each expansion enters a new Context via ctx.newContext(modelSymbol).
     // The expansion is top-down, so an aliased model reference (stg_orders as o) is seen before
@@ -1367,15 +1386,15 @@ object GenSQL extends Phase("generate-sql"):
       case a @ AliasedRelation(m: ModelScan, _, _, _) =>
         // The user's alias replaces the model name as the qualifier, as for an aliased table.
         // A new node even when m stays, so that the scan isn't tried again as a bare reference
-        a.copy(child = inlineModel(m).getOrElse(m))
+        a.copy(child = inlineModel(m, growth).getOrElse(m))
       case m: ModelScan if repeated.exists(_ eq m) =>
         // The model name is already taken in this join scope (from m join m): leave the
         // repeated body unnamed, as SQL rejects a duplicate alias
-        inlineModel(m).getOrElse(m)
+        inlineModel(m, growth).getOrElse(m)
       case m: ModelScan =>
         // Name the inlined body after the model, so that its columns can be qualified by the
         // model name (stg_orders.customer_id) like the columns of a table
-        inlineModel(m)
+        inlineModel(m, growth)
           .map(rel => AliasedRelation(rel, NameExpr.fromString(m.name.name, m.span), None, m.span))
           .getOrElse(m)
     }
@@ -1472,7 +1491,9 @@ object GenSQL extends Phase("generate-sql"):
         false
 
   /** The typed body of the referenced model, or None when the model can't be inlined */
-  private def inlineModel(m: ModelScan)(using ctx: Context): Option[Relation] =
+  private def inlineModel(m: ModelScan, growth: QueryLimits.Growth)(using
+      ctx: Context
+  ): Option[Relation] =
     ctx.findModelOf(m) match
       case Some(sym) if keepsPinned(m, sym) =>
         None
@@ -1481,7 +1502,16 @@ object GenSQL extends Phase("generate-sql"):
           .global
           .builtModelOf(m, sym, ctx.pinnedModels.target)
           .orElse {
-            expandModelScan(m, sym) match
+            if growth.isTooLargeWithCopyOf(sym, sym.tree) then
+              throw StatusCode
+                .MODEL_EXPANSION_LIMIT_EXCEEDED
+                .newException(
+                  s"Model ${m
+                      .name
+                      .name} makes the query too large: models are repeated in it too many times",
+                  SourceLocator.locationOf(m)
+                )
+            expandModelScan(m, sym, growth) match
               case same if same eq m =>
                 // Not a model definition: leave the scan as is
                 None
@@ -1495,7 +1525,7 @@ object GenSQL extends Phase("generate-sql"):
                 }
                 val body =
                   if hasScan then
-                    expandAllModels(typed)
+                    expandAllModels(typed, growth)
                   else
                     typed
                 Some(
@@ -1802,12 +1832,13 @@ object GenSQL extends Phase("generate-sql"):
     val constantKey: PartialFunction[Expression, Expression] =
       case g: UnresolvedGroupingKey if !g.name.isEmpty && isIntegerLiteral(g.child) =>
         g.copy(child = Cast(g.child, DataType.LongType, false, g.child.span))
-    evaluatedTableVals(r)
+    val renamed = evaluatedTableVals(r)
       .transformUpExpressions(rename)
       .transformUpExpressions(computedKey)
-      .transformUpExpressions(bind)
-      .transformUpExpressions(constantKey)
-      .asInstanceOf[Relation]
+    val bound = renamed.transformUpExpressions(bind)
+    if QueryLimits.growthByVals.isTooLarge(renamed, bound) then
+      throw valsTooLarge("The query is", r)
+    bound.transformUpExpressions(constantKey).asInstanceOf[Relation]
   end substituteContextBindings
 
   /**
@@ -1845,7 +1876,9 @@ object GenSQL extends Phase("generate-sql"):
     * Inline the body of the model referenced by the given ModelScan, binding the model arguments in
     * a new child context
     */
-  private def expandModelScan(m: ModelScan, sym: Symbol)(using ctx: Context): Relation =
+  private def expandModelScan(m: ModelScan, sym: Symbol, growth: QueryLimits.Growth)(using
+      ctx: Context
+  ): Relation =
     val modelName = m.name.name
     // Models on the active expansion path, in the order they were entered. Only expandModelScan
     // pushes model-owned contexts, so this reflects the current expansion stack.
@@ -1910,7 +1943,7 @@ object GenSQL extends Phase("generate-sql"):
           }
 
         // TODO: How to propagate comments in the model Query body?
-        expandRelation(md.child.body)(using newCtx)
+        expandRelation(md.child.body, growth)(using newCtx)
       case other =>
         warn(s"Unknown model tree for ${m.name}: ${other}")
         m
