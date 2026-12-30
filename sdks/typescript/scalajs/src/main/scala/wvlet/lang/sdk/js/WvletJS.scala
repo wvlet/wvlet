@@ -14,7 +14,6 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.v1.compile.CompileResponse
 import wvlet.lang.api.v1.compile.CompileError
-import wvlet.lang.api.v1.compile.ErrorLocation
 import wvlet.lang.BuildInfo
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.lsp.CompletionItem
@@ -78,43 +77,8 @@ object WvletJS:
 
       Weaver.of[CompileResponse].toJson(response)
     catch
-      case e: WvletLangException =>
-        val locationOpt =
-          if e.sourceLocation != SourceLocation.NoSourceLocation then
-            Some(
-              ErrorLocation(
-                path = e.sourceLocation.path,
-                fileName = e.sourceLocation.fileName,
-                line = e.sourceLocation.position.line,
-                column = e.sourceLocation.position.column,
-                lineContent =
-                  if e.sourceLocation.codeLineAt.nonEmpty then
-                    Some(e.sourceLocation.codeLineAt)
-                  else
-                    None
-              )
-            )
-          else
-            None
-
-        val error = CompileError(
-          statusCode = e.statusCode,
-          message = e.getMessage,
-          location = locationOpt
-        )
-
-        val response = CompileResponse(success = false, error = Some(error))
-
-        Weaver.of[CompileResponse].toJson(response)
-
       case e: Throwable =>
-        val error = CompileError(
-          statusCode = StatusCode.INTERNAL_ERROR,
-          message = Option(e.getMessage).getOrElse(e.getClass.getName)
-        )
-
-        val response = CompileResponse(success = false, error = Some(error))
-
+        val response = CompileResponse(success = false, error = Some(CompileError.of(e)))
         Weaver.of[CompileResponse].toJson(response)
 
   /**

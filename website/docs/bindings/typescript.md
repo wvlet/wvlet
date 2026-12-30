@@ -4,7 +4,7 @@ sidebar_label: TypeScript and JavaScript
 
 # TypeScript/JavaScript SDK
 
-The Wvlet TypeScript SDK compiles Wvlet queries to SQL in Node.js or in the browser. The compiler is pure JavaScript, with no native library or server.
+The Wvlet TypeScript SDK runs Wvlet queries in your Node.js process on Wvlet's own [engine](../engines/wvlet-engine.md), and compiles Wvlet queries to SQL for other engines, in Node.js or in the browser. It is pure JavaScript, with no native library or server.
 
 ## Installation
 
@@ -16,7 +16,93 @@ yarn add @wvlet/wvlet
 pnpm add @wvlet/wvlet
 ```
 
-## Quick Start
+## Run queries
+
+:::info Preview
+The engine API is new and may change. It needs Node.js 22 or later, and doesn't run in browsers.
+:::
+
+This program saves a table in a database folder and queries it:
+
+```typescript
+import { open } from '@wvlet/wvlet/engine';
+
+const db = await open({ baseDir: 'data' });
+await db.query("create database 'mydb' if not exists");
+await db.query('use mydb');
+await db.query("from [[1, 'apple'], [2, 'banana']] as t(id, name) save to fruits");
+
+const { rows } = await db.query<{ id: number; name: string }>('from fruits where id > 1');
+console.log(rows); // [ { id: 2, name: 'banana' } ]
+await db.close();
+```
+
+The table stays in the folder `data/mydb`. Another program reads it after the same `create database ... if not exists` and `use` statements, which open the database that is already there.
+
+- `open({ baseDir })` opens an engine session. Relative file paths in queries resolve against `baseDir` (default: the current folder).
+- Manage data with Wvlet statements, not API calls. A query reads files directly (`from 'orders.parquet'`; see [File formats and options](../engines/wvlet-engine-tables-reference.md#file-formats-and-options) for the formats), and [databases](../usage/databases.md) keep tables.
+- An engine is one session, like a REPL. Definitions such as `model nation = { ... }`, tables, and the database chosen by `use` stay visible to later queries.
+- Queries don't block the event loop. Those of one engine run one at a time, so open several engines to run queries in parallel. Each engine has its own thread and memory.
+- `close()` cancels the running query and releases the engine. An engine that is idle doesn't keep the program running.
+
+### Results
+
+`query()` runs Wvlet statements and returns the rows of the last query:
+
+- `rows`: objects by column name. `query<Row>()` gives them a type, which isn't checked against the query.
+- `columns`: the name and the Wvlet type of each column, such as `{ name: 'id', type: 'long' }`.
+- `values`: the rows as arrays. Use it when two columns have the same name, since `rows` keeps only the last one.
+
+The whole result is read into memory.
+
+| Wvlet type | JavaScript value |
+| --- | --- |
+| `int`, `double` | `number` |
+| `long` | `number`, or `bigint` when it isn't a [safe integer](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/isSafeInteger) (beyond ±2<sup>53</sup>) |
+| `string` | `string` |
+| `boolean` | `boolean` |
+| `decimal`, `date`, `timestamp`, and other types | `string`, so no precision is lost |
+| arrays | `Array` |
+| maps and structs | an object |
+| NULL | `null` |
+
+:::warning
+If a `long` column can hold values beyond ±2<sup>53</sup>, such as hashes or generated ids, type it as `number | bigint`. JavaScript throws a `TypeError` when you add a `bigint` to a `number` or pass one to `JSON.stringify`. Write `id::string` in the query to always get a string.
+:::
+
+### Errors and cancel
+
+A failed query rejects with a `QueryError`, and the engine stays usable:
+
+```typescript
+import { open, QueryError } from '@wvlet/wvlet/engine';
+
+const db = await open();
+try {
+  await db.query('from nowhere', { signal: AbortSignal.timeout(10_000) });
+} catch (e) {
+  if (e instanceof QueryError) {
+    console.error(e.statusCode, e.message); // TABLE_NOT_FOUND ...
+  }
+}
+await db.close();
+```
+
+- `statusCode` is the kind of error, such as `SYNTAX_ERROR` or `TABLE_NOT_FOUND`. `location` has the `line` and `column` when they are known.
+- Pass an `AbortSignal` as `signal` to cancel a query, or to stop it after a time as above. It then rejects with `QUERY_CANCELLED`. Statements that already ran keep their effects.
+- A query that needs more memory than the engine's thread has rejects with `RESOURCE_EXHAUSTED`. That ends the engine but not your program: open a new one. Tables saved in a database folder are kept.
+
+### SQL
+
+Pass `language: 'sql'` to run SQL on the same tables, or `'auto'` to accept both languages:
+
+```typescript
+await db.query('SELECT count(*) AS n FROM fruits', { language: 'sql' });
+```
+
+## Compile queries to SQL
+
+`WvletCompiler` turns a Wvlet query into the SQL of another engine, for a database client to run. It works in Node.js and in browsers:
 
 ```typescript
 import { WvletCompiler } from '@wvlet/wvlet';
@@ -27,18 +113,7 @@ console.log(sql);
 // Output: SELECT name, email FROM users
 ```
 
-## Features
-
-- **Pure JavaScript**: Compiled from Scala.js, no native dependencies required
-- **Type Safety**: Full TypeScript support with comprehensive type definitions
-- **Browser Support**: Works in both Node.js and modern browsers
-- **Multiple Targets**: Support for DuckDB and Trino SQL dialects
-- **Detailed Errors**: Rich error messages with source location information
-- **Small API Surface**: Simple and intuitive API design
-
-## Usage
-
-### Basic Usage
+### Choose the target
 
 ```typescript
 import { WvletCompiler } from '@wvlet/wvlet';
@@ -52,7 +127,7 @@ const compiler = new WvletCompiler({
 const sql = compiler.compile('from orders where total > 100 select *');
 ```
 
-### Error Handling
+### Compile errors
 
 ```typescript
 import { WvletCompiler, CompilationError } from '@wvlet/wvlet';
@@ -153,10 +228,10 @@ interface ErrorLocation {
 
 ```typescript
 const sql = compiler.compile(`
-  from users u
-  join orders o on u.id = o.user_id
-  select u.name, count(*) as order_count
+  from users as u
+  join orders as o on u.id = o.user_id
   group by u.name
+  agg _.count as order_count
 `);
 ```
 
@@ -164,14 +239,13 @@ const sql = compiler.compile(`
 
 ```typescript
 const sql = compiler.compile(`
-  with recent_orders as (
+  with recent_orders as {
     from orders
     where created_at > current_date - '7 days':duration
-    select *
-  )
+  }
   from recent_orders
-  select customer_id, sum(total) as weekly_total
   group by customer_id
+  agg total.sum as weekly_total
 `);
 ```
 
@@ -203,34 +277,11 @@ The package replaces the Node.js modules it refers to (`fs`, `os`, `path`, and `
 
 With Vite 8, set `build.minify` to `'esbuild'`: its default minifier breaks the compiler's date handling.
 
-## Performance Considerations
-
-- **Bundle Size**: The compiled Scala.js output is approximately 9MB (uncompressed)
-- **Compilation Speed**: Compilation is performed synchronously and is typically fast for most queries
-- **Memory Usage**: The compiler maintains minimal state between compilations
-
-## Differences from Python SDK
-
-Unlike the Python SDK which uses a native library, the TypeScript SDK:
-- Runs purely in JavaScript (via Scala.js compilation)
-- Works in browser environments
-- Has no native dependencies
-- Provides synchronous-only API
-
 ## Troubleshooting
 
-### Module Resolution Issues
+### Bundled servers
 
-If you encounter module resolution issues, ensure your `tsconfig.json` includes:
-
-```json
-{
-  "compilerOptions": {
-    "moduleResolution": "node",
-    "esModuleInterop": true
-  }
-}
-```
+The engine starts its thread from a file of the package, `dist/worker.js`. If you bundle a Node.js program that uses it, for example with esbuild or webpack, keep the package out of the bundle by listing `@wvlet/wvlet` as an external module.
 
 ### Browser Compatibility
 

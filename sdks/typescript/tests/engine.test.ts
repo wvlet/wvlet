@@ -1,0 +1,226 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+// The built files, since the engine's worker is a bundle: run `pnpm run build:ts` after a change
+import { open, QueryError, type WvletEngine } from '../dist/engine.js';
+
+const range = (n: number) => `[${Array.from({ length: n }, (_, i) => `[${i}]`).join(', ')}]`;
+
+// Takes far longer than the tests wait for it
+const slowQuery = `from ${range(1000)} as a(x)
+cross join ${range(1000)} as b(y)
+cross join ${range(1000)} as c(z)
+cross join ${range(100)} as d(w)
+agg sum(x * y + z * w) as s`;
+
+const errorOf = (p: Promise<unknown>): Promise<QueryError> =>
+  p.then(
+    () => expect.fail('should be rejected'),
+    (e) => {
+      expect(e).toBeInstanceOf(QueryError);
+      return e;
+    }
+  );
+
+describe('WvletEngine', () => {
+  let dir: string;
+  let db: WvletEngine;
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'wvlet-engine-'));
+    writeFileSync(join(dir, 'fruits.csv'), 'id,name\n1,apple\n2,banana\n');
+    db = await open({ baseDir: dir });
+  });
+
+  afterAll(async () => {
+    await db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('should return typed rows of a file in baseDir', async () => {
+    const r = await db.query<{ id: number; name: string }>("from 'fruits.csv' where id = 2");
+    expect(r.columns).toEqual([
+      { name: 'id', type: 'long' },
+      { name: 'name', type: 'string' },
+    ]);
+    const name: string = r.rows[0].name;
+    expect(name).toBe('banana');
+    expect(r.rows).toEqual([{ id: 2, name: 'banana' }]);
+    expect(r.values).toEqual([[2, 'banana']]);
+  });
+
+  it('should return a long as a bigint only when it is not a safe integer', async () => {
+    const r = await db.query(`select
+      9007199254740991 as max,
+      9007199254740992 as above,
+      -9007199254740991 as min,
+      -9007199254740993 as below,
+      [1, 9007199254740993] as list,
+      {a: 9007199254740993, b: 1} as struct,
+      1e17 as dbl`);
+    expect(r.rows).toEqual([
+      {
+        max: 9007199254740991,
+        above: 9007199254740992n,
+        min: -9007199254740991,
+        below: -9007199254740993n,
+        list: [1, 9007199254740993n],
+        struct: { a: 9007199254740993n, b: 1 },
+        dbl: 1e17,
+      },
+    ]);
+  });
+
+  it('should return other values as documented', async () => {
+    const r = await db.query(
+      `select 1.5::double as d, true as b, null as n, 1.20 as dec,
+      '2026-01-02'::date as day, '2026-01-02 03:04:05'::timestamp as ts, '日本語' as s`
+    );
+    expect(r.values[0].slice(0, 5)).toEqual([1.5, true, null, '1.20', '2026-01-02']);
+    expect(r.values[0][5]).toMatch(/^2026-01-02 03:04:05/);
+    expect(r.values[0][6]).toBe('日本語');
+  });
+
+  it('should keep every value by position when column names repeat', async () => {
+    const r = await db.query('select 1 as a, 2 as a');
+    expect(r.values).toEqual([[1, 2]]);
+    expect(r.rows).toEqual([{ a: 2 }]);
+  });
+
+  it('should keep a column named __proto__', async () => {
+    const r = await db.query('select 1 as `__proto__`, 2 as b');
+    expect(Object.entries(r.rows[0])).toEqual([
+      ['__proto__', 1],
+      ['b', 2],
+    ]);
+  });
+
+  it('should reject a text that is not a string, and stay usable', async () => {
+    const e = await errorOf(db.query((() => 'select 1') as unknown as string));
+    expect(e.statusCode).toBe('INVALID_ARGUMENT');
+    expect((await db.query('select 1 as a')).rows).toEqual([{ a: 1 }]);
+  });
+
+  it('should keep definitions and tables for later queries', async () => {
+    await db.query('model m = { select 1 as a }');
+    const saved = await db.query('from m save to t');
+    expect(saved.values).toEqual([]);
+    expect((await db.query('from t')).rows).toEqual([{ a: 1 }]);
+  });
+
+  it('should keep the tables of a database for another engine', async () => {
+    const useDb = async (e: WvletEngine) => {
+      await e.query("create database 'mydb' if not exists");
+      await e.query('use mydb');
+    };
+    const writer = await open({ baseDir: dir });
+    await useDb(writer);
+    await writer.query("from 'fruits.csv' save to fruits");
+    await writer.close();
+    const reader = await open({ baseDir: dir });
+    await useDb(reader);
+    expect((await reader.query('from fruits agg _.count as n')).rows).toEqual([{ n: 2 }]);
+    await reader.close();
+  });
+
+  it('should run SQL', async () => {
+    const r = await db.query('SELECT 1 + 1 AS n', { language: 'sql' });
+    expect(r.rows).toEqual([{ n: 2 }]);
+  });
+
+  it('should reject a failed query with its code and location, and stay usable', async () => {
+    const e = await errorOf(db.query("from 'fruits.csv'\nwhere where"));
+    expect(e.statusCode).toBe('SYNTAX_ERROR');
+    expect(e.location?.line).toBe(2);
+    expect((await errorOf(db.query('from nowhere'))).statusCode).toBe('TABLE_NOT_FOUND');
+    expect((await db.query('select 1 as a')).rows).toEqual([{ a: 1 }]);
+  });
+
+  it('should cancel the running query without blocking the event loop', async () => {
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 10);
+    const e = await errorOf(db.query(slowQuery, { signal: AbortSignal.timeout(500) }));
+    clearInterval(timer);
+    expect(e.statusCode).toBe('QUERY_CANCELLED');
+    expect((e.cause as Error).name).toBe('TimeoutError');
+    expect(ticks).toBeGreaterThan(5);
+    expect((await db.query('select 1 as a')).rows).toEqual([{ a: 1 }]);
+  });
+
+  it('should cancel a query aborted right after its start', async () => {
+    const c = new AbortController();
+    const q = errorOf(db.query(slowQuery, { signal: c.signal }));
+    // The query is sent to the worker, but has not started yet
+    await Promise.resolve();
+    c.abort();
+    expect((await q).statusCode).toBe('QUERY_CANCELLED');
+  });
+
+  it('should cancel only the aborted query when another one runs', async () => {
+    const running = new AbortController();
+    const waiting = new AbortController();
+    const first = errorOf(db.query(slowQuery, { signal: running.signal }));
+    const second = errorOf(db.query('select 2 as a', { signal: waiting.signal }));
+    const third = db.query('select 3 as a');
+    waiting.abort();
+    // Rejected at once, while the first one still runs
+    expect((await second).statusCode).toBe('QUERY_CANCELLED');
+    running.abort();
+    expect((await first).statusCode).toBe('QUERY_CANCELLED');
+    expect((await third).rows).toEqual([{ a: 3 }]);
+  });
+
+  it('should not run a query whose signal is already aborted', async () => {
+    const q = db.query('select 1 as a save to never', { signal: AbortSignal.abort() });
+    expect((await errorOf(q)).statusCode).toBe('QUERY_CANCELLED');
+    expect((await errorOf(db.query('from never'))).statusCode).toBe('TABLE_NOT_FOUND');
+  });
+
+  it('should reject running, waiting, and later queries when closed', async () => {
+    const e = await open({ baseDir: dir });
+    const running = errorOf(e.query(slowQuery));
+    const waiting = errorOf(e.query('select 1'));
+    await Promise.all([e.close(), e.close()]);
+    expect((await running).statusCode).toBe('QUERY_CANCELLED');
+    expect((await waiting).statusCode).toBe('INVALID_ARGUMENT');
+    expect((await errorOf(e.query('select 1'))).message).toBe('The engine is closed');
+  });
+
+  it('should reject its queries when its thread dies', async () => {
+    const e = await open({ baseDir: dir });
+    const running = errorOf(e.query(slowQuery));
+    const waiting = errorOf(e.query('select 1'));
+    // @ts-expect-error: private
+    await e.worker.terminate();
+    await running;
+    await waiting;
+    await errorOf(e.query('select 1'));
+    await e.close();
+  });
+
+  it('should close when its thread dies meanwhile', async () => {
+    const e = await open({ baseDir: dir });
+    const running = errorOf(e.query(slowQuery));
+    const closed = e.close();
+    // @ts-expect-error: private
+    await e.worker.terminate();
+    await running;
+    await closed;
+  });
+
+  it('should print nothing to stdout, and let the process end without close()', () => {
+    const script = `
+      import { open } from ${JSON.stringify(new URL('../dist/engine.js', import.meta.url).href)};
+      const db = await open();
+      await db.query('select 1 as a select nope').catch(() => {});
+      console.log((await db.query('select 1 as a')).rows[0].a);`;
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 30_000,
+    });
+    expect(out).toBe('1\n');
+  });
+});

@@ -14,7 +14,7 @@ Use Wvlet from your own code. Some bindings run queries in your process on the [
 | [JDBC](jdbc.md): DBeaver, DataGrip, Spark, Java apps | ✅ preview | |
 | [Python](python.md) | ✅ preview | ✅ |
 | [C / C++ / Rust](c.md) (and other languages with a C FFI) | ✅ preview | ✅ |
-| [TypeScript / JavaScript](typescript.md) | planned | ✅ |
+| [TypeScript / JavaScript](typescript.md) | ✅ preview (Node.js) | ✅ |
 
 ## Available SDKs
 
@@ -49,21 +49,31 @@ print(sql)  # SELECT name, age FROM users WHERE age > 18
 ### [TypeScript/JavaScript SDK](typescript.md)
 [![npm version](https://badge.fury.io/js/@wvlet%2Fwvlet.svg)](https://www.npmjs.com/package/@wvlet/wvlet)
 
-The TypeScript SDK compiles Wvlet queries to SQL in Node.js and browsers:
+The TypeScript SDK runs queries in Node.js, and compiles them to SQL in Node.js and browsers:
 
 ```bash
 npm install @wvlet/wvlet
 ```
 
 ```typescript
-import { WvletCompiler } from '@wvlet/wvlet';
+import { open } from '@wvlet/wvlet/engine';
 
-const compiler = new WvletCompiler();
-const sql = compiler.compile('from users select name, age where age > 18');
+const db = await open({ baseDir: 'data' });
+const { rows } = await db.query("from 'orders.parquet' group by o_orderstatus agg _.count as n");
+console.log(rows);
+await db.close();
+```
+
+Or compile a query to SQL for another engine:
+
+```typescript
+import { compile } from '@wvlet/wvlet';
+
+const sql = compile('from users select name, age where age > 18');
 console.log(sql);  // SELECT name, age FROM users WHERE age > 18
 ```
 
-It is pure JavaScript, compiled with Scala.js, so it needs no native library and works in Node.js and browsers.
+It is pure JavaScript, compiled with Scala.js, so it needs no native library.
 
 ### [JDBC](jdbc.md)
 
@@ -98,7 +108,6 @@ wvlet_engine_close(engine);
 
 ## Planned SDKs
 
-- **TypeScript:** run queries in-process, on the same engine API.
 - **Rust:** a Cargo crate with a safe wrapper over the C API.
 - **Go:** a Go module over the C API with cgo.
 - **Ruby:** a gem with native extensions.

@@ -6,6 +6,26 @@
   "module": "dist/index.js",
   "types": "dist/index.d.ts",
   "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./engine": {
+      "types": "./dist/engine.d.ts",
+      "default": "./dist/engine.js"
+    },
+    "./dist/*": "./dist/*",
+    "./lib/*": "./lib/*",
+    "./package.json": "./package.json"
+  },
+  "typesVersions": {
+    "*": {
+      "engine": [
+        "./dist/engine.d.ts"
+      ]
+    }
+  },
   "browser": {
     "fs": false,
     "os": false,
@@ -13,9 +33,9 @@
     "zlib": false
   },
   "scripts": {
-    "build:scalajs": "cd ../.. && ./sbt sdkJs/fastLinkJS",
-    "build:scalajs:release": "cd ../.. && ./sbt sdkJs/fullLinkJS",
-    "build:ts": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsc",
+    "build:scalajs": "cd ../.. && ./sbt \"sdkJs/fastLinkJS; sdkEngineJs/fastLinkJS\"",
+    "build:scalajs:release": "cd ../.. && ./sbt \"sdkJs/fullLinkJS; sdkEngineJs/fullLinkJS\"",
+    "build:ts": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsc && node scripts/bundle-engine.mjs",
     "build": "pnpm run build:scalajs && pnpm run build:ts",
     "build:release": "pnpm run build:scalajs:release && pnpm run build:ts",
     "test": "vitest",

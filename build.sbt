@@ -148,6 +148,7 @@ lazy val jsProjects: Seq[ProjectReference] = Seq(
   playground,
   docsRunner,
   sdkJs,
+  sdkEngineJs,
   vscodeRunner,
   cliCore.js
 )
@@ -904,17 +905,6 @@ lazy val bench = project
   )
   .dependsOn(runner.jvm, testUtil % Test)
 
-// The Scala.js linker owns its output directory and deletes unknown files on every link,
-// so the hand-written type declarations of the TypeScript SDK are kept in types/ and
-// copied back into lib/ after each link. The .link-mode marker records whether the
-// current bundle is the fast (dev) or full (optimized) output, so the npm packaging
-// guard can refuse to publish a dev bundle (#1894)
-def copySdkTypeDeclarations(baseDir: File, linkMode: String): Unit =
-  val sdkDir = baseDir / "sdks" / "typescript"
-  IO.copyFile(sdkDir / "types" / "main.d.ts", sdkDir / "lib" / "main.d.ts")
-  IO.copyFile(sdkDir / "types" / "README.md", sdkDir / "lib" / "README.md")
-  IO.write(sdkDir / "lib" / ".link-mode", linkMode)
-
 // Scala.js facade of the compiler for the TypeScript SDK. Lives inside sdks/typescript so the
 // whole SDK — Scala.js facade, hand-written .d.ts, TypeScript wrapper, tests, and npm packaging —
 // is a single directory tree; the linked bundle lands in sdks/typescript/lib next to it.
@@ -927,29 +917,24 @@ lazy val sdkJs = project
     // noPublish disables IDE import; re-enable it so WvletJS.scala stays editable in IDEs
     ideSkipProject := false,
     name           := "wvlet-sdk-js",
-    // Configure Scala.js output as ES module
-    scalaJSLinkerConfig ~= {
-      _.withModuleKind(ModuleKind.ESModule)
-    },
-    // Configure output directory
-    Compile / fastLinkJS / scalaJSLinkerOutputDirectory :=
-      (ThisBuild / baseDirectory).value / "sdks" / "typescript" / "lib",
-    Compile / fullLinkJS / scalaJSLinkerOutputDirectory :=
-      (ThisBuild / baseDirectory).value / "sdks" / "typescript" / "lib",
-    Compile / fastLinkJS :=
-      Def.uncached {
-        val report = (Compile / fastLinkJS).value
-        copySdkTypeDeclarations((ThisBuild / baseDirectory).value, linkMode = "fast")
-        report
-      },
-    Compile / fullLinkJS :=
-      Def.uncached {
-        val report = (Compile / fullLinkJS).value
-        copySdkTypeDeclarations((ThisBuild / baseDirectory).value, linkMode = "full")
-        report
-      }
+    TypeScriptSdk.linkInto("lib", "main.d.ts" -> "main.d.ts", "README.md" -> "README.md")
   )
   .dependsOn(lang.js)
+
+// The in-process engine of the TypeScript SDK (@wvlet/wvlet/engine), linked apart from sdkJs so that
+// programs that only compile don't load the engine
+lazy val sdkEngineJs = project
+  .in(file("sdks/typescript/scalajs-engine"))
+  .enablePlugins(ScalaJSPlugin)
+  .settings(
+    buildSettings,
+    noPublish,
+    ideSkipProject := false,
+    name           := "wvlet-sdk-engine-js",
+    libraryDependencies += scalajsJavaSecureRandom,
+    TypeScriptSdk.linkInto("lib-engine", "engine.d.ts" -> "main.d.ts")
+  )
+  .dependsOn(runner.js)
 
 // The VS Code extension's query runner: the in-process engine in a worker, linked apart from sdkJs
 // so that the language server doesn't load the engine

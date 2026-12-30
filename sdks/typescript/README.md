@@ -1,6 +1,6 @@
 # Wvlet TypeScript SDK
 
-TypeScript/JavaScript SDK for [Wvlet](https://wvlet.org/) - A flow-style query language that compiles to SQL.
+TypeScript/JavaScript SDK for [Wvlet](https://wvlet.org/), a flow-style query language. It runs queries in your Node.js process, and compiles them to SQL in Node.js and browsers.
 
 ## Installation
 
@@ -12,7 +12,22 @@ yarn add @wvlet/wvlet
 pnpm add @wvlet/wvlet
 ```
 
-## Quick Start
+## Run queries
+
+In Node.js, with no server or database (preview):
+
+```typescript
+import { open } from '@wvlet/wvlet/engine';
+
+const db = await open({ baseDir: 'data' });
+const { rows } = await db.query("from 'orders.parquet' limit 10");
+console.log(rows);
+await db.close();
+```
+
+See [the documentation](https://wvlet.org/wvlet/docs/bindings/typescript) for databases, values, errors, and cancel.
+
+## Compile to SQL
 
 ```typescript
 import { WvletCompiler } from '@wvlet/wvlet';
@@ -97,10 +112,10 @@ Returns the version of the Wvlet compiler.
 
 ```typescript
 const sql = compiler.compile(`
-  from users u
-  join orders o on u.id = o.user_id
-  select u.name, count(*) as order_count
+  from users as u
+  join orders as o on u.id = o.user_id
   group by u.name
+  agg _.count as order_count
 `);
 ```
 
@@ -108,11 +123,10 @@ const sql = compiler.compile(`
 
 ```typescript
 const sql = compiler.compile(`
-  with active_users as (
+  with active_users as {
     from users
-    where last_login > current_date - interval '30 days'
-    select *
-  )
+    where last_login > current_date - '30 days':duration
+  }
   from active_users
   select name, email
 `);
@@ -120,7 +134,7 @@ const sql = compiler.compile(`
 
 ## Browser Support
 
-This SDK works in both Node.js and modern browsers that support ES modules.
+The compiler works in Node.js and in modern browsers that support ES modules. The engine needs Node.js.
 
 ## License
 
