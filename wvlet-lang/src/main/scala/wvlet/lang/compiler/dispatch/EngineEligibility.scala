@@ -764,6 +764,7 @@ object EngineEligibility:
           case other =>
             other
         }
+      def keysUnder(r: Relation): List[Expression] = groupsOf(r).toList.flatMap(keysIn)
       // The conditions, keys, and tables below a select. Braces would become a subquery
       def sourceOf(r: Relation): Option[(List[(String, String)], List[Expression])] =
         r match
@@ -797,7 +798,19 @@ object EngineEligibility:
                   case other =>
                     other
                 }
-                if (es ++ values).forall(scope.knows) then
+                // Keys are known by their names, so in groups a name must have one table
+                val inGroups =
+                  keysOf(source).isEmpty || {
+                    val owners = (keysUnder(source) ++ values)
+                      .flatMap(nodesOf)
+                      .collect { case n: NameExpr =>
+                        scope.ownerOf(n).map(n.leafName.toLowerCase -> _)
+                      }
+                      .flatten
+                      .distinct
+                    owners.map(_._1).distinct.size == owners.size
+                  }
+                if inGroups && (es ++ values).forall(scope.knows) then
                   spansOf(source)
                 else
                   Nil
@@ -805,6 +818,7 @@ object EngineEligibility:
                 Nil
           }
           .toSet
+      end if
 
     end clearSources
 
@@ -826,7 +840,12 @@ object EngineEligibility:
           val sides = o.children.map(_.relationType.fields)
           val same  =
             sides.map(_.map(f => (f.name.name.toLowerCase, f.dataType))).distinct.size == 1 &&
-              sides.head.forall(f => typeReason(f.name.name.toLowerCase, f.dataType).isEmpty)
+              sides
+                .head
+                .forall { f =>
+                  val name = f.name.name.toLowerCase
+                  typeReason(name, f.dataType).isEmpty && kindOfName(name) != "other"
+                }
           Option.when(!same || !o.children.forall(isPlain))(
             "combines relations whose columns differ, or that have an order"
           )
@@ -875,8 +894,19 @@ object EngineEligibility:
 
     private def sortsSingleRow(r: Relation): Boolean =
       r match
-        case Sort(p: Project, _, _, _) =>
-          keysOf(p.child).isEmpty && p.selectItems.exists(hasAggregate)
+        case Sort(p: Project, keys, _, _) =>
+          // An aggregate of a selected value would be over the single row
+          val selected = definitionsIn(p.selectItems).map(_._1).toSet
+          keysOf(p.child).isEmpty && p.selectItems.exists(hasAggregate) &&
+          !keys
+            .filter(hasAggregate)
+            .flatMap(nodesOf)
+            .exists {
+              case n: NameExpr =>
+                selected.contains(n.leafName.toLowerCase)
+              case _ =>
+                false
+            }
         case _ =>
           false
 
@@ -1229,7 +1259,8 @@ object EngineEligibility:
             case Some(f) =>
               plainSource(s.child).isDefined && (
                 readsOnlyItsTables(s) ||
-                  Set("min", "max", "sum").contains(f) && joinsOuterRows(s.child, outer, valueOf(s))
+                  Set("min", "max", "sum").contains(f) &&
+                  s.isInstanceOf[Project] && joinsOuterRows(s.child, outer, valueOf(s))
               )
             case None =>
               false
@@ -1351,9 +1382,24 @@ object EngineEligibility:
         outer: Relation,
         value: Option[Expression] = None
     ): Boolean =
-      (plainSource(q), plainSource(outer)) match
-        case (Some((inner, conditions)), Some((around, _))) =>
-          val scope                                 = Scope(inner ++ around)
+      // The Wvlet engine looks for the row around it only in the top filter
+      def split(r: Relation): Option[(List[(String, String)], List[Expression], List[Expression])] =
+        r match
+          case b: BracedRelation =>
+            split(b.child)
+          case f: Filter =>
+            plainSource(f.child).map((ts, below) => (ts, conjuncts(f.filterExpr), below))
+          case _ =>
+            None
+      (split(q), plainSource(outer)) match
+        case (Some((inner, conditions, below)), Some((around, _))) =>
+          val scope                                           = Scope(inner ++ around)
+          def reads(e: Expression, isOuter: Boolean): Boolean = nodesOf(e).exists {
+            case n: NameExpr =>
+              scope.ownerOf(n).exists(o => (o >= inner.size) == isOuter)
+            case _ =>
+              false
+          }
           def joins(condition: Expression): Boolean =
             condition match
               case Eq(l, r, _) =>
@@ -1363,14 +1409,11 @@ object EngineEligibility:
                   .exists((a, b) => (a < inner.size) != (b < inner.size))
               case _ =>
                 false
-          def readsOuter(e: Expression): Boolean = nodesOf(e).exists {
-            case n: NameExpr =>
-              scope.ownerOf(n).exists(_ >= inner.size)
-            case _ =>
-              false
-          }
-          (conditions ++ value).forall(scope.knows) && conditions.exists(joins) &&
-          (value.isEmpty || !(conditions.filterNot(joins) ++ value).exists(readsOuter))
+          val others = conditions.filterNot(joins).filter(reads(_, isOuter = true))
+          (conditions ++ below ++ value).forall(scope.knows) && conditions.exists(joins) &&
+          !(below ++ value).exists(reads(_, isOuter = true)) &&
+          others.forall(reads(_, isOuter = false)) &&
+          (value.isEmpty || others.isEmpty)
         case _ =>
           false
       end match
@@ -1378,7 +1421,16 @@ object EngineEligibility:
     end joinsOuterRows
 
     private def readsOnlyItsTables(q: Relation): Boolean =
-      val nodes  = nodesOf(q).toList
+      // A nested subquery is checked with the filter that has it. Its tables aren't in scope here
+      def ownNodes(n: SyntaxTreeNode): Iterator[SyntaxTreeNode] =
+        n match
+          case r: InRelation =>
+            ownNodes(r.a)
+          case _: SubQueryExpression =>
+            Iterator.empty
+          case _ =>
+            Iterator.single(n) ++ n.childNodes.iterator.flatMap(ownNodes)
+      val nodes  = ownNodes(q).toList
       val tables = nodes.collect { case t: TableRef =>
         t.name.leafName.toLowerCase
       }

@@ -566,6 +566,7 @@ class EngineEligibilityTest extends UniTest:
     allowed("from t where id in (from t as b where b.v = 'a' select id) select id")
     allowed("from t where id in (from t where t.v = 'a' select id) select id")
     allowed("from t where id > { from u select uid.count } select id")
+    allowed("from t where id in (from u where uid in (from t select id) select uid) select id")
     sql("select id from t where exists (select * from u where uid = id)") shouldBe Nil
     val refusals = List(
       // Engines that join it lose the 0 of a row without a match
@@ -576,6 +577,14 @@ class EngineEligibilityTest extends UniTest:
       // `t` is the table around the subquery, although the subquery reads it by another name
       "from t where id in (from t as b where b.v != t.v select id) select id",
       "from t as v where id in (from t as b where b.v = v.v select id) select id",
+      // The Wvlet engine looks for `t` only in the top filter of a select
+      "from t where exists { from u join t as b on b.id = u.uid and u.uid = t.id } select id",
+      "from t where exists { from u where uid = id where w = 'a' } select id",
+      "from t where id = { from u where uid = id agg uid.max } select id",
+      "from t where exists { from u where uid = id and v = 'a' } select id",
+      // `v` is a column of the table around it and of the nested one
+      "from t where id > { from u where uid in (from t select id) and v = 'a' select uid.max } select id",
+      "from t where id in (from u where uid in (from t select id) and v = 'a' select uid) select id",
       // Without an equality, engines have no join for it
       "from t where exists { from u where uid > id } select id",
       "from t where exists { from u where uid = 1 or uid = id } select id",
@@ -610,7 +619,8 @@ class EngineEligibilityTest extends UniTest:
       "from t select id concat { from t select v as id }",
       "from t select id concat { from t select id order by id limit 1 }",
       "from t select id intersect all { from t select id }",
-      "from t select id except all { from t select id }"
+      "from t select id except all { from t select id }",
+      "from t group by id agg v.max as x concat { from t group by id agg d.max as x }"
     )
     refusals.filter(q => verdict(q).isEligible) shouldBe Nil
   }
@@ -624,7 +634,9 @@ class EngineEligibilityTest extends UniTest:
       "from t as a join t as b on a.id = b.id select a.id, v",
       "from t as a join t as b on a.id = b.id where v = 'a' select a.id",
       "from t as a join t as b on a.id = b.id select *",
-      "from { from t as a join t as b on a.id = b.id } select id"
+      "from { from t as a join t as b on a.id = b.id } select id",
+      // `b.id` isn't the key
+      "from t as a join t as b on a.v = b.v group by a.id agg b.id as x, _.count as n"
     )
     refusals.filterNot(q => verdict(q).reasons.exists(_.contains(shares))) shouldBe Nil
   }
@@ -632,6 +644,7 @@ class EngineEligibilityTest extends UniTest:
   test("should allow a single row to be sorted by its aggregate") {
     allowed("from t select _.count as n order by count(*) limit 1")
     allowed("from t select _.count as n limit 1")
+    refused("from t select id.max as m order by m.max", "outside agg and select")
     refused("from t group by v agg _.count as n limit 1", "has a limit")
     refused("from t group by v agg _.count as n order by count(*)", "outside agg and select")
   }

@@ -511,11 +511,16 @@ object EligibilityAgreementTest:
         ("z", "zid", List("zv")),
         ("p", "pid", List("f"))
       )
-      val x        = column(cs, "whole").getOrElse(pick(cs*).name)
-      val y        = pick(cs*).name
-      val other    = pick(others*)
-      val joined   = s"${key} ${pick("=", "=", "=", "=", "<")} ${x}"
-      val residual = pick("", "", s" and ${other} != ${y}", s" and ${other} is not null")
+      val x      = column(cs, "whole").getOrElse(pick(cs*).name)
+      val y      = pick(cs*).name
+      val other  = pick(others*)
+      val joined = s"${key} ${pick("=", "=", "=", "=", "<")} ${x}"
+      val nested =
+        if isSQL then
+          s" and ${key} in (select id from t)"
+        else
+          s" and ${key} in (from t select id)"
+      val residual = pick("", "", s" and ${other} != ${y}", s" and ${other} is not null", nested)
       val where    = pick(s" where ${joined}${residual}", s" where ${joined}${residual}", "")
       def query(item: String): String =
         if isSQL then
