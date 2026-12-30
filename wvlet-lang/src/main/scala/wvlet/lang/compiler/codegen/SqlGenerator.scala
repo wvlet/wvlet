@@ -3912,12 +3912,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private def checkRemoteAccess(t: TableInput): Unit =
     t match
       case f: FileRef =>
-        RemoteAccess.checkReference(f.filePath)
+        RemoteAccess.checkOpenedByEngine(f.filePath)
       case f: FileScan =>
-        RemoteAccess.checkReference(f.filePath)
+        RemoteAccess.checkOpenedByEngine(f.filePath)
       case r: TableRef =>
-        RemoteAccess.checkReference(r.name.leafName)
-        RemoteAccess.checkReference(r.name.fullName)
+        RemoteAccess.checkOpenedByEngine(r.name.leafName)
+        RemoteAccess.checkOpenedByEngine(r.name.fullName)
       case _ =>
 
   /**

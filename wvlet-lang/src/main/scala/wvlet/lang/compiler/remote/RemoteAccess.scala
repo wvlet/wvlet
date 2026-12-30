@@ -254,6 +254,28 @@ object RemoteAccess:
     if isRemote(path) && (processPolicy ne RemoteAccessPolicy.Open) then
       check(path)
 
+  /** Whether the remote `path` is in a location that is read only with credentials of the user */
+  def needsIdentity(path: String): Boolean =
+    isRemote(path) && locationOf(path).exists(_.identity.isDefined)
+
+  /**
+    * [[checkReference]] for a path that a SQL engine opens itself, with credentials that aren't the
+    * user's. So it opens none in a location with an identity
+    */
+  def checkOpenedByEngine(path: String): Unit =
+    checkReference(path)
+    if isRemote(path) then
+      locationOf(path)
+        .filter(_.identity.isDefined)
+        .foreach { l =>
+          throw StatusCode
+            .PERMISSION_DENIED
+            .newException(
+              s"Reading ${UrlRedaction.redactUrl(path)} is not allowed here: only the wvlet " +
+                s"engine reads location ${l.name}, with credentials of the user"
+            )
+        }
+
   /** Check a file that a statement writes: the policy of a server is about reading */
   def checkWrite(path: String): Unit =
     if isRemote(path) && (processPolicy ne RemoteAccessPolicy.Open) then

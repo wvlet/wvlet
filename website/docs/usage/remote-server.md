@@ -637,12 +637,13 @@ With a `role`, the server doesn't read a location with its own credentials. It a
 }
 ```
 
-- The role needs `s3:GetObject` on the folder and `s3:ListBucket` on the bucket. Its trust policy lets the server's own identity call `sts:AssumeRole` and `sts:TagSession`. The server's identity then needs no access to the bucket.
+- The role needs `s3:GetObject` on the folder and `s3:ListBucket` on the bucket, and `kms:Decrypt` if a KMS key of yours encrypts the files. Its trust policy lets the server's own identity call `sts:AssumeRole` and `sts:TagSession`. The server's identity then needs no access to the bucket.
 - Add `externalId` if the trust policy asks for one, as for a role of another AWS account.
 - The session is named `wvlet-<user>` and has the tags `user` and `org`. Characters that AWS doesn't take are replaced.
 - Admins read through the role too.
 - A revoked grant takes effect with the user's next query.
 - Queries on such a location run on the server, not on the workers of a cluster. Flow stages on a pool assume the role themselves, so the machines of the pool need the same permission to call `sts:AssumeRole` and `sts:TagSession`.
+- Only the Wvlet engine reads such a location. Don't combine it with `--duckdb-external-access`, which lets raw SQL open files as the server.
 - Keep L-Store databases, and the files of a connector's `tables`, outside of such a location.
 
 For an S3-compatible store without STS, set `"profile"` to the name of an AWS profile on the server instead of `role`. The keys of that profile are used for every user with a grant, so the store itself can't tell users apart.

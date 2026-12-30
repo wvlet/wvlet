@@ -7,6 +7,7 @@ import wvlet.lang.compiler.remote.LocationIdentity
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
+import wvlet.uni.cloud.AwsCredentialsProvider
 import wvlet.uni.json.JSON
 import wvlet.uni.test.UniTest
 
@@ -19,9 +20,10 @@ class LocationSessionTest extends UniTest:
 
   test("should name only the prefix in the policy of a session") {
     policy("s3://lake/eu/") shouldBe
-      """{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::lake/eu/*"},{"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::lake","Condition":{"StringLike":{"s3:prefix":"eu/*"}}}]}"""
-    // A whole bucket
-    policy("s3://lake/") shouldContain "arn:aws:s3:::lake/*"
+      """{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::lake/eu/*"},{"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::lake","Condition":{"StringLike":{"s3:prefix":"eu/*"}}},{"Effect":"Allow","Action":"kms:Decrypt","Resource":"*","Condition":{"StringLike":{"kms:ViaService":"s3.*.amazonaws.com*"}}}]}"""
+    // S3 gets no prefix with a listing of a whole bucket
+    policy("s3://lake/") shouldBe
+      """{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::lake/*"},{"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::lake"},{"Effect":"Allow","Action":"kms:Decrypt","Resource":"*","Condition":{"StringLike":{"kms:ViaService":"s3.*.amazonaws.com*"}}}]}"""
     policy("s3://lake/eu/", "arn:aws-cn:iam::123456789012:role/r") shouldContain
       "arn:aws-cn:s3:::lake/eu/*"
   }
@@ -99,6 +101,40 @@ class LocationSessionTest extends UniTest:
     finally
       RemoteAccess.setProcessPolicy(before)
     end try
+  }
+
+  test("should refuse the credentials of another location, and take those of a catalog") {
+    val before = RemoteAccess.policy
+    RemoteAccess.setProcessPolicy(
+      RemoteAccessPolicy.allowPrefixes(
+        Nil,
+        Map("eu" -> "s3://lake/eu/", "us" -> "s3://lake/us/"),
+        Seq("eu", "us").map(_ -> LocationIdentity(role = Some(role))).toMap
+      )
+    )
+    try
+      val file = RemoteLocation.parse("s3://lake/eu/x")
+      val of   = LocationCredentials(Principal("eva"), InMemoryAccessControl(AccessPolicy()))
+      def refused(s: S3Settings) =
+        intercept[WvletLangException](LocationCredentials.require(file, s)).statusCode shouldBe
+          StatusCode.PERMISSION_DENIED
+      refused(S3Settings.default)
+      refused(of.settingsOf("s3://lake/us/x", S3Settings.default))
+      LocationCredentials.require(file, of.settingsOf("s3://lake/eu/x", S3Settings.default))
+      LocationCredentials.require(file, S3Settings.default.withCredentials("iceberg-rest/1"))
+    finally
+      RemoteAccess.setProcessPolicy(before)
+  }
+
+  test("should drop credentials that nobody used for a day, and take them again") {
+    val none = AwsCredentialsProvider.anonymous
+    val t    = System.currentTimeMillis()
+    LocationCredentials.register("location/idle/1", none, t)
+    S3Credentials.provider("location/idle/1")
+    LocationCredentials.register("location/idle/2", none, t + LocationCredentials.IdleMillis + 1)
+    intercept[IllegalStateException](S3Credentials.provider("location/idle/1").credentials)
+    LocationCredentials.register("location/idle/1", none, t + LocationCredentials.IdleMillis + 2)
+    S3Credentials.provider("location/idle/1").credentials shouldBe none.credentials
   }
 
   test("should take a role only for a location on S3") {

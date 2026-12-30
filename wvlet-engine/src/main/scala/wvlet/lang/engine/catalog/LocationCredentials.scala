@@ -26,8 +26,7 @@ import wvlet.uni.cloud.AwsCredentials
 import wvlet.uni.cloud.AwsCredentialsProvider
 import wvlet.lang.engine.expr.Encoding
 
-import java.util.concurrent.ConcurrentHashMap
-import scala.jdk.CollectionConverters.*
+import scala.collection.mutable
 
 /**
   * The credentials that `principal` reads the named locations with, for those that have a
@@ -64,7 +63,7 @@ final class LocationCredentials(principal: Principal, accessControl: AccessContr
       s3.region.toString,
       s3.endpoint.toString
     )
-    val id = s"location/${l.name}/${digestOf(parts)}"
+    val id = s"${IdPrefix}${l.name}/${digestOf(parts)}"
     identity.role match
       case Some(role) =>
         register(
@@ -139,13 +138,16 @@ object LocationCredentials:
 
   /**
     * Refuse to read `l` with the settings `s` when its location has an identity that `s` doesn't
-    * use. A reader that missed [[LocationCredentials.settingsOf]] would read as the server itself
+    * use. A reader that missed [[LocationCredentials.settingsOf]] would read as the server itself,
+    * or with the rights on another location. The credentials of a catalog, for its tables, pass
     */
   private[catalog] def require(l: RemoteLocation, s: S3Settings): Unit =
-    if s.credentials.isEmpty then
+    if s.credentials.forall(_.startsWith(IdPrefix)) then
       RemoteAccess
         .locationOf(l)
-        .filter(_.identity.isDefined)
+        .filter(at =>
+          at.identity.isDefined && !s.credentials.exists(_.startsWith(s"${IdPrefix}${at.name}/"))
+        )
         .foreach { at =>
           throw StatusCode
             .PERMISSION_DENIED
@@ -155,32 +157,39 @@ object LocationCredentials:
             )
         }
 
+  private val IdPrefix = "location/"
+
   // When a query last used each id. Credentials last an hour at most, and a query may ask for new
   // ones as long as it runs
-  private val lastUse    = ConcurrentHashMap[String, Long]()
-  private val IdleMillis = 24L * 60 * 60 * 1000
+  private val lastUse             = mutable.HashMap.empty[String, Long]
+  private[catalog] val IdleMillis = 24L * 60 * 60 * 1000
 
-  private def register(id: String, provider: => AwsCredentialsProvider): Unit =
-    val now = System.currentTimeMillis()
-    lastUse.compute(
-      id,
-      (_, last) =>
-        // A missing Long is 0 here
-        if last == 0L then
-          S3Credentials.register(id, Touching(id, provider))
-        now
-    )
-    lastUse
-      .asScala
-      .foreach { (other, last) =>
-        if now - last > IdleMillis && lastUse.remove(other, last) then
-          S3Credentials.remove(other)
-      }
+  /** Keep `provider` for `id` unless there is one, and drop those that were idle too long */
+  private[catalog] def register(
+      id: String,
+      provider: => AwsCredentialsProvider,
+      now: Long = System.currentTimeMillis()
+  ): Unit = lastUse.synchronized {
+    if !lastUse.contains(id) then
+      S3Credentials.register(id, Touching(id, provider))
+    lastUse(id) = now
+    val idle = lastUse.collect {
+      case (other, last) if now - last > IdleMillis =>
+        other
+    }
+    idle.foreach { other =>
+      lastUse.remove(other)
+      S3Credentials.remove(other)
+    }
+  }
 
   private class Touching(id: String, p: AwsCredentialsProvider) extends AwsCredentialsProvider:
     override def name: String                        = p.name
     override def credentials: Option[AwsCredentials] =
-      lastUse.replace(id, System.currentTimeMillis())
+      lastUse.synchronized {
+        if lastUse.contains(id) then
+          lastUse(id) = System.currentTimeMillis()
+      }
       p.credentials
 
   // With their lengths, so that no two lists give the same text
@@ -224,10 +233,19 @@ object LocationCredentials:
       // `$` starts a policy variable
       val key    = prefix.path.drop(1).replace("$", "${$}") + "*"
       val bucket = s"arn:${partition}:s3:::${prefix.host}"
+      // A listing of a whole bucket has no prefix, which would match no condition
+      val condition =
+        if key == "*" then
+          ""
+        else
+          s""","Condition":{"StringLike":{"s3:prefix":${quoted(key)}}}"""
+      // For objects encrypted with a key of KMS: only through S3, and only what the role may use
+      val decrypt =
+        """{"Effect":"Allow","Action":"kms:Decrypt","Resource":"*","Condition":{"StringLike":{"kms:ViaService":"s3.*.amazonaws.com*"}}}"""
       s"""{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":${quoted(
           s"${bucket}/${key}"
         )}},{"Effect":"Allow","Action":"s3:ListBucket","Resource":${quoted(
           bucket
-        )},"Condition":{"StringLike":{"s3:prefix":${quoted(key)}}}}]}"""
+        )}${condition}},${decrypt}]}"""
 
 end LocationCredentials

@@ -52,7 +52,7 @@ object DuckDBAnalyzer:
 
   /** Same as [[guessSchema]] for a path whose extension has already been classified */
   def guessSchema(path: String, dataFile: Option[DataFilePath]): RelationType =
-    RemoteAccess.checkReference(path)
+    RemoteAccess.checkOpenedByEngine(path)
     try
       dataFile match
         case Some(f) if usesJsonAnalyzer(path, f) =>
