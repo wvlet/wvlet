@@ -33,6 +33,14 @@ Features
 
 Quick Start
 -----------
+    >>> import wvlet
+    >>> with wvlet.connect(database="data/mydb") as conn:
+    ...     conn.query("from [[1, 'apple'], [2, 'banana']] as t(id, name) save to fruits")
+    ...     conn.query("from fruits where name = ?", ["banana"]).rows
+    [(2, 'banana')]
+
+Compile to SQL
+--------------
     >>> from wvlet import compile
     >>> sql = compile("from users select name, age where age > 18")
     >>> print(sql)

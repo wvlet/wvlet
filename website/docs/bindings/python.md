@@ -6,30 +6,74 @@ sidebar_label: Python
 
 The Wvlet Python SDK runs Wvlet queries in your Python process on Wvlet's own [engine](../engines/wvlet-engine.md), and compiles Wvlet queries to SQL for other engines. Both use a native library bundled in the wheel.
 
+## Installation
+
+```bash
+pip install wvlet            # or "wvlet[arrow]" for pandas, Polars, and pyarrow
+```
+
+See [Platform support](#platform-support) for the platforms that have a wheel, and [Install from source](#install-from-source) for a development version.
+
 ## Run queries
 
 :::info Preview
 The engine API is new and may change.
 :::
 
+This program saves a table in a database folder and queries it:
+
 ```python
 import wvlet
 
-with wvlet.connect(base_dir="data") as conn:
-    conn.query("model nation = { from 'nation.parquet' }")
-    r = conn.query("from nation where n_regionkey = 1 | agg _.count as n")
-    print(r.columns)     # [('n', 'long')]
-    print(r.rows)        # [(5,)]
-    print(r.to_dicts())  # [{'n': 5}]
+with wvlet.connect(database="data/mydb") as conn:
+    conn.query("from [[1, 'apple'], [2, 'banana']] as t(id, name) save to fruits")
+
+    r = conn.query("from fruits where name = ?", ["banana"])
+    print(r.rows)        # [(2, 'banana')]
+    print(r.columns)     # [('id', 'int'), ('name', 'string')]
+    print(r.to_dicts())  # [{'id': 2, 'name': 'banana'}]
 ```
 
-- `wvlet.connect(base_dir=None)` opens an engine session. Relative file paths in queries resolve against `base_dir` (default: the current directory). Close it with `close()`, or use `with`.
+The table stays in the folder `data/mydb`, and another program that opens the same database reads it.
+
+`wvlet.connect()` opens an engine session. Close it with `close()`, or use `with`. It takes these options:
+
+- `database`: the [database](../usage/databases.md) that keeps the tables, as a folder or an `s3://`, `gs://`, or `az://` URI. It is created if it doesn't exist. Without it, tables live in memory and are gone when the connection closes.
+- `base_dir`: the folder that relative paths resolve against (default: the current directory).
+- `profile`: the name of a profile in `~/.wvlet/profiles.json`. Queries still run on the Wvlet engine, and `use <connector>` sends later ones to the profile's DuckDB or Trino.
+
+Good to know:
+
 - Manage data with Wvlet statements, not API calls. A query reads files directly (`from 'orders.parquet'`; see [File formats and options](../engines/wvlet-engine-tables-reference.md#file-formats-and-options) for the formats).
 - A connection is one session, like a REPL. Definitions such as `model nation = { ... }`, tables written by `save to` or `create table`, and the database chosen by `use` stay visible to later queries. A later definition of the same name replaces the earlier one, and a query that fails keeps none of its definitions. Open another connection for a separate session.
 - `query()` runs Wvlet statements and returns a `QueryResult` with the rows of the last query: `columns` (name and type pairs), `rows` (tuples), and `to_dicts()`.
 - Values are `int`, `float`, `bool`, `str`, and `None`. Decimals, dates, and timestamps are strings, so no precision is lost.
 - A failed query raises `wvlet.QueryError`, with `status_code` (such as `TABLE_NOT_FOUND`), `message`, and the `line` and `column` of a compile error.
+- Pass `language="sql"` to `query()` to run SQL.
 - Threads can share a connection; its queries run one at a time. Open one connection per thread to run queries in parallel.
+
+### Parameters
+
+Write `?` in the query for each value, and pass the values as a list. A value is never read as query text, so it is safe to pass what a user typed:
+
+```python
+conn.query("from orders where customer = ? and price > ?", [name, 9.5])
+```
+
+| Python value | Wvlet type |
+| --- | --- |
+| `str`, `bool`, `None`, `float` | `string`, `boolean`, null, `double` |
+| `int` | an integer, or a `decimal` beyond 64 bits |
+| `decimal.Decimal` | `decimal` |
+| `datetime.date`, `datetime.time` | `date`, `time` |
+| `datetime.datetime` | `timestamp`, with a time zone if the value has one |
+| `uuid.UUID` | `string` |
+
+In Wvlet, `= ?` with `None` finds the rows without a value.
+
+### Stop a query
+
+Ctrl-C stops the running query and raises `KeyboardInterrupt`, also in a notebook. From another thread, call `conn.cancel()`: the query raises `QueryError` with the status `QUERY_CANCELLED`. The connection stays usable in both cases.
 
 ## Arrow and DataFrames
 
@@ -42,7 +86,7 @@ t = wvlet.query("from 'orders.parquet' select o_orderdate, o_totalprice")
 df = t.to_pandas()
 ```
 
-- `wvlet.query(text, base_dir=None)` opens a session for this one call. To keep definitions and tables between queries, call `conn.query_arrow(text)` on a connection.
+- `wvlet.query(text)` opens a session for this one call, and takes `params=` and the options of `connect()`. To keep definitions and tables between queries, call `conn.query_arrow(text, params)` on a connection.
 - Decimals, dates, and timestamps keep their types (`decimal128`, `date32`, `timestamp`). Times are strings, and lists, maps, and structs are JSON text.
 - Rows don't become Python objects, so prefer it to `conn.query()` for large results. The whole result is read into memory.
 - Install `pyarrow` with `pip install "wvlet[arrow]"`. Without it, `conn.query()` still works.
@@ -83,28 +127,6 @@ conn.query("from [[1, 'a b']] as t(id, text) | apply tokens(text) | select id, t
 - `@wvlet.udf(...)` and `@wvlet.udtf(...)` keep the declaration with the code. Pass `deterministic=True` when the same arguments always give the same result.
 - An exception fails the query with `UDF_ERROR`, naming the function and the exception. Registering a name again replaces the function, and `drop_function(name)` removes it.
 - The engine calls functions from its own threads, once per batch of rows. Each call takes the GIL, so Python code runs one batch at a time; a function can't use the connection that calls it, though other connections work.
-
-## Installation
-
-### From PyPI
-
-```bash
-pip install wvlet
-```
-
-### From Source
-
-```bash
-# Install latest development version
-pip install git+https://github.com/wvlet/wvlet.git#subdirectory=sdks/python
-
-# Install editable version for development
-git clone https://github.com/wvlet/wvlet.git
-cd wvlet/sdks/python
-pip install -e .
-```
-
-A source install has no native library. Copy `lib/` of your platform's `libwvlet` package from a [GitHub release](https://github.com/wvlet/wvlet/releases) into `wvlet/libs/<platform>/` (for example `wvlet/libs/darwin_arm64/libwvlet.dylib`).
 
 ## Compile queries to SQL
 
@@ -348,6 +370,20 @@ print(f"Native: {time.time() - start:.2f}s")
 
 On other platforms (Intel macOS, musl-based Linux such as Alpine, older glibc), pip installs the source package, which has no native library, so `connect()` and `compile()` raise `NotImplementedError`.
 
+
+## Install from source
+
+```bash
+# Install latest development version
+pip install git+https://github.com/wvlet/wvlet.git#subdirectory=sdks/python
+
+# Install editable version for development
+git clone https://github.com/wvlet/wvlet.git
+cd wvlet/sdks/python
+pip install -e .
+```
+
+A source install has no native library. Copy `lib/` of your platform's `libwvlet` package from a [GitHub release](https://github.com/wvlet/wvlet/releases) into `wvlet/libs/<platform>/` (for example `wvlet/libs/darwin_arm64/libwvlet.dylib`).
 
 ## API Reference
 

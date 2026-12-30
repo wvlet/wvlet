@@ -62,6 +62,13 @@ This page owns the public API for running Wvlet queries in an application's proc
 - Returned strings are `malloc`-ed UTF-8 (`WvcLib.toCString`) and released with `wvlet_free_string`.
 - Any host thread may call the API: Scala Native attaches foreign threads to `@exported` calls. Calls on one engine are serialized by `WvletEmbed`.
 
+## Python
+
+- `sdks/python` calls `libwvlet` through ctypes. `params.py` encodes `params` as the JSON of [Options](#options).
+- Python runs signal handlers on the main thread only, and never during a C call. So a query of the main thread runs on a thread of its own while the main thread waits, and Ctrl-C calls `wvlet_engine_cancel` until the query ends (a cancel before it starts does nothing).
+- `python-test.yml` uses the newest library of `main`, so look up a new symbol with `hasattr`, and let its tests skip there. `native.yml` runs all of them with `WVLET_REQUIRE_UDF` set.
+- Gate: `make -C wvc-lib python` after `./sbt wvcLib/nativeLink`.
+
 ## Node.js
 
 - `@wvlet/wvlet/engine` (`sdks/typescript/src/engine.ts`) runs `WvletEmbed` through `EngineRunner` (`scalajs-engine`), linked apart from the compiler: nothing the main entry imports may import the engine, so that programs that only compile and browser bundles don't load it. `dist/worker.js` is the worker and the engine in one minified file; the linked `lib-engine/` isn't published.
