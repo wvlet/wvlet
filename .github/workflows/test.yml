@@ -102,10 +102,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [engine, engine-io, others]
+        shard: [engine, engine-io, server, cli, others]
     env:
-      # engine-io runs these engine packages, engine runs the rest of the engine, and others
-      # runs every JVM project's tests outside wvlet.lang.engine
+      # engine-io runs these engine packages, engine runs the rest of the engine, server and
+      # cli run the packages of their names, and others runs every JVM project's other tests
       ENGINE_IO: >-
         wvlet.lang.engine.distributed.* wvlet.lang.engine.catalog.* wvlet.lang.engine.exec.*
         wvlet.lang.engine.logictest.* wvlet.lang.engine.generated.*
@@ -128,7 +128,9 @@ jobs:
             # engine-bench's tests are in wvlet.lang.engine.bench, which others leaves out
             engine) selection="engineJVM/testOnly * $(printf -- '-%s ' ${ENGINE_IO})"
               extra="bench/testOnly wvlet.lang.engine.bench.*" ;;
-            others) selection="projectJVM/testOnly * -wvlet.lang.engine.*" ;;
+            server) selection="projectJVM/testOnly wvlet.lang.server.*" ;;
+            cli) selection="projectJVM/testOnly wvlet.lang.cli.*" ;;
+            others) selection="projectJVM/testOnly * -wvlet.lang.engine.* -wvlet.lang.server.* -wvlet.lang.cli.*" ;;
           esac
           ./sbt "${selection} -- --exclude-tags integration" \
             ${extra:+"${extra} -- --exclude-tags integration"}
