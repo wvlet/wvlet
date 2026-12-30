@@ -142,6 +142,8 @@ wvlet run -t wvlet --host wvlet.example.com "from orders limit 10"
 
 She can also open `https://wvlet.example.com/`. The file that the table came from stays closed to her, until you `grant read on location files`.
 
+To give teams folders and databases of their own, go on with [Run Wvlet for a Team](team-server.md). The template puts everyone in the org `main`, so use groups for the teams.
+
 **Don't grant the location `tables`.** It holds the files of all tables, so whoever reads it reads every table.
 
 ## Change the setup

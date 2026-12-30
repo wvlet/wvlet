@@ -11,13 +11,14 @@ import scala.jdk.CollectionConverters.*
 /**
   * STS and the policies of IAM for [[FakeS3Server]]: the role `role` may read everything, and each
   * session of it only what its session policy allows. The key of the server itself
-  * ([[FakeIam.ServerKey]]) may assume the role, and read nothing
+  * ([[FakeIam.ServerKey]]) may assume the role, and use only the buckets `serverBuckets`
   */
 class FakeIam(
     val role: String,
     externalId: Option[String] = None,
     lifeSeconds: Long = 3600,
-    serverIsAnonymous: Boolean = false
+    serverIsAnonymous: Boolean = false,
+    serverBuckets: Set[String] = Set.empty
 ):
   import FakeIam.*
 
@@ -68,7 +69,9 @@ class FakeIam(
   ): Boolean =
     val session = Option(sessions.get(key)).filter(s => token.contains(s.token))
     val allowed =
-      (serverIsAnonymous && key.isEmpty) ||
+      (serverIsAnonymous && key.isEmpty) || (
+        key == ServerKey && serverBuckets(resource.stripPrefix("arn:aws:s3:::").takeWhile(_ != '/'))
+      ) ||
         session.exists(
           _.policy
             .forall { text =>

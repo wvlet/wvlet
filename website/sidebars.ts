@@ -258,6 +258,7 @@ const sidebars: SidebarsConfig = {
           items: [
             'usage/server-setup',
             'usage/aws',
+            'usage/team-server',
             'usage/http-api',
             'usage/ui',
             'engines/wvlet-engine-cluster',
