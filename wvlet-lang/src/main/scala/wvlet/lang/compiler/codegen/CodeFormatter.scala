@@ -13,6 +13,8 @@ case class CodeFormatterConfig(
     sqlDBType: DBType = DBType.DuckDB
 )
 
+import scala.annotation.tailrec
+
 /**
   * A code formatter algorithm and data structure for representing code blocks. This algorithm is
   * derived from Philip Wadler's "A Prettier Printer" algorithm.
@@ -36,26 +38,7 @@ object CodeFormatter:
       * @param d
       * @return
       */
-    def length: Int =
-      this match
-        case Text(s) =>
-          s.length
-        case Comment(s) =>
-          s.length
-        case NewLine | WhiteSpaceOrNewLine | LineBreak =>
-          1
-        case MaybeNewLine =>
-          0
-        case HList(d1, d2) =>
-          d1.length + d2.length
-        case VList(d1, d2) =>
-          d1.length + 1 + d2.length
-        case Nest(d) =>
-          d.length
-        case Block(d) =>
-          d.length + 1
-        case Group(d) =>
-          d.length
+    def length: Int = lengthOf(this, 0)
 
     def flatten: Doc =
       this match
@@ -65,10 +48,8 @@ object CodeFormatter:
           empty
         case LineBreak =>
           this
-        case HList(d1, d2) =>
-          d1.flatten + d2.flatten
-        case VList(d1, d2) =>
-          d1.flatten + ws + d2.flatten
+        case _: HList | _: VList =>
+          mapItems(this)(_.flatten)(_ + ws + _)
         case Nest(d) =>
           d.flatten
         case Block(d) =>
@@ -225,20 +206,16 @@ object CodeFormatter:
   def cl(lst: Any*): Doc = concat(to_list(lst), text(",") + wsOrNL)
 
   private def to_list(x: Any*): List[Doc] =
-    def iter(lst: List[Any]): List[Doc] =
-      lst match
-        case Nil =>
-          Nil
-        case head :: tail =>
-          head match
-            case s: Seq[?] =>
-              iter(s.toList) ++ iter(tail)
-            case a: Array[?] =>
-              iter(a.toList) ++ iter(tail)
-            case _ =>
-              toDoc(head) :: iter(tail)
+    def flat(item: Any): List[Doc] =
+      item match
+        case s: Seq[?] =>
+          s.toList.flatMap(flat)
+        case a: Array[?] =>
+          a.toList.flatMap(flat)
+        case _ =>
+          List(toDoc(item))
 
-    iter(x.toList).filterNot(_ == empty)
+    x.toList.flatMap(flat).filterNot(_ == empty)
 
   /**
     * Concatenate items with a whitespace separator
@@ -252,32 +229,61 @@ object CodeFormatter:
 
   def lines(lst: List[Doc]): Doc = concat(lst, newline)
 
-  def concat(lst: List[Doc], sep: Doc): Doc =
-    lst match
-      case Nil =>
-        empty
-      case head :: Nil =>
-        head
-      case head :: tail =>
-        head + sep + concat(tail, sep)
+  def concat(lst: List[Doc], sep: Doc): Doc = joinItems(lst)(_ + sep + _)
 
-  def concat(lst: List[Doc]): Doc =
-    lst match
-      case Nil =>
-        empty
-      case head :: Nil =>
-        head
-      case head :: tail =>
-        head + concat(tail)
+  def concat(lst: List[Doc]): Doc = joinItems(lst)(_ + _)
 
-  def verticalAppend(lst: List[Doc], separator: Doc): Doc =
-    lst match
-      case Nil =>
-        empty
-      case head :: Nil =>
-        head
-      case head :: tail =>
-        (head / separator) / verticalAppend(tail, separator)
+  def verticalAppend(lst: List[Doc], separator: Doc): Doc = joinItems(lst)(_ / separator / _)
+
+  // A list can have far more items than a stack has frames, so these methods loop over the items,
+  // which are on the right side of an HList or a VList
+  private def joinItems(items: List[Doc])(join: (Doc, Doc) => Doc): Doc = items
+    .reduceRightOption(join)
+    .getOrElse(empty)
+
+  private def mapItems(d: Doc)(f: Doc => Doc)(joinLines: (Doc, Doc) => Doc): Doc =
+    var lefts = List.empty[Doc]
+    var rest  = d
+    while rest.isInstanceOf[HList | VList] do
+      lefts = rest :: lefts
+      rest =
+        rest match
+          case HList(_, d2) =>
+            d2
+          case VList(_, d2) =>
+            d2
+          case other =>
+            other
+    lefts.foldLeft(f(rest)) {
+      case (right, HList(d1, _)) =>
+        f(d1) + right
+      case (right, VList(d1, _)) =>
+        joinLines(f(d1), right)
+      case (right, _) =>
+        right
+    }
+
+  @tailrec
+  private def lengthOf(d: Doc, before: Int): Int =
+    d match
+      case Text(s) =>
+        before + s.length
+      case Comment(s) =>
+        before + s.length
+      case NewLine | WhiteSpaceOrNewLine | LineBreak =>
+        before + 1
+      case MaybeNewLine =>
+        before
+      case HList(d1, d2) =>
+        lengthOf(d2, before + d1.length)
+      case VList(d1, d2) =>
+        lengthOf(d2, before + d1.length + 1)
+      case Nest(d) =>
+        lengthOf(d, before)
+      case Block(d) =>
+        lengthOf(d, before + 1)
+      case Group(d) =>
+        lengthOf(d, before)
 
   // Create an indented subexpression block wrapped with braces
   def indentedBrace(d: Doc): Doc = text("{") + nest(linebreak + d) + linebreak + text("}")
@@ -336,8 +342,6 @@ end CodeFormatter
 
 import CodeFormatter.*
 
-import scala.annotation.tailrec
-
 class CodeFormatter(val config: CodeFormatterConfig = CodeFormatterConfig()):
   protected def fits(level: Int, doc: Doc): Boolean =
     level * config.indentWidth + doc.length <= config.maxLineWidth
@@ -348,10 +352,8 @@ class CodeFormatter(val config: CodeFormatterConfig = CodeFormatterConfig()):
         doc
       case NewLine | WhiteSpaceOrNewLine | MaybeNewLine | LineBreak =>
         doc
-      case HList(d1, d2) =>
-        best(level, d1) + best(level, d2)
-      case VList(d1, d2) =>
-        best(level, d1) / best(level, d2)
+      case _: HList | _: VList =>
+        mapItems(doc)(best(level, _))(_ / _)
       case Nest(d) =>
         nest(best(level + 1, d))
       case Block(d) =>

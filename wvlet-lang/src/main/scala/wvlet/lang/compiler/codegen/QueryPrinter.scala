@@ -1,5 +1,6 @@
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.QueryLimits
 import wvlet.lang.compiler.codegen.CodeFormatter.Doc
 import wvlet.lang.model.plan.LogicalPlan
 
@@ -20,5 +21,4 @@ trait QueryPrinter(protected val formatter: CodeFormatter):
     * @param l
     */
   def print(plan: LogicalPlan): String =
-    val doc = render(plan)
-    formatter.format(doc)
+    QueryLimits.withinStack("print")(formatter.format(render(plan)))

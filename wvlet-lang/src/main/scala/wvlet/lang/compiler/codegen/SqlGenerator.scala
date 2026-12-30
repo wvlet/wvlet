@@ -14,6 +14,7 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.ModelSymbolInfo
 import wvlet.lang.compiler.Name
+import wvlet.lang.compiler.QueryLimits
 import wvlet.lang.compiler.SQLDialect
 import wvlet.lang.compiler.SQLDialect.MapSyntax
 import wvlet.lang.compiler.WvletEngineFunctionNames
@@ -1139,12 +1140,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     else
       name(ctx.global.compilerOptions)
 
-  def print(e: Expression): String =
-    val doc = expr(e)
-    formatter.render(0, doc)
+  def print(e: Expression): String = QueryLimits.withinStack("print")(formatter.render(0, expr(e)))
 
   /** The WITH clause of `q`, without its body */
-  def printWithClause(q: WithQuery): String = formatter.render(0, withClause(q)(using InStatement))
+  def printWithClause(q: WithQuery): String =
+    QueryLimits.withinStack("print")(formatter.render(0, withClause(q)(using InStatement)))
 
   override def render(l: LogicalPlan): Doc =
     def iter(plan: LogicalPlan): Doc =

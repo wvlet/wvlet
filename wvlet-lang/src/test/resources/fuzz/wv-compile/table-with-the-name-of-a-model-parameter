@@ -1,0 +1,2 @@
+model m(ulid: string) = { from ulid }
+from m('a')

@@ -1,0 +1,1 @@
+EXPLAIN (TYPE IO) SELECT 1 FROM (percent_rank) AS t(x);

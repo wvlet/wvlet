@@ -25,6 +25,7 @@ import wvlet.lang.compiler.MethodSymbolInfo
 import wvlet.lang.compiler.MultipleSymbolInfo
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.PartialQuerySymbolInfo
+import wvlet.lang.compiler.QueryLimits
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.SymbolInfo
 import wvlet.lang.compiler.TermName
@@ -43,6 +44,7 @@ import wvlet.lang.model.DataType.TypeParameter
 import wvlet.lang.model.DataType.UnknownType
 import wvlet.lang.model.DataType.VarArgType
 import wvlet.lang.model.RelationType
+import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.Type.FunctionType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -667,6 +669,15 @@ object FunctionInliner extends ContextLogSupport:
       }
       .map(m => inlineFunctionBody(id, m, Nil, activeFunctions))
 
+  /** The error of a query that the definitions it uses make too large to compile */
+  def tooLarge(definition: String, at: SyntaxTreeNode)(using Context): WvletLangException =
+    StatusCode
+      .INLINE_EXPANSION_LIMIT_EXCEEDED
+      .newException(
+        s"${definition} makes the query too large: the definitions it uses are repeated too many times",
+        SourceLocator.locationOf(at)
+      )
+
   /**
     * Inline the body of the function definition, substituting `this` and function arguments.
     * `activeFunctions` tracks the function symbols currently being inlined (innermost first) so
@@ -787,6 +798,14 @@ object FunctionInliner extends ContextLogSupport:
         case None =>
           // If the function definition has no body expression, return the original expression
           base
+    val call = FunctionApply(
+      base,
+      resolvedArgs.map((_, e) => FunctionArg(value = e, span = e.span)),
+      window = None,
+      span = base.span
+    )
+    if QueryLimits.growthByDefinitions.isTooLarge(call, newExpr) then
+      throw tooLarge(s"Function ${m.name}", base)
     context.logTrace(s"Resolving ${base} => ${newExpr}: ${m.ft.returnType}")
     // The Typer casts the body to the declared type once the body is typed (declaredReturnCast), so
     // the body keeps its own type
@@ -865,6 +884,7 @@ object FunctionInliner extends ContextLogSupport:
     // The receiver of a call comes first, as the method depends on its type. The call comes before
     // its base DotRef, which would inline the method's body without binding the arguments.
     // `lambdaParams` are the names that the enclosing lambdas bind
+    val growth = QueryLimits.growthByDefinitions
     def visit(e: Expression, lambdaParams: Set[String]): Expression =
       def visitChildren(x: Expression): Expression = x.mapChildExpressions(visit(_, lambdaParams))
 
@@ -875,6 +895,11 @@ object FunctionInliner extends ContextLogSupport:
             f
           case _ =>
             visitChildren(x)
+
+      def checked(call: Expression, inlined: Expression): Expression =
+        if growth.isTooLarge(call, inlined) then
+          throw tooLarge("The call of a function", call)
+        inlined
 
       def withInlinedReceiver(d: DotRef): DotRef =
         val q = visit(d.qualifier, lambdaParams)
@@ -896,7 +921,7 @@ object FunctionInliner extends ContextLogSupport:
             if inlined eq ref then
               ref
             else
-              visitInlined(inlined)
+              visitInlined(checked(ref, inlined))
           case _ =>
             ref
 
@@ -927,7 +952,7 @@ object FunctionInliner extends ContextLogSupport:
               visit(other, lambdaParams)
           }
         else
-          visitInlined(inlined)
+          visitInlined(checked(call, inlined))
 
       e match
         case l: LambdaExpr =>
@@ -1274,10 +1299,14 @@ object FunctionInliner extends ContextLogSupport:
     * `activeQueries` tracks the partial-query symbols currently being inlined (innermost first) so
     * that recursive references are reported as user errors instead of looping forever.
     */
-  def resolvePartialQuery(p: PartialQueryApply, activeQueries: List[Symbol] = Nil)(using
-      context: Context
-  ): Relation =
+  def resolvePartialQuery(
+      p: PartialQueryApply,
+      activeQueries: List[Symbol] = Nil,
+      applied: QueryLimits.PartialQueries = QueryLimits.partialQueries
+  )(using context: Context): Relation =
     val partialQueryName = Name.termName(p.partialQueryRef.leafName)
+    if applied.isTooMany() then
+      throw tooLarge(s"Partial query ${partialQueryName}", p)
     lookupType(partialQueryName, context) match
       case Some(sym) =>
         sym.symbolInfo match
@@ -1342,7 +1371,7 @@ object FunctionInliner extends ContextLogSupport:
             // path so that self-referential or mutually recursive definitions are detected
             inlinedBody
               .transformUp { case np: PartialQueryApply =>
-                resolvePartialQuery(np, sym :: activeQueries)
+                resolvePartialQuery(np, sym :: activeQueries, applied)
               }
               .asInstanceOf[Relation]
           case si =>

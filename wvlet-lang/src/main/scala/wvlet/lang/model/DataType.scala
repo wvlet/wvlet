@@ -413,8 +413,9 @@ object DataType extends LogSupport:
       ownSharedKeys: List[SharedKeyName] = Nil
   ) extends RelationType(typeName, Nil):
 
-    override def fields: List[NamedType]              = projectedColumns
-    override def isResolved: Boolean                  = projectedColumns.forall(_.isResolved)
+    override def fields: List[NamedType] = projectedColumns
+    // Kept, as the type of a column can be the type of a query, as deep as the query is
+    override val isResolved: Boolean                  = projectedColumns.forall(_.isResolved)
     override lazy val sharedKeys: List[SharedKeyName] =
       ownSharedKeys ++ SharedKeyName.keptBy(projectedColumns, baseType)
 

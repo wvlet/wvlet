@@ -1,0 +1,1 @@
+from t pivot on ulid_string agg count(id)

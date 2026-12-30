@@ -123,7 +123,26 @@ trait SyntaxTreeNode extends TreeNode with Product with LogSupport:
     _postComment = d :: _postComment
     this
 
+  /** A copy with `newArgs`, or this node when they differ only in values for its names */
   protected def copyInstance(newArgs: Seq[AnyRef]): this.type =
+    val args = NameSlots.restore(this, newArgs)
+    if (args ne newArgs) && args.corresponds(productIterator.toSeq)(isSameArg) then
+      this
+    else
+      newInstanceOf(args)
+
+  private def isSameArg(a: Any, b: Any): Boolean =
+    (a, b) match
+      case (x: Seq[?], y: Seq[?]) =>
+        x.corresponds(y)(isSameArg)
+      case (Some(x), Some(y)) =>
+        isSameArg(x, y)
+      case (x: SyntaxTreeNode, y: SyntaxTreeNode) =>
+        x eq y
+      case _ =>
+        a == b
+
+  private def newInstanceOf(newArgs: Seq[AnyRef]): this.type =
     // Using non-JVM reflection to support Scala.js/Scala Native
     try
       val args = newArgs.map { (x: Any) =>
@@ -152,7 +171,7 @@ trait SyntaxTreeNode extends TreeNode with Product with LogSupport:
               e.getMessage
 
         throw StatusCode
-          .COMPILATION_FAILURE
+          .INTERNAL_ERROR
           .newException(
             s"Failed to create ${nodeName} node: ${details}\n[args]${newArgs.mkString(
                 "\n - ",

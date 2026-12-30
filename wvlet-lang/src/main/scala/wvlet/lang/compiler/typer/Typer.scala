@@ -27,6 +27,7 @@ import wvlet.lang.compiler.MethodSymbolInfo
 import wvlet.lang.compiler.ModelSymbolInfo
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Phase
+import wvlet.lang.compiler.QueryLimits
 import wvlet.lang.compiler.TermName
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.remote.RemoteAccess
@@ -739,6 +740,11 @@ object Typer extends Phase("typer") with LogSupport:
     if needsFunctionResolution(current) then
       var continue = true
       var rounds   = 0
+      val growth   = QueryLimits.growthByDefinitions
+      def checked(call: Expression, inlined: Expression): Expression =
+        if growth.isTooLarge(call, inlined) then
+          throw FunctionInliner.tooLarge("The call of a function", call)
+        inlined
       // The names that the query has, not those of the bodies of inlined defs
       val written = java.util.IdentityHashMap[Identifier, Unit]()
       prepared.traverse { case p =>
@@ -837,7 +843,13 @@ object Typer extends Phase("typer") with LogSupport:
                   f.copy(base = newBase, args = newArgs, window = newWindow, filter = newFilter)
                 else
                   f
-              FunctionInliner.resolveFunctionApply(fa, FunctionInliner.inlinePathOf(fa, inlinePath))
+              checked(
+                fa,
+                FunctionInliner.resolveFunctionApply(
+                  fa,
+                  FunctionInliner.inlinePathOf(fa, inlinePath)
+                )
+              )
             case d: DotRef =>
               val q  = inlineExpr(d.qualifier)
               val nd =
@@ -847,7 +859,7 @@ object Typer extends Phase("typer") with LogSupport:
                   d.copy(qualifier = q)
               FunctionInliner.findFunctionDef(nd, bareMember = true) match
                 case Some(m) =>
-                  FunctionInliner.inlineFunctionBody(nd, m, Nil, inlinePath)
+                  checked(nd, FunctionInliner.inlineFunctionBody(nd, m, Nil, inlinePath))
                 case _ =>
                   nd
             case c: SingleColumn =>
@@ -872,17 +884,7 @@ object Typer extends Phase("typer") with LogSupport:
               else
                 g.copy(child = k)
             case other =>
-              val mapped =
-                try
-                  other.mapChildExpressions(inlineExpr)
-                catch
-                  case e: WvletLangException
-                      if expandBareDefs && e.statusCode == StatusCode.COMPILATION_FAILURE =>
-                    // A child identifier in a name slot was expanded: map again without it
-                    expandBareDefs = false
-                    try other.mapChildExpressions(inlineExpr)
-                    finally expandBareDefs = true
-              mapped match
+              other.mapChildExpressions(inlineExpr) match
                 case id: Identifier
                     if id.unresolved && id.nonEmpty && !hasResolvedType(id) &&
                       !(written.containsKey(id) && outerColumns.get(id) == OuterColumn.Known) =>
@@ -894,7 +896,9 @@ object Typer extends Phase("typer") with LogSupport:
                       if expandBareDefs &&
                         !(written.containsKey(id) && outerColumns.containsKey(id))
                       then
-                        FunctionInliner.inlineBareFunction(id, inlinePath)(using ctx)
+                        FunctionInliner
+                          .inlineBareFunction(id, inlinePath)(using ctx)
+                          .map(checked(id, _))
                       else
                         None
                     }

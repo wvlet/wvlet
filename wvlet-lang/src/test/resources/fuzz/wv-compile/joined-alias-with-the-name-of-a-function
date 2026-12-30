@@ -1,0 +1,1 @@
+from t join u as ulid_string on t.id = ulid_string.id

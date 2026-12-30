@@ -2070,26 +2070,56 @@ case class Show(showType: ShowType, inExpr: NameExpr, likePattern: Option[Expres
             NamedType(Name.termName("create_statement"), DataType.StringType)
           )
         )
-      case ShowType.grants =>
-        // The columns of Trino's SHOW GRANTS, which this passes through to without a policy
+      case ShowType.createSchema =>
+        textColumns("create_schema", "create_statement")
+      case ShowType.createMaterializedView =>
+        textColumns("create_materialized_view", "create_statement")
+      case ShowType.createFunction =>
+        textColumns("create_function", "create_statement")
+      case ShowType.stats =>
+        // The columns of Trino's SHOW STATS
         SchemaType(
           parent = None,
-          typeName = Name.typeName("table_grant"),
-          columnTypes = List(
-            "grantor",
-            "grantor_type",
-            "grantee",
-            "grantee_type",
-            "table_catalog",
-            "table_schema",
-            "table_name",
-            "privilege_type",
-            "is_grantable",
-            "with_hierarchy"
-          ).map(c => NamedType(Name.termName(c), DataType.StringType))
+          typeName = Name.typeName("table_stats"),
+          columnTypes = List[NamedType](
+            NamedType(Name.termName("column_name"), DataType.StringType),
+            NamedType(Name.termName("data_size"), DataType.DoubleType),
+            NamedType(Name.termName("distinct_values_count"), DataType.DoubleType),
+            NamedType(Name.termName("nulls_fraction"), DataType.DoubleType),
+            NamedType(Name.termName("row_count"), DataType.DoubleType),
+            NamedType(Name.termName("low_value"), DataType.StringType),
+            NamedType(Name.termName("high_value"), DataType.StringType)
+          )
         )
-      case other =>
-        throw StatusCode.UNEXPECTED_STATE.newException(s"Unexpected show type: ${other}")
+      case ShowType.currentRoles =>
+        textColumns("current_role", "role")
+      case ShowType.roleGrants =>
+        textColumns("role_grant", "role_grants")
+      case ShowType.session =>
+        textColumns("session_property", "name", "value", "default", "type", "description")
+      case ShowType.query =>
+        textColumns("query", "query")
+      case ShowType.grants =>
+        // The columns of Trino's SHOW GRANTS, which this passes through to without a policy
+        textColumns(
+          "table_grant",
+          "grantor",
+          "grantor_type",
+          "grantee",
+          "grantee_type",
+          "table_catalog",
+          "table_schema",
+          "table_name",
+          "privilege_type",
+          "is_grantable",
+          "with_hierarchy"
+        )
+
+  private def textColumns(typeName: String, columns: String*): SchemaType = SchemaType(
+    parent = None,
+    typeName = Name.typeName(typeName),
+    columnTypes = columns.toList.map(c => NamedType(Name.termName(c), DataType.StringType))
+  )
 
 end Show
 
