@@ -854,6 +854,68 @@ class AccessCheckTest extends UniTest:
     s"describe '${path}'"
   )
 
+  test("should take a name for a named query only where the engine does") {
+    // bob may read daily, and not weekly
+    def isRead(dbType: DBType, name: String, ref: String): Boolean =
+      val c = newCompiler(bob)
+      c.setDefaultCatalog(newCatalog("sales", dbType))
+      val q = s"with ${name} as (select * from daily) select * from ${ref}"
+      try
+        sqlOf(c, q, isSQL = true)
+        true
+      catch
+        case e: WvletLangException if e.statusCode == StatusCode.PERMISSION_DENIED =>
+          false
+    for db <- Seq(DBType.DuckDB, DBType.Trino, DBType.Hive, DBType.Snowflake) do
+      (db, isRead(db, "x", "x")) shouldBe (db, true)
+      (db, isRead(db, "Weekly", "WEEKLY")) shouldBe (db, true)
+      (db, isRead(db, "x", "weekly")) shouldBe (db, false)
+      // Letters whose case engines don't agree on
+      (db, isRead(db, "\"é\"", "\"é\"")) shouldBe (db, true)
+      (db, isRead(db, "\"é\"", "\"É\"")) shouldBe (db, false)
+    // Snowflake keeps the case of quoted names
+    isRead(DBType.DuckDB, "\"weekly\"", "weekly") shouldBe true
+    isRead(DBType.Snowflake, "\"weekly\"", "weekly") shouldBe false
+    isRead(DBType.Snowflake, "\"weekly\"", "\"WEEKLY\"") shouldBe false
+    isRead(DBType.Snowflake, "\"weekly\"", "\"weekly\"") shouldBe true
+  }
+
+  test("should check a name that no catalog knows wherever it may not be a named query") {
+    // Another program may have made the table since the catalog was read
+    def codeOf(run: => Any): Option[StatusCode] =
+      try
+        run
+        None
+      catch
+        case e: WvletLangException =>
+          Some(e.statusCode)
+    val d = "(select id from daily)"
+    Seq(
+      s"with late as ${d} select * from late",
+      s"with a as ${d}, late as (select * from a) select * from late, a",
+      s"with recursive late as (select id from daily union all select id from late) select * from late"
+    ).foreach(q => (q, codeOf(sqlOf(newCompiler(bob), q, isSQL = true))) shouldBe (q, None))
+    // Compiled only, since the generation of the SQL checks the names again
+    def isRefused(q: String, isSQL: Boolean) =
+      (q, codeOf(planOf(newCompiler(bob), q, isSQL))) shouldBe
+        (q, Some(StatusCode.PERMISSION_DENIED))
+    Seq(
+      "with late as (select * from late) select * from late",
+      s"with a as (select * from late), late as ${d} select * from a",
+      s"with recursive a as (select * from late), late as ${d} select * from a",
+      "with recursive late as (select id from late union all select id from daily) select * from late",
+      s"with recursive late as (select * from late) select * from late",
+      s"select * from (with late as ${d} select * from late) as t, late as u",
+      s"select id from (with late as ${d} select * from late) as t union all select id from late",
+      s"with late as ${d} select * from analytics.late"
+    ).foreach(isRefused(_, isSQL = true))
+    Seq(
+      "with late as { from daily }\nfrom late\n\nfrom late",
+      "model m = { from late }\nwith late as { from daily }\nfrom m",
+      "with late as { from late }\nfrom late"
+    ).foreach(isRefused(_, isSQL = false))
+  }
+
   test("should read a remote path only with a grant on its location") {
     withLocations {
       val ac  = InMemoryAccessControl(policy)
