@@ -24,8 +24,11 @@ class CliReferenceTest extends UniTest:
   private lazy val commands: Map[String, CommandSpec] = commandsOf(Nil).toMap
   private lazy val globalPrefixes: Seq[String]        = commands("").options.flatMap(_.prefixes)
   private lazy val reference: Seq[Section]            = sectionsOf(Files.readString(referencePage))
-  private lazy val usages: Seq[Usage]                 = reference.flatMap(usagesOf(_, isCommand))
-  private lazy val launcherUsages: Seq[Usage]         = usages.filter(u => isCommand(u.command))
+  private lazy val usages: Seq[Usage]                 = reference.flatMap(
+    usagesOf(_, c => isCommand(c) && !isGroup(c))
+  )
+
+  private lazy val launcherUsages: Seq[Usage] = usages.filter(u => isCommand(u.command))
 
   private def commandsOf(path: Seq[String]): Seq[(String, CommandSpec)] =
     val spec = CommandSpec.of(WvletMain.launcher, path)
