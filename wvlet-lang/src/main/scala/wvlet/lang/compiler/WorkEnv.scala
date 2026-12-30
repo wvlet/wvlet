@@ -61,14 +61,12 @@ case class WorkEnv(path: String = ".", logLevel: LogLevel = Logger.getDefaultLog
   val compilerLogger: Logger = Logger("wvlet.lang.runner")
 
   lazy val errorLogger: Logger =
-    val l = Logger("wvlet.lang.runner.error")
-    initLogger(l, errorFile)
+    val l = fileLogger("error", errorFile)
     l.setLogLevel(logLevel)
     l
 
   lazy val outLogger: Logger =
-    val l = Logger("wvlet.lang.runner.out")
-    initLogger(l, logFile)
+    val l = fileLogger("out", logFile)
     l.setLogLevel(logLevel)
     l
 
@@ -112,6 +110,11 @@ case class WorkEnv(path: String = ".", logLevel: LogLevel = Logger.getDefaultLog
 end WorkEnv
 
 object WorkEnv:
+  // A logger per file: the process shares loggers by name, so with one name the work folder opened
+  // last would get the lines of all others
+  private[compiler] def loggerNameOf(kind: String, fileName: String): String =
+    s"wvlet.lang.runner.${fileName.replace('.', '_')}.${kind}"
+
   /**
     * The user's home folder on every platform. `sys.props("user.home")` is unset on Node.js, where
     * it would put caches and the REPL history under a `null` folder

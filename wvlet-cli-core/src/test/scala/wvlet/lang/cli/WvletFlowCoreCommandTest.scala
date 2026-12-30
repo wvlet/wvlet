@@ -1,7 +1,6 @@
 package wvlet.lang.cli
 
 import wvlet.uni.io.FileSystem
-import wvlet.uni.io.IOOperationException
 import wvlet.uni.test.UniTest
 
 import java.io.ByteArrayOutputStream
@@ -15,12 +14,7 @@ class WvletFlowCoreCommandTest extends UniTest:
       FileSystem.writeString(dir.resolve("flows.wv"), flows)
       body(dir.path)
     finally
-      // The runner's log is one for the process, so another test may write to it here meanwhile
-      try
-        FileSystem.deleteRecursively(dir)
-      catch
-        case e: IOOperationException =>
-          debug(s"Can't delete ${dir}: ${e.getMessage}")
+      FileSystem.deleteRecursively(dir)
 
   private def flow(args: String*): String =
     val out = ByteArrayOutputStream()

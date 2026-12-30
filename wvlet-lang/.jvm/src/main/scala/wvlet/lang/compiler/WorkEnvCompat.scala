@@ -9,7 +9,8 @@ trait WorkEnvCompat:
 
   def isScalaJS: Boolean = false
 
-  protected def initLogger(l: Logger, fileName: String): Logger =
+  protected def fileLogger(kind: String, fileName: String): Logger =
+    val l      = Logger(WorkEnv.loggerNameOf(kind, fileName))
     val config = FileLogHandlerConfig(fileName).withFormatter(SourceCodeLogFormatter)
     l.resetHandler(SharedAppendLogHandler(config))
     l
