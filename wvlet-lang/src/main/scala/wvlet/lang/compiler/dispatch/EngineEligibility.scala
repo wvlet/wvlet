@@ -764,7 +764,24 @@ object EngineEligibility:
           case other =>
             other
         }
-      def keysUnder(r: Relation): List[Expression] = groupsOf(r).toList.flatMap(keysIn)
+      // The keys, and the conditions over the groups
+      def namesOverGroups(r: Relation): List[Expression] =
+        r match
+          case f: Filter =>
+            f.filterExpr :: namesOverGroups(f.child)
+          case g: GroupBy =>
+            keysIn(g)
+          case _ =>
+            Nil
+      // `group by a.v as id` would make `b.id` look like the key
+      def renamesKey(g: GroupBy): Boolean = g
+        .groupingKeys
+        .exists {
+          case UnresolvedGroupingKey(n, e: NameExpr, _) =>
+            n.nonEmpty && !n.leafName.equalsIgnoreCase(e.leafName)
+          case _ =>
+            true
+        }
       // The conditions, keys, and tables below a select. Braces would become a subquery
       def sourceOf(r: Relation): Option[(List[(String, String)], List[Expression])] =
         r match
@@ -800,16 +817,17 @@ object EngineEligibility:
                 }
                 // Keys are known by their names, so in groups a name must have one table
                 val inGroups =
-                  keysOf(source).isEmpty || {
-                    val owners = (keysUnder(source) ++ values)
-                      .flatMap(nodesOf)
-                      .collect { case n: NameExpr =>
-                        scope.ownerOf(n).map(n.leafName.toLowerCase -> _)
-                      }
-                      .flatten
-                      .distinct
-                    owners.map(_._1).distinct.size == owners.size
-                  }
+                  keysOf(source).isEmpty ||
+                    !groupsOf(source).exists(renamesKey) && {
+                      val owners = (namesOverGroups(source) ++ values)
+                        .flatMap(nodesOf)
+                        .collect { case n: NameExpr =>
+                          scope.ownerOf(n).map(n.leafName.toLowerCase -> _)
+                        }
+                        .flatten
+                        .distinct
+                      owners.map(_._1).distinct.size == owners.size
+                    }
                 if inGroups && (es ++ values).forall(scope.knows) then
                   spansOf(source)
                 else
@@ -844,7 +862,11 @@ object EngineEligibility:
                 .head
                 .forall { f =>
                   val name = f.name.name.toLowerCase
-                  typeReason(name, f.dataType).isEmpty && kindOfName(name) != "other"
+                  // `max` has one open type for whole numbers and decimals
+                  typeReason(name, f.dataType).isEmpty && kindOfName(name) != "other" && (
+                    digitsOf(f.dataType).isDefined || kindOfName(name) != "number" ||
+                      digitsOfNames.of(name).exists(_.distinct.size == 1)
+                  )
                 }
           Option.when(!same || !o.children.forall(isPlain))(
             "combines relations whose columns differ, or that have an order"
@@ -896,7 +918,12 @@ object EngineEligibility:
       r match
         case Sort(p: Project, keys, _, _) =>
           // An aggregate of a selected value would be over the single row
-          val selected = definitionsIn(p.selectItems).map(_._1).toSet
+          val selected =
+            p.selectItems
+              .collect { case c: SingleColumn =>
+                c.nameExpr.leafName.toLowerCase
+              }
+              .toSet
           keysOf(p.child).isEmpty && p.selectItems.exists(hasAggregate) &&
           !keys
             .filter(hasAggregate)
@@ -1466,7 +1493,20 @@ object EngineEligibility:
       val known =
         read.flatMap(_.relationType.fields).map(_.name.name.toLowerCase).toSet ++ qualifiers ++
           unnamed.map(_.toLowerCase)
-      tables.forall(t => read.exists(_.name.name.equalsIgnoreCase(t))) &&
+      // A column that an inner select drops can only be one of the row around the subquery
+      def dropsColumns(r: SyntaxTreeNode): Boolean = ownNodes(r).exists {
+        case _: Project | _: Agg | _: ExcludeColumnsFromRelation | _: RenameColumnsFromRelation =>
+          true
+        case _ =>
+          false
+      }
+      val readsLess = nodes.exists {
+        case r: (Filter | GroupBy | Project | Agg | Join | AddColumnsToRelation) =>
+          r.children.exists(dropsColumns)
+        case _ =>
+          false
+      }
+      !readsLess && tables.forall(t => read.exists(_.name.name.equalsIgnoreCase(t))) &&
       nodes.forall {
         case n: NameExpr if notRead.exists(_ eq n) =>
           true

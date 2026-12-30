@@ -585,6 +585,8 @@ class EngineEligibilityTest extends UniTest:
       // `v` is a column of the table around it and of the nested one
       "from t where id > { from u where uid in (from t select id) and v = 'a' select uid.max } select id",
       "from t where id in (from u where uid in (from t select id) and v = 'a' select uid) select id",
+      // The inner select drops `v`, so it is the one of the table around it
+      "from t where id in (from { from t select id } where v = 'a' select id) select id",
       // Without an equality, engines have no join for it
       "from t where exists { from u where uid > id } select id",
       "from t where exists { from u where uid = 1 or uid = id } select id",
@@ -620,7 +622,8 @@ class EngineEligibilityTest extends UniTest:
       "from t select id concat { from t select id order by id limit 1 }",
       "from t select id intersect all { from t select id }",
       "from t select id except all { from t select id }",
-      "from t group by id agg v.max as x concat { from t group by id agg d.max as x }"
+      "from t group by id agg v.max as x concat { from t group by id agg d.max as x }",
+      "from t group by v agg id.max as x concat { from t group by v agg amount.max as x }"
     )
     refusals.filter(q => verdict(q).isEligible) shouldBe Nil
   }
@@ -636,7 +639,9 @@ class EngineEligibilityTest extends UniTest:
       "from t as a join t as b on a.id = b.id select *",
       "from { from t as a join t as b on a.id = b.id } select id",
       // `b.id` isn't the key
-      "from t as a join t as b on a.v = b.v group by a.id agg b.id as x, _.count as n"
+      "from t as a join t as b on a.v = b.v group by a.id agg b.id as x, _.count as n",
+      "from t as a join t as b on a.v = b.v group by a.id where b.id is not null agg _.count as n",
+      "from t as a join t as b on a.id = b.id group by a.v as id agg b.id as x, _.count as n"
     )
     refusals.filterNot(q => verdict(q).reasons.exists(_.contains(shares))) shouldBe Nil
   }
@@ -645,6 +650,7 @@ class EngineEligibilityTest extends UniTest:
     allowed("from t select _.count as n order by count(*) limit 1")
     allowed("from t select _.count as n limit 1")
     refused("from t select id.max as m order by m.max", "outside agg and select")
+    refused("from t select id.max as max order by max.max", "outside agg and select")
     refused("from t group by v agg _.count as n limit 1", "has a limit")
     refused("from t group by v agg _.count as n order by count(*)", "outside agg and select")
   }
