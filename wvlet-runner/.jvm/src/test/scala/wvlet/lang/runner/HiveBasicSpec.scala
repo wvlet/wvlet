@@ -45,7 +45,6 @@ class HiveBasicSpec extends ConnectorSpecRunner("spec/basic", _ != "concat-value
         "json-pointer",
         "stdlib_array",
         "stdlib_binary",
-        "stdlib_datetime",
         "stdlib_ids",
         "stdlib_map",
         "stdlib_map_agg",
