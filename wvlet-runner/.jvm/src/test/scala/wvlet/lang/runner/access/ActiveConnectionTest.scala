@@ -288,9 +288,12 @@ class ConnectorInformationSchemaTest extends SeveralConnectors:
   }
 
   test("should read the views by the name of the connector's own catalog") {
-    val query = "from wvlet.information_schema.columns select table_name"
-    run(trent, query) shouldBe Seq("t")
-    tryRun(Principal("nobody", org = Some("acme")), query) shouldBe Nil
+    val nobody = Principal("nobody", org = Some("acme"))
+    // `memory` is the catalog in the rows of the views, which tools qualify names by
+    for name <- Seq("wvlet", "WVLET", "memory") do
+      val query = s"from ${name}.information_schema.columns select table_name"
+      (name, run(trent, query)) shouldBe (name, Seq("t"))
+      (name, tryRun(nobody, query)) shouldBe (name, Nil)
   }
 
 end ConnectorInformationSchemaTest

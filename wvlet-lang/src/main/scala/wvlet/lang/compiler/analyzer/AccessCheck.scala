@@ -898,14 +898,15 @@ object AccessCheck extends Phase("access-check"):
           case s :: _ :: Nil =>
             isInformationSchema(s)
           case c :: s :: _ :: Nil =>
-            isInformationSchema(s) &&
-            (isDatabase(c) || c == ctx.catalog.catalogName && isVisibleCatalog(c))
+            isInformationSchema(s) && (isDatabase(c) || isOwnCatalogName(c))
           case _ =>
             false
       ctx.catalog.dbType == DBType.Wvlet && pinnedConnection.forall(_ == defaultConnection) &&
       !g.isAdmin && isShared && {
         val hidden = Option
-          .when(parts.size == 3)(SecurableObject.table(parts.head, "information_schema", parts(2)))
+          .when(parts.size == 3 && isDatabase(parts.head))(
+            SecurableObject.table(parts.head, "information_schema", parts(2))
+          )
           .filter(_ => !isVisibleCatalog(parts.head))
         hidden.foreach(readObject(_, name, span, Set.empty))
         val isListing = hidden.isEmpty && listingViews(parts.last.toLowerCase)
@@ -915,6 +916,12 @@ object AccessCheck extends Phase("access-check"):
           g.addCheckedTable(name)
         isListing
       }
+
+    // The active engine's catalog by its name, or by the one that its `table_catalog` column has
+    private def isOwnCatalogName(name: String): Boolean =
+      val own = ctx.catalog.catalogName
+      name.equalsIgnoreCase(own) && isVisibleCatalog(own) ||
+      name.equalsIgnoreCase("memory") && ctx.connectorCatalog(name).isEmpty
 
     private def readTable(s: TableScan): Unit =
       if s.connectorName.isDefined || !readListing(s.name, s.span) then
