@@ -15,6 +15,7 @@ package wvlet.lang.jdbc
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.embedded.BoundQuery
 import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.lang.embedded.WvletEmbedCursor
@@ -82,20 +83,19 @@ class WvletConnection(
   private var cancelPending = false
 
   /**
-    * Run `text` of statement `owner` in `language`, returning at most `maxRows` rows when positive;
-    * large results are read from a temporary file. With `timeoutSeconds` > 0, the query is
-    * cancelled that long after it gets the engine, failing with SQLTimeoutException
+    * Run `q` of statement `owner`, returning at most `maxRows` rows when positive; large results
+    * are read from a temporary file. With `timeoutSeconds` > 0, the query is cancelled that long
+    * after it gets the engine, failing with SQLTimeoutException
     */
   private[jdbc] def run(
-      text: String,
-      language: QueryLanguage,
+      q: BoundQuery,
       owner: AnyRef,
       timeoutSeconds: Int,
       maxRows: Int
   ): WvletEmbedCursor =
     val rows =
       running(owner, timeoutSeconds)(cancelled =>
-        backend.openQuery(text, language, maxRows, streamResults, cancelled)
+        backend.openQuery(q, maxRows, streamResults, cancelled)
       )
     // Each pull of a streamed result runs as a call of `owner`, which its cancel reaches
     rows.setPullGuard(
@@ -106,7 +106,7 @@ class WvletConnection(
 
   /** Run `text` in `lang`, with every row in memory and errors as SQLExceptions */
   private[jdbc] def runIn(text: String, lang: QueryLanguage): WvletEmbedResult =
-    running(null, 0)(cancelled => backend.query(text, lang, cancelled))
+    running(null, 0)(cancelled => backend.query(BoundQuery.of(text, lang), cancelled))
 
   private def running[A](owner: AnyRef | Null, timeoutSeconds: Int)(body: (() => Boolean) => A): A =
     checkOpen()

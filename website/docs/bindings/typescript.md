@@ -147,6 +147,10 @@ const { rows } = await db.query('from orders limit 10');
 - Values that DuckDB or Trino returns are strings, whatever their type.
 - DuckDB also needs `npm install koffi` and the DuckDB library.
 
+### Query history
+
+Queries are recorded in `~/.wvlet/history` on your computer, with their duration, status, and error, but without the values of parameters. [Query history](query-history.md) shows how to read, delete, and turn it off. To turn it off, set the environment variable `WVLET_HISTORY=off`.
+
 ## Compile queries to SQL
 
 `WvletCompiler` turns a Wvlet query into the SQL of another engine, for a database client to run. It works in Node.js and in browsers:

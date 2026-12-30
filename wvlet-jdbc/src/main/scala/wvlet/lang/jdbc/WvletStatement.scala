@@ -13,7 +13,7 @@
  */
 package wvlet.lang.jdbc
 
-import wvlet.lang.embedded.QueryLanguage
+import wvlet.lang.embedded.BoundQuery
 import wvlet.lang.embedded.WvletEmbedResult
 
 import java.sql.Connection
@@ -45,11 +45,13 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
       throw SQLException("The statement is closed", "HY010")
     connection.checkOpen()
 
-  /** Run `text` and keep its rows or update count. True when it returned columns */
-  protected def run(text: String, language: QueryLanguage = connection.language): Boolean =
+  /** Run a query and keep its rows or update count. True when it returned columns */
+  protected def run(text: String): Boolean = run(BoundQuery.of(text, connection.language))
+
+  protected def run(q: BoundQuery): Boolean =
     checkOpen()
     closeResult()
-    val rows = connection.run(text, language, this, queryTimeout, maxRows)
+    val rows = connection.run(q, this, queryTimeout, maxRows)
     if rows.columns.nonEmpty then
       currentResult = new WvletResultSet(rows, this, maxRows)
       updateCount = -1

@@ -33,11 +33,16 @@ class WvletEmbedCursor private[lang] (
     source: Iterator[IndexedSeq[Any]],
     onClose: () => Unit,
     onCancel: () => Unit = () => (),
-    arrowWriter: ((Array[Byte], Long) => Unit) => Unit = _ => ()
+    arrowWriter: ((Array[Byte], Long) => Unit) => Unit = _ => (),
+    private[embedded] val rowCount: Option[Long] = None,
+    private[embedded] val isStreaming: Boolean = false
 ) extends Iterator[WvletEmbedRow]
     with AutoCloseable:
   @volatile
   private var closed = false
+
+  @volatile
+  private var cancelled = false
 
   // Runs each pull of a streaming cursor, e.g. as a call of its JDBC statement so that a cancel
   // of the statement reaches it
@@ -64,12 +69,40 @@ class WvletEmbedCursor private[lang] (
       case e: Throwable if closed =>
         throw WvletEmbedCursor.closedError
 
-  override def hasNext: Boolean = read(source.hasNext)
+  // Called once with the number of rows read, when the query of a streaming cursor ends
+  private var ended: (Option[Long], Option[Throwable]) => Unit = (_, _) => ()
+  private var rowsRead                                         = 0L
+
+  private[embedded] def onEnd(f: (Option[Long], Option[Throwable]) => Unit): Unit = ended = f
+
+  private def end(failure: Option[Throwable]): Unit =
+    val f = synchronized {
+      val e = ended
+      ended = (_, _) => ()
+      e
+    }
+    f(Option.when(failure.isEmpty)(rowsRead), failure)
+
+  private def pull[A](body: => A): A =
+    try
+      read(body)
+    catch
+      case e: Throwable if !closed =>
+        end(Some(e))
+        throw e
+
+  override def hasNext: Boolean =
+    val more = pull(source.hasNext)
+    if !more then
+      end(None)
+    more
 
   private lazy val positions = ColumnPositions(columns)
 
   override def next(): WvletEmbedRow =
-    read(source.next()) match
+    val row = pull(source.next())
+    rowsRead += 1
+    row match
       case r: WvletEmbedRow =>
         r
       case values =>
@@ -77,7 +110,7 @@ class WvletEmbedCursor private[lang] (
 
   /** Read the remaining rows into a [[WvletEmbedResult]], and close the cursor */
   def toResult: WvletEmbedResult =
-    try WvletEmbedResult.of(columns, read(source.toIndexedSeq))
+    try WvletEmbedResult.of(columns, this.toIndexedSeq)
     finally close()
 
   /** Pass every row of an unread cursor to `emit` as Arrow IPC streams with their row counts */
@@ -89,7 +122,9 @@ class WvletEmbedCursor private[lang] (
     * Stop a streaming cursor's query between reads: the next read fails with `QUERY_CANCELLED`. A
     * read already running is stopped by [[WvletEmbed.cancel]]
     */
-  def cancel(): Unit = onCancel()
+  def cancel(): Unit =
+    cancelled = true
+    onCancel()
 
   /** Release the rows, deleting their temporary file */
   override def close(): Unit =
@@ -99,6 +134,9 @@ class WvletEmbedCursor private[lang] (
       wasOpen
     }
     if first then
+      end(
+        Option.when(cancelled)(StatusCode.QUERY_CANCELLED.newException("The query was cancelled"))
+      )
       onClose()
 
 end WvletEmbedCursor

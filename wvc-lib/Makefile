@@ -7,6 +7,9 @@ OUT_DIR=../target/out/native0.5/scala-$(SCALA_VERSION)/wvc-lib
 
 ARGS:="--help"
 
+# The tests must not write to the query history of who runs them
+export WVLET_HISTORY=off
+
 clean:
 	rm -rf $(TARGET)/test-* $(OUT_DIR)/*.a $(OUT_DIR)/*.so
 

@@ -89,6 +89,10 @@ char *r = wvlet_engine_query_json_with(engine,
 - Strings, numbers, booleans, and `null` are plain JSON. Other types are an object with a `type` (`decimal`, `double`, `date`, `time`, `timestamp`, or `timestamptz`) and a `value` string.
 - `"language":"sql"` runs SQL text, and `"language":"auto"` detects the language.
 
+## Query history
+
+Queries are recorded in `~/.wvlet/history` on your computer, with their duration, status, and error, but without the values of parameters. [Query history](query-history.md) shows how to read, delete, and turn it off. To turn it off for one engine, open it with `"history":false`. `"client":"myapp"` names your program in the history.
+
 ## C
 
 ```c

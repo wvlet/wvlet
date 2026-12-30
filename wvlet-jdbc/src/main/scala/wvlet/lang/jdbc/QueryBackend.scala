@@ -14,7 +14,7 @@
 package wvlet.lang.jdbc
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.embedded.QueryLanguage
+import wvlet.lang.embedded.BoundQuery
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.lang.embedded.WvletEmbedColumn
 import wvlet.lang.embedded.WvletEmbedCursor
@@ -25,15 +25,15 @@ import wvlet.lang.runner.connector.WvletStatementClient
 /** Where a [[WvletConnection]] runs its statements: an engine in this process, or a server */
 private[jdbc] trait QueryBackend extends AutoCloseable:
   def openQuery(
-      text: String,
-      language: QueryLanguage,
+      q: BoundQuery,
       maxRows: Int,
       stream: Boolean,
       cancelled: () => Boolean
   ): WvletEmbedCursor
 
-  def query(text: String, language: QueryLanguage, cancelled: () => Boolean): WvletEmbedResult =
-    openQuery(text, language, 0, false, cancelled).toResult
+  /** Run a query of the driver itself, such as one for metadata */
+  def query(q: BoundQuery, cancelled: () => Boolean): WvletEmbedResult =
+    openQuery(q, 0, false, cancelled).toResult
 
   /** Stop the running call */
   def cancel(): Unit
@@ -49,18 +49,14 @@ private[jdbc] trait QueryBackend extends AutoCloseable:
 /** The engine in this process: `jdbc:wvlet:<folder>` */
 private[jdbc] class EmbeddedBackend(engine: WvletEmbed) extends QueryBackend:
   override def openQuery(
-      text: String,
-      language: QueryLanguage,
+      q: BoundQuery,
       maxRows: Int,
       stream: Boolean,
       cancelled: () => Boolean
-  ): WvletEmbedCursor = engine.openQuery(text, language, maxRows, stream, cancelled)
+  ): WvletEmbedCursor = engine.openQuery(q, maxRows, stream, cancelled)
 
-  override def query(
-      text: String,
-      language: QueryLanguage,
-      cancelled: () => Boolean
-  ): WvletEmbedResult = engine.query(text, language, cancelled)
+  override def query(q: BoundQuery, cancelled: () => Boolean): WvletEmbedResult = engine
+    .queryUnrecorded(q, cancelled)
 
   override def cancel(): Unit               = engine.cancel()
   override def spoolOpenStreams(): Unit     = engine.spoolOpenStreams()
@@ -80,15 +76,14 @@ private[jdbc] class RemoteBackend(client: WvletStatementClient) extends QueryBac
   private val open = java.util.concurrent.ConcurrentHashMap.newKeySet[WvletEmbedCursor]()
 
   override def openQuery(
-      text: String,
-      language: QueryLanguage,
+      q: BoundQuery,
       maxRows: Int,
       stream: Boolean,
       cancelled: () => Boolean
   ): WvletEmbedCursor =
     if cancelled() then
       throw StatusCode.QUERY_CANCELLED.newException("The query was cancelled")
-    val result = client.execute(text, Some(language.toString.toLowerCase))
+    val result = client.execute(q.text, Some(q.language.toString.toLowerCase))
     running = result
     try
       if cancelled() then

@@ -32,11 +32,17 @@ import scala.jdk.CollectionConverters.*
   *   database '<path>' if not exists` and `use`. Without it, tables live in memory
   * @param profile
   *   a profile whose connectors queries can reach
+  * @param history
+  *   whether queries are recorded in the user's query history, `history` in the Wvlet home folder
+  * @param client
+  *   the name of the program or binding in the query history
   */
 case class WvletEmbedConfig(
     baseDir: String = ".",
     database: Option[String] = None,
-    profile: Option[Profile] = None
+    profile: Option[Profile] = None,
+    history: Boolean = true,
+    client: String = WvletEmbedConfig.DefaultClient
 ):
   def withBaseDir(baseDir: String): WvletEmbedConfig   = copy(baseDir = baseDir)
   def withDatabase(database: String): WvletEmbedConfig = copy(database = Some(database))
@@ -49,10 +55,14 @@ case class WvletEmbedConfig(
     * @throws WvletLangException
     *   INVALID_ARGUMENT when there is none
     */
-  def withProfile(name: String): WvletEmbedConfig = withProfile(Profile.requireProfile(name))
-  def noProfile(): WvletEmbedConfig               = copy(profile = None)
+  def withProfile(name: String): WvletEmbedConfig     = withProfile(Profile.requireProfile(name))
+  def noProfile(): WvletEmbedConfig                   = copy(profile = None)
+  def withHistory(history: Boolean): WvletEmbedConfig = copy(history = history)
+  def withClient(client: String): WvletEmbedConfig    = copy(client = client)
 
 object WvletEmbedConfig:
+  private[lang] val DefaultClient = "embedded"
+
   /** The default options, to change with the `with` methods, e.g. from Java */
   def defaults(): WvletEmbedConfig = WvletEmbedConfig()
 
@@ -65,17 +75,23 @@ object WvletEmbedConfig:
     */
   def fromJson(json: String): WvletEmbedConfig =
     OptionsJson
-      .fields(json, "open", Seq("baseDir", "database", "profile"))
+      .fields(json, "open", Seq("baseDir", "database", "profile", "history", "client"))
       .foldLeft(WvletEmbedConfig()) { case (c, (key, value)) =>
-        val s = OptionsJson.string(key, value)
+        def s = OptionsJson.string(key, value)
         key match
           case "baseDir" =>
             c.withBaseDir(s)
           case "database" =>
             c.withDatabase(s)
+          case "history" =>
+            c.withHistory(OptionsJson.boolean(key, value))
+          case "client" =>
+            c.withClient(s)
           case _ =>
             c.withProfile(s)
       }
+
+end WvletEmbedConfig
 
 /**
   * Options of [[WvletEmbed.query]], [[WvletEmbed.openQuery]], and [[WvletEmbed.queryArrow]]
@@ -184,6 +200,13 @@ private object OptionsJson:
           o.v.filterNot(_._2.isInstanceOf[JSONNull])
         case _ =>
           throw invalid(s"The ${what} options must be a JSON object")
+
+  def boolean(key: String, value: JSONValue): Boolean =
+    value match
+      case b: JSONBoolean =>
+        b.v
+      case _ =>
+        throw invalid(s"${key} must be true or false")
 
   def string(key: String, value: JSONValue): String =
     value match

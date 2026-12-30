@@ -58,9 +58,7 @@ class WvletPreparedStatement(connection: WvletConnection, sql: String)
     execute()
     0
 
-  override def execute(): Boolean = runBound(bound)
-
-  private def runBound(q: BoundQuery): Boolean = run(q.text, q.language)
+  override def execute(): Boolean = run(bound)
 
   override def addBatch(): Unit =
     checkOpen()
@@ -75,7 +73,7 @@ class WvletPreparedStatement(connection: WvletConnection, sql: String)
     try
       batched
         .map { q =>
-          runBound(q)
+          run(q)
           0
         }
         .toArray

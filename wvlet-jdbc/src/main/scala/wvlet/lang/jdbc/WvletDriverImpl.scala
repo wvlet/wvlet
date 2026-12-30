@@ -19,6 +19,7 @@ import wvlet.lang.catalog.{ConnectorConfig, Profile}
 import wvlet.lang.compiler.WvletHome
 import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.embedded.WvletEmbed
+import wvlet.lang.embedded.WvletEmbedConfig
 import wvlet.lang.runner.connector.WvletStatementClient
 
 import java.net.URLDecoder
@@ -46,6 +47,7 @@ import scala.util.control.NonFatal
   *     opens, e.g. to define the models tools list
   *   - `stream_results` (in-process only): read rows from the running query as the result set is
   *     read
+  *   - `history` (in-process only): `false` keeps the connection's queries out of the query history
   *   - `token` (server only): the server's bearer token or API key; `password` is read when it is
   *     unset, for tools that only ask for a user and a password
   *   - `profile`: a profile whose connectors queries can reach, from `~/.wvlet/profiles.json` for
@@ -90,7 +92,7 @@ class WvletDriverImpl private[jdbc] (findProfile: String => Option[Profile]) ext
       property: String => Option[String],
       language: QueryLanguage
   ): Connection =
-    Seq("init", "stream_results")
+    Seq("init", "stream_results", "history")
       .filter(property(_).isDefined)
       .foreach(p => throw SQLException(s"${p} applies only to jdbc:wvlet:<folder>", "08001"))
     val client = WvletStatementClient(
@@ -154,12 +156,15 @@ class WvletDriverImpl private[jdbc] (findProfile: String => Option[Profile]) ext
         folder
     if !Files.isDirectory(Paths.get(baseDir)) then
       throw SQLException(s"Not a folder: ${baseDir}", "08001")
+    val config = WvletEmbedConfig(baseDir)
+      .withClient("jdbc")
+      .withHistory(booleanOf("history", property).getOrElse(true))
     val engine =
       property("profile") match
         case Some(name) =>
-          openWithProfile(baseDir, name)
+          openWithProfile(config, name)
         case None =>
-          WvletEmbed.open(baseDir)
+          WvletEmbed.open(config)
     try
       property("init").foreach { init =>
         val path = Paths.get(baseDir).resolve(init)
@@ -177,12 +182,7 @@ class WvletDriverImpl private[jdbc] (findProfile: String => Option[Profile]) ext
           case NonFatal(e) =>
             throw SQLException(s"The init file ${init} failed: ${e}", "08001", e)
       }
-      val streamResults = property("stream_results").exists { v =>
-        v.toBooleanOption
-          .getOrElse(
-            throw SQLException(s"Invalid stream_results: ${v}. Use true or false", "08001")
-          )
-      }
+      val streamResults = booleanOf("stream_results", property).getOrElse(false)
       WvletConnection(EmbeddedBackend(engine), url, language, streamResults)
     catch
       case NonFatal(e) =>
@@ -191,12 +191,18 @@ class WvletDriverImpl private[jdbc] (findProfile: String => Option[Profile]) ext
 
   end connectEmbedded
 
-  private def openWithProfile(baseDir: String, name: String): WvletEmbed =
+  private def booleanOf(name: String, property: String => Option[String]): Option[Boolean] =
+    property(name).map(v =>
+      v.toBooleanOption
+        .getOrElse(throw SQLException(s"Invalid ${name}: ${v}. Use true or false", "08001"))
+    )
+
+  private def openWithProfile(config: WvletEmbedConfig, name: String): WvletEmbed =
     try
       val profile = findProfile(name).getOrElse(
         throw SQLException(s"No profile '${name}' in ${WvletHome.pathOf("profiles.json")}", "08001")
       )
-      WvletEmbed.open(baseDir, profile)
+      WvletEmbed.open(config.withProfile(profile))
     catch
       case e: WvletLangException =>
         throw SQLException(
@@ -220,6 +226,9 @@ class WvletDriverImpl private[jdbc] (findProfile: String => Option[Profile]) ext
     stream.description =
       "Read rows from the running query as the result set is read, instead of after it ends"
     stream.choices = Array("true", "false")
+    val history = DriverPropertyInfo("history", "true")
+    history.description = "Whether to record queries in the query history of this computer's user"
+    history.choices = Array("true", "false")
     val token = DriverPropertyInfo("token", null)
     token.description = "jdbc:wvlet://host only: the server's bearer token or API key"
     val profile = DriverPropertyInfo("profile", null)
@@ -229,7 +238,7 @@ class WvletDriverImpl private[jdbc] (findProfile: String => Option[Profile]) ext
     ssl.description =
       "jdbc:wvlet://host only: connect with HTTPS. By default true, except for this machine"
     ssl.choices = Array("true", "false")
-    Array(init, language, stream, token, profile, ssl)
+    Array(init, language, stream, history, token, profile, ssl)
 
   override def getMajorVersion: Int     = WvletDriverImpl.versionPart(0)
   override def getMinorVersion: Int     = WvletDriverImpl.versionPart(1)

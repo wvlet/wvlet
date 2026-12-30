@@ -46,7 +46,7 @@ To query a [Wvlet server](../usage/remote-server.md) instead of an engine in the
 - The driver connects with HTTPS on port 443, or with HTTP on port 9090 to a server on the same machine. `ssl=true` and `ssl=false` choose one yourself. Without HTTPS, the token crosses the network in clear text.
 - A connection is one session on the server, so `model` definitions and saved tables stay available to later statements on the same connection.
 - Rows come from the server in Arrow batches, several at a time, as the `ResultSet` is read. Nothing is written to the tool's disk.
-- `init`, `stream_results`, and user-defined functions are for the in-process engine only. To define models for a server, put them in the server's folder.
+- `init`, `stream_results`, `history`, and user-defined functions are for the in-process engine only. To define models for a server, put them in the server's folder.
 - File paths in queries resolve on the server, against the folder it was started in.
 
 ```text
@@ -65,6 +65,10 @@ jdbc:wvlet://wvlet.example.com?token=<api key>
 - Add `stream_results=true` to the URL or connection properties to stream results: `executeQuery` returns as soon as the first rows are ready, and `ResultSet.next()` reads the rest from the running query, writing nothing to disk. The first rows arrive early only when no aggregation or sort sits above the read, such as a filtered full-table read. An error can then come from `ResultSet.next()`, after some rows. While the result is open, running another statement on the same connection first finishes the query and keeps its remaining rows as without streaming. Closing or cancelling the statement stops the query.
 - Every statement commits on its own. `setAutoCommit(false)` has no effect; a Wvlet `transaction { … }` block on [OLTP tables](#use-a-profile) is one statement.
 - Stop a running query with your tool's cancel button or `Statement.cancel()`, or set a limit with `Statement.setQueryTimeout(seconds)`. The query fails with SQLSTATE `57014`, and the connection stays usable. Statements that already finished keep their effects, such as saved tables.
+
+## Query history
+
+Queries are recorded in `~/.wvlet/history` on your computer, with their duration, status, and error, but without the values of parameters. [Query history](query-history.md) shows how to read, delete, and turn it off. To turn it off for one connection, add `history=false` to the URL. A server keeps its own history.
 
 ## Spark
 
