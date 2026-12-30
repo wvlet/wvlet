@@ -13,6 +13,9 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.server.job.JobRecorder
+import wvlet.lang.server.job.JobStore
+import wvlet.lang.server.job.JobStoreConfig
 import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -24,11 +27,8 @@ import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.compiler.connector.QueryState
 import wvlet.lang.compiler.connector.QueryStats
 import wvlet.uni.test.UniTest
-import wvlet.uni.weaver.Weaver
 
-import java.io.File
 import java.nio.file.Files
-import java.nio.file.StandardOpenOption
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -140,38 +140,54 @@ class UsageTrackerTest extends UniTest:
     t.checkOrg(Principal("frank"))
   }
 
-  test("read the logs of today at the start, and of older days when asked") {
-    val dir                = Files.createTempDirectory("usage-log")
-    def file(d: LocalDate) = dir.resolve(s"query-events-${d}.jsonl")
-    val weaver             = Weaver.of[QueryEvent]
-    val started            = ended(alice, None).copy(
-      eventType = QueryEventType.CREATED,
-      query = Some("select 'COMPLETED'"),
-      usage = None
+  test("read the usage of today at the start, and of older days when asked") {
+    val store = JobStore.open(JobStoreConfig(Files.createTempDirectory("usage-jobs").toString))
+    try
+      val recorder                                                     = JobRecorder(store)
+      def record(id: String, user: Principal, bytes: Long, at: String) =
+        val e = ended(user, Some(bytes)).copy(
+          queryId = id,
+          createdAt = Instant.parse(at),
+          completedAt = Some(Instant.parse(at))
+        )
+        recorder.onEvent(e.copy(eventType = QueryEventType.CREATED, usage = None))
+        recorder.onEvent(e)
+      record("q1", alice, 5, "2027-01-29T00:00:00Z")
+      record("q2", alice, 5, "2027-01-29T23:59:59.999Z")
+      record("q3", alice, 10, "2027-01-31T00:00:00Z")
+      record("q4", bob, 20, "2027-01-31T09:00:00Z")
+      recorder.flush()
+      val t = UsageTracker(
+        maxOrgInputPerDay = Some(30),
+        history = store,
+        now = () => Instant.parse("2027-01-31T10:00:00Z")
+      )
+      codeOf(t.checkOrg(alice)) shouldBe StatusCode.RESOURCE_EXHAUSTED
+      t.checkOrg(dave)
+      def rows = t
+        .usage(day.minusDays(3), day)
+        .map((d, o, u) => (d, o.user, u.queries, u.inputBytes.known))
+      val expected = Seq(
+        (day.minusDays(2), "alice", 2L, Some(10L)),
+        (day, "alice", 1L, Some(10L)),
+        (day, "bob", 1L, Some(20L))
+      )
+      rows shouldBe expected
+      // What the store gets from now on is counted from the events alone
+      record("q5", bob, 20, "2027-01-31T10:00:00Z")
+      recorder.close()
+      rows shouldBe expected
+    finally
+      store.close()
+    end try
+  }
+
+  test("count a query on the day that it ended, as the job store does") {
+    val t = UsageTracker(now = () => Instant.parse("2027-02-01T00:00:00.001Z"))
+    t.onEvent(
+      ended(alice, Some(10)).copy(completedAt = Some(Instant.parse("2027-01-31T23:59:59.999Z")))
     )
-    val lines = Seq(started, ended(alice, Some(10)), ended(bob, Some(20))).map(weaver.toJson(_))
-    // A crash may cut the last line short
-    Files.writeString(file(day), lines.mkString("", "\n", "\n{\"eventType\":\"COMPLETED\",\"qu"))
-    Files.writeString(file(day.minusDays(2)), lines(1))
-    val t = UsageTracker(
-      maxOrgInputPerDay = Some(30),
-      logFile = d => Some(file(d).toFile),
-      now = () => Instant.parse("2027-01-31T10:00:00Z")
-    )
-    codeOf(t.checkOrg(alice)) shouldBe StatusCode.RESOURCE_EXHAUSTED
-    t.checkOrg(dave)
-    def rows = t
-      .usage(day.minusDays(3), day)
-      .map((d, o, u) => (d, o.user, u.queries, u.inputBytes.known))
-    val expected = Seq(
-      (day.minusDays(2), "alice", 1L, Some(10L)),
-      (day, "alice", 1L, Some(10L)),
-      (day, "bob", 1L, Some(20L))
-    )
-    rows shouldBe expected
-    // What the log gets from now on is counted from the events alone
-    Files.writeString(file(day), s"\n${lines(1)}\n", StandardOpenOption.APPEND)
-    rows shouldBe expected
+    t.usage(day, day.plusDays(1)).map(_._1) shouldBe Seq(day)
   }
 
   test("count what a SQL engine reports while its statements run") {

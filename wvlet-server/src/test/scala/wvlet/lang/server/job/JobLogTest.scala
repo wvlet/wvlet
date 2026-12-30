@@ -1,5 +1,9 @@
 package wvlet.lang.server.job
 
+import wvlet.lang.api.v1.query.QueryEngine
+import wvlet.lang.api.v1.query.QueryOutcome
+import wvlet.lang.api.v1.query.QueryUsage
+import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.job.JobInfo
@@ -255,6 +259,18 @@ class JobLogTest extends UniTest:
           "task-runs"  -> JobState.RUNNING,
           "task-waits" -> JobState.QUEUED,
           "waits"      -> JobState.QUEUED
+        ),
+      8 ->
+        Seq(
+          "done"       -> JobState.FAILED,
+          "new"        -> JobState.QUEUED,
+          "pool-runs"  -> JobState.RUNNING,
+          "pool-v7"    -> JobState.QUEUED,
+          "query-v8"   -> JobState.FINISHED,
+          "task-done"  -> JobState.FAILED,
+          "task-runs"  -> JobState.RUNNING,
+          "task-waits" -> JobState.QUEUED,
+          "waits"      -> JobState.QUEUED
         )
     )
   do
@@ -278,6 +294,44 @@ class JobLogTest extends UniTest:
     }
 
   end for
+
+  test("should give the usage of queries to the server that takes the log over, and only to it") {
+    val (_, uri)                              = newLog()
+    def ran(s: JobStore, id: String): Boolean = s
+      .write(
+        Seq(
+          JobWrite.Create(job(id)),
+          JobWrite.Finish(
+            id,
+            s"${id}-a1",
+            JobState.FINISHED,
+            t0,
+            usage = Some(
+              QueryUsage(
+                Seq(QueryEngine.Local),
+                QueryOutcome.FINISHED,
+                resources = ResourceUsage(inputBytes = Some(10))
+              )
+            )
+          )
+        )
+      )
+      .forall(identity)
+    def used(s: JobStore): Seq[String] =
+      val ids = Seq.newBuilder[String]
+      s.foreachUsage(t0, t0.plusSeconds(1))(ids += _.jobId)
+      ids.result()
+    withStore(host().withLog(uri)) { a =>
+      ran(a, "q1") shouldBe true
+      withStore(host().withLog(uri)) { b =>
+        used(b) shouldBe Seq("q1")
+        intercept[WvletLangException](ran(a, "late"))
+        ran(b, "q2") shouldBe true
+        used(b) shouldBe Seq("q1", "q2")
+      }
+    }
+    withStore(host().withLog(uri))(used(_) shouldBe Seq("q1", "q2"))
+  }
 
   test("should start a new mirror when the log was rolled back while another host went on") {
     val (_, uri) = newLog()

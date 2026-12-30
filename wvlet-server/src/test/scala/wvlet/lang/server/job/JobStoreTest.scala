@@ -793,6 +793,117 @@ class JobStoreTest extends UniTest:
     withStore(keep)(_.runsOf(template).map(_.jobId) shouldBe Seq("new"))
   }
 
+  test("should go on with a store of format version 8, which knows no usage of each query") {
+    val config = newConfig()
+    // Written by the last build of version 8
+    unzip("job-store-v8.zip", Path.of(config.dir))
+    val keep   = config.withRetention(Duration.ofDays(36500))
+    val mirror =
+      withStore(keep) { s =>
+        s.movedAside shouldBe None
+        s.get("query-v8").map(_.state) shouldBe Some(JobState.FINISHED)
+        s.runsOf(QueryTemplate(1, "v8")).map(_.jobId) shouldBe Seq("query-v8")
+        usages(s) shouldBe Nil
+        run(s, "new", QueryEngine.Local)
+        s.cut() shouldBe Some(s.version)
+        mirroredJobs(s.mirrorPath) shouldBe storedJobs(s)
+        s.mirrorPath
+      }
+    rows(mirror, "query_usage").map(_.head) shouldBe Seq("new")
+    rows(mirror, "query_runs").map(_(1)).toSet shouldBe Set("query-v8", "new")
+    FileSystem.readString(IOPath.parse(config.dir) / "format.json") shouldContain "9"
+    FileSystem
+      .list(IOPath.parse(config.dir))
+      .map(_.fileName)
+      .filter(_.startsWith("unreadable")) shouldBe Nil
+    withStore(keep)(usages(_).map(_.jobId) shouldBe Seq("new"))
+  }
+
+  private def usages(
+      s: JobStore,
+      from: Instant = Instant.EPOCH,
+      until: Instant = t0.plus(Duration.ofDays(3650))
+  ): Seq[JobUsage] =
+    val found = Seq.newBuilder[JobUsage]
+    s.foreachUsage(from, until)(found += _)
+    found.result()
+
+  test("should record once what each query used, over all of its runs, with its user and org") {
+    val config = newConfig()
+    withStore(config) { s =>
+      // The first run knows its CPU time, but no engine told the input
+      runTwice(s, "moved", t0)
+      s.write(
+        Seq(
+          JobWrite.Create(job("canceled", t0, user = "bob", org = None)),
+          JobWrite.Finish(
+            "canceled",
+            "canceled-a1",
+            JobState.CANCELED,
+            t0.plusSeconds(9),
+            usage = Some(QueryUsage(Nil, QueryOutcome.CANCELED, Some(9)))
+          ),
+          // A late report of the same job, and one of another attempt
+          JobWrite.Finish(
+            "moved",
+            "moved-a1",
+            JobState.FINISHED,
+            t0.plusSeconds(5),
+            usage = Some(usage(QueryEngine.Local))
+          ),
+          JobWrite.Create(job("runs")),
+          JobWrite.Finish(
+            "runs",
+            "other",
+            JobState.FINISHED,
+            t0.plusSeconds(5),
+            usage = Some(usage(QueryEngine.Local))
+          )
+        )
+      ) shouldBe Seq(true, true, false, true, false)
+      s.cut()
+      rows(s.mirrorPath, "query_usage").sortBy(_.head.toString) shouldBe
+        Seq(
+          Seq("canceled", (t0.getEpochSecond + 9) * 1000000, "bob", null, "", "CANCELED") ++
+            Seq(9L, null, null, null, null, null, null, null),
+          Seq("moved", (t0.getEpochSecond + 1) * 1000000, "alice", "a", "cluster,local") ++
+            Seq("FINISHED", 5L, 2000L, 140L, 1L << 30, null, null, null, null)
+        )
+    }
+    // Also after a restart
+    withStore(config)(usages(_).map(_.jobId) shouldBe Seq("moved", "canceled"))
+  }
+
+  test("should find the usage of a time range, and delete it with its jobs") {
+    withStore(newConfig().withRetention(Duration.ofDays(1))) { s =>
+      // More than one page of a scan
+      val n = 1200
+      s.write(
+        (0 until n).flatMap { i =>
+          Seq(
+            JobWrite.Create(job(s"q${i}", t0)),
+            JobWrite.Finish(
+              s"q${i}",
+              s"q${i}-a1",
+              JobState.FINISHED,
+              t0.plusMillis(i),
+              usage = Some(usage(QueryEngine.Local).copy(template = None))
+            )
+          )
+        }
+      )
+      run(s, "new", QueryEngine.Local, t0.plus(Duration.ofDays(2)))
+      val found = usages(s, t0, t0.plusMillis(n))
+      found.map(_.jobId) shouldBe (0 until n).map(i => s"q${i}")
+      usages(s, t0.plusMillis(1), t0.plusMillis(3)).map(_.jobId) shouldBe Seq("q1", "q2")
+      s.cut()
+      s.sweep(t0.plus(Duration.ofDays(2))) shouldBe n
+      usages(s).map(_.jobId) shouldBe Seq("new")
+      s.cut()
+      rows(s.mirrorPath, "query_usage").map(_.head) shouldBe Seq("new")
+    }
+  }
+
   private val template = QueryTemplate(1, "abc")
 
   private def usage(engine: QueryEngine, outcome: QueryOutcome = QueryOutcome.FINISHED) =

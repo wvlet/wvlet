@@ -97,9 +97,9 @@ To replace the host, stop the server, and start one with the same [settings fold
 | Kept in the bucket | Not kept |
 | --- | --- |
 | Privileges that users gave with `grant`, and names of [shared databases](#shared-databases) that they created | Files of the settings folder, such as `access.json` and `databases.json`: copy them yourself |
-| [API tokens](#api-tokens), and which are revoked | What users and orgs [read so far](#usage-and-limits), so daily limits start again at zero |
-| [Deployed projects](../syntax/model-pipelines.md#deploy) with all revisions, their schedules, and their flow runs | Tables that projects save on the Wvlet engine, unless [the profile keeps them in a bucket](#project-tables-in-a-bucket) |
-| The [job history](#job-history), and flow runs that were waiting | The query event log |
+| [API tokens](#api-tokens), and which are revoked | Tables that projects save on the Wvlet engine, unless [the profile keeps them in a bucket](#project-tables-in-a-bucket) |
+| [Deployed projects](../syntax/model-pipelines.md#deploy) with all revisions, their schedules, and their flow runs | The query event log |
+| The [job history](#job-history), with the [usage](#usage-and-limits) that daily limits count, and flow runs that were waiting | |
 | The [audit log](#audit-log), work items of [activities](../syntax/flow.md), and logs and outputs of [commands on machines](#commands-on-machines) | |
 
 - **Make the bucket private.** The folder holds statements of all users. Queries can't read it, and the server doesn't start when `allowRemote`, a [storage location](#storage-locations), or `clusterExchange` overlaps it, or with `duckdbExternalAccess`.
@@ -307,7 +307,7 @@ Every query, native-protocol statement, and flow run the server runs is a job, r
 - An argument of a flow run whose name marks a secret, such as `daily(token = '...')`, is shown as `token = ***` too, but the server's storage keeps its value, so that the run can wait, start after a restart, and be resumed. It is in the run records and in the files of `jobsDir`, though not in the tables of `wvlet_server` below. It is safer to pass no secret: a stage that reads or writes another system can use a [connector](./connectors.md) whose credentials are `${ENV_VAR}` in the server's profile, and an [`sh"..."` stage](../syntax/flow.md#shell-commands-with-sh) can read a file on its machine.
 - Finished jobs are deleted after `jobRetention` (default: `90d`). The history database frees their space about 7 days later.
 - A program that writes every few seconds can fill the history. Give it a user of its own, and list it in `unrecordedUsers`: its queries and statements are then recorded only when they fail or are canceled, in the history and in the query event log, and only once they end. The query list shows them while they wait and run, and can cancel them; `wvlet job` can't. The access audit log still has them.
-- The history is also an L-Store database at `<jobs-dir>/wvlet_server`, with tables `jobs` (one row per job), `job_events` (one row per state change), `job_stages` (one row per cluster stage of a finished job), `job_tasks` (what each task asked for, its machine, and its exit code), `job_labels` (the [names and labels](#names-and-labels) of tasks), and `query_runs` (the engine, time, CPU time, memory, and bytes of the latest runs of each repeated query, without its text), updated every few seconds. A server admin can query it: `import database '<jobs-dir>/wvlet_server' as wvlet_server`, then `from wvlet_server.jobs where state = 'FAILED'`. It holds every user's jobs, so don't grant it to others unless they may see them all.
+- The history is also an L-Store database at `<jobs-dir>/wvlet_server`, with tables `jobs` (one row per job), `job_events` (one row per state change), `job_stages` (one row per cluster stage of a finished job), `job_tasks` (what each task asked for, its machine, and its exit code), `job_labels` (the [names and labels](#names-and-labels) of tasks), `query_runs` (the engine, time, CPU time, memory, and bytes of the latest runs of each repeated query, without its text), and `query_usage` (the [usage](#usage-and-limits) of every query, with its user and org), updated every few seconds. A server admin can query it: `import database '<jobs-dir>/wvlet_server' as wvlet_server`, then `from wvlet_server.jobs where state = 'FAILED'`. It holds every user's jobs, so don't grant it to others unless they may see them all.
 - Back up `jobsDir` with the server's other state. If its files are damaged, or written by a release with another store format, the server moves the store to `<jobs-dir>/unreadable-<time>/` and starts an empty one. On any other error, such as a failing disk or a missing permission, the server doesn't start, and names the folder and the cause. The history stays in place, so start the server again once the cause is fixed.
 
 A newer release upgrades the store when it opens it. An older release can't read it afterwards, so keep a copy of `jobsDir` if you may go back.
@@ -1156,8 +1156,19 @@ Both fail with `RESOURCE_EXHAUSTED` and name the setting. How exact they are dep
 | Flow runs | Nothing: they are neither limited nor in the usage |
 
 - To limit the engines that aren't counted, use [`maxQueryRunTime`](#query-queue-and-logs), [queues](#queues), or the limits of that engine.
-- The usage comes from the [query events](#query-queue-and-logs) in the server's `logs` folder. A restarted server reads them again. If you delete the file of a day, its usage is gone, and for the current day, the org's limit starts again after a restart.
-- Servers that write to the same `logs` folder count each other's queries after a restart.
+- The usage is part of the [job history](#job-history), so a restarted server still knows it, and one on another host too if you [keep the state](#state-store) or the [job log](#job-log-on-an-object-store) in a bucket. It is deleted with the jobs after `jobRetention` (default: `90d`). That counts from the start of a query, so keep it a few days longer than queries run, or an org's limit may forget a part of the day at a restart.
+- A server admin can also query it, with a row for each query and its engines, outcome, times, memory, and bytes. A number that wasn't reported is `null`:
+
+  ```wvlet
+  import database '<jobs-dir>/wvlet_server' as wvlet_server
+
+  from wvlet_server.query_usage
+  where ended_at >= current_date() - '30 days':duration
+  group by org, user
+  agg input_bytes.sum as input_bytes, _.count as queries
+  order by input_bytes desc
+  ```
+
 - After a restart, the successful queries of [`unrecordedUsers`](cli-reference.md#wvlet-server) are missing, and so is what a query read that was running when the server stopped, or whose input shows as `?`. An org may then read that much more on the same day.
 
 ### Audit log
