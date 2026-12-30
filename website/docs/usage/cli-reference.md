@@ -529,6 +529,18 @@ Show the [queues](./remote-server.md#queues) of a wvlet server, with the same co
 | `wvlet queue set <queue>` | [Change the settings](./remote-server.md#changing-limits-at-run-time) of a queue while the server runs: `--max-running <n>`, `--max-queued <n>`, `--weight <n>`, `--priority <n>`. `/` is the whole server. Server admins only |
 | `wvlet queue reset <queue>` | Go back to the configured settings. Server admins only |
 
+### `wvlet token`
+
+Make, list, and revoke [API tokens](./remote-server.md#api-tokens) of a wvlet server, with the same connection options.
+
+| Command | Description |
+|---------|-------------|
+| `wvlet token create <name>` | Print a new token, which is shown only once. `--days <n>` sets when it expires (default: 90, at most 365). `--service <name>` makes it for a service account of your org instead of you, for org admins only. Server admins can name another org with `--org <name>` |
+| `wvlet token list` | Your tokens, newest first, with their id, user, end, and last use. Org admins see those of their org |
+| `wvlet token revoke <id>` | Stop a token at its next use |
+
+Only the token goes to standard output, so a script can store it: `wvlet token create ci --server <url> > token.txt`.
+
 ### `wvlet login`
 
 Sign in to a wvlet server with its identity provider: the command prints a URL and a code to approve in the browser, then saves the tokens under `~/.wvlet/credentials/` and refreshes them as needed. `wvlet run -t wvlet`, `wvlet deploy`, and `wvlet project` send them when no other token is set. See [Signing in](./remote-server.md#signing-in).
@@ -627,6 +639,7 @@ These are the settings of `server.jsonc`. An option on the command line replaces
 | `jobsDir` | Folder of the job store, its job history database, and the items of activities (default: `jobs` in the [server's state](./remote-server.md#server-state)). See [Job history](./remote-server.md#job-history) |
 | `jobLog` | Record jobs in a log under this object store folder, e.g. `s3://bucket/wvlet-jobs`, instead of `jobsDir` (default: none). One server at a time. See [Job log on an object store](./remote-server.md#job-log-on-an-object-store) |
 | `jobRetention` | How long finished jobs stay in the job history, e.g. `30d` or `12h` (default: `90d`) |
+| `maxTokenDays` | The longest that a new [API token](./remote-server.md#api-tokens) of a user may last, from 1 to 365 days (default: 365) |
 | `unrecordedUsers` | Keep the successful queries and statements of these users out of the job history and the query event log. Needs [users](./remote-server.md#users-and-sign-in) (default: none). See [Job history](./remote-server.md#job-history) |
 | `clusterHost` | Address the cluster port listens on, e.g. `0.0.0.0` for workers on other hosts (default: `127.0.0.1`) |
 | `clusterMode` | Where wvlet-engine queries run: `auto` (large ones on the cluster), `local`, or `cluster` (default: `auto`) |

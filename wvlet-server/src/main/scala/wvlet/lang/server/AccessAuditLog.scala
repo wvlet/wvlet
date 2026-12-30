@@ -21,6 +21,8 @@ import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.v1.access.AccessApi.AuditEvent
 import wvlet.lang.api.v1.access.AccessApi.AuditEventList
 import wvlet.lang.api.v1.access.AccessApi.AuditEventListRequest
+import wvlet.lang.server.auth.TokenAudit
+import wvlet.lang.server.auth.TokenRecord
 import wvlet.uni.log.LogSupport
 import wvlet.uni.weaver.Weaver
 
@@ -38,6 +40,7 @@ import scala.util.control.NonFatal
   */
 class AccessAuditLog(folder: Option[String], val capacity: Int = AccessAuditLog.DefaultCapacity)
     extends AccessAudit
+    with TokenAudit
     with AutoCloseable
     with LogSupport:
   private val out    = folder.map(DailyJsonLines(_, "access-events"))
@@ -115,6 +118,23 @@ class AccessAuditLog(folder: Option[String], val capacity: Int = AccessAuditLog.
         )
       )
     }
+
+  override def tokenEvent(kind: String, by: Principal, token: TokenRecord, allowed: Boolean): Unit =
+    add(
+      AuditEvent(
+        seq = 0,
+        timeMillis = System.currentTimeMillis(),
+        user = by.user,
+        org = token.org,
+        kind = kind,
+        privilege = "",
+        objectKind = "token",
+        objectName = token.id,
+        allowed = allowed,
+        grantee = Some(s"user ${token.user}"),
+        serverAdmin = by.isAdmin
+      )
+    )
 
   private def add(event: AuditEvent): Unit =
     try

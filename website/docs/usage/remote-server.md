@@ -861,9 +861,31 @@ Signed in to https://wvlet.example.com as alice@example.com (org acme, groups an
 - The npm build of the CLI can use a saved sign-in but can't run `wvlet login` or refresh it; use the JVM or native CLI.
 - The [web UI](./ui.md) signs in with the same client in the browser (authorization code with PKCE). Allow that grant for the client and register the UI's address, e.g. `https://wvlet.example.com/`, as a redirect URI.
 
+### API tokens
+
+On a server that tells users apart, each user can make tokens for their own programs. A token acts as its user and has an end. You need no admin for it:
+
+```bash
+$ wvlet token create nightly-load --days 30 --server https://wvlet.example.com
+Token kWYl710oYYeLfr2a acts as alice@example.com until 2027-01-29T09:30:00Z. Store it now: it can't be shown again
+wvt_kWYl710oYYeLfr2a_...
+```
+
+Send the token as the bearer token, like an API key: in `WVLET_SERVER_TOKEN`, in the profile's `token`, or with the [HTTP API](http-api.md), which can also [make and revoke tokens](http-api.md#tokens).
+
+- `wvlet token list` shows your tokens with their end and last use. `wvlet token revoke <id>` stops one at its next request.
+- A token lasts 90 days unless you say otherwise, and 365 at most. `maxTokenDays` in `server.jsonc` lowers that maximum for new tokens.
+- **A token has the rights that you have now,** not those from the day it was made. The server learns your groups and org from the newest sign-in that you used it with.
+- **A token stops when you are gone.** If you haven't used your sign-in for 30 days, the server takes it that your identity provider may no longer know you, and refuses your tokens until you do. A token that you made with an API key stops when `api-keys.json` has no key of yours in the same org any more.
+- **A token can't make tokens,** so a leaked one can't outlive its end or its revocation.
+- **Service accounts:** an org admin makes tokens for programs that belong to no person with `--service <name>`. The program is then the user `service/<org>/<name>`, which you [grant](#access-control) rights like any other user. Such a token doesn't depend on anyone's sign-in.
+- Org admins also see and revoke the tokens of their org, and server admins those of everyone. When someone leaves, revoke theirs without waiting for the 30 days.
+
+The server stores only a hash of each token, in `api-tokens.json` in [`jobsDir`](#job-history). If it can't read that file, it doesn't start, since it would forget which tokens were revoked. Deleting the file ends all tokens.
+
 ### Audit log
 
-With an [access policy](#access-control), the server records each access decision of a query that runs: the user, the object, the privilege, whether it was allowed, and the query id, once per object and privilege in a query. Grants and revokes are recorded too. Hidden objects a query names count as a denied `usage`; listings that skip hidden objects are not recorded.
+With an [access policy](#access-control), the server records each access decision of a query that runs: the user, the object, the privilege, whether it was allowed, and the query id, once per object and privilege in a query. Grants and revokes are recorded too, and so are [API tokens](#api-tokens): when one is made or revoked, and when a revoked or expired one is used. Hidden objects a query names count as a denied `usage`; listings that skip hidden objects are not recorded.
 
 - Events are appended as JSON lines to `<target>/logs/access-events-yyyy-MM-dd.jsonl`, one file per UTC day, next to the query events.
 - The server keeps the latest 10,000 events in memory for `AccessApi.listAuditEvents` and the web UI's **Access** › **Audit log**. Server admins see all of them, org admins their org's, and other users their own.

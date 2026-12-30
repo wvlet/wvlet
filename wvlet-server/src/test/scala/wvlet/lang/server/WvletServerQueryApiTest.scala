@@ -151,11 +151,12 @@ class WvletServerQueryApiTest extends WvletDITest:
       check(p, id, "", 401, key = Some("wrong"))
     }
 
-    spec.paths.toSet shouldBe Set(queries, status, results, cancel)
+    val paths = spec.paths.filter(QueryHttpApi.handles)
+    paths.toSet shouldBe Set(queries, status, results, cancel)
     // The rest needs a server that is full, slow, or broken, or takes other checks
     val unseen =
       for
-        p <- spec.paths
+        p <- paths
         s <-
           spec.statusesOf(p) --
             seen.collect { case (`p`, s) =>

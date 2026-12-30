@@ -77,6 +77,8 @@ enum StatusCode(statusType: StatusType):
 
   // A query that the server doesn't know, or that belongs to someone else
   case QUERY_NOT_FOUND extends StatusCode(StatusType.UserError)
+  // An API token that the server doesn't know, or that belongs to someone else
+  case TOKEN_NOT_FOUND extends StatusCode(StatusType.UserError)
   // The rows of a query are gone: nobody read them for a while, or its result was closed
   case RESULT_EXPIRED extends StatusCode(StatusType.UserError)
 

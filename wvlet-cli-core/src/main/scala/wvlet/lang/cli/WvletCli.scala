@@ -184,6 +184,7 @@ object WvletCli:
       "List, show, cancel, and retry the jobs of a wvlet server, and run commands on its machines"
     )
     .addModule[WvletQueueCommand]("queue", "Show the job queues of a wvlet server")
+    .addModule[WvletTokenCommand]("token", "Make, list, and revoke API tokens of a wvlet server")
 
   /** Run a command line. An unknown command or option is an error with the closest name */
   def execute(launcher: Launcher, args: Array[String]): Unit =

@@ -131,14 +131,17 @@ object AccessApi extends RxRouterProvider:
   )
 
   /**
-    * An access decision (`kind` = `decision`) or a grant change (`grant`, `revoke`)
+    * An access decision (`kind` = `decision`), a grant change (`grant`, `revoke`), or what happened
+    * to an API token (`create_token`, `revoke_token`, and `use_token` for a refused use), whose id
+    * is the object
     *
     * @param seq
     *   Increasing within the server's run
     * @param allowed
     *   For decisions: whether the privilege was allowed. Grant changes are always true
     * @param grantee
-    *   For grant changes: `user alice`, `group analysts`, or `org acme`
+    *   For grant changes: `user alice`, `group analysts`, or `org acme`. For tokens: whom the token
+    *   acts as
     * @param serverAdmin
     *   The user acted as a server admin, whose events org admins don't see
     */
