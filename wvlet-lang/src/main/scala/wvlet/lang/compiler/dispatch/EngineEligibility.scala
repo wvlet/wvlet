@@ -1411,8 +1411,9 @@ object EngineEligibility:
         .toList
 
     /**
-      * Hive holds decimals of up to 18 digits in another form, and fails to compare one with a
-      * wider one
+      * Hive holds some decimals of up to 18 digits in another form, and fails to compare the two
+      * forms. The form of a computed decimal doesn't follow from its type, so only stored columns
+      * of one type are known to share it
       */
     private lazy val mixedDecimals: List[String] =
       def isLiteral(e: Expression): Boolean =
@@ -1421,21 +1422,21 @@ object EngineEligibility:
             isLiteral(c)
           case _ =>
             e.isInstanceOf[Literal]
-      // Digits are upper bounds, so only the types of a stored column tell that it is wide
-      def isWide(e: Expression): Boolean =
+      def storedType(e: Expression): Option[DataType] =
         e match
-          case n: NameExpr =>
-            val name  = n.leafName.toLowerCase
-            val types = storedTypes.getOrElse(name, Set.empty)
-            !computedNames.contains(name) && types.nonEmpty &&
-            types.forall(t => digitsOf(t).exists(_.asDecimal.precision > 18))
+          case n: NameExpr if !computedNames.contains(n.leafName.toLowerCase) =>
+            storedTypes.getOrElse(n.leafName.toLowerCase, Set.empty).toList match
+              case List(t) =>
+                Some(t)
+              case _ =>
+                None
           case _ =>
-            false
+            None
       def mixes(es: Expression*): Boolean =
         val operands = es.toList.flatMap(operandsOf).filterNot(isLiteral)
-        val digits   = operands.flatMap(digitsOf(_))
-        operands.size > 1 && digits.exists(_.mayBeDecimal) &&
-        !digits.forall(_.asDecimal.precision <= 18) && !operands.forall(isWide)
+        val types    = operands.map(storedType)
+        operands.size > 1 && operands.flatMap(digitsOf(_)).exists(_.mayBeDecimal) &&
+        (types.exists(_.isEmpty) || types.distinct.size > 1)
       val found = typed.exists {
         case Between(x, a, b, _) =>
           mixes(x, a, b)
@@ -1459,9 +1460,7 @@ object EngineEligibility:
           false
       }
       Option
-        .when(found)(
-          "may compare a decimal of up to 18 digits with a wider one, which fails on Hive"
-        )
+        .when(found)("compares decimals that Hive may hold in different forms, which fails")
         .toList
 
     end mixedDecimals

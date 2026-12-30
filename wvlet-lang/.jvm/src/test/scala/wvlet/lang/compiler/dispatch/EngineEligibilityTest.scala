@@ -361,14 +361,15 @@ class EngineEligibilityTest extends UniTest:
     verdict("from k select r", wv, tables = k).reasons shouldBe Nil
     val wide = Map("k" -> Seq("a" -> "decimal(15,2)", "g" -> "decimal(27,2)", "n" -> "int"))
     def of(q: String) = verdict(q, tables = wide).reasons
-    val mixed = "may compare a decimal of up to 18 digits with a wider one, which fails on Hive"
-    of("from k where a - 1.50 = a and g > 1 select n") shouldBe Nil
+    val mixed         = "compares decimals that Hive may hold in different forms, which fails"
+    of("from k where a = a and g > 1 and a * n > 0.5 select n") shouldBe Nil
     of("from k where a - 1.50 = a * n select n") shouldBe List(mixed)
     of("from k where a = g select n") shouldBe List(mixed)
     of("from k select (if n > 0 then a else g) as x") shouldBe List(mixed)
     verdict("from k where a = g select n", wv, tables = wide).reasons shouldBe Nil
-    // A bound of the digits that is wide doesn't make the value wide
     val hidden = List(
+      // Both sides have fewer than 18 digits
+      "from k where 0.0 * n >= 0.5 * n select n",
       "from k where (if n > 0 then 1 else a) = g select n",
       "from k where (if n > 0 then 1 else a) = (if n > 0 then 1 else g) select n",
       "from k where a * 1.50 = g select n",
