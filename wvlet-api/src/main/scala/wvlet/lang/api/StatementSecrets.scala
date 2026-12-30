@@ -147,14 +147,17 @@ object StatementSecrets:
     * long one is also hidden where only a part of it is quoted
     */
   def valuesOfParameters(texts: Seq[String]): Values =
-    val lines = texts.flatMap(t => t +: t.linesIterator.map(_.trim).toSeq)
-    Values(
-      texts.filter(_.length >= PartLength),
-      lines.filter(_.nonEmpty).distinct.sortBy(-_.length)
-    )
+    // A short line, such as a brace of JSON, tells nothing
+    val lines = texts
+      .filter(_.contains('\n'))
+      .flatMap(_.linesIterator.map(_.trim))
+      .filter(l => l.length >= MinLength && l.exists(_.isLetterOrDigit))
+    // An asterisk would match what hides another value
+    val words = (texts ++ lines).filterNot(_.forall(_ == '*'))
+    Values(texts.filter(_.length >= PartLength), words.distinct.sortBy(-_.length))
 
-  /** `message` without `value`, unless it is a part of a longer word or number */
-  def hideWord(message: String, value: String): String =
+  // Not inside a longer word or number, so that a value such as 1 leaves the rest readable
+  private def hideWord(message: String, value: String): String =
     val out            = StringBuilder()
     var pos            = 0
     var at             = message.indexOf(value)

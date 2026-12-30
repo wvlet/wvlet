@@ -472,19 +472,18 @@ case class GlobalContext(compilerOptions: CompilerOptions):
     * `message`, such as an error or a log line, without the secrets of the texts that were compiled
     * together, and those of [[addSecrets]]
     */
-  def hideSecrets(message: String): String = (secretsOfTexts ++ addedSecrets).foldLeft(
-    UrlRedaction.redact(message)
-  )((m, values) => values.hide(m))
+  def hideSecrets(message: String): String =
+    // A statement with a cached plan is only the context unit
+    val ofContextUnit = contextUnit.map(_.sourceFile.secretValues)
+    (ofContextUnit ++: secretsOfTexts ++: addedSecrets).foldLeft(UrlRedaction.redact(message))(
+      (m, values) => values.hide(m)
+    )
 
   /** The secrets of the texts that were compiled together, those of kept statements included */
-  def secretsOfTexts: List[StatementSecrets.Values] =
-    // A statement with a cached plan is only the context unit
-    (getAllCompilationUnits ++ contextUnit)
-      .filterNot(_.isPreset)
-      .map(_.sourceFile)
-      .distinct
-      .map(_.secretValues)
-      .filterNot(_.isEmpty)
+  def secretsOfTexts: List[StatementSecrets.Values] = getAllCompilationUnits
+    .filterNot(_.isPreset)
+    .map(_.sourceFile.secretValues)
+    .filterNot(_.isEmpty)
 
 end GlobalContext
 

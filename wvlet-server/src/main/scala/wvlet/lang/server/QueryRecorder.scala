@@ -297,7 +297,7 @@ class QueryRecorder(
   end usageOfRun
 
   /** Whether the query's text holds secrets, which a message about it may quote in any way */
-  def hasSecrets: Boolean = !secrets.isEmpty || !parameterValues.isEmpty
+  def hasSecrets: Boolean = !secrets.isEmpty || !parameterValues.isEmpty || sessionSecrets.nonEmpty
 
   /** SQL, a plan, or a message of the query, as others see it */
   def shown(text: String): String = shownText(

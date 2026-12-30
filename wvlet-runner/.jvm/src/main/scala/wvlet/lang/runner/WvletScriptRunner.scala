@@ -159,6 +159,7 @@ class WvletScriptRunner(
       else
         CompilationUnit.fromWvletString(text)
     newUnit.dbTypeOverride = Some(dbType)
+    newUnit.sourceFile.hideParametersOf(unit.sourceFile)
     recompiledUnits.add(newUnit)
     val result = compiler.compileCopyOf(unit, newUnit)
     if result.hasFailures then

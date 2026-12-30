@@ -14,7 +14,6 @@
 package wvlet.lang.embedded
 
 import wvlet.lang.api.SourceLocation
-import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.SourceFile
@@ -304,14 +303,6 @@ private[lang] object QueryParameters:
       Seq(quoted, quoted.replace("''", "'"))
     else
       Seq(literal)
-
-  /** `message` without the values of parameters, whose forms are `valueTexts` */
-  def hideValues(message: String, valueTexts: Seq[String]): String =
-    valueTexts
-      .filter(_.nonEmpty)
-      .distinct
-      .sortBy(-_.length)
-      .foldLeft(message)(StatementSecrets.hideWord)
 
   private val MaxDecimalScale = 1000
 

@@ -78,6 +78,9 @@ class SourceFile(val file: VirtualFile):
     parameterValues = values
     secrets = None
 
+  /** Hide the values of parameters that `original` hides, of whose text this is a copy */
+  def hideParametersOf(original: SourceFile): Unit = hideParameters(original.parameterValues)
+
   // The file's time before its text was read
   private var loadedVersion: Long = 0L
 

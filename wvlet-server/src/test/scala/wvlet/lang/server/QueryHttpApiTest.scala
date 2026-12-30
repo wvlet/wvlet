@@ -356,6 +356,15 @@ class QueryHttpApiTest extends UniTest:
     log.linesIterator.filter(_.contains(value)).map(_.take(300)).toSeq shouldBe Nil
   }
 
+  test("leave the next queries of the session as they are") {
+    val session = ""","sessionId":"next""""
+    submitted("from [[10]] as t(n) where n = ?", "[10]", session)
+    val r     = submitted("from [[10]] as t(n) where n = 10", "[]", session)
+    val plans = api.service.detail(text(r, "queryId"), alice).enginePlans.mkString
+    plans shouldContain "10"
+    plans shouldNotContain "***"
+  }
+
   test("hide a value that an error quotes in part") {
     val a     = Api(newService("params-duckdb", duckdb))
     val value = s"first line\\nsecond-${"y" * 200}-line"

@@ -117,7 +117,7 @@ private[lang] object QueryRecord:
   private def withoutValues(message: String, text: String, valueTexts: Seq[String]): String =
     StatementSecrets
       .valuesIn(text)
-      .hide(UrlRedaction.redact(QueryParameters.hideValues(message, valueTexts)))
+      .hide(UrlRedaction.redact(StatementSecrets.valuesOfParameters(valueTexts).hide(message)))
 
   private def cut(s: String): String =
     if s.length <= MaxTextLength then

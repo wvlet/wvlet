@@ -634,6 +634,7 @@ case class CompileResult(
         val text = u.sourceFile.getContentAsString
         val copy = CompilationUnit(SourceFile(LoadedFile(u.sourceFile.file, text)))
         copy.sessionOrder = u.sessionOrder
+        copy.sourceFile.hideParametersOf(u.sourceFile)
         copy
       val typed = copyOf(unit)
       try

@@ -168,6 +168,8 @@ class StatementSecretsTest extends UniTest:
     values.hide("LINE 1: ...r-long-value-for...") shouldBe "LINE ***: ...***..."
     values.hide("LINE 2: No 2'") shouldBe "LINE 2: ***'"
     values.isEmpty shouldBe false
+    val json = StatementSecrets.valuesOfParameters(Seq("{\n  \"key\": 1\n}", "*", "", "1"))
+    json.hide("struct {a: 2} *** \"key\": 1") shouldBe "struct {a: 2} *** ***"
     StatementSecrets.valuesOfParameters(Nil).isEmpty shouldBe true
   }
 
