@@ -82,12 +82,13 @@ class WvletConnection(
   private var cancelPending = false
 
   /**
-    * Run `text` of statement `owner` in the connection's language, returning at most `maxRows` rows
-    * when positive; large results are read from a temporary file. With `timeoutSeconds` > 0, the
-    * query is cancelled that long after it gets the engine, failing with SQLTimeoutException
+    * Run `text` of statement `owner` in `language`, returning at most `maxRows` rows when positive;
+    * large results are read from a temporary file. With `timeoutSeconds` > 0, the query is
+    * cancelled that long after it gets the engine, failing with SQLTimeoutException
     */
   private[jdbc] def run(
       text: String,
+      language: QueryLanguage,
       owner: AnyRef,
       timeoutSeconds: Int,
       maxRows: Int

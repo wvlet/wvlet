@@ -2,9 +2,10 @@ package wvlet.lang.native
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.embedded.WvletEmbed
+import wvlet.lang.embedded.WvletEmbedConfig
+import wvlet.lang.embedded.WvletQueryOptions
 import wvlet.lang.engine.udf.JsonUserFunction
 import wvlet.uni.log.LogSupport
-import wvlet.uni.weaver.Weaver
 
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
@@ -13,14 +14,6 @@ import scala.scalanative.libc.stdlib
 import scala.scalanative.libc.string
 import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
-
-/**
-  * Options of `wvlet_engine_open`, given as a JSON object
-  *
-  * @param baseDir
-  *   the folder that relative file paths resolve against
-  */
-case class WvcEngineConfig(baseDir: String = ".")
 
 /**
   * Run entry points of libwvlet: an embedded [[WvletEmbed]] engine behind integer handles. The
@@ -48,42 +41,62 @@ object WvcEngineLib extends LogSupport:
           WvcLib.errorJson(e)
     WvcLib.toCString(json)
 
+  private def textOf(s: CString): String =
+    if s == null then
+      ""
+    else
+      fromCString(s, StandardCharsets.UTF_8)
+
+  private def open(configJson: CString): Long =
+    val engine = WvletEmbed.open(WvletEmbedConfig.fromJson(textOf(configJson)))
+    val handle = nextHandle.getAndIncrement()
+    engines.put(handle, engine)
+    handle
+
   /**
     * Open an engine
     *
     * @param configJson
-    *   a JSON object such as `{"baseDir":"data"}`, or NULL / an empty string for the defaults
+    *   a JSON object of [[WvletEmbedConfig]] options such as `{"baseDir":"data"}`, or NULL / an
+    *   empty string for the defaults
     * @return
-    *   a positive handle, or 0 when the config is not valid
+    *   a positive handle, or 0 when the engine can't open
     */
   @exported("wvlet_internal_engine_open")
   def engineOpen(configJson: CString): Long =
     try
-      val text =
-        if configJson == null then
-          ""
-        else
-          fromCString(configJson).trim
-      val config =
-        if text.isEmpty then
-          WvcEngineConfig()
-        else
-          Weaver.of[WvcEngineConfig].fromJson(text)
-      val handle = nextHandle.getAndIncrement()
-      engines.put(handle, WvletEmbed.open(config.baseDir))
-      handle
+      open(configJson)
     catch
       case e: Throwable =>
         WvcLib.warnError(e)
         0L
 
+  /** Open an engine as [[engineOpen]] does, and return `{"success":true,"engine":1}` or an error */
+  @exported("wvlet_internal_engine_open_json")
+  def engineOpenJson(configJson: CString): CString = respond {
+    s"""{"success":true,"engine":${open(configJson)}}"""
+  }
+
+  /** Stop the call that runs on another thread. Returns 0, or -1 for an unknown or closed handle */
+  @exported("wvlet_internal_engine_cancel")
+  def engineCancel(handle: Long): Int =
+    Option(engines.get(handle)) match
+      case Some(engine) =>
+        engine.cancel()
+        0
+      case None =>
+        -1
+
   /**
-    * Run Wvlet statements and return `{"success":true,"result":{"columns":[...],"rows":[...]}}`, or
-    * an error JSON
+    * Run Wvlet statements with the [[WvletQueryOptions]] of `optionsJson` (NULL for the defaults),
+    * and return `{"success":true,"result":{"columns":[...],"rows":[...]}}`, or an error JSON
     */
   @exported("wvlet_internal_engine_query_json")
-  def engineQueryJson(handle: Long, query: CString): CString = respond {
-    val result = engineOf(handle).query(fromCString(query))
+  def engineQueryJson(handle: Long, query: CString, optionsJson: CString): CString = respond {
+    val engine = engineOf(handle)
+    if query == null then
+      throw StatusCode.INVALID_ARGUMENT.newException("A query needs a text")
+    val result = engine.query(textOf(query), WvletQueryOptions.fromJson(textOf(optionsJson)))
     s"""{"success":true,"result":${result.toJson}}"""
   }
 
@@ -96,6 +109,7 @@ object WvcEngineLib extends LogSupport:
   def engineQueryArrow(
       handle: Long,
       query: CString,
+      optionsJson: CString,
       callback: Ptr[Byte],
       userData: Ptr[Byte]
   ): CString = respond {
@@ -104,7 +118,8 @@ object WvcEngineLib extends LogSupport:
       throw StatusCode
         .INVALID_ARGUMENT
         .newException("An Arrow query needs a query text and a callback")
-    engine.queryArrow(fromCString(query, StandardCharsets.UTF_8)) { (stream, _) =>
+    val options = WvletQueryOptions.fromJson(textOf(optionsJson))
+    engine.queryArrow(fromCString(query, StandardCharsets.UTF_8), options) { (stream, _) =>
       // The GC may run during the blocking call, so the host reads a copy outside its heap
       val data = stdlib.malloc(stream.length.toCSize)
       if data == null then

@@ -27,10 +27,20 @@
 extern "C" {
 #endif
 
-/* Open an engine. config_json is a JSON object such as {"baseDir":"data"}
- * (relative paths resolve against baseDir), or NULL for the defaults.
- * Returns a positive handle, or 0 when config_json is not valid. */
+/* Open an engine. config_json is a JSON object of options, or NULL for the
+ * defaults:
+ *   {"baseDir":"data","database":"mydb","profile":"prod"}
+ *   - baseDir: the folder that relative paths resolve against
+ *   - database: the L-Store database to keep tables in, a folder or an
+ *     object-store URI. It is created if missing. Without it, tables live in
+ *     memory
+ *   - profile: a profile of ~/.wvlet/profiles.json
+ * Returns a positive handle, or 0 when the engine can't open. */
 WVLET_API int64_t wvlet_engine_open(const char *config_json);
+
+/* Open an engine as wvlet_engine_open does, returning the handle or the reason
+ * it can't open: {"success":true,"engine":1} or an error response. */
+WVLET_API char *wvlet_engine_open_json(const char *config_json);
 
 /* Run Wvlet statements and return the rows of the last query as a JSON
  * response. Text with no query gives empty columns and rows. An engine is one
@@ -38,6 +48,21 @@ WVLET_API int64_t wvlet_engine_open(const char *config_json);
  * definitions such as `model orders = { from 'orders.parquet' }` stay visible
  * to later calls, and a later definition of a name replaces the earlier one. */
 WVLET_API char *wvlet_engine_query_json(int64_t engine, const char *query);
+
+/* Run statements as wvlet_engine_query_json does, with a JSON object of options
+ * (NULL for none):
+ *   {"params":["pear",3,null,{"type":"date","value":"2026-01-31"}],"language":"sql"}
+ *   - params: the values of the text's `?` parameters, in order. They are bound
+ *     as typed values, so quotes in a string need no escaping. The types of an
+ *     object are decimal, double, date, time, timestamp, and timestamptz
+ *   - language: wvlet (the default), sql, or auto */
+WVLET_API char *wvlet_engine_query_json_with(int64_t engine, const char *query,
+                                             const char *options_json);
+
+/* Stop the query that another thread runs on the engine; it then fails with
+ * QUERY_CANCELLED, and the engine stays usable. Does nothing when no query
+ * runs. Returns 0, or -1 for an unknown or closed handle. */
+WVLET_API int wvlet_engine_cancel(int64_t engine);
 
 /* Receives a part of a query result: `size` bytes at `ipc_stream`, valid only
  * during the call, are a complete Apache Arrow IPC stream (schema, record
@@ -53,6 +78,12 @@ typedef int (*wvlet_arrow_batch_callback)(void *user_data, const uint8_t *ipc_st
 WVLET_API char *wvlet_engine_query_arrow(int64_t engine, const char *query,
                                          wvlet_arrow_batch_callback callback,
                                          void *user_data);
+
+/* wvlet_engine_query_arrow with the options of wvlet_engine_query_json_with. */
+WVLET_API char *wvlet_engine_query_arrow_with(int64_t engine, const char *query,
+                                              const char *options_json,
+                                              wvlet_arrow_batch_callback callback,
+                                              void *user_data);
 
 /* User-defined functions: the host computes them for queries of one engine.
  *

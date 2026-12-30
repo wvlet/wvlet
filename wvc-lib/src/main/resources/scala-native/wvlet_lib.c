@@ -31,9 +31,12 @@ extern int wvlet_internal_compile_main(const char *json);
 extern char *wvlet_internal_compile_query(const char *json);
 extern char *wvlet_internal_compile_query_json(const char *json);
 extern int64_t wvlet_internal_engine_open(const char *config_json);
-extern char *wvlet_internal_engine_query_json(int64_t engine,
-                                              const char *query);
+extern char *wvlet_internal_engine_open_json(const char *config_json);
+extern int wvlet_internal_engine_cancel(int64_t engine);
+extern char *wvlet_internal_engine_query_json(int64_t engine, const char *query,
+                                              const char *options_json);
 extern char *wvlet_internal_engine_query_arrow(int64_t engine, const char *query,
+                                               const char *options_json,
                                                void *callback, void *user_data);
 extern int wvlet_internal_engine_close(int64_t engine);
 extern char *wvlet_internal_engine_create_function(int64_t engine,
@@ -109,14 +112,40 @@ WVLET_EXPORT int64_t wvlet_engine_open(const char *config_json) {
 
 WVLET_EXPORT char *wvlet_engine_query_json(int64_t engine, const char *query) {
     wvlet_ensure_init();
-    return wvlet_internal_engine_query_json(engine, query);
+    return wvlet_internal_engine_query_json(engine, query, NULL);
+}
+
+WVLET_EXPORT char *wvlet_engine_query_json_with(int64_t engine, const char *query,
+                                                const char *options_json) {
+    wvlet_ensure_init();
+    return wvlet_internal_engine_query_json(engine, query, options_json);
+}
+
+WVLET_EXPORT char *wvlet_engine_open_json(const char *config_json) {
+    wvlet_ensure_init();
+    return wvlet_internal_engine_open_json(config_json);
+}
+
+WVLET_EXPORT int wvlet_engine_cancel(int64_t engine) {
+    wvlet_ensure_init();
+    return wvlet_internal_engine_cancel(engine);
 }
 
 WVLET_EXPORT char *wvlet_engine_query_arrow(int64_t engine, const char *query,
                                             wvlet_arrow_batch_callback callback,
                                             void *user_data) {
     wvlet_ensure_init();
-    return wvlet_internal_engine_query_arrow(engine, query, (void *)callback, user_data);
+    return wvlet_internal_engine_query_arrow(engine, query, NULL, (void *)callback,
+                                             user_data);
+}
+
+WVLET_EXPORT char *wvlet_engine_query_arrow_with(int64_t engine, const char *query,
+                                                 const char *options_json,
+                                                 wvlet_arrow_batch_callback callback,
+                                                 void *user_data) {
+    wvlet_ensure_init();
+    return wvlet_internal_engine_query_arrow(engine, query, options_json,
+                                             (void *)callback, user_data);
 }
 
 WVLET_EXPORT char *wvlet_engine_create_function(int64_t engine,

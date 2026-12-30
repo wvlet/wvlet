@@ -29,6 +29,7 @@ import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.engine.udf.UserFunction
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.compiler.parser.ParserPhase
+import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.api.Span
 import wvlet.lang.model.RelationType
@@ -50,6 +51,7 @@ import wvlet.lang.runner.ResultArrow
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.SpooledRows
 import wvlet.lang.runner.StreamedRows
+import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogLevel
 
 import scala.collection.mutable
@@ -216,6 +218,41 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
       .toResult
 
   /**
+    * Compile and run Wvlet statements whose `?` parameters take the values of `params`, in order. A
+    * value is bound as a typed literal, never as query text. [[WvletQueryOptions]] lists the types
+    *
+    * @throws WvletLangException
+    *   as [[query]] does, and INVALID_ARGUMENT when the number of values differs from the number of
+    *   parameters
+    */
+  def query(text: String, params: Seq[Any]): WvletEmbedResult = query(
+    text,
+    WvletQueryOptions(params = params)
+  )
+
+  /**
+    * [[query]] with options
+    *
+    * @throws WvletLangException
+    *   as [[query]] does
+    */
+  def query(text: String, options: WvletQueryOptions): WvletEmbedResult =
+    if options.maxRows > 0 || options.stream then
+      openQuery(text, options).toResult
+    else
+      withParams(text, options)(query(_, _))
+
+  /** Run `body` on the text with its parameters bound, and the language to run it in */
+  private def withParams[A](text: String, options: WvletQueryOptions)(
+      body: (String, QueryLanguage) => A
+  ): A =
+    if options.params.isEmpty then
+      body(text, options.language)
+    else
+      val bound = QueryParameters.bind(text, options.params, options.language)
+      bound.locatingErrors(body(bound.text, bound.language))
+
+  /**
     * Compile and run statements as [[query]] does, returning the rows of the last query as a
     * cursor. Up to [[WvletEmbed.resultMemoryBytes]] of the result is held in memory, and the rest
     * in a temporary file that [[WvletEmbedCursor.close]] deletes (only in memory on Scala.js).
@@ -236,6 +273,15 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
       maxRows: Int = 0,
       stream: Boolean = false
   ): WvletEmbedCursor = openQuery(text, language, maxRows, stream, () => false)
+
+  /**
+    * [[openQuery]] with options
+    *
+    * @throws WvletLangException
+    *   as [[query]] does
+    */
+  def openQuery(text: String, options: WvletQueryOptions): WvletEmbedCursor =
+    withParams(text, options)(openQuery(_, _, options.maxRows, options.stream))
 
   /** [[openQuery]] that fails before running when `cancelled` holds, as [[query]] does */
   private[lang] def openQuery(
@@ -266,10 +312,51 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
     */
   def queryArrow(text: String, language: QueryLanguage = QueryLanguage.Wvlet)(
       emit: (Array[Byte], Long) => Unit
+  ): Unit = queryArrow(text, WvletQueryOptions(language = language))(emit)
+
+  /**
+    * [[queryArrow]] with options
+    *
+    * @throws WvletLangException
+    *   as [[query]] does
+    */
+  def queryArrow(text: String, options: WvletQueryOptions)(
+      emit: (Array[Byte], Long) => Unit
   ): Unit =
-    val cursor = openQuery(text, language)
+    val cursor = openQuery(text, options)
     try cursor.writeArrow(emit)
     finally cursor.close()
+
+  // The statements a program would write itself. The alias is the folder's name when it can be one
+  private def openDatabase(path: String): Unit =
+    if path.isBlank || path == WvletEngineSession.MemoryPath then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "database must be a folder or an object-store URI. Leave it out to keep tables in memory"
+        )
+    // `memory` is the catalog of the tables in memory
+    val taken = (
+      Seq("memory", EmbedBackend.engineConfig.name) ++
+        profile.toSeq.flatMap(_.connectors.map(_.name))
+    ).map(_.toLowerCase).toSet
+    val alias = (
+      WvletParser.databaseAliasOf(path).iterator ++ Iterator("db") ++
+        Iterator.from(1).map(i => s"db${i}")
+    ).find(a => !taken.contains(a.toLowerCase) && session.canBeDatabaseAlias(a)).get
+    try
+      query(s"create database ? as ${alias} if not exists\nuse database ${alias}", Seq(path))
+    catch
+      case e: WvletLangException =>
+        throw e
+      case NonFatal(e) =>
+        // Such as a file at the path. Scala Native's I/O errors may have no message
+        val reason = Option(e.getMessage).getOrElse(e.getClass.getSimpleName)
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Can't open the database at '${path}': ${reason}", e)
+
+  end openDatabase
 
   private def execute(
       text: String,
@@ -610,6 +697,28 @@ object WvletEmbed:
     * in-process engine stays the default engine, unless the profile's default engine is one
     */
   def open(baseDir: String, profile: Profile): WvletEmbed = WvletEmbed(baseDir, Some(profile))
+
+  /**
+    * Open an engine with options, such as a database to keep tables in
+    *
+    * {{{
+    * val engine = WvletEmbed.open(WvletEmbedConfig().withDatabase("data/mydb"))
+    * engine.query("from [[1, 'apple'], [2, 'pear']] as t(id, name) save to items")
+    * engine.query("from items where name = ?", Seq("pear")).rows
+    * }}}
+    *
+    * @throws WvletLangException
+    *   when the database can't be opened or created
+    */
+  def open(config: WvletEmbedConfig): WvletEmbed =
+    val engine = WvletEmbed(config.baseDir, config.profile)
+    try
+      config.database.foreach(engine.openDatabase)
+      engine
+    catch
+      case e: Throwable =>
+        engine.close()
+        throw e
 
   // Keywords that start Wvlet statements and no SQL statement
   private val wvletOnlyKeywords = Set(

@@ -42,9 +42,12 @@ The library is written to `target/out/native0.5/scala-<version>/wvc-lib/` as `li
 
 | Function | Returns |
 | --- | --- |
-| `wvlet_engine_open(config_json)` | An engine handle (> 0), or 0 for an invalid config. `config_json` is `{"baseDir":"data"}` or `NULL`. |
+| `wvlet_engine_open_json(config_json)` | Opens an engine with [options](#open-a-database), or `NULL`. Returns a JSON response with its handle, `{"success":true,"engine":1}`, or the error. |
+| `wvlet_engine_open(config_json)` | The same, returning only the handle (> 0), or 0 when the engine can't open. |
 | `wvlet_engine_query_json(engine, query)` | Runs Wvlet statements and returns a JSON response with the rows of the last query. |
 | `wvlet_engine_query_arrow(engine, query, callback, user_data)` | Runs Wvlet statements and passes the rows of the last query to `callback` as [Arrow IPC streams](https://arrow.apache.org/docs/format/Columnar.html#ipc-streaming-format), one complete stream per call. Returns a JSON response without rows. |
+| `wvlet_engine_query_json_with(engine, query, options_json)`, `wvlet_engine_query_arrow_with(engine, query, options_json, callback, user_data)` | The same with [options](#query-parameters), such as the values of parameters. |
+| `wvlet_engine_cancel(engine)` | Stops the query that another thread is running, which then fails with `QUERY_CANCELLED`. The engine stays usable. Returns 0, or -1 for an unknown or closed handle. |
 | `wvlet_engine_close(engine)` | 0, or -1 for an unknown or closed handle. |
 | `wvlet_free_string(str)` | Releases a string that the library returned. |
 
@@ -61,6 +64,30 @@ A response is a JSON object with a `success` field:
 ```
 
 `location` gives the `line`, `column`, and `lineContent` of a compile error, and is `null` when the error has no source position. Rows are arrays by column position. Integers and doubles are JSON numbers; decimals, dates, and timestamps are strings, so no precision is lost; NULL is `null`. This is the same document as the [Java / Scala](jvm.md) result's `toJson`.
+
+## Open a database
+
+```c
+char *r = wvlet_engine_open_json("{\"baseDir\":\"data\",\"database\":\"mydb\"}");
+```
+
+- `database` is an [L-Store database](../engines/wvlet-engine-lstore.md): a folder, relative to `baseDir`, or an `s3://`, `gs://`, or `az://` URI. It is created if it is missing. Tables that `save to` writes are stored there, and other processes can read them. Without `database`, tables live in memory until the engine closes.
+- `profile` is the name of a profile in `~/.wvlet/profiles.json`, whose connectors queries can reach.
+- An unknown option is an error.
+
+## Query parameters
+
+Write `?` for each value, and pass the values in order:
+
+```c
+char *r = wvlet_engine_query_json_with(engine,
+    "from items where name = ? and added >= ?",
+    "{\"params\":[\"it's\",{\"type\":\"date\",\"value\":\"2026-01-31\"}]}");
+```
+
+- Values are bound as typed values, so quotes in a string need no escaping, and a value can't change the query.
+- Strings, numbers, booleans, and `null` are plain JSON. Other types are an object with a `type` (`decimal`, `double`, `date`, `time`, `timestamp`, or `timestamptz`) and a `value` string.
+- `"language":"sql"` runs SQL text, and `"language":"auto"` detects the language.
 
 ## C
 

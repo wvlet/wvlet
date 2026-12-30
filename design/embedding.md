@@ -14,7 +14,26 @@ This page owns the public API for running Wvlet queries in an application's proc
 - An engine is one session, like a REPL. It keeps each definition (`model`, `type`, `table`, `extend`, `val`, `def`, `flow`, with its `package`) of a successful call as a unit of its own, keyed by kind and name, and releases the call's unit, so earlier queries and `save to` don't run or compile again. An `import` applies to its own call only. A call releases the units it redefines before compiling, so name lookup finds one definition of each name. The other definitions are typed again, as they may use the new ones. A failed call restores them and keeps none of its definitions. Only the call's own compile errors fail it (`reportErrorsInContextUnit`), so a broken earlier definition fails only the queries that use it.
 - `registerFunction` adds a user-defined function to the session, as a declaration unit kept beside the definitions and an entry of the engine's catalog ([UDFs](udf.md)).
 - `open(baseDir, profile)` adds a profile's connectors; see [Profiles](#profiles).
+- Every binding has the options below under these names, in its language's own style. A new option is added here first.
 - Calls on one engine are serialized. User docs: [`website/docs/bindings/jvm.md`](../website/docs/bindings/jvm.md).
+
+## Options
+
+`WvletEmbedConfig` (open) and `WvletQueryOptions` (query) own the meaning. Their `fromJson` reads the JSON object that the C API and the Node.js SDK pass, so a binding only encodes its values. An unknown name is an error, since a misspelled `database` would keep tables in memory and lose them.
+
+| Option | Of | Meaning |
+| --- | --- | --- |
+| `baseDir` | open | The folder that relative paths resolve against. Default: the current folder |
+| `database` | open | An L-Store database, as a folder or an object-store URI: `create database '<path>' as <alias> if not exists`, then `use database <alias>`. The alias is the folder's name, or `db` (`db1`, …) when an alias can't have that name. Default: tables live in memory |
+| `profile` | open | The name of a profile in `~/.wvlet/profiles.json` ([Profiles](#profiles)) |
+| `params` | query | The values of the text's `?`, in order |
+| `language` | query | `wvlet` (default), `sql`, or `auto` |
+
+- `QueryParameters` replaces each `?` by a typed literal before the text compiles, and the JDBC driver uses it too. The scanner of the text's language finds the parameters, and its literals mean the same in SQL and Wvlet. A `?` in `${...}` is refused, because an interpolated `sql"..."` pastes the value of the expression. Never bind by searching the text for `?`.
+- A binding passes a date, time, timestamp, decimal, or a double that its JSON would write as an integer as `{"type":"date","value":"2026-01-31"}` (`TypedParameter`). Values in JSON otherwise get the type of the JSON value.
+- A null parameter means what `null` means in the text: `= ?` finds nulls in Wvlet, and nothing in SQL.
+- A definition keeps the values it was given. Errors point at the text with its `?` and don't quote the values in its source line (`BoundQuery.locatingErrors`).
+- Gates: `./sbt "runnerJVM/testOnly *QueryParametersTest *WvletEmbedDatabaseTest"`.
 
 ## Profiles
 
@@ -37,6 +56,7 @@ This page owns the public API for running Wvlet queries in an application's proc
 - Engines are positive `int64` handles into a registry in `WvcEngineLib`, so the GC keeps an engine reachable until the host closes it. An unknown or closed handle is an error response, never a crash.
 - Every string response of the run API (`wvlet_engine_*`) is a JSON object with `success`: `{"success":true,"result":<toJson>}` or `{"success":false,"error":<CompileError>}`, the error shape `wvlet_compile_query_json` returns. Add new results as fields beside `success`, not as C structs.
 - `wvlet_engine_query_arrow` ([plan](../plans/2026-12-22-python-arrow-results.md)) runs `WvletEmbed.queryArrow`, which writes the spooled result with `ResultArrow`, the encoder of the server's [native query protocol](server.md#native-query-protocol): change types there, not per binding. The callback gets self-contained IPC streams of about 16 MB, copied out of the Scala heap because the GC may run during the call. Python's `query_arrow` and `wvlet.query` build a `pyarrow.Table` from them.
+- `wvlet_engine_open_json` returns the handle or the reason that opening failed, which `wvlet_engine_open` can't tell. `wvlet_engine_query_json_with` and `wvlet_engine_query_arrow_with` take the [options](#options) as JSON. Add an option as a JSON field; a new function is a new symbol, which a host looks up to support older libraries. `wvlet_engine_cancel` is `WvletEmbed.cancel`.
 - Returned strings are `malloc`-ed UTF-8 (`WvcLib.toCString`) and released with `wvlet_free_string`.
 - Any host thread may call the API: Scala Native attaches foreign threads to `@exported` calls. Calls on one engine are serialized by `WvletEmbed`.
 
@@ -54,7 +74,7 @@ This page owns the public API for running Wvlet queries in an application's proc
 - `profile` opens the engine with `WvletEmbed.open(baseDir, profile)`, so results spool even with `stream_results=true`. `wvlet-oltp` is a `Provided` dependency because it isn't published; `jdbc/allInOneJar` adds it, so OLTP profiles work with the single jar and not with the Maven artifact.
 - One connection is one engine, and its statements take turns on it. `WvletEmbed.cancel` interrupts only the thread running its current call (the engine turns the interrupt into `QUERY_CANCELLED`) and clears the interrupt flag after the call, so a late cancel never reaches the caller's next work. `WvletConnection` records which statement holds the engine, so `Statement.cancel` stops only its own query; `setQueryTimeout` is a timed cancel that fails with `SQLTimeoutException`. Cancelled queries map to SQLSTATE `57014`.
 - It reports no catalogs and no schemas, so tools name relations by bare names, which resolve models as well as tables (`memory.main.<model>` does not).
-- `?` parameters become literals before the text compiles (`SqlParameters`), skipping quotes and comments.
+- `?` parameters become literals before the text compiles, as [`params`](#options) do.
 - `WvletDriver` is a Java class so that it registers itself with `DriverManager` from a static initializer, as JDBC requires; a Scala object's initializer doesn't run when the class loads.
 - `jdbc/allInOneJar` builds `wvlet-jdbc-<version>-all.jar` (`project/AllInOneJar.scala`: first class wins, `META-INF/services` merged, signatures dropped), attached to each release; the module is also published with the other JVM modules.
 
