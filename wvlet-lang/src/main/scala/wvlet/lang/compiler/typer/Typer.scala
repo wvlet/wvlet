@@ -1045,6 +1045,9 @@ object Typer extends Phase("typer") with LogSupport:
           case agg: AggSelect if AggregationResolver.hasNamedGroupingKeys(agg) =>
             // The operators above look the keys up by name, not by _1
             val keyed = AggregationResolver.resolveGroupingKeyIndexes(agg)
+            // A key with a query in it is written twice, once more for each query around it
+            if QueryLimits.growthByDefinitions.isTooLarge(agg, keyed) then
+              throw FunctionInliner.tooLarge("The key of a group by", agg, "the queries in it are")
             typeRelationNode(keyed)
             keyed
           case rel: Relation =>
@@ -1316,7 +1319,15 @@ object Typer extends Phase("typer") with LogSupport:
           throw StatusCode
             .CYCLIC_SYMBOL_REFERENCE
             .newException(s"val ${sym.name.name} reads itself in its rows", ref.sourceLocation)
-        prepareRelation(rows)(using ctx.newContext(sym))
+        ctx
+          .typerState
+          .resolvedRowsOf(rows, ctx.pinnedCatalog) {
+            val resolved =
+              prepareRelation(rows)(using ctx.newContext(sym).copy(importDefs = ctx.importDefs))
+            if QueryLimits.growthByDefinitions.isTooLarge(rows, resolved) then
+              throw FunctionInliner.tooLarge(s"val ${sym.name.name}", ref)
+            resolved
+          }
       case None =>
         rows
 

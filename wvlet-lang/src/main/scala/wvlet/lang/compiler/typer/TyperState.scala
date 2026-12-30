@@ -14,9 +14,12 @@
 package wvlet.lang.compiler.typer
 
 import wvlet.lang.api.Span
+import wvlet.lang.compiler.ConnectorCatalogEntry
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.Type
+import wvlet.lang.model.plan.Relation
+import wvlet.lang.model.plan.Values
 
 /**
   * TyperState encapsulates typing-specific state that is carried through the typing phase. This
@@ -30,6 +33,8 @@ import wvlet.lang.model.Type
   *   Columns missing where a fragment is applied, shared like the errors
   * @param importedQueries
   *   Places of references to query files, shared like the errors
+  * @param valRows
+  *   The table vals whose rows are resolved, shared like the errors
   */
 case class TyperState(
     inputType: RelationType = EmptyRelationType,
@@ -39,7 +44,9 @@ case class TyperState(
       MissingColumnCheck.InFragment
     ] = scala.collection.mutable.ListBuffer.empty,
     private val importedQueries: scala.collection.mutable.Set[Span] =
-      scala.collection.mutable.Set.empty
+      scala.collection.mutable.Set.empty,
+    private val valRows: scala.collection.mutable.ListBuffer[TyperState.ValRows] =
+      scala.collection.mutable.ListBuffer.empty
 ):
 
   /**
@@ -81,6 +88,21 @@ case class TyperState(
     if !fragmentColumns.exists(x => x.at.span == m.at.span && x.column.isSameAs(m.column)) then
       fragmentColumns += m
 
+  /**
+    * The rows of a table val with their queries resolved. Resolving them at each read would take
+    * exponential time for vals that read each other
+    */
+  private[typer] def resolvedRowsOf(written: Values, catalog: Option[ConnectorCatalogEntry])(
+      resolve: => Relation
+  ): Relation = valRows
+    .find(r => (r.written.rows eq written.rows) && r.catalog == catalog)
+    .map(_.resolved)
+    .getOrElse {
+      val resolved = resolve
+      valRows += TyperState.ValRows(written, catalog, resolved)
+      resolved
+    }
+
   /** Remember the place of a reference to a query file, which its plan replaces */
   private[typer] def addImportedQuery(at: Span): Unit = importedQueries += at
 
@@ -92,6 +114,12 @@ case class TyperState(
 end TyperState
 
 object TyperState:
+  private[typer] case class ValRows(
+      written: Values,
+      catalog: Option[ConnectorCatalogEntry],
+      resolved: Relation
+  )
+
   /**
     * Empty typer state with no input type and no errors
     */

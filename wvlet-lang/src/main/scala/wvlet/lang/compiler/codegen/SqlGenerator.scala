@@ -15,6 +15,7 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.ModelSymbolInfo
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.QueryLimits
+import wvlet.lang.compiler.analyzer.FunctionInliner
 import wvlet.lang.compiler.SQLDialect
 import wvlet.lang.compiler.SQLDialect.MapSyntax
 import wvlet.lang.compiler.WvletEngineFunctionNames
@@ -2983,7 +2984,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private def groupedItems(selected: List[Attribute], g: GroupBy, having: List[Expression])(using
       sc: SyntaxContext
   ): (List[Attribute], Relation) =
-    val items     = GroupedRows.expandStars(selected, g, e => formatter.render(0, expr(e)))
+    val items     = GroupedRows.expandStars(selected, g, textOf(_))
     val values    = items ++ having
     val readsRows = !g.isSql && values.exists(readsGroup(_, g))
     if readsRows && !returnsGroupedRows then
@@ -3012,7 +3013,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                   case column: (Identifier | DotRef) =>
                     column.leafName
                   case e =>
-                    formatter.render(0, expr(e))
+                    textOf(e)
               c.copy(nameExpr = NameExpr.fromString(name), expr = value)
           case item =>
             OrderedAggregates.sorted(item, input.order, dbType)
@@ -3073,7 +3074,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     val isKeyColumn =
       e match
         case c: SingleColumn if reads =>
-          val keys = GroupedRows.GroupKeys(g, k => formatter.render(0, expr(k)))
+          val keys = GroupedRows.GroupKeys(g, textOf(_))
           SqlGenerator.outputName(c).exists(keys.isSelectAlias)
         case _ =>
           false
@@ -3099,7 +3100,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       listOf: Expression => Expression,
       aggregateOf: Expression => Expression
   )(using SyntaxContext): Expression =
-    lazy val keys    = GroupedRows.GroupKeys(g, k => formatter.render(0, expr(k)))
+    lazy val keys    = GroupedRows.GroupKeys(g, textOf(_))
     lazy val columns = g.child.relationType.fields.map(_.name.name.toLowerCase).toSet
     GroupedRows.readGroup(
       e,
@@ -3675,7 +3676,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     * item, as SQL requires over SELECT DISTINCT, only reads that column
     */
   private def computesWindows(s: Sort)(using SyntaxContext): Boolean =
-    def render(e: Expression): String = formatter.render(0, expr(e))
+    def render(e: Expression): String = textOf(e)
     lazy val items: Set[String]       =
       s.child match
         case c: Distinct =>
@@ -4120,7 +4121,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private def sortKeys(items: List[SortItem])(using sc: SyntaxContext): Doc =
     val keys =
       if isHive then
-        items.distinctBy(k => formatter.render(0, expr(k.sortKey)))
+        items.distinctBy(k => textOf(k.sortKey))
       else
         items
     cl(keys.map(x => expr(x)))
@@ -4267,7 +4268,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private object SelectOverGroupsAt:
     def unapply(s: Relation)(using SyntaxContext): Option[Relation] = SelectOverGroups.rewrite(
       s,
-      e => formatter.render(0, expr(e)),
+      textOf(_),
       returnsGroupedRows
     )
 
@@ -4280,12 +4281,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       s match
         case _: ExcludeColumnsFromRelation | _: RenameColumnsFromRelation | _: ShiftColumns =>
           val child = s.children.head.asInstanceOf[Relation]
-          SelectOverGroups.selectColumns(
-            child,
-            e => formatter.render(0, expr(e)),
-            returnsGroupedRows,
-            s.span
-          ) { names =>
+          SelectOverGroups.selectColumns(child, textOf(_), returnsGroupedRows, s.span) { names =>
             val columns = names.map(n => InputColumn(n.leafName))
             checkEditedNames(s, columns)
             editedColumns(s, columns).map((c, to) => columns.indexWhere(_ eq c) -> to)
@@ -4297,7 +4293,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   /** The keys of `g`, named as an aggregation names them */
   private def groupKeyItems(g: GroupBy)(using sc: SyntaxContext): List[Attribute] = GroupedRows
-    .keyItems(g, e => formatter.render(0, expr(e)))
+    .keyItems(
+      g,
+      k =>
+        val text = textOf(k)
+        // Each query around this one writes the key two or three times
+        if text.length > maxKeyTextWithQuery && hasQuery(k) then
+          throw FunctionInliner.tooLarge("The key of a group by", g, "the queries in it are")
+        text
+    )
 
   /**
     * A column of the rows below a `group by`, as `value` reads it, or a whole row of an input whose
@@ -4529,6 +4533,37 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       nestedSelect(g, block)
 
   end groupBy
+
+  private val maxKeyTextWithQuery = 200000
+
+  private def hasQuery(e: Expression): Boolean =
+    var found = false
+    e.traversePlanOnce { case _ =>
+      found = true
+    }
+    found
+
+  private val textsOfQueries = scala
+    .collection
+    .mutable
+    .Map
+    .empty[SyntaxContext, java.util.IdentityHashMap[Expression, String]]
+
+  /**
+    * The SQL of `e`, to compare it with other expressions. The text of one with a query in it is
+    * kept: rendering it again at each level around it would take exponential time
+    */
+  private def textOf(e: Expression)(using sc: SyntaxContext): String =
+    def render: String = formatter.render(0, expr(e))
+    if hasQuery(e) then
+      val texts = textsOfQueries.getOrElseUpdate(sc, java.util.IdentityHashMap())
+      Option(texts.get(e)).getOrElse {
+        val text = render
+        texts.put(e, text)
+        text
+      }
+    else
+      render
 
   private var unnamedValues     = 0
   private var unnamedSubqueries = 0
