@@ -105,7 +105,7 @@ case class ActiveAttempt(
   */
 class TaskQueue(
     val store: ItemStore,
-    defaultLeaseMillis: Long = 60_000L,
+    defaultLeaseMillis: Long = TaskQueue.DefaultLeaseMillis,
     clock: () => Long = () => System.currentTimeMillis()
 ) extends AutoCloseable
     with LogSupport:
@@ -129,14 +129,10 @@ class TaskQueue(
 
   recover()
 
-  /**
-    * The lease granted to an attempt: three heartbeat intervals when the task declares one, so a
-    * single delayed heartbeat does not expire it
-    */
-  private def leaseMillisFor(config: ActivityConfig): Long = config
-    .heartbeatMillis
-    .map(_ * 3)
-    .getOrElse(defaultLeaseMillis)
+  private def leaseMillisFor(config: ActivityConfig): Long = TaskQueue.leaseMillisOf(
+    config,
+    defaultLeaseMillis
+  )
 
   private def withLock[A](body: => A): A =
     lock.lock()
@@ -519,3 +515,15 @@ class TaskQueue(
   def activeAttempts: List[ActiveAttempt] = active.values().asScala.toList
 
 end TaskQueue
+
+object TaskQueue:
+  val DefaultLeaseMillis: Long = 60_000L
+
+  /**
+    * The lease granted to an attempt: three heartbeat intervals when the task declares one, so a
+    * single delayed heartbeat does not expire it
+    */
+  def leaseMillisOf(config: ActivityConfig, default: Long = DefaultLeaseMillis): Long = config
+    .heartbeatMillis
+    .map(_ * 3)
+    .getOrElse(default)

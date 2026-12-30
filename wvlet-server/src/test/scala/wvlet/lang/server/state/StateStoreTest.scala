@@ -6,6 +6,9 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.access.AccessApi.AuditEvent
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.lang.runner.activity.ItemRecord
+import wvlet.lang.runner.activity.ItemState
+import wvlet.lang.runner.activity.JournaledItemStore
 import wvlet.lang.server.ProjectStore
 import wvlet.lang.server.ServerDatabases
 import wvlet.lang.server.ProjectTestDeploy
@@ -21,6 +24,8 @@ import wvlet.uni.util.ULID
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** What a [[StateStore]] keeps, and when a server may not go on with it */
 class StateStoreTest extends UniTest:
@@ -175,6 +180,57 @@ class StateStoreTest extends UniTest:
       s.write(Seq(StateStore.TokensKey -> Some("{")))
       codeOf(StateTokenStore(s).load()) shouldBe StatusCode.CORRUPTED_LOG_RECORD
     }
+  }
+
+  test("give the next server the items of activities, with those that were written together") {
+    val b                      = Bucket()
+    def item(i: Int, run: Int) = ItemRecord(
+      itemId = s"i${run}-${i}",
+      runId = s"run-${run}",
+      stageName = "s",
+      itemKey = i.toString,
+      state = ItemState.Queued.stateName,
+      attemptId = "a1",
+      attempts = 1,
+      activityType = Some("t"),
+      input = Some(s"""{"i": ${i}}""")
+    )
+    b.withState { s =>
+      val store = JournaledItemStore(s.itemJournal)
+      val pool  = Executors.newFixedThreadPool(16)
+      try (1 to 200)
+          .map(i => pool.submit[Unit](() => store.saveItem(item(i, i % 2))))
+          .foreach(_.get(60, TimeUnit.SECONDS))
+      finally pool.shutdownNow()
+      store.claimItem("i1-1", "a1", "w", 1L, 2L) shouldBe true
+      store.deleteItems("run-0")
+      // Each write is an object unless they share one
+      (b.paths.count(_.startsWith("state/v1/log/")) < 150) shouldBe true
+    }
+    b.withState { s =>
+      val store = JournaledItemStore(s.itemJournal)
+      store.listActiveItems().size shouldBe 100
+      store.getItem("i1-3").map(_.copy(leaseExpiresAtMillis = None)) shouldBe Some(item(3, 1))
+      store.getItem("i1-1").map(_.state) shouldBe Some("running")
+      store.reportResult("i1-1", "a1", "succeeded", Some("1"), None, 3L) shouldBe true
+      // Grants and tokens are apart from them
+      s.list("").map(_._1).filterNot(_.startsWith("item/")) shouldBe Nil
+    }
+  }
+
+  test("change no item once another server took over") {
+    val b    = Bucket()
+    val old  = b.open()
+    val mine = JournaledItemStore(old.itemJournal)
+    val i    = ItemRecord("i1", "r", "s", "k", ItemState.Queued.stateName, "a1", 1)
+    mine.saveItem(i)
+    b.withState { s =>
+      val next = JournaledItemStore(s.itemJournal)
+      codeOf(mine.claimItem("i1", "a1", "old", 1L, 2L)) shouldBe StatusCode.LOG_FENCED
+      mine.getItem("i1") shouldBe Some(i)
+      next.claimItem("i1", "a1", "new", 1L, 2L) shouldBe true
+    }
+    old.close()
   }
 
   test("refuse a grant that this build doesn't know") {

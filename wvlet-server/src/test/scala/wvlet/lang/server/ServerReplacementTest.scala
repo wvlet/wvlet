@@ -1,5 +1,7 @@
 package wvlet.lang.server
 
+import wvlet.lang.api.v1.flow.FlowApi
+import wvlet.lang.runner.FlowRunRecord
 import wvlet.lang.api.v1.access.AccessApi.AuditEventListRequest
 import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.api.v1.job.JobListRequest
@@ -30,7 +32,7 @@ class ServerReplacementTest extends UniTest:
   private val http          = HttpClient.newHttpClient()
 
   /** A server on a new host, which has nothing but the operator's settings */
-  private class Host(s3: FakeS3Server, files: Map[String, String] = Map.empty)
+  private class Host(s3: FakeS3Server, files: Map[String, String] = Map.empty, storage: String = "")
       extends AutoCloseable:
     private val home = Files.createTempDirectory("replaced-host").toRealPath()
     private val work = Files.createDirectory(home.resolve("work"))
@@ -69,7 +71,8 @@ class ServerReplacementTest extends UniTest:
       s"""{"profiles": [{"name": "local", "connectors": [
          |  {"name": "wvlet", "type": "wvlet", "catalog": "wvlet", "schema": "main",
          |   "properties": {"tables": {"orders": "${orders}"}, "s3Endpoint": "${s3.url}",
-         |                  "s3Region": "us-east-1", "s3PathStyle": true}}]}]}""".stripMargin
+         |                  "s3Region": "us-east-1", "s3PathStyle": true${storage}}}]}]}"""
+        .stripMargin
     )
 
     files.foreach((name, text) => write(s"server/${name}", text))
@@ -105,6 +108,35 @@ class ServerReplacementTest extends UniTest:
         Some(JSONObject(Seq("query" -> JSONString(q), "waitMillis" -> JSONLong(30000))).toJSON)
       )._2
 
+    /** The answer to a query with the pages of its rows, which may not be in the first answer */
+    def rowsOf(key: String, q: String): String =
+      def field(text: String, name: String): Option[String] =
+        JSON.parse(text) match
+          case o: JSONObject =>
+            o.get(name)
+              .collect { case JSONString(s) =>
+                s
+              }
+          case _ =>
+            None
+      val first = query(key, q)
+      Iterator
+        .iterate(Option(first)) { answer =>
+          for
+            text  <- answer
+            token <- field(text, "nextPageToken")
+            id    <- field(first, "queryId")
+          yield send(
+            s"/v1/queries/${id}/results",
+            key,
+            Some(JSONObject(Seq("pageToken" -> JSONString(token))).toJSON)
+          )._2
+        }
+        .takeWhile(_.isDefined)
+        .take(10)
+        .flatten
+        .mkString("\n")
+
     /** The id and the secret of a new token */
     def newToken(key: String): (String, String) =
       val (status, text) = send("/v1/tokens", key, Some("""{"name": "job", "expiresInDays": 7}"""))
@@ -134,6 +166,9 @@ class ServerReplacementTest extends UniTest:
         dir.resolve("f.wv"),
         """flow yearly with { schedule: cron('0 0 1 1 *') } = {
           |  stage a = from [[1]] as t(x)
+          |}
+          |flow fill = {
+          |  stage s = from [[42]] as t(x) save to answers
           |}""".stripMargin
       )
       val c = ProjectClient(url, Some(root))
@@ -155,8 +190,9 @@ class ServerReplacementTest extends UniTest:
     try body(s3)
     finally s3.close()
 
-  private def withHost[A](s3: FakeS3Server)(body: Host => A): A =
-    val h = Host(s3)
+  private def withHost[A](s3: FakeS3Server): (Host => A) => A = withHost(Host(s3))
+
+  private def withHost[A](h: Host)(body: Host => A): A =
     try
       h.url
       body(h)
@@ -217,6 +253,44 @@ class ServerReplacementTest extends UniTest:
         b.query(root, "revoke read on table wvlet.main.orders from user alice") shouldContain
           finished
         b.query(token, read).contains(finished) shouldBe false
+      }
+    }
+  }
+
+  test("go on with the tables of projects when the profile keeps them in a bucket") {
+    withS3 { s3 =>
+      // A location that nobody has a grant on, so that only the server reads its files
+      def host(): Host = Host(
+        s3,
+        Map("locations.jsonc" -> """{"locations": {"tables": {"path": "s3://state/tables/"}}}"""),
+        """, "lstore": "s3://state/tables/main""""
+      )
+      val answers = "from answers select x * 2 as y"
+      withHost(host()) { a =>
+        a.deploy()
+        // Runs of projects check the tables of the engine under this name, also for an admin
+        a.query(root, "grant usage on catalog memory to user root") shouldContain finished
+        a.query(root, "grant usage on schema memory.main to user root") shouldContain finished
+        a.query(root, "grant create on schema memory.main to user root") shouldContain finished
+        a.rpc(_.FlowApi.startRun(FlowApi.FlowStartRequest("fill", Some("etl"))))
+        eventually("the flow run") {
+          a.rpc(_.FlowApi.listRuns(FlowApi.FlowRunListRequest(project = Some("etl"))))
+            .exists(_.state == FlowRunRecord.STATE_SUCCESS)
+        }
+        a.rowsOf(root, answers) shouldContain "[84]"
+        a.kill()
+      }
+      withHost(host()) { b =>
+        b.rowsOf(root, answers) shouldContain "[84]"
+        b.query(alice, answers) shouldContain "PERMISSION_DENIED"
+        s3.store.keys.exists(_.startsWith("s3://state/tables/main/")) shouldBe true
+        val file = "tables/main/x.json"
+        s3.store.put(ObjectUri("state", file), """{"v": 1}""".getBytes("UTF-8"))
+        b.query(alice, s"from 's3://state/${file}'") shouldContain "PERMISSION_DENIED"
+        // The control
+        b.query(root, s"from 's3://state/${file}'") shouldContain finished
+        b.query(root, "grant read on table wvlet.main.answers to user alice") shouldContain finished
+        b.rowsOf(alice, answers) shouldContain "[84]"
       }
     }
   }

@@ -150,6 +150,7 @@ class BatchExecutor(
   ): (List[ItemRecord], Set[String]) =
     val existingItems = store.listItems(runId, stageName).map(r => r.itemKey -> r).toMap
     val resumable     = mutable.Set.empty[String]
+    val added         = List.newBuilder[ItemRecord]
 
     // Build the item list: reuse completed items, resume or mark uncertain in-flight items,
     // create new records for unseen keys
@@ -192,10 +193,11 @@ class BatchExecutor(
             attemptId = ULID.newULIDString,
             attempts = 0
           )
-          store.saveItem(record)
+          added += record
           record
       end match
     }
+    store.saveItems(added.result())
 
     // Items that a batch start runs again under a new attempt when their policy opts in:
     // cancelled items on a resume, failed and uncertain items per their retry setting
@@ -210,6 +212,7 @@ class BatchExecutor(
         case _ =>
           false
 
+    val rerun    = List.newBuilder[ItemRecord]
     val allItems = recovered.map { r =>
       if rerunnable(r) then
         val queued = r.copy(
@@ -220,11 +223,12 @@ class BatchExecutor(
           finishedAtMillis = None,
           leaseExpiresAtMillis = None
         )
-        store.saveItem(queued)
+        rerun += queued
         queued
       else
         r
     }
+    store.saveItems(rerun.result())
 
     (allItems, resumable.toSet)
 

@@ -25,7 +25,7 @@ import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.distributed.ScalingPolicy
 import wvlet.lang.engine.distributed.WaitingJobs
 import wvlet.lang.engine.exec.MemoryPool
-import wvlet.lang.runner.activity.{ItemStores, TaskQueue}
+import wvlet.lang.runner.activity.{JournaledItemStore, ItemStores, TaskQueue}
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -69,6 +69,7 @@ import wvlet.lang.server.monitor.MonitorApiImpl
 import wvlet.lang.server.job.JobStoreConfig
 import wvlet.lang.server.job.QueueLimitStore
 import wvlet.lang.server.job.StageCluster
+import wvlet.lang.server.job.TaskLogArchive
 import wvlet.lang.server.job.QueueApiImpl
 import wvlet.lang.server.job.QueueConfig
 import wvlet.lang.server.state.AuditArchive
@@ -1133,6 +1134,12 @@ object WvletServer extends LogSupport:
 
   private def workFolderDesign: Design = Design.newSilentDesign.bindSingleton[WorkFolderFlowRuns]
 
+  // A provider takes five dependencies at most
+  private case class MachineTaskParts(
+      launchers: QuerierLaunchers,
+      archiveOf: String => Option[TaskLogArchive]
+  )
+
   private def machineDesign: Design = Design
     .newSilentDesign
     .bindProvider {
@@ -1141,11 +1148,21 @@ object WvletServer extends LogSupport:
           store: JobStore,
           access: AccessControl,
           audit: AccessAuditLog,
-          launchers: QuerierLaunchers
+          parts: MachineTaskParts
       ) =>
-        MachineTasks(store, machines, access, audit, launchers = launchers.byPool)
+        MachineTasks(
+          store,
+          machines,
+          access,
+          audit,
+          launchers = parts.launchers.byPool,
+          archiveOf = parts.archiveOf
+        )
     }
     .onShutdown(_.close())
+    .bindProvider { (launchers: QuerierLaunchers, state: StateStores) =>
+      MachineTaskParts(launchers, name => state.store.map(_.taskLogs(name)))
+    }
     .add(machineConfigDesign)
     .add(launcherDesign)
     .bindImpl[MachineApi, MachineApiImpl]
@@ -1407,8 +1424,13 @@ object WvletServer extends LogSupport:
       .add(projectDesign(resolvedConf.resolvedProjectsDir, access, authenticators ++ tokens))
       // Durable by default: queued and in-flight attempts survive a server restart. They are in the
       // folder of the jobs, which the job store has locked, since a start offers them to workers
-      .bindProvider[JobStore, TaskQueue] { (jobs: JobStore) =>
-        val queue = TaskQueue(ItemStores.inFolder(Path.of(jobs.config.dir)))
+      .bindProvider[JobStore, StateStores, TaskQueue] { (jobs: JobStore, state: StateStores) =>
+        val queue = TaskQueue(
+          state
+            .store
+            .map(s => JournaledItemStore(s.itemJournal))
+            .getOrElse(ItemStores.inFolder(Path.of(jobs.config.dir)))
+        )
         queue.startLeaseSweeper(WvletServer.LeaseSweepIntervalMillis)
         queue
       }

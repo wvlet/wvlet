@@ -13,6 +13,9 @@
  */
 package wvlet.lang.server.state
 
+import wvlet.lang.runner.activity.ItemJournal
+import wvlet.lang.runner.activity.JournaledItemStore
+import wvlet.lang.server.job.TaskLogArchive
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogDatabases
@@ -125,6 +128,12 @@ class StateStore(uri: String) extends AutoCloseable with LogSupport:
     * another server took the state over
     */
   def write(entries: Seq[(String, Option[String])]): Unit = synchronized {
+    commit(entries)
+    if entries.exists(_._1.startsWith(StateStore.GrantPrefix)) then
+      grantChanges += 1
+  }
+
+  private def commit(entries: Seq[(String, Option[String])]): Unit =
     if entries.nonEmpty then
       val tx = current.store.begin()
       try
@@ -135,11 +144,26 @@ class StateStore(uri: String) extends AutoCloseable with LogSupport:
             tx.delete(Bytes(k))
         }
         tx.commit()
-        if entries.exists(_._1.startsWith(StateStore.GrantPrefix)) then
-          grantChanges += 1
       finally
         tx.rollback()
-  }
+
+  /**
+    * The activity items. Unlike [[write]], writes at the same time share a commit, since the items
+    * of a fan-out change together; [[JournaledItemStore]] writes one item at a time
+    */
+  def itemJournal: ItemJournal =
+    new ItemJournal:
+      override def load(): Seq[(String, String)] = list(ItemPrefix)
+
+      override def write(entries: Seq[(String, Option[String])]): Unit = commit(
+        entries.map((k, v) => s"${ItemPrefix}${k}" -> v)
+      )
+
+  /** Whether no other server took the state over */
+  def isOwned(): Boolean = current.log.isOwned()
+
+  /** What the tasks of this server wrote, in the folder `name` */
+  def taskLogs(name: String): TaskLogArchive = TaskLogArchive(storage(name), () => isOwned())
 
   /**
     * How this server lost the state, if so. Throws when it can't tell.
@@ -187,6 +211,7 @@ object StateStore:
   private[state] val RevisionPrefix = "revision/"
   private[state] val ActivePrefix   = "active/"
   private[state] val DatabasePrefix = "database/"
+  private[state] val ItemPrefix     = "item/"
 
   val TakenOver: StateLoss = StateLoss(
     "Another server took over the state of this one. Use that server, or restart this one to take " +
