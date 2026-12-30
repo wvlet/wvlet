@@ -312,7 +312,7 @@ wvlet workspace repack [L-Store options] <database> <workspace>
 ```
 
 ```bash
-wvlet workspace put data/prod docs notes -m 'import notes'     # a local file, folder, or glob, as one commit
+wvlet workspace put data/prod docs notes --to notes/ -m 'import notes'     # a local file, folder, or glob, as one commit
 wvlet workspace put data/prod docs out/r.md --to reports/latest.md
 wvlet workspace ls data/prod docs 'notes/'                     # files as JSON lines; --at <version> for an older one
 wvlet workspace get data/prod docs notes/a.md                  # the bytes to standard output; -o <file> writes a file
@@ -507,7 +507,7 @@ wvlet skill install|list|remove [options]
 
 ```bash
 wvlet skill                          # SKILL.md
-wvlet skill syntax                   # references/syntax.md (also models, testing, cli, dbt-migration)
+wvlet skill syntax                   # references/syntax.md (also models, programs, testing, cli, dbt-migration)
 wvlet skill files                    # list the files
 wvlet skill install                  # install for Claude Code, Codex, and Pi in this project
 wvlet skill install -a claude -g     # install for Claude Code in ~/.claude/skills
@@ -552,10 +552,10 @@ Besides these options, it takes the [query options](#query-options) and, for scr
 | `--format <type>` | Output format: `box` (default, the first 40 rows; on the wvlet engine, results of more than 10,000 rows are not counted to the end) or `csv` (every row of the last result) |
 | `--host <name>`, `--port <port>`, `--user <name>`, `--https`, `--no-https` | Connect to a Trino coordinator, or with `-t wvlet` to a remote [wvlet server](remote-server.md). The connection uses HTTPS unless you pass `--no-https` or the profile sets `"useHttps": false`. A wvlet server on the same machine uses HTTP unless you pass `--https`. The port is 443 by default, and without HTTPS 8080 for Trino and 9090 for a wvlet server. `--user` is for Trino. Passwords and tokens come from the profile only |
 | `--inline` | Run every model from its definition instead of [reading the tables of `wvlet build`](../syntax/model-pipelines.md#query-built-models) |
-| `--timeout <time>` | Stop the run after `500ms`, `30s`, `5m`, or `1h`, and exit with status 1 and `OPERATION_TIMED_OUT` (default: no timeout). It covers compiling and every statement of the run. On the npm `wvlet`, a DuckDB statement is not stopped midway |
+| `--timeout <time>` | Stop the run after `500ms`, `30s`, `5m`, or `1h`, and exit with status 1 and an error that names the timeout (default: no timeout). It covers compiling and every statement of the run. On the npm `wvlet`, a DuckDB statement is not stopped midway |
 | `-q, --queue <name>`, `--client-tag <tag>` | With `-t wvlet`: the server [queue](./remote-server.md#queues) to wait in, if the server's rules allow it, and a tag its rules can match |
 
-A failed `test` assertion or statement makes `wvlet run` exit with status 1 after printing all results.
+A failed `test` assertion makes `wvlet run` exit with status 1 after printing all results. A failed statement stops the run with status 1 and prints only the error.
 
 **Examples:**
 

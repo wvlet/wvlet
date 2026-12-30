@@ -108,7 +108,7 @@ test _.rows should not be {[1], [2]}
 
 ## Exact Values
 
-`should be` is lenient: `1` equals `1.0`, `'1'`, and `1.0::double`. `should be exactly` also compares the types of the values. The expected value is of the type that its literal or cast has:
+`should be` is lenient: `1` equals `1.0`, `'1'`, and a `double` value of 1.0 in the result. Its expected values are plain literals: a cast such as `1.0::double` works only with `should be exactly`. `should be exactly` also compares the types of the values. The expected value is of the type that its literal or cast has:
 
 | Type | Expected value | Compared |
 |------|----------------|----------|
@@ -129,7 +129,7 @@ test _.rows should not be exactly [['1', 1.5, 'a']]
 test _.rows should be exactly {[1, 1.5, 'a']}
 ```
 
-Use `_.types` to test widths, precisions, and scales. Both `should be exactly` and `should not be exactly` fail when the types of the values aren't known: on connectors that return text, such as Trino, for structs, maps, JSON, and timestamps with time zones, for timestamps on DuckDB, and for arrays on the Wvlet engine.
+Use `_.types` to test widths, precisions, and scales. Both `should be exactly` and `should not be exactly` fail when the types of the values aren't known: on connectors that return text, such as Trino, for structs, maps, JSON, and timestamps with time zones, for timestamps on DuckDB, and for arrays of decimals, dates, or timestamps on the Wvlet engine.
 
 Types that a connector doesn't tell apart are compared as one: on the Wvlet engine, JSON and char values are strings, and float is double. On DuckDB, dates before year 1 lose their era.
 
