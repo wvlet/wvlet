@@ -59,17 +59,16 @@ private[analyzer] object NamedQueries:
         false
 
   private def isSame(a: NameExpr, b: NameExpr)(using ctx: Context): Boolean =
-    def isAscii(s: String)      = s.forall(_ < 128)
-    def isUnquoted(n: NameExpr) = n.isInstanceOf[UnquotedIdentifier]
-    val ignoresCase             =
-      // Engines differ in the case of other letters, and Snowflake keeps that of quoted names
-      isAscii(a.leafName) && isAscii(b.leafName) &&
-        (ctx.dbType != DBType.Snowflake || isUnquoted(a) && isUnquoted(b))
+    def isAscii(s: String) = s.forall(_ < 128)
+    // Snowflake keeps the case of a name in quotes, which the generated SQL also gives to keywords
+    def hasNoCase(n: NameExpr) =
+      ctx.dbType != DBType.Snowflake ||
+        n.isInstanceOf[UnquotedIdentifier] && !NameExpr.requiresQuotation(n.leafName)
     isPlain(a) && (
-      if ignoresCase then
+      if hasNoCase(a) && hasNoCase(b) && isAscii(a.leafName) && isAscii(b.leafName) then
         a.leafName.equalsIgnoreCase(b.leafName)
       else
-        a.leafName == b.leafName && isUnquoted(a) == isUnquoted(b)
+        a.leafName == b.leafName && (ctx.dbType != DBType.Snowflake || a.getClass == b.getClass)
     )
 
 end NamedQueries

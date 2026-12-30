@@ -878,6 +878,16 @@ class AccessCheckTest extends UniTest:
     isRead(DBType.Snowflake, "\"weekly\"", "weekly") shouldBe false
     isRead(DBType.Snowflake, "\"weekly\"", "\"WEEKLY\"") shouldBe false
     isRead(DBType.Snowflake, "\"weekly\"", "\"weekly\"") shouldBe true
+    // The generated SQL has quotes around a keyword in lower or upper case
+    val c = newCompiler(bob)
+    c.setDefaultCatalog(newCatalog("sales", DBType.Snowflake))
+    val keywords = Seq("Date" -> "date", "DATE" -> "date", "date" -> "Date")
+    keywords.foreach { (name, ref) =>
+      val q = s"with ${name} as { from daily }\nfrom ${ref}"
+      (q, intercept[WvletLangException](sqlOf(c, q)).statusCode) shouldBe
+        (q, StatusCode.PERMISSION_DENIED)
+    }
+    sqlOf(c, "with date as { from daily }\nfrom date") shouldContain "\"date\""
   }
 
   test("should check a name that no catalog knows wherever it may not be a named query") {
