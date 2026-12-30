@@ -43,6 +43,17 @@ class EditorFuzzTest extends UniTest:
     isSql = false
   )
 
+  private val definedNames = "\\b(?:model|type)\\s+(\\w+)".r
+
+  /** The uses of the text's models and types: only from there is a definition to go to */
+  private def usesIn(text: String): IndexedSeq[TextMutator.Token] =
+    val defined = definedNames.findAllMatchIn(text).map(m => m.group(1) -> m.start(1)).toMap
+    TextMutator
+      .tokensOf(text, isSql = false)
+      .filter(n => n.kind == "name" && defined.get(n.text).exists(_ != n.start))
+
+  private lazy val withUses = specs.filter(s => usesIn(s).nonEmpty)
+
   private class Counts:
     var inputs      = 0
     var columns     = 0
@@ -80,7 +91,12 @@ class EditorFuzzTest extends UniTest:
           withModels.next(random)
         case 1 =>
           // Only half-written
-          specs(random.nextInt(specs.size))
+          val texts =
+            if random.nextBoolean() then
+              withUses
+            else
+              specs
+          texts(random.nextInt(texts.size))
         case _ =>
           mutator.next(random)
     val cut =
@@ -103,12 +119,11 @@ class EditorFuzzTest extends UniTest:
         case 1 | 2 =>
           random.nextInt(text.length + 1)
         case 3 | 4 | 5 =>
-          val all = TextMutator.tokensOf(text, isSql = false).filter(_.kind == "name")
-          // Only a name used twice can have a definition
-          val twice = all.filter(n => all.count(_.text == n.text) > 1)
+          val all   = TextMutator.tokensOf(text, isSql = false).filter(_.kind == "name")
+          val uses  = usesIn(text)
           val names =
-            if twice.nonEmpty && random.nextBoolean() then
-              twice
+            if uses.nonEmpty && random.nextInt(4) > 0 then
+              uses
             else
               all
           if names.isEmpty then
