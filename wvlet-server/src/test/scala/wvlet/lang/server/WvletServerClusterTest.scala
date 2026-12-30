@@ -18,6 +18,8 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.flow.FlowApi
 import wvlet.lang.api.v1.flow.FlowApi.FlowStartRequest
+import wvlet.lang.api.v1.job.JobInfo
+import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.api.v1.query.ClusterTaskStatus
 import wvlet.lang.api.v1.query.QueryDetail
@@ -48,12 +50,14 @@ import wvlet.lang.engine.distributed.WorkerLauncher
 import wvlet.lang.engine.distributed.WorkerStarter
 import wvlet.lang.server.auth.Authenticator
 import wvlet.lang.server.job.JobStore
+import wvlet.lang.server.job.JobWrite
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.design.Session
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.test.UniTest
 
 import java.io.File
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -733,6 +737,34 @@ class WvletServerClusterTest extends UniTest:
         .withLearning(l)
     )
 
+  // Adds a run like that of `usage` to the history of its query
+  private def record(
+      jobs: JobStore,
+      usage: QueryUsage,
+      engine: QueryEngine,
+      wallMillis: Long
+  ): Unit =
+    val id  = s"recorded-${System.nanoTime()}"
+    val now = Instant.now()
+    val job = JobInfo(
+      id,
+      JobKind.QUERY,
+      JobState.QUEUED,
+      queue = "default",
+      target = "local",
+      attemptId = "a1",
+      ownerUser = "admin",
+      createdAt = now
+    )
+    val run = usage.copy(engines = Seq(engine), wallMillis = Some(wallMillis))
+    jobs.write(
+      Seq(
+        JobWrite.Create(job),
+        JobWrite.Start(id, "a1", now),
+        JobWrite.Finish(id, "a1", JobState.FINISHED, now, usage = Some(run))
+      )
+    ) shouldBe Seq(true, true, true)
+
   Seq(ModeLearning.Trials, ModeLearning.Off).foreach { learning =>
     test(s"should run a repeated query where it is faster, with clusterLearning ${learning}") {
       withServerJobs(None, configure = misjudging(learning)) { (service, cluster, jobs) =>
@@ -744,22 +776,36 @@ class WvletServerClusterTest extends UniTest:
             d.errors shouldBe Nil
             eventually("the job history")(jobs.runOfJob(d.summary.queryId).isDefined)
             d
-          val runs = (1 to 6).map(_ => runOnce(join))
-          debug(runs.map(d => (d.enginePlans.last.linesIterator.next(), usages.of(d).wallMillis)))
-          val isLocal = runs.map(_.enginePlans.last.contains("Runs on the local engine"))
+          def isLocal(d: QueryDetail)   = d.enginePlans.last.contains("Runs on the local engine")
+          def isLearned(d: QueryDetail) = d.enginePlans.last.contains("learned")
+
+          val first = runOnce(join)
+          isLocal(first) shouldBe false
+          val firstMillis = jobs.runOfJob(first.summary.queryId).flatMap(_.wallMillis).get
+          // No trial for a query that has less than that to win
+          val hasTrial = learning == ModeLearning.Trials && firstMillis >= 100
+          val second   = runOnce(join)
+          isLocal(second) shouldBe hasTrial
+          second.enginePlans.last.contains("a trial run") shouldBe hasTrial
+          // Other work on this machine changes the measured times, but not which of these is less
+          (1 to 3).foreach { _ =>
+            record(jobs, usages.of(first), QueryEngine.Cluster, wallMillis = 60_000)
+            record(jobs, usages.of(first), QueryEngine.Local, wallMillis = 100)
+          }
+          val later = (1 to 3).map(_ => runOnce(join))
           // To explain it isn't a run
           val explained = run(service, s"explain ${join}")
           explained.errors shouldBe Nil
           jobs.runOfJob(explained.summary.queryId) shouldBe None
           if learning == ModeLearning.Off then
-            isLocal.contains(true) shouldBe false
-            runs.exists(_.enginePlans.last.contains("learned")) shouldBe false
+            later.exists(isLocal) shouldBe false
+            (first +: second +: later).exists(isLearned) shouldBe false
           else
-            isLocal.head shouldBe false
-            isLocal.drop(3) shouldBe Seq(true, true, true)
-            runs.last.enginePlans.last shouldContain "learned: local"
+            later.forall(isLocal) shouldBe true
+            later.last.enginePlans.last shouldContain "learned: local: faster in past runs"
         finally
           workers.foreach(_.stop())
+        end try
       }
     }
   }
