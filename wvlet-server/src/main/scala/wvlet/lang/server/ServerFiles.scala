@@ -18,6 +18,7 @@ import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.WvletHome
 import wvlet.lang.server.job.ConfigReader
+import wvlet.lang.server.auth.ApiTokens
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON.JSONArray
@@ -242,6 +243,10 @@ object ServerFiles:
     Setting("jobLog", (c, v) => c.copy(jobLog = Some(v.text))),
     Setting("jobRetention", (c, v) => c.copy(jobRetention = Some(v.parsedBy(parseRetention)))),
     Setting("unrecordedUsers", (c, v) => c.copy(unrecordedUsers = v.texts)),
+    Setting(
+      "maxTokenDays",
+      (c, v) => c.copy(maxTokenDays = v.int(ApiTokens.MaxLifetime.toDays.toInt).max(1))
+    ),
     Setting("clusterPort", (c, v) => c.copy(clusterPort = Some(v.int(MaxPort)))),
     Setting("clusterHost", (c, v) => c.copy(clusterHost = v.text)),
     Setting(

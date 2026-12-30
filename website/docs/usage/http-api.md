@@ -121,6 +121,20 @@ Send a `requestId` of your own, such as a UUID, with a statement that must not r
 The server remembers the id while the query runs and for 10 minutes after it, or up to an hour if the server isn't busy, but not across a restart of the server. After that, the same request runs the statement again. If your program may retry later than that, make the statement itself safe to repeat, for example with `save to`, which replaces the table, instead of `append to`.
 :::
 
+## Tokens {#tokens}
+
+On a server that tells users apart, a program can also manage [API tokens](remote-server.md#api-tokens):
+
+| Path | Does | Fields |
+| --- | --- | --- |
+| `/v1/tokens` | Makes a token. The answer has it in `token`, only this once | `name`, and optionally `expiresInDays` (default 90), and for org admins `service` and `org` |
+| `/v1/tokens/list` | Lists your tokens, or those of your org if you administer it | |
+| `/v1/tokens/<id>/revoke` | Stops a token at its next use | |
+
+```bash title='With an API key or a sign-in: a token cannot make tokens'
+wvlet_post /v1/tokens '{"name": "nightly-load", "expiresInDays": 30}' | jq -r .token
+```
+
 ## Errors
 
 An answer with an error status, except 413, has an `error` with a `code`, a `message`, and, when known, the `line` and `column` in the query:
@@ -134,7 +148,7 @@ An answer with an error status, except 413, has an `error` with a `code`, a `mes
 | 400 | The request isn't valid. For `results`, also that the query failed or was cancelled |
 | 401 | The token is missing or not valid |
 | 403 | You may not do this |
-| 404 | You have no such query, or the page token isn't one of its own |
+| 404 | You have no such query or token, or the page token isn't one of the query |
 | 410 | The rows are gone |
 | 413 | The request is larger than 64 KB. This answer has no `error` object |
 | 429 | Too many queries wait, or the query was stopped at a limit. Try again later |

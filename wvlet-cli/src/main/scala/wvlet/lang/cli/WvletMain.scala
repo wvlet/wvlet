@@ -48,6 +48,7 @@ object WvletMain:
       "List, show, cancel, and retry the jobs of a wvlet server, and run commands on its machines"
     )
     .addModule[WvletQueueCommand]("queue", "Show the job queues of a wvlet server")
+    .addModule[WvletTokenCommand]("token", "Make, list, and revoke API tokens of a wvlet server")
 
   private def wrap(body: => Unit): Unit =
     try

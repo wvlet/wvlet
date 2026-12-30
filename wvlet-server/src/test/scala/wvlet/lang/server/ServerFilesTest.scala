@@ -95,6 +95,7 @@ class ServerFilesTest extends UniTest:
     "jobLog"                -> "\"s3://bucket/jobs\"",
     "jobRetention"          -> "\"30d\"",
     "unrecordedUsers"       -> """["collector"]""",
+    "maxTokenDays"          -> "30",
     "clusterPort"           -> "9091",
     "clusterHost"           -> "\"0.0.0.0\"",
     "clusterMode"           -> "\"cluster\"",

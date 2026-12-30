@@ -1,9 +1,9 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "Wvlet Server Query API",
+    "title": "Wvlet Server API",
     "version": "1",
-    "description": "Run Wvlet and SQL queries on a [Wvlet server](https://wvlet.org/wvlet/docs/usage/http-api) with JSON over HTTP. Every call is a POST.",
+    "description": "Run Wvlet and SQL queries on a [Wvlet server](https://wvlet.org/wvlet/docs/usage/http-api), and manage API tokens, with JSON over HTTP. Every call is a POST.",
     "license": {
       "name": "Apache 2.0",
       "url": "https://www.apache.org/licenses/LICENSE-2.0.html"
@@ -23,6 +23,9 @@
   "tags": [
     {
       "name": "Queries"
+    },
+    {
+      "name": "Tokens"
     }
   ],
   "paths": {
@@ -439,6 +442,242 @@
           }
         }
       }
+    },
+    "/v1/tokens": {
+      "post": {
+        "tags": [
+          "Tokens"
+        ],
+        "operationId": "createToken",
+        "summary": "Make an API token",
+        "description": "The answer has the token itself, which the server never shows again. Needs a sign-in or an API key: a token can't make tokens.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request isn't valid, or the server has no users",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user may not do this, a token tried to make a token, or a web page of another site sent the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is larger than 64 KB. This answer has no `error` object"
+          },
+          "500": {
+            "description": "The server failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The user has too many tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tokens/list": {
+      "post": {
+        "tags": [
+          "Tokens"
+        ],
+        "operationId": "listTokens",
+        "summary": "List API tokens",
+        "description": "Your own, newest first. An org admin gets those of the org, and a server admin all. Tokens that ended stay in the list for 90 days.",
+        "responses": {
+          "200": {
+            "description": "The tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request isn't valid, or the server has no users",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user may not do this, a token tried to make a token, or a web page of another site sent the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is larger than 64 KB. This answer has no `error` object"
+          },
+          "500": {
+            "description": "The server failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tokens/{tokenId}/revoke": {
+      "post": {
+        "tags": [
+          "Tokens"
+        ],
+        "operationId": "revokeToken",
+        "summary": "Revoke an API token",
+        "description": "Stops the token at its next use. Revoking it again changes nothing.",
+        "parameters": [
+          {
+            "name": "tokenId",
+            "in": "path",
+            "required": true,
+            "description": "The `id` of the token",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The revoked token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Token"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request isn't valid, or the server has no users",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user may not do this, a token tried to make a token, or a web page of another site sent the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such token, or it belongs to someone else",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is larger than 64 KB. This answer has no `error` object"
+          },
+          "500": {
+            "description": "The server failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -446,7 +685,7 @@
       "bearerToken": {
         "type": "http",
         "scheme": "bearer",
-        "description": "An API key, or an ID token of the server's identity provider. A server without users needs none"
+        "description": "An API token, an API key, or an ID token of the server's identity provider. A server without users needs none"
       }
     },
     "schemas": {
@@ -770,6 +1009,164 @@
         "properties": {
           "error": {
             "$ref": "#/components/schemas/Error"
+          }
+        }
+      },
+      "CreateTokenRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "What the token is for"
+          },
+          "expiresInDays": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 365,
+            "default": 90
+          },
+          "service": {
+            "type": "string",
+            "description": "Org admins only: the service account to make the token for, instead of yourself. Its user is `service/<org>/<name>`"
+          },
+          "org": {
+            "type": "string",
+            "description": "Server admins only: the org of the service account, if it isn't yours"
+          }
+        }
+      },
+      "Token": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "user",
+          "createdBy",
+          "createdAt",
+          "expiresAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Names the token. It isn't secret"
+          },
+          "name": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string",
+            "description": "Whom the token acts as"
+          },
+          "org": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was made"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it stops working"
+          },
+          "lastUsedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Its last use, to within an hour. Absent if it was never used"
+          },
+          "revokedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was revoked"
+          },
+          "revokedBy": {
+            "type": "string"
+          }
+        }
+      },
+      "CreatedToken": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "user",
+          "createdBy",
+          "createdAt",
+          "expiresAt",
+          "token"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Names the token. It isn't secret"
+          },
+          "name": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string",
+            "description": "Whom the token acts as"
+          },
+          "org": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was made"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it stops working"
+          },
+          "lastUsedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Its last use, to within an hour. Absent if it was never used"
+          },
+          "revokedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was revoked"
+          },
+          "revokedBy": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string",
+            "description": "The bearer token. Store it now"
+          }
+        }
+      },
+      "TokenList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tokens"
+        ],
+        "properties": {
+          "tokens": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Token"
+            }
           }
         }
       }

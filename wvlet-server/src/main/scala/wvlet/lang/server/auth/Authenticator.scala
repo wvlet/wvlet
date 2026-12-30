@@ -19,12 +19,14 @@ import wvlet.uni.auth.{Jwt, JwksVerifier, Oidc}
 import wvlet.uni.http.{RequestAttribute, RequestAttributes, ServiceStatus}
 import wvlet.uni.io.{FileSystem, IOPath}
 import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.{JSONArray, JSONBoolean, JSONString}
+import wvlet.uni.json.JSON.{JSONArray, JSONBoolean, JSONDouble, JSONLong, JSONObject, JSONString}
 import wvlet.uni.rx.Rx
 import wvlet.uni.weaver.Weaver
 
 import java.nio.charset.StandardCharsets
+import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
+import java.util.Base64
 import scala.util.control.NonFatal
 
 /**
@@ -43,6 +45,15 @@ trait Authenticator:
     * an org. Empty when it can't tell, as for a user of an identity provider
     */
   def orgsOf(user: String): Set[Option[String]] = Set.empty
+
+  /** What a token of this authenticator says about the request that carries it */
+  def credential: Credential = Credential.SignIn
+
+  /** When a valid token of this authenticator was made, if it says so */
+  def issuedAtMillis(token: String): Option[Long] = None
+
+  /** The user of `org` whom an operator's key names, if this authenticator has one */
+  def userOfKey(user: String, org: Option[String]): Option[Principal] = None
 
 object Authenticator:
   /** The identity the authentication filter sets on each RPC request */
@@ -80,6 +91,8 @@ case class StaticTokenAuthenticator(token: String) extends Authenticator:
   private val expected = Authenticator.utf8(token)
 
   override def identifiesUsers: Boolean = false
+
+  override def credential: Credential = Credential.ServerToken
 
   override def toString: String = "static token"
 
@@ -134,6 +147,18 @@ class ApiKeyAuthenticator(entries: Seq[ApiKeyEntry]) extends Authenticator:
 
   override def orgsOf(user: String): Set[Option[String]] =
     entries.filter(_.user == user).map(_.org).toSet
+
+  override def credential: Credential = Credential.ApiKey
+
+  // Only the groups that all keys of the user have, and never a key's admin flag, so that a token
+  // has no more rights than the key that made it
+  override def userOfKey(user: String, org: Option[String]): Option[Principal] = entries
+    .filter(e => e.user == user && e.org == org)
+    .map(_.groups.toSet)
+    .reduceOption(_ intersect _)
+    .map(Principal(user, _, org))
+
+end ApiKeyAuthenticator
 
 object ApiKeyAuthenticator:
   /** The SHA-256 of a key, as lowercase hex: what an API key file stores */
@@ -228,6 +253,24 @@ class OidcAuthenticator(verifier: JwksVerifier, mapping: OidcClaimMapping) exten
     Option.when(OidcAuthenticator.looksLikeJwt(token))(
       verifier.verify(token).map(mapping.principalOf)
     )
+
+  // Asked only about tokens that `authenticate` let in
+  override def issuedAtMillis(token: String): Option[Long] =
+    try
+      JSON.parse(String(Base64.getUrlDecoder.decode(token.split('.')(1)), UTF_8)) match
+        case o: JSONObject =>
+          o.get("iat")
+            .collect {
+              case n: JSONLong =>
+                n.v * 1000
+              case n: JSONDouble =>
+                (n.v * 1000).toLong
+            }
+        case _ =>
+          None
+    catch
+      case NonFatal(_) =>
+        None
 
 object OidcAuthenticator:
   /** An authenticator for tokens of `issuer` issued for `audience` (the client id, usually) */

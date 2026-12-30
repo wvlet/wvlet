@@ -32,7 +32,9 @@ import wvlet.lang.runner.access.AccessControlRegistry
 import wvlet.lang.access.{AccessControl, Principal}
 import wvlet.lang.server.auth.{
   ApiKeyAuthenticator,
+  ApiTokens,
   Authenticator,
+  FileTokenStore,
   OidcAuthenticator,
   OidcClaimMapping,
   StaticTokenAuthenticator
@@ -142,6 +144,8 @@ case class WvletServerConfig(
     jobsDir: Option[String] = None,
     jobRetention: Option[String] = None,
     unrecordedUsers: Seq[String] = Nil,
+    // The longest that an API token of a user may last
+    maxTokenDays: Int = ApiTokens.MaxLifetime.toDays.toInt,
     jobLog: Option[String] = None,
     clusterPort: Option[Int] = None,
     clusterHost: String = "127.0.0.1",
@@ -646,7 +650,8 @@ object WvletServer extends LogSupport:
     */
   private[server] def withAuthentication(
       rpc: RxHttpHandler,
-      authenticators: Seq[Authenticator]
+      authenticators: Seq[Authenticator],
+      tokens: Option[ApiTokens] = None
   ): RxHttpHandler =
     if authenticators.isEmpty then
       request =>
@@ -655,8 +660,8 @@ object WvletServer extends LogSupport:
         else
           rpc.handle(request.withAttribute(Authenticator.identity, Principal.admin))
     else
-      val filter = AuthFilter(Authenticator.identity, Authenticator.chain(authenticators))
-        .withRealm("wvlet")
+      val check  = tokens.fold(Authenticator.chain(authenticators))(t => t.authenticateAny)
+      val filter = AuthFilter(Authenticator.identity, check).withRealm("wvlet")
       request =>
         if request.method != HttpMethod.POST && !ServerMetrics.isScrape(request) then
           rpc.handle(request)
@@ -745,12 +750,15 @@ object WvletServer extends LogSupport:
         .handle(request)
         .flatMap { resp =>
           if resp.status == HttpStatus.NotFound_404 && !StatementHandler.handles(request.path) &&
-            !QueryHttpApi.handles(request.path)
+            !JsonHttpApi.handles(request.path)
           then
             Rx.single(staticContentApi.serve(request.path))
           else
             Rx.single(resp)
         }
+
+  /** The file of the API tokens, in the folder of the jobs */
+  val TokenFile: String = "api-tokens.json"
 
   /** The oldest JDK the server runs on: uni's built-in HTTP server needs virtual threads (24+) */
   val MinJdkVersion: Int = 25
@@ -1097,7 +1105,9 @@ object WvletServer extends LogSupport:
     left.foreach(queries.resume)
 
   // Before schedules and requests bring new jobs, the ones that waited take their places
-  private def recoverJobs(session: Session): Unit =
+  private def recoverJobs(session: Session, tokens: Option[ApiTokens]): Unit =
+    session.build[JobStore]
+    tokens.foreach(_.load())
     session.build[QueueLimitStore].load()
     recoverQueries(session.build[JobStore], session.build[QueryService])
     session.build[MachineTasks].start()
@@ -1216,6 +1226,16 @@ object WvletServer extends LogSupport:
     val cluster = resolvedConf.serverClusterConfig()
     // Without a policy nothing is checked, so there is nothing to audit
     val audit = AccessAuditLog(Option.when(!access.isAllowAll)(resolvedConf.accessEventLogFolder))
+    // In the folder that the job store locks, and loaded only then, so that one server owns the file
+    val tokens =
+      Option.when(authenticators.exists(_.identifiesUsers))(
+        ApiTokens(
+          FileTokenStore(Path.of(resolvedConf.resolvedJobsDir, WvletServer.TokenFile)),
+          authenticators,
+          audit,
+          maxLifetime = scala.concurrent.duration.Duration(resolvedConf.maxTokenDays, "days")
+        )
+      )
     Design
       .newSilentDesign
       .bindInstance[WvletServerConfig](resolvedConf)
@@ -1229,7 +1249,7 @@ object WvletServer extends LogSupport:
       .add(jobDesign(access, queryConfig))
       .add(machineDesign)
       .add(monitorDesign)
-      .add(projectDesign(resolvedConf.resolvedProjectsDir, access, authenticators))
+      .add(projectDesign(resolvedConf.resolvedProjectsDir, access, authenticators ++ tokens))
       // Durable by default: queued and in-flight attempts survive a server restart. They are in the
       // folder of the jobs, which the job store has locked, since a start offers them to workers
       .bindProvider[JobStore, TaskQueue] { (jobs: JobStore) =>
@@ -1247,7 +1267,7 @@ object WvletServer extends LogSupport:
         // Listening before the server is ready, so that workers can join
         val cluster = clusterOf(session)
         cluster.start()
-        recoverJobs(session)
+        recoverJobs(session, tokens)
         openMirrors(session)
         session.build[ProjectFlowRuns].start()
         val staticApi = session.build[StaticContentApi]
@@ -1256,6 +1276,7 @@ object WvletServer extends LogSupport:
           info(s"RPC requests need a bearer token: ${authenticators.mkString(", ")}")
         val statements       = StatementHandler(session.build[QueryService])
         val queryApi         = queryHttpApi(session)
+        val tokenApi         = TokenHttpApi(tokens, access)
         val counters         = session.build[QueryCounters]
         def scrape(): String = ServerMetrics.render(
           frontendApi.getClusterInfo,
@@ -1268,13 +1289,15 @@ object WvletServer extends LogSupport:
               statements.handle(request)
             else if QueryHttpApi.handles(request.path) then
               queryApi.handle(request)
+            else if TokenHttpApi.handles(request.path) then
+              tokenApi.handle(request)
             else if ServerMetrics.isScrape(request) then
               Rx.single(ServerMetrics.response(scrape()))
             else
               rpc.handle(request)
         val handler = withLoginConfig(
           withQueriers(
-            withStaticFallback(withAuthentication(api, authenticators), staticApi),
+            withStaticFallback(withAuthentication(api, authenticators, tokens), staticApi),
             rpc,
             session.build[MachineTasks].launchedCaller
           ),
@@ -1283,9 +1306,7 @@ object WvletServer extends LogSupport:
         httpServerConfig(
           port,
           ServerMetrics.withHealth(
-            QueryHttpApi.withErrorShape(
-              CrossSiteRequests.refuse(handler, resolvedConf.allowedHosts)
-            )
+            JsonHttpApi.withErrorShape(CrossSiteRequests.refuse(handler, resolvedConf.allowedHosts))
           ),
           resolvedConf.host,
           resolvedConf.allowedHosts
