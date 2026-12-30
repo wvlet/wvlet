@@ -89,7 +89,7 @@ object QueryLimits:
     try
       body
     catch
-      case _: StackOverflowError =>
+      case StackOverflow() =>
         throw StatusCode
           .EXPRESSION_DEPTH_LIMIT_EXCEEDED
           .newException(

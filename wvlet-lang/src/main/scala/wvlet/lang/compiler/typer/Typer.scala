@@ -1307,6 +1307,19 @@ object Typer extends Phase("typer") with LogSupport:
 
   end typeRelationNode
 
+  /** Resolves the queries in the rows of the table val that `ref` reads */
+  private def resolveRowsOfVal(ref: TableRef, rows: Values)(using ctx: Context): Relation =
+    RelationRefResolver.lookupRelation(ref.name, ref.span, ctx) match
+      case Some(sym) =>
+        // The vals being read own the contexts around this one
+        if ctx.outersIterator.exists(_.owner eq sym) then
+          throw StatusCode
+            .CYCLIC_SYMBOL_REFERENCE
+            .newException(s"val ${sym.name.name} reads itself in its rows", ref.sourceLocation)
+        prepareRelation(rows)(using ctx.newContext(sym))
+      case None =>
+        rows
+
   /**
     * A single bottom-up rewrite that resolves table/model/file references into concrete scan nodes,
     * inlines partial query applications (with cycle detection), and resolves underscore (_)
@@ -1316,7 +1329,11 @@ object Typer extends Phase("typer") with LogSupport:
       ctx: Context
   ): PartialFunction[LogicalPlan, LogicalPlan] =
     case ref: TableRef if !ref.relationType.isResolved =>
-      RelationRefResolver.resolveTableRef(ref)
+      RelationRefResolver.resolveTableRef(ref) match
+        case rows: Values =>
+          resolveRowsOfVal(ref, rows)
+        case other =>
+          other
     case s: Show if s.inExpr.nonEmpty =>
       RelationRefResolver.resolveConnectorShow(s).getOrElse(s)
     case ref: TableFunctionCall if !ref.relationType.isResolved =>

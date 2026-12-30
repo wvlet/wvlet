@@ -19,7 +19,7 @@ import wvlet.uni.test.UniTest
 import wvlet.uni.test.check.Gen
 import wvlet.uni.test.check.Shrink
 
-import scala.util.Random
+import scala.collection.mutable
 
 /**
   * Any text must compile to SQL or end in an error for its author, in every phase, for each
@@ -34,15 +34,19 @@ class CompilerFuzzTest extends UniTest:
     .withCorpusDir("wvlet-lang/src/test/resources/fuzz")
 
   private class Counts:
+    val texts  = mutable.Set.empty[String]
     var inputs = 0
     var parsed = 0
     var typed  = 0
     var sql    = 0
 
-    override def toString = s"${inputs} inputs, ${parsed} parsed, ${typed} typed, ${sql} with SQL"
+    override def toString =
+      s"${inputs} inputs, ${texts
+          .size} different, ${parsed} parsed, ${typed} typed, ${sql} with SQL"
 
   private def compile(text: String, isSql: Boolean, dbType: DBType, counts: Counts): Unit =
     counts.inputs += 1
+    counts.texts += text
     if CompiledText.parses(text, isSql) then
       counts.parsed += 1
       var reached = Set.empty[Reached]
@@ -77,7 +81,7 @@ class CompilerFuzzTest extends UniTest:
     val counts  = Counts()
     // Most changes break the syntax, so some are thrown away
     val texts = Gen { p =>
-      val random = Random(p.rng.nextLong())
+      val random = TextMutator.randomOf(p)
       val tried  = LazyList.fill(5)(mutator.next(random))
       val db     = CompiledText.dialects(random.nextInt(CompiledText.dialects.size))
       db -> tried.find(CompiledText.parses(_, isSql)).getOrElse(tried.last)

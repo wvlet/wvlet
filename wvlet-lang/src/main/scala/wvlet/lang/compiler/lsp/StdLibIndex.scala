@@ -216,7 +216,8 @@ object StdLibIndex:
               }
           case _ =>
       catch
-        case _: Throwable =>
+        case e: Throwable =>
+          IgnoredErrors.ignore(e)
         // The embedded stdlib always parses; guard anyway so editor tooling can never fail on it
       end try
     }

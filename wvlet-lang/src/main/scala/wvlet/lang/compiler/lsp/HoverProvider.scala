@@ -97,7 +97,7 @@ object HoverProvider:
   private def typedHover(content: String, offset: Int, compiler: Compiler): Option[HoverResult] =
     val unit = CompilationUnit.ofEditor(content)
     try
-      compiler.compileSingleUnit(unit)
+      IgnoredErrors.compile(compiler, unit)
       val plan = unit.resolvedPlan
       if plan.isEmpty then
         None
@@ -117,12 +117,14 @@ object HoverProvider:
             try
               markdownFor(n).map(md => toResult(md, n, sourceFile))
             catch
-              case _: Throwable =>
+              case e: Throwable =>
+                IgnoredErrors.ignore(e)
                 None
           }
           .nextOption()
     catch
-      case _: Throwable =>
+      case e: Throwable =>
+        IgnoredErrors.ignore(e)
         // Hover is opportunistic: never surface a compile error to the editor
         None
     finally
@@ -144,7 +146,7 @@ object HoverProvider:
   private def stdlibFunctionHover(content: String, offset: Int): Option[HoverResult] =
     try
       val unit = CompilationUnit.ofEditor(content)
-      val plan = wvlet.lang.compiler.parser.ParserPhase.parseIntact(unit).plan
+      val plan = IgnoredErrors.parse(unit)
       val sf   = unit.sourceFile
       sf.ensureLoaded
       val nodes = plan.collectAllNodes
@@ -203,7 +205,8 @@ object HoverProvider:
             Some(toResult(stdlibMarkdown(docs), name, sf))
         }
     catch
-      case _: Throwable =>
+      case e: Throwable =>
+        IgnoredErrors.ignore(e)
         // Hover is opportunistic: never surface a parse error to the editor
         None
 
@@ -224,7 +227,7 @@ object HoverProvider:
   ): Option[HoverResult] =
     try
       val unit       = CompilationUnit.ofEditor(content)
-      val parsedPlan = wvlet.lang.compiler.parser.ParserPhase.parseIntact(unit).plan
+      val parsedPlan = IgnoredErrors.parse(unit)
       val sf         = unit.sourceFile
       sf.ensureLoaded
       val memberHit =
@@ -248,7 +251,7 @@ object HoverProvider:
         else
           val typedUnit = CompilationUnit.ofEditor(content)
           try
-            val result = compiler.compileSingleUnit(typedUnit)
+            val result = IgnoredErrors.compile(compiler, typedUnit)
             val plan   = typedUnit.resolvedPlan
             if plan.isEmpty then
               None
@@ -270,7 +273,8 @@ object HoverProvider:
             compiler.releaseUnit(typedUnit)
       }
     catch
-      case _: Throwable =>
+      case e: Throwable =>
+        IgnoredErrors.ignore(e)
         // Hover is opportunistic: never surface a parse or compile error to the editor
         None
 
@@ -377,7 +381,8 @@ object HoverProvider:
         case _ =>
           None
     catch
-      case _: Throwable =>
+      case e: Throwable =>
+        IgnoredErrors.ignore(e)
         None
 
   /**
@@ -443,7 +448,8 @@ object HoverProvider:
       try
         rt.fields
       catch
-        case _: Throwable =>
+        case e: Throwable =>
+          IgnoredErrors.ignore(e)
           Nil
     val named = fields.filter(f => !f.name.isEmpty && f.name.name != "<NoName>")
     val shown = named
