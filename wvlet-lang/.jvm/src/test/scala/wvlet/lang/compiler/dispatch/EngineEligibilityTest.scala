@@ -361,12 +361,25 @@ class EngineEligibilityTest extends UniTest:
     verdict("from k select r", wv, tables = k).reasons shouldBe Nil
     val wide = Map("k" -> Seq("a" -> "decimal(15,2)", "g" -> "decimal(27,2)", "n" -> "int"))
     def of(q: String) = verdict(q, tables = wide).reasons
-    val mixed = "compares a decimal of up to 18 digits with a wider one, which fails on Hive"
+    val mixed = "may compare a decimal of up to 18 digits with a wider one, which fails on Hive"
     of("from k where a - 1.50 = a and g > 1 select n") shouldBe Nil
     of("from k where a - 1.50 = a * n select n") shouldBe List(mixed)
     of("from k where a = g select n") shouldBe List(mixed)
     of("from k select (if n > 0 then a else g) as x") shouldBe List(mixed)
     verdict("from k where a = g select n", wv, tables = wide).reasons shouldBe Nil
+    // A bound of the digits that is wide doesn't make the value wide
+    val hidden = List(
+      "from k where (if n > 0 then 1 else a) = g select n",
+      "from k where (if n > 0 then 1 else a) = (if n > 0 then 1 else g) select n",
+      "from k where a * 1.50 = g select n",
+      "from k where s * 3000000000 = s select n",
+      "from k where a = g and n in (from other select m) select n"
+    )
+    val columns = Map(
+      "k"     -> (wide("k") :+ ("s" -> "decimal(5,2)")),
+      "other" -> Seq("m" -> "int", "a" -> "decimal(27,2)")
+    )
+    hidden.filterNot(q => verdict(q, tables = columns).reasons.contains(mixed)) shouldBe Nil
     val named = "from u group by w agg uid.min as uid"
     allowed("from u group by w agg uid.min as m")
     refused(named, "names a value of a group like a column of its input")

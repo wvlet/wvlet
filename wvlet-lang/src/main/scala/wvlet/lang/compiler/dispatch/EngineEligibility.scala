@@ -1195,8 +1195,10 @@ object EngineEligibility:
       *
       * @param isWhole
       *   whether it may be of a whole-number type, which wraps on Hive
+      * @param mayBeDecimal
+      *   whether it may be a decimal. Both hold for a branch of a whole number and a decimal
       */
-    private case class Digits(precision: Int, scale: Int, isWhole: Boolean):
+    private case class Digits(precision: Int, scale: Int, isWhole: Boolean, mayBeDecimal: Boolean):
       /** The digits of its type beside a decimal, where Hive cuts the scale of a wider type */
       def asDecimal: Digits =
         val whole = precision - scale
@@ -1210,7 +1212,12 @@ object EngineEligibility:
     private def widest(all: List[Digits]): Option[Digits] =
       Option.when(all.nonEmpty) {
         val scale = all.map(_.scale).max
-        Digits(all.map(d => d.precision - d.scale).max + scale, scale, all.exists(_.isWhole))
+        Digits(
+          all.map(d => d.precision - d.scale).max + scale,
+          scale,
+          isWhole = all.exists(_.isWhole),
+          mayBeDecimal = all.exists(_.mayBeDecimal)
+        )
       }
 
     /** The digits of the type that the values are brought to */
@@ -1226,11 +1233,11 @@ object EngineEligibility:
     private def digitsOf(t: DataType): Option[Digits] =
       t match
         case DataType.DecimalType(p: DataType.IntConstant, s: DataType.IntConstant) =>
-          Some(Digits(p.value, s.value, isWhole = false))
+          Some(Digits(p.value, s.value, isWhole = false, mayBeDecimal = true))
         case DataType.IntType =>
-          Some(Digits(10, 0, isWhole = true))
+          Some(Digits(10, 0, isWhole = true, mayBeDecimal = false))
         case DataType.LongType =>
-          Some(Digits(19, 0, isWhole = true))
+          Some(Digits(19, 0, isWhole = true, mayBeDecimal = false))
         case _ =>
           None
 
@@ -1249,10 +1256,20 @@ object EngineEligibility:
         case c: CaseExpr =>
           mostDigits((c.whenClauses.map(_.result) ++ c.elseClause).filterNot(isNull))
         case l: LongLiteral =>
-          Some(Digits(l.value.toString.length, 0, isWhole = true))
+          val digits =
+            if l.integerType == DataType.LongType then
+              19
+            else
+              l.value.toString.length
+          Some(Digits(digits, 0, isWhole = true, mayBeDecimal = false))
         case d: DecimalLiteral if literalDigits(d) <= 38 =>
           Some(
-            Digits(literalDigits(d), d.value.dropWhile(_ != '.').drop(1).length, isWhole = false)
+            Digits(
+              literalDigits(d),
+              d.value.dropWhile(_ != '.').drop(1).length,
+              isWhole = false,
+              mayBeDecimal = true
+            )
           )
         case ArithmeticBinaryExpr(op, l, r, _) =>
           for
@@ -1272,7 +1289,14 @@ object EngineEligibility:
             digits <-
               op match
                 case BinaryExprType.Multiply =>
-                  Some(Digits(a.precision + b.precision + 1, a.scale + b.scale, isWhole))
+                  Some(
+                    Digits(
+                      a.precision + b.precision + 1,
+                      a.scale + b.scale,
+                      isWhole,
+                      a.mayBeDecimal || b.mayBeDecimal
+                    )
+                  )
                 case BinaryExprType.Add | BinaryExprType.Subtract =>
                   widest(List(a, b)).map(d =>
                     d.copy(precision = d.precision + 1, isWhole = isWhole)
@@ -1397,9 +1421,21 @@ object EngineEligibility:
             isLiteral(c)
           case _ =>
             e.isInstanceOf[Literal]
+      // Digits are upper bounds, so only the types of a stored column tell that it is wide
+      def isWide(e: Expression): Boolean =
+        e match
+          case n: NameExpr =>
+            val name  = n.leafName.toLowerCase
+            val types = storedTypes.getOrElse(name, Set.empty)
+            !computedNames.contains(name) && types.nonEmpty &&
+            types.forall(t => digitsOf(t).exists(_.asDecimal.precision > 18))
+          case _ =>
+            false
       def mixes(es: Expression*): Boolean =
-        val digits = es.toList.flatMap(operandsOf).filterNot(isLiteral).flatMap(digitsOf(_))
-        !digits.forall(_.isWhole) && digits.map(_.asDecimal.precision > 18).distinct.size > 1
+        val operands = es.toList.flatMap(operandsOf).filterNot(isLiteral)
+        val digits   = operands.flatMap(digitsOf(_))
+        operands.size > 1 && digits.exists(_.mayBeDecimal) &&
+        !digits.forall(_.asDecimal.precision <= 18) && !operands.forall(isWide)
       val found = typed.exists {
         case Between(x, a, b, _) =>
           mixes(x, a, b)
@@ -1423,19 +1459,23 @@ object EngineEligibility:
           false
       }
       Option
-        .when(found)("compares a decimal of up to 18 digits with a wider one, which fails on Hive")
+        .when(found)(
+          "may compare a decimal of up to 18 digits with a wider one, which fails on Hive"
+        )
         .toList
 
     end mixedDecimals
 
     /** An order by such a name reads the column of the input in the SQL for Hive, which fails */
     private lazy val hiddenColumns: List[String] =
+      def isHidden(items: List[Attribute], input: Relation): Boolean =
+        val columns = input.relationType.fields.map(_.name.name.toLowerCase).toSet
+        definitionsIn(items).exists((n, _) => columns.contains(n))
       val hides = typed.exists {
-        case s: (Project | Agg) =>
-          groupsOf(s.child).exists { g =>
-            val input = g.child.relationType.fields.map(_.name.name.toLowerCase).toSet
-            definitionsIn(s.selectItems).exists((n, _) => input.contains(n))
-          }
+        case s: (Project | Agg) if groupsOf(s.child).isDefined =>
+          groupsOf(s.child).exists(g => isHidden(s.selectItems, g.child))
+        case a: Agg =>
+          isHidden(a.selectItems, a.child)
         case _ =>
           false
       }
