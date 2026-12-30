@@ -685,10 +685,7 @@ class ProjectFlowRunsTest extends UniTest:
   }
 
   private def awaitJob(env: Env, jobId: String): JobInfo =
-    // A run shows as running until its job is forgotten, shortly after the job is stored as finished
-    awaitCondition(
-      env.job(jobId).state.isFinished && !env.jobs.liveJobs.exists(_._1.jobId == jobId)
-    )
+    awaitCondition(env.job(jobId).state.isFinished)
     env.job(jobId)
 
   test("record a run as a job that starts at once without a queues file") {
