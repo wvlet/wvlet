@@ -39,9 +39,9 @@ Run queries in-process on the Wvlet engine (preview):
 ```python
 import wvlet
 
-with wvlet.connect(base_dir="data") as conn:
-    r = conn.query("from 'nation.parquet' | agg _.count as n")
-    print(r.rows)  # [(25,)]
+with wvlet.connect(database="data/mydb") as conn:
+    conn.query("from [[1, 'apple'], [2, 'banana']] as t(id, name) save to fruits")
+    print(conn.query("from fruits where name = ?", ["banana"]).rows)  # [(2, 'banana')]
 ```
 
 `wvlet.query(text)` returns a `pyarrow.Table` instead (`pip install "wvlet[arrow]"`):

@@ -79,6 +79,18 @@ def load_native_library() -> Tuple[Optional[ctypes.CDLL], Optional[str]]:
         lib.wvlet_engine_query_arrow.restype = ctypes.c_void_p
         lib.wvlet_engine_query_arrow.argtypes = [
             ctypes.c_int64, ctypes.c_char_p, ARROW_BATCH_CALLBACK, ctypes.c_void_p]
+    # Libraries before options lack these; wvlet.engine says so
+    if hasattr(lib, "wvlet_engine_open_json"):
+        lib.wvlet_engine_open_json.restype = ctypes.c_void_p
+        lib.wvlet_engine_open_json.argtypes = [ctypes.c_char_p]
+        lib.wvlet_engine_query_json_with.restype = ctypes.c_void_p
+        lib.wvlet_engine_query_json_with.argtypes = [
+            ctypes.c_int64, ctypes.c_char_p, ctypes.c_char_p]
+        lib.wvlet_engine_query_arrow_with.restype = ctypes.c_void_p
+        lib.wvlet_engine_query_arrow_with.argtypes = [
+            ctypes.c_int64, ctypes.c_char_p, ctypes.c_char_p, ARROW_BATCH_CALLBACK, ctypes.c_void_p]
+        lib.wvlet_engine_cancel.restype = ctypes.c_int
+        lib.wvlet_engine_cancel.argtypes = [ctypes.c_int64]
     # Libraries before user-defined functions lack these; Connection.create_function says so
     if hasattr(lib, "wvlet_engine_create_function"):
         lib.wvlet_engine_create_function.restype = ctypes.c_void_p

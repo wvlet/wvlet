@@ -19,10 +19,10 @@
 Run Wvlet queries in-process on the Wvlet engine.
 
     >>> import wvlet
-    >>> with wvlet.connect(base_dir="data") as conn:
-    ...     conn.query("model nation = { from 'nation.parquet' }")
-    ...     conn.query("from nation | agg _.count as n").rows
-    [(25,)]
+    >>> with wvlet.connect(database="data/mydb") as conn:
+    ...     conn.query("from [[1, 'apple'], [2, 'banana']] as t(id, name) save to fruits")
+    ...     conn.query("from fruits where name = ?", ["banana"]).rows
+    [(2, 'banana')]
 """
 
 import contextlib
@@ -31,17 +31,20 @@ import json
 import os
 import threading
 import weakref
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from . import functions as _udf
+from . import params as _params
 from ._native import ARROW_BATCH_CALLBACK, require_native_library, take_string
 
 if TYPE_CHECKING:
     import pyarrow
 
+_Path = Union[str, "os.PathLike[str]", None]
+
 
 class QueryError(Exception):
-    """A query failed to compile or run.
+    """A query failed to compile or run, or an engine failed to open.
 
     Attributes
     ----------
@@ -101,12 +104,22 @@ class Connection:
     queries run one at a time.
     """
 
-    def __init__(self, base_dir: Union[str, "os.PathLike[str]", None] = None):
+    def __init__(self, base_dir: _Path = None, *, database: _Path = None,
+                 profile: Optional[str] = None):
         self._lib = require_native_library()
-        config = None if base_dir is None else json.dumps({"baseDir": os.fspath(base_dir)}).encode("utf-8")
-        handle = self._lib.wvlet_engine_open(config)
-        if handle <= 0:
-            raise ValueError(f"Failed to open a Wvlet engine (base_dir={base_dir!r})")
+        config = _json_options(
+            baseDir=None if base_dir is None else os.fspath(base_dir),
+            database=None if database is None else os.fspath(database),
+            profile=profile)
+        if self._has_options():
+            handle = _check(take_string(self._lib.wvlet_engine_open_json(config)))["engine"]
+        else:
+            if database is not None or profile is not None:
+                raise _needs_newer_library("database or profile")
+            handle = self._lib.wvlet_engine_open(config)
+            if handle <= 0:
+                raise QueryError("INTERNAL_ERROR",
+                                 f"Failed to open a Wvlet engine (base_dir={base_dir!r})")
         self._handle = handle
         self._lock = threading.Lock()
         # The C callbacks of registered functions; the engine calls them until it is closed
@@ -117,28 +130,52 @@ class Connection:
     def closed(self) -> bool:
         return not self._finalizer.alive
 
-    def query(self, query: str) -> QueryResult:
+    def _has_options(self) -> bool:
+        return hasattr(self._lib, "wvlet_engine_open_json")
+
+    def query(self, query: str, params: Optional[Sequence[Any]] = None, *,
+              language: Optional[str] = None) -> QueryResult:
         """Runs Wvlet statements and returns the rows of the last query.
+
+        Parameters
+        ----------
+        query : str
+            The statements, with a ``?`` for each parameter.
+        params : list or tuple, optional
+            The values of the ``?``, in order. They are never read as query
+            text. Values are str, int, float, bool, Decimal, date, datetime,
+            time, UUID, and None.
+        language : str, optional
+            ``"wvlet"`` (the default), ``"sql"``, or ``"auto"``.
 
         Raises
         ------
         QueryError
             If the query fails to compile or run.
+        KeyboardInterrupt
+            On Ctrl-C, once the engine has stopped the query.
         """
+        text = query.encode("utf-8")
+        options = self._query_options(params, language)
         with self._locked():
-            response = take_string(self._lib.wvlet_engine_query_json(self._handle, query.encode("utf-8")))
+            if options is None:
+                response = self._run(lambda: self._lib.wvlet_engine_query_json(self._handle, text))
+            else:
+                response = self._run(
+                    lambda: self._lib.wvlet_engine_query_json_with(self._handle, text, options))
         result = _check(response).get("result") or {}
         columns = [(c["name"], c["type"]) for c in result.get("columns", [])]
         rows = [tuple(row) for row in result.get("rows", [])]
         return QueryResult(columns, rows)
 
-    def query_arrow(self, query: str) -> "pyarrow.Table":
+    def query_arrow(self, query: str, params: Optional[Sequence[Any]] = None, *,
+                    language: Optional[str] = None) -> "pyarrow.Table":
         """Runs Wvlet statements and returns the rows of the last query as a ``pyarrow.Table``.
 
         Decimals, dates, and timestamps keep their types, and rows don't
         become Python objects, so this suits large results and pandas or Polars. Times are
         strings, and lists, maps, and structs are JSON text. Needs ``pyarrow``
-        (``pip install wvlet[arrow]``).
+        (``pip install wvlet[arrow]``). Takes the parameters of :meth:`query`.
 
         Raises
         ------
@@ -162,13 +199,83 @@ class Connection:
                 return 1
 
         callback = ARROW_BATCH_CALLBACK(on_batch)
+        text = query.encode("utf-8")
+        options = self._query_options(params, language)
         with self._locked():
-            response = take_string(self._lib.wvlet_engine_query_arrow(
-                self._handle, query.encode("utf-8"), callback, None))
+            if options is None:
+                response = self._run(lambda: self._lib.wvlet_engine_query_arrow(
+                    self._handle, text, callback, None))
+            else:
+                response = self._run(lambda: self._lib.wvlet_engine_query_arrow_with(
+                    self._handle, text, options, callback, None))
         if errors:
             raise errors[0]
         _check(response)
         return pa.concat_tables(tables)
+
+    def cancel(self) -> None:
+        """Stops the query that another thread runs on this connection.
+
+        That query raises :class:`QueryError` with the status ``QUERY_CANCELLED``,
+        and the connection stays usable. Does nothing when no query runs.
+        """
+        if not self._has_options():
+            raise _needs_newer_library("cancel")
+        self._lib.wvlet_engine_cancel(self._handle)
+
+    def _query_options(self, params: Optional[Sequence[Any]],
+                       language: Optional[str]) -> Optional[bytes]:
+        options = _json_options(params=None if params is None else _params.encode(params),
+                                language=language)
+        if options is not None and not self._has_options():
+            raise _needs_newer_library("params or language")
+        return options
+
+    def _run(self, call: Callable[[], Optional[int]]) -> Optional[str]:
+        """Calls the engine so that Ctrl-C, or another signal handler that raises, stops the query."""
+        # Python runs signal handlers on the main thread, and not during a call into the library
+        if threading.current_thread() is not threading.main_thread() or not self._has_options():
+            return take_string(call())
+        response: List[Optional[str]] = []
+        errors: List[BaseException] = []
+        done = threading.Event()
+        # Taken by the thread that starts the query, or by this one to give it up
+        claim = threading.Lock()
+
+        def run():
+            if not claim.acquire(blocking=False):
+                return
+            try:
+                response.append(take_string(call()))
+            except BaseException as e:
+                errors.append(e)
+            finally:
+                done.set()
+
+        thread = threading.Thread(target=run, name="wvlet-query", daemon=True)
+        interrupt: Optional[BaseException] = None
+        try:
+            thread.start()
+            _wait(done)
+        except BaseException as e:
+            if claim.acquire(blocking=False):
+                # Python starts no more threads while it exits
+                if type(e) is RuntimeError and "can't start new thread" in str(e):
+                    return take_string(call())
+                raise
+            interrupt = e
+        while interrupt is not None and not done.is_set():
+            try:
+                # Repeated, since a cancel before the query starts does nothing
+                self._lib.wvlet_engine_cancel(self._handle)
+                done.wait(0.05)
+            except BaseException as e:
+                interrupt = e
+        if interrupt is not None:
+            raise interrupt
+        if errors:
+            raise errors[0]
+        return response[0]
 
     def create_function(self, name: str, fn: Callable, args=None, returns=None, *,
                         kind: Optional[str] = None, deterministic: Optional[bool] = None) -> None:
@@ -286,6 +393,22 @@ class Connection:
         self.close()
 
 
+def _wait(done: threading.Event) -> None:
+    # On Windows, Ctrl-C can't end a wait that has no timeout
+    while not done.wait(0.1):
+        pass
+
+
+def _json_options(**options: Any) -> Optional[bytes]:
+    """The options that are set as JSON, or None when there are none."""
+    given = {k: v for k, v in options.items() if v is not None}
+    return json.dumps(given).encode("utf-8") if given else None
+
+
+def _needs_newer_library(what: str) -> NotImplementedError:
+    return NotImplementedError(f"This wvlet native library has no {what}; install a newer wvlet")
+
+
 def _check(response: Optional[str]) -> Dict[str, Any]:
     """The parsed response, or QueryError when it reports a failure."""
     if response is None:
@@ -299,7 +422,8 @@ def _check(response: Optional[str]) -> Dict[str, Any]:
     return doc
 
 
-def connect(base_dir: Union[str, "os.PathLike[str]", None] = None) -> Connection:
+def connect(base_dir: _Path = None, *, database: _Path = None,
+            profile: Optional[str] = None) -> Connection:
     """Opens a Wvlet engine session.
 
     Parameters
@@ -307,17 +431,32 @@ def connect(base_dir: Union[str, "os.PathLike[str]", None] = None) -> Connection
     base_dir : str or path, optional
         The folder that relative file paths in queries resolve against.
         Defaults to the current directory.
+    database : str or path, optional
+        The L-Store database that keeps the tables: a folder, relative to
+        ``base_dir``, or an ``s3://``, ``gs://``, or ``az://`` URI. It is
+        created if missing. Without it, tables live in memory.
+    profile : str, optional
+        The name of a profile in ``~/.wvlet/profiles.json``, whose connectors
+        queries can reach.
+
+    Raises
+    ------
+    QueryError
+        If the engine can't open, such as for an unknown profile.
     """
-    return Connection(base_dir)
+    return Connection(base_dir, database=database, profile=profile)
 
 
-def query(query: str, base_dir: Union[str, "os.PathLike[str]", None] = None) -> "pyarrow.Table":
+def query(query: str, base_dir: _Path = None, *, params: Optional[Sequence[Any]] = None,
+          language: Optional[str] = None, database: _Path = None,
+          profile: Optional[str] = None) -> "pyarrow.Table":
     """Runs Wvlet statements in a session of their own and returns a ``pyarrow.Table``.
 
     >>> wvlet.query("from 'orders.parquet' | agg _.count as n").to_pandas()
 
-    Use :func:`connect` to run several queries over the same definitions and
+    Takes the options of :func:`connect` and :meth:`Connection.query`. Use
+    :func:`connect` to run several queries over the same definitions and
     tables. Needs ``pyarrow`` (``pip install wvlet[arrow]``).
     """
-    with connect(base_dir) as conn:
-        return conn.query_arrow(query)
+    with connect(base_dir, database=database, profile=profile) as conn:
+        return conn.query_arrow(query, params, language=language)
