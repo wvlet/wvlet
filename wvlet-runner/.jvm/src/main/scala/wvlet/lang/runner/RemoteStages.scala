@@ -123,7 +123,22 @@ private[runner] class RemoteStages(
     .orElse(Option.when(repeatedFlows.contains(flowName))(s"several flows are named ${flowName}"))
     .orElse(Option.when(needs.isAdmin)("it does something that only admins may"))
     .orElse(sources.left.toOption)
-    .orElse(whyNotQuery(GenSQL.expand(query, ctx), otherConnectors, ctx.global.isAccessControlled))
+    .orElse(
+      whyNotQuery(
+        GenSQL.expand(query, ctx),
+        otherConnectors,
+        ctx.global.isAccessControlled,
+        ctx.global.engineDatabaseNames
+      )
+    )
+    .orElse(
+      ls.body
+        .collect { case s: Save =>
+          s.targetName
+        }
+        .filter(n => ctx.isEngineDatabase(n.takeWhile(_ != '.')))
+        .map(n => s"it writes ${n} of a shared database")
+    )
 
   // The other process finds the flow by its name alone
   private lazy val repeatedFlows: Set[String] =
@@ -302,11 +317,13 @@ private[runner] object RemoteStages:
   private[runner] def whyNotQuery(
       query: LogicalPlan,
       otherConnectors: Set[String],
-      isAccessControlled: Boolean = false
+      isAccessControlled: Boolean = false,
+      databases: Set[String] = Set.empty
   ): Option[String] =
-    var why: Option[String]         = None
-    def found(reason: String): Unit = why = why.orElse(Some(reason))
-    def file(path: String): Unit    =
+    def isInDatabase(name: String): Boolean = databases(name.takeWhile(_ != '.').toLowerCase)
+    var why: Option[String]                 = None
+    def found(reason: String): Unit         = why = why.orElse(Some(reason))
+    def file(path: String): Unit            =
       if !isShared(path) then
         found(s"it reads the local file ${path}")
     def visit(plan: LogicalPlan): Unit =
@@ -322,6 +339,10 @@ private[runner] object RemoteStages:
           found(s"it reads ${t.name.fullName}")
         case t: TableRef if isAccessControlled && isInformationSchema(t.name.fullName) =>
           found(s"it reads ${t.name.fullName}")
+        case t: TableScan if isInDatabase(t.name.fullName) =>
+          found(s"it reads ${t.name.fullName} of a shared database")
+        case t: TableRef if isInDatabase(t.name.fullName) =>
+          found(s"it reads ${t.name.fullName} of a shared database")
         case t: TableScan if t.connectorName.exists(otherConnectors) =>
           found(s"it reads connector '${t.connectorName.get}'")
         // A name that the compiler couldn't look up in its connector

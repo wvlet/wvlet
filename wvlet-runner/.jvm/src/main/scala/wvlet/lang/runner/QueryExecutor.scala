@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.api.v1.query.QueryOutcome
 import wvlet.lang.compiler.PinnedModels
@@ -32,6 +33,7 @@ import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.parser.DataTypeParser
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
@@ -81,6 +83,8 @@ import wvlet.lang.engine.catalog.lstore.MirroredTable
 import wvlet.lang.engine.catalog.lstore.MirroredTables
 import wvlet.lang.engine.catalog.lstore.MirrorSnapshot
 import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.runner.engine.NewSharedDatabase
+import wvlet.lang.runner.engine.SharedDatabases
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.json.JSON
@@ -89,6 +93,7 @@ import wvlet.uni.log.LogSupport
 import wvlet.uni.weaver.Weaver
 import wvlet.uni.weaver.codec.PrimitiveWeaver.given
 
+import java.nio.file.Path
 import java.sql.SQLException
 import java.util.IdentityHashMap
 import scala.util.Try
@@ -507,8 +512,82 @@ class QueryExecutor(
     workEnv.info(s"Completed ${u.sourceFile.fileName}")
     result
 
+  /** Lets the statements that `global` compiles read the databases that the server shares */
+  def shareDatabases(global: GlobalContext): Unit = ConnectorCatalogs.shareDatabases(
+    global,
+    dbConnectorProvider,
+    defaultProfile,
+    inProcessEngines,
+    dbConnectorProvider.getConnector
+  )
+
+  private def inProcessEngines: Seq[ConnectorConfig] =
+    (engineConfig +: defaultProfile.connectors.filter(WvletEngineSession.isInProcess)).distinct
+
+  private def createShared(c: CreateDatabase, shared: SharedDatabases)(using
+      context: Context
+  ): Unit =
+    val g     = context.global
+    val name  = c.alias.leafName.toLowerCase
+    val named = activeEngineSession.getOrElse(localEngineSession).databaseFolderOf(c)
+    // The list doesn't depend on the folder that the server runs in
+    val folder =
+      if RemoteAccess.isRemote(named) then
+        named
+      else
+        Path.of(named).toAbsolutePath.normalize.toString
+    val isSame =
+      c.ifNotExists && g.accessControl.isVisible(g.principal, SecurableObject.catalog(name)) &&
+        shared.current().exists(d => d.name == name && d.root == folder)
+    if !isSame then
+      val isFree =
+        SharedDatabases.isValidName(name) &&
+          !ConnectorCatalogs.catalogNamesOf(defaultProfile)(name) &&
+          inProcessEngines
+            .map(dbConnectorProvider.getConnector)
+            .forall {
+              case w: WvletEngineConnector =>
+                !w.session.isDatabase(name) && w.session.canBeDatabaseAlias(name)
+              case _ =>
+                true
+            } && !isSchemaOfSqlEngine(name)
+      if !isFree then
+        throw SharedDatabases.nameTaken(name)
+      shared.create(
+        NewSharedDatabase(name, folder, c.ifNotExists, g.principal, g.accessControl, g.accessAudit)
+      )
+      shareDatabases(g)
+
+  end createShared
+
+  // `<name>.<table>` would lead to the new database, away from the schema that it names now
+  private def isSchemaOfSqlEngine(name: String): Boolean = defaultProfile
+    .connectors
+    .filter(c => !c.isHostedCatalog && isEngineConnector(c) && !WvletEngineSession.isInProcess(c))
+    .exists { c =>
+      val catalogs =
+        defaultProfile.servedCatalogs.getOrElse(c.name, Set.empty) +
+          ConnectorCatalogs.catalogNameOf(c)
+      val schema = c.schema.getOrElse(c.connectionSchema)
+      catalogs.exists(n =>
+        ConnectorCatalogs
+          .catalogOf(dbConnectorProvider.getConnector(c), c, n, schema)
+          .listSchemaNames
+          .exists(_.equalsIgnoreCase(name))
+      )
+    }
+
   override protected def executeDDL(ddl: TopLevelStatement)(using context: Context): QueryResult =
     checkOnlyKeyedWrites("a DDL statement")
+    (ddl, dbConnectorProvider.sharedDatabases) match
+      case (c: CreateDatabase, Some(shared)) =>
+        createShared(c, shared)
+        return QueryResult.empty
+      // DuckDB would attach it, and the name lead there
+      case (a: AttachDatabase, Some(shared))
+          if shared.current().exists(_.name.equalsIgnoreCase(a.alias.leafName)) =>
+        throw SharedDatabases.nameTaken(a.alias.leafName)
+      case _ =>
     activeEngineSession match
       case Some(session) =>
         session.ddl(ddl)

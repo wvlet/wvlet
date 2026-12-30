@@ -63,6 +63,10 @@ class ServerFiles(folder: String) extends LogSupport:
         queues = find(Queues),
         machines = find(Machines),
         locations = find(Locations),
+        // `create database` makes the file
+        databases = Some(pathOf(Databases)).filter(p =>
+          isThere(p) || isThere(pathOf(AccessPolicy))
+        ),
         clusterWorkerLauncher = find(Workers)
       )
       info(s"Server settings: ${folder}")
@@ -102,6 +106,7 @@ object ServerFiles:
   val Machines: String     = "machines.jsonc"
   val Workers: String      = "workers.jsonc"
   val Locations: String    = "locations.jsonc"
+  val Databases: String    = "databases.json"
 
   /** The files of this user */
   def ofUser(): ServerFiles = of(WvletHome.path, WvletHome.isSet)
@@ -142,7 +147,8 @@ object ServerFiles:
     "queues"                -> s"The server reads ${Queues} beside it",
     "machines"              -> s"The server reads ${Machines} beside it",
     "clusterWorkerLauncher" -> s"The server reads ${Workers} beside it",
-    "locations"             -> s"The server reads ${Locations} beside it"
+    "locations"             -> s"The server reads ${Locations} beside it",
+    "databases"             -> s"The server reads ${Databases} beside it"
   )
 
   /** A setting of `server.jsonc`. `set` checks the value, and puts it in the configuration */

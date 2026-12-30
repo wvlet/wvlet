@@ -36,6 +36,7 @@ import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.connector.Connector
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.engine.SharedDatabases
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.lang.runner.federation.DataBoundary
@@ -67,14 +68,17 @@ object FlowRunLauncher extends LogSupport:
       profile: Option[Profile] = None,
       principal: Principal = Principal.admin,
       accessControl: AccessControl = AccessControl.allowAll,
-      connectors: Option[Profile] = None
+      connectors: Option[Profile] = None,
+      sharedDatabases: Option[SharedDatabases] = None
   ): LoadedFlows = FlowLoader.loadFlows(
     workFolder,
     workEnv,
     profile,
     principal,
     accessControl,
-    connectors.orElse(profile).fold(CompileWith.default)(ConnectorCatalogs.compileWith(_, workEnv))
+    connectors
+      .orElse(profile)
+      .fold(CompileWith.default)(ConnectorCatalogs.compileWith(_, workEnv, sharedDatabases))
   )
 
   /**
@@ -172,9 +176,18 @@ object FlowRunLauncher extends LogSupport:
       ConnectorProvider(
         workEnv,
         cluster = run.cluster,
-        locationCredentials = Some(LocationCredentials(global.principal, global.accessControl))
+        locationCredentials = Some(LocationCredentials(global.principal, global.accessControl)),
+        sharedDatabases = run.sharedDatabases
       )
     ) { dbConnectorProvider =>
+      // The flow may have been compiled before a database was shared
+      ConnectorCatalogs.shareDatabases(
+        global,
+        dbConnectorProvider,
+        profile,
+        profile.connectors.filter(WvletEngineSession.isInProcess),
+        dbConnectorProvider.getConnector
+      )
       // With oneTransaction, the wvlet engine sessions the stages use stage their L-Store writes
       // and commit them when every stage succeeded
       val sessions                        = mutable.LinkedHashSet.empty[WvletEngineSession]
@@ -292,6 +305,8 @@ end FlowRunLauncher
   *   object store; None to run them here
   * @param maxStatementTime
   *   How long a statement of a stage may run; None for no limit
+  * @param sharedDatabases
+  *   The databases that the server shares by name with every run
   */
 case class FlowRunOptions(
     runTime: Option[ZonedDateTime] = None,
@@ -305,8 +320,11 @@ case class FlowRunOptions(
     cluster: Option[PlanAccelerator] = None,
     commandRunner: Option[CommandRunner] = None,
     stageLauncher: Option[FlowStageLauncher] = None,
-    maxStatementTime: Option[FiniteDuration] = None
+    maxStatementTime: Option[FiniteDuration] = None,
+    sharedDatabases: Option[SharedDatabases] = None
 ):
+  def withSharedDatabases(d: SharedDatabases): FlowRunOptions = copy(sharedDatabases = Some(d))
+  def noSharedDatabases(): FlowRunOptions                     = copy(sharedDatabases = None)
   def withMaxStatementTime(d: FiniteDuration): FlowRunOptions = copy(maxStatementTime = Some(d))
   def noMaxStatementTime(): FlowRunOptions                    = copy(maxStatementTime = None)
   def withStageLauncher(l: FlowStageLauncher): FlowRunOptions = copy(stageLauncher = Some(l))

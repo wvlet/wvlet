@@ -137,7 +137,8 @@ class ProjectFlowRuns(
       workEnv,
       principal = principal,
       accessControl = accessControl,
-      connectors = Some(runProfile)
+      connectors = Some(runProfile),
+      sharedDatabases = jobs.sharedDatabases
     )
     CompiledRevision(project, rev, loaded, runProfile, principal)
 

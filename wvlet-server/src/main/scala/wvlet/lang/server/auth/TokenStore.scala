@@ -14,21 +14,12 @@
 package wvlet.lang.server.auth
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.server.PrivateFile
 import wvlet.uni.json.JSON
 import wvlet.uni.weaver.Weaver
 
-import java.nio.ByteBuffer
-import java.nio.channels.FileChannel
-import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
-import java.nio.file.StandardOpenOption.CREATE
-import java.nio.file.StandardOpenOption.READ
-import java.nio.file.StandardOpenOption.TRUNCATE_EXISTING
-import java.nio.file.StandardOpenOption.WRITE
-import java.nio.file.attribute.PosixFilePermissions
 import scala.util.control.NonFatal
 
 /**
@@ -120,32 +111,6 @@ class FileTokenStore(file: Path) extends TokenStore:
       cause
     )
 
-  override def save(data: TokenData): Unit =
-    val dir = file.toAbsolutePath.getParent
-    Files.createDirectories(dir)
-    val tmp = dir.resolve(s"${file.getFileName}.tmp")
-    Files.deleteIfExists(tmp)
-    if dir.getFileSystem.supportedFileAttributeViews.contains("posix") then
-      Files.createFile(
-        tmp,
-        PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
-      )
-    val out = FileChannel.open(tmp, CREATE, TRUNCATE_EXISTING, WRITE)
-    try
-      val bytes = ByteBuffer.wrap(weaver.toJson(data).getBytes(UTF_8))
-      while bytes.hasRemaining do
-        out.write(bytes)
-      out.force(true)
-    finally
-      out.close()
-    Files.move(tmp, file, ATOMIC_MOVE, REPLACE_EXISTING)
-    syncFolder(dir)
-
-  // Without this, a crash can bring the old file back. Windows can't open a folder
-  private def syncFolder(dir: Path): Unit =
-    if !sys.props("os.name").startsWith("Windows") then
-      val d = FileChannel.open(dir, READ)
-      try d.force(true)
-      finally d.close()
+  override def save(data: TokenData): Unit = PrivateFile.replace(file, weaver.toJson(data))
 
 end FileTokenStore

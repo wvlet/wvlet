@@ -25,6 +25,7 @@ import wvlet.lang.connector.ConnectorFactoryRegistry
 import wvlet.lang.connector.DBConnector
 import wvlet.lang.engine.catalog.LocationCredentials
 import wvlet.lang.engine.runtime.PlanAccelerator
+import wvlet.lang.runner.engine.SharedDatabases
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.uni.log.LogSupport
 
@@ -45,13 +46,16 @@ import scala.jdk.CollectionConverters.*
   *   the cluster that queries of the in-process wvlet engine may run on
   * @param locationCredentials
   *   what the in-process wvlet engine reads the named locations of a server with
+  * @param sharedDatabases
+  *   the databases that a server shares by name, for [[ConnectorCatalogs.shareDatabases]]
   */
 class ConnectorProvider(
     workEnv: WorkEnv,
     factories: Seq[ConnectorFactory] = ConnectorProvider.defaultFactories,
     installDrivers: Boolean = JdbcDriver.autoInstallEnabled,
     cluster: Option[PlanAccelerator] = None,
-    locationCredentials: Option[LocationCredentials] = None
+    locationCredentials: Option[LocationCredentials] = None,
+    val sharedDatabases: Option[SharedDatabases] = None
 ) extends LogSupport
     with AutoCloseable:
 
@@ -166,7 +170,7 @@ object ConnectorProvider:
       shared: ConnectorProvider,
       workEnv: WorkEnv,
       credentials: Option[LocationCredentials]
-  ) extends ConnectorProvider(workEnv):
+  ) extends ConnectorProvider(workEnv, sharedDatabases = shared.sharedDatabases):
     private val sessions = ConcurrentHashMap[ConnectorConfig, WvletEngineConnector]()
 
     override def getConnector(config: ConnectorConfig): Connector =

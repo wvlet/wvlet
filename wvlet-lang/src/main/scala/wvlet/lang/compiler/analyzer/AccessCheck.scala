@@ -1430,6 +1430,20 @@ object AccessCheck extends Phase("access-check"):
         case None =>
           requireAdmin(refused, span)
 
+    // A file or a table of a statement's own. In the folder of a shared database it could replace
+    // the rows of tables that others grant
+    private def checkWritePath(path: String, span: Span): Unit =
+      checkPath(path, Privilege.write, span)
+      if !lenient && RemoteAccess.isRemote(path) &&
+        g.sharedDatabaseFolders.exists(f => RemoteAccess.isRemote(f) && RemoteAccess.isIn(f, path))
+      then
+        throw StatusCode
+          .PERMISSION_DENIED
+          .newException(
+            s"${UrlRedaction.redactUrl(path)} is in the folder of a shared database",
+            ctx.sourceLocationAt(span)
+          )
+
     // Where a table or schema is stored, or the files it is made of. The database opens the path
     // with a credential that all of its users share. It may also compute a value, such as
     // concat('s3:', '//b/x'), so only an admin may give one that isn't written out
@@ -1440,7 +1454,7 @@ object AccessCheck extends Phase("access-check"):
           e match
             case l: StringLiteral =>
               if name.contains("location") || startsWithScheme(l.unquotedValue) then
-                checkPath(l.unquotedValue, Privilege.write, l.span)
+                checkWritePath(l.unquotedValue, l.span)
             case _: NullLiteral | _: BooleanLiteral | _: LongLiteral | _: DoubleLiteral |
                 _: DecimalLiteral | _: DurationLiteral =>
             case ArithmeticUnaryExpr(_, child, _) =>
@@ -1530,7 +1544,7 @@ object AccessCheck extends Phase("access-check"):
     private def saveTarget(target: TableOrFileName, privilege: Privilege, span: Span): Unit =
       target match
         case l: StringLiteral =>
-          checkPath(l.unquotedValue, Privilege.write, span)
+          checkWritePath(l.unquotedValue, span)
         case q: QualifiedName if q.nameParts.size > 3 =>
           requireAdmin(s"write ${q.fullName}", span)
         case q: QualifiedName =>
@@ -1556,7 +1570,7 @@ object AccessCheck extends Phase("access-check"):
     private def writeTarget(target: TableOrFileName, privilege: Privilege, span: Span): Unit =
       target match
         case l: StringLiteral =>
-          checkPath(l.unquotedValue, Privilege.write, span)
+          checkWritePath(l.unquotedValue, span)
         case q: QualifiedName if q.nameParts.size > 3 =>
           requireAdmin(s"write ${q.fullName}", span)
         case q: QualifiedName =>
@@ -1610,7 +1624,7 @@ object AccessCheck extends Phase("access-check"):
               require(SecurableObject.schema(cn, s), Privilege.create, c.span)
             case _ =>
         case c: CreateSchema =>
-          c.location.foreach(l => checkPath(l.unquotedValue, Privilege.write, c.span))
+          c.location.foreach(l => checkWritePath(l.unquotedValue, c.span))
           checkProperties(
             c.options.map(o => o.key -> o.value) ++
               c.properties.toSeq.flatten.map(p => p.key -> p.value)
@@ -1637,6 +1651,12 @@ object AccessCheck extends Phase("access-check"):
           require(targetOf(p.workspace)._2, Privilege.write, p.span)
         case r: RemoveWorkspaceFiles =>
           require(targetOf(r.workspace)._2, Privilege.write, r.span)
+        case c: CreateDatabase if g.sharesDatabases && principal.org.isDefined =>
+          // Its owner could make it name any file of the location, so both rights are needed there
+          checkPath(c.path.unquotedValue, Privilege.read, c.span)
+          checkPath(c.path.unquotedValue, Privilege.write, c.span)
+          require(SecurableObject.org(principal.org.get), Privilege.create, c.span)
+          c.options.foreach(o => requireAdmin(s"set ${o.key.fullName} of a database", c.span))
         case _: TableDef | _: AlterVariable =>
         case other                          =>
           // Databases, snapshots, and branches change a whole catalog or attach new ones

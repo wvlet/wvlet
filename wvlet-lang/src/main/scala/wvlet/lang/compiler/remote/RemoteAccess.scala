@@ -94,7 +94,7 @@ object RemoteAccessPolicy:
 
     override def toString: String = paths.mkString(", ")
 
-  private def covers(prefix: RemoteLocation, l: RemoteLocation): Boolean =
+  private[remote] def covers(prefix: RemoteLocation, l: RemoteLocation): Boolean =
     prefix.storeScheme == l.storeScheme && prefix.host == l.host && prefix.port == l.port &&
       l.path.startsWith(prefix.path)
 
@@ -227,6 +227,12 @@ object RemoteAccess:
 
   def within(path: String): RemoteAccessPolicy =
     locationOf(path).fold(RemoteAccessPolicy.Open)(_.confined)
+
+  /** Whether the remote `path` is `folder`, or in it */
+  def isIn(folder: String, path: String): Boolean = RemoteAccessPolicy.covers(
+    RemoteLocation.parse(s"${folder.stripSuffix("/")}/"),
+    RemoteLocation.parse(s"${path.stripSuffix("/")}/", allowQuery = true)
+  )
 
   /** Whether `path` names something remote */
   def isRemote(path: String): Boolean = path.contains("://")

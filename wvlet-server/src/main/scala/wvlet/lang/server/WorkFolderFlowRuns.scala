@@ -69,7 +69,12 @@ class WorkFolderFlowRuns(workEnv: WorkEnv, profile: Profile, taskQueue: TaskQueu
   def bodyOf(spec: JobSpec): FlowJobs.Body = body(spec, CompiledOnce(() => load()))
 
   /** Compile the flows of the work folder as their runs do */
-  def load(): LoadedFlows = FlowRunLauncher.loadFlows(workEnv.path, workEnv, Some(profile))
+  def load(): LoadedFlows = FlowRunLauncher.loadFlows(
+    workEnv.path,
+    workEnv,
+    Some(profile),
+    sharedDatabases = jobs.sharedDatabases
+  )
 
   private def submit(
       spec: JobSpec,

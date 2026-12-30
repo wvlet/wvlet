@@ -21,12 +21,14 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompileWith
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.GlobalContext
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.connector.Connector
 import wvlet.lang.connector.ConnectorCatalogAdapter
 import wvlet.lang.connector.DBConnector
 import wvlet.lang.engine.catalog.LocationCredentials
 import wvlet.lang.engine.catalog.hosted.HostedCatalog
+import wvlet.lang.runner.engine.SharedDatabases
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.control.Control
@@ -106,22 +108,83 @@ object ConnectorCatalogs extends LogSupport:
     * that can't be read leaves its tables unresolved, so that it fails the stages that read it, not
     * every flow of their files
     */
-  def compileWith(profile: Profile, workEnv: WorkEnv): CompileWith =
+  def compileWith(
+      profile: Profile,
+      workEnv: WorkEnv,
+      sharedDatabases: Option[SharedDatabases] = None
+  ): CompileWith =
     (compiler, compile) =>
       // Compiling may read the columns of files in a named location
       val credentials = LocationCredentials(compiler.principal, compiler.accessControl)
-      Control.withResource(ConnectorProvider(workEnv, locationCredentials = Some(credentials))) {
-        provider =>
-          compiler.setServedCatalogs(profile.servedCatalogs)
-          register(
-            compiler,
-            profile,
-            provider.getConnector,
-            c => provider.isEngineType(c.`type`),
-            skipsFailedLookups = true
-          )
-          compile()
+      Control.withResource(
+        ConnectorProvider(
+          workEnv,
+          locationCredentials = Some(credentials),
+          sharedDatabases = sharedDatabases
+        )
+      ) { provider =>
+        compiler.setServedCatalogs(profile.servedCatalogs)
+        register(
+          compiler,
+          profile,
+          provider.getConnector,
+          c => provider.isEngineType(c.`type`),
+          skipsFailedLookups = true
+        )
+        shareDatabases(
+          compiler.global,
+          provider,
+          profile,
+          profile.connectors.filter(WvletEngineSession.isInProcess),
+          provider.getConnector
+        )
+        compile()
       }
+
+  /**
+    * Lets the statements of `global`, and the in-process `engines` they run on, read the databases
+    * that the server shares by name. It is done again before each statement, as the server may get
+    * new ones. The first engine is the one that reads them while a SQL connector is active
+    */
+  def shareDatabases(
+      global: GlobalContext,
+      provider: ConnectorProvider,
+      profile: Profile,
+      engines: Seq[ConnectorConfig],
+      connectorOf: ConnectorConfig => Connector
+  ): Unit = provider
+    .sharedDatabases
+    .filter(_ => engines.nonEmpty)
+    .foreach { shared =>
+      global.sharesDatabases = true
+      val databases = shared.current()
+      global.sharedDatabaseFolders = databases.map(_.root)
+      if databases.nonEmpty then
+        val sessions = engines
+          .distinct
+          .map(connectorOf)
+          .collect { case w: WvletEngineConnector =>
+            w.session
+          }
+        val names = SharedDatabases.attach(databases, sessions, catalogNamesOf(profile)).toSet
+        val known = global.engineDatabaseNames
+        // What was compiled takes such a name for the database, and the engine for its own schema
+        databases
+          .map(_.name)
+          .find(n => known(n) && !names(n) && !sessions.forall(_.isDatabase(n)))
+          .foreach { n =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"${n} names both a shared database and a schema of this engine")
+          }
+        (names -- known).foreach(n => global.addEngineDatabase(n, sessions.head.databaseCatalog(n)))
+    }
+
+  /** The names, in lower case, that lead to a connector or a catalog of the profile */
+  private[runner] def catalogNamesOf(profile: Profile): Set[String] = (
+    profile.connectors.flatMap(c => Seq(c.name, catalogNameOf(c))) ++
+      profile.servedCatalogs.values.flatten
+  ).map(_.toLowerCase).toSet
 
   /** Finds no table, with a warning, when the connector can't be read */
   private class LenientCatalog(

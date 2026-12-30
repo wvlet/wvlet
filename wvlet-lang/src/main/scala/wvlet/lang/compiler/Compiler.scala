@@ -428,6 +428,9 @@ class Compiler(
   def addHostedCatalog(name: String, catalog: Catalog, defaultSchema: String): Unit = globalContext
     .addHostedCatalog(name, catalog, defaultSchema)
 
+  /** The state that the units of this compiler share */
+  private[lang] def global: GlobalContext = globalContext
+
   /** The context of a unit that this compiler holds */
   private[lang] def contextOf(unit: CompilationUnit): Context = globalContext.getContextOf(unit)
 

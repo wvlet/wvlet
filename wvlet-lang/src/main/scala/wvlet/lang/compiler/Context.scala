@@ -215,6 +215,24 @@ case class GlobalContext(compilerOptions: CompilerOptions):
       site = CatalogSite.Engine
     )
 
+  /**
+    * Whether `create database` adds to the databases that a server shares, which users who aren't
+    * admins may do with grants
+    */
+  var sharesDatabases: Boolean = false
+
+  /** The folders of the shared databases, where statements write only through the databases */
+  var sharedDatabaseFolders: Seq[String] = Nil
+
+  /** The names of the databases on the in-process engine, without the profile's catalogs */
+  def engineDatabaseNames: Set[String] =
+    connectorCatalogs
+      .collect {
+        case (name, e) if e.site == CatalogSite.Engine && !e.isHosted =>
+          name
+      }
+      .toSet
+
   /** Register a hosted catalog of the profile, whose tables the in-process wvlet engine reads */
   def addHostedCatalog(name: String, catalog: Catalog, defaultSchema: String): Unit =
     connectorCatalogs(name.toLowerCase) = ConnectorCatalogEntry(
