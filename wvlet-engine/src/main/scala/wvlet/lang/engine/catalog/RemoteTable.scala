@@ -26,6 +26,8 @@ import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetDataset
 import wvlet.uni.cloud.parquet.ParquetDatasetOptions
 import wvlet.uni.cloud.parquet.ParquetTableFormat
+import wvlet.uni.cloud.storage.AzureConfig
+import wvlet.uni.cloud.storage.GcsConfig
 import wvlet.uni.cloud.storage.ObjectInfo
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
@@ -105,14 +107,12 @@ private[catalog] final class RemoteTable(
       val web = RemoteTable.WebStore(loc, pins, digests, within)
       (web, version.fold(web.resolve(path))(v => web.open(v.metadata)))
     else
-      val store =
-        loc.scheme match
-          case "s3" =>
-            ObjectStore.s3(RemoteS3.config(s3))
-          case "gs" =>
-            ObjectStore.gcs()
-          case _ =>
-            ObjectStore.azure()
+      val store = RemoteHttp.openStore(
+        loc.scheme,
+        RemoteS3.config(s3),
+        GcsConfig.default,
+        AzureConfig.default
+      )
       (
         RemoteTable.Snapshot(
           RemoteFiles.GuardedStore(store, within, s3),
