@@ -13,6 +13,7 @@
  */
 package wvlet.lang.jdbc
 
+import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.embedded.WvletEmbedResult
 
 import java.sql.Connection
@@ -45,10 +46,10 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
     connection.checkOpen()
 
   /** Run `text` and keep its rows or update count. True when it returned columns */
-  protected def run(text: String): Boolean =
+  protected def run(text: String, language: QueryLanguage = connection.language): Boolean =
     checkOpen()
     closeResult()
-    val rows = connection.run(text, this, queryTimeout, maxRows)
+    val rows = connection.run(text, language, this, queryTimeout, maxRows)
     if rows.columns.nonEmpty then
       currentResult = new WvletResultSet(rows, this, maxRows)
       updateCount = -1
@@ -69,7 +70,7 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
     run(sql)
     resultSet
 
-  private def resultSet: ResultSet =
+  protected def resultSet: ResultSet =
     if currentResult == null then
       currentResult = WvletResultSet(WvletEmbedResult.empty, this)
     currentResult

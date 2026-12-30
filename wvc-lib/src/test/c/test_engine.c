@@ -1,10 +1,15 @@
 // Runs queries through libwvlet's engine API. Run from wvc-lib/ (make c-engine).
 #include <pthread.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "wvlet.h"
+
+extern char **environ;
 
 static int failures = 0;
 
@@ -44,7 +49,109 @@ static void *query_in_thread(void *arg) {
   return NULL;
 }
 
-int main(void) {
+static void *slow_query(void *arg) {
+  // Runs for minutes unless cancelled
+  return wvlet_engine_query_json(
+      *(int64_t *)arg,
+      "from tpch.sf1.lineitem as a join tpch.sf1.lineitem as b on a.l_orderkey < b.l_partkey "
+      "and a.l_comment < b.l_comment agg _.count as c");
+}
+
+static void test_cancel(int64_t engine) {
+  pthread_t thread;
+  pthread_create(&thread, NULL, slow_query, &engine);
+  sleep(2);
+  expect(wvlet_engine_cancel(engine) == 0, "cancel from another thread", NULL);
+  void *r = NULL;
+  pthread_join(thread, &r);
+  expect(contains(r, "QUERY_CANCELLED"), "fail the cancelled query", r);
+  wvlet_free_string(r);
+  r = wvlet_engine_query_json(engine, "select 1 as x");
+  expect(contains(r, "[[1]]"), "query after a cancel", r);
+  wvlet_free_string(r);
+}
+
+static void test_params(int64_t engine) {
+  char *r = wvlet_engine_query_json_with(
+      engine, "select ? as s, ? as n, ? as z, ? as d, '?' as q",
+      "{\"params\":[\"it's '; -- \\\"日本\",-5,null,{\"type\":\"date\",\"value\":\"2026-01-31\"}]}");
+  expect(contains(r, "[[\"it's '; -- \\\"日本\",-5,null,\"2026-01-31\",\"?\"]]"),
+         "bind parameters", r);
+  wvlet_free_string(r);
+
+  r = wvlet_engine_query_json_with(engine, "SELECT count(*) AS n FROM nation WHERE n_name = ?",
+                                   "{\"params\":[\"JAPAN\"],\"language\":\"sql\"}");
+  expect(contains(r, "[[1]]"), "bind a parameter of SQL", r);
+  wvlet_free_string(r);
+
+  r = wvlet_engine_query_json_with(engine, "select ? as x", "{\"parms\":[1]}");
+  expect(contains(r, "INVALID_ARGUMENT") && contains(r, "parms"), "reject an unknown option", r);
+  wvlet_free_string(r);
+
+  r = wvlet_engine_query_json(engine, NULL);
+  expect(contains(r, "INVALID_ARGUMENT"), "reject a NULL query", r);
+  wvlet_free_string(r);
+
+  int64_t arrow_bytes = 0;
+  r = wvlet_engine_query_arrow_with(engine, "from nation where n_regionkey = ?",
+                                    "{\"params\":[1]}", count_arrow_bytes, &arrow_bytes);
+  expect(contains(r, "\"success\":true") && arrow_bytes > 0, "bind parameters of an Arrow query",
+         r);
+  wvlet_free_string(r);
+}
+
+/* Opens the database and returns the handle, or 0 */
+static int64_t open_database(const char *dir) {
+  char config[512];
+  snprintf(config, sizeof(config), "{\"database\":\"%s/my-db\"}", dir);
+  char *r = wvlet_engine_open_json(config);
+  long long engine = 0;
+  if (r != NULL) sscanf(r, "{\"success\":true,\"engine\":%lld}", &engine);
+  expect(engine > 0, "open a database", r);
+  wvlet_free_string(r);
+  return engine;
+}
+
+/* Run as `test-c-engine read <folder>`: a process of its own reads the table */
+static int read_database(const char *dir) {
+  int64_t engine = open_database(dir);
+  char *r = wvlet_engine_query_json(engine, "from items order by id");
+  expect(contains(r, "[[1,\"apple\"],[2,\"pear\"]]"), "read the table in a second process", r);
+  wvlet_free_string(r);
+  wvlet_engine_close(engine);
+  return failures;
+}
+
+static void test_database(const char *program) {
+  char dir[] = "/tmp/wvlet-c-engine-XXXXXX";
+  expect(mkdtemp(dir) != NULL, "make a folder", NULL);
+  int64_t engine = open_database(dir);
+  char *r = wvlet_engine_query_json(
+      engine, "from [[1, 'apple'], [2, 'pear']] as t(id, name)\nsave to items");
+  expect(contains(r, "\"success\":true"), "save a table", r);
+  wvlet_free_string(r);
+  wvlet_engine_close(engine);
+
+  // Without a shell, which would lose DYLD_LIBRARY_PATH on macOS
+  char *args[] = {(char *)program, "read", dir, NULL};
+  pid_t pid = 0;
+  int status = -1;
+  fflush(stdout);
+  if (posix_spawn(&pid, program, NULL, NULL, args, environ) == 0) waitpid(pid, &status, 0);
+  expect(status == 0, "run a second process", NULL);
+
+  char command[1024];
+  snprintf(command, sizeof(command), "rm -r '%s'", dir);
+  if (system(command) != 0) printf("could not remove %s\n", dir);
+
+  r = wvlet_engine_open_json("{\"database\":\"../spec/tpch/data/nation.parquet\"}");
+  expect(contains(r, "\"success\":false") && contains(r, "nation.parquet"),
+         "say why a database can't open", r);
+  wvlet_free_string(r);
+}
+
+int main(int argc, char **argv) {
+  if (argc == 3 && strcmp(argv[1], "read") == 0) return read_database(argv[2]);
   int64_t engine = wvlet_engine_open("{\"baseDir\":\"../spec/tpch/data\"}");
   expect(engine > 0, "open an engine", NULL);
 
@@ -85,7 +192,12 @@ int main(void) {
   pthread_create(&thread, NULL, query_in_thread, &engine);
   pthread_join(thread, NULL);
 
+  test_params(engine);
+  test_cancel(engine);
+  test_database(argv[0]);
+
   expect(wvlet_engine_close(engine) == 0, "close the engine", NULL);
+  expect(wvlet_engine_cancel(engine) == -1, "reject a cancel of a closed engine", NULL);
   expect(wvlet_engine_close(engine) == -1, "close it again", NULL);
   r = wvlet_engine_query_json(engine, "select 1");
   expect(contains(r, "\"success\":false"), "reject a closed engine", r);

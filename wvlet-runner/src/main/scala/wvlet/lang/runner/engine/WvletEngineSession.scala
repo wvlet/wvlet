@@ -1898,6 +1898,15 @@ class WvletEngineSession private (
     }
     w.tables.foreach(register)
 
+  /** Whether `alias` can name a database that this session opens */
+  def canBeDatabaseAlias(alias: String): Boolean =
+    try
+      checkAlias(alias)
+      true
+    catch
+      case _: WvletLangException =>
+        false
+
   // An alias must name no other catalog and no attached database
   private val anotherAlias = "Choose another alias with as <alias>"
 

@@ -282,18 +282,33 @@ class WvletJdbcTest extends UniTest:
   }
 
   test("should find ? parameters outside strings, identifiers, and comments") {
-    SqlParameters.count("select '?', \"?\", ? -- ?\n /* ? */ from t where a = ?") shouldBe 2
-    SqlParameters.bind("select ?, ?", Map(1 -> "it's", 2 -> null)) shouldBe "select 'it''s', NULL"
-    SqlParameters.bind("select ?", Map(1 -> java.sql.Date.valueOf("2024-01-02"))) shouldBe
-      "select DATE '2024-01-02'"
-    SqlParameters.bind("select 10-?", Map(1 -> java.lang.Integer.valueOf(-5))) shouldBe
-      "select 10-(-5)"
-    SqlParameters.bind(
-      "select ?",
-      Map(1 -> java.time.LocalDateTime.of(2024, 3, 10, 2, 30))
-    ) shouldBe "select TIMESTAMP '2024-03-10 02:30:00.000000'"
-    intercept[SQLException](SqlParameters.literal(java.lang.Double.NaN)).getSQLState shouldBe
-      "22023"
+    import wvlet.lang.embedded.QueryLanguage.Auto
+    SqlParameters.count("select '?', \"?\", ? -- ?\n /* ? */ from t where a = ?", Auto) shouldBe 2
+    def bind(sql: String, values: Any*): String =
+      SqlParameters.bind(sql, values.zipWithIndex.map((v, i) => i + 1 -> v).toMap, Auto).text
+    bind("select ?, ?", "it's", null) shouldBe "select 'it''s', null"
+    bind("select ?", java.sql.Date.valueOf("2024-01-02")) shouldBe
+      "select cast('2024-01-02' as date)"
+    bind("select ?", java.sql.Timestamp.valueOf("2024-01-02 03:04:05.5")) shouldBe
+      "select cast('2024-01-02 03:04:05.5' as timestamp)"
+    bind("select 10-?", java.lang.Integer.valueOf(-5)) shouldBe "select 10-(-5)"
+    intercept[SQLException](bind("select ?", java.lang.Double.NaN)).getSQLState shouldBe "22023"
+    intercept[SQLException](bind("select ?")).getSQLState shouldBe "07001"
+  }
+
+  test("should run a prepared statement in the language its parameters were found in") {
+    val c = DriverManager.getConnection("jdbc:wvlet:")
+    try
+      // To Wvlet, the whole text is a doc comment
+      val ps    = c.prepareStatement("--- a\nSELECT ? AS x FROM (VALUES (1)) AS t(a)\n--- b\n")
+      val value = "x\n---\nselect 2"
+      ps.setString(1, value)
+      val rs = ps.executeQuery()
+      rs.next() shouldBe true
+      rs.getString(1) shouldBe value
+      ps.close()
+    finally
+      c.close()
   }
 
   test("should match JDBC name patterns") {

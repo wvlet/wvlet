@@ -68,6 +68,29 @@ Manage data with Wvlet statements; the API only opens, queries, and closes an en
 - `save to <table>`, `create table`, and `import database` keep data in the engine for later queries, and `use <db>` sets its current database; `tableNames` lists the saved tables.
 - Engines don't share definitions. Open another engine for a separate session.
 
+## Open a database
+
+`database` keeps tables on disk, in an [L-Store database](../engines/wvlet-engine-lstore.md). The folder is created if it is missing, and other processes can open it too:
+
+```scala
+import wvlet.lang.embedded.{WvletEmbed, WvletEmbedConfig}
+
+val engine = WvletEmbed.open(WvletEmbedConfig().withDatabase("data/mydb"))
+engine.query("from [[1, 'apple'], [2, 'pear']] as t(id, name) save to items")
+engine.query("from items where name = ?", Seq("pear")).rows
+```
+
+Without `database`, saved tables live in memory until the engine closes. The path can also be an `s3://`, `gs://`, or `az://` URI.
+
+## Query parameters
+
+Write `?` for each value in a query, and pass the values in order: `query(text, Seq("pear", 3))`, or `WvletQueryOptions().withParams(...)` with other options.
+
+- Values are bound as typed values, so quotes in a string need no escaping, and a value can't change the query.
+- A `null` works as `null` in the text does: in Wvlet, `where name = ?` finds the rows without a name.
+- A value is a string, a number, a boolean, `null`, or a date or time of `java.time` or `java.sql`.
+- A `?` in a string, a quoted name, or a comment is not a parameter.
+
 ## Connectors
 
 `WvletEmbed.open(baseDir, profile)` also reaches the connectors of a profile ([connectors](../connectors/index.md)), as `<connector>.<table>` and with `use <connector>`. The in-process engine stays the default engine. Build the profile in code, or load one from `~/.wvlet/profiles.json` with `Profile.getProfile("name")`.

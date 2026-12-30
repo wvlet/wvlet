@@ -13,6 +13,8 @@
  */
 package wvlet.lang.jdbc
 
+import wvlet.lang.embedded.BoundQuery
+
 import java.io.InputStream
 import java.io.Reader
 import java.sql.Blob
@@ -36,9 +38,9 @@ import scala.collection.mutable
 class WvletPreparedStatement(connection: WvletConnection, sql: String)
     extends WvletStatement(connection)
     with PreparedStatement:
-  private val parameterCount = SqlParameters.count(sql)
+  private val parameterCount = SqlParameters.count(sql, connection.language)
   private val values         = mutable.Map.empty[Int, Any]
-  private val batched        = mutable.ArrayBuffer.empty[String]
+  private val batched        = mutable.ArrayBuffer.empty[BoundQuery]
 
   private def set(index: Int, v: Any): Unit =
     checkOpen()
@@ -46,11 +48,19 @@ class WvletPreparedStatement(connection: WvletConnection, sql: String)
       throw SQLException(s"Parameter index out of range: ${index}", "07009")
     values(index) = v
 
-  private def bound: String = SqlParameters.bind(sql, values.toMap)
+  private def bound: BoundQuery = SqlParameters.bind(sql, values.toMap, connection.language)
 
-  override def executeQuery(): ResultSet = executeQuery(bound)
-  override def executeUpdate(): Int      = executeUpdate(bound)
-  override def execute(): Boolean        = execute(bound)
+  override def executeQuery(): ResultSet =
+    execute()
+    resultSet
+
+  override def executeUpdate(): Int =
+    execute()
+    0
+
+  override def execute(): Boolean = runBound(bound)
+
+  private def runBound(q: BoundQuery): Boolean = run(q.text, q.language)
 
   override def addBatch(): Unit =
     checkOpen()
@@ -62,7 +72,13 @@ class WvletPreparedStatement(connection: WvletConnection, sql: String)
 
   override def executeBatch(): Array[Int] =
     checkOpen()
-    try batched.map(s => executeUpdate(s)).toArray
+    try
+      batched
+        .map { q =>
+          runBound(q)
+          0
+        }
+        .toArray
     finally batched.clear()
 
   override def clearParameters(): Unit = values.clear()

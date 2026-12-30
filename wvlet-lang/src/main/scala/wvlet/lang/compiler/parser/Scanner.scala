@@ -107,6 +107,15 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
   protected var currentRegion: Region = Indented(0, null)
   // The region that the last fetched token was read in, for scanning it again
   protected var tokenRegion: Region = currentRegion
+
+  /** Whether the last token is in `${...}` of an interpolated string or name */
+  def isInterpolating: Boolean =
+    tokenRegion match
+      case _: Scanner.InBraces | _: Scanner.BeforeHole =>
+        true
+      case _ =>
+        false
+
   // The token in `next`, or null when there is none
   private var nextData: TokenData[Token]              = null
   protected var commentBuffer: List[TokenData[Token]] = Nil

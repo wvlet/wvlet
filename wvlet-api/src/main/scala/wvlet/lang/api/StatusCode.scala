@@ -158,15 +158,21 @@ enum StatusCode(statusType: StatusType):
       WvletLangException(this, messageAt(msg, sourceLocation), sourceLocation)
 
   private def messageAt(msg: String, sourceLocation: SourceLocation): String =
-    val baseMsg   = s"[${this.name}] ${msg}"
+    s"[${this.name}] ${msg}${StatusCode.frameOf(sourceLocation)}"
+
+end StatusCode
+
+object StatusCode:
+  /** The source line and the place in it, as shown after a message */
+  private def frameOf(sourceLocation: SourceLocation): String =
     val locString = s"${sourceLocation.locationString}"
     val column    = sourceLocation.position.map(_.column).getOrElse(1)
     // The line may quote a presigned URL
     val line = UrlRedaction.redact(sourceLocation.codeLineAt)
     if locString.isEmpty then
-      baseMsg
+      ""
     else if line.isEmpty then
-      s"${baseMsg} (${locString})"
+      s" (${locString})"
     else
       var pos = 0
       for i <- 0 until column.min(line.length) do
@@ -174,16 +180,27 @@ enum StatusCode(statusType: StatusType):
           pos += 4
         else
           pos += 1
-      s"${baseMsg}\n${line} (${locString})\n${" " * (pos - 1)}^\n"
+      s"\n${line} (${locString})\n${" " * (pos - 1)}^\n"
 
-  end messageAt
+  /**
+    * `e` with its place, also the one in its message, changed to `location`. It has a stack trace
+    * of its own: reading the one of `e` fails in a Scala Native library
+    */
+  def relocated(e: WvletLangException, location: SourceLocation): WvletLangException =
+    e.syntaxError match
+      case Some(s) =>
+        newException(s.copy(location = location, length = 1)).copy(cause = e.cause)
+      case None =>
+        e.copy(
+          message = e.message.replace(frameOf(e.sourceLocation), frameOf(location)),
+          sourceLocation = location
+        )
 
-end StatusCode
-
-object StatusCode:
   def newException(e: SyntaxError): WvletLangException = WvletLangException(
     SYNTAX_ERROR,
     s"[${SYNTAX_ERROR.name}] ${e.format}",
     e.location,
     syntaxError = Some(e)
   )
+
+end StatusCode
