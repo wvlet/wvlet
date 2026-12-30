@@ -33,7 +33,7 @@ The connector takes these keys under `properties`:
 
 | Property | Meaning |
 | --- | --- |
-| `token` | The bot token. Required |
+| `token` | The bot token. Required, unless the connector's `password` has it |
 | `message_fetch_limit` | Messages fetched per channel when scanning the `messages` table (default: 1000) |
 
 ## Tables

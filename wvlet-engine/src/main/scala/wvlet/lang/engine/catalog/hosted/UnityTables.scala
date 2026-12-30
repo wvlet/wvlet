@@ -129,25 +129,24 @@ private[engine] class UnityTables(
 
 end UnityTables
 
-private[engine] object UnityTables:
+private[lang] object UnityTables:
+  /** The properties that a connector of this type takes */
+  private[lang] val properties: Set[String] = Set(
+    "uri",
+    "auth",
+    "token",
+    "clientId",
+    "clientSecret",
+    "scope",
+    "oauth2ServerUri",
+    "icebergPath",
+    "s3Region",
+    "s3Endpoint",
+    "s3PathStyle"
+  )
 
   def of(c: ConnectorConfig): UnityTables =
-    val p = CatalogProperties(
-      c,
-      Set(
-        "uri",
-        "auth",
-        "token",
-        "clientId",
-        "clientSecret",
-        "scope",
-        "oauth2ServerUri",
-        "icebergPath",
-        "s3Region",
-        "s3Endpoint",
-        "s3PathStyle"
-      )
-    )
+    val p       = CatalogProperties(c, properties)
     val catalog = c.catalog.filter(_.nonEmpty).getOrElse(throw p.invalid("set catalog"))
     val base    = UnityCatalogConfig().withUri(p.uri)
     val config  = p.string("icebergPath").fold(base)(base.withIcebergPath)

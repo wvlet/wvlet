@@ -19,6 +19,8 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.compiler.dispatch.EngineEligibility
+import wvlet.lang.engine.catalog.hosted.IcebergRestTables
+import wvlet.lang.engine.catalog.hosted.UnityTables
 import wvlet.lang.runner.EngineRouter
 import wvlet.lang.runner.federation.DataBoundary
 import wvlet.lang.server.auth.ApiKeyEntry
@@ -87,16 +89,15 @@ class SettingsReferenceTest extends UniTest:
   test("every key of the server's files is listed, and the reverse") {
     val files = Seq(
       (ServerFiles.Settings, ServerFiles.settings.map(_.key).toSet, serverSettings),
+      ("a queue", QueueConfig.queueKeys, queues.tableWith("weight")),
+      ("a selector", QueueConfig.selectorKeys, queues.tableWith("kind")),
+      (ServerFiles.Queues, QueueConfig.topKeys, queues.tableWith("selectors")),
+      (ServerFiles.Machines, MachineConfig.topKeys, machines.tableWith("leaseSeconds")),
+      ("a machine", MachineConfig.machineKeys, machines.tableWith("benchCores")),
       (
-        ServerFiles.Queues,
-        QueueConfig.topKeys ++ QueueConfig.queueKeys ++ QueueConfig.selectorKeys,
-        queues
-      ),
-      (
-        ServerFiles.Machines,
-        MachineConfig.topKeys ++ MachineConfig.machineKeys ++ MachineConfig.poolKeys ++
-          MachineConfig.launcherKeys.values.flatten,
-        machines
+        "a pool",
+        MachineConfig.poolKeys ++ MachineConfig.launcherKeys.values.flatten,
+        machines.tableWith("launcher")
       ),
       (ServerFiles.Workers, EcsWorkerConfig.keys, workers),
       (ServerFiles.Locations, LocationConfig.keys, locations),
@@ -120,21 +121,31 @@ class SettingsReferenceTest extends UniTest:
         property <- propertyReaders.findAllMatchIn(text).map(_.group(1))
         if !internalProperties.contains(property)
       yield (file.getFileName.toString, property)
-    val allDocs = connectorPages.values.flatten.toSet
-    val stale   =
-      for
-        section  <- allDocs
-        property <- section.settings
-        if !literals.contains(property)
-      yield s"${section} lists ${property}, which the code doesn't read"
+    val readBy: Map[String, Set[String]] = read
+      .groupMap(_._1)(_._2)
+      .view
+      .mapValues(_.toSet)
+      .toMap
+      .withDefaultValue(Set.empty)
+    val ofQueries = readBy("QueryExecutor.scala") ++ constantProperties
+    val pages     =
+      connectorPages.map { (section, files) =>
+        section -> files.flatMap(readBy).toSet
+      } ++
+        Map(
+          iceberg   -> IcebergRestTables.properties,
+          unity     -> UnityTables.properties,
+          federated -> (ofQueries + "catalogs")
+        )
+    // A page may repeat a property of federated queries
+    val differing = pages.flatMap { (section, properties) =>
+      differences("connector", properties ++ section.settings.filter(ofQueries), section)
+    }
+    val listed = pages.keys.flatMap(_.settings).toSet
     reportAll(
-      stale ++
-        (read ++ constantProperties.map("QueryExecutor.scala" -> _)).collect {
-          case (file, p) if !connectorPages.getOrElse(file, allDocs).exists(_.rowOf(p).isDefined) =>
-            s"${connectorPages
-                .getOrElse(file, allDocs)
-                .mkString(" and ")} doesn't list ${p} of ${file}"
-        } ++ internalProperties.keySet.diff(literals).map(p => s"internal ${p} isn't in the code")
+      differing ++
+        (read.map(_._2).toSet -- listed).map(p => s"no page lists the property ${p}") ++
+        internalProperties.keySet.diff(literals).map(p => s"internal ${p} isn't in the code")
     )
     // The readers still match the code
     read.map(_._2).toSet.size > 40 shouldBe true
@@ -216,13 +227,23 @@ object SettingsReferenceTest:
   )
 
   /** A row of a table of settings, such as `| `a`, `b` | Meaning |` */
-  case class Row(settings: Seq[String], text: String, hasDefaultColumn: Boolean)
+  case class Row(settings: Seq[String], text: String, header: String):
+    def hasDefaultColumn: Boolean = header.contains("| Default |")
 
-  /** The tables of the section `title` of a page, whose first column is one of `columns` */
-  case class Section(page: String, title: String):
-    override def toString: String = s"${page} (${title})"
+  /**
+    * The tables of settings in the section `title` of a page, or only the one that has `key`. A
+    * table starts with a name of [[settingColumns]]
+    */
+  case class Section(page: String, title: String, key: Option[String] = None):
+    override def toString: String =
+      s"${page} (${title}${key.fold("")(k => s", the table with ${k}")})"
+
+    def tableWith(key: String): Section = copy(key = Some(key))
 
     lazy val rows: Seq[Row] =
+      tables.filter(t => key.forall(k => t.exists(_.settings.contains(k)))).flatten
+
+    private def tables: Seq[Seq[Row]] =
       val lines = Files.readString(root.resolve("website/docs").resolve(page)).linesIterator.toSeq
       val start = lines.indexWhere {
         case heading(t) =>
@@ -235,32 +256,30 @@ object SettingsReferenceTest:
       lines
         .drop(start + 1)
         .takeWhile(l => !heading.matches(l))
-        .foldLeft((Seq.empty[Row], Option.empty[String])) { case ((found, header), line) =>
-          val cells = line.trim.stripPrefix("|").split('|').map(_.trim)
-          line.trim match
-            case l if !l.startsWith("|") =>
-              // A bullet such as `- **properties.role**: ...`
-              val names = bullet
-                .findFirstMatchIn(l)
-                .toSeq
-                .flatMap(m => bold.findAllMatchIn(m.matched))
-                .map(_.group(1))
-                .filter(_.startsWith("properties."))
-                .map(_.stripPrefix("properties."))
-              (found ++ Option.when(names.nonEmpty)(Row(names, l, false)), None)
-            case l if header.isEmpty =>
-              (found, Some(l))
-            case l =>
-              val names = codeSpan.findAllMatchIn(cells.head).map(_.group(1)).toSeq
-              val isRow =
-                names.nonEmpty && settingColumns.exists(c => header.get.startsWith(s"| ${c} |"))
-              (
-                found ++ Option.when(isRow)(Row(names, l, header.get.contains("| Default |"))),
-                header
-              )
+        .foldLeft((Vector.empty[Vector[Row]], Option.empty[String])) {
+          case ((found, header), line) =>
+            line.trim match
+              case l if !l.startsWith("|") =>
+                // A bullet such as `- **properties.role**: ...`
+                val names = bullet
+                  .findFirstMatchIn(l)
+                  .toSeq
+                  .flatMap(m => bold.findAllMatchIn(m.matched))
+                  .map(_.group(1))
+                  .filter(_.startsWith("properties."))
+                  .map(_.stripPrefix("properties."))
+                (found ++ Option.when(names.nonEmpty)(Vector(Row(names, l, ""))), None)
+              case l if header.isEmpty =>
+                (found :+ Vector.empty, Some(l))
+              case l if settingColumns.exists(c => header.get.startsWith(s"| ${c} |")) =>
+                val names = codeSpan.findAllMatchIn(l.split('|')(1)).map(_.group(1)).toSeq
+                val row   = Option.when(names.nonEmpty)(Row(names, l, header.get))
+                (found.init :+ (found.last ++ row), header)
+              case _ =>
+                (found, header)
         }
         ._1
-    end rows
+    end tables
 
     def settings: Seq[String]            = rows.flatMap(_.settings)
     def rowOf(name: String): Option[Row] = rows.find(_.settings.contains(name))
@@ -287,29 +306,23 @@ object SettingsReferenceTest:
   val access          = Section(server, "Access control")
   val apiKeys         = Section(server, "Users and sign-in")
   val workers = Section("engines/wvlet-engine-cluster-deploy.md", "Settings of the workers on ECS")
-  private val engine = Section("engines/wvlet-engine-tables-reference.md", "Connector properties")
-  private val remote = Section(server, "Connector properties")
   private val federated = Section("usage/federated-queries-reference.md", "Connector properties")
-  private val trino     = Section("engines/trino.md", "Connector properties")
   private val iceberg   = Section("connectors/iceberg-rest.md", "Properties")
   private val unity     = Section("connectors/unity-catalog.md", "Properties")
 
-  /** Where the properties that a source file reads are listed. Other files may read any of these */
-  val connectorPages: Map[String, Seq[Section]] = Map(
-    "WvletEngineSession.scala"        -> Seq(engine),
-    "S3Settings.scala"                -> Seq(engine),
-    "WvletCliCommands.scala"          -> Seq(remote),
-    "QueryExecutor.scala"             -> Seq(federated),
-    "TrinoConnectorFactory.scala"     -> Seq(trino),
-    "DuckDBConnectorFactory.scala"    -> Seq(Section("engines/duckdb.md", "Connector properties")),
-    "SnowflakeConnectorFactory.scala" ->
-      Seq(Section("engines/snowflake.md", "Configuration Parameters")),
-    "HiveConnectorFactory.scala" -> Seq(Section("engines/hive.md", "Configuration Parameters")),
-    "SlackConnector.scala"       -> Seq(Section("usage/slack.md", "Configuration")),
-    "OltpConnector.scala"        -> Seq(Section("connectors/oltp.md", "Add an OLTP connector")),
-    "IcebergRestTables.scala"    -> Seq(iceberg),
-    "CatalogProperties.scala"    -> Seq(iceberg),
-    "UnityTables.scala"          -> Seq(unity)
+  /** The files that read the properties of a page */
+  val connectorPages: Map[Section, Seq[String]] = Map(
+    Section("engines/wvlet-engine-tables-reference.md", "Connector properties") ->
+      Seq("WvletEngineSession.scala", "S3Settings.scala"),
+    Section(server, "Connector properties")              -> Seq("WvletCliCommands.scala"),
+    Section("engines/trino.md", "Connector properties")  -> Seq("TrinoConnectorFactory.scala"),
+    Section("engines/duckdb.md", "Connector properties") -> Seq("DuckDBConnectorFactory.scala"),
+    Section("engines/snowflake.md", "Configuration Parameters") ->
+      Seq("SnowflakeConnectorFactory.scala"),
+    Section("engines/hive.md", "Configuration Parameters") -> Seq("HiveConnectorFactory.scala"),
+    Section("usage/slack.md", "Configuration")             -> Seq("SlackConnector.scala"),
+    Section("connectors/oltp.md", "Add an OLTP connector") ->
+      Seq("OltpConnector.scala", "S3Settings.scala")
   )
 
   def allSections: Seq[Section] =
@@ -325,7 +338,7 @@ object SettingsReferenceTest:
       access,
       apiKeys,
       workers
-    ) ++ connectorPages.values.flatten.toSeq.distinct
+    ) ++ connectorPages.keys ++ Seq(federated, iceberg, unity)
 
   private def read(p: Path): (Path, String) = p -> Files.readString(p)
 

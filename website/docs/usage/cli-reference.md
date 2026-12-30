@@ -1008,11 +1008,12 @@ A profile has a `name` and its `connectors`, both required. A connector has thes
 |-------|-------------|
 | `name` | The name that queries use for it. Required |
 | `type` | The kind of connector, from the table below. Required |
-| `default` | `true` makes it the engine that queries run on (default: `false`, and the first connector is used) |
-| `host`, `port` | Address of the service (default: none, and the usual port of the service) |
+| `default` | `true` makes it the engine that queries run on (default: `false`; without one, the first connector that isn't an Iceberg REST or Unity catalog is used) |
+| `host` | Address of the service. Required for `snowflake` and `hive` (default: `localhost` for `trino`, else none) |
+| `port` | Its port (default: the usual one of the service) |
 | `useHttps` | Whether to connect with HTTPS (default: `true`, except to a Wvlet server on this machine) |
 | `user`, `password` | The login (default: `user`, without a password) |
-| `catalog`, `schema` | Catalog and schema of names that have none (default: those of the engine) |
+| `catalog`, `schema` | Catalog and schema of names that have none. `catalog` is required for `snowflake` and `unity` (default: those of the engine) |
 | `properties` | More settings, which depend on the type (default: none) |
 
 | Type | Its properties |
@@ -1044,7 +1045,7 @@ wvlet run -f query.wv --profile production
 | `WVLET_NATIVE` | Whether the JVM CLI may use its [native binary](#native-commands): `off` never does, and `debug` prints the choice (default: when it can) |
 | `WVLET_NO_UPDATE_CHECK` | *npm CLI.* Set to `1` to stop looking for a new release once a day (default: unset) |
 | `WVLET_LIBDUCKDB` | *npm and Native CLIs.* Absolute path of [DuckDB's shared library](install.md) (default: looked up in the system's folders) |
-| `WVLET_LIBRARY_PATH` | *Python and Rust.* Path of the Wvlet library to load (default: the one of the package) |
+| `WVLET_LIBRARY_PATH` | *Python and Rust.* Path of the Wvlet library to load (default: the one of the Python package, and for Rust the one [beside the program or in `lib` of `WVLET_HOME`](../bindings/rust.md)) |
 | `WVLET_NO_DRIVER_INSTALL` | Set to `1` to stop downloading a missing JDBC driver on first use (default: unset) |
 | `WVLET_DRIVER_DIR` | Where JDBC drivers are installed (default: `drivers` in `WVLET_HOME`) |
 | `WVLET_PLUGIN_DIR` | Where `wvlet install gpu` puts the GPU plugin (default: `plugins` in `WVLET_HOME`) |
@@ -1059,7 +1060,7 @@ wvlet run -f query.wv --profile production
 | `WVLET_FLOW_STORE_URL` | Where the `lstore` run store keeps its records. Required for it |
 | `WVLET_FLOW_STORE_PG_URL` | The JDBC URL of the `postgres` run store. Required for it |
 | `WVLET_FLOW_STORE_PG_USER`, `WVLET_FLOW_STORE_PG_PASSWORD` | The login of the `postgres` run store (default: `postgres`, without a password) |
-| `WVLET_SERVER_TOKEN` | The token that `wvlet server` requires, and that commands send to a server (default: none) |
+| `WVLET_SERVER_TOKEN` | The token that `wvlet server` requires, and that commands send to the server of `--server` (default: none, and commands use that of [`wvlet login`](#wvlet-login)). With `--profile`, commands send the `token` of the connector instead |
 | `WVLET_CLUSTER_TOKEN` | The secret that a server and its [cluster workers](../engines/wvlet-engine-cluster.md) share. Required for a cluster, unless the next one is set |
 | `WVLET_CLUSTER_TOKEN_FILE` | A file with that secret, or several, one per line (default: none) |
 | `WVLET_CLUSTER_TLS_CERT`, `WVLET_CLUSTER_TLS_KEY`, `WVLET_CLUSTER_TLS_CA` | Files that [encrypt the connections](../engines/wvlet-engine-cluster.md#encrypt-the-connections) of a cluster (default: none, not encrypted) |
