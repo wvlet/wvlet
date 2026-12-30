@@ -1,0 +1,3 @@
+create schema history
+from [['select 1', 'failed', 'TABLE_NOT_FOUND', current_timestamp]] as t(query, status, error_code, started_at)
+save to history.queries

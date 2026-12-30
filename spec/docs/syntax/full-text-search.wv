@@ -1,0 +1,5 @@
+from [
+  [1, 'A columnar engine', 'The engine reads queries in batches', '2026-02-01'::date],
+  [2, 'Rows', 'Read one row at a time', '2025-02-01'::date]
+] as t(id, title, body, published_at)
+save to articles

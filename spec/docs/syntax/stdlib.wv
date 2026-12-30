@@ -1,0 +1,6 @@
+from [[' Disk ERROR ']] as t(message)
+save to logs
+from [['2024-05-01 10:00:00'::timestamp]] as t(event_time)
+save to events
+from [['/', 1200, 35], ['/', 800, 1200]] as t(path, response_bytes, elapsed_ms)
+save to requests

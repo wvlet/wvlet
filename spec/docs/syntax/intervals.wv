@@ -1,0 +1,4 @@
+from [['a', 1, 5], ['b', 3, 7], ['c', 7, 9], ['d', 11, 12]] as t(name, started_at, ended_at)
+save to jobs
+from [['success', '2026-01-01 00:00:00'::timestamp, '2026-01-01 01:00:00'::timestamp]] as t(status, created_at, finished_at)
+save to job_runs

@@ -1,0 +1,4 @@
+from [[1, 'Ann']] as t(id, name)
+save to customers
+from [[1, 'completed', 10, '2026-01-01'::date]] as t(customer_id, status, total, created_at)
+save to orders

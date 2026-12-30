@@ -1,0 +1,8 @@
+from [[1, current_timestamp()]] as t(id, timestamp)
+save to events
+from [[1, 10, current_timestamp()]] as t(customer_id, amount, created_at)
+save to transactions
+from [['ERROR', current_timestamp()]] as t(level, timestamp)
+save to logs
+from [[1, 10, current_date() - '1 days':duration]] as t(product_id, revenue, sale_date)
+save to sales

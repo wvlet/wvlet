@@ -1,0 +1,11 @@
+from [[1, 'a', current_date()]] as t(id, segment, last_login)
+save to users
+from [[1, 1, 10, current_date()]] as t(id, user_id, total, created_at)
+save to orders
+from [[1, 'active', 'ann@example.com', '2024-02-01'::date]] as t(id, status, email, signup_date)
+save to customers
+
+-- before: from my_model
+model my_model = {
+  from users
+}

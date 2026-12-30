@@ -26,7 +26,7 @@ wvlet flow run city_report
 
 ```bash
 flow city_report (run: 01manys28vj9hhr0524g1dzvw4):
-  stage orders: failed (attempts: 1): No such file: data/orders.csv
+  stage orders: failed (attempts: 1): No such file: ./data/orders.csv
   stage totals: skipped (attempts: 0)
   stage report: skipped (attempts: 0)
 ```

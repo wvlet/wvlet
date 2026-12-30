@@ -211,7 +211,7 @@ append to signups (id, email) {
 from signups
 ```
 
-The default becomes a `DEFAULT` clause in the `CREATE TABLE` of `create table` and of a table that `append to` creates. Another example, with an expression as the default:
+The default becomes a `DEFAULT` clause in the `CREATE TABLE` of `create table` and of a table that `append to` creates. On the Wvlet engine, a default must be a literal. A SQL engine, such as DuckDB, also takes an expression:
 
 ```wvlet
 table users = {

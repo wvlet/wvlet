@@ -1,0 +1,2 @@
+from [['pen', 3], ['ink', 5]] as t(item, qty)
+save to 'sales.csv'

@@ -1,0 +1,2 @@
+from [[1, 7, 'paid', 60], [2, 7, 'paid', 70], [3, 8, 'open', 10]] as t(id, customer_id, status, amount)
+save to orders

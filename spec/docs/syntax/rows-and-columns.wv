@@ -1,0 +1,16 @@
+from [[1, 'a']] as t(id, name)
+save to 'sample.parquet'
+from [[1, 'a']] as t(id, name)
+save to 'users.csv'
+from [['Main', '007']] as t(name, zip)
+save to 'stores.csv'
+from range(0, 100) as t(id)
+save to large_table
+from [[1, 7], [2, 8]] as t(id, user_id)
+save to orders
+from [[7, 'Ann'], [8, 'Bob']] as t(id, name)
+save to users
+from [[7, 's1']] as t(user_id, session_id)
+save to page_views
+from [[7, 'a'], [7, 'b'], [8, 'a']] as t(uid, browser_agent)
+save to access_logs

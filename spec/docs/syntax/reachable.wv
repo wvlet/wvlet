@@ -1,0 +1,2 @@
+from [['ann', 'bob'], ['bob', 'eve']] as t(manager, employee)
+save to reports_to

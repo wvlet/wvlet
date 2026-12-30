@@ -125,8 +125,13 @@ save to 'lake/events' with format: 'iceberg', partition_by: 'country'
 from 'data/events_today.parquet'
 append to 'lake/events'
 
--- Read the latest data, or an earlier version
+-- Read the latest data
 from 'lake/events'
+```
+
+To read an earlier version, name its metadata file:
+
+```wvlet
 from 'lake/events/metadata/v1.metadata.json'
 ```
 
