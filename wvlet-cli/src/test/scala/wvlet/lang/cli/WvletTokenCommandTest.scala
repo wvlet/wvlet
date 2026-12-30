@@ -54,6 +54,9 @@ class WvletTokenCommandTest extends UniTest:
           WvletTokenCommand.describe(made).split("\t").take(3).toList shouldBe
             List(id, "nightly", "alice@example.com")
 
+          val usage = ServerHttpApi.post(url, token, "/v1/usage", JSONObject(Nil))
+          WvletCliCommands.usageLines(usage).head shouldContain "input_bytes"
+
           def refusal(body: => Any) = intercept[WvletLangException](body).statusCode
           refusal(post(token, "", "name" -> JSONString("b"))) shouldBe StatusCode.PERMISSION_DENIED
           refusal(post(token, "/other/revoke")) shouldBe StatusCode.TOKEN_NOT_FOUND
@@ -61,6 +64,18 @@ class WvletTokenCommandTest extends UniTest:
           refusal(post(token, "/list")) shouldBe StatusCode.UNAUTHENTICATED
         }
     }
+  }
+
+  test("mark numbers that no engine reported") {
+    val rows = wvlet
+      .uni
+      .json
+      .JSON
+      .parse("""{"usage":[
+          {"day":"2027-01-31","user":"a","queries":2,"inputBytes":5,"queriesWithoutInputBytes":1,
+           "queriesWithoutCpuMillis":2}]}""")
+      .asInstanceOf[JSONObject]
+    WvletCliCommands.usageLines(rows).last shouldBe "2027-01-31\t-\ta\t2\t5+\t?"
   }
 
   test("explain that a server without users has no tokens") {

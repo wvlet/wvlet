@@ -368,6 +368,7 @@ trait ClusterRowsOp extends Operator:
   protected def nextBatch(): Batch =
     if rows == null then
       result = cancellable(execute)
+      progress.used.meter.check()
       rows = result.batches
     if rows.hasNext then
       rows.next()
@@ -376,6 +377,7 @@ trait ClusterRowsOp extends Operator:
 
   // Cancelling the enclosing query stops the cluster's tasks
   protected def cancellable[A](f: ClusterCancel => A): A =
+    progress.meterInput()
     val cancel    = ClusterCancel(progress)
     val hook      = Option(QueryToken.current).map(_.onCancel(() => cancel.cancel()))
     var succeeded = false

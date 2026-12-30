@@ -18,6 +18,7 @@ import wvlet.lang.api.v1.query.ClusterStage
 import wvlet.lang.api.v1.query.ClusterTask
 import wvlet.lang.api.v1.query.ClusterTaskStatus
 import wvlet.lang.api.v1.query.ResourceUsage
+import wvlet.lang.compiler.query.InputMeter
 import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.engine.exec.QueryToken
 
@@ -27,13 +28,25 @@ import wvlet.lang.engine.exec.QueryToken
   */
 final class ClusterProgress:
   @volatile
+  private var meter: InputMeter = InputMeter.none
+
+  @volatile
   private var read: () => Option[ClusterQuery] = () => None
 
   /**
     * What the task attempts used, with those of runs that started over. Unknown once an attempt
     * ended without telling, as one that failed, was stopped, or was lost with its worker
     */
-  val used: QueryResources = QueryResources()
+  val used: QueryResources = QueryResources(
+    new InputMeter:
+      override def read(bytes: Long): Unit = meter.read(bytes)
+      override def check(): Unit           = meter.check()
+  )
+
+  /** Tell the meter of the current thread's query what each task read, as the task ends */
+  private[distributed] def meterInput(): Unit = Option(QueryToken.current)
+    .flatMap(t => Option(t.resources))
+    .foreach(r => meter = r.meter)
 
   /**
     * Count what the cluster used for the current thread's query, which ended there: unknown for one
@@ -42,7 +55,7 @@ final class ClusterProgress:
   private[distributed] def countUsed(succeeded: Boolean): Unit = Option(QueryToken.current)
     .flatMap(t => Option(t.resources))
     .foreach(
-      _.add(
+      _.addMetered(
         if succeeded then
           used.usage
         else

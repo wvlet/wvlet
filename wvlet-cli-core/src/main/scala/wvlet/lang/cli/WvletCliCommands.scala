@@ -26,6 +26,7 @@ import wvlet.lang.skill.SkillOption
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.cli.launcher.option
+import wvlet.uni.json.JSON.{JSONArray, JSONLong, JSONObject, JSONString}
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
@@ -253,6 +254,22 @@ trait WvletCliCommands extends LogSupport:
     println(WvletCliCommands.describe(ServerLogin.whoAmI(url, token)))
   }
 
+  @command(description =
+    "Show what you used on a wvlet server each day, or your org if you administer it"
+  )
+  def usage(
+      server: WvletProjectServerOption,
+      @option(prefix = "--from", description = "First day in UTC (default: 6 days before --to)")
+      from: Option[String] = None,
+      @option(prefix = "--to", description = "Last day in UTC (default: today)")
+      to: Option[String] = None
+  ): Unit = handleCommand {
+    val (url, token) = server.endpoint
+    val fields       = from.map("from" -> JSONString(_)).toSeq ++ to.map("to" -> JSONString(_))
+    val answer       = ServerHttpApi.post(url, token, "/v1/usage", JSONObject(fields))
+    WvletCliCommands.usageLines(answer).foreach(println)
+  }
+
   /**
     * Reject build options this distribution doesn't support, before compiling (also for --dry-run)
     */
@@ -432,6 +449,41 @@ trait WvletCliCommands extends LogSupport:
 end WvletCliCommands
 
 object WvletCliCommands:
+  /** The lines of `wvlet usage`: tab-separated, "?" for a number that no engine reported */
+  private[cli] def usageLines(answer: JSONObject): Seq[String] =
+    def number(o: JSONObject, name: String): Option[Long] = o
+      .get(name)
+      .collect { case n: JSONLong =>
+        n.v
+      }
+    // A sum without the queries that didn't report their part is a lower bound
+    def sum(o: JSONObject, name: String, unknown: String): String =
+      val n = number(o, name)
+      n.fold("?")(_.toString) + (
+        if n.isDefined && number(o, unknown).exists(_ > 0) then
+          "+"
+        else
+          ""
+      )
+    val rows = answer
+      .get("usage")
+      .collect { case JSONArray(rows) =>
+        rows.collect { case o: JSONObject =>
+          Seq(
+            ServerHttpApi.text(o, "day"),
+            ServerHttpApi.text(o, "org"),
+            ServerHttpApi.text(o, "user"),
+            number(o, "queries").getOrElse(0L).toString,
+            sum(o, "inputBytes", "queriesWithoutInputBytes"),
+            sum(o, "cpuMillis", "queriesWithoutCpuMillis")
+          ).mkString("\t")
+        }
+      }
+      .getOrElse(Nil)
+    "day\torg\tuser\tqueries\tinput_bytes\tcpu_millis" +: rows
+
+  end usageLines
+
   /** Print why a command failed to standard error, in the same form in every distribution */
   def printError(e: Throwable): Unit =
     if !isReported(e) then

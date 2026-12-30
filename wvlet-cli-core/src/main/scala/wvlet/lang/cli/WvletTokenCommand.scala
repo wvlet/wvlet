@@ -17,10 +17,6 @@ import wvlet.lang.api.StatusCode
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.cli.launcher.option
-import wvlet.uni.http.Http
-import wvlet.uni.http.HttpException
-import wvlet.uni.http.Request
-import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.*
 
 /**
@@ -28,6 +24,7 @@ import wvlet.uni.json.JSON.*
   * API tokens of a wvlet server
   */
 class WvletTokenCommand(opts: WvletCliGlobalOption):
+  import ServerHttpApi.text
   import WvletTokenCommand.*
 
   @command(description = "Show the usage of token commands", isDefault = true)
@@ -93,6 +90,8 @@ class WvletTokenCommand(opts: WvletCliGlobalOption):
 end WvletTokenCommand
 
 object WvletTokenCommand:
+  import ServerHttpApi.text
+
   /** One line of `wvlet token list` */
   private[cli] def describe(t: JSONObject): String = Seq(
     Some(text(t, "id")),
@@ -103,13 +102,6 @@ object WvletTokenCommand:
     t.get("revokedAt").map(_ => s"revoked ${text(t, "revokedAt")}")
   ).flatten.mkString("\t")
 
-  private def text(o: JSONObject, name: String): String =
-    o.get(name) match
-      case Some(s: JSONString) =>
-        s.v
-      case _ =>
-        "-"
-
   private def post(server: WvletProjectServerOption, path: String, body: JSONObject): JSONObject =
     val (url, token) = server.endpoint
     post(url, token, path, body)
@@ -119,44 +111,6 @@ object WvletTokenCommand:
       token: Option[String],
       path: String,
       body: JSONObject
-  ): JSONObject =
-    val client = Http.client.noRetry.newSyncClient
-    try
-      val request = Request.post(s"${url}/v1/tokens${path}").withJsonContent(body.toJSON)
-      val answer  = client.send(
-        token.fold(request)(t => request.setHeader("Authorization", s"Bearer ${t}"))
-      )
-      objectOf(answer.contentAsString).getOrElse(
-        throw StatusCode.UNEXPECTED_STATE.newException(s"${url} has no API tokens")
-      )
-    catch
-      case e: HttpException if e.status.isDefined =>
-        val error = objectOf(e.contentAsString).flatMap(_.get("error"))
-        error match
-          case Some(o: JSONObject) =>
-            val code = StatusCode
-              .values
-              .find(_.name == text(o, "code"))
-              .getOrElse(StatusCode.UNEXPECTED_STATE)
-            throw code.newException(text(o, "message"))
-          case _ if e.statusCode.contains(404) =>
-            throw StatusCode.TOKEN_NOT_FOUND.newException(s"${url} has no such token")
-          case _ =>
-            throw StatusCode.UNEXPECTED_STATE.newException(s"${url} answered ${e.status.get}", e)
-    finally
-      client.close()
-
-  end post
-
-  private def objectOf(json: Option[String]): Option[JSONObject] =
-    try
-      json
-        .map(JSON.parse(_))
-        .collect { case o: JSONObject =>
-          o
-        }
-    catch
-      case _: Exception =>
-        None
+  ): JSONObject = ServerHttpApi.post(url, token, s"/v1/tokens${path}", body)
 
 end WvletTokenCommand

@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.exec.EndedUsage
 import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.TableWriter
@@ -23,6 +25,7 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.compiler.query.InputMeter
 import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
@@ -51,8 +54,8 @@ class QueryResourcesTest extends UniTest:
       .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
     e
 
-  private class Counting extends QueryProgressMonitor:
-    val counted                                            = QueryResources()
+  private class Counting(meter: InputMeter = InputMeter.none) extends QueryProgressMonitor:
+    val counted                                            = QueryResources(meter)
     override def resources: Option[QueryResources]         = Some(counted)
     override def reportProgress(metric: QueryMetric): Unit = ()
 
@@ -273,6 +276,26 @@ class QueryResourcesTest extends UniTest:
     )
     val n = java.util.concurrent.atomic.AtomicInteger()
     shouldCountLateReports("q15", Some(dir.resolve(s"w${n.incrementAndGet()}")))
+  }
+
+  test("should fail a query by itself once it may not read on") {
+    class Limit(max: Long) extends InputMeter:
+      val sum                              = java.util.concurrent.atomic.AtomicLong()
+      override def read(bytes: Long): Unit = sum.addAndGet(bytes)
+      override def check(): Unit           =
+        if sum.get() > max then
+          throw StatusCode.RESOURCE_EXHAUSTED.newException("over the limit")
+    def run(limit: Limit): Unit =
+      val unit = compiler.localCompilationUnits.find(_.sourceFile.fileName == "q1.wv").get
+      val ctx  = compiler.compileSingleUnit(unit).context.withQueryProgressMonitor(Counting(limit))
+      engine().execute(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))(using ctx)
+    val all = Limit(Long.MaxValue)
+    run(all)
+    (all.sum.get() > 0) shouldBe true
+    val e = intercept[WvletLangException](run(Limit(0)))
+    e.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+    // The control: exactly what it reads
+    run(Limit(all.sum.get()))
   }
 
   test("should charge a thread's time to one query at a time") {

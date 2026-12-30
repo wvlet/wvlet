@@ -2861,7 +2861,7 @@ class QueryExecutor(
 
   end executeOnAnyOf
 
-  // By the user, or at its time limit
+  // By the user, or at a limit that holds on every engine
   private def isStopped(e: Throwable): Boolean =
     Thread.currentThread().isInterrupted ||
       Iterator
@@ -2873,7 +2873,8 @@ class QueryExecutor(
             true
           case w: WvletLangException =>
             w.statusCode == StatusCode.QUERY_CANCELLED ||
-            w.statusCode == StatusCode.OPERATION_TIMED_OUT
+            w.statusCode == StatusCode.OPERATION_TIMED_OUT ||
+            QueryOutcome.isInputLimit(w.statusCode, Option(w.getMessage))
           case _ =>
             false
         }

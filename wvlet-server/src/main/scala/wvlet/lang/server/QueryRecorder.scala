@@ -19,6 +19,8 @@ import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.compiler.query.QueryMemoryUsage
 import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.compiler.connector.QueryStats
+import wvlet.lang.compiler.query.InputMeter
 import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.compiler.query.ResumedWrite
 import wvlet.uni.log.LogSupport
@@ -49,6 +51,8 @@ import scala.util.control.NonFatal
   *   the past runs of a template
   * @param room
   *   room on the engine of a connector ([[QueryProgressMonitor.roomOn]])
+  * @param meter
+  *   told of what the query reads while it runs, on the engines that report it
   */
 class QueryRecorder(
     placedBy: Option[String] = None,
@@ -58,7 +62,8 @@ class QueryRecorder(
     secrets: StatementSecrets.Values = StatementSecrets.Values(Nil),
     override val templateScope: Option[TemplateScope] = None,
     runsOf: TemplateRun.Lookup = _ => Nil,
-    room: String => Option[AutoCloseable] = _ => Some(() => ())
+    room: String => Option[AutoCloseable] = _ => Some(() => ()),
+    meter: InputMeter = InputMeter.none
 ) extends QueryProgressMonitor
     with LogSupport:
   // The row limit of the script's last query, once it starts
@@ -76,7 +81,7 @@ class QueryRecorder(
   // The largest peak of a statement no longer in `memories`
   private var droppedPeak = 0L
 
-  private var counted = QueryResources()
+  private var counted = QueryResources(meter)
   // When the query started on its first engine or on the next one, and its runs that ended before
   private var runsSince = System.nanoTime()
   private var earlier   = Vector.empty[QueryUsage]
@@ -92,6 +97,8 @@ class QueryRecorder(
   private var awaitsUsage   = false
   private var hasSilent     = false
   private var reportedUsage = Vector.empty[ResourceUsage]
+  // What the statement on a SQL engine read so far
+  private var statementInput = 0L
 
   private var template = Option.empty[(QueryTemplate, PlanFeatures)]
   // Of the query that runs or is explained next
@@ -127,7 +134,7 @@ class QueryRecorder(
 
   // The caller holds this lock
   private def startNextRun(): Unit =
-    counted = QueryResources()
+    counted = QueryResources(meter)
     engines = Vector.empty
     usesCluster = false
     runsHereToo = false
@@ -187,13 +194,26 @@ class QueryRecorder(
   override def statementSent(engine: QueryEngine): Unit = synchronized {
     hasSilent ||= awaitsUsage
     awaitsUsage = true
+    statementInput = 0
     ranOn(engine)
   }
 
-  override def statementEnded(usage: ResourceUsage): Unit = synchronized {
-    awaitsUsage = false
-    reportedUsage :+= usage
-  }
+  override def statementEnded(usage: ResourceUsage): Unit =
+    statementRead(usage.inputBytes)
+    synchronized {
+      awaitsUsage = false
+      reportedUsage :+= usage
+    }
+
+  // Engines report the sum since the statement began
+  private def statementRead(sum: Option[Long]): Unit =
+    val more = synchronized {
+      val before = statementInput
+      statementInput = sum.getOrElse(0L).max(before)
+      statementInput - before
+    }
+    if more > 0 then
+      meter.read(more)
 
   override def engineQueryRunsHereToo(): Unit = synchronized {
     runsHereToo = true
@@ -264,7 +284,11 @@ class QueryRecorder(
   /** SQL, a plan, or a message of the query, as others see it */
   def shown(text: String): String = secrets.hide(UrlRedaction.redact(text))
 
-  override def reportProgress(metric: QueryMetric): Unit = {}
+  override def reportProgress(metric: QueryMetric): Unit =
+    metric match
+      case s: QueryStats =>
+        statementRead(s.bytesProcessed)
+      case _ =>
 
   override def newQuery(sql: String): Unit = synchronized {
     if sqls.size < QueryRecorder.MaxStatements then

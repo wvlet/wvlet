@@ -86,6 +86,8 @@ class ServerFilesTest extends UniTest:
     "memoryPoolSize"        -> "\"8GB\"",
     "lowMemoryKillerDelay"  -> "\"off\"",
     "maxQueryRunTime"       -> "\"12h\"",
+    "maxQueryInput"         -> "\"1TB\"",
+    "maxOrgInputPerDay"     -> "\"10TB\"",
     "allowRemote"           -> """["s3://bucket/sales/"]""",
     "allowWebhooks"         -> """["https://hooks.example.com/wvlet/"]""",
     "duckdbExternalAccess"  -> "true",

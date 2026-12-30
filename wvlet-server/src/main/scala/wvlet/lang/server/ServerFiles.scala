@@ -234,6 +234,11 @@ object ServerFiles:
       (c, v) => c.copy(lowMemoryKillerDelay = Some(v.parsedBy(parseKillerDelay)))
     ),
     Setting("maxQueryRunTime", (c, v) => c.copy(maxQueryRunTime = Some(v.parsedBy(parseRunTime)))),
+    Setting("maxQueryInput", (c, v) => c.copy(maxQueryInput = Some(v.parsedBy(parseBytes)))),
+    Setting(
+      "maxOrgInputPerDay",
+      (c, v) => c.copy(maxOrgInputPerDay = Some(v.parsedBy(parseBytes)))
+    ),
     Setting("allowRemote", (c, v) => c.copy(allowRemote = v.texts)),
     Setting("allowWebhooks", (c, v) => c.copy(allowWebhooks = v.texts)),
     Setting("duckdbExternalAccess", (c, v) => c.copy(duckdbExternalAccess = v.flag)),

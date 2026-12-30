@@ -135,6 +135,17 @@ On a server that tells users apart, a program can also manage [API tokens](remot
 wvlet_post /v1/tokens '{"name": "nightly-load", "expiresInDays": 30}' | jq -r .token
 ```
 
+## Usage {#usage}
+
+`/v1/usage` returns what queries used, by day and user, with the [limits](remote-server.md#usage-and-limits) of the server. `from` and `to` are days in UTC, at most 92 in all. Without them, you get the last 7 days.
+
+```bash title='The bytes that each user read on a day'
+wvlet_post /v1/usage '{"from": "2027-01-31", "to": "2027-01-31"}' |
+  jq -r '.usage[] | [.user, .inputBytes // "unknown"] | @tsv'
+```
+
+A number that no engine reported is left out, not 0. `queriesWithoutInputBytes` and `queriesWithoutCpuMillis` count the queries that a sum leaves out.
+
 ## Errors
 
 An answer with an error status, except 413, has an `error` with a `code`, a `message`, and, when known, the `line` and `column` in the query:

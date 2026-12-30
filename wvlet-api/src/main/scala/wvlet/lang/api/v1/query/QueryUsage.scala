@@ -52,10 +52,20 @@ enum QueryOutcome:
     FAILED
 
 object QueryOutcome:
+  /** The server settings that limit what queries read, as the errors of these limits name them */
+  val MaxQueryInput: String     = "maxQueryInput"
+  val MaxOrgInputPerDay: String = "maxOrgInputPerDay"
+
+  /** Whether an error says that the query, or its org, may not read more on any engine */
+  def isInputLimit(code: StatusCode, message: Option[String]): Boolean =
+    code == StatusCode.RESOURCE_EXHAUSTED &&
+      message.exists(m => m.contains(MaxQueryInput) || m.contains(MaxOrgInputPerDay))
+
   /** Whether an error says that the engine ran out of memory */
   def isOutOfMemory(code: StatusCode, message: Option[String]): Boolean =
     // The limit of rows from a remote connector isn't about memory
-    code == StatusCode.RESOURCE_EXHAUSTED && !message.exists(_.contains("maxRemoteRows")) ||
+    code == StatusCode.RESOURCE_EXHAUSTED &&
+      !isInputLimit(code, message) && !message.exists(_.contains("maxRemoteRows")) ||
       // DuckDB's error has no code of its own
       message.exists(_.contains("Out of Memory Error"))
 

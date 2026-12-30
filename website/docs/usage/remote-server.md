@@ -145,6 +145,7 @@ These are settings of [`server.jsonc`](#server-settings). Those that are an [opt
 - `memoryPoolSize` (e.g. `8GB`) is how much memory the in-process engine's queries may hold together (default: 70% of the JVM heap). While they hold more, queued queries wait for running ones to finish instead of starting. Sizes take `KB`, `MB`, `GB`, or `TB` (powers of 1024); memory is estimated from the engine's vectors, so leave headroom below the heap. Other engines (DuckDB, Trino) are not counted.
 - `lowMemoryKillerDelay` (e.g. `10s`, default `5s`) protects the server when running queries keep growing past the pool: once they stay over `memoryPoolSize` that long with more than one running, the query holding the most memory fails with `RESOURCE_EXHAUSTED` ("Query was killed to free memory"), so the others can finish. Its client sees the error and can retry later. `off` never kills; a query running alone is never killed: it fails at `maxQueryMemory`.
 - `maxQueryRunTime` (e.g. `12h`, default `2d`) stops a query that runs longer, on any engine, and fails it with `OPERATION_TIMED_OUT`. Waiting in the queue doesn't count. For a [long query that goes on after a restart](../engines/wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost), the time before the restart and the restart itself count. `off` sets no limit. It also stops a flow that a query runs with `run flow`. In scheduled flows and those started on the Flows page, it limits each statement of a stage, such as its query or one check of a `wait until`, and the stage then fails and retries as set. Such a flow may wait for data for longer: set [`timeout:`](../syntax/flow.md#stage-configuration-keys) to limit a stage or the whole flow.
+- `maxQueryInput` and `maxOrgInputPerDay` limit what queries read. See [Usage and limits](#usage-and-limits).
 - Each query gets an id like `20261127_155437_00042_x7k2p`: the UTC creation time, a per-server sequence number, and a server instance id, so ids sort by time and neighboring queries differ in the sequence.
 - Finished queries stay readable by id for an hour (at most 1000 are kept).
 - Query events (`CREATED`, `STARTED`, `COMPLETED`, with status, times, row counts, errors, and the stages that ran on a cluster) are appended as JSON lines to `query-events-yyyy-MM-dd.jsonl` in the `logs` folder next to the server log; the server prints the folder at startup.
@@ -882,6 +883,42 @@ Send the token as the bearer token, like an API key: in `WVLET_SERVER_TOKEN`, in
 - Org admins also see and revoke the tokens of their org, and server admins those of everyone. When someone leaves, revoke theirs without waiting for the 30 days.
 
 The server stores only a hash of each token, in `api-tokens.json` in [`jobsDir`](#job-history). If it can't read that file, it doesn't start, since it would forget which tokens were revoked. Deleting the file ends all tokens.
+
+### Usage and limits
+
+`wvlet usage` shows what each user's queries read on each day (UTC). You see your own usage, an org admin that of the org, and a server admin everyone's:
+
+```bash
+$ wvlet usage --from 2027-01-30 --to 2027-01-31 --server https://wvlet.example.com
+day	org	user	queries	input_bytes	cpu_millis
+2027-01-30	acme	alice@example.com	214	81604378624	912044
+2027-01-31	acme	alice@example.com	9	1073741824+	10311+
+2027-01-31	acme	service/acme/etl	3	?	?
+```
+
+`+` marks a sum that leaves out queries whose engine didn't report the number, and `?` one that no engine reported. Programs get the same from the [HTTP API](http-api.md#usage).
+
+Two settings of [`server.jsonc`](#server-settings) limit the input. Both take sizes such as `500GB`, and neither is set by default:
+
+- `maxQueryInput` is what one query may read.
+- `maxOrgInputPerDay` is what all queries of an org may read on one day, up to 00:00 UTC. A user without an org has this limit alone. At the limit, new queries are refused and running ones fail.
+
+Both fail with `RESOURCE_EXHAUSTED` and name the setting. How exact they are depends on the engine:
+
+| Where a query runs | What is counted |
+| --- | --- |
+| Wvlet engine | The size in memory of the columns and row groups it reads, not of the compressed file. It is counted before the read, so a query stops before it passes the limit |
+| Wvlet engine on a cluster | The same, but only as each task ends, so a query may read more by the tasks that run at that time |
+| Trino | What Trino reports while the query runs, so it may read somewhat more |
+| Hive | What Hive reports as each statement ends. A query over the limit fails then, after it read. The usage shows its input as `?` |
+| DuckDB, Snowflake, and other engines | Nothing: **the limits don't stop these queries,** and their input shows as `?` |
+| Parts of a [federated query](./federated-queries.md) on another engine | Nothing, only what the Wvlet engine reads itself |
+| Flow runs | Nothing: they are neither limited nor in the usage |
+
+- To limit the engines that aren't counted, use [`maxQueryRunTime`](#query-queue-and-logs), [queues](#queues), or the limits of that engine.
+- The usage comes from the [query events](#query-queue-and-logs) in the server's `logs` folder. A restarted server reads them again. If you delete the file of a day, its usage is gone, and for the current day, the org's limit starts again after a restart.
+- Servers that write to the same `logs` folder count each other's queries after a restart.
+- After a restart, the successful queries of [`unrecordedUsers`](cli-reference.md#wvlet-server) are missing, and so is what a query read that was running when the server stopped.
 
 ### Audit log
 
