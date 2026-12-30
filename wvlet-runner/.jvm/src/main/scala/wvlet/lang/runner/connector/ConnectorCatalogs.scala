@@ -28,6 +28,7 @@ import wvlet.lang.connector.ConnectorCatalogAdapter
 import wvlet.lang.connector.DBConnector
 import wvlet.lang.engine.catalog.LocationCredentials
 import wvlet.lang.engine.catalog.hosted.HostedCatalog
+import wvlet.lang.runner.engine.SharedDatabase
 import wvlet.lang.runner.engine.SharedDatabases
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -160,14 +161,9 @@ object ConnectorCatalogs extends LogSupport:
       val databases = shared.current()
       global.sharedDatabaseFolders = databases.map(_.root)
       if databases.nonEmpty then
-        val sessions = engines
-          .distinct
-          .map(connectorOf)
-          .collect { case w: WvletEngineConnector =>
-            w.session
-          }
-        val names = SharedDatabases.attach(databases, sessions, catalogNamesOf(profile)).toSet
-        val known = global.engineDatabaseNames
+        val sessions = sessionsOf(engines, connectorOf)
+        val names    = SharedDatabases.attach(databases, sessions, catalogNamesOf(profile)).toSet
+        val known    = global.engineDatabaseNames
         // What was compiled takes such a name for the database, and the engine for its own schema
         databases
           .map(_.name)
@@ -179,6 +175,34 @@ object ConnectorCatalogs extends LogSupport:
           }
         (names -- known).foreach(n => global.addEngineDatabase(n, sessions.head.databaseCatalog(n)))
     }
+
+  /** The databases of the server that queries with `profile` can read by name */
+  def readableDatabases(provider: ConnectorProvider, profile: Profile): Seq[SharedDatabase] =
+    val databases = provider.sharedDatabases.toSeq.flatMap(_.current())
+    if databases.isEmpty then
+      Nil
+    else
+      val sessions = sessionsOf(inProcessEnginesOf(profile), provider.getConnector)
+      val names    = SharedDatabases.attach(databases, sessions, catalogNamesOf(profile)).toSet
+      databases.filter(d => names(d.name))
+
+  private def sessionsOf(
+      engines: Seq[ConnectorConfig],
+      connectorOf: ConnectorConfig => Connector
+  ): Seq[WvletEngineSession] = engines
+    .distinct
+    .map(connectorOf)
+    .collect { case w: WvletEngineConnector =>
+      w.session
+    }
+
+  /** The in-process engines of queries. The first one reads local files for SQL connectors */
+  private[runner] def inProcessEnginesOf(profile: Profile): Seq[ConnectorConfig] =
+    profile.connectors.filter(WvletEngineSession.isInProcess).distinct match
+      case Seq() =>
+        Seq(Profile.defaultWvletProfile.defaultEngine)
+      case engines =>
+        engines
 
   /** The names, in lower case, that lead to a connector or a catalog of the profile */
   private[runner] def catalogNamesOf(profile: Profile): Set[String] = (

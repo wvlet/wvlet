@@ -22,6 +22,7 @@ import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
 import wvlet.uni.io.IOPath
+import wvlet.lang.engine.expr.Encoding
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONBoolean
@@ -59,6 +60,16 @@ case class IcebergExportResult(
 
   override def toString: String =
     s"Exported ${table} at version ${version} to ${path} (${files} files, ${rows} rows)"
+
+/**
+  * An Iceberg view of a table for clients of an Iceberg REST catalog
+  *
+  * @param location
+  *   the URI of the metadata file
+  * @param metadata
+  *   the contents of that file
+  */
+case class ServedIcebergTable(location: String, metadata: JSONObject)
 
 /**
   * A read-only Iceberg v2 view of an L-Store table at a version, under `iceberg/<table>/` of the
@@ -202,7 +213,8 @@ object IcebergExport:
     * Writes the export of table id `table` of catalog `c` at `version` (the latest when None).
     * `root` is the database's folder, which the metadata names the data files under. `follow` marks
     * an export of the latest version to be refreshed after writes. `into` names the export's
-    * folder, which keeps the table's name ([[nameOf]]) at its first export across renames
+    * folder, which keeps the table's name ([[nameOf]]) at its first export across renames. With
+    * `keepsReplaced`, garbage collection deletes the replaced metadata, not this export
     */
   def write(
       c: LogCatalog,
@@ -210,14 +222,25 @@ object IcebergExport:
       table: LogId,
       version: Option[Long] = None,
       now: Long = System.currentTimeMillis(),
-      into: Option[String] = None
+      into: Option[String] = None,
+      keepsReplaced: Boolean = false
   ): IcebergExportResult =
     var result = Option.empty[IcebergExportResult]
     var taken  = 0
     var tries  = 0
     while result.isEmpty do
       tries += 1
-      attempt(c, root, table, version, now, into, taken, last = tries >= MaxTries) match
+      attempt(
+        c,
+        root,
+        table,
+        version,
+        now,
+        into,
+        taken,
+        last = tries >= MaxTries,
+        keepsReplaced = keepsReplaced
+      ) match
         case Right(r) =>
           result = Some(r)
         case Left(n) =>
@@ -225,6 +248,63 @@ object IcebergExport:
           // Racing exports of one folder take turns
           LogStorage.jitter(20L * tries)
     result.get
+
+  end write
+
+  /**
+    * The table `row` as of `c`'s version `seq`, for clients of a REST catalog. It is an export of
+    * its own, `iceberg/main.<name>/`, a name that no other export has, so `call export_iceberg()`
+    * and its versions stay apart. It is written again only once the table has changed. Clients may
+    * still read the replaced one, so its files stay until garbage collection
+    */
+  def serve(c: LogCatalog, root: String, id: LogId, seq: Long, dbName: String): ServedIcebergTable =
+    val view    = c.at(seq)
+    val row     = view.table(id).get
+    val name    = s"main.${nameOf(view, row)}"
+    val scope   = scopeOf(c)
+    val storage = c.database
+    val folder  = folderOf(scope, name)
+
+    def load(file: String): Option[ServedIcebergTable] = storage
+      .read(file)
+      .map(b => JSON.parse(String(b, StandardCharsets.UTF_8)))
+      .collect { case o: JSONObject =>
+        ServedIcebergTable(uriOf(absolute(root), file), o)
+      }
+    // The metadata itself tells what it covers. The export.json of an unfinished export names the
+    // older metadata, but the new files
+    val files                                     = view.files(id).map(_._2.file.path)
+    def isCurrent(t: ServedIcebergTable): Boolean =
+      t.metadata.get("current-schema-id").contains(JSONLong(row.schemaVersion)) &&
+        t.metadata
+          .get("properties")
+          .collect { case p: JSONObject =>
+            p.get(TableProperty).contains(JSONString(id.toString)) &&
+            p.get(FilesProperty).contains(JSONString(digestOf(files)))
+          }
+          .contains(true)
+
+    read(storage, scope, name)
+      .flatMap(e => load(s"${folder}${MetadataDir}v${e.metadataVersion}.metadata.json"))
+      .filter(isCurrent)
+      .getOrElse {
+        val written = write(c, root, id, Some(seq), into = Some(name), keepsReplaced = true)
+        // Another server may have made its own export current since
+        load(written.metadata.stripPrefix(s"${absolute(root)}/")).getOrElse(
+          throw StatusCode
+            .COMMIT_CONFLICT
+            .newException(s"The Iceberg metadata of ${dbName} was replaced meanwhile: retry")
+        )
+      }
+
+  end serve
+
+  private val TableProperty = "wvlet.lstore.table"
+  private val FilesProperty = "wvlet.lstore.files"
+
+  private def digestOf(files: Seq[String]): String = Encoding.sha256(
+    files.distinct.sorted.mkString("\n").getBytes(StandardCharsets.UTF_8)
+  )
 
   // How many times an export claims a metadata version before it gives up on concurrent exports
   private val MaxTries = 16
@@ -240,7 +320,8 @@ object IcebergExport:
       now: Long,
       into: Option[String],
       taken: Int,
-      last: Boolean
+      last: Boolean,
+      keepsReplaced: Boolean
   ): Either[Int, IcebergExportResult] =
     val scope   = scopeOf(c)
     val storage = c.database
@@ -417,9 +498,9 @@ object IcebergExport:
         "properties"  ->
           JSONObject(
             Seq(
-              "wvlet.lstore.table"   -> JSONString(tableId),
+              TableProperty          -> JSONString(tableId),
               "wvlet.lstore.version" -> JSONString(seq.toString)
-            )
+            ) ++ Option.when(keepsReplaced)(FilesProperty -> JSONString(digestOf(state.files)))
           ),
         "current-snapshot-id" -> JSONLong(snapshotId),
         "refs"                ->
@@ -478,7 +559,7 @@ object IcebergExport:
     storage.put(folder + ExportFile, state.encode)
     // The replaced export's claim stays until garbage collection, so claims above n stay dense
     prev
-      .filter(_.metadataVersion < n)
+      .filter(p => !keepsReplaced && p.metadataVersion < n)
       .foreach(p => storage.deleteAll(metadataFiles(p).filterNot(isClaim).map(folder + _)))
     // An export above n may have finished before this hint, and deleted the metadata of n that
     // another export of the same version wrote: retry above the newest claim. One without metadata

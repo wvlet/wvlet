@@ -521,8 +521,9 @@ class QueryExecutor(
     dbConnectorProvider.getConnector
   )
 
-  private def inProcessEngines: Seq[ConnectorConfig] =
-    (engineConfig +: defaultProfile.connectors.filter(WvletEngineSession.isInProcess)).distinct
+  private def inProcessEngines: Seq[ConnectorConfig] = ConnectorCatalogs.inProcessEnginesOf(
+    defaultProfile
+  )
 
   private def createShared(c: CreateDatabase, shared: SharedDatabases)(using
       context: Context
@@ -1596,10 +1597,7 @@ class QueryExecutor(
     .connectors
     .find(_.name == name)
 
-  private def engineConfig: ConnectorConfig = defaultProfile
-    .connectors
-    .find(WvletEngineSession.isInProcess)
-    .getOrElse(Profile.defaultWvletProfile.defaultEngine)
+  private def engineConfig: ConnectorConfig = inProcessEngines.head
 
   // The in-process engine that the running statement reads the tables of, if it reads any
   private var statementEngine: Option[ConnectorConfig] = None

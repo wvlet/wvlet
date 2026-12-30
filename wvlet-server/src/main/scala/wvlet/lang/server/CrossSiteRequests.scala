@@ -24,16 +24,19 @@ import java.util.Locale
 import scala.util.Try
 
 /**
-  * Refuses the POST requests that a browser sends for a page of another site. Such a page can't
-  * read the answer, but a loopback server without a token would still run its request as the admin.
-  * Only browsers send the headers checked here, and a page can't set them, so other clients pass
+  * Refuses the POST requests, and those to the Iceberg catalog, which may write metadata, that a
+  * browser sends for a page of another site. Such a page can't read the answer, but a loopback
+  * server without a token would still run its request as the admin. Only browsers send the headers
+  * checked here, and a page can't set them, so other clients pass
   */
 object CrossSiteRequests:
 
   /** Answer 403 to a cross-site POST, before anyone reads its body or its token */
   def refuse(handler: RxHttpHandler, allowedHosts: Seq[String]): RxHttpHandler =
     request =>
-      if request.method == HttpMethod.POST && isCrossSite(request, allowedHosts) then
+      if (request.method == HttpMethod.POST || IcebergHttpApi.handles(request.path)) &&
+        isCrossSite(request, allowedHosts)
+      then
         Rx.single(
           ServiceStatus
             .PERMISSION_DENIED_U14

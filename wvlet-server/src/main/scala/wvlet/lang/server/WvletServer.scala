@@ -26,6 +26,7 @@ import wvlet.lang.engine.distributed.ScalingPolicy
 import wvlet.lang.engine.distributed.WaitingJobs
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.runner.activity.{ItemStores, TaskQueue}
+import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.lang.runner.{ThreadManager, WvletScriptRunnerConfig}
@@ -674,7 +675,7 @@ object WvletServer extends LogSupport:
   ): RxHttpHandler =
     if authenticators.isEmpty then
       request =>
-        if request.method != HttpMethod.POST then
+        if !hasIdentity(request) then
           rpc.handle(request)
         else
           rpc.handle(request.withAttribute(Authenticator.identity, Principal.admin))
@@ -682,7 +683,7 @@ object WvletServer extends LogSupport:
       val check  = tokens.fold(Authenticator.chain(authenticators))(t => t.authenticateAny)
       val filter = AuthFilter(Authenticator.identity, check).withRealm("wvlet")
       request =>
-        if request.method != HttpMethod.POST && !ServerMetrics.isScrape(request) then
+        if !hasIdentity(request) && !ServerMetrics.isScrape(request) then
           rpc.handle(request)
         else
           filter(request, rpc).map { resp =>
@@ -700,6 +701,10 @@ object WvletServer extends LogSupport:
             else
               resp
           }
+
+  // Whether the request runs as a user. Others get the static files of the web UI
+  private def hasIdentity(request: Request): Boolean =
+    request.method == HttpMethod.POST || IcebergHttpApi.handles(request.path)
 
   /**
     * Lets the queriers of pools in with the code of their launch, to claim it, and then with their
@@ -769,7 +774,7 @@ object WvletServer extends LogSupport:
         .handle(request)
         .flatMap { resp =>
           if resp.status == HttpStatus.NotFound_404 && !StatementHandler.handles(request.path) &&
-            !JsonHttpApi.handles(request.path)
+            !JsonHttpApi.handles(request.path) && !IcebergHttpApi.handles(request.path)
           then
             Rx.single(staticContentApi.serve(request.path))
           else
@@ -1314,10 +1319,19 @@ object WvletServer extends LogSupport:
         val rpc       = rpcHandler(session, frontendApi, access, audit)
         if authenticators.nonEmpty then
           info(s"RPC requests need a bearer token: ${authenticators.mkString(", ")}")
-        val statements       = StatementHandler(session.build[QueryService])
-        val queryApi         = queryHttpApi(session)
-        val tokenApi         = TokenHttpApi(tokens, access)
-        val usageApi         = UsageHttpApi(session.build[QueryService].usage, access)
+        val statements = StatementHandler(session.build[QueryService])
+        val queryApi   = queryHttpApi(session)
+        val tokenApi   = TokenHttpApi(tokens, access)
+        val usageApi   = UsageHttpApi(session.build[QueryService].usage, access)
+        val icebergApi = IcebergHttpApi(
+          () =>
+            ConnectorCatalogs.readableDatabases(
+              session.build[ConnectorProvider],
+              session.build[Profile]
+            ),
+          access,
+          audit
+        )
         val counters         = session.build[QueryCounters]
         def scrape(): String = ServerMetrics.render(
           frontendApi.getClusterInfo,
@@ -1334,6 +1348,8 @@ object WvletServer extends LogSupport:
               tokenApi.handle(request)
             else if UsageHttpApi.handles(request.path) then
               usageApi.handle(request)
+            else if IcebergHttpApi.handles(request.path) then
+              icebergApi.handle(request)
             else if ServerMetrics.isScrape(request) then
               Rx.single(ServerMetrics.response(scrape()))
             else
@@ -1349,7 +1365,11 @@ object WvletServer extends LogSupport:
         httpServerConfig(
           port,
           ServerMetrics.withHealth(
-            JsonHttpApi.withErrorShape(CrossSiteRequests.refuse(handler, resolvedConf.allowedHosts))
+            IcebergHttpApi.withErrorShape(
+              JsonHttpApi.withErrorShape(
+                CrossSiteRequests.refuse(handler, resolvedConf.allowedHosts)
+              )
+            )
           ),
           resolvedConf.host,
           resolvedConf.allowedHosts
