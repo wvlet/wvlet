@@ -290,12 +290,20 @@ object AccessCheck extends Phase("access-check"):
                 s"The access check did not see the scan of ${obj}",
                 ctx.sourceLocationAt(span)
               )
-      relation.traverse {
-        case s: TableScan =>
-          verify(s.name, s.span)
-        case r: TableRef if r.name.nameParts.size <= 3 =>
-          verify(tableNameOf(r.name), r.span)
-      }
+      def visit(n: SyntaxTreeNode, named: NamedQueries): Unit =
+        n match
+          case w: WithQuery =>
+            named.visit(w)(visit)
+          case s: TableScan =>
+            verify(s.name, s.span)
+          case r: TableRef if r.name.nameParts.size <= 3 =>
+            if !named.has(r.name) then
+              verify(tableNameOf(r.name), r.span)
+          case _ =>
+            RawSQLUse.foreachChild(n)(visit(_, named))
+      visit(relation, NamedQueries())
+
+  end assertScansChecked
 
   /**
     * Check a stage of a flow run before it runs, as the context's principal: `usage` on the
@@ -1089,11 +1097,16 @@ object AccessCheck extends Phase("access-check"):
       (dbType == DBType.DuckDB || dbType == DBType.Wvlet) &&
       (q.fullName.exists("/\\*?".contains(_)) || DataFilePath.parse(q.fullName).isDefined)
 
+    // A model's body has a checker of its own, so it doesn't see those around its use
+    private var namedQueries = NamedQueries()
+
     private def readRef(r: TableRef): Unit =
       if flowStages.contains(r.name.fullName) then
         ()
       else if isFileName(r.name) then
         requireAdmin(s"read ${r.name.fullName}, which may be a file", r.span)
+      else if namedQueries.has(r.name) then
+        ()
       else if r.name.nameParts.size > 3 then
         requireAdmin(s"read ${r.name.fullName}", r.span)
       else
@@ -1168,8 +1181,18 @@ object AccessCheck extends Phase("access-check"):
       finally lenient = prev
 
     private def visit(plan: LogicalPlan): Unit =
-      if checkNode(plan) then
-        visitChildren(plan)
+      plan match
+        case w: WithQuery =>
+          val outer = namedQueries
+          try
+            outer.visit(w) { (p, named) =>
+              namedQueries = named
+              visit(p)
+            }
+          finally namedQueries = outer
+        case _ =>
+          if checkNode(plan) then
+            visitChildren(plan)
 
     // The plans under the node, in any of its fields and expressions
     private def visitChildren(n: SyntaxTreeNode): Unit =

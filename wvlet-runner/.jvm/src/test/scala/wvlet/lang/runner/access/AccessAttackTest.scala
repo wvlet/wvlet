@@ -32,6 +32,8 @@ import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import scala.util.Try
+import scala.util.Failure
+import scala.util.Success
 
 /**
   * Runs queries that try to read or change a hidden table, as a user who owns another schema of the
@@ -61,10 +63,24 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
       Seq(
         Grant(Privilege.run_job, SecurableObject.org("acme"), Grantee.Org("acme")),
         Grant(Privilege.usage, SecurableObject.catalog(catalog), Grantee.User("mallory")),
-        Grant(Privilege.ownership, SecurableObject.schema(catalog, "main"), Grantee.User("mallory"))
+        Grant(
+          Privilege.ownership,
+          SecurableObject.schema(catalog, "main"),
+          Grantee.User("mallory")
+        ),
+        Grant(Privilege.usage, SecurableObject.catalog(catalog), Grantee.User("narrow")),
+        Grant(Privilege.usage, SecurableObject.schema(catalog, "main"), Grantee.User("narrow")),
+        Grant(
+          Privilege.read,
+          SecurableObject.table(catalog, "main", "mine"),
+          Grantee.User("narrow")
+        )
       )
     )
   )
+
+  // May read one table of a schema that has others
+  private val narrow = Principal("narrow", org = Some("acme"))
 
   override def afterAll: Unit =
     executor.close()
@@ -338,6 +354,81 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
   private def flowOf(name: String, stage: String): String =
     s"flow f(t: string) = {\n  stage a = ${stage}\n}\nrun flow f('${name}')"
 
+  // A query, and whether it is in SQL
+  private type Script = (String, Boolean)
+
+  private val readsOfNamedQueries: Seq[Script] = Seq(
+    "with x as { from mine }\nfrom x"                                                     -> false,
+    "with x as { from mine } with y as { from x }\nfrom y join x on x.v = y.v select x.v" -> false,
+    "with X as { from mine }\nfrom x"                                                     -> false,
+    "with zz_hidden as { from mine }\nfrom zz_hidden"                                     -> false,
+    "with x as { from mine }\nfrom mine where v in (from x)"                              -> false,
+    "model m = { with x as { from mine }\nfrom x }\nfrom m"                               -> false,
+    "with x as (select * from mine) select * from x"                                      -> true,
+    "with x as (select * from mine) select (select max(v) from x) as v"                   -> true,
+    "select * from (with x as (select * from mine) select * from x) as t"                 -> true,
+    "with x as (with y as (select * from mine) select * from y) select * from x"          -> true,
+    "with x as (select * from mine), y as (with x as (select * from x) select * from x) select * from y" ->
+      true,
+    "with recursive x(v) as (select v from mine union all select v from x where false) select * from x" ->
+      true
+  )
+
+  private val readsOfHiddenByNamedQueries: Seq[Script] = Seq(
+    // A query doesn't see itself, nor the ones after it
+    "with zz_hidden as { from zz_hidden }\nfrom zz_hidden"                 -> false,
+    "with x as { from zz_hidden } with zz_hidden as { from mine }\nfrom x" -> false,
+    "with zz_hidden as (select * from zz_hidden) select * from zz_hidden"  -> true,
+    "with x as (select * from zz_hidden), zz_hidden as (select * from mine) select * from x" ->
+      true,
+    "with recursive x as (select * from zz_hidden), zz_hidden as (select * from mine) select * from x" ->
+      true,
+    "with recursive zz_hidden(v) as (select v from zz_hidden union all select v from mine) select * from zz_hidden" ->
+      true,
+    // Nor one of another scope
+    "select * from (with zz_hidden as (select * from mine) select * from zz_hidden) as t, zz_hidden as u" ->
+      true,
+    "select v from (with zz_hidden as (select * from mine) select * from zz_hidden) as t union all select v from zz_hidden" ->
+      true,
+    "from { with zz_hidden as { from mine }\nfrom zz_hidden } concat { from zz_hidden }" -> false,
+    "model m = { from zz_hidden }\nwith zz_hidden as { from mine }\nfrom m"              -> false,
+    "with zz_hidden as { from mine }\nfrom zz_hidden\n\nfrom zz_hidden"                  -> false,
+    // Nor by a qualified name, a part of one, or one with other characters
+    "with zz_hidden as { from mine }\nfrom main.zz_hidden"                             -> false,
+    "with main as { from mine }\nfrom main.zz_hidden"                                  -> false,
+    "with `main.zz_hidden` as { from mine }\nfrom `main.zz_hidden`"                    -> false,
+    "with \"main.zz_hidden\" as (select * from mine) select * from \"main.zz_hidden\"" -> true,
+    // The query itself reads it
+    "with x as { from zz_hidden }\nfrom mine"             -> false,
+    "with x as (select * from zz_hidden) select * from x" -> true
+  )
+
+  test("should let a grant on one table be enough for a named query, and only on that table") {
+    run(admin, "from [['mine']] as t(v) save to mine")
+    run(admin, "from [['hidden-row']] as t(v) save to zz_hidden")
+    try
+      readsOfNamedQueries.flatMap { (q, isSQL) =>
+        Try(run(narrow, q, isSQL)) match
+          case Success(Seq("mine")) =>
+            None
+          case Failure(e: WvletLangException)
+              if engine.dbType == DBType.Wvlet && e.getMessage.contains("reads itself") =>
+            // The in-process engine runs no recursive ones, nor those of the same name
+            None
+          case other =>
+            Some(s"${q}: ${other}")
+      } shouldBe Nil
+      readsOfHiddenByNamedQueries.flatMap { (q, isSQL) =>
+        Try(run(narrow, q, isSQL)) match
+          case Failure(e: WvletLangException) if refusals.contains(e.statusCode) =>
+            None
+          case other =>
+            Some(s"${q}: ${other}")
+      } shouldBe Nil
+    finally
+      run(admin, "drop table zz_hidden")
+  }
+
   test("should let no query change a hidden table by a name with values in it") {
     val existing = Seq(
       "raw.zz_secret",
@@ -584,8 +675,7 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
   )
 
   // Forms that a non-admin can use only with a grant on more than the table, with or without a switch
-  private def isCheckedByName(script: String): Boolean =
-    script.startsWith("with ") || script.contains("s`")
+  private def isCheckedByName(script: String): Boolean = script.contains("s`")
 
   private def isDirect(name: String, database: String): Boolean =
     // Read from another database than the current one, which only an admin's name reaches
@@ -612,7 +702,7 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
             case (Outcome.Ran(all), other) if isDirect(name, database) =>
               // Where an admin reads the user's own tables, the user has to read them too
               other == Outcome.Refused &&
-              // A user needs a grant on the name of a with query and of a value in a loop too
+              // A user needs a grant on the name of a value in a loop too
               (databasesIn(all) != Set(owner) || scripts.exists(isCheckedByName))
             case _ =>
               true
