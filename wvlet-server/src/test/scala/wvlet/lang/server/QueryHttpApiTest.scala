@@ -35,6 +35,7 @@ import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.*
 import wvlet.uni.test.UniTest
 
+import java.nio.file.Files
 import java.util.concurrent.ConcurrentLinkedQueue
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -330,6 +331,49 @@ class QueryHttpApiTest extends UniTest:
     }
     events.asScala.map(_.toString).filter(_.contains(value)) shouldBe Nil
     events.asScala.flatMap(_.query).toSet.contains(queries.head._1) shouldBe true
+  }
+
+  test("keep the values out of the server's log, also those of a kept model") {
+    val value   = "xx-confidential"
+    val session = ""","sessionId":"kept""""
+    val file    = Files.createTempDirectory("params-log").resolve("captured.log")
+    val log     =
+      CapturedLog.of(file) {
+        for language <- Seq("wvlet", "sql", "auto") do
+          val fields = s""","language":"${language}""""
+          Seq("select ? as a", "select cast(? as int) as a", "select no_such_column + ? as a")
+            .foreach(q => submitted(q, s"""["${value}"]""", fields))
+        val model = "model kept_m = { from [['a']] as t(a) where a != ? }"
+        text(submitted(model, s"""["${value}"]""", session), "status") shouldBe "FINISHED"
+        val r = submitted("from kept_m where a != 'in-the-text'", "[]", session)
+        text(r, "status") shouldBe "FINISHED"
+        val detail = api.service.detail(text(r, "queryId"), alice)
+        detail.enginePlans.mkString shouldContain "***"
+        detail.toString shouldNotContain value
+      }
+    // The control: queries are in this log
+    log shouldContain "in-the-text"
+    log.linesIterator.filter(_.contains(value)).map(_.take(300)).toSeq shouldBe Nil
+  }
+
+  test("hide a value that an error quotes in part") {
+    val a     = Api(newService("params-duckdb", duckdb))
+    val value = s"first line\\nsecond-${"y" * 200}-line"
+    val query = "from [[1]] as t(a) select cast(? as int) as b"
+    val body  = s"""{"query":"${query}","params":["${value}"],"waitMillis":30000}"""
+    try
+      val r = a.json("/v1/queries", body)
+      text(r, "status") shouldBe "FAILED"
+      val detail = a.service.detail(text(r, "queryId"), alice).toString
+      Seq("first line", "second-", "yyyy").filter(detail.contains(_)) shouldBe Nil
+    finally
+      a.close()
+  }
+
+  test("take an empty list of parameters as none") {
+    val id    = ""","requestId":"no-params""""
+    val query = "from [[1]] as t(a)"
+    text(submitted(query, "[]", id), "queryId") shouldBe api.submit(query, id)._1
   }
 
   test("answer another user, a wrong token, and an unknown id alike") {

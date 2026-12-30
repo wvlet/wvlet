@@ -28,14 +28,9 @@ import wvlet.lang.api.v1.query.QueryDetailRequest
 import wvlet.lang.api.v1.query.QueryListRequest
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
-import wvlet.lang.compiler.SharedAppendLogHandler
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.runner.connector.WvletStatementClient
 import wvlet.uni.http.HttpServer
-import wvlet.uni.log.FileLogHandlerConfig
-import wvlet.uni.log.LogFormatter.BareFormatter
-import wvlet.uni.log.LogLevel
-import wvlet.uni.log.Logger
 import wvlet.uni.test.UniTest
 
 import java.nio.charset.StandardCharsets.ISO_8859_1
@@ -87,36 +82,13 @@ class StatementSecretsServerTest extends UniTest:
     )
   )
 
-  // Log lines of the server, the runner, and the compiler as `body` runs, at every level
-  private def logged(file: Path)(body: => Unit): String =
-    val handler = SharedAppendLogHandler(
-      FileLogHandlerConfig(file.toString).withFormatter(BareFormatter).noRotation
-    )
-    val loggers = Seq("server", "runner", "compiler", "engine").map(m => Logger(s"wvlet.lang.${m}"))
-    val levels  = loggers.map(_.getLogLevel)
-    loggers.foreach { l =>
-      l.addHandler(handler)
-      l.setLogLevel(LogLevel.TRACE)
-    }
-    try
-      body
-      Files.readString(file)
-    finally
-      loggers
-        .zip(levels)
-        .foreach { (l, level) =>
-          l.clearHandlers
-          l.setLogLevel(level)
-        }
-      handler.close()
-
   test("should show, log, and record no secret of a statement") {
     val dir = Files.createTempDirectory("statement-secrets").toRealPath()
     // The server's own logs go to the folder of a project
     Files.writeString(dir.resolve("q.wv"), "select 1")
     val harmless = "select count(*) from no_such_table_here"
     val log      =
-      logged(dir.resolve("captured.log")) {
+      CapturedLog.of(dir.resolve("captured.log")) {
         WvletServer
           .testDesign(
             WvletServerConfig(workDir = dir.toString, jobsDir = Some(dir.resolve("jobs").toString))
@@ -167,7 +139,7 @@ class StatementSecretsServerTest extends UniTest:
       connectors = Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true))
     )
     val log =
-      logged(dir.resolve("captured.log")) {
+      CapturedLog.of(dir.resolve("captured.log")) {
         WvletServer
           .testDesign(
             WvletServerConfig(workDir = dir.toString, jobsDir = Some(dir.resolve("jobs").toString))
@@ -207,7 +179,7 @@ class StatementSecretsServerTest extends UniTest:
     Files.writeString(dir.resolve("a.wv"), flowOf("hidden", "password", secret))
     Files.writeString(dir.resolve("b.wv"), flowOf("control", "word", harmless))
     val log =
-      logged(dir.resolve("captured.log")) {
+      CapturedLog.of(dir.resolve("captured.log")) {
         WvletServer
           .testDesign(
             WvletServerConfig(workDir = dir.toString, jobsDir = Some(dir.resolve("jobs").toString))
@@ -284,7 +256,7 @@ class StatementSecretsServerTest extends UniTest:
             connectors = Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true))
           )
       val log =
-        logged(dir.resolve("captured.log")) {
+        CapturedLog.of(dir.resolve("captured.log")) {
           WvletServer
             .testDesign(
               WvletServerConfig(

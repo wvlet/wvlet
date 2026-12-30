@@ -9,6 +9,7 @@ import wvlet.lang.api.v1.query.QueryTemplate
 import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.api.v1.query.TemplateScope
 
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.compiler.CompilationUnit
 
 /**
@@ -17,6 +18,12 @@ import wvlet.lang.compiler.CompilationUnit
   */
 trait QueryProgressMonitor extends AutoCloseable:
   def startCompile(unit: CompilationUnit): Unit = {}
+
+  /** The values that the parameters of the query were replaced by, to hide them in messages */
+  def parameterValues: StatementSecrets.Values = StatementSecrets.Values(Nil)
+
+  /** The secrets of the session's texts, which the query may read through a kept definition */
+  def sessionSecretsFound(secrets: List[StatementSecrets.Values]): Unit = {}
 
   /** A SQL statement sent to a SQL engine (DuckDB, Trino, ...) */
   def newQuery(sql: String): Unit = {}

@@ -14,6 +14,7 @@
 package wvlet.lang.embedded
 
 import wvlet.lang.api.SourceLocation
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.SourceFile
@@ -306,25 +307,11 @@ private[lang] object QueryParameters:
 
   /** `message` without the values of parameters, whose forms are `valueTexts` */
   def hideValues(message: String, valueTexts: Seq[String]): String =
-    valueTexts.filter(_.nonEmpty).distinct.sortBy(-_.length).foldLeft(message)(replaceWord)
-
-  // Not inside a longer word or number, so that a value such as 1 leaves the rest readable
-  private def replaceWord(message: String, value: String): String =
-    val out            = StringBuilder()
-    var pos            = 0
-    var at             = message.indexOf(value)
-    def inWord(i: Int) = i >= 0 && i < message.length && message(i).isLetterOrDigit
-    while at >= 0 do
-      val end = at + value.length
-      if (inWord(at - 1) && value.head.isLetterOrDigit) ||
-        (inWord(end) && value.last.isLetterOrDigit)
-      then
-        at = message.indexOf(value, at + 1)
-      else
-        out.append(message.substring(pos, at)).append("***")
-        pos = end
-        at = message.indexOf(value, end)
-    out.append(message.substring(pos)).toString
+    valueTexts
+      .filter(_.nonEmpty)
+      .distinct
+      .sortBy(-_.length)
+      .foldLeft(message)(StatementSecrets.hideWord)
 
   private val MaxDecimalScale = 1000
 

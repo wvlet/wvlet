@@ -421,9 +421,10 @@ class QueryService(
       principal: Principal,
       params: Option[Seq[Any]] = None
   ): (String, NativeResult) =
-    val bound = params.map(
-      QueryParameters.bind(request.query, _, QueryLanguage.ofRequest(request.language))
-    )
+    val bound = params
+      .map(QueryParameters.bind(request.query, _, QueryLanguage.ofRequest(request.language)))
+      // An empty list is the same as none
+      .filter(_.edits.nonEmpty)
     val (queryId, result) = nativeOf(
       request,
       admit(request, principal, ResultStore.Detached, bound)
@@ -498,7 +499,9 @@ class QueryService(
               keepDurable(queryId, _, _),
               (query, write) => keepDurable(queryId, query, None, Some(write)),
               secrets = StatementSecrets.valuesIn(request.query),
-              parameterTexts = bound.map(_.valueTexts).getOrElse(Nil),
+              parameterValues = StatementSecrets.valuesOfParameters(
+                bound.map(_.valueTexts).getOrElse(Nil)
+              ),
               templateScope = Some(JobStore.templateScope(principal, request.profile)),
               runsOf = runsOf,
               room = roomOn,

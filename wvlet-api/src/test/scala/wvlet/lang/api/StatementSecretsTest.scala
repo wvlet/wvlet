@@ -158,4 +158,17 @@ class StatementSecretsTest extends UniTest:
       fail(s"${millis} ms")
   }
 
+  test("hide the values of parameters whole, in part when long, and not inside other words") {
+    val values = StatementSecrets.valuesOfParameters(
+      Seq("1", "", "bob", "first line\nNo 2", "a-rather-long-value-for-a-frame")
+    )
+    values.hide("where a = 1 and n = 10 and b = 'bob'") shouldBe
+      "where a = *** and n = 10 and b = '***'"
+    values.hide("bobsled") shouldBe "bobsled"
+    values.hide("LINE 1: ...r-long-value-for...") shouldBe "LINE ***: ...***..."
+    values.hide("LINE 2: No 2'") shouldBe "LINE 2: ***'"
+    values.isEmpty shouldBe false
+    StatementSecrets.valuesOfParameters(Nil).isEmpty shouldBe true
+  }
+
 end StatementSecretsTest

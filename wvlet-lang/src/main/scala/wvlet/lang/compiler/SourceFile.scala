@@ -70,6 +70,14 @@ class SourceFile(val file: VirtualFile):
   @volatile
   private var secrets: Option[(IArray[Char], StatementSecrets.Values)] = None
 
+  @volatile
+  private var parameterValues = StatementSecrets.Values(Nil)
+
+  /** Let messages about the text also hide `values`, which its parameters were replaced by */
+  def hideParameters(values: StatementSecrets.Values): Unit =
+    parameterValues = values
+    secrets = None
+
   // The file's time before its text was read
   private var loadedVersion: Long = 0L
 
@@ -100,7 +108,7 @@ class SourceFile(val file: VirtualFile):
       case Some((of, values)) if of.asInstanceOf[AnyRef] eq text.asInstanceOf[AnyRef] =>
         values
       case _ =>
-        val values = StatementSecrets.valuesIn(text.mkString)
+        val values = StatementSecrets.valuesIn(text.mkString) ++ parameterValues
         secrets = Some((text, values))
         values
 
