@@ -480,7 +480,10 @@ object EngineEligibility:
 
     private def limitReason(n: SyntaxTreeNode): Option[String] =
       n match
-        case Limit(s: Sort, _, _) if !s.readsInput && sortsEveryColumn(s) =>
+        case Limit(s: Sort, _, _)
+            if sortsUniquely(s) ||
+              sortsEveryColumn(s) &&
+              (!s.readsInput || !s.relationType.fields.exists(hidesColumn)) =>
           None
         case _: Limit =>
           Some("has a limit without an order of all columns, so engines may keep other rows")
@@ -498,6 +501,92 @@ object EngineEligibility:
       val columns = s.relationType.fields.map(_.name.name.toLowerCase)
       // Two columns of one name can't be told apart here
       columns.nonEmpty && columns.distinct == columns && columns.forall(keys.contains)
+
+    /** Whether a sort of SQL may read a stored column by the name of this other value */
+    private def hidesColumn(f: DataType.NamedType): Boolean =
+      val name = f.name.name.toLowerCase
+      storedTypes.contains(name) && definedValues.contains(name)
+
+    /** No two groups have the same keys, so an order by all of them leaves no ties */
+    private def sortsUniquely(s: Sort): Boolean =
+      val sorted =
+        s.orderBy
+          .map(_.sortKey)
+          .collect {
+            case n: Identifier =>
+              n.leafName.toLowerCase
+            case DotRef(_: Identifier, n, _, _) =>
+              n.leafName.toLowerCase
+          }
+          .toSet
+      uniqueColumns(s.child).exists(_.subsetOf(sorted))
+
+    /** The columns that tell each row of the relation from the others, empty for a single row */
+    private def uniqueColumns(r: Relation): Option[Set[String]] =
+      // The keys that the select list returns under their own names
+      def returned(keys: Set[String], items: List[Attribute]): Option[Set[String]] =
+        val own =
+          items
+            .collect {
+              case c: SingleColumn if isColumn(c.expr, c.nameExpr.leafName) =>
+                c.nameExpr.leafName.toLowerCase
+            }
+            .toSet
+        Option.when(keys.subsetOf(own))(keys)
+      r match
+        case b: BracedRelation =>
+          uniqueColumns(b.child)
+        case f: Filter if keysOf(f).isEmpty =>
+          uniqueColumns(f.child)
+        // It drops rows, so what told them apart still does
+        case d: Distinct =>
+          uniqueColumns(d.child)
+        case s: (Project | Agg) =>
+          groupsOf(s.child) match
+            case Some(g) =>
+              val keys = g
+                .groupingKeys
+                .collect {
+                  case k: UnresolvedGroupingKey if k.name.nonEmpty =>
+                    k.name.leafName.toLowerCase
+                  case UnresolvedGroupingKey(_, n: NameExpr, _) =>
+                    n.leafName.toLowerCase
+                }
+              if keys.distinct.size == g.groupingKeys.size then
+                returned(keys.toSet, s.selectItems)
+              else
+                None
+            case None if s.selectItems.exists(hasAggregateCall) =>
+              Some(Set.empty)
+            case None if s.isInstanceOf[Project] =>
+              uniqueColumns(s.child).flatMap(returned(_, s.selectItems))
+            case None =>
+              None
+        case _ =>
+          None
+      end match
+
+    end uniqueColumns
+
+    private def groupsOf(r: LogicalPlan): Option[GroupBy] =
+      r match
+        case g: GroupBy =>
+          Some(g)
+        case f: Filter =>
+          groupsOf(f.child)
+        case _ =>
+          None
+
+    /** As `hasAggregate`, also for the calls that the typer has inlined */
+    private def hasAggregateCall(e: SyntaxTreeNode): Boolean =
+      e match
+        // Its aggregates are over other rows
+        case _: Relation | _: SubQueryExpression =>
+          false
+        case s: InterpolatedString if aggregates.exists(f => templateOf(s).startsWith(s"${f}(")) =>
+          true
+        case x =>
+          aggregated(x).isDefined || x.childNodes.exists(hasAggregateCall)
 
     /** Trino refuses to compare a string with a number, and Hive casts one of them */
     private def comparisonReason(n: SyntaxTreeNode): Option[String] =
@@ -1479,15 +1568,6 @@ object EngineEligibility:
           false
       }
       Option.when(hides)("names a value of a group like a column of its input").toList
-
-    private def groupsOf(r: LogicalPlan): Option[GroupBy] =
-      r match
-        case g: GroupBy =>
-          Some(g)
-        case f: Filter =>
-          groupsOf(f.child)
-        case _ =>
-          None
 
     private lazy val readsSQL: Boolean = (
       unit ::

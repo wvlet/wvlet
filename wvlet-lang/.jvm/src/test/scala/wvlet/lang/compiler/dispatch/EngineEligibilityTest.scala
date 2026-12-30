@@ -212,6 +212,40 @@ class EngineEligibilityTest extends UniTest:
     refused("from t select id, v limit 10", "has a limit")
   }
 
+  test("should allow a limit after an order by every key of the groups") {
+    allowed("from t group by v agg amount.sum as s order by v limit 10")
+    allowed("from t group by v, d agg amount.sum as s order by s desc, d, v limit 10")
+    allowed("from t group by v agg amount.sum as s where s > 1 order by v limit 10")
+    allowed("from t group by v agg amount.sum as s select s, v order by v limit 10")
+    allowed("from t agg amount.sum as s, _.count as n order by s limit 10")
+    sql("select v, count(*) as n from t group by v order by v nulls last limit 3") shouldBe Nil
+    val refusals = List(
+      // Two groups may have the same sum
+      "from t group by v agg amount.sum as s order by s limit 10",
+      "from t group by v, d agg amount.sum as s order by s, v limit 10",
+      // The keys are gone, or another value has the name of one
+      "from t group by v, d agg amount.sum as s select v, s order by v limit 10",
+      "from t group by v, d agg amount.sum as s, _.count as n select v, s as d, n order by v, d limit 10",
+      "from t group by v agg amount.sum as s select s as v, v as w order by v limit 10",
+      // More rows per group
+      "from t group by v agg amount.sum as s join u on v = u.w order by v limit 10",
+      "from t where id in (from u agg uid.max as m) select v, id order by v limit 10"
+    )
+    refusals.filterNot(q => verdict(q).reasons.exists(_.contains("has a limit"))) shouldBe Nil
+    // `distinct` over groups isn't a single row
+    sql(
+      "select distinct count(*) as n, max(id) as m from t group by v order by n nulls last limit 3"
+    ).exists(_.contains("has a limit")) shouldBe true
+  }
+
+  test("should allow a limit of SQL whose order names what it returns") {
+    sql("select id, v from t order by id nulls last, v nulls last limit 3") shouldBe Nil
+    sql("select v, amount * 2 as x from t order by v nulls last, x nulls last limit 3") shouldBe Nil
+    // The order may be by the stored `amount`
+    sql("select v, amount * 2 as amount from t order by v nulls last, amount nulls last limit 3")
+      .exists(_.contains("has a limit")) shouldBe true
+  }
+
   test("should refuse windows") {
     verdict("from t select id, sum(id) over (partition by v) as s").reasons shouldContain
       "has a window function"

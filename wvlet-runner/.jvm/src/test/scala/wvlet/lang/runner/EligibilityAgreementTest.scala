@@ -605,6 +605,10 @@ object EligibilityAgreementTest:
               q ++= s" agg ${call} as ${name}"
               cs = List(Column(name, kind))
             ordered = false
+            // The key alone orders the groups
+            if cs.size == 2 && chance(0.3) then
+              q ++= s" order by ${key.name}${pick("", " desc")} limit ${1 + random.nextInt(4)}"
+              ordered = true
           case 7 =>
             if chance(0.5) then
               q ++= " dedup"
@@ -637,11 +641,16 @@ object EligibilityAgreementTest:
             s" having ${pick("count(*) > 1", s"${key} is not null")}"
           else
             ""
+        val order =
+          if chance(0.4) then
+            s" order by ${pick(key, "x")}${pick("", " desc")} nulls last limit 2"
+          else
+            ""
         Generated(
           s"select ${key}, ${aggregate(cs, true)
-              ._1} as x from ${from}${where} group by ${key}${having}",
+              ._1} as x from ${from}${where} group by ${key}${having}${order}",
           isSQL = true,
-          isOrdered = false
+          isOrdered = order.nonEmpty
         )
       else
         val kept  = someColumns(cs).map(_.name)
