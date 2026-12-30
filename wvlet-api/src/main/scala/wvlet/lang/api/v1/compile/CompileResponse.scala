@@ -13,7 +13,9 @@
  */
 package wvlet.lang.api.v1.compile
 
+import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 
 /**
   * Response format for compilation APIs
@@ -32,6 +34,34 @@ case class CompileError(
     message: String,
     location: Option[ErrorLocation] = None
 )
+
+object CompileError:
+  /** The error a language binding reports for `e`, with the source location when known */
+  def of(e: Throwable): CompileError =
+    e match
+      case e: WvletLangException =>
+        val loc = e.sourceLocation
+        CompileError(
+          statusCode = e.statusCode,
+          message = e.getMessage,
+          location =
+            Option.when(loc != SourceLocation.NoSourceLocation)(
+              ErrorLocation(
+                path = loc.path,
+                fileName = loc.fileName,
+                line = loc.position.line,
+                column = loc.position.column,
+                lineContent = Option(loc.codeLineAt).filter(_.nonEmpty)
+              )
+            )
+        )
+      case _ =>
+        CompileError(
+          statusCode = StatusCode.INTERNAL_ERROR,
+          message = Option(e.getMessage).getOrElse(e.getClass.getName)
+        )
+
+end CompileError
 
 /**
   * Source location information for compilation errors

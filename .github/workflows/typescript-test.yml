@@ -5,6 +5,8 @@ on:
     paths:
       - 'sdks/typescript/**'
       - 'wvlet-lang/.js/**'
+      - 'wvlet-runner/.js/**'
+      - 'wvlet-runner/src/main/scala/wvlet/lang/embedded/**'
       - 'build.sbt'
       - 'pnpm-lock.yaml'
       - '.github/workflows/typescript-test.yml'
@@ -14,6 +16,8 @@ on:
     paths:
       - 'sdks/typescript/**'
       - 'wvlet-lang/.js/**'
+      - 'wvlet-runner/.js/**'
+      - 'wvlet-runner/src/main/scala/wvlet/lang/embedded/**'
       - 'build.sbt'
       - 'pnpm-lock.yaml'
       - '.github/workflows/typescript-test.yml'
@@ -47,7 +51,7 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Build Scala.js SDK
-        run: ./sbt "sdkJs/fastLinkJS"
+        run: ./sbt "sdkJs/fastLinkJS; sdkEngineJs/fastLinkJS"
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -55,11 +59,12 @@ jobs:
       - name: Type check
         run: pnpm --filter @wvlet/wvlet run lint
 
+      # The engine's tests run dist/, since its worker needs the bundled engine
+      - name: Build TypeScript
+        run: pnpm --filter @wvlet/wvlet run build:ts
+
       - name: Run tests
         run: pnpm --filter @wvlet/wvlet run test:ci
-
-      - name: Build TypeScript
-        run: pnpm --filter @wvlet/wvlet exec tsc
 
       - name: Install the packed package and import it
         run: pnpm --filter @wvlet/wvlet run test:package

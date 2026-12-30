@@ -24,14 +24,20 @@ function requireFile(relPath, description) {
 // 1. The Scala.js bundle must exist and be the fullLinkJS (optimized) output.
 //    The sbt link tasks record the link mode in lib/.link-mode alongside the bundle
 //    (the marker is rewritten on every link, so it always describes the current bundle).
-const bundlePath = requireFile('lib/main.js', 'Scala.js bundle — run `pnpm run build:release`');
-const markerPath = requireFile('lib/.link-mode', 'link-mode marker written by the sbt link tasks');
-if (bundlePath && markerPath) {
-  const linkMode = readFileSync(markerPath, 'utf8').trim();
-  if (linkMode !== 'full') {
-    errors.push(
-      `lib/main.js is the '${linkMode}' (dev) bundle — run \`pnpm run build:release\` (sdkJs/fullLinkJS) before publishing`
-    );
+//    lib-engine/main.js is not published itself: dist/worker.js holds a minified copy.
+for (const [lib, project] of [
+  ['lib', 'sdkJs'],
+  ['lib-engine', 'sdkEngineJs'],
+]) {
+  const bundlePath = requireFile(`${lib}/main.js`, 'Scala.js bundle — run `pnpm run build:release`');
+  const markerPath = requireFile(`${lib}/.link-mode`, 'link-mode marker written by the sbt link tasks');
+  if (bundlePath && markerPath) {
+    const linkMode = readFileSync(markerPath, 'utf8').trim();
+    if (linkMode !== 'full') {
+      errors.push(
+        `${lib}/main.js is the '${linkMode}' (dev) bundle — run \`pnpm run build:release\` (${project}/fullLinkJS) before publishing`
+      );
+    }
   }
 }
 
@@ -49,6 +55,14 @@ requireFile('lib/README.md', 'lib README');
 // 3. The compiled TypeScript wrapper must exist.
 requireFile('dist/index.js', 'compiled TypeScript output — run `pnpm run build:release`');
 requireFile('dist/index.d.ts', 'TypeScript declarations');
+
+// 4. The engine: its API, and the worker with the engine bundled in.
+requireFile('dist/engine.js', 'compiled TypeScript output — run `pnpm run build:release`');
+requireFile('dist/engine.d.ts', 'TypeScript declarations');
+const workerPath = requireFile('dist/worker.js', 'the engine — run `pnpm run build:release`');
+if (workerPath && readFileSync(workerPath, 'utf8').includes('lib-engine/main.js')) {
+  errors.push('dist/worker.js does not contain the engine — run `pnpm run build:ts`');
+}
 
 if (errors.length > 0) {
   console.error('Package verification failed:');

@@ -53,7 +53,7 @@ Before creating a release:
 ## Package Contents
 
 The published package includes:
-- `dist/` - Compiled TypeScript files
-- `lib/` - Scala.js compiled output
+- `dist/` - Compiled TypeScript files, and `worker.js`, the engine minified with its worker thread
+- `lib/` - The compiler, compiled by Scala.js
 - `README.md` - Package documentation
 - Type definitions

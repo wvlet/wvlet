@@ -15,10 +15,10 @@ function main() {
     'from users select name, email',
     'from orders where total > 100 select order_id, total',
     'from products select * limit 10',
-    `from users u
-     join orders o on u.id = o.user_id
-     select u.name, count(*) as order_count
-     group by u.name`
+    `from users as u
+     join orders as o on u.id = o.user_id
+     group by u.name
+     agg _.count as order_count`
   ];
   
   for (const query of queries) {

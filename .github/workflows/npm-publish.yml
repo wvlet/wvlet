@@ -56,7 +56,7 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Build Scala.js SDK (optimized)
-        run: ./sbt "sdkJs/fullLinkJS"
+        run: ./sbt "sdkJs/fullLinkJS; sdkEngineJs/fullLinkJS"
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
