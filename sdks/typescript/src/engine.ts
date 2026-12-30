@@ -82,8 +82,13 @@ export class QueryResult<Row = Record<string, Value>> {
   get rows(): Row[] {
     return (this.objects ??= this.values.map((row) => {
       const object: Record<string, Value> = {};
-      this.columns.forEach((c, i) => {
-        object[c.name] = row[i];
+      this.columns.forEach(({ name }, i) => {
+        if (name === '__proto__') {
+          // An assignment would set the prototype
+          Object.defineProperty(object, name, { value: row[i], enumerable: true });
+        } else {
+          object[name] = row[i];
+        }
       });
       return object as Row;
     }));
@@ -154,6 +159,10 @@ export class WvletEngine {
       throw this.failure ?? closedError();
     }
     const { language = 'wvlet', signal } = options;
+    // A value that can't be sent to the worker would block the queue
+    if (typeof text !== 'string') {
+      throw new QueryError('INVALID_ARGUMENT', 'The query text must be a string');
+    }
     if (!['wvlet', 'sql', 'auto'].includes(language)) {
       throw new QueryError('INVALID_ARGUMENT', `Unknown query language: ${language}`);
     }
@@ -197,6 +206,11 @@ export class WvletEngine {
     }
     try {
       await this.call({ type: 'close' });
+    } catch (e) {
+      // An engine that died meanwhile is released, too
+      if (e !== this.failure) {
+        throw e;
+      }
     } finally {
       await this.worker.terminate();
     }

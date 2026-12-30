@@ -89,6 +89,20 @@ describe('WvletEngine', () => {
     expect(r.rows).toEqual([{ a: 2 }]);
   });
 
+  it('should keep a column named __proto__', async () => {
+    const r = await db.query('select 1 as `__proto__`, 2 as b');
+    expect(Object.entries(r.rows[0])).toEqual([
+      ['__proto__', 1],
+      ['b', 2],
+    ]);
+  });
+
+  it('should reject a text that is not a string, and stay usable', async () => {
+    const e = await errorOf(db.query((() => 'select 1') as unknown as string));
+    expect(e.statusCode).toBe('INVALID_ARGUMENT');
+    expect((await db.query('select 1 as a')).rows).toEqual([{ a: 1 }]);
+  });
+
   it('should keep definitions and tables for later queries', async () => {
     await db.query('model m = { select 1 as a }');
     const saved = await db.query('from m save to t');
@@ -184,6 +198,16 @@ describe('WvletEngine', () => {
     await waiting;
     await errorOf(e.query('select 1'));
     await e.close();
+  });
+
+  it('should close when its thread dies meanwhile', async () => {
+    const e = await open({ baseDir: dir });
+    const running = errorOf(e.query(slowQuery));
+    const closed = e.close();
+    // @ts-expect-error: private
+    await e.worker.terminate();
+    await running;
+    await closed;
   });
 
   it('should print nothing to stdout, and let the process end without close()', () => {
