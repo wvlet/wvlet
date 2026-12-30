@@ -245,6 +245,7 @@ const sidebars: SidebarsConfig = {
             'bindings/python',
             'bindings/jvm',
             'bindings/jdbc',
+            'bindings/rust',
             'bindings/c',
             'bindings/typescript',
           ],

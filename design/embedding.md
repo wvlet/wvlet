@@ -69,6 +69,13 @@ This page owns the public API for running Wvlet queries in an application's proc
 - `python-test.yml` uses the newest library of `main`, so look up a new symbol with `hasattr`, and let its tests skip there. `native.yml` runs all of them with `WVLET_REQUIRE_UDF` set.
 - Gate: `make -C wvc-lib python` after `./sbt wvcLib/nativeLink`.
 
+## Rust
+
+- `sdks/rust` loads `libwvlet` when the first connection opens (`library.rs`). There is no build script that links or downloads it: a build works offline and on docs.rs, and a program says what is missing instead of failing to start. The library is never unloaded, since its runtime keeps threads.
+- The crate needs every symbol it uses, so an older library is an error. `query` passes its [options](#options) as JSON and reads `WvletEmbedResult.toJson` with serde.
+- `publish = false` stays until the crate is released.
+- Gate: `make -C wvc-lib rust-sdk` after `./sbt wvcLib/nativeLink`; `native.yml` runs it.
+
 ## Node.js
 
 - `@wvlet/wvlet/engine` (`sdks/typescript/src/engine.ts`) runs `WvletEmbed` through `EngineRunner` (`scalajs-engine`), linked apart from the compiler: nothing the main entry imports may import the engine, so that programs that only compile and browser bundles don't load it. `dist/worker.js` is the worker and the engine in one minified file; the linked `lib-engine/` isn't published.

@@ -61,6 +61,10 @@ Every `v*` tag uploads `libwvlet-<version>-<platform>.tar.gz` (`.zip` for Window
 - Windows: the package bundles the vcpkg DLLs that `wvlet.dll` loads, found by walking `dumpbin /dependents`, and the import library `wvlet.lib`.
 - Packaging strips debug symbols on macOS and Linux; a package is about 10–20 MB. Release assets are hosted by GitHub, not the R2 Maven bucket.
 
+## Rust crate
+
+`sdks/rust` isn't released, and no workflow publishes it. `cargo package` in the folder checks what a release would contain. Before the first release, remove `publish = false`, set the version from the tag, and change the installation steps in `website/docs/bindings/rust.md`.
+
 ## Python wheels
 
 `.github/workflows/python-publish.yml` publishes `wvlet` to PyPI (trusted publishing, environment `pypi`).

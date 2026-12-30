@@ -99,3 +99,8 @@ $(TARGET)/test-c-udf: src/test/c/test_engine_udf.c $(LIB_SHARED) | $(TARGET)
 python: $(LIB_SHARED)
 	cd ../sdks/python && WVLET_LIBRARY_PATH=$(abspath $(LIB_SHARED)) WVLET_REQUIRE_NATIVE=1 \
 	  WVLET_REQUIRE_UDF=1 python3 -m pytest tests -q
+
+# The Rust crate's tests against this library (needs cargo)
+rust-sdk: $(LIB_SHARED)
+	cd ../sdks/rust && cargo fmt --check && \
+	  WVLET_LIBRARY_PATH=$(abspath $(LIB_SHARED)) WVLET_HISTORY=off cargo test
