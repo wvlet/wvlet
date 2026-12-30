@@ -153,8 +153,13 @@ private[engine] object RemoteS3 extends LogSupport:
   def write[A](loc: RemoteLocation, s: S3Settings, contentType: String)(
       body: OutputStream => A
   ): A =
-    findRegion(loc, s)
-    val out      = store(loc, s, Channel(loc, None)).newOutputStream(uriOf(loc), contentType)
+    val out =
+      try
+        findRegion(loc, s)
+        store(loc, s, Channel(loc, None)).newOutputStream(uriOf(loc), contentType)
+      catch
+        case e: Throwable =>
+          throw RemoteHttp.writeError(loc, e)
     val shielded =
       new OutputStream:
         override def write(b: Int): Unit                             = out.write(b)
@@ -166,7 +171,7 @@ private[engine] object RemoteS3 extends LogSupport:
     catch
       case e: Throwable =>
         out.abort()
-        throw RemoteHttp.error(loc, e)
+        throw RemoteHttp.writeError(loc, e)
     finally
       RemoteFiles.forgetVersions(loc)
 
@@ -197,7 +202,11 @@ private[engine] object RemoteS3 extends LogSupport:
           .flatMap(_.strongETag)
           .filter(_ => request.method == HttpMethod.GET)
           .fold(request)(request.setHeader("If-Match", _))
-      val r = RemoteHttp.send(conditional)
+      val r =
+        if request.method == HttpMethod.POST && request.uri.contains("uploadId=") then
+          RemoteHttp.sendCompletion(request)
+        else
+          RemoteHttp.send(conditional)
       r.header("x-amz-bucket-region")
         .filter(x => !r.isSuccessful && x.matches("[a-z0-9-]{1,40}"))
         .foreach(x => otherRegion = Some(x))

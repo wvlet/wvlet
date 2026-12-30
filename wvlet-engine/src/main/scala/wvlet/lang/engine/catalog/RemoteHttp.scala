@@ -83,6 +83,22 @@ private[catalog] object RemoteHttp:
     */
   def send(req: Request): Response = retrying(channel.send(req, config))
 
+  /**
+    * Send `req`, which completes an upload. After an attempt whose answer was lost, an upload that
+    * is gone was completed by that attempt, so it isn't an error
+    */
+  def sendCompletion(req: Request): Response =
+    var attempts = 0
+    val r        = retrying {
+      attempts += 1
+      channel.send(req, config)
+    }
+    if attempts > 1 && r.statusCode == 404 && r.contentAsString.exists(_.contains("NoSuchUpload"))
+    then
+      Response.ok
+    else
+      r
+
   /** Send once or, after transient failures, up to [[MaxAttempts]] times */
   private def retrying(send: => Response): Response =
     def attempt(n: Int): Response =
@@ -323,9 +339,10 @@ private[catalog] object RemoteHttp:
     else
       throw noRanges(loc)
 
-  def failed(loc: RemoteLocation, why: String): WvletLangException = StatusCode
-    .QUERY_EXECUTION_FAILURE
-    .newException(s"Failed to read ${loc}: ${why}")
+  def failed(loc: RemoteLocation, why: String): WvletLangException = failedTo("read", loc, why)
+
+  private def failedTo(verb: String, loc: RemoteLocation, why: String): WvletLangException =
+    StatusCode.QUERY_EXECUTION_FAILURE.newException(s"Failed to ${verb} ${loc}: ${why}")
 
   def changed(loc: RemoteLocation): WvletLangException = failed(
     loc,
@@ -358,7 +375,12 @@ private[catalog] object RemoteHttp:
     * The error of a query for a failed read of `loc`. Built from codes only, with no cause: what a
     * server or an SDK says may quote a signed URL, an account, or a role
     */
-  def error(loc: RemoteLocation, e: Throwable): Throwable =
+  def error(loc: RemoteLocation, e: Throwable): Throwable = errorTo("read", loc, e)
+
+  /** [[error]] for a failed write */
+  def writeError(loc: RemoteLocation, e: Throwable): Throwable = errorTo("write", loc, e)
+
+  private def errorTo(verb: String, loc: RemoteLocation, e: Throwable): Throwable =
     val causes = Iterator.iterate(e)(_.getCause).takeWhile(_ != null).take(10).toSeq
     causes
       .collectFirst {
@@ -367,34 +389,39 @@ private[catalog] object RemoteHttp:
         case i: InterruptedException =>
           i
         case c: CloudException =>
-          ofCloud(loc, c)
+          ofCloud(verb, loc, c)
         case h: HttpException if h.statusCode.isDefined =>
           status(loc, h.statusCode.get)
         case v: VirtualMachineError =>
           v
       }
-      .getOrElse(failed(loc, reason(e)))
+      .getOrElse(failedTo(verb, loc, reason(e)))
 
-  private def ofCloud(loc: RemoteLocation, e: CloudException): WvletLangException =
+  private def ofCloud(verb: String, loc: RemoteLocation, e: CloudException): WvletLangException =
     val code = e.code.filter(c => c.isLetterOrDigit || c == '.' || c == '_').take(60)
     (code, e.statusCode) match
       case (CloudErrorCode.NoCredentials, _) =>
         StatusCode
           .UNAUTHENTICATED
           .newException(
-            s"No AWS credentials found to read ${loc}. Set them up as for the AWS CLI, or set " +
+            s"No AWS credentials found to ${verb} ${loc}. Set them up as for the AWS CLI, or set " +
               "s3Anonymous: true in the connector for a public bucket"
           )
-      case (StorageErrorCode.NoSuchKey | StorageErrorCode.NoSuchBucket, _) | (_, Some(404)) =>
+      case (StorageErrorCode.NoSuchKey | StorageErrorCode.NoSuchBucket, _) | (_, Some(404))
+          if verb == "read" =>
         notFound(loc)
       case (_, Some(412)) =>
         changed(loc)
       case (StorageErrorCode.WrongRegion, _) =>
-        failed(loc, "the bucket is in another region. Set s3Region in the connector, or AWS_REGION")
+        failedTo(
+          verb,
+          loc,
+          "the bucket is in another region. Set s3Region in the connector, or AWS_REGION"
+        )
       case (_, Some(401 | 403)) =>
         denied(loc, code)
       case _ =>
-        failed(loc, code)
+        failedTo(verb, loc, code)
 
   private def reason(e: Throwable): String =
     val name = e.getClass.getSimpleName

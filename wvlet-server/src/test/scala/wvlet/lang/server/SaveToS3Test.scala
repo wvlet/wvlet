@@ -16,6 +16,7 @@ import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.vector.*
 import wvlet.lang.runner.*
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.connector.SqlFileExport
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
 
@@ -119,12 +120,48 @@ class SaveToS3Test extends UniTest:
               Iterator
                 .single(())
                 .map(_ => throw StatusCode.QUERY_EXECUTION_FAILURE.newException("bad row")),
-            s3 = settings
+            s3 = Some(settings)
           )
         }.getMessage shouldContain "bad row"
         stored(s"rows/x.${ext}") shouldBe None
-        DataFileWriter.write(path, schema, rows, s3 = settings)
+        DataFileWriter.write(path, schema, rows, s3 = Some(settings))
         stored(s"rows/x.${ext}").isDefined shouldBe true
+    }
+  }
+
+  test("should write nothing remote for a caller that checked no rights") {
+    val schema = Schema(IndexedSeq(Field("id", PType.Int64)))
+    // Such as activate('file') of a stage on Trino
+    for p <- Seq(RemoteAccessPolicy.Open, RemoteAccessPolicy.allowPrefixes(Seq("s3://lake/a/"))) do
+      withPolicy(p) {
+        intercept[WvletLangException](
+          SqlFileExport.writeBatches("s3://lake/a/x.csv", schema, Iterator.empty, Map.empty)
+        ).getMessage shouldContain "Cannot write"
+      }
+  }
+
+  test("should not take a published file for a failed save when the answer is lost") {
+    withPolicy(RemoteAccessPolicy.Open) {
+      val q =
+        "from range(12000) as r(i) | select i, repeat('x', 1000) as x " +
+          "save to 's3://lake/lost/x.csv'"
+      s3.losesNextCompletion = true
+      run(q)
+      s3.losesNextCompletion shouldBe false
+      run("from 's3://lake/lost/x.csv' | select count(*)") shouldBe Seq("12000")
+    }
+  }
+
+  test("should say that a write failed, not a read") {
+    withPolicy(RemoteAccessPolicy.Open) {
+      s3.failsFromPart = 1
+      try
+        intercept[WvletLangException](
+          run(
+            "from range(12000) as r(i) | select repeat('x', 1000) as x save to 's3://lake/f/x.csv'"
+          )
+        ).getMessage shouldContain "Failed to write s3://lake/f/x.csv"
+      finally s3.failsFromPart = Int.MaxValue
     }
   }
 

@@ -51,6 +51,10 @@ class FakeS3Server(
   @volatile
   var failsFromPart: Int = Int.MaxValue
 
+  /** Publish the next upload in parts, but answer with an error */
+  @volatile
+  var losesNextCompletion: Boolean = false
+
   /** How many uploads were started, and neither completed nor aborted */
   def openUploads: Int = uploads.size
 
@@ -188,8 +192,16 @@ class FakeS3Server(
               x.getResponseHeaders.set("ETag", s"\"part-${n}\"")
               send(200)
           case "POST" if uploadId.isDefined =>
-            store.put(uri, uploads.remove(uploadId.get).values.asScala.toArray.flatten)
-            send(200, "<CompleteMultipartUploadResult/>".getBytes("UTF-8"))
+            Option(uploads.remove(uploadId.get)) match
+              case None =>
+                error(404, "NoSuchUpload")
+              case Some(parts) =>
+                store.put(uri, parts.values.asScala.toArray.flatten)
+                if losesNextCompletion then
+                  losesNextCompletion = false
+                  error(503, "SlowDown")
+                else
+                  send(200, "<CompleteMultipartUploadResult/>".getBytes("UTF-8"))
           case "DELETE" if uploadId.isDefined =>
             uploads.remove(uploadId.get)
             send(204)

@@ -94,7 +94,9 @@ object DataFileWriter extends LogSupport:
   /**
     * Write `batches` to `path`, replacing the file. `options` are the `save to ... with` options:
     * `format`, `compression` (Parquet), and `header` / `delimiter` (CSV). Parquet and text files
-    * consume `batches` one at a time, so an iterator streams a large result
+    * consume `batches` one at a time, so an iterator streams a large result A remote path is
+    * written only with `s3`, the settings that [[wvlet.lang.engine.WvletEngine.s3ForWriting]] gave
+    * for it after checking the user's rights
     */
   def write(
       path: String,
@@ -102,12 +104,20 @@ object DataFileWriter extends LogSupport:
       batches: IterableOnce[Batch],
       options: Map[String, Any] = Map.empty,
       reads: Seq[TableRead] = Nil,
-      s3: S3Settings = S3Settings.default
+      s3: Option[S3Settings] = None
   ): Unit =
     val opts   = options.map((k, v) => k.toLowerCase -> v)
     val format = DataFileFormat.of(path, opts.get("format").map(_.toString))
     if RemoteAccess.isRemote(path) then
-      writeRemote(path, format, schema, batches, opts, s3)
+      val settings = s3.getOrElse(
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"Cannot write ${RemoteFiles.display(path)}: only save to of the wvlet engine writes " +
+              "remote files"
+          )
+      )
+      writeRemote(path, format, schema, batches, opts, settings)
     else
       writeLocal(path, format, schema, batches, opts, reads)
 

@@ -32,7 +32,6 @@ import wvlet.lang.engine.catalog.ManagedTable
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.RemoteFiles
-import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableRead
@@ -320,9 +319,9 @@ class TableWriter private (
               }
             )
           )
-          engine.s3ForWriting(path)
+          Some(engine.s3ForWriting(path))
         else
-          S3Settings.default
+          None
       // The query may read the table by a name that was registered before others changed it
       if IcebergWriter.isTable(path) then
         reopenFolders()
