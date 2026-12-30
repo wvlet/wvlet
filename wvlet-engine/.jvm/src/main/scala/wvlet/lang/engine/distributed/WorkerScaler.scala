@@ -66,6 +66,8 @@ final case class WaitingJobs(withoutWorker: Int = 0, shortOfMemory: Int = 0)
   *   how long a worker runs before its end no longer looks like a wrong setup
   * @param forgetMillis
   *   how long after the last failed start one that nobody waits for counts
+  * @param exitMillis
+  *   how long a worker that left the cluster may take to end by itself before it is stopped
   */
 final case class ScalerTimes(
     checkMillis: Long = 200,
@@ -73,7 +75,8 @@ final case class ScalerTimes(
     retryMillis: Long = 1_000,
     maxRetryMillis: Long = 30_000,
     steadyMillis: Long = 60_000,
-    forgetMillis: Long = 30_000
+    forgetMillis: Long = 30_000,
+    exitMillis: Long = 30_000
 ):
   def withCheckMillis(ms: Long): ScalerTimes        = copy(checkMillis = ms)
   def withStartTimeoutMillis(ms: Long): ScalerTimes = copy(startTimeoutMillis = ms)
@@ -81,6 +84,7 @@ final case class ScalerTimes(
   def withMaxRetryMillis(ms: Long): ScalerTimes     = copy(maxRetryMillis = ms)
   def withSteadyMillis(ms: Long): ScalerTimes       = copy(steadyMillis = ms)
   def withForgetMillis(ms: Long): ScalerTimes       = copy(forgetMillis = ms)
+  def withExitMillis(ms: Long): ScalerTimes         = copy(exitMillis = ms)
 
 /**
   * Keeps as many workers in the cluster of `coordinator` as `policy` wants, starting them with
@@ -103,6 +107,12 @@ final class WorkerScaler(
   private final class Owned(val id: String, val worker: StartedWorker, val startedMillis: Long):
     // When it was first seen in the cluster (None: not yet)
     var joinedMillis = Option.empty[Long]
+    // When it was first seen to have left the cluster
+    var goneMillis = Option.empty[Long]
+
+    /** Whether it left and may still be about to end by itself */
+    def isExiting(now: Long): Boolean =
+      worker.isAlive && goneMillis.exists(now - _ <= times.exitMillis)
 
   // Only the scaler's thread uses these, until it ended
   private var owned   = Vector.empty[Owned]
@@ -171,8 +181,11 @@ final class WorkerScaler(
     found.foreach {
       case (w, State.Failed(why)) =>
         failed(w, why, now)
-      case (w, State.Gone) if w.worker.isAlive =>
-        inBackground(w.worker.stop())
+      case (w, State.Gone) =>
+        // It ends by itself. A signal while it does would make it exit at once, as a failure
+        w.goneMillis = w.goneMillis.orElse(Some(now))
+        if !w.isExiting(now) && w.worker.isAlive then
+          inBackground(w.worker.stop())
       case (w, State.Live)
           if w.startedMillis > lastFailureMillis &&
             w.joinedMillis.exists(now - _ > times.steadyMillis) =>
@@ -180,8 +193,11 @@ final class WorkerScaler(
         earlyEnds = 0
       case _ =>
     }
-    owned = found.collect { case (w, State.Starting | State.Live | State.Leaving) =>
-      w
+    owned = found.collect {
+      case (w, State.Starting | State.Live | State.Leaving) =>
+        w
+      case (w, State.Gone) if w.isExiting(now) =>
+        w
     }
     def count(s: State) = found.count(_._2 == s)
     val live            = count(State.Live)
@@ -247,7 +263,7 @@ final class WorkerScaler(
         else
           toStart.min(1 - starting).max(0)
       Iterator.fill(n)(0).takeWhile(_ => startOne(now)).foreach(_ => ())
-    startingIds = owned.filter(_.joinedMillis.isEmpty).map(_.id)
+    startingIds = owned.filter(w => w.joinedMillis.isEmpty && w.goneMillis.isEmpty).map(_.id)
     current = current.copy(
       wanted = wanted,
       failure = Option.when(failures >= MaxFailures)(failureText)
