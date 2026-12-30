@@ -55,11 +55,11 @@ CSV and TSV files are read as follows:
 Options of `save to '<path>' with`:
 
 - `format`: `parquet` (a path that ends with `/` is a [folder](#folders-of-parquet-files)), `csv`, `tsv`, or `json`, overriding the extension; `iceberg` for an Iceberg table
-- `compression` (Parquet and Iceberg): `snappy`, `zstd`, `gzip`, `brotli`, `lz4`, or `uncompressed`
-- `header` (CSV, default `true`) and `delimiter` (CSV)
+- `compression` (Parquet and Iceberg): `snappy`, `zstd`, `gzip`, `lz4`, or `uncompressed`
+- `header` (default `true`) and `delimiter`, both for CSV and TSV
 - `partition_by` (Iceberg): comma-separated columns
 
-`append to '<path>'` matches columns by position and creates the file when it doesn't exist. Appending to a Parquet file rewrites the file, so prefer an Iceberg table for frequent appends. Files are written to local paths only.
+`append to '<path>'` matches columns by position and creates the file when it doesn't exist. Appending to a Parquet file rewrites the file, so prefer an Iceberg table for frequent appends. `append to` writes local files only; `save to` can also [write files on S3](#write-files-on-s3).
 
 ### Lists, structs, and maps
 
@@ -71,7 +71,7 @@ select id, [id, null] as ids, {city: 'Tokyo', since: '2024-01-02'::date} as addr
 save to 'nested.parquet'
 ```
 
-- A column of type `any`, such as an array read from a JSON file, has no Parquet type, so saving it to Parquet or a table is an error. Save such data as JSON instead.
+- A column of type `any`, such as the result of `zip_with`, has no Parquet type, so saving it to Parquet is an error. Save such data as JSON instead.
 - An L-Store database with a nested column can't be opened by a wvlet version that predates them. That version reports that it needs an upgrade.
 
 ## Folders of Parquet files
