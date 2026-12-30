@@ -907,8 +907,8 @@ Both fail with `RESOURCE_EXHAUSTED` and name the setting. How exact they are dep
 
 | Where a query runs | What is counted |
 | --- | --- |
-| Wvlet engine | The size in memory of the columns and row groups it reads, not of the compressed file. It is counted before the read, so a query stops before it passes the limit |
-| Wvlet engine on a cluster | The same, but only as each task ends, so a query may read more by the tasks that run at that time |
+| Wvlet engine | The size in memory of the columns and row groups it reads, not of the compressed file. It is counted before the read, so a query stops before it passes the limit. If the size isn't known before, as for a filter that skips most files, the rows that pass the filter count as they are read. Searches in an [index](../syntax/full-text-search.md) don't count |
+| Wvlet engine on a cluster | The same, but only as each task ends, so a query may read more by the tasks that run at that time. A task with a scan whose size isn't known before doesn't count |
 | Trino | What Trino reports while the query runs, so it may read somewhat more |
 | Hive | What Hive reports as each statement ends. A query over the limit fails then, after it read. The usage shows its input as `?` |
 | DuckDB, Snowflake, and other engines | Nothing: **the limits don't stop these queries,** and their input shows as `?` |
@@ -918,7 +918,7 @@ Both fail with `RESOURCE_EXHAUSTED` and name the setting. How exact they are dep
 - To limit the engines that aren't counted, use [`maxQueryRunTime`](#query-queue-and-logs), [queues](#queues), or the limits of that engine.
 - The usage comes from the [query events](#query-queue-and-logs) in the server's `logs` folder. A restarted server reads them again. If you delete the file of a day, its usage is gone, and for the current day, the org's limit starts again after a restart.
 - Servers that write to the same `logs` folder count each other's queries after a restart.
-- After a restart, the successful queries of [`unrecordedUsers`](cli-reference.md#wvlet-server) are missing, and so is what a query read that was running when the server stopped.
+- After a restart, the successful queries of [`unrecordedUsers`](cli-reference.md#wvlet-server) are missing, and so is what a query read that was running when the server stopped, or whose input shows as `?`. An org may then read that much more on the same day.
 
 ### Audit log
 

@@ -20,13 +20,22 @@ import wvlet.lang.api.v1.query.QueryDetail
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.catalog.Profile
 import wvlet.lang.server.job.JobStore
 import wvlet.uni.test.UniTest
 
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+
 import java.io.File
+import java.net.InetSocketAddress
+import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /** The limits of the input of queries and orgs, on whole servers */
 class QueryInputLimitTest extends UniTest:
@@ -47,9 +56,19 @@ class QueryInputLimitTest extends UniTest:
 
   private def config(): WvletServerConfig = WvletServerConfig(workDir = newProjectDir())
 
-  private def run(service: QueryService, query: String, as: Principal = alice): QueryDetail =
+  private def run(
+      service: QueryService,
+      query: String,
+      as: Principal = alice,
+      language: Option[String] = None
+  ): QueryDetail =
     val id =
-      service.enqueue(QueryRequest(query = query, querySelection = QuerySelection.All), as).queryId
+      service
+        .enqueue(
+          QueryRequest(query = query, querySelection = QuerySelection.All, language = language),
+          as
+        )
+        .queryId
     val deadline = System.currentTimeMillis() + 60000
     while !service.detail(id).summary.status.isFinished do
       if System.currentTimeMillis() > deadline then
@@ -98,6 +117,96 @@ class QueryInputLimitTest extends UniTest:
           .groupMapReduce(_._2.user)(_._3.queries)(_ + _)
       // Without those that were refused
       used shouldBe Map("alice" -> 1L, "bob" -> 1L, "dave" -> 2L)
+    }
+  }
+
+  // A Trino server whose statements read 1 MB each, told as they end or while they run
+  private def withTrino[A](f: (Profile, AtomicInteger) => A): A =
+    val server  = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    val url     = s"http://127.0.0.1:${server.getAddress.getPort}"
+    val deleted = AtomicInteger()
+    def page(state: String, bytes: Long, next: Option[String]): String =
+      val nextUri = next.map(n => s""""nextUri":"${url}/v1/statement/${n}",""").getOrElse("")
+      s"""{"id":"q1","infoUri":"${url}/q1",${nextUri}
+         |"columns":[{"name":"rows","type":"bigint",
+         |"typeSignature":{"rawType":"bigint","arguments":[]}}],
+         |"stats":{"state":"${state}","queued":false,"scheduled":true,"nodes":1,"totalSplits":1,
+         |"queuedSplits":0,"runningSplits":0,"completedSplits":1,"cpuTimeMillis":1,
+         |"wallTimeMillis":1,"queuedTimeMillis":0,"elapsedTimeMillis":1,"processedRows":1,
+         |"processedBytes":${bytes},"physicalInputBytes":${bytes},"peakMemoryBytes":1,
+         |"spilledBytes":0},"warnings":[]}""".stripMargin
+    server.createContext(
+      "/",
+      { (x: HttpExchange) =>
+        val sql  = String(x.getRequestBody.readAllBytes(), UTF_8)
+        val path = x.getRequestURI.getPath
+        val body =
+          if x.getRequestMethod == "DELETE" then
+            deleted.incrementAndGet()
+            ""
+          else if path.endsWith("/end") then
+            page("FINISHED", 1 << 20, None)
+          else if path.endsWith("/run") then
+            Thread.sleep(20)
+            page("RUNNING", 1 << 20, Some("run"))
+          else if sql.contains("endless") then
+            page("RUNNING", 0, Some("run"))
+          else if sql.contains("create table") then
+            page("RUNNING", 0, Some("end"))
+          else
+            page("FINISHED", 0, None)
+        val bytes = body.getBytes(UTF_8)
+        x.getResponseHeaders.add("Content-Type", "application/json")
+        if bytes.isEmpty then
+          x.sendResponseHeaders(204, -1)
+        else
+          x.sendResponseHeaders(200, bytes.length)
+          x.getResponseBody.write(bytes)
+        x.close()
+      }
+    )
+    server.setExecutor(Executors.newCachedThreadPool())
+    server.start()
+    try f(
+        Profile(
+          name = "test",
+          connectors = Seq(
+            ConnectorConfig(
+              name = "trino",
+              `type` = "trino",
+              default = true,
+              host = Some("127.0.0.1"),
+              port = Some(server.getAddress.getPort),
+              user = Some("test"),
+              catalog = Some("memory"),
+              schema = Some("main"),
+              properties = Map("useSSL" -> "false")
+            )
+          )
+        ),
+        deleted
+      )
+    finally server.stop(0)
+
+  end withTrino
+
+  test("not fail a write that passed the limit as it ended, but stop a running statement") {
+    withTrino { (trino, deleted) =>
+      WvletServer
+        .testDesign(config().copy(maxQueryInput = Some("10KB")))
+        .bindInstance[Profile](trino)
+        .withSession { session =>
+          val service                     = session.build[QueryService]
+          def sql(q: String): QueryDetail = run(service, q, language = Some("sql"))
+          // The query is stopped from another thread, which must not come before its end
+          (1 to 100).foreach { i =>
+            val write = sql(s"create table t${i} as select 1 as one")
+            write.errors shouldBe Nil
+            write.summary.status shouldBe QueryStatus.FINISHED
+          }
+          errorOf(sql("create table endless as select 1 as one")) shouldContain "maxQueryInput"
+          deleted.get() > 0 shouldBe true
+        }
     }
   }
 

@@ -29,7 +29,14 @@ import wvlet.lang.compiler.query.InputMeter
 import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.ScanSplits
+import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.exec.MorselOp
 import wvlet.lang.engine.exec.QueryToken
+import wvlet.lang.engine.exec.ScanOp
+import wvlet.lang.engine.exec.ThreadPoolRunner
+import wvlet.lang.engine.vector.*
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
@@ -58,6 +65,59 @@ class QueryResourcesTest extends UniTest:
     val counted                                            = QueryResources(meter)
     override def resources: Option[QueryResources]         = Some(counted)
     override def reportProgress(metric: QueryMetric): Unit = ()
+
+  private val runner = ThreadPoolRunner(4)
+
+  override def afterAll: Unit = runner.shutdown()
+
+  private class Limit(max: Long) extends InputMeter:
+    val sum                              = java.util.concurrent.atomic.AtomicLong()
+    override def read(bytes: Long): Unit = sum.addAndGet(bytes)
+    override def check(): Unit           =
+      if sum.get() > max then
+        throw StatusCode.RESOURCE_EXHAUSTED.newException("over the limit")
+
+  // 4 batches of 100 rows of 8 bytes, whose number it doesn't tell before
+  private class Untold(isSplit: Boolean) extends TableSource:
+    val read                         = java.util.concurrent.atomic.AtomicInteger()
+    val name: String                 = "untold"
+    val schema: Schema               = Schema(IndexedSeq(Field("k", PType.Int64)))
+    private def batch(k: Int): Batch =
+      read.incrementAndGet()
+      Batch(Array(LongVec(PType.Int64, Array.tabulate(100)(i => i.toLong), null)), 100)
+
+    def scan(spec: ScanSpec): Iterator[Batch]                   = (0 until 4).iterator.map(batch)
+    override def canSplit: Boolean                              = isSplit
+    override def scanSplits(spec: ScanSpec): Option[ScanSplits] =
+      Option.when(isSplit)(
+        ScanSplits((0 until 4).map(k => () => Iterator.single(batch(k))), () => ())
+      )
+
+  test("should count a scan of unknown size for the limits as its rows come") {
+    for isSplit <- Seq(false, true) do
+      def run(limit: Limit): (Untold, ResourceUsage) =
+        val source  = Untold(isSplit)
+        val counted = QueryResources(limit)
+        QueryToken.asCountedQuery(counted)(_ =>
+          val scan = ScanOp(source, source.schema, None, None)
+          val op   =
+            if isSplit then
+              MorselOp(scan, x => x, source.schema, runner)
+            else
+              scan
+          try op.drain()
+          finally op.close()
+        )
+        (source, counted.usage)
+      val all        = Limit(Long.MaxValue)
+      val (_, usage) = run(all)
+      all.sum.get() shouldBe 3200L
+      // It isn't what the scan read, so the usage doesn't tell it
+      usage.inputBytes shouldBe None
+      intercept[WvletLangException](run(Limit(800))).statusCode shouldBe
+        StatusCode.RESOURCE_EXHAUSTED
+      run(Limit(3200))
+  }
 
   // Run a query of spec/tpch, and return what was counted
   private def counted(query: String)(run: Context ?=> Relation => Unit): ResourceUsage =
@@ -279,12 +339,6 @@ class QueryResourcesTest extends UniTest:
   }
 
   test("should fail a query by itself once it may not read on") {
-    class Limit(max: Long) extends InputMeter:
-      val sum                              = java.util.concurrent.atomic.AtomicLong()
-      override def read(bytes: Long): Unit = sum.addAndGet(bytes)
-      override def check(): Unit           =
-        if sum.get() > max then
-          throw StatusCode.RESOURCE_EXHAUSTED.newException("over the limit")
     def run(limit: Limit): Unit =
       val unit = compiler.localCompilationUnits.find(_.sourceFile.fileName == "q1.wv").get
       val ctx  = compiler.compileSingleUnit(unit).context.withQueryProgressMonitor(Counting(limit))

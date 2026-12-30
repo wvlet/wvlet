@@ -129,24 +129,43 @@ class ScanOp(
   private def it: Iterator[Batch] =
     if opened == null then
       countInput()
-      opened = source.scan(spec)
+      opened = metered(source.scan(spec))
     opened
+
+  // Whether the source couldn't tell what a scan reads before it began
+  @volatile
+  private var isSizeUnknown = false
+
+  /**
+    * The batches of the source or a part of it, read after it was counted. If its size wasn't
+    * known, they count for the query's limits as they come, without the rows the source left out
+    */
+  private[exec] def metered(batches: Iterator[Batch]): Iterator[Batch] =
+    if isSizeUnknown && QueryToken.hasMeter then
+      MeteredBatches(batches, rowBytes)
+    else
+      batches
 
   /** Count what reading all of the source as one part adds to the query's input */
   private[exec] def countInput(): Unit =
     if source.isInput then
       QueryToken.countInput {
         val (rows, bytes) = source.scanned(spec)
-        (rows, bytes.orElse(rows.map(_ * rowBytes)))
+        counted(rows, bytes)
       }
 
   /** Count what reading part `k` of `s` adds to the query's input */
   private[exec] def countPart(s: ScanSplits, k: Int): Unit =
     if source.isInput then
       QueryToken.countInput {
-        val rows = s.rows.lift(k)
-        (rows, s.bytes.lift(k).orElse(rows.map(_ * rowBytes)))
+        counted(s.rows.lift(k), s.bytes.lift(k))
       }
+
+  private def counted(rows: Option[Long], bytes: Option[Long]): (Option[Long], Option[Long]) =
+    val known = bytes.orElse(rows.map(_ * rowBytes))
+    if known.isEmpty then
+      isSizeUnknown = true
+    (rows, known)
 
   /** Count what reading all parts of `s` adds to the query's input */
   private[exec] def countAll(s: ScanSplits): Unit =
@@ -627,3 +646,20 @@ object ScanOp:
 
   /** Up to which expected fraction of kept rows one per-row runtime filter may join them */
   val MaxConjunctPassRate: Double = 0.5
+
+/** Tells the query's limits what each batch holds before it is used */
+private final class MeteredBatches(batches: Iterator[Batch], rowBytes: Long)
+    extends Iterator[Batch]
+    with AutoCloseable:
+  override def hasNext: Boolean = batches.hasNext
+
+  override def next(): Batch =
+    val b = batches.next()
+    QueryToken.meterInput(b.size * rowBytes)
+    b
+
+  override def close(): Unit =
+    batches match
+      case c: AutoCloseable =>
+        c.close()
+      case _ =>

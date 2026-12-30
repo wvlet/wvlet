@@ -15,6 +15,7 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.query.QueryOutcome
 import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.catalog.TableFolderMissing
 import wvlet.lang.engine.exec.Operator
@@ -75,6 +76,7 @@ class RaceOp(local: Operator, val remote: ClusterOp) extends WritingOperator wit
       null
 
   private def race(): Iterator[Batch] =
+    remote.progress.meterInput()
     val cancel         = ClusterCancel(remote.progress)
     val cluster        = CompletableFuture[SpooledResult]()
     val stopEnclosing  = Option(QueryToken.current).map(_.onCancel(() => cancel.cancel()))
@@ -105,7 +107,7 @@ class RaceOp(local: Operator, val remote: ClusterOp) extends WritingOperator wit
             None
           case e: Throwable =>
             debug(s"The local side of a race failed: ${e}")
-            // Not stopped by the cluster: an interrupt or the enclosing query's cancellation,
+            // Not stopped by the cluster: a limit of the query, an interrupt, or the enclosing query's cancellation,
             // which stops the cluster side too
             if isCancellation(e) || Option(QueryToken.current).exists(_.isCancelled) then
               cancel.cancel()
@@ -114,6 +116,7 @@ class RaceOp(local: Operator, val remote: ClusterOp) extends WritingOperator wit
             try
               result = clusterRows(cluster, cancel)
               won.compareAndSet(null, ExecutionMode.Distributed)
+              remote.progress.used.meter.check()
               return result.batches
             catch
               case c: Throwable =>
@@ -124,6 +127,7 @@ class RaceOp(local: Operator, val remote: ClusterOp) extends WritingOperator wit
           r.iterator
         case _ =>
           result = clusterRows(cluster, cancel)
+          remote.progress.used.meter.check()
           result.batches
     finally
       stopEnclosing.foreach(_.close())
@@ -161,7 +165,8 @@ class RaceOp(local: Operator, val remote: ClusterOp) extends WritingOperator wit
       case _: InterruptedException =>
         true
       case w: WvletLangException =>
-        w.statusCode == StatusCode.QUERY_CANCELLED
+        w.statusCode == StatusCode.QUERY_CANCELLED ||
+        QueryOutcome.isInputLimit(w.statusCode, Option(w.getMessage))
       case _ =>
         false
 

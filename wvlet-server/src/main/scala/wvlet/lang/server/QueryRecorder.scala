@@ -174,6 +174,7 @@ class QueryRecorder(
   }
 
   override def engineQueryPlanning(): Unit = synchronized {
+    statementEnds = false
     isPlanning = true
   }
 
@@ -191,7 +192,20 @@ class QueryRecorder(
     if !engines.contains(e) then
       engines :+= e
 
-  override def statementSent(engine: QueryEngine): Unit = synchronized {
+  // Whether the last statement ended on its SQL engine, so that it can't be stopped any more
+  @volatile
+  private var statementEnds = false
+
+  /** Whether stopping the query now can't stop a statement, but may lose the result of one */
+  def isBetweenStatements: Boolean = statementEnds
+
+  override def statementSent(engine: QueryEngine): Unit =
+    // A statement before it may have passed a limit
+    meter.check()
+    statementEnds = false
+    startStatement(engine)
+
+  private def startStatement(engine: QueryEngine): Unit = synchronized {
     hasSilent ||= awaitsUsage
     awaitsUsage = true
     statementInput = 0
@@ -199,6 +213,7 @@ class QueryRecorder(
   }
 
   override def statementEnded(usage: ResourceUsage): Unit =
+    statementEnds = true
     statementRead(usage.inputBytes)
     synchronized {
       awaitsUsage = false
@@ -287,6 +302,7 @@ class QueryRecorder(
   override def reportProgress(metric: QueryMetric): Unit =
     metric match
       case s: QueryStats =>
+        statementEnds = s.state.isTerminal
         statementRead(s.bytesProcessed)
       case _ =>
 

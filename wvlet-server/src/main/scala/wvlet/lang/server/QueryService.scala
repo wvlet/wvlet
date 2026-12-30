@@ -1106,8 +1106,16 @@ class QueryService(
   /** Counts what a query reads, and stops it at a limit */
   private def meterOf(queryId: String, principal: Principal): UsageTracker#Meter =
     usage.meter(principal) { e =>
-      // On another thread, since this one may hold the locks of a cluster
-      val stop: Runnable = () => Option(submittedMap.get(queryId)).foreach(stopAtLimit(_, e))
+      // On another thread, since this one may hold the locks of a cluster. How the statement ends
+      // decides the query's state: a write may have committed before it stops
+      val stop: Runnable =
+        () =>
+          Option(submittedMap.get(queryId))
+            .filterNot(_.recorder.isBetweenStatements)
+            .foreach { s =>
+              warn(s"Query ${s.queryId} is stopped: ${e.getMessage}")
+              stopRunning(s.queryId)
+            }
       try
         workers.execute(stop)
       catch
@@ -1146,6 +1154,8 @@ class QueryService(
         case None =>
           runQuery(s)
     catch
+      case _: InterruptedException =>
+        failQuery(s.queryId, Seq(QueryCancel.cancelled()))
       case NonFatal(e) =>
         val msg = s"Query ${s.queryId} failed unexpectedly: ${s.recorder.shown(e.getMessage)}"
         if UrlRedaction.quotesSecret(e) || s.recorder.hasSecrets then
@@ -1268,7 +1278,7 @@ class QueryService(
     s.native match
       // Not a write, which may have committed what it read
       case _ if s.meter.limit.isDefined && lastResultOf(queryResult).isDefined =>
-        failQuery(queryId, s.meter.limit.toSeq)
+        failQuery(queryId, Nil)
       case Some(n) if queryResult.isSuccess =>
         finishNative(queryId, n, queryResult)
       case _ if queryResult.isSuccess =>
@@ -1328,7 +1338,8 @@ class QueryService(
 
   private def failQuery(queryId: String, errors: Seq[Throwable]): Unit =
     val errorReport: List[QueryError] = Option(submittedMap.get(queryId))
-      .map(errorReportOf(_, errors))
+      // What a stopped statement says isn't why the query failed
+      .map(s => errorReportOf(s, s.meter.limit.map(Seq(_)).getOrElse(errors)))
       .getOrElse(Nil)
     errorReport
       .headOption

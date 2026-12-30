@@ -190,6 +190,11 @@ class UsageTrackerTest extends UniTest:
     m.check()
     progress(41)
     codeOf(m.check()) shouldBe StatusCode.RESOURCE_EXHAUSTED
+    // The statement still runs, and can be stopped
+    r.isBetweenStatements shouldBe false
+    r.reportProgress(QueryStats(QueryState.Finished, bytesProcessed = Some(41)))
+    r.isBetweenStatements shouldBe true
+    codeOf(r.statementSent(QueryEngine.sql("trino", "t"))) shouldBe StatusCode.RESOURCE_EXHAUSTED
   }
 
 end UsageTrackerTest

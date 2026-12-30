@@ -18,7 +18,7 @@ Lane: Standard, with the direction approved in advance by the goal.
 - **Where the numbers come from:** the query event log. The server reads today's file when it starts, so a restart forgets nothing that ended, and an older day's file when someone asks for that day.
 - **What a user sees:** `wvlet usage` and `POST /v1/usage` list one line per day and user: queries, bytes read, CPU time, and how many queries didn't report each number. A number that nothing reported is absent, not 0.
 - **Settings in `server.jsonc`:** `maxQueryInput` for one query, and `maxOrgInputPerDay` for each org and UTC day. Neither is set by default. A user without an org counts alone.
-- **When a query stops:** the Wvlet engine counts a scan before it reads, so a query over the limit fails first. On a cluster, a task's bytes are known when the task ends, and Trino reports while it runs, so a query there may read somewhat more.
+- **When a query stops:** the Wvlet engine counts a scan before it reads, so a query over the limit fails first. A scan that can't tell its size, as one whose filter skips files, counts the rows that pass its filter as they come. On a cluster, a task's bytes are known when the task ends, and Trino reports while it runs, so a query there may read somewhat more.
 - **When the org is over its limit:** new queries are refused, and running ones fail at their next read.
 - **The error** is `RESOURCE_EXHAUSTED` and names the setting. It isn't an out-of-memory error, so the query doesn't start again on another engine.
 - **A write that already committed** isn't reported as failed.

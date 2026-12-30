@@ -91,7 +91,9 @@ class UsageTracker(
 
   private val firstDay = today
   // Guarded by this. Has the days since the start, and older ones once they were asked for
-  private var days = Map[LocalDate, Day](firstDay -> readDay(firstDay))
+  private var days    = Map[LocalDate, Day](firstDay -> readDay(firstDay))
+  private val loading = Object()
+
   // What each org, or user without one, read on `readOn`, by queries that run too
   private var readOn = firstDay
   private var reads  =
@@ -126,16 +128,20 @@ class UsageTracker(
     synchronized(days.get(day)) match
       case Some(d) =>
         d
-      case None if day.isBefore(firstDay) =>
-        // Not under the lock, which running queries take
-        val d = readDay(day)
-        synchronized {
-          // The oldest go first, and are read again when asked for
-          val old = days.keys.filter(_.isBefore(firstDay)).toSeq.sorted
-          days = days -- old.take(old.size - MaxOldDays + 1) + (day -> d)
+      case None if day.isBefore(firstDay) && logFile(day).exists(_.isFile) =>
+        // Not under the lock that running queries take. One day at a time, however many ask
+        loading.synchronized {
+          synchronized(days.get(day)).getOrElse {
+            val d = readDay(day)
+            synchronized {
+              // The oldest go first, and are read again when asked for
+              val old = days.keys.filter(_.isBefore(firstDay)).toSeq.sorted
+              days = days -- old.take(old.size - MaxOldDays + 1) + (day -> d)
+            }
+            d
+          }
         }
-        d
-      case None =>
+      case _ =>
         Map.empty
 
   private def added(day: Day, e: QueryEvent): Day =
@@ -245,7 +251,7 @@ end UsageTracker
 
 object UsageTracker:
   /** Days before the server's start that stay in memory */
-  private val MaxOldDays = 100
+  private val MaxOldDays = 400
 
   private def sizeOf(bytes: Long): String = Seq("TB" -> 40, "GB" -> 30, "MB" -> 20, "KB" -> 10)
     .collectFirst {
