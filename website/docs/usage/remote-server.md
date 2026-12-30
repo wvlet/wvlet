@@ -194,6 +194,15 @@ A profile entry can hold the connection settings so you only pass `-p`:
 wvlet run --profile remote "from lineitem select count(*)"
 ```
 
+### Connector properties
+
+A connector of the type `wvlet` with a `host` takes these `properties`:
+
+| Property | Meaning |
+| --- | --- |
+| `token` | The bearer token (default: that of [`wvlet login`](./cli-reference.md#wvlet-login)) |
+| `remoteProfile` | The profile of the server that queries run on (default: the server's own choice) |
+
 ## Query queue and logs
 
 The server runs a bounded number of queries at once and queues the rest; a client's statements run one at a time, in order.
@@ -250,7 +259,7 @@ A queue has these settings, all optional:
 | `priority` | Queues with a higher priority go first, even if the others never get a turn (default: 0). Prefer `weight` unless that is what you want |
 | `target` | On a server with a [cluster](../engines/wvlet-engine-cluster.md), where the queue's jobs run: `cluster`, `local` (the server), or `auto` (default: that of the queue above, else `auto`). See [Send a queue to the cluster](../engines/wvlet-engine-cluster.md#send-a-queue-to-the-cluster). Or the name of a pool, which [runs the stages of flows](#run-the-stages-of-flows-on-a-pool) |
 | `serverFallback` | With a pool as the `target`: `true` runs the stages that can't run on the pool on the server. By default, they fail |
-| `queues` | Queues inside this one. Name one `${user}` or `${org}` to create a queue per user or org. A queue beside it, such as `"acme": {"maxRunning": 5}`, sets the limits of that one user or org (org names in lowercase) |
+| `queues` | Queues inside this one. Name one `${user}` or `${org}` to create a queue per user or org. A queue beside it, such as `"acme": {"maxRunning": 5}`, sets the limits of that one user or org, with the org's name in lowercase (default: none) |
 
 - `maxRunningQueries` and `maxQueuedQueries` still limit all queues together. A queue's unused share goes to the others.
 - The first selector whose conditions all match decides the queue. Conditions are `user`, `group`, `org`, `project` (the deployed project of a flow run), `kind` (`query`, `statement`, or `flow_run`; [tasks on machines](#commands-on-machines) don't use queues), `clientTag`, and `source`, each a value or a list of values. A query that no selector matches goes to `default`, which you can also configure.
@@ -259,6 +268,16 @@ A queue has these settings, all optional:
 - With a queues file, [flow runs](../syntax/flow.md) that the server starts wait in the queues too, and each takes a slot while it runs. A run over its flow's `concurrency:` limit waits for its turn instead of being skipped, and a scheduled run is skipped when its queue is full. The queue's `maxRunning` also bounds how many stages of its runs query at once; waiting for a turn doesn't count toward a stage's `timeout:`. Give flows a queue of their own, such as `{"kind": "flow_run", "queue": "flows"}`, so that long runs don't take the slots of queries. Without a queues file, flow runs start at once and don't count against `maxRunningQueries`.
 - A client may also ask for a `queue` by name (`wvlet run -t wvlet -q batch`). It gets it only if one of the selectors would send that query there; otherwise the query fails with `PERMISSION_DENIED`.
 - The server reads the file when it starts, and doesn't start if the file has a mistake, such as an unknown setting.
+
+These are the conditions and the result of a selector:
+
+| Setting | Meaning |
+| --- | --- |
+| `queue` | The queue that the query goes to. Required |
+| `user`, `group`, `org` | Of the [signed-in user](#users-and-sign-in) (default: any) |
+| `project` | The deployed project of a flow run (default: any) |
+| `kind` | `query`, `statement`, or `flow_run` (default: any) |
+| `clientTag`, `source` | What the client says about the query (default: any) |
 
 The file can also tell what the engines behind the queues can take:
 
@@ -272,6 +291,15 @@ The file can also tell what the engines behind the queues can take:
   "maxCpuLoad": 1.5
 }
 ```
+
+The file as a whole has these settings:
+
+| Setting | Meaning |
+| --- | --- |
+| `queues` | The queues by name (default: only `default`) |
+| `selectors` | The rules that choose a queue, in order (default: every query goes to `default`) |
+| `engines` | For a connector name, `maxRunning`: how many queries and flow stages use it at once (default: no limit) |
+| `maxCpuLoad` | The load average per CPU from which the server starts no more jobs in its own process (default: no limit) |
 
 - `engines` limits remote engines by connector name, over all queues. Connectors of the same name in several profiles share the limit. A query counts for the default connector of its profile, a flow stage for the connector it names with `in`, else the default one.
 - Queries of remote engines (such as Trino, Snowflake, or another Wvlet server) wait for neither the memory nor the CPUs of this server. Those of the Wvlet engine and DuckDB, which run in its process, wait for both.
@@ -367,7 +395,7 @@ export WVLET_SERVER_TOKEN=...   # of the account that has `serve`
 python3 runner.py --server https://wvlet.example.com --machine bench-1
 ```
 
-Now anyone with `run_task` can submit commands:
+Now anyone with `run_task` can submit commands. [Settings of the machines file](#machines-file) lists every setting.
 
 ```bash
 wvlet job submit --server https://wvlet.example.com --cpus 8 --memory 16GB --follow 'make test'
@@ -603,6 +631,46 @@ How stages run there:
 - Queries that aren't part of a flow run where they would without the target.
 - The server doesn't start if its machines file has no pool of that name.
 
+### Settings of the machines file {#machines-file}
+
+`machines.jsonc` has these settings. It needs a machine or a pool:
+
+| Setting | Meaning |
+| --- | --- |
+| `machines` | The machines by name (default: none) |
+| `pools` | The [pools](#pools) by name (default: none) |
+| `logs` | `perTask` is the output kept of one command (default: `64MB`, at least `1MB`), and `total` that of all commands (default: `10GB`) |
+| `leaseSeconds` | How long a runner may be silent before its commands are given up, from 6 to 3600 (default: 60) |
+
+A machine has these:
+
+| Setting | Meaning |
+| --- | --- |
+| `cpus`, `memory` | What its commands may use together, such as `20` and `"110GB"`. Required |
+| `benchCores` | Cores for [benchmarks](#benchmark-cores), such as `"5-9,15-19"` (default: none) |
+
+A pool has these:
+
+| Setting | Meaning |
+| --- | --- |
+| `launcher` | `local`, `ecs`, or `lambda`. Required |
+| `cpus`, `memory` | The largest that one command may ask for. Required |
+| `maxRunning` | How many commands run at a time. Required |
+| `launchTimeoutSeconds` | How long a process may take to start its command (default: 300) |
+| `folder` | Where commands run that name no folder (default: `~`, and `/tmp` on Lambda) |
+| `server` | The server's URL as the processes reach it. Required for `ecs` and `lambda` (default for `local`: the server's port on `localhost`) |
+| `command`, `account` | For `local`: what starts the runner, and the user it runs as. Required |
+| `region` | For `ecs` and `lambda`: the AWS region. Required |
+| `endpoint` | For `ecs` and `lambda`: the URL of the AWS API (default: that of the region) |
+| `cluster`, `taskDefinition`, `container`, `subnets` | For `ecs`: where the containers run, and what. Required |
+| `securityGroups` | For `ecs`: the security groups of the containers (default: that of the VPC) |
+| `launchType` | For `ecs`: `FARGATE` or `EC2` (default: `FARGATE`) |
+| `capacityProvider` | For `ecs`: such as `FARGATE_SPOT`, in place of `launchType` (default: none) |
+| `publicIp` | For `ecs`: `true` gives containers a public IP address (default: `false`) |
+| `function` | For `lambda`: the name of the function. Required |
+| `qualifier` | For `lambda`: a version or an alias of the function (default: none) |
+| `timeoutSeconds` | For `lambda`: the timeout of the function. Required |
+
 ### Names and labels
 
 A command line rarely tells what a task is for. Give it a name and labels, which `wvlet job list` shows and can filter by:
@@ -691,6 +759,15 @@ save to 's3://my-bucket/sales/export/orders.parquet'
 
 An analyst can run `from 's3://my-bucket/sales/2026/*.parquet'`, and gets `PERMISSION_DENIED` for any other path. Groups are those of your identity provider, or of `access.json`.
 
+A location has these settings:
+
+| Setting | Meaning |
+| --- | --- |
+| `path` | The prefix of its files, which ends with `/`. Required |
+| `role` | The IAM role that the server assumes for [each user](#let-s3-check-each-user) (default: none, the server's own credentials) |
+| `externalId` | The external id that the trust policy of `role` asks for (default: none) |
+| `profile` | An AWS profile on the server to read the location with, instead of `role` (default: none) |
+
 - `read` reads files, and `write` saves them with [`save to 's3://…'`](../engines/wvlet-engine-tables-reference.md#write-files-on-s3), which can replace a file, too. Neither includes the other. Without an [access policy](#access-control), the server writes no remote files. A `location` in the properties of a Trino or Snowflake table or schema needs `write`. Other users than admins write such properties as plain values, not as expressions. `ownership` includes both, and lets its holder grant them to others.
 - A location also allows its files to be read, so it needs no `--allow-remote`.
 - No location can be inside another one, so a path is in one location at most. The server doesn't start otherwise.
@@ -753,6 +830,15 @@ The server keeps the list in `databases.json`, which you can edit too:
   }
 }
 ```
+
+A database has these settings:
+
+| Setting | Meaning |
+| --- | --- |
+| `path` | The folder of the database. Required |
+| `role` | The IAM role whose credentials [other engines](#credentials-for-other-engines) get (default: none, they get no credentials) |
+| `externalId` | The external id that the trust policy of `role` asks for (default: none) |
+| `manyFiles` | `true` gives credentials for [tables with many files](#credentials-for-tables-with-many-files) too (default: `false`) |
 
 - The databases are [L-Store databases](../engines/wvlet-engine-lstore.md). An entry doesn't create one: the folder must hold it. To share a database that exists already, add it here, or run `create database '<path>' as <name> if not exists` as an admin.
 - A new entry takes effect without a restart. A removed entry, or a new path, takes effect at the next start. Removing an entry deletes no files.
@@ -898,6 +984,13 @@ With an `access.json` in its [settings folder](#server-settings), the server che
   ]
 }
 ```
+
+| Setting | Meaning |
+| --- | --- |
+| `admins` | Users who pass every check (default: none) |
+| `orgAdmins` | The admins of each org (default: none) |
+| `groups` | The members of each group (default: none, only the groups of the sign-in) |
+| `grants` | The grants, each with a `privilege`, the object it is `on`, and whom it is `to`, all required (default: none) |
 
 - Privileges: `usage` shows a catalog, schema, or connection; `read` reads rows; `append` adds rows; `write` also updates, deletes, and replaces them, as keyed appends (`append to t on k`) do; `create` makes schemas and tables under a catalog or schema; `ownership` allows everything, including drops. `select` and `insert` are accepted as `read` and `append`, and `database` as `catalog`.
 - On the Wvlet engine, `information_schema` needs no grant: its `tables` view lists what `show tables` shows the user, and `columns` the columns of tables that they may read. It does need a grant in the flows of a deployed project, and in a model or stage that runs on another connector (`in <connector>`). BI tools and the JDBC driver find tables with it.
@@ -1091,6 +1184,16 @@ The static token is one shared secret, and its holders are admins. To tell users
     ]
   }
   ```
+
+  `keys` holds one entry per key:
+
+  | Setting | Meaning |
+  | --- | --- |
+  | `sha256` | The SHA-256 of the key, in hex. Required |
+  | `user` | The name of its user. Required |
+  | `groups` | The user's groups (default: none) |
+  | `org` | The user's org (default: none) |
+  | `admin` | `true` makes the user a server admin (default: `false`) |
 
 - `oidcIssuer` accepts ID or access tokens (JWTs) of that provider, exactly as its tokens carry it in `iss`; `oidcAudience` is the `aud` they must carry, usually the client id. The server reads the provider's keys from its discovery document and checks the signature, issuer, audience, and expiry.
 - Claims map to the user: `oidcUserClaim` (default `email`, then `sub`; a token whose `email_verified` is false is refused), `oidcGroupsClaim` (default `groups`, a list), and the org from `oidcOrgClaim` or a fixed `oidcOrg`. Admins come from the access policy's `admins`.

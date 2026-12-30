@@ -315,7 +315,30 @@ private[engine] class IcebergRestTables(
 
 end IcebergRestTables
 
-private[engine] object IcebergRestTables:
+private[lang] object IcebergRestTables:
+  /** The properties that a connector of this type takes */
+  private[lang] val properties: Set[String] = Set(
+    "uri",
+    "warehouse",
+    "auth",
+    "token",
+    "clientId",
+    "clientSecret",
+    "scope",
+    "oauth2ServerUri",
+    "region",
+    "service",
+    "awsProfile",
+    "roleArn",
+    "externalId",
+    "storageCredentials",
+    "s3Region",
+    "s3Endpoint",
+    "s3PathStyle",
+    "s3Anonymous",
+    "serverWrites"
+  )
+
   /** What signs instead of the AWS default chain: for tests, never the user's keys */
   @volatile
   private[engine] var testKeys = Option.empty[AwsCredentials]
@@ -343,30 +366,7 @@ private[engine] object IcebergRestTables:
     )
 
   def of(c: ConnectorConfig): IcebergRestTables =
-    val p = CatalogProperties(
-      c,
-      Set(
-        "uri",
-        "warehouse",
-        "auth",
-        "token",
-        "clientId",
-        "clientSecret",
-        "scope",
-        "oauth2ServerUri",
-        "region",
-        "service",
-        "awsProfile",
-        "roleArn",
-        "externalId",
-        "storageCredentials",
-        "s3Region",
-        "s3Endpoint",
-        "s3PathStyle",
-        "s3Anonymous",
-        "serverWrites"
-      )
-    )
+    val p      = CatalogProperties(c, properties)
     val base   = IcebergRestConfig().withUri(p.uri)
     val config = p.string("warehouse").fold(base)(base.withWarehouse)
     val auth   = p.oneOf("auth", "none", "token", "oauth2", "sigv4")

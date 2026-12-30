@@ -909,12 +909,12 @@ These are the settings of `server.jsonc`. An option on the command line replaces
 
 | Setting | Description |
 |---------|-------------|
-| `port`, `host`, `profile`, `catalog`, `schema`, `maxRunningQueries`, `maxQueryMemory`, `memoryPoolSize`, `duckdbExternalAccess`, `allowDriverInstall`, `clusterPort`, `clusterWorkers` | As the options above. `duckdbExternalAccess` and `allowDriverInstall` are `true` or `false` |
-| `allowedHosts`, `allowRemote` | Lists of what `--allowed-host` and `--allow-remote` take. With the option, the list doesn't apply |
+| `port`, `host`, `profile`, `catalog`, `schema`, `maxRunningQueries`, `maxQueryMemory`, `memoryPoolSize`, `duckdbExternalAccess`, `allowDriverInstall`, `clusterPort`, `clusterWorkers` | As the options above, with the same defaults. `duckdbExternalAccess` and `allowDriverInstall` are `true` or `false` |
+| `allowedHosts`, `allowRemote` | Lists of what `--allowed-host` and `--allow-remote` take. With the option, the list doesn't apply (default: none) |
 | `allowWebhooks` | URLs that flows may post rows to with `activate('webhook', ...)` and hooks, e.g. `["https://hooks.example.com/wvlet/"]` (default: none). See [Webhooks](./remote-server.md#webhooks) |
-| `authentication` | `"none"` lets everyone who reaches the server use it as an admin. See [Without users](./remote-server.md#without-users) |
-| `oidcIssuer`, `oidcAudience` | Accept tokens of this OpenID Connect provider issued for this audience |
-| `oidcClientId`, `oidcCliClientId` | Public clients for [signing in](./remote-server.md#signing-in) on the web UI and with `wvlet login` |
+| `authentication` | `"none"` lets everyone who reaches the server use it as an admin. See [Without users](./remote-server.md#without-users) (default: users or a token are required) |
+| `oidcIssuer`, `oidcAudience` | Accept tokens of this OpenID Connect provider issued for this audience (default: none) |
+| `oidcClientId`, `oidcCliClientId` | Public clients for [signing in](./remote-server.md#signing-in) on the web UI and with `wvlet login` (default: none) |
 | `oidcUserClaim`, `oidcGroupsClaim`, `oidcOrgClaim`, `oidcOrg` | Map token claims to the user (default `email`), groups (default `groups`), and org |
 | `maxQueuedQueries` | Queries waiting to run; submissions past it fail with `RESOURCE_EXHAUSTED` (default: 1000). See [Remote Wvlet Server](./remote-server.md#query-queue-and-logs) |
 | `lowMemoryKillerDelay` | How long wvlet-engine queries may stay over the memory pool size, with more than one running, before the one holding the most memory fails with `RESOURCE_EXHAUSTED`, e.g. `10s` or `off` (default: `5s`) |
@@ -1002,7 +1002,33 @@ connector marked `"default": true` (or the first one) is the engine queries run 
 }
 ```
 
-A connector's `properties` also tune queries that read several connectors: `maxRemoteRows`, `acceptLocalRows`, `shipRows`, `shipMaxRows`, `shipMaxBytes`, `stagingSchema`, and `copyMaxRows` (see [Federated Queries](federated-queries-reference.md#connector-properties)).
+A profile has a `name` and its `connectors`, both required. A connector has these fields:
+
+| Field | Description |
+|-------|-------------|
+| `name` | The name that queries use for it. Required |
+| `type` | The kind of connector, from the table below. Required |
+| `default` | `true` makes it the engine that queries run on (default: `false`; without one, the first connector that isn't an Iceberg REST or Unity catalog is used) |
+| `host` | Address of the service. Required for `snowflake` and `hive` (default: `localhost` for `trino`, else none) |
+| `port` | Its port (default: the usual one of the service) |
+| `useHttps` | Whether to connect with HTTPS (default: `true`, except to a Wvlet server on this machine) |
+| `user`, `password` | The login (default: `user`, without a password) |
+| `catalog`, `schema` | Catalog and schema of names that have none. `catalog` is required for `snowflake` and `unity` (default: those of the engine) |
+| `properties` | More settings, which depend on the type (default: none) |
+
+| Type | Its properties |
+|------|----------------|
+| `wvlet` | [Wvlet engine](../engines/wvlet-engine-tables-reference.md#connector-properties), or a [Wvlet server](remote-server.md#connector-properties) when it has a `host` |
+| `duckdb` | [DuckDB](../engines/duckdb.md#connector-properties) |
+| `trino` | [Trino](../engines/trino.md#connector-properties) |
+| `snowflake` | [Snowflake](../engines/snowflake.md#configuration-parameters) |
+| `hive` | [Hive](../engines/hive.md#configuration-parameters) |
+| `iceberg_rest` | [Iceberg REST catalogs](../connectors/iceberg-rest.md#properties) |
+| `unity` | [Unity Catalog](../connectors/unity-catalog.md#properties) |
+| `oltp` | [OLTP tables](../connectors/oltp.md#add-an-oltp-connector) |
+| `slack` | [Slack](slack.md#configuration) |
+
+Connectors that run queries also take the properties of [federated queries](federated-queries-reference.md#connector-properties).
 
 Use profiles with `--profile` option:
 
@@ -1014,11 +1040,32 @@ wvlet run -f query.wv --profile production
 
 | Variable | Description |
 |----------|-------------|
-| `WVLET_HOME` | The folder of your `profiles.json`, sign-ins, JDBC drivers, plugins, and the settings and [state](remote-server.md#server-state) of your servers, in place of `~/.wvlet`. An absolute path |
-| `WVLET_NO_DRIVER_INSTALL` | Set to `1` to stop downloading a missing JDBC driver on first use |
+| `WVLET_HOME` | The folder of your `profiles.json`, sign-ins, JDBC drivers, plugins, [query history](../bindings/query-history.md), and the settings and [state](remote-server.md#server-state) of your servers. An absolute path (default: `~/.wvlet`) |
+| `WVLET_HISTORY` | Set to `off` to keep no [history of the queries](../bindings/query-history.md) that programs run in-process (default: on) |
+| `WVLET_NATIVE` | Whether the JVM CLI may use its [native binary](#native-commands): `off` never does, and `debug` prints the choice (default: when it can) |
+| `WVLET_NO_UPDATE_CHECK` | *npm CLI.* Set to `1` to stop looking for a new release once a day (default: unset) |
+| `WVLET_LIBDUCKDB` | *npm and Native CLIs.* Absolute path of [DuckDB's shared library](install.md) (default: looked up in the system's folders) |
+| `WVLET_LIBRARY_PATH` | *Python and Rust.* Path of the Wvlet library to load (default: the one of the Python package, and for Rust the one [beside the program or in `lib` of `WVLET_HOME`](../bindings/rust.md)) |
+| `WVLET_NO_DRIVER_INSTALL` | Set to `1` to stop downloading a missing JDBC driver on first use (default: unset) |
 | `WVLET_DRIVER_DIR` | Where JDBC drivers are installed (default: `drivers` in `WVLET_HOME`) |
-| `WVLET_MAVEN_REPO` | Maven Central mirror for JDBC driver downloads |
-| `WVLET_FEDERATION_DISABLED` | Comma-separated steps of [federated queries](federated-queries-reference.md#turn-steps-off) to turn off, e.g. `federation_ship_small_side` |
+| `WVLET_PLUGIN_DIR` | Where `wvlet install gpu` puts the GPU plugin (default: `plugins` in `WVLET_HOME`) |
+| `WVLET_MAVEN_REPO` | Maven Central mirror for downloads of JDBC drivers and the GPU plugin (default: Maven Central) |
+| `WVLET_ENGINE_PARALLELISM` | Threads that the Wvlet engine runs a query on (default: the number of CPUs) |
+| `WVLET_FEDERATION_DISABLED` | Comma-separated steps of [federated queries](federated-queries-reference.md#turn-steps-off) to turn off, e.g. `federation_ship_small_side` (default: none) |
+| `WVLET_GPU` | Set to `off` to never load the [GPU plugin](../engines/wvlet-engine-gpu.md) (default: loaded when installed) |
+| `WVLET_GPU_POOL_FRACTION` | Share of the GPU's free memory that Wvlet takes when it starts, above 0 and up to 1 (default: 0.8) |
+| `WVLET_GPU_CACHE_FRACTION` | Share of that memory that may hold cached columns, above 0 and up to 1 (default: 0.5) |
+| `WVLET_GPU_SCAN_FORMAT` | How columns reach the GPU: `parquet` (default) or `arrow`, decoded on the CPU |
+| `WVLET_FLOW_STORE` | The [run store](../syntax/flow.md#run-stores) of flows: `file`, `sqlite`, `postgres`, or `lstore` (default: `file`) |
+| `WVLET_FLOW_STORE_URL` | Where the `lstore` run store keeps its records. Required for it |
+| `WVLET_FLOW_STORE_PG_URL` | The JDBC URL of the `postgres` run store. Required for it |
+| `WVLET_FLOW_STORE_PG_USER`, `WVLET_FLOW_STORE_PG_PASSWORD` | The login of the `postgres` run store (default: `postgres`, without a password) |
+| `WVLET_SERVER_TOKEN` | The token that `wvlet server` requires, and that commands send to the server of `--server` (default: none, and commands use that of [`wvlet login`](#wvlet-login)). With `--profile`, commands send the `token` of the connector instead |
+| `WVLET_CLUSTER_TOKEN` | The secret that a server and its [cluster workers](../engines/wvlet-engine-cluster.md) share. Required for a cluster, unless the next one is set |
+| `WVLET_CLUSTER_TOKEN_FILE` | A file with that secret, or several, one per line (default: none) |
+| `WVLET_CLUSTER_TLS_CERT`, `WVLET_CLUSTER_TLS_KEY`, `WVLET_CLUSTER_TLS_CA` | Files that [encrypt the connections](../engines/wvlet-engine-cluster.md#encrypt-the-connections) of a cluster (default: none, not encrypted) |
+
+Wvlet sets `WVLET_OUTPUT` for the [commands of flows](../syntax/flow.md#shell-commands-with-sh), and `WVLET_TASK_LOCK` for [commands on machines](remote-server.md#commands-on-machines).
 
 ## The `wv` alias
 

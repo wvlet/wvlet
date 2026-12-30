@@ -754,9 +754,9 @@ On the JVM CLI, a build runs on the flow executor as a flow named `build`, with 
 
 | Key | Description |
 |-----|-------------|
-| `name` | The project name: a letter or `_`, then letters, digits, and `_`. Optional for local use; required by `wvlet deploy` |
+| `name` | The project name: a letter or `_`, then letters, digits, and `_`. Optional for local use, required by `wvlet deploy` |
 | `target.catalog`, `target.schema` | The catalog and schema that models and flows write into by default. Both are optional |
-| `vars` | The project's [variables](#variables): the name and default value of each |
+| `vars` | The project's [variables](#variables): the name and default value of each (default: none) |
 | `runAs` | The principal a server runs the project's flows as, by default the user who deployed the revision. Unused by the CLI. Recorded with each [deployed revision](#deploy) |
 
 Unknown keys print a warning, so older `wvlet` releases can read manifests that use newer keys. Malformed JSON or an invalid `name` is an `INVALID_ARGUMENT` error that names the file.

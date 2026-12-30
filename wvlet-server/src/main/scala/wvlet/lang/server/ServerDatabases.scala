@@ -54,6 +54,8 @@ case class DatabaseEntry(
 object DatabaseConfig:
   private val NamesWrites = "manyFiles"
 
+  private[server] val keys: Set[String] = Set("path", "role", "externalId", NamesWrites)
+
   def parse(text: String, path: String = ServerFiles.Databases): ListMap[String, DatabaseEntry] =
     val reader = ConfigReader(s"databases file ${path}")
     val all    = reader
@@ -62,9 +64,9 @@ object DatabaseConfig:
       .toSeq
       .flatMap(reader.fields(_, "databases", Set.empty))
       .map { (given_, body) =>
-        val name   = given_.toLowerCase
-        val what   = s"database '${given_}'"
-        val fields = reader.fields(body, what, Set("path", "role", "externalId", NamesWrites))
+        val name                              = given_.toLowerCase
+        val what                              = s"database '${given_}'"
+        val fields                            = reader.fields(body, what, keys)
         def text(key: String): Option[String] = fields
           .get(key)
           .map(reader.textOf(_, s"the ${key} of ${what}"))

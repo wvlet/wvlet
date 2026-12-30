@@ -29,10 +29,12 @@ connector to your profile:
 }
 ```
 
-Optional properties:
+The connector takes these keys under `properties`:
 
-- **message_fetch_limit**: messages fetched per channel when scanning the `messages` table
-  (default 1000)
+| Property | Meaning |
+| --- | --- |
+| `token` | The bot token. Required, unless the connector's `password` has it |
+| `message_fetch_limit` | Messages fetched per channel when scanning the `messages` table (default: 1000) |
 
 ## Tables
 

@@ -13,20 +13,21 @@ Set these in the `properties` of a `"type": "wvlet"` connector:
 
 | Property | Meaning |
 | --- | --- |
-| `dataDir` | Folder whose data files and sub-folders (Iceberg tables or folders of Parquet files) become read-only tables, named without the extension |
-| `tables` | Object mapping table names to paths |
-| `warehouse` | Folder that keeps tables across sessions; unset, they are in memory |
-| `lstore` | Folder of an [L-Store](wvlet-engine-lstore.md) database that keeps tables across sessions, instead of `warehouse` |
-| `lstoreSchemas` | Folder that holds one L-Store database per schema, at `<folder>/<schema>` |
+| `dataDir` | Folder whose data files and sub-folders (Iceberg tables or folders of Parquet files) become read-only tables, named without the extension (default: none) |
+| `tables` | Object mapping table names to paths (default: none) |
+| `warehouse` | Folder that keeps tables across sessions (default: none, they are in memory) |
+| `lstore` | Folder of an [L-Store](wvlet-engine-lstore.md) database that keeps tables across sessions, instead of `warehouse` (default: none) |
+| `lstoreSchemas` | Folder that holds one L-Store database per schema, at `<folder>/<schema>` (default: none) |
 | `lstoreExpiryBytes`, `lstoreExpiryFiles` | Retired data file bytes (default 256 MB) or files (default 1,000) since the last expiry that make a write [expire old L-Store versions](wvlet-engine-lstore.md#retention-and-expiry) |
-| `keepSnapshots` | Number of newest snapshots to keep per warehouse table; unset, every snapshot is kept |
-| `prepareTPCH`, `tpchScaleFactor` | Register [generated TPC-H tables](wvlet-engine-sample-data.md#unqualified-table-names) |
-| `prepareTPCDS`, `tpcdsScaleFactor` | Register [generated TPC-DS tables](wvlet-engine-sample-data.md#unqualified-table-names) |
-| `binaryAsString` | `true` reads binary columns of Parquet files as `string`. Set it for files of older writers that store text without marking it as text. Tables of an Iceberg REST or Unity catalog don't use it |
-| `s3Region` | AWS region |
-| `s3Endpoint` | URL of an S3-compatible service; also `AWS_ENDPOINT_URL_S3` |
-| `s3PathStyle` | Use `endpoint/bucket/key` addresses, as MinIO needs |
-| `s3Anonymous` | Send no credentials, for public buckets |
+| `keepSnapshots` | Number of newest snapshots to keep per warehouse table (default: every snapshot) |
+| `prepareTPCH`, `tpchScaleFactor` | Register [generated TPC-H tables](wvlet-engine-sample-data.md#unqualified-table-names) (default: `false`, at scale factor 0.01) |
+| `prepareTPCDS`, `tpcdsScaleFactor` | Register [generated TPC-DS tables](wvlet-engine-sample-data.md#unqualified-table-names) (default: `false`, at scale factor 0.01) |
+| `gpu` | Whether sessions start on the [GPU](wvlet-engine-gpu.md) (default: `true` when its plugin is installed, `false` in `wvlet server`) |
+| `binaryAsString` | `true` reads binary columns of Parquet files as `string` (default: `false`). Set it for files of older writers that store text without marking it as text. Tables of an Iceberg REST or Unity catalog don't use it |
+| `s3Region` | AWS region (default: that of the AWS environment) |
+| `s3Endpoint` | URL of an S3-compatible service (default: `AWS_ENDPOINT_URL_S3`, else AWS) |
+| `s3PathStyle` | Use `endpoint/bucket/key` addresses, as MinIO needs (default: `false`) |
+| `s3Anonymous` | Send no credentials, for public buckets (default: `false`) |
 
 Relative paths resolve against the working folder. The S3 properties override the AWS environment. A name that is both a warehouse table and a `dataDir` or `tables` entry is an error.
 

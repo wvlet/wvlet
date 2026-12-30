@@ -53,10 +53,11 @@ For open-source Unity Catalog, set `"icebergPath": "iceberg"`.
 | --- | --- |
 | `uri` | The address of the server or the Databricks workspace. Required |
 | `auth` | `none` (default), `token`, or `oauth2` |
-| `token` | The bearer token, such as a Databricks personal access token, for `token` |
-| `clientId`, `clientSecret`, `scope`, `oauth2ServerUri` | The client credentials of a service principal, for `oauth2` |
+| `token` | The bearer token, such as a Databricks personal access token. Required for `token` |
+| `clientId`, `clientSecret` | The client credentials of a service principal. Required for `oauth2` |
+| `scope`, `oauth2ServerUri` | The scope and the token server, for `oauth2` (default: those of the workspace) |
 | `icebergPath` | `iceberg-rest` (default, Databricks) or `iceberg` (open source) |
-| `s3Region`, `s3Endpoint`, `s3PathStyle` | S3 settings that win over those the catalog sends. Set `s3Region` when the catalog sends no region |
+| `s3Region`, `s3Endpoint`, `s3PathStyle` | S3 settings that win over those the catalog sends (default: those). Set `s3Region` when the catalog sends no region |
 
 Refer to secrets as `${ENV_VAR}`. An unknown property is an error.
 

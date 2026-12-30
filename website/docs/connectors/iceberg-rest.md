@@ -140,15 +140,17 @@ If your catalog vends no credentials, a query fails and says so. Set `"storageCr
 | Property | Meaning |
 | --- | --- |
 | `uri` | The address of the catalog, without `/v1`. Required |
-| `warehouse` | The warehouse to open, if the catalog has several |
+| `warehouse` | The warehouse to open, if the catalog has several (default: none) |
 | `auth` | `none` (default), `token`, `oauth2`, or `sigv4` |
-| `token` | The bearer token, for `token` |
-| `clientId`, `clientSecret`, `scope`, `oauth2ServerUri` | The client credentials, for `oauth2` |
-| `region`, `service`, `awsProfile`, `roleArn`, `externalId` | How to sign, for `sigv4`. `service` is `glue` by default |
+| `token` | The bearer token. Required for `token` |
+| `clientId`, `clientSecret` | The client credentials. Required for `oauth2` |
+| `scope`, `oauth2ServerUri` | The scope and the token server, for `oauth2` (default: those of the catalog) |
+| `region` | The AWS region to sign for. Required for `sigv4` |
+| `service`, `awsProfile`, `roleArn`, `externalId` | How to sign, for `sigv4` (default: `glue` as the `service`, and the credentials that the AWS CLI would use) |
 | `storageCredentials` | `vended` (default) or `aws` |
-| `s3Region`, `s3Endpoint`, `s3PathStyle` | S3 settings that win over those the catalog sends |
-| `serverWrites` | `true` lets a [server's users write](#write-from-a-server) the tables. Needs `"storageCredentials": "aws"` |
-| `s3Anonymous` | `true` reads a public bucket without credentials. Needs `"storageCredentials": "aws"` |
+| `s3Region`, `s3Endpoint`, `s3PathStyle` | S3 settings that win over those the catalog sends (default: those) |
+| `serverWrites` | `true` lets a [server's users write](#write-from-a-server) the tables (default: `false`). Needs `"storageCredentials": "aws"` |
+| `s3Anonymous` | `true` reads a public bucket without credentials (default: `false`). Needs `"storageCredentials": "aws"` |
 
 Refer to secrets as `${ENV_VAR}`. An unknown property is an error.
 

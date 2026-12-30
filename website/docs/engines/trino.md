@@ -85,6 +85,14 @@ If a proxy handles HTTPS for Trino, let the proxy pass the `Host` and `X-Forward
 
 The `Authorization` header is sent on every request of the query lifecycle (initial submission, result pagination, and cancellation), so gateways that authenticate each request work out of the box.
 
+## Connector properties
+
+| Property | Meaning |
+| --- | --- |
+| `token` | The bearer token, in place of a password (default: none) |
+
+Those of [federated queries](../usage/federated-queries-reference.md#connector-properties) work too.
+
 ## Connecting to Trino at Treasure Data 
 
 ```jsonc title='~/.wvlet/profiles.json'

@@ -232,18 +232,20 @@ The server can start its workers as containers on [AWS ECS](https://docs.aws.ama
 
 | Setting | Description |
 |---------|-------------|
-| `region`, `cluster` | The AWS region and the ECS cluster |
-| `taskDefinition` | A family, `family:revision`, or an ARN |
-| `container` | The container in it that runs the Wvlet image |
-| `cpus` | The vCPUs of the task definition |
-| `subnets`, `securityGroups` | Where the workers run |
-| `coordinator` | URL of the server's cluster port, as the workers reach it |
-| `capacityProvider` | Such as `FARGATE_SPOT`, in place of `launchType` |
+| `launcher` | `ecs`. Required |
+| `region`, `cluster` | The AWS region and the ECS cluster. Required |
+| `taskDefinition` | A family, `family:revision`, or an ARN. Required |
+| `container` | The container in it that runs the Wvlet image. Required |
+| `cpus` | The vCPUs of the task definition. Required |
+| `subnets` | Where the workers run. Required |
+| `securityGroups` | The security groups of the workers (default: that of the VPC) |
+| `coordinator` | URL of the server's cluster port, as the workers reach it. Required |
+| `capacityProvider` | Such as `FARGATE_SPOT`, in place of `launchType` (default: none) |
 | `launchType` | `FARGATE` (default) or `EC2` |
 | `port` | Port of the workers' pages (default: 9092) |
 | `drainSeconds` | How long a worker that ECS stops may take to finish its tasks (default: 110). Keep it shorter than the container's `stopTimeout`, which may be longer than 120 seconds only on EC2 |
 | `launchTimeoutSeconds` | How long a worker may take to join (default: 300) |
-| `endpoint` | URL of the ECS API, if it isn't the region's |
+| `endpoint` | URL of the ECS API (default: the region's) |
 
 ## Upgrade
 

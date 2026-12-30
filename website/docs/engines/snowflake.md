@@ -48,8 +48,9 @@ wvlet run -p snowflake -f report.wv
 - **host**: Your Snowflake account identifier (e.g., `myorg-myaccount`). The connector will automatically append `.snowflakecomputing.com`.
 - **user**: Your Snowflake username
 - Authentication, one of the following. Snowflake requires MFA for people who sign in with a password and rejects passwords for service users, so use a key pair or a token for the connector:
-  - **properties.private_key_file**: Path to a PKCS#8 private key (`.p8`) whose public key is assigned to the user ([key-pair authentication](https://docs.snowflake.com/en/user-guide/key-pair-auth)). Set **properties.private_key_pwd** when the key is encrypted.
-  - **properties.token**: A [programmatic access token](https://docs.snowflake.com/en/user-guide/programmatic-access-tokens).
+  - **properties.private_key_file**: (Optional) Path to a PKCS#8 private key (`.p8`) whose public key is assigned to the user ([key-pair authentication](https://docs.snowflake.com/en/user-guide/key-pair-auth)).
+  - **properties.private_key_pwd**: (Optional) The passphrase of an encrypted private key
+  - **properties.token**: (Optional) A [programmatic access token](https://docs.snowflake.com/en/user-guide/programmatic-access-tokens).
   - **password**: A password, for accounts that still accept one.
 - **catalog**: The database name to connect to
 - **schema**: The schema name (default: `PUBLIC`)
