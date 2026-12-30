@@ -24,14 +24,24 @@ import wvlet.lang.engine.exec.RemoteTooLargeException
 import wvlet.uni.cloud.CloudErrorCode
 import wvlet.uni.cloud.CloudException
 import wvlet.uni.cloud.parquet.ParquetException
+import wvlet.uni.cloud.storage.AzureConfig
+import wvlet.uni.cloud.storage.GcsConfig
+import wvlet.uni.cloud.storage.ObjectStore
+import wvlet.uni.cloud.storage.S3Config
 import wvlet.uni.cloud.storage.StorageErrorCode
 import wvlet.uni.http.Http
+import wvlet.uni.http.HttpAsyncChannel
 import wvlet.uni.http.HttpChannel
+import wvlet.uni.http.HttpChannelFactory
 import wvlet.uni.http.HttpClientConfig
 import wvlet.uni.http.HttpException
+import wvlet.uni.http.HttpExceptionClassifier
 import wvlet.uni.http.HttpMethod
 import wvlet.uni.http.Request
 import wvlet.uni.http.Response
+import wvlet.uni.rx.Rx
+
+import java.util.concurrent.TimeUnit
 
 /** One version of a remote object: every read of a query must find it unchanged */
 case class ObjectVersion(size: Long, etag: Option[String], lastModified: Option[String]):
@@ -72,6 +82,86 @@ private[catalog] object RemoteHttp:
 
   lazy val config: HttpClientConfig     = Http.client.noFollowRedirects.noRetry
   private lazy val channel: HttpChannel = config.channelFactory.newChannel
+
+  /**
+    * `base` for a store that uni opens, sending a GET or HEAD again after the I/O errors that uni
+    * takes as final, such as a closed connection. After the last attempt the error itself is
+    * raised. A write that failed may have landed, so uni's own rules decide about it
+    */
+  def retryingReads(base: HttpClientConfig): HttpClientConfig =
+    val factory = base.channelFactory
+    base.withChannelFactory(
+      new HttpChannelFactory:
+        override def newChannel: HttpChannel           = RetryingReads(factory.newChannel)
+        override def newAsyncChannel: HttpAsyncChannel = AsyncRetryingReads(factory.newAsyncChannel)
+    )
+
+  /** The store of `scheme`, whose requests are sent as [[retryingReads]] says */
+  private[engine] def openStore(
+      scheme: String,
+      s3: => S3Config,
+      gcs: => GcsConfig,
+      azure: => AzureConfig
+  ): ObjectStore =
+    scheme match
+      case "s3" =>
+        ObjectStore.s3(s3.withHttpClient(retryingReads(s3.httpClient)))
+      case "gs" =>
+        ObjectStore.gcs(gcs.withHttpClient(retryingReads(gcs.httpClient)))
+      case _ =>
+        ObjectStore.azure(azure.withHttpClient(retryingReads(azure.httpClient)))
+
+  // Not after a refused certificate, which stays refused, or a timeout, which was a long wait
+  private val finalErrors = Seq("javax.net.ssl.", "java.net.http.HttpTimeoutException")
+
+  /** Whether `e`, or what an async client wrapped in it, lost a read that uni won't send again */
+  private def isLostRead(r: Request, e: Throwable): Boolean =
+    val cause =
+      e match
+        case io: java.io.IOException =>
+          io
+        case _ =>
+          e.getCause
+    (r.method == HttpMethod.GET || r.method == HttpMethod.HEAD) &&
+    cause.isInstanceOf[java.io.IOException] &&
+    !HttpExceptionClassifier.classifyExecutionFailure(e).isRetryable &&
+    !finalErrors.exists(cause.getClass.getName.startsWith)
+
+  private class RetryingReads(channel: HttpChannel) extends HttpChannel:
+    override def send(request: Request, config: HttpClientConfig): Response =
+      def attempt(n: Int): Response =
+        try
+          channel.send(request, config)
+        catch
+          case e: Exception if n + 1 < MaxAttempts && isLostRead(request, e) =>
+            RemoteCall.pause(100L << n)
+            attempt(n + 1)
+      attempt(0)
+
+    override def close(): Unit = channel.close()
+
+  private class AsyncRetryingReads(channel: HttpAsyncChannel) extends HttpAsyncChannel:
+    override def send(request: Request, config: HttpClientConfig): Rx[Response] =
+      def attempt(n: Int): Rx[Response] = channel
+        .send(request, config)
+        .recoverWith {
+          case e: Exception if n + 1 < MaxAttempts && isLostRead(request, e) =>
+            Rx.delay(100L << n, TimeUnit.MILLISECONDS).flatMap(_ => attempt(n + 1))
+        }
+      attempt(0)
+
+    override def sendStreaming(request: Request, config: HttpClientConfig): Rx[Array[Byte]] =
+      channel.sendStreaming(request, config)
+
+    override def sendStreaming(
+        request: Request,
+        config: HttpClientConfig,
+        onResponse: Response => Unit
+    ): Rx[Array[Byte]] = channel.sendStreaming(request, config, onResponse)
+
+    override def close(): Unit = channel.close()
+
+  end AsyncRetryingReads
 
   private def isTransient(status: Int): Boolean =
     status == 408 || status == 429 || status == 500 || status == 502 || status == 503 ||

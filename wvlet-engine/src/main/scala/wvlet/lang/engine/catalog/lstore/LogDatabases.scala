@@ -19,6 +19,7 @@ import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.ObjectDatabases
+import wvlet.lang.engine.catalog.RemoteHttp
 import wvlet.lang.engine.catalog.RemoteS3
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.StoreAccess
@@ -271,17 +272,14 @@ object LogDatabases:
         StoreAccess()
 
   private def serviceStore(uri: ObjectUri, access: StoreAccess): ObjectStore =
-    uri.scheme match
-      case "s3" =>
-        val c = RemoteS3.config(access.s3)
-        ObjectStore.s3(
-          access.profile.fold(c)(p => c.withCredentials(AwsCredentialsProvider.profile(p)))
-        )
-      case "gs" =>
-        ObjectStore.gcs(access.endpoint.fold(GcsConfig.default)(GcsConfig.default.withEndpoint))
-      case _ =>
-        ObjectStore.azure(
-          access.endpoint.fold(AzureConfig.default)(AzureConfig.default.withEndpoint)
-        )
+    def s3 =
+      val c = RemoteS3.config(access.s3)
+      access.profile.fold(c)(p => c.withCredentials(AwsCredentialsProvider.profile(p)))
+    RemoteHttp.openStore(
+      uri.scheme,
+      s3,
+      access.endpoint.fold(GcsConfig.default)(GcsConfig.default.withEndpoint),
+      access.endpoint.fold(AzureConfig.default)(AzureConfig.default.withEndpoint)
+    )
 
 end LogDatabases

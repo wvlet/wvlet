@@ -24,6 +24,7 @@ import wvlet.lang.engine.RangeServer
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.RemoteFiles
+import wvlet.lang.engine.catalog.RemoteS3
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.SourceDescriptor
@@ -33,6 +34,11 @@ import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.cloud.parquet.ParquetTableFormat
 import wvlet.uni.cloud.parquet.ParquetWriteMode
+import wvlet.uni.http.HttpChannel
+import wvlet.uni.http.HttpChannelFactory
+import wvlet.uni.http.HttpClientConfig
+import wvlet.uni.http.Request
+import wvlet.uni.http.Response
 import wvlet.uni.test.UniTest
 import wvlet.uni.weaver.Weaver
 
@@ -42,6 +48,7 @@ import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPOutputStream
 import scala.jdk.CollectionConverters.*
 
@@ -297,6 +304,32 @@ class ClusterRemoteIcebergTest extends UniTest:
     server.requests.clear()
     intercept[WvletLangException](rows(d)).statusCode shouldBe StatusCode.PERMISSION_DENIED
     requested("/other/") shouldBe 0
+  }
+
+  test("should go on when a connection closes while a table's metadata is read from S3") {
+    fresh()
+    // Settings of its own, as the process keeps the clients
+    val settings = s3.withRegion("us-west-2")
+    val config   = RemoteS3.config(settings)
+    val broken   = ConcurrentHashMap.newKeySet[String]()
+    val closing  =
+      new HttpChannelFactory:
+        private val factory                  = config.httpClient.channelFactory
+        override def newAsyncChannel         = factory.newAsyncChannel
+        override def newChannel: HttpChannel =
+          val channel = factory.newChannel
+          new HttpChannel:
+            override def send(r: Request, c: HttpClientConfig): Response =
+              if r.uri.contains("/metadata/") && broken.add(r.uri) then
+                throw java.io.IOException("connection closed locally")
+              channel.send(r, c)
+    RemoteS3.setConfig(
+      settings,
+      config.withHttpClient(config.httpClient.withChannelFactory(closing))
+    )
+    val d = ParquetSource("t", s3Url, s3 = settings).forQuery(cacheFooters = true).descriptor.get
+    rows(d) shouldBe 55
+    broken.asScala.count(_.contains(".avro")) > 0 shouldBe true
   }
 
   test("should return DuckDB's rows for TPC-H over tables with delete files on S3") {
