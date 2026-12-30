@@ -17,6 +17,8 @@ Compile a Wvlet query to SQL.
 - `target` (Optional[str]): Target SQL dialect. Valid values:
   - `"duckdb"` - DuckDB SQL dialect
   - `"trino"` - Trino/Presto SQL dialect
+  - `"snowflake"` - Snowflake SQL dialect
+  - `"hive"` - Hive SQL dialect
   - `None` - Use default SQL dialect
 
 **Returns:**
@@ -147,12 +149,13 @@ export WVLET_LIBRARY_PATH=/opt/wvlet/lib/libwvlet.so
 
 The SDK attempts to load the native library in the following order:
 
-1. From the bundled `wvlet/libs/` directory based on platform:
+1. The file named by `WVLET_LIBRARY_PATH`
+2. The library in the package's `wvlet/libs/` directory for your platform:
    - Linux x86_64: `wvlet/libs/linux_x86_64/libwvlet.so`
    - Linux ARM64: `wvlet/libs/linux_aarch64/libwvlet.so`
    - macOS ARM64: `wvlet/libs/darwin_arm64/libwvlet.dylib`
-
-2. From system library paths (if installed separately)
+   - Windows x86_64: `wvlet/libs/windows_x86_64/wvlet.dll`
+   - Windows ARM64: `wvlet/libs/windows_arm64/wvlet.dll`
 
 ## Query Syntax
 
@@ -241,10 +244,10 @@ select
 Wvlet supports the following SQL data types:
 
 - **Numeric**: `int`, `long`, `decimal`, `float`, `double`
-- **String**: `string`, `varchar(n)`, `char(n)`
+- **String**: `string`, `varchar[n]`
 - **Temporal**: `date`, `time`, `timestamp`
 - **Boolean**: `boolean`
-- **Complex**: `array<T>`, `map<K,V>`, `struct<...>`
+- **Complex**: `array[T]`, `map[K,V]`; name a struct with a `type` definition
 - **Special**: `null`, `any`
 
 ## Best Practices
@@ -308,18 +311,6 @@ Wvlet supports the following SQL data types:
    - Ensure native library is properly loaded
    - Reuse compiler instances
    - Consider batch compilation for multiple queries
-
-### Debug Mode
-
-Enable debug logging to troubleshoot issues:
-
-```python
-import logging
-logging.basicConfig(level=logging.DEBUG)
-
-from wvlet import compile
-sql = compile("from users select *")  # Will show debug output
-```
 
 ## Version Information
 

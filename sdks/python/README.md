@@ -308,11 +308,11 @@ pip install -e ".[dev]"
 # Run all tests
 pytest
 
-# Run with coverage
+# Run with coverage (needs `pip install pytest-cov`)
 pytest --cov=wvlet
 
 # Run specific test
-pytest tests/test_compiler.py::test_basic_compilation
+pytest tests/test_compiler.py::test_compile_simple_query
 ```
 
 ### Building Wheels
@@ -334,23 +334,18 @@ If you see an error about the native library not being found:
 1. Check your platform is supported (see Supported Platforms)
 2. Ensure you have the latest version: `pip install --upgrade wvlet`
 3. Try reinstalling: `pip install --force-reinstall wvlet`
-4. Use CLI fallback by installing the Wvlet CLI
+4. Compile with the Wvlet CLI instead: `wvlet compile "from users"`
 
 ### Compilation Errors
 
 For query compilation errors:
 
 1. Check query syntax matches [Wvlet documentation](https://wvlet.org/docs/syntax/)
-2. Use the CLI to validate: `wvlet compile "your query"`
-3. Enable debug logging:
-   ```python
-   import logging
-   logging.basicConfig(level=logging.DEBUG)
-   ```
+2. Use the CLI to see the error and its position: `wvlet compile "your query"`
 
 ## Contributing
 
-Contributions are welcome! Please see the [main project contributing guide](https://github.com/wvlet/wvlet/blob/main/CONTRIBUTING.md).
+Contributions are welcome! Please see the [build guide](https://wvlet.org/docs/development/build/).
 
 ## License
 

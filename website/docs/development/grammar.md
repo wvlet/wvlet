@@ -75,6 +75,9 @@ statement : importStatement
           | restoreStatement
           | 'truncate' qualifiedId
           | saveBlockStatement
+          | privilegeStatement
+          | workspaceStatement
+          | advanceStatement
 
 importStatement: 'import' importRef
 importRef      : qualifiedId ('.' '*')?
@@ -97,11 +100,15 @@ createStatement: 'create' 'schema' qualifiedId ('in' stringLiteral)? ifNotExists
                | 'create' 'table' qualifiedId 'clone' qualifiedId tablePin?
                | 'create' 'snapshot' identifier
                | 'create' 'branch' identifier ('at' 'version' INTEGER_VALUE)?
+               | 'create' 'workspace' qualifiedId ifNotExists? saveOptions?
+               | 'create' 'subscription' identifier ('on' qualifiedId (',' qualifiedId)*)? saveOptions?
 
 dropStatement: 'drop' 'schema' qualifiedId ifExists? saveOptions?   # with cascade: true
              | 'drop' 'table' qualifiedId ifExists?
              | 'drop' 'view' qualifiedId ifExists?
              | 'drop' 'branch' identifier
+             | 'drop' 'workspace' qualifiedId ifExists?
+             | 'drop' 'subscription' identifier
 
 ifNotExists: 'if' 'not' 'exists'
 ifExists   : 'if' 'exists'
@@ -120,6 +127,26 @@ reshapeOp       : 'add' identifier ':' dataType
 
 restoreStatement: 'restore' 'table' qualifiedId tablePin? ('as' qualifiedId)?
 
+privilegeStatement: 'grant' privilege (',' privilege)* 'on' securable 'to' grantee
+                  | 'revoke' privilege (',' privilege)* 'on' securable 'from' grantee
+privilege : 'all' 'privileges'? | identifier
+securable : ('catalog' | 'database' | 'schema' | 'table' | 'connection' | 'org' | 'project') qualifiedId
+grantee   : ('user' | 'group' | 'org') (identifier | stringLiteral)
+
+// Files of a workspace, and merges of branches
+workspaceStatement: 'put' stringLiteral 'to' qualifiedId ('/' stringLiteral)? saveOptions?
+                  | 'remove' workspacePath (',' workspacePath)* saveOptions?
+                  | 'merge' 'branch' identifier ('into' identifier)? saveOptions?
+                  | 'resolve' workspacePath 'using' ('ours' | 'theirs' | 'base' | stringLiteral) saveOptions?
+                  | 'abort' 'merge' stringLiteral?
+                  | 'revert' 'changeset' changeset saveOptions?
+                  | 'cherry-pick' 'changeset' changeset ('from' 'branch' identifier)? saveOptions?
+                  | 'rebase' 'branch' identifier 'onto' identifier ('as' identifier)?
+workspacePath     : qualifiedId '/' stringLiteral
+changeset         : INTEGER_VALUE ('.' INTEGER_VALUE)?    # a version, and a transaction in it
+
+advanceStatement: 'advance' 'subscription' identifier 'to' 'version' INTEGER_VALUE
+
 // Block forms of the save and append operators
 saveBlockStatement: 'save' 'to' updateTarget ifNotExists? saveOptions? '{' queryBody '}'
                   | 'save' 'as' 'view' qualifiedId '{' queryBody '}'
@@ -133,13 +160,15 @@ forLoop: 'for' identifier 'in' expression ('until' expression)? '{' statements '
 transactionBlock: 'transaction' '{' statements '}'
 
 showCommand: 'show' ('models' | 'tables' | 'schemas' | 'databases' | 'columns') ('in' qualifiedId)? queryBlock*
-           | 'show' 'versions' 'in' qualifiedId queryBlock*
+           | 'show' ('versions' | 'log') 'in' qualifiedId queryBlock*
+           | 'show' 'diff' 'in' qualifiedId 'from' 'version' INTEGER_VALUE ('to' 'version' INTEGER_VALUE)? queryBlock*
+           | 'show' 'grants' ('on' securable | 'to' grantee)? queryBlock*
            | 'show' showType queryBlock*
            | 'show' 'createView' primaryExpression queryBlock*
            | 'show' 'query' primaryExpression
 // The remaining ShowType names
 showType   : 'catalogs' | 'functions' | 'createTable' | 'createSchema' | 'createMaterializedView'
-           | 'createFunction' | 'grants' | 'stats' | 'branches' | 'currentRoles' | 'roleGrants'
+           | 'createFunction' | 'stats' | 'branches' | 'subscriptions' | 'currentRoles' | 'roleGrants'
            | 'session'
 
 executeCommand: 'execute' expression
@@ -188,8 +217,11 @@ defParam   : identifier ':' identifier '*'? ('=' expression)?   # '*' for variab
 // A top-level def whose body starts with a query operator
 // (where, select, group, order, limit, agg, add, exclude, shift, rename, pivot, unpivot, test)
 // defines a partial query, applied with `apply name` or `apply name(args)` (`apply` may be `|` or omitted)
-defStatement: funDef
-            | 'def' funName defParams? '=' queryBlock+
+// Only a top-level def has a script, run by `native '<path>'`, or returns rows, `: (name: type, ...)`
+defStatement: 'def' funName defParams? context? (':' (dataType | rowType))? ('=' defBody)?
+            | 'def' funName defParams? context? '=' queryBlock+
+defBody     : 'native' stringLiteral? | expression
+rowType     : '(' defParam (',' defParam)* ')'
 
 valDef     : 'val' identifier (':' identifier)? '=' expression
            | 'val' identifier '(' namedType (',' namedType)* ')' '=' expression   # table value, e.g. val t(id, name) = [...]
@@ -205,7 +237,8 @@ flowCondition: 'depends' 'on' identifier
 stageDef     : 'stage' identifier ('if' stageTrigger)? configBlock? ('in' identifier)? '=' stageInput
                ('depends' 'on' identifier (',' identifier)*)?
 stageInput   : querySingle update?              # starts with 'from'; update is save to or append to
-             | 'merge' identifier (',' identifier)* queryBlock*
+             | 'merge' identifier (',' identifier)* ('on' expression)? ('|' queryBlock+)?
+             | shellCommand
              | relation
              | /* empty, when followed by 'depends' */
 stageTrigger : stageTrigger 'or' stageTrigger
@@ -264,12 +297,16 @@ tablePin: 'at' 'version' INTEGER_VALUE
 
 update       : 'save' 'to' updateTarget ifNotExists? saveOptions?
              | 'save' 'as' 'view' qualifiedId
-             | 'append' 'to' updateTarget appendColumns? appendKeys?
+             | 'append' 'to' updateTarget appendColumns? (appendKeys mergeClause*)?
              | 'delete'
              | 'update' assignment (',' assignment)*
 updateTarget : qualifiedId | stringLiteral
 appendColumns: '(' (identifier (',' identifier)*)? ')'
 appendKeys   : 'on' identifier (',' identifier)*
+mergeClause  : 'when' ('matched' | 'unmatched' | 'missing') ('and' expression)? 'then' mergeAction
+mergeAction  : 'update' assignment (',' assignment)*
+             | 'delete'
+             | 'insert' (assignment (',' assignment)*)?
 assignment   : identifier '=' expression
 saveOptions  : 'with' saveOption (',' saveOption)* ','?
 saveOption   : identifier ':' expression
@@ -303,7 +340,7 @@ queryBlock: '|' queryBlock  // pipe operator for explicit split
           | ('intersect' | 'except') 'all'? 'from'? relation
           | 'dedup'
           | 'describe'
-          | 'debug' '{' (queryBlock | update)* '}'
+          | 'debug' '{' (queryBlock | update)* '}'                              # any update but 'update'
           | flowOp
           | 'apply'? identifier ('(' (functionArg (',' functionArg)*)? ')')?   # partial query application
 
@@ -341,13 +378,14 @@ unpivotItem: identifier? 'for' identifier 'in' '(' identifier (',' identifier)* 
 
 flowOp: 'route' ('by' expression)? '{' (routeCase ';'*)* '}'
       | 'fork' '{' (stageDef ';'*)* '}'
-      | 'wait' '(' expression ')'
+      | 'wait' '(' configValue ')'               # a duration, e.g. wait(5m)
       | 'wait' 'until' expression
       | 'activate' '(' expression (',' activateParam)* ')'
       | 'activity' expression
-      | 'for' 'each' expression 'activity' expression
+      | 'for' 'each' expression ('activity' expression | shellCommand)
       | 'end' '(' ')'
       | '->' identifier    # jump to a flow
+shellCommand: strInterpolation                  # sh"...", only in a stage
 routeCase: 'case' expression '->' identifier   # with 'by', an integer case is a percentage
          | 'else' '->' identifier
 ```
@@ -371,7 +409,7 @@ valueExpression   : ('-' | '+') valueExpression
                   | valueExpression 'should' 'not'? ('be' 'exactly'? | 'contain') booleanExpression   # test assertion
 
 arithmeticOperator: '+' | '-' | '*' | '/' | '%'
-comparisonOperator: '=' | '==' | '!=' | 'is' | 'is' 'not' | '<' | '<=' | '>' | '>='
+comparisonOperator: '=' | '!=' | 'is' | 'is' 'not' | '<' | '<=' | '>' | '>='
 
 // Expression that can be chained with '.' operator
 primaryExpression : 'this'
@@ -388,7 +426,8 @@ primaryExpression : 'this'
                   | '{' (structField (',' structField)*)? '}'                     # struct
                   | '{' array (',' array)* ','? '}'                               # rows in any order, after 'should be'
                   | 'map' '{' (mapEntry (',' mapEntry)*)? '}'                     # map value
-                  | strInterpolation
+                  | strInterpolation                                              # s"..." or sql"..."
+                  | ('cast' | 'try_cast') '(' expression 'as' dataType ')'
                   | lambdaExpr
                   | identifier
                   | primaryExpression '.' identifier
@@ -401,6 +440,8 @@ array             : '[' (expression (',' expression)* ','?)? ']'
 structField       : (stringLiteral | identifier) ':' expression
 mapEntry          : identifier ':' expression
 functionArg       : 'distinct'? (identifier ('=>' | ':=') expression   # named argument
+                                | identifier ':' expression             # named argument of a table function
+                                | 'since' ':' 'subscription' stringLiteral   # of changes(...)
                                 | identifier '=' expression             # named argument of a table function, flow, or def parameter; otherwise a comparison
                                 | expression)
 
@@ -421,5 +462,6 @@ frameSpec         : 'rows' '[' frameBound? ',' frameBound? ']'
 // An omitted bound is unbounded
 frameBound        : '-'? INTEGER_VALUE
 
-dataType          : identifier typeParams?
+dataType          : identifier ('[' dataTypeArg (',' dataTypeArg)* ']')?
+dataTypeArg       : INTEGER_VALUE | dataType                   # e.g. decimal[15, 2], array[array[int]]
 ```

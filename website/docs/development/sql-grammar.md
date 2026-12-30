@@ -65,6 +65,9 @@ statement:
   |   insert
   |   WITH [ RECURSIVE ] withItem [, withItem ]* insert
   |   delete
+  |   updateStatement
+  |   merge
+  |   privilegeStatement
   |   createSchema
   |   createView
   |   createTable
@@ -117,6 +120,8 @@ explainOption:
 
 explainable:
       query                 // starting with SELECT or WITH
+  |   insert
+  |   updateStatement
   |   WITH [ RECURSIVE ] withItem [, withItem ]* insert
   |   values
   |   createSchema
@@ -134,12 +139,27 @@ insert:
       INSERT INTO [ TABLE ] qualifiedName [ '(' column [, column ]* ')' ] query
   |   INSERT OVERWRITE TABLE qualifiedName query
 
+updateStatement:
+      UPDATE qualifiedName SET assign [, assign ]* [ WHERE booleanExpression ]
+
 merge:
-      MERGE INTO qualifiedName [ alias ]
-      USING tablePrimary
-      ON booleanExpression
-      [ WHEN MATCHED THEN UPDATE SET assign [, assign ]* ]
-      [ WHEN NOT MATCHED THEN INSERT values ]
+      MERGE INTO qualifiedName [ [ AS ] alias ]
+      USING tablePrimary [ [ AS ] alias ]
+      ON booleanExpression  // equality of same-named columns of the two sides, joined by AND
+      [ WHEN [ NOT ] MATCHED [ BY { SOURCE | TARGET } ] [ AND booleanExpression ] THEN mergeAction ]*
+      // BY follows NOT MATCHED only
+
+mergeAction:
+      UPDATE SET assign [, assign ]*
+  |   DELETE
+  |   INSERT '(' column [, column ]* ')' VALUES '(' expression [, expression ]* ')'
+
+privilegeStatement:
+      GRANT privilege [, privilege ]* ON [ objectKind ] qualifiedName TO grantee
+  |   REVOKE privilege [, privilege ]* ON [ objectKind ] qualifiedName FROM grantee
+
+grantee:
+      [ USER | GROUP | ORG ] name
 
 assign:
       identifier '=' expression
@@ -202,7 +222,7 @@ show:
   |   SHOW CATALOGS [ LIKE expression ]
   |   SHOW COLUMNS FROM qualifiedName [ LIKE expression ]
   |   SHOW FUNCTIONS [ LIKE expression ]
-  |   SHOW GRANTS [ ON [ TABLE ] qualifiedName ]
+  |   SHOW GRANTS [ ON [ objectKind ] qualifiedName | TO grantee ]
   |   SHOW STATS FOR qualifiedName
   |   SHOW BRANCHES [ { FROM | IN } TABLE qualifiedName ]
   |   SHOW CURRENT ROLES [ { FROM | IN } qualifiedName ]
@@ -255,7 +275,7 @@ hiveWriteClause:
       // CLUSTER BY can't be combined with DISTRIBUTE BY or SORT BY
 
 select:
-      SELECT [ DISTINCT ]
+      SELECT [ ALL | DISTINCT ]
           projectItem [, projectItem ]*
       [ FROM tableExpression ]
       [ WHERE booleanExpression ]
@@ -338,12 +358,12 @@ booleanExpression:
 valueExpression:
       arithmeticExpression
   |   valueExpression { '=' | '!=' | '<>' | '<' | '>' | '<=' | '>=' } arithmeticExpression
-  |   valueExpression IS [ NOT ] { NULL | TRUE | FALSE }
+  |   valueExpression IS [ NOT ] { NULL | TRUE | FALSE | UNKNOWN }
   |   valueExpression IS [ NOT ] DISTINCT FROM arithmeticExpression
   |   valueExpression [ NOT ] IN '(' { query | valueExpression [, valueExpression ]* } ')'
   |   valueExpression [ NOT ] LIKE arithmeticExpression [ ESCAPE valueExpression ]
   |   valueExpression [ NOT ] RLIKE arithmeticExpression
-  |   valueExpression BETWEEN arithmeticExpression AND arithmeticExpression
+  |   valueExpression [ NOT ] BETWEEN arithmeticExpression AND arithmeticExpression
 
 arithmeticExpression:
       arithmeticExpression { '+' | '-' } arithmeticExpression
@@ -381,7 +401,7 @@ primaryExpression:
   |   ARRAY '(' [ expression [, expression ]* ] ')'
   |   MAP '{' [ expression ':' expression [, expression ':' expression ]* ] '}'
   |   MAP '(' [ expression [, expression ]* ] ')'
-  |   INTERVAL [ '+' | '-' ] literal intervalField [ TO intervalField ]
+  |   INTERVAL [ '+' | '-' ] literal [ intervalField [ TO intervalField ] ]
   |   { DATE | TIME | TIMESTAMP } stringLiteral
   |   DECIMAL literal
   |   JSON stringLiteral
@@ -477,4 +497,4 @@ qualifiedName:
       identifier [ '.' identifier ]*
 ```
 
-`UPSERT`, `UPDATE`, and a top-level `MERGE` don't parse today, although `SqlParser` has code for them. `MERGE` parses only after `EXPLAIN` or `PREPARE`.
+`UPSERT` doesn't parse today.
