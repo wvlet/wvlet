@@ -58,7 +58,7 @@ from wvlet import compile
 # Compile a simple query
 sql = compile("from users select name, age where age > 18")
 print(sql)
-# Output: SELECT name, age FROM users WHERE age > 18
+# select name, age from users where age > 18
 
 # Use model references
 sql = compile("""
@@ -88,8 +88,8 @@ sql = compile("from orders where status = 'completed' select order_id, total")
 
 # With joins
 sql = compile("""
-from orders o
-join customers c on o.customer_id = c.id
+from orders as o
+join customers as c on o.customer_id = c.id
 select o.order_id, c.name, o.total
 """)
 ```
@@ -123,7 +123,7 @@ from sales
 select 
   date,
   amount,
-  sum(amount) over (order by date rows 7 preceding) as rolling_7day_sum
+  sum(amount) over (order by date rows [-6, 0]) as rolling_7day_sum
 """)
 ```
 
@@ -133,7 +133,7 @@ select
 sql = compile("""
 model ActiveUsers = {
   from users 
-  where last_login > current_date - interval '30' day
+  where last_login > current_date - '30 days':duration
   select user_id, email
 }
 
@@ -147,8 +147,9 @@ select count(*) as active_user_count
 ```python
 sql = compile("""
 from sales
+pivot on category in ('Electronics', 'Clothing', 'Food')
 group by date
-pivot sum(amount) for category in ('Electronics', 'Clothing', 'Food')
+agg amount.sum
 """)
 ```
 
@@ -246,7 +247,7 @@ from wvlet import compile
 
 # Compile Wvlet to SQL
 wvlet_query = """
-from sales.csv
+from 'sales.csv'
 where region = 'North America'
 group by date
 agg sum(amount) as total_sales
@@ -269,8 +270,8 @@ from wvlet import compile
 engine = create_engine("postgresql://user:pass@localhost/db")
 
 wvlet_query = """
-from orders o
-join customers c on o.customer_id = c.id
+from orders as o
+join customers as c on o.customer_id = c.id
 where o.created_at > current_date - 7
 group by c.name
 agg sum(o.total) as weekly_total
@@ -307,11 +308,11 @@ pip install -e ".[dev]"
 # Run all tests
 pytest
 
-# Run with coverage
+# Run with coverage (needs `pip install pytest-cov`)
 pytest --cov=wvlet
 
 # Run specific test
-pytest tests/test_compiler.py::test_basic_compilation
+pytest tests/test_compiler.py::test_compile_simple_query
 ```
 
 ### Building Wheels
@@ -333,23 +334,18 @@ If you see an error about the native library not being found:
 1. Check your platform is supported (see Supported Platforms)
 2. Ensure you have the latest version: `pip install --upgrade wvlet`
 3. Try reinstalling: `pip install --force-reinstall wvlet`
-4. Use CLI fallback by installing the Wvlet CLI
+4. Compile with the Wvlet CLI instead: `wvlet compile "from users"`
 
 ### Compilation Errors
 
 For query compilation errors:
 
 1. Check query syntax matches [Wvlet documentation](https://wvlet.org/docs/syntax/)
-2. Use the CLI to validate: `wvlet compile "your query"`
-3. Enable debug logging:
-   ```python
-   import logging
-   logging.basicConfig(level=logging.DEBUG)
-   ```
+2. Use the CLI to see the error and its position: `wvlet compile "your query"`
 
 ## Contributing
 
-Contributions are welcome! Please see the [main project contributing guide](https://github.com/wvlet/wvlet/blob/main/CONTRIBUTING.md).
+Contributions are welcome! Please see the [build guide](https://wvlet.org/docs/development/build/).
 
 ## License
 

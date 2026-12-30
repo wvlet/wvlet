@@ -20,7 +20,7 @@ Area contracts and the gates that guard them. Start with [`ARCHITECTURE.md`](../
 | [Embedding](embedding.md) | The in-process `WvletEmbed` API and the result contract of the language bindings |
 | [User-defined functions](udf.md) | Host-registered functions: declaration, opacity in the optimizer, `UdfPolicy`, `UDF_ERROR` |
 | [Access control](access-control.md) | Principals, grants, the compile-time access check, hiding, the scan assertion |
-| [Server](server.md) | Query lifecycle, sessions, and the planned query manager |
+| [Server](server.md) | The HTTP server and its files, identity, query lifecycle, protocols, monitoring, cluster, projects, limits, and remote access |
 | [Jobs](jobs.md) | The job model, fenced state changes, the durable job store and its `wvlet_server` mirror, retention |
 | [Flow state](flow-state.md) | The contract of flow run stores, and the layout of the run store on object storage |
 | [Connectors](connectors.md) | Connector modules, registration, test dependencies |

@@ -55,8 +55,8 @@ def sales_analysis():
         agg sum(amount) as sales_last_year
     }
     
-    from CurrentYearSales c
-    left join LastYearSales l on c.month = l.month
+    from CurrentYearSales as c
+    left join LastYearSales as l on c.month = l.month
     select 
         c.month,
         c.sales_current,
@@ -97,12 +97,12 @@ def customer_segmentation():
             when lifetime_value > 5000 then 'High Value'
             when lifetime_value > 1000 then 'Regular'
             else 'Low Value'
-        end as customer_segment,
+        as customer_segment,
         case
             when last_order_date > current_date - 30 then 'Active'
             when last_order_date > current_date - 90 then 'At Risk'
             else 'Churned'
-        end as customer_status
+        as customer_status
     """
     
     sql = compile(query)
@@ -117,8 +117,8 @@ def product_performance():
     
     query = """
     model ProductSales = {
-        from order_items oi
-        join products p on oi.product_id = p.id
+        from order_items as oi
+        join products as p on oi.product_id = p.id
         group by p.category, p.name as product_name
         agg 
             sum(oi.quantity) as units_sold,
@@ -156,8 +156,8 @@ def cohort_analysis():
     }
     
     model CohortActivity = {
-        from orders o
-        join UserCohorts uc on o.user_id = uc.user_id
+        from orders as o
+        join UserCohorts as uc on o.user_id = uc.user_id
         group by uc.cohort_month, date_trunc('month', o.order_date) as activity_month
         agg count(distinct o.user_id) as active_users
     }
@@ -187,10 +187,10 @@ def funnel_analysis():
         from events
         group by user_id
         agg 
-            max(case when event_name = 'page_view' then 1 else 0 end) as viewed,
-            max(case when event_name = 'add_to_cart' then 1 else 0 end) as added_to_cart,
-            max(case when event_name = 'checkout' then 1 else 0 end) as checked_out,
-            max(case when event_name = 'purchase' then 1 else 0 end) as purchased
+            max(case when event_name = 'page_view' then 1 else 0) as viewed,
+            max(case when event_name = 'add_to_cart' then 1 else 0) as added_to_cart,
+            max(case when event_name = 'checkout' then 1 else 0) as checked_out,
+            max(case when event_name = 'purchase' then 1 else 0) as purchased
     }
     
     from FunnelSteps
@@ -233,11 +233,11 @@ def time_series_analysis():
         total_events,
         avg(daily_active_users) over (
             order by date 
-            rows between 6 preceding and current row
+            rows [-6, 0]
         ) as dau_7day_avg,
         avg(daily_active_users) over (
             order by date 
-            rows between 29 preceding and current row
+            rows [-29, 0]
         ) as dau_30day_avg,
         daily_active_users - lag(daily_active_users, 7) over (order by date) as dau_week_over_week,
         (daily_active_users - lag(daily_active_users, 7) over (order by date)) * 100.0 / 

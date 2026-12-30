@@ -40,7 +40,7 @@ npm install @wvlet/highlightjs-wvlet
 
 ```javascript
 const hljs = require('highlight.js');
-const wvlet = require('@wvlet/highlightjs-wvlet');
+const wvlet = require('@wvlet/highlightjs-wvlet').default;
 
 hljs.registerLanguage('wvlet', wvlet);
 
@@ -68,13 +68,14 @@ hljs.registerLanguage('wvlet', wvlet);
 <body>
   <!-- Your code blocks -->
   <pre><code class="language-wvlet">
-  model User = 
+  model User = {
     from 'users.json'
     select name, age, email
+  }
   </code></pre>
 
   <!-- highlight.js core -->
-  <script src="https://cdn.jsdelivr.net/npm/highlight.js@11/lib/core.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/highlight.min.js"></script>
   <!-- Wvlet language support -->
   <script src="https://cdn.jsdelivr.net/npm/@wvlet/highlightjs-wvlet@2025.1.13/dist/wvlet.min.js"></script>
   

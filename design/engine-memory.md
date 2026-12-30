@@ -56,6 +56,6 @@ A pipeline above an aggregation reads it through `BreakerSource`, which drains e
 
 Spill tests force spills with tiny thresholds and compare with the in-memory rows. A new spilling holder also tests cleanup after a failure, returned reservations, and a piece that splits again.
 
-- `MemoryAccountingTest` and `SpillBlocksTest` also run on Scala.js and Native. The others are JVM only: `./sbt "engineJVM/testOnly *SpillTest *SpilledBuildTest *SpilledGroupFilterTest *BloomFillTest *ScanDecodeBudgetTest *SpillThresholdTest *EngineCancelTest *RunAllTest"`.
+- `MemoryAccountingTest` and `SpillBlocksTest` also run on Scala.js and Native, and `EngineCancelTest` on Native. The others are JVM only. On the JVM: `./sbt "engineJVM/testOnly *SpillTest *SpilledBuildTest *SpilledGroupFilterTest *BloomFillTest *ScanDecodeBudgetTest *SpillThresholdTest *EngineCancelTest *RunAllTest"`.
 - Keep the builds of `JoinSpillTest` to a few hundred keys unless a test needs more: a refused partition splits into 64 more files.
 - A new `VExpr` doesn't move into a spilled aggregation until it is listed in `SpilledGroupFilter.movable` and tested in `SpilledGroupFilterTest`.

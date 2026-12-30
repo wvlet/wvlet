@@ -56,7 +56,7 @@ At a glance, a compilation unit flows through these stages:
 3) Resolve types (DataType and RelationType) and rewrite unresolved nodes
 4) Optimize/normalize via tree rewrites (ongoing)
 5) Plan execution (tests/debug/save/query tasks)
-6) Generate text (pretty‑print Wvlet; SQL dialects in future work)
+6) Generate text: SQL for the target engine, or formatted Wvlet
 
 ![Architecture](../img/wvlet-architecture.svg)
 
@@ -119,17 +119,17 @@ Symbols provide stable identifiers for definitions and queries across phases.
 
 - **Symbol**: unique ID + eagerly known `name` + back‑pointer to the defining tree (set during labeling and automatically re‑pointed when the defining node is copied during rewriting). See [Symbol.scala](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/compiler/Symbol.scala).
 - **SymbolInfo**: an immutable description of the resolved symbol (see [SymbolInfo.scala](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/compiler/Symbolnfo.scala)); re-resolving a symbol (e.g., re-defining a model in REPL) assigns a new SymbolInfo:
-  - `symbolType`: `Package | Import | ModelDef | TypeDef | MethodDef | ValDef | Relation | Query | Expression`
+  - `symbolType`: `Package | Import | ModelDef | TypeDef | MethodDef | ValDef | PartialQueryDef | FlowDef | Relation | Query | Expression`
   - `tpe` / `dataType`: the resolved `Type` (`DataType` for most symbols)
   - scope/owner and `compilationUnit`: used for name resolution and locating the defining source
 - **SymbolCompleter**: computes a SymbolInfo on the first access (the lazy-completion design of the Scala 3 compiler's Namer). Model definitions without an explicit schema are completed on demand by typing the model body in its defining context (`ModelDefCompleter`), so cross‑unit references resolve independently of unit compilation order. `Symbol.symbolInfo` never returns null; cyclic completions raise `CYCLIC_SYMBOL_REFERENCE`, and resolution code can consult `Symbol.isCompleting` to defer recursive references (reported later as `RECURSIVE_MODEL_REFERENCE` with the full path).
 
 **Where symbols appear today**
-- Definitions: [PackageDef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/plan.scala), [Import](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/plan.scala), [TypeDef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/plan.scala), [TopLevelFunctionDef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/plan.scala), [ModelDef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/plan.scala), [ValDef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/plan.scala), and the top‑level [Query](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala#L666) get symbols in [SymbolLabeler.scala](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/compiler/analyzer/SymbolLabeler.scala).
+- Definitions: [PackageDef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/plan.scala), [Import](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/plan.scala), [TypeDef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/plan.scala), [TopLevelFunctionDef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/plan.scala), [ModelDef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/plan.scala), [ValDef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/plan.scala), and the top‑level [Query](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala) get symbols in [SymbolLabeler.scala](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/compiler/analyzer/SymbolLabeler.scala).
 - Other nodes may not have symbols yet; they rely on structural `relationType`/`dataType` until we broaden symbol coverage.
 
 **Invariants to keep in mind**
-- Trees are immutable; “type updates” happen by mutating `SymbolInfo` or by emitting a rewritten tree with new fields (e.g., a `FileScan` with a concrete `schema`).
+- Trees are immutable except for `tpe`, which the Typer sets in place. Other updates assign a new `SymbolInfo` or emit a rewritten tree with new fields (e.g., a `FileScan` with a concrete `schema`).
 - When a node has a symbol and also a stable schema (e.g., `ModelDef`, `TableScan`, `Values`), the symbol’s `dataType` should match the node’s `relationType`.
 
 ## Compilation Pipeline (Phases)
@@ -152,7 +152,7 @@ Symbols provide stable identifiers for definitions and queries across phases.
 
 A few special cases:
 - [ValDef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/plan.scala): the parser sets `dataType` from explicit annotations, table column syntax (`val t(a,b) = [[...]]`), or the expression’s type. This is later reflected into the symbol.
-- Table/file references are parsed as [TableRef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala#L200)/[FileRef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala#L212) with `UnresolvedRelationType`.
+- Table/file references are parsed as [TableRef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala)/[FileRef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala) with `UnresolvedRelationType`.
 
 ### 2) Symbol Labeling
 `analyzer/SymbolLabeler.scala` assigns symbols and seeds `SymbolInfo`:
@@ -164,10 +164,10 @@ This phase also establishes scopes for packages, types, and methods so later pas
 
 ### 3) Type Resolution and Tree Rewrites
 [Typer.scala](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/compiler/typer/Typer.scala) types the plan with in-place `tpe` assignment (following the Scala 3 compiler's design) and replaces unresolved leaves with concrete scans/values. A single bottom-up pass interleaves structural resolution and expression typing, followed by a fixpoint loop that inlines function calls and aggregation shorthands only when candidates are present:
-- [TableRef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala#L200) → [TableScan](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala#L928) via catalog lookup or known type definitions.
-- [FileRef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala#L212) → [FileScan](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala#L225) by inspecting JSON/Parquet to obtain a `schema`.
-- [ModelScan](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala#L966) binds to the referenced [ModelDef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/plan.scala)’s `relationType`.
-- [ValDef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/plan.scala) table value constants: when referenced as a table, the resolver detects `SchemaType` on the `ValDef` and rewrites to a [Values](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala#L147) relation with that schema.
+- [TableRef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala) → [TableScan](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala) via catalog lookup or known type definitions.
+- [FileRef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala) → [FileScan](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala) by inspecting JSON, Parquet, CSV, or TSV to obtain a `schema`.
+- [ModelScan](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala) binds to the referenced [ModelDef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/plan.scala)’s `relationType`.
+- [ValDef](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/plan.scala) table value constants: when referenced as a table, the resolver detects `SchemaType` on the `ValDef` and rewrites to a [Values](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/model/plan/relation.scala) relation with that schema.
 
 **Where types live today**
 - The Typer assigns each expression's type to its mutable `tpe` field in place; the legacy `def dataType` reports a resolved `tpe` first and falls back to a structural computation (`typedOr`).
@@ -183,7 +183,8 @@ Ongoing work: unifying `dataType`/`tpe` into a single field (issue #71); see iss
 
 ### 4) Normalization / Optimizations (ongoing)
 Tree rewrites are expressed via `RewriteRule` and applied with the `transform*` APIs on plans/exprs. Typical examples:
-- Pruning debug/test nodes from execution paths
+- Rewriting expressions and seeds for every engine (`RewriteExpr`, `FoldReachableSeeds`)
+- Rewriting what one engine lacks (`TrinoRewritePivot`, `HiveRewriteFunctions`, `HiveRewriteUnnest`)
 - Pushing projections/filters (future work)
 
 ### 5) Execution Planning
@@ -201,7 +202,7 @@ Tree rewrites are expressed via `RewriteRule` and applied with the `transform*` 
 Types appear in three places today:
 - **Expression nodes**: expose `def dataType: DataType` (structural).
 - **Plan nodes**: expose `def relationType: RelationType` (structural/derived); leaf sources carry a `schema`.
-- **Definitions’ symbols**: `symbol.symbolInfo.dataType` (phase‑mutable denotation).
+- **Definitions’ symbols**: `symbol.symbolInfo.dataType` (a phase may assign a new `SymbolInfo`).
 
 Short‑term plan (tracked in [#1175](https://github.com/wvlet/wvlet/issues/1175)):
 - **Authoritative definitions**: Treat `SymbolInfo.dataType` as authoritative for definitions (`ModelDef`, `ValDef`).
@@ -272,7 +273,7 @@ GenSQL converts a resolved `LogicalPlan` (and its `ExecutionPlan` tasks) into ex
 - **Purpose**: Works on `LogicalPlan` and `Expression` to produce a pretty‑printed SQL `Doc` using the Wadler‑inspired formatter.
 - **Merges operators into SELECT** (`SQLBlock`):
   - Projection/aggregation → SELECT list (with `distinct` when present).
-  - `Filter` before `GroupBy` → HAVING; otherwise → WHERE.
+  - `where` right after `group by` → HAVING; otherwise → WHERE, over a nested SELECT when it follows `agg`.
   - `OrderBy`, `Limit`, `Offset` are positioned correctly and compacted when possible.
   - `WithQuery` emits `WITH ... AS (...)` CTEs before the main query.
   - Set operations (`UNION`, `INTERSECT`, `EXCEPT`) and pivots are lowered into supported SQL shapes.
@@ -280,7 +281,7 @@ GenSQL converts a resolved `LogicalPlan` (and its `ExecutionPlan` tasks) into ex
 
 **Dialect handling**
 - The current dialect (`ctx.dbType`) influences both printing and DDL choices:
-  - `supportCreateOrReplace`, `supportCreateTableWithOption`, `supportSaveAsFile`, `supportDescribeSubQuery` change emitted statements.
+  - `supportCreateOrReplace`, `supportCreateTableWithOption`, `supportSaveAsFile` change emitted statements.
   - Expression syntax variations (e.g., array/map constructors, row/struct support) are toggled by `SQLDialect` flags in [DBType.scala](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/compiler/DBType.scala).
 
 **Outputs**
@@ -340,7 +341,7 @@ Tuning knobs live in `CodeFormatterConfig` (indent width, max line width, dialec
 - DataType: type of an expression or column (e.g., `int`, `varchar(20)`, `array[int]`).
 - RelationType: schema of a relation (table‑like value) with named fields.
 - NamedType: a `(name, DataType)` pair describing a field.
-- Symbol: stable identifier for a tree; anchors phase‑mutable `SymbolInfo`.
+- Symbol: stable identifier for a tree; anchors its `SymbolInfo`, which a phase may replace.
 - Denotation (`SymbolInfo`): the symbol’s type and other metadata at a phase.
 
 ---
@@ -358,6 +359,5 @@ Questions or proposals? Open an issue and tag “compiler” or send a PR updati
 
 - Symbol‑centric typing (definitions first, then source relations). See [#1175](https://github.com/wvlet/wvlet/issues/1175).
 - Expand optimization passes (projection/filter pushdown, join key normalization).
-- SQL dialect backends.
 
 If you’re about to change phase ordering, explain why in the PR description and update this page.

@@ -1,41 +1,11 @@
 # Website
 
-This website is built using [Docusaurus](https://docusaurus.io/), a modern static website generator.
-
-### Installation
+This website is built using [Docusaurus](https://docusaurus.io/). Run these commands at the root of the repository, which is a pnpm workspace.
 
 ```
-$ yarn
+$ pnpm install                       # once
+$ pnpm --filter website run start    # a local server that shows most changes live
+$ pnpm --filter website run build    # static files in website/build
 ```
 
-### Local Development
-
-```
-$ yarn start
-```
-
-This command starts a local development server and opens up a browser window. Most changes are reflected live without having to restart the server.
-
-### Build
-
-```
-$ yarn build
-```
-
-This command generates static content into the `build` directory and can be served using any static contents hosting service.
-
-### Deployment
-
-Using SSH:
-
-```
-$ USE_SSH=true yarn deploy
-```
-
-Not using SSH:
-
-```
-$ GIT_USER=<Your GitHub username> yarn deploy
-```
-
-If you are using GitHub pages for hosting, this command is a convenient way to build the website and push to the `gh-pages` branch.
+A push to `main` deploys the site (`.github/workflows/website.yml`). See [AGENTS.md](AGENTS.md) for how to write the pages.

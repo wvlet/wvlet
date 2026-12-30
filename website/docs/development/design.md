@@ -47,8 +47,8 @@ FROM tbl
 In Wvlet, you can clarify the intention of individual column operations:
 ```wvlet
 from tbl
--- Add a simple aggregation 
-add c1.sum
+-- Add a running total
+add sum(c1) over (order by c1) as c1_total
 -- Rename c2 with an alias
 rename c2 as c2_new
 -- Exclude c3 column

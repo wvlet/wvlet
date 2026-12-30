@@ -10,11 +10,11 @@ To build Wvlet, you will need JDK 24 or later. Testing the server and the Trino 
 git clone git@github.com:wvlet/wvlet.git
 cd wvlet
 ./sbt
-## This will install wv command to your ~/local/bin
+## This will install the wvlet command to your ~/local/bin
 sbt:wvlet> cli/packInstall
 ```
 
-You can find the wvlet command in `~/local/bin/wv`. For convenience, you can set `PATH` environment variable like this:
+The command is `~/local/bin/wvlet`, and `~/local/bin/wv` starts its REPL. For convenience, you can set `PATH` environment variable like this:
 ```bash title='~/.bashenv'
 export PATH=$HOME/local/bin:$PATH
 ```
@@ -62,7 +62,7 @@ Native binaries do not link [libduckdb](https://duckdb.org/docs/installation/), 
 
 1. The path in the `WVLET_LIBDUCKDB` environment variable
 2. The OS loader's search path (`DYLD_LIBRARY_PATH` on macOS, `LD_LIBRARY_PATH` on Linux, `PATH` on Windows, and the default directories)
-3. `/opt/homebrew/lib` and `/usr/local/lib` (macOS), or `/usr/local/lib` and `/usr/lib` (Linux)
+3. `/opt/homebrew/lib` and `/usr/local/lib` (macOS), or `/usr/local/lib`, `/usr/lib`, and `/usr/lib/<arch>-linux-gnu` (Linux)
 
 Installing DuckDB with a package manager (e.g. `brew install duckdb` on macOS) is usually enough. Without libduckdb, everything else keeps working and DuckDB features report that libduckdb is not available.
 
@@ -75,7 +75,7 @@ $ ./sbt
 sbt:wvlet> wvcLib/nativeLink 
 ```
 
-The library files will be generated in `wvc-lib/target/scala-(SCALA_VERSION)/` directory.
+The library files will be generated in `target/out/native0.5/scala-(SCALA_VERSION)/wvc-lib/` directory.
 
 You can use methods defined in this library from C, C++, Rust, etc. 
 
@@ -101,7 +101,7 @@ sbt:wvlet> wvc/nativeLink
 ```
 
 ```bash
-$ ./wvc/target/scala-3.3.4/wvc compile "select 1"
+$ ./target/out/native0.5/scala-(SCALA_VERSION)/wvc/wvc compile "select 1"
 -- wvlet version=2024.9.12, src=01JD5Q1CSBH59S686VS2RGWZE3.wv:1
 select 1
 ```

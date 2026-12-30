@@ -80,7 +80,7 @@ npm install @wvlet/highlightjs-wvlet highlight.js
 **Node.js:**
 ```javascript
 const hljs = require('highlight.js');
-const wvlet = require('@wvlet/highlightjs-wvlet');
+const wvlet = require('@wvlet/highlightjs-wvlet').default;
 
 hljs.registerLanguage('wvlet', wvlet);
 
@@ -95,7 +95,7 @@ const result = hljs.highlight(code, { language: 'wvlet' });
 **Browser:**
 ```html
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11/styles/default.min.css">
-<script src="https://cdn.jsdelivr.net/npm/highlight.js@11/highlight.min.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/highlight.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@wvlet/highlightjs-wvlet@latest/dist/wvlet.min.js"></script>
 
 <pre><code class="language-wvlet">

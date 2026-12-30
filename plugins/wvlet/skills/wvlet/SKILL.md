@@ -95,7 +95,7 @@ The usual order is `from` → `where` → `add` → `group by` → `agg` → `wh
 | `with` | `with paid as { from orders where status = 'paid' } from paid` |
 | `describe`, `show`, `explain` | `describe orders`, `show tables`, `explain from orders`, `explain analyze from orders` (runs it; rows and time per operator) |
 | `save to`, `append to`, `delete`, `update` | `from t save to 'out.parquet'`, `append to log` |
-| `test`, `debug` | `test _.size should be 3`, `test _.rows should be {[2], [1]}` (any order), `test _.rows should be exactly [[1]]` (with types), `test _.error should contain 'text'` (the query must fail) |
+| `test`, `debug` | `test _.size should be 3`, `test _.rows should be {[2], [1]}` (any order), `test _.rows should be exactly [[1]]` (with types), `test _.error should contain 'text'` (the query must fail on its values; an unknown table or column still fails the run) |
 
 `exclude`, `rename`, and `shift` on a table with no known schema (e.g. `wvlet compile` without a catalog) compile to `* exclude (...)` / `* rename (... as ...)` on DuckDB and Snowflake (BigQuery: `* except`, no rename); other SQL targets such as Trino fail at compile time, so give the table a schema or `select` the columns.
 
@@ -110,7 +110,7 @@ Each operator, its options, and expressions are in [references/syntax.md](refere
 - Binary: `s.to_utf8` / `from_hex('..')` make bytes; `b.sha256`, `b.md5`, `b.substring(1, 8)`, `b.to_hex`, `b.to_base64url`, `b.to_utf8_string`, `b.length`; 64-bit hash id: `k::string.to_utf8.sha256.substring(1, 8).from_big_endian_64` (same on DuckDB, Trino, engine; not top-level `sha256(x)`); `n.to_big_endian_64`, `a.xor(b)` / `bitwise_xor(a, b)`.
 - Conditions: `in (...)`, `not in`, `between a and b`, `like`, `is null`, `is not null`,
   `and`, `or`, `not`, `exists { ... }`.
-- Values: `[1, 2]` (1-origin index `a[1]`), `{k: 1}`, `map {'a': 1}`, `'2026-01-01'::date`,
+- Values: `[1, 2]` (1-origin index `a[1]`), `{k: 1}`, `map {"a": 1}`, `'2026-01-01'::date`,
   `'7 days':duration`, `s"id-${id}"`, `x -> x + 1`.
 - Window: `row_number() over (partition by k order by ts desc)`, frames `rows [,0]`.
 - Raw SQL escape hatch: `sql"..."` as an expression, `from sql"select ..."` as a relation,

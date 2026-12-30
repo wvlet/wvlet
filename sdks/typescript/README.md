@@ -38,7 +38,7 @@ const compiler = new WvletCompiler();
 // Compile a Wvlet query to SQL
 const sql = compiler.compile('from users select name, email');
 console.log(sql);
-// Output: SELECT name, email FROM users
+// The SQL: select name, email from users
 ```
 
 ## Usage
@@ -95,7 +95,6 @@ new WvletCompiler(options?: CompileOptions)
 
 Options:
 - `target`: Target SQL dialect ('duckdb' | 'trino'). Default: 'duckdb'
-- `profile`: Profile name for configuration
 
 #### Methods
 

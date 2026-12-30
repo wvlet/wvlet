@@ -30,7 +30,7 @@ def duckdb_integration():
         CREATE TABLE sales AS 
         SELECT 
             'Product ' || (i % 5 + 1) as product,
-            '2024-' || LPAD(CAST((i % 12 + 1) AS VARCHAR), 2, '0') || '-01'::DATE as date,
+            ('2024-' || LPAD(CAST((i % 12 + 1) AS VARCHAR), 2, '0') || '-01')::DATE as date,
             (100 + i * 10 + RANDOM() * 50)::DECIMAL(10,2) as amount,
             'Region ' || (i % 3 + 1) as region
         FROM generate_series(1, 100) as t(i)
@@ -71,7 +71,7 @@ def duckdb_integration():
         sum(monthly_total) over (
             partition by product 
             order by month 
-            rows between 2 preceding and current row
+            rows [-2, 0]
         ) as rolling_3month_total
     order by product, month
     """
@@ -105,7 +105,7 @@ def pandas_workflow():
     orders = pd.DataFrame({
         'order_id': range(1, 501),
         'user_id': np.random.randint(1, 101, 500),
-        'order_date': pd.date_range('2024-01-01', periods=500, freq='6H'),
+        'order_date': pd.date_range('2024-01-01', periods=500, freq='6h'),
         'amount': np.random.uniform(10, 500, 500).round(2)
     })
     
@@ -119,22 +119,22 @@ def pandas_workflow():
         
         # Use Wvlet to generate analysis query
         wvlet_query = f"""
-        model UserStats = {
-            from '{orders_path}' o
+        model UserStats = {{
+            from '{orders_path}'
             group by user_id
             agg 
                 count(*) as order_count,
                 sum(amount) as total_spent,
                 avg(amount) as avg_order_value,
                 max(order_date) as last_order_date
-        }
+        }}
         
-        from '{users_path}' u
-        left join UserStats s on u.user_id = s.user_id
+        from '{users_path}' as u
+        left join UserStats as s on u.user_id = s.user_id
         group by u.region
         agg 
             count(distinct u.user_id) as total_users,
-            count(distinct case when s.order_count > 0 then u.user_id end) as active_users,
+            count(distinct if s.order_count > 0 then u.user_id else null) as active_users,
             sum(coalesce(s.total_spent, 0)) as revenue,
             avg(coalesce(s.order_count, 0)) as avg_orders_per_user
         order by revenue desc
@@ -210,8 +210,8 @@ def sqlalchemy_example():
     
     # Use Wvlet to generate analysis query
     wvlet_query = """
-    from orders o
-    join products p on o.product_id = p.id
+    from orders as o
+    join products as p on o.product_id = p.id
     group by p.category
     agg 
         sum(o.quantity * p.price) as revenue,
@@ -244,7 +244,7 @@ def streaming_analytics_pattern():
     wvlet_query = """
     model EventStream = {
         from events
-        where event_time > current_timestamp - interval '1 hour'
+        where event_time > current_timestamp - '1 hour':duration
     }
     
     from EventStream
@@ -253,7 +253,7 @@ def streaming_analytics_pattern():
         count(*) as event_count,
         count(distinct user_id) as unique_users,
         avg(response_time) as avg_response_time,
-        percentile_cont(0.95) within group (order by response_time) as p95_response_time
+        response_time.approx_quantile(0.95) as p95_response_time
     order by minute desc, event_count desc
     """
     
@@ -281,14 +281,14 @@ def batch_processing_example():
         agg 
             count(*) as event_count,
             count(distinct session_id) as session_count,
-            sum(case when event_type = 'purchase' then 1 else 0 end) as purchase_count,
-            sum(case when event_type = 'purchase' then event_value else 0 end) as revenue
+            sum(case when event_type = 'purchase' then 1 else 0) as purchase_count,
+            sum(case when event_type = 'purchase' then event_value else 0) as revenue
     }
     
     -- Merge with user dimensions
     model EnrichedActivity = {
-        from DailyUserActivity a
-        left join users u on a.user_id = u.user_id
+        from DailyUserActivity as a
+        left join users as u on a.user_id = u.user_id
         select 
             a.*,
             u.segment,

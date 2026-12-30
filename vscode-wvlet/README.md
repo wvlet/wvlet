@@ -9,7 +9,7 @@ This extension provides syntax highlighting and language support for the Wvlet q
   - Data types and type annotations
   - Operators and expressions
   - String literals with interpolation support
-  - Numeric literals (integers, floats, hex)
+  - Numeric literals (integers, floats)
   - Comments (single-line `--` and multi-line `---`)
 
 - **Language Configuration**: 
@@ -22,11 +22,11 @@ This extension provides syntax highlighting and language support for the Wvlet q
 - **Language Server**:
   - Inline compilation diagnostics (errors and warnings as you type)
   - Document outline (models, types, vals, and flows)
-  - Code completion for keywords, in-file models, and column names
+  - Code completion for keywords, models, and column names
   - Hover with type information for columns and expressions, and signatures for models and types
   - Go-to-definition for models and types
 
-  Language server features currently resolve symbols within the same file only.
+  Definitions are found in all `.wv` files of the workspace's first folder.
 
 ## Supported File Extensions
 

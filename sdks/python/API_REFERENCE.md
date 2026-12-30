@@ -17,6 +17,8 @@ Compile a Wvlet query to SQL.
 - `target` (Optional[str]): Target SQL dialect. Valid values:
   - `"duckdb"` - DuckDB SQL dialect
   - `"trino"` - Trino/Presto SQL dialect
+  - `"snowflake"` - Snowflake SQL dialect
+  - `"hive"` - Hive SQL dialect
   - `None` - Use default SQL dialect
 
 **Returns:**
@@ -31,7 +33,7 @@ Compile a Wvlet query to SQL.
 from wvlet import compile
 
 sql = compile("from users select name, age where age > 18")
-print(sql)  # SELECT name, age FROM users WHERE age > 18
+print(sql)  # select name, age from users where age > 18
 
 # With specific target
 sql = compile("from logs select count(*)", target="trino")
@@ -147,12 +149,13 @@ export WVLET_LIBRARY_PATH=/opt/wvlet/lib/libwvlet.so
 
 The SDK attempts to load the native library in the following order:
 
-1. From the bundled `wvlet/libs/` directory based on platform:
+1. The file named by `WVLET_LIBRARY_PATH`
+2. The library in the package's `wvlet/libs/` directory for your platform:
    - Linux x86_64: `wvlet/libs/linux_x86_64/libwvlet.so`
    - Linux ARM64: `wvlet/libs/linux_aarch64/libwvlet.so`
    - macOS ARM64: `wvlet/libs/darwin_arm64/libwvlet.dylib`
-
-2. From system library paths (if installed separately)
+   - Windows x86_64: `wvlet/libs/windows_x86_64/wvlet.dll`
+   - Windows ARM64: `wvlet/libs/windows_arm64/wvlet.dll`
 
 ## Query Syntax
 
@@ -184,12 +187,12 @@ group by category
 agg sum(amount) as total
 """)
 
-# HAVING
+# Filter groups (SQL's HAVING)
 compile("""
 from sales
 group by category
 agg sum(amount) as total
-having sum(amount) > 1000
+where total > 1000
 """)
 ```
 
@@ -198,15 +201,15 @@ having sum(amount) > 1000
 ```python
 # INNER JOIN
 compile("""
-from orders o
-join customers c on o.customer_id = c.id
+from orders as o
+join customers as c on o.customer_id = c.id
 select *
 """)
 
 # LEFT JOIN
 compile("""
-from orders o
-left join customers c on o.customer_id = c.id
+from orders as o
+left join customers as c on o.customer_id = c.id
 select *
 """)
 ```
@@ -241,10 +244,10 @@ select
 Wvlet supports the following SQL data types:
 
 - **Numeric**: `int`, `long`, `decimal`, `float`, `double`
-- **String**: `string`, `varchar(n)`, `char(n)`
+- **String**: `string`, `varchar[n]`
 - **Temporal**: `date`, `time`, `timestamp`
 - **Boolean**: `boolean`
-- **Complex**: `array<T>`, `map<K,V>`, `struct<...>`
+- **Complex**: `array[T]`, `map[K,V]`; name a struct with a `type` definition
 - **Special**: `null`, `any`
 
 ## Best Practices
@@ -287,8 +290,7 @@ Wvlet supports the following SQL data types:
 
 ## Limitations
 
-- Native library currently supports Linux (x86_64, ARM64) and macOS (ARM64)
-- Windows support is planned for future releases
+- The native library supports Linux and Windows (x86_64, ARM64) and macOS (ARM64)
 - Some advanced Wvlet features may not be available in all SQL targets
 
 ## Troubleshooting
@@ -309,18 +311,6 @@ Wvlet supports the following SQL data types:
    - Ensure native library is properly loaded
    - Reuse compiler instances
    - Consider batch compilation for multiple queries
-
-### Debug Mode
-
-Enable debug logging to troubleshoot issues:
-
-```python
-import logging
-logging.basicConfig(level=logging.DEBUG)
-
-from wvlet import compile
-sql = compile("from users select *")  # Will show debug output
-```
 
 ## Version Information
 

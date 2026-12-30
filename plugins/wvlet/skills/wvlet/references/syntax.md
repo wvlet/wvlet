@@ -100,12 +100,13 @@ test _.rows should be [['eu', 1, 50, 1, 'a'], ['us', 2, 70, 2, 'b']]
 ```
 
 - `group by` keys come first in the output; `agg` appends the aggregations.
-- After `group by`, `_1`, `_2`, ... refer to the grouping keys.
+- In a `select` right after `group by`, `_1`, `_2`, ... are the grouping keys; elsewhere, and with
+  an alias, use their names.
 - A named key can be any expression: `group by (k + 1) as y`, `group by if k > 4 then 'a' else 'b' as z`.
 - `where` after `agg` filters groups (SQL `HAVING`).
 - A row method may come before the aggregation: `price.round(0).sum`, `name.lower.count_distinct`.
-- Other aggregations: `x.avg`, `x.min`, `x.max`, `x.to_array`, `x.min_by(y)`; any SQL
-  aggregate function call such as `approx_distinct(x)` also works.
+- Other aggregations: `x.avg`, `x.min`, `x.max`, `x.to_array`, `x.min_by(y)`; an aggregate
+  function of the target engine also works by its name, such as `approx_distinct(x)` on Trino.
 - `from t count` counts all rows. For the distinct keys, write `group by k select k`.
 - `group by k` without `agg` returns the keys and the rows of each group as a list of structs, `_`:
   - `select k, _ as items` names the rows, and `select k, price` gives the list of the group's prices.
@@ -399,7 +400,7 @@ Frames: `rows [,0]` (unbounded preceding to current), `rows [-1,1]`, `rows [0,]`
 | `` s`events_${d}` `` | Interpolated identifier, e.g. a table name |
 | `[1, 2, 3]`, `arr[1]` | Array, 1-origin index |
 | `{k: 1, s: 'v'}`, `obj.k` | Struct |
-| `map {'a': 1}` | Map |
+| `map {"a": 1}` | Map |
 | `xs.transform(x -> x + 1)`, `xs.filter(x -> x > 0)`, `xs.reduce((a, b) -> a + b)`, `xs.reduce(0, (acc, x) -> acc + x)`, `xs.exists(x -> x > 0)`, `xs.forall(x -> x > 0)`, `xs.zip_with(ys, (x, y) -> x * y)` | Lambda over array elements; the parameter has the element type |
 | `_` | The input relation, e.g. `_.count`, `_.size` in tests |
 | `sql"..."` | Raw SQL expression; `${...}` interpolates |
