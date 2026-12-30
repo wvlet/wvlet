@@ -709,6 +709,139 @@ class GroupedRowsTest extends UniTest:
           (names.split(", ").toList, List(row.split(", ").toList))
     }
 
+  private val aggregated = s"${joinedRows}group by a.id, b.id\nagg _.count as c"
+
+  for (flow, names, row) <- List(
+      (aggregated, "id, id, c", "1, 7, 1"),
+      (s"${joinedRows}group by b.id, a.id\nagg _.count as c", "id, id, c", "7, 1, 1"),
+      (s"${joinedRows}group by a.id, b.id\nselect _1, _2, _.count as c", "id, id, c", "1, 7, 1"),
+      (s"${joinedRows}group by a.id as id, b.id\nagg _.count as c", "id, id, c", "1, 7, 1"),
+      (s"${joinedRows}group by a.id, b.id\nagg a.id + b.id as s", "id, id, s", "1, 7, 8"),
+      (s"${joinedRows}group by a.id\nagg _.count as c", "id, c", "1, 1"),
+      (s"${joinedRows}group by a.id, v\nagg _.count as c", "id, v, c", "1, 20, 1"),
+      (s"${joinedRows}group by a.id, b.id as y\nagg _.count as c", "id, y, c", "1, 7, 1"),
+      (
+        s"${joinedRows}group by a.id as a_id, b.id as b_id\nagg _.count as c\nselect b_id, c",
+        "b_id, c",
+        "7, 1"
+      ),
+      (s"${aggregated}\nexclude id", "c", "1"),
+      (s"${aggregated}\norder by b.id", "id, id, c", "1, 7, 1"),
+      (s"${aggregated}\nselect c", "c", "1"),
+      (s"from {\n${aggregated}\n} as g(x, y, c)\nselect x, y", "x, y", "1, 7"),
+      (
+        s"${aggregated}\nadd array_transform([1], id -> id + 1)[1] as z\nselect c, z",
+        "c, z",
+        "1, 2"
+      ),
+      (
+        "from [[{x: 1}, {x: 2}]] as t(p, q)\ngroup by p.x, q.x\nagg _.count as c",
+        "x, x, c",
+        "1, 2, 1"
+      )
+    )
+  do
+    test(s"name qualified keys before an agg by their columns: ${flow.replace("\n", " | ")}") {
+      for dbType <- List(DBType.Wvlet, DBType.DuckDB) do
+        columnsOf(flow, dbType, isPreview = false) shouldBe
+          (names.split(", ").toList, List(row.split(", ").toList))
+    }
+
+  end for
+
+  for flow <- List(
+      s"${aggregated}\nselect id",
+      s"${aggregated}\nselect ID as x",
+      s"${aggregated}\nwhere id = 1",
+      s"${aggregated}\norder by id",
+      s"${aggregated}\nadd id + 1 as x",
+      s"${aggregated}\nadd c + 1 as d\nlimit 5\nselect id",
+      s"${aggregated}\nselect *\nselect id",
+      s"${aggregated}\ngroup by id\nselect id, _.count as d",
+      s"${aggregated}\ngroup by c\nagg id.max as m",
+      s"${aggregated}\npivot on id\nagg c.sum",
+      s"${aggregated}\njoin [[7, 5]] as d(id, w) on id",
+      s"${aggregated}\njoin [[7, 5]] as d(z, w) on c < d.z\nselect id",
+      s"${aggregated}\nconcat { from [['x', 3, 4]] as z(x, y, w) }\nselect id",
+      s"${aggregated}\nselect c, (from [[1]] as t(q) where q = id select q) as z",
+      s"from {\n${aggregated}\n}\nselect id",
+      s"from {\n${aggregated}\n} as g\nselect g.id",
+      s"with g as {\n${aggregated}\n}\nfrom g\nselect id",
+      s"model m = {\n${aggregated}\n}\nfrom m\nselect id",
+      s"${joinedRows.replace("join", "full join")}group by a.id, b.id\nagg _.count as c\nselect id"
+    )
+  do
+    test(s"reject the name of two keys of an agg: ${flow.replace("\n", " | ")}") {
+      for dbType <- List(DBType.Wvlet, DBType.DuckDB, DBType.Trino) do
+        val e = intercept[WvletLangException](columnsOf(flow, dbType, isPreview = false))
+        e.getMessage shouldContain
+          "Ambiguous column reference: id. Name the grouping keys: group by a.id as a_id, b.id as b_id"
+    }
+
+  // The first key is NULL in an unmatched row, or the condition doesn't equate the two keys
+  for flow <- List(
+      s"${oneRow}left join [[2, 20]] as b(id, v) on a.id = b.id\ngroup by b.id, a.id",
+      s"${joinedRows}left join [[10, 0]] as c(x, y) on a.id = b.id and c.x = a.k\ngroup by a.id, b.id"
+    )
+  do
+    test(
+      s"reject the name of keys that a left join doesn't make equal: ${flow.replace("\n", " | ")}"
+    ) {
+      for dbType <- List(DBType.Wvlet, DBType.DuckDB) do
+        intercept[WvletLangException](
+          columnsOf(s"${flow}\nagg _.count as c\nselect id", dbType, isPreview = false)
+        ).getMessage shouldContain "Ambiguous column reference: id"
+    }
+
+  test("reject a field and a method of the name of two keys") {
+    val structs = "from [[{x: 1}, 1]] as a(id, k)\njoin [[{x: 2}, 1]] as b(id, v) on a.k = b.v\n"
+    for read <- List("id.x", "id.to_string") do
+      intercept[WvletLangException](
+        columnsOf(
+          s"${structs}group by a.id, b.id\nagg _.count as c\nselect ${read} as r",
+          DBType.DuckDB,
+          isPreview = false
+        )
+      ).getMessage shouldContain "Ambiguous column reference: id"
+  }
+
+  test("check the names of keys once for each query of a chain of self-joins") {
+    val chain = (1 to 40)
+      .map(i =>
+        s"t${i} as {\nfrom t${i - 1} as a\njoin t${i - 1} as b on a.k = b.k\nselect a.k as k\n}"
+      )
+      .mkString("with t0 as {\nfrom [[1]] as t(k)\n}\nwith ", "\nwith ", "\nfrom t40\nselect k")
+    FlowRows.sql(chain) shouldContain "t40"
+  }
+
+  for (op, error) <- List(
+      "rename b.id as z" -> "Column not found: b.id",
+      "rename id as z"   -> "Ambiguous column reference: id",
+      "shift id"         -> "Ambiguous column reference: id",
+      "select `a.id`"    -> "a.id"
+    )
+  do
+    test(s"reject a name that isn't one key of an agg: ${op}") {
+      for dbType <- List(DBType.Wvlet, DBType.DuckDB) do
+        intercept[Exception](columnsOf(s"${aggregated}\n${op}", dbType, isPreview = false))
+          .getMessage shouldContain error
+    }
+
+  for (join, keys) <- List(
+      "join [[1, 20]] as b(id, v) on a.id = b.id"           -> "a.id, b.id",
+      "left join [[1, 20]] as b(id, v) on a.id = b.id"      -> "a.id, b.id",
+      "join [[1, 20]] as b(id, v) on id"                    -> "a.id, b.id",
+      "join [[1, 20]] as b(id, v) on a.id = b.id and v > k" -> "a.id, a.id",
+      "join [[1, 20]] as b(id, v) on id"                    -> "id, b.id",
+      "join [[1, 20]] as b(id, v) on id"                    -> "id, id"
+    )
+  do
+    test(s"read keys that are one column by their name: ${join} | group by ${keys}") {
+      val flow = s"${oneRow}${join}\ngroup by ${keys}\nagg _.count as c\nselect id"
+      for dbType <- List(DBType.Wvlet, DBType.DuckDB) do
+        columnsOf(flow, dbType, isPreview = false) shouldBe (List("id"), List(List("1")))
+    }
+
   for (flow, names, row) <- List(
       (s"${oneRow}group by a.id", "id, arbitrary(id), arbitrary(k)", "1, 1, 10"),
       (

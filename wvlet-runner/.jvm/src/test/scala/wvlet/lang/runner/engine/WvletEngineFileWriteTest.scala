@@ -76,6 +76,56 @@ class WvletEngineFileWriteTest extends UniTest:
       result.getError.foreach(e => throw e)
     }
 
+  for (target, options) <- Seq(
+      "t"                  -> "",
+      "'out/keys.parquet'" -> "",
+      "'out/keys.csv'"     -> "",
+      "'out/keys/'"        -> " with format: 'parquet'"
+    )
+  do
+    test(s"ask for names of two grouping keys named id before saving them to ${target}") {
+      def query(keys: String) =
+        s"""from [[1, 10]] as a(id, k)
+           |join [[7, 20]] as b(id, v) on a.id < b.id
+           |group by ${keys}
+           |agg _.count as c
+           |save to ${target}${options}""".stripMargin
+      intercept[WvletLangException](run(query("a.id, b.id"))).getMessage shouldContain
+        "Name the grouping keys: group by a.id as a_id, b.id as b_id"
+      val result = run(s"""${query("a.id as a_id, b.id as b_id")}
+                          |
+                          |from ${target}
+                          |test _.columns should be ['a_id', 'b_id', 'c']
+                          |test _.rows should be [[1, 7, 1]]""".stripMargin)
+      result.getError.foreach(e => throw e)
+    }
+
+  for target <- Seq("t", "'out/new-keys.parquet'", "'out/new-keys/'") do
+    test(s"ask for names of two grouping keys named id before an append creates ${target}") {
+      intercept[WvletLangException](run(s"""from [[1, 10]] as a(id, k)
+               |join [[7, 20]] as b(id, v) on a.id < b.id
+               |group by a.id, b.id
+               |agg _.count as c
+               |append to ${target}""".stripMargin)).getMessage shouldContain
+        "Name the grouping keys: group by a.id as a_id, b.id as b_id"
+    }
+
+  test("append two grouping keys named id to a table by position") {
+    val result = run("""from [[0, 0, 0]] as t(x, y, z)
+                       |save to t
+                       |
+                       |from [[1, 10]] as a(id, k)
+                       |join [[7, 20]] as b(id, v) on a.id < b.id
+                       |group by a.id, b.id
+                       |agg _.count as c
+                       |append to t
+                       |
+                       |from t
+                       |order by x
+                       |test _.rows should be [[0, 0, 0], [1, 7, 1]]""".stripMargin)
+    result.getError.foreach(e => throw e)
+  }
+
   test("append to a Parquet file") {
     val result = run(s"""from [[1, 'a']] as t(id, name)
                         |save to 'out/append.parquet'

@@ -99,6 +99,23 @@ end ColumnNotFound
 object ColumnNotFound:
   private inline val maxShownColumns = 20
 
+/** Error for a name that several grouping keys of the input have, such as `id` of `a.id, b.id` */
+case class AmbiguousKeyName(key: DataType.SharedKeyName, location: SourceLocation, span: Span)
+    extends TyperError:
+  override def statusCode: StatusCode = StatusCode.INVALID_ARGUMENT
+
+  override def sourceLocation(using ctx: Context): SourceLocation =
+    if location == SourceLocation.NoSourceLocation then
+      super.sourceLocation
+    else
+      location
+
+  override def isFatal: Boolean = true
+
+  def message: String =
+    s"Ambiguous column reference: ${key.name}. " +
+      s"Name the grouping keys: group by ${key.suggestion}"
+
 /**
   * Error for a set operation, such as `concat`, over queries of different numbers of columns
   */

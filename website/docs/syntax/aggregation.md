@@ -66,6 +66,17 @@ order by nations desc
 limit 3
 ```
 
+A key read from one input of a join, such as `a.id`, is named by its column, `id`. When two keys have the same column name, name them, so that the next lines and a saved table can tell them apart:
+
+```wvlet
+from orders as a
+join returns as b on a.id < b.id
+group by a.id as a_id, b.id as b_id
+agg _.count as pairs
+```
+
+With `group by a.id, b.id`, both columns are named `id`. Reading `id` after the `agg` is then an error, and so is saving the result to a table on the Wvlet engine.
+
 ### group by without agg
 
 `group by` alone returns each key with the rows of its group. The rows are in the column `_`, a list with one struct per row:
