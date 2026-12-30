@@ -340,7 +340,7 @@ On the Wvlet engine, `drop table` of a warehouse table deletes its folder. See [
 
 ## Change a table's columns
 
-`reshape` changes a table's columns and keeps its rows. It uses the column operators of queries (`add`, `rename ... as`, `exclude`, and `cast ... as`) in a block, so changing a table reads like changing a query's output. On DuckDB, you can also run SQL's `alter table` with `execute sql"..."`.
+`reshape` changes a table's columns and keeps its rows. It uses the column operators of queries (`add`, `rename ... as`, `exclude`, and `cast ... as`) in a block, so changing a table reads like changing a query's output. SQL's `alter table` works too.
 
 ```wvlet
 reshape users {
@@ -494,7 +494,7 @@ import database 'archive.duckdb' as archive with read_only: true
 - `add` does nothing when the column exists with that type, `exclude` when the column is gone, and `cast` when the column has the target type.
 - `set c not null` fails when an existing row has a NULL in `c`.
 - On the Wvlet engine, a column in a key can't be excluded.
-- An added column is NULL in existing rows, unless it has a default.
+- An added column is NULL in existing rows, and `add` takes no default.
 
 ### Attaching databases
 

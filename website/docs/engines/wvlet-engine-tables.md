@@ -91,7 +91,7 @@ To write `from orders` instead of a path, point a profile at your data folder:
 wvlet run --profile local "from orders join customer on o_custkey = c_custkey agg _.count"
 ```
 
-Each file and sub-folder of `dataDir` becomes a table: `orders.parquet` is `orders`. `tables` names individual paths. These tables are read-only: `append to`, `update`, and `delete` on them are errors. Without a `warehouse`, `save to` with the same name makes a session table that hides the file's table until the session ends. Saving to a file's path still replaces the file.
+Each file and sub-folder of `dataDir` becomes a table: `orders.parquet` is `orders`. `tables` names individual paths. These tables are read-only: `append to`, `update`, and `delete` on them are errors. So is `save to` when the connector sets `warehouse`, `lstore`, or `lstoreSchemas`; without them, it makes a session table that hides the file's table until the session ends. Saving to a file's path still replaces the file.
 
 ## Save results
 

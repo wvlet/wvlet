@@ -197,7 +197,7 @@ To estimate rows, `explain` asks Trino (`SHOW STATS`) and DuckDB (`EXPLAIN`) abo
 
 Rows that travel from a warehouse to the Wvlet engine cost transfer time, and on Trino and Snowflake also warehouse resources. Wvlet keeps them few by sending each connector its share of the query: filters, the columns used, `limit`, and joins and aggregations over that connector's tables. You help it by:
 
-- **Filtering on the warehouse table's columns.** `where a.time > 1700000000` runs in Trino. Filters comparing `float` or `double` values or calling functions run on the Wvlet engine after the rows arrive, and one such condition keeps the whole `where` there (the [reference](federated-queries-reference.md#what-each-connector-runs) lists what stays local).
+- **Filtering on the warehouse table's columns.** `where a.time > 1700000000` runs in Trino. Filters comparing `float` or `double` values or calling functions run on the Wvlet engine after the rows arrive, and one such condition also keeps the other conditions on the same table there (the [reference](federated-queries-reference.md#what-each-connector-runs) lists what stays local).
 - **Aggregating early.** `group by` over one warehouse's tables runs in that warehouse, and the sums, counts, minimums, and maximums below a cross-connector join are partly computed there too.
 - **Letting a warehouse take small local inputs.** With `"acceptLocalRows": true` on its connector, a join input of up to 1,000 rows from your machine goes into the warehouse query, so the warehouse runs the join. See [The data boundary](#the-data-boundary) first.
 

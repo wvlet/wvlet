@@ -44,7 +44,7 @@ Or compile a query to SQL for another engine:
 from wvlet import compile
 
 sql = compile("from users select name, age where age > 18")
-print(sql)  # SELECT name, age FROM users WHERE age > 18
+print(sql)  # select name, age from users where age > 18
 ```
 
 ### [TypeScript/JavaScript SDK](typescript.md)
@@ -71,7 +71,7 @@ Or compile a query to SQL for another engine:
 import { compile } from '@wvlet/wvlet';
 
 const sql = compile('from users select name, age where age > 18');
-console.log(sql);  // SELECT name, age FROM users WHERE age > 18
+console.log(sql);  // select name, age from users where age > 18
 ```
 
 It is pure JavaScript, compiled with Scala.js, so it needs no native library.

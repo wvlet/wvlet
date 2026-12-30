@@ -88,4 +88,4 @@ exclude dbt_scd_id, dbt_updated_at
 save to customers_snapshot
 ```
 
-Save it under the model's name, with its `schema` when it has one. The copy must have the columns and types of the model's query, and `timestamp` columns without a time zone, in UTC, for the validity. Otherwise the build says what differs and changes nothing. Run the copy and the build with the same profile, whose connector stores its tables (`lstore` or `warehouse`): without one, the copy is gone when the command ends, and the build starts an empty history.
+Save it under the model's name, with its `schema` when it has one. The copy must have the columns and types of the model's query, and `timestamp` columns without a time zone, in UTC, for the validity. Otherwise the build says what differs and changes nothing. Run the copy and the build with the same profile, whose connector stores its tables (`lstore`, `lstoreSchemas`, or `warehouse` on the Wvlet engine, or a `path` on DuckDB): without one, the copy is gone when the command ends, and the build starts an empty history.
