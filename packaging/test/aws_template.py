@@ -93,6 +93,9 @@ class Values:
             return self.of(args[1] if self.condition(args[0]) else args[2])
         if f == "Fn::Join":
             return args[0].join(self.of(args[1]))
+        if f == "Fn::FindInMap":
+            name, top, second = self.of(args)
+            return self.template["Mappings"][name][str(top)][second]
         assert f == "Fn::Sub", f
         text, own = (args, {}) if isinstance(args, str) else args
         own = {k: self.of(v) for k, v in own.items()}
@@ -157,6 +160,17 @@ def check():
         assert not state.startswith(tables.split("tables/")[0]), "the state has a bucket of its own"
         granted = [g["on"] for g in files["ACCESS"]["grants"]]
         assert not any("location" in g for g in granted), "a grant on tables opens the files of all tables"
+    for cpus in load("wvlet.yaml")["Parameters"]["ServerCpus"]["AllowedValues"]:
+        _, env = server_container({**PARAMETERS, "ServerCpus": cpus})
+        queues, slots = json.loads(env["QUEUES"])["queues"], json.loads(env["SERVER"])["maxRunningQueries"]
+        for queue in ("orgs", "flows"):
+            org, every = queues[queue]["queues"]["${org}"], queues[queue]
+            assert org["maxRunning"] < every["maxRunning"], "one org would keep the others waiting"
+            assert org["maxQueued"] < every["maxQueued"], "one org would get the jobs of others refused"
+        org = queues["orgs"]["queues"]["${org}"]["maxRunning"]
+        assert org >= max(2, cpus // 2), "one org runs less than without queues, or its users don't take turns"
+        for limit, server in (("maxRunning", slots), ("maxQueued", 1000)):
+            assert sum(q[limit] for q in queues.values()) == server, "a queue would take the room of another"
     print("The templates keep the rules")
 
 
@@ -174,21 +188,23 @@ def get(url):
         return 0, str(e)
 
 
+def post(key, path, body):
+    r = urllib.request.Request(f"http://127.0.0.1:19090{path}", json.dumps(body).encode(),
+                               {"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(r, timeout=60) as a:
+            return json.loads(a.read())
+    except urllib.error.HTTPError as e:
+        # A page of a query that failed has an error status, and the error
+        return json.loads(e.read())
+
+
 def query(key, text):
     """All rows of a query, or the text of its error"""
-    def post(path, body):
-        r = urllib.request.Request(f"http://127.0.0.1:19090/v1/queries{path}", json.dumps(body).encode(),
-                                   {"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
-        try:
-            with urllib.request.urlopen(r, timeout=60) as a:
-                return json.loads(a.read())
-        except urllib.error.HTTPError as e:
-            # A page of a query that failed has an error status, and the error
-            return json.loads(e.read())
-    answer = post("", {"query": text, "waitMillis": 30000})
+    answer = post(key, "/v1/queries", {"query": text, "waitMillis": 30000})
     query_id, rows = answer["queryId"], answer.get("rows", [])
     while answer.get("nextPageToken"):
-        answer = post(f"/{query_id}/results", {"pageToken": answer["nextPageToken"]})
+        answer = post(key, f"/v1/queries/{query_id}/results", {"pageToken": answer["nextPageToken"]})
         rows += answer.get("rows", [])
     return json.dumps(answer["error"]) if answer.get("error") else rows
 
@@ -209,6 +225,82 @@ def first_queries(bucket, is_first):
     assert "PERMISSION_DENIED" in query("alice", file)
 
 
+def api(name, request):
+    # The outer object has the parameters by name
+    answer = post("admin", f"/wvlet.lang.api.v1.{name}", {"request": {"request": request}})
+    assert "error" not in answer and "code" not in answer, answer
+    return answer
+
+
+def queue(path):
+    return api("job.QueueApi/getQueue", {"path": path})
+
+
+def wait_until(what, test):
+    deadline = time.time() + 120
+    while not test():
+        assert time.time() < deadline, f"not within two minutes: {what}"
+        time.sleep(0.5)
+
+
+def flood(has_queues):
+    """One org submits queries that never end, more than the server has slots. Then another org's
+    query and a flow run start at once, or wait until a query of the first org is stopped"""
+    def submit(user, text, session):
+        return post(user, "/v1/queries", {"query": text, "sessionId": session})["queryId"]
+
+    def status(user, query_id):
+        return post(user, f"/v1/queries/{query_id}/status", {})["status"]
+
+    slots = queue("")["maxRunning"]
+    # range() needs a grant that the template gives to nobody
+    values = ", ".join(f"[{i}]" for i in range(1000))
+    joins = " ".join(f"cross join t as {name}" for name in "bcdef")
+    endless = f"with t as {{ from [{values}] as v(i) }}\nfrom t as a {joins} agg max(a.i * b.i + c.i * d.i + e.i * f.i) as m"
+    floods = [submit("alice", endless, f"flood-{i}") for i in range(slots + 4)]
+
+    def running():
+        states = [post("alice", f"/v1/queries/{q}/status", {}) for q in floods]
+        ended = [s for s in states if s["status"] not in ("QUEUED", "RUNNING") and s["queryId"] not in stopped]
+        assert not ended, f"the flood has to go on: {ended}"
+        return [s["queryId"] for s in states if s["status"] == "RUNNING"]
+
+    def stop(query_id):
+        stopped.add(query_id)
+        post("alice", f"/v1/queries/{query_id}/cancel", {})
+
+    stopped = set()
+    held = 2 if has_queues else slots
+    wait_until("the flood runs", lambda: len(running()) == held)
+    other = submit("gina", "select 1 as x", "other")
+    flow = api("flow.FlowApi/startRun", {"flow": "tiny"})["runId"]
+
+    def flow_state():
+        return api("flow.FlowApi/getRun", {"runId": flow})["run"]["state"]
+
+    if has_queues:
+        wait_until("the other org's query ends", lambda: status("gina", other) == "FINISHED")
+        wait_until("the flow run ends", lambda: flow_state() == "success")
+        assert len(running()) == held, "the flood still has its slots, and no other"
+        assert queue("orgs/main")["queued"] == len(floods) - held
+        # Within the org, the next slot is for a user who has none, not for the rest of the flood
+        colleague = submit("admin", "select 1 as x", "colleague")
+        assert status("admin", colleague) == "QUEUED"
+        stop(running()[0])
+        wait_until("the colleague's query ends", lambda: status("admin", colleague) == "FINISHED")
+    else:
+        # Every slot is taken until a query is stopped, and the rest of the flood is next in line
+        assert queue("")["running"] == slots
+        assert status("gina", other) == "QUEUED"
+        stop(running()[0])
+        wait_until("the next one of the flood starts", lambda: len(running()) == slots)
+        assert status("gina", other) == "QUEUED"
+    # The last ones first, so that none starts meanwhile
+    for q in reversed(floods):
+        stop(q)
+    wait_until("the other org's query ends", lambda: status("gina", other) == "FINISHED")
+
+
 def run(image):
     net, aws, server = "wvlet-aws-test", "wvlet-aws-test-moto", "wvlet-aws-test-server"
 
@@ -216,9 +308,16 @@ def run(image):
         subprocess.run(["docker", "rm", "-f", server, aws], capture_output=True)
         subprocess.run(["docker", "network", "rm", net], capture_output=True)
 
-    def start():
+    def start(has_queues=True, **parameters):
         # What CloudFormation passes on, with a new disk each time
-        command, env = server_container({**PARAMETERS, "Image": image})
+        command, env = server_container({**PARAMETERS, "Image": image, **parameters})
+        if not has_queues:
+            command = [re.sub(r"\n.*server/queues\.jsonc", "", c) for c in command]
+            assert not any("queues" in c for c in command), command
+        # A second org may run queries too
+        access = json.loads(env["ACCESS"])
+        access["grants"].append({"privilege": "run_job", "on": "org globex", "to": "org globex"})
+        env["ACCESS"] = json.dumps(access)
         env.update({
             "WVLET_CLUSTER_TOKEN": "0" * 64, "AWS_ENDPOINT_URL": f"http://{aws}:5000", "AWS_REGION": "us-east-1",
             "AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test",
@@ -233,8 +332,8 @@ def run(image):
                "--entrypoint", command[0], image, *command[1:])
         # Keys stand in for the identity provider, which isn't here
         keys = {"keys": [
-            {"sha256": hashlib.sha256(k.encode()).hexdigest(), "user": f"{k}@example.com", "org": "main"}
-            for k in ("admin", "alice")
+            {"sha256": hashlib.sha256(k.encode()).hexdigest(), "user": f"{k}@example.com", "org": org}
+            for k, org in (("admin", "main"), ("alice", "main"), ("gina", "globex"))
         ]}
         text, files = json.dumps(keys).encode(), io.BytesIO()
         with tarfile.open(fileobj=files, mode="w") as t:
@@ -245,6 +344,12 @@ def run(image):
                 entry.mode = 0o600 if size else 0o700
                 t.addfile(entry, io.BytesIO(text))
         subprocess.run(["docker", "cp", "-", f"{server}:/home/wvlet"], input=files.getvalue(), check=True)
+        with tarfile.open(fileobj=(work := io.BytesIO()), mode="w") as t:
+            flow = b"flow tiny = {\n  stage one = from [[1]] as t(x)\n}\n"
+            entry = tarfile.TarInfo("tiny.wv")
+            entry.size, entry.mode = len(flow), 0o644
+            t.addfile(entry, io.BytesIO(flow))
+        subprocess.run(["docker", "cp", "-", f"{server}:/work"], input=work.getvalue(), check=True)
         docker("start", server)
         deadline = time.time() + 120
         while get("http://127.0.0.1:19090/ready")[0] != 200:
@@ -294,9 +399,20 @@ def run(image):
             first_queries("databucket", is_first=host == 0)
             _, listing = get("http://127.0.0.1:15000/statebucket?list-type=2")
             assert "wvlet/state/" in listing, listing
+            if host == 0:
+                changed = api("job.QueueApi/setLimits", {"path": "orgs/${org}", "maxQueued": 7})
+                assert changed["isChanged"], changed
+            else:
+                assert queue("orgs/${org}")["maxQueued"] == 7, "a changed limit is lost with the host"
+                reset = api("job.QueueApi/setLimits", {"path": "orgs/${org}", "reset": True})
+                assert reset["maxQueued"] == 400, reset
             # The next one has a new disk, and goes on with the state
             docker("rm", "-f", server)
-        print("The server runs as the template defines it, also on a second host")
+        for has_queues in (True, False):
+            start(has_queues, ServerCpus=2)
+            flood(has_queues)
+            docker("rm", "-f", server)
+        print("The server runs as the template defines it, also on a second host, and one org can't fill it")
     except BaseException:
         for name in (server, aws):
             r = subprocess.run(["docker", "logs", "--tail", "60", name], capture_output=True, text=True)

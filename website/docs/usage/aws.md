@@ -153,6 +153,33 @@ To give teams folders and databases of their own, go on with [Run Wvlet for a Te
 - **Your own buckets**: the server's settings are in `wvlet.yaml`. Add a [storage location with a role](remote-server.md#storage-locations) to `LOCATIONS` there, let that role trust the output `ServerRoleArn`, and pass the role in `LocationRoleArns`.
 - **Without the internet**: copy the image to Amazon ECR, and use subnets with VPC endpoints for S3, ECR, CloudWatch Logs, Secrets Manager, ECS, and STS. The server also has to reach your identity provider.
 
+## Who waits for whom {#queues}
+
+Each org has a [queue](remote-server.md#queues) of its own, and so do the [flow runs](../syntax/flow.md) of each org. One org can't take all slots, so its long queries don't keep another org waiting. When several orgs fill the server, they share the slots. Within an org, users take turns: a colleague's first query goes before the rest of your batch.
+
+This many run at the same time:
+
+| `ServerCpus` | Queries of one org | Queries of all orgs | Flow runs of one org | Flow runs of all orgs |
+| --- | --- | --- | --- | --- |
+| 2 | 2 | 3 | 4 | 6 |
+| 4 (default) | 2 | 3 | 6 | 8 |
+| 8 | 4 | 6 | 8 | 12 |
+| 16 | 8 | 12 | 16 | 24 |
+
+- **More can wait**: up to 400 queries and 60 flow runs of an org. Past that, a query fails with `RESOURCE_EXHAUSTED`, and a scheduled run is skipped.
+- A flow run keeps its slot while it waits for data.
+- Users without an org, and their flow runs, share the queue `default`, which runs as many as one org.
+- The memory of the server isn't split between orgs. While it is full, queries of all orgs wait.
+
+An admin can see the queues, and change a limit while the server runs:
+
+```bash
+wvlet queue list --server https://wvlet.example.com
+wvlet queue set 'orgs/${org}' --max-running 1 --server https://wvlet.example.com
+```
+
+The change is kept when the server is replaced, but not when you deploy a template with another limit for that queue, which another `ServerCpus` can also bring. To keep your limits in the template, edit `QUEUES` in `wvlet.yaml`, and deploy it again. `maxRunningQueries` in `SERVER` is the limit of all queues together, so raise it with them.
+
 ## What stays private
 
 - The template and its parameters hold no secret. AWS generates the token between the server and its workers, and stores it in Secrets Manager.
