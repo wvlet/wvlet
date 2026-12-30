@@ -21,7 +21,10 @@ import wvlet.uni.cloud.storage.StorageException
 
 import java.net.InetSocketAddress
 import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentSkipListMap
 import java.util.concurrent.Executors
+import scala.jdk.CollectionConverters.*
 
 /**
   * An S3 endpoint for tests with worker processes: serves `store` to them with path-style requests
@@ -40,6 +43,20 @@ class FakeS3Server(
     t.setDaemon(true)
     t
   }
+
+  // The parts of each upload in progress, by its id
+  private val uploads = ConcurrentHashMap[String, ConcurrentSkipListMap[Int, Array[Byte]]]()
+
+  /** Answer every part of an upload from this number on with an error */
+  @volatile
+  var failsFromPart: Int = Int.MaxValue
+
+  /** Publish the next upload in parts, but answer with an error */
+  @volatile
+  var losesNextCompletion: Boolean = false
+
+  /** How many uploads were started, and neither completed nor aborted */
+  def openUploads: Int = uploads.size
 
   server.setExecutor(pool)
   server.createContext(
@@ -84,6 +101,7 @@ class FakeS3Server(
           k -> decode(v)
         }
         .toMap
+    val uploadId = query.get("uploadId")
     // What the object is, as S3 says it in the answer of each read
     def describe(): Unit = store
       .head(uri)
@@ -113,6 +131,8 @@ class FakeS3Server(
           x.getRequestMethod match
             case "PUT" | "POST" =>
               "s3:PutObject"
+            case "DELETE" if uploadId.isDefined =>
+              "s3:AbortMultipartUpload"
             case "DELETE" =>
               "s3:DeleteObject"
             case _ =>
@@ -155,6 +175,36 @@ class FakeS3Server(
     else
       try
         x.getRequestMethod match
+          case "POST" if query.contains("uploads") =>
+            val id = s"upload-${System.nanoTime()}"
+            uploads.put(id, ConcurrentSkipListMap())
+            send(
+              200,
+              s"<InitiateMultipartUploadResult><UploadId>${id}</UploadId></InitiateMultipartUploadResult>"
+                .getBytes("UTF-8")
+            )
+          case "PUT" if uploadId.isDefined =>
+            val n = query("partNumber").toInt
+            if n >= failsFromPart then
+              error(400, "RequestTimeout")
+            else
+              uploads.get(uploadId.get).put(n, body)
+              x.getResponseHeaders.set("ETag", s"\"part-${n}\"")
+              send(200)
+          case "POST" if uploadId.isDefined =>
+            Option(uploads.remove(uploadId.get)) match
+              case None =>
+                error(404, "NoSuchUpload")
+              case Some(parts) =>
+                store.put(uri, parts.values.asScala.toArray.flatten)
+                if losesNextCompletion then
+                  losesNextCompletion = false
+                  error(503, "SlowDown")
+                else
+                  send(200, "<CompleteMultipartUploadResult/>".getBytes("UTF-8"))
+          case "DELETE" if uploadId.isDefined =>
+            uploads.remove(uploadId.get)
+            send(204)
           case "PUT" if header("If-None-Match").isDefined =>
             store.putIfAbsent(uri, body) match
               case Some(v) =>

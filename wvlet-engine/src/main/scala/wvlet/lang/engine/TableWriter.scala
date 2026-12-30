@@ -20,6 +20,7 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.query.ResumedWrite
 import wvlet.lang.catalog.LayeredMap
+import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.catalog.CsvSource
 import wvlet.lang.engine.catalog.DataFileFormat
 import wvlet.lang.engine.catalog.DataFileWriter
@@ -30,6 +31,7 @@ import wvlet.lang.engine.catalog.JsonSource
 import wvlet.lang.engine.catalog.ManagedTable
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableRead
@@ -304,16 +306,39 @@ class TableWriter private (
       }
       reopenFolders()
     else
+      // Before the query runs
+      val s3 =
+        if RemoteAccess.isRemote(path) then
+          DataFileWriter.checkRemoteTarget(
+            path,
+            DataFileFormat.of(
+              path,
+              options.collectFirst {
+                case (k, v) if k.equalsIgnoreCase("format") =>
+                  v.toString
+              }
+            )
+          )
+          Some(engine.s3ForWriting(path))
+        else
+          None
       // The query may read the table by a name that was registered before others changed it
       if IcebergWriter.isTable(path) then
         reopenFolders()
-      val (result, reads) = executeWithReads(query, engine)
+      // Workers run the query of a remote file, whose rows are sent from here
+      val on =
+        if RemoteAccess.isRemote(path) then
+          folderEngine
+        else
+          engine
+      val (result, reads) = executeWithReads(query, on)
       DataFileWriter.write(
         path,
         unqualified(result.schema),
         written(result.batches),
         options,
-        reads
+        reads,
+        s3
       )
       if IcebergWriter.isTable(path) then
         reopenFolders()
@@ -536,6 +561,13 @@ class TableWriter private (
   def appendToFile(path: String, query: Relation, folderEngine: WvletEngine = engine)(using
       Context
   ): Unit =
+    if RemoteAccess.isRemote(path) then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"Cannot append to ${RemoteFiles.display(path)}: save the rows to a new file, which " +
+            "queries read with the others by a glob"
+        )
     if path.toLowerCase.endsWith(".metadata.json") then
       throw StatusCode
         .INVALID_ARGUMENT

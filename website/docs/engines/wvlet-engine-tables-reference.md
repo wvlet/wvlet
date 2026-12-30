@@ -102,6 +102,17 @@ The JVM, Native, and Node.js builds read a single Parquet, CSV, or JSON file, or
 - The columns of remote Parquet files, globs, and Iceberg tables have types when you run a query, a flow, or a build. The columns of remote CSV and JSON files, and of every remote file in `wvlet compile`, in an editor, and in the flows of a project deployed to a server, have none: cast one to call its methods (`select (x::double).sqrt`).
 - A [server](../usage/remote-server.md#remote-files) reads remote files only where its operator allows them.
 
+### Write files on S3
+
+`save to 's3://bucket/dir/orders.parquet'` writes one Parquet, CSV, TSV, or JSON file, with the same [options](#file-formats-and-options) as for a local file:
+
+- The file appears, or replaces the old one, only when all of it is there. A save that fails leaves no new file and keeps the old one.
+- If the process is killed during a save, S3 keeps the uploaded parts, which no listing shows, and bills for them. Give the bucket a lifecycle rule that aborts incomplete uploads.
+- On a [cluster](wvlet-engine-cluster.md), the workers run the query, and the server writes the file.
+- It isn't possible to append to a file on S3, or to save a folder of Parquet files or an Iceberg table there by path. Save a new file for each batch, and read them with a glob. For tables, use an [L-Store](wvlet-engine-lstore.md) database or an [Iceberg REST catalog](../connectors/iceberg-rest.md).
+- `gs://`, `az://`, and `https://` files can't be written.
+- On a [server](../usage/remote-server.md#storage-locations), it needs a `write` grant on a storage location. The DuckDB engine of a server writes no remote files.
+
 ## Iceberg compatibility
 
 | Feature | Support |

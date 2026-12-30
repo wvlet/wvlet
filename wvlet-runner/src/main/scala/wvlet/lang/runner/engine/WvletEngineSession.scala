@@ -3394,7 +3394,10 @@ class WvletEngineSession private (
         case a: AppendTo if a.isForTable && !a.isMerge && a.keyColumns.isEmpty =>
           writer.whyNotOnWorkers(tableKey(a.targetName), append = true)
         case s: SaveTo
-            if s.isForFile && TableWriter.isParquetFolder(s.targetName, saveOptionsOf(s)) =>
+            if s.isForFile && (
+              RemoteAccess.isRemote(s.targetName) ||
+                TableWriter.isParquetFolder(s.targetName, saveOptionsOf(s))
+            ) =>
           None
         case a: AppendTo
             if a.isForFile && TableWriter.isParquetFolder(ctx.dataFilePath(a.targetName)) =>

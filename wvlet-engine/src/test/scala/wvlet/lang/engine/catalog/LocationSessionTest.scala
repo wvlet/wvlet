@@ -16,14 +16,18 @@ class LocationSessionTest extends UniTest:
   private val role = "arn:aws:iam::123456789012:role/reader"
 
   private def policy(path: String, role: String = role, reads: Boolean = true): String =
-    LocationCredentials.policyOf(role, RemoteLocation.parse(path), reads)
+    LocationCredentials.policyOf(
+      role,
+      RemoteLocation.parse(path),
+      Option.when(reads)(Privilege.read)
+    )
 
   test("should name only the prefix in the policy of a session") {
     policy("s3://lake/eu/") shouldBe
-      """{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::lake/eu/*"},{"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::lake","Condition":{"StringLike":{"s3:prefix":"eu/*"}}},{"Effect":"Allow","Action":"kms:Decrypt","Resource":"*","Condition":{"StringLike":{"kms:ViaService":"s3.*.amazonaws.com*"}}}]}"""
+      """{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject"],"Resource":"arn:aws:s3:::lake/eu/*"},{"Effect":"Allow","Action":["s3:ListBucket"],"Resource":"arn:aws:s3:::lake","Condition":{"StringLike":{"s3:prefix":"eu/*"}}},{"Effect":"Allow","Action":["kms:Decrypt"],"Resource":"*","Condition":{"StringLike":{"kms:ViaService":"s3.*.amazonaws.com*"}}}]}"""
     // S3 gets no prefix with a listing of a whole bucket
     policy("s3://lake/") shouldBe
-      """{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::lake/*"},{"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::lake"},{"Effect":"Allow","Action":"kms:Decrypt","Resource":"*","Condition":{"StringLike":{"kms:ViaService":"s3.*.amazonaws.com*"}}}]}"""
+      """{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject"],"Resource":"arn:aws:s3:::lake/*"},{"Effect":"Allow","Action":["s3:ListBucket"],"Resource":"arn:aws:s3:::lake"},{"Effect":"Allow","Action":["kms:Decrypt"],"Resource":"*","Condition":{"StringLike":{"kms:ViaService":"s3.*.amazonaws.com*"}}}]}"""
     policy("s3://lake/eu/", "arn:aws-cn:iam::123456789012:role/r") shouldContain
       "arn:aws-cn:s3:::lake/eu/*"
   }
@@ -34,6 +38,15 @@ class LocationSessionTest extends UniTest:
     val quoted = policy("s3://lake/a\",\"Effect\":\"x/")
     JSON.parse(quoted)
     quoted shouldContain "a\\\",\\\"Effect"
+  }
+
+  test("should let a session to write only add and replace objects under the prefix") {
+    LocationCredentials.policyOf(
+      role,
+      RemoteLocation.parse("s3://lake/eu/"),
+      Some(Privilege.write)
+    ) shouldBe
+      """{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:PutObject","s3:AbortMultipartUpload"],"Resource":"arn:aws:s3:::lake/eu/*"},{"Effect":"Allow","Action":["kms:GenerateDataKey","kms:Decrypt"],"Resource":"*","Condition":{"StringLike":{"kms:ViaService":"s3.*.amazonaws.com*"}}}]}"""
   }
 
   test("should allow nothing without a grant") {

@@ -244,6 +244,11 @@ object RemoteFiles:
     heads.synchronized(heads.remove(key))
     footers.remove(key)
 
+  /** Look at `l` again, whoever reads it next, as this process replaced it */
+  private[catalog] def forgetVersions(l: RemoteLocation): Unit = heads.synchronized(
+    heads.keySet.removeIf(_.location == l.display)
+  )
+
   // Only a strong ETag promises that a later version with it has the same bytes
   private def isFooterCached(f: RemoteFile): Boolean = f.immutable || f.version.strongETag.isDefined
 
