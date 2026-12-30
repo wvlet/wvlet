@@ -22,8 +22,11 @@ import java.util.concurrent.atomic.AtomicLong
 /**
   * Adds up what the in-process engine uses for one query, from all threads that work for it. A part
   * that can't tell a number makes the number unknown
+  *
+  * @param meter
+  *   told of the input as it is added
   */
-final class QueryResources:
+final class QueryResources(val meter: InputMeter = InputMeter.none):
   import QueryResources.*
 
   private val cpu     = Total()
@@ -52,6 +55,10 @@ final class QueryResources:
 
   /** A scan reads `rows` rows of `bytes` bytes */
   def addInput(rows: Option[Long], bytes: Option[Long]): Unit =
+    addTotals(rows, bytes)
+    bytes.foreach(meter.read)
+
+  private def addTotals(rows: Option[Long], bytes: Option[Long]): Unit =
     this.rows.add(rows)
     this.bytes.add(bytes)
 
@@ -62,8 +69,13 @@ final class QueryResources:
 
   /** Add what another process, or another part of the query, used */
   def add(u: ResourceUsage): Unit =
+    addMetered(u)
+    u.inputBytes.foreach(meter.read)
+
+  /** [[add]], for a part whose input the meter was told of while it ran */
+  def addMetered(u: ResourceUsage): Unit =
     addCpu(u.cpuNanos)
-    addInput(u.inputRows, u.inputBytes)
+    addTotals(u.inputRows, u.inputBytes)
     addMemory(u.spilledBytes, u.peakMemoryBytes)
 
   /**

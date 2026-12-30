@@ -16,6 +16,7 @@ package wvlet.lang.engine.exec
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.QueryCancel
+import wvlet.lang.compiler.query.InputMeter
 import wvlet.lang.compiler.query.QueryResources
 
 /**
@@ -232,12 +233,31 @@ object QueryToken:
     t.resources = resources
     resume(t)(body(t))
 
-  /** Add the rows and bytes that a scan of the current thread's query reads; None: not known */
+  /**
+    * Add the rows and bytes that a scan of the current thread's query is about to read; None: not
+    * known. Fails if the query may not read them
+    */
   private[exec] def countInput(input: => (Option[Long], Option[Long])): Unit =
     val t = current
     if t != null && t.resources != null then
       val (rows, bytes) = input
       t.resources.addInput(rows, bytes)
+      t.resources.meter.check()
+
+  /** Whether something limits what the current thread's query reads */
+  private[exec] def hasMeter: Boolean =
+    val t = current
+    t != null && t.resources != null && (t.resources.meter ne InputMeter.none)
+
+  /**
+    * Tell the limits of the current thread's query of `bytes` that a scan read without counting
+    * them before ([[countInput]]). Fails if the query may not read on
+    */
+  private[exec] def meterInput(bytes: Long): Unit =
+    val t = current
+    if t != null && t.resources != null then
+      t.resources.meter.read(bytes)
+      t.resources.meter.check()
 
   /** A token for a query run in several steps, each through [[resume]] */
   private[engine] def open(): QueryToken = QueryToken(current)

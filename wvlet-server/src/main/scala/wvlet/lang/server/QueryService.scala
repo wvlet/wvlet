@@ -64,6 +64,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -115,7 +116,9 @@ class QueryService(
     // With a location for the exchanges of the cluster: keeps queries that outlive the server
     durable: Option[DurableQueries] = None,
     // The past runs of a query template, which mode selection learns from
-    runsOf: TemplateRun.Lookup = _ => Nil
+    runsOf: TemplateRun.Lookup = _ => Nil,
+    // What users read, with its limits
+    val usage: UsageTracker = UsageTracker()
 ) extends LogSupport
     with AutoCloseable:
   import QueryService.ResultStore
@@ -143,6 +146,7 @@ class QueryService(
       target: Option[String],
       createdAt: Instant,
       recorder: QueryRecorder,
+      meter: UsageTracker#Meter,
       // The result of a query submitted over the native protocol
       native: Option[NativeResult],
       // What an earlier run of the server left of it
@@ -152,9 +156,9 @@ class QueryService(
     @volatile
     var isKept: Boolean = left.exists(_.refusal.isEmpty)
 
-    // Whether it failed at the run-time limit, whatever its statement still returns
+    // Whether it failed at a limit of its time or input, whatever its statement still returns
     @volatile
-    var timedOut: Boolean = false
+    var isAtLimit: Boolean = false
 
     // For the list's case-insensitive text filter, computed once per query
     lazy val lowerQuery: String = shownQuery.toLowerCase(Locale.ROOT)
@@ -434,8 +438,10 @@ class QueryService(
           debug(s"Request ${request.requestId} was already submitted as query ${existing}")
           Left(existing)
         case None =>
+          usage.checkOrg(principal)
           val queue     = queueOf(request, principal, native)
           val queryId   = idGenerator.next()
+          val meter     = meterOf(queryId, principal)
           val session   = sessionKeyOf(request, principal)
           val placement = queueConfig.placementOf(queue)
           val engine    = connector.fold(JobEngine.Local)(JobEngine.of(_, placement))
@@ -476,8 +482,10 @@ class QueryService(
               secrets = StatementSecrets.valuesIn(request.query),
               templateScope = Some(JobStore.templateScope(principal, request.profile)),
               runsOf = runsOf,
-              room = roomOn
+              room = roomOn,
+              meter = meter
             ),
+            meter,
             Option.when(native)(
               NativeResult(
                 NativeResult.newSlug(),
@@ -611,6 +619,7 @@ class QueryService(
         JobEngine.Cluster
       else
         JobEngine.Local
+    val meter        = meterOf(id, q.principal)
     val (s, refusal) = lock.synchronized {
       val s = Submitted(
         id,
@@ -625,8 +634,10 @@ class QueryService(
           durable = keepDurable(id, _, _),
           durableWrite = (query, write) => keepDurable(id, query, None, Some(write)),
           resumedWrite = left.write,
-          secrets = StatementSecrets.valuesIn(q.request.query)
+          secrets = StatementSecrets.valuesIn(q.request.query),
+          meter = meter
         ),
+        meter,
         native,
         Some(left)
       )
@@ -667,7 +678,7 @@ class QueryService(
   // The last step of a query. One that goes on after a restart of the server hasn't ended when it
   // fails because the server stops
   private def completed(s: Submitted, now: Instant): Unit =
-    val failed = queryMap.get(s.queryId).status == QueryStatus.FAILED && !s.timedOut
+    val failed = queryMap.get(s.queryId).status == QueryStatus.FAILED && !s.isAtLimit
     if !(closing && s.isKept && failed) then
       emit(event(QueryEventType.COMPLETED, s, queryMap.get(s.queryId)))
       if s.isKept || s.left.isDefined then
@@ -1036,7 +1047,7 @@ class QueryService(
 
   /** Record a terminal state unless the query was already cancelled or stopped at its limit */
   private def complete(queryId: String)(f: QueryInfo => QueryInfo): QueryInfo =
-    def isStopped = Option(submittedMap.get(queryId)).exists(_.timedOut)
+    def isStopped = Option(submittedMap.get(queryId)).exists(_.isAtLimit)
     transition(queryId)(current =>
       Option.when(current.status != QueryStatus.CANCELED && !isStopped)(f(current))
     )
@@ -1083,19 +1094,43 @@ class QueryService(
     try body
     finally stop.foreach(_.cancel(false))
 
-  private def timeOut(s: Submitted, limit: FiniteDuration): Unit =
-    val e = StatusCode
+  private def timeOut(s: Submitted, limit: FiniteDuration): Unit = stopAtLimit(
+    s,
+    StatusCode
       .OPERATION_TIMED_OUT
       .newException(
         s"Query exceeded the run-time limit of ${limit.toCoarsest} (maxQueryRunTime of the server)"
       )
+  )
+
+  /** Counts what a query reads, and stops it at a limit */
+  private def meterOf(queryId: String, principal: Principal): UsageTracker#Meter =
+    usage.meter(principal) { e =>
+      // On another thread, since this one may hold the locks of a cluster. How the statement ends
+      // decides the query's state: a write may have committed before it stops
+      val stop: Runnable =
+        () =>
+          Option(submittedMap.get(queryId))
+            .filterNot(_.recorder.isBetweenStatements)
+            .foreach { s =>
+              warn(s"Query ${s.queryId} is stopped: ${e.getMessage}")
+              stopRunning(s.queryId)
+            }
+      try
+        workers.execute(stop)
+      catch
+        case _: RejectedExecutionException =>
+          debug(s"Query ${queryId} reached a limit while the server stops")
+    }
+
+  private def stopAtLimit(s: Submitted, e: WvletLangException): Unit =
     transition(s.queryId) { info =>
       Option.when(!info.status.isFinished) {
-        s.timedOut = true
+        s.isAtLimit = true
         failed(info, errorReportOf(s, Seq(e)))
       }
     }
-    if s.timedOut then
+    if s.isAtLimit then
       warn(s"Query ${s.queryId} is stopped: ${e.getMessage}")
       s.native.foreach(_.fail(e.statusCode, e.getMessage))
       stopRunning(s.queryId)
@@ -1119,6 +1154,8 @@ class QueryService(
         case None =>
           runQuery(s)
     catch
+      case _: InterruptedException =>
+        failQuery(s.queryId, Seq(QueryCancel.cancelled()))
       case NonFatal(e) =>
         val msg = s"Query ${s.queryId} failed unexpectedly: ${s.recorder.shown(e.getMessage)}"
         if UrlRedaction.quotesSecret(e) || s.recorder.hasSecrets then
@@ -1239,6 +1276,9 @@ class QueryService(
   private def finishQuery(s: Submitted, queryResult: QueryResult): Unit =
     val queryId = s.queryId
     s.native match
+      // Not a write, which may have committed what it read
+      case _ if s.meter.limit.isDefined && lastResultOf(queryResult).isDefined =>
+        failQuery(queryId, Nil)
       case Some(n) if queryResult.isSuccess =>
         finishNative(queryId, n, queryResult)
       case _ if queryResult.isSuccess =>
@@ -1298,7 +1338,8 @@ class QueryService(
 
   private def failQuery(queryId: String, errors: Seq[Throwable]): Unit =
     val errorReport: List[QueryError] = Option(submittedMap.get(queryId))
-      .map(errorReportOf(_, errors))
+      // What a stopped statement says isn't why the query failed
+      .map(s => errorReportOf(s, s.meter.limit.map(Seq(_)).getOrElse(errors)))
       .getOrElse(Nil)
     errorReport
       .headOption

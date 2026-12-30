@@ -135,6 +135,9 @@ case class WvletServerConfig(
     memoryPoolSize: Option[String] = None,
     lowMemoryKillerDelay: Option[String] = None,
     maxQueryRunTime: Option[String] = None,
+    // The bytes that one query, and all queries of an org on a day, may read
+    maxQueryInput: Option[String] = None,
+    maxOrgInputPerDay: Option[String] = None,
     allowRemote: Seq[String] = Nil,
     allowWebhooks: Seq[String] = Nil,
     duckdbExternalAccess: Boolean = false,
@@ -297,6 +300,13 @@ case class WvletServerConfig(
 
   /** The folder of the daily query event logs (`query-events-yyyy-MM-dd.jsonl`) */
   def queryEventLogFolder: String = s"${workEnv.targetFolder}/logs"
+
+  /** Adds up what users read, and stops queries at the limits */
+  def newUsageTracker(): UsageTracker = UsageTracker(
+    maxQueryInput.map(QueryManagerConfig.parseBytes),
+    maxOrgInputPerDay.map(QueryManagerConfig.parseBytes),
+    day => Some(java.io.File(queryEventLogFolder, s"query-events-${day}.jsonl"))
+  )
 
   /**
     * The policy every session's statements are checked against. Opened once at startup, so a
@@ -981,6 +991,7 @@ object WvletServer extends LogSupport:
         val memoryPool = queryConfig.newMemoryPool()
         MemoryPool.setProcessPool(memoryPool)
         info(s"Engine memory: ${memoryPool}")
+        val usage   = resolvedConf.newUsageTracker()
         val queries = QueryService(
           sessions,
           queryConfig,
@@ -992,7 +1003,8 @@ object WvletServer extends LogSupport:
                 JobRecorder(jobs)
               )
             ),
-            counters
+            counters,
+            usage
           ),
           QueryIdGenerator(),
           memoryPool,
@@ -1007,7 +1019,8 @@ object WvletServer extends LogSupport:
           Option.when(cluster.hasExchange)(
             ClusterDurableQueries(cluster, access, Some(audit), resolvedConf.unrecordedUsers.toSet)
           ),
-          jobs.runsOf(_)
+          jobs.runsOf(_),
+          usage
         )
         cluster.watchWaiting { () =>
           val waits = queries.admission.heldBack
@@ -1283,6 +1296,7 @@ object WvletServer extends LogSupport:
         val statements       = StatementHandler(session.build[QueryService])
         val queryApi         = queryHttpApi(session)
         val tokenApi         = TokenHttpApi(tokens, access)
+        val usageApi         = UsageHttpApi(session.build[QueryService].usage, access)
         val counters         = session.build[QueryCounters]
         def scrape(): String = ServerMetrics.render(
           frontendApi.getClusterInfo,
@@ -1297,6 +1311,8 @@ object WvletServer extends LogSupport:
               queryApi.handle(request)
             else if TokenHttpApi.handles(request.path) then
               tokenApi.handle(request)
+            else if UsageHttpApi.handles(request.path) then
+              usageApi.handle(request)
             else if ServerMetrics.isScrape(request) then
               Rx.single(ServerMetrics.response(scrape()))
             else

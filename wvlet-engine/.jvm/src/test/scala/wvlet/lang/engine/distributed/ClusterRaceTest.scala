@@ -13,8 +13,13 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.query.QueryOutcome
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.compiler.query.InputMeter
+import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.exec.Operator
@@ -27,6 +32,7 @@ import wvlet.uni.test.UniTest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /** [[RaceOp]]: a query run on the local engine and a cluster at once (`distributed_race_local`) */
 class ClusterRaceTest extends UniTest:
@@ -136,6 +142,62 @@ class ClusterRaceTest extends UniTest:
       // The local side's cancellation doesn't leave the thread interrupted
       Thread.currentThread().isInterrupted shouldBe false
       awaitDropped(cluster)
+    finally
+      cluster.close()
+  }
+
+  private class Limit(max: Long) extends InputMeter:
+    val sum                              = AtomicLong()
+    override def read(bytes: Long): Unit = sum.addAndGet(bytes)
+    override def check(): Unit           =
+      if sum.get() > max then
+        throw overLimit
+
+  private def overLimit: WvletLangException = StatusCode
+    .RESOURCE_EXHAUSTED
+    .newException(s"The query read more than ${QueryOutcome.MaxQueryInput} allows")
+
+  test("should count what the cluster reads in a race for the limits of the query") {
+    val e       = engine()
+    val cluster = LocalCluster(e, options)
+    try
+      def run(limit: Limit): Seq[Batch] =
+        val remote = clusterOp(e, cluster)
+        val local  =
+          new Operator:
+            def schema: Schema               = remote.schema
+            protected def nextBatch(): Batch =
+              while true do
+                QueryToken.check()
+                Thread.sleep(5)
+              null
+        QueryToken.asCountedQuery(QueryResources(limit))(_ => RaceOp(local, remote).drain())
+      val all = Limit(Long.MaxValue)
+      run(all).nonEmpty shouldBe true
+      all.sum.get() > 1000L shouldBe true
+      intercept[WvletLangException](run(Limit(1000))).statusCode shouldBe
+        StatusCode.RESOURCE_EXHAUSTED
+      awaitDropped(cluster)
+    finally
+      cluster.close()
+  }
+
+  test("should not wait for the cluster when the local side is stopped at a limit") {
+    val e       = engine()
+    val cluster = LocalCluster(e, options)
+    try
+      def run(failure: Throwable): Seq[Batch] =
+        val remote = clusterOp(e, cluster)
+        val local  =
+          new Operator:
+            def schema: Schema               = remote.schema
+            protected def nextBatch(): Batch = throw failure
+        QueryToken.asQuery(_ => RaceOp(local, remote).drain())
+      intercept[WvletLangException](run(overLimit)).statusCode shouldBe
+        StatusCode.RESOURCE_EXHAUSTED
+      awaitDropped(cluster)
+      // The cluster's rows replace those of a local side that failed otherwise
+      run(IllegalStateException("broken")).nonEmpty shouldBe true
     finally
       cluster.close()
   }

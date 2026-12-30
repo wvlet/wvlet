@@ -26,6 +26,9 @@
     },
     {
       "name": "Tokens"
+    },
+    {
+      "name": "Usage"
     }
   ],
   "paths": {
@@ -678,6 +681,81 @@
           }
         }
       }
+    },
+    "/v1/usage": {
+      "post": {
+        "tags": [
+          "Usage"
+        ],
+        "operationId": "getUsage",
+        "summary": "Read usage by day and user",
+        "description": "Your own usage. An org admin gets that of the org's users, and a server admin that of all. Days are in UTC, and a query counts on the day it ended.",
+        "responses": {
+          "200": {
+            "description": "The usage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Usage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A web page of another site sent the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is larger than 64 KB. This answer has no `error` object"
+          },
+          "500": {
+            "description": "The server failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UsageRequest"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1167,6 +1245,117 @@
             "items": {
               "$ref": "#/components/schemas/Token"
             }
+          }
+        }
+      },
+      "UsageRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date",
+            "description": "First day, in UTC. 6 days before `to` by default"
+          },
+          "to": {
+            "type": "string",
+            "format": "date",
+            "description": "Last day, in UTC. Today by default. At most 92 days in all"
+          }
+        }
+      },
+      "Usage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "from",
+          "to",
+          "limits",
+          "usage"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date",
+            "description": "First day"
+          },
+          "to": {
+            "type": "string",
+            "format": "date",
+            "description": "Last day"
+          },
+          "limits": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "The limits that the server has set",
+            "properties": {
+              "maxQueryInput": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Bytes that one query may read"
+              },
+              "maxOrgInputPerDay": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Bytes that an org may read per day"
+              }
+            }
+          },
+          "usage": {
+            "type": "array",
+            "description": "One entry for each day and user with a query",
+            "items": {
+              "$ref": "#/components/schemas/UserUsage"
+            }
+          }
+        }
+      },
+      "UserUsage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "day",
+          "user",
+          "queries",
+          "queriesWithoutInputBytes",
+          "queriesWithoutCpuMillis"
+        ],
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date",
+            "description": "The day, in UTC"
+          },
+          "user": {
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          },
+          "queries": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Queries that ended on this day"
+          },
+          "inputBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes that the queries read. Absent if none reported it"
+          },
+          "queriesWithoutInputBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Queries whose engine didn't report the bytes, which `inputBytes` leaves out"
+          },
+          "cpuMillis": {
+            "type": "integer",
+            "format": "int64",
+            "description": "CPU time of the queries. Absent if none reported it"
+          },
+          "queriesWithoutCpuMillis": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Queries whose engine didn't report the CPU time"
           }
         }
       }

@@ -320,7 +320,8 @@ class MorselOp(
         -1L
     val src  = s.parts(k)
     val sc   = seg.scan
-    val part = IteratorOp(sc.schema, () => src().map(sc.narrow), sc.name, rows).withStatsOf(sc)
+    val part = IteratorOp(sc.schema, () => sc.metered(src()).map(sc.narrow), sc.name, rows)
+      .withStatsOf(sc)
     // A part's partial tables count while the part runs (20 parts hold one each), and return once
     // it is drained, also on the calling thread. Its output counts until read (see drainPart)
     val memory = queryMemory.child()
@@ -568,11 +569,13 @@ class MorselOp(
           s match
             case Some(sp) =>
               scan.countAll(sp)
-              TaskRunner.inParallel(runner, sp.parts.size)(k => readAhead(sp.parts(k)(), memory))
+              TaskRunner.inParallel(runner, sp.parts.size)(k =>
+                readAhead(scan.metered(sp.parts(k)()), memory)
+              )
             case None =>
               scan.withDecodeRunner(runner)
               scan.countInput()
-              IndexedSeq(readAhead(scan.source.scan(scan.spec), memory))
+              IndexedSeq(readAhead(scan.metered(scan.source.scan(scan.spec)), memory))
         }
         val total = read.iterator.flatMap(_._1).map(_.size.toLong).sum
         val parts = read.flatMap { (batches, rest) =>

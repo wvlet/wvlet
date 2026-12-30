@@ -86,7 +86,8 @@ class WvletServerClusterTest extends UniTest:
       mode: Option[ExecutionMode],
       noWorkerMillis: Long = 300,
       profile: Profile = Profile.defaultWvletProfile,
-      configure: ServerClusterConfig => ServerClusterConfig = identity
+      configure: ServerClusterConfig => ServerClusterConfig = identity,
+      server: WvletServerConfig = WvletServerConfig()
   )(f: (QueryService, ServerCluster, JobStore) => A): A =
     val config = ServerClusterConfig(
       "127.0.0.1",
@@ -96,7 +97,7 @@ class WvletServerClusterTest extends UniTest:
       ClusterOptions().withLiveSizing(true).withNoWorkerMillis(noWorkerMillis)
     )
     WvletServer
-      .testDesign
+      .testDesign(server)
       .bindInstance[Profile](profile)
       .bindInstance[QueryCounters](usages)
       .bindInstance[ServerCluster](ServerCluster(Some(configure(config))))
@@ -189,6 +190,25 @@ class WvletServerClusterTest extends UniTest:
        |join '${orders}' as o on l.l_orderkey = o.o_orderkey
        |group by o.o_orderpriority agg l.l_quantity.sum as q, _.count as n
        |order by o_orderpriority""".stripMargin
+
+  test("should stop a query on the cluster at the limits of its input") {
+    def errorWith(server: WvletServerConfig): String =
+      withServerJobs(Some(ExecutionMode.Distributed), 60_000, server = server) {
+        (service, cluster, _) =>
+          val workers = launch(cluster, 1, name = "limit")
+          try
+            eventually("a worker")(cluster.cluster.get.coordinator.liveWorkers == 1)
+            val d = run(service, query)
+            d.clusterQueries.nonEmpty shouldBe true
+            d.errors.map(e => s"${e.statusCode} ${e.message}").mkString
+          finally
+            workers.foreach(_.stop())
+      }
+    def config = WvletServerConfig(workDir = QueryInputLimitTest.newProjectDir())
+    errorWith(config.copy(maxQueryInput = Some("10KB"))) shouldContain "maxQueryInput"
+    errorWith(config.copy(maxOrgInputPerDay = Some("10KB"))) shouldContain "maxOrgInputPerDay"
+    errorWith(config.copy(maxQueryInput = Some("10GB"))) shouldBe ""
+  }
 
   test("should go on with a durable query after a worker is killed in a join or an aggregation") {
     withExchange(Duration.Zero) { (service, cluster, s3) =>

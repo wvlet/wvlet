@@ -81,7 +81,8 @@ end JsonHttpApi
 
 object JsonHttpApi:
   /** Whether `path` is of the public API, which the web UI's fallback must not answer */
-  def handles(path: String): Boolean = QueryHttpApi.handles(path) || TokenHttpApi.handles(path)
+  def handles(path: String): Boolean =
+    QueryHttpApi.handles(path) || TokenHttpApi.handles(path) || UsageHttpApi.handles(path)
 
   /**
     * Gives the refusals of the layers around the API, such as a missing token, the API's own shape

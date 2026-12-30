@@ -137,7 +137,7 @@ class ParallelMergeJoinOp(
       t
     )
 
-    private def read(p: Int): Seq[Batch] = splits.parts(p)().map(scan.narrow).toSeq
+    private def read(p: Int): Seq[Batch] = scan.metered(splits.parts(p)()).map(scan.narrow).toSeq
 
     private def take(p: Int): Seq[Batch] =
       val s = shared(p)
