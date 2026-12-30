@@ -72,7 +72,7 @@ class FakeIam(val role: String, externalId: Option[String] = None, lifeSeconds: 
               case s =>
                 Seq(fieldsOf(s))
           val matching = statements.filter { s =>
-            like(textOf(s("Action")), action) && like(textOf(s("Resource")), resource) &&
+            textsOf(s("Action")).exists(like(_, action)) && like(textOf(s("Resource")), resource) &&
             s.get("Condition")
               .forall(c =>
                 fieldsOf(fieldsOf(c)("StringLike")).forall((k, pattern) =>
@@ -112,6 +112,13 @@ object FakeIam:
         fs.toMap
       case other =>
         throw IllegalArgumentException(s"Not an object: ${other}")
+
+  private def textsOf(v: JSONValue): Seq[String] =
+    v match
+      case JSONArray(vs) =>
+        vs.map(textOf)
+      case one =>
+        Seq(textOf(one))
 
   private def textOf(v: JSONValue): String =
     v match

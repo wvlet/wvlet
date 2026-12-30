@@ -18,6 +18,7 @@ import wvlet.lang.access.Principal
 import wvlet.lang.access.Privilege
 import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.LocationIdentity
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteLocation
@@ -43,23 +44,49 @@ final class LocationCredentials(principal: Principal, accessControl: AccessContr
   def settingsOf(path: String, s3: S3Settings): S3Settings =
     RemoteAccess.locationOf(path).flatMap(l => l.identity.map(l -> _)) match
       case Some((l, identity)) =>
-        s3.withAnonymous(false).withCredentials(idOf(l, identity, s3))
+        s3.withAnonymous(false).withCredentials(idOf(l, identity, s3, Privilege.read))
       case None =>
         s3
 
-  private def canRead(l: StorageLocation): Boolean =
-    accessControl.isAllowAll || accessControl.isAdmin(principal) ||
-      accessControl.check(principal, SecurableObject.location(l.name), Privilege.read)
+  /**
+    * `s3` with the credentials to write `path`, which can read nothing. A server writes only for
+    * those with a grant to write the location of the path, so nothing without an access policy
+    */
+  def settingsForWriting(path: String, s3: S3Settings): S3Settings =
+    RemoteAccess.locationOf(path) match
+      case Some(l) if !accessControl.isAllowAll =>
+        if !has(l, Privilege.write) then
+          throw denied(l, Privilege.write)
+        l.identity
+          .fold(s3)(i => s3.withAnonymous(false).withCredentials(idOf(l, i, s3, Privilege.write)))
+      case _ =>
+        RemoteAccess.checkWrite(path)
+        s3
 
-  private def idOf(l: StorageLocation, identity: LocationIdentity, s3: S3Settings): String =
-    val reads = canRead(l)
+  private def has(l: StorageLocation, p: Privilege): Boolean =
+    accessControl.isAllowAll || accessControl.isAdmin(principal) ||
+      accessControl.check(principal, SecurableObject.location(l.name), p)
+
+  private def denied(l: StorageLocation, p: Privilege): WvletLangException = StatusCode
+    .PERMISSION_DENIED
+    .newException(s"${principal.user} has no grant to ${p} location ${l.name}")
+
+  // For `right` alone, which is to read or to write
+  private def idOf(
+      l: StorageLocation,
+      identity: LocationIdentity,
+      s3: S3Settings,
+      right: Privilege
+  ): String =
+    val granted = has(l, right)
     // Settings are printed, so the id names no user
     val parts = Seq(
       l.path,
       identity.toString,
       principal.user,
       principal.org.toString,
-      reads.toString,
+      right.toString,
+      granted.toString,
       s3.region.toString,
       s3.endpoint.toString
     )
@@ -73,7 +100,7 @@ final class LocationCredentials(principal: Principal, accessControl: AccessContr
               role,
               identity.externalId,
               sessionNameOf(principal.user),
-              policyOf(role, l.prefix, reads),
+              policyOf(role, l.prefix, Option.when(granted)(right)),
               Map("user" -> tagOf(principal.user)) ++ principal.org.map(o => "org" -> tagOf(o)),
               s3.region
             )
@@ -81,10 +108,8 @@ final class LocationCredentials(principal: Principal, accessControl: AccessContr
         )
       case None =>
         // Nothing but this check narrows the keys of a profile
-        if !reads then
-          throw StatusCode
-            .PERMISSION_DENIED
-            .newException(s"${principal.user} has no grant to read location ${l.name}")
+        if !granted then
+          throw denied(l, right)
         register(id, identity.profile.fold(AwsCredentialsProvider.default)(source.profile))
     id
 
@@ -219,13 +244,17 @@ object LocationCredentials:
   private[catalog] def tagOf(value: String): String = fitting(value, " _.:/=+-@", 256)
 
   /**
-    * The session policy for the objects under `prefix`: to read and list them, or nothing. The
-    * listing condition holds for no request without a prefix, so a missing object is answered with
-    * 403, not 404
+    * The session policy for the objects under `prefix`: to read and list them, to write them, or
+    * nothing. A write can't delete, but it can replace. The listing condition holds for no request
+    * without a prefix, so a missing object is answered with 403, not 404
     */
-  private[catalog] def policyOf(role: String, prefix: RemoteLocation, reads: Boolean): String =
+  private[catalog] def policyOf(
+      role: String,
+      prefix: RemoteLocation,
+      right: Option[Privilege]
+  ): String =
     def quoted(s: String): String = wvlet.uni.json.JSON.JSONString(s).toJSON
-    if !reads then
+    if right.isEmpty then
       """{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"*","Resource":"*"}]}"""
     else
       // `aws`, or that of another partition, such as `aws-cn`
@@ -239,13 +268,32 @@ object LocationCredentials:
           ""
         else
           s""","Condition":{"StringLike":{"s3:prefix":${quoted(key)}}}"""
+      def allow(actions: Seq[String], resource: String, condition: String = ""): String =
+        val names = actions.map(quoted).mkString("[", ",", "]")
+        s"""{"Effect":"Allow","Action":${names},"Resource":${quoted(resource)}${condition}}"""
       // For objects encrypted with a key of KMS: only through S3, and only what the role may use
-      val decrypt =
-        """{"Effect":"Allow","Action":"kms:Decrypt","Resource":"*","Condition":{"StringLike":{"kms:ViaService":"s3.*.amazonaws.com*"}}}"""
-      s"""{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":${quoted(
-          s"${bucket}/${key}"
-        )}},{"Effect":"Allow","Action":"s3:ListBucket","Resource":${quoted(
-          bucket
-        )}${condition}},${decrypt}]}"""
+      def kms(actions: String*): String = allow(
+        actions,
+        "*",
+        ""","Condition":{"StringLike":{"kms:ViaService":"s3.*.amazonaws.com*"}}"""
+      )
+      val objects    = s"${bucket}/${key}"
+      val statements =
+        if right.contains(Privilege.write) then
+          Seq(
+            allow(Seq("s3:PutObject", "s3:AbortMultipartUpload"), objects),
+            // An upload in parts decrypts too
+            kms("kms:GenerateDataKey", "kms:Decrypt")
+          )
+        else
+          Seq(
+            allow(Seq("s3:GetObject"), objects),
+            allow(Seq("s3:ListBucket"), bucket, condition),
+            kms("kms:Decrypt")
+          )
+      s"""{"Version":"2012-10-17","Statement":${statements.mkString("[", ",", "]")}}"""
+    end if
+
+  end policyOf
 
 end LocationCredentials

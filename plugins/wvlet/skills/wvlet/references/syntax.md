@@ -636,8 +636,8 @@ Privileges: `usage`, `read`, `append`, `write`, `create`, `ownership` (`all priv
 `select` and `insert` mean `read` and `append`. Objects: `catalog` (or `database`), `schema`,
 `table`, `connection`, `org`, `project`, `machine`, `location`; unqualified names use the current catalog and schema.
 `read` and `write` on a `location` (a folder such as `s3://bucket/sales/`, which the server's operator
-names in `locations.jsonc`) open the remote files in it: `from 's3://…'` fails with
-`PERMISSION_DENIED` for users without one.
+names in `locations.jsonc`) open the remote files in it: `from 's3://…'` needs `read` and
+`save to 's3://…'` needs `write`, else they fail with `PERMISSION_DENIED`.
 `run_job` (on an org) is needed to run any query or statement other than `show`, `describe`, `use`,
 and grants; `create` on an org creates projects; `deploy` (implies `trigger`) and `trigger` are
 granted on projects; `trigger` starts, resumes, and cancels a project's runs, as do the deploying

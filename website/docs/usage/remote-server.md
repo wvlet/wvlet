@@ -612,20 +612,34 @@ grant read on location sales to group analysts
 grant read on location hr to user 'dana@example.com'
 ```
 
-An analyst can then run `from 's3://my-bucket/sales/2026/*.parquet'`, and gets `PERMISSION_DENIED` for any other path. Groups are those of your identity provider, or of `access.json`.
+To let a team export files to a folder, grant `write`:
 
-- `read` reads files, and `write` stands for writing them. The server itself doesn't write remote files yet, but a `location` in the properties of a Trino or Snowflake table or schema needs `write`. Other users than admins write such properties as plain values, not as expressions. `ownership` includes both, and lets its holder grant them to others.
+```wvlet
+grant write on location sales to group exporters
+```
+
+An exporter can then save results there, and queries of others see the file only once it is complete:
+
+```wvlet
+from orders
+where status = 'finished'
+save to 's3://my-bucket/sales/export/orders.parquet'
+```
+
+An analyst can run `from 's3://my-bucket/sales/2026/*.parquet'`, and gets `PERMISSION_DENIED` for any other path. Groups are those of your identity provider, or of `access.json`.
+
+- `read` reads files, and `write` saves them with [`save to 's3://…'`](../engines/wvlet-engine-tables-reference.md#write-files-on-s3), which can replace a file, too. Neither includes the other. Without an [access policy](#access-control), the server writes no remote files. A `location` in the properties of a Trino or Snowflake table or schema needs `write`. Other users than admins write such properties as plain values, not as expressions. `ownership` includes both, and lets its holder grant them to others.
 - A location also allows its files to be read, so it needs no `--allow-remote`.
 - No location can be inside another one, so a path is in one location at most. The server doesn't start otherwise.
 - A table reads only files of its own location. An Iceberg table whose metadata names files elsewhere fails with `PERMISSION_DENIED`, and so does a file that redirects elsewhere.
 - The error for a location without a grant is the same as for a path in no location, so it doesn't tell what exists.
 - `import database` and `create database` need an admin, whatever the location.
-- Reads use the server's own credentials, unless the location has [a role](#let-s3-check-each-user).
+- Reads and writes use the server's own credentials, unless the location has [a role](#let-s3-check-each-user).
 - Names have lower-case letters, digits, `_`, and `-`. Quote one with `-`, as in `location 'eu-sales'`. Restart the server after changing the file. Grants apply without a restart.
 
 #### Let S3 check each user
 
-With a `role`, the server doesn't read a location with its own credentials. It assumes this IAM role for each user, limited to the location's folder and to what the user is granted. S3 then refuses everything else by itself, and AWS CloudTrail shows which user read a file:
+With a `role`, the server doesn't read a location with its own credentials. It assumes this IAM role for each user, limited to the location's folder and to what the user is granted. S3 then refuses everything else by itself, and AWS CloudTrail shows which user read or wrote a file:
 
 ```jsonc title='~/.wvlet/server/locations.jsonc'
 {
@@ -638,12 +652,12 @@ With a `role`, the server doesn't read a location with its own credentials. It a
 }
 ```
 
-- The role needs `s3:GetObject` on the folder and `s3:ListBucket` on the bucket, and `kms:Decrypt` if a KMS key of yours encrypts the files. Its trust policy lets the server's own identity call `sts:AssumeRole` and `sts:TagSession`. The server's identity then needs no access to the bucket.
+- The role needs `s3:GetObject` on the folder and `s3:ListBucket` on the bucket, and `kms:Decrypt` if a KMS key of yours encrypts the files. To save files, it also needs `s3:PutObject` and `s3:AbortMultipartUpload` on the folder, and `kms:GenerateDataKey` with a KMS key. Its trust policy lets the server's own identity call `sts:AssumeRole` and `sts:TagSession`. The server's identity then needs no access to the bucket.
 - Add `externalId` if the trust policy asks for one, as for a role of another AWS account.
 - The session is named `wvlet-<user>` and has the tags `user` and `org`. Characters that AWS doesn't take are replaced.
 - Admins read through the role too.
 - A revoked grant takes effect with the user's next query.
-- Queries on such a location run on the server, not on the workers of a cluster. Flow stages on a pool assume the role themselves, so the machines of the pool need the same permission to call `sts:AssumeRole` and `sts:TagSession`.
+- Queries that read such a location run on the server, not on the workers of a cluster. Flow stages on a pool assume the role themselves, so the machines of the pool need the same permission to call `sts:AssumeRole` and `sts:TagSession`.
 - Only the Wvlet engine reads such a location. Don't combine it with `--duckdb-external-access`, which lets raw SQL open files as the server.
 - Keep L-Store databases, and the files of a connector's `tables`, outside of such a location.
 

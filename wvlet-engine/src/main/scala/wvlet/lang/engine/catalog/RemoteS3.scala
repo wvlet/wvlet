@@ -13,9 +13,12 @@
  */
 package wvlet.lang.engine.catalog
 
+import java.io.OutputStream
 import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.exec.RemoteCall
 import wvlet.uni.cloud.AwsCredentialsProvider
+import wvlet.uni.cloud.CloudException
+import wvlet.uni.log.LogSupport
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.cloud.storage.S3Config
 import wvlet.uni.cloud.storage.S3ObjectStore
@@ -32,7 +35,7 @@ import wvlet.uni.http.Response
   * takes no condition, so the channel below it adds `If-Match` (S3 doesn't require that header to
   * be signed) and checks the version of each answer.
   */
-private[engine] object RemoteS3:
+private[engine] object RemoteS3 extends LogSupport:
   // One per settings, so that a credentials provider keeps what it resolved
   private val configs = scala.collection.mutable.HashMap.empty[S3Settings, S3Config]
   // The region of a bucket that isn't in the configured one
@@ -142,6 +145,40 @@ private[engine] object RemoteS3:
       if bytes.length != length then
         throw RemoteHttp.changed(loc)
       bytes
+
+  /**
+    * Write the object as `body` writes its bytes. It appears, or replaces the old one, only when
+    * `body` returned and every byte is there. `body` may close the stream, which publishes nothing
+    */
+  def write[A](loc: RemoteLocation, s: S3Settings, contentType: String)(
+      body: OutputStream => A
+  ): A =
+    findRegion(loc, s)
+    val out      = store(loc, s, Channel(loc, None)).newOutputStream(uriOf(loc), contentType)
+    val shielded =
+      new OutputStream:
+        override def write(b: Int): Unit                             = out.write(b)
+        override def write(b: Array[Byte], off: Int, len: Int): Unit = out.write(b, off, len)
+    try
+      val result = body(shielded)
+      out.close()
+      result
+    catch
+      case e: Throwable =>
+        out.abort()
+        throw RemoteHttp.error(loc, e)
+    finally
+      RemoteFiles.forgetVersions(loc)
+
+  // A write is sent once, so the region has to be known before. The answer tells it even to those
+  // who may not read the object
+  private def findRegion(loc: RemoteLocation, s: S3Settings): Unit =
+    if mayMove(s) && regions.synchronized(!regions.contains(loc.host)) then
+      try
+        first(loc, s)(_.head(uriOf(loc)))
+      catch
+        case e: CloudException =>
+          debug(s"No answer about ${loc}: ${e.code}")
 
   /** Sends what the store signed, conditional on `version` */
   private class Channel(loc: RemoteLocation, version: Option[ObjectVersion])

@@ -29,6 +29,7 @@ import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.StoreAccess
@@ -47,6 +48,7 @@ import wvlet.lang.engine.distributed.WorkerLauncher
 import wvlet.lang.engine.distributed.WorkerStarter
 import wvlet.lang.server.auth.Authenticator
 import wvlet.lang.server.job.JobStore
+import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.design.Session
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.test.UniTest
@@ -449,6 +451,86 @@ class WvletServerClusterTest extends UniTest:
         workers.foreach(_.stop())
       end try
     }
+  }
+
+  test("should save a query of the workers to S3 for a user with a grant to write") {
+    val dir = java.nio.file.Files.createTempDirectory("wvlet-server-cluster-s3").toRealPath()
+    def fileOf(name: String, text: String): Some[String] = Some(
+      java.nio.file.Files.writeString(dir.resolve(name), text).toString
+    )
+    val s3     = FakeS3Server()
+    val before = RemoteAccess.policy
+    s3.store
+      .put(
+        ObjectUri("lake", "in/lineitem.parquet"),
+        java.nio.file.Files.readAllBytes(java.nio.file.Path.of(lineitem))
+      )
+    val default = Profile.defaultWvletProfile
+    val profile = default.copy(connectors =
+      default
+        .connectors
+        .map(c =>
+          c.copy(properties =
+            c.properties ++
+              Map(
+                "s3Endpoint"  -> s3.url,
+                "s3Region"    -> "us-east-1",
+                "s3PathStyle" -> true,
+                "s3Anonymous" -> true
+              )
+          )
+        )
+    )
+    val config = WvletServerConfig(
+      locations = fileOf(
+        "locations.jsonc",
+        """{"locations": {"in": {"path": "s3://lake/in/"}, "out": {"path": "s3://lake/out/"}}}"""
+      ),
+      accessPolicy = fileOf(
+        "access.json",
+        """{"grants": [{"privilege": "run_job", "on": "org acme", "to": "org acme"},
+          |{"privilege": "read", "on": "location in", "to": "org acme"},
+          |{"privilege": "write", "on": "location out", "to": "user wes"}]}""".stripMargin
+      )
+    )
+    def save(service: QueryService, user: String): QueryDetail =
+      val q =
+        "from 's3://lake/in/lineitem.parquet' group by l_returnflag " +
+          "agg l_quantity.sum.to_long as q order by l_returnflag save to 's3://lake/out/q.csv'"
+      val id =
+        service
+          .enqueue(
+            QueryRequest(query = q, querySelection = QuerySelection.All),
+            Principal(user, org = Some("acme"))
+          )
+          .queryId
+      eventually(s"query ${id}")(service.detail(id).summary.status.isFinished)
+      service.detail(id)
+    try
+      withServerJobs(Some(ExecutionMode.Distributed), profile = profile, server = config) {
+        (service, cluster, _) =>
+          RemoteAccess.setProcessPolicy(config.remoteAccessPolicy)
+          val workers = launch(cluster, 2)
+          try
+            val coordinator = cluster.cluster.get.coordinator
+            eventually("two workers")(coordinator.liveWorkers == 2)
+            save(service, "uma").errors.map(_.statusCode) shouldBe Seq(StatusCode.PERMISSION_DENIED)
+            s3.store.head(ObjectUri("lake", "out/q.csv")) shouldBe None
+            val d = save(service, "wes")
+            d.errors shouldBe Nil
+            d.enginePlans.head shouldContain "Runs on the cluster"
+            coordinator.stats.resultRows.get() shouldBe 3L
+            String(s3.store.get(ObjectUri("lake", "out/q.csv")), "UTF-8")
+              .linesIterator
+              .map(_.takeWhile(_ != ','))
+              .toSeq shouldBe Seq("l_returnflag", "A", "N", "R")
+          finally
+            workers.foreach(_.stop())
+      }
+    finally
+      RemoteAccess.setProcessPolicy(before)
+      s3.close()
+    end try
   }
 
   test("should write the Iceberg tables of a warehouse on the workers") {

@@ -14,6 +14,8 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -99,22 +101,75 @@ object DataFileWriter extends LogSupport:
       schema: Schema,
       batches: IterableOnce[Batch],
       options: Map[String, Any] = Map.empty,
-      reads: Seq[TableRead] = Nil
+      reads: Seq[TableRead] = Nil,
+      s3: S3Settings = S3Settings.default
   ): Unit =
-    if path.contains("://") then
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException(
-          s"Writing to remote paths is not supported by the wvlet engine yet: ${RemoteFiles.display(
-              path
-            )}"
-        )
     val opts   = options.map((k, v) => k.toLowerCase -> v)
     val format = DataFileFormat.of(path, opts.get("format").map(_.toString))
+    if RemoteAccess.isRemote(path) then
+      writeRemote(path, format, schema, batches, opts, s3)
+    else
+      writeLocal(path, format, schema, batches, opts, reads)
+
+  /** Fails unless [[write]] can write a file of `format` at the remote `path` */
+  private[engine] def checkRemoteTarget(path: String, format: DataFileFormat): RemoteLocation =
+    def refuse(why: String): Nothing =
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(s"Cannot write ${RemoteFiles.display(path)}: ${why}")
+    val l = RemoteLocation.parse(path)
+    if l.scheme != "s3" then
+      refuse("remote files are written only to s3://")
+    if format == DataFileFormat.Iceberg then
+      refuse("an Iceberg table can't be saved to a remote folder. Use a catalog, or a database")
+    if l.path.endsWith("/") then
+      refuse("name one file, such as s3://bucket/dir/x.parquet, as folders can't be written there")
+    if l.path.exists(c => c == '*' || c == '?' || c == '{' || c == '[') then
+      refuse("a file to write has no glob characters")
+    l
+
+  // Streams the file, which appears only when it is complete
+  private def writeRemote(
+      path: String,
+      format: DataFileFormat,
+      schema: Schema,
+      batches: IterableOnce[Batch],
+      opts: Map[String, Any],
+      s3: S3Settings
+  ): Unit =
+    val l = checkRemoteTarget(path, format)
+    format match
+      case DataFileFormat.Parquet =>
+        RemoteS3.write(l, s3, "application/vnd.apache.parquet") { out =>
+          writeParquet(Parquet.newBatchWriter(out, _, _), schema, batches, opts)
+        }
+      case text =>
+        val contentType =
+          text match
+            case DataFileFormat.Csv =>
+              "text/csv; charset=utf-8"
+            case DataFileFormat.Tsv =>
+              "text/tab-separated-values; charset=utf-8"
+            case _ =>
+              "application/x-ndjson"
+        RemoteS3.write(l, s3, contentType) { out =>
+          textChunks(text, schema, batches, opts, withHeader = true).foreach(t =>
+            out.write(t.getBytes("UTF-8"))
+          )
+        }
+
+  private def writeLocal(
+      path: String,
+      format: DataFileFormat,
+      schema: Schema,
+      batches: IterableOnce[Batch],
+      opts: Map[String, Any],
+      reads: Seq[TableRead]
+  ): Unit =
     parentOf(path).foreach(IO.createDirectoryIfNotExists)
     format match
       case DataFileFormat.Parquet =>
-        writeParquet(path, schema, batches, opts)
+        writeParquet(Parquet.newBatchWriter(path, _, _), schema, batches, opts)
       case DataFileFormat.Iceberg =>
         val all =
           batches match
@@ -127,7 +182,7 @@ object DataFileWriter extends LogSupport:
         IO.writeString(path, "")
         textChunks(text, schema, batches, opts, withHeader = true).foreach(IO.appendString(path, _))
 
-  end write
+  end writeLocal
 
   /**
     * Add rows to the end of an existing CSV / TSV / JSON lines file without rewriting its rows, so
@@ -200,7 +255,7 @@ object DataFileWriter extends LogSupport:
   private val ignoredParquetOptions = Set("format", "row_group_size", "row_group_size_bytes")
 
   private def writeParquet(
-      path: String,
+      open: (ParquetSchema, ParquetWriteOptions) => ParquetBatchWriter,
       schema: Schema,
       batches: IterableOnce[Batch],
       opts: Map[String, Any]
@@ -216,12 +271,7 @@ object DataFileWriter extends LogSupport:
     if opts.contains("row_group_size") || opts.contains("row_group_size_bytes") then
       debug("row_group_size is not applied by the wvlet engine; using the default row group size")
     val pschema = parquetSchemaOf(schema)
-    writeBatches(
-      Parquet.newBatchWriter(path, pschema, writeOptionsOf(opts)),
-      pschema,
-      schema,
-      batches
-    )
+    writeBatches(open(pschema, writeOptionsOf(opts)), pschema, schema, batches)
 
   end writeParquet
 

@@ -153,6 +153,15 @@ class WvletEngine(
     else
       s3
 
+  /** The settings to write the remote file `path` for the user, or PERMISSION_DENIED */
+  private[engine] def s3ForWriting(path: String): S3Settings =
+    locationCredentials() match
+      case Some(c) =>
+        c.settingsForWriting(path, s3)
+      case None =>
+        RemoteAccess.checkWrite(path)
+        s3
+
   /** The source that reads the file, folder, or glob `path` of a query */
   private def engineFileSource(path: String): Option[TableSource] =
     if RemoteAccess.isRemote(path) then

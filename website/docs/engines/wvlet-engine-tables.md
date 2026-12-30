@@ -132,7 +132,7 @@ from 'lake/events/metadata/v1.metadata.json'
 
 - `save to` with `format: 'iceberg'` on an existing Iceberg table replaces its rows and columns in a new snapshot. When the folder is also a warehouse table or a table registered in the profile, the next statements read it with the new rows, columns, and constraints.
 - DuckDB, Spark, Trino, and pyiceberg can read the table. The engine also reads Iceberg tables that other tools wrote, but it doesn't write to tables owned by a catalog.
-- The folder must be local. The engine reads Iceberg tables on S3 and https but doesn't write there.
+- The folder must be local. The engine reads Iceberg tables on S3 and https but doesn't write them there. It does [write single files on S3](wvlet-engine-tables-reference.md#write-files-on-s3).
 
 See [Iceberg compatibility](wvlet-engine-tables-reference.md#iceberg-compatibility) for the supported features.
 

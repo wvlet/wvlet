@@ -294,6 +294,115 @@ class LocationCredentialsTest extends UniTest:
       refused.exists(_.allowed) shouldBe false
   }
 
+  private def write(team: String, user: Principal): Grant = Grant(
+    Privilege.write,
+    SecurableObject.location(team),
+    Grantee.User(user.user)
+  )
+
+  private def stored(key: String): Option[String] =
+    val uri = ObjectUri("lake", key)
+    s3.store.head(uri).map(_ => String(s3.store.get(uri), "UTF-8"))
+
+  test("should save files for a user with a grant to write, and for no other") {
+    val wes                                  = Principal("wes", org = Some("acme"))
+    def save(ext: String, v: String): String =
+      s"from [['${v}']] as t(v) save to 's3://lake/eu/out/w.${ext}'"
+    for
+      ext     <- Seq("csv", "json", "parquet")
+      checked <- Seq(access, AccessControl.allowAll)
+    do
+      refused(run(wes, save(ext, "a"), checked))
+      stored(s"eu/out/w.${ext}") shouldBe None
+    // To read isn't to write
+    access.grant(read("eu", wes))
+    refused(run(wes, save("csv", "a")))
+    refused(run(wes, save("csv", "a"), AccessControl.allowAll))
+    access.revoke(read("eu", wes))
+
+    access.grant(write("eu", wes))
+    val asked = requestsOf {
+      Seq("csv", "json", "parquet").foreach(ext => run(wes, save(ext, "a")))
+    }
+    asked.map(a => (a.who, a.action, a.allowed)).distinct shouldBe
+      Seq(("wvlet-wes", "s3:PutObject", true))
+    stored("eu/out/w.csv") shouldBe Some("v\na\n")
+    stored("eu/out/w.json") shouldBe Some("{\"v\":\"a\"}\n")
+    // Nor is to write to read, and a grant on one location opens no other one
+    refused(run(wes, "from 's3://lake/eu/out/w.csv'"))
+    intercept[WvletLangException](run(wes, "from 's3://lake/eu/out/w.csv'", AccessControl.allowAll))
+    refused(run(wes, "from [['a']] as t(v) save to 's3://lake/us/w.csv'"))
+    refused(run(wes, "from [['a']] as t(v) save to 's3://location-stages/w.csv'"))
+    refused(
+      run(wes, "from [['a']] as t(v) save to 's3://location-stages/w.csv'", AccessControl.allowAll)
+    )
+    // A reader sees the new rows after a file was replaced
+    for ext <- Seq("csv", "json", "parquet") do
+      run(Principal.admin, s"from 's3://lake/eu/out/w.${ext}'") shouldBe Seq("a")
+      run(wes, save(ext, "b"))
+      run(Principal.admin, s"from 's3://lake/eu/out/w.${ext}'") shouldBe Seq("b")
+    access.revoke(write("eu", wes))
+    refused(run(wes, save("csv", "c")))
+    refused(run(wes, save("csv", "c"), AccessControl.allowAll))
+    stored("eu/out/w.csv") shouldBe Some("v\nb\n")
+  }
+
+  test("should leave no file, and keep the old one, when a save fails in the middle") {
+    val zoe = Principal("zoe", org = Some("acme"))
+    access.grant(write("eu", zoe))
+    // For range
+    access.grant(
+      Grant(Privilege.usage, SecurableObject.connection("wvlet"), Grantee.User(zoe.user))
+    )
+    for ext <- Seq("csv", "parquet") do
+      // Random text, as Parquet would make one part of repeated text
+      val rows =
+        "from range(24000) as r(i) | select i, " +
+          (0 until 32).map(n => s"md5((i * 32 + ${n})::string)").mkString("concat(", ", ", ")") +
+          " as x"
+      s3.store.put(ObjectUri("lake", s"eu/big/old.${ext}"), "old".getBytes("UTF-8"))
+      s3.failsFromPart = 2
+      try
+        for name <- Seq("new", "old") do
+          intercept[WvletLangException](
+            run(zoe, s"${rows} save to 's3://lake/eu/big/${name}.${ext}'")
+          )
+      finally s3.failsFromPart = Int.MaxValue
+      stored(s"eu/big/new.${ext}") shouldBe None
+      stored(s"eu/big/old.${ext}") shouldBe Some("old")
+      s3.openUploads shouldBe 0
+      // A query that fails sends nothing
+      val asked = requestsOf(
+        intercept[WvletLangException](
+          run(
+            zoe,
+            s"from range(9) as r(i) | select error('bad row') as x save to 's3://lake/eu/big/new.${ext}'"
+          )
+        )
+      )
+      asked shouldBe Nil
+      // The control
+      run(zoe, s"${rows} save to 's3://lake/eu/big/new.${ext}'")
+      s3.openUploads shouldBe 0
+      run(
+        Principal.admin,
+        s"from 's3://lake/eu/big/new.${ext}' | select count(*), x.max.length"
+      ) shouldBe Seq("24000\t1024")
+    end for
+  }
+
+  test("should say what can't be saved to S3") {
+    def why(q: String): String =
+      val e = intercept[WvletLangException](run(Principal.admin, q))
+      e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+      e.getMessage
+    why("from [[1]] as t(a) save to 's3://lake/eu/f/' with format: 'parquet'") shouldContain
+      "name one file"
+    why("from [[1]] as t(a) save to 's3://lake/eu/t' with format: 'iceberg'") shouldContain
+      "Iceberg"
+    why("from [[1]] as t(a) append to 's3://lake/eu/x.csv'") shouldContain "Cannot append"
+  }
+
   test("should keep databases, which are read as the server itself, out of such a location") {
     refused(run(Principal.admin, "create database 's3://lake/eu/db' as db"))
       .getMessage shouldContain "Keep databases outside"
