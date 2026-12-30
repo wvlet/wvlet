@@ -71,6 +71,9 @@ try {
   npm(['install', '--no-audit', '--no-fund', `./${tarball}`], dir);
 
   const query = `import { compile } from '@wvlet/wvlet';\nconst sql = compile('from x select a, b');\n`;
+
+// Keeps test queries out of the developer's query history
+process.env.WVLET_HISTORY = 'off';
   writeFileSync(join(dir, 'node.js'), `${query}console.log(sql);`);
   check('Node.js', execFileSync(process.execPath, ['node.js'], { cwd: dir, encoding: 'utf8' }));
 

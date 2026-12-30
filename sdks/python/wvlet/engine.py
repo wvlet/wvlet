@@ -239,8 +239,12 @@ class Connection:
         response: List[Optional[str]] = []
         errors: List[BaseException] = []
         done = threading.Event()
+        # Taken by the thread that starts the query, or by this one to give it up
+        claim = threading.Lock()
 
         def run():
+            if not claim.acquire(blocking=False):
+                return
             try:
                 response.append(take_string(call()))
             except BaseException as e:
@@ -253,12 +257,14 @@ class Connection:
         try:
             thread.start()
             _wait(done)
-        except RuntimeError if thread.ident is None else ():
-            # Python starts no more threads while it exits
-            return take_string(call())
         except BaseException as e:
+            if claim.acquire(blocking=False):
+                # Python starts no more threads while it exits
+                if type(e) is RuntimeError and "can't start new thread" in str(e):
+                    return take_string(call())
+                raise
             interrupt = e
-        while interrupt is not None and thread.ident is not None and not done.is_set():
+        while interrupt is not None and not done.is_set():
             try:
                 # Repeated, since a cancel before the query starts does nothing
                 self._lib.wvlet_engine_cancel(self._handle)

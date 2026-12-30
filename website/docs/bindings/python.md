@@ -64,7 +64,7 @@ conn.query("from orders where customer = ? and price > ?", [name, 9.5])
 | --- | --- |
 | `str`, `bool`, `None`, `float` | `string`, `boolean`, null, `double` |
 | `int` | an integer, or a `decimal` beyond 64 bits |
-| `decimal.Decimal` | `decimal` |
+| `decimal.Decimal` | `decimal`, or an integer when it has no decimal places |
 | `datetime.date`, `datetime.time` | `date`, `time` |
 | `datetime.datetime` | `timestamp`, with a time zone if the value has one |
 | `uuid.UUID` | `string` |

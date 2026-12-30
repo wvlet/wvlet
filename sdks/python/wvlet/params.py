@@ -35,15 +35,19 @@ def _typed(type_name: str, value: str) -> dict:
 
 
 def _encode(index: int, v: Any) -> Any:
+    # A bool or float of numpy, which isn't one of Python's
+    if getattr(v, "shape", None) == () and getattr(v, "dtype", None) in ("bool", "float16", "float32"):
+        v = v.item()
     if v is None or isinstance(v, (bool, str)):
         return v
     if isinstance(v, float):
         return _typed("double", float.__repr__(v))
     if isinstance(v, decimal.Decimal):
         return _typed("decimal", str(v))
-    if isinstance(v, datetime.datetime):
+    # NaT of pandas is a datetime that isn't equal to itself
+    if isinstance(v, datetime.datetime) and v == v:
         return _typed("timestamp" if v.utcoffset() is None else "timestamptz", v.isoformat())
-    if isinstance(v, datetime.date):
+    if isinstance(v, datetime.date) and v == v:
         return _typed("date", v.isoformat())
     if isinstance(v, datetime.time) and v.tzinfo is None:
         return _typed("time", v.isoformat())

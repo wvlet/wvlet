@@ -129,7 +129,20 @@ def test_params_of_dates_and_times(conn):
 
 def test_params_of_numpy(conn):
     np = pytest.importorskip("numpy")
-    assert conn.query("select ? as i, ? as f", [np.int64(3), np.float64(1.5)]).rows == [(3, 1.5)]
+    r = conn.query("select ? as i, ? as f, ? as g, ? as b",
+                   [np.int64(3), np.float64(1.5), np.float32(0.5), np.bool_(True)])
+    assert r.rows == [(3, 1.5, 0.5, True)]
+    for value in (np.array([1]), np.datetime64("2026-01-31T00:00:00", "ns")):
+        with pytest.raises(TypeError, match="Parameter 1"):
+            conn.query("select ? as v", [value])
+
+
+def test_params_of_pandas(conn):
+    pd = pytest.importorskip("pandas")
+    r = conn.query("select ? as t", [pd.Timestamp("2026-01-31 01:02:03")])
+    assert r.rows[0][0].startswith("2026-01-31 01:02:03")
+    with pytest.raises(TypeError, match="Parameter 1 can't be a NaTType"):
+        conn.query("select ? as t", [pd.NaT])
 
 
 def test_refused_params(conn):
@@ -197,6 +210,31 @@ def test_ctrl_c_stops_the_query(conn, method):
     assert time.monotonic() - start < 20
     # The session still works, and keeps its connection
     assert conn.query("select 1 as a").rows == [(1,)]
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError])
+def test_interrupt_while_the_query_thread_starts(conn, monkeypatch, error):
+    conn.query("from [[1]] as t(a) save to log")
+    start = threading.Thread.start
+
+    def interrupted(thread, before):
+        if thread.name != "wvlet-query":
+            return start(thread)
+        if not before:
+            start(thread)
+        monkeypatch.undo()
+        raise error("interrupted")
+
+    for before in (True, False):
+        monkeypatch.setattr(threading.Thread, "start", lambda t, b=before: interrupted(t, b))
+        with pytest.raises(error):
+            conn.query("from [[2]] as t(a) append to log")
+        rows = conn.query("from log").rows
+        time.sleep(0.2)
+        # The query ended, or never started, when the error was raised
+        assert conn.query("from log").rows == rows
+        assert rows.count((2,)) <= 1
+        conn.query("from [[1]] as t(a) save to log")
 
 
 def test_query_while_python_exits():
