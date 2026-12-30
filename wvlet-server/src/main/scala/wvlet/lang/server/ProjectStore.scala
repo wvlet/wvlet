@@ -18,6 +18,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.project.ProjectApi.*
 import wvlet.lang.compiler.ProjectManifest
 import wvlet.lang.compiler.WvletProject
+import wvlet.lang.runner.FlowRunStore
 import wvlet.lang.server.job.MachineCommands
 import wvlet.uni.http.ServiceException
 import wvlet.uni.http.ServiceStatus
@@ -96,13 +97,16 @@ case class ProjectStoreLimits(
   * @param authorizeCommands
   *   fails unless the principal may deploy commands (`sh"..."` stages) for these machines, where
   *   None stands for all of them
+  * @param storage
+  *   where the revisions are kept instead of `dir`, which then only stages deploys
   */
 class ProjectStore(
     val dir: String,
     authorizer: ProjectAuthorizer = ProjectAuthorizer.allowAll,
     limits: ProjectStoreLimits = ProjectStoreLimits(),
     nowMillis: () => Long = () => System.currentTimeMillis(),
-    authorizeCommands: (Principal, Set[Option[String]]) => Unit = (_, _) => ()
+    authorizeCommands: (Principal, Set[Option[String]]) => Unit = (_, _) => (),
+    storage: Option[ProjectRecords] = None
 ) extends LogSupport:
   import ProjectStore.*
 
@@ -118,6 +122,8 @@ class ProjectStore(
       startedAtMillis: Long
   ):
     def stagingDir: IOPath = IOPath.of(dir, StagingFolder, id)
+
+  private val records: ProjectRecords = storage.getOrElse(FileProjectRecords(dir))
 
   private val openDeploys = mutable.Map.empty[String, OpenDeploy]
 
@@ -135,9 +141,8 @@ class ProjectStore(
   // Staged files of deploys from before a restart can never be finished
   FileSystem.deleteRecursively(IOPath.of(dir, StagingFolder))
 
-  private def projectDir(project: String): IOPath   = IOPath.of(dir, project)
-  private def revisionsDir(project: String): IOPath = IOPath.of(dir, project, "revisions")
-  private def activePath(project: String): IOPath   = IOPath.of(dir, project, "active.json")
+  /** Opens the store of the runs of all projects */
+  def openRuns(): FlowRunStore = records.openRuns()
 
   /**
     * Begin a deploy as `principal`. Its chunks and finish must come from the same principal. The
@@ -273,8 +278,7 @@ class ProjectStore(
         // Before the revision is stored: a project stored without an owner couldn't be deployed again
         if isNew then
           authorizer.projectCreated(deploy.project, principal)
-        FileSystem.createDirectory(revisionsDir(deploy.project))
-        FileSystem.move(deploy.stagingDir, revisionsDir(deploy.project).resolve(revision.toString))
+        records.add(stored, deploy.stagingDir)
         (revision, stored)
       catch
         case e: Throwable =>
@@ -288,7 +292,10 @@ class ProjectStore(
     )
     if request.activate then
       setActive(deploy.project, revision)
-    toInfo(stored, activeRevision(deploy.project))
+    toInfo(
+      RevisionSummary(stored, stored.files.size, stored.totalBytes),
+      activeRevision(deploy.project)
+    )
   }
 
   def listProjects(principal: Principal = Principal.admin): List[ProjectInfo] = synchronized {
@@ -327,7 +334,7 @@ class ProjectStore(
     val all    = revisionNumbers(project)
     if all.isEmpty then
       notFound(project)
-    all.sorted(using Ordering[Int].reverse).map(n => toInfo(readRevision(project, n), active))
+    all.sorted(using Ordering[Int].reverse).map(n => toInfo(records.summary(project, n), active))
   }
 
   def activateRevision(
@@ -343,7 +350,7 @@ class ProjectStore(
         .newException(s"Project '${project}' has no revision ${revision}")
     authorizeRunAsOf(project, revision, principal)
     setActive(project, revision)
-    toInfo(readRevision(project, revision), activeRevision(project))
+    toInfo(records.summary(project, revision), activeRevision(project))
   }
 
   /**
@@ -363,12 +370,7 @@ class ProjectStore(
   }
 
   /** The active revision of a project, if any */
-  def activeRevision(project: String): Option[ActiveRevision] =
-    val path = activePath(project)
-    if FileSystem.exists(path) then
-      Some(activeWeaver.fromJson(FileSystem.readString(path)))
-    else
-      None
+  def activeRevision(project: String): Option[ActiveRevision] = records.active(project)
 
   /**
     * The org of the principal that deployed a project's active revision, else its latest one. None
@@ -384,17 +386,12 @@ class ProjectStore(
         .flatMap(rev => readRevision(project, rev).org)
   }
 
-  /** The stored `revision.json` of a project's revision */
-  def readRevision(project: String, revision: Int): StoredRevision = revisionWeaver.fromJson(
-    FileSystem.readString(
-      revisionsDir(project).resolve(revision.toString).resolve(RevisionFileName)
-    )
-  )
+  /** A project's revision, with its files only when they are at hand */
+  def readRevision(project: String, revision: Int): StoredRevision =
+    records.summary(project, revision).revision
 
-  /** The folder holding a revision's `wvlet.json` and source files */
-  def revisionFolder(project: String, revision: Int): IOPath = revisionsDir(project).resolve(
-    revision.toString
-  )
+  /** The local folder holding a revision's `wvlet.json` and source files */
+  def revisionFolder(project: String, revision: Int): IOPath = records.folder(project, revision)
 
   private def authorizeDeploy(
       project: String,
@@ -420,13 +417,7 @@ class ProjectStore(
   )
 
   private def setActive(project: String, revision: Int): Unit =
-    val tmp = projectDir(project).resolve(s".active-${ULID.newULIDString}.json")
-    FileSystem.writeString(
-      tmp,
-      activeWeaver.toJson(ActiveRevision(revision, nowMillis())),
-      WriteMode.CreateNew
-    )
-    FileSystem.atomicReplace(tmp, activePath(project))
+    records.activate(project, ActiveRevision(revision, nowMillis()))
     info(s"Activated ${project} revision ${revision}")
     activationListeners.foreach { listener =>
       try
@@ -436,27 +427,13 @@ class ProjectStore(
           warn(s"Activation listener of ${project} failed: ${e.getMessage}")
     }
 
-  private def projectNames: List[String] =
-    if FileSystem.isDirectory(dir) then
-      FileSystem
-        .list(IOPath.parse(dir))
-        .map(_.fileName)
-        .filter(n => WvletProject.isValidName(n))
-        .sorted
-        .toList
-    else
-      Nil
-
-  private def revisionNumbers(project: String): List[Int] =
-    val d = revisionsDir(project)
-    if FileSystem.isDirectory(d) then
-      FileSystem.list(d).flatMap(_.fileName.toIntOption).toList
-    else
-      Nil
+  private def projectNames: List[String]                  = records.projects
+  private def revisionNumbers(project: String): List[Int] = records.revisions(project)
 
   private def latestRevision(project: String): Option[Int] = revisionNumbers(project).maxOption
 
-  private def toInfo(r: StoredRevision, active: Option[ActiveRevision]): ProjectRevisionInfo =
+  private def toInfo(s: RevisionSummary, active: Option[ActiveRevision]): ProjectRevisionInfo =
+    val r = s.revision
     ProjectRevisionInfo(
       project = r.project,
       revision = r.revision,
@@ -465,8 +442,8 @@ class ProjectStore(
       deployer = r.deployer,
       message = r.message,
       runAs = r.runAs,
-      fileCount = r.files.size,
-      totalBytes = r.totalBytes,
+      fileCount = s.fileCount,
+      totalBytes = s.totalBytes,
       active = active.exists(_.revision == r.revision)
     )
 
@@ -523,10 +500,10 @@ object ProjectStore:
   /** The name of a revision's metadata file */
   val RevisionFileName: String = "revision.json"
 
-  private val StagingFolder  = ".staging"
-  private val Sha256Pattern  = "[0-9a-f]{64}".r
-  private val revisionWeaver = Weaver.of[StoredRevision]
-  private val activeWeaver   = Weaver.of[ActiveRevision]
+  private val StagingFolder          = ".staging"
+  private val Sha256Pattern          = "[0-9a-f]{64}".r
+  private[server] val revisionWeaver = Weaver.of[StoredRevision]
+  private[server] val activeWeaver   = Weaver.of[ActiveRevision]
 
   /**
     * Check that a deployed file's path is relative to the project root, uses `/`, has no `.` or

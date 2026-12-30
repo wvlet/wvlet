@@ -71,6 +71,13 @@ import wvlet.lang.server.job.QueueLimitStore
 import wvlet.lang.server.job.StageCluster
 import wvlet.lang.server.job.QueueApiImpl
 import wvlet.lang.server.job.QueueConfig
+import wvlet.lang.server.state.AuditArchive
+import wvlet.lang.server.state.StateAccessControl
+import wvlet.lang.server.state.StateDatabases
+import wvlet.lang.server.state.StateProjectRecords
+import wvlet.lang.server.state.StateStore
+import wvlet.lang.server.state.StateStores
+import wvlet.lang.server.state.StateTokenStore
 import wvlet.uni.design.{Design, Session}
 import wvlet.uni.http.rpc.{RPCRoute, RPCRouter}
 import wvlet.uni.http.{
@@ -152,6 +159,8 @@ case class WvletServerConfig(
     // The longest that an API token of a user may last
     maxTokenDays: Int = ApiTokens.MaxLifetime.toDays.toInt,
     jobLog: Option[String] = None,
+    // The folder on an object store that holds the state of the server instead of its disk
+    stateStore: Option[String] = None,
     clusterPort: Option[Int] = None,
     clusterHost: String = "127.0.0.1",
     clusterMode: String = "auto",
@@ -279,10 +288,32 @@ case class WvletServerConfig(
         remotePrefixes,
         duckdbExternalAccess
       )
-      jobLog
-        .filter(WvletServerConfig.overlaps(uri, _))
-        .foreach(log => bad(s"clusterExchange ${uri} overlaps jobLog ${log}. Use two folders"))
+      Seq("jobLog" -> jobLog, "stateStore" -> stateStore).foreach { (name, folder) =>
+        folder
+          .filter(WvletServerConfig.overlaps(uri, _))
+          .foreach(f => bad(s"clusterExchange ${uri} overlaps ${name} ${f}. Use two folders"))
+      }
     }
+
+  /** The checked folder of `stateStore` */
+  private def stateFolder: Option[String] = stateStore.map { uri =>
+    def bad(msg: String) = throw StatusCode.INVALID_ARGUMENT.newException(msg)
+    if !Seq("s3", "gs", "az", "azure").exists(s => uri.startsWith(s"${s}://")) then
+      bad(s"stateStore must be a folder on an object store, such as s3://bucket/wvlet, not ${uri}")
+    if jobLog.isDefined then
+      bad("stateStore holds the job log too. Remove jobLog")
+    WvletServerConfig.checkPrivateFolder(
+      "stateStore",
+      uri,
+      "tokens, grants, and statements",
+      remotePrefixes,
+      duckdbExternalAccess
+    )
+    uri
+  }
+
+  /** The state store, which isn't open yet: that takes it over from the server that has it now */
+  def newStateStores(): StateStores = StateStores(stateFolder.map(StateStore(_)))
 
   /** The server's named locations; none without `locations.jsonc` */
   lazy val locationConfig: LocationConfig = locations.fold(LocationConfig.none)(LocationConfig.load)
@@ -316,9 +347,12 @@ case class WvletServerConfig(
     * The policy every session's statements are checked against. Opened once at startup, so a
     * missing or invalid policy stops the server instead of leaving it open
     */
-  def loadAccessControl(): AccessControl = accessPolicy
-    .map(AccessControlRegistry.load)
-    .getOrElse(AccessControl.allowAll)
+  def loadAccessControl(state: StateStores = StateStores(None)): AccessControl =
+    accessPolicy.map(AccessControlRegistry.load) match
+      case Some(file) =>
+        state.store.fold(file)(StateAccessControl(file, _))
+      case None =>
+        AccessControl.allowAll
 
   /** The server's queues: from `queues.jsonc`, else one `default` queue. An invalid file fails */
   def loadQueueConfig(): QueueConfig = queues.fold(QueueConfig.default)(QueueConfig.load)
@@ -340,10 +374,14 @@ case class WvletServerConfig(
   def jobStoreConfig: JobStoreConfig =
     val c = JobStoreConfig(resolvedJobsDir)
     val r = jobRetention.fold(c)(r => c.withRetention(WvletServerConfig.parseRetention(r)))
-    jobLog.fold(r) { uri =>
-      WvletServerConfig.checkJobLog(uri, remotePrefixes, duckdbExternalAccess)
-      r.withLog(uri)
-    }
+    stateFolder match
+      case Some(uri) =>
+        r.withLog(StateStore.jobLogOf(uri))
+      case None =>
+        jobLog.fold(r) { uri =>
+          WvletServerConfig.checkJobLog(uri, remotePrefixes, duckdbExternalAccess)
+          r.withLog(uri)
+        }
 
   /** The effective bearer token: the explicit option, else the WVLET_SERVER_TOKEN env variable */
   def resolvedAuthToken: Option[String] = authToken.orElse(sys.env.get("WVLET_SERVER_TOKEN"))
@@ -820,6 +858,9 @@ object WvletServer extends LogSupport:
       val loopback = server.withHost("127.0.0.1").effectiveAllowedHosts
       server.withAllowedHosts((loopback ++ allowedHosts)*)
 
+  /** How long a server that has to start again may take to stop */
+  private val StopMillis = 60_000L
+
   /** Runs the server until it is stopped, with the user's [[ServerFiles]] and these options */
   def startServer(options: WvletServerOptions): Unit =
     requireJdk()
@@ -831,7 +872,15 @@ object WvletServer extends LogSupport:
     ServerState.prepare(config)
     serverDesign
       .withProductionMode
-      .build[HttpServer] { server =>
+      .withSession { session =>
+        val server = session.build[HttpServer]
+        val state  = session.build[StateStores]
+        state.onBroken { () =>
+          server.stop()
+          // What still runs must not keep the server from starting again
+          Thread.sleep(StopMillis)
+          Runtime.getRuntime.halt(1)
+        }
         info(s"- log file path: ${config.workEnv.logFile}")
         info(s"- error file path: ${config.workEnv.errorFile}")
         info(s"- query event log folder: ${config.queryEventLogFolder}")
@@ -849,7 +898,14 @@ object WvletServer extends LogSupport:
           if OS.isMacOS && config.openBrowser then
             IO.run(s"open http://localhost:${server.localPort}")
           server.awaitTermination()
+          state
+            .brokenBecause
+            .foreach { reason =>
+              throw StatusCode.LOG_FENCED.newException(reason)
+            }
       }
+
+  end run
 
   private def unusedPortFrom(start: Int, counter: Int = 0): Int =
     def isPortAvailable(port: Int): Boolean =
@@ -900,8 +956,13 @@ object WvletServer extends LogSupport:
       ProjectAuthorizer.of(access, user => authenticators.flatMap(_.orgsOf(user)).toSet)
     )
     .bindInstance[AccessControl](access)
-    .bindProvider { (authorizer: ProjectAuthorizer, machines: MachineTasks) =>
-      ProjectStore(projectsDir, authorizer, authorizeCommands = machines.requireDeploy)
+    .bindProvider { (authorizer: ProjectAuthorizer, machines: MachineTasks, state: StateStores) =>
+      ProjectStore(
+        projectsDir,
+        authorizer,
+        authorizeCommands = machines.requireDeploy,
+        storage = state.store.map(StateProjectRecords(_, s"${projectsDir}/.state"))
+      )
     }
     .bindImpl[ProjectApi, ProjectApiImpl]
     .bindSingleton[ProjectFlowRuns]
@@ -921,12 +982,19 @@ object WvletServer extends LogSupport:
   // Reached with the settings of the engine that serves them
   private def sharedDatabaseDesign: Design = Design
     .newSilentDesign
-    .bindProvider { (conf: WvletServerConfig, profile: Profile) =>
+    // The job store opens the state, which has the databases that users created
+    .bindProvider { (conf: WvletServerConfig, profile: Profile, state: StateStores, _: JobStore) =>
       val engine = profile.connectors.find(WvletEngineSession.isInProcess)
       SharedDatabasesOfServer(
         conf
           .databases
-          .map(p => ServerDatabases(Path.of(p), engine.fold(S3Settings.default)(S3Settings.of)))
+          .map(p =>
+            ServerDatabases(
+              Path.of(p),
+              engine.fold(S3Settings.default)(S3Settings.of),
+              created = state.store.map(StateDatabases(_))
+            )
+          )
       )
     }
     .onShutdown(_.close())
@@ -977,8 +1045,8 @@ object WvletServer extends LogSupport:
         )
     }
     // Durable server state: a restart marks the queries it interrupted as failed
-    .bindProvider[WvletServerConfig, JobStore] { (conf: WvletServerConfig) =>
-      val store = JobStore.open(conf.jobStoreConfig)
+    .bindProvider[WvletServerConfig, StateStores, JobStore] { (conf, state) =>
+      val store = JobStore.open(conf.jobStoreConfig, () => state.open())
       // The cluster may go on with queries, once it runs ([[recoverQueries]])
       store.recover(
         java.time.Instant.now(),
@@ -1078,11 +1146,19 @@ object WvletServer extends LogSupport:
         MachineTasks(store, machines, access, audit, launchers = launchers.byPool)
     }
     .onShutdown(_.close())
+    .add(machineConfigDesign)
+    .add(launcherDesign)
+    .bindImpl[MachineApi, MachineApiImpl]
+
+  private def machineConfigDesign: Design = Design
+    .newSilentDesign
     .bindProvider((conf: WvletServerConfig) => conf.loadMachineConfig())
+
+  private def launcherDesign: Design = Design
+    .newSilentDesign
     .bindProvider { (conf: WvletServerConfig, machines: MachineConfig) =>
       QuerierLaunchers.of(machines, s"http://localhost:${conf.port}", conf.resolvedJobsDir)
     }
-    .bindImpl[MachineApi, MachineApiImpl]
 
   // Each part is apart because the JVM limits the size of a method
   private def admissionDesign: Design = Design
@@ -1166,6 +1242,22 @@ object WvletServer extends LogSupport:
         else
           workFolderRuns.bodyOf(job.spec)
       }
+
+  // Reads the state that this server just took over, before anything asks for it
+  private def startState(
+      session: Session,
+      access: AccessControl,
+      audit: AccessAuditLog
+  ): StateStores =
+    val jobs  = session.build[JobStore]
+    val state = session.build[StateStores]
+    access match
+      case a: StateAccessControl =>
+        a.load()
+      case _ =>
+    audit.start()
+    state.watch(jobs)
+    state
 
   // Opens the OLTP stores that are mirrored, so that a mirror goes on after a restart without
   // waiting for the first query of its store
@@ -1260,7 +1352,8 @@ object WvletServer extends LogSupport:
     val port         = unusedPortFrom(config.port)
     val resolvedConf = config.copy(port = port)
     val queryConfig  = resolvedConf.queryManagerConfig
-    val access       = resolvedConf.loadAccessControl()
+    val state        = resolvedConf.newStateStores()
+    val access       = resolvedConf.loadAccessControl(state)
     val profile      = profileOf(resolvedConf)
     if !access.isAllowAll then
       info(s"Queries are checked against the access policy ${resolvedConf.accessPolicy.get}")
@@ -1269,13 +1362,28 @@ object WvletServer extends LogSupport:
     val authenticators = resolvedConf.loadAuthenticators()
     resolvedConf.checkAuthentication(authenticators, access)
     val cluster = resolvedConf.serverClusterConfig()
+    if state.store.isDefined then
+      // A server that can't start must not take the state from one that runs
+      resolvedConf.loadQueueConfig().checkedPools(resolvedConf.loadMachineConfig())
+      resolvedConf.databases.foreach(p => DatabaseConfig.read(Path.of(p)))
     // Without a policy nothing is checked, so there is nothing to audit
-    val audit = AccessAuditLog(Option.when(!access.isAllowAll)(resolvedConf.accessEventLogFolder))
+    val audit = AccessAuditLog(
+      Option.when(!access.isAllowAll)(resolvedConf.accessEventLogFolder),
+      archive =
+        if access.isAllowAll then
+          None
+        else
+          state.store.map(s => AuditArchive(s.storage(AuditArchive.Folder)))
+    )
     // In the folder that the job store locks, and loaded only then, so that one server owns the file
     val tokens =
       Option.when(authenticators.exists(_.identifiesUsers))(
         ApiTokens(
-          FileTokenStore(Path.of(resolvedConf.resolvedJobsDir, WvletServer.TokenFile)),
+          state
+            .store
+            .fold(FileTokenStore(Path.of(resolvedConf.resolvedJobsDir, WvletServer.TokenFile)))(
+              StateTokenStore(_)
+            ),
           authenticators,
           audit,
           maxLifetime = scala.concurrent.duration.Duration(resolvedConf.maxTokenDays, "days")
@@ -1286,6 +1394,8 @@ object WvletServer extends LogSupport:
       .bindInstance[WvletServerConfig](resolvedConf)
       .bindInstance[WorkEnv](resolvedConf.workEnv)
       .bindInstance[Profile](profile)
+      .bindInstance[StateStores](state)
+      .onShutdown(_.close())
       .bindInstance[AccessAuditLog](audit)
       .onShutdown(_.close())
       .add(connectorDesign(cluster))
@@ -1312,6 +1422,7 @@ object WvletServer extends LogSupport:
         // Listening before the server is ready, so that workers can join
         val cluster = clusterOf(session)
         cluster.start()
+        val state = startState(session, access, audit)
         recoverJobs(session, tokens)
         openMirrors(session)
         session.build[ProjectFlowRuns].start()
@@ -1369,10 +1480,12 @@ object WvletServer extends LogSupport:
         )
         httpServerConfig(
           port,
-          ServerMetrics.withHealth(
-            IcebergHttpApi.withErrorShape(
-              JsonHttpApi.withErrorShape(
-                CrossSiteRequests.refuse(handler, resolvedConf.allowedHosts)
+          state.guard(
+            ServerMetrics.withHealth(
+              IcebergHttpApi.withErrorShape(
+                JsonHttpApi.withErrorShape(
+                  CrossSiteRequests.refuse(handler, resolvedConf.allowedHosts)
+                )
               )
             )
           ),

@@ -92,6 +92,13 @@ object DatabaseConfig:
 
   end parse
 
+  /** The databases of the file, if there is one */
+  def read(path: Path): ListMap[String, DatabaseEntry] =
+    if Files.exists(path) then
+      parse(Files.readString(path), path.toString)
+    else
+      ListMap.empty
+
   def render(databases: Iterable[(String, DatabaseEntry)]): String =
     def q(s: String): String = JSON.JSONString(s).toJSON
     databases
@@ -112,6 +119,12 @@ object DatabaseConfig:
 
 end DatabaseConfig
 
+/** Where `create database` puts a database's name and folder, instead of the operator's file */
+trait CreatedDatabases:
+  def all: Seq[(String, String)]
+  def add(name: String, path: String): Unit
+  def remove(name: String): Unit
+
 /**
   * The databases in the file `path`, which [[ServerFiles.Databases]] names. An invalid file stops
   * the server; a later edit that is invalid keeps the last good list. A database that can't be
@@ -119,12 +132,16 @@ end DatabaseConfig
   *
   * Entries that an edit adds are opened in the background. One that it removes or moves stays as it
   * is until a restart
+  *
+  * @param created
+  *   holds the databases that users create, and leaves the file to the operator, whose entries win
   */
 class ServerDatabases(
     path: Path,
     s3: S3Settings = S3Settings.default,
     retryMillis: Long = ServerDatabases.RetryMillis,
-    startMillis: Long = ServerDatabases.StartMillis
+    startMillis: Long = ServerDatabases.StartMillis,
+    created: Option[CreatedDatabases] = None
 ) extends SharedDatabases
     with AutoCloseable
     with LogSupport:
@@ -149,10 +166,19 @@ class ServerDatabases(
     Option.when(Files.exists(path))((Files.getLastModifiedTime(path), Files.size(path)))
 
   private def read(): ListMap[String, DatabaseEntry] =
-    if Files.exists(path) then
-      DatabaseConfig.parse(Files.readString(path), path.toString)
-    else
-      ListMap.empty
+    val file             = DatabaseConfig.read(path)
+    val (hidden, others) = created
+      .toSeq
+      .flatMap(_.all)
+      // An operator may give a created database a role
+      .filterNot((name, root) => file.get(name).exists(_.path == root))
+      .partition((name, root) =>
+        file.contains(name) || file.values.exists(e => DatabaseConfig.overlaps(e.path, root))
+      )
+    hidden.foreach { (name, root) =>
+      warn(s"Database ${name} at ${root} isn't shared: an entry of ${path} has its name or folder")
+    }
+    file ++ others.map((name, root) => name -> DatabaseEntry(root))
 
   add(read())
   openAll(startMillis)
@@ -275,15 +301,7 @@ class ServerDatabases(
           .newException("Only an admin may share a database that exists already")
       else
         LogWarehouse.create(db.root, s3 = s3)
-    val file =
-      if Files.exists(path) then
-        path.toRealPath()
-      else
-        path
-    PrivateFile.replace(
-      file,
-      DatabaseConfig.render(entries.toSeq :+ (db.name -> DatabaseEntry(db.root)))
-    )
+    val forget = store(db.name, db.root, entries)
     if !isAdmin then
       val owns = Grant(
         Privilege.ownership,
@@ -294,7 +312,7 @@ class ServerDatabases(
         access.grant(owns)
       catch
         case NonFatal(e) =>
-          PrivateFile.replace(file, DatabaseConfig.render(entries))
+          forget()
           throw e
       db.accessAudit.changed(db.principal, isGrant = true, Seq(owns))
     databases.put(db.name, SharedDatabase(db.name, db.root, Right(catalog)))
@@ -302,6 +320,28 @@ class ServerDatabases(
     publish()
     info(s"${db.principal} created database ${db.name} at ${db.root}")
   }
+
+  // Returns what takes it back
+  private def store(
+      name: String,
+      root: String,
+      entries: ListMap[String, DatabaseEntry]
+  ): () => Unit =
+    created match
+      case Some(c) =>
+        c.add(name, root)
+        () => c.remove(name)
+      case None =>
+        val file =
+          if Files.exists(path) then
+            path.toRealPath()
+          else
+            path
+        PrivateFile.replace(
+          file,
+          DatabaseConfig.render(entries.toSeq :+ (name -> DatabaseEntry(root)))
+        )
+        () => PrivateFile.replace(file, DatabaseConfig.render(entries))
 
 end ServerDatabases
 

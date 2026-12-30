@@ -41,7 +41,7 @@ The other files are beside it: `api-keys.json` for [users](#users-and-sign-in), 
 - Folders in it, such as `jobsDir`, are absolute paths.
 - Files of these names in the work folder or in a project have no effect, so a project that you cloned can't change the server. The same holds for the [server's state](#server-state).
 
-Let only the server's user read the folder. That user must also be able to write `access.json`, since `grant` and `revoke` change it:
+Let only the server's user read the folder. That user must also be able to write `access.json`, since `grant` and `revoke` change it, unless the server [keeps its state in a bucket](#state-store):
 
 ```bash
 chmod 700 ~/.wvlet/server && chmod 600 ~/.wvlet/server/*
@@ -83,6 +83,33 @@ This server reads `/srv/wvlet-staging/config/server/`, and its profiles from `/s
 
 - Servers of earlier versions kept both in `.wvlet/projects` and `.wvlet/jobs` of the work folder. The server leaves such folders alone and logs that it doesn't read them. If your own server wrote them, name them in these settings. Or stop the server, and replace the two new folders with them.
 - Runs of the work folder's own flows are still recorded in its `target/flow-runs`, which `wvlet flow` shares. A start of the server doesn't act on these records.
+
+### Keep the state in a bucket {#state-store}
+
+By default, the state is lost with the server's disk. To let a server on another host go on with it, give the server a private folder on S3, Google Cloud Storage, or Azure Blob Storage:
+
+```jsonc title='~/.wvlet/server/server.jsonc'
+{ "stateStore": "s3://my-private-bucket/wvlet-state" }
+```
+
+To replace the host, stop the server, and start one with the same [settings folder](#server-settings) and `WVLET_SERVER_TOKEN` on the new host. Its disk can be empty.
+
+| Kept in the bucket | Not kept |
+| --- | --- |
+| Privileges that users gave with `grant`, and names of [shared databases](#shared-databases) that they created | Files of the settings folder, such as `access.json` and `databases.json`: copy them yourself |
+| [API tokens](#api-tokens), and which are revoked | What users and orgs [read so far](#usage-and-limits), so daily limits start again at zero |
+| [Deployed projects](../syntax/model-pipelines.md#deploy) with all revisions, their schedules, and their flow runs | Tables that projects save on the Wvlet engine without a warehouse. Save them to [Iceberg tables](../engines/wvlet-engine-tables-reference.md) in a bucket |
+| The [job history](#job-history), and flow runs that were waiting | Work items of [activities](../syntax/flow.md), and logs and output files of [commands on machines](#commands-on-machines) |
+| The [audit log](#audit-log) | The query event log |
+
+- **Make the bucket private.** The folder holds statements of all users. Queries can't read it, and the server doesn't start when `allowRemote`, a [storage location](#storage-locations), or `clusterExchange` overlaps it, or with `duckdbExternalAccess`.
+- The server uses its default credentials for the bucket, and needs to read, list, create, and delete objects in the folder. Turn on versioning of the bucket, to be able to undo a deletion. Don't expire objects with a lifecycle rule, except under `audit/`: a missing one can make the state unreadable.
+- **Run one server per folder.** One that starts takes the state over. Within 5 seconds, the one before answers requests, and `/ready`, with the status 503, but it doesn't stop queries and flow runs that it had started. Stop it first. `/health` still answers 200 there, so that nothing restarts it, which would take the state back. Let a load balancer check `/ready`.
+- When the server can't reach the bucket for a minute, it answers 503 until it can. When it can't tell whether a change arrived, it exits, so run it under a supervisor that starts it again.
+- The server doesn't start when a part of the state is missing or can't be read. An empty folder is a new server.
+- With an [access policy](#access-control), `access.json` is only read, and can be read-only. `grant` and `revoke` change what is in the bucket. A privilege that `access.json` gives can't be revoked with a statement: remove it from the file.
+- The job history is in the folder too, so `jobLog` can't be set beside `stateStore`.
+- Nothing is copied from a server that kept its state on disk: deploy the projects and create the tokens again. The server logs what it doesn't read. If you remove `stateStore` again, the old state on the disk counts, with tokens that you may have replaced since. Delete `api-tokens.json` in `jobsDir` first if they must not work.
 
 ## Running queries remotely
 
@@ -270,6 +297,8 @@ A server started on another host with the same `jobLog` has the whole job histor
 - The log only grows: `jobRetention` removes jobs from the history, not from the objects. A job takes up to three objects, about 4 KB together. The server reads the whole log when it starts, one request per object, and keeps the history in memory.
 - The server doesn't start when it can't reach the object store, or when a release with another job format wrote the log. If a write fails and the server can't tell whether it arrived, it stops recording jobs until you restart it.
 - `<jobs-dir>/object-log-v1/<log id>/wvlet_server` is the [history database](#job-history) in this case. The server makes it again from the log when it is missing.
+
+To keep the rest of the server's state there too, use [`stateStore`](#state-store) instead.
 
 ## Commands on machines
 
@@ -693,7 +722,7 @@ The server keeps the list in `databases.json`, which you can edit too:
 
 - The databases are [L-Store databases](../engines/wvlet-engine-lstore.md). An entry doesn't create one: the folder must hold it. To share a database that exists already, add it here, or run `create database '<path>' as <name> if not exists` as an admin.
 - A new entry takes effect without a restart. A removed entry, or a new path, takes effect at the next start. Removing an entry deletes no files.
-- `create database` rewrites the file, so comments in it are lost.
+- `create database` rewrites the file, so comments in it are lost. On a server that [keeps its state in a bucket](#state-store), it leaves the file alone and adds the database to the state.
 - If a database can't be opened, the server starts without it and tries again every 30 seconds. Its name stays reserved meanwhile, and the server's log has the reason.
 - A name has lower-case letters, digits, and `_`. If a connector, or a schema of the Wvlet engine, has that name, it keeps it and the database isn't visible. The log has a warning. An entry that you add with the name of a DuckDB, Trino, or Snowflake schema wins: `<name>.<table>` then reads the database. `create database` refuses such a name.
 - No database can be inside another one's folder, and no `save to` a path can write into the folder of a shared database.

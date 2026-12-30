@@ -124,7 +124,7 @@ object LogDatabases:
     * Queries can't name it here: this skips the remote access policy, which limits what queries
     * read, and registers no database, so a query on the same path is still checked
     */
-  private[lang] def operatorStorage(root: String, s3: S3Settings = S3Settings.default): LogStorage =
+  private[lang] def operatorStorage(root: String, s3: S3Settings = operatorS3): LogStorage =
     val uri = objectUri(root)
     new ObjectLogStorage(
       storeFor(uri, accessOf(uri, DatabaseStoreOptions.default, s3)),
@@ -132,20 +132,24 @@ object LogDatabases:
       LogCatalog.parallelCalls
     )
 
+  // An S3-compatible service is addressed as `endpoint/bucket/key`, since its host may be an IP
+  // address
+  private def operatorS3: S3Settings = S3Settings
+    .default
+    .withPathStyle(RemoteS3.environmentEndpoint.isDefined)
+
   /**
     * The folder `root` of an object store that the process's operator names at startup, with the
     * region and endpoint this process resolved, so that other processes reach the same service.
-    * Like [[operatorStorage]], it isn't open to queries. An S3-compatible service is addressed as
-    * `endpoint/bucket/key`, since its host may be an IP address
+    * Like [[operatorStorage]], it isn't open to queries
     */
   def operatorFolder(root: String): ObjectDatabase =
     if !isObjectStore(root) then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"Not a folder under s3://, gs://, or az://: ${root}")
-    val uri      = objectUri(root)
-    val settings = S3Settings.default.withPathStyle(RemoteS3.environmentEndpoint.isDefined)
-    val access   = accessOf(uri, DatabaseStoreOptions.default, settings)
+    val uri    = objectUri(root)
+    val access = accessOf(uri, DatabaseStoreOptions.default, operatorS3)
     resolved(ObjectDatabase(uri.toString, access))
 
   /** The store and the URI of `d`, a folder that [[operatorFolder]] described */

@@ -255,6 +255,7 @@ object ServerFiles:
     Setting("projectsDir", (c, v) => c.copy(projectsDir = Some(v.path))),
     Setting("jobsDir", (c, v) => c.copy(jobsDir = Some(v.path))),
     Setting("jobLog", (c, v) => c.copy(jobLog = Some(v.text))),
+    Setting("stateStore", (c, v) => c.copy(stateStore = Some(v.text))),
     Setting("jobRetention", (c, v) => c.copy(jobRetention = Some(v.parsedBy(parseRetention)))),
     Setting("unrecordedUsers", (c, v) => c.copy(unrecordedUsers = v.texts)),
     Setting(
