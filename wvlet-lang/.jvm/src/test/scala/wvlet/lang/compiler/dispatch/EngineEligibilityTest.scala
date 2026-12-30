@@ -306,6 +306,119 @@ class EngineEligibilityTest extends UniTest:
     refused("from t group by v agg (amount * amount).sum as s", "NULL on Hive")
   }
 
+  test("should judge a sum by its own input") {
+    // `id` is a long, which only makes a sum of itself too large
+    allowed("from t group by id agg amount.sum as s")
+    allowed("from t group by v agg (if id > 0 then 1 else 0).sum as s")
+    refused("from t group by v agg amount.sum as s, id.sum as n", "whose sum may be too large")
+    refused("from t group by v agg (if id > 0 then id else 0).sum as s", "whose sum may be too")
+  }
+
+  test("should know the values that a computed name stands for") {
+    allowed("from t select v, amount * 2 as x group by v agg x.sum as s")
+    allowed("from t group by v agg amount.sum as s select s * 2 as y")
+    allowed("from t select v, (if id > 0 then null else amount) as x group by v agg x.sum as s")
+    refused("from t select v, id as x group by v agg x.sum as s", "whose sum may be too large")
+    refused("from t select v, wide as x group by v agg x.sum as s", "NULL on Hive")
+    // The sum of an int is a long, which the double of it may pass
+    val n = Map("n" -> Seq("k" -> "int", "x" -> "int"), "l" -> Seq("j" -> "int", "x" -> "long"))
+    def of(q: String) = verdict(q, tables = n).reasons
+    of("from n group by k agg x.sum as s") shouldBe Nil
+    of("from n group by k agg x.sum as s select s * 2 as y") shouldBe
+      List("computes a whole number that may be too large for its type")
+    of("from n group by k agg x.sum as s agg s.sum as y") shouldBe
+      List("sums whole numbers, whose sum may be too large for its type")
+    // A name stands for the widest of its values, wherever they are
+    of("from n where k in (from l select j) group by k agg x.sum as s") shouldBe
+      List("sums whole numbers, whose sum may be too large for its type")
+    of("from n where k in (from l select x) group by x agg k.sum as s") shouldBe Nil
+    verdict("from t group by v agg amount.sum as amount select amount.sum as s").isEligible shouldBe
+      false
+  }
+
+  test("should count the digits of the type that Hive gives a whole number beside a decimal") {
+    // Hive makes an int beside a decimal a decimal(10,0), and cuts the scale past 38 digits
+    val k = Map(
+      "k" -> Seq("id" -> "long", "r" -> "decimal(32,3)", "q" -> "decimal(3,3)"),
+      "w" -> Seq("p" -> "decimal(28,2)", "c" -> "decimal(27,2)")
+    )
+    val reason        = "computes a decimal that may have more than 38 digits"
+    def of(q: String) = verdict(q, tables = k).reasons
+    of("from w select c * 2 as y") shouldBe Nil
+    of("from w select p * 2 as y") shouldBe List(reason)
+    of("from k select (if id > 0 then 0.5 else q) * r as y") shouldBe Nil
+    of("from k select (if id > 0 then 1 else q) * r as y") shouldBe List(reason)
+    of("from k select r, (if id > 0 then 1 else q) as x select x * r as y") shouldContain reason
+  }
+
+  test("should refuse what only Hive writes or reads in another way") {
+    val wv  = connector("wvlet", "wvlet")
+    val k   = Map("k" -> Seq("a" -> "decimal(20,6)", "r" -> "decimal(20,7)"))
+    val dec = "has decimals of more than 6 fraction digits, which Hive writes differently"
+    verdict("from k select a", tables = k).reasons shouldBe Nil
+    verdict("from k select r", tables = k).reasons shouldBe List(dec)
+    verdict("from k select a * 0.1 as x", tables = k).reasons shouldBe List(dec)
+    verdict("from k select r", wv, tables = k).reasons shouldBe Nil
+    val wide = Map("k" -> Seq("a" -> "decimal(15,2)", "g" -> "decimal(27,2)", "n" -> "int"))
+    def of(q: String) = verdict(q, tables = wide).reasons
+    val mixed         = "compares decimals that Hive may hold in different forms, which fails"
+    of("from k where a = a and g > 1 and a * n > 0.5 select n") shouldBe Nil
+    of("from k where a - 1.50 = a * n select n") shouldBe List(mixed)
+    of("from k where a = g select n") shouldBe List(mixed)
+    of("from k select (if n > 0 then a else g) as x") shouldBe List(mixed)
+    verdict("from k where a = g select n", wv, tables = wide).reasons shouldBe Nil
+    val hidden = List(
+      // Both sides have fewer than 18 digits
+      "from k where 0.0 * n >= 0.5 * n select n",
+      "from k where (if n > 0 then 1 else a) = g select n",
+      "from k where (if n > 0 then 1 else a) = (if n > 0 then 1 else g) select n",
+      "from k where a * 1.50 = g select n",
+      "from k where s * 3000000000 = s select n",
+      "from k where a = g and n in (from other select m) select n"
+    )
+    val columns = Map(
+      "k"     -> (wide("k") :+ ("s" -> "decimal(5,2)")),
+      "other" -> Seq("m" -> "int", "a" -> "decimal(27,2)")
+    )
+    hidden.filterNot(q => verdict(q, tables = columns).reasons.contains(mixed)) shouldBe Nil
+    val named = "from u group by w agg uid.min as uid"
+    allowed("from u group by w agg uid.min as m")
+    refused(named, "names a value of a group like a column of its input")
+    verdict("from u where uid = 1 group by uid agg _.count as w", wv).reasons shouldBe Nil
+  }
+
+  test("should check the digits of a comparison when only some values are whole numbers") {
+    val reason = "compares decimals that may not fit in 38 digits"
+    val k      = Map(
+      "k" -> Seq("id" -> "long", "a" -> "decimal(38,0)", "b" -> "decimal(38,37)"),
+      "m" -> Seq("j" -> "long", "a" -> "int", "b" -> "int")
+    )
+    def of(q: String) = verdict(q, tables = k).reasons
+    of("from m where a = b select j") shouldBe Nil
+    of("from k where a = b and id in (from m select j) select id") shouldContain reason
+    of("from k where (if id > 0 then 1 else a) = (if id > 0 then 1 else b) select id")
+      .shouldContain(reason)
+  }
+
+  test("should look up each computed name once") {
+    val steps = (1 to 40).map(i => s"add x${i - 1} + x${i - 1} as x${i}").mkString(" ")
+    refused(s"from t select amount as x0 ${steps}", "more than 38 digits")
+    val squares = (1 to 40).map(i => s"add x${i - 1} * x${i - 1} as x${i}").mkString(" ")
+    verdict(s"from t select amount as x0 ${squares}").reasons shouldContain
+      "computes a decimal that may have more than 38 digits"
+  }
+
+  test("should know the kind of a sum and of an extreme") {
+    val wv = connector("wvlet", "wvlet")
+    verdict("from t group by v agg amount.sum as s order by s desc", wv).reasons shouldBe Nil
+    verdict("from t group by id agg d.max as m order by m", wv).reasons shouldBe Nil
+    verdict("from t group by id agg v.max as m order by m", wv).reasons shouldBe
+      List("orders text, which the Wvlet engine does by other units")
+    allowed("from t group by v agg amount.sum as s where s > 10")
+    refused("from t group by v agg amount.sum as s where s = 'a'", "compares values")
+    refused("from t group by v agg d.max as m where m > 1", "compares values")
+  }
+
   test("should refuse a type of a table that isn't known") {
     val k = Map("k" -> Seq("id" -> "long", "x" -> "uuid", "a" -> "A"))
     verdict("from k select id", tables = k).reasons shouldBe Nil
@@ -382,8 +495,9 @@ class EngineEligibilityTest extends UniTest:
       "t" -> Seq("id" -> "long", "amount" -> "decimal(15,2)"),
       "k" -> Seq("r" -> "decimal(38,30)", "q" -> "decimal(10,2)")
     )
-    verdict("from t join k on t.id = k.q select t.id", tables = k).reasons shouldBe Nil
-    verdict("from t join k on t.id = k.r select t.id", tables = k).reasons shouldBe
+    val wv = connector("wvlet", "wvlet")
+    verdict("from t join k on t.id = k.q select t.id", wv, tables = k).reasons shouldBe Nil
+    verdict("from t join k on t.id = k.r select t.id", wv, tables = k).reasons shouldBe
       List("compares decimals that may not fit in 38 digits")
     allowed("from t where amount between 0.05 and 24 select id")
   }
@@ -626,7 +740,7 @@ class EngineEligibilityTest extends UniTest:
           q
       }
     // TPCHAgreementTest: all but q1 and q14, whose averages and quotients of decimals are rounded
-    eligible(connector("wvlet", "wvlet")) shouldBe Seq("q6", "q13", "q19")
+    eligible(connector("wvlet", "wvlet")) shouldBe Seq("q5", "q6", "q13", "q19")
     eligible(hive) shouldBe Seq("q12", "q13")
   }
 
