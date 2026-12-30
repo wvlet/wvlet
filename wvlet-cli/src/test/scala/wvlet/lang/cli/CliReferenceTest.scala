@@ -14,7 +14,8 @@ import scala.jdk.CollectionConverters.*
   *   - Every command has a usage line in a `title="Usage"` block, which names exactly its options.
   *     `[options]` stands for the option tables of the section, and `[<name> options]` for those of
   *     the section `<Name> Options`
-  *   - Every option is described in the section, with the default that `--help` names
+  *   - Every option is described in the section, with the default that `--help` names. Commands
+  *     that share a section share its descriptions, so this doesn't tell which of them one is about
   *   - The `wvlet` command lines of the docs, the README, and the bundled skill use only commands
   *     and options that exist
   */
@@ -112,7 +113,7 @@ class CliReferenceTest extends UniTest:
             .filterNot(p => described.exists(mentions(_, p)))
             .map(p => s"the reference doesn't describe ${p}") ++
             defaultOf(o.description)
-              .filterNot(d => described.exists(l => l.contains("default") && l.contains(d)))
+              .filterNot(d => described.exists(l => l.contains("default") && mentions(l, d)))
               .map(d => s"the reference lacks the default of ${o.prefixString}: ${d}")
       yield s"wvlet ${u.command}: ${problem}"
     )
@@ -236,8 +237,8 @@ object CliReferenceTest:
 
   /** A heading with the lines up to the next one, and those of the headings below it */
   case class Section(title: String, own: Seq[Line], nested: Seq[Line]):
-    /** What describes the options: everything but the usage lines */
-    lazy val textLines: Seq[String] = (own ++ nested).filterNot(_.isUsage).map(_.text)
+    /** What describes the options: the text and tables, not the usage lines and examples */
+    lazy val textLines: Seq[String] = (own ++ nested).filter(_.fence.isEmpty).map(_.text)
 
     /** The options of the tables whose first column is `Option` */
     lazy val tableOptions: Seq[NamedOption] =
@@ -335,8 +336,9 @@ object CliReferenceTest:
 
   def withoutQuotes(line: String): String = line.replaceAll("'[^']*'|\"[^\"]*\"", "_")
 
-  def mentions(line: String, prefix: String): Boolean =
-    s"(?<![\\w-])${Pattern.quote(prefix)}(?![\\w-])".r.findFirstIn(line).isDefined
+  /** Whether a line has an option or a value as a whole word */
+  def mentions(line: String, word: String): Boolean =
+    s"(?<![\\w-])${Pattern.quote(word)}(?![\\w-])".r.findFirstIn(line).isDefined
 
   /** The default that the help text of an option names in one word */
   def defaultOf(description: String): Option[String] = helpDefault

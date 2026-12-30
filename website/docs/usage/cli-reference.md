@@ -185,7 +185,7 @@ wvlet catalog import --profile production --schema sales
 
 ### `wvlet catalog diff`
 
-*JVM CLI.* Compare the `table` declarations of a project with the connected database, and print a `reshape` block for each table that differs. It exits with a non-zero status when it finds one. See [Detecting schema drift](./catalog-import.md#detecting-schema-drift).
+*JVM CLI.* Compare the `table` declarations of a project with the connected database, and print a `reshape` block for each table that differs. It exits with a non-zero status when tables differ, and with `--apply` when they still do after the changes. See [Detecting schema drift](./catalog-import.md#detecting-schema-drift).
 
 ```bash title="Usage"
 wvlet catalog diff [options]
@@ -325,7 +325,7 @@ wvlet workspace repack data/prod docs                          # move the live f
 
 - `create` makes an empty workspace. `--template source` makes one whose `main` takes changes only by merges and keeps every version, and `--template cache` one that keeps only its latest version. With `--if-not-exists`, it does nothing when the workspace exists.
 - `--at <version>` reads that version (default: the latest), and `diff` compares `--from` with `--to` (default: the latest).
-- `-m, --message <text>` is the message of the commit, in every command that commits.
+- `-m, --message <text>` is the message of the commit, for the commands whose usage line has it.
 - `get` writes to the file that `-o, --output <file>` names, else to standard output. `log` with `--path <path>` shows only the commits that changed this file or folder.
 - `put` skips files whose content, mode, and metadata are unchanged and commits nothing when none changed. A folder's files and a glob's matches keep their paths below the folder (for a glob, the part before its first wildcard), under `--to` when it names a folder.
 - `ls`, `log`, and `diff` print the rows of `from docs`, `show log in docs`, and `show diff in docs from version a`, as JSON lines.
@@ -385,7 +385,7 @@ wvlet workspace sync data/prod src --remote https://github.com/org/repo.git --ev
 - `--allow-unrelated` merges a workspace and a repository that both have history of their own. Without it, the first round stops.
 - `sync` runs one round and ends. `--every <time>` keeps running a round this often, such as `30s`, `5m`, or `1h`. `--follow` also runs one as soon as the workspace changes, and checks the repository every minute unless `--every` says otherwise.
 - `--via <git|api>` picks how it reaches the repository: `git` uses the `git` command (JVM and native CLIs), and `api` GitHub's Git Database API with the token in `GITHUB_TOKEN`. By default, it is `git` when that is installed. `--api-url <url>` is the API's address (default: `https://api.github.com` for github.com, `https://<host>/api/v3` for GitHub Enterprise).
-- `--lfs-threshold <size>` exports larger files as Git LFS pointers when `.gitattributes` tracks them (default: `50MB`), and `--lfs-url <url>` is the LFS server (default: `<remote>.git/info/lfs`).
+- `--lfs-threshold <size>` exports larger files as Git LFS pointers when `.gitattributes` tracks them (default: `50MB`), and `--lfs-url <url>` is the LFS server (default: `<remote>.git/info/lfs` on the host of an HTTPS or SSH remote).
 
 To edit a workspace with ordinary tools, clone it into a folder and sync the folder with its branch, as with git. A commit goes straight to the branch, like a git commit followed by a push:
 
@@ -523,6 +523,8 @@ wvlet skill remove -a codex --yes    # remove what wvlet installed (--dry-run to
 ```bash title="Usage"
 wvlet install [duckdb|snowflake|hive|gpu] [--classifier <name>]
 ```
+
+`--classifier <name>` picks the cudf build for `gpu`: `cuda12`, `cuda13`, `cuda12-arm64`, or `cuda13-arm64` (default: the one for this machine's CPU and CUDA version).
 
 ```bash
 wvlet install duckdb
@@ -863,7 +865,7 @@ wvlet server [options]
 | `-w <folder>` | Working folder of the server (default: current folder) |
 | `--catalog <name>`, `--schema <name>` | Catalog and schema of queries that name none (default: those of the profile) |
 | `--open` | Open the web UI in a browser (macOS) |
-| `--tpch` | Load small demo TPC-H tables (scale factor 0.01) |
+| `--tpch` | Load small demo TPC-H tables (scale factor 0.01, or the [`tpchScaleFactor`](../engines/wvlet-engine-sample-data.md#unqualified-table-names) of the profile's connector) |
 | `--auth-token <token>` | Require this bearer token on RPC requests (or set `WVLET_SERVER_TOKEN`) |
 | `--host <address>` | Address to listen on (default: `127.0.0.1`); other addresses need [users](./remote-server.md#users-and-sign-in) |
 | `--allowed-host <name>` | Also answer requests for this host name, such as `wvlet.example.com`, which a proxy in front of the server passes on. `*.example.com` allows every name under it. Repeatable. By default, a server on `127.0.0.1` answers only `localhost` and loopback addresses, and others get `403 Host not allowed`. With another `--host`, it answers every name unless you set this option. Needs `WVLET_SERVER_TOKEN` or [users](./remote-server.md#users-and-sign-in) |
@@ -951,7 +953,7 @@ wvlet cluster worker [options]
 | `--advertise <host>` | Host name the server and other workers reach it by (default: its host name, or on AWS ECS the task's private IP address) |
 | `--host <address>` | Address to listen on (default: `0.0.0.0`) |
 | `--port <port>` | Port of its pages (default: any free port). Set it to open one port in a firewall |
-| `--id <id>` | The worker's name in the cluster (default: `<host>-<pid>`). Two running workers can't have the same one |
+| `--id <id>` | The worker's name in the cluster (default: `<host>-<pid>`). Give each worker another one |
 | `--spool-dir <dir>` | Folder for pages that don't fit in memory (default: the system's temporary folder) |
 | `--drain-seconds <n>` | How long a stopping worker may take to finish its tasks (default: 300) |
 | `--max-silence-seconds <n>` | Exit once the server hasn't answered for this long (default: keep trying) |
