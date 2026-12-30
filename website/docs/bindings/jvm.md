@@ -209,7 +209,7 @@ engine.registerFunction(
 engine.registerFunction(
     UserFunction.define("tokens")
         .params("text: string")
-        .table("token: string, pos: int", (String text) -> List.of(new Object[] {text, 0})));
+        .table("token: string, pos: int", (String text) -> List.<Object[]>of(new Object[] {text, 0})));
 ```
 
 `scalarBatch` and `tableBatch` take a lambda over the batch's column vectors instead.

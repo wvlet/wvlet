@@ -45,7 +45,7 @@ delete
 In the same session:
 
 ```wvlet
-show databases          -- the connector's catalog (wvlet) and mydb
+show databases          -- the connector's catalog (wvlet), mydb, and the sample catalogs tpch and tpcds
 show tables in mydb     -- products
 describe products       -- its columns and types
 ```
@@ -76,16 +76,16 @@ show versions in products
 ```
 
 ```
-┌─────────┬────────────────────────────┬────────┬───────────┬────────┐
-│ version │            time            │ change │ row_count │ author │
-│  long   │         timestamp          │ string │   long    │ string │
-├─────────┼────────────────────────────┼────────┼───────────┼────────┤
-│       3 │ 2026-12-04 23:33:55.957+00 │ update │         2 │ wvlet  │
-│       2 │ 2026-12-04 23:33:55.494+00 │ append │         3 │ wvlet  │
-│       1 │ 2026-12-04 23:33:53.3+00   │ create │         2 │ wvlet  │
-├─────────┴────────────────────────────┴────────┴───────────┴────────┤
-│ 3 rows                                                             │
-└────────────────────────────────────────────────────────────────────┘
+┌─────────┬────────────────────────────┬────────┬───────────┬────────┬─────────┐
+│ version │            time            │ change │ row_count │ author │ expired │
+│  long   │         timestamp          │ string │   long    │ string │ boolean │
+├─────────┼────────────────────────────┼────────┼───────────┼────────┼─────────┤
+│       3 │ 2026-12-04 23:33:55.957+00 │ update │         2 │ wvlet  │ false   │
+│       2 │ 2026-12-04 23:33:55.494+00 │ append │         3 │ wvlet  │ false   │
+│       1 │ 2026-12-04 23:33:53.3+00   │ create │         2 │ wvlet  │ false   │
+├─────────┴────────────────────────────┴────────┴───────────┴────────┴─────────┤
+│ 3 rows                                                                       │
+└──────────────────────────────────────────────────────────────────────────────┘
 ```
 
 The top row is the table's current version. Earlier versions stay readable, so you can see the rows before the `delete`:

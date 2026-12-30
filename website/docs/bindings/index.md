@@ -6,7 +6,7 @@ description: "Use Wvlet from Python, Java, Scala, C, Rust, TypeScript, or any JD
 
 # Language Bindings
 
-Use Wvlet from your own code. Some bindings run queries in your process on the [Wvlet engine](../engines/wvlet-engine.md), and all of them compile Wvlet queries to SQL for another engine. See [Embedding](../engines/wvlet-engine-embedding.md) for what the in-process engine gives your application.
+Use Wvlet from your own code. Some bindings run queries in your process on the [Wvlet engine](../engines/wvlet-engine.md), and most of them compile Wvlet queries to SQL for another engine. See [Embedding](../engines/wvlet-engine-embedding.md) for what the in-process engine gives your application.
 
 | Language | Run queries in-process | Compile to SQL |
 | --- | --- | --- |

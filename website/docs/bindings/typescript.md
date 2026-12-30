@@ -161,7 +161,7 @@ import { WvletCompiler } from '@wvlet/wvlet';
 const compiler = new WvletCompiler();
 const sql = compiler.compile('from users select name, email');
 console.log(sql);
-// Output: SELECT name, email FROM users
+// The SQL: select name, email from users
 ```
 
 ### Choose the target
@@ -221,7 +221,7 @@ new WvletCompiler(options?: CompileOptions)
 
 **Options:**
 - `target`: Target SQL dialect (`'duckdb'` | `'trino'`). Default: `'duckdb'`
-- `profile`: Profile name for configuration
+- `profile`: Accepted, but the compiler doesn't use it
 
 #### Methods
 

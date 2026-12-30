@@ -6,7 +6,7 @@ description: "Run Wvlet queries on DuckDB with -t duckdb or a duckdb profile: qu
 
 Run Wvlet queries on an in-process DuckDB. Wvlet compiles each query to DuckDB SQL. The built-in [Wvlet engine](wvlet-engine.md) already queries Parquet, Iceberg, JSON, and CSV files, so choose DuckDB when you need something of its own:
 
-- `sql"..."` and `execute` statements
+- `execute` statements, and `sql"..."` that uses DuckDB's own functions
 - `.duckdb` database files
 - DuckDB extensions, and table functions such as `read_csv(...)`
 - `view` models of `wvlet build`
@@ -89,30 +89,23 @@ To call DuckDB functions that Wvlet has no operator for, use a raw SQL block. Th
 
 ```bash
 # Generate TPC-H dataset with scale factor 0.01
-wv> from sql"call dbgen(sf=0.01)";
-┌─────────┐
-│ Success │
-│ boolean │
-├─────────┤
-├─────────┤
-│ 0 rows  │
-└─────────┘
+wv> execute sql"call dbgen(sf=0.01)";
 wv> show tables;
-┌────────────┐
-│ table_name │
-│   string   │
-├────────────┤
-│ customer   │
-│ lineitem   │
-│ nation     │
-│ orders     │
-│ part       │
-│ partsupp   │
-│ region     │
-│ supplier   │
-├────────────┤
-│ 8 rows     │
-└────────────┘
+┌──────────┐
+│   name   │
+│  string  │
+├──────────┤
+│ customer │
+│ lineitem │
+│ nation   │
+│ orders   │
+│ part     │
+│ partsupp │
+│ region   │
+│ supplier │
+├──────────┤
+│ 8 rows   │
+└──────────┘
 wv> from orders limit 5;
 ┌────────────┬───────────┬───────────────┬───────────────┬─────────────┬──────────>
 │ o_orderkey │ o_custkey │ o_orderstatus │ o_totalprice  │ o_orderdate │ o_orderpr>

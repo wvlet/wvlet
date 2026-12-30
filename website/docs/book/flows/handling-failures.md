@@ -29,7 +29,7 @@ wvlet flow run late_report
 ```
 
 ```bash
-  stage orders: failed (attempts: 3): No such file: data/late_orders.csv
+  stage orders: failed (attempts: 3): No such file: ./data/late_orders.csv
   stage totals: skipped (attempts: 0)
 ```
 
@@ -56,7 +56,7 @@ wvlet flow run late_report
 ```
 
 ```bash
-  stage orders: failed (attempts: 3): No such file: data/late_orders.csv
+  stage orders: failed (attempts: 3): No such file: ./data/late_orders.csv
   stage totals: skipped (attempts: 0)
   stage old_totals: success (attempts: 1)
 ```

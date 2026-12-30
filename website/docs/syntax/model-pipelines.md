@@ -488,7 +488,7 @@ A model written with [`with` clauses](./data-models.md#name-a-subquery-with-with
 A model also rebuilds:
 
 - When an upstream `table` model was rebuilt in the same build. An upstream incremental model that has to rebuild passes on only the rows that differ from its previous result, so the models reading it still refresh incrementally, unless its table is large (over 32 MiB), its definition changed, or the build uses `--full-refresh`.
-- When a refresh would read more than half as much data as a rebuild (`too many changes`).
+- When a refresh would read more than 8 MiB, and more than half as much data as a rebuild (`too many changes`).
 - When a source changed and the model then went more than 7 days without a build. Until then, the sources keep the versions the model needs, whatever their retention. For a source in another schema, the build keeps a subscription in that schema's database, named `model-...`, which `show subscriptions` lists; dropping the model drops it.
 - After a build that rebuilt a `table` model of another schema: a model reading it rebuilds once more when you build it alone (`full (the last build's write to <table> is unconfirmed)`), because the two schemas commit separately.
 - When its table was written outside its builds, for example by `append to` (`full (table changed since its build)`).
@@ -498,6 +498,7 @@ Some models are rebuilt on every build, with the reason shown:
 - Models built on Iceberg tables, in-memory tables, or a SQL engine such as DuckDB or Trino (`no change feed on <target>`): skipping needs the change history of [L-Store](../engines/wvlet-engine-lstore.md), the default storage of builds.
 - Models reading a file, or a table outside the build's storage, such as a database added with `import database` or a table of another connector. Tables of other schemas are followed like the model's own: each schema is a separate L-Store database under `target/lstore`.
 - Models calling a function whose result changes between builds, such as `random()` or `uuid()`, and models using `current_date`, `current_timestamp`, or `now()` anywhere other than in one filter (see [time windows](#time-windows)).
+- Models that read `unnest(...)`.
 
 `wvlet build --full-refresh` rebuilds every selected incremental model anyway. `wvlet build --dry-run` prints each incremental model's action. A failed build commits nothing, so every model keeps its previous data and state, and running `wvlet build` again is always safe.
 
@@ -632,7 +633,7 @@ wvlet project rollback 6 --server http://localhost:9090
 - On a server with an [access policy](../usage/remote-server.md#access-control), a new project needs `create` on your org and makes you its owner; later deploys and rollbacks need `deploy` on the project, and changing `runAs` needs `ownership`.
 - Revisions are numbered from 1 per project and never change. A deploy makes its revision active unless `--no-activate` is given; `wvlet project rollback <n>` makes revision `n` active. A later deploy gets the next number.
 - The server does not compile a revision. Run `wvlet compile` or `wvlet build --dry-run` in CI before deploying.
-- The server answers only `localhost` today, so run `wvlet deploy` on the server host or through a tunnel that keeps the `Host: localhost` header.
+- By default, the server answers only `localhost`, so run `wvlet deploy` on the server host or through a tunnel that keeps the `Host: localhost` header. To deploy from other machines, set the server's `host` or `allowedHosts` ([server settings](../usage/remote-server.md)).
 
 The server runs a project's flows from its active revision:
 

@@ -34,6 +34,7 @@ wv> help
  context    : Show current database context (catalog and schema)
  clip       : Clip the last query and result to the clipboard
  clip-result: Clip the last result to the clipboard in TSV format
+ clip-query : Clip the last query to the clipboard
  rows       : Set the maximum number of query result rows to display (default: 40)
  col-width  : Set the maximum column width to display (default: 150)
  timeout    : Stop queries that take longer, e.g., timeout 30s, or timeout off (default)

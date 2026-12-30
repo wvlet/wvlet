@@ -28,8 +28,6 @@ save to sales
 wvlet run -f setup.wv
 ```
 
-The command prints a warning, because two files in the folder now write to a table `sales`. You can ignore the warning in this chapter.
-
 Another file can now open the database and read the table:
 
 ```wvlet title="read_mydb.wv"
@@ -42,6 +40,8 @@ from sales
 ```bash
 wvlet run -f read_mydb.wv
 ```
+
+This command prints a warning, because two files in the folder now write to a table `sales`. You can ignore the warning in this chapter.
 
 ```bash
 ┌────────┬────────┐
