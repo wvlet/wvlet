@@ -306,6 +306,47 @@ class EngineEligibilityTest extends UniTest:
     refused("from t group by v agg (amount * amount).sum as s", "NULL on Hive")
   }
 
+  test("should judge a sum by its own input") {
+    // `id` is a long, which only makes a sum of itself too large
+    allowed("from t group by id agg amount.sum as s")
+    allowed("from t group by v agg (if id > 0 then 1 else 0).sum as s")
+    refused("from t group by v agg amount.sum as s, id.sum as n", "whose sum may be too large")
+    refused("from t group by v agg (if id > 0 then id else 0).sum as s", "whose sum may be too")
+  }
+
+  test("should know the values that a computed name stands for") {
+    allowed("from t select v, amount * 2 as x group by v agg x.sum as s")
+    allowed("from t group by v agg amount.sum as s select s * 2 as y")
+    allowed("from t select v, (if id > 0 then null else amount) as x group by v agg x.sum as s")
+    refused("from t select v, id as x group by v agg x.sum as s", "whose sum may be too large")
+    refused("from t select v, wide as x group by v agg x.sum as s", "NULL on Hive")
+    // The sum of an int is a long, which the double of it may pass
+    val n    = Map("n" -> Seq("k" -> "int", "x" -> "int"), "l" -> Seq("j" -> "int", "x" -> "long"))
+    def of(q: String) = verdict(q, tables = n).reasons
+    of("from n group by k agg x.sum as s") shouldBe Nil
+    of("from n group by k agg x.sum as s select s * 2 as y") shouldBe
+      List("computes a whole number that may be too large for its type")
+    of("from n group by k agg x.sum as s agg s.sum as y") shouldBe
+      List("sums whole numbers, whose sum may be too large for its type")
+    // A name stands for the widest of its values, wherever they are
+    of("from n where k in (from l select j) group by k agg x.sum as s") shouldBe
+      List("sums whole numbers, whose sum may be too large for its type")
+    of("from n where k in (from l select x) group by x agg k.sum as s") shouldBe Nil
+    verdict("from t group by v agg amount.sum as amount select amount.sum as s").isEligible shouldBe
+      false
+  }
+
+  test("should know the kind of a sum and of an extreme") {
+    val wv = connector("wvlet", "wvlet")
+    verdict("from t group by v agg amount.sum as s order by s desc", wv).reasons shouldBe Nil
+    verdict("from t group by id agg d.max as m order by m", wv).reasons shouldBe Nil
+    verdict("from t group by id agg v.max as m order by m", wv).reasons shouldBe
+      List("orders text, which the Wvlet engine does by other units")
+    allowed("from t group by v agg amount.sum as s where s > 10")
+    refused("from t group by v agg amount.sum as s where s = 'a'", "compares values")
+    refused("from t group by v agg d.max as m where m > 1", "compares values")
+  }
+
   test("should refuse a type of a table that isn't known") {
     val k = Map("k" -> Seq("id" -> "long", "x" -> "uuid", "a" -> "A"))
     verdict("from k select id", tables = k).reasons shouldBe Nil
@@ -626,7 +667,7 @@ class EngineEligibilityTest extends UniTest:
           q
       }
     // TPCHAgreementTest: all but q1 and q14, whose averages and quotients of decimals are rounded
-    eligible(connector("wvlet", "wvlet")) shouldBe Seq("q6", "q13", "q19")
+    eligible(connector("wvlet", "wvlet")) shouldBe Seq("q5", "q6", "q13", "q19")
     eligible(hive) shouldBe Seq("q12", "q13")
   }
 

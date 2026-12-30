@@ -283,23 +283,67 @@ object EngineEligibility:
         }
         .toSet
 
-    /** The columns of the tables whose names no part of the query gives to another value */
-    private val storedColumns: Set[String] =
-      val renamed = parsed.exists {
-        case _: RenameColumnsFromRelation =>
-          true
+    /** The types of the stored columns by name */
+    private val storedTypes: Map[String, Set[DataType]] = scans
+      .flatMap(_.relationType.fields)
+      .groupMap(_.name.name.toLowerCase)(_.dataType)
+      .view
+      .mapValues(_.toSet)
+      .toMap
+
+    /** The names given to other values than the column of that name, each with its expression */
+    private def definitionsIn(nodes: List[SyntaxTreeNode]): List[(String, Expression)] =
+      nodes.collect {
+        case c: SingleColumn if c.nameExpr.nonEmpty && !isColumn(c.expr, c.nameExpr.leafName) =>
+          c.nameExpr.leafName.toLowerCase -> c.expr
+        case k: UnresolvedGroupingKey if k.name.nonEmpty && !isColumn(k.child, k.name.leafName) =>
+          k.name.leafName.toLowerCase -> k.child
+        case a: Alias if !isColumn(a.expr, a.nameExpr.leafName) =>
+          a.nameExpr.leafName.toLowerCase -> a.expr
+      }
+
+    /**
+      * Every value that the query gives a name, None when the typed plan lacks one of the text. A
+      * scope isn't told apart from another, so a name stands for all of its values
+      */
+    private val definedValues: Map[String, Option[List[Expression]]] =
+      val inText = definitionsIn(parsed).groupMap(_._1)(_._2)
+      val typedValues = definitionsIn(typed).groupMap(_._1)(_._2)
+      val renamed     = parsed.exists {
         case a: AliasedRelation =>
           a.columnNames.isDefined
         case _ =>
           false
       }
-      if renamed then
-        Set.empty
-      else
-        scans.flatMap(_.relationType.fields).map(_.name.name.toLowerCase).toSet -- computedNames
+      (inText.keySet ++ typedValues.keySet ++ computedNames)
+        .map { n =>
+          val values = typedValues.getOrElse(n, Nil)
+          n -> Option.when(!renamed && values.size >= inText.get(n).fold(1)(_.size))(values)
+        }
+        .toMap
+
+    /**
+      * What holds for every value that a name may stand for: `stored` of the type of each stored
+      * column, and `computed` of each expression. None when one of them isn't known, or when a name
+      * is computed from itself
+      */
+    private def meaningsOf[A](name: String, seen: Set[String])(
+        stored: DataType => Option[A],
+        computed: Expression => Option[A]
+    ): Option[List[A]] =
+      val n     = name.toLowerCase
+      val types = storedTypes.getOrElse(n, Set.empty).toList
+      definedValues.getOrElse(n, Some(Nil)) match
+        case Some(values) if !seen.contains(n) && (types.nonEmpty || values.nonEmpty) =>
+          val all = types.map(stored) ++ values.map(computed)
+          Option.when(all.forall(_.isDefined))(all.flatten)
+        case _ =>
+          None
 
     private def isColumn(e: Expression, name: String): Boolean =
       e match
+        case k: UnresolvedGroupingKey =>
+          isColumn(k.child, name)
         case n: NameExpr =>
           n.leafName.equalsIgnoreCase(name)
         case _ =>
@@ -426,6 +470,8 @@ object EngineEligibility:
         // same form
         case DataType.GenericType(a, Nil) if a.name == "A" && !scannedNames.contains(name) =>
           None
+        case t if !t.isResolved && !scannedNames.contains(name) && kindOfName(name) != "other" =>
+          None
         case other =>
           Some(s"reads ${name} of type ${other}")
 
@@ -458,7 +504,7 @@ object EngineEligibility:
         if kinds.size > 1 || kinds.contains("other") then
           Some("compares values of different or unknown types")
         else if kinds.contains("number") && !values.forall(isWhole) &&
-          !mostDigits(values).exists(_._1 <= 38)
+          !mostDigits(values).exists(_.precision <= 38)
         then
           Some("compares decimals that may not fit in 38 digits")
         else
@@ -522,7 +568,7 @@ object EngineEligibility:
         case q: SubQueryExpression =>
           firstTypeOf(q.query).exists(t => t == DataType.IntType || t == DataType.LongType)
         case _ =>
-          isWholeNumber(e)
+          isWholeNumber(e) || digitsOf(e).exists(_.isWhole)
 
     /** The Wvlet engine takes a number for a condition, and Trino refuses it */
     private def conditionReason(n: SyntaxTreeNode): Option[String] =
@@ -1008,7 +1054,72 @@ object EngineEligibility:
         case q: SubQueryExpression =>
           firstTypeOf(q.query).fold("other")(kindOf)
         case _ =>
-          kindOf(typeOf(e))
+          kindOf(typeOf(e)) match
+            case "other" =>
+              kindOfValue(e, Set.empty)
+            case known =>
+              known
+
+    /** The kind of a value whose type the typer leaves open, such as a sum */
+    private def kindOfValue(e: Expression, seen: Set[String]): String =
+      def kind(x: Expression): String =
+        kindOf(typeOf(x)) match
+          case "other" =>
+            kindOfValue(x, seen)
+          case known =>
+            known
+      e match
+        case ParenthesizedExpression(c, _) =>
+          kind(c)
+        case n: NameExpr if !typeOf(e).isResolved || isGeneric(typeOf(e)) =>
+          kindOfName(n.leafName, seen)
+        case _ if digitsOf(e, seen).isDefined =>
+          "number"
+        case Extreme(x) =>
+          kind(x)
+        case _ =>
+          "other"
+
+    private def isGeneric(t: DataType): Boolean =
+      t match
+        case DataType.GenericType(a, Nil) =>
+          a.name == "A"
+        case _ =>
+          false
+
+    private def kindOfName(name: String, seen: Set[String] = Set.empty): String =
+      val inside = seen + name.toLowerCase
+      meaningsOf(name, seen)(
+        t => Some(kindOf(t)),
+        x =>
+          kindOf(typeOf(x)) match
+            case "other" =>
+              Some(kindOfValue(x, inside))
+            case known =>
+              Some(known)
+      ).map(_.distinct) match
+        case Some(List(k)) =>
+          k
+        case _ =>
+          "other"
+
+    /** The argument of `min` or `max`, called or inlined */
+    private object Extreme:
+      def unapply(e: Expression): Option[Expression] = argumentOf(e, Set("min", "max"))
+
+    private def argumentOf(e: Expression, functions: Set[String]): Option[Expression] =
+      e match
+        case FunctionApply(n: NameExpr, List(arg), None, _, _, _)
+            if functions.contains(n.leafName.toLowerCase) =>
+          Some(arg.value)
+        case s: InterpolatedString if functions.exists(f => templateOf(s) == s"${f}(") =>
+          argumentsOf(s) match
+            case List(x) =>
+              Some(x)
+            case _ =>
+              None
+        case _ =>
+          None
 
     private def kindOf(t: DataType): String =
       t match
@@ -1034,13 +1145,14 @@ object EngineEligibility:
     /** Past 38 digits an engine fails or drops digits of the scale */
     private def decimalReason(n: SyntaxTreeNode): Option[String] =
       n match
-        case a: ArithmeticBinaryExpr if !isWholeNumber(a) && digitsOf(a).forall(_._1 > 38) =>
+        case a: ArithmeticBinaryExpr
+            if !isWholeNumber(a) && digitsOf(a).forall(_.precision > 38) =>
           Some("computes a decimal that may have more than 38 digits")
         case _ =>
           None
 
     /** The digits of the values that the query sums, None for what isn't a known number */
-    private lazy val summed: List[Option[(Int, Int)]] = typed.collect {
+    private lazy val summed: List[Option[Digits]] = typed.collect {
       case FunctionApply(n: NameExpr, List(arg), _, _, _, _)
           if n.leafName.equalsIgnoreCase("sum") =>
         digitsOf(arg.value)
@@ -1054,10 +1166,20 @@ object EngineEligibility:
 
     /** Hive makes the sum of a string a float, and other engines refuse it */
     private def sumReasons: List[String] =
+      // Each call of the text must be one that `summed` has seen
+      val called = parsed.count {
+        case FunctionApply(f: Identifier, _, _, _, _, _) =>
+          f.leafName.equalsIgnoreCase("sum")
+        case d: DotRef =>
+          d.leafName.equalsIgnoreCase("sum")
+        case _ =>
+          false
+      }
       Option
-        .when(calls.contains("sum") && (summed.isEmpty || summed.exists(!_.exists(_._1 <= 38))))(
-          "has a sum of something but stored numbers"
-        )
+        .when(
+          calls.contains("sum") &&
+            (summed.isEmpty || summed.size < called || summed.exists(!_.exists(_.precision <= 38)))
+        )("has a sum of something but known numbers")
         .toList
 
     /** The SQL of an inlined stdlib function up to its first argument */
@@ -1082,54 +1204,94 @@ object EngineEligibility:
         case _ =>
           Set(DataType.IntType, DataType.LongType).contains(typeOf(e))
 
-    private def mostDigits(es: List[Expression]): Option[(Int, Int)] =
-      val digits = es.map(digitsOf)
-      Option.when(digits.nonEmpty && digits.forall(_.isDefined)) {
-        val known = digits.flatten
-        val scale = known.map(_._2).max
-        (known.map((p, s) => p - s).max + scale, scale)
-      }
+    /**
+      * The most digits, and the scale, that a value may have
+      *
+      * @param isWhole
+      *   whether it may be of a whole-number type, which wraps on Hive
+      */
+    private case class Digits(precision: Int, scale: Int, isWhole: Boolean)
 
-    /** The most digits, and the scale, that an engine gives the value, if they are known */
-    private def digitsOf(e: Expression): Option[(Int, Int)] =
-      e match
-        case ParenthesizedExpression(c, _) =>
-          digitsOf(c)
-        case i: IfExpr =>
-          mostDigits(List(i.onTrue, i.onFalse))
-        case c: CaseExpr =>
-          mostDigits(c.whenClauses.map(_.result) ++ c.elseClause)
-        case l: LongLiteral =>
-          Some((l.value.toString.length, 0))
-        case d: DecimalLiteral if literalDigits(d) <= 38 =>
-          Some((literalDigits(d), d.value.dropWhile(_ != '.').drop(1).length))
-        case ArithmeticBinaryExpr(op, l, r, _) =>
-          for
-            (p1, s1) <- digitsOf(l)
-            (p2, s2) <- digitsOf(r)
-            digits   <-
-              op match
-                case BinaryExprType.Multiply =>
-                  Some((p1 + p2 + 1, s1 + s2))
-                case BinaryExprType.Add | BinaryExprType.Subtract =>
-                  val scale = s1.max(s2)
-                  Some(((p1 - s1).max(p2 - s2) + scale + 1, scale))
-                case _ =>
-                  None
-          yield digits
-        // The typer gives a sum the digits of its input, so only stored columns are known
-        case n: NameExpr if storedColumns.contains(n.leafName.toLowerCase) =>
-          typeOf(e) match
-            case DataType.DecimalType(p: DataType.IntConstant, s: DataType.IntConstant) =>
-              Some((p.value, s.value))
-            case DataType.IntType =>
-              Some((10, 0))
-            case DataType.LongType =>
-              Some((19, 0))
-            case _ =>
-              None
+    private def widest(all: List[Digits]): Option[Digits] = Option.when(all.nonEmpty) {
+      val scale = all.map(_.scale).max
+      Digits(all.map(d => d.precision - d.scale).max + scale, scale, all.exists(_.isWhole))
+    }
+
+    private def mostDigits(es: List[Expression], seen: Set[String] = Set.empty): Option[Digits] =
+      val digits = es.map(digitsOf(_, seen))
+      if digits.forall(_.isDefined) then
+        widest(digits.flatten)
+      else
+        None
+
+    private def digitsOf(t: DataType): Option[Digits] =
+      t match
+        case DataType.DecimalType(p: DataType.IntConstant, s: DataType.IntConstant) =>
+          Some(Digits(p.value, s.value, isWhole = false))
+        case DataType.IntType =>
+          Some(Digits(10, 0, isWhole = true))
+        case DataType.LongType =>
+          Some(Digits(19, 0, isWhole = true))
         case _ =>
           None
+
+    /**
+      * The most digits that an engine gives the value, if they are known. The typer gives a sum the
+      * digits of its input, so its types count only for stored columns
+      */
+    private def digitsOf(e: Expression, seen: Set[String] = Set.empty): Option[Digits] =
+      e match
+        case ParenthesizedExpression(c, _) =>
+          digitsOf(c, seen)
+        case k: UnresolvedGroupingKey =>
+          digitsOf(k.child, seen)
+        case i: IfExpr =>
+          mostDigits(List(i.onTrue, i.onFalse).filterNot(isNull), seen)
+        case c: CaseExpr =>
+          mostDigits((c.whenClauses.map(_.result) ++ c.elseClause).filterNot(isNull), seen)
+        case l: LongLiteral =>
+          Some(Digits(l.value.toString.length, 0, isWhole = true))
+        case d: DecimalLiteral if literalDigits(d) <= 38 =>
+          Some(
+            Digits(literalDigits(d), d.value.dropWhile(_ != '.').drop(1).length, isWhole = false)
+          )
+        case ArithmeticBinaryExpr(op, l, r, _) =>
+          for
+            a      <- digitsOf(l, seen)
+            b      <- digitsOf(r, seen)
+            digits <-
+              op match
+                case BinaryExprType.Multiply =>
+                  Some((a.precision + b.precision + 1, a.scale + b.scale))
+                case BinaryExprType.Add | BinaryExprType.Subtract =>
+                  val scale = a.scale.max(b.scale)
+                  Some(
+                    ((a.precision - a.scale).max(b.precision - b.scale) + scale + 1, scale)
+                  )
+                case _ =>
+                  None
+          yield Digits(digits._1, digits._2, a.isWhole && b.isWhole)
+        case Extreme(x) =>
+          digitsOf(x, seen)
+        case Sum(x) =>
+          digitsOf(x, seen).map(d => d.copy(precision = d.precision + 10))
+        case n: NameExpr =>
+          val inside = seen + n.leafName.toLowerCase
+          meaningsOf(n.leafName, seen)(digitsOf(_), digitsOf(_, inside)).flatMap(widest)
+        case _ =>
+          None
+
+    private object Sum:
+      def unapply(e: Expression): Option[Expression] = argumentOf(e, Set("sum"))
+
+    private def isNull(e: Expression): Boolean =
+      e match
+        case _: NullLiteral =>
+          true
+        case ParenthesizedExpression(c, _) =>
+          isNull(c)
+        case _ =>
+          false
 
     /**
       * Hive wraps a whole number that is too large. The other engines fail, but not for the same
@@ -1142,16 +1304,18 @@ object EngineEligibility:
               _,
               _,
               _
-            ) if isWholeNumber(a) && digitsOf(a).forall(_._1 > 9) =>
+            )
+            if (isWholeNumber(a) || digitsOf(a).exists(_.isWhole)) &&
+              digitsOf(a).forall(_.precision > 9) =>
           Some("computes a whole number that may be too large for its type")
         case _ =>
           None
 
-    private def largeSumReasons: List[String] =
-      val sumsLongs =
-        calls.contains("sum") && readTypes.exists(_._2 == DataType.LongType) ||
-          summed.flatten.exists((p, scale) => scale == 0 && p > 10)
-      Option.when(sumsLongs)("sums whole numbers, whose sum may be too large for its type").toList
+    private def largeSumReasons: List[String] = Option
+      .when(summed.flatten.exists(d => d.isWhole && d.precision > 10))(
+        "sums whole numbers, whose sum may be too large for its type"
+      )
+      .toList
 
     /** Trino fails to compare a part of a date with a number that no date has */
     private def datePartReasons: List[String] =
@@ -1187,7 +1351,7 @@ object EngineEligibility:
     // A sum gets 10 digits more
     private lazy val wraps: List[String] =
       Option
-        .when(summed.flatten.exists(_._1 > 28))(
+        .when(summed.flatten.exists(_.precision > 28))(
           "has a sum that may pass 38 digits, which is NULL on Hive and fails elsewhere"
         )
         .toList

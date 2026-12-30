@@ -42,6 +42,8 @@ class EligibilityAgreementTest extends UniTest:
   private val seed: Int  = sys.env.get("WVLET_ELIGIBILITY_SEED").map(_.toInt).getOrElse(1)
   private val count: Int = sys.env.get("WVLET_ELIGIBILITY_QUERIES").map(_.toInt).getOrElse(3000)
 
+  private val sessionCount: Int  = 6
+
   private def shared(c: ConnectorConfig) = c.withProperty(EngineEligibility.SharedTables, "test")
 
   /** Whether the check lets the query move from one of the engines to the other */
@@ -95,16 +97,21 @@ class EligibilityAgreementTest extends UniTest:
 
   /** Compares the rows of the queries that may move between the engines, in either direction */
   private def compare(a: ConnectorConfig, b: ConnectorConfig, queries: Int): Unit =
-    val first    = Engine(profileOf(a), path = "target/eligibility/work")
-    val second   = Engine(profileOf(b), path = "target/eligibility/work")
+    // Hive takes a second or more for most queries, so several connections share them
+    val sessions = List.fill(sessionCount)(
+      List(a, b).map(c => c -> Engine(profileOf(c), path = "target/eligibility/work"))
+    )
     val name     = s"${a.name}-${b.name}"
     val generate = QueryGenerator(seed)
     try
-      List(a -> first, b -> second).foreach((c, e) => createTables(e, c))
+      sessions.head.foreach((c, e) => createTables(e, c))
+      // Each session of the Wvlet engine has its own tables
+      sessions.tail.flatten.filter(_._1.`type` == "wvlet").foreach((c, e) => createTables(e, c))
       val all     = Iterator.continually(generate.next()).take(queries).toList.distinct
       val allowed = all.filter(q => isEligible(q, a, b) || isEligible(q, b, a))
-      val results = allowed.map { q =>
-        (q, first.run(q.text, q.isSQL), second.run(q.text, q.isSQL))
+      val results = inParallel(allowed, sessions) { (q, engines) =>
+        val List(x, y) = engines.map((_, e) => e.run(q.text, q.isSQL)): @unchecked
+        (q, x, y)
       }
       val wrong = results.filter {
         case (_, Left(_), Left(_)) =>
@@ -138,11 +145,29 @@ class EligibilityAgreementTest extends UniTest:
       // Otherwise the queries that run prove little
       (allowed.size - failed) * 20 > all.size shouldBe true
     finally
-      first.close()
-      second.close()
+      sessions.flatten.foreach(_._2.close())
     end try
 
   end compare
+
+  /** Runs each query in the first free session, in the order of the queries */
+  private def inParallel[A, S, B](queries: List[A], sessions: List[S])(run: (A, S) => B): List[B] =
+    val results = java.util.concurrent.ConcurrentHashMap[Int, B]()
+    val next    = java.util.concurrent.atomic.AtomicInteger()
+    val todo    = queries.toIndexedSeq
+    val threads = sessions.map { s =>
+      Thread(() =>
+        Iterator
+          .continually(next.getAndIncrement())
+          .takeWhile(_ < todo.size)
+          .foreach(i => results.put(i, run(todo(i), s)))
+      )
+    }
+    threads.foreach(_.start())
+    threads.foreach(_.join())
+    // A thread that dies leaves a query without a result
+    results.size shouldBe todo.size
+    todo.indices.map(results.get).toList
 
   private def rowsOf(q: Generated, r: Either[String, Seq[Seq[Any]]]): Any =
     r match
@@ -448,26 +473,42 @@ object EligibilityAgreementTest:
 
     end condition
 
-    private def aggregate(cs: List[Column], isSQL: Boolean): String =
-      val c = pick(cs*).name
-      if isSQL then
-        pick(
-          "count(*)",
-          s"count(${c})",
-          s"count(distinct ${c})",
-          s"min(${c})",
-          s"max(${c})",
-          s"sum(${column(cs, "whole", "decimal").getOrElse(c)})"
-        )
-      else
-        pick(
-          "_.count",
-          s"${c}.count",
-          s"${c}.count_distinct",
-          s"${c}.min",
-          s"${c}.max",
-          s"${column(cs, "whole", "decimal").getOrElse(c)}.sum"
-        )
+    /** An aggregate and the kind of its result. The input is a column or an expression */
+    private def aggregate(cs: List[Column], isSQL: Boolean): (String, String) =
+      val c      = pick(cs*)
+      val number =
+        val kind = pick("whole", "decimal")
+        if chance(0.3) then
+          Column(s"(${value(cs, kind, 2, isSQL)})", kind)
+        else
+          column(cs, kind).fold(c)(Column(_, kind))
+      def call(f: String, of: String): String =
+        if isSQL then
+          s"${f}(${of})"
+        else
+          s"${of}.${f}"
+      random.nextInt(6) match
+        case 0 =>
+          (
+            if isSQL then
+              "count(*)"
+            else
+              "_.count"
+            ,
+            "whole"
+          )
+        case 1 =>
+          (call("count", c.name), "whole")
+        case 2 if isSQL =>
+          (s"count(distinct ${c.name})", "whole")
+        case 2 =>
+          (s"${c.name}.count_distinct", "whole")
+        case 3 | 4 if chance(0.5) =>
+          (call(pick("min", "max"), c.name), c.kind)
+        case _ =>
+          (call("sum", number.name), number.kind)
+
+    end aggregate
 
     private def someColumns(cs: List[Column]): List[Column] = random
       .shuffle(cs)
@@ -523,13 +564,20 @@ object EligibilityAgreementTest:
                 o
             )
           case 6 =>
-            val key = pick(cs*)
-            if chance(0.7) then
-              q ++= s" group by ${key.name} agg ${aggregate(cs, false)} as ${x}"
-              cs = List(key, Column(x, "whole"))
+            val key          = pick(cs*)
+            val (call, kind) = aggregate(cs, false)
+            // Now and then under the name of a column
+            val name =
+              if chance(0.15) then
+                pick(cs*).name
+              else
+                x
+            if chance(0.7) && name != key.name then
+              q ++= s" group by ${key.name} agg ${call} as ${name}"
+              cs = List(key, Column(name, kind))
             else
-              q ++= s" agg ${aggregate(cs, false)} as ${x}"
-              cs = List(Column(x, "whole"))
+              q ++= s" agg ${call} as ${name}"
+              cs = List(Column(name, kind))
             ordered = false
           case 7 =>
             if chance(0.5) then
@@ -567,7 +615,7 @@ object EligibilityAgreementTest:
           s"select ${key}, ${aggregate(
               cs,
               true
-            )} as x from ${from}${where} group by ${key}${having}",
+            )._1} as x from ${from}${where} group by ${key}${having}",
           isSQL = true,
           isOrdered = false
         )
