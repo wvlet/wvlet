@@ -448,15 +448,15 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           activeEngineSession.map(_.catalog)
         )
         global.builtModelOf =
-          (scan, symbol) =>
-            if activeDefaultEngine.isDefined then
+          (scan, symbol, connector) =>
+            if activeDefaultEngine.isDefined && connector.forall(_ == config.name) then
               reader.relationFor(scan, symbol)
             else
               None
         try
           body
         finally
-          global.builtModelOf = (_, _) => None
+          global.builtModelOf = (_, _, _) => None
           try
             reader.notice(System.currentTimeMillis()).foreach(Console.err.println)
           catch
@@ -969,7 +969,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         case ExecuteFlow(flow) =>
           // A flow builds its own tables, from the queries of the models it reads
           val built = context.global.builtModelOf
-          context.global.builtModelOf = (_, _) => None
+          context.global.builtModelOf = (_, _, _) => None
           try report(executeFlow(flow))
           finally context.global.builtModelOf = built
         case ExecuteValDef(v) =>

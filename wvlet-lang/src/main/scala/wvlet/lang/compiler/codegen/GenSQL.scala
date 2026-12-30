@@ -1292,9 +1292,31 @@ object GenSQL extends Phase("generate-sql"):
     */
   def expand(relation: Relation, ctx: Context): Relation =
     val expanded = expandRelation(relation)(using ctx)
+    checkRawSQL(expanded)(using ctx)
     // Every scan that reaches a backend must have passed the access check
     AccessCheck.assertScansChecked(expanded)(using ctx)
     expanded
+
+  // The SQL of `sql"..." in <connector>` is printed as it is, so it would run on any connector
+  private def checkRawSQL(expanded: Relation)(using ctx: Context): Unit =
+    ctx.pinnedModels match
+      case PinnedModels.OnlyOf(connector) =>
+        expanded.traverse {
+          case r: RawSQL if r.connector.exists(_ != connector()) =>
+            throw runsElsewhere("sql\"...\"", r.connector.get, connector(), r)
+        }
+      case _ =>
+
+  private def runsElsewhere(part: String, pinned: String, running: String, at: Relation)(using
+      Context
+  ): Throwable = StatusCode
+    .NOT_IMPLEMENTED
+    .newException(
+      s"${part} runs on ${pinned}, but this query runs on ${running}, which can't read its rows " +
+        s"here. Run the query on ${pinned}, such as after `use connector ${pinned}`, or as " +
+        s"`stage <name> in ${pinned}` in a flow",
+      SourceLocator.locationOf(at)
+    )
 
   /**
     * Expand model references in the given relation. The chain of enclosing contexts
@@ -1446,16 +1468,7 @@ object GenSQL extends Phase("generate-sql"):
       case PinnedModels.OnlyOf(connector) =>
         connectorOf(model)
           .filter(_ != connector())
-          .foreach { c =>
-            throw StatusCode
-              .NOT_IMPLEMENTED
-              .newException(
-                s"model ${m.name.name} runs on ${c}, but this query runs on ${connector()}, " +
-                  s"which can't read its rows here. Run the query on ${c}, such as after " +
-                  s"`use connector ${c}`, or as `stage <name> in ${c}` in a flow",
-                SourceLocator.locationOf(m)
-              )
-          }
+          .foreach(c => throw runsElsewhere(s"model ${m.name.name}", c, connector(), m))
         false
 
   /** The typed body of the referenced model, or None when the model can't be inlined */
@@ -1466,7 +1479,7 @@ object GenSQL extends Phase("generate-sql"):
       case Some(sym) =>
         ctx
           .global
-          .builtModelOf(m, sym)
+          .builtModelOf(m, sym, ctx.pinnedModels.target)
           .orElse {
             expandModelScan(m, sym) match
               case same if same eq m =>

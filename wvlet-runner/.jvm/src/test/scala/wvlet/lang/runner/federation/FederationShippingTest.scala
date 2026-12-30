@@ -230,6 +230,21 @@ class FederationShippingTest extends UniTest:
     shipped shouldContain "40"
   }
 
+  test("should ship the inputs of a pinned model that another model reads") {
+    for c <- List(duck, relay) do
+      provider.getDBConnector(c).execute(s"create table origin as select '${c.name}' as v")
+    run("use connector duck")
+    try
+      // Both catalogs are named memory, so an input that isn't shipped reads duck's own table
+      val models = "model far in duck = { from relay.origin }\nmodel near = { from far }\n"
+      for (m, i) <- List("far", "near").zipWithIndex do
+        run(s"${models}from ${m}").toTSV shouldContain "relay"
+        run(s"${models}from ${m} save to shipped${i}")
+        run(s"from shipped${i}").toTSV shouldContain "relay"
+    finally
+      run("use connector wvlet")
+  }
+
   /** The queries that reached a DuckDB connector while `body` ran */
   private def queriesOf(c: ConnectorConfig)(body: => Unit): List[String] =
     val db = provider.getDBConnector(c)

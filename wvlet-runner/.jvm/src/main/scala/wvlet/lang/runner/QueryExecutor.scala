@@ -800,8 +800,8 @@ class QueryExecutor(
         if savesRemoteParts(inlined) then
           saveWithRemoteParts(inlined)
         else
-          saveWithStagedSources(
-            if readsOtherConnectors(inlined) then
+          saveWithShippedInputs(
+            if needsInlined(inlined) then
               inlined
             else
               save0
@@ -828,6 +828,17 @@ class QueryExecutor(
       f(r)
     }
     .asInstanceOf[Save]
+
+  /** Save rows of the active connector, whose pinned models may read other connectors */
+  private def saveWithShippedInputs(save: Save)(using context: Context): QueryResult =
+    val mark   = copies.size
+    val owners = pinnedInputOwners.size
+    try
+      checkPinned(save)
+      saveWithStagedSources(withSaveInputs(save)(shipPinnedInputs))
+    finally
+      dropCopies(mark)
+      pinnedInputOwners.takeInPlace(owners)
 
   private def saveWithStagedSources(save: Save)(using context: Context): QueryResult =
     withStagedSources(save)(staged => saveOnActive(staged.asInstanceOf[Save]))
@@ -887,6 +898,7 @@ class QueryExecutor(
   private def checkViewInputs(view: CreateView)(using context: Context): Unit =
     val query                       = withModelsInlined(view.child)
     val site                        = leafSiteOf(query, sourcesOnActive = false)
+    val isLocal                     = withReferences(query)
     def isOwn(r: Relation): Boolean =
       r match
         case t: TableScan if t.connectorName.isDefined =>
@@ -895,7 +907,7 @@ class QueryExecutor(
           site(r) == activeSite
     FederationSplit
       .connectorReads(query)
-      .find(!isOwn(_))
+      .find(r => !isLocal(r) && !isOwn(r))
       .foreach { r =>
         throw StatusCode
           .NOT_IMPLEMENTED
@@ -1512,17 +1524,21 @@ class QueryExecutor(
     * The in-process engines whose tables a statement reads, also inside the models that are pinned
     * to other connectors. `plan` has the bodies of its other models inlined ([[withModelsInlined]])
     */
-  private def enginesReadBy(plan: LogicalPlan)(using Context): List[ConnectorConfig] =
-    val found                                     = List.newBuilder[ConnectorConfig]
-    def visit(p: LogicalPlan, home: String): Unit =
+  private def enginesReadBy(plan: LogicalPlan)(using context: Context): List[ConnectorConfig] =
+    val found = List.newBuilder[ConnectorConfig]
+    def visit(p: LogicalPlan, home: String, path: List[Symbol]): Unit =
       val isLocal = withReferences(p)
       p.traverse {
         case r: Relation if FederationSplit.readsConnector(r) && !isLocal(r) =>
           val name =
             r match
-              // Imported databases are on this engine, see registerEngineDatabase
+              // Imported databases are on this engine, see registerEngineDatabase. Every engine reads
+              // the hosted catalogs of the profile
               case _ if engineDatabaseOf(r).isDefined =>
-                engineConfig.name
+                engineDatabaseOf(r)
+                  .flatMap(context.connectorCatalog)
+                  .filterNot(_.isHosted)
+                  .fold("")(_ => engineConfig.name)
               case t: TableScan =>
                 t.connectorName.getOrElse(home)
               case other =>
@@ -1530,11 +1546,25 @@ class QueryExecutor(
           connectorConfig(name).filter(WvletEngineSession.isInProcess).foreach(found += _)
           r match
             case m: ModelScan if m.connector.isDefined =>
-              visit(bodyOf(m), name)
+              val model = context.findModelOf(m)
+              // Each body is expanded by itself, so a cycle over connectors shows only here
+              if model.exists(s => path.exists(_ eq s)) then
+                throw StatusCode
+                  .RECURSIVE_MODEL_REFERENCE
+                  .newException(
+                    s"Recursive model reference detected: ${(m.name.name :: path.map(_.name.name))
+                        .reverse
+                        .mkString(" -> ")}",
+                    m.sourceLocation
+                  )
+              visit(bodyOf(m), name, model.toList ++ path)
             case _ =>
       }
-    visit(plan, activeEngine.name)
+    end visit
+    visit(plan, activeEngine.name, Nil)
     found.result().distinct
+
+  end enginesReadBy
 
   /** Tells the references to the queries that a `with` of the plan names, which read no table */
   private def withReferences(plan: LogicalPlan): Relation => Boolean =
@@ -2936,7 +2966,7 @@ class QueryExecutor(
         case Placement.Active =>
           executeOnActive(
             shipPinnedInputs(
-              if readsOtherConnectors(inlined) then
+              if needsInlined(inlined) then
                 inlined
               else
                 plan0
@@ -2968,6 +2998,13 @@ class QueryExecutor(
         GenSQL.expand(r, context.withPinnedModels(PinnedModels.Kept()))
       case other =>
         other
+
+  /**
+    * Whether `plan` runs with its models inlined: its tables of other connectors are staged, and
+    * the inputs of its pinned models shipped, only where they are seen
+    */
+  private def needsInlined(plan: LogicalPlan): Boolean =
+    readsOtherConnectors(plan) || FederationSplit.hasPinned(plan)
 
   /** Whether `plan` scans a table of a connector other than the active engine */
   private def readsOtherConnectors(plan: LogicalPlan): Boolean =

@@ -135,7 +135,8 @@ case class GlobalContext(compilerOptions: CompilerOptions):
     * The relation to read in place of a model's query, for a model that `wvlet build` persisted.
     * None inlines the query. Set only while a statement runs that may read built tables
     */
-  var builtModelOf: (ModelScan, Symbol) => Option[Relation] = (_, _) => None
+  // The last argument is the connector that reads it, when known
+  var builtModelOf: (ModelScan, Symbol, Option[String]) => Option[Relation] = (_, _, _) => None
 
   // Globally available definitions (Name and Symbols)
   var defs: GlobalDefinitions = scala.compiletime.uninitialized
@@ -604,13 +605,13 @@ case class Context(
     requiredPlacement = placement
   )
 
+  def withPinnedModels(pinnedModels: PinnedModels): Context = this.copy(pinnedModels = pinnedModels)
+
   // Typer-specific methods (following Scala 3 pattern)
 
   /**
     * Set a new typer state
     */
-  def withPinnedModels(pinnedModels: PinnedModels): Context = this.copy(pinnedModels = pinnedModels)
-
   def withTyperState(ts: TyperState): Context = copy(typerState = ts)
 
   /**

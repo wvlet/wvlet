@@ -140,6 +140,22 @@ class HostedCatalogQueryTest extends UniTest:
     fake.s3Keys.forall(_.startsWith("VENDED")) shouldBe true
   }
 
+  test("should read a catalog on the active one of two engines") {
+    fresh()
+    val second = ConnectorConfig(name = "w2", `type` = "wvlet", catalog = Some("w2cat"))
+    val r      = Runner(wvletEngine, second, lake)()
+    try
+      r.rows("use connector w2")
+      r.rows("from [[5, 'five']] as t(id, name) save to only_on_w2")
+      r.rows("""from lake.sales.orders as o
+          |join only_on_w2 as n on o.id = n.id
+          |select n.name""".stripMargin) shouldBe Seq(Seq("five"))
+      r.rows("from lake.sales.orders where id < 7 select id save to copied")
+      long(r.rows("from w2.copied agg _.count as c")) shouldBe 2
+    finally
+      r.close()
+  }
+
   test("should join a catalog's table with a local one") {
     fresh()
     runner.rows("""from [[5, 'five'], [6, 'six']] as t(id, name)

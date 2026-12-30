@@ -195,7 +195,7 @@ private[runner] class BuiltModelReader(
     val global = context.global
     val hook   = global.builtModelOf
     // Planning the models expands them as a build does
-    global.builtModelOf = (_, _) => None
+    global.builtModelOf = (_, _, _) => None
     try
       val name = scan.name.name
       for

@@ -27,4 +27,14 @@ enum PinnedModels:
   /** Inlined in a query that runs on `connector`, and an error for a model of another one */
   case OnlyOf(connector: () => String)
 
+  /** The connector that the inlined bodies run on, when known */
+  def target: Option[String] =
+    this match
+      case Inlined =>
+        None
+      case Kept(inlined) =>
+        inlined
+      case OnlyOf(connector) =>
+        Some(connector())
+
 end PinnedModels

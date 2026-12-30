@@ -181,4 +181,44 @@ class PinnedModelAccessTest extends SeveralConnectors:
       planExecutor.close()
   }
 
+  test("should report a cycle of models over two connectors") {
+    run(admin, "use connector w1")
+    val e = intercept[WvletLangException](
+      run(
+        admin,
+        "model ring1 in w1 = { from ring2 }\nmodel ring2 in w2 = { from ring1 }\nfrom ring1"
+      )
+    )
+    e.statusCode shouldBe StatusCode.RECURSIVE_MODEL_REFERENCE
+  }
+
+  test("should create a view over a `with` query") {
+    run(admin, "use connector duck")
+    run(admin, "with c as { from t }\nfrom c save as view with_view")
+    run(admin, "from with_view") shouldBe Seq("memory")
+    val e = intercept[WvletLangException](
+      run(admin, "with c as { from w1.t }\nfrom c save as view other_view")
+    )
+    e.getMessage shouldContain "reads only that connector's tables"
+  }
+
+  test("should ask for a built table only for the connector that reads it") {
+    run(admin, "use connector w1")
+    val asked = scala.collection.mutable.ListBuffer.empty[Option[String]]
+    compiler.setAccessControl(admin, access)
+    val unit = CompilationUnit.fromWvletString(
+      "model built_n = { from t }\nmodel over_n in duck = { from built_n }\n" +
+        "from t as a cross join over_n as b select a.v as x, b.v as y"
+    )
+    val global = compiler.compileSingleUnit(unit).context.global
+    global.builtModelOf =
+      (m, _, connector) =>
+        if m.name.name == "built_n" then
+          asked += connector
+        None
+    try rowsOf(executor.executeSingle(unit, global.getContextOf(unit))) shouldBe Seq("wvlet,memory")
+    finally global.builtModelOf = (_, _, _) => None
+    asked.distinct.toList shouldBe List(Some("duck"))
+  }
+
 end PinnedModelAccessTest
