@@ -164,6 +164,7 @@ bench/run.py wait <name>                                   # fetch runs.tsv and 
 
 - Debug logs: append `-- -l debug`, e.g. `./sbt "langJVM/testOnly *Test -- -l debug"`. SQL generator trace: `-L *GenSQL=trace`.
 - `./sbt -Dx=y` does not reach the forked test JVM.
+- Keep `--no-log-capture` in `build.sbt`. Without it, a log line of an interrupted test thread closes the connection of a forked test JVM to sbt under `CI=true`, and sbt loses the results of all later tests ([sbt/sbt#10225](https://github.com/sbt/sbt/issues/10225)): "Forked test process exited with code 0 before the test run completed".
 - Plain `test` in engine, lang, and runner can skip classes as cached; run gates and spec classes with `testOnly`.
 - Python SDK: quick tests run on every PR; full wheel tests run on tags, PRs labeled `test-wheels`, and a weekly schedule. Add the label for platform-specific changes.
 
