@@ -14,6 +14,7 @@
 package wvlet.lang.server
 
 import wvlet.lang.access.Principal
+import wvlet.lang.engine.catalog.LocationCredentials
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
@@ -110,7 +111,9 @@ class ScriptRunnerSessions(
       (k, existing) =>
         if existing == null then
           debug(s"Creating a new script-runner session: ${k}")
-          val connectors = connectorProvider.forClient()
+          val connectors = connectorProvider.forClient(
+            Some(LocationCredentials(principal, config.accessControl))
+          )
           Entry(newRunner(profile, principal, connectors), connectors)
         else
           existing.touch()

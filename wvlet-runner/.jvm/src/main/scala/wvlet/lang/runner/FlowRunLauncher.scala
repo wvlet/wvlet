@@ -16,6 +16,7 @@ package wvlet.lang.runner
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Principal
 import wvlet.lang.compiler.QueryPlacement
+import wvlet.lang.engine.catalog.LocationCredentials
 import wvlet.lang.engine.runtime.PlanAccelerator
 import wvlet.lang.runner.activity.CommandRunner
 import wvlet.lang.runner.activity.ItemStore
@@ -166,7 +167,14 @@ object FlowRunLauncher extends LogSupport:
       typeStage: StageTyping = StageTyping.none,
       stageTests: Map[String, StageTest] = Map.empty
   ): (FlowExecutionResult, Map[String, RefreshAction]) =
-    Control.withResource(ConnectorProvider(workEnv, cluster = run.cluster)) { dbConnectorProvider =>
+    val global = compileResult.context.global
+    Control.withResource(
+      ConnectorProvider(
+        workEnv,
+        cluster = run.cluster,
+        locationCredentials = Some(LocationCredentials(global.principal, global.accessControl))
+      )
+    ) { dbConnectorProvider =>
       // With oneTransaction, the wvlet engine sessions the stages use stage their L-Store writes
       // and commit them when every stage succeeded
       val sessions                        = mutable.LinkedHashSet.empty[WvletEngineSession]

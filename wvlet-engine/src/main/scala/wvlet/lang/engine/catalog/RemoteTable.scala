@@ -115,7 +115,7 @@ private[catalog] final class RemoteTable(
             ObjectStore.azure()
       (
         RemoteTable.Snapshot(
-          RemoteFiles.GuardedStore(store, within),
+          RemoteFiles.GuardedStore(store, within, s3),
           Option.when(readsFiles)(RemoteTable.S3Pins(pins, s3, within)),
           known,
           digests,

@@ -84,7 +84,7 @@ Wvlet runs text that others wrote: queries from users and agents, project files,
 - **With no policy configured, everything is allowed and the check does nothing.** Local and embedded use depend on this, so don't add work or partial checks to that path. It isn't a safe default for a shared server, which [refuses to start](design/server.md#identity) on a non-loopback address without user authentication and a policy.
 - **An admin's queries compile to the same SQL with and without a policy.** A check that rewrites a plan for an admin is a bug.
 - **Every new way to read or write data needs an access check.** Add the plan node to `AccessCheck` as [described here](design/access-control.md#adding-a-plan-node). The SQL that is sent must read only what was checked, so an injection is also a way around the policy.
-- **The server's own access isn't the user's.** It reads remote locations only under the prefixes its operator allows, and with a policy, for a user only [the locations granted to them](design/access-control.md#contracts), and code that opens a remote or local file for a query must [respect that](design/server.md#remote-access).
+- **The server's own access isn't the user's.** It reads remote locations only under the prefixes its operator allows, and with a policy, for a user only [the locations granted to them](design/access-control.md#contracts). A location with a role is read with credentials that S3 itself limits to the user's grants. Code that opens a remote or local file for a query must [respect that](design/server.md#remote-access).
 
 ### Data leaks
 

@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.ObjectDatabases
@@ -194,6 +195,18 @@ object LogDatabases:
     )
 
   private def connect(root: String, uri: ObjectUri, access: StoreAccess): ObjectStore =
+    // The files of a database are read as the server itself, whoever asks
+    RemoteAccess
+      .locationOf(RemoteLocation.parse(s"${uri}/"))
+      .filter(_.identity.isDefined)
+      .foreach { l =>
+        throw StatusCode
+          .PERMISSION_DENIED
+          .newException(
+            s"The database ${uri} is in location ${l.name}, which is read only with credentials " +
+              "of each user. Keep databases outside of it"
+          )
+      }
     val store = storeFor(uri, access)
     ObjectDatabases.register(uri.toString, store, access)
     ObjectDatabases.register(root, store, access)

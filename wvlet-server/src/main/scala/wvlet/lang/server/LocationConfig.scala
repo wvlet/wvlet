@@ -14,6 +14,7 @@
 package wvlet.lang.server
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.remote.LocationIdentity
 import wvlet.lang.server.job.ConfigReader
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
@@ -23,8 +24,13 @@ import wvlet.uni.io.IOPath
   *
   * @param paths
   *   the prefix of each location by its name, such as `s3://bucket/sales/`
+  * @param identities
+  *   the role or the profile that the server reads a location with, by its name
   */
-case class LocationConfig(paths: Map[String, String] = Map.empty)
+case class LocationConfig(
+    paths: Map[String, String] = Map.empty,
+    identities: Map[String, LocationIdentity] = Map.empty
+)
 
 object LocationConfig:
   val none: LocationConfig = LocationConfig()
@@ -39,19 +45,35 @@ object LocationConfig:
   def parse(text: String, path: String = ServerFiles.Locations): LocationConfig =
     val reader = ConfigReader(s"locations file ${path}")
     val top    = reader.parse(text, Set("locations"))
+    val all    = top
+      .get("locations")
+      .fold(Map.empty)(reader.fields(_, "locations", Set.empty))
+      .map { (name, body) =>
+        val what   = s"location '${name}'"
+        val fields = reader.fields(body, what, Set("path", "role", "externalId", "profile"))
+        def text(key: String): Option[String] = fields
+          .get(key)
+          .map(reader.textOf(_, s"the ${key} of ${what}"))
+        val identity = LocationIdentity(text("role"), text("externalId"), text("profile"))
+        identity
+          .role
+          .filterNot(_.matches("arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+"))
+          .foreach(r => reader.fail(s"the role of ${what} isn't the ARN of an IAM role: ${r}"))
+        if identity.role.isDefined && identity.profile.isDefined then
+          reader.fail(s"${what} has a role and a profile. Choose one")
+        if identity.externalId.isDefined && identity.role.isEmpty then
+          reader.fail(s"${what} has an externalId, which is for a role")
+        val path = text("path").getOrElse(reader.fail(s"${what} needs a path"))
+        name -> (path, identity)
+      }
     LocationConfig(
-      top
-        .get("locations")
-        .fold(Map.empty)(reader.fields(_, "locations", Set.empty))
-        .map { (name, body) =>
-          val what   = s"location '${name}'"
-          val fields = reader.fields(body, what, Set("path"))
-          name ->
-            reader.textOf(
-              fields.getOrElse("path", reader.fail(s"${what} needs a path")),
-              s"the path of ${what}"
-            )
-        }
+      all.map((name, l) => name -> l._1),
+      all.collect {
+        case (name, (_, i)) if i != LocationIdentity() =>
+          name -> i
+      }
     )
+
+  end parse
 
 end LocationConfig

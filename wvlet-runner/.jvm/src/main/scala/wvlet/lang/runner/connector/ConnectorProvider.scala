@@ -23,6 +23,7 @@ import wvlet.lang.connector.Connector
 import wvlet.lang.connector.ConnectorFactory
 import wvlet.lang.connector.ConnectorFactoryRegistry
 import wvlet.lang.connector.DBConnector
+import wvlet.lang.engine.catalog.LocationCredentials
 import wvlet.lang.engine.runtime.PlanAccelerator
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.uni.log.LogSupport
@@ -42,12 +43,15 @@ import scala.jdk.CollectionConverters.*
   *   failing with how to install it
   * @param cluster
   *   the cluster that queries of the in-process wvlet engine may run on
+  * @param locationCredentials
+  *   what the in-process wvlet engine reads the named locations of a server with
   */
 class ConnectorProvider(
     workEnv: WorkEnv,
     factories: Seq[ConnectorFactory] = ConnectorProvider.defaultFactories,
     installDrivers: Boolean = JdbcDriver.autoInstallEnabled,
-    cluster: Option[PlanAccelerator] = None
+    cluster: Option[PlanAccelerator] = None,
+    locationCredentials: Option[LocationCredentials] = None
 ) extends LogSupport
     with AutoCloseable:
 
@@ -75,15 +79,18 @@ class ConnectorProvider(
       connector match
         case w: WvletEngineConnector =>
           cluster.foreach(w.session.useCluster)
+          locationCredentials.foreach(w.session.useLocationCredentials)
         case _ =>
       connector
   )
 
   /**
     * The connectors of this provider for one client of a server. What `use` changes in a session of
-    * the in-process engine holds for that client alone. Closing it closes no connector
+    * the in-process engine holds for that client alone, and so do the `credentials` that it reads
+    * named locations with. Closing it closes no connector
     */
-  def forClient(): ConnectorProvider = ConnectorProvider.OfClient(this, workEnv)
+  def forClient(credentials: Option[LocationCredentials] = None): ConnectorProvider =
+    ConnectorProvider.OfClient(this, workEnv, credentials)
 
   /**
     * Whether this provider can create connectors of the type, directly or (for a type that is not
@@ -155,14 +162,23 @@ object ConnectorProvider:
   /** The connector factories registered on the classpath through `META-INF/services` */
   def defaultFactories: Seq[ConnectorFactory] = ConnectorFactoryRegistry.factories
 
-  private class OfClient(shared: ConnectorProvider, workEnv: WorkEnv)
-      extends ConnectorProvider(workEnv):
+  private class OfClient(
+      shared: ConnectorProvider,
+      workEnv: WorkEnv,
+      credentials: Option[LocationCredentials]
+  ) extends ConnectorProvider(workEnv):
     private val sessions = ConcurrentHashMap[ConnectorConfig, WvletEngineConnector]()
 
     override def getConnector(config: ConnectorConfig): Connector =
       shared.getConnector(config) match
         case w: WvletEngineConnector =>
-          sessions.computeIfAbsent(config, c => WvletEngineConnector(c, w.session.forClient()))
+          sessions.computeIfAbsent(
+            config,
+            c =>
+              val session = w.session.forClient()
+              credentials.foreach(session.useLocationCredentials)
+              WvletEngineConnector(c, session)
+          )
         case other =>
           other
 
@@ -170,6 +186,9 @@ object ConnectorProvider:
 
     override def isAvailable(connectorType: String): Boolean = shared.isAvailable(connectorType)
 
-    override def forClient(): ConnectorProvider = shared.forClient()
+    override def forClient(credentials: Option[LocationCredentials]): ConnectorProvider = shared
+      .forClient(credentials)
 
     override def close(): Unit = sessions.values().forEach(_.session.endClient())
+
+end ConnectorProvider

@@ -564,12 +564,15 @@ object RemoteFiles:
       def next(): A        = converting(error)(it.next())
 
   /** A read-only store that checks each object it is asked for against the policy, and `within` */
-  private[catalog] class GuardedStore(store: ObjectStore, within: RemoteAccessPolicy)
-      extends ReadOnlyStore:
-    private def locationOf(uri: ObjectUri): RemoteLocation = RemoteAccess.check(
-      RemoteAccess.check(uri.toString),
-      within
-    )
+  private[catalog] class GuardedStore(
+      store: ObjectStore,
+      within: RemoteAccessPolicy,
+      s3: S3Settings
+  ) extends ReadOnlyStore:
+    private def locationOf(uri: ObjectUri): RemoteLocation =
+      val loc = RemoteAccess.check(RemoteAccess.check(uri.toString), within)
+      LocationCredentials.require(loc, s3)
+      loc
 
     private def checked(uri: ObjectUri): ObjectUri =
       locationOf(uri)

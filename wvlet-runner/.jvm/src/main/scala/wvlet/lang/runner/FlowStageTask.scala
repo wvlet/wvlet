@@ -34,9 +34,11 @@ import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.compiler.analyzer.AccessCheck
+import wvlet.lang.compiler.remote.LocationIdentity
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.transform.FlowParams
+import wvlet.lang.engine.catalog.LocationCredentials
 import wvlet.lang.model.plan.Save
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineConnector
@@ -128,6 +130,8 @@ object FlowStageAccess:
   *   The prefixes of the remote files that the process may read; None for all of them
   * @param locations
   *   The prefixes of the named locations among them, which `access` has the grants on
+  * @param locationIdentities
+  *   The roles and profiles of those locations, which the process takes on itself: no key is here
   * @param wvletVersion
   *   The version of the owner. Another one may compile the project to another query
   */
@@ -146,6 +150,7 @@ case class FlowStageTask(
     access: Option[FlowStageAccess] = None,
     remotePaths: Option[Seq[String]] = None,
     locations: Map[String, String] = Map.empty,
+    locationIdentities: Map[String, LocationIdentity] = Map.empty,
     wvletVersion: String = BuildInfo.version
 ):
   /** The text that [[FlowStageTask.fromJson]] reads */
@@ -173,7 +178,8 @@ object FlowStageTask:
             s"${BuildInfo.version}: install the version of the server on its queriers"
         )
     if RemoteStages.remotePathsOf(RemoteAccess.policy) != task.remotePaths ||
-      RemoteStages.locationsOf(RemoteAccess.policy) != task.locations
+      RemoteStages.locationsOf(RemoteAccess.policy) != task.locations ||
+      RemoteStages.identitiesOf(RemoteAccess.policy) != task.locationIdentities
     then
       throw StatusCode
         .UNEXPECTED_STATE
@@ -232,7 +238,14 @@ object FlowStageTask:
         ),
         task.inputs.map((name, version) => tableOf(name) -> version)
       )(using stageContext)
-    Control.withResource(ConnectorProvider(workEnv)) { provider =>
+    Control.withResource(
+      ConnectorProvider(
+        workEnv,
+        locationCredentials = Some(
+          LocationCredentials(ctx.global.principal, ctx.global.accessControl)
+        )
+      )
+    ) { provider =>
       provider.getConnector(config) match
         case w: WvletEngineConnector =>
           given Context = stageContext.withPinnedModels(PinnedModels.OnlyOf(() => config.name))
@@ -288,7 +301,9 @@ object FlowStageTask:
     task
       .remotePaths
       .foreach(paths =>
-        RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(paths, task.locations))
+        RemoteAccess.setProcessPolicy(
+          RemoteAccessPolicy.allowPrefixes(paths, task.locations, task.locationIdentities)
+        )
       )
     run(task, workFolder)
 

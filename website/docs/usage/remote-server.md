@@ -619,8 +619,33 @@ An analyst can then run `from 's3://my-bucket/sales/2026/*.parquet'`, and gets `
 - A table reads only files of its own location. An Iceberg table whose metadata names files elsewhere fails with `PERMISSION_DENIED`, and so does a file that redirects elsewhere.
 - The error for a location without a grant is the same as for a path in no location, so it doesn't tell what exists.
 - `import database` and `create database` need an admin, whatever the location.
-- All users' reads still use the server's own credentials, so give those only the access that the locations need.
+- Reads use the server's own credentials, unless the location has [a role](#let-s3-check-each-user).
 - Names have lower-case letters, digits, `_`, and `-`. Quote one with `-`, as in `location 'eu-sales'`. Restart the server after changing the file. Grants apply without a restart.
+
+#### Let S3 check each user
+
+With a `role`, the server doesn't read a location with its own credentials. It assumes this IAM role for each user, limited to the location's folder and to what the user is granted. S3 then refuses everything else by itself, and AWS CloudTrail shows which user read a file:
+
+```jsonc title='~/.wvlet/server/locations.jsonc'
+{
+  "locations": {
+    "sales": {
+      "path": "s3://my-bucket/sales/",
+      "role": "arn:aws:iam::123456789012:role/wvlet-sales"
+    }
+  }
+}
+```
+
+- The role needs `s3:GetObject` on the folder and `s3:ListBucket` on the bucket. Its trust policy lets the server's own identity call `sts:AssumeRole` and `sts:TagSession`. The server's identity then needs no access to the bucket.
+- Add `externalId` if the trust policy asks for one, as for a role of another AWS account.
+- The session is named `wvlet-<user>` and has the tags `user` and `org`. Characters that AWS doesn't take are replaced.
+- Admins read through the role too.
+- A revoked grant takes effect with the user's next query.
+- Queries on such a location run on the server, not on the workers of a cluster. Flow stages on a pool assume the role themselves, so the machines of the pool need the same permission to call `sts:AssumeRole` and `sts:TagSession`.
+- Keep L-Store databases, and the files of a connector's `tables`, outside of such a location.
+
+For an S3-compatible store without STS, set `"profile"` to the name of an AWS profile on the server instead of `role`. The keys of that profile are used for every user with a grant, so the store itself can't tell users apart.
 
 ## Webhooks
 

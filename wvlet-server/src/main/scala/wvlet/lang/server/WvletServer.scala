@@ -287,7 +287,8 @@ case class WvletServerConfig(
     */
   def remoteAccessPolicy: RemoteAccessPolicy = RemoteAccessPolicy.allowPrefixes(
     allowRemote,
-    locationConfig.paths
+    locationConfig.paths,
+    locationConfig.identities
   )
 
   private def remotePrefixes: Seq[String] = allowRemote ++ locationConfig.paths.values

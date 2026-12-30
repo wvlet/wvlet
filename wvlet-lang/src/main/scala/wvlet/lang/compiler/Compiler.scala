@@ -225,6 +225,12 @@ class Compiler(
       accessAudit: AccessAudit = AccessAudit.none
   ): Unit = globalContext.setAccessControl(principal, accessControl, accessAudit)
 
+  /** Who the statements run as ([[setAccessControl]]) */
+  def principal: Principal = globalContext.principal
+
+  /** The policy that the statements run under ([[setAccessControl]]) */
+  def accessControl: AccessControl = globalContext.accessControl
+
   /** The connection raw SQL reaches, named in access checks for `usage` on a connection */
   def setDefaultConnectionName(name: String): Unit =
     globalContext.defaultConnectionName = Some(name)
