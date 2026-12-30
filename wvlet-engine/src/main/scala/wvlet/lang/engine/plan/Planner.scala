@@ -1025,8 +1025,9 @@ class Planner(
       case Some(t) =>
         withFolderFiles(t)
       case None =>
-        val found = catalog
-          .lookup(name, fullName)
+        val found = sources
+          .filteredView(fullName)
+          .orElse(catalog.lookup(name, fullName))
           .orElse(sources.tableSource(name, fullName))
           .getOrElse {
             throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${fullName}")
@@ -2019,6 +2020,12 @@ end Planner
 /** Resolves table names and file paths that are not registered in the catalog */
 trait SourceResolver:
   def tableSource(name: String, fullName: String): Option[TableSource]
+
+  /**
+    * The view that a user may read without a grant, as it leaves out what they may not see. It
+    * comes before a table of that name, which they may have no grant on
+    */
+  def filteredView(fullName: String): Option[TableSource] = None
   def fileSource(path: String): Option[TableSource]
   def parseSql(r: RawSQL): Relation
 

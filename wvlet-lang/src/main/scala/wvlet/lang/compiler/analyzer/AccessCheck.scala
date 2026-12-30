@@ -40,6 +40,8 @@ import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
+import scala.collection.mutable
+
 /**
   * Checks every (object, privilege) a statement touches against the principal's grants, after name
   * resolution and before code generation, so every backend gets the same check. It runs only when
@@ -126,10 +128,15 @@ object AccessCheck extends Phase("access-check"):
   // The catalog to look for the target of a write in. A hidden database is one that the compiler can't
   // look into, like one that doesn't exist, so that no error tells them apart
   private def visibleDatabase(name: String)(using ctx: Context): Option[Catalog] =
-    if ctx.global.accessControl.isVisible(ctx.global.principal, SecurableObject.catalog(name)) then
+    if isVisibleCatalog(name) then
       databaseCatalog(name)
     else
       None
+
+  private def isVisibleCatalog(name: String)(using ctx: Context): Boolean = ctx
+    .global
+    .accessControl
+    .isVisible(ctx.global.principal, SecurableObject.catalog(name))
 
   private def isDatabase(name: String)(using ctx: Context): Boolean =
     databaseCatalog(name).isDefined
@@ -180,6 +187,67 @@ object AccessCheck extends Phase("access-check"):
         isInformationSchema(s) && engineDatabase.isDefined
       case _ =>
         false
+
+  // The views of it that the engine has, which leave out what the principal may not see
+  private val listingViews = Set("schemata", "tables", "columns")
+
+  /** Whether grants limit what the principal may see */
+  def isRestricted(using ctx: Context): Boolean =
+    val g = ctx.global
+    // Hand-built plans may run in Context.NoContext, which has no global context
+    g != null && g.isAccessControlled && !g.isAdmin
+
+  /**
+    * Which tables of the in-process engine, by their names in its `information_schema`, its views
+    * list for the principal: those that `show tables` lists, and in `columns` those that it may
+    * read. None: all of them
+    *
+    * @param engineCatalog
+    *   the catalog of the engine that runs the query, which may not be the active one, and the
+    *   schema of its names without one. Nothing is listed for an engine that has none
+    */
+  def listedTables(view: String, engineCatalog: Option[(Catalog, String)])(using
+      ctx: Context
+  ): Option[String => Boolean] =
+    val g = ctx.global
+    if !isRestricted then
+      None
+    else
+      val shown = mutable.Map.empty[(String, String), Set[String]]
+      val owner = engineCatalog.map((c, _) => g.visibleCatalog(c))
+      Some { name =>
+        val (database, schema, table) =
+          name.split("\\.", -1).toList match
+            case t :: Nil =>
+              (None, engineCatalog.fold("main")(_._2), t)
+            case s :: t :: Nil =>
+              (None, s, t)
+            case d :: rest =>
+              (Some(d), rest.init.mkString("."), rest.last)
+        val catalog =
+          database match
+            case Some(d) =>
+              owner.filter(_ => isVisibleCatalog(d)).flatMap(_.database(d))
+            case None =>
+              owner
+        catalog.exists { c =>
+          val obj = SecurableObject.table(database.getOrElse(c.catalogName), schema, table)
+          !isStatementTable(table) &&
+          shown
+            .getOrElseUpdate(
+              (c.catalogName, schema),
+              if c.schemaExists(schema) then
+                c.listTableNames(schema).map(_.toLowerCase).toSet
+              else
+                Set.empty
+            )
+            .contains(table.toLowerCase) &&
+          (view.toLowerCase != "columns" || g.accessControl.check(g.principal, obj, Privilege.read))
+        }
+      }
+    end if
+
+  end listedTables
 
   /** The table a resolved scan reads, qualified with the context's catalog and schema */
   def qualify(name: TableName)(using ctx: Context): SecurableObject =
@@ -818,7 +886,48 @@ object AccessCheck extends Phase("access-check"):
       if ctx.catalog.dbType != DBType.Wvlet && isSharedSchema(parts) then
         requireAdmin(s"read ${parts.mkString(".")}", span)
 
+    /**
+      * Allow a read of an `information_schema` view that the engine filters ([[listedTables]]),
+      * without a grant. A hidden database before it is absent. A model or stage that another
+      * connector runs needs a grant there, as that connector may not filter
+      */
+    private def readListing(name: TableName, span: Span): Boolean =
+      val parts    = name.qName
+      val isShared =
+        parts match
+          case s :: _ :: Nil =>
+            isInformationSchema(s)
+          case c :: s :: _ :: Nil =>
+            isInformationSchema(s) && (isDatabase(c) || isOwnCatalogName(c))
+          case _ =>
+            false
+      ctx.catalog.dbType == DBType.Wvlet && pinnedConnection.forall(_ == defaultConnection) &&
+      !g.isAdmin && isShared && {
+        val hidden = Option
+          .when(parts.size == 3 && isDatabase(parts.head))(
+            SecurableObject.table(parts.head, "information_schema", parts(2))
+          )
+          .filter(_ => !isVisibleCatalog(parts.head))
+        hidden.foreach(readObject(_, name, span, Set.empty))
+        val isListing = hidden.isEmpty && listingViews(parts.last.toLowerCase)
+        if isListing then
+          requireSettledSchema(name.fullName, span)
+          requireSettledConnection(name.fullName, span)
+          g.addCheckedTable(name)
+        isListing
+      }
+
+    // The active engine's catalog by its name, or by the one that its `table_catalog` column has
+    private def isOwnCatalogName(name: String): Boolean =
+      val own = ctx.catalog.catalogName
+      name.equalsIgnoreCase(own) && isVisibleCatalog(own) ||
+      name.equalsIgnoreCase("memory") && ctx.connectorCatalog(name).isEmpty
+
     private def readTable(s: TableScan): Unit =
+      if s.connectorName.isDefined || !readListing(s.name, s.span) then
+        readCatalogTable(s)
+
+    private def readCatalogTable(s: TableScan): Unit =
       requireOwnSharedSchema(s.name.qName, s.span)
       val obj         = qualify(s.name)
       val connections =
@@ -989,12 +1098,13 @@ object AccessCheck extends Phase("access-check"):
         requireAdmin(s"read ${r.name.fullName}", r.span)
       else
         requireClearName(r.name, 3)
-        requireOwnSharedSchema(partsOf(r.name), r.span)
-        requireSettledSchema(r.name.fullName, r.span)
-        val (catalog, obj) = targetTable(r.name)
-        val connections    = connectionsOf(r.name)
-        requireNoSystemView(obj, catalog, engineOf(r.name), connections, r.span)
-        readObject(obj, tableNameOf(r.name), r.span, connections)
+        if !readListing(tableNameOf(r.name), r.span) then
+          requireOwnSharedSchema(partsOf(r.name), r.span)
+          requireSettledSchema(r.name.fullName, r.span)
+          val (catalog, obj) = targetTable(r.name)
+          val connections    = connectionsOf(r.name)
+          requireNoSystemView(obj, catalog, engineOf(r.name), connections, r.span)
+          readObject(obj, tableNameOf(r.name), r.span, connections)
 
     /** Check the statements of a unit: definitions leniently, the rest strictly */
     def checkStatements(plan: LogicalPlan): Unit =

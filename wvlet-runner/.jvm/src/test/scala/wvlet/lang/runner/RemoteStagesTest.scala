@@ -667,6 +667,44 @@ class RemoteStagesTest extends UniTest:
       )
     )
 
+  test("should list a user's tables here, as another process has only the grants of the stage") {
+    val database = newDatabase()
+    val admin    = RemoteStagesProject(
+      Map("f.wv" -> """flow Setup = {
+            |  stage a = from [[1]] as t(id) | save to visible
+            |}""".stripMargin),
+      database
+    )
+    check(admin.run("Setup", Launcher()))
+    val policy = alicesPolicy(Privilege.read -> "visible")
+    val user   = Grantee.User("alice")
+    policy.grantAll(
+      Seq(
+        // The engine's own name of the catalog, whose grants filter the rows
+        Grant(Privilege.read, SecurableObject.catalog("wvlet"), user),
+        Grant(Privilege.read, SecurableObject.schema("memory", "information_schema"), user)
+      )
+    )
+    val p = RemoteStagesProject(
+      Map("f.wv" -> """flow F = {
+            |  stage a = from information_schema.columns where table_name = 'visible' select table_name
+            |  stage b = from visible where exists {
+            |    from information_schema.columns where table_name = 'visible'
+            |  }
+            |  stage c = from visible
+            |}""".stripMargin),
+      database,
+      principal = alice,
+      accessControl = policy
+    )
+    val launcher = Launcher()
+    val r        = p.run("F", launcher)
+    check(r)
+    p.rows(r, "a") shouldBe Seq(Seq("visible"))
+    p.rows(r, "b") shouldBe Seq(Seq(1))
+    launcher.stages shouldBe Set("c")
+  }
+
   test("should read a location in another process with the stage's own grant") {
     val http = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress, 0), 0)
     http.createContext(

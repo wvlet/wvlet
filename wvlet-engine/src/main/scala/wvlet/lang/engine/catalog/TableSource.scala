@@ -3117,6 +3117,16 @@ class EngineCatalog private (
   // catalog names tables by a scheme of its own (e.g. relative to a default schema)
   private var nameKey: Option[String => String] = None
 
+  private var owner: Option[(wvlet.lang.catalog.Catalog, String)] = None
+
+  /** The compiler's catalog of these tables, and the schema of those named without one */
+  def ownerCatalog: Option[(wvlet.lang.catalog.Catalog, String)] = owner
+
+  /** Set [[ownerCatalog]], whose tables a user with grants may see in `information_schema` */
+  def withOwnerCatalog(c: wvlet.lang.catalog.Catalog, defaultSchema: String): EngineCatalog =
+    owner = Some((c, defaultSchema))
+    this
+
   // Tables made on demand for keys that aren't registered, e.g. a table at a catalog version
   private var fallback: Option[String => Option[TableSource]] = None
 
@@ -3160,6 +3170,7 @@ class EngineCatalog private (
   private def copyOfTables(): EngineCatalog =
     val c = EngineCatalog()
     lock.synchronized(c.tables ++= tables)
+    c.owner = owner
     c.nameKey = nameKey
     c.fallback = fallback
     c.viewColumns = viewColumns
@@ -3234,8 +3245,14 @@ class EngineCatalog private (
   /**
     * information_schema views of this catalog (`schemata`, `tables`, `columns`); see
     * [[InformationSchema]]
+    *
+    * @param listed
+    *   the tables that a view lists, by its name; None for all
     */
-  def informationSchema(name: String): Option[TableSource] = InformationSchema.find(this, name)
+  def informationSchema(
+      name: String,
+      listed: String => Option[String => Boolean]
+  ): Option[TableSource] = InformationSchema.find(this, name, listed)
 
   // Relations the engine's owner defines outside this catalog (e.g. an embedded engine's models),
   // listed in information_schema as views: (name, (column name, Wvlet type name))

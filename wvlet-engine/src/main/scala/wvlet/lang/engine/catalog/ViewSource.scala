@@ -34,10 +34,13 @@ case class ViewSource(name: String, schema: Schema, query: Relation) extends Tab
     throw StatusCode.UNEXPECTED_STATE.newException(s"View ${name} was read as a table")
 
 object ViewSource:
-  /** `r`, reading the query of each view of `catalog` in place of its name */
-  def expand(r: Relation, catalog: EngineCatalog): Relation =
+  /**
+    * `r`, reading the query of each view of `catalog` in place of its name, except for the names
+    * that `isReserved` takes for something else
+    */
+  def expand(r: Relation, catalog: EngineCatalog, isReserved: String => Boolean): Relation =
     if catalog.hasViews then
-      expand(r, catalog, Nil)
+      expand(r, catalog, isReserved, Nil)
     else
       r
 
@@ -47,18 +50,24 @@ object ViewSource:
     * @throws wvlet.lang.api.WvletLangException
     *   when a view reads itself
     */
-  def expand(r: Relation, catalog: EngineCatalog, path: List[String]): Relation =
+  def expand(
+      r: Relation,
+      catalog: EngineCatalog,
+      isReserved: String => Boolean,
+      path: List[String]
+  ): Relation =
     replaceTables(r) { (name, fullName, span) =>
       def cyclic(v: String): Nothing =
         throw StatusCode.INVALID_ARGUMENT.newException(s"View ${v} reads itself")
       catalog
         .findView(name, fullName)
+        .filterNot(_ => isReserved(fullName))
         .map { v =>
           val key = v.name.toLowerCase
           if path.contains(key) then
             cyclic(v.name)
           val names = v.schema.names
-          val query = expand(v.query, catalog, key :: path)
+          val query = expand(v.query, catalog, isReserved, key :: path)
           // Columns added to a table later don't appear in the view
           val columns =
             if names.exists(_.isEmpty) || names.map(_.toLowerCase).distinct.size < names.size then

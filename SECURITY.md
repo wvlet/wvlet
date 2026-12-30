@@ -48,7 +48,7 @@ These are still bugs, or limits of the design. Report them as [an issue](https:/
 - Running out of memory on a server without a memory limit per query, or in memory that [isn't counted](design/engine-memory.md#counting).
 - What a query, project, or function that you ran does with your own rights, and what a server admin or operator can do.
 - What users learn from how long a query takes. Wvlet doesn't hide differences in time.
-- What `information_schema` lists, which is [a known gap](design/access-control.md#not-yet).
+- What `information_schema` of a SQL backend lists, which is [a known gap](design/access-control.md#not-yet).
 
 ### What the operator does
 
@@ -88,7 +88,7 @@ Wvlet runs text that others wrote: queries from users and agents, project files,
 
 ### Data leaks
 
-- **Hidden means absent.** An object that the user has no `usage` on must look the same as one that doesn't exist, in errors and in listings. `information_schema` is [a known gap](design/access-control.md#not-yet).
+- **Hidden means absent.** An object that the user has no `usage` on must look the same as one that doesn't exist, in errors and in listings. `information_schema` of a SQL backend is [a known gap](design/access-control.md#not-yet).
 - **Never commit credentials.** Refer to an environment variable as `${VAR_NAME}` in a profile, as [`AGENTS.md`](AGENTS.md#workflow) requires.
 - **Keep secrets out of what Wvlet shows, logs, and sends.** Redact URLs and [the secrets of statements](design/server.md#remote-access) in messages, and name a credential instead of [carrying its value](design/connectors.md#rules) in settings or plan fragments.
 - **Query text and logs are data.** Only the people who may see a query may see its text, errors, plan, and history. Metrics hold [counts only](design/server.md#monitoring).
