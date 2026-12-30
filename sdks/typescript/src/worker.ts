@@ -15,11 +15,11 @@ port.on('message', (m: WorkerRequest) => {
 function run(m: WorkerRequest): object {
   switch (m.type) {
     case 'open':
-      return { ...EngineRunner.open(m.baseDir), cancelBuffer: EngineRunner.cancelBuffer };
+      return { ...EngineRunner.open(m.config), cancelBuffer: EngineRunner.cancelBuffer };
     case 'query':
-      return EngineRunner.query(m.text, m.language, cancelCheck(m));
+      return EngineRunner.query(m.text, m.options, cancelCheck(m));
     case 'openCursor':
-      return EngineRunner.openCursor(m.text, m.language, cancelCheck(m));
+      return EngineRunner.openCursor(m.text, m.options, cancelCheck(m));
     case 'read':
       return EngineRunner.read(m.cursor, cancelCheck(m));
     case 'closeCursor':

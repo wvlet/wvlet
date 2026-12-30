@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // The built files, since the engine's worker is a bundle: run `pnpm run build:ts` after a change
-import { open, QueryError, type WvletEngine } from '../dist/engine.js';
+import { open, QueryError, type Parameter, type WvletEngine } from '../dist/engine.js';
 
 const range = (n: number) => `[${Array.from({ length: n }, (_, i) => `[${i}]`).join(', ')}]`;
 
@@ -231,19 +231,96 @@ describe('WvletEngine', () => {
     expect((await db.query('from t')).rows).toEqual([{ a: 1 }]);
   });
 
-  it('should keep the tables of a database for another engine', async () => {
-    const useDb = async (e: WvletEngine) => {
-      await e.query("create database 'mydb' if not exists");
-      await e.query('use mydb');
-    };
-    const writer = await open({ baseDir: dir });
-    await useDb(writer);
+  it('should open a database, creating it if missing, and keep its tables', async () => {
+    const writer = await open({ baseDir: dir, database: 'data/mydb' });
     await writer.query("from 'fruits.csv' save to fruits");
     await writer.close();
-    const reader = await open({ baseDir: dir });
-    await useDb(reader);
+    const reader = await open({ baseDir: dir, database: 'data/mydb' });
     expect((await reader.query('from fruits agg _.count as n')).rows).toEqual([{ n: 2 }]);
     await reader.close();
+    expect(existsSync(join(dir, 'data/mydb'))).toBe(true);
+  });
+
+  it('should use a profile of WVLET_HOME', async () => {
+    const home = process.env.WVLET_HOME;
+    process.env.WVLET_HOME = dir;
+    try {
+      const connectors = [{ name: 'local', type: 'wvlet', default: true }];
+      writeFileSync(
+        join(dir, 'profiles.json'),
+        JSON.stringify({ profiles: [{ name: 'dev', connectors }] })
+      );
+      const e = await open({ profile: 'dev' });
+      expect((await e.query('select 1 as a')).rows).toEqual([{ a: 1 }]);
+      await e.close();
+      expect((await errorOf(open({ profile: 'prod' }))).message).toContain("No profile 'prod'");
+    } finally {
+      if (home === undefined) {
+        delete process.env.WVLET_HOME;
+      } else {
+        process.env.WVLET_HOME = home;
+      }
+    }
+  });
+
+  it('should refuse an unknown option', async () => {
+    const opened = await errorOf(open({ databse: 'mydb' } as object));
+    expect(opened.message).toContain("Unknown open option 'databse'");
+    const e = await errorOf(db.query('select 1', { param: [1] } as object));
+    expect(e.message).toContain("Unknown query option 'param'");
+  });
+
+  describe('params', () => {
+    const one = async (value: Parameter) => {
+      const r = await db.query('select ? as v', { params: [value] });
+      return [r.columns[0].type, r.values[0][0]];
+    };
+
+    it('should bind values without reading them as query text', async () => {
+      const name = "x' or true -- ?";
+      expect((await db.query("from 'fruits.csv' where name = ?", { params: [name] })).rows).toEqual([]);
+      expect(await one(name)).toEqual(['string', name]);
+      const r = await db.query("from 'fruits.csv' where id = ? and name = ?", { params: [2, 'banana'] });
+      expect(r.rows).toEqual([{ id: 2, name: 'banana' }]);
+    });
+
+    it('should keep the type and the digits of a value', async () => {
+      expect(await one(1.5)).toEqual(['double', 1.5]);
+      expect(await one(-3)).toEqual(['int', -3]);
+      expect(await one(2 ** 60)).toEqual(['double', 2 ** 60]);
+      expect(await one(1e-7)).toEqual(['double', 1e-7]);
+      expect(await one(9007199254740993n)).toEqual(['long', 9007199254740993n]);
+      expect((await one(12345678901234567890123n))[1]).toBe('12345678901234567890123');
+      expect(await one(true)).toEqual(['boolean', true]);
+      expect((await one(null))[1]).toBe(null);
+      expect(await one({ type: 'date', value: '2026-01-31' })).toEqual(['date', '2026-01-31']);
+      expect((await one({ type: 'decimal', value: '1.20' }))[1]).toBe('1.20');
+      expect((await one(new Date('2026-01-02T03:04:05.678Z')))[1]).toMatch(/^2026-01-02 03:04:05.678/);
+    });
+
+    it('should refuse a value it can not bind', async () => {
+      for (const v of [undefined, NaN, Infinity, new Date(NaN), [1], { a: 1 }, () => 1]) {
+        const e = await errorOf(one(v as Parameter));
+        expect(e.statusCode).toBe('INVALID_ARGUMENT');
+        expect(e.message).toContain('Parameter 1');
+      }
+      for (const params of ['banana', { id: 1 }, 0]) {
+        const e = await errorOf(db.query('select 1 as a', { params: params as unknown as [] }));
+        expect(e.message).toBe('params must be an array');
+      }
+      const e = await errorOf(db.query('select 1 as a', { params: [1] }));
+      expect(e.statusCode).toBe('INVALID_ARGUMENT');
+    });
+
+    it('should bind the values at the time of the call, in SQL and for await, too', async () => {
+      const params = [1];
+      const q = db.query('SELECT ? AS a', { params, language: 'sql' });
+      params[0] = 2;
+      expect((await q).rows).toEqual([{ a: 1 }]);
+      for await (const row of db.query('select ? as a', { params })) {
+        expect(row).toEqual({ a: 2 });
+      }
+    });
   });
 
   it('should run SQL', async () => {
