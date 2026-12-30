@@ -17,6 +17,7 @@ import wvlet.lang.access.*
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
@@ -30,10 +31,11 @@ import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.cloud.storage.ObjectUri
-import wvlet.uni.parquet.Parquet
-import wvlet.uni.parquet.ParquetDatasetWriteOptions
-import wvlet.uni.parquet.ParquetTableFormat
+import wvlet.uni.cloud.parquet.Parquet
+import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
+import wvlet.uni.cloud.parquet.ParquetTableFormat
 import wvlet.uni.test.UniTest
+import wvlet.uni.weaver.Weaver
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -91,7 +93,7 @@ class ServerLocationAccessTest extends UniTest:
   private def run(principal: Principal, query: String): Seq[String] =
     val r = sessions
       .runnerFor(Some(principal.user), principal = principal)
-      .runStatement(QueryRequest(query = query))
+      .runStatement(QueryRequest(query = query, querySelection = QuerySelection.All))
     r.getAllErrors.headOption.foreach(e => throw e)
     val last =
       r match
@@ -124,7 +126,7 @@ class ServerLocationAccessTest extends UniTest:
 
   /** An Iceberg table with one row, as the files of its folder */
   private def icebergTable(v: String): Seq[(String, Array[Byte])] =
-    val root = folder.resolve(s"table-${v}")
+    val root = Files.createTempDirectory(folder, "table")
     Parquet.writeDataset(
       root.toString,
       Seq(LocationRow(v)),
@@ -140,14 +142,15 @@ class ServerLocationAccessTest extends UniTest:
         Map("eu" -> "s3://lake/eu/", "us" -> "s3://lake/us/")
       )
     )
+    val tables = Seq("eu", "us").map(t => t -> icebergTable(s"${t} row")).toMap
     for team <- Seq("eu", "us") do
       val file = folder.resolve(s"${team}.parquet")
       run(Principal.admin, s"from [['${team} row']] as t(v) save to '${file}'")
       put(s"${team}/x.parquet", Files.readAllBytes(file))
       put(s"${team}/x.csv", s"v\n${team} row\n".getBytes("UTF-8"))
-      icebergTable(s"${team} row").foreach((name, bytes) => put(s"${team}/t/${name}", bytes))
+      tables(team).foreach((name, bytes) => put(s"${team}/t/${name}", bytes))
     // Tables whose list of files is in location us
-    val stolen = icebergTable("us row").map { (name, bytes) =>
+    val stolen = tables("us").map { (name, bytes) =>
       if name.endsWith(".metadata.json") then
         val text = String(bytes, "UTF-8")
         name ->
@@ -224,4 +227,4 @@ class ServerLocationAccessTest extends UniTest:
 end ServerLocationAccessTest
 
 object ServerLocationAccessTest:
-  case class LocationRow(v: String)
+  case class LocationRow(v: String) derives Weaver

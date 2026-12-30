@@ -888,6 +888,7 @@ class AccessCheckTest extends UniTest:
       def message(path: String): String = failure(newCompiler(alice), s"from '${path}'")
         .getMessage
         .replace(path, "<path>")
+        .replaceAll("\\w+\\.wv", "<unit>")
       message("s3://lake/us/x.parquet") shouldBe message("s3://lake/zz/x.parquet")
       message("s3://lake/us/x.parquet") shouldBe message("s3://nowhere/x.parquet")
     }
