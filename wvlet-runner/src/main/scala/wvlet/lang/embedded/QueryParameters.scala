@@ -349,8 +349,15 @@ private[lang] case class BoundQuery(
     try
       body
     catch
-      case e: WvletLangException if edits.nonEmpty =>
-        throw originalLocationOf(e.sourceLocation).map(StatusCode.relocated(e, _)).getOrElse(e)
+      case e: WvletLangException =>
+        throw inOriginal(e).getOrElse(e)
+
+  /** `e`, an error in [[text]], at its place in [[original]]. None if it is in another text */
+  def inOriginal(e: WvletLangException): Option[WvletLangException] =
+    if edits.isEmpty then
+      None
+    else
+      originalLocationOf(e.sourceLocation).map(StatusCode.relocated(e, _))
 
   private lazy val source         = SourceFile.fromWvletString(text)
   private lazy val originalSource = SourceFile.fromWvletString(original)

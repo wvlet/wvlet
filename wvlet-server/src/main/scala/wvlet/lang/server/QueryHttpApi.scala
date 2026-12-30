@@ -23,6 +23,7 @@ import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.compiler.analyzer.duckdb.QueryResultPrinter
+import wvlet.lang.embedded.WvletQueryOptions
 import wvlet.lang.runner.DecodedRows
 import wvlet.lang.runner.ResultArrow
 import wvlet.uni.http.HttpStatus
@@ -85,7 +86,8 @@ class QueryHttpApi(queryService: QueryService, historyOf: (String, Request) => O
         source = body.string("source"),
         language = body.string("language").map(languageOf)
       ),
-      principal
+      principal,
+      params = body.array("params").map(WvletQueryOptions.parametersOf)
     )
     val info = awaitFinished(queryId, principal, wait).getOrElse(throw notFound(queryId))
     // The token goes to the submitter only: without it, nobody reads the rows
@@ -324,6 +326,7 @@ object QueryHttpApi:
 
   private[server] val SubmitFields = Seq(
     "query",
+    "params",
     "language",
     "sessionId",
     "profile",

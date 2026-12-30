@@ -115,6 +115,14 @@ class WvletServerQueryApiTest extends WvletDITest:
         |"waitMillis":30000,"queue":"default","clientTag":"t","source":"test"}""".stripMargin,
       200
     )
+    check(
+      queries,
+      "",
+      """{"query":"select ? as a, ? as b, ? as c, ? as d, ? as e",
+        |"params":["x",1.5,true,null,{"type":"date","value":"2026-01-31"}]}""".stripMargin,
+      200
+    )
+    check(queries, "", """{"query":"select ?","params":[{"type":"date"}]}""", 400)
     text(all, "status") shouldBe "FINISHED"
     val (id, token) = (text(all, "queryId"), text(all, "nextPageToken"))
     check(status, id, """{"waitMillis":1000}""", 200)
@@ -348,7 +356,7 @@ class WvletServerQueryApiTest extends WvletDITest:
     // The first block sets the reader's own values
     val commands = blocks.filter(_.group(1) == "bash").drop(1).map(_.group(3))
     val outputs  = blocks.filter(_.group(2).contains("Output")).map(_.group(3))
-    commands.size shouldBe 6
+    commands.size shouldBe 7
     val dir = Files.createTempDirectory("wvlet-http-docs")
     try
       val out = run(

@@ -142,8 +142,43 @@ object StatementSecrets:
   private def isSecretArg(name: String, value: String): Boolean =
     isSecretName(name.toLowerCase) && !Set("true", "false", "null").contains(value.toLowerCase)
 
-  /** Secrets of a query. Those that are too short to look for are left out */
-  final class Values(values: Seq[String]):
+  /**
+    * The values of a query's parameters, whose forms in messages are `texts`, to hide them all. A
+    * long one is also hidden where only a part of it is quoted
+    */
+  def valuesOfParameters(texts: Seq[String]): Values =
+    // A short line, such as a brace of JSON, tells nothing
+    val lines = texts
+      .filter(_.contains('\n'))
+      .flatMap(_.linesIterator.map(_.trim))
+      .filter(l => l.length >= MinLength && l.exists(_.isLetterOrDigit))
+    // An asterisk would match what hides another value
+    val words = (texts ++ lines).filterNot(_.forall(_ == '*'))
+    Values(texts.filter(_.length >= PartLength), words.distinct.sortBy(-_.length))
+
+  // Not inside a longer word or number, so that a value such as 1 leaves the rest readable
+  private def hideWord(message: String, value: String): String =
+    val out            = StringBuilder()
+    var pos            = 0
+    var at             = message.indexOf(value)
+    def inWord(i: Int) = i >= 0 && i < message.length && message(i).isLetterOrDigit
+    while at >= 0 do
+      val end = at + value.length
+      if (inWord(at - 1) && value.head.isLetterOrDigit) ||
+        (inWord(end) && value.last.isLetterOrDigit)
+      then
+        at = message.indexOf(value, at + 1)
+      else
+        out.append(message.substring(pos, at)).append(Hidden)
+        pos = end
+        at = message.indexOf(value, end)
+    out.append(message.substring(pos)).toString
+
+  /**
+    * Secrets of a query. Those in `values` that are too short to look for are left out. Those in
+    * `words` are hidden at any length, but only as whole words
+    */
+  final class Values(values: Seq[String], words: Seq[String] = Nil):
     private[StatementSecrets] def all: Seq[String] = values
 
     private val kept = values.filter(_.length >= MinLength)
@@ -158,14 +193,29 @@ object StatementSecrets:
       hashes.map(_.result().distinct.sorted)
 
     /** Whether the query has no secret to look for */
-    def isEmpty: Boolean = kept.isEmpty
+    def isEmpty: Boolean = kept.isEmpty && words.isEmpty
+
+    /** These and `other` */
+    def ++(other: Values): Values =
+      if other.isEmpty then
+        this
+      else
+        Values(values ++ other.all, (words ++ other.allWords).distinct.sortBy(-_.length))
+
+    private[StatementSecrets] def allWords: Seq[String] = words
 
     /** Whether `text` has one of the secrets as a whole */
     def isIn(text: String): Boolean = kept.exists(text.contains(_))
 
     /** `message` without the secrets, also where it quotes only a part of one */
     def hide(message: String): String =
-      if message == null || isEmpty then
+      if message == null then
+        message
+      else
+        hideParts(words.foldLeft(message)(hideWord))
+
+    private def hideParts(message: String): String =
+      if kept.isEmpty then
         message
       else
         val out = StringBuilder()

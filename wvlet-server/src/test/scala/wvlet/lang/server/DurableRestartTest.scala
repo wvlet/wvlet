@@ -32,6 +32,13 @@ import java.net.ServerSocket
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import wvlet.uni.json.JSON
+import wvlet.uni.json.JSON.*
+
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
@@ -83,9 +90,9 @@ class DurableRestartTest extends UniTest:
     val dir: Path        = Files.createTempDirectory("wvlet-restart").toRealPath()
     val s3: FakeS3Server = FakeS3Server()
     // After the store, which takes a free port too
-    private val Seq(port, clusterPort) = freePorts(2)
-    private var server: Process        = null
-    private var workers                = Seq.empty[LaunchedWorker]
+    val Seq(port, clusterPort)  = freePorts(2)
+    private var server: Process = null
+    private var workers         = Seq.empty[LaunchedWorker]
 
     private def write(name: String, content: String): String =
       val p = dir.resolve(name)
@@ -573,6 +580,44 @@ class DurableRestartTest extends UniTest:
         totals(table) shouldBe (before._1 + c, before._2 + n)
       end for
       client.close()
+    }
+  }
+
+  test("should end a query with parameters, whose values aren't stored") {
+    withSite { site =>
+      val gate = CommitGate(site.s3, free = 1)
+      val body = JSONObject(
+        Seq(
+          "query"  -> JSONString(s"${join}\nlimit ?"),
+          "params" -> JSONArray(IndexedSeq(JSONLong(4)))
+        )
+      )
+      val answer = HttpClient
+        .newHttpClient()
+        .send(
+          HttpRequest
+            .newBuilder(URI(s"http://localhost:${site.port}/v1/queries"))
+            .header("Authorization", s"Bearer ${alice}")
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(body.toJSON))
+            .build(),
+          HttpResponse.BodyHandlers.ofString()
+        )
+      answer.statusCode() shouldBe 200
+      val id =
+        JSON.parse(answer.body()).asInstanceOf[JSONObject].get("queryId") match
+          case Some(s: JSONString) =>
+            s.v
+          case other =>
+            fail(s"no queryId: ${other}")
+      gate.awaitHeld()
+      site.exchangeKeys.exists(_.contains("/_server/")) shouldBe false
+      site.stopServer(kill = true)
+      gate.open()
+      site.startServer()
+      val job = site.job(alice, id)
+      job.state shouldBe JobState.FAILED
+      job.error.get.toLowerCase shouldContain "restarted"
     }
   }
 

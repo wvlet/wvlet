@@ -16,6 +16,7 @@ package wvlet.lang.compiler
 import wvlet.lang.access.AccessAudit
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Principal
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog
@@ -212,6 +213,9 @@ class Compiler(
   private lazy val schemaFileNames: Set[String] = schemaFilePaths.map(SourceIO.fileName)
 
   def compilationUnitsInSourcePaths = presetLibraries ++ localCompilationUnits
+
+  /** The secrets of the files and of the statements that the session keeps */
+  def secretsOfTexts: List[StatementSecrets.Values] = globalContext.secretsOfTexts
 
   def setDefaultCatalog(catalog: Catalog): Unit = globalContext.defaultCatalog = catalog
 
@@ -630,6 +634,7 @@ case class CompileResult(
         val text = u.sourceFile.getContentAsString
         val copy = CompilationUnit(SourceFile(LoadedFile(u.sourceFile.file, text)))
         copy.sessionOrder = u.sessionOrder
+        copy.sourceFile.hideParametersOf(u.sourceFile)
         copy
       val typed = copyOf(unit)
       try

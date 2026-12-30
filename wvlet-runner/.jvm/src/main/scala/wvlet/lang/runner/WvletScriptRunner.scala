@@ -159,6 +159,7 @@ class WvletScriptRunner(
       else
         CompilationUnit.fromWvletString(text)
     newUnit.dbTypeOverride = Some(dbType)
+    newUnit.sourceFile.hideParametersOf(unit.sourceFile)
     recompiledUnits.add(newUnit)
     val result = compiler.compileCopyOf(unit, newUnit)
     if result.hasFailures then
@@ -245,6 +246,8 @@ class WvletScriptRunner(
           return ErrorResult(e)
 
     try
+      newUnit.sourceFile.hideParameters(queryProgressMonitor.parameterValues)
+      queryProgressMonitor.sessionSecretsFound(compiler.secretsOfTexts)
       queryProgressMonitor.startCompile(newUnit)
       val rootContext: Either[Throwable, Context] =
         cached match

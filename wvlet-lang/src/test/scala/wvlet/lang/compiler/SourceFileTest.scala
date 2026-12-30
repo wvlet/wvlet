@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler
 
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.compiler.SourceFile
 import wvlet.uni.test.UniTest
 
@@ -63,6 +64,16 @@ class SourceFileTest extends UniTest:
     text = "select password: 'another-secret'"
     src.reload()
     src.hideSecrets("near 'another-secret'") shouldBe "near '***'"
+  }
+
+  test("hide the values of parameters, also in what is said about a copy of the text") {
+    val source = SourceFile.fromWvletString("from t where a = 'bob' and password = 'kept-one'")
+    source.hideSecrets("bob, kept-one") shouldBe "bob, ***"
+    source.hideParameters(StatementSecrets.valuesOfParameters(Seq("bob")))
+    source.hideSecrets("bob, kept-one") shouldBe "***, ***"
+    val copy = SourceFile.fromWvletString(source.getContentAsString)
+    copy.hideParametersOf(source)
+    copy.hideSecrets("bob, kept-one") shouldBe "***, ***"
   }
 
 end SourceFileTest

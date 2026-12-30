@@ -35,7 +35,10 @@ import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.*
 import wvlet.uni.test.UniTest
 
+import java.nio.file.Files
+import java.util.concurrent.ConcurrentLinkedQueue
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
 /** The HTTP query API over its handler, with small batches so that results span many of them */
 class QueryHttpApiTest extends UniTest:
@@ -56,6 +59,8 @@ class QueryHttpApiTest extends UniTest:
   private val small = QueryManagerConfig()
     .withResultBatchBytes(4096)
     .withResultMemoryPerQuery(16384)
+
+  private val events = ConcurrentLinkedQueue[QueryEvent]()
 
   private def newService(
       name: String,
@@ -78,7 +83,7 @@ class QueryHttpApiTest extends UniTest:
     QueryService(
       sessions,
       config,
-      QueryEventListener.noOp,
+      e => events.add(e),
       QueryIdGenerator(),
       resultFolder = IOPath.parse(s"${workDir}/${name}")
     )
@@ -241,6 +246,145 @@ class QueryHttpApiTest extends UniTest:
     }
   }
 
+  private def submitted(query: String, params: String, fields: String = ""): JSONObject = api.json(
+    "/v1/queries",
+    s"""{"query":${JSONString(query).toJSON},"params":${params},"waitMillis":30000${fields}}"""
+  )
+
+  test("bind parameters of every type as values") {
+    def valueOf(param: String, language: String): String =
+      val r = submitted("select ? as v", s"[${param}]", s""","language":"${language}"""")
+      rowsOf(api.page(text(r, "queryId"), text(r, "nextPageToken"))).map(_.toJSON).mkString
+    for language <- Seq("wvlet", "sql", "auto") do
+      Seq(
+        """"pear""""                                               -> """["pear"]""",
+        """"x' or '1'='1""""                                       -> """["x' or '1'='1"]""",
+        """"?""""                                                  -> """["?"]""",
+        "3"                                                        -> "[3]",
+        "-9007199254740993"                                        -> "[-9007199254740993]",
+        "true"                                                     -> "[true]",
+        "null"                                                     -> "[null]",
+        """{"type":"date","value":"2026-01-31"}"""                 -> """["2026-01-31"]""",
+        """{"type":"decimal","value":"12345678901234567890.12"}""" ->
+          """["12345678901234567890.12"]"""
+      ).foreach((param, row) =>
+        (language, param, valueOf(param, language)) shouldBe (language, param, row)
+      )
+  }
+
+  test("never run a query whose parameters don't fit") {
+    val query = "from [[1]] as t(a) where a = ? save to params_refused"
+    Seq(
+      "[]"                                -> "1 parameter (?), but 0 values",
+      "[1,2]"                             -> "2 values",
+      "[[1]]"                             -> "Parameter 1",
+      """[{"type":"date"}]"""             -> "Parameter 1",
+      """[{"type":"blob","value":"x"}]""" -> "unknown type",
+      """{"a":1}"""                       -> "params must be an array"
+    ).foreach { (params, message) =>
+      val body = s"""{"query":${JSONString(query).toJSON},"params":${params}}"""
+      val e    = errorOf(api.json("/v1/queries", body, status = 400))
+      text(e, "code") shouldBe "INVALID_ARGUMENT"
+      text(e, "message") shouldContain message
+    }
+    val r = api.json("/v1/queries", """{"query":"from params_refused","waitMillis":30000}""")
+    text(errorOf(r), "code") shouldBe "TABLE_NOT_FOUND"
+  }
+
+  test("tell a request id with other values from the same request") {
+    val query = "from [[1], [2]] as t(a) where a = ?"
+    val id    = ""","requestId":"with-params""""
+    val first = text(submitted(query, "[1]", id), "queryId")
+    text(submitted(query, "[1]", id), "queryId") shouldBe first
+    Seq(""","params":[2]""", "").foreach { params =>
+      val body = s"""{"query":"${query}"${params}${id}}"""
+      text(errorOf(api.json("/v1/queries", body, status = 400)), "message") shouldContain
+        "used for another request"
+    }
+  }
+
+  test("report the place of an error in the text that was sent") {
+    val query = "from [[1]] as t(a)\nwhere a = ? and no_such_column = ?"
+    val e     = errorOf(submitted(query, """[1234567,"a long value"]"""))
+    (e.get("line"), e.get("column")) shouldBe (Some(JSONLong(2)), Some(JSONLong(17)))
+    text(e, "message") shouldNotContain "a long value"
+  }
+
+  test("show the text with its ? and no value to others") {
+    val value = "zz-confidential"
+    // The value is in the SQL, the plan, and the message of the failed cast
+    val queries = Seq(
+      "from [['a']] as t(a) where a != ?"             -> "FINISHED",
+      "from [[1]] as t(a) select cast(? as int) as b" -> "FAILED"
+    )
+    queries.foreach { (query, status) =>
+      val r  = submitted(query, s"""["${value}"]""")
+      val id = text(r, "queryId")
+      text(r, "status") shouldBe status
+      r.toJSON shouldNotContain value
+      val detail = api.service.detail(id, alice)
+      detail.query shouldBe query
+      detail.toString shouldNotContain value
+      val listed = api.service.list(QueryListRequest(), alice)
+      listed.toString shouldNotContain value
+      listed.queries.find(_.queryId == id).map(_.queryHead) shouldBe Some(query)
+    }
+    events.asScala.map(_.toString).filter(_.contains(value)) shouldBe Nil
+    events.asScala.flatMap(_.query).toSet.contains(queries.head._1) shouldBe true
+  }
+
+  test("keep the values out of the server's log, also those of a kept model") {
+    val value   = "xx-confidential"
+    val session = ""","sessionId":"kept""""
+    val file    = Files.createTempDirectory("params-log").resolve("captured.log")
+    val log     =
+      CapturedLog.of(file) {
+        for language <- Seq("wvlet", "sql", "auto") do
+          val fields = s""","language":"${language}""""
+          Seq("select ? as a", "select cast(? as int) as a", "select no_such_column + ? as a")
+            .foreach(q => submitted(q, s"""["${value}"]""", fields))
+        val model = "model kept_m = { from [['a']] as t(a) where a != ? }"
+        text(submitted(model, s"""["${value}"]""", session), "status") shouldBe "FINISHED"
+        val r = submitted("from kept_m where a != 'in-the-text'", "[]", session)
+        text(r, "status") shouldBe "FINISHED"
+        val detail = api.service.detail(text(r, "queryId"), alice)
+        detail.enginePlans.mkString shouldContain "***"
+        detail.toString shouldNotContain value
+      }
+    // The control: queries are in this log
+    log shouldContain "in-the-text"
+    log.linesIterator.filter(_.contains(value)).map(_.take(300)).toSeq shouldBe Nil
+  }
+
+  test("leave the next queries of the session as they are") {
+    val session = ""","sessionId":"next""""
+    submitted("from [[10]] as t(n) where n = ?", "[10]", session)
+    val r     = submitted("from [[10]] as t(n) where n = 10", "[]", session)
+    val plans = api.service.detail(text(r, "queryId"), alice).enginePlans.mkString
+    plans shouldContain "10"
+    plans shouldNotContain "***"
+  }
+
+  test("hide a value that an error quotes in part") {
+    val a     = Api(newService("params-duckdb", duckdb))
+    val value = s"first line\\nsecond-${"y" * 200}-line"
+    val query = "from [[1]] as t(a) select cast(? as int) as b"
+    val body  = s"""{"query":"${query}","params":["${value}"],"waitMillis":30000}"""
+    try
+      val r = a.json("/v1/queries", body)
+      text(r, "status") shouldBe "FAILED"
+      val detail = a.service.detail(text(r, "queryId"), alice).toString
+      Seq("first line", "second-", "yyyy").filter(detail.contains(_)) shouldBe Nil
+    finally
+      a.close()
+  }
+
+  test("take an empty list of parameters as none") {
+    val id    = ""","requestId":"no-params""""
+    val query = "from [[1]] as t(a)"
+    text(submitted(query, "[]", id), "queryId") shouldBe api.submit(query, id)._1
+  }
+
   test("answer another user, a wrong token, and an unknown id alike") {
     val (id, token) = api.submit("from [[1]] as t(a)")
     val unknown     = "20261214_000000_99999_xxxxx"
@@ -313,7 +457,7 @@ class QueryHttpApiTest extends UniTest:
       "message"
     )
     refused("""{"query":"select 1","requestID":"a"}""") shouldContain "Unknown field: requestID"
-    refused("""{"query":"select ?","params":[1]}""") shouldContain "Unknown field: params"
+    refused("""{"query":"select ?","parameters":[1]}""") shouldContain "Unknown field: parameters"
     refused("{}") shouldContain "needs a query"
     refused("""{"query":1}""") shouldContain "query must be a string"
     refused("[]") shouldContain "must be a JSON object"

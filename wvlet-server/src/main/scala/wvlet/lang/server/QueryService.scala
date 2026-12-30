@@ -15,6 +15,9 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.compiler.query.QueryAudit
+import wvlet.lang.embedded.BoundQuery
+import wvlet.lang.embedded.QueryLanguage
+import wvlet.lang.embedded.QueryParameters
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryResponse
 import wvlet.lang.api.v1.query.QueryTemplate
@@ -150,7 +153,9 @@ class QueryService(
       // The result of a query submitted over the native protocol
       native: Option[NativeResult],
       // What an earlier run of the server left of it
-      left: Option[LeftQuery] = None
+      left: Option[LeftQuery] = None,
+      // What runs in place of the request's text, which has `?` for the values of its parameters
+      bound: Option[BoundQuery] = None
   ):
     // Whether it goes on after a restart of the server
     @volatile
@@ -164,7 +169,9 @@ class QueryService(
     lazy val lowerQuery: String = shownQuery.toLowerCase(Locale.ROOT)
 
     // The text as others see it: a URL in it may be presigned, and it may set a password
-    lazy val shownQuery: String = recorder.shown(request.query)
+    lazy val shownQuery: String = recorder.shownText(request.query)
+
+  end Submitted
 
   // Unbounded, since admission bounds the queries, whose limit an admin may raise
   private val workers: ExecutorService = Executors.newCachedThreadPool(
@@ -409,10 +416,21 @@ class QueryService(
     * @throws WvletLangException
     *   as [[enqueueNative]] does, and INVALID_ARGUMENT if the request id belongs to another request
     */
-  def enqueueDetached(request: QueryRequest, principal: Principal): (String, NativeResult) =
-    val (queryId, result) = nativeOf(request, admit(request, principal, ResultStore.Detached))
+  def enqueueDetached(
+      request: QueryRequest,
+      principal: Principal,
+      params: Option[Seq[Any]] = None
+  ): (String, NativeResult) =
+    val bound = params
+      .map(QueryParameters.bind(request.query, _, QueryLanguage.ofRequest(request.language)))
+      // An empty list is the same as none
+      .filter(_.edits.nonEmpty)
+    val (queryId, result) = nativeOf(
+      request,
+      admit(request, principal, ResultStore.Detached, bound)
+    )
     // None once the query was evicted in between
-    if Option(submittedMap.get(queryId)).exists(_.request != request) then
+    if Option(submittedMap.get(queryId)).exists(s => s.request != request || s.bound != bound) then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
@@ -424,7 +442,8 @@ class QueryService(
   private def admit(
       request: QueryRequest,
       principal: Principal,
-      store: ResultStore
+      store: ResultStore,
+      bound: Option[BoundQuery] = None
   ): (QueryResponse, Option[NativeResult]) =
     val native     = store != ResultStore.Rows
     val now        = Instant.now()
@@ -480,6 +499,9 @@ class QueryService(
               keepDurable(queryId, _, _),
               (query, write) => keepDurable(queryId, query, None, Some(write)),
               secrets = StatementSecrets.valuesIn(request.query),
+              parameterValues = StatementSecrets.valuesOfParameters(
+                bound.map(_.valueTexts).getOrElse(Nil)
+              ),
               templateScope = Some(JobStore.templateScope(principal, request.profile)),
               runsOf = runsOf,
               room = roomOn,
@@ -494,7 +516,8 @@ class QueryService(
                 memoryPool,
                 isDetached = store == ResultStore.Detached
               )
-            )
+            ),
+            bound = bound
           )
           nextSeq += 1
           submittedMap.put(queryId, s)
@@ -533,8 +556,9 @@ class QueryService(
   ): Boolean =
     val kept =
       for
-        d       <- durable
-        s       <- Option(submittedMap.get(queryId))
+        d <- durable
+        // The record has no place for the values of parameters
+        s       <- Option(submittedMap.get(queryId)).filter(_.bound.isEmpty)
         allowed <- s.left.map(_.query.allowed).orElse(d.allowedSoFar)
       yield
         val info = queryMap.get(queryId)
@@ -718,7 +742,12 @@ class QueryService(
     Option(submittedMap.get(queryId))
       .filter(_ => at.position.nonEmpty)
       .flatMap(s =>
-        s.request.query.linesIterator.drop(at.position.line - 1).nextOption().map(s.recorder.shown)
+        s.request
+          .query
+          .linesIterator
+          .drop(at.position.line - 1)
+          .nextOption()
+          .map(s.recorder.shownText)
       )
       .filter(_ == at.codeLineAt.stripLineEnd)
       .map(_ => at.position)
@@ -1239,7 +1268,13 @@ class QueryService(
 
   private def runStatement(s: Submitted): Unit =
     val queryId = s.queryId
-    val request = s.request
+    val request = s
+      .bound
+      .map(b =>
+        s.request
+          .copy(query = b.text, language = Some(b.language.toString.toLowerCase(Locale.ROOT)))
+      )
+      .getOrElse(s.request)
 
     // Route the query to the runner owning the client's session (and requested profile), so
     // `use` statements switch the engine/catalog only for that session. The dispatcher already
@@ -1354,10 +1389,18 @@ class QueryService(
     errors
       .map {
         case e: WvletLangException =>
+          val inOriginal = s.bound.flatMap(_.inOriginal(e))
+          val at         = inOriginal.getOrElse(e)
+          val line       = at.sourceLocation.codeLineAt
+          val shownLine  =
+            if inOriginal.isDefined then
+              s.recorder.shownText(line)
+            else
+              s.recorder.shown(line)
           QueryError(
-            e.statusCode,
-            s.recorder.shown(e.getMessage),
-            e.sourceLocation.copy(codeLineAt = s.recorder.shown(e.sourceLocation.codeLineAt))
+            at.statusCode,
+            s.recorder.shown(at.getMessage),
+            at.sourceLocation.copy(codeLineAt = shownLine)
           )
         case other: Throwable =>
           QueryError(

@@ -45,6 +45,8 @@ import scala.util.control.NonFatal
   *   the write that the script started before the server restarted
   * @param secrets
   *   the secrets in the query's text ([[StatementSecrets.valuesIn]])
+  * @param parameterValues
+  *   the values of the query's parameters, which SQL, a plan, or a message may quote
   * @param templateScope
   *   whose runs of the query are remembered under its template
   * @param runsOf
@@ -60,6 +62,7 @@ class QueryRecorder(
     durableWrite: (String, String) => Boolean = (_, _) => false,
     override val resumedWrite: Option[ResumedWrite] = None,
     secrets: StatementSecrets.Values = StatementSecrets.Values(Nil),
+    override val parameterValues: StatementSecrets.Values = StatementSecrets.Values(Nil),
     override val templateScope: Option[TemplateScope] = None,
     runsOf: TemplateRun.Lookup = _ => Nil,
     room: String => Option[AutoCloseable] = _ => Some(() => ()),
@@ -294,10 +297,22 @@ class QueryRecorder(
   end usageOfRun
 
   /** Whether the query's text holds secrets, which a message about it may quote in any way */
-  def hasSecrets: Boolean = !secrets.isEmpty
+  def hasSecrets: Boolean = !secrets.isEmpty || !parameterValues.isEmpty || sessionSecrets.nonEmpty
 
   /** SQL, a plan, or a message of the query, as others see it */
-  def shown(text: String): String = secrets.hide(UrlRedaction.redact(text))
+  def shown(text: String): String = shownText(
+    (parameterValues :: sessionSecrets).foldLeft(text)((t, values) => values.hide(t))
+  )
+
+  // Those that a definition of an earlier query brings into this one
+  @volatile
+  private var sessionSecrets = List.empty[StatementSecrets.Values]
+
+  override def sessionSecretsFound(found: List[StatementSecrets.Values]): Unit =
+    sessionSecrets = found
+
+  /** The text that the user sent, which has no values of parameters, as others see it */
+  def shownText(text: String): String = secrets.hide(UrlRedaction.redact(text))
 
   override def reportProgress(metric: QueryMetric): Unit =
     metric match

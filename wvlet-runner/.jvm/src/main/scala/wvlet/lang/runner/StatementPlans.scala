@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.StatementSecrets
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.CompileResult
 import wvlet.lang.compiler.Compiler
@@ -118,6 +119,17 @@ class StatementPlans(
         shape.slots.isEmpty ||
           other.key == shape.key && {
             val unit = CompilationUnit.fromWvletString(other.text)
+            // Parameters may have given the literals, which these resemble
+            unit
+              .sourceFile
+              .hideParameters(
+                StatementSecrets.valuesOfParameters(
+                  other
+                    .slots
+                    .map(s => other.text.substring(s.offset, s.offset + s.length))
+                    .flatMap(l => Seq(l, l.stripPrefix("'").stripSuffix("'")))
+                )
+              )
             try
               val result = compile(unit)
               !result.hasFailures && (

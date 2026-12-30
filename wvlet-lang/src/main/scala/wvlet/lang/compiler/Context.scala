@@ -473,11 +473,17 @@ case class GlobalContext(compilerOptions: CompilerOptions):
     * together, and those of [[addSecrets]]
     */
   def hideSecrets(message: String): String =
-    val shown =
-      getAllCompilationUnits
-        .filterNot(_.isPreset)
-        .foldLeft(UrlRedaction.redact(message))((m, unit) => unit.sourceFile.secretValues.hide(m))
-    addedSecrets.foldLeft(shown)((m, values) => values.hide(m))
+    // A statement with a cached plan is only the context unit
+    val ofContextUnit = contextUnit.map(_.sourceFile.secretValues)
+    (ofContextUnit ++: secretsOfTexts ++: addedSecrets).foldLeft(UrlRedaction.redact(message))(
+      (m, values) => values.hide(m)
+    )
+
+  /** The secrets of the texts that were compiled together, those of kept statements included */
+  def secretsOfTexts: List[StatementSecrets.Values] = getAllCompilationUnits
+    .filterNot(_.isPreset)
+    .map(_.sourceFile.secretValues)
+    .filterNot(_.isEmpty)
 
 end GlobalContext
 
