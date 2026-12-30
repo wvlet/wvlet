@@ -797,7 +797,9 @@ class QueryExecutor(
         remoteQueries.clear()
         val inlined = withSaveInputs(save0)(withModelsInlined)
         checkSavedEngines(inlined)
-        if savesRemoteParts(inlined) then
+        if skipsSave(inlined) then
+          saveWithStagedSources(save0)
+        else if savesRemoteParts(inlined) then
           saveWithRemoteParts(inlined)
         else
           saveWithShippedInputs(
@@ -831,14 +833,36 @@ class QueryExecutor(
 
   /** Save rows of the active connector, whose pinned models may read other connectors */
   private def saveWithShippedInputs(save: Save)(using context: Context): QueryResult =
-    val mark   = copies.size
-    val owners = pinnedInputOwners.size
+    onEngineOf(save) {
+      shippingForSave {
+        checkPinned(save)
+        saveWithStagedSources(withSaveInputs(save)(shipPinnedInputs))
+      }
+    }
+
+  /**
+    * Run a save, and drop what it shipped. Like flow stages, a save may copy a whole table, so
+    * `maxRemoteRows` doesn't apply
+    */
+  private def shippingForSave(save: => QueryResult): QueryResult =
+    val mark    = copies.size
+    val owners  = pinnedInputOwners.size
+    val limited = limitsRemoteRows
+    limitsRemoteRows = false
     try
-      checkPinned(save)
-      saveWithStagedSources(withSaveInputs(save)(shipPinnedInputs))
+      save
     finally
+      limitsRemoteRows = limited
       dropCopies(mark)
       pinnedInputOwners.takeInPlace(owners)
+
+  /** Whether there is nothing to save, so nothing to ship or estimate */
+  private def skipsSave(save: Save): Boolean =
+    save match
+      case s: SaveTo =>
+        s.ifNotExists && activeEngineSession.exists(_.hasTable(s.targetName))
+      case _ =>
+        false
 
   private def saveWithStagedSources(save: Save)(using context: Context): QueryResult =
     withStagedSources(save)(staged => saveOnActive(staged.asInstanceOf[Save]))
@@ -851,9 +875,6 @@ class QueryExecutor(
     save match
       case _: UpdateColumns | _: Delete =>
         false
-      // Nothing to save, so nothing to ship or estimate
-      case s: SaveTo if s.ifNotExists && activeEngineSession.exists(_.hasTable(s.targetName)) =>
-        false
       case _ =>
         // Remote parts are registered on the profile's engine session
         activeEngineSession.exists(_ eq engineSession) &&
@@ -861,23 +882,15 @@ class QueryExecutor(
 
   /**
     * Save a query whose tables are on other connectors to the active engine: its parts run on their
-    * connectors as in a federated query, and the engine writes the rows. Like flow stages, a save
-    * may copy a whole table, so `maxRemoteRows` doesn't apply
+    * connectors as in a federated query, and the engine writes the rows
     */
   private def saveWithRemoteParts(save: Save)(using context: Context): QueryResult =
-    val mark    = copies.size
-    val owners  = pinnedInputOwners.size
-    val limited = limitsRemoteRows
-    limitsRemoteRows = false
-    try
+    shippingForSave {
       withRegisteredParts(shipPinnedInputs(save.child), Some(runShipper)) { (cut, parts) =>
         logParts(parts)
         saveWithStagedSources(withSaveInputs(save)(_ => withColumnNamesOf(save.child, cut)))
       }
-    finally
-      limitsRemoteRows = limited
-      dropCopies(mark)
-      pinnedInputOwners.takeInPlace(owners)
+    }
 
   // A join that runs in one part returns the columns of the same name under distinct names, which
   // must not become the names of the saved columns

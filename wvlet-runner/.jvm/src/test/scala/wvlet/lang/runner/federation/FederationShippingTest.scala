@@ -245,6 +245,75 @@ class FederationShippingTest extends UniTest:
       run("use connector wvlet")
   }
 
+  test("should not ship for a save that has nothing to save") {
+    run("from [[1]] as t(x) save to kept_rows")
+    // `closed` accepts no local rows, so a save that ran would fail
+    val model = "model shut in closed = { from wvlet.kept_rows }\nfrom shut save to "
+    intercept[WvletLangException](run(s"${model}new_rows"))
+    run(s"${model}kept_rows if not exists")
+  }
+
+  test("should save more shipped rows than maxRemoteRows, which is for queries") {
+    val profileOfTwo = Profile(
+      "two-engines",
+      Seq(
+        ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true),
+        ConnectorConfig(name = "w2", `type` = "wvlet", catalog = Some("w2cat")),
+        duck,
+        duckdb("limited", Map("shipRows" -> true, "maxRemoteRows" -> 100))
+      )
+    )
+    val twoProvider = ConnectorProvider(workEnv)
+    val twoRunner   = WvletScriptRunner(
+      workEnv,
+      WvletScriptRunnerConfig(
+        interactive = false,
+        profile = profileOfTwo,
+        catalog = None,
+        schema = None,
+        precompileSourcePaths = false,
+        resultLimit = Int.MaxValue
+      ),
+      QueryExecutor(twoProvider, profileOfTwo, workEnv),
+      threads
+    )
+    def runTwo(q: String): QueryResult =
+      val result =
+        twoRunner.runStatement(
+          QueryRequest(query = q, querySelection = QuerySelection.All, isDebugRun = true)
+        )(using QueryProgressMonitor.noOp)
+      result.getError.foreach(e => throw e)
+      result
+    try
+      twoProvider
+        .getDBConnector(profileOfTwo.connectors.last)
+        .execute("create table many as select range as x from range(500)")
+      runTwo("use connector w2")
+      runTwo("from [['second']] as t(v) save to on_w2")
+      runTwo("use connector duck")
+      runTwo("model big in duck = { from limited.many }\nfrom big save to all_of_many")
+      runTwo("from all_of_many agg _.count as n").toTSV shouldContain "500"
+      // An input on the engine that isn't the profile's first
+      runTwo("model from_w2 in duck = { from w2.on_w2 }\nfrom from_w2 save to copy_of_w2")
+      runTwo("from copy_of_w2").toTSV shouldContain "second"
+    finally
+      twoRunner.close()
+      twoProvider.close()
+  }
+
+  test("should refuse to save SQL of another connector") {
+    run("use connector duck")
+    try
+      val e = intercept[WvletLangException](
+        run("from sql\"select 'relay' as v\" in relay save to raw_rows")
+      )
+      e.getMessage shouldContain "runs on relay"
+      run("from sql\"select 'own' as v\" in duck save to raw_rows")
+      run("from raw_rows").toTSV shouldContain "own"
+    finally
+      run("use connector wvlet")
+  }
+
   /** The queries that reached a DuckDB connector while `body` ran */
   private def queriesOf(c: ConnectorConfig)(body: => Unit): List[String] =
     val db = provider.getDBConnector(c)
