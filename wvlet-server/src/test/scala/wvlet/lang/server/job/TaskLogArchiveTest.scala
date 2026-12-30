@@ -24,6 +24,14 @@ import java.util.concurrent.TimeUnit
 class TaskLogArchiveTest extends UniTest:
   private val text = "aé漢😀" * 5
 
+  private class SwitchedStorage extends MemoryLogStorage:
+    var isDown = false
+
+    override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
+      if isDown then
+        throw java.io.IOException("down")
+      super.putIfAbsent(path, bytes)
+
   private def host(): Path = Files.createTempDirectory("task-logs").toRealPath()
 
   private def logsOn(
@@ -83,6 +91,41 @@ class TaskLogArchiveTest extends UniTest:
     logsOn(host(), archive).readAll("j1") shouldBe "one two three "
   }
 
+  test("take what the server before added since, when a runner goes on after it") {
+    val archive = TaskLogArchive(MemoryLogStorage())
+    val old     = logsOn(host(), archive)
+    val next    = logsOn(host(), archive)
+    old.append("j1", 0, "one ")
+    next.readAll("j1") shouldBe "one "
+    // The old server doesn't know yet that it was replaced
+    old.append("j1", 4, "two ") shouldBe 8
+    next.append("j1", 8, "three") shouldBe 13
+    next.readAll("j1") shouldBe "one two three"
+  }
+
+  test("fail an addition that the archive doesn't take, so that it is sent again") {
+    val dir     = host()
+    val storage = SwitchedStorage()
+    val logs    = logsOn(dir, TaskLogArchive(storage))
+    logs.append("j1", 0, "one ")
+    storage.isDown = true
+    intercept[TaskLogArchiveException](logs.append("j1", 4, "two "))
+    logs.readAll("j1") shouldBe "one "
+    storage.isDown = false
+    logs.append("j1", 4, "two ") shouldBe 8
+    logsOn(host(), TaskLogArchive(storage)).readAll("j1") shouldBe "one two "
+  }
+
+  test("read output again whose local file was swept") {
+    val archive = TaskLogArchive(MemoryLogStorage())
+    val logs    = logsOn(host(), archive, TaskLogLimits(total = 5))
+    logs.append("j1", 0, "0123456789")
+    logs.sweep(_ => Some(false))
+    logs.readAll("j1") shouldBe "0123456789"
+    logs.append("j1", 10, "ab") shouldBe 12
+    logs.readAll("j1") shouldBe "0123456789ab"
+  }
+
   test("answer no output after a gap") {
     val storage = MemoryLogStorage()
     val archive = TaskLogArchive(storage)
@@ -95,7 +138,7 @@ class TaskLogArchiveTest extends UniTest:
     val storage = MemoryLogStorage()
     val logs    = logsOn(host(), TaskLogArchive(storage), TaskLogLimits(total = 25))
     Seq("j1", "j2", "j3", "j4").foreach(logs.append(_, 0, "0123456789"))
-    logs.sweep(id => Some(id == "j1"))
+    logs.sweepArchive(id => Some(id == "j1"))
     storage.list("").map(_.takeWhile(_ != '/')) shouldBe Seq("j1", "j3", "j4")
   }
 

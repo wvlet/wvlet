@@ -88,26 +88,42 @@ class JournaledItemStore(
 
   end open
 
+  private def stripeOf(itemId: String): Int = Math.floorMod(itemId.hashCode, stripes.length)
+
+  private def entryOf(r: ItemRecord): (String, Option[String]) =
+    val seq = seqs.computeIfAbsent(r.itemId, _ => lastSeq.incrementAndGet())
+    keyOf(r) -> Some(weaver.toJson(JournaledItem(seq, r)))
+
   /** Applies `op` to a copy of the item, and to the store once its result is written */
-  private def change[A](itemId: String)(op: ItemStore => A): A = stripes(
-    Math.floorMod(itemId.hashCode, stripes.length)
-  ).synchronized {
-    val copy   = InMemoryItemStore()
-    val before = memory.getItem(itemId)
-    before.foreach(copy.saveItem)
-    val result = op(copy)
-    copy
-      .getItem(itemId)
-      .filterNot(before.contains)
-      .foreach { r =>
-        val seq = seqs.computeIfAbsent(itemId, _ => lastSeq.incrementAndGet())
-        journal.write(Seq(keyOf(r) -> Some(weaver.toJson(JournaledItem(seq, r)))))
-        memory.saveItem(r)
-      }
-    result
-  }
+  private def change[A](itemId: String)(op: ItemStore => A): A = stripes(stripeOf(itemId))
+    .synchronized {
+      val copy   = InMemoryItemStore()
+      val before = memory.getItem(itemId)
+      before.foreach(copy.saveItem)
+      val result = op(copy)
+      copy
+        .getItem(itemId)
+        .filterNot(before.contains)
+        .foreach { r =>
+          journal.write(Seq(entryOf(r)))
+          memory.saveItem(r)
+        }
+      result
+    }
 
   override def saveItem(record: ItemRecord): Unit = change(record.itemId)(_.saveItem(record))
+
+  override def saveItems(records: Seq[ItemRecord]): Unit = records
+    .grouped(MaxItemsPerWrite)
+    .foreach { rs =>
+      // In one order, so that two calls never wait for each other
+      val locks = rs.map(r => stripeOf(r.itemId)).distinct.sorted
+      val save  =
+        () =>
+          journal.write(rs.map(entryOf))
+          rs.foreach(memory.saveItem)
+      locks.foldRight(save)((i, next) => () => stripes(i).synchronized(next()))()
+    }
 
   override def reportResult(
       itemId: String,
@@ -135,7 +151,7 @@ class JournaledItemStore(
       itemId: String,
       attemptId: String,
       leaseExpiresAtMillis: Long
-  ): Unit = stripes(Math.floorMod(itemId.hashCode, stripes.length)).synchronized {
+  ): Unit = stripes(stripeOf(itemId)).synchronized {
     memory.refreshItemLease(itemId, attemptId, leaseExpiresAtMillis)
   }
 
@@ -169,6 +185,8 @@ class JournaledItemStore(
 end JournaledItemStore
 
 object JournaledItemStore:
+  private val MaxItemsPerWrite = 1000
+
   private val weaver = Weaver.of[JournaledItem]
 
   private def keyOf(r: ItemRecord): String = s"${r.runId}/${r.itemId}"

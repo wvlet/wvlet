@@ -18,6 +18,14 @@ import wvlet.lang.lstore.LogStorage
 
 import java.util.concurrent.TimeUnit
 import scala.util.chaining.*
+import scala.util.control.NonFatal
+
+/** The archive didn't answer. Unlike a full disk of the server, this is worth another try */
+class TaskLogArchiveException(cause: Throwable)
+    extends java.io.IOException(
+      s"Can't reach the archive of task output: ${cause.getMessage}",
+      cause
+    )
 
 /**
   * Copies of the output of tasks on an object store, for a server on another host. What is added to
@@ -38,14 +46,20 @@ class TaskLogArchive(
 
   private def offsetOf(path: String): Long = path.drop(path.lastIndexOf('/') + 1).toLong
 
+  private def reaching[A](body: => A): A =
+    try
+      body
+    catch
+      case NonFatal(e) =>
+        throw TaskLogArchiveException(e)
+
   /** Adds bytes at `offset`; false when others are there already */
-  def add(jobId: String, offset: Long, bytes: Array[Byte]): Boolean = storage.putOwnIfAbsent(
-    pathOf(jobId, offset),
-    bytes
-  )
+  def add(jobId: String, offset: Long, bytes: Array[Byte]): Boolean = reaching {
+    storage.putOwnIfAbsent(pathOf(jobId, offset), bytes)
+  }
 
   /** The output from `offset` on, up to the first gap */
-  def readFrom(jobId: String, offset: Long): Seq[Array[Byte]] =
+  def readFrom(jobId: String, offset: Long): Seq[Array[Byte]] = reaching {
     val paths = storage
       .list(s"${jobId}/", limit = Int.MaxValue)
       .toIndexedSeq
@@ -69,6 +83,7 @@ class TaskLogArchive(
         first.drop(skip.min(first.length).toInt) :: rest
       case Nil =>
         Nil
+  }
 
   /** Deletes the output of jobs that are gone, then that of the oldest ones past `total` bytes */
   def sweep(isActive: String => Option[Boolean], total: Long): Unit =

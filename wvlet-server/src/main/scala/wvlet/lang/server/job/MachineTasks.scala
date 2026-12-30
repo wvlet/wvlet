@@ -151,6 +151,14 @@ class MachineTasks(
     ThreadUtil.newDaemonThreadFactory("wvlet-machine-tasks")
   )
 
+  // Apart from the timer, since a listing of the archive may take long
+  private val archiveTimer =
+    Option.when(archiveOf(LogFolder).isDefined)(
+      Executors.newSingleThreadScheduledExecutor(
+        ThreadUtil.newDaemonThreadFactory("wvlet-task-log-archive")
+      )
+    )
+
   // Launchers may wait for a network, so they are never called under the lock or by the timer
   private val launchThreads: Option[ExecutorService] =
     Option.when(launchers.nonEmpty && launchExecutor.isEmpty)(
@@ -197,6 +205,14 @@ class MachineTasks(
     }
     timer.scheduleWithFixedDelay(() => tick(), TickMillis, TickMillis, TimeUnit.MILLISECONDS)
     timer.scheduleWithFixedDelay(() => sweepLogs(), 0, LogSweepMinutes, TimeUnit.MINUTES)
+    archiveTimer.foreach(
+      _.scheduleWithFixedDelay(
+        () => sweepFiles(_.sweepArchive(isActive)),
+        1,
+        ArchiveSweepHours,
+        TimeUnit.HOURS
+      )
+    )
     if launchers.nonEmpty then
       timer.scheduleWithFixedDelay(
         () =>
@@ -239,6 +255,7 @@ class MachineTasks(
 
   override def close(): Unit =
     timer.shutdownNow()
+    archiveTimer.foreach(_.shutdownNow())
     lock.synchronized {
       closed = true
       lock.notifyAll()
@@ -258,13 +275,17 @@ class MachineTasks(
       case NonFatal(e) =>
         warn(s"Could not check the tasks on machines: ${e.getMessage}")
 
-  private[job] def sweepLogs(): Unit =
-    try
-      for files <- Seq(logs, outputs) do
-        files.sweep(id => store.get(id).map(!_.state.isFinished))
-    catch
-      case NonFatal(e) =>
-        warn(s"Could not delete old logs of tasks: ${e.getMessage}")
+  private[job] def sweepLogs(): Unit = sweepFiles(_.sweep(isActive))
+
+  private def isActive(jobId: String): Option[Boolean] = store.get(jobId).map(!_.state.isFinished)
+
+  private def sweepFiles(sweep: TaskLogs => Unit): Unit =
+    for files <- Seq(logs, outputs) do
+      try
+        sweep(files)
+      catch
+        case NonFatal(e) =>
+          warn(s"Could not delete old logs of tasks: ${e.getMessage}")
 
   private def isAllowed(p: Principal, machine: String, privilege: Privilege): Boolean =
     access.isAllowAll || access.check(p, SecurableObject.machine(machine), privilege)
@@ -1106,6 +1127,9 @@ class MachineTasks(
       try
         TaskLogAppended(true, files.append(r.attempt.jobId, r.offset, r.text))
       catch
+        case e: TaskLogArchiveException =>
+          // The runner tries again
+          throw e
         // The runner would send it again and again, and never report the end of the task
         case NonFatal(e) =>
           warn(s"Could not keep the output of ${r.attempt.jobId}: ${e.getMessage}")
@@ -1141,6 +1165,12 @@ class MachineTasks(
     requireRunner(runner, r.machine, Seq(r.attempt))
     // Outside the lock, as the runner chooses the text
     val said = r.error.map(e => cleaned(e.take(MaxErrorLength)))
+    // Outside the lock too, as it may ask the archive
+    val outputSize =
+      if r.exitCode.contains(0) then
+        outputs.sizeOf(r.attempt.jobId)
+      else
+        0L
     lock.synchronized {
       lastSeen(r.machine) = clock()
       held(r.machine, r.attempt)
@@ -1149,7 +1179,7 @@ class MachineTasks(
           val (state, code, error) =
             r.outcome match
               case TaskOutcome.EXITED if r.exitCode.contains(0) =>
-                if outputs.sizeOf(r.attempt.jobId) == r.outputBytes then
+                if outputSize == r.outputBytes then
                   (JobState.FINISHED, None, None)
                 else
                   val text = "The server could not keep what the command wrote to $WVLET_OUTPUT"
@@ -1390,6 +1420,7 @@ object MachineTasks:
   // As in scripts/runner/runner.py. An item of a flow holds it, and a row of the stage's table
   private val MaxOutputBytes      = 1L << 20
   private val LogSweepMinutes     = 10L
+  private val ArchiveSweepHours   = 6L
   private val TickMillis          = 1000L
   private val MaxWaiting          = 1000
   private val LogEndBytes         = 64 * 1024

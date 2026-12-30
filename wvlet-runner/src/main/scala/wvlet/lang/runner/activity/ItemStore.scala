@@ -24,6 +24,9 @@ trait ItemStore extends AutoCloseable:
   /** Persist (create or update) an item record */
   def saveItem(record: ItemRecord): Unit
 
+  /** [[saveItem]] of several items, which a store with slow writes does at once */
+  def saveItems(records: Seq[ItemRecord]): Unit = records.foreach(saveItem)
+
   /** Read a specific item by its stable id */
   def getItem(itemId: String): Option[ItemRecord]
 

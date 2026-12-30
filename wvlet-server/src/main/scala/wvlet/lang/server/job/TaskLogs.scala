@@ -14,7 +14,6 @@
 package wvlet.lang.server.job
 
 import wvlet.lang.api.v1.job.TaskLogPage
-import wvlet.uni.io.FileInfo
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.OpenOptions
@@ -124,6 +123,9 @@ class TaskLogs(
     */
   def append(jobId: String, offset: Long, text: String): Long =
     withJob(jobId) {
+      if offset > sizeOf(jobId) then
+        // The server before this one may have added more since
+        fetched.remove(jobId)
       val size  = sizeOf(jobId)
       val bytes = text.getBytes(StandardCharsets.UTF_8)
       val known = size - offset
@@ -133,7 +135,13 @@ class TaskLogs(
       else
         val added = bytes.drop(known.toInt)
         if archive.forall(_.add(jobId, size, added)) then
-          lock.synchronized(write(jobId, added))
+          lock.synchronized {
+            // Unless a sweep deleted the file meanwhile
+            if fileSizeOf(jobId) == size then
+              write(jobId, added)
+            else
+              fetched.remove(jobId)
+          }
           offset + bytes.length
         else
           // An earlier try arrived although it failed. The sender goes on after it
@@ -198,7 +206,6 @@ class TaskLogs(
     * None for a job that is gone
     */
   def sweep(isActive: String => Option[Boolean]): Unit =
-    archive.foreach(_.sweep(isActive, limits.total))
     if FileSystem.isDirectory(root) then
       val logs = FileSystem
         .listInfo(root)
@@ -206,11 +213,8 @@ class TaskLogs(
         .map(f => f -> isActive(f.fileName.stripSuffix(".log")))
       // No reader has a file open while this holds the lock
       lock.synchronized {
-        def delete(f: FileInfo): Unit =
-          FileSystem.deleteIfExists(f.path)
-          fetched.remove(f.fileName.stripSuffix(".log"))
         logs.collect { case (f, None) =>
-          delete(f)
+          FileSystem.deleteIfExists(f.path)
         }
         val kept = logs.collect { case (f, Some(active)) =>
           (f, active)
@@ -222,9 +226,15 @@ class TaskLogs(
           .sortBy(_.lastModified.map(_.toEpochMilli).getOrElse(0L))
           .foreach { f =>
             if total > limits.total then
-              delete(f)
+              FileSystem.deleteIfExists(f.path)
               total -= f.size
           }
       }
+    fetched.removeIf(id => !FileSystem.exists(fileOf(id)))
+
+  /** [[sweep]] of the archive, which lists all of it */
+  def sweepArchive(isActive: String => Option[Boolean]): Unit = archive.foreach(
+    _.sweep(isActive, limits.total)
+  )
 
 end TaskLogs

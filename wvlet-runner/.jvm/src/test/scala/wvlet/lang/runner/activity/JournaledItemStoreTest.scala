@@ -1,6 +1,7 @@
 package wvlet.lang.runner.activity
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import scala.jdk.CollectionConverters.*
 
 class MemoryItemJournal extends ItemJournal:
@@ -62,6 +63,28 @@ class JournaledItemStoreTest extends ItemStoreSuite:
       .flatMap(_.leaseExpiresAtMillis)
     leaseAt(10_000L) shouldBe Some(13_000L)
     leaseAt(0L) shouldBe Some(3000L)
+  }
+
+  test("write the items of a fan-out together, also from several threads") {
+    val writes  = AtomicInteger()
+    val journal =
+      new MemoryItemJournal:
+        override def write(entries: Seq[(String, Option[String])]): Unit =
+          writes.incrementAndGet()
+          super.write(entries)
+    val s       = JournaledItemStore(journal)
+    val threads = (1 to 8).map { t =>
+      val items = (1 to 1500).map(i => item(s"i${t}-${i}", runId = s"run-${t}"))
+      Thread(() => s.saveItems(scala.util.Random.shuffle(items)))
+    }
+    threads.foreach(_.start())
+    threads.foreach(_.join(60_000L))
+    writes.get shouldBe 16
+    val again = JournaledItemStore(journal)
+    (1 to 8).foreach { t =>
+      again.listItems(s"run-${t}", "stage-a").size shouldBe 1500
+      again.listItems(s"run-${t}", "stage-a") shouldBe s.listItems(s"run-${t}", "stage-a")
+    }
   }
 
   test("change nothing that couldn't be written") {
