@@ -386,7 +386,11 @@ object EligibilityAgreementTest:
     private def chance(p: Double): Boolean = random.nextDouble() < p
 
     def next(): Generated =
-      if chance(0.35) then
+      if chance(0.08) then
+        selfJoin(chance(0.5))
+      else if chance(0.08) then
+        setOperation(chance(0.5))
+      else if chance(0.35) then
         sql()
       else
         flow()
@@ -588,6 +592,72 @@ object EligibilityAgreementTest:
       else
         (one, columnsOf(one))
 
+    /** A select over a table joined with itself, whose columns share their names */
+    private def selfJoin(isSQL: Boolean): Generated =
+      val table = pick("t", "u")
+      val cs    = columnsOf(table)
+      val all   = List("a", "b").flatMap(t => cs.map(c => Column(s"${t}.${c.name}", c.kind)))
+      val on    = cs.find(_.kind == "whole").get.name
+      val from  =
+        s"from ${table} as a ${pick("join", "left join")} ${table} as b on a.${on} = b.${on}"
+      val where =
+        if chance(0.5) then
+          s" where ${condition(all, 0, isSQL)}"
+        else
+          ""
+      val x = pick(all*).name
+      val y = pick(all*).name
+      if isSQL then
+        Generated(s"select ${x} as x, ${y} as y ${from}${where}", isSQL = true, isOrdered = false)
+      else if chance(0.5) then
+        Generated(s"${from}${where} select ${x} as x, ${y} as y", isSQL = false, isOrdered = false)
+      else
+        Generated(
+          s"${from}${where} group by ${x} agg ${y}.${pick("count", "min", "max")} as n",
+          isSQL = false,
+          isOrdered = false
+        )
+
+    end selfJoin
+
+    /** Both sides have the columns `x` and `y`, mostly of the same types */
+    private def setOperation(isSQL: Boolean): Generated =
+      val op    = pick("all", "all", "intersect", "except")
+      val kinds = List(pick("whole", "decimal", "string", "date"), pick("whole", "string"))
+      def side(table: String) =
+        val cs    = columnsOf(table)
+        val x     = column(cs, kinds.head).getOrElse(cs.head.name)
+        val y     = column(cs, kinds.last).getOrElse(cs.head.name)
+        val items = s"${x} as x, ${y} as y"
+        val where =
+          if chance(0.4) then
+            s" where ${condition(cs, 1, isSQL)}"
+          else
+            ""
+        if isSQL then
+          s"select ${items} from ${table}${where}"
+        else
+          s"from ${table}${where} select ${items}"
+      val left  = side("t")
+      val right = side(pick("t", "t", "u"))
+      if isSQL then
+        val word =
+          if op == "all" then
+            "union all"
+          else
+            op
+        Generated(s"${left} ${word} ${right}", isSQL = true, isOrdered = false)
+      else
+        val word =
+          if op == "all" then
+            "concat"
+          else
+            op
+        val rest = pick("", " group by x agg _.count as n", " where y is not null")
+        Generated(s"from { ${left} ${word} { ${right} } }${rest}", isSQL = false, isOrdered = false)
+
+    end setOperation
+
     private def flow(): Generated =
       val (from, columns) = source(false)
       var cs              = columns
@@ -648,6 +718,8 @@ object EligibilityAgreementTest:
             if cs.size == 2 && chance(0.3) then
               q ++= s" order by ${key.name}${pick("", " desc")} limit ${1 + random.nextInt(4)}"
               ordered = true
+            else if cs.size == 1 && chance(0.2) then
+              q ++= pick(s" order by ${call} limit 1", " limit 1")
           case 7 =>
             if chance(0.5) then
               q ++= " dedup"

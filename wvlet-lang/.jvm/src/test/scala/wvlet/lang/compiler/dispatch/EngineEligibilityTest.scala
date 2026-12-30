@@ -599,6 +599,43 @@ class EngineEligibilityTest extends UniTest:
     )
   }
 
+  test("should allow set operations whose sides have the same columns") {
+    allowed(
+      "from { from t select id concat { from u select uid as id } } group by id agg _.count as n"
+    )
+    allowed("from t select id, v intersect { from t select id, v }")
+    allowed("from t select id, v except { from t where id > 1 select id, v }")
+    val refusals = List(
+      "from t select id concat { from u select uid }",
+      "from t select id concat { from t select v as id }",
+      "from t select id concat { from t select id order by id limit 1 }",
+      "from t select id intersect all { from t select id }",
+      "from t select id except all { from t select id }"
+    )
+    refusals.filter(q => verdict(q).isEligible) shouldBe Nil
+  }
+
+  test("should allow a join of tables that share column names when each name has one table") {
+    allowed("from t as a join t as b on a.id = b.id select a.id as x, b.v as y")
+    allowed("from t as a join t as b on a.id = b.id where a.v = 'a' group by b.d agg _.count as n")
+    val shares   = "column name"
+    val refusals = List(
+      "from t as a join t as b on a.id = b.id",
+      "from t as a join t as b on a.id = b.id select a.id, v",
+      "from t as a join t as b on a.id = b.id where v = 'a' select a.id",
+      "from t as a join t as b on a.id = b.id select *",
+      "from { from t as a join t as b on a.id = b.id } select id"
+    )
+    refusals.filterNot(q => verdict(q).reasons.exists(_.contains(shares))) shouldBe Nil
+  }
+
+  test("should allow a single row to be sorted by its aggregate") {
+    allowed("from t select _.count as n order by count(*) limit 1")
+    allowed("from t select _.count as n limit 1")
+    refused("from t group by v agg _.count as n limit 1", "has a limit")
+    refused("from t group by v agg _.count as n order by count(*)", "outside agg and select")
+  }
+
   test("should refuse a sort by an expression over an alias in SQL") {
     val wv                 = connector("wvlet", "wvlet")
     def reasons(q: String) = verdict(q, wv, isSQL = true).reasons
