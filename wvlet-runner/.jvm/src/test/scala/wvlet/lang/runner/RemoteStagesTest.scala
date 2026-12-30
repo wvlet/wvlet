@@ -14,6 +14,8 @@ import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.lang.model.plan.TableRef
@@ -25,6 +27,10 @@ import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.uni.test.UniTest
 
+import com.sun.net.httpserver.HttpServer
+
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -660,6 +666,66 @@ class RemoteStagesTest extends UniTest:
         ) ++ more.map((p, t) => grant(p, SecurableObject.table("memory", "main", t)))
       )
     )
+
+  test("should read a location in another process with the stage's own grant") {
+    val http = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress, 0), 0)
+    http.createContext(
+      "/",
+      e =>
+        val body = s"team\n${e.getRequestURI.getPath.split("/")(1)}\n".getBytes("UTF-8")
+        e.sendResponseHeaders(200, body.length)
+        if e.getRequestMethod != "HEAD" then
+          e.getResponseBody.write(body)
+        e.close()
+    )
+    http.start()
+    val url  = s"http://localhost:${http.getAddress.getPort}"
+    val prev = RemoteAccess.policy
+    RemoteAccess.setProcessPolicy(
+      RemoteAccessPolicy.allowPrefixes(
+        Seq("s3://remote-stages/"),
+        Map("eu" -> s"${url}/eu/", "us" -> s"${url}/us/")
+      )
+    )
+    try
+      val policy = alicesPolicy()
+      val p      = RemoteStagesProject(
+        Map(
+          "f.wv" ->
+            Seq("eu", "us")
+              .map(t => s"flow ${t} = {\n  stage a = from '${url}/${t}/x.csv'\n}")
+              .mkString("\n")
+        ),
+        newDatabase(),
+        principal = alice,
+        accessControl = policy
+      )
+      for flow <- Seq("eu", "us") do
+        val launcher = OnlyThere()
+        deniedStages(p.run(flow, launcher)) shouldBe Seq("a")
+        launcher.tasks.isEmpty shouldBe true
+      policy.grant(Grant(Privilege.read, SecurableObject.location("eu"), Grantee.User("alice")))
+      val launcher = OnlyThere()
+      val r        = p.run("eu", launcher)
+      check(r)
+      p.rows(r, "a") shouldBe Seq(Seq("eu"))
+      deniedStages(p.run("us", OnlyThere())) shouldBe Seq("a")
+
+      val task = launcher.tasks.peek()
+      task.access.get.grants.map(g => s"${g.privilege} on ${g.on}") shouldContain
+        "read on location eu"
+      val changed = task.copy(
+        sources = task.sources.map((f, text) => f -> text.replace("/eu/", "/us/")),
+        request = None
+      )
+      intercept[WvletLangException](
+        FlowStageTask.run(changed, Files.createTempDirectory("wvlet-querier").toString)
+      ).statusCode shouldBe StatusCode.PERMISSION_DENIED
+    finally
+      RemoteAccess.setProcessPolicy(prev)
+      http.stop(0)
+    end try
+  }
 
   private val writes =
     """flow Setup = {

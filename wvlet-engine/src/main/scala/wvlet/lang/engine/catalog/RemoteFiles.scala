@@ -563,15 +563,21 @@ object RemoteFiles:
       def hasNext: Boolean = converting(error)(it.hasNext)
       def next(): A        = converting(error)(it.next())
 
-  /** A read-only store that checks each object it is asked for against the policy */
-  private[catalog] class GuardedStore(store: ObjectStore) extends ReadOnlyStore:
+  /** A read-only store that checks each object it is asked for against the policy, and `within` */
+  private[catalog] class GuardedStore(store: ObjectStore, within: RemoteAccessPolicy)
+      extends ReadOnlyStore:
+    private def locationOf(uri: ObjectUri): RemoteLocation = RemoteAccess.check(
+      RemoteAccess.check(uri.toString),
+      within
+    )
+
     private def checked(uri: ObjectUri): ObjectUri =
-      RemoteAccess.check(uri.toString)
+      locationOf(uri)
       uri
 
     /** Read `uri`: a cancelled query doesn't wait, and an error is built from its code only */
     private def read[A](uri: ObjectUri)(body: => A): A =
-      val loc = RemoteAccess.check(uri.toString)
+      val loc = locationOf(uri)
       try
         // uni's prefetch threads belong to no query: it interrupts them when one fails, which must
         // not count as a cancel of the query

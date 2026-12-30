@@ -27,6 +27,8 @@ import wvlet.lang.compiler.SourceFile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.model.DataType
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
@@ -829,6 +831,138 @@ class AccessCheckTest extends UniTest:
 
   test("should parse database as an alias of catalog") {
     SecurableObject.parse("database sales") shouldBe SecurableObject.catalog("sales")
+  }
+
+  private def withLocations[A](body: => A): A =
+    val prev = RemoteAccess.policy
+    RemoteAccess.setProcessPolicy(
+      RemoteAccessPolicy.allowPrefixes(
+        Seq("s3://free/"),
+        Map("eu" -> "s3://lake/eu/", "us" -> "s3://lake/us/")
+      )
+    )
+    try body
+    finally RemoteAccess.setProcessPolicy(prev)
+
+  private def readsOf(path: String): Seq[String] = Seq(
+    s"from '${path}'",
+    s"from daily where id in (from '${path}' select id)",
+    s"with x as { from '${path}' }\nfrom x",
+    s"model m = { from '${path}' }\nfrom m",
+    s"val x = { from '${path}' }\nfrom x",
+    s"from daily concat { from '${path}' }",
+    s"describe '${path}'"
+  )
+
+  test("should read a remote path only with a grant on its location") {
+    withLocations {
+      val ac  = InMemoryAccessControl(policy)
+      val eu  = "s3://lake/eu/x.parquet"
+      val us  = "s3://lake/us/x.parquet"
+      val out = Seq("s3://free/x.parquet", "s3://lake/x.parquet", "s3://lake/*/x.parquet")
+      for
+        path <- Seq(eu, us) ++ out
+        q    <- readsOf(path)
+      do
+        codeOf(ac, q) shouldBe Some(StatusCode.PERMISSION_DENIED)
+      ac.grant(grantOf("read on location eu to group analysts"))
+      readsOf(eu).foreach(q => codeOf(ac, q) shouldBe None)
+      for
+        path <- us +: out
+        q    <- readsOf(path)
+      do
+        codeOf(ac, q) shouldBe Some(StatusCode.PERMISSION_DENIED)
+      // Of another user
+      failure(newCompiler(bob, ac), s"from '${eu}'").statusCode shouldBe
+        StatusCode.PERMISSION_DENIED
+      (Seq(eu, us) ++ out.take(1)).foreach(p =>
+        sqlOf(newCompiler(Principal.admin, ac), s"from '${p}'") shouldContain p
+      )
+      ac.revoke(grantOf("read on location eu to group analysts"))
+      codeOf(ac, s"from '${eu}'") shouldBe Some(StatusCode.PERMISSION_DENIED)
+    }
+  }
+
+  test("should not tell a location that is hidden from a path in none") {
+    withLocations {
+      def message(path: String): String = failure(newCompiler(alice), s"from '${path}'")
+        .getMessage
+        .replace(path, "<path>")
+        .replaceAll("\\w+\\.wv", "<unit>")
+      message("s3://lake/us/x.parquet") shouldBe message("s3://lake/zz/x.parquet")
+      message("s3://lake/us/x.parquet") shouldBe message("s3://nowhere/x.parquet")
+    }
+  }
+
+  test("should write to a location only with write on it") {
+    withLocations {
+      val ac     = ownerPolicy()
+      val writes = Seq(
+        ("from daily save to 's3://lake/eu/x.parquet'", false),
+        ("create table t2 (id bigint) with (location = 's3://lake/eu/t2')", true),
+        ("create table t2 with (external_location = 's3://lake/eu/t2') as select 1 as id", true),
+        ("alter table daily set properties location = 's3://lake/eu/t2'", true)
+      )
+      def codes = writes.map((q, isSQL) => codeOf(ac, q, isSQL))
+      codes shouldBe writes.map(_ => Some(StatusCode.PERMISSION_DENIED))
+      ac.grant(grantOf("read on location eu to user alice"))
+      codes shouldBe writes.map(_ => Some(StatusCode.PERMISSION_DENIED))
+      // Not without a value that says the path, whatever the user may write
+      ac.grant(grantOf("write on location eu to user alice"))
+      for value <- Seq(
+          "concat('s3:', '//lake/us/t2')",
+          "concat('s3://lake/eu/', '../us/t2')",
+          "cast('s3://lake/us/t2' as varchar)",
+          "array['s3://lake/us/t2']",
+          "' s3://lake/us/t2'",
+          "'file:/data/t2'",
+          "'/data/t2'"
+        )
+      do
+        for q <- Seq(
+            s"create table t2 (id bigint) with (location = ${value})",
+            s"create table t2 with (location = ${value}) as select 1 as id",
+            s"alter table daily set properties location = ${value}"
+          )
+        do
+          (q -> codeOf(ac, q, isSQL = true)) shouldBe (q -> Some(StatusCode.PERMISSION_DENIED))
+      for value <- Seq("s\"s3://lake/us/t2\"", "p", "'s3://lake/us/t2'") do
+        codeOf(ac, s"val p = 's3://lake/us/t2'\nfrom daily save to t2 with location: ${value}")
+          .shouldBe(Some(StatusCode.PERMISSION_DENIED))
+      codeOf(ac, "from daily save to t2 with location: 's3://lake/eu/t2', n: -1, b: true, c: ['x']")
+        .shouldBe(None)
+      codes.tail shouldBe writes.tail.map(_ => None)
+      ac.grant(grantOf("create on catalog sales to user alice"))
+      for (path, expected) <- Seq(
+          "s3://lake/eu/s2" -> None,
+          "s3://lake/us/s2" -> Some(StatusCode.PERMISSION_DENIED),
+          "/data/s2"        -> Some(StatusCode.PERMISSION_DENIED)
+        )
+      do
+        codeOf(ac, s"create schema s2 in '${path}'") shouldBe expected
+        codeOf(ac, s"create schema s2 with location: '${path}'") shouldBe expected
+      // A comment is no path
+      codeOf(ac, "create table t3 (id bigint) comment 'https://example.com/doc'", isSQL = true)
+        .shouldBe(None)
+    }
+  }
+
+  test("should grant read and write on a location that the operator named") {
+    withLocations {
+      val ac = InMemoryAccessControl(policy)
+      planOf(newCompiler(Principal.admin, ac), "grant read, write on location eu to group ops")
+      codeOf(ac, "grant read on location eu to user alice") shouldBe
+        Some(StatusCode.PERMISSION_DENIED)
+      ac.grant(grantOf("ownership on location eu to user alice"))
+      codeOf(ac, "grant read on location eu to user bob") shouldBe None
+      codeOf(ac, "show grants on location eu") shouldBe None
+      codeOf(ac, "from 's3://lake/eu/x.parquet'") shouldBe None
+      for bad <- Seq("read on location nowhere", "create on location eu", "usage on location eu") do
+        intercept[WvletLangException] {
+          planOf(newCompiler(Principal.admin, ac), s"grant ${bad} to user bob")
+        }.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      planOf(newCompiler(Principal.admin, ac), "revoke read on location nowhere from user bob")
+    }
   }
 
 end AccessCheckTest

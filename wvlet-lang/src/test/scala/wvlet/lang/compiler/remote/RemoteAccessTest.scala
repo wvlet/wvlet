@@ -299,4 +299,67 @@ class RemoteAccessTest extends UniTest:
       }
   }
 
+  private val named = RemoteAccessPolicy.allowPrefixes(
+    Seq("s3://bucket/"),
+    Map("sales" -> "s3://bucket/sales/", "web" -> "https://data.example.com/open/")
+  )
+
+  test("should find the location of a path, and take its prefix as allowed") {
+    withPolicy(named) {
+      def locationOf(path: String) = RemoteAccess.locationOf(path).map(_.name)
+      for path <- Seq("s3://bucket/sales/x.parquet", "S3://bucket/sales/2026/*.parquet") do
+        locationOf(path) shouldBe Some("sales")
+      locationOf("https://data.example.com/open/x.csv") shouldBe Some("web")
+      RemoteAccess.check("https://data.example.com/open/x.csv")
+      for path <- Seq(
+          "s3://bucket/sales",
+          "s3://bucket/sales2/x.parquet",
+          "s3://bucket/SALES/x.parquet",
+          "s3://bucket/sal*/x.parquet",
+          "s3a://bucket/sales/x.parquet",
+          "s3://bucket/sales/../hr/x.parquet",
+          "s3://bucket/sales/%2e%2e/hr/x.parquet",
+          "s3://other/sales/x.parquet",
+          "/bucket/sales/x.parquet"
+        )
+      do
+        locationOf(path) shouldBe None
+    }
+  }
+
+  test("should let what is in a location lead nowhere else") {
+    withPolicy(named) {
+      val sales = RemoteAccess.within("s3://bucket/sales/t/metadata/v1.metadata.json")
+      RemoteAccess.check(RemoteLocation.parse("s3://bucket/sales/x.parquet"), sales)
+      for path <- Seq("s3://bucket/hr/x.parquet", "https://data.example.com/open/x.csv") do
+        // Allowed by itself
+        RemoteAccess.check(path)
+        fails(StatusCode.PERMISSION_DENIED)(RemoteAccess.check(RemoteLocation.parse(path), sales))
+      // Not in a location, so only the policy of the process holds
+      (RemoteAccess.within("s3://bucket/hr/x.parquet") eq RemoteAccessPolicy.Open) shouldBe true
+    }
+  }
+
+  test("should make the same policy from its paths and locations") {
+    val copy = RemoteAccessPolicy.allowPrefixes(named.paths, named.locationPaths)
+    copy.paths shouldBe named.paths
+    copy.locationPaths shouldBe named.locationPaths
+  }
+
+  for (why, locations) <- Seq(
+      "one inside another"      -> Map("a" -> "s3://b/x/", "c" -> "s3://b/x/y/"),
+      "one inside, as azure://" -> Map("a" -> "az://b/x/", "c" -> "azure://b/x/y/"),
+      "two of one prefix"       -> Map("a" -> "s3://b/x/", "c" -> "s3://b/x/"),
+      "one without a slash"     -> Map("a" -> "s3://b/x"),
+      "one with a glob"         -> Map("a" -> "s3://b/*/"),
+      "one with an upper case"  -> Map("Sales" -> "s3://b/x/"),
+      "one with a dot"          -> Map("a.b" -> "s3://b/x/"),
+      "one on http"             -> Map("a" -> "http://example.com/x/"),
+      "one that isn't a remote" -> Map("a" -> "/data/")
+    )
+  do
+    test(s"should refuse locations: ${why}") {
+      fails(StatusCode.INVALID_ARGUMENT)(RemoteAccessPolicy.allowPrefixes(Nil, locations))
+    }
+
 end RemoteAccessTest

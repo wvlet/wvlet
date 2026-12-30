@@ -460,8 +460,12 @@ class ParquetSource(
   // The version of a remote Iceberg table that another process opened
   private var knownTable: Option[RemoteTableVersion] = None
 
-  // The policy of that process, which this source reads within
-  private var within: RemoteAccessPolicy = RemoteAccessPolicy.Open
+  // What the source reads within: its location, or the policy of that process
+  private var within: RemoteAccessPolicy =
+    if isRemote then
+      RemoteAccess.within(path)
+    else
+      RemoteAccessPolicy.Open
 
   // The source whose version this one reads, when a query reads one file under several names
   private var pinnedBy: ParquetSource = null
@@ -479,7 +483,7 @@ class ParquetSource(
     if perQuery then
       queryTable
     else
-      RemoteTable(path, s3)
+      RemoteTable(path, s3, within = within)
   )
 
   /** This source, reading the version that `other` (of the same path) does */
@@ -543,8 +547,10 @@ class ParquetSource(
         declaredKeys,
         file,
         listings,
-        RemoteAccess.policy match
-          case p: RemoteAccessPolicy.AllowPrefixes =>
+        (within, RemoteAccess.policy) match
+          case (p: RemoteAccessPolicy.AllowPrefixes, _) =>
+            Some(p.paths)
+          case (_, p: RemoteAccessPolicy.AllowPrefixes) =>
             Some(p.paths)
           case _ =>
             None
@@ -2416,7 +2422,7 @@ object ParquetSource:
       perQuery = true,
       binaryAsString = d.binaryAsString
     )
-    s.within = d.allowed.fold(RemoteAccessPolicy.Open)(RemoteAccessPolicy.allowPrefixes)
+    s.within = d.allowed.fold(RemoteAccessPolicy.Open)(RemoteAccessPolicy.allowPrefixes(_))
     d.file match
       case Some(v) =>
         s.pinnedFile = RemoteFiles.openAt(d.path, d.s3, v, s.within)
@@ -2477,7 +2483,7 @@ object ParquetSource:
     */
   def openDataset(path: String, s3: S3Settings = S3Settings.default): ParquetDataset =
     if RemoteAccess.isRemote(path) then
-      openRemoteDataset(path, RemoteTable(path, s3))
+      openRemoteDataset(path, RemoteTable(path, s3, within = RemoteAccess.within(path)))
     else
       openLocalDataset(path)
 

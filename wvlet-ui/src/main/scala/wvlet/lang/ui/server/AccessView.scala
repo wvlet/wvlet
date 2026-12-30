@@ -430,6 +430,7 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
         section("Connections", ReachMap.others(ov, "connection")),
         section("Projects", ReachMap.others(ov, "project")),
         section("Machines", ReachMap.others(ov, "machine")),
+        section("Locations", ReachMap.others(ov, "location")),
         as.map(g => reachSummary(ov, g, listed)).getOrElse(span())
       )
     }

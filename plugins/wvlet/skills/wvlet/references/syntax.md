@@ -629,11 +629,15 @@ show grants on catalog sales
 show grants to group analysts
 grant run_job on org acme to org acme
 grant deploy on project finance_etl to user 'ci-finance'
+grant read on location sales_files to group analysts
 ```
 
 Privileges: `usage`, `read`, `append`, `write`, `create`, `ownership` (`all privileges`); SQL's
 `select` and `insert` mean `read` and `append`. Objects: `catalog` (or `database`), `schema`,
-`table`, `connection`, `org`, `project`, `machine`; unqualified names use the current catalog and schema.
+`table`, `connection`, `org`, `project`, `machine`, `location`; unqualified names use the current catalog and schema.
+`read` and `write` on a `location` (a folder such as `s3://bucket/sales/`, which the server's operator
+names in `locations.jsonc`) open the remote files in it: `from 's3://…'` fails with
+`PERMISSION_DENIED` for users without one.
 `run_job` (on an org) is needed to run any query or statement other than `show`, `describe`, `use`,
 and grants; `create` on an org creates projects; `deploy` (implies `trigger`) and `trigger` are
 granted on projects; `trigger` starts, resumes, and cancels a project's runs, as do the deploying

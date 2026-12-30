@@ -835,8 +835,9 @@ class WvletServerClusterTest extends UniTest:
     durable.exchange.map(_.root) shouldBe Some("s3://bucket/exchange")
     durable.modeOptions.durableMillis shouldBe 3_600_000.0
     Seq(
-      exchange.copy(clusterPort = None)                         -> "--cluster-port",
-      exchange.copy(allowRemote = Seq("s3://bucket/"))          -> "overlaps --allow-remote",
+      exchange.copy(clusterPort = None)                -> "--cluster-port",
+      exchange.copy(allowRemote = Seq("s3://bucket/")) ->
+        "overlaps s3://bucket/, a prefix of --allow-remote",
       exchange.copy(duckdbExternalAccess = true)                -> "--duckdb-external-access",
       exchange.copy(jobLog = Some("s3://bucket/exchange/jobs")) -> "overlaps jobLog",
       c.copy(clusterExchange = Some("/data/exchange"))          -> "s3://"

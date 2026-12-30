@@ -16,6 +16,8 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.lang.engine.RangeServer
 import wvlet.lang.engine.catalog.RemoteFiles
@@ -365,16 +367,26 @@ class RemoteFileTypesTest extends UniTest:
         Seq(Grant(Privilege.run_job, SecurableObject.org("acme"), Grantee.Org("acme")))
       )
     )
-    val loaded = FlowRunLauncher.loadFlows(
-      dir.toString,
-      workEnv,
-      Some(storedIn(workEnv)),
-      Principal("alice", org = Some("acme")),
-      access
+    val alice                     = Principal("alice", org = Some("acme"))
+    def states(): Seq[StageState] =
+      val loaded = FlowRunLauncher.loadFlows(
+        dir.toString,
+        workEnv,
+        Some(storedIn(workEnv)),
+        alice,
+        access
+      )
+      runFlow(loaded, "as_user", workEnv).stageResults.map(_.state)
+    val prev = RemoteAccess.policy
+    RemoteAccess.setProcessPolicy(
+      RemoteAccessPolicy.allowPrefixes(Nil, Map("files" -> s"${server.url}/"))
     )
-    val result = runFlow(loaded, "as_user", workEnv)
-    result.stageResults.flatMap(_.error).foreach(e => throw e)
-    result.stageResults.map(_.state).distinct shouldBe List(StageState.Success)
+    try
+      states().contains(StageState.Failed) shouldBe true
+      access.grant(Grant(Privilege.read, SecurableObject.location("files"), Grantee.User("alice")))
+      states().distinct shouldBe List(StageState.Success)
+    finally
+      RemoteAccess.setProcessPolicy(prev)
   }
 
   test("run a stage as loaded, or with the types of what it reaches only") {

@@ -16,6 +16,8 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.engine.catalog.ObjectDatabases
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.StoreAccess
@@ -184,6 +186,38 @@ class LogMpc1FilesTest extends UniTest:
     // A database on an object store must not choose files of this host
     error(ExternalFiles.open(file, "s3://bucket/db/data/1.0.0")).statusCode shouldBe
       StatusCode.PERMISSION_DENIED
+  }
+
+  test("read no file outside of the location that the database is in") {
+    val store = MemoryObjectStore()
+    for team <- Seq("eu", "us") do
+      store.put(ObjectUri("mpc1-places", s"${team}/x.mpc1"), team.getBytes("UTF-8"))
+    ObjectDatabases.register("s3://mpc1-places", store, StoreAccess())
+    def read(team: String, database: String): Seq[String] =
+      val path   = s"s3://mpc1-places/${team}/x.mpc1"
+      val source = ExternalFiles.open(path, database)
+      try
+        ExternalFiles.find(path, database) shouldBe Seq(path)
+        ExternalFiles.chunks(source).map(String(_, "UTF-8")).toSeq
+      finally
+        source.close()
+    val prev = RemoteAccess.policy
+    RemoteAccess.setProcessPolicy(
+      RemoteAccessPolicy.allowPrefixes(
+        Seq("s3://mpc1-places/"),
+        Map("eu" -> "s3://mpc1-places/eu/", "us" -> "s3://mpc1-places/us/")
+      )
+    )
+    try
+      val inEu = "s3://mpc1-places/eu/db/data/1.0.0"
+      read("eu", inEu) shouldBe Seq("eu")
+      error(read("us", inEu)).statusCode shouldBe StatusCode.PERMISSION_DENIED
+      error(ExternalFiles.find("s3://mpc1-places/us/*", inEu)).statusCode shouldBe
+        StatusCode.PERMISSION_DENIED
+      // Nothing confines a database that is in no location
+      read("us", "s3://mpc1-places/db/data/1.0.0") shouldBe Seq("us")
+    finally
+      RemoteAccess.setProcessPolicy(prev)
   }
 
   test("match columns by the names the file was added with") {

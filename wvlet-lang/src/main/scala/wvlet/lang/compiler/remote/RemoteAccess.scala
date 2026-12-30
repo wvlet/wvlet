@@ -15,12 +15,24 @@ package wvlet.lang.compiler.remote
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
+import wvlet.lang.api.WvletLangException
 
 /** Which remote paths (`https://…`, `s3://…`) this process may read */
 sealed trait RemoteAccessPolicy:
   def allows(l: RemoteLocation): Boolean
 
   private[remote] def whyDenied: String
+
+/**
+  * The remote paths under `prefix`, named by the operator of a server so that an access policy can
+  * grant them. A table or file in it leads to no path outside of it, whatever its metadata names:
+  * whoever writes to the location could otherwise read others through the server
+  */
+final class StorageLocation private[remote] (val name: String, val prefix: RemoteLocation):
+  /** The prefix, such as `s3://bucket/sales/` */
+  def path: String = prefix.display
+
+  private[remote] val confined: RemoteAccessPolicy = RemoteAccessPolicy.within(this)
 
 object RemoteAccessPolicy:
   /**
@@ -33,44 +45,97 @@ object RemoteAccessPolicy:
       "plain http is read only from localhost; use https"
 
   /** For a server, which reads on behalf of others: only the paths under `prefixes` */
-  final class AllowPrefixes private[RemoteAccessPolicy] (prefixes: Seq[RemoteLocation])
-      extends RemoteAccessPolicy:
-    /** The prefixes, from which [[allowPrefixes]] makes this policy in another process */
-    def paths: Seq[String] = prefixes.map(_.display)
+  final class AllowPrefixes private[RemoteAccessPolicy] (
+      prefixes: Seq[RemoteLocation],
+      val locations: Seq[StorageLocation],
+      override private[remote] val whyDenied: String
+  ) extends RemoteAccessPolicy:
+    /**
+      * The prefixes, those of the locations included. With [[locationPaths]], [[allowPrefixes]]
+      * makes this policy from them in another process
+      */
+    val paths: Seq[String] = (prefixes.map(_.display) ++ locations.map(_.path)).distinct
 
-    override def allows(l: RemoteLocation): Boolean = prefixes.exists(p =>
-      p.scheme == l.scheme && p.host == l.host && p.port == l.port && l.path.startsWith(p.path)
+    /** The prefix of each location by its name */
+    def locationPaths: Map[String, String] = locations.map(l => l.name -> l.path).toMap
+
+    override def allows(l: RemoteLocation): Boolean =
+      prefixes.exists(covers(_, l)) || locationOf(l).isDefined
+
+    /** The location that `l` is in. There is one at most, as locations don't overlap */
+    def locationOf(l: RemoteLocation): Option[StorageLocation] = locations.find(s =>
+      covers(s.prefix, l)
     )
 
-    override private[remote] def whyDenied: String =
-      "this server reads only the remote paths its operator allows (wvlet server --allow-remote)"
+    override def toString: String = paths.mkString(", ")
 
-    override def toString: String = prefixes.map(_.display).mkString(", ")
+  private def covers(prefix: RemoteLocation, l: RemoteLocation): Boolean =
+    prefix.storeScheme == l.storeScheme && prefix.host == l.host && prefix.port == l.port &&
+      l.path.startsWith(prefix.path)
+
+  private[remote] def within(s: StorageLocation): RemoteAccessPolicy = AllowPrefixes(
+    Seq(s.prefix),
+    Nil,
+    s"it is outside of location ${s.name}, which the table or file that names it is in"
+  )
+
+  private val locationName = "[a-z0-9_][a-z0-9_-]*".r
 
   /**
     * A policy allowing the paths under `prefixes`, such as `s3://bucket/sales/` or
     * `https://data.example.com/`; nothing remote when empty. A prefix ends with `/`, so that
     * `s3://bucket/sales` can't also allow `s3://bucket/sales-private/`
     *
+    * The paths under `locations`, prefixes by name, are allowed too. No location may be inside
+    * another one, so that a path or a glob is always in one of them at most
+    *
     * @throws wvlet.lang.api.WvletLangException
     *   INVALID_ARGUMENT for a prefix that isn't one
     */
-  def allowPrefixes(prefixes: Seq[String]): AllowPrefixes = AllowPrefixes(
-    prefixes.map { p =>
-      def invalid(why: String): Nothing =
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(s"Invalid --allow-remote prefix ${UrlRedaction.redactUrl(p)}: ${why}")
-      val l = RemoteLocation.parse(p)
-      if !Open.allows(l) then
-        invalid(Open.whyDenied)
-      if l.path.exists(c => c == '*' || c == '?' || c == '{' || c == '[') then
-        invalid("a prefix has no glob characters")
-      if !l.path.endsWith("/") then
-        invalid("it must end with /")
-      l
-    }
+  def allowPrefixes(
+      prefixes: Seq[String],
+      locations: Map[String, String] = Map.empty
+  ): AllowPrefixes = AllowPrefixes(
+    prefixes.map(prefixOf("--allow-remote prefix", _)),
+    locationsOf(locations),
+    "this server reads only the remote paths its operator allows (wvlet server --allow-remote)"
   )
+
+  private def prefixOf(what: String, p: String): RemoteLocation =
+    def invalid(why: String): Nothing =
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Invalid ${what} ${UrlRedaction.redactUrl(p)}: ${why}")
+    val l = RemoteLocation.parse(p)
+    if !Open.allows(l) then
+      invalid(Open.whyDenied)
+    if l.path.exists(c => c == '*' || c == '?' || c == '{' || c == '[') then
+      invalid("a prefix has no glob characters")
+    if !l.path.endsWith("/") then
+      invalid("it must end with /")
+    l
+
+  private def locationsOf(paths: Map[String, String]): Seq[StorageLocation] =
+    def invalid(why: String): Nothing = throw StatusCode.INVALID_ARGUMENT.newException(why)
+    val locations                     = paths
+      .toSeq
+      .sortBy(_._1)
+      .map { (name, path) =>
+        // Names in grants ignore the case
+        if !locationName.matches(name) then
+          invalid(s"Invalid location name '${name}': use lower-case letters, digits, '_', and '-'")
+        StorageLocation(name, prefixOf(s"path of location ${name}", path))
+      }
+    for
+      a <- locations
+      b <- locations
+      if (a ne b) && covers(a.prefix, b.prefix)
+    do
+      invalid(
+        s"Location ${b.name} (${b.path}) is inside location ${a.name} (${a.path}): a grant on " +
+          s"${a.name} would open it too. Give each location a prefix of its own"
+      )
+    locations
 
 end RemoteAccessPolicy
 
@@ -87,6 +152,40 @@ object RemoteAccess:
 
   /** Set the policy of the process, as a server does at startup */
   def setProcessPolicy(p: RemoteAccessPolicy): Unit = processPolicy = p
+
+  /** Whether the operator named a location `name` */
+  def hasLocation(name: String): Boolean =
+    processPolicy match
+      case p: RemoteAccessPolicy.AllowPrefixes =>
+        p.locations.exists(_.name == name)
+      case RemoteAccessPolicy.Open =>
+        false
+
+  /** The location that `path` is in. None too when it isn't a valid path */
+  def locationOf(path: String): Option[StorageLocation] =
+    processPolicy match
+      case p: RemoteAccessPolicy.AllowPrefixes if p.locations.nonEmpty =>
+        try
+          p.locationOf(RemoteLocation.parse(path, allowQuery = true))
+        catch
+          case e: WvletLangException if e.statusCode == StatusCode.INVALID_ARGUMENT =>
+            None
+      case _ =>
+        None
+
+  /**
+    * What the table or file at `l` may lead to, by the names in its metadata or by a redirect:
+    * nothing outside of its location. Any path for one that is in no location
+    */
+  def within(l: RemoteLocation): RemoteAccessPolicy =
+    processPolicy match
+      case p: RemoteAccessPolicy.AllowPrefixes =>
+        p.locationOf(l).fold(RemoteAccessPolicy.Open)(_.confined)
+      case RemoteAccessPolicy.Open =>
+        RemoteAccessPolicy.Open
+
+  def within(path: String): RemoteAccessPolicy =
+    locationOf(path).fold(RemoteAccessPolicy.Open)(_.confined)
 
   /** Whether `path` names something remote */
   def isRemote(path: String): Boolean = path.contains("://")

@@ -120,16 +120,17 @@ object ReachMap:
 
   private val kindsOf: Map[String, Set[String]] = Map(
     "usage"     -> Set("catalog", "schema", "connection", "project"),
-    "read"      -> Set("catalog", "schema", "table"),
+    "read"      -> Set("catalog", "schema", "table", "location"),
     "append"    -> Set("catalog", "schema", "table"),
-    "write"     -> Set("catalog", "schema", "table"),
+    "write"     -> Set("catalog", "schema", "table", "location"),
     "create"    -> Set("org", "catalog", "schema"),
-    "ownership" -> Set("catalog", "schema", "table", "connection", "org", "project", "machine"),
-    "run_job"   -> Set("org"),
-    "trigger"   -> Set("project"),
-    "deploy"    -> Set("project"),
-    "run_task"  -> Set("machine"),
-    "serve"     -> Set("machine")
+    "ownership" ->
+      Set("catalog", "schema", "table", "connection", "org", "project", "machine", "location"),
+    "run_job"  -> Set("org"),
+    "trigger"  -> Set("project"),
+    "deploy"   -> Set("project"),
+    "run_task" -> Set("machine"),
+    "serve"    -> Set("machine")
   )
 
   /** `database` is another word for `catalog` */

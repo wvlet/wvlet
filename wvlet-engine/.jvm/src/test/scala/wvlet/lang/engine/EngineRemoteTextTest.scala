@@ -451,6 +451,27 @@ class EngineRemoteTextTest extends UniTest:
       RemoteAccess.setProcessPolicy(prev)
   }
 
+  test("should follow no redirect out of a location") {
+    fresh()
+    for ext <- Seq("csv", "json") do
+      server.redirects.put(s"/open/r.${ext}", s"/d/a.${ext}")
+    val prev = RemoteAccess.policy
+    // Each path is allowed by itself
+    RemoteAccess.setProcessPolicy(
+      RemoteAccessPolicy.allowPrefixes(
+        Seq(s"${server.url}/"),
+        Map("open" -> s"${server.url}/open/", "data" -> s"${server.url}/d/")
+      )
+    )
+    try
+      for ext <- Seq("csv", "json") do
+        run(s"from '${url(s"a.${ext}")}' agg _.count as c").size shouldBe 1
+        server.requests.clear()
+        fails(StatusCode.PERMISSION_DENIED)(run(s"from '${server.url}/open/r.${ext}'"))
+        server.requests.size shouldBe 1
+    finally RemoteAccess.setProcessPolicy(prev)
+  }
+
   for n <- Seq("a.csv", "a.json") do
     test(s"should stop a query that waits for the rest of a body: ${n}") {
       fresh()

@@ -80,6 +80,13 @@ class FakeS3Server(val store: MemoryObjectStore = MemoryObjectStore()) extends A
           k -> decode(v)
         }
         .toMap
+    // What the object is, as S3 says it in the answer of each read
+    def describe(): Unit = store
+      .head(uri)
+      .foreach { i =>
+        i.etag.foreach(x.getResponseHeaders.set("ETag", _))
+        i.lastModified.foreach(x.getResponseHeaders.set("Last-Modified", _))
+      }
     if header("Authorization").exists(_.contains(FakeS3Server.DeniedKey)) then
       error(403, "AccessDenied")
     else
@@ -101,7 +108,7 @@ class FakeS3Server(val store: MemoryObjectStore = MemoryObjectStore()) extends A
           case "HEAD" =>
             store.head(uri) match
               case Some(i) =>
-                i.etag.foreach(x.getResponseHeaders.set("ETag", _))
+                describe()
                 x.getResponseHeaders.set("Content-Length", i.size.toString)
                 send(200)
               case None =>
@@ -109,6 +116,7 @@ class FakeS3Server(val store: MemoryObjectStore = MemoryObjectStore()) extends A
           case _ if query.contains("list-type") =>
             send(200, listing(bucket, query).getBytes("UTF-8"))
           case _ =>
+            describe()
             header("Range") match
               case Some(s"bytes=${from}-${to}") =>
                 val all  = store.get(uri)
@@ -139,7 +147,7 @@ class FakeS3Server(val store: MemoryObjectStore = MemoryObjectStore()) extends A
       else
         s"<Contents><Key>${o.uri.key}</Key><Size>${o.size}</Size><LastModified>${o
             .lastModified
-            .get}</LastModified></Contents>"
+            .get}</LastModified><ETag>${o.etag.getOrElse("")}</ETag></Contents>"
     }
     s"<ListBucketResult>${entries.mkString}<IsTruncated>false</IsTruncated></ListBucketResult>"
 

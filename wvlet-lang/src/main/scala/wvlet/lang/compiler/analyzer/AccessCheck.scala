@@ -21,6 +21,7 @@ import wvlet.lang.access.Privilege
 import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.Catalog.TableName
@@ -32,6 +33,7 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Phase
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.SyntaxTreeNode
@@ -441,20 +443,25 @@ object AccessCheck extends Phase("access-check"):
         SecurableObject.project(name.fullName)
       case "machine" if parts == 1 =>
         SecurableObject.machine(name.fullName)
+      case "location" if parts == 1 =>
+        SecurableObject.location(name.fullName)
       case _ =>
         invalid
 
   end securableObject
 
-  /** Whether the principal may read the file at `path`: a local file needs an admin */
+  /**
+    * Whether the principal may read the file at `path`: a remote one with a grant on its location,
+    * and any other one only as an admin
+    */
   def mayReadPath(path: String)(using ctx: Context): Boolean =
-    !ctx.global.isAccessControlled || ctx.global.isAdmin || isRemotePath(path)
+    val g = ctx.global
+    !g.isAccessControlled || g.isAdmin ||
+    locationOf(path).exists(g.accessControl.check(g.principal, _, Privilege.read))
 
-  private def isRemotePath(path: String): Boolean =
-    val p = path.toLowerCase
-    Seq("s3://", "s3a://", "gs://", "gcs://", "az://", "abfss://", "http://", "https://").exists(
-      p.startsWith
-    )
+  private def locationOf(path: String): Option[SecurableObject] = RemoteAccess
+    .locationOf(path)
+    .map(l => SecurableObject.location(l.name))
 
   // Operations of `alter table ... execute` that only tidy up the table itself. The others may read
   // files or other tables, such as add_files and add_files_from_table
@@ -884,7 +891,7 @@ object AccessCheck extends Phase("access-check"):
           case SecurableObject.Table(c, _, _) =>
             g.serves(conn, c)
           case _: SecurableObject.Connection | _: SecurableObject.Org | _: SecurableObject.Project |
-              _: SecurableObject.Machine =>
+              _: SecurableObject.Machine | _: SecurableObject.Location =>
             true
       }
 
@@ -1108,10 +1115,10 @@ object AccessCheck extends Phase("access-check"):
             .foreach(src => readRef(TableRef(UnquotedIdentifier(src.fullName, src.span), src.span)))
           false
         case f: FileScan =>
-          checkPath(f.path.unquotedValue, f.span)
+          checkPath(f.path.unquotedValue, Privilege.read, f.span)
           false
         case f: FileRef =>
-          checkPath(f.path.unquotedValue, f.span)
+          checkPath(f.path.unquotedValue, Privilege.read, f.span)
           false
         case r: RawSQL =>
           requireConnection(r.connector, r.span)
@@ -1271,9 +1278,62 @@ object AccessCheck extends Phase("access-check"):
       switchedDatabase = parent.switchedDatabase
       this
 
-    private def checkPath(path: String, span: Span): Unit =
-      if !isRemotePath(path) then
-        requireAdmin(s"read local file ${path}", span)
+    // A remote path outside of the locations needs an admin, like a local one. The refusal is the same
+    // for a location that the user has no grant on, whose existence it would tell otherwise
+    private def checkPath(path: String, privilege: Privilege, span: Span): Unit =
+      def refused =
+        if RemoteAccess.isRemote(path) then
+          s"${privilege} ${UrlRedaction.redactUrl(
+              path
+            )}: it is in no location that you have a grant on"
+        else
+          s"${privilege} local file ${path}"
+      locationOf(path) match
+        case Some(location) if ac.isVisible(principal, location) =>
+          require(location, privilege, span)
+        case Some(location) =>
+          hiddenStrictly(location)
+          requireAdmin(refused, span)
+        case None =>
+          requireAdmin(refused, span)
+
+    // Where a table or schema is stored, or the files it is made of. The database opens the path
+    // with a credential that all of its users share. It may also compute a value, such as
+    // concat('s3:', '//b/x'), so only an admin may give one that isn't written out
+    private def checkProperties(properties: Seq[(NameExpr, Expression)]): Unit = properties
+      .foreach { (key, value) =>
+        val name                            = key.leafName.toLowerCase
+        def checkValue(e: Expression): Unit =
+          e match
+            case l: StringLiteral =>
+              if name.contains("location") || startsWithScheme(l.unquotedValue) then
+                checkPath(l.unquotedValue, Privilege.write, l.span)
+            case _: NullLiteral | _: BooleanLiteral | _: LongLiteral | _: DoubleLiteral |
+                _: DecimalLiteral | _: DurationLiteral =>
+            case ArithmeticUnaryExpr(_, child, _) =>
+              checkValue(child)
+            case a: ArrayConstructor =>
+              a.values.foreach(checkValue)
+            case r: RowConstructor =>
+              r.values.foreach(checkValue)
+            case s: StructValue =>
+              s.fields.foreach(f => checkValue(f.value))
+            case m: MapValue =>
+              m.entries
+                .foreach { x =>
+                  checkValue(x.key)
+                  checkValue(x.value)
+                }
+            case _ =>
+              requireAdmin(s"set ${name} to a value that isn't a literal", e.span)
+        if name != "comment" then
+          checkValue(value)
+      }
+
+    // Also with one slash, as in file:/data
+    private def startsWithScheme(text: String): Boolean =
+      val i = text.indexOf(":/")
+      i > 0 && text.take(i).trim.forall(c => c.isLetterOrDigit || "+-.".contains(c))
 
     private def checkSave(save: Save): Unit =
       // The arguments of a flow run may be parts of the name
@@ -1287,6 +1347,7 @@ object AccessCheck extends Phase("access-check"):
         case s if stageTargetExists.isDefined && GenSQL.hasUnboundName(s) =>
           requireAdmin("write a table whose name isn't known before the stage runs", s.span)
         case s: SaveTo =>
+          checkProperties(s.saveOptions.map(o => o.key -> o.value))
           saveTarget(s.target, Privilege.write, s.span)
         case s: SaveSnapshot =>
           // Reads the current versions to compare with
@@ -1304,6 +1365,7 @@ object AccessCheck extends Phase("access-check"):
         case i: Insert =>
           writeTarget(i.target, Privilege.append, i.span)
         case c: CreateTableAs =>
+          checkProperties(c.properties)
           val replace = c.createMode == CreateMode.Replace
           saveTarget(
             c.target,
@@ -1335,7 +1397,7 @@ object AccessCheck extends Phase("access-check"):
     private def saveTarget(target: TableOrFileName, privilege: Privilege, span: Span): Unit =
       target match
         case l: StringLiteral =>
-          checkPath(l.unquotedValue, span)
+          checkPath(l.unquotedValue, Privilege.write, span)
         case q: QualifiedName if q.nameParts.size > 3 =>
           requireAdmin(s"write ${q.fullName}", span)
         case q: QualifiedName =>
@@ -1361,7 +1423,7 @@ object AccessCheck extends Phase("access-check"):
     private def writeTarget(target: TableOrFileName, privilege: Privilege, span: Span): Unit =
       target match
         case l: StringLiteral =>
-          checkPath(l.unquotedValue, span)
+          checkPath(l.unquotedValue, Privilege.write, span)
         case q: QualifiedName if q.nameParts.size > 3 =>
           requireAdmin(s"write ${q.fullName}", span)
         case q: QualifiedName =>
@@ -1370,6 +1432,7 @@ object AccessCheck extends Phase("access-check"):
     private def checkDDL(d: DDL): Unit =
       d match
         case c: CreateTable =>
+          checkProperties(c.properties)
           c.tableElems
             .foreach {
               // The new table shows the columns of the other one
@@ -1396,6 +1459,8 @@ object AccessCheck extends Phase("access-check"):
             .foreach {
               case r: RenameTableOp =>
                 createAs(r.newName, a.table, table)
+              case p: SetPropertiesOp =>
+                checkProperties(p.properties)
               case e: ExecuteOp
                   if !maintenanceOperations.contains(e.command.leafName.toLowerCase) =>
                 requireAdmin(s"execute ${e.command.fullName}", e.span)
@@ -1412,6 +1477,11 @@ object AccessCheck extends Phase("access-check"):
               require(SecurableObject.schema(cn, s), Privilege.create, c.span)
             case _ =>
         case c: CreateSchema =>
+          c.location.foreach(l => checkPath(l.unquotedValue, Privilege.write, c.span))
+          checkProperties(
+            c.options.map(o => o.key -> o.value) ++
+              c.properties.toSeq.flatten.map(p => p.key -> p.value)
+          )
           val obj = schemaTarget(c.schema)
           obj match
             case SecurableObject.Schema(cn, _) =>
@@ -1430,7 +1500,7 @@ object AccessCheck extends Phase("access-check"):
         case d: DropWorkspace =>
           require(targetOf(d.name)._2, Privilege.ownership, d.span)
         case p: PutWorkspaceFiles =>
-          checkPath(p.source.unquotedValue, p.span)
+          checkPath(p.source.unquotedValue, Privilege.read, p.span)
           require(targetOf(p.workspace)._2, Privilege.write, p.span)
         case r: RemoveWorkspaceFiles =>
           require(targetOf(r.workspace)._2, Privilege.write, r.span)
@@ -1508,6 +1578,17 @@ object AccessCheck extends Phase("access-check"):
                       .newException(e.getMessage, ctx.sourceLocationAt(p.span))
               }
           require(obj, Privilege.ownership, p.span)
+          // A grant that is left of a location that is gone can still be revoked
+          obj match
+            case SecurableObject.Location(name)
+                if p.isInstanceOf[GrantPrivileges] && !RemoteAccess.hasLocation(name) =>
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(
+                  s"Location ${name} is not found: the operator of the server names it in locations.jsonc",
+                  ctx.sourceLocationAt(p.span)
+                )
+            case _ =>
         case _ =>
 
     // `use <connector>`, `use <connector>.<schema>`, or `use <connector>.<catalog>.<schema>`: the

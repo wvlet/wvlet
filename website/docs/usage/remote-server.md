@@ -33,7 +33,7 @@ A server that is more than your own keeps its settings in files, in the folder `
 
 Then `wvlet server` needs no options, and it logs the folder it read. The [reference](cli-reference.md#server-files) lists all settings.
 
-The other files are beside it: `api-keys.json` for [users](#users-and-sign-in), `access.json` for [access control](#access-control), `queues.jsonc` for [queues](#queues), `machines.jsonc` for [commands on machines](#commands-on-machines), and `workers.jsonc` for [cluster workers on AWS](../engines/wvlet-engine-cluster-deploy.md#aws-ecs). The names are fixed, so nothing has to say where they are.
+The other files are beside it: `api-keys.json` for [users](#users-and-sign-in), `access.json` for [access control](#access-control), `queues.jsonc` for [queues](#queues), `machines.jsonc` for [commands on machines](#commands-on-machines), `locations.jsonc` for [storage locations](#storage-locations), and `workers.jsonc` for [cluster workers on AWS](../engines/wvlet-engine-cluster-deploy.md#aws-ecs). The names are fixed, so nothing has to say where they are.
 
 - The server reads the files when it starts, and doesn't start if one has a mistake or can't be read. Only changes of `access.json` apply without a restart.
 - An option on the command line replaces its setting for that start.
@@ -591,6 +591,36 @@ wvlet server --allow-remote s3://bucket/sales/ --allow-remote https://data.examp
 - A DuckDB connector on a server opens no files, local or remote, even under an allowed prefix: `read_csv(...)`, `copy ... to`, `attach`, installing extensions, and changing DuckDB settings fail with `PERMISSION_DENIED`. Its in-memory tables work as usual, but a query that needs more memory than DuckDB has fails instead of using the disk. Read files with the wvlet engine, the server's default.
 - `--duckdb-external-access` lifts this for every user of the server, who can then open any file and URL that the server can. Copying tables of a source connector (such as Slack) into DuckDB and writing files from flow stages on DuckDB need it.
 - Trino and Snowflake read files with their own access, not the server's, so these options don't apply to what raw SQL and table functions name there. Restrict it in that engine, and grant `usage` on the connection (see [Access control](#access-control)) only to users who may use it. A server shared by users you don't trust needs an access policy.
+- With an access policy, these prefixes are for admins only. Other users read the [storage locations](#storage-locations) that they have a grant on.
+
+### Storage locations
+
+To share the folders of a bucket between users or teams, name each folder in `locations.jsonc`, and grant it like a table. A location is a prefix that ends with `/`, on S3, another object store, or https:
+
+```jsonc title='~/.wvlet/server/locations.jsonc'
+{
+  "locations": {
+    "sales": { "path": "s3://my-bucket/sales/" },
+    "hr": { "path": "s3://my-bucket/hr/" }
+  }
+}
+```
+
+```wvlet
+grant read on location sales to group analysts
+grant read on location hr to user 'dana@example.com'
+```
+
+An analyst can then run `from 's3://my-bucket/sales/2026/*.parquet'`, and gets `PERMISSION_DENIED` for any other path. Groups are those of your identity provider, or of `access.json`.
+
+- `read` reads files, and `write` stands for writing them. The server itself doesn't write remote files yet, but a `location` in the properties of a Trino or Snowflake table or schema needs `write`. Other users than admins write such properties as plain values, not as expressions. `ownership` includes both, and lets its holder grant them to others.
+- A location also allows its files to be read, so it needs no `--allow-remote`.
+- No location can be inside another one, so a path is in one location at most. The server doesn't start otherwise.
+- A table reads only files of its own location. An Iceberg table whose metadata names files elsewhere fails with `PERMISSION_DENIED`, and so does a file that redirects elsewhere.
+- The error for a location without a grant is the same as for a path in no location, so it doesn't tell what exists.
+- `import database` and `create database` need an admin, whatever the location.
+- All users' reads still use the server's own credentials, so give those only the access that the locations need.
+- Names have lower-case letters, digits, `_`, and `-`. Quote one with `-`, as in `location 'eu-sales'`. Restart the server after changing the file. Grants apply without a restart.
 
 ## Webhooks
 
@@ -644,7 +674,7 @@ With an `access.json` in its [settings folder](#server-settings), the server che
 - A privilege granted on an object it doesn't apply to, such as `run_job` on a catalog, fails with `INVALID_ARGUMENT`.
 - A grant on a catalog or schema covers what is inside it, including tables created later. `usage` is the exception: it shows only the object it is granted on, so a user can see a catalog and only some of its schemas. Any other privilege on an object also shows that object, but not what contains it: to query a table granted by itself, a user also needs `usage` on its catalog and schema.
 - Catalogs and schemas a user can't see are absent: `show` statements skip them, and a query that names them fails with "not found". A visible table without `read` fails with `PERMISSION_DENIED`.
-- Raw SQL (`sql"…"`) and table functions need `usage` on the connection, since Wvlet can't check what the SQL reads. Local file paths need an admin.
+- Raw SQL (`sql"…"`) and table functions need `usage` on the connection, since Wvlet can't check what the SQL reads. Local file paths need an admin, and remote ones a grant on their [storage location](#storage-locations).
 - The server reads the file when it starts and fails to start if the file is invalid, or if it has users but the file is missing. Edits are picked up on the next query; an invalid edit is logged and the last valid policy stays in effect.
 
 Grant and revoke with statements instead of editing the file. They change the policy file, not the backend's own grants, and apply to the next query:
@@ -660,7 +690,7 @@ show grants to group analysts
 show grants
 ```
 
-- Objects are `catalog` (or `database`), `schema`, `table`, `connection`, `org`, and `project`. Unqualified names use the current catalog and schema. Grantees are `user`, `group`, and `org`; quote names such as email addresses.
+- Objects are `catalog` (or `database`), `schema`, `table`, `connection`, `org`, `project`, `machine`, and `location`. Unqualified names use the current catalog and schema. Grantees are `user`, `group`, and `org`; quote names such as email addresses.
 - `grant`, `revoke`, and `show grants on` need `ownership` on the object, or an admin. `show grants to` a group or org needs membership in it.
 - SQL files take `GRANT SELECT ON orders TO alice` too: the object kind defaults to `table` and the grantee to `user`.
 - Writing grants rewrites the file, so its comments are dropped.

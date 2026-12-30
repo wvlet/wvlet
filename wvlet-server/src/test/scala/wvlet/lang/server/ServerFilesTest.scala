@@ -1,5 +1,6 @@
 package wvlet.lang.server
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
@@ -55,13 +56,48 @@ class ServerFilesTest extends UniTest:
     env.add("api-keys.json", keys)
     env.load().apiKeys shouldBe Some(s"${env.folder}/api-keys.json")
     env.load().accessPolicy shouldBe None
-    Seq("access.json", "queues.jsonc", "machines.jsonc", "workers.jsonc").foreach(env.add(_, "{}"))
+    Seq("access.json", "queues.jsonc", "machines.jsonc", "workers.jsonc", "locations.jsonc")
+      .foreach(env.add(_, "{}"))
     val c = env.load()
     c.accessPolicy shouldBe Some(s"${env.folder}/access.json")
     c.queues shouldBe Some(s"${env.folder}/queues.jsonc")
     c.machines shouldBe Some(s"${env.folder}/machines.jsonc")
     c.clusterWorkerLauncher shouldBe Some(s"${env.folder}/workers.jsonc")
+    c.locations shouldBe Some(s"${env.folder}/locations.jsonc")
   }
+
+  test("allow the paths of locations.jsonc, and keep the job log out of them") {
+    val env = Env()
+    env.add(
+      "locations.jsonc",
+      """{"locations": {
+        |  // The files of the sales team
+        |  "sales": {"path": "s3://lake/sales/"},
+        |}}""".stripMargin
+    )
+    val c = env.load()
+    c.locationConfig.paths shouldBe Map("sales" -> "s3://lake/sales/")
+    c.remoteAccessPolicy.toString shouldBe "s3://lake/sales/"
+    intercept[WvletLangException] {
+      c.copy(jobLog = Some("s3://lake/sales/jobs")).jobStoreConfig
+    }.getMessage shouldContain "locations.jsonc"
+  }
+
+  for text <- Seq(
+      """{"sales": {"path": "s3://lake/sales/"}}""",
+      """{"locations": {"sales": "s3://lake/sales/"}}""",
+      """{"locations": {"sales": {}}}""",
+      """{"locations": {"sales": {"path": "s3://lake/sales"}}}""",
+      """{"locations": {"sales": {"path": "s3://lake/sales/", "key": "x"}}}""",
+      """{"locations": {"a": {"path": "s3://lake/"}, "b": {"path": "s3://lake/b/"}}}"""
+    )
+  do
+    test(s"refuse the locations ${text}") {
+      val env = Env()
+      env.add("locations.jsonc", text)
+      intercept[WvletLangException](env.load().remoteAccessPolicy).statusCode shouldBe
+        StatusCode.INVALID_ARGUMENT
+    }
 
   // One value of each setting, other than its default
   private val values = Seq(
@@ -142,8 +178,15 @@ class ServerFilesTest extends UniTest:
 
   test("have every field of the configuration in a file or on the command line") {
     val perStart = Set("workDir", "openBrowser", "quitImmediately", "prepareTPCH", "authToken")
-    val files    = Set("apiKeys", "accessPolicy", "queues", "machines", "clusterWorkerLauncher")
-    val fields   = WvletServerConfig().productElementNames.toSet
+    val files    = Set(
+      "apiKeys",
+      "accessPolicy",
+      "queues",
+      "machines",
+      "locations",
+      "clusterWorkerLauncher"
+    )
+    val fields = WvletServerConfig().productElementNames.toSet
     fields -- perStart -- files - "settingsFolder" - "authenticationNone" shouldBe
       values.map(_._1).toSet - "authentication"
     (WvletServerOptions().productElementNames.toSet -- fields) shouldBe Set.empty

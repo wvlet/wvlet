@@ -40,6 +40,13 @@ final class RemoteLocation private (
 ):
   def isHttp: Boolean = RemoteLocation.isHttpScheme(scheme)
 
+  /** The scheme that names its kind of store: `azure://` and `az://` paths are the same */
+  def storeScheme: String =
+    if scheme == "azure" then
+      "az"
+    else
+      scheme
+
   /** Whether the host is this machine, the only one that plain http may read from */
   def isLoopback: Boolean = RemoteLocation.loopbackHosts.contains(host)
 

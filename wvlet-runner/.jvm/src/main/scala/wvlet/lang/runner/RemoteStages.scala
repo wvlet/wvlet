@@ -194,7 +194,8 @@ private[runner] class RemoteStages(
       request = request,
       access =
         Option.when(ctx.global.isAccessControlled)(FlowStageAccess(ctx.global.principal, needs)),
-      remotePaths = remotePathsOf(RemoteAccess.policy)
+      remotePaths = remotePathsOf(RemoteAccess.policy),
+      locations = locationsOf(RemoteAccess.policy)
     ),
     progress
   )
@@ -212,6 +213,14 @@ private[runner] object RemoteStages:
         Some(p.paths)
       case RemoteAccessPolicy.Open =>
         None
+
+  /** The prefixes of the named locations of a policy */
+  def locationsOf(policy: RemoteAccessPolicy): Map[String, String] =
+    policy match
+      case p: RemoteAccessPolicy.AllowPrefixes =>
+        p.locationPaths
+      case RemoteAccessPolicy.Open =>
+        Map.empty
 
   /**
     * The connector properties that another process gets. Never add one that may hold a credential
