@@ -320,12 +320,13 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       AccessCheck.checkNamesAtRun(bound)
       bound.asInstanceOf[P]
 
-  private def checkDatabaseAlias(ddl: TopLevelStatement)(using Context): Unit =
+  private def checkDatabaseAlias(ddl: TopLevelStatement)(using ctx: Context): Unit =
     val alias =
       ddl match
         case a: AttachDatabase =>
           Some(a.alias)
-        case c: CreateDatabase =>
+        // A server refuses every name that is taken with the same message
+        case c: CreateDatabase if !ctx.global.sharesDatabases =>
           Some(c.alias)
         case _ =>
           None

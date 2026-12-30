@@ -214,6 +214,7 @@ class ServerFilesTest extends UniTest:
       "queues",
       "machines",
       "locations",
+      "databases",
       "clusterWorkerLauncher"
     )
     val fields = WvletServerConfig().productElementNames.toSet

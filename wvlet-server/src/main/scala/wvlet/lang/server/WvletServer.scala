@@ -16,6 +16,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.runner.WebhookTargets
 import wvlet.lang.runner.engine.Accelerators
+import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.distributed.ModeOptions
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.distributed.ClusterTls
@@ -100,8 +101,8 @@ import scala.util.control.NonFatal
   * [[WvletServerOptions]] of the command line over them
   *
   * @param apiKeys
-  *   the path of the API keys, as `accessPolicy`, `queues`, `machines`, `locations`, and
-  *   `clusterWorkerLauncher` are the paths of their files
+  *   the path of the API keys, as `accessPolicy`, `queues`, `machines`, `locations`, `databases`,
+  *   and `clusterWorkerLauncher` are the paths of their files
   * @param authenticationNone
   *   whether the settings say that everyone who reaches the server is its admin
   * @param settingsFolder
@@ -162,6 +163,7 @@ case class WvletServerConfig(
     clusterExchange: Option[String] = None,
     machines: Option[String] = None,
     locations: Option[String] = None,
+    databases: Option[String] = None,
     authenticationNone: Boolean = false,
     settingsFolder: Option[String] = None
 ):
@@ -906,9 +908,23 @@ object WvletServer extends LogSupport:
     .onShutdown(_.close())
     // Explicit provider: ConnectorProvider's `factories` parameter has a default the DI layer
     // shouldn't try to resolve
-    .bindProvider { (workEnv: WorkEnv, cluster: ServerCluster) =>
-      ConnectorProvider(workEnv, cluster = cluster.accelerator)
+    .bindProvider { (workEnv: WorkEnv, cluster: ServerCluster, shared: SharedDatabasesOfServer) =>
+      ConnectorProvider(workEnv, cluster = cluster.accelerator, sharedDatabases = shared.databases)
     }
+    .add(sharedDatabaseDesign)
+
+  // Reached with the settings of the engine that serves them
+  private def sharedDatabaseDesign: Design = Design
+    .newSilentDesign
+    .bindProvider { (conf: WvletServerConfig, profile: Profile) =>
+      val engine = profile.connectors.find(WvletEngineSession.isInProcess)
+      SharedDatabasesOfServer(
+        conf
+          .databases
+          .map(p => ServerDatabases(Path.of(p), engine.fold(S3Settings.default)(S3Settings.of)))
+      )
+    }
+    .onShutdown(_.close())
 
   /**
     * Script runner sessions and the query service. A separate method from `design`, whose DI
@@ -1077,24 +1093,28 @@ object WvletServer extends LogSupport:
 
   private def flowJobDesign(access: AccessControl, queryConfig: QueryManagerConfig): Design = Design
     .newSilentDesign
+    .bindProvider((cluster: StageCluster, shared: SharedDatabasesOfServer) =>
+      FlowResources(cluster, shared)
+    )
     // Flow runs share the queues of the queries. Closed first, so that waiting runs stay waiting
     .bindProvider {
       (
           store: JobStore,
           admission: JobAdmission,
           threads: ThreadManager,
-          cluster: StageCluster,
-          machines: MachineTasks
+          machines: MachineTasks,
+          resources: FlowResources
       ) =>
         FlowJobs(
           store,
           admission,
           access,
           threads,
-          cluster,
+          resources.cluster,
           machines.commandsOf(_, outlivesRun = true),
           MachineStagePools(machines),
-          queryConfig.maxQueryRunTime
+          queryConfig.maxQueryRunTime,
+          resources.shared.databases
         )
     }
     .onShutdown(_.close())

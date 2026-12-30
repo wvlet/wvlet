@@ -33,6 +33,7 @@ import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.runner.FlowExecutor
 import wvlet.lang.runner.FlowRunLauncher
 import wvlet.lang.runner.FlowRunLauncher.LoadedFlows
+import wvlet.lang.runner.engine.SharedDatabases
 import wvlet.lang.runner.FlowRunOptions
 import wvlet.lang.runner.FlowRunRecord
 import wvlet.lang.runner.FlowRunStore
@@ -81,6 +82,8 @@ object StageCluster:
   *   runs the query stages of runs whose queue targets a pool
   * @param maxStatementTime
   *   how long a statement of a stage may run
+  * @param sharedDatabases
+  *   the databases that every flow reads by name
   */
 class FlowJobs(
     store: JobStore,
@@ -90,7 +93,8 @@ class FlowJobs(
     cluster: StageCluster = StageCluster.none,
     val commands: Principal => Option[CommandRunner] = _ => None,
     pools: StagePools = StagePools.none,
-    maxStatementTime: Option[FiniteDuration] = None
+    maxStatementTime: Option[FiniteDuration] = None,
+    val sharedDatabases: Option[SharedDatabases] = None
 ) extends AutoCloseable
     with LogSupport:
   import FlowJobs.*
@@ -333,8 +337,11 @@ class FlowJobs(
             endOf(
               run.body(
                 p => stagesOf(job, p),
-                FlowRunOptions(cluster = clusterOf(job), maxStatementTime = maxStatementTime)
-                  .withWaitForRunSlot(isQueued)
+                FlowRunOptions(
+                  cluster = clusterOf(job),
+                  maxStatementTime = maxStatementTime,
+                  sharedDatabases = sharedDatabases
+                ).withWaitForRunSlot(isQueued)
                   .withIsCancelRequested(() => run.cancelRequested)
                   .withStageSlots(stageSlotsOf(job))
               )

@@ -248,6 +248,7 @@ class WvletScriptRunner(
     try
       newUnit.sourceFile.hideParameters(queryProgressMonitor.parameterValues)
       queryProgressMonitor.sessionSecretsFound(compiler.secretsOfTexts)
+      queryExecutor.shareDatabases(compiler.global)
       queryProgressMonitor.startCompile(newUnit)
       val rootContext: Either[Throwable, Context] =
         cached match

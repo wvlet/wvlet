@@ -34,6 +34,7 @@ import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.codegen.KeyFilterSQL
+import java.util.concurrent.ConcurrentHashMap
 import scala.collection.mutable
 import wvlet.lang.engine.runtime.PlanAccelerator
 import wvlet.lang.engine.QueryClock
@@ -279,10 +280,75 @@ class WvletEngineSession private (
   private val memoryDatabases: mutable.Set[String] =
     shared.fold(mutable.LinkedHashSet.empty[String])(_.memoryDatabases)
 
+  // The names of the server's shared databases, with why one can't be read now
+  private val sharedNames: ConcurrentHashMap[String, Option[String]] =
+    owner.orElse(shared).fold(ConcurrentHashMap[String, Option[String]]())(_.sharedNames)
+
   private def isAttached(alias: String): Boolean = lock.synchronized {
     val a = alias.toLowerCase
-    attached.contains(a) || memoryDatabases(a)
+    attached.contains(a) || memoryDatabases(a) || sharedNames.containsKey(a)
   }
+
+  private val warnedNames = ConcurrentHashMap.newKeySet[String]()
+
+  /** Whether `name` is a shared database here, or can become one */
+  private[runner] def canShare(name: String): Boolean =
+    sharedNames.containsKey(name) || sharedSession.canTakeDatabase(name)
+
+  private def canTakeDatabase(name: String): Boolean =
+    try
+      checkAlias(name)
+      true
+    catch
+      case e: WvletLangException =>
+        warnHidden(name, e.getMessage)
+        false
+
+  /** Tell the operator, once, why the shared database `name` can't have its name here */
+  private[runner] def warnHidden(name: String, why: String): Unit =
+    if sharedSession.warnedNames.add(name) then
+      warn(s"The shared database ${name} is not visible: ${why}")
+
+  /** Whether the shared database `name` can be read here */
+  private[runner] def hasShared(name: String): Boolean = Option(sharedNames.get(name)).exists(
+    _.isEmpty
+  )
+
+  /** Held to share databases. Never taken by a thread that is in `lock` */
+  private[runner] def sharingLock: AnyRef = sharedNames
+
+  /** Let every client of this session read the shared database `db` by its name */
+  private[runner] def share(db: SharedDatabase): Unit = sharedSession.shareHere(db)
+
+  private def shareHere(db: SharedDatabase): Unit =
+    if !hasShared(db.name) then
+      // The name is taken before anyone can find the database
+      sharedNames.put(db.name, Some(db.catalog.left.getOrElse("the server is opening it")))
+      db.catalog
+        .foreach { catalog =>
+          try
+            installAt(db.root, db.name, catalog)
+            sharedNames.put(db.name, None)
+          catch
+            // It must not fail the statements that don't read it
+            case NonFatal(e) =>
+              warn(s"The shared database ${db.name} can't be read: ${e.getMessage}")
+              sharedNames.put(db.name, Some(SharedDatabases.AskOperator))
+        }
+
+  // Why the shared database that table `key` is in can't be read
+  private def checkReadable(key: String): Unit =
+    if !sharedNames.isEmpty then
+      key.split("\\.").toList match
+        case db :: _ :: _ :: Nil =>
+          Option(sharedNames.get(db.toLowerCase))
+            .flatten
+            .foreach { why =>
+              throw StatusCode
+                .CATALOG_NOT_FOUND
+                .newException(s"Database ${db} can't be opened now: ${why}")
+            }
+        case _ =>
 
   // The profile's hosted catalogs, by lower-case name
   private val hosted: Map[String, HostedCatalog] =
@@ -1312,6 +1378,7 @@ class WvletEngineSession private (
 
   private def targetWarehouse(key: String): Option[Warehouse] =
     checkNotHosted(key)
+    checkReadable(key)
     key.split("\\.").toList match
       case a :: s :: _ :: Nil if lock.synchronized(memoryDatabases(a.toLowerCase)) =>
         if !Warehouse.sameName(s, "main") then
@@ -1759,6 +1826,8 @@ class WvletEngineSession private (
           (key, None)
         case i =>
           (key.substring(0, i), Some(key.substring(i + 1)))
+    if !key.startsWith(ShowKeyPrefix) then
+      checkReadable(base)
     if key.startsWith(ShowKeyPrefix) then
       Some(showTable(key))
     else if base.equalsIgnoreCase("system.catalogs") then
@@ -1982,6 +2051,9 @@ class WvletEngineSession private (
 
   private def attachAt(root: String, alias: String, catalog: LogCatalog): Unit =
     checkAlias(alias)
+    installAt(root, alias, catalog)
+
+  private def installAt(root: String, alias: String, catalog: LogCatalog): Unit =
     val name   = alias.toLowerCase
     val shared = lock.synchronized(openCatalogs.getOrElseUpdate(catalog.id, catalog))
     install(
@@ -2686,6 +2758,21 @@ class WvletEngineSession private (
           .NOT_IMPLEMENTED
           .newException(s"The in-memory database ${d} has only the schema main")
       }
+
+  /** The folder that `create database` or `import database` names, which options don't change */
+  private[runner] def databaseFolderOf(c: CreateDatabase)(using Context): String =
+    outsideTransaction("create database")
+    c.options
+      .headOption
+      .foreach { o =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"A server opens databases with its own settings, so ${o.key.fullName} can't be set",
+            o.sourceLocation
+          )
+      }
+    folderRoot(c.path)
 
   private def createDatabase(c: CreateDatabase)(using Context): Unit =
     val alias   = c.alias.leafName

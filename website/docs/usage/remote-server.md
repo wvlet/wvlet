@@ -33,9 +33,9 @@ A server that is more than your own keeps its settings in files, in the folder `
 
 Then `wvlet server` needs no options, and it logs the folder it read. The [reference](cli-reference.md#server-files) lists all settings.
 
-The other files are beside it: `api-keys.json` for [users](#users-and-sign-in), `access.json` for [access control](#access-control), `queues.jsonc` for [queues](#queues), `machines.jsonc` for [commands on machines](#commands-on-machines), `locations.jsonc` for [storage locations](#storage-locations), and `workers.jsonc` for [cluster workers on AWS](../engines/wvlet-engine-cluster-deploy.md#aws-ecs). The names are fixed, so nothing has to say where they are.
+The other files are beside it: `api-keys.json` for [users](#users-and-sign-in), `access.json` for [access control](#access-control), `queues.jsonc` for [queues](#queues), `machines.jsonc` for [commands on machines](#commands-on-machines), `locations.jsonc` for [storage locations](#storage-locations), `databases.json` for [shared databases](#shared-databases), and `workers.jsonc` for [cluster workers on AWS](../engines/wvlet-engine-cluster-deploy.md#aws-ecs). The names are fixed, so nothing has to say where they are.
 
-- The server reads the files when it starts, and doesn't start if one has a mistake or can't be read. Only changes of `access.json` apply without a restart.
+- The server reads the files when it starts, and doesn't start if one has a mistake or can't be read. Only changes of `access.json`, and new entries of `databases.json`, apply without a restart.
 - An option on the command line replaces its setting for that start.
 - `server.jsonc` holds no secrets. Give the server its token in `WVLET_SERVER_TOKEN`, and its cluster token in `WVLET_CLUSTER_TOKEN` or `WVLET_CLUSTER_TOKEN_FILE`.
 - Folders in it, such as `jobsDir`, are absolute paths.
@@ -633,7 +633,7 @@ An analyst can run `from 's3://my-bucket/sales/2026/*.parquet'`, and gets `PERMI
 - No location can be inside another one, so a path is in one location at most. The server doesn't start otherwise.
 - A table reads only files of its own location. An Iceberg table whose metadata names files elsewhere fails with `PERMISSION_DENIED`, and so does a file that redirects elsewhere.
 - The error for a location without a grant is the same as for a path in no location, so it doesn't tell what exists.
-- `import database` and `create database` need an admin, whatever the location.
+- `import database` needs an admin, whatever the location. Other users can [create a shared database](#create-a-database-as-a-user) in a location.
 - Reads and writes use the server's own credentials, unless the location has [a role](#let-s3-check-each-user).
 - Names have lower-case letters, digits, `_`, and `-`. Quote one with `-`, as in `location 'eu-sales'`. Restart the server after changing the file. Grants apply without a restart.
 
@@ -662,6 +662,57 @@ With a `role`, the server doesn't read a location with its own credentials. It a
 - Keep L-Store databases, and the files of a connector's `tables`, outside of such a location.
 
 For an S3-compatible store without STS, set `"profile"` to the name of an AWS profile on the server instead of `role`. The keys of that profile are used for every user with a grant, so the store itself can't tell users apart.
+
+### Shared databases
+
+On a server with an access policy, a database made with `create database` is there for everyone with a grant, by its name and without an `import`. It works in queries, the web UI, the CLI, JDBC, and flows, and is still there after a restart:
+
+```wvlet
+create database 's3://my-bucket/lake/sales' as sales
+
+from 's3://my-bucket/raw/orders.parquet'
+save to sales.main.orders
+```
+
+```wvlet
+grant read on database sales to group analysts
+```
+
+An analyst then runs `from sales.orders`. For users without a grant, the database doesn't exist: they don't see it in `show catalogs`, and its tables are not found.
+
+The server keeps the list in `databases.json`, which you can edit too:
+
+```json title='~/.wvlet/server/databases.json'
+{
+  "databases": {
+    "sales": {"path": "s3://my-bucket/lake/sales"},
+    "staff": {"path": "/data/staff"}
+  }
+}
+```
+
+- The databases are [L-Store databases](../engines/wvlet-engine-lstore.md). An entry doesn't create one: the folder must hold it. To share a database that exists already, add it here, or run `create database '<path>' as <name> if not exists` as an admin.
+- A new entry takes effect without a restart. A removed entry, or a new path, takes effect at the next start. Removing an entry deletes no files.
+- `create database` rewrites the file, so comments in it are lost.
+- If a database can't be opened, the server starts without it and tries again every 30 seconds. Its name stays reserved meanwhile, and the server's log has the reason.
+- A name has lower-case letters, digits, and `_`. If a connector, or a schema of the Wvlet engine, has that name, it keeps it and the database isn't visible. The log has a warning. An entry that you add with the name of a DuckDB, Trino, or Snowflake schema wins: `<name>.<table>` then reads the database. `create database` refuses such a name.
+- No database can be inside another one's folder, and no `save to` a path can write into the folder of a shared database.
+- Grants on a database protect its tables, not its files: users with `read` on the location that holds it can read the files by their paths. Keep databases in a location of their own.
+- `import database` still opens a database for all sessions until the server restarts. It isn't added to the list.
+- A database can't be in a location with [a role](#let-s3-check-each-user).
+- Flow stages that use a shared database run on the server, not on a pool.
+
+#### Create a database as a user
+
+Users who aren't admins can create a database with `create` on their org, and `read` and `write` on the location of its folder:
+
+```wvlet
+grant create on org acme to group analysts
+grant read on location sales to group analysts
+grant write on location sales to group analysts
+```
+
+The user owns the new database, and can grant others access to it. The folder must not hold a database yet. The server refuses a name that is taken, also when the user can't see what has it, or when a grant on that name exists.
 
 ## Webhooks
 

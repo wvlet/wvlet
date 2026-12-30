@@ -627,6 +627,7 @@ The server reads its other settings from the folder `~/.wvlet/server/`, or `serv
 | `queues.jsonc` | Job queues with their limits, and the rules that choose one for each query. See [Queues](./remote-server.md#queues) |
 | `machines.jsonc` | The machines and pools that run commands. See [Commands on machines](./remote-server.md#commands-on-machines) |
 | `locations.jsonc` | Folders of remote files that users can be granted. See [Storage locations](./remote-server.md#storage-locations) |
+| `databases.json` | Databases that every user with a grant sees by name. `create database` adds to it. See [Shared databases](./remote-server.md#shared-databases) |
 | `workers.jsonc` | Where on [AWS ECS](../engines/wvlet-engine-cluster-deploy.md#aws-ecs) the workers of `clusterWorkers` start (default: as processes on the server's machine) |
 
 With the folder, the server needs users or a token, unless `server.jsonc` says otherwise. See [Server settings](./remote-server.md#server-settings) for that and for examples.

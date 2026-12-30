@@ -1,0 +1,302 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.server
+
+import wvlet.lang.access.Grant
+import wvlet.lang.access.Grantee
+import wvlet.lang.access.Privilege
+import wvlet.lang.access.SecurableObject
+import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.lstore.LogCatalog
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.runner.engine.NewSharedDatabase
+import wvlet.lang.runner.engine.SharedDatabase
+import wvlet.lang.runner.engine.SharedDatabases
+import wvlet.lang.server.job.ConfigReader
+import wvlet.lang.server.job.StageCluster
+import wvlet.uni.json.JSON
+import wvlet.uni.log.LogSupport
+
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.FileTime
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import scala.collection.immutable.ListMap
+import scala.util.control.NonFatal
+
+/** Reads and writes the text of `databases.json`: the folder of each shared database by its name */
+object DatabaseConfig:
+  def parse(text: String, path: String = ServerFiles.Databases): ListMap[String, String] =
+    val reader = ConfigReader(s"databases file ${path}")
+    val all    = reader
+      .parse(text, Set("databases"))
+      .get("databases")
+      .toSeq
+      .flatMap(reader.fields(_, "databases", Set.empty))
+      .map { (given_, body) =>
+        val name   = given_.toLowerCase
+        val what   = s"database '${given_}'"
+        val folder = reader
+          .fields(body, what, Set("path"))
+          .get("path")
+          .map(reader.textOf(_, s"the path of ${what}").stripSuffix("/"))
+          .getOrElse(reader.fail(s"${what} needs a path"))
+        if !SharedDatabases.isValidName(name) then
+          reader.fail(
+            s"${what} needs another name: one of letters, digits, and _ that Wvlet doesn't use itself"
+          )
+        if !RemoteAccess.isRemote(folder) && !Path.of(folder).isAbsolute then
+          reader.fail(s"the path of ${what} must be absolute, but is ${folder}")
+        name -> (
+          if RemoteAccess.isRemote(folder) then
+            folder
+          else
+            Path.of(folder).normalize.toString
+        )
+      }
+    all
+      .groupBy(_._1)
+      .find(_._2.size > 1)
+      .foreach((name, _) => reader.fail(s"it has two databases named ${name}"))
+    all
+      .combinations(2)
+      .collectFirst {
+        case Seq((a, x), (b, y)) if overlaps(x, y) =>
+          (a, b)
+      }
+      .foreach((a, b) => reader.fail(s"the folders of ${a} and ${b} are inside one another"))
+    ListMap.from(all)
+
+  end parse
+
+  def render(databases: Iterable[(String, String)]): String =
+    def q(s: String): String = JSON.JSONString(s).toJSON
+    databases
+      .map((name, path) => s"""    ${q(name)}: {"path": ${q(path)}}""")
+      .mkString("{\n  \"databases\": {\n", ",\n", "\n  }\n}\n")
+
+  /** Whether two folders are the same, or one is inside the other */
+  def overlaps(a: String, b: String): Boolean =
+    // Two schemes of one store
+    def key(p: String) = s"${p.stripSuffix("/").replaceFirst("^azure://", "az://")}/"
+    val (x, y)         = (key(a), key(b))
+    x.startsWith(y) || y.startsWith(x)
+
+end DatabaseConfig
+
+/**
+  * The databases in the file `path`, which [[ServerFiles.Databases]] names. An invalid file stops
+  * the server; a later edit that is invalid keeps the last good list. A database that can't be
+  * opened doesn't stop anything: it is tried again every `retryMillis`.
+  *
+  * Entries that an edit adds are opened in the background. One that it removes or moves stays as it
+  * is until a restart
+  */
+class ServerDatabases(
+    path: Path,
+    s3: S3Settings = S3Settings.default,
+    retryMillis: Long = ServerDatabases.RetryMillis,
+    startMillis: Long = ServerDatabases.StartMillis
+) extends SharedDatabases
+    with AutoCloseable
+    with LogSupport:
+
+  private type Stamp = Option[(FileTime, Long)]
+
+  private val databases = ConcurrentHashMap[String, SharedDatabase]()
+
+  @volatile
+  private var list: Seq[SharedDatabase] = Nil
+
+  @volatile
+  private var seen: Stamp = stampNow
+
+  @volatile
+  private var closed = false
+
+  // Held to change the list, and by `create` during its requests to the storage
+  private val changes = Object()
+
+  private def stampNow: Stamp =
+    Option.when(Files.exists(path))((Files.getLastModifiedTime(path), Files.size(path)))
+
+  private def read(): ListMap[String, String] =
+    if Files.exists(path) then
+      DatabaseConfig.parse(Files.readString(path), path.toString)
+    else
+      ListMap.empty
+
+  add(read())
+  openAll(startMillis)
+
+  private val opener = Thread
+    .ofVirtual()
+    .name("wvlet-shared-databases")
+    .start { () =>
+      try
+        while !closed do
+          Thread.sleep(retryMillis)
+          openAll(retryMillis)
+      catch
+        case _: InterruptedException =>
+    }
+
+  override def close(): Unit =
+    closed = true
+    opener.interrupt()
+
+  private def add(entries: Iterable[(String, String)]): Unit =
+    entries.foreach { (name, root) =>
+      val db = databases.computeIfAbsent(
+        name,
+        _ => SharedDatabase(name, root, Left("the server is opening it"))
+      )
+      if db.root != root then
+        warn(s"The new path of database ${name} takes effect when the server restarts")
+    }
+    publish()
+
+  private def publish(): Unit =
+    import scala.jdk.CollectionConverters.*
+    // One at a time, or an older list could replace a newer one
+    databases.synchronized {
+      list = databases.values().asScala.toSeq.sortBy(_.name)
+    }
+
+  // Opens what isn't open yet, all at once, and waits for it for a while
+  private def openAll(waitMillis: Long): Unit =
+    val closedOnes = list.filter(_.catalog.isLeft)
+    val done       = CountDownLatch(closedOnes.size)
+    closedOnes.foreach { db =>
+      Thread
+        .ofVirtual()
+        .start { () =>
+          try open(db)
+          finally done.countDown()
+        }
+    }
+    done.await(waitMillis, TimeUnit.MILLISECONDS)
+
+  private def open(db: SharedDatabase): Unit =
+    val opened: Either[String, LogCatalog] =
+      try
+        Right(LogWarehouse.open(db.root, s3 = s3))
+      catch
+        case NonFatal(e) =>
+          warn(s"Database ${db.name} at ${db.root} can't be opened: ${e.getMessage}")
+          Left(SharedDatabases.AskOperator)
+    databases.computeIfPresent(
+      db.name,
+      (_, now) =>
+        if now.catalog.isRight then
+          now
+        else
+          now.copy(catalog = opened)
+    )
+    publish()
+
+  override def current(): Seq[SharedDatabase] =
+    if stampNow != seen then
+      changes.synchronized {
+        val stamp = stampNow
+        if stamp != seen then
+          seen = stamp
+          try
+            val known = databases.keySet()
+            val fresh = read()
+            val isNew = fresh.keys.exists(!known.contains(_))
+            add(fresh)
+            if isNew then
+              Thread.ofVirtual().start(() => openAll(retryMillis))
+          catch
+            case NonFatal(e) =>
+              error(s"Keeping the last list of databases: ${e.getMessage}")
+      }
+    list
+
+  override def create(db: NewSharedDatabase): Unit = changes.synchronized {
+    val access  = db.accessControl
+    val isAdmin = access.isAdmin(db.principal)
+    // As the file is now, so that an edit since then isn't lost. An invalid one fails here
+    val entries = read()
+    // Those who have grants on the name would take the new database for the one that they know
+    def hasGrants = access.listGrants().exists(g => ServerDatabases.isIn(g.obj, db.name))
+    if databases.containsKey(db.name) || entries.contains(db.name) || (!isAdmin && hasGrants) then
+      throw SharedDatabases.nameTaken(db.name)
+    if (entries.values ++ list.map(_.root)).exists(DatabaseConfig.overlaps(_, db.root)) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "A shared database is in this folder, around it, or inside it. Choose another folder"
+        )
+    val catalog =
+      if !db.ifNotExists then
+        LogWarehouse.create(db.root, s3 = s3)
+      else if isAdmin then
+        LogWarehouse.openOrCreate(db.root, s3 = s3)
+      else if LogWarehouse.exists(db.root, s3 = s3) then
+        throw StatusCode
+          .PERMISSION_DENIED
+          .newException("Only an admin may share a database that exists already")
+      else
+        LogWarehouse.create(db.root, s3 = s3)
+    val file =
+      if Files.exists(path) then
+        path.toRealPath()
+      else
+        path
+    PrivateFile.replace(file, DatabaseConfig.render(entries.toSeq :+ (db.name -> db.root)))
+    if !isAdmin then
+      val owns = Grant(
+        Privilege.ownership,
+        SecurableObject.catalog(db.name),
+        Grantee.User(db.principal.user)
+      )
+      try
+        access.grant(owns)
+      catch
+        case NonFatal(e) =>
+          PrivateFile.replace(file, DatabaseConfig.render(entries))
+          throw e
+      db.accessAudit.changed(db.principal, isGrant = true, Seq(owns))
+    databases.put(db.name, SharedDatabase(db.name, db.root, Right(catalog)))
+    // `current` reads the file again, with what else an operator added to it
+    publish()
+    info(s"${db.principal} created database ${db.name} at ${db.root}")
+  }
+
+end ServerDatabases
+
+object ServerDatabases:
+  /** How often a database that can't be opened is tried again */
+  val RetryMillis: Long = 30_000L
+
+  /** How long the start of a server waits for its databases */
+  val StartMillis: Long = 10_000L
+
+  private def isIn(obj: SecurableObject, database: String): Boolean = obj
+    .selfAndAncestors
+    .contains(SecurableObject.catalog(database))
+
+/** What flow runs share with the queries of the server */
+private[server] case class FlowResources(cluster: StageCluster, shared: SharedDatabasesOfServer)
+
+/** The shared databases of a server that may have none */
+private[server] class SharedDatabasesOfServer(val databases: Option[ServerDatabases])
+    extends AutoCloseable:
+  override def close(): Unit = databases.foreach(_.close())
