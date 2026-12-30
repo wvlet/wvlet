@@ -30,7 +30,7 @@ Wvlet queries (saved as .wv files) provide a natural way to describe data proces
 
 For overcoming this shortcoming of SQL, Wvlet starts from a table scan statement `from ...`, and the result can be streamlined to the next processing operators like `where`, `group by`, `select`, etc., as if passing table values through [a pipe](https://en.wikipedia.org/wiki/Pipeline_(Unix)) to the next operator: 
 
-```sql
+```wvlet skip
 from (table)
 where (filtering condition)
 ...

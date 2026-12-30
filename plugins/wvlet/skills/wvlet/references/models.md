@@ -166,7 +166,7 @@ from sales.orders
 where status = 'paid'
 ```
 
-`type point = { x: long, y: long }` declares a structural type; `trait t extends string = { def ... }`
+`type point = { x: long  y: long }` declares a structural type; `trait t extends string = { def ... }`
 attaches methods to a type; `table b like a` copies a shape.
 
 ## Loops

@@ -1149,9 +1149,10 @@ lazy val docsRunner = project
     uniUiCssFile   := baseDirectory.value / "target" / "uni-ui.css",
     Test / jsEnv   := Def.uncached(new org.scalajs.jsenv.nodejs.NodeJSEnv()),
     docExamplesGen := {
-      val websiteDir = (ThisBuild / baseDirectory).value / "website"
+      val rootDir    = (ThisBuild / baseDirectory).value
       val targetFile = (Test / sourceManaged).value / "wvlet/lang/ui/docs/DocExamples.scala"
-      IO.write(targetFile, DocExamples.generate(websiteDir, Seq("docs", "blog")))
+      val sources    = Seq("README.md", "website/docs", "website/blog")
+      IO.write(targetFile, DocExamples.generate(rootDir, sources))
       Seq(targetFile)
     },
     Test / sourceGenerators += docExamplesGen.taskValue,

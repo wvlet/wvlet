@@ -36,7 +36,7 @@ The kind of join decides what happens to rows that have no match.
 
 `join` keeps only the rows that have a match in both inputs:
 
-```wvlet
+```wvlet run
 val fruit(id, name, price) = [
   [1, "apple", 50],
   [2, "banana", 10],
@@ -52,16 +52,6 @@ from fruit
 join fruit_order
 on fruit.id = fruit_order.fruit_id
 select fruit.name, fruit_order.qty, fruit.price * fruit_order.qty as total_price;
-
-┌────────┬─────┬─────────────┐
-│  name  │ qty │ total_price │
-│ string │ int │     int     │
-├────────┼─────┼─────────────┤
-│ apple  │  10 │         500 │
-│ banana │   5 │          50 │
-├────────┴─────┴─────────────┤
-│ 2 rows                     │
-└────────────────────────────┘
 ```
 
 `cherry` has no order, so the result leaves it out.
@@ -70,7 +60,7 @@ select fruit.name, fruit_order.qty, fruit.price * fruit_order.qty as total_price
 
 `left join` keeps every row of the left input, the relation from the line above. When a row has no match, the right input's columns are NULL:
 
-```wvlet
+```wvlet run
 val users(id, name) = [
   [1, "Alice"],
   [2, "Bob"],
@@ -87,18 +77,6 @@ from users
 left join orders
 on users.id = orders.user_id
 select users.name, orders.order_id;
-
-┌─────────┬──────────┐
-│  name   │ order_id │
-│ string  │  string  │
-├─────────┼──────────┤
-│ Alice   │ order1   │
-│ Alice   │ order2   │
-│ Bob     │ null     │
-│ Charlie │ order3   │
-├─────────┴──────────┤
-│ 4 rows             │
-└────────────────────┘
 ```
 
 Alice has two orders, so she appears twice. A join returns one row for each matching pair.
@@ -107,7 +85,7 @@ Alice has two orders, so she appears twice. A join returns one row for each matc
 
 `right join` keeps every row of the right input, the table after `join`:
 
-```wvlet
+```wvlet run
 val orders(user_id, order_id) = [
   [1, "order1"],
   [1, "order2"],
@@ -125,25 +103,13 @@ from orders
 right join users
 on orders.user_id = users.id
 select users.name, orders.order_id;
-
-┌─────────┬──────────┐
-│  name   │ order_id │
-│ string  │  string  │
-├─────────┼──────────┤
-│ Alice   │ order1   │
-│ Alice   │ order2   │
-│ Bob     │ null     │
-│ Charlie │ order3   │
-├─────────┴──────────┤
-│ 4 rows             │
-└────────────────────┘
 ```
 
 ### Cross join
 
 `cross join` pairs every row of the left input with every row of the right input, so it has no `on` condition:
 
-```wvlet
+```wvlet run
 val t1(id, val) = [
   [1, "A"],
   [2, "B"]
@@ -158,20 +124,6 @@ val t2(letter) = [
 from t1
 cross join t2
 select t1.val, t2.letter;
-
-┌────────┬────────┐
-│  val   │ letter │
-│ string │ string │
-├────────┼────────┤
-│ A      │ X      │
-│ A      │ Y      │
-│ A      │ Z      │
-│ B      │ X      │
-│ B      │ Y      │
-│ B      │ Z      │
-├────────┴────────┤
-│ 6 rows          │
-└─────────────────┘
 ```
 
 With `unnest`, a cross join expands an array column into rows; see [Unnest](./unnest.md).
@@ -180,7 +132,7 @@ With `unnest`, a cross join expands an array column into rows; see [Unnest](./un
 
 `on` takes any condition. Combine several with `and` and `or`:
 
-```wvlet
+```wvlet run
 val t1(id, code, value) = [
   [1, "A", 100],
   [2, "B", 200],
@@ -197,16 +149,6 @@ from t1
 join t2
 on t1.id = t2.id and t1.code = t2.code
 select t1.id, t1.code, t1.value, t2.qty;
-
-┌─────┬────────┬───────┬─────┐
-│ id  │  code  │ value │ qty │
-│ int │ string │  int  │ int │
-├─────┼────────┼───────┼─────┤
-│   1 │ A      │   100 │  10 │
-│   2 │ B      │   200 │  20 │
-├─────┴────────┴───────┴─────┤
-│ 2 rows                     │
-└────────────────────────────┘
 ```
 
 To match each row with the latest row of another table at that row's time, such as the price of a stock on a date, use an [AsOf Join](./asof-join.md).
@@ -223,7 +165,7 @@ On the Wvlet engine, one exception applies: a key that the `on` condition of a `
 
 `as` gives an input a short name. A table can then be joined with itself, which a self join needs:
 
-```wvlet
+```wvlet run
 val employees(id, name, manager_id) = [
   [1, "Alice", 2],
   [2, "Bob", 3],
@@ -234,17 +176,6 @@ from employees as emp
 left join employees as mgr
   on emp.manager_id = mgr.id
 select emp.name as employee, mgr.name as manager;
-
-┌──────────┬─────────┐
-│ employee │ manager │
-│  string  │ string  │
-├──────────┼─────────┤
-│ Alice    │ Bob     │
-│ Bob      │ Charlie │
-│ Charlie  │ null    │
-├──────────┴─────────┤
-│ 3 rows             │
-└────────────────────┘
 ```
 
 ## Join a query, not only a table
@@ -282,7 +213,7 @@ To use the same subquery in several places, name it with `with`; see [Naming and
 
 Joins chain like any other operator. Each `join` adds the columns of one more input:
 
-```wvlet
+```wvlet run
 val users(id, name) = [
   [1, "Alice"],
   [2, "Bob"],
@@ -307,22 +238,11 @@ on users.id = accounts.user_id
 join balances
 on accounts.account_id = balances.account_id
 select users.name, accounts.account_id, balances.amount;
-
-┌─────────┬────────────┬────────┐
-│  name   │ account_id │ amount │
-│ string  │    int     │  int   │
-├─────────┼────────────┼────────┤
-│ Alice   │        101 │   1000 │
-│ Bob     │        102 │   2000 │
-│ Charlie │        103 │   1500 │
-├─────────┴────────────┴────────┤
-│ 3 rows                        │
-└───────────────────────────────┘
 ```
 
 A join is followed by `where`, `group by`, and `agg` like any other step. Here, `where products.price != null` drops the categories that the left join didn't match:
 
-```wvlet
+```wvlet run
 val categories(id, name, budget) = [
   [1, "Electronics", 1000],
   [2, "Books", 500],
@@ -345,23 +265,13 @@ agg
   _.count as product_count,
   products.price.sum as total_price
 order by product_count desc;
-
-┌─────────────┬───────────────┬─────────────┐
-│    name     │ product_count │ total_price │
-│   string    │     long      │     int     │
-├─────────────┼───────────────┼─────────────┤
-│ Electronics │             2 │        1400 │
-│ Books       │             1 │          20 │
-├─────────────┴───────────────┴─────────────┤
-│ 2 rows                                    │
-└───────────────────────────────────────────┘
 ```
 
 ## Stack rows with concat
 
 `concat { query }` appends the rows of another query, the same as SQL's `UNION ALL`. As in SQL, the inputs are matched by column position, so give both the same columns in the same order. Inputs with different numbers of columns are a compile error:
 
-```wvlet
+```wvlet run
 val t1(id, val) = [
   [1, "A"],
   [2, "B"]
@@ -377,18 +287,6 @@ concat {
   from t2
 }
 order by id;
-
-┌─────┬────────┐
-│ id  │  val   │
-│ int │ string │
-├─────┼────────┤
-│   1 │ A      │
-│   2 │ B      │
-│   3 │ C      │
-│   4 │ D      │
-├─────┴────────┤
-│ 4 rows       │
-└──────────────┘
 ```
 
 `concat` doesn't keep the order of rows. To sort the output, add `order by` after it. To concatenate several queries, repeat `concat`:
@@ -412,7 +310,7 @@ order by n_regionkey, n_name
 
 `intersect { query }` keeps the rows that appear in both inputs. `except { query }` keeps the rows of the first input that don't appear in the second. Both remove duplicates by default (set semantics):
 
-```wvlet
+```wvlet run
 val t1(id, val) = [
   [1, "A"],
   [2, "B"],
@@ -430,19 +328,9 @@ from t1
 intersect {
   from t2
 };
-
-┌─────┬────────┐
-│ id  │  val   │
-│ int │ string │
-├─────┼────────┤
-│   2 │ B      │
-│   3 │ C      │
-├─────┴────────┤
-│ 2 rows       │
-└──────────────┘
 ```
 
-```wvlet
+```wvlet run
 val t1(id, val) = [
   [1, "A"],
   [2, "B"],
@@ -459,21 +347,11 @@ from t1
 except {
   from t2
 };
-
-┌─────┬────────┐
-│ id  │  val   │
-│ int │ string │
-├─────┼────────┤
-│   1 │ A      │
-│   3 │ C      │
-├─────┴────────┤
-│ 2 rows       │
-└──────────────┘
 ```
 
 With `all`, duplicates count (bag semantics). `intersect all` keeps a row as many times as it appears in both inputs:
 
-```wvlet
+```wvlet run
 val t1(id, val) = [
   [1, "A"],
   [2, "B"],
@@ -492,22 +370,11 @@ from t1
 intersect all {
   from t2
 };
-
-┌─────┬────────┐
-│ id  │  val   │
-│ int │ string │
-├─────┼────────┤
-│   2 │ B      │
-│   2 │ B      │
-│   3 │ C      │
-├─────┴────────┤
-│ 3 rows       │
-└──────────────┘
 ```
 
 `except all` removes one copy of a row for each copy in the second input:
 
-```wvlet
+```wvlet run
 val t1(id, val) = [
   [1, "A"],
   [2, "B"],
@@ -523,15 +390,4 @@ from t1
 except all {
   from t2
 };
-
-┌─────┬────────┐
-│ id  │  val   │
-│ int │ string │
-├─────┼────────┤
-│   1 │ A      │
-│   2 │ B      │
-│   3 │ C      │
-├─────┴────────┤
-│ 3 rows       │
-└──────────────┘
 ```

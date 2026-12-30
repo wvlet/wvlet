@@ -384,8 +384,8 @@ List the machines and what their tasks may use together:
 Then let users run commands, and one account per machine take its tasks:
 
 ```wvlet
-grant run_task on machine 'bench-1' to group developers
-grant serve on machine 'bench-1' to user 'bench-1-runner'
+grant run_task on machine `bench-1` to group developers
+grant serve on machine `bench-1` to user 'bench-1-runner'
 ```
 
 Start [`scripts/runner/runner.py`](https://github.com/wvlet/wvlet/blob/main/scripts/runner/runner.py) on each machine. It is one file and needs only Python 3.9 on Linux or macOS:
@@ -441,7 +441,7 @@ A machine needs a runner that is always up. For a *pool*, the server itself star
 ```
 
 ```wvlet
-grant run_task on machine 'small' to group developers
+grant run_task on machine small to group developers
 ```
 
 ```bash

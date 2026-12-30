@@ -249,33 +249,15 @@ Like SQL `or` and `and`, `exists` and `forall` return NULL when no element decid
 
 To pass multiple arguments to the lambda function, wrap the parameters in parentheses:
 
-```wvlet
+```wvlet run
 select [4, 5, 6].reduce((a, b) -> a + b) as sum;
-
-┌─────┐
-│ sum │
-│ int │
-├─────┤
-│  15 │
-├─────┤
-│ 1 … │
-└─────┘
 ```
 
 Lambda functions can be nested:
 
-```wvlet
+```wvlet run
 select
   [1, 2, 3].transform(x -> [4, 5, 6].reduce((a, b) -> a + b) + x) as arr;
-
-┌──────────────┐
-│     arr      │
-│  array(int)  │
-├──────────────┤
-│ [16, 17, 18] │
-├──────────────┤
-│ 1 rows       │
-└──────────────┘
 ```
 
 These methods run on the Wvlet engine, DuckDB, and Trino. An engine's own functions also accept lambdas, such as DuckDB's `list_transform(xs, x -> x + 1)`.

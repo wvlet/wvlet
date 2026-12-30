@@ -94,7 +94,7 @@ for i in range(1, 4) {
 
 -- Iterate over values discovered at run time
 for t in (from tenants where active select tenant_id order by tenant_id) {
-  from s`tenant_${t}`.orders
+  from s`orders_${t}`
   agg _.count as orders
   add t as tenant_id
   append to order_counts
@@ -137,57 +137,23 @@ show tables
 
 Add `in` to list the tables of another schema, and `where` to filter the table names. Every Wvlet engine session has the [sample data](../engines/wvlet-engine-sample-data.md) tables of TPC-H and TPC-DS:
 
-```wvlet
+```wvlet run
 show tables in tpch.tiny
 where name like 'p%'
-
-┌──────────┐
-│   name   │
-│  string  │
-├──────────┤
-│ part     │
-│ partsupp │
-├──────────┤
-│ 2 rows   │
-└──────────┘
 ```
 
 List the schemas of a catalog:
 
-```wvlet
+```wvlet run
 show schemas in tpch
-
-┌─────────┬────────┐
-│ catalog │  name  │
-│ string  │ string │
-├─────────┼────────┤
-│ tpch    │ tiny   │
-│ tpch    │ sf1    │
-│ tpch    │ sf10   │
-│ tpch    │ sf100  │
-│ tpch    │ sf1000 │
-├─────────┴────────┤
-│ 5 rows           │
-└──────────────────┘
 ```
 
 Without `in`, `show schemas` lists the schemas of the current catalog.
 
 List the catalogs:
 
-```wvlet
+```wvlet run
 show catalogs
-
-┌────────┐
-│  name  │
-│ string │
-├────────┤
-│ wvlet  │
-│ tpch   │
-│ tpcds  │
-├────────┤
-│ 3 rows │
-└────────┘
 ```
 
 On a database connector, these commands list the database's tables, schemas, and catalogs. `show models` lists the models that the working folder defines.

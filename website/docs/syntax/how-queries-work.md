@@ -30,7 +30,7 @@ Read it as four steps:
 
 Because every operator returns a relation, any operator can follow any other. You add steps to the end of a query, and you can remove the last steps to see an earlier result. SQL fixes the order of its clauses (`SELECT ... FROM ... WHERE ... GROUP BY ... HAVING ... ORDER BY ... LIMIT`). Wvlet has no fixed order, so you write the steps in the order you want them to run:
 
-```wvlet
+```wvlet skip
 from ...         -- Scan the input data
 where ...        -- Apply filtering conditions
 where ...        -- [optional] Apply more filtering conditions

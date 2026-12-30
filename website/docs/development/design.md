@@ -105,7 +105,7 @@ cast(round(abs(sum(c1)), 1) as varchar)
 ```
 
 In Wvlet, this can be written with dot-chain notation:
-```wvlet
+```wvlet skip
 c1.sum.abs.round(1).to_string
 ```
 
