@@ -18,6 +18,9 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
   operator can join the current SELECT block, and when it must open a subquery.
 - The expression rewrite rules (`RewriteExpr` in wvlet-lang): string `+`, `s"..."`
   interpolation, and `if(...)`, over SQL values with NULL and three-valued conditions.
+- The rewrite of PIVOT to GROUP BY for Trino (`TrinoRewritePivot` in wvlet-lang), a rule of SQL
+  generation for one dialect: one filtered aggregate per combination of the listed values keeps the
+  rows of the pivot, whose meaning is defined without the rewrite.
 - Name-lookup precedence in the Typer (`Scope`, `GlobalSymbolIndex`, `Context.findSymbolByName`,
   `TyperRules.identifierRules`, `RelationRefResolver.resolveTableRef`): which binding a bare
   identifier or a relation name resolves to. The spec itself is
@@ -181,6 +184,9 @@ lake exe oltp-traces        # regenerate the OLTP conformance fixture
 | `WvletFormal/AggregateWindows/Traces.lean`, `AggregateWindowsTraces.lean` | — | exports the aggregate windows conformance fixture |
 | `WvletFormal/Fusion/Rule.lean` | `mask`: `if W then x else null`; `SkipsNull`: an aggregate that reads only non-NULL values; count, sum, min, max, avg, count distinct, and array_agg over values | `masked_eq`: an aggregate that skips NULLs over `where W` equals its masked form over the rows of any filter W implies (`implies_or_left`/`right`: each filter implies their `or`); `countStar_eq`, `countIf_eq`: `count(*)` and `count_if(c)` become `count_if(W)` and `count_if(c and W)`; `filterRows_eq`: the rows of U where W holds are W's rows, in order; `filterClause_rows`, `filterClause_eq`: `f(args) filter (where W)` over the rows of U equals f over W's rows, for any aggregate f of the rows; `filterClause_and`: a call's own FILTER `c` becomes `c and W`; `arrayAgg_differs`: array_agg sees masked-out rows; `cross_one_row`: a cross join of one-row relations is one row. Gap: which inputs the engine groups (bound plans equal up to their top filters) and its cost guard are not modeled |
 | `WvletFormal/Fusion/Traces.lean`, `FusionTraces.lean` | — | exports the aggregate fusion conformance fixture |
+| `WvletFormal/Pivot/Rule.lean` | `pivot`: what a pivot means, by spreading the input's aggregation over grouping and pivot keys (`longForm`) into columns, with the aggregate over no rows where a group lacks a combination; `rewrite`: the group by with filtered aggregates, as `TrinoRewritePivot.rewritePivot` builds it. An aggregate is any function of the rows it reads, with an optional FILTER clause, and an item any expression over aggregates | `rewrite_eq`: both give the same rows, for every input, number of pivot keys and aggregates, no aggregate (counts), and given or implied grouping keys; `group_kept`: a group without a listed value keeps its row; `cells_empty`: a combination without rows gives the aggregate over no rows; `empty_input`, `empty_input_no_keys`: no rows, or one row when there is no grouping key; `null_only_where_listed`: a NULL pivot key counts only where the list says NULL |
+| `WvletFormal/Pivot/Necessity.lean` | — | inputs where a simpler rewrite is wrong: `where_drops_groups` (a WHERE on the listed values), `equality_misses_null` (SQL's `k = null`), `mask_counts_other_rows` (NULL in place of other rows' columns below a FILTER clause) |
+| `WvletFormal/Pivot/Traces.lean`, `PivotTraces.lean` | — | exports the pivot conformance fixture |
 | `WvletFormal/JobQueue/Admission.lean` | the server's job admission (`JobQueues`): a tree of queues with `maxRunning`, `maxQueued`, `weight`, and `priority`, jobs waiting in leaves, one running job per session, and engines with a limit, what they lack, and jobs from outside the tree (`Engines`: the server's process, its cluster, and remote ones); `submit`, `startNext`, `cancel`, `finish` | under any interleaving: `never_over_limit` (no queue at any level runs more than its limit), `started_once` (no job starts twice), `one_per_session`; the limits may change before any step: `running_step` (a queue over a lowered limit only drains until it is within it); `startNext_engine`: a started job's engine is within its limit; `startNext_memory`: without memory in the server's process, a job of the server or its cluster starts only when no other one runs; `startNext_cpu`: the same for the CPUs and the server's jobs; `startNext_cluster`: a job of the cluster starts only with a live worker, and while workers are short of memory only when the cluster runs none; `supplies_idle`: with nothing running, only a cluster without workers holds jobs back; `pick_none_iff`: a slot stays free only when no waiting job can start; `pick_fair`: at every level, no sibling with a job to start is served before the chosen one by priority and then `running / weight`; `pick_idle_first`: a queue with nothing running is never passed over for a running sibling of its priority; `pick_single`: with one queue, the oldest startable job goes first. Not modeled: a submitted job that isn't ready to start yet (`JobQueuesTest` covers it), selectors, queues created on demand (the model's exist from the start) |
 | `WvletFormal/JobQueue/Placement.lean` | which waiting task gets which machine (`TaskPlacement`): `startNext` walks the line oldest first, a task that can't start holds the least busy machine it could use; a task on the benchmark cores takes all of them; one that needs its machine alone lets others pass for a while (`yields`): those that share, once such a task has each of their machines (`mayPass`); `giveBack` puts one that never started back in its place | `no_overtaking`: once the oldest task lets no one pass, nothing younger starts on the machine it holds; `pickFrom_counts`, `passed_stays`, `yields_ends`: who passes starts the time of the older one, no later start gives it more, and it ends; `passes_only_when_blocked`: who passes has no other machine to wait for; `never_idle`: while it lets others pass, its machine gets it or another task; `oldest_starts`: the oldest task starts once the machine it holds runs nothing; `oldest_drains`: while it waits, that machine never gets busier; `always_fits`: under any interleaving, the tasks on a machine fit its CPUs and memory, one that needs it alone is alone, and at most one has the benchmark cores; a pool never has more queriers than it may; `beside_bench`: what runs beside that one fits on the other cores |
 | `WvletFormal/JobQueue/Launch.lean` | how the server launches a process for a task of a pool (`MachineTasks`, `QuerierLauncher`): `launch`, `claim` with the one-time code, `start` by any process under any attempt, `failed` and `expire` (back in the line under a new attempt, or ended after `maxLaunches`), `finish`, `exited`, `cancel`, `restart` | `one_process`: under any order of launches, duplicates, late starts, and restarts, one process at most is told to run the command; `accepted_ran`: every accepted start counts there; `late_refused`, `failed_fences`, `restart_fences`: a process of an earlier launch, or one that hadn't started before a restart, is refused; `claimed_once`, `claim_repeat`, `start_claimed`: one process gets the launch for its code, may ask again, and only it can start the task; `contested_fences`: where others can read the code, a second use of it ends the launch, or the task that runs, for all (`contested_ends`); `late_claim_refused`: the code is no good after the deadline; `restart_keeps`: a restart changes no answer about a task that runs; `repeat_accepted`: the one that has the task may ask again; `refused_exit`: the end of a refused process doesn't end the task; `launches_bounded`: a task isn't launched forever |
@@ -402,6 +408,15 @@ behavior as traces:
   global aggregation per filter with `fuse_aggregates` on and off, compares rows with the model and
   DuckDB, runs the FILTER form against `filtered`, and checks that the table is read once, except
   for count distinct and array_agg, whose aggregations run on one thread; the `if` form differs for array_agg.
+- `lake exe pivot-traces` writes
+  `wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/transform/pivot-traces.json`: 365 pivots
+  as Wvlet text, with the grouping keys and select items of the rewrite as SQL, and the rows of
+  `pivot`. They cross the lists of values (one and two keys, NULL, a value twice, numbers), given
+  and implied grouping keys, the aggregates (none, one, two, with a FILTER clause, an expression),
+  and inputs with NULLs in every column, without a listed value, and without rows.
+  `TrinoRewritePivotConformanceTest` (langJVM) compares the keys and items with the plan of the
+  rule, and `PivotAgreementTest` (runnerJVM) the rows with the Wvlet engine, DuckDB's own PIVOT,
+  and Trino.
 - `lake exe log-catalog-traces` writes
   `wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json`: 13
   scenarios (recreate of a dropped name, rename then reuse of the old name, one name created twice
@@ -546,6 +561,32 @@ The model proves today's behavior. These are left for follow-ups:
   columns of some inline tables) is not rewritten and reaches SQL as `+`.
 - The stdlib's `s.concat(other)` prints SQL `||`, which is NULL-propagating; it is a function call,
   not a rewrite rule, so it is out of scope.
+
+## Known gaps of the pivot model
+
+- The theorem is about the group by that the rule builds, not about the SQL text. That the text of
+  a condition or a FILTER clause means what the model says is only tested, by comparing it for the
+  fixture's cases and running them on Trino.
+- `filteredTemplate`, which inserts FILTER clauses into the SQL text of an inlined function, is not
+  modeled. The fixture has functions with one aggregate call, with and without a clause of their
+  own; `PivotAgreementTest` runs library functions with several calls on Trino and compares them
+  with the engine. In a template that has a call with `within group` or `over`, every call still
+  reads NULL in place of the other rows' columns, which is right only for an aggregate of a column
+  that skips NULLs.
+- An aggregate is a function of its rows in the order of the input. Trino promises no order, so the
+  theorem says nothing about which order an `array_agg` of a group has.
+- Items that read a column outside every aggregate call, and an unknown function that may be an
+  aggregate, whose columns the rule replaces by `if(cond, k, null)`, are not modeled.
+- The names of the columns are compared for the fixture's cases, not proved.
+- A column that only the text of a function names, as `sql"count(*) filter (where u = 'x')"` does,
+  stays an implied grouping key on Trino, as the rule doesn't parse the text. The engine and DuckDB
+  read the clause and leave the column out, so the rows differ. Passing the column as an argument,
+  or a `group by`, avoids it.
+- Values are equal only when they are the same value: no collations, padding, NaN, or casts of a
+  listed value to the type of its key.
+- A pivot that lists no values isn't rewritten, and Trino reports it.
+- DuckDB rejects a value listed twice, and only Trino takes an expression over several aggregates;
+  the fixture names these cases, and the test checks that they fail.
 
 ## Known gaps of the name lookup model
 

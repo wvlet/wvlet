@@ -81,3 +81,38 @@ group by id as g
 order by g
 test _.columns should be ['g', 'a', 'b']
 test _.rows should be [[1, 2, 1], [2, 0, 1]]
+
+-- NULL in the list finds the rows whose key is NULL
+from [
+  [1, 'a', 10],
+  [1, null, 20],
+  [2, null, null],
+  [3, 'b', 5],
+] as t(id, s, k)
+pivot on s in ('a', null)
+group by id
+agg k.sum as total, _.count as n
+order by id
+test _.rows should be [[1, 10, 1, 20, 1], [2, null, 0, null, 1], [3, null, 0, null, 0]]
+
+-- An aggregate with a FILTER of its own, whose columns aren't keys either
+def sum_of_x(v: long, w: string): long = sql"sum(${v}) filter (where ${w} = 'x')"
+
+from pivot_input
+pivot on s in ('a', 'b')
+agg sum_of_x(k, u)
+order by id
+test _.columns should be ['id', 'a', 'b']
+test _.rows should be [[1, 10, null], [2, null, 7]]
+
+def null_count(v: string): long = sql"count(*) filter (where ${v} is null)"
+
+from [
+  [1, 'a', null],
+  [1, 'b', null],
+  [1, 'b', 'y'],
+] as t(id, s, u)
+pivot on s in ('a', 'b')
+group by id
+agg null_count(u)
+test _.rows should be [[1, 1, 1]]

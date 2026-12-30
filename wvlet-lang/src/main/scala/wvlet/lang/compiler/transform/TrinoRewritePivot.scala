@@ -29,7 +29,9 @@ import wvlet.lang.model.plan.*
 /**
   * Rewrite pivot relations to group by queries for engines not supporting pivot function (e.g.,
   * Trino). A pivot key without values has no group-by form, as its columns are known only once the
-  * query runs, so its pivot stays for SqlGenerator to report
+  * query runs, so its pivot stays for SqlGenerator to report. The Lean model
+  * `formal/WvletFormal/Pivot/` proves that the group by keeps the rows of the pivot. It doesn't
+  * cover the SQL templates of inlined functions, nor columns outside every aggregate call
   */
 object TrinoRewritePivot extends Phase("rewrite-pivot"):
   private def rewriteRules: List[RewriteRule] = List(rewritePivotAggForTrino, rewritePivotForTrino)
@@ -197,12 +199,20 @@ object TrinoRewritePivot extends Phase("rewrite-pivot"):
     go(e)
 
   private val calledName   = """(\w+)\s*$""".r
-  private val callModifier = """^\s*(filter|within|over)\b""".r
+  private val filterClause = """(?i)^\s*filter\s*\(\s*where\b\s*""".r
+  private val callModifier = """(?i)^\s*(filter|within|over)\b""".r
+
+  /** What an open parenthesis of a SQL template belongs to */
+  private enum Paren:
+    case AggregateCall,
+      FilterClause,
+      Other
 
   /**
     * The SQL template of an inlined function, such as `sum(${this})`, with a FILTER clause after
     * each of its aggregate calls, and `outside` applied to the arguments that no aggregate call
-    * reads. None if it calls no aggregate, or one with a clause of its own
+    * reads. A FILTER clause of the template, `filter (where c)`, becomes `filter (where (c) and
+    * cond)`. None if it calls no aggregate, or one with another clause of its own
     */
   private def filteredTemplate(
       s: InterpolatedString,
@@ -210,8 +220,8 @@ object TrinoRewritePivot extends Phase("rewrite-pivot"):
       outside: Expression => Expression
   ): Option[Expression] =
     val parts = List.newBuilder[Expression]
-    // Whether each open parenthesis is the one of an aggregate call
-    var open        = List.empty[Boolean]
+    // What each open parenthesis belongs to, the innermost first
+    var open        = List.empty[Paren]
     var inLiteral   = false
     var found       = false
     var unsupported = false
@@ -220,28 +230,56 @@ object TrinoRewritePivot extends Phase("rewrite-pivot"):
         case p: StringPart =>
           val text  = p.value
           var start = 0
+          // Where the condition of a FILTER clause begins, whose parenthesis comes next
+          var condition = -1
+
+          def add(until: Int, end: String): Unit =
+            parts += p.copy(value = text.substring(start, until) + end)
+            start = until
           for i <- text.indices do
             text(i) match
               case '\'' =>
                 inLiteral = !inLiteral
+              case '(' if !inLiteral && i < condition =>
+                open = Paren.FilterClause :: open
+                add(condition, "(")
+                condition = -1
               case '(' if !inLiteral =>
+                val isAggregate = calledName
+                  .findFirstMatchIn(text.substring(0, i))
+                  .exists(m => AggregationFunctions.isAggregateCall(m.group(1)))
                 open =
-                  calledName
-                    .findFirstMatchIn(text.substring(0, i))
-                    .exists(m => AggregationFunctions.isAggregateCall(m.group(1))) :: open
+                  (
+                    if isAggregate then
+                      Paren.AggregateCall
+                    else
+                      Paren.Other
+                  ) :: open
               case ')' if !inLiteral && open.nonEmpty =>
-                if open.head then
-                  found = true
-                  if callModifier.findFirstIn(text.substring(i + 1).toLowerCase).isDefined then
-                    unsupported = true
-                  parts += p.copy(value = text.substring(start, i + 1) + " filter (where ")
-                  parts += cond
-                  parts += p.copy(value = ")")
-                  start = i + 1
+                val next = text.substring(i + 1)
+                open.head match
+                  case Paren.AggregateCall =>
+                    found = true
+                    val own = filterClause.findFirstMatchIn(next)
+                    if own.isDefined then
+                      condition = i + 1 + own.get.end
+                    else if callModifier.findFirstIn(next).isDefined then
+                      unsupported = true
+                    else
+                      add(i + 1, " filter (where ")
+                      parts += cond
+                      parts += p.copy(value = ")")
+                  case Paren.FilterClause =>
+                    if callModifier.findFirstIn(next).isDefined then
+                      unsupported = true
+                    add(i, ") and ")
+                    parts += cond
+                  case Paren.Other =>
                 open = open.tail
               case _ =>
+          end for
           parts += p.copy(value = text.substring(start))
-        case other if open.contains(true) =>
+        case other if open.exists(_ != Paren.Other) =>
           parts += other
         case other =>
           parts += outside(other)

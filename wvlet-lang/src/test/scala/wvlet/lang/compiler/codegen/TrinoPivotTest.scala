@@ -98,6 +98,22 @@ class TrinoPivotTest extends UniTest:
       "array_join(array_agg(k) filter (where s = 'a'),max(s) filter (where s = 'a'))"
   }
 
+  test("extend the FILTER clause of a function") {
+    val nulls = "def null_count(x: long): long = sql\"count(*) filter (where ${x} is null)\""
+    val s     = sql(s"${nulls}\n${rows}\n${on}\ngroup by id\nagg null_count(k)")
+    s shouldContain "count(*) filter (where (k is null) and (s = 'a'))"
+    // Beside a call without a clause, in capitals, and with parentheses in the condition
+    val two =
+      "def two(x: long): long = sql\"sum(${x}) FILTER ( WHERE (${x} + 1) > 2 or ${x} = 0) + max(${x})\""
+    sql(s"${two}\n${rows}\n${on}\ngroup by id\nagg two(k)") shouldContain
+      "sum(k) FILTER ( WHERE ((k + 1) > 2 or k = 0) and (s = 'a')) + max(k) filter (where s = 'a')"
+  }
+
+  test("find the rows whose pivot key is NULL") {
+    sql(s"${rows}\npivot on s in ('a', null)\ngroup by id\nagg k.sum") shouldContain
+      "sum(k) filter (where s is null) as "
+  }
+
   test("filter the aggregates of an input whose columns are unknown") {
     val s = sql(
       s"from sql\"select 1 as id, 'a' as s, 2 as k\"\n${on}\ngroup by id\nagg k.sum, _.count"
