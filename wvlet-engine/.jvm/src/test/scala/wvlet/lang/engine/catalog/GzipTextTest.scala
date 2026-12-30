@@ -118,7 +118,8 @@ class GzipTextTest extends UniTest:
       )
     do
       val p = write(s"${name}.csv.gz", bytes)
-      intercept[java.io.IOException](CsvSource("x", p, partBytes = 4096).schema)
+      val e = intercept[WvletLangException](CsvSource("x", p, partBytes = 4096).schema)
+      e.getMessage shouldContain s"${name}.csv.gz can't be unzipped"
   }
 
   private def newFolder(): Path                  = Files.createTempDirectory(dir, "inflated")

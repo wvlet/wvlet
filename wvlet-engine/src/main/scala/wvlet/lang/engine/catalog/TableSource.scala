@@ -1063,27 +1063,31 @@ class ParquetSource(
 
   /** Open the single file, through the footer cache when `cached` */
   private def openFile(cached: Boolean): ParquetFooterCache.Opened =
-    if isRemote then
-      remoteFile.open(cached)
-    else
-      def open() =
-        if cached then
-          ParquetFooterCache.open(path)
-        else
-          ParquetFooterCache.Opened(ParquetFooterCache.read(path), None, false)
-      local.fold(open())(
-        _.checked(filePath, (o: ParquetFooterCache.Opened) => o.file.close())(open())
-      )
+    FileErrors.naming(path) {
+      if isRemote then
+        remoteFile.open(cached)
+      else
+        def open() =
+          if cached then
+            ParquetFooterCache.open(path)
+          else
+            ParquetFooterCache.Opened(ParquetFooterCache.read(path), None, false)
+        local.fold(open())(
+          _.checked(filePath, (o: ParquetFooterCache.Opened) => o.file.close())(open())
+        )
+    }
 
   /**
     * What `body` reads of the single file. Every read of its data goes through here, so that a
     * [[pinned]] source never returns rows of another version
     */
   private def reading[A](body: => A): A =
-    if isRemote then
-      RemoteFiles.guardedFile(remoteFile.location)(body)
-    else
-      local.fold(body)(_.checked(filePath)(body))
+    FileErrors.naming(path) {
+      if isRemote then
+        RemoteFiles.guardedFile(remoteFile.location)(body)
+      else
+        local.fold(body)(_.checked(filePath)(body))
+    }
 
   // The single file as its snapshot names it
   private lazy val filePath: String = LocalSnapshot.absolute(path)
@@ -1138,39 +1142,67 @@ class ParquetSource(
 
   lazy val schema: Schema = readSchema
 
+  // Columns are read by name, so the second of two would have the first one's values
+  private def checkedFields: IndexedSeq[ParquetField] =
+    val fields = parquetSchema.fields
+    val names  = fields.map(_.name)
+    names
+      .diff(names.distinct)
+      .headOption
+      .foreach(n => throw unreadable(s"has two columns named '${n}'"))
+    fields.foreach(checkDecimals)
+    fields
+
+  // A damaged scale makes a value of millions of digits
+  private def checkDecimals(f: ParquetField): Unit =
+    f match
+      case p: ParquetField.Primitive =>
+        p.logicalType match
+          case Some(LogicalType.Decimal(scale, precision))
+              if scale < 0 || scale > PType.MaxDecimalScale || scale > precision =>
+            throw unreadable(
+              s"has a column '${p
+                  .name}' of the type decimal(${precision}, ${scale}), which doesn't exist"
+            )
+          case _ =>
+      case g: ParquetField.Group =>
+        g.children.foreach(checkDecimals)
+
+  private def unreadable(problem: String): WvletLangException = StatusCode
+    .INVALID_ARGUMENT
+    .newException(s"${RemoteFiles.display(path)} ${problem}")
+
   /** The columns, from the first file's footer */
   protected def readSchema: Schema = Schema(
-    parquetSchema
-      .fields
-      .map { f =>
-        val variant =
-          f match
-            case g: ParquetField.Group =>
-              g.logicalType.contains(LogicalType.Variant)
-            case _ =>
-              false
-        val narrow =
-          f match
-            case p: ParquetField.Primitive if !p.isRepeated =>
-              p.logicalType
-                .collect {
-                  case LogicalType.Integer(8, true) =>
-                    "tinyint"
-                  case LogicalType.Integer(16, true) =>
-                    "smallint"
-                  case LogicalType.Integer(8, false) =>
-                    "utinyint"
-                  case LogicalType.Integer(16, false) =>
-                    "usmallint"
-                  case LogicalType.Integer(32, false) =>
-                    "uinteger"
-                }
-            case g if ParquetTypes.isUnsignedLongList(g) =>
-              Some(Field.UnsignedLongs)
-            case _ =>
-              None
-        Field(f.name, ParquetSource.columnPtypeOf(f), List(name), variant, narrow)
-      }
+    checkedFields.map { f =>
+      val variant =
+        f match
+          case g: ParquetField.Group =>
+            g.logicalType.contains(LogicalType.Variant)
+          case _ =>
+            false
+      val narrow =
+        f match
+          case p: ParquetField.Primitive if !p.isRepeated =>
+            p.logicalType
+              .collect {
+                case LogicalType.Integer(8, true) =>
+                  "tinyint"
+                case LogicalType.Integer(16, true) =>
+                  "smallint"
+                case LogicalType.Integer(8, false) =>
+                  "utinyint"
+                case LogicalType.Integer(16, false) =>
+                  "usmallint"
+                case LogicalType.Integer(32, false) =>
+                  "uinteger"
+              }
+          case g if ParquetTypes.isUnsignedLongList(g) =>
+            Some(Field.UnsignedLongs)
+          case _ =>
+            None
+      Field(f.name, ParquetSource.columnPtypeOf(f), List(name), variant, narrow)
+    }
   )
 
   /** The top-level columns' names and types, those of nested columns included */
@@ -1952,7 +1984,7 @@ class ParquetSource(
                   RemoteFiles.guardedFileIterator(remoteFile.location, batches)
                 else
                   local.fold(batches)(_.checkedIterator(filePath, batches))
-              read.map(batch)
+              FileErrors.namingRows(path, read).map(batch)
         catch
           case e: Throwable =>
             f.close()
@@ -1970,16 +2002,14 @@ class ParquetSource(
             else
               openLocalDataset()
           def batches = ds.readBatches(options).map(batch)
-          ParquetSource.closing(
+          def guarded =
             if isRemote then
               RemoteFiles.guardedIterator(path, batches)
             else if local.isDefined then
               LocalSnapshot.guardedIterator(batches)
             else
               batches
-            ,
-            () => ds.close()
-          )
+          ParquetSource.closing(FileErrors.namingRows(path, guarded), () => ds.close())
     end if
 
   end scan
@@ -2576,7 +2606,7 @@ object ParquetSource:
 
   private def withDatasetErrors[A](path: String)(open: => A): A =
     try
-      open
+      FileErrors.naming(path)(open)
     catch
       case e: ParquetException if isIcebergPath(path) =>
         throw unreadableTable(path, e)
@@ -2676,9 +2706,9 @@ object ParquetSource:
             PType.Str
           case (PhysicalType.BYTE_ARRAY, None) =>
             PType.BinaryT
-          case (PhysicalType.FIXED_LEN_BYTE_ARRAY, Some(LogicalType.Uuid)) =>
+          case _ if isUuid(p) =>
             PType.Str
-          case (PhysicalType.FIXED_LEN_BYTE_ARRAY, Some(LogicalType.Interval)) =>
+          case _ if isInterval(p) =>
             PType.IntervalT
           case _ =>
             PType.AnyT
@@ -2885,7 +2915,7 @@ object ParquetSource:
     f match
       case p: ParquetField.Primitive =>
         p.physicalType == PhysicalType.FIXED_LEN_BYTE_ARRAY &&
-        p.logicalType.contains(LogicalType.Interval)
+        p.logicalType.contains(LogicalType.Interval) && p.typeLength == 12
       case _ =>
         false
 
@@ -2894,7 +2924,7 @@ object ParquetSource:
     f match
       case p: ParquetField.Primitive =>
         p.physicalType == PhysicalType.FIXED_LEN_BYTE_ARRAY &&
-        p.logicalType.contains(LogicalType.Uuid)
+        p.logicalType.contains(LogicalType.Uuid) && p.typeLength == 16
       case _ =>
         false
 

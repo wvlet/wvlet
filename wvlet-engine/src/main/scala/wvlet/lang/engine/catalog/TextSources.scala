@@ -386,13 +386,10 @@ class JsonSource(
   private case class Parts(layout: JsonLayout, input: TextInput):
     val schema: Schema = Schema(layout.columns.map((c, t) => Field(c, t, List(name))))
 
-    def read(k: Int, spec: ScanSpec): Batch = layout.read(
-      input,
-      k,
-      positions(schema, spec),
-      spec.plainStringBytes,
-      fromBytes
-    )
+    def read(k: Int, spec: ScanSpec): Batch =
+      FileErrors.namingText(path) {
+        layout.read(input, k, positions(schema, spec), spec.plainStringBytes, fromBytes)
+      }
 
   // Known without inflating the whole file, which is then read whole
   private def isGzippedArray: Boolean =
@@ -402,7 +399,7 @@ class JsonSource(
   private lazy val parts: Option[Parts] = known
     .zip(version)
     .map((layout, v) => Parts(layout, TextInput.ofFile(path, v)))
-    .orElse(findParts)
+    .orElse(FileErrors.namingText(path)(findParts))
 
   private def findParts: Option[Parts] =
     val fileVersion =
@@ -429,7 +426,9 @@ class JsonSource(
       case Some(cols) =>
         cols.map(c => s.names.indexOf(c)).toIndexedSeq
 
-  private lazy val loaded: (Schema, Batch) =
+  private lazy val loaded: (Schema, Batch) = FileErrors.namingText(path)(load())
+
+  private def load(): (Schema, Batch) =
     val bytes = held.getOrElse(
       reading {
         TextSource.readFile(path)
@@ -561,7 +560,7 @@ class CsvSource(
     .map((layout, v) =>
       Loaded(layout.withTexts(texts), Some(TextInput.ofFile(path, v)), IndexedSeq.empty)
     )
-    .getOrElse(load())
+    .getOrElse(FileErrors.namingText(path)(load()))
 
   private def load(): Loaded =
     val fileVersion =
@@ -607,7 +606,7 @@ class CsvSource(
   private def readPart(k: Int, read: IndexedSeq[Int], spec: ScanSpec): Batch =
     loaded.input match
       case Some(input) =>
-        loaded.layout.read(input, k, read, spec.plainStringBytes)
+        FileErrors.namingText(path)(loaded.layout.read(input, k, read, spec.plainStringBytes))
       case None =>
         val b = loaded.batches(k)
         if spec.columns.isEmpty then

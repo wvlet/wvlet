@@ -28,7 +28,7 @@ import scala.util.control.NonFatal
 object QueryErrors:
   // By name, since Scala.js doesn't have the JDK's. A FileNotFoundException can also mean that the
   // file isn't readable, which its message tells
-  private def isMissingFile(e: Throwable): Boolean =
+  private[engine] def isMissingFile(e: Throwable): Boolean =
     e.getClass.getSimpleName match
       case "NoSuchFileException" =>
         true

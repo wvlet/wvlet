@@ -60,7 +60,8 @@ object DuckDBAnalyzer:
         case _ =>
           DuckDB.schemaOf(path)
     catch
-      case e: WvletLangException =>
+      // The syntax error is in the file, not in the query
+      case e: WvletLangException if e.statusCode != StatusCode.SYNTAX_ERROR =>
         throw e
       case NonFatal(e) =>
         throw StatusCode
