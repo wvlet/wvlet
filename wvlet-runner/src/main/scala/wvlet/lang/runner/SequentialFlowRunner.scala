@@ -21,6 +21,7 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.PinnedModels
 import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
@@ -488,8 +489,15 @@ class SequentialFlowRunner(
 
     /** The sensors of the stage, and then its body. True when the stage waits for a sensor */
     private def proceed(a: Attempt): Boolean =
-      def typed() = FlowLoader.typedStage(loaded.typeStage, definition, bindings, a.stage)
-      var waits   = false
+      def typed() =
+        val (stage, context) = FlowLoader.typedStage(
+          loaded.typeStage,
+          definition,
+          bindings,
+          a.stage
+        )
+        (stage, context.withPinnedModels(PinnedModels.OnlyOf(() => engineNameOf(a.stage))))
+      var waits = false
       while !waits && a.passedSensors < a.stage.waitUntil.size do
         val (stage, typedContext) = typed()
         val poll                  = FlowLowering.sensorPollRelation(
@@ -513,6 +521,8 @@ class SequentialFlowRunner(
         a.hasWritten = stage.body.exists(_.isInstanceOf[Save])
         activate(a)
       waits
+
+    end proceed
 
     private def materialize(ls: LoweredStage)(using Context): Unit =
       val body = ls

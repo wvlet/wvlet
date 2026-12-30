@@ -32,12 +32,12 @@ import wvlet.uni.test.UniTest
 import java.nio.file.Files
 
 /**
-  * Names on several connectors, one of which was left on another database by `use database`. Each
-  * table holds the name of its catalog
+  * Two Wvlet engines and a DuckDB, and for each catalog a user who owns that catalog alone. A test
+  * makes tables that hold the name of their catalog, so a row tells where it is from
   */
-class ConnectorDatabaseAccessTest extends UniTest:
-  private val workEnv = WorkEnv(path = ".", logLevel = LogLevel.WARN)
-  private val profile = Profile(
+trait SeveralConnectors extends UniTest:
+  protected val workEnv = WorkEnv(path = ".", logLevel = LogLevel.WARN)
+  protected val profile = Profile(
     "engines",
     Seq(
       ConnectorConfig(name = "w1", `type` = "wvlet", default = true),
@@ -51,10 +51,10 @@ class ConnectorDatabaseAccessTest extends UniTest:
     )
   )
 
-  private val engine   = profile.defaultEngine
-  private val provider = ConnectorProvider(workEnv)
-  private val executor = QueryExecutor(provider, profile, workEnv)
-  private val compiler =
+  protected val engine   = profile.defaultEngine
+  protected val provider = ConnectorProvider(workEnv)
+  protected val executor = QueryExecutor(provider, profile, workEnv)
+  protected val compiler =
     val c = Compiler(
       CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
     )
@@ -65,8 +65,8 @@ class ConnectorDatabaseAccessTest extends UniTest:
     ConnectorCatalogs.register(c, profile, executor.getConnector, executor.isEngineConnector)
     c
 
-  private val catalogs = Seq("wvlet", "w2cat", "memory", "d2")
-  private val access   = InMemoryAccessControl(
+  protected val catalogs = Seq("wvlet", "w2cat", "memory", "d2")
+  protected val access   = InMemoryAccessControl(
     AccessPolicy(grants =
       Grant(Privilege.run_job, SecurableObject.org("acme"), Grantee.Org("acme")) +:
         catalogs.flatMap { c =>
@@ -77,13 +77,13 @@ class ConnectorDatabaseAccessTest extends UniTest:
     )
   )
 
-  private val admin = Principal.admin
+  protected val admin = Principal.admin
 
   override def afterAll: Unit =
     executor.close()
     provider.close()
 
-  private def rowsOf(q: QueryResult): Seq[String] =
+  protected def rowsOf(q: QueryResult): Seq[String] =
     q match
       case l: QueryResultList =>
         l.list.flatMap(rowsOf)
@@ -95,7 +95,7 @@ class ConnectorDatabaseAccessTest extends UniTest:
         other.getError.foreach(throw _)
         Nil
 
-  private def run(principal: Principal, text: String): Seq[String] =
+  protected def run(principal: Principal, text: String): Seq[String] =
     compiler.setAccessControl(principal, access)
     val unit   = CompilationUnit.fromWvletString(text)
     val result = compiler.compileSingleUnit(unit)
@@ -103,13 +103,29 @@ class ConnectorDatabaseAccessTest extends UniTest:
       throw result.failureException
     rowsOf(executor.executeSingle(unit, result.context))
 
-  test("should check the names of each connector where that connector reads them") {
+  protected def owner(catalog: String): Principal = Principal(
+    s"${catalog}_owner",
+    org = Some("acme")
+  )
+
+  /** `d2`, imported on w1, and a table `t` in each catalog */
+  protected def createTables(): Unit =
     val folder = Files.createTempDirectory("wv-connectors").resolve("d2")
     run(admin, s"create database '${folder}' as d2")
     run(admin, "from [['d2']] as r(v) save to d2.main.t")
     for (connector, catalog) <- Seq("duck" -> "memory", "w2" -> "w2cat", "w1" -> "wvlet") do
       run(admin, s"use connector ${connector}")
       run(admin, s"from [['${catalog}']] as r(v) save to t")
+
+end SeveralConnectors
+
+/**
+  * Names on several connectors, one of which was left on another database by `use database`. Each
+  * table holds the name of its catalog
+  */
+class ConnectorDatabaseAccessTest extends SeveralConnectors:
+  test("should check the names of each connector where that connector reads them") {
+    createTables()
     run(admin, "use database d2")
     val names = Seq("t", "main.t", "w1.t", "w1.main.t", "w2.t", "duck.t", "d2.t", "d2.main.t")
     val forms =

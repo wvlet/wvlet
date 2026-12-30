@@ -23,6 +23,7 @@ import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.FlowSymbolInfo
+import wvlet.lang.compiler.PinnedModels
 import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.analyzer.AccessCheck
@@ -295,6 +296,9 @@ class FlowExecutor(
     .engine
     .map(e => resolveEngine(e.leafName))
     .getOrElse(defaultEngine)
+
+  private def runningOn(ls: FlowLowering.LoweredStage, context: Context): Context = context
+    .withPinnedModels(PinnedModels.OnlyOf(() => engineNameFor(ls)))
 
   private def engineNameFor(ls: FlowLowering.LoweredStage): String = ls
     .stage
@@ -755,7 +759,7 @@ class FlowExecutor(
             // The stage with the types its remote files have now, and the context to run it in
             def typed(): (FlowLowering.LoweredStage, Context) =
               val (stage, typedContext) = FlowLoader.typedStage(typeStage, definition, bindings, ls)
-              (stage, typedContext.withRequiredPlacement(ctx.requiredPlacement))
+              (stage, runningOn(ls, typedContext.withRequiredPlacement(ctx.requiredPlacement)))
 
             val request               = requests.get(ls.name)
             def hasCommitted: Boolean = request.exists { id =>
@@ -1902,7 +1906,7 @@ class FlowExecutor(
     stageTests.get(ls.name) match
       case Some(test) =>
         test { (query, rowLimit, testContext) =>
-          given Context = testContext
+          given Context = runningOn(ls, testContext)
           withForeignTables(ls, query, tableFor)(_.query(_, rowLimit))
         }
       case None =>

@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.PinnedModels
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.connector.DBConnector
 import wvlet.lang.model.plan.CallTool
@@ -135,7 +136,7 @@ object DataBoundary:
     val b = List.newBuilder[Relation]
     plan.traverse {
       case m: ModelScan if m.connector.isEmpty =>
-        GenSQL.expand(m, context) match
+        GenSQL.expand(m, context.withPinnedModels(PinnedModels.Kept())) match
           case same: ModelScan =>
             b += same
           case body =>

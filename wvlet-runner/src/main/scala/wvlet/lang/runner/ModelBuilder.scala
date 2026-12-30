@@ -19,6 +19,7 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.PinnedModels
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.pipeline.BuildModel
@@ -119,9 +120,9 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv, recordsRun: Boolean = fal
   private def buildModel(model: BuildModel, untyped: ModelBuildPlan): Unit =
     val plan           = untyped.withRemoteTypes(model.name).getOrElse(untyped)
     val m              = plan.graph.get(model.name).getOrElse(model)
-    given ctx: Context = plan.context
-    val save           = ModelBuildPlanner.saveStatement(m, plan.graph)
     val config         = engineOf(m)
+    given ctx: Context = plan.context.withPinnedModels(PinnedModels.OnlyOf(() => config.name))
+    val save           = ModelBuildPlanner.saveStatement(m, plan.graph)
     engineSessionOf(config) match
       case Some(session) =>
         workEnv.info(s"Building ${m.name} on the wvlet engine")
@@ -175,7 +176,7 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv, recordsRun: Boolean = fal
       .getOrElse(profile.defaultEngine)
     try
       run.run(test) { (q, limit, ctx) =>
-        given Context = ctx
+        given Context = ctx.withPinnedModels(PinnedModels.OnlyOf(() => config.name))
         engineSessionOf(config) match
           case Some(session) =>
             session.execute(q, limit)
