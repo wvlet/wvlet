@@ -143,11 +143,12 @@ def moved(text, years):
 
 def other_months(text, i):
     """The query for the next year (1) or the one before (2), within the five years of the sales, or
-    for years that neither of these reads (3 and 4)"""
+    for other years as a text that none of these has (3 and 4)"""
     years = [int(y) for y in re.findall(YEAR, text)]
     # Those that the query computes, such as 1999 + 1
     years += [int(y) + int(sign + n) for y, sign, n in re.findall(r"(?<![\d.])(199[89]|200[0-3]) *([+-]) *(1)\b", text)]
     if i > 2:
+        years += [int(y) + int(n) for y, n in re.findall(r"(?<![\d.])(199[89]|200[0-3]) *\+ *([23])\b", text)]
         # The months count from 1900
         months = [int(m) for m in re.findall(MONTHS, text)] if "month_seq" in text else []
         read = years + [1900 + m // 12 for m in months] + [1901 + m // 12 for m in months if "+ 23" in text]

@@ -117,7 +117,8 @@ object DispatchBench:
               profile,
               Files.readString(Path.of(file)),
               seconds.toInt * 1000L,
-              output.resolveSibling("rows")
+              output.resolveSibling("rows"),
+              hasWorkers = workers.toInt > 0
             )
             println(
               Seq(template, params, engine, round, r.usage.outcome, r.millis.toLong).mkString("\t")
@@ -148,7 +149,8 @@ object DispatchBench:
       profile: String,
       query: String,
       limitMillis: Long,
-      rowsDir: Path
+      rowsDir: Path,
+      hasWorkers: Boolean
   ): MeasuredRun =
     // A session per engine keeps `use device` apart from the other queries
     def request(text: String) = QueryRequest(
@@ -158,8 +160,9 @@ object DispatchBench:
       maxRows = Some(MaxRows),
       sessionId = Some(s"${r.engine}-${profile}")
     )
-    // A list may name the engine of each query while workers run
-    if Set("local", "cluster")(r.engine) then
+    // Without a worker the default mode is local too, and it also estimates the input, which
+    // DispatchReplay needs
+    if r.engine == "cluster" || r.engine == "local" && hasWorkers then
       await(service, service.enqueue(request(s"use device ${r.engine}")).queryId, 60_000)
     val id        = service.enqueue(request(query)).queryId
     val isLimited = !await(service, id, limitMillis)

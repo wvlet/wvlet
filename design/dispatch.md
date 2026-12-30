@@ -199,7 +199,7 @@ Why a live run was slower than controls on the same engine, found on 2026-12-30 
 - **The choice itself** costs about 25 ms per query on the cluster (3%), which includes reading the past runs.
 - Not causes, at most 3% together: tables that leave the page cache, two heaps on one host, a second host that lowers its clock speed while it waits, and few earlier queries on the workers.
 
-A live run after the fix, with two parameter sets per query that no earlier run used (`dispatch.py --parameters newest`, 96 queries, 890 runs, 602 compared), against controls measured in the same way as before:
+A live run after the fix, with one or two parameter sets per query that no earlier run used (`dispatch.py --parameters newest`, 96 queries, 890 runs, 602 compared), against controls measured in the same way as before:
 
 | Over the better engine per query | Its choices at the controls' times | Always local | Always cluster | Cluster over its control | Local over its control | Runs over 1.2 times local plus 1 s |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -207,4 +207,5 @@ A live run after the fix, with two parameter sets per query that no earlier run 
 
 - **It still misses the goal of 1.10**, but is now faster than always using local. All runs finished with the same rows.
 - Of the 45 s over the better engine, 29 s come from the choices: 13 s in the 47 queries that were never tried on the cluster, and 16 s in others.
+- Eight of the 178 queries (q14 twice, and q29, q34, q46, q68, q73, q79) also read years after the sales end. Without them the result is 1.141, and 1.093 for the choices. `dispatch.py` leaves them out since.
 - Two causes in the comparison remain: the controls have no idle workers beside the local engine, and q23's time depends on chance in both.
