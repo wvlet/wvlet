@@ -158,9 +158,9 @@ object DispatchBench:
       maxRows = Some(MaxRows),
       sessionId = Some(s"${r.engine}-${profile}")
     )
-    // Without a worker the default mode is local too, and it also estimates the input
-    if r.engine == "cluster" then
-      await(service, service.enqueue(request("use device cluster")).queryId, 60_000)
+    // A list may name the engine of each query while workers run
+    if Set("local", "cluster")(r.engine) then
+      await(service, service.enqueue(request(s"use device ${r.engine}")).queryId, 60_000)
     val id        = service.enqueue(request(query)).queryId
     val isLimited = !await(service, id, limitMillis)
     if isLimited then

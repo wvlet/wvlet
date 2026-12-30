@@ -186,6 +186,25 @@ Live, from an empty history, five rounds, compared from the fourth run of a temp
 
 - **Live TPC-DS SF100 still misses the goal of 1.10**, and took longer than always using local. The replay meets it.
 - Of the 72 s over the better engine, 29 s come from the choices: 52 of 98 queries were never tried on the cluster, and q23 stayed on local. The other 43 s are runs that took longer than the control on the same engine.
-- The cluster was slower than its control in both suites: 1.16 to 1.19 times on TPC-DS and 1.21 to 1.31 on TPC-H, summed per round from the third round on. Local was 1.06 to 1.12 on TPC-DS and 0.95 to 0.96 on TPC-H. The cause isn't known. The live run had no warm-up and sent far fewer queries to the workers, which may leave their code less compiled. The replay can't show this, since it uses the controls' times.
+- The cluster was slower than its control in both suites: 1.16 to 1.19 times on TPC-DS and 1.21 to 1.31 on TPC-H, summed per round from the third round on. Local was 1.06 to 1.12 on TPC-DS and 0.95 to 0.96 on TPC-H. [Live runs and their controls](#live-runs-and-their-controls) has the causes. The replay can't show this, since it uses the controls' times.
 - The three runs over the limit all ran on local, the default, so no choice of another engine caused them. Two are q23, which had half of its usual peak memory and spilled 11.6 GB instead of 0.2 GB. One is q78, which used three times its usual CPU time.
 - All runs finished, except q18 on local at SF1000 (out of memory). The rows are equal but for the last of six digits in averages of TPC-DS q47, q53, q57, and q63.
+
+### Live runs and their controls
+
+Why a live run was slower than controls on the same engine, found on 2026-12-30 with TPC-DS SF100 on the same machines. Each cause was tested by one change between two runs.
+
+- **The workers' heap (cluster, fixed in #4163).** A control sends queries back to back. A live run sends one in ten to the cluster, and G1 shrank the workers' heap in between, so each query collected more often and grew the heap again. Forced to the same engines in the same order, 20 cluster queries took 18.2 s, and 15.0 s with a heap that doesn't shrink. A worker now keeps its heap ([distributed](distributed.md)).
+- **Attached workers (local).** Queries forced to local took 1.056 times as long with two idle workers attached, one on the server's host, as without any, and the live run took 1.005 times that. About half is q23, which at random gets half of its usual memory and spills, also without workers. The rest is spread over all queries, and its cause isn't known.
+- **The choice itself** costs about 25 ms per query on the cluster (3%), which includes reading the past runs.
+- Not causes, at most 3% together: tables that leave the page cache, two heaps on one host, a second host that lowers its clock speed while it waits, and few earlier queries on the workers.
+
+A live run after the fix, with two parameter sets per query that no earlier run used (`dispatch.py --parameters newest`, 96 queries, 890 runs, 602 compared), against controls measured in the same way as before:
+
+| Over the better engine per query | Its choices at the controls' times | Always local | Always cluster | Cluster over its control | Local over its control | Runs over 1.2 times local plus 1 s |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1.143 | 1.092 | 1.174 | 1.581 | 1.069 | 1.043 | 0 |
+
+- **It still misses the goal of 1.10**, but is now faster than always using local. All runs finished with the same rows.
+- Of the 45 s over the better engine, 29 s come from the choices: 13 s in the 47 queries that were never tried on the cluster, and 16 s in others.
+- Two causes in the comparison remain: the controls have no idle workers beside the local engine, and q23's time depends on chance in both.
