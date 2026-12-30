@@ -130,11 +130,12 @@ class IcebergCredentialsTest extends UniTest:
       port: Int,
       table: String,
       delegation: Option[String] = Some("vended-credentials"),
-      user: String = "eva"
+      user: String = "eva",
+      db: String = "sales"
   ): (Int, Map[String, String]) =
     val b = HttpRequest
       .newBuilder(
-        URI.create(s"http://localhost:${port}/iceberg/v1/sales/namespaces/main/tables/${table}")
+        URI.create(s"http://localhost:${port}/iceberg/v1/${db}/namespaces/main/tables/${table}")
       )
       .header("Authorization", s"Bearer ${keyOf(user)}")
     delegation.foreach(b.header("X-Iceberg-Access-Delegation", _))
@@ -171,6 +172,21 @@ class IcebergCredentialsTest extends UniTest:
 
   private def objects(prefix: String): Seq[ObjectUri] =
     s3.store.list(ObjectUri("lake", prefix), true).map(_.uri).toSeq
+
+  // The store also answers requests without a key, so what a client reads with counts too
+  def readWithSession(read: => Seq[Any], rows: Seq[Any]): Unit =
+    val n = iam.requests.size
+    read shouldBe rows
+    val reads = iam
+      .requests
+      .asScala
+      .toSeq
+      .drop(n)
+      .filter(r => r.who == "wvlet-eva" && r.allowed && r.resource.contains("/data/"))
+    reads.nonEmpty shouldBe true
+
+  private def isRefused(body: => Any): Unit =
+    intercept[Exception](body).getMessage shouldContain "AccessDenied"
 
   test("should give a client credentials for the files of one table") {
     WvletServer
@@ -225,8 +241,6 @@ class IcebergCredentialsTest extends UniTest:
         val others   = objects("sales/").filterNot(o => orders.contains(o) || metadata.contains(o))
         others.exists(_.key.contains("/data/")) shouldBe true
         others.exists(_.key.contains("/log/")) shouldBe true
-        def isRefused(body: => Any): Unit =
-          intercept[Exception](body).getMessage shouldContain "AccessDenied"
         others.foreach(o => isRefused(store.get(o)))
         isRefused(store.list(ObjectUri("lake", "sales/"), true).toSeq)
         isRefused(store.list(ObjectUri("lake", orders.head.key), true).toSeq)
@@ -240,16 +254,6 @@ class IcebergCredentialsTest extends UniTest:
             .withVendedCredentials
             .withBearerToken(keyOf("eva"))
         )
-        def readWithSession(read: => Seq[Any], rows: Seq[Any]): Unit =
-          val n = iam.requests.size
-          read shouldBe rows
-          val reads = iam
-            .requests
-            .asScala
-            .toSeq
-            .drop(n)
-            .filter(r => r.who == "wvlet-eva" && r.allowed && r.resource.contains("/data/"))
-          reads.nonEmpty shouldBe true
         readWithSession(
           uni
             .dataset(IcebergTableId(IcebergNamespace(Seq("main")), "orders"))
@@ -291,6 +295,135 @@ class IcebergCredentialsTest extends UniTest:
         )
         val (_, refused) = load(port, "orders")
         refused.keySet shouldBe Set(IcebergHttpApi.NoCredentials)
+      }
+  }
+
+  test("should name the writes of a table with many files, once an operator allows it") {
+    WvletServer
+      .testDesign(config)
+      .bindInstance[Profile](profile)
+      .build[HttpServer] { server =>
+        val port                                               = server.localPort
+        def loadBig(table: String): (Int, Map[String, String]) = load(port, table, db = "big")
+        // The last session of the role
+        def policy: String = iam.assumed.asScala.last.policy.get
+        sql(port, "create database 's3://lake/big' as big")
+        val tables = Seq("orders", "orders_private", "wages")
+        for (t, i) <- tables.zipWithIndex do
+          sql(port, s"from [[${i * 100}]] as r(id) save to big.main.${t}")
+          // The server merges more small files than these
+          val appends = (1 to 28).map(n =>
+            s"from [[${i * 100 + n}]] as r(id) append to big.main.${t}"
+          )
+          sql(port, appends.mkString("transaction {\n", "\n", "\n}"))
+        sql(port, "from [[1]] as r(id) save to big.main.small")
+        sql(port, "grant usage on database big to user eva")
+        sql(port, "grant usage on schema big.main to user eva")
+        for t <- Seq("orders", "small") do
+          sql(port, s"grant read on table big.main.${t} to user eva")
+
+        def allow(manyFiles: Boolean): Unit = Files.writeString(
+          settings.resolve("databases.json"),
+          DatabaseConfig.render(
+            Seq(
+              "big" ->
+                DatabaseEntry(
+                  "s3://lake/big",
+                  LocationIdentity(Some(role), Some("ext-1")),
+                  namesWrites = manyFiles
+                )
+            )
+          )
+        )
+        // Off by default
+        allow(false)
+        val sessions = iam.assumed.size
+        val (_, off) = loadBig("orders")
+        off.keySet shouldBe Set(IcebergHttpApi.NoCredentials)
+        off(IcebergHttpApi.NoCredentials) shouldContain "rewrite_files"
+        iam.assumed.size shouldBe sessions
+        loadBig("small")._2.contains("s3.session-token") shouldBe true
+        val ofSmall = policy
+
+        allow(true)
+        // A table whose files fit gets what it did
+        loadBig("small")._2.contains("s3.session-token") shouldBe true
+        policy shouldBe ofSmall
+        loadBig("wages")._1 shouldBe 404
+        val (_, c) = loadBig("orders")
+        val store  = storeWith(c)
+        // One write has 28 files, and the other one is named
+        val ofOrders = """big/data/[^"]*""".r.findAllIn(policy).toSeq
+        ofOrders.count(_.endsWith("-*")) shouldBe 1
+        ofOrders.size shouldBe 2
+        val prefixes               = ofOrders.map(_.stripSuffix("*"))
+        def isOrders(o: ObjectUri) = prefixes.exists(p => o.key.startsWith(p))
+        val all                    = objects("big/")
+        val (orders, others)       = all
+          .filterNot(_.key.startsWith("big/iceberg/main.orders/"))
+          .partition(isOrders)
+        orders.size shouldBe 29
+        orders.foreach(o => store.get(o).length > 0 shouldBe true)
+        // The files of the two other tables, and what isn't data
+        others.count(_.key.startsWith("big/data/")) shouldBe 59
+        others.exists(_.key.contains("/log/")) shouldBe true
+        others.foreach(o => isRefused(store.get(o)))
+        // What another write puts into the same folder, before or after the load
+        val write  = orders.map(_.key).find(_.startsWith(prefixes.find(_.endsWith("-")).get)).get
+        val folder = write.take(write.lastIndexOf('/') + 1)
+        val id     = write.drop(folder.length).takeWhile(_ != '-')
+        for name <- Seq(s"${"0" * 26}-0-0.parquet", s"${id}0-0-0.parquet", "x") do
+          val o = ObjectUri("lake", folder + name)
+          s3.store.put(o, Array[Byte](1))
+          isRefused(store.get(o))
+        for prefix <- Seq("big/", folder, folder + id, write) do
+          isRefused(store.list(ObjectUri("lake", prefix), true).toSeq)
+        isRefused(store.put(ObjectUri("lake", s"${folder}${id}-99-0.parquet"), Array[Byte](1)))
+        isRefused(store.put(ObjectUri("lake", write), Array[Byte](1)))
+        isRefused(store.delete(ObjectUri("lake", write)))
+
+        val rows = (0 to 28).map(_.toString).toList
+        // Clients that have nothing but what the catalog gave them
+        val uni = IcebergRestCatalog(
+          IcebergRestConfig(s"http://localhost:${port}/iceberg")
+            .withWarehouse("big")
+            .withVendedCredentials
+            .withBearerToken(keyOf("eva"))
+        )
+        readWithSession(
+          uni
+            .dataset(IcebergTableId(IcebergNamespace(Seq("main")), "orders"))
+            .readRows()
+            .map(_("id").toString)
+            .toSeq
+            .sortBy(_.toInt),
+          rows
+        )
+        Control.withResource(DriverManager.getConnection("jdbc:duckdb:")) { duck =>
+          val s = duck.createStatement()
+          s.execute("install iceberg")
+          s.execute("load iceberg")
+          s.execute(
+            s"attach 'big' as ice (type iceberg, endpoint 'http://localhost:${port}/iceberg', " +
+              s"token '${keyOf("eva")}')"
+          )
+          readWithSession(
+            {
+              val rs = s.executeQuery("select id from ice.main.orders order by id")
+              Iterator.continually(rs).takeWhile(_.next()).map(_.getString(1)).toList
+            },
+            rows
+          )
+        }
+
+        // A file of that write which the table doesn't have, such as one with deleted rows
+        s3.store.put(ObjectUri("lake", s"${folder}${id}-98-0.parquet"), Array[Byte](1))
+        val (_, stale) = loadBig("orders")
+        stale.keySet shouldBe Set(IcebergHttpApi.NoCredentials)
+        stale(IcebergHttpApi.NoCredentials) shouldContain "save to"
+        // What the message says to do
+        sql(port, "from big.main.orders save to big.main.orders")
+        loadBig("orders")._2.contains("s3.session-token") shouldBe true
       }
   }
 

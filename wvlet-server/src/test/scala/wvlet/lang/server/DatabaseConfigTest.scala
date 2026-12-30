@@ -27,6 +27,7 @@ class DatabaseConfigTest extends UniTest:
     val role = LocationIdentity(Some("arn:aws:iam::123456789012:role/r"), Some("ext"))
     val dbs  = Seq(
       "sales" -> DatabaseEntry("s3://lake/sales", role),
+      "large" -> DatabaseEntry("s3://lake/large", role, namesWrites = true),
       "staff" -> DatabaseEntry("/data/a \"b\"")
     )
     DatabaseConfig.parse(DatabaseConfig.render(dbs)).toSeq shouldBe dbs
@@ -34,6 +35,8 @@ class DatabaseConfigTest extends UniTest:
     DatabaseConfig.parse("{}").toSeq shouldBe Nil
     DatabaseConfig.parse(fileOf("Sales" -> "s3://lake/sales/")).toSeq shouldBe
       Seq("sales" -> DatabaseEntry("s3://lake/sales"))
+    // Off by default
+    DatabaseEntry("s3://lake/sales").namesWrites shouldBe false
   }
 
   test("should refuse names and folders that can't be told apart") {
@@ -51,6 +54,9 @@ class DatabaseConfigTest extends UniTest:
         """{"databases": {"a": {"path": "s3://lake/x", "role": "r"}}}""",
         """{"databases": {"a": {"path": "s3://lake/x", "externalId": "e"}}}""",
         """{"databases": {"a": {"path": "s3://lake/x", "profile": "p"}}}""",
+        """{"databases": {"a": {"path": "s3://lake/x", "manyFiles": true}}}""",
+        """{"databases": {"a": {"path": "s3://lake/x", "manyFiles": "yes",
+          |"role": "arn:aws:iam::123456789012:role/r"}}}""".stripMargin,
         "{"
       )
     do

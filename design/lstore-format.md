@@ -66,7 +66,7 @@ Names follow four rules: a folder of many files has a plural name (`log/`, `rete
 
 A branch id is `main` for the main branch, and the `id` of its `branch.json` for every other one.
 
-An attempt id is a ULID that only one attempt to commit a transaction uses, so two attempts never write the same file. It is also the transaction's `tx_id`, unless the transaction commits under a request id (see Request ids). Garbage collection matches the names of data files and partition sets with those under `staging/`, to keep the files of open transactions.
+An attempt id is a ULID that only one attempt to commit a transaction uses, so two attempts never write the same file. The credentials of a server's Iceberg clients rely on this, and on a process putting nothing under its attempt id after it commits ([access control](access-control.md#contracts)). It is also the transaction's `tx_id`, unless the transaction commits under a request id (see Request ids). Garbage collection matches the names of data files and partition sets with those under `staging/`, to keep the files of open transactions.
 
 Every put is durable before the call returns (synced file and folder). A version never names a file that isn't durable.
 
