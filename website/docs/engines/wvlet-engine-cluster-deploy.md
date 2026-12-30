@@ -136,7 +136,7 @@ docker run --rm ghcr.io/wvlet/wvlet:<version> version
 
 ## AWS ECS
 
-The server can start its workers as containers on [AWS ECS](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/Welcome.html) when queries need them, and stop them afterwards. Large queries then get many CPUs, and you pay for no worker while none runs. The server itself runs anywhere in the same private network, such as on an EC2 instance set up with [systemd](#systemd).
+The server can start its workers as containers on [AWS ECS](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/Welcome.html) when queries need them, and stop them afterwards. Large queries then get many CPUs, and you pay for no worker while none runs. The server itself runs anywhere in the same private network, such as on an EC2 instance set up with [systemd](#systemd). A [template](../usage/aws.md) sets up both, with the steps below done.
 
 1. Store the content of [`cluster-token`](#server-files) in AWS Secrets Manager:
 

@@ -63,6 +63,15 @@ jobs:
       - name: Run on machines with and without the native binary's libraries
         if: ${{ runner.os == 'Linux' }}
         run: packaging/test/native-fallback.sh target/wvlet-cli-${{ matrix.platform }}.tar.gz
+  aws_template:
+    name: AWS templates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: pipx install cfn-lint==1.64.0
+      - run: cfn-lint -r us-east-1 eu-west-1 ap-northeast-1 -- packaging/aws/*.yaml
+      - run: pip install pyyaml && packaging/test/aws_template.py check
   cluster:
     name: Clusters from the packages
     runs-on: ubuntu-latest
@@ -101,6 +110,9 @@ jobs:
           docker buildx use default
       - name: Containers
         run: packaging/test/container.sh wvlet:test-data
+      - name: The server of the AWS template
+        if: ${{ !cancelled() }}
+        run: pip install pyyaml && packaging/test/aws_template.py run wvlet:test
       - name: systemd
         if: ${{ !cancelled() }}
         run: packaging/test/systemd.sh target/image/wvlet-cli-amd64.tar.gz

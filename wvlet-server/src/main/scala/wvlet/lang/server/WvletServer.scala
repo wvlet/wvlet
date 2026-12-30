@@ -823,6 +823,12 @@ object WvletServer extends LogSupport:
   /** The file of the API tokens, in the folder of the jobs */
   val TokenFile: String = "api-tokens.json"
 
+  /**
+    * How long the server keeps a connection that nobody uses. A load balancer in front has to close
+    * it first (300 s in `packaging/aws/wvlet.yaml`), or it sends a request on a closed one
+    */
+  private[server] val IdleConnectionMillis: Int = 310_000
+
   /** The oldest JDK the server runs on: uni's built-in HTTP server needs virtual threads (24+) */
   val MinJdkVersion: Int = 25
 
@@ -849,6 +855,7 @@ object WvletServer extends LogSupport:
       .withHost(host)
       .withPort(port)
       .withRxHandler(handler)
+      .withIdleTimeoutMillis(IdleConnectionMillis)
       // Bodies are read and decompressed before the token is checked, so both sizes are capped
       .withMaxContentLength(MaxRequestBodyBytes)
       .withMaxDecompressedRequestSize(MaxRequestBodyBytes)

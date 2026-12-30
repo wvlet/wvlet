@@ -257,6 +257,7 @@ const sidebars: SidebarsConfig = {
           link: {type: 'doc', id: 'usage/remote-server'},
           items: [
             'usage/server-setup',
+            'usage/aws',
             'usage/http-api',
             'usage/ui',
             'engines/wvlet-engine-cluster',

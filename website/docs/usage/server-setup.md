@@ -7,7 +7,7 @@ description: "Set up a wvlet server for a team on one Linux host: tables, users,
 
 A wvlet server lets a team query the same data from the CLI, the [web UI](ui.md), and SDKs. The data and the database credentials stay on the server, and each person sees only what you grant. This guide sets one up on a Linux host that you manage, with users, HTTPS, and a service that restarts by itself.
 
-To try a server on your own machine, run `wvlet server` and open `http://localhost:9090`. It needs none of the steps below, because it accepts connections only from that machine.
+To try a server on your own machine, run `wvlet server` and open `http://localhost:9090`. It needs none of the steps below, because it accepts connections only from that machine. To run a server in your AWS account from a template, see [Run Wvlet on AWS](aws.md).
 
 You need:
 
