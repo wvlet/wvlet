@@ -63,6 +63,9 @@ import WvletFormal.AggregateWindows.Traces
 import WvletFormal.WindowFilter.Rule
 import WvletFormal.Fusion.Rule
 import WvletFormal.Fusion.Traces
+import WvletFormal.Pivot.Rule
+import WvletFormal.Pivot.Necessity
+import WvletFormal.Pivot.Traces
 import WvletFormal.LogCatalog.Visibility
 import WvletFormal.LogCatalog.Commit
 import WvletFormal.LogCatalog.Pruning

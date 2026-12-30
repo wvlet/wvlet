@@ -445,6 +445,8 @@ agg _.count;
 └───────────────────────────────────┘
 ```
 
+Rows with another value are in no column, but their group keeps its row. `null` in the list makes a column for the rows whose value is null.
+
 A cross-tab report of revenue per product and month:
 
 ```wvlet

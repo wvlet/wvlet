@@ -18,6 +18,7 @@ on:
       - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala'
       - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/codegen/sql-fold-traces.json'
       - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/transform/RewriteExpr.scala'
+      - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/transform/TrinoRewritePivot.scala'
       - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/transform/**'
       - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/Scope.scala'
       - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/Context.scala'
@@ -122,8 +123,13 @@ jobs:
       - name: Check expression rewrite conformance fixture freshness
         run: |
           lake exe rewrite-expr-traces
-          git diff --exit-code -- ../wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/transform/ \
+          git diff --exit-code -- ../wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/transform/rewrite-expr-traces.json \
             || (echo "::error::The expression rewrite conformance fixture is stale. Run 'cd formal && lake exe rewrite-expr-traces' and commit the result." && exit 1)
+      - name: Check pivot conformance fixture freshness
+        run: |
+          lake exe pivot-traces
+          git diff --exit-code -- ../wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/transform/pivot-traces.json \
+            || (echo "::error::The pivot conformance fixture is stale. Run 'cd formal && lake exe pivot-traces' and commit the result." && exit 1)
       - name: Check name lookup conformance fixture freshness
         run: |
           lake exe name-lookup-traces

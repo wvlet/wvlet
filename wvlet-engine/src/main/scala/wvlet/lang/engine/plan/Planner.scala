@@ -1260,8 +1260,8 @@ class Planner(
     // Whether the single aggregate has an explicit name (`agg _.sum(x) as total`)
     val aliased = aggItems.exists(a => a.nameExpr.nonEmpty && !a.nameExpr.leafName.startsWith("<"))
     // Grouping keys
-    val pivotCols                         = pivots.flatMap(x => columnRefs(x._1)).toSet
-    val usedCols                          = aggs.flatMap(_._2.args.flatMap(columnRefs)).toSet
+    val pivotCols = pivots.flatMap(x => columnRefs(x._1)).toSet
+    val usedCols  = aggs.flatMap((_, call) => (call.args ++ call.filter).flatMap(columnRefs)).toSet
     val keys: IndexedSeq[(String, VExpr)] =
       if p.groupingKeys.nonEmpty then
         p.groupingKeys
@@ -1287,10 +1287,14 @@ class Planner(
     combos.foreach { combo =>
       val cond = pivots
         .zip(combo)
-        .map { case ((col, _), v) =>
-          Compare(CmpOp.Eq, col, Const(v, col.ptype)): VExpr
+        .map {
+          case ((col, _), null) =>
+            // Wvlet's `k = null` is a null check
+            IsNullExpr(col, negate = false)
+          case ((col, _), v) =>
+            Compare(CmpOp.Eq, col, Const(v, col.ptype))
         }
-        .reduce((a, b) => AndExpr(a, b))
+        .reduce[VExpr]((a, b) => AndExpr(a, b))
       val prefix = pivots
         .zip(combo)
         .map { case ((col, _), v) =>
