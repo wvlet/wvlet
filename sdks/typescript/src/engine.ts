@@ -14,7 +14,7 @@
 
 import { resolve } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import type { WorkerRequest, WorkerResponse } from './protocol.js';
+import type { Cancellable, Rows, WorkerRequest, WorkerResponse } from './protocol.js';
 import type { CompileError, ErrorLocation } from './types.js';
 
 export type { ErrorLocation } from './types.js';
@@ -80,18 +80,84 @@ export class QueryResult<Row = Record<string, Value>> {
    * read `values` then
    */
   get rows(): Row[] {
-    return (this.objects ??= this.values.map((row) => {
-      const object: Record<string, Value> = {};
-      this.columns.forEach(({ name }, i) => {
-        if (name === '__proto__') {
-          // An assignment would set the prototype
-          Object.defineProperty(object, name, { value: row[i], enumerable: true });
-        } else {
-          object[name] = row[i];
-        }
-      });
-      return object as Row;
-    }));
+    return (this.objects ??= toObjects<Row>(this.columns, this.values));
+  }
+}
+
+function toObjects<Row>(columns: Column[], values: Value[][]): Row[] {
+  return values.map((row) => {
+    const object: Record<string, Value> = {};
+    columns.forEach(({ name }, i) => {
+      if (name === '__proto__') {
+        // An assignment would set the prototype
+        Object.defineProperty(object, name, { value: row[i], enumerable: true });
+      } else {
+        object[name] = row[i];
+      }
+    });
+    return object as Row;
+  });
+}
+
+/**
+ * A query that {@link WvletEngine.query} started. `await` it for the whole result, or read its rows
+ * one by one with `for await`, which holds only some of them in memory
+ */
+export class Query<Row = Record<string, Value>>
+  implements Promise<QueryResult<Row>>, AsyncIterable<Row>
+{
+  readonly [Symbol.toStringTag] = 'Query';
+  private result?: Promise<QueryResult<Row>>;
+  private streamed = false;
+
+  /** @internal */
+  constructor(
+    private readonly run: () => Promise<QueryResult<Row>>,
+    private readonly stream: () => AsyncGenerator<Row, void, undefined>
+  ) {
+    // `for await` asks for the iterator before this runs. Without it, the query runs even if nobody
+    // awaits it
+    queueMicrotask(() => {
+      if (!this.streamed) {
+        this.whole();
+      }
+    });
+  }
+
+  private whole(): Promise<QueryResult<Row>> {
+    return (this.result ??= this.streamed
+      ? Promise.reject(new QueryError('INVALID_ARGUMENT', 'The rows are read with for await'))
+      : this.run());
+  }
+
+  then<A = QueryResult<Row>, B = never>(
+    onFulfilled?: ((result: QueryResult<Row>) => A | PromiseLike<A>) | null,
+    onRejected?: ((reason: unknown) => B | PromiseLike<B>) | null
+  ): Promise<A | B> {
+    return this.whole().then(onFulfilled, onRejected);
+  }
+
+  catch<B = never>(
+    onRejected?: ((reason: unknown) => B | PromiseLike<B>) | null
+  ): Promise<QueryResult<Row> | B> {
+    return this.whole().catch(onRejected);
+  }
+
+  finally(onFinally?: (() => void) | null): Promise<QueryResult<Row>> {
+    return this.whole().finally(onFinally);
+  }
+
+  /** Leaving the loop early stops the query */
+  [Symbol.asyncIterator](): AsyncGenerator<Row, void, undefined> {
+    if (this.result || this.streamed) {
+      return this.rowsOfResult();
+    }
+    this.streamed = true;
+    return this.stream();
+  }
+
+  private async *rowsOfResult(): AsyncGenerator<Row, void, undefined> {
+    yield* (await this.whole()).rows;
   }
 }
 
@@ -147,18 +213,52 @@ export class WvletEngine {
 
   /**
    * Run Wvlet statements, and return the rows of the last query. Text without a query, such as only
-   * `save to`, returns no rows
+   * `save to`, returns no rows.
    *
-   * @throws {QueryError} if a statement fails to compile or run. The engine stays usable
+   * `await` gives the whole result. `for await (const row of db.query(text))` reads the rows while
+   * the query runs, for results that don't fit in memory
+   *
+   * @throws {QueryError} (as a rejection) if a statement fails to compile or run. The engine stays
+   * usable
    */
-  async query<Row = Record<string, Value>>(
+  query<Row = Record<string, Value>>(text: string, options: QueryOptions = {}): Query<Row> {
+    return new Query<Row>(
+      async () => {
+        const { columns, values } = await this.start('query', text, options);
+        return new QueryResult<Row>(columns, values as Value[][]);
+      },
+      () => this.streamRows<Row>(text, options)
+    );
+  }
+
+  private async *streamRows<Row>(
     text: string,
-    options: QueryOptions = {}
-  ): Promise<QueryResult<Row>> {
-    if (this.closing || this.failure) {
-      throw this.failure ?? closedError();
+    options: QueryOptions
+  ): AsyncGenerator<Row, void, undefined> {
+    // Queries start in the order of their calls, and those that are not streamed start in a microtask
+    await Promise.resolve();
+    let r = await this.start('openCursor', text, options);
+    try {
+      while (true) {
+        yield* toObjects<Row>(r.columns, r.values as Value[][]);
+        if (r.cursor === undefined) {
+          return;
+        }
+        const { cursor } = r;
+        r = await this.send((cancelled) => ({ type: 'read', cursor, cancelled }), options.signal);
+      }
+    } finally {
+      if (r.cursor !== undefined && !this.closing && !this.failure) {
+        await this.call({ type: 'closeCursor', cursor: r.cursor });
+      }
     }
-    const { language = 'wvlet', signal } = options;
+  }
+
+  private async start(
+    type: 'query' | 'openCursor',
+    text: string,
+    { language = 'wvlet', signal }: QueryOptions
+  ): Promise<Rows> {
     // A value that can't be sent to the worker would block the queue
     if (typeof text !== 'string') {
       throw new QueryError('INVALID_ARGUMENT', 'The query text must be a string');
@@ -166,16 +266,25 @@ export class WvletEngine {
     if (!['wvlet', 'sql', 'auto'].includes(language)) {
       throw new QueryError('INVALID_ARGUMENT', `Unknown query language: ${language}`);
     }
+    return this.send((cancelled) => ({ type, text, language, cancelled }), signal);
+  }
+
+  /** Send a request that `signal` cancels */
+  private async send(
+    requestOf: (cancelled: SharedArrayBuffer) => Cancellable,
+    signal?: AbortSignal
+  ): Promise<Rows> {
+    if (this.closing || this.failure) {
+      throw this.failure ?? closedError();
+    }
     if (signal?.aborted) {
       throw cancelledError(signal.reason);
     }
-    const cancelled = new SharedArrayBuffer(4);
-    const request: WorkerRequest = { type: 'query', text, language, cancelled };
+    const request = requestOf(new SharedArrayBuffer(4));
     const onAbort = () => this.cancel(request, signal!.reason);
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      const { columns, values } = (await this.call(request)).result as QueryResult;
-      return new QueryResult<Row>(columns, values);
+      return (await this.call(request)).result as Rows;
     } catch (e) {
       if (signal?.aborted && e instanceof QueryError && e.statusCode === 'QUERY_CANCELLED') {
         throw new QueryError(e.statusCode, e.message, e.location, signal.reason);
@@ -220,7 +329,7 @@ export class WvletEngine {
     const i = this.calls.findIndex((c) => c.request === request);
     if (i > 0) {
       this.calls.splice(i, 1)[0].reject(cancelledError(reason));
-    } else if (i === 0 && request.type === 'query') {
+    } else if (i === 0 && 'cancelled' in request) {
       // The query clears stopRunning when it starts and checks its own flag after that, so set the
       // own flag first
       Atomics.store(new Int32Array(request.cancelled), 0, 1);

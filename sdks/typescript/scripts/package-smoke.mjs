@@ -51,6 +51,10 @@ if (process.argv[2] === 'save') {
 }
 const r: QueryResult<{ id: number; name: string }> = await db.query('from fruits where id > 1');
 const name: string = r.rows[0].name;
+for await (const row of db.query<{ id: number }>('from fruits where id > 1')) {
+  const id: number = row.id;
+  if (id !== 2) throw new Error('unexpected id: ' + id);
+}
 console.log(name);
 await db.close();
 `;

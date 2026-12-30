@@ -45,6 +45,7 @@ This page owns the public API for running Wvlet queries in an application's proc
 - `@wvlet/wvlet/engine` (`sdks/typescript/src/engine.ts`) runs `WvletEmbed` through `EngineRunner` (`scalajs-engine`), linked apart from the compiler: nothing the main entry imports may import the engine, so that programs that only compile and browser bundles don't load it. `dist/worker.js` is the worker and the engine in one minified file; the linked `lib-engine/` isn't published.
 - Each engine has a worker thread, because a query blocks its thread on Scala.js and the `QueryCancel` flag belongs to a thread. The main side sends one request at a time, so waiting queries can be removed. A cancel sets the query's own flag before the shared one: `QueryCancel.arm` clears the shared flag, and `WvletEmbed.query` checks the own one after that.
 - Values cross as JavaScript values (`JSValues`), not as `toJson`, whose large integers `JSON.parse` would round. A `long` is a number when it is a safe integer and a bigint beyond that, at any depth.
+- `query` returns a `Query`, which is a promise of the whole result and an async iterable. `for await` asks for the iterator before the first microtask, so the query then runs as `openQuery(stream = true)`, and each read is a request that the worker answers with up to 4096 rows. Every query starts in a microtask, in the order of the calls.
 - The worker writes its logs to stderr, since stdout belongs to the application.
 
 ## JDBC driver

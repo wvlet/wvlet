@@ -5,5 +5,8 @@ export declare const EngineRunner: {
   readonly cancelBuffer: SharedArrayBuffer | ArrayBuffer;
   open(baseDir: string): object;
   query(text: string, language: string, isCancelled: () => boolean): object;
+  openCursor(text: string, language: string, isCancelled: () => boolean): object;
+  read(cursor: number, isCancelled: () => boolean): object;
+  closeCursor(cursor: number): object;
   close(): object;
 };
