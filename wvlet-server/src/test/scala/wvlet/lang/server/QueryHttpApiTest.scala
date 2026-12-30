@@ -27,6 +27,7 @@ import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.server.auth.Authenticator
 import wvlet.uni.http.Request
+import wvlet.lang.api.v1.query.QueryListRequest
 import wvlet.uni.http.Response
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
@@ -269,6 +270,27 @@ class QueryHttpApiTest extends UniTest:
     ) shouldContain "pageToken"
     text(api.json(s"/v1/queries/${id}/status", """{"waitMillis":30000}"""), "status") shouldBe
       "FINISHED"
+  }
+
+  test("never run a request that it refuses") {
+    def kept   = api.service.list(QueryListRequest()).queries.size
+    val before = kept
+    Seq("60001", "\"1\"", "-1").foreach { wait =>
+      api.json("/v1/queries", s"""{"query":"select 1","waitMillis":${wait}}""", status = 400)
+    }
+    kept shouldBe before
+    // The control
+    api.submit("select 1 as a")
+    kept shouldBe before + 1
+  }
+
+  test("answer with stored rows at once while the query runs on") {
+    val (id, token) = api.submit(trickle)
+    api.page(id, token, ""","maxRows":1""")
+    val start = System.nanoTime()
+    api.page(id, token, ""","maxRows":1""").get("nextPageToken").isDefined shouldBe true
+    (System.nanoTime() - start) / 1000000L < 10000L shouldBe true
+    api.json(s"/v1/queries/${id}/cancel", "")
   }
 
   test("cancel a running query, and tell its reader") {

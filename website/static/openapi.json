@@ -85,6 +85,9 @@
               }
             }
           },
+          "413": {
+            "description": "The request is larger than 64 KB. This answer has no `error` object"
+          },
           "429": {
             "description": "Too many queries wait. Try again after some have finished",
             "content": {
@@ -187,6 +190,9 @@
                 }
               }
             }
+          },
+          "413": {
+            "description": "The request is larger than 64 KB. This answer has no `error` object"
           },
           "500": {
             "description": "The server failed. For `results`, also a query that failed for a reason inside the server",
@@ -322,6 +328,9 @@
               }
             }
           },
+          "413": {
+            "description": "The request is larger than 64 KB. This answer has no `error` object"
+          },
           "429": {
             "description": "The query was stopped at a limit of the server, such as its memory",
             "content": {
@@ -415,6 +424,9 @@
               }
             }
           },
+          "413": {
+            "description": "The request is larger than 64 KB. This answer has no `error` object"
+          },
           "500": {
             "description": "The server failed. For `results`, also a query that failed for a reason inside the server",
             "content": {
@@ -467,7 +479,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "description": "Any text of your own, such as a UUID. The same request sent again with it gives the query that it started, instead of running it twice"
+            "description": "Any text of your own, such as a UUID. The same request sent again with it gives the query that it started, instead of running it twice. The server remembers it for at least 10 minutes after the query, but not across a restart"
           },
           "waitMillis": {
             "type": "integer",

@@ -162,7 +162,7 @@ class WvletServerQueryApiTest extends WvletDITest:
               s
             }
       yield s
-    unseen.toSet.subsetOf(Set(400, 403, 410, 429, 500)) shouldBe true
+    unseen.toSet.subsetOf(Set(400, 403, 410, 413, 429, 500)) shouldBe true
     spec.requestFields(queries) shouldBe QueryHttpApi.SubmitFields.toSet
     spec.requestFields(status) shouldBe QueryHttpApi.StatusFields.toSet
     spec.requestFields(results) shouldBe QueryHttpApi.ResultFields.toSet
@@ -220,6 +220,15 @@ class WvletServerQueryApiTest extends WvletDITest:
     // Never the web UI
     post("/v1/queries/x/y/z", "").statusCode() shouldBe 404
     text(post("/v1/queries/x/y/z", ""), "error", "code") shouldBe "INVALID_ARGUMENT"
+  }
+
+  test("refuse a request over the limit, as the docs say") {
+    def sized(n: Int) = post("/v1/queries", s"""{"query":"select 1 -- ${"x" * n}"}""")
+    sized(60 * 1024).statusCode() shouldBe 200
+    val tooLarge = sized(70 * 1024)
+    tooLarge.statusCode() shouldBe 413
+    tooLarge.body().contains("\"error\"") shouldBe false
+    spec.paths.foreach(p => spec.statusesOf(p) shouldContain 413)
   }
 
   test("keep secrets of the query out of its answers") {

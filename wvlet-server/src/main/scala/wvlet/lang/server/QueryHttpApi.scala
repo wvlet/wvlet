@@ -114,6 +114,8 @@ class QueryHttpApi(queryService: QueryService, historyOf: (String, Request) => O
 
   private def submit(body: Body, principal: Principal): Response =
     val query = body.string("query").getOrElse(throw invalid("The request needs a query"))
+    // Every field is read before the query is admitted: a refused request must not run
+    val wait              = body.waitMillis(0L)
     val (queryId, result) = queryService.enqueueDetached(
       QueryRequest(
         query = query,
@@ -130,9 +132,7 @@ class QueryHttpApi(queryService: QueryService, historyOf: (String, Request) => O
       ),
       principal
     )
-    val info = awaitFinished(queryId, principal, body.waitMillis(0L)).getOrElse(
-      throw notFound(queryId)
-    )
+    val info = awaitFinished(queryId, principal, wait).getOrElse(throw notFound(queryId))
     // The token goes to the submitter only: without it, nobody reads the rows
     jsonResponse(
       statusOf(info, principal) :+
@@ -226,18 +226,26 @@ class QueryHttpApi(queryService: QueryService, historyOf: (String, Request) => O
       .nativeResult(queryId, token.slug, principal)
       .getOrElse(throw notFound(queryId))
     import NativeResult.Answer
-    // With `settle`, the last page is known to be the last one
-    result.await(token.batch, wait, settle = true) match
+    result.await(token.batch, wait, settle = false) match
       case b: Answer.Batch =>
-        val decoded = ResultArrow.decode(b.bytes)
-        val size    = decoded.rows.size
+        val (decoded, size) = ResultArrow.decodeSlice(b.bytes, token.row, maxRows)
         if token.row > size then
           throw invalid("Invalid pageToken")
-        val until = (token.row.toLong + maxRows).min(size).toInt
-        val next  =
+        val until = token.row + decoded.rows.size
+        // Whether this page is the last is often known a moment later, which saves a request
+        val settled =
+          if until < size || b.batchCount.isDefined then
+            b
+          else
+            result.await(token.batch, wait.min(SettleMillis), settle = true) match
+              case s: Answer.Batch =>
+                s
+              case _ =>
+                b
+        val next =
           if until < size then
             Some(token.copy(row = until))
-          else if b.batchCount.contains(b.index + 1) then
+          else if settled.batchCount.contains(b.index + 1) then
             None
           else
             Some(token.copy(batch = token.batch + 1, row = 0))
@@ -245,11 +253,11 @@ class QueryHttpApi(queryService: QueryService, historyOf: (String, Request) => O
           queryId,
           principal,
           format,
-          Some(DecodedRows(decoded.columns, decoded.rows.slice(token.row, until))),
+          Some(decoded),
           hasHeader = token.isFirst,
           next,
-          b.totalRows,
-          b.truncated
+          settled.totalRows,
+          settled.truncated
         )
       case Answer.NotYet =>
         page(queryId, principal, format, None, false, Some(token), None, false)
@@ -354,6 +362,7 @@ object QueryHttpApi:
   val MaxRequestIdLength: Int = 128
 
   private val MaxPauseMillis    = 100L
+  private val SettleMillis      = 200L
   private val FailureWaitMillis = 1000L
 
   private[server] val SubmitFields = Seq(

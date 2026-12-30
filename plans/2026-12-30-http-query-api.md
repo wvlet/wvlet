@@ -35,7 +35,7 @@ Decisions:
 - **Exact values:** integers are JSON numbers with all digits, and decimals, dates, and times are strings, as in the SDKs. `NaN` and the infinities are strings, since JSON has no such numbers.
 - **CSV** with `"format": "csv"`: the same pages, the header on the first page only, and the next token in a response header.
 - **Unknown fields are refused.** A misspelled `requestId` would otherwise run a statement twice.
-- **A reused `requestId` with another request is refused** instead of returning the first query's rows. The server knows an id for about an hour after the query, and not across a restart, which the docs say.
+- **A reused `requestId` with another request is refused** instead of returning the first query's rows. The server knows an id for 10 minutes to an hour after the query, and not across a restart, which the docs say.
 - **Parameters** use the embedded engine's `params` once that is merged, in a second PR if needed. Until then `params` is an unknown field, so nothing ignores it silently.
 - **Docs:** a page with a curl walkthrough, whose commands a test runs, and the OpenAPI file to download.
 - Tests: both checks above with a control that succeeds, paging over many batches, values at the edge of each type, the walkthrough, the OpenAPI file against real answers, and a generated client.

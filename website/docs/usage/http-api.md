@@ -103,7 +103,7 @@ Every call is a `POST` with a JSON body. A field that the API doesn't know is an
 ## Rows
 
 - **JSON:** integers have all their digits, also beyond the 2<sup>53</sup> that JavaScript reads exactly. Decimals, dates, and times are strings, and so are `NaN`, `Infinity`, and `-Infinity`. Lists are arrays, and maps and structs are objects.
-- **CSV:** the first page starts with a header line. `NULL` is an empty field, and an empty string is `""`. The next page's token is in the `X-Wvlet-Next-Page-Token` header.
+- **CSV:** the first page starts with a header line. `NULL` is an empty field, and an empty string is `""`. If the result has a single column, a `NULL` is an empty line, which some readers skip: use JSON there. The next page's token is in the `X-Wvlet-Next-Page-Token` header.
 - **Arrow:** use the [native query protocol](remote-server.md#native-query-protocol) for large results.
 - Only you can read your rows, and only with the page token. Keep it as secret as the rows.
 - The server drops the rows 10 minutes after the last request about the query, or after its end. Then `results` answers with status 410. A query that already has rows is cancelled if nobody asks about it for 10 minutes. One that has none yet, such as a long `save to`, runs on.
@@ -118,12 +118,12 @@ A query can fail after its first rows. Use a result only once you have read the 
 Send a `requestId` of your own, such as a UUID, with a statement that must not run twice. If the answer gets lost, send the same request again: it gives the query that it started, with the same page token. The same id with another request is an error.
 
 :::warning
-The server remembers the id while the query runs and for about an hour after it, but not across a restart of the server. After that, the same request runs the statement again. If your program may retry later than that, make the statement itself safe to repeat, for example with `save to`, which replaces the table, instead of `append to`.
+The server remembers the id while the query runs and for 10 minutes after it, or up to an hour if the server isn't busy, but not across a restart of the server. After that, the same request runs the statement again. If your program may retry later than that, make the statement itself safe to repeat, for example with `save to`, which replaces the table, instead of `append to`.
 :::
 
 ## Errors
 
-An answer with an error status has an `error` with a `code`, a `message`, and, when known, the `line` and `column` in the query:
+An answer with an error status, except 413, has an `error` with a `code`, a `message`, and, when known, the `line` and `column` in the query:
 
 ```json
 {"error": {"code": "QUERY_NOT_FOUND", "message": "Query not found: 20261230_101500_00042_x7k2p"}}
@@ -136,7 +136,7 @@ An answer with an error status has an `error` with a `code`, a `message`, and, w
 | 403 | You may not do this |
 | 404 | You have no such query, or the page token isn't one of its own |
 | 410 | The rows are gone |
-| 413 | The request is too large |
+| 413 | The request is larger than 64 KB. This answer has no `error` object |
 | 429 | Too many queries wait, or the query was stopped at a limit. Try again later |
 | 500 | The server failed |
 

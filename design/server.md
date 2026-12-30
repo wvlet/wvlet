@@ -68,7 +68,7 @@
 - Every call is a POST, for the reasons above. `withErrorShape` turns the refusals of the layers around it into the API's own error, so a new layer in front must stay inside it. Its paths never fall to the static fallback.
 - The page token holds the slug, and only the submit's answer gives it. Status and cancel follow `canSee`, so an org's admin sees a query but not its rows. An unknown id, another user's query, and a wrong token answer the same 404.
 - A detached query isn't cancelled for lack of a reader before it has rows, since a program may start a long `save to` and come back. Once it has some, the idle timeout cancels it like a native one. Cancelling a finished query keeps its rows, while the native protocol's cancel drops them.
-- A `requestId` sent again must come with the same request. It is known only while `QueryService` keeps the query, so not across a restart: the docs say so, and must until ids are durable.
+- A `requestId` sent again must come with the same request. It is known only while `QueryService` keeps the query: at least `resultIdleTimeout` after its end, at most `finishedQueryRetention`, and not across a restart. The docs say so, and must until ids are durable.
 - `status` falls back to the job history, `results` never does.
 - A field that isn't listed is refused, so add a new one to `QueryHttpApi`, `openapi.json`, and the docs together. Gate: `./sbt "server/testOnly *QueryHttpApiTest *WvletServerQueryApiTest"`, which checks real answers against the file, runs a generated client, and runs the commands of the docs.
 
