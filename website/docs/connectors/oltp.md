@@ -51,14 +51,14 @@ The connector takes these keys under `properties`:
 
 | Property | Meaning |
 | --- | --- |
-| `schema` | A file of `create table` and `create index` statements. Column types are `bigint`, `int`, `double precision`, `boolean`, and `text`. A primary key may have several columns. The path is relative to the folder you start Wvlet in. The file can be next to your queries: Wvlet doesn't run it as one. |
-| `ddl` | The same statements inline, instead of `schema` |
-| `path` | The folder that stores the data. Without it, the tables live in memory until the process exits. |
+| `schema` | A file of `create table` and `create index` statements. Column types are `bigint`, `int`, `double precision`, `boolean`, and `text`. A primary key may have several columns. The path is relative to the folder you start Wvlet in. The file can be next to your queries: Wvlet doesn't run it as one. Required, unless `ddl` is set. |
+| `ddl` | The same statements inline, instead of `schema` (default: none) |
+| `path` | The folder that stores the data (default: none, the tables live in memory until the process exits) |
 | `isolation` | `ssi` (serializable, the default) or `si` (snapshot isolation). Under `si`, a transaction fails only when a row it writes changed after it began; under `ssi`, also when a row it read changed. |
 | `buffer` | The memory for data read from the `path` folder, such as `512MB` or `4GB`. The default is a quarter of the JVM's maximum heap. The data can be larger than this: Wvlet reads the rest from disk when a query needs it. |
-| `mirror` | The L-Store database to copy the tables into: a folder, or an object store URL such as `s3://bucket/lake`. A relative folder is under the work folder, as for `lstore` of the `wvlet` connector. See [Copy the tables into L-Store](#copy-the-tables-into-l-store). Needs `path`. |
+| `mirror` | The L-Store database to copy the tables into (default: none): a folder, or an object store URL such as `s3://bucket/lake`. A relative folder is under the work folder, as for `lstore` of the `wvlet` connector. See [Copy the tables into L-Store](#copy-the-tables-into-l-store). Needs `path`. |
 | `mirrorInterval` | How long to wait between two copies of the changes, such as `500ms`, `5s` (the default), or `1m` |
-| `s3Region`, `s3Endpoint`, `s3PathStyle`, `s3Anonymous` | How to reach a `mirror` on S3, with the same values as for the `wvlet` connector |
+| `s3Region`, `s3Endpoint`, `s3PathStyle`, `s3Anonymous` | How to reach a `mirror` on S3, with the same values and defaults as for the `wvlet` connector |
 
 Tables are named `<connector>.<table>`, such as `app.accounts`. Wvlet can't create or drop them yet: change the schema file instead.
 

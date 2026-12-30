@@ -60,6 +60,16 @@ wvlet repl -p duck
 
 The session starts in DuckDB's in-memory database (catalog `memory`, schema `main`), so its tables are gone when the session ends. To keep tables, for example those of `wvlet build`, set the database file of the profile with `"properties": { "path": "/data/shop.duckdb" }`, or open a database file in a query.
 
+### Connector properties
+
+| Property | Meaning |
+| --- | --- |
+| `path` | The database file (default: none, in memory) |
+| `prepareTPCH`, `prepareTPCDS` | `true` makes the TPC-H or TPC-DS tables in the database (default: `false`) |
+| `tpchScaleFactor`, `tpcdsScaleFactor` | Their scale factor (default: 0.01) |
+
+Those of [federated queries](../usage/federated-queries-reference.md#connector-properties) work too.
+
 ## Open a .duckdb file
 
 `import database` attaches a database file under a name:

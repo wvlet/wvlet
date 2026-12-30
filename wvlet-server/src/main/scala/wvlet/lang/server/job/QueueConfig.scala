@@ -266,7 +266,10 @@ object QueueConfig extends LogSupport:
   /** One `default` queue, limited by the server's options alone */
   val default: QueueConfig = QueueConfig()
 
-  private val queueKeys = Set(
+  private[server] val topKeys: Set[String]    = Set("queues", "selectors", "engines", "maxCpuLoad")
+  private[server] val engineKeys: Set[String] = Set("maxRunning")
+
+  private[server] val queueKeys: Set[String] = Set(
     "maxRunning",
     "maxQueued",
     "weight",
@@ -276,7 +279,7 @@ object QueueConfig extends LogSupport:
     "queues"
   )
 
-  private val selectorKeys = Set(
+  private[server] val selectorKeys: Set[String] = Set(
     "queue",
     "user",
     "group",
@@ -425,7 +428,7 @@ object QueueConfig extends LogSupport:
 
     val top =
       try
-        fields(JSON.parse(text), "the file", Set("queues", "selectors", "engines", "maxCpuLoad"))
+        fields(JSON.parse(text), "the file", topKeys)
       catch
         case e: WvletLangException =>
           throw e
@@ -506,7 +509,7 @@ object QueueConfig extends LogSupport:
             .flatMap { (name, body) =>
               val what = s"engine '${name}'"
               // 0 would hold every job of the engine, without a queue that says so
-              number(fields(body, what, Set("maxRunning")), "maxRunning", what, 1).map(name -> _)
+              number(fields(body, what, engineKeys), "maxRunning", what, 1).map(name -> _)
             }
             .toMap
         case Some(_) =>

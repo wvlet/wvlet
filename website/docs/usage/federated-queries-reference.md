@@ -94,6 +94,7 @@ Set these in a connector's `properties` in `~/.wvlet/profiles.json`:
 | `shipMaxBytes` | 262,144 | Bytes of SQL text for all inputs sent into this connector's queries of a statement, and of each `INSERT` batch of a copy |
 | `stagingSchema` | none | `<schema>` or `<catalog>.<schema>` where Trino and Snowflake take temporary copies; DuckDB uses its current schema unless set |
 | `copyMaxRows` | 1,000,000 | Rows of one temporary copy |
+| `catalogs` | none | On a server with access control, the catalogs besides `catalog` that [a Snowflake, Trino, or Hive connector serves](remote-server.md#snowflake-and-trino-connections) |
 
 ```jsonc title='~/.wvlet/profiles.json'
 {

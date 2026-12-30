@@ -35,6 +35,8 @@ case class LocationConfig(
 object LocationConfig:
   val none: LocationConfig = LocationConfig()
 
+  private[server] val keys: Set[String] = Set("path", "role", "externalId", "profile")
+
   def load(path: String): LocationConfig =
     val p = IOPath.parse(path)
     if !FileSystem.exists(p) then
@@ -49,8 +51,8 @@ object LocationConfig:
       .get("locations")
       .fold(Map.empty)(reader.fields(_, "locations", Set.empty))
       .map { (name, body) =>
-        val what   = s"location '${name}'"
-        val fields = reader.fields(body, what, Set("path", "role", "externalId", "profile"))
+        val what                              = s"location '${name}'"
+        val fields                            = reader.fields(body, what, keys)
         def text(key: String): Option[String] = fields
           .get(key)
           .map(reader.textOf(_, s"the ${key} of ${what}"))

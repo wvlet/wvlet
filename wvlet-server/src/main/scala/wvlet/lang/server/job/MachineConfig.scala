@@ -260,7 +260,11 @@ object MachineConfig:
 
   private val MaxPoolSize = 10000L
 
-  private val poolKeys = Set(
+  private[server] val topKeys: Set[String]     = Set("machines", "pools", "logs", "leaseSeconds")
+  private[server] val machineKeys: Set[String] = Set("cpus", "memory", "benchCores")
+  private[server] val logKeys: Set[String]     = Set("perTask", "total")
+
+  private[server] val poolKeys: Set[String] = Set(
     "launcher",
     "cpus",
     "memory",
@@ -270,7 +274,7 @@ object MachineConfig:
     "server"
   )
 
-  private val launcherKeys = Map(
+  private[server] val launcherKeys: Map[String, Set[String]] = Map(
     LocalLauncherConfig.Kind -> Set("command", "account"),
     EcsLauncherConfig.Kind   ->
       Set(
@@ -304,7 +308,7 @@ object MachineConfig:
     val read = ConfigReader(s"machines file ${path}")
     import read.*
 
-    val top = read.parse(text, Set("machines", "pools", "logs", "leaseSeconds"))
+    val top                                             = read.parse(text, topKeys)
     def bytes(v: Option[JSONValue], what: String): Long =
       v match
         case Some(JSONString(s)) =>
@@ -329,7 +333,7 @@ object MachineConfig:
     val machines = section("machines").map { (name, body) =>
       val what = s"machine '${name}'"
       checkName(name)
-      val m    = fields(body, what, Set("cpus", "memory", "benchCores"))
+      val m    = fields(body, what, machineKeys)
       val cpus =
         m.get("cpus") match
           case Some(JSONLong(n)) if n >= 1 && n <= Int.MaxValue =>
@@ -481,8 +485,7 @@ object MachineConfig:
     if machines.isEmpty && pools.isEmpty then
       fail("it has no machines and no pools")
     val default                        = TaskLogLimits()
-    val limits: Map[String, JSONValue] =
-      top.get("logs").fold(Map.empty)(fields(_, "logs", Set("perTask", "total")))
+    val limits: Map[String, JSONValue] = top.get("logs").fold(Map.empty)(fields(_, "logs", logKeys))
     def limit(key: String, default: Long): Long =
       limits.get(key).fold(default)(v => bytes(Some(v), s"${key} of logs"))
     if limit("perTask", default.perTask) < TaskLogLimits.MinPerTask then

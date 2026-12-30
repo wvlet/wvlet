@@ -56,7 +56,7 @@ object EcsWorkerConfig:
 
   val DefaultLaunchSeconds: Int = 300
 
-  private val keys = Set(
+  private[server] val keys: Set[String] = Set(
     "launcher",
     "region",
     "cluster",
