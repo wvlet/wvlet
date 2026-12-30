@@ -16,7 +16,7 @@ At the end:
 You need a running server with HTTPS and sign-in, such as [on a Linux host](server-setup.md), and its admin's access to the [settings folder](remote-server.md#server-settings). To keep grants, tokens, and databases when the host is replaced, [keep the state in a bucket](remote-server.md#state-store) too.
 
 :::note[On AWS from the template]
-A server [from the template](aws.md) has no files to edit. Change its settings in your copy of `wvlet.yaml` and deploy it again: `SERVER` is `server.jsonc`, `ACCESS` is `access.json`, and `LOCATIONS` is `locations.jsonc`. Use folders of the data bucket, such as `s3://${DataBucket}/acme/`, since the server has no access to other buckets of its own, and pass the roles of locations in `LocationRoleArns`. Replace `"oidcOrg": "main"` with `oidcOrgClaim`. The template doesn't set up the role of step 5, so other engines read files with their own access to the bucket.
+A server [from the template](aws.md) has no files to edit. Change its settings in your copy of `wvlet.yaml` and deploy it again: `SERVER` is `server.jsonc`, `ACCESS` is `access.json`, `LOCATIONS` is `locations.jsonc`, and `QUEUES` is `queues.jsonc`, which has [a queue for each org](aws.md#queues). Use folders of the data bucket, such as `s3://${DataBucket}/acme/`, since the server has no access to other buckets of its own, and pass the roles of locations in `LocationRoleArns`. Replace `"oidcOrg": "main"` with `oidcOrgClaim`. The template doesn't set up the role of step 5, so other engines read files with their own access to the bucket.
 :::
 
 ## 1. Tell people and orgs apart

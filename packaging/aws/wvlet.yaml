@@ -106,6 +106,14 @@ Mappings:
     '4': { Cpu: '4096', Memory: '16384' }
     '8': { Cpu: '8192', Memory: '32768' }
     '16': { Cpu: '16384', Memory: '65536' }
+  # What a server with these CPUs runs at once: queries of one org and of all, and flow runs of one
+  # org and of all. One org gets less than all, or its long queries keep the others waiting, and at
+  # least 2, or its users don't take turns. All is Orgs + Flows + Org, which "default" gets too
+  Slots:
+    '2': { Org: '2', Orgs: '3', OrgFlows: '4', Flows: '6', All: '11' }
+    '4': { Org: '2', Orgs: '3', OrgFlows: '6', Flows: '8', All: '13' }
+    '8': { Org: '4', Orgs: '6', OrgFlows: '8', Flows: '12', All: '22' }
+    '16': { Org: '8', Orgs: '12', OrgFlows: '16', Flows: '24', All: '44' }
 
 Conditions:
   HasZone: !Not [!Equals [!Ref HostedZoneId, '']]
@@ -470,6 +478,7 @@ Resources:
               printf '%s' "$SERVER" > server/server.jsonc
               printf '%s' "$ACCESS" > server/access.json
               printf '%s' "$LOCATIONS" > server/locations.jsonc
+              printf '%s' "$QUEUES" > server/queues.jsonc
               printf '%s' "$WORKERS" | sed "s/SERVER_ADDRESS/${address%% *}/" > server/workers.jsonc
               exec wvlet server -w /work --profile server
           Secrets:
@@ -498,9 +507,11 @@ Resources:
                     "oidcOrg": "main",
                     "clusterHost": "0.0.0.0",
                     "clusterPort": 9091,
-                    "clusterWorkers": "0-${MaxWorkers}"
+                    "clusterWorkers": "0-${MaxWorkers}",
+                    "maxRunningQueries": ${Slots}
                   }
-                - CliClient: !If
+                - Slots: !FindInMap [Slots, !Ref ServerCpus, All]
+                  CliClient: !If
                     - HasCliClient
                     - !Sub ' "oidcCliClientId": "${OidcCliClientId}",'
                     - ''
@@ -524,6 +535,37 @@ Resources:
                     "files": { "path": "s3://${DataBucket}/files/" }
                   }
                 }
+            # The users of an org take turns. Who has no org goes to "default". A flow run holds its
+            # slot while it waits for data. The server lets 1000 jobs wait, the sum of the queues here
+            - Name: QUEUES
+              Value: !Sub
+                - |
+                  {
+                    "queues": {
+                      "orgs": {
+                        "maxRunning": ${Orgs}, "maxQueued": 800,
+                        "queues": {
+                          "${!org}": {
+                            "maxRunning": ${Org}, "maxQueued": 400,
+                            "queues": { "${!user}": {} }
+                          }
+                        }
+                      },
+                      "default": { "maxRunning": ${Org}, "maxQueued": 100 },
+                      "flows": {
+                        "maxRunning": ${Flows}, "maxQueued": 100,
+                        "queues": { "${!org}": { "maxRunning": ${OrgFlows}, "maxQueued": 60 } }
+                      }
+                    },
+                    "selectors": [
+                      { "kind": "flow_run", "queue": "flows/${!org}" },
+                      { "kind": ["query", "statement"], "queue": "orgs/${!org}/${!user}" }
+                    ]
+                  }
+                - Org: !FindInMap [Slots, !Ref ServerCpus, Org]
+                  Orgs: !FindInMap [Slots, !Ref ServerCpus, Orgs]
+                  Flows: !FindInMap [Slots, !Ref ServerCpus, Flows]
+                  OrgFlows: !FindInMap [Slots, !Ref ServerCpus, OrgFlows]
             - Name: WORKERS
               Value: !Sub
                 - |
