@@ -137,12 +137,18 @@ object WvletQueryOptions:
       .foldLeft(WvletQueryOptions()) { case (o, (key, value)) =>
         (key, value) match
           case ("params", a: JSONArray) =>
-            o.withParams(a.v.zipWithIndex.map((v, i) => parameter(v, i + 1)))
+            o.withParams(parametersOf(a))
           case ("params", _) =>
             throw OptionsJson.invalid("params must be an array")
           case _ =>
             o.withLanguage(QueryLanguage.ofRequest(Some(OptionsJson.string(key, value))))
       }
+
+  /** The values in the `params` of a request, as [[fromJson]] reads them */
+  private[lang] def parametersOf(params: JSONArray): Seq[Any] = params
+    .v
+    .zipWithIndex
+    .map((v, i) => parameter(v, i + 1))
 
   private def parameter(v: JSONValue, index: Int): Any =
     v match

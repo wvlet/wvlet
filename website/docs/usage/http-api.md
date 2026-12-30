@@ -70,6 +70,20 @@ wvlet_post /v1/queries/$id/status '{"waitMillis": 30000}' | jq -c .status
 "FINISHED"
 ```
 
+**Pass values** that come from a user or another system as `params`, in the order of the `?` in the query. They are never read as part of the statement, so they need no quoting:
+
+```bash
+id=$(wvlet_post /v1/queries '{
+  "query": "from [[\"O'"'"'Brien\", 3]] as t(name, items) where name = ? and items > ?",
+  "params": ["O'"'"'Brien", 2]
+}' | jq -r .queryId)
+wvlet_post /v1/queries/$id/status '{"waitMillis": 30000}' | jq -c .rowCount
+```
+
+```json title='Output'
+1
+```
+
 **Handle a failure.** The status of a query that failed has the error, with its line and column in the query if they are known:
 
 ```bash
@@ -88,13 +102,15 @@ Every call is a `POST` with a JSON body. A field that the API doesn't know is an
 
 | Path | Does | Fields |
 | --- | --- | --- |
-| `/v1/queries` | Starts a query | `query`, and optionally `language` (`wvlet`, `sql`, or `auto`), `requestId`, `sessionId`, `waitMillis`, `queue`, `clientTag`, `source`, `profile` |
+| `/v1/queries` | Starts a query | `query`, and optionally `params`, `language` (`wvlet`, `sql`, or `auto`), `requestId`, `sessionId`, `waitMillis`, `queue`, `clientTag`, `source`, `profile` |
 | `/v1/queries/<id>/status` | Tells the state, the times, the row count, and the error | `waitMillis` (default 0) |
 | `/v1/queries/<id>/results` | Reads a page of rows | `pageToken`, and optionally `maxRows` (default 10,000, at most 100,000), `format` (`json` or `csv`), `waitMillis` (default 10,000) |
 | `/v1/queries/<id>/cancel` | Stops the query. One that has ended keeps its rows | |
 
 [Download the OpenAPI file](pathname:///openapi.json) for all fields and answers. Tools such as [OpenAPI Generator](https://openapi-generator.tech/) make a client for your language from it.
 
+- `params` takes strings, numbers, booleans, and `null`. Send a value of another type as an object, such as `{"type": "date", "value": "2026-01-31"}`. The types are `decimal`, `double`, `date`, `time`, `timestamp`, and `timestamptz`.
+- The query list, the job history, and errors show the `?` of the query and `***` for the values. The database that runs the statement gets the values in it.
 - `waitMillis` is at most 60,000.
 - A request is at most 64 KB.
 - Statements with the same `sessionId` run one at a time, in order, and share what `use` chose. Your requests without one share a single session. To run queries at the same time, send different ids.

@@ -194,6 +194,15 @@ object JsonHttpApi:
           throw invalid(s"${name} must be an integer from ${min} to ${max}")
       }
 
+    def array(name: String): Option[JSONArray] = fields
+      .get(name)
+      .map {
+        case a: JSONArray =>
+          a
+        case _ =>
+          throw invalid(s"${name} must be an array")
+      }
+
     def bool(name: String): Boolean =
       fields.get(name) match
         case None =>
@@ -202,6 +211,8 @@ object JsonHttpApi:
           b.v
         case _ =>
           throw invalid(s"${name} must be true or false")
+
+  end Body
 
   object Body:
     def of(request: Request, names: Seq[String]): Body =

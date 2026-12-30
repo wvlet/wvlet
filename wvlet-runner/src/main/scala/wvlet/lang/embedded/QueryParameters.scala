@@ -304,6 +304,28 @@ private[lang] object QueryParameters:
     else
       Seq(literal)
 
+  /** `message` without the values of parameters, whose forms are `valueTexts` */
+  def hideValues(message: String, valueTexts: Seq[String]): String =
+    valueTexts.filter(_.nonEmpty).distinct.sortBy(-_.length).foldLeft(message)(replaceWord)
+
+  // Not inside a longer word or number, so that a value such as 1 leaves the rest readable
+  private def replaceWord(message: String, value: String): String =
+    val out            = StringBuilder()
+    var pos            = 0
+    var at             = message.indexOf(value)
+    def inWord(i: Int) = i >= 0 && i < message.length && message(i).isLetterOrDigit
+    while at >= 0 do
+      val end = at + value.length
+      if (inWord(at - 1) && value.head.isLetterOrDigit) ||
+        (inWord(end) && value.last.isLetterOrDigit)
+      then
+        at = message.indexOf(value, at + 1)
+      else
+        out.append(message.substring(pos, at)).append("***")
+        pos = end
+        at = message.indexOf(value, end)
+    out.append(message.substring(pos)).toString
+
   private val MaxDecimalScale = 1000
 
   private def quote(s: String): String = s"'${s.replace("'", "''")}'"
@@ -349,8 +371,15 @@ private[lang] case class BoundQuery(
     try
       body
     catch
-      case e: WvletLangException if edits.nonEmpty =>
-        throw originalLocationOf(e.sourceLocation).map(StatusCode.relocated(e, _)).getOrElse(e)
+      case e: WvletLangException =>
+        throw inOriginal(e).getOrElse(e)
+
+  /** `e`, an error in [[text]], at its place in [[original]]. None if it is in another text */
+  def inOriginal(e: WvletLangException): Option[WvletLangException] =
+    if edits.isEmpty then
+      None
+    else
+      originalLocationOf(e.sourceLocation).map(StatusCode.relocated(e, _))
 
   private lazy val source         = SourceFile.fromWvletString(text)
   private lazy val originalSource = SourceFile.fromWvletString(original)
