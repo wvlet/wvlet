@@ -682,7 +682,10 @@ class RemoteStagesTest extends UniTest:
     val url  = s"http://localhost:${http.getAddress.getPort}"
     val prev = RemoteAccess.policy
     RemoteAccess.setProcessPolicy(
-      RemoteAccessPolicy.allowPrefixes(Nil, Map("eu" -> s"${url}/eu/", "us" -> s"${url}/us/"))
+      RemoteAccessPolicy.allowPrefixes(
+        Seq("s3://remote-stages/"),
+        Map("eu" -> s"${url}/eu/", "us" -> s"${url}/us/")
+      )
     )
     try
       val policy = alicesPolicy()
