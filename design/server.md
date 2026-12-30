@@ -25,6 +25,39 @@
 - `TaskQueue`'s items are in `jobsDir`, so its lock covers them. The CLI has its own in `target/`, so a run resumed in the other place doesn't find its items.
 - Gate: `./sbt "server/testOnly *ServerStateTest"`, with real server processes.
 
+### State on an object store
+
+With `stateStore`, a server on another host goes on with everything below. The two folders above then hold only copies, logs, and what the last bullet lists. [`StateStore`](../wvlet-server/src/main/scala/wvlet/lang/server/state/StateStore.scala) is the entry point.
+
+| Path under `stateStore` | Content |
+| --- | --- |
+| `state/v1/` | The state log: an [`ObjectCommitLog`](oltp.md#log-on-an-object-store) with content `wvlet-server-state/1` |
+| `jobs/` | The [job log](jobs.md#storage), in its own format |
+| `projects/<project>/<revision>-<ulid>.zip` | The files, `wvlet.json`, and `revision.json` of a revision |
+| `flow-runs/` | The runs of projects: a [`LogFlowRunStore`](flow-state.md#object-store-log) |
+| `audit/<yyyy-MM-dd>/<millis>-<ulid>.jsonl` | Audit events, one per line. Days are in UTC |
+
+The rows of the state log have UTF-8 keys and JSON values:
+
+| Key | Value |
+| --- | --- |
+| `grant/<privilege>/<kind>/<grantee kind>/<parts>` | `StoredGrant`. `<parts>` are the parts of the object's name and the grantee, each with its length, so no two grants share a key |
+| `tokens` | `TokenData`, with its own `formatVersion`: the API tokens, and the users that they need |
+| `revision/<project>/<n>` | `RevisionRow`: `revision.json` without its file list, and the path and SHA-256 of the archive |
+| `active/<project>` | `ActiveRevision` |
+| `database/<name>` | The folder of a [shared database](#shared-databases) that `create database` made, as plain text |
+
+- A change to a key or a value that older builds would misread bumps `StateStore.FormatVersion`. A log of another version, or a value that can't be read, stops the start.
+- **Lost state must not pass as new state.** A folder with any file but no state log is an error. Only an empty one is a new server. The state log is therefore created first. Newest objects of a log that are missing can't be noticed.
+- **`access.json` and `databases.json` stay the operator's**, and are only read. A created database that has the name or folder of an entry in the file isn't shared. `StateAccessControl` adds the grants of the log to it. A policy has no deny rules, so a lost grant only takes access away. That is also why a revoked grant of the file is an error, not a row.
+- **One server at a time.** `ObjectCommitLog` refuses the writes of a server that was taken over, but it would go on accepting tokens that the new one revoked. So `StateOwnership` looks for a newer claim every 5 seconds, and before a request when the last look is older. Then every path but `/health` answers 503. `/health` stays 200 and the process stays, since a supervisor that restarts it would take the state back. For at most 5 seconds after a takeover, the old server may still answer with the old state, or 60 seconds when it can't reach the object store.
+- Claims come last at a start, once the settings are checked and the lock of `jobsDir` is held: the state log, then the job log. When two servers start at once, each may get one of them. The owner of the state log decides: it exits, and gets both when its supervisor starts it again (`StateLoss.needsRestart`). It does the same when it can't tell whether a write arrived.
+- An archive is written before the row that names it. One without a row is garbage that nothing reads. Unpacked copies are in `<projects-dir>/.state/<log id>/`.
+- Audit events are written every 5 seconds, and changes of grants and tokens before their statement returns. They are files, not an L-Store table as other [activity logs](principles.md), because queries can't read the folder. Old days are the operator's to delete.
+- It must stay closed to queries, like the job log: `WvletServerConfig.stateFolder` refuses an overlap with `allowRemote`, `locations.jsonc`, or `clusterExchange`, and `duckdbExternalAccess`.
+- Not kept yet: tables of projects on the Wvlet engine (`<name>/lstore/`), items of activities, and logs and outputs of commands on machines. The query event log, which [usage and its limits](#limits) are read from, stays on the host's disk too, so both start at zero.
+- Gate: `./sbt "server/testOnly *StateStoreTest *ServerReplacementTest"`. The second runs real servers on hosts with a disk of their own: one is killed, one is paused while another takes over.
+
 ## Identity
 
 - [`Authenticator`](../wvlet-server/src/main/scala/wvlet/lang/server/auth/Authenticator.scala)s turn a bearer token into a `wvlet.lang.access.Principal`, tried in order: users' API tokens, the static token (`WVLET_SERVER_TOKEN`, the admin), hashed API keys (`api-keys.json`), and OIDC JWTs (`oidcIssuer`, uni's `Oidc.verifier`). uni's `AuthFilter` runs them on POST (RPC) requests only, so the UI's assets load without a token, and sets `Authenticator.identity`; without authenticators every RPC request gets `Principal.admin`. RPC methods read it from a `RequestAttributes` parameter, which the dispatcher fills and clients can't set; a call without one is UNAUTHENTICATED.
@@ -32,7 +65,7 @@
   - A token stores no rights: `ownerOf` asks at each use what is known about the user now. Something new that a `Principal` gets its rights from must be learned there, or a token keeps what its user lost.
   - Only `Credential.SignIn` and `ApiKey` may make a token. A new authenticator must say its `credential`.
   - A change is stored before it counts, so a revocation that can't be stored fails. Losing rights counts at once, stored or not.
-  - `TokenStore` keeps everything as one value with a `formatVersion`. The file is in `jobsDir`, whose lock makes the server its only owner; another store needs its own way to have one owner.
+  - `TokenStore` keeps everything as one value with a `formatVersion`. The file is in `jobsDir`, whose lock makes the server its only owner. With [`stateStore`](#state-on-an-object-store), the claim of the state log does.
   - Gate: `./sbt "server/testOnly *ApiTokensTest *WvletServerTokenApiTest" "cli/testOnly *WvletTokenCommandTest"`.
 - Fail closed at startup (`checkAuthentication`): a non-loopback `--host` needs authenticators that identify users (OIDC or API keys), and those need `access.json`, since a non-admin under allow-all would see everything.
 - Sign-in ([plan](../plans/2026-12-14-login-and-access-admin-ui.md)): `oidcClientId` / `oidcCliClientId` name public OAuth clients (no secret), whose ids are accepted as OIDC audiences besides `oidcAudience`. `GET /v1/auth/login-config` serves `LoginConfig` (issuer, client ids, scopes) before authentication, 404 without a client; it must never carry a secret. Clients send the OIDC ID token, not the access token, since access tokens may be opaque or aimed at another API. `wvlet login` (`ServerLogin`, cli-core) runs the device flow and keeps the tokens with uni's `TokenStore` under `~/.wvlet/credentials/<host>_<port>.json` (0600), plus a `.client.json` with the issuer, client id, and token endpoint so a refresh needs no discovery. A saved sign-in is the last token source: `WVLET_SERVER_TOKEN` (with `--server`) or the profile's `token` win. Test: `./sbt "cli/testOnly *ServerLoginTest"`.
@@ -105,7 +138,7 @@
 ## Projects
 
 - `wvlet deploy` uploads a project's `wvlet.json` and source files to [`ProjectApi`](../wvlet-api/src/main/scala/wvlet/lang/api/v1/project/ProjectApi.scala) as the project's next revision ([plan](../plans/2026-12-13-wvlet-project-deploy.md)). Three calls keep every request under `MaxRequestBodyBytes`: `startDeploy` (manifest, file list with sizes and SHA-256), `uploadChunk` (≤ `ProjectApi.MaxChunkBytes` decoded, in order per file), `finishDeploy` (verifies each file, stores, activates). Don't raise the body cap for deploys.
-- [`ProjectStore`](../wvlet-server/src/main/scala/wvlet/lang/server/ProjectStore.scala) keeps `<projects-dir>/<name>/revisions/<n>/` (files, `wvlet.json`, `revision.json`) and `active.json`; `projectsDir` has a [default](#state). This is durable server state, not build output: it is never cleaned, and revisions are never changed or deleted. A deploy stages under `.staging/<id>/` and becomes a revision by one folder move; `active.json` is replaced atomically. Unfinished deploys expire after an hour and are dropped on restart. Calls are serialized per store.
+- [`ProjectStore`](../wvlet-server/src/main/scala/wvlet/lang/server/ProjectStore.scala) checks and stages deploys. [`ProjectRecords`](../wvlet-server/src/main/scala/wvlet/lang/server/ProjectRecords.scala) keeps the revisions: on an [object store](#state-on-an-object-store), or by default as `<projects-dir>/<name>/revisions/<n>/` (files, `wvlet.json`, `revision.json`) and `active.json`; `projectsDir` has a [default](#state). This is durable server state, not build output: it is never cleaned, and revisions are never changed or deleted. A deploy stages under `.staging/<id>/` and becomes a revision by one folder move; `active.json` is replaced atomically. Unfinished deploys expire after an hour and are dropped on restart. Calls are serialized per store.
 - Paths are checked on the server (`ProjectStore.validatePath`): relative, `/`-separated, no hidden, `.`, `..`, `spec/`, or `target/` segments, `.wv` or `.sql` only. Size limits: `ProjectStoreLimits`.
 - Every call asks [`ProjectAuthorizer`](../wvlet-server/src/main/scala/wvlet/lang/server/ProjectAuthorizer.scala) before reading or storing: `Create` (first deploy of a name), `Deploy`, `Activate`, `Read`, and `ChangeRunAs` whenever the revision becoming active has another `runAs` than the active one, including a rollback and a first deploy that sets `runAs` (not for `--no-activate`; activating it later asks). `listProjects` leaves out projects whose `Read` is denied instead of failing. Calls carry the request's principal. Without a policy the server binds `allowAll`; with one, `GrantProjectAuthorizer`: `Create` needs `create` on the caller's org, `Deploy` and `Activate` need `deploy`, `Read` any grant on the project, `Trigger` `trigger` (flow runs skip it for an admin of the project's org), and `ChangeRunAs` `ownership` (not for the creator of a new project) plus an org or server admin when `runAs` isn't the caller (and a server admin when `runAs` names one, or a user not known to be in the org admin's org alone: the API key file and the policy's `orgAdmins` tell, and a user of an identity provider is unknown). Before a project's first revision is moved into place, `projectCreated` grants `ownership` on it to the deployer, so a failed grant stores nothing. An open deploy belongs to the principal that started it; another principal's chunks and finish get NOT_FOUND. The recorded deployer is the principal's user, or the client-reported one for the static-token admin. When orgs arrive, the folder gains an org segment.
 - Runs of a project come from its revisions ([plan](../plans/2026-12-13-wvlet-project-flow-runs.md)), through [`ProjectFlowRuns`](../wvlet-server/src/main/scala/wvlet/lang/server/ProjectFlowRuns.scala): `FlowApi.startRun` and `getFlowGraph` with a project compile its active revision; `resumeRun` compiles the revision the run recorded. Without a project they use the server's `-w` folder as before. The compile reads the revision folder and never writes into it.

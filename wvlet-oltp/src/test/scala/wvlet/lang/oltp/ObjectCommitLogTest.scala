@@ -101,6 +101,63 @@ class ObjectCommitLogTest extends UniTest:
       b.close()
   }
 
+  test("should tell a writer that writes nothing that another one took the log over") {
+    val storage = objectStorage()
+    val a       = ObjectCommitLog.open(storage, content)
+    a.isOwned() shouldBe true
+    a.append(IndexedSeq(record(1)))
+    a.isOwned() shouldBe true
+    val b = ObjectCommitLog.open(storage, content)
+    a.isOwned() shouldBe false
+    b.isOwned() shouldBe true
+    b.append(IndexedSeq(record(2)))
+    // Looking applied nothing of the other writer
+    a.lastVersion shouldBe 1L
+    a.isOwned() shouldBe false
+    b.isOwned() shouldBe true
+    codeOf(a.append(IndexedSeq(record(2)))) shouldBe StatusCode.LOG_FENCED
+    a.isOwned() shouldBe false
+  }
+
+  test("should see the claim that follows an append whose answer was lost") {
+    val mem  = MemoryLogStorage()
+    var lose = false
+    var down = false
+    val a    = ObjectCommitLog.open(
+      FaultyLogStorage(
+        mem,
+        (call, _) =>
+          if lose && call == StorageCall.PutIfAbsent then
+            down = true
+            Some(StorageFault.DropAck)
+          else
+            Option.when(down)(StorageFault.FailBefore)
+      ),
+      content
+    )
+    lose = true
+    intercept[Exception](a.append(IndexedSeq(record(1))))
+    lose = false
+    down = false
+    a.isOwned() shouldBe true
+    val b = ObjectCommitLog.open(mem, content)
+    b.lastVersion shouldBe 1L
+    a.isOwned() shouldBe false
+    b.isOwned() shouldBe true
+  }
+
+  test("should not say who owns the log when it can't be read") {
+    var down = false
+    val log  = ObjectCommitLog.open(
+      FaultyLogStorage(MemoryLogStorage(), (_, _) => Option.when(down)(StorageFault.FailBefore)),
+      content
+    )
+    down = true
+    intercept[Exception](log.isOwned())
+    down = false
+    log.isOwned() shouldBe true
+  }
+
   test("should refuse a log of another content or layout, and leave it as it is") {
     val storage = objectStorage()
     ObjectCommitLog.open(storage, content).append(IndexedSeq(record(1)))

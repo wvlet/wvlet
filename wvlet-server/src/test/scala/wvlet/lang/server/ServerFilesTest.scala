@@ -159,6 +159,7 @@ class ServerFilesTest extends UniTest:
     "projectsDir"           -> "\"/data/projects\"",
     "jobsDir"               -> "\"/data/jobs\"",
     "jobLog"                -> "\"s3://bucket/jobs\"",
+    "stateStore"            -> "\"s3://bucket/state\"",
     "jobRetention"          -> "\"30d\"",
     "unrecordedUsers"       -> """["collector"]""",
     "maxTokenDays"          -> "30",

@@ -73,7 +73,27 @@ object ServerState extends LogSupport:
               s"${setting} of server.jsonc"
           )
     }
-    info(s"Server state: ${folders.map(_._4).mkString(" and ")}")
+    config.stateStore match
+      case Some(uri) =>
+        val (projects, jobs) = (folders.head._4, folders.last._4)
+        val local            =
+          FileProjectRecords(projects.toString)
+            .projects
+            .map(p => projects.resolve(p).resolve("revisions")) ++
+            Seq(jobs.resolve(WvletServer.TokenFile), jobs.resolve("store"))
+        val unread = local.filter(Files.exists(_))
+        if unread.nonEmpty then
+          warn(
+            s"Not reading ${unread.mkString(", ")}: the server keeps its state in ${uri}. Deploy " +
+              "projects and make tokens again if they aren't there yet"
+          )
+        info(
+          s"Server state: ${uri}, with copies and logs in ${folders.map(_._4).mkString(" and ")}"
+        )
+      case None =>
+        info(s"Server state: ${folders.map(_._4).mkString(" and ")}")
+
+  end prepare
 
   private def create(setting: String, dir: Path): Unit =
     def fail(why: String) =

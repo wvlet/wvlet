@@ -51,8 +51,9 @@ import scala.util.control.NonFatal
   * resumes its runs as jobs ([[FlowJobs]]), and schedules the flows of every active revision with
   * one [[FlowScheduler]] per project, reloaded whenever a deploy or rollback activates a revision.
   *
-  * Revision folders are never written. Run records go to `<projects-dir>/.runs/`, and in-process
-  * engine tables to `<projects-dir>/<name>/lstore/`, both durable unlike the server's `target/`.
+  * Revision folders are never written. Run records go to [[ProjectRecords.openRuns]], and
+  * in-process engine tables to `<projects-dir>/<name>/lstore/`, both durable unlike the server's
+  * `target/`.
   *
   * Under an access policy, every run compiles and executes as the revision's run-as principal
   * ([[runAsOf]]), and each of its stages is checked against that principal's grants when it runs
@@ -69,11 +70,8 @@ class ProjectFlowRuns(
     with LogSupport:
   import ProjectFlowRuns.*
 
-  /** The folder of the run store of project runs */
-  val runsFolder: Path = Path.of(projects.dir, RunsFolder)
-
   /** The run store of project runs, for listing and controlling them */
-  lazy val store: FlowRunStore = FlowRunStore.inFolder(runsFolder)
+  lazy val store: FlowRunStore = projects.openRuns()
 
   // A fire reads the revision without the map's lock, so a reload swaps it before the schedules
   private case class Scheduled(
@@ -258,7 +256,7 @@ class ProjectFlowRuns(
   private def body(spec: JobSpec, compiled: CompiledOnce[CompiledRevision]): FlowJobs.Body =
     (stages, options) =>
       // A dedicated store instance: the run outlives the call that started it
-      Control.withResource(FlowRunStore.inFolder(runsFolder)) { runStore =>
+      Control.withResource(projects.openRuns()) { runStore =>
         FlowJobs.execute(
           spec,
           () =>
@@ -373,9 +371,6 @@ class ProjectFlowRuns(
 end ProjectFlowRuns
 
 object ProjectFlowRuns:
-  /** The run store folder under the projects folder; hidden, so it is never a project name */
-  val RunsFolder: String = ".runs"
-
   /** The L-Store folder of a project's in-process engine tables */
   val LStoreFolder: String = "lstore"
 

@@ -23,6 +23,7 @@ import wvlet.lang.api.v1.access.AccessApi.AuditEventList
 import wvlet.lang.api.v1.access.AccessApi.AuditEventListRequest
 import wvlet.lang.server.auth.TokenAudit
 import wvlet.lang.server.auth.TokenRecord
+import wvlet.lang.server.state.AuditSink
 import wvlet.uni.log.LogSupport
 import wvlet.uni.weaver.Weaver
 
@@ -37,9 +38,15 @@ import scala.util.control.NonFatal
   * A statement's decisions are reported once per (object, privilege, outcome) within a query: the
   * query service runs each statement inside [[withQuery]], which also tags the events with the
   * query id. A statement compiles on the thread that runs it, so the scope is per thread.
+  *
+  * @param archive
+  *   keeps the events for the next server too, on servers with a state store
   */
-class AccessAuditLog(folder: Option[String], val capacity: Int = AccessAuditLog.DefaultCapacity)
-    extends AccessAudit
+class AccessAuditLog(
+    folder: Option[String],
+    val capacity: Int = AccessAuditLog.DefaultCapacity,
+    archive: Option[AuditSink] = None
+) extends AccessAudit
     with TokenAudit
     with AutoCloseable
     with LogSupport:
@@ -52,6 +59,27 @@ class AccessAuditLog(folder: Option[String], val capacity: Int = AccessAuditLog.
     val seen = mutable.Set.empty[(SecurableObject, Privilege, Boolean)]
 
   private val scope = ThreadLocal[QueryScope]()
+
+  @volatile
+  private var archiving = Option.empty[AuditSink]
+
+  /** Reads the events that earlier servers archived, and archives new ones from now on */
+  def start(): Unit = archive.foreach { a =>
+    val earlier = a.start(capacity)
+    synchronized {
+      val own = events.toList
+      events.clear()
+      seq = 0
+      (earlier ++ own)
+        .takeRight(capacity)
+        .foreach { e =>
+          seq += 1
+          events.append(e.copy(seq = seq))
+        }
+      own.foreach(a.add(_, isUrgent = false))
+      archiving = Some(a)
+    }
+  }
 
   /** Run `body`, attributing the decisions reported on this thread to `queryId` */
   def withQuery[A](queryId: String)(body: => A): A =
@@ -147,6 +175,8 @@ class AccessAuditLog(folder: Option[String], val capacity: Int = AccessAuditLog.
         numbered
       }
       out.foreach(_.append(weaver.toJson(e)))
+      // Changes of who may do what are stored before their statement returns
+      archiving.foreach(_.add(e, isUrgent = e.kind != "decision"))
     catch
       case NonFatal(ex) =>
         // An audit failure must not fail the statement it describes
@@ -173,7 +203,9 @@ class AccessAuditLog(folder: Option[String], val capacity: Int = AccessAuditLog.
         .toList
     AuditEventList(matching.take(limit), hasMore = matching.size > limit)
 
-  override def close(): Unit = out.foreach(_.close())
+  override def close(): Unit =
+    archiving.foreach(_.close())
+    out.foreach(_.close())
 
 end AccessAuditLog
 

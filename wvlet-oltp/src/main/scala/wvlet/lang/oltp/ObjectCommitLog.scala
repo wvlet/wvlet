@@ -19,6 +19,7 @@ import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.CommitRules
 import wvlet.lang.lstore.Committer
 import wvlet.lang.lstore.Follower
+import wvlet.lang.lstore.LogBatchCodec
 import wvlet.lang.lstore.LogOperation
 import wvlet.lang.lstore.LogRoot
 import wvlet.lang.lstore.LogRoots
@@ -41,6 +42,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import scala.annotation.tailrec
 import scala.util.control.NonFatal
 
 /**
@@ -196,13 +198,39 @@ class ObjectCommitLog private (
           false
       } && {
       try
-        LogTruncationMarks
-          .readAfter(storage, LogTruncationMarks.Empty, Some(readAll))
-          .deleted(state.appliedSeq + 1)
+        isDeleted(state.appliedSeq + 1)
       catch
         case NonFatal(_) =>
           false
     }
+
+  private def isDeleted(seq: Long): Boolean = LogTruncationMarks
+    .readAfter(storage, LogTruncationMarks.Empty, Some(readAll))
+    .deleted(seq)
+
+  // When the log last showed that this writer owns it
+  @volatile
+  private var ownedAt = clock()
+
+  /**
+    * Whether this writer still owns the log, so that a server which writes little can find out that
+    * another one took over. Reads the next object, or the truncation marks too after a day, and
+    * throws when it can't. It applies nothing: only the committing thread may
+    */
+  def isOwned(): Boolean =
+    val now = clock()
+    @tailrec
+    def ownsFrom(seq: Long): Boolean =
+      storage.read(LogStorage.logPath(seq)) match
+        // An append of this writer that isn't applied yet, or never will be. A claim may follow it
+        case Some(bytes) =>
+          LogBatchCodec.decode(bytes).transactions.forall(_.author == writerId) && ownsFrom(seq + 1)
+        case None =>
+          now - ownedAt < Follower.DefaultGapCheckMillis || !isDeleted(seq)
+    val owned = holder == writerId && ownsFrom(state.appliedSeq + 1)
+    if owned then
+      ownedAt = now
+    owned
 
   // Only the committing thread applies batches, so on it all of these are of one seq
   private def currentCheckpoint(): () => LogRoot = encodeCheckpoint(

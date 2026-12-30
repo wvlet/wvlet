@@ -244,7 +244,8 @@ class JobStore private (
     mirror: Option[MirrorSubscriber],
     /** The L-Store database the jobs are mirrored into */
     val mirrorPath: String,
-    val movedAside: Option[String]
+    val movedAside: Option[String],
+    ownsLog: () => Boolean = () => true
 ) extends AutoCloseable
     with LogSupport:
   import JobStore.*
@@ -260,6 +261,12 @@ class JobStore private (
   /** How long [[close]] waits for a running cut or sweep; tests shorten it */
   @volatile
   private[job] var closeWaitMillis: Long = 60000
+
+  /**
+    * Whether the store can still write: no other server took over its log on an object store, and
+    * the result of every write is known. Throws when the log can't be read
+    */
+  def isOwned(): Boolean = !store.hasFailed && ownsLog()
 
   /** Starts the mirror and retention timers */
   def start(): Unit =
@@ -1268,20 +1275,25 @@ object JobStore extends LogSupport:
   /**
     * Opens the store in `config.dir`, or the one whose log is at `config.log`, creating it when
     * missing, and holds the folder's lock until [[JobStore.close]]. Call [[JobStore.start]] to run
-    * the mirror and retention timers
+    * the mirror and retention timers.
+    *
+    * @param onLocked
+    *   called with a log on an object store, once this process has the folder's lock and before it
+    *   takes the log over, so that a second server on the same host takes nothing from the first
     */
-  def open(config: JobStoreConfig): JobStore =
+  def open(config: JobStoreConfig, onLocked: () => Unit = () => ()): JobStore =
     config.log match
       case Some(uri) =>
-        openLog(config, uri)
+        openLog(config, uri, onLocked)
       case None =>
         openLocal(config, OltpStore.open(_))
 
   // Upgrades the label of a log that an older readable version wrote; otherwise moves or deletes
   // nothing, on the object store or in the folder's local store
-  private def openLog(config: JobStoreConfig, uri: String): JobStore =
+  private def openLog(config: JobStoreConfig, uri: String, onLocked: () => Unit): JobStore =
     val ((log, store), lock) =
       StoreLock.openWith(config.dir) {
+        onLocked()
         val log = ObjectCommitLog.open(
           LogDatabases.operatorStorage(s"${uri.stripSuffix("/")}/${LogFolder}"),
           LogContent,
@@ -1298,7 +1310,8 @@ object JobStore extends LogSupport:
       lock,
       openMirror(store, mirrorDir),
       s"${mirrorDir}/${MirrorDatabase}",
-      None
+      None,
+      () => log.isOwned()
     )
 
   /**
