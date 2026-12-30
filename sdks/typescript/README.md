@@ -19,8 +19,9 @@ In Node.js, with no server or database (preview):
 ```typescript
 import { open } from '@wvlet/wvlet/engine';
 
-const db = await open({ baseDir: 'data' });
-const { rows } = await db.query("from 'orders.parquet' limit 10");
+const db = await open({ database: 'data/mydb' });
+await db.query("from 'orders.parquet' save to orders");
+const { rows } = await db.query('from orders where price > ?', { params: [100] });
 console.log(rows);
 await db.close();
 ```

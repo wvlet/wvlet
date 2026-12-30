@@ -27,23 +27,49 @@ This program saves a table in a database folder and queries it:
 ```typescript
 import { open } from '@wvlet/wvlet/engine';
 
-const db = await open({ baseDir: 'data' });
-await db.query("create database 'mydb' if not exists");
-await db.query('use mydb');
+const db = await open({ database: 'data/mydb' });
 await db.query("from [[1, 'apple'], [2, 'banana']] as t(id, name) save to fruits");
 
-const { rows } = await db.query<{ id: number; name: string }>('from fruits where id > 1');
+const { rows } = await db.query<{ id: number; name: string }>(
+  'from fruits where name = ?',
+  { params: ['banana'] }
+);
 console.log(rows); // [ { id: 2, name: 'banana' } ]
 await db.close();
 ```
 
-The table stays in the folder `data/mydb`. Another program reads it after the same `create database ... if not exists` and `use` statements, which open the database that is already there.
+The table stays in the folder `data/mydb`, and another program that opens the same database reads it.
 
-- `open({ baseDir })` opens an engine session. Relative file paths in queries resolve against `baseDir` (default: the current folder).
-- Manage data with Wvlet statements, not API calls. A query reads files directly (`from 'orders.parquet'`; see [File formats and options](../engines/wvlet-engine-tables-reference.md#file-formats-and-options) for the formats), and [databases](../usage/databases.md) keep tables.
+`open()` takes these options:
+
+- `database`: the [database](../usage/databases.md) that keeps the tables, as a folder or an `s3://`, `gs://`, or `az://` URI. It is created if it doesn't exist. Without it, tables live in memory and are gone when the engine closes.
+- `baseDir`: the folder that relative paths resolve against (default: the current folder).
+- `profile`: the name of a [profile](#profiles).
+
+Good to know:
+
+- Manage data with Wvlet statements, not API calls. A query reads files directly (`from 'orders.parquet'`; see [File formats and options](../engines/wvlet-engine-tables-reference.md#file-formats-and-options) for the formats).
 - An engine is one session, like a REPL. Definitions such as `model nation = { ... }`, tables, and the database chosen by `use` stay visible to later queries.
 - Queries don't block the event loop. Those of one engine run one at a time, so open several engines to run queries in parallel. Each engine has its own thread and memory.
 - `close()` cancels the running query and releases the engine. An engine that is idle doesn't keep the program running.
+
+### Parameters
+
+Write `?` in the query for each value, and pass the values as `params`. A value is never read as query text, so it is safe to pass what a user typed:
+
+```typescript
+await db.query('from orders where customer = ? and price > ?', { params: [name, 9.5] });
+```
+
+| JavaScript value | Wvlet type |
+| --- | --- |
+| `string`, `boolean`, `null` | the same |
+| `number` | an integer when it is a safe integer, or else `double` |
+| `bigint` | an integer, or a `decimal` beyond 64 bits |
+| `Date` | `timestamp` with time zone |
+| `{ type: 'date', value: '2026-01-31' }` | the `type`: `date`, `time`, `timestamp`, `timestamptz`, `decimal`, or `double` |
+
+`undefined` is an error, so that a missing value doesn't go unnoticed. In Wvlet, `= ?` with `null` finds the rows without a value.
 
 ### Results
 
@@ -107,6 +133,19 @@ Pass `language: 'sql'` to run SQL on the same tables, or `'auto'` to accept both
 ```typescript
 await db.query('SELECT count(*) AS n FROM fruits', { language: 'sql' });
 ```
+
+### Profiles
+
+`open({ profile: 'dev' })` uses the profile `dev` of `~/.wvlet/profiles.json`. Queries still run on the Wvlet engine, and `use <connector>` sends later ones to the profile's DuckDB or Trino:
+
+```typescript
+const db = await open({ profile: 'dev' });
+await db.query('use my_trino');
+const { rows } = await db.query('from orders limit 10');
+```
+
+- Values that DuckDB or Trino returns are strings, whatever their type.
+- DuckDB also needs `npm install koffi` and the DuckDB library.
 
 ## Compile queries to SQL
 

@@ -15,11 +15,12 @@ package wvlet.lang.sdk.js
 
 import wvlet.lang.api.v1.compile.CompileError
 import wvlet.lang.compiler.QueryCancel
-import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.lang.embedded.WvletEmbedColumn
+import wvlet.lang.embedded.WvletEmbedConfig
 import wvlet.lang.embedded.WvletEmbedCursor
 import wvlet.lang.embedded.WvletEmbedResult
+import wvlet.lang.embedded.WvletQueryOptions
 import wvlet.uni.weaver.Weaver
 
 import scala.scalajs.js
@@ -44,22 +45,24 @@ object EngineRunner:
   @JSExport
   def cancelBuffer: js.Any = QueryCancel.sharedBuffer
 
+  /** Open the engine with the options of [[WvletEmbedConfig.fromJson]] */
   @JSExport
-  def open(baseDir: String): js.Object = respond {
-    engine = Some(WvletEmbed.open(baseDir))
+  def open(configJson: String): js.Object = respond {
+    engine = Some(WvletEmbed.open(WvletEmbedConfig.fromJson(configJson)))
     js.undefined
   }
 
   /**
-    * Run `text` and respond with `{result: {columns, values}}` or `{error}`
+    * Run `text` with the options of [[WvletQueryOptions.fromJson]], and respond with `{result:
+    * {columns, values}}` or `{error}`
     *
     * @param isCancelled
     *   whether the query was cancelled before it could see [[cancelBuffer]]
     */
   @JSExport
-  def query(text: String, language: String, isCancelled: js.Function0[Boolean]): js.Object =
-    startQuery {
-      val r = engine.get.query(text, languageOf(language), () => isCancelled())
+  def query(text: String, optionsJson: String, isCancelled: js.Function0[Boolean]): js.Object =
+    startQuery(isCancelled) {
+      val r = engine.get.query(text, WvletQueryOptions.fromJson(optionsJson))
       resultOf(r.columns, r.rows)
     }
 
@@ -68,29 +71,19 @@ object EngineRunner:
     * is the id for [[read]], and absent when there are no more rows
     */
   @JSExport
-  def openCursor(text: String, language: String, isCancelled: js.Function0[Boolean]): js.Object =
-    startQuery {
-      val cursor = engine
-        .get
-        .openQuery(
-          text,
-          languageOf(language),
-          maxRows = 0,
-          stream = true,
-          cancelled = () => isCancelled()
-        )
+  def openCursor(text: String, optionsJson: String, isCancelled: js.Function0[Boolean]): js.Object =
+    startQuery(isCancelled) {
+      val options = WvletQueryOptions.fromJson(optionsJson).withStream(true)
+      val cursor  = engine.get.openQuery(text, options)
       lastCursorId += 1
       cursors += lastCursorId -> cursor
-      nextRows(lastCursorId, cursor)
+      closingOnError(lastCursorId)(nextRows(lastCursorId, cursor))
     }
 
   /** Respond with the next rows of a cursor, as [[openCursor]] does */
   @JSExport
-  def read(id: Int, isCancelled: js.Function0[Boolean]): js.Object = cancellable {
-    if isCancelled() then
-      closeCursorOf(id)
-      throw QueryCancel.cancelled()
-    nextRows(id, cursors(id))
+  def read(id: Int, isCancelled: js.Function0[Boolean]): js.Object = respond {
+    closingOnError(id)(cancellable(isCancelled)(nextRows(id, cursors(id))))
   }
 
   /** Release a cursor, stopping its query. Does nothing if it has ended */
@@ -105,34 +98,28 @@ object EngineRunner:
     cursors -= id
     cursor.foreach(_.close())
 
-  private def nextRows(id: Int, cursor: WvletEmbedCursor): js.Any =
+  private def closingOnError(id: Int)(body: => js.Any): js.Any =
     try
-      val rows   = cursor.take(rowsPerRead).toIndexedSeq
-      val result = resultOf(cursor.columns, rows)
-      if cursor.hasNext then
-        result.updateDynamic("cursor")(id)
-      else
-        closeCursorOf(id)
-      result
+      body
     catch
       case e: Throwable =>
         closeCursorOf(id)
         throw e
+
+  private def nextRows(id: Int, cursor: WvletEmbedCursor): js.Any =
+    val rows   = cursor.take(rowsPerRead).toIndexedSeq
+    val result = resultOf(cursor.columns, rows)
+    if cursor.hasNext then
+      result.updateDynamic("cursor")(id)
+    else
+      closeCursorOf(id)
+    result
 
   @JSExport
   def close(): js.Object = respond {
     engine.foreach(_.close())
     js.undefined
   }
-
-  private def languageOf(name: String): QueryLanguage =
-    name match
-      case "sql" =>
-        QueryLanguage.Sql
-      case "auto" =>
-        QueryLanguage.Auto
-      case _ =>
-        QueryLanguage.Wvlet
 
   private def respond(body: => js.Any): js.Object =
     try
@@ -142,16 +129,21 @@ object EngineRunner:
         val error = Weaver.of[CompileError].toJson(CompileError.of(e))
         js.Dynamic.literal(error = js.JSON.parse(error))
 
-  private def startQuery(body: => js.Any): js.Object =
+  private def startQuery(isCancelled: js.Function0[Boolean])(body: => js.Any): js.Object = respond {
     // Before the cancel flag is armed, so that cancelling this query doesn't stop the open streams
     engine.foreach(_.spoolOpenStreams())
-    cancellable(body)
-
-  private def cancellable(body: => js.Any): js.Object = respond {
-    QueryCancel.arm()
-    try body
-    finally QueryCancel.disarm()
+    cancellable(isCancelled)(body)
   }
+
+  private def cancellable(isCancelled: js.Function0[Boolean])(body: => js.Any): js.Any =
+    QueryCancel.arm()
+    try
+      // Arming clears a cancel that came before
+      if isCancelled() then
+        throw QueryCancel.cancelled()
+      body
+    finally
+      QueryCancel.disarm()
 
   private def resultOf(
       columns: IndexedSeq[WvletEmbedColumn],

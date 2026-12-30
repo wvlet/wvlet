@@ -25,9 +25,33 @@ export interface OpenOptions {
    * @default the current folder
    */
   baseDir?: string;
+
+  /**
+   * The L-Store database that keeps the tables: a folder, relative to `baseDir`, or an `s3://`,
+   * `gs://`, or `az://` URI. It is created if missing. Without it, tables live in memory
+   */
+  database?: string;
+
+  /** The name of a profile in `~/.wvlet/profiles.json`, whose connectors queries can reach */
+  profile?: string;
 }
 
+/** A parameter whose type JavaScript has no value for, such as `{ type: 'date', value: '2026-01-31' }` */
+export interface TypedParameter {
+  type: 'decimal' | 'double' | 'date' | 'time' | 'timestamp' | 'timestamptz';
+  value: string;
+}
+
+/**
+ * A value for a `?`. A number is an integer when it is a safe integer, and a `double` otherwise. A
+ * bigint is an integer, or a `decimal` beyond 64 bits. A `Date` is a `timestamptz`
+ */
+export type Parameter = string | number | bigint | boolean | null | Date | TypedParameter;
+
 export interface QueryOptions {
+  /** The values of the `?` in the text, in order. A value is never read as query text */
+  params?: readonly Parameter[];
+
   /**
    * The language of the text. `auto` detects it
    * @default 'wvlet'
@@ -206,7 +230,8 @@ export class WvletEngine {
     const engine = new WvletEngine();
     try {
       // The worker would resolve a relative path later, when the current folder may have changed
-      const r = await engine.call({ type: 'open', baseDir: resolve(options.baseDir ?? '.') });
+      const config = JSON.stringify({ ...options, baseDir: resolve(options.baseDir ?? '.') });
+      const r = await engine.call({ type: 'open', config });
       engine.stopRunning = new Int32Array(r.cancelBuffer!);
       return engine;
     } catch (e) {
@@ -226,22 +251,26 @@ export class WvletEngine {
    * usable
    */
   query<Row = Record<string, Value>>(text: string, options: QueryOptions = {}): Query<Row> {
+    const { signal, ...rest } = options;
+    // Now, since the caller can change the values before the query starts
+    const json = jsonOf(rest);
     return new Query<Row>(
       async () => {
-        const { columns, values } = await this.start('query', text, options);
+        const { columns, values } = await this.start('query', text, json, signal);
         return new QueryResult<Row>(columns, values as Value[][]);
       },
-      () => this.streamRows<Row>(text, options)
+      () => this.streamRows<Row>(text, json, signal)
     );
   }
 
   private async *streamRows<Row>(
     text: string,
-    options: QueryOptions
+    options: string | QueryError,
+    signal?: AbortSignal
   ): AsyncGenerator<Row, void, undefined> {
     // Queries start in the order of their calls, and those that are not streamed start in a microtask
     await Promise.resolve();
-    let r = await this.start('openCursor', text, options);
+    let r = await this.start('openCursor', text, options, signal);
     try {
       while (true) {
         yield* toObjects<Row>(r.columns, r.values as Value[][]);
@@ -249,7 +278,7 @@ export class WvletEngine {
           return;
         }
         const { cursor } = r;
-        r = await this.send((cancelled) => ({ type: 'read', cursor, cancelled }), options.signal);
+        r = await this.send((cancelled) => ({ type: 'read', cursor, cancelled }), signal);
       }
     } finally {
       if (r.cursor !== undefined && !this.closing && !this.failure) {
@@ -266,16 +295,17 @@ export class WvletEngine {
   private async start(
     type: 'query' | 'openCursor',
     text: string,
-    { language = 'wvlet', signal }: QueryOptions
+    options: string | QueryError,
+    signal?: AbortSignal
   ): Promise<Rows> {
+    if (options instanceof QueryError) {
+      throw options;
+    }
     // A value that can't be sent to the worker would block the queue
     if (typeof text !== 'string') {
       throw new QueryError('INVALID_ARGUMENT', 'The query text must be a string');
     }
-    if (!['wvlet', 'sql', 'auto'].includes(language)) {
-      throw new QueryError('INVALID_ARGUMENT', `Unknown query language: ${language}`);
-    }
-    return this.send((cancelled) => ({ type, text, language, cancelled }), signal);
+    return this.send((cancelled) => ({ type, text, options, cancelled }), signal);
   }
 
   /** Send a request that `signal` cancels */
@@ -395,6 +425,60 @@ export class WvletEngine {
       c.reject(this.failure);
     }
   }
+}
+
+/** The options as the engine reads them, or the error to reject the query with */
+function jsonOf({ params, ...others }: QueryOptions): string | QueryError {
+  try {
+    const fields = Object.entries(others)
+      .filter(([, v]) => v !== undefined)
+      .map(([k, v]) => `${JSON.stringify(k)}:${JSON.stringify(v)}`);
+    if (params !== undefined && params !== null) {
+      if (!Array.isArray(params)) {
+        throw new QueryError('INVALID_ARGUMENT', 'params must be an array');
+      }
+      fields.push(`"params":[${Array.from(params, parameterJson).join(',')}]`);
+    }
+    return `{${fields.join(',')}}`;
+  } catch (e) {
+    return e instanceof QueryError ? e : new QueryError('INVALID_ARGUMENT', String(e));
+  }
+}
+
+// JSON.stringify would round or refuse some values
+function parameterJson(v: Parameter, index: number): string {
+  const typed = (type: TypedParameter['type'], value: string) => JSON.stringify({ type, value });
+  const invalid = (why: string) =>
+    new QueryError('INVALID_ARGUMENT', `Parameter ${index + 1} ${why}`);
+  switch (typeof v) {
+    case 'string':
+    case 'boolean':
+      return JSON.stringify(v);
+    case 'number':
+      // The digits of a larger whole number would be read as a long
+      return Number.isInteger(v) && !Number.isSafeInteger(v) || !Number.isFinite(v)
+        ? typed('double', String(v))
+        : JSON.stringify(v);
+    case 'bigint':
+      return BigInt.asIntN(64, v) === v ? String(v) : typed('decimal', String(v));
+    case 'undefined':
+      throw invalid('is undefined: use null for a missing value');
+  }
+  if (v === null) {
+    return 'null';
+  }
+  if (v instanceof Date) {
+    if (Number.isNaN(v.getTime())) {
+      throw invalid('is an invalid Date');
+    }
+    return typed('timestamptz', v.toISOString());
+  }
+  if (typeof v?.type === 'string' && typeof v?.value === 'string') {
+    return typed(v.type, v.value);
+  }
+  throw invalid(
+    `must be a string, a number, a boolean, a Date, null, or { type: 'date', value: '2026-01-31' }`
+  );
 }
 
 function toQueryError(e: CompileError): QueryError {

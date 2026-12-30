@@ -7,7 +7,7 @@
 // Run it after the Scala.js bundles and dist/ are built: pnpm run test:package
 
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -43,13 +43,11 @@ function checkWithoutEngine(name, code) {
 // Saves a table in a database folder, and reads it back
 const engineProgram = `import { open, type QueryResult } from '@wvlet/wvlet/engine';
 
-const db = await open({ baseDir: 'data' });
-await db.query("create database 'mydb' if not exists");
-await db.query('use mydb');
+const db = await open({ database: 'data/mydb' });
 if (process.argv[2] === 'save') {
   await db.query("from [[1, 'apple'], [2, 'banana']] as t(id, name) save to fruits");
 }
-const r: QueryResult<{ id: number; name: string }> = await db.query('from fruits where id > 1');
+const r: QueryResult<{ id: number; name: string }> = await db.query('from fruits where id > ?', { params: [1] });
 const name: string = r.rows[0].name;
 for await (const row of db.query<{ id: number }>('from fruits where id > 1')) {
   const id: number = row.id;
@@ -81,7 +79,6 @@ try {
     throw new Error(`dist/worker.js does not contain ${engineMarker}`);
   }
   checkWithoutEngine('lib/main.js', readFileSync(join(installed, 'lib/main.js'), 'utf8'));
-  mkdirSync(join(dir, 'data'));
   writeFileSync(join(dir, 'engine.ts'), engineProgram);
   const nodeTypes = dirname(require.resolve('@types/node/package.json'));
   for (const [module, moduleResolution] of [['nodenext', 'nodenext'], ['esnext', 'bundler']]) {
