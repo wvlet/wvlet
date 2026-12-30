@@ -129,65 +129,29 @@ Each operator names only the column it changes, so a reader sees what each line 
 
 `add` appends a column, so you don't need to list every existing column in a `select`:
 
-```wvlet
+```wvlet run
 from nation
 select n_name
 add n_name.substring(1, 3) as prefix
 limit 5;
-
-┌───────────┬────────┐
-│  n_name   │ prefix │
-│  string   │ string │
-├───────────┼────────┤
-│ ALGERIA   │ ALG    │
-│ ARGENTINA │ ARG    │
-│ BRAZIL    │ BRA    │
-│ CANADA    │ CAN    │
-│ EGYPT     │ EGY    │
-├───────────┴────────┤
-│ 5 rows             │
-└────────────────────┘
 ```
 
 If the table already has a column of that name, the new column takes its place, and the lines after it read the new values. Names are compared ignoring case. An expression in the same `add` still reads the old value:
 
-```wvlet
+```wvlet run
 from [[1, 10], [2, 20]] as t(id, price)
 add price * 2 as price, price as old_price;
-
-┌─────┬───────┬───────────┐
-│ id  │ price │ old_price │
-│ int │  int  │    int    │
-├─────┼───────┼───────────┤
-│   1 │    20 │        10 │
-│   2 │    40 │        20 │
-├─────┴───────┴───────────┤
-│ 2 rows                  │
-└─────────────────────────┘
 ```
 
 After a join where both inputs have the column, the new column replaces both.
 
 `add` places new columns on the right by default, and `add to right` says so explicitly. `add to left` places them on the left:
 
-```wvlet
+```wvlet run
 from nation
 select n_name
 add to left n_name.substring(1, 3) as prefix
 limit 5;
-
-┌────────┬───────────┐
-│ prefix │  n_name   │
-│ string │  string   │
-├────────┼───────────┤
-│ ALG    │ ALGERIA   │
-│ ARG    │ ARGENTINA │
-│ BRA    │ BRAZIL    │
-│ CAN    │ CANADA    │
-│ EGY    │ EGYPT     │
-├────────┴───────────┤
-│ 5 rows             │
-└────────────────────┘
 ```
 
 ### exclude, rename, and shift
@@ -301,7 +265,7 @@ A value that is not a constant non-negative integer, such as a column, is a comp
 
 `dedup` removes duplicate rows, the same as `select distinct *` in SQL:
 
-```wvlet
+```wvlet run
 val data(id, val) = [
   [1, "A"],
   [2, "B"],
@@ -312,24 +276,13 @@ val data(id, val) = [
 
 from data
 dedup;
-
-┌─────┬────────┐
-│ id  │  val   │
-│ int │ string │
-├─────┼────────┤
-│   1 │ A      │
-│   2 │ B      │
-│   3 │ C      │
-├─────┴────────┤
-│ 3 rows       │
-└──────────────┘
 ```
 
 ## Sample rows
 
 `sample` picks rows at random, by count or by percentage. Use it to look at a large table quickly, or to run a query on part of the data:
 
-```wvlet
+```wvlet run
 val numbers(n) = [
   [1], [2], [3], [4], [5],
   [6], [7], [8], [9], [10]
@@ -337,24 +290,11 @@ val numbers(n) = [
 
 from numbers
 sample 5;
-
-┌─────┐
-│  n  │
-│ int │
-├─────┤
-│   2 │
-│   4 │
-│   7 │
-│   8 │
-│  10 │
-├─────┤
-│ 5 … │
-└─────┘
 ```
 
 A percentage keeps about that share of the rows:
 
-```wvlet
+```wvlet run
 val numbers(n) = [
   [1], [2], [3], [4], [5],
   [6], [7], [8], [9], [10]
@@ -362,17 +302,6 @@ val numbers(n) = [
 
 from numbers
 sample 30%;
-
-┌─────┐
-│  n  │
-│ int │
-├─────┤
-│   3 │
-│   6 │
-│   9 │
-├─────┤
-│ 3 … │
-└─────┘
 ```
 
 `limit` and `sample` differ: `limit 5` returns the first rows the query produces, and `sample 5` draws rows from the whole input. To sample the same users in two tables, so that the samples still join, sample by a key with `sample rendezvous`. The [sample reference](#sample-reference) covers sampling methods, how each engine samples, and sampling by key.

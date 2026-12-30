@@ -95,7 +95,7 @@ Everything these keywords declare is a type, as in Scala, where traits and class
 
 - **`table`**: a type committed to storage. A stored relation with columns, an optional `in <catalog>.<schema>` location, and optional row methods.
 - **`trait`**: a type committed to being a method interface. New value domains (`trait ip_address extends string`) and engine-dialect method packages (`trait any in duckdb`). Never storage.
-- **`type`**: the general form, making no commitment. Aliases and marker types (`type td_trino extends trino`), and structural row or value shapes used as column or parameter types (`type point = { x: long, y: long }` with `start: point`).
+- **`type`**: the general form, making no commitment. Aliases and marker types (`type td_trino extends trino`), and structural row or value shapes used as column or parameter types (`type point = { x: long  y: long }` with `start: point`).
 
 Only the `type` spellings that make a promise are deprecated, and each warns toward its specialized keyword. A `type` with columns that resolves a table reference is a storage claim and warns toward `table`. A `type` with only `def` members is a method interface and warns toward `trait`. Structural types, aliases, and markers are the permanent uses of `type` and never warn.
 
@@ -106,7 +106,11 @@ The `in` clause means one thing for each kind: on a `trait` or `def` it always n
 Since `table` and `trait` are kinds of type, a declaration can combine others with a comma-separated `extends` list. Structural `type` shapes and `table` declarations contribute their columns, and `trait` parents contribute their `def` members, including dialect-scoped variants:
 
 ```wvlet
-type timestamped = { created_at: timestamp, updated_at: timestamp }
+type timestamped = {
+  created_at: timestamp
+  updated_at: timestamp
+}
+
 trait auditable = { def is_recent: boolean = created_at > now() - '7 days':duration }
 
 table events extends timestamped, auditable = {

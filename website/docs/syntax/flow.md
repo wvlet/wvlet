@@ -479,7 +479,7 @@ flow notification_flow = {
 
 `wait(<duration>)` delays the materialization of a stage. Durations are written as in `timeout:`, such as `30s`, `5m`, `2h`, or `7d`:
 
-```wvlet
+```wvlet skip
 stage delayed = from entry | wait(7d)
 ```
 
@@ -502,7 +502,7 @@ flow load_orders = {
 
 To wait on an aggregate condition, aggregate in the pipeline before the sensor:
 
-```wvlet
+```wvlet skip
 stage gate = from new_events | agg _.count as cnt | wait until _.cnt > 1000
 ```
 
@@ -624,7 +624,7 @@ flow RetentionFlow = {
 
 `end()` marks an explicit terminal stage and passes its input through unchanged:
 
-```wvlet
+```wvlet skip
 stage done = from send | end()
 ```
 

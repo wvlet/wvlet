@@ -174,7 +174,7 @@ The `wvlet` shell reads `.wv` files from the current folder. To read them from a
 
 A model is a named query that every file in the working folder can read. Wrap a query in `model name = { ... }`:
 
-```wvlet
+```wvlet skip
 model my_model = {
   -- Write your query here
   from ...
@@ -227,7 +227,7 @@ Models are often the units that you save as tables in a database. If several que
 
 A model can take parameters, which work like function arguments. Pass them by name or by position when you read the model. A parameter is visible only in the model that declares it, so pass it on as an argument to use it in another model:
 
-```wvlet
+```wvlet run
 model customers_in(nation: long) = {
   from tpch.tiny.customer
   where c_nationkey = nation
@@ -236,17 +236,6 @@ model customers_in(nation: long) = {
 from customers_in(nation = 1)
 select c_custkey, c_name, c_mktsegment
 limit 3
-
-┌───────────┬────────────────────┬──────────────┐
-│ c_custkey │       c_name       │ c_mktsegment │
-│   long    │       string       │    string    │
-├───────────┼────────────────────┼──────────────┤
-│        60 │ Customer#000000060 │ BUILDING     │
-│        98 │ Customer#000000098 │ BUILDING     │
-│       117 │ Customer#000000117 │ FURNITURE    │
-├───────────┴────────────────────┴──────────────┤
-│ 3 rows                                        │
-└───────────────────────────────────────────────┘
 ```
 
 `from customers_in(1)` passes the same argument by position. A parameter can't share its name with a column of the rows the model reads: `model m(status: string) = { from orders where status = status }` fails to compile, so rename the parameter (`status_arg`). Over rows of unknown columns, such as `from sql"..."`, the name is the parameter.
@@ -257,27 +246,22 @@ A parameter's type can have type arguments, such as `array[double]`, `array[arra
 
 `def` defines a function. A function whose body is an expression returns a value and can be used wherever an expression is allowed. A function whose body is a relational operator, such as `where`, `select`, or `order by`, is a query fragment: apply it to the rows so far with `apply name` or `apply name(args)`. Both can take parameters:
 
-```wvlet
+```wvlet run
 -- A scalar function
 def balance_band(bal: double): string = if bal >= 5000 then 'high' else 'low'
 -- A query fragment with a parameter
 def in_segment(segment: string) = where c_mktsegment = segment
+
+model customers_in(nation: long) = {
+  from tpch.tiny.customer
+  where c_nationkey = nation
+}
 
 from customers_in(nation = 1)
 apply in_segment('HOUSEHOLD')
 add balance_band(c_acctbal) as band
 group by band
 agg _.count as customers
-
-┌────────┬───────────┐
-│  band  │ customers │
-│ string │   long    │
-├────────┼───────────┤
-│ low    │         6 │
-│ high   │         4 │
-├────────┴───────────┤
-│ 2 rows             │
-└────────────────────┘
 ```
 
 - Functions are inlined into the query at compile time, so they run on the Wvlet engine and in the generated SQL alike.

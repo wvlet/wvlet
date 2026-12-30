@@ -13,28 +13,41 @@
  */
 package wvlet.lang.ui.docs
 
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.ui.playground.PlaygroundEngine
 import wvlet.uni.test.UniTest
 
 /**
-  * Every ```wvlet run block of website/docs and website/blog runs on the engine the docs site runs
-  * it on, and its `test` lines pass
+  * Every ```wvlet block of README.md, website/docs, and website/blog parses. A `run` block also
+  * runs on the engine the docs site runs it on, and its `test` lines pass. A `skip` block isn't
+  * checked.
   */
 class DocExamplesTest extends UniTest:
   private val engine = PlaygroundEngine()
 
-  test("should find runnable examples in the docs") {
-    DocExamples.all.nonEmpty shouldBe true
+  test("should find examples of the docs") {
+    DocExamples.all.exists(_.mode == "run") shouldBe true
+    DocExamples.all.exists(e => e.mode == "parse" && e.file.startsWith("website/docs/")) shouldBe
+      true
+    DocExamples.all.exists(_.file == "README.md") shouldBe true
   }
 
   DocExamples
     .all
     .foreach { e =>
-      test(s"should run ${e.file}:${e.line}") {
-        val out = engine.run(e.code, rowLimit = DocsRunner.rowLimit)
-        DocsRunner.errorOf(out) shouldBe None
-        out.result.exists(_.columns.nonEmpty) shouldBe true
-      }
+      e.mode match
+        case "run" =>
+          test(s"should run ${e.file}:${e.line}") {
+            val out = engine.run(e.code, rowLimit = DocsRunner.rowLimit)
+            DocsRunner.errorOf(out) shouldBe None
+            out.result.exists(_.columns.nonEmpty) shouldBe true
+          }
+        case "parse" =>
+          test(s"should parse ${e.file}:${e.line}") {
+            ParserPhase.parseOnly(CompilationUnit.fromWvletString(e.code))
+          }
+        case _ =>
     }
 
 end DocExamplesTest

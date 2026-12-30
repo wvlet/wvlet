@@ -27,7 +27,7 @@ In SQL, the syntactic order of `SELECT ...` statements does not align with the a
 
 Wvlet starts queries with `from ...` (a table scan), then passes the rows through later operators such as `where`, `group by`, and `select`. This resembles passing table values through [a UNIX pipe](https://en.wikipedia.org/wiki/Pipeline_(Unix)):
 
-```wvlet
+```wvlet skip
 -- Starts from table scan
 from (table name)
 where column = 'filtering condition'

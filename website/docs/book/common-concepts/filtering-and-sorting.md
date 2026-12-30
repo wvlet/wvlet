@@ -26,7 +26,7 @@ where kind = 'pen' or qty > 10
 
 You can also write one condition with `and`. It needs parentheses here, because Wvlet evaluates `and` before `or`:
 
-```wvlet
+```wvlet skip
 where price between 3 and 5 and (kind = 'pen' or qty > 10)
 ```
 

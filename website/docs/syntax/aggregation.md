@@ -22,7 +22,7 @@ This page shows how `group by` and `agg` work together, how to filter groups, an
 
 `group by` turns the rows into one row per distinct key. Its output already holds the key columns, so you don't repeat them in a `select` as SQL does. `agg` then adds aggregate columns next to the keys:
 
-```wvlet
+```wvlet run
 val data(id, category, value) = [
   [1, "A", 100],
   [2, "B", 200],
@@ -37,17 +37,6 @@ agg
   _.count as item_count,
   value.sum as total_value,
   value.avg as avg_value;
-
-┌──────────┬────────────┬─────────────┬───────────────┐
-│ category │ item_count │ total_value │  avg_value    │
-│  string  │    long    │     int     │ decimal(17,4) │
-├──────────┼────────────┼─────────────┼───────────────┤
-│ A        │          2 │         250 │      125.0000 │
-│ B        │          2 │         250 │      125.0000 │
-│ C        │          1 │         300 │      300.0000 │
-├──────────┴────────────┴─────────────┴───────────────┤
-│ 3 rows                                              │
-└─────────────────────────────────────────────────────┘
 ```
 
 Read `agg` as "add aggregates". In an `agg` expression:
@@ -156,7 +145,7 @@ agg id.first as top_sale, id.to_array as sales_by_value
 
 After grouping, refer to a key by its column name:
 
-```wvlet
+```wvlet run
 val data(id, category, value) = [
   [1, "A", 100],
   [2, "B", 200],
@@ -167,16 +156,6 @@ val data(id, category, value) = [
 from data
 group by id, category
 select id, category;
-
-┌─────┬──────────┐
-│ id  │ category │
-│ int │  string  │
-├─────┼──────────┤
-│   1 │ A        │
-│   2 │ B        │
-├─────┴──────────┤
-│ 2 rows         │
-└────────────────┘
 ```
 
 :::tip
@@ -187,7 +166,7 @@ You can also refer to the keys of the line right after `group by` as `_1`, `_2`,
 
 A `where` after `agg` filters groups, because its input is the grouped relation: one row per group, with the aggregate columns. This is what SQL's `HAVING` does. A `where` before `group by` filters input rows:
 
-```wvlet
+```wvlet run
 val orders(id, category, amount) = [
   [1, "Electronics", 1000],
   [2, "Books", 50],
@@ -204,15 +183,6 @@ agg
   amount.sum as total_amount
 where total_amount > 1000
 order by total_amount desc;
-
-┌─────────────┬─────────────┬──────────────┐
-│  category   │ order_count │ total_amount │
-│   string    │    long     │     int      │
-├─────────────┼─────────────┼──────────────┤
-│ Electronics │           3 │         4500 │
-├─────────────┴─────────────┴──────────────┤
-│ 1 rows                                   │
-└──────────────────────────────────────────┘
 ```
 
 The two kinds of `where` often appear in one query. Filter the input, group it, aggregate, then filter and sort the groups:
@@ -232,7 +202,7 @@ limit 10
 
 Without `group by`, `agg` treats all input rows as one group and returns one row:
 
-```wvlet
+```wvlet run
 val data(id, value) = [
   [1, 100],
   [2, 200],
@@ -246,15 +216,6 @@ agg
   _.count as total_rows,
   value.sum as sum_all,
   value.avg as average;
-
-┌────────────┬─────────┬───────────────┐
-│ total_rows │ sum_all │    average    │
-│    long    │   int   │ decimal(17,4) │
-├────────────┼─────────┼───────────────┤
-│          5 │    1500 │      300.0000 │
-├────────────┴─────────┴───────────────┤
-│ 1 rows                               │
-└──────────────────────────────────────┘
 ```
 
 ### Count rows with count
@@ -301,7 +262,7 @@ The most common aggregate functions:
 - `column.to_array`: collect values into an array
 - `column.max_by(other)` / `column.min_by(other)`: value of `column` at the max or min of `other`, skipping rows where either is NULL
 
-```wvlet
+```wvlet run
 val sales(store_id, amount, product) = [
   [1, 10, "A"],
   [2, 20, "B"],
@@ -321,21 +282,11 @@ agg
   product.count_distinct as unique_products,
   product.max_by(amount) as best_product,
   product.min_by(amount) as worst_product;
-
-┌──────────┬───────────────────┬─────────────┬───────────────┬──────────┬──────────┬─────────────────┬──────────────┬───────────────┐
-│ store_id │ transaction_count │ total_sales │   avg_sale    │ min_sale │ max_sale │ unique_products │ best_product │ worst_product │
-│   int    │       long        │     int     │ decimal(17,4) │   int    │   int    │      long       │    string    │    string     │
-├──────────┼───────────────────┼─────────────┼───────────────┼──────────┼──────────┼─────────────────┼──────────────┼───────────────┤
-│        1 │                 3 │          90 │       30.0000 │       10 │       50 │               3 │ E            │ A             │
-│        2 │                 2 │          60 │       30.0000 │       20 │       40 │               2 │ D            │ B             │
-├──────────┴───────────────────┴─────────────┴───────────────┴──────────┴──────────┴─────────────────┴──────────────┴───────────────┤
-│ 2 rows                                                                                                                            │
-└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 `to_array` collects the values of a group into an array. With several keys, each combination of key values is a group:
 
-```wvlet
+```wvlet run
 val sales(date, store, category, amount) = [
   ["2024-01-01", "A", "Electronics", 100],
   ["2024-01-01", "B", "Books", 50],
@@ -351,23 +302,11 @@ agg
   amount.sum as daily_total,
   category.to_array as categories_sold,
   amount.to_array as amounts;
-
-┌────────────┬───────┬──────────────┬─────────────┬───────────────────────┬───────────────┐
-│    date    │ store │ transactions │ daily_total │   categories_sold     │    amounts    │
-│   string   │ string│     long     │     int     │     array(string)     │   array(int)  │
-├────────────┼───────┼──────────────┼─────────────┼───────────────────────┼───────────────┤
-│ 2024-01-01 │ A     │            1 │         100 │ [Electronics]         │ [100]         │
-│ 2024-01-01 │ B     │            1 │          50 │ [Books]               │ [50]          │
-│ 2024-01-02 │ A     │            2 │         275 │ [Electronics, Books]  │ [200, 75]     │
-│ 2024-01-03 │ B     │            1 │         150 │ [Electronics]         │ [150]         │
-├────────────┴───────┴──────────────┴─────────────┴───────────────────────┴───────────────┤
-│ 4 rows                                                                                  │
-└─────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 An aggregate can take an expression, such as `(quantity * unit_price).sum`. This sales report combines grouping, aggregation, and a group filter:
 
-```wvlet
+```wvlet run
 val sales(month, region, product, quantity, unit_price) = [
   ["2024-01", "North", "Laptop", 5, 1200],
   ["2024-01", "North", "Phone", 10, 800],
@@ -388,17 +327,6 @@ agg
   product.count_distinct as unique_products
 where total_revenue > 10000
 order by month, total_revenue desc;
-
-┌─────────┬────────┬────────────┬──────────────────┬───────────────┬─────────────────┐
-│  month  │ region │ num_orders │ total_units_sold │ total_revenue │ unique_products │
-│ string  │ string │    long    │       int        │      int      │      long       │
-├─────────┼────────┼────────────┼──────────────────┼───────────────┼─────────────────┤
-│ 2024-01 │ North  │          2 │               15 │         14000 │               2 │
-│ 2024-02 │ South  │          2 │               16 │         14400 │               2 │
-│ 2024-02 │ North  │          2 │               13 │         12600 │               2 │
-├─────────┴────────┴────────────┴──────────────────┴───────────────┴─────────────────┤
-│ 3 rows                                                                             │
-└────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 The [standard library](./stdlib.md#aggregate) lists every aggregate function. To compute an aggregate for each row while keeping all rows, such as a running total, use a [window function](./window.md).
@@ -407,42 +335,20 @@ The [standard library](./stdlib.md#aggregate) lists every aggregate function. To
 
 `pivot on col` turns each value of a column into a column of its own. Follow it with `group by` for the row keys and `agg` for the cell values:
 
-```wvlet
+```wvlet run
 from orders
 pivot on o_orderpriority
 group by o_orderstatus
 agg _.count;
-
-┌───────────────┬──────────┬────────┬──────────┬─────────────────┬───────┐
-│ o_orderstatus │ 1-URGENT │ 2-HIGH │ 3-MEDIUM │ 4-NOT SPECIFIED │ 5-LOW │
-│    string     │   long   │  long  │   long   │      long       │ long  │
-├───────────────┼──────────┼────────┼──────────┼─────────────────┼───────┤
-│ F             │     1468 │   1483 │     1445 │            1465 │  1443 │
-│ O             │     1488 │   1506 │     1421 │            1482 │  1436 │
-│ P             │       64 │     76 │       75 │              77 │    71 │
-├───────────────┴──────────┴────────┴──────────┴─────────────────┴───────┤
-│ 3 rows                                                                 │
-└────────────────────────────────────────────────────────────────────────┘
 ```
 
 To choose which values become columns, add `in`. Trino needs this list, because it can't find the values itself, and a `pivot` without it is a compile error there:
 
-```wvlet
+```wvlet run
 from orders
 pivot on o_orderpriority in ('1-URGENT', '2-HIGH')
 group by o_orderstatus
 agg _.count;
-
-┌───────────────┬──────────┬────────┐
-│ o_orderstatus │ 1-URGENT │ 2-HIGH │
-│    string     │   long   │  long  │
-├───────────────┼──────────┼────────┤
-│ F             │     1468 │   1483 │
-│ O             │     1488 │   1506 │
-│ P             │       64 │     76 │
-├───────────────┴──────────┴────────┤
-│ 3 rows                            │
-└───────────────────────────────────┘
 ```
 
 Rows with another value are in no column, but their group keeps its row. `null` in the list makes a column for the rows whose value is null.
@@ -460,7 +366,7 @@ agg revenue.sum
 
 `unpivot` turns columns into rows, which changes a wide table into a long one. `unpivot sales for month in (jan, feb, ...)` gives one row for each input row and listed column. `month` holds the column name and `sales` its value. Without a value column name (`unpivot for month in (...)`), the value column is `value`:
 
-```wvlet
+```wvlet run
 val monthly(id, dept, jan, feb, mar, apr, may, jun) = [
   [1, 'electronics', 1, 2, 3, 4, 5, 6],
   [2, 'clothes', 10, 20, 30, 40, 50, 60],
@@ -470,32 +376,6 @@ val monthly(id, dept, jan, feb, mar, apr, may, jun) = [
 from monthly
 unpivot
   sales for month in (jan, feb, mar, apr, may, jun)
-
-┌─────┬─────────────┬────────┬───────┐
-│ id  │    dept     │ month  │ sales │
-│ int │   string    │ string │  int  │
-├─────┼─────────────┼────────┼───────┤
-│   1 │ electronics │ jan    │     1 │
-│   2 │ clothes     │ jan    │    10 │
-│   3 │ cars        │ jan    │   100 │
-│   1 │ electronics │ feb    │     2 │
-│   2 │ clothes     │ feb    │    20 │
-│   3 │ cars        │ feb    │   200 │
-│   1 │ electronics │ mar    │     3 │
-│   2 │ clothes     │ mar    │    30 │
-│   3 │ cars        │ mar    │   300 │
-│   1 │ electronics │ apr    │     4 │
-│   2 │ clothes     │ apr    │    40 │
-│   3 │ cars        │ apr    │   400 │
-│   1 │ electronics │ may    │     5 │
-│   2 │ clothes     │ may    │    50 │
-│   3 │ cars        │ may    │   500 │
-│   1 │ electronics │ jun    │     6 │
-│   2 │ clothes     │ jun    │    60 │
-│   3 │ cars        │ jun    │   600 │
-├─────┴─────────────┴────────┴───────┤
-│ 18 rows                            │
-└────────────────────────────────────┘
 ```
 
 The rows come in no fixed order. Add `order by` when the order matters. `unpivot` runs on the Wvlet engine and DuckDB. The SQL that Wvlet generates for it uses DuckDB's `UNPIVOT` syntax, which Trino and Snowflake reject.
