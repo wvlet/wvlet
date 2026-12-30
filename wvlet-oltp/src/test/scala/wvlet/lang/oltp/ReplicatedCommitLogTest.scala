@@ -235,11 +235,17 @@ class ReplicatedCommitLogTest extends UniTest:
     s.close()
     c.nodes(2).restart()
     // Node 2 holds nothing of epoch 1; epoch 2 sends it the versions after the archive
+    // The store opens with the other two nodes, and node 2 gets its records later
+    val opened = CountDownLatch(1)
+    c.nodes(2).beforeDelivery = _ => opened.await(10, TimeUnit.SECONDS)
     val b = c.openStore("b")
     val n = c.nodes(2).node.get
+    n.length shouldBe 0L
+    opened.countDown()
+    // Waits for the deliveries
+    b.close()
     (n.epoch, n.length) shouldBe (2L, 10L)
     n.readFrom(1).map(_.version) shouldBe (9L to 10L)
-    b.close()
     c.close()
   }
 
