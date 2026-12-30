@@ -22,6 +22,7 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.WvletEngineFunctionNames
@@ -581,18 +582,31 @@ class WvletEmbed private (config: WvletEmbedConfig, history: Option[QueryHistory
         .getContextOf(unit)
         .withDebugRun(true)
         .newContext(Symbol.NoSymbol)
-      executeUnit(
-        unit,
-        ctx,
-        output,
-        onSuccess =
-          () =>
-            newDefs.foreach((key, defText) =>
-              definitions(key) = CompilationUnit.fromWvletString(defText)
-              definitionVersion += 1
+      try
+        executeUnit(
+          unit,
+          ctx,
+          output,
+          onSuccess =
+            () =>
+              newDefs.foreach((key, defText) =>
+                definitions(key) = CompilationUnit.fromWvletString(defText)
+                definitionVersion += 1
+              )
+              updateViews(compileResult.typedPlans)
+        )
+      catch
+        case e: WvletLangException if e.sourceLocation.position.isEmpty =>
+          throw SourceLocator
+            .placeOf(e, unit, unit.unresolvedPlan, ctx.global.getAllCompilationUnits)
+            // Not in a definition of an earlier call, which the caller can't tell from this text
+            .filter(_.path == unit.sourceFile.relativeFilePath)
+            .map(place =>
+              e.statusCode
+                .newException(e.getMessage.stripPrefix(s"[${e.statusCode.name}] "), place)
+                .copy(cause = e)
             )
-            updateViews(compileResult.typedPlans)
-      )
+            .getOrElse(e)
     catch
       case e: Throwable =>
         replaced.foreach((key, u) =>

@@ -60,10 +60,10 @@ A response is a JSON object with a `success` field:
 
 ```json
 {"success":true,"result":{"columns":[{"name":"n","type":"long"}],"rows":[[5]]}}
-{"success":false,"error":{"statusCode":"TABLE_NOT_FOUND","message":"Table not found: no_such_table","location":null}}
+{"success":false,"error":{"statusCode":"TABLE_NOT_FOUND","message":"[TABLE_NOT_FOUND] Table not found: no_such_table ...","location":{"line":1,"column":6,"lineContent":"from no_such_table", ...}}}
 ```
 
-`location` gives the `line`, `column`, and `lineContent` of a compile error, and is `null` when the error has no source position. Rows are arrays by column position. Integers and doubles are JSON numbers, but NaN and infinities are the strings `"NaN"`, `"Infinity"`, and `"-Infinity"`; decimals, dates, and timestamps are strings, so no precision is lost; NULL is `null`. This is the same document as the [Java / Scala](jvm.md) result's `toJson`.
+`location` gives the `line`, `column`, and `lineContent` of an error in the query, and is `null` when the error has no place in it, such as a wrong number of parameters. Rows are arrays by column position. Integers and doubles are JSON numbers, but NaN and infinities are the strings `"NaN"`, `"Infinity"`, and `"-Infinity"`; decimals, dates, and timestamps are strings, so no precision is lost; NULL is `null`. This is the same document as the [Java / Scala](jvm.md) result's `toJson`.
 
 ## Open a database
 

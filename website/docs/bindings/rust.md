@@ -107,7 +107,7 @@ db.query("from orders where customer = ? and day > ?", params![name, Param::date
 
 ### Errors
 
-A failed query returns `Error::Query`, with a `status_code` (such as `TABLE_NOT_FOUND`), a `message`, and the `location` of a compile error. `Error::Library` says that the native library is missing or too old, and `Error::Decode` that a value doesn't have the type you asked for.
+A failed query returns `Error::Query`, with a `status_code` (such as `TABLE_NOT_FOUND`), a `message`, and the `location` of the mistake in the query, when it is known. `Error::Library` says that the native library is missing or too old, and `Error::Decode` that a value doesn't have the type you asked for.
 
 ### Stop a query
 
