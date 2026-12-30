@@ -39,6 +39,19 @@ class KeywordTableTest extends UniTest:
     find(sql, "Select") shouldBe None
   }
 
+  test("should find a keyword in mixed case") {
+    val sql                                   = SqlToken.tokenTypeInfo.keywordsAndSymbols
+    def mixed(text: String): Option[SqlToken] =
+      val index = sql.indexOfMixedCase(s"X${text}y".toCharArray, 1, text.length)
+      Option.when(index >= 0)(sql.tokenAt(index))
+    mixed("Select") shouldBe Some(SqlToken.SELECT)
+    mixed("tRY_CASt") shouldBe Some(SqlToken.TRY_CAST)
+    // Without a mix, or with the Kelvin sign, which is `k` in lower case
+    Seq("", "select", "SELECT", "Selec", "Selects", "Li\u212ae").foreach(s =>
+      mixed(s) shouldBe None
+    )
+  }
+
   test("should take the last of tokens with the same text, and an empty table") {
     find(KeywordTable(Seq("a" -> 1, "b" -> 2, "a" -> 3)), "a") shouldBe Some(3)
     find(KeywordTable[Int](Nil), "a") shouldBe None

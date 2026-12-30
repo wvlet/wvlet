@@ -398,7 +398,8 @@ class SqlPrinterTest extends UniTest:
   }
 
   test("should trim a column named leading") {
-    print("select trim(Leading, 'x') from t", DBType.Trino) shouldContain "trim('x' from Leading)"
+    print("select trim(\"leading\", 'x') from t", DBType.Trino) shouldContain
+      "trim('x' from \"leading\")"
     print("select trim(leading 'x' from a) from t") shouldContain "trim(LEADING 'x' from a)"
   }
 

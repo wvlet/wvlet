@@ -9,6 +9,10 @@ trait TokenTypeInfo[Token]:
   /** Operator characters that are no operator of the language, such as `==` */
   def unknownSymbol: Token
   def keywordsAndSymbols: KeywordTable[Token]
+
+  /** Whether `Select` is the keyword `select` */
+  def ignoresKeywordCase: Boolean = false
+
   def integerLiteral: Token
   def longLiteral: Token
   def decimalLiteral: Token

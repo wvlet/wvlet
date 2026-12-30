@@ -52,6 +52,29 @@ class KeywordTable[Token](tokens: Iterable[(String, Token)]):
         index = slots(slot)
       index
 
+  /**
+    * The index of the token written in lower case as these characters, which have upper and lower
+    * case letters, as in `Select`. Otherwise -1. Only ASCII letters have a case, as in keywords
+    */
+  def indexOfMixedCase(chars: Array[Char], start: Int, length: Int): Int =
+    def exists(from: Char, to: Char): Boolean =
+      var i = start
+      while i < start + length && (chars(i) < from || chars(i) > to) do
+        i += 1
+      i < start + length
+    if length > maxLength || !exists('A', 'Z') || !exists('a', 'z') then
+      -1
+    else
+      val lower =
+        Array.tabulate(length) { i =>
+          val c = chars(start + i)
+          if c >= 'A' && c <= 'Z' then
+            (c + 32).toChar
+          else
+            c
+        }
+      indexOf(lower, 0, length)
+
   /** Whether a token is written as these characters */
   def contains(chars: Array[Char], start: Int, length: Int): Boolean =
     indexOf(chars, start, length) >= 0

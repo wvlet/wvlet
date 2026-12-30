@@ -521,12 +521,14 @@ object SqlToken:
     override val keywordsAndSymbols: KeywordTable[SqlToken] = KeywordTable(
       allKeywordsAndSymbols.flatMap { t =>
         if t.isKeyword then
-          // Support upper-case keywords in SQL
+          // The usual cases, found without a second look
           Seq(t.str -> t, t.str.toUpperCase -> t)
         else
           Seq(t.str -> t)
       }
     )
+
+    override def ignoresKeywordCase: Boolean = true
 
     override def integerLiteral: SqlToken = SqlToken.INTEGER_LITERAL
     override def longLiteral: SqlToken    = SqlToken.LONG_LITERAL

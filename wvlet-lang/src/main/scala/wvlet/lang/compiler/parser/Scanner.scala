@@ -391,7 +391,17 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
       current.token = table.tokenAt(index)
       current.str = table.textAt(index)
     else
-      current.token = other
+      val mixedCase =
+        if tokenTypeInfo.ignoresKeywordCase then
+          table.indexOfMixedCase(chars, start, length)
+        else
+          -1
+      current.token =
+        if mixedCase >= 0 then
+          table.tokenAt(mixedCase)
+        else
+          other
+      // A keyword that is also a name keeps its case
       current.str = String(chars, start, length)
 
   protected def getWhiteSpaces(): Unit =

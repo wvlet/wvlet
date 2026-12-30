@@ -40,6 +40,16 @@ class SqlScannerTest extends UniTest:
     .foreach: t =>
       testScanToken(t.str, t)
 
+  test("read keywords in mixed case, and keep the case of names") {
+    checkTokens(
+      "Select Key As Total",
+      SqlToken.SELECT     -> "Select",
+      SqlToken.KEY        -> "Key",
+      SqlToken.AS         -> "As",
+      SqlToken.IDENTIFIER -> "Total"
+    )
+  }
+
   test("read comment") {
     val src =
       """-- line comment

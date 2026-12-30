@@ -24,7 +24,7 @@ object PrintedQueries:
   val groupedByName: List[String] = List(
     s"select a as x, sum(b) as s from ${input} group by x",
     s"select a + 1 as x, count(*) as n from ${input} group by x having sum(b) > 1",
-    s"select A % 3 as X, max(b) as b from ${input} group by x"
+    s"select A % 3 As X, max(b) as b from ${input} group by x"
   )
 
   /** Steps after a WITH query in parentheses, with rows in an order that shows what sorts them */
