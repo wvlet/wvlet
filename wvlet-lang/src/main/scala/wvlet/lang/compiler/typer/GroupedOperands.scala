@@ -58,7 +58,7 @@ private[typer] object GroupedOperands:
             typeWindowCall(e, base, d, typeExpr)
           case WindowApply(base, _, _, _) if AggregationFunctions.operandsOf(base).isDefined =>
             base.children.foreach(typeExpr(_, ctx))
-            TyperRules.exprRules.applyOrElse(base, identity[Expression])
+            TyperRules.typeExpr(base)
             typeRest(e, List(base), typeExpr)
             true
           case f @ FunctionApply(d: DotRef, _, Some(_), _, _, _)
@@ -92,7 +92,7 @@ private[typer] object GroupedOperands:
     typeExpr(base.qualifier, ctx)
     typeRest(call, List(base.qualifier), typeExpr)
     if !(e eq call) then
-      TyperRules.exprRules.applyOrElse(call, identity[Expression])
+      TyperRules.typeExpr(call)
       typeRest(e, List(call), typeExpr)
     true
 
@@ -107,7 +107,7 @@ private[typer] object GroupedOperands:
     .foreach {
       case d: DotRef if typed.exists(_ eq d.qualifier) =>
         d.children.filterNot(_ eq d.qualifier).foreach(typeExpr(_, ctx))
-        TyperRules.exprRules.applyOrElse(d, identity[Expression])
+        TyperRules.typeExpr(d)
       case c =>
         typeExpr(c, ctx)
     }
