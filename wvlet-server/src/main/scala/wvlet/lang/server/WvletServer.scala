@@ -1329,6 +1329,11 @@ object WvletServer extends LogSupport:
               session.build[ConnectorProvider],
               session.build[Profile]
             ),
+          session
+            .build[Profile]
+            .connectors
+            .find(WvletEngineSession.isInProcess)
+            .fold(S3Settings.default)(S3Settings.of),
           access,
           audit
         )

@@ -18,6 +18,7 @@ import wvlet.lang.access.Grantee
 import wvlet.lang.access.Privilege
 import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.remote.LocationIdentity
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.lstore.LogCatalog
@@ -39,9 +40,12 @@ import java.util.concurrent.TimeUnit
 import scala.collection.immutable.ListMap
 import scala.util.control.NonFatal
 
+/** A shared database in `databases.json`: its folder, and the role that its clients get */
+case class DatabaseEntry(path: String, clientRole: LocationIdentity = LocationIdentity())
+
 /** Reads and writes the text of `databases.json`: the folder of each shared database by its name */
 object DatabaseConfig:
-  def parse(text: String, path: String = ServerFiles.Databases): ListMap[String, String] =
+  def parse(text: String, path: String = ServerFiles.Databases): ListMap[String, DatabaseEntry] =
     val reader = ConfigReader(s"databases file ${path}")
     val all    = reader
       .parse(text, Set("databases"))
@@ -51,23 +55,27 @@ object DatabaseConfig:
       .map { (given_, body) =>
         val name   = given_.toLowerCase
         val what   = s"database '${given_}'"
-        val folder = reader
-          .fields(body, what, Set("path"))
-          .get("path")
-          .map(reader.textOf(_, s"the path of ${what}").stripSuffix("/"))
+        val fields = reader.fields(body, what, Set("path", "role", "externalId"))
+        def text(key: String): Option[String] = fields
+          .get(key)
+          .map(reader.textOf(_, s"the ${key} of ${what}"))
+        val folder = text("path")
+          .map(_.stripSuffix("/"))
           .getOrElse(reader.fail(s"${what} needs a path"))
+        val clientRole = LocationIdentity(text("role"), text("externalId"))
+        LocationConfig.checkRole(reader, what, clientRole)
         if !SharedDatabases.isValidName(name) then
           reader.fail(
             s"${what} needs another name: one of letters, digits, and _ that Wvlet doesn't use itself"
           )
         if !RemoteAccess.isRemote(folder) && !Path.of(folder).isAbsolute then
           reader.fail(s"the path of ${what} must be absolute, but is ${folder}")
-        name -> (
+        val path =
           if RemoteAccess.isRemote(folder) then
             folder
           else
             Path.of(folder).normalize.toString
-        )
+        name -> DatabaseEntry(path, clientRole)
       }
     all
       .groupBy(_._1)
@@ -76,7 +84,7 @@ object DatabaseConfig:
     all
       .combinations(2)
       .collectFirst {
-        case Seq((a, x), (b, y)) if overlaps(x, y) =>
+        case Seq((a, x), (b, y)) if overlaps(x.path, y.path) =>
           (a, b)
       }
       .foreach((a, b) => reader.fail(s"the folders of ${a} and ${b} are inside one another"))
@@ -84,10 +92,15 @@ object DatabaseConfig:
 
   end parse
 
-  def render(databases: Iterable[(String, String)]): String =
+  def render(databases: Iterable[(String, DatabaseEntry)]): String =
     def q(s: String): String = JSON.JSONString(s).toJSON
     databases
-      .map((name, path) => s"""    ${q(name)}: {"path": ${q(path)}}""")
+      .map { (name, e) =>
+        val fields =
+          Seq("path" -> e.path) ++ e.clientRole.role.map("role" -> _) ++
+            e.clientRole.externalId.map("externalId" -> _)
+        fields.map((k, v) => s"${q(k)}: ${q(v)}").mkString(s"    ${q(name)}: {", ", ", "}")
+      }
       .mkString("{\n  \"databases\": {\n", ",\n", "\n  }\n}\n")
 
   /** Whether two folders are the same, or one is inside the other */
@@ -135,7 +148,7 @@ class ServerDatabases(
   private def stampNow: Stamp =
     Option.when(Files.exists(path))((Files.getLastModifiedTime(path), Files.size(path)))
 
-  private def read(): ListMap[String, String] =
+  private def read(): ListMap[String, DatabaseEntry] =
     if Files.exists(path) then
       DatabaseConfig.parse(Files.readString(path), path.toString)
     else
@@ -160,13 +173,19 @@ class ServerDatabases(
     closed = true
     opener.interrupt()
 
-  private def add(entries: Iterable[(String, String)]): Unit =
-    entries.foreach { (name, root) =>
-      val db = databases.computeIfAbsent(
+  private def add(entries: Iterable[(String, DatabaseEntry)]): Unit =
+    entries.foreach { (name, e) =>
+      val db = databases.compute(
         name,
-        _ => SharedDatabase(name, root, Left("the server is opening it"))
+        (_, now) =>
+          if now == null then
+            SharedDatabase(name, e.path, Left("the server is opening it"), e.clientRole)
+          else if now.root == e.path then
+            now.copy(clientRole = e.clientRole)
+          else
+            now
       )
-      if db.root != root then
+      if db.root != e.path then
         warn(s"The new path of database ${name} takes effect when the server restarts")
     }
     publish()
@@ -238,7 +257,8 @@ class ServerDatabases(
     def hasGrants = access.listGrants().exists(g => ServerDatabases.isIn(g.obj, db.name))
     if databases.containsKey(db.name) || entries.contains(db.name) || (!isAdmin && hasGrants) then
       throw SharedDatabases.nameTaken(db.name)
-    if (entries.values ++ list.map(_.root)).exists(DatabaseConfig.overlaps(_, db.root)) then
+    if (entries.values.map(_.path) ++ list.map(_.root)).exists(DatabaseConfig.overlaps(_, db.root))
+    then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
@@ -260,7 +280,10 @@ class ServerDatabases(
         path.toRealPath()
       else
         path
-    PrivateFile.replace(file, DatabaseConfig.render(entries.toSeq :+ (db.name -> db.root)))
+    PrivateFile.replace(
+      file,
+      DatabaseConfig.render(entries.toSeq :+ (db.name -> DatabaseEntry(db.root)))
+    )
     if !isAdmin then
       val owns = Grant(
         Privilege.ownership,

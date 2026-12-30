@@ -21,7 +21,10 @@ import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.FileCredentials
+import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.catalog.lstore.ServedIcebergTable
 import wvlet.lang.runner.engine.SharedDatabase
 import wvlet.lang.server.auth.Authenticator
 import wvlet.uni.http.HttpHeader
@@ -42,10 +45,12 @@ import scala.util.control.NonFatal
 /**
   * The read part of the Iceberg REST catalog protocol, for the server's shared databases: a
   * warehouse is a database, and a namespace one of its schemas. It has the grants of queries, and
-  * what a user may not read is absent. A client reads the files with credentials of its own
+  * what a user may not read is absent. A client reads the files with credentials of its own, or
+  * with those of a role that the database has for clients, for the files of one table
   */
 class IcebergHttpApi(
     databases: () => Seq[SharedDatabase],
+    s3: S3Settings,
     access: AccessControl,
     audit: AccessAudit
 ) extends RxHttpHandler
@@ -140,7 +145,7 @@ class IcebergHttpApi(
         if request.method == HttpMethod.HEAD then
           JsonHttpApi.jsonResponse(Nil)
         else
-          load(w, table)
+          load(databaseOf(db, user), w, table, request, user)
       case _ =>
         throw notFound("NotFoundException", s"Unknown path: ${request.path}")
     end match
@@ -185,12 +190,14 @@ class IcebergHttpApi(
   private def mayRead(user: Principal, table: SecurableObject): Boolean =
     isVisible(user, table) && (access.isAllowAll || access.check(user, table, Privilege.read))
 
-  private def warehouseOf(name: String, user: Principal): LogWarehouse =
+  private def databaseOf(name: String, user: Principal): SharedDatabase =
     val db = name.toLowerCase
     databases()
       .find(d => d.name == db && isVisible(user, SecurableObject.catalog(db)))
       .getOrElse(throw notFound("NoSuchWarehouseException", s"Warehouse not found: ${name}"))
-      .open match
+
+  private def warehouseOf(name: String, user: Principal): LogWarehouse =
+    databaseOf(name, user).open match
       case Right(w) =>
         w
       case Left(why) =>
@@ -234,17 +241,59 @@ class IcebergHttpApi(
       throw missing
     s"${db.toLowerCase}.${schema}.${table}"
 
-  private def load(w: LogWarehouse, key: String): Response =
+  // What a client needs to read the files of the table, or why it gets nothing
+  private def credentialsOf(
+      db: SharedDatabase,
+      table: ServedIcebergTable,
+      user: Principal
+  ): Either[Seq[(String, String)], Seq[(String, String)]] = FileCredentials
+    .readOnly(db.clientRole, user, table.files, s3)
+    .left
+    .map(why => Seq(NoCredentials -> s"No credentials for these files: ${why}"))
+    .map { c =>
+      val at = FileCredentials.settingsFor(table.location, s3)
+      Seq("s3.access-key-id" -> c.accessKeyId, "s3.secret-access-key" -> c.secretAccessKey) ++
+        c.sessionToken.map("s3.session-token" -> _) ++
+        c.expirationMillis.map(t => "s3.session-token-expires-at-ms" -> t.toString) ++
+        at.region.toSeq.flatMap(r => Seq("s3.region" -> r, "client.region" -> r)) ++
+        at.endpoint.map("s3.endpoint" -> _) ++
+        Option.when(at.pathStyle)("s3.path-style-access" -> "true")
+    }
+
+  private def load(
+      db: SharedDatabase,
+      w: LogWarehouse,
+      key: String,
+      request: Request,
+      user: Principal
+  ): Response =
     val t = exporting
       .computeIfAbsent(key.toLowerCase, _ => Object())
       .synchronized(w.serveIceberg(key))
+    val config =
+      if asksForCredentials(request) then
+        credentialsOf(db, t, user)
+      else
+        Right(Nil)
+    val properties = JSONObject(config.merge.map((k, v) => k -> JSONString(v)))
     JsonHttpApi.jsonResponse(
       Seq(
         "metadata-location" -> JSONString(t.location),
         "metadata"          -> t.metadata,
-        "config"            -> JSONObject(Nil)
-      )
+        "config"            -> properties
+      ) ++
+        // DuckDB uses those of `config` only under the table's folder, which has no data files
+        Option.when(config.exists(_.nonEmpty))(
+          "storage-credentials" ->
+            JSONArray(
+              IndexedSeq(
+                JSONObject(Seq("prefix" -> JSONString(s"${db.root}/"), "config" -> properties))
+              )
+            )
+        )
     )
+
+  end load
 
 end IcebergHttpApi
 
@@ -252,6 +301,13 @@ object IcebergHttpApi:
   val BasePath: String = "/iceberg"
 
   def handles(path: String): Boolean = path == BasePath || path.startsWith(s"${BasePath}/")
+
+  /** The property of a table that says why a client that asked for credentials got none */
+  val NoCredentials: String = "wvlet.no-vended-credentials"
+
+  private def asksForCredentials(request: Request): Boolean = request
+    .header("X-Iceberg-Access-Delegation")
+    .exists(_.split(',').exists(_.trim.equalsIgnoreCase("vended-credentials")))
 
   private val Endpoints = Seq(
     "GET /v1/{prefix}/namespaces",

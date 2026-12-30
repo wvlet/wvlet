@@ -18,6 +18,7 @@ import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.remote.LocationIdentity
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 
@@ -29,8 +30,16 @@ import wvlet.lang.engine.catalog.lstore.LogWarehouse
   * @param catalog
   *   the open database, or why it can't be read now. Its name is taken all the same, so that it
   *   never leads to another table meanwhile
+  * @param clientRole
+  *   the role that clients which read the files by themselves get, narrowed to a table. The server
+  *   doesn't use it
   */
-case class SharedDatabase(name: String, root: String, catalog: Either[String, LogCatalog]):
+case class SharedDatabase(
+    name: String,
+    root: String,
+    catalog: Either[String, LogCatalog],
+    clientRole: LocationIdentity = LocationIdentity()
+):
   /** The database, for one reader */
   def open: Either[String, LogWarehouse] = catalog.map(c =>
     new LogWarehouse(root, c, alias = Some(name))

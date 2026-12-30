@@ -25,6 +25,7 @@ import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.compiler.remote.StorageLocation
 import wvlet.uni.cloud.AwsCredentials
 import wvlet.uni.cloud.AwsCredentialsProvider
+import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.lang.engine.expr.Encoding
 
 import scala.collection.mutable
@@ -101,7 +102,7 @@ final class LocationCredentials(principal: Principal, accessControl: AccessContr
               identity.externalId,
               sessionNameOf(principal.user),
               policyOf(role, l.prefix, Option.when(granted)(right)),
-              Map("user" -> tagOf(principal.user)) ++ principal.org.map(o => "org" -> tagOf(o)),
+              tagsOf(principal),
               s3.region
             )
           )
@@ -156,7 +157,7 @@ object LocationCredentials:
         )
 
   @volatile
-  private var source: Source = Source.aws
+  private[catalog] var source: Source = Source.aws
 
   /** Ask `s` for credentials: for tests, which must not use those of the user */
   private[lang] def setSource(s: Source): Unit = source = s
@@ -241,6 +242,9 @@ object LocationCredentials:
   private[catalog] def sessionNameOf(user: String): String =
     s"wvlet-${fitting(user, "_+=,.@-", 58)}"
 
+  private[catalog] def tagsOf(p: Principal): Map[String, String] =
+    Map("user" -> tagOf(p.user)) ++ p.org.map(o => "org" -> tagOf(o))
+
   private[catalog] def tagOf(value: String): String = fitting(value, " _.:/=+-@", 256)
 
   /**
@@ -253,30 +257,17 @@ object LocationCredentials:
       prefix: RemoteLocation,
       right: Option[Privilege]
   ): String =
-    def quoted(s: String): String = wvlet.uni.json.JSON.JSONString(s).toJSON
     if right.isEmpty then
       """{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"*","Resource":"*"}]}"""
     else
-      // `aws`, or that of another partition, such as `aws-cn`
-      val partition = role.split(':').lift(1).getOrElse("aws")
-      // `$` starts a policy variable
-      val key    = prefix.path.drop(1).replace("$", "${$}") + "*"
-      val bucket = s"arn:${partition}:s3:::${prefix.host}"
+      val key    = escaped(prefix.path.drop(1)) + "*"
+      val bucket = bucketArn(role, prefix.host)
       // A listing of a whole bucket has no prefix, which would match no condition
       val condition =
         if key == "*" then
           ""
         else
           s""","Condition":{"StringLike":{"s3:prefix":${quoted(key)}}}"""
-      def allow(actions: Seq[String], resource: String, condition: String = ""): String =
-        val names = actions.map(quoted).mkString("[", ",", "]")
-        s"""{"Effect":"Allow","Action":${names},"Resource":${quoted(resource)}${condition}}"""
-      // For objects encrypted with a key of KMS: only through S3, and only what the role may use
-      def kms(actions: String*): String = allow(
-        actions,
-        "*",
-        ""","Condition":{"StringLike":{"kms:ViaService":"s3.*.amazonaws.com*"}}"""
-      )
       val objects    = s"${bucket}/${key}"
       val statements =
         if right.contains(Privilege.write) then
@@ -295,5 +286,33 @@ object LocationCredentials:
     end if
 
   end policyOf
+
+  private def quoted(s: String): String = wvlet.uni.json.JSON.JSONString(s).toJSON
+
+  // `$` starts a policy variable
+  private def escaped(key: String): String = key.replace("$", "${$}")
+
+  // Of `aws`, or of another partition, such as `aws-cn`
+  private def bucketArn(role: String, bucket: String): String =
+    s"arn:${role.split(':').lift(1).getOrElse("aws")}:s3:::${bucket}"
+
+  private def allow(actions: Seq[String], resource: String, condition: String = ""): String =
+    val names = actions.map(quoted).mkString("[", ",", "]")
+    s"""{"Effect":"Allow","Action":${names},"Resource":${quoted(resource)}${condition}}"""
+
+  /** The session policy to get these objects alone. No key has a `*` or a `?` */
+  private[catalog] def policyOfObjects(role: String, objects: Seq[ObjectUri]): String =
+    val arns = objects
+      .map(o => quoted(s"${bucketArn(role, o.bucket)}/${escaped(o.key)}"))
+      .mkString("[", ",", "]")
+    val gets = s"""{"Effect":"Allow","Action":["s3:GetObject"],"Resource":${arns}}"""
+    s"""{"Version":"2012-10-17","Statement":[${gets},${kms("kms:Decrypt")}]}"""
+
+  // For objects encrypted with a key of KMS: only through S3, and only what the role may use
+  private def kms(actions: String*): String = allow(
+    actions,
+    "*",
+    ""","Condition":{"StringLike":{"kms:ViaService":"s3.*.amazonaws.com*"}}"""
+  )
 
 end LocationCredentials

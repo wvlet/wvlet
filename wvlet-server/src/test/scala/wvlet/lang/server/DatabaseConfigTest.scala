@@ -15,6 +15,7 @@ package wvlet.lang.server
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.remote.LocationIdentity
 import wvlet.uni.test.UniTest
 
 class DatabaseConfigTest extends UniTest:
@@ -23,12 +24,16 @@ class DatabaseConfigTest extends UniTest:
     .mkString("""{"databases": {""", ", ", "}}")
 
   test("should read what it writes") {
-    val dbs = Seq("sales" -> "s3://lake/sales", "staff" -> "/data/a \"b\"")
+    val role = LocationIdentity(Some("arn:aws:iam::123456789012:role/r"), Some("ext"))
+    val dbs  = Seq(
+      "sales" -> DatabaseEntry("s3://lake/sales", role),
+      "staff" -> DatabaseEntry("/data/a \"b\"")
+    )
     DatabaseConfig.parse(DatabaseConfig.render(dbs)).toSeq shouldBe dbs
     DatabaseConfig.parse(DatabaseConfig.render(Nil)).toSeq shouldBe Nil
     DatabaseConfig.parse("{}").toSeq shouldBe Nil
     DatabaseConfig.parse(fileOf("Sales" -> "s3://lake/sales/")).toSeq shouldBe
-      Seq("sales" -> "s3://lake/sales")
+      Seq("sales" -> DatabaseEntry("s3://lake/sales"))
   }
 
   test("should refuse names and folders that can't be told apart") {
@@ -44,6 +49,8 @@ class DatabaseConfigTest extends UniTest:
         fileOf("a"      -> "/data/x", "b"     -> "/data/z/../x/y"),
         """{"databases": {"a": {}}}""",
         """{"databases": {"a": {"path": "s3://lake/x", "role": "r"}}}""",
+        """{"databases": {"a": {"path": "s3://lake/x", "externalId": "e"}}}""",
+        """{"databases": {"a": {"path": "s3://lake/x", "profile": "p"}}}""",
         "{"
       )
     do
