@@ -1,0 +1,9 @@
+create schema dbt_history
+from [[1, 'JP', 'abc', '2026-01-01'::timestamp, '2026-01-01'::timestamp, null::timestamp]]
+  as t(id, country, dbt_scd_id, dbt_updated_at, dbt_valid_from, dbt_valid_to)
+save to dbt_history.customers_snapshot
+create schema raw
+from [[1, 7, 'paid', 10]] as t(order_id, customer_id, status, amount)
+save to raw.orders
+from [[1, 7, 'completed', '2026-01-01'::date, 10]] as t(order_id, customer_id, status, order_date, amount)
+save to orders

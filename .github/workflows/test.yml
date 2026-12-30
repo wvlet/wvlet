@@ -70,6 +70,9 @@ jobs:
               - 'sdks/cli-node/README.md'
               - 'website/docs/**'
               - 'website/blog/**'
+              # What the tests of the docs' examples read besides the pages
+              - 'spec/docs/**'
+              - 'website/sidebars.ts'
             lstore:
               - '.github/workflows/test.yml'
               - 'project/**'
@@ -195,7 +198,7 @@ jobs:
       - name: Install pnpm dependencies
         run: pnpm install --frozen-lockfile
       - name: Check the docs' examples, and compare the reference pages with the code
-        run: JVM_OPTS=-Xmx4g ./sbt "docsRunner/testOnly *DocExamplesTest" "cli/testOnly *CliReferenceTest" "server/testOnly *SettingsReferenceTest"
+        run: JVM_OPTS=-Xmx4g ./sbt "docsRunner/testOnly *DocExamplesTest" "runnerJVM/testOnly *DocPagesTest" "cli/testOnly *CliReferenceTest *BookPagesTest" "server/testOnly *SettingsReferenceTest *DocSettingsTest"
   test_js:
     name: Scala.js
     needs: changes

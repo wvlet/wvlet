@@ -1,0 +1,79 @@
+from [[1, 5], [2, 0]] as t(id, amount)
+save to orders
+from [['2026-01-01'::date]] as t(day)
+save to date_dimension_source
+
+-- before: save to cleansed_orders {
+from [[1, 'click']] as t(id, name)
+save to staged_events
+from staged_events save to events
+
+-- before: table events = {
+drop table events
+
+-- before: append to metrics on date, metric_name
+from [[1, 'Ann']] as t(user_id, name)
+save to staged_users
+from staged_users save to users
+from [['2026-01-01'::date, 'visits', 3]] as t(date, metric_name, value)
+save to daily_metrics
+from daily_metrics save to metrics
+
+-- before: where ts >= (from events select max(ts))
+from [[1, now()]] as t(event_id, ts)
+save to staged_events
+from staged_events save to events
+
+-- before: from user_changes
+from [[1, 3, 'Ann', 'update'], [2, 0, 'Bob', 'delete']] as t(user_id, visits, name, op)
+save to user_changes
+from [[1, 1, 'Ann'], [2, 1, 'Bob']] as t(user_id, visits, name)
+save to users
+
+-- before: where deleted_at <
+from [[1, 'active', now(), now(), '2024-01-01'::timestamp]] as t(id, status, last_login, updated_at, deleted_at)
+save to users
+
+-- before: active: boolean = true
+from [[1, 'Ann']] as t(id, name)
+save to new_signups
+
+-- in a new session before: table users_backup like users
+from [[1, 'Ann']] as t(id, name)
+save to users
+
+-- before: type timestamped = {
+from [[now(), now(), 1, 'a']] as t(created_at, updated_at, id, label)
+save to events
+
+-- before: table events in mydb.analytics
+create database 'data/mydb' as mydb
+create schema mydb.analytics
+from [[1, 'a']] as t(id, label)
+save to mydb.analytics.events
+
+-- before: def is_active: boolean
+from [[1, 'Ann', null::timestamp]] as t(id, name, deleted_at)
+save to users
+
+-- in a new session before: create table users if not exists
+table users = {
+  id: int
+  name: string
+}
+drop table users if exists
+
+-- before: rename name as full_name
+from [[1, 1, 'Ann', 30]] as t(id, user_id, name, age)
+save to users
+
+-- before: set email not null
+from [['a@example.com', true]] as t(email, active)
+save to users
+
+-- before: rename table users to customers
+create schema staging
+
+-- before: -- Flow form
+from [[1, true]] as t(id, active)
+save to users

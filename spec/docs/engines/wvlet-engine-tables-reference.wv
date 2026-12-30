@@ -1,0 +1,2 @@
+from [[1], [2]] as t(id)
+save to 'orders.parquet'

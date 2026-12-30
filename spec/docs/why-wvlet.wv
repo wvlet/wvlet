@@ -1,0 +1,8 @@
+from [[1, 'Ann', 30], [2, 'Bob', 12]] as t(id, name, age)
+save to persons
+
+create schema raw
+from [[1, '2026-12-01'::date, 10]] as t(order_id, ordered_on, amount)
+save to raw.orders
+from [[1, 'paid', '2026-12-01'::date, 10]] as t(order_id, status, order_date, amount)
+save to orders

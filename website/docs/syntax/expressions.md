@@ -230,7 +230,7 @@ select [4, 5, 6].transform(x -> x + 1) as arr
 
 The lambda `x -> x + 1` is applied to each element of the array. These methods chain, and they work on array columns too:
 
-```wvlet
+```wvlet run
 from [[1, ['apple', 'fig', 'banana']]] as fruits(id, names)
 select names.filter(s -> s.length > 3).transform(s -> s.upper) as long_names
 ```

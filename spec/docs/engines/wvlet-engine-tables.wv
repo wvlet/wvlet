@@ -1,0 +1,12 @@
+from tpch.tiny.orders limit 100 save to 'data/orders.parquet'
+from tpch.tiny.orders limit 10 save to 'data/orders_today.parquet'
+from [[1, 'JP'], [2, 'US']] as t(id, country)
+save to 'data/events.parquet'
+from [[3, 'JP']] as t(id, country)
+save to 'data/events_today.parquet'
+
+-- before: from orders at version 120
+for n in range(1, 121) {
+  from [[n]] as t(id)
+  append to orders
+}

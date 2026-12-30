@@ -1,0 +1,14 @@
+from [[1, 7, 10, 2], [2, 7, 20, 1], [3, 8, 30, 1]] as t(id, customer_id, price, qty)
+save to orders
+from [[2], [3]] as t(id)
+save to returns
+from [[7, 'east'], [8, 'west']] as t(id, region)
+save to customers
+from [['pen', 1, 10], ['ink', 2, 20]] as t(product, month, revenue)
+save to sales_data
+from [[1, 'A', 100], [2, 'B', 200], [3, 'A', 150]] as t(id, category, value)
+save to sales
+
+-- before: group by product_category
+from [['2024-02-01'::date, 'pen', 10]] as t(date, product_category, revenue)
+save to sales

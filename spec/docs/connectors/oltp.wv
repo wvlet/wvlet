@@ -1,0 +1,8 @@
+append to app.accounts {
+  from [[1, 'alice', 100], [2, 'bob', 200], [42, 'eve', 300], [43, 'dan', 5]] as t(id, name, balance)
+}
+append to app.stock {
+  from [[1, 'pen', 3], [2, 'ink', 4]] as t(w_id, item, qty)
+}
+from [[1, 'alice', 100]] as t(id, name, balance)
+save to accounts

@@ -1,0 +1,68 @@
+from [[1, 1, 1, 'open', '2026-12-01'::date, 100.0]] as t(id, order_id, customer_id, status, order_date, o_totalprice)
+save to 'raw/orders.parquet'
+create database 'data/mydb' as mydb
+use mydb
+create workspace docs
+put 'notes' to docs with message: 'first import'
+from [[1, 1, 1, 'open', '2026-12-01'::date, 100.0]] as t(id, order_id, customer_id, status, order_date, o_totalprice)
+save to orders
+from [[1, 'Ann']] as t(id, name)
+save to customers
+for n in range(1, 131) {
+  from [[n, n, 1, 'open', '2026-12-01'::date, 100.0]] as t(id, order_id, customer_id, status, order_date, o_totalprice)
+  append to orders
+}
+drop workspace docs
+create database 'data/prod' as prod
+use prod
+from [[1, 1, 1, 'open', '2026-12-01'::date, 100.0]] as t(id, order_id, customer_id, status, order_date, o_totalprice)
+save to orders
+for n in range(1, 131) {
+  from [[n, n, 1, 'open', '2026-12-01'::date, 100.0]] as t(id, order_id, customer_id, status, order_date, o_totalprice)
+  append to orders
+}
+
+-- before: from docs at version 120
+drop workspace docs
+restore table docs at version 120
+
+-- before: create workspace docs with main_commits
+drop workspace docs
+
+-- before: as dev2
+use branch main
+drop branch dev
+create branch dev
+use branch dev
+put 'out/report.md' to docs/'report.md'
+use branch main
+
+-- in a new session before: import database 'data/prod'
+
+-- before: reshape events
+import database 'data/prod'
+use prod
+from [[1, now(), 'n', true]] as t(id, time, note, flag)
+save to events
+
+-- before: create_text_index
+from [[1, 'a title', 'a body']] as t(id, title, body)
+save to articles
+
+-- before: create_vector_index
+from [[1, [0.1, 0.2]]] as t(id, embedding)
+save to docs
+
+-- before: call set_retention(days
+create workspace src
+
+-- before: system.dropped_tables
+drop table orders
+from [[1, 1, 1, 'open', '2026-12-01'::date, 100.0]] as t(id, order_id, customer_id, status, order_date, o_totalprice)
+save to orders
+drop table orders
+
+-- before: call export_iceberg('orders')
+create schema sales
+from [[1]] as t(id)
+save to sales.orders

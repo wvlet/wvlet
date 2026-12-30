@@ -1,0 +1,4 @@
+from [[1, 7, 'paid', 10]] as t(id, customer_id, status, amount)
+save to orders
+create schema raw
+from orders save to raw.orders
