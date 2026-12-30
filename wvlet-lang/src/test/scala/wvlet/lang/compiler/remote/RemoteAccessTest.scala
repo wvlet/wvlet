@@ -348,6 +348,7 @@ class RemoteAccessTest extends UniTest:
 
   for (why, locations) <- Seq(
       "one inside another"      -> Map("a" -> "s3://b/x/", "c" -> "s3://b/x/y/"),
+      "one inside, as azure://" -> Map("a" -> "az://b/x/", "c" -> "azure://b/x/y/"),
       "two of one prefix"       -> Map("a" -> "s3://b/x/", "c" -> "s3://b/x/"),
       "one without a slash"     -> Map("a" -> "s3://b/x"),
       "one with a glob"         -> Map("a" -> "s3://b/*/"),

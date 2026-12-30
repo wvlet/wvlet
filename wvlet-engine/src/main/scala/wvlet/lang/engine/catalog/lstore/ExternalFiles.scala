@@ -60,8 +60,6 @@ object ExternalFiles:
     */
   def open(path: String, location: String): ByteSource =
     checkReadable(path, location)
-    if RemoteAccess.isRemote(path) then
-      RemoteAccess.check(path)
     ObjectDatabases.storeOf(path) match
       case Some((store, uri)) =>
         ByteSource.ofObject(store, uri)
@@ -70,7 +68,8 @@ object ExternalFiles:
       case None =>
         ByteSource.ofFile(path)
 
-  // A database on an object store may come from someone else, who must not choose files of this host
+  // A database on an object store may come from someone else, who must not choose files of this
+  // host, or of another storage location
   private def checkReadable(path: String, location: String): Unit =
     if RemoteAccess.isRemote(location) && !RemoteAccess.isRemote(path) then
       throw StatusCode
@@ -79,6 +78,8 @@ object ExternalFiles:
           s"The database of ${location} is on an object store, so it can't read the local file " +
             path
         )
+    if RemoteAccess.isRemote(path) then
+      RemoteAccess.check(RemoteAccess.check(path), RemoteAccess.within(location))
 
   private def settingsOf(location: String): S3Settings =
     ObjectDatabases
@@ -137,8 +138,6 @@ object ExternalFiles:
     */
   def find(pattern: String, location: String): Seq[String] =
     checkReadable(pattern, location)
-    if RemoteAccess.isRemote(pattern) then
-      RemoteAccess.check(pattern)
     val slash          = pattern.lastIndexOf('/')
     val (folder, last) = (pattern.substring(0, slash), pattern.substring(slash + 1))
     if folder.contains('*') then

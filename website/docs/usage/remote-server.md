@@ -613,7 +613,7 @@ grant read on location hr to user 'dana@example.com'
 
 An analyst can then run `from 's3://my-bucket/sales/2026/*.parquet'`, and gets `PERMISSION_DENIED` for any other path. Groups are those of your identity provider, or of `access.json`.
 
-- `read` reads files, and `write` stands for writing them. The server itself doesn't write remote files yet, but a `location` in the properties of a Trino or Snowflake table or schema needs `write`. `ownership` includes both, and lets its holder grant them to others.
+- `read` reads files, and `write` stands for writing them. The server itself doesn't write remote files yet, but a `location` in the properties of a Trino or Snowflake table or schema needs `write`. Other users than admins write such properties as plain values, not as expressions. `ownership` includes both, and lets its holder grant them to others.
 - A location also allows its files to be read, so it needs no `--allow-remote`.
 - No location can be inside another one, so a path is in one location at most. The server doesn't start otherwise.
 - A table reads only files of its own location. An Iceberg table whose metadata names files elsewhere fails with `PERMISSION_DENIED`, and so does a file that redirects elsewhere.

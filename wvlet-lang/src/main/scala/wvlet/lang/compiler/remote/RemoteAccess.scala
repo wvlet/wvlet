@@ -70,7 +70,7 @@ object RemoteAccessPolicy:
     override def toString: String = paths.mkString(", ")
 
   private def covers(prefix: RemoteLocation, l: RemoteLocation): Boolean =
-    prefix.scheme == l.scheme && prefix.host == l.host && prefix.port == l.port &&
+    prefix.storeScheme == l.storeScheme && prefix.host == l.host && prefix.port == l.port &&
       l.path.startsWith(prefix.path)
 
   private[remote] def within(s: StorageLocation): RemoteAccessPolicy = AllowPrefixes(

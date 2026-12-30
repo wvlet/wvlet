@@ -492,16 +492,10 @@ object WvletServerConfig:
 
   /** Whether one of two folders of object stores is the other, or inside it */
   private[server] def overlaps(uri: String, other: String): Boolean =
-    // `azure://` and `az://` name the same store
     def location(path: String) =
       val l = RemoteLocation.parse(s"${path.stripSuffix("/")}/")
-      val s =
-        if l.scheme == "azure" then
-          "az"
-        else
-          l.scheme
       // The log's storage drops extra slashes at the ends of its folder
-      (s, l.host, l.path.replaceAll("/+", "/"))
+      (l.storeScheme, l.host, l.path.replaceAll("/+", "/"))
     val (scheme, bucket, folder) = location(uri)
     val (s, b, f)                = location(other)
     s == scheme && b == bucket && (f.startsWith(folder) || folder.startsWith(f))

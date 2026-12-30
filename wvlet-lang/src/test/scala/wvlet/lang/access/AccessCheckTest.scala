@@ -907,8 +907,40 @@ class AccessCheckTest extends UniTest:
       codes shouldBe writes.map(_ => Some(StatusCode.PERMISSION_DENIED))
       ac.grant(grantOf("read on location eu to user alice"))
       codes shouldBe writes.map(_ => Some(StatusCode.PERMISSION_DENIED))
+      // Not without a value that says the path, whatever the user may write
       ac.grant(grantOf("write on location eu to user alice"))
+      for value <- Seq(
+          "concat('s3:', '//lake/us/t2')",
+          "concat('s3://lake/eu/', '../us/t2')",
+          "cast('s3://lake/us/t2' as varchar)",
+          "array['s3://lake/us/t2']",
+          "' s3://lake/us/t2'",
+          "'file:/data/t2'",
+          "'/data/t2'"
+        )
+      do
+        for q <- Seq(
+            s"create table t2 (id bigint) with (location = ${value})",
+            s"create table t2 with (location = ${value}) as select 1 as id",
+            s"alter table daily set properties location = ${value}"
+          )
+        do
+          (q -> codeOf(ac, q, isSQL = true)) shouldBe (q -> Some(StatusCode.PERMISSION_DENIED))
+      for value <- Seq("s\"s3://lake/us/t2\"", "p", "'s3://lake/us/t2'") do
+        codeOf(ac, s"val p = 's3://lake/us/t2'\nfrom daily save to t2 with location: ${value}")
+          .shouldBe(Some(StatusCode.PERMISSION_DENIED))
+      codeOf(ac, "from daily save to t2 with location: 's3://lake/eu/t2', n: -1, b: true, c: ['x']")
+        .shouldBe(None)
       codes.tail shouldBe writes.tail.map(_ => None)
+      ac.grant(grantOf("create on catalog sales to user alice"))
+      for (path, expected) <- Seq(
+          "s3://lake/eu/s2" -> None,
+          "s3://lake/us/s2" -> Some(StatusCode.PERMISSION_DENIED),
+          "/data/s2"        -> Some(StatusCode.PERMISSION_DENIED)
+        )
+      do
+        codeOf(ac, s"create schema s2 in '${path}'") shouldBe expected
+        codeOf(ac, s"create schema s2 with location: '${path}'") shouldBe expected
       // A comment is no path
       codeOf(ac, "create table t3 (id bigint) comment 'https://example.com/doc'", isSQL = true)
         .shouldBe(None)

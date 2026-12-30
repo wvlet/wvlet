@@ -1298,25 +1298,41 @@ object AccessCheck extends Phase("access-check"):
           requireAdmin(refused, span)
 
     // Where a table or schema is stored, or the files it is made of. The database opens the path
-    // with a credential that all of its users share
+    // with a credential that all of its users share. It may also compute a value, such as
+    // concat('s3:', '//b/x'), so only an admin may give one that isn't written out
     private def checkProperties(properties: Seq[(NameExpr, Expression)]): Unit = properties
-      .foreach {
-        case (key, value) if key.leafName.toLowerCase != "comment" =>
-          def visitValue(e: Any): Unit =
-            e match
-              case l: StringLiteral if startsWithScheme(l.unquotedValue) =>
+      .foreach { (key, value) =>
+        val name                            = key.leafName.toLowerCase
+        def checkValue(e: Expression): Unit =
+          e match
+            case l: StringLiteral =>
+              if name.contains("location") || startsWithScheme(l.unquotedValue) then
                 checkPath(l.unquotedValue, Privilege.write, l.span)
-              case xs: Iterable[?] =>
-                xs.foreach(visitValue)
-              case n: SyntaxTreeNode =>
-                n.productIterator.foreach(visitValue)
-              case _ =>
-          visitValue(value)
-        case _ =>
+            case _: NullLiteral | _: BooleanLiteral | _: LongLiteral | _: DoubleLiteral |
+                _: DecimalLiteral | _: DurationLiteral =>
+            case ArithmeticUnaryExpr(_, child, _) =>
+              checkValue(child)
+            case a: ArrayConstructor =>
+              a.values.foreach(checkValue)
+            case r: RowConstructor =>
+              r.values.foreach(checkValue)
+            case s: StructValue =>
+              s.fields.foreach(f => checkValue(f.value))
+            case m: MapValue =>
+              m.entries
+                .foreach { x =>
+                  checkValue(x.key)
+                  checkValue(x.value)
+                }
+            case _ =>
+              requireAdmin(s"set ${name} to a value that isn't a literal", e.span)
+        if name != "comment" then
+          checkValue(value)
       }
 
+    // Also with one slash, as in file:/data
     private def startsWithScheme(text: String): Boolean =
-      val i = text.indexOf("://")
+      val i = text.indexOf(":/")
       i > 0 && text.take(i).trim.forall(c => c.isLetterOrDigit || "+-.".contains(c))
 
     private def checkSave(save: Save): Unit =
