@@ -28,9 +28,11 @@ import wvlet.lang.engine.generated.EdgeTables
 import wvlet.lang.engine.plan.ColumnNotFound
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.cloud.parquet.ParquetException
+import wvlet.uni.json.JSONParseException
 
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.atomic.AtomicReference
@@ -230,13 +232,17 @@ object QuerySurvival:
   private def isExpectedCause(e: Throwable): Boolean =
     e match
       case _: WvletLangException | _: ArithmeticException | _: IOException | _: ParquetException |
-          _: InterruptedException | _: ColumnNotFound =>
+          _: JSONParseException | _: InterruptedException | _: ColumnNotFound =>
         true
       case _ =>
-        false
+        // Of a damaged page, whose class is private in uni
+        e.getClass.getSimpleName == "CodecException"
 
   def endingOf(e: Throwable): Ending =
     val unexpected = causes(e).find {
+      // An IllegalArgumentException of its own, for a damaged path in a file
+      case _: InvalidPathException =>
+        false
       case _: IllegalArgumentException =>
         // The reason why an argument is refused, or a bug when no error says so
         !causes(e).exists {

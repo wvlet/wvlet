@@ -189,13 +189,13 @@ private[catalog] final class DatasetFiles(
 
   end fileRanges
 
-  /** `batches` of file `f`, opened and read with query errors: a remote file's name the file */
+  /** `batches` of file `f`, opened and read with errors that name it */
   private def guarded[A](f: DatasetFile, batches: => Iterator[A]): Iterator[A] =
     rowGroups match
       case Some(r) =>
         RemoteFiles.guardedFileIterator(r.locationOf(f), batches)
       case None =>
-        LocalSnapshot.guardedIterator(batches)
+        FileErrors.namingRows(LocalSnapshot.pathOf(f.path), LocalSnapshot.guardedIterator(batches))
 
   /**
     * Column `column` of up to `samples` files spread over the table, each read until its share of
