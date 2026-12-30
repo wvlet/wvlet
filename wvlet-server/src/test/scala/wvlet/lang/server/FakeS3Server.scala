@@ -26,9 +26,13 @@ import java.util.concurrent.Executors
 /**
   * An S3 endpoint for tests with worker processes: serves `store` to them with path-style requests
   * (objects, ranges, conditional creates, and listings). Requests signed with the access key
-  * [[FakeS3Server.DeniedKey]] are refused
+  * [[FakeS3Server.DeniedKey]] are refused. With `iam`, it is STS too, and answers a request only as
+  * the policies of `iam` allow
   */
-class FakeS3Server(val store: MemoryObjectStore = MemoryObjectStore()) extends AutoCloseable:
+class FakeS3Server(
+    val store: MemoryObjectStore = MemoryObjectStore(),
+    val iam: Option[FakeIam] = None
+) extends AutoCloseable:
   System.setProperty("sun.net.httpserver.nodelay", "true")
   private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 256)
   private val pool   = Executors.newCachedThreadPool { (r: Runnable) =>
@@ -87,7 +91,66 @@ class FakeS3Server(val store: MemoryObjectStore = MemoryObjectStore()) extends A
         i.etag.foreach(x.getResponseHeaders.set("ETag", _))
         i.lastModified.foreach(x.getResponseHeaders.set("Last-Modified", _))
       }
+    val signedWith = header("Authorization")
+      .collect { case s"${_}Credential=${key}/${_}" =>
+        key
+      }
+      .getOrElse("")
+
+    // Real S3 tells that an object is missing only to those who may list the bucket. The condition
+    // on the prefix of a listing holds for no read of an object
+    def refusal(i: FakeIam): Option[Int] =
+      val lists = query.contains("list-type")
+      def may(action: String, resource: String, conditions: Map[String, String] = Map.empty) = i
+        .allows(signedWith, header("X-Amz-Security-Token"), action, resource, conditions)
+      val bucketArn = s"arn:aws:s3:::${bucket}"
+      if lists then
+        Option.unless(
+          may("s3:ListBucket", bucketArn, query.get("prefix").map("s3:prefix" -> _).toMap)
+        )(403)
+      else
+        val action =
+          x.getRequestMethod match
+            case "PUT" | "POST" =>
+              "s3:PutObject"
+            case "DELETE" =>
+              "s3:DeleteObject"
+            case _ =>
+              "s3:GetObject"
+        if !may(action, s"${bucketArn}/${uri.key}") then
+          Some(403)
+        else
+          Option.when(
+            action == "s3:GetObject" && store.head(uri).isEmpty && !may("s3:ListBucket", bucketArn)
+          )(403)
+
+    def assumeRole(i: FakeIam): Unit =
+      val form =
+        String(body, "UTF-8")
+          .split('&')
+          .collect { case s"${k}=${v}" =>
+            URLDecoder.decode(k, "UTF-8") -> URLDecoder.decode(v, "UTF-8")
+          }
+          .toMap
+      i.assume(form, signedWith) match
+        case Some(s) =>
+          send(
+            200,
+            s"""<AssumeRoleResponse><AssumeRoleResult><Credentials>
+               |<AccessKeyId>${s.key}</AccessKeyId><SecretAccessKey>${s.secret}</SecretAccessKey>
+               |<SessionToken>${s.token}</SessionToken><Expiration>${s.expiration}</Expiration>
+               |</Credentials></AssumeRoleResult></AssumeRoleResponse>"""
+              .stripMargin
+              .getBytes("UTF-8")
+          )
+        case None =>
+          error(403, "AccessDenied")
+
     if header("Authorization").exists(_.contains(FakeS3Server.DeniedKey)) then
+      error(403, "AccessDenied")
+    else if iam.isDefined && x.getRequestMethod == "POST" && path.isEmpty then
+      assumeRole(iam.get)
+    else if iam.exists(refusal(_).isDefined) then
       error(403, "AccessDenied")
     else
       try

@@ -112,7 +112,8 @@ class WvletEngine(
     val spillDirectory: Option[String] = None,
     val s3: S3Settings = S3Settings.default,
     val binaryAsString: Boolean = false,
-    tableListener: TableSource => Unit = _ => ()
+    tableListener: TableSource => Unit = _ => (),
+    locationCredentials: () => Option[LocationCredentials] = () => None
 ) extends LogSupport:
 
   private class DefaultResolver(using ctx: Context) extends SourceResolver:
@@ -135,6 +136,12 @@ class WvletEngine(
           sql
     parseSqlText(text)
 
+  private def s3Of(path: String): S3Settings =
+    if RemoteAccess.isRemote(path) then
+      locationCredentials().fold(s3)(_.settingsOf(path, s3))
+    else
+      s3
+
   /** The source that reads the file, folder, or glob `path` of a query */
   private def engineFileSource(path: String): Option[TableSource] =
     if RemoteAccess.isRemote(path) then
@@ -143,7 +150,7 @@ class WvletEngine(
         .textSource(path)
         .orElse(
           if !HeldFiles.isKnown(path) && RemoteText.isTextFile(path) then
-            Some(RemoteText.source(RemoteFiles.baseName(path), path, s3))
+            Some(RemoteText.source(RemoteFiles.baseName(path), path, s3Of(path)))
           else
             sourceOf(path)
         )
@@ -164,7 +171,7 @@ class WvletEngine(
           name,
           resolved,
           optimizer.isEnabled(Optimization.ParquetFooterCache),
-          s3 = s3,
+          s3 = s3Of(path),
           parallelFooters = optimizer.isEnabled(Optimization.ParallelFolderFooters),
           binaryAsString = binaryAsString
         )
@@ -404,7 +411,8 @@ class WvletEngine(
       spillDirectory: Option[String] = spillDirectory,
       s3: S3Settings = s3,
       binaryAsString: Boolean = binaryAsString,
-      tableListener: TableSource => Unit = tableListener
+      tableListener: TableSource => Unit = tableListener,
+      locationCredentials: () => Option[LocationCredentials] = locationCredentials
   ): WvletEngine = WvletEngine(
     catalog,
     baseDir,
@@ -416,7 +424,8 @@ class WvletEngine(
     spillDirectory,
     s3,
     binaryAsString,
-    tableListener
+    tableListener,
+    locationCredentials
   )
 
   /** An engine running only the given planner optimizations, over the same catalog and folder */
@@ -459,6 +468,11 @@ class WvletEngine(
 
   /** An engine reading `s3://` paths with these settings */
   def withS3Settings(s: S3Settings): WvletEngine = copy(s3 = s)
+
+  /** An engine reading the files of named locations with the credentials that `c` gives */
+  def withLocationCredentials(c: () => Option[LocationCredentials]): WvletEngine = copy(
+    locationCredentials = c
+  )
 
   /**
     * An engine reading the binary columns of Parquet files that have no string annotation as text

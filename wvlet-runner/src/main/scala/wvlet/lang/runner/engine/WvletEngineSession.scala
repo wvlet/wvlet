@@ -57,6 +57,7 @@ import wvlet.lang.engine.catalog.IcebergWarehouse
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.RemoteFiles
+import wvlet.lang.engine.catalog.LocationCredentials
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.hosted.HostedCatalog
 import wvlet.lang.engine.catalog.hosted.HostedCompileCatalog
@@ -229,17 +230,32 @@ class WvletEngineSession private (
 
   private val s3Settings: S3Settings = S3Settings.of(config)
 
+  // A client's own, never those of the session it shares
+  @volatile
+  private var locationCredentials: Option[LocationCredentials] = None
+
+  /** Read the files of named locations with the credentials that `c` gives */
+  def useLocationCredentials(c: LocationCredentials): Unit = locationCredentials = Some(c)
+
+  // A transaction reads as the session it is in
+  private def credentialsInUse: Option[LocationCredentials] = locationCredentials.orElse(
+    owner.flatMap(_.credentialsInUse)
+  )
+
   val engine: WvletEngine =
     (owner, shared) match
       case (Some(o), _) =>
         o.engine.withCatalog(o.engine.catalog.snapshot())
       case (_, Some(s)) =>
-        s.engine.withCatalog(s.engine.catalog.layered(isOwnKey))
+        s.engine
+          .withCatalog(s.engine.catalog.layered(isOwnKey))
+          .withLocationCredentials(() => credentialsInUse)
       case _ =>
         WvletEngine(
           baseDir = baseDir,
           s3 = s3Settings,
-          binaryAsString = booleanProperty("binaryAsString")
+          binaryAsString = booleanProperty("binaryAsString"),
+          locationCredentials = () => credentialsInUse
         )
 
   private val catalogName = config.catalog.getOrElse(WvletEngineSession.connectorType)
@@ -1172,7 +1188,11 @@ class WvletEngineSession private (
   // The engine running queries on the CPU: `engine`, or a copy with other planner optimizations
   @volatile
   private var cpuEngine: WvletEngine =
-    owner.orElse(shared).fold(engine)(_.cpuEngine.withCatalog(engine.catalog))
+    owner
+      .orElse(shared)
+      .fold(engine)(
+        _.cpuEngine.withCatalog(engine.catalog).withLocationCredentials(() => credentialsInUse)
+      )
 
   /**
     * Run the following queries with only the planner optimizations `o` enables, e.g. to compare a
@@ -5213,14 +5233,22 @@ object WvletEngineSession:
     * Let `compiler` type the data files that the in-process engine reads relative to `baseDir`, as
     * a session's own catalog does. For builds and flows, whose compilation knows no tables of a
     * session and may target another dialect: the catalog is otherwise the compiler's default one.
-    * `binaryAsString` is the connector's ([[readsBinaryAsString]])
+    * `binaryAsString` and `s3` are the connector's ([[readsBinaryAsString]], [[S3Settings.of]]).
+    * Files in the named locations of a server are read as the principal of `compiler`
     */
   def typeFilesWithEngine(
       compiler: Compiler,
       baseDir: String,
-      binaryAsString: Boolean = false
+      binaryAsString: Boolean = false,
+      s3: S3Settings = S3Settings.default
   ): Unit =
-    val engine  = WvletEngine(baseDir = baseDir, binaryAsString = binaryAsString)
+    val credentials = LocationCredentials(compiler.principal, compiler.accessControl)
+    val engine      = WvletEngine(
+      baseDir = baseDir,
+      s3 = s3,
+      binaryAsString = binaryAsString,
+      locationCredentials = () => Some(credentials)
+    )
     val default = compiler.getDefaultCatalog
     compiler.setDefaultCatalog(
       new InMemoryCatalog(default.catalogName, Nil, default.dbType):

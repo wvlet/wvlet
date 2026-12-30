@@ -34,7 +34,22 @@ object ServerProcess:
     * @param wvletHome
     *   `WVLET_HOME`
     */
-  def start(userHome: Path, wvletHome: Path, work: Path, args: String*): ServerProcess =
+  def start(userHome: Path, wvletHome: Path, work: Path, args: String*): ServerProcess = startWith(
+    userHome,
+    wvletHome,
+    work,
+    Map.empty,
+    args*
+  )
+
+  /** [[start]] with more environment variables */
+  def startWith(
+      userHome: Path,
+      wvletHome: Path,
+      work: Path,
+      environment: Map[String, String],
+      args: String*
+  ): ServerProcess =
     val log = Files.createTempFile(userHome, "server", ".log")
     val jvm = ProcessHandle.current().info().command().get()
     val cmd =
@@ -50,6 +65,9 @@ object ServerProcess:
       .directory(work.toFile)
       .redirectErrorStream(true)
       .redirectOutput(log.toFile)
+    environment.foreach((k, v) => pb.environment().put(k, v))
     pb.environment().put(WvletHome.EnvName, wvletHome.toString)
     pb.environment().remove("WVLET_SERVER_TOKEN")
     ServerProcess(pb.start(), log)
+
+end ServerProcess

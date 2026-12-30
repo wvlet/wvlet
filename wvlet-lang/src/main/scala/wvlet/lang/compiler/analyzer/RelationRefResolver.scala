@@ -31,6 +31,7 @@ import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.compiler.typer.ArgumentTypeCheck
 import wvlet.lang.compiler.typer.TableShapeDeclaredAsType
 import wvlet.lang.compiler.typer.TyperRules
+import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.DataType.SchemaType
@@ -761,8 +762,11 @@ object RelationRefResolver extends ContextLogSupport:
         None
     file.map { path =>
       val relationType =
-        if DataFilePath.isRemote(path) && !context.global.compilerOptions.typeRemoteFiles then
-          // DuckDB may open the path, on a host that the author of the text chose
+        if DataFilePath.isRemote(path) &&
+          (!context.global.compilerOptions.typeRemoteFiles || RemoteAccess.needsIdentity(path))
+        then
+          // DuckDB may open the path, on a host that the author of the text chose, or with
+          // credentials that aren't the user's
           EmptyRelationType
         else
           context

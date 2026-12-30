@@ -22,6 +22,7 @@ import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.compiler.remote.LocationIdentity
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.udf.UdfCalls
@@ -195,7 +196,8 @@ private[runner] class RemoteStages(
       access =
         Option.when(ctx.global.isAccessControlled)(FlowStageAccess(ctx.global.principal, needs)),
       remotePaths = remotePathsOf(RemoteAccess.policy),
-      locations = locationsOf(RemoteAccess.policy)
+      locations = locationsOf(RemoteAccess.policy),
+      locationIdentities = identitiesOf(RemoteAccess.policy)
     ),
     progress
   )
@@ -219,6 +221,14 @@ private[runner] object RemoteStages:
     policy match
       case p: RemoteAccessPolicy.AllowPrefixes =>
         p.locationPaths
+      case RemoteAccessPolicy.Open =>
+        Map.empty
+
+  /** Who the server is to the stores of the named locations */
+  def identitiesOf(policy: RemoteAccessPolicy): Map[String, LocationIdentity] =
+    policy match
+      case p: RemoteAccessPolicy.AllowPrefixes =>
+        p.locationIdentities
       case RemoteAccessPolicy.Open =>
         Map.empty
 

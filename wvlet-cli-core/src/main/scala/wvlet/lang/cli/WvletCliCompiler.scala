@@ -11,6 +11,7 @@ import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogSupport
@@ -57,7 +58,8 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
           WvletEngineSession.typeFilesWithEngine(
             compiler,
             opt.workFolder,
-            WvletEngineSession.readsBinaryAsString(engine)
+            WvletEngineSession.readsBinaryAsString(engine),
+            S3Settings.of(engine)
           )
           WvletEngineSession.registerHostedCatalogs(compiler, engine)
         case None =>

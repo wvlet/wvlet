@@ -131,6 +131,21 @@ class RemoteAccessTest extends UniTest:
     }
   }
 
+  test("should let no SQL engine open a location with an identity") {
+    val p = RemoteAccessPolicy.allowPrefixes(
+      Nil,
+      Map("eu" -> "s3://lake/eu/", "us" -> "s3://lake/us/"),
+      Map("eu" -> LocationIdentity(role = Some("arn:aws:iam::123456789012:role/r")))
+    )
+    withPolicy(p) {
+      RemoteAccess.checkOpenedByEngine("s3://lake/us/x.parquet")
+      RemoteAccess.checkReference("s3://lake/eu/x.parquet")
+      fails(StatusCode.PERMISSION_DENIED)(
+        RemoteAccess.checkOpenedByEngine("s3://lake/eu/x.parquet")
+      )
+    }
+  }
+
   test("should allow https and s3, and plain http only on this machine, by default") {
     withPolicy(RemoteAccessPolicy.Open) {
       Seq(

@@ -24,11 +24,32 @@ sealed trait RemoteAccessPolicy:
   private[remote] def whyDenied: String
 
 /**
+  * Who a server is to the store of a location, instead of its own identity there
+  *
+  * @param role
+  *   the ARN of an IAM role that the server assumes for each user, narrowed to what that user was
+  *   granted
+  * @param externalId
+  *   what the trust policy of a third party's role asks for
+  * @param profile
+  *   an AWS profile of the server, for a store without STS. Its keys can't be narrowed to a user
+  */
+case class LocationIdentity(
+    role: Option[String] = None,
+    externalId: Option[String] = None,
+    profile: Option[String] = None
+)
+
+/**
   * The remote paths under `prefix`, named by the operator of a server so that an access policy can
   * grant them. A table or file in it leads to no path outside of it, whatever its metadata names:
   * whoever writes to the location could otherwise read others through the server
   */
-final class StorageLocation private[remote] (val name: String, val prefix: RemoteLocation):
+final class StorageLocation private[remote] (
+    val name: String,
+    val prefix: RemoteLocation,
+    val identity: Option[LocationIdentity] = None
+):
   /** The prefix, such as `s3://bucket/sales/` */
   def path: String = prefix.display
 
@@ -59,6 +80,10 @@ object RemoteAccessPolicy:
     /** The prefix of each location by its name */
     def locationPaths: Map[String, String] = locations.map(l => l.name -> l.path).toMap
 
+    /** The identity of each location that has one, by its name */
+    def locationIdentities: Map[String, LocationIdentity] =
+      locations.flatMap(l => l.identity.map(l.name -> _)).toMap
+
     override def allows(l: RemoteLocation): Boolean =
       prefixes.exists(covers(_, l)) || locationOf(l).isDefined
 
@@ -87,17 +112,19 @@ object RemoteAccessPolicy:
     * `s3://bucket/sales` can't also allow `s3://bucket/sales-private/`
     *
     * The paths under `locations`, prefixes by name, are allowed too. No location may be inside
-    * another one, so that a path or a glob is always in one of them at most
+    * another one, so that a path or a glob is always in one of them at most. `identities` are those
+    * of the locations on S3 that aren't read as the server itself, by name
     *
     * @throws wvlet.lang.api.WvletLangException
     *   INVALID_ARGUMENT for a prefix that isn't one
     */
   def allowPrefixes(
       prefixes: Seq[String],
-      locations: Map[String, String] = Map.empty
+      locations: Map[String, String] = Map.empty,
+      identities: Map[String, LocationIdentity] = Map.empty
   ): AllowPrefixes = AllowPrefixes(
     prefixes.map(prefixOf("--allow-remote prefix", _)),
-    locationsOf(locations),
+    locationsOf(locations, identities),
     "this server reads only the remote paths its operator allows (wvlet server --allow-remote)"
   )
 
@@ -115,7 +142,10 @@ object RemoteAccessPolicy:
       invalid("it must end with /")
     l
 
-  private def locationsOf(paths: Map[String, String]): Seq[StorageLocation] =
+  private def locationsOf(
+      paths: Map[String, String],
+      identities: Map[String, LocationIdentity]
+  ): Seq[StorageLocation] =
     def invalid(why: String): Nothing = throw StatusCode.INVALID_ARGUMENT.newException(why)
     val locations                     = paths
       .toSeq
@@ -124,7 +154,10 @@ object RemoteAccessPolicy:
         // Names in grants ignore the case
         if !locationName.matches(name) then
           invalid(s"Invalid location name '${name}': use lower-case letters, digits, '_', and '-'")
-        StorageLocation(name, prefixOf(s"path of location ${name}", path))
+        val prefix = prefixOf(s"path of location ${name}", path)
+        if identities.contains(name) && prefix.scheme != "s3" then
+          invalid(s"Location ${name} (${prefix}) has a role or a profile, which only s3:// has")
+        StorageLocation(name, prefix, identities.get(name))
       }
     for
       a <- locations
@@ -160,6 +193,14 @@ object RemoteAccess:
         p.locations.exists(_.name == name)
       case RemoteAccessPolicy.Open =>
         false
+
+  /** The location that `l` is in */
+  def locationOf(l: RemoteLocation): Option[StorageLocation] =
+    processPolicy match
+      case p: RemoteAccessPolicy.AllowPrefixes =>
+        p.locationOf(l)
+      case RemoteAccessPolicy.Open =>
+        None
 
   /** The location that `path` is in. None too when it isn't a valid path */
   def locationOf(path: String): Option[StorageLocation] =
@@ -212,6 +253,28 @@ object RemoteAccess:
   def checkReference(path: String): Unit =
     if isRemote(path) && (processPolicy ne RemoteAccessPolicy.Open) then
       check(path)
+
+  /** Whether the remote `path` is in a location that is read only with credentials of the user */
+  def needsIdentity(path: String): Boolean =
+    isRemote(path) && locationOf(path).exists(_.identity.isDefined)
+
+  /**
+    * [[checkReference]] for a path that a SQL engine opens itself, with credentials that aren't the
+    * user's. So it opens none in a location with an identity
+    */
+  def checkOpenedByEngine(path: String): Unit =
+    checkReference(path)
+    if isRemote(path) then
+      locationOf(path)
+        .filter(_.identity.isDefined)
+        .foreach { l =>
+          throw StatusCode
+            .PERMISSION_DENIED
+            .newException(
+              s"Reading ${UrlRedaction.redactUrl(path)} is not allowed here: only the wvlet " +
+                s"engine reads location ${l.name}, with credentials of the user"
+            )
+        }
 
   /** Check a file that a statement writes: the policy of a server is about reading */
   def checkWrite(path: String): Unit =

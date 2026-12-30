@@ -29,6 +29,7 @@ import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.transform.FlowParams
+import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.model.plan.FlowDef
@@ -167,7 +168,8 @@ object FlowLoader:
       WvletEngineSession.typeFilesWithEngine(
         compiler,
         workEnv.path,
-        WvletEngineSession.readsBinaryAsString(e)
+        WvletEngineSession.readsBinaryAsString(e),
+        S3Settings.of(e)
       )
     }
     val compileResult = compileWith(compiler, () => compiler.compile())

@@ -25,6 +25,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.connector.Connector
 import wvlet.lang.connector.ConnectorCatalogAdapter
 import wvlet.lang.connector.DBConnector
+import wvlet.lang.engine.catalog.LocationCredentials
 import wvlet.lang.engine.catalog.hosted.HostedCatalog
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -107,16 +108,19 @@ object ConnectorCatalogs extends LogSupport:
     */
   def compileWith(profile: Profile, workEnv: WorkEnv): CompileWith =
     (compiler, compile) =>
-      Control.withResource(ConnectorProvider(workEnv)) { provider =>
-        compiler.setServedCatalogs(profile.servedCatalogs)
-        register(
-          compiler,
-          profile,
-          provider.getConnector,
-          c => provider.isEngineType(c.`type`),
-          skipsFailedLookups = true
-        )
-        compile()
+      // Compiling may read the columns of files in a named location
+      val credentials = LocationCredentials(compiler.principal, compiler.accessControl)
+      Control.withResource(ConnectorProvider(workEnv, locationCredentials = Some(credentials))) {
+        provider =>
+          compiler.setServedCatalogs(profile.servedCatalogs)
+          register(
+            compiler,
+            profile,
+            provider.getConnector,
+            c => provider.isEngineType(c.`type`),
+            skipsFailedLookups = true
+          )
+          compile()
       }
 
   /** Finds no table, with a warning, when the connector can't be read */

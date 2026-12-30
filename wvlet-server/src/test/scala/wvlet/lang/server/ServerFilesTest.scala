@@ -2,6 +2,8 @@ package wvlet.lang.server
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.remote.LocationIdentity
+import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.uni.test.UniTest
 
 import java.net.ServerSocket
@@ -83,7 +85,33 @@ class ServerFilesTest extends UniTest:
     }.getMessage shouldContain "locations.jsonc"
   }
 
+  test("read the role or the profile of a location") {
+    val env  = Env()
+    val role = "arn:aws:iam::123456789012:role/lake/reader"
+    env.add(
+      "locations.jsonc",
+      s"""{"locations": {
+         |  "sales": {"path": "s3://lake/sales/", "role": "${role}", "externalId": "e1"},
+         |  "old": {"path": "s3://store/old/", "profile": "old-store"},
+         |  "open": {"path": "s3://open/data/"}
+         |}}""".stripMargin
+    )
+    env.load().remoteAccessPolicy match
+      case p: RemoteAccessPolicy.AllowPrefixes =>
+        p.locationIdentities shouldBe
+          Map(
+            "sales" -> LocationIdentity(Some(role), Some("e1")),
+            "old"   -> LocationIdentity(profile = Some("old-store"))
+          )
+      case other =>
+        fail(other.toString)
+  }
+
   for text <- Seq(
+      """{"locations": {"a": {"path": "s3://lake/a/", "role": "reader"}}}""",
+      """{"locations": {"a": {"path": "s3://lake/a/", "externalId": "x"}}}""",
+      """{"locations": {"a": {"path": "s3://lake/a/", "profile": "p", "role": "arn:aws:iam::123456789012:role/r"}}}""",
+      """{"locations": {"a": {"path": "gs://lake/a/", "role": "arn:aws:iam::123456789012:role/r"}}}""",
       """{"sales": {"path": "s3://lake/sales/"}}""",
       """{"locations": {"sales": "s3://lake/sales/"}}""",
       """{"locations": {"sales": {}}}""",

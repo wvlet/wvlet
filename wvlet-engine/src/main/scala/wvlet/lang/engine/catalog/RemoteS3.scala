@@ -91,6 +91,7 @@ private[engine] object RemoteS3:
     s.region.isEmpty && s.endpoint.isEmpty && config(s).endpoint.isEmpty
 
   private def store(loc: RemoteLocation, s: S3Settings, channel: Channel): S3ObjectStore =
+    LocationCredentials.require(loc, s)
     val base = config(s)
     val c    =
       if mayMove(s) then
