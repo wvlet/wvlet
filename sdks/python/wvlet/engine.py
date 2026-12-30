@@ -165,7 +165,11 @@ class Connection:
                     lambda: self._lib.wvlet_engine_query_json_with(self._handle, text, options))
         result = _check(response).get("result") or {}
         columns = [(c["name"], c["type"]) for c in result.get("columns", [])]
-        rows = [tuple(row) for row in result.get("rows", [])]
+        rows = result.get("rows", [])
+        decoders = [_decoder(type_name) for _, type_name in columns]
+        if any(decoders):
+            rows = [[d(v) if d else v for d, v in zip(decoders, row)] for row in rows]
+        rows = [tuple(row) for row in rows]
         return QueryResult(columns, rows)
 
     def query_arrow(self, query: str, params: Optional[Sequence[Any]] = None, *,
@@ -391,6 +395,17 @@ class Connection:
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+
+def _decoder(type_name: str) -> Optional[Callable[[Any], Any]]:
+    """Reads the NaN and infinities of a type, which JSON has as strings."""
+    if type_name == "double":
+        return lambda v: float(v) if isinstance(v, str) else v
+    if type_name.startswith("array[") and type_name.endswith("]"):
+        element = _decoder(type_name[len("array["):-1])
+        if element:
+            return lambda v: None if v is None else [element(x) for x in v]
+    return None
 
 
 def _wait(done: threading.Event) -> None:

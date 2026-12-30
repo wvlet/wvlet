@@ -122,6 +122,30 @@ fn keep_every_digit_of_a_double() {
 }
 
 #[test]
+fn read_nan_and_infinity() {
+    #[derive(Deserialize)]
+    struct Values {
+        a: f64,
+        b: Option<f64>,
+        c: String,
+        d: Vec<Option<f64>>,
+    }
+    let text = "select 'NaN'::double as a, '-Infinity'::double as b, 'NaN' as c, \
+                ['Infinity'::double, 1.5, null] as d";
+    let result = memory().query(text, params![]).unwrap();
+    let row = result.rows().next().unwrap();
+    assert!(row.get::<f64>("a").unwrap().is_nan());
+    assert_eq!(
+        row.get::<Option<f64>>("b").unwrap(),
+        Some(f64::NEG_INFINITY)
+    );
+    let v = &result.rows_as::<Values>().unwrap()[0];
+    assert!(v.a.is_nan());
+    assert_eq!((v.b, v.c.as_str()), (Some(f64::NEG_INFINITY), "NaN"));
+    assert_eq!(v.d, [Some(f64::INFINITY), Some(1.5), None]);
+}
+
+#[test]
 fn say_what_is_wrong_with_a_read() {
     let result = memory()
         .query("select 'x' as a, null as b", params![])

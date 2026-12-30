@@ -57,14 +57,15 @@ case class WvletEmbedResult(columns: IndexedSeq[WvletEmbedColumn], rows: Indexed
 
   /**
     * The result as JSON: `{"columns":[{"name":..,"type":..},...],"rows":[[v1,v2,...],...]}`, with
-    * values as described in [[WvletEmbedResult]]. The C and SDK bindings return this document
+    * values as described in [[WvletEmbedResult]]. JSON has no NaN and infinity: they are the
+    * strings `"NaN"`, `"Infinity"`, and `"-Infinity"`. The C and SDK bindings return this document
     */
   def toJson: String = WvletEmbedResult
     .jsonCodec
     .toJson(
       ListMap(
         "columns" -> columns.map(c => ListMap("name" -> c.name, "type" -> c.typeName)),
-        "rows"    -> rows.map(_.values)
+        "rows"    -> rows.map(_.values.map(WvletEmbedResult.jsonValue))
       )
     )
 
@@ -72,6 +73,21 @@ end WvletEmbedResult
 
 object WvletEmbedResult:
   private val jsonCodec = summon[Weaver[ListMap[String, Any]]]
+
+  private def jsonValue(v: Any): Any =
+    v match
+      // The codec would write null
+      case d: Double if d.isNaN || d.isInfinite =>
+        d.toString
+      case f: Float if f.isNaN || f.isInfinite =>
+        f.toString
+      case xs: Seq[?] =>
+        xs.map(jsonValue)
+      case m: Map[?, ?] =>
+        // Keeps the class of the map: a ListMap of many keys is slow to build
+        m.map((k, x) => k -> jsonValue(x))
+      case other =>
+        other
 
   /** A result with no columns and no rows */
   val empty: WvletEmbedResult = WvletEmbedResult(IndexedSeq.empty, IndexedSeq.empty)
@@ -96,3 +112,5 @@ object WvletEmbedResult:
     WvletEmbed.columnsOf(t.schema),
     t.valueRows.toIndexedSeq
   )
+
+end WvletEmbedResult

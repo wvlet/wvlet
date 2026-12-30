@@ -74,6 +74,14 @@ class WvletEmbedTest extends UniTest:
     }
   }
 
+  test("should write NaN and infinity as strings in JSON") {
+    Using.resource(WvletEmbed.open()) { engine =>
+      val r = engine.query("""select 'NaN'::double as a, '-Infinity'::double as b, 1.5::double as c,
+          |  ['Infinity'::double, null] as d, {x: 'NaN'::double} as e""".stripMargin)
+      r.toJson shouldContain """"rows":[["NaN","-Infinity",1.5,["Infinity",null],{"x":"NaN"}]]"""
+    }
+  }
+
   test("should type models over Parquet files at compile time") {
     withEngine { engine =>
       engine.query(s"model nation = { from '${tpchData}/nation.parquet' }").rowCount shouldBe 0

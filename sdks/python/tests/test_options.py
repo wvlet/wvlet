@@ -18,6 +18,7 @@
 import datetime
 import decimal
 import json
+import math
 import os
 import signal
 import subprocess
@@ -128,6 +129,14 @@ def test_param_types(conn, value, type_name, result):
         assert r.columns == [("v", type_name)]
     if result is not None or value is None:
         assert r.rows == [(result,)]
+
+
+def test_nan_and_infinity(conn):
+    r = conn.query("select 'NaN'::double as a, ['-Infinity'::double, 1.5, null] as b, 'NaN' as c")
+    a, b, c = r.rows[0]
+    assert math.isnan(a)
+    assert b == [-math.inf, 1.5, None]
+    assert c == "NaN"
 
 
 def test_params_of_dates_and_times(conn):
