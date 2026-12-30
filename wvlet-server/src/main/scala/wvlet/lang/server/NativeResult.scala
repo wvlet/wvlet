@@ -33,8 +33,17 @@ import scala.collection.mutable.ArrayBuffer
   * query's worker appends them while the query runs, and fetches read them by index, waiting for
   * one not appended yet. Up to `memoryBudget` bytes stay in memory, counted in `pool`; the rest go
   * to files under `folder`, deleted with [[drop]].
+  *
+  * @param isDetached
+  *   whether the query may run without a reader until it has rows, as one of the HTTP query API
   */
-final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, pool: MemoryPool):
+final class NativeResult(
+    val slug: String,
+    folder: IOPath,
+    memoryBudget: Long,
+    pool: MemoryPool,
+    val isDetached: Boolean = false
+):
   import NativeResult.*
 
   // Guarded by `this`
@@ -56,12 +65,21 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
   /** The rows stored so far */
   def rowCount: Long = synchronized(totalRows)
 
+  /** Whether the result lacks rows, since another engine returned more than the server takes */
+  def isTruncated: Boolean = synchronized(truncated)
+
   /** Whether the result is dropped: closed, cancelled, or expired */
   def isDropped: Boolean = synchronized(state == State.Dropped)
 
   /** Whether no fetch is waiting and none has come for `timeoutMillis` */
   def isIdle(nowMillis: Long, timeoutMillis: Long): Boolean =
     readers.get() == 0 && nowMillis - lastAccessMillis > timeoutMillis
+
+  /** Whether the query should go on although no one reads: it has nothing yet that takes room */
+  def runsUnread: Boolean = isDetached && synchronized(batches.isEmpty)
+
+  /** Count a request about the query as a sign that someone will read the result */
+  def touch(): Unit = lastAccessMillis = System.currentTimeMillis()
 
   /** A sink writing the query's engine batches into this result, in batches of `batchBytes` */
   def sink(batchBytes: Long): ResultSink =
@@ -108,6 +126,8 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
     synchronized {
       if state == State.Dropped then
         throw StatusCode.QUERY_CANCELLED.newException("The query's result was closed")
+      if batches.isEmpty then
+        touch()
       batches += stored
       totalRows += rows
       notifyAll()
@@ -126,6 +146,7 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
   /** Mark the result complete. A result with no batches is a statement without a table result */
   def finish(): Unit = synchronized {
     if state == State.Open then
+      touch()
       state = State.Finished
       notifyAll()
   }
@@ -133,6 +154,7 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
   /** Mark the query failed: fetches past the stored batches answer the error */
   def fail(code: StatusCode, message: String): Unit = synchronized {
     if state == State.Open then
+      touch()
       state = State.Failed(code, message)
       notifyAll()
   }

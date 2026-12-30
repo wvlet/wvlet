@@ -254,7 +254,7 @@ object StatementHandler:
   /** Whether `path` is the native protocol's, which the web UI's fallback must not answer */
   def handles(path: String): Boolean = path == P.BasePath || path.startsWith(s"${P.BasePath}/")
 
-  private def httpStatusOf(code: StatusCode): HttpStatus =
+  private[server] def httpStatusOf(code: StatusCode): HttpStatus =
     code match
       case StatusCode.UNAUTHENTICATED =>
         HttpStatus.Unauthorized_401

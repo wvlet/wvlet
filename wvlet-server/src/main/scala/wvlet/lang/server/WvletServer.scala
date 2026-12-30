@@ -43,6 +43,7 @@ import wvlet.uni.io.IO
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.lang.api.v1.job.JobApi
+import wvlet.lang.api.v1.job.JobRequest
 import wvlet.lang.server.job.EcsWorkerConfig
 import wvlet.lang.server.job.JobApiImpl
 import wvlet.lang.server.job.FlowJobs
@@ -743,7 +744,9 @@ object WvletServer extends LogSupport:
       rpc
         .handle(request)
         .flatMap { resp =>
-          if resp.status == HttpStatus.NotFound_404 && !StatementHandler.handles(request.path) then
+          if resp.status == HttpStatus.NotFound_404 && !StatementHandler.handles(request.path) &&
+            !QueryHttpApi.handles(request.path)
+          then
             Rx.single(staticContentApi.serve(request.path))
           else
             Rx.single(resp)
@@ -1157,6 +1160,19 @@ object WvletServer extends LogSupport:
 
   end rpcHandler
 
+  // The job history has the queries that the service doesn't hold any more
+  private def queryHttpApi(session: Session): QueryHttpApi =
+    val jobs = session.build[JobApi]
+    QueryHttpApi(
+      session.build[QueryService],
+      (queryId, request) =>
+        try
+          Some(jobs.getJob(JobRequest(queryId), request.attributes))
+        catch
+          case e: ServiceException if e.status == ServiceStatus.NOT_FOUND_U5 =>
+            None
+    )
+
   private def jobRouters(session: Session): Seq[RPCRouter] = Seq(
     RPCRouter.of[JobApi](session.build[JobApi]),
     RPCRouter.of[QueueApi](session.build[QueueApi]),
@@ -1239,6 +1255,7 @@ object WvletServer extends LogSupport:
         if authenticators.nonEmpty then
           info(s"RPC requests need a bearer token: ${authenticators.mkString(", ")}")
         val statements       = StatementHandler(session.build[QueryService])
+        val queryApi         = queryHttpApi(session)
         val counters         = session.build[QueryCounters]
         def scrape(): String = ServerMetrics.render(
           frontendApi.getClusterInfo,
@@ -1249,6 +1266,8 @@ object WvletServer extends LogSupport:
           request =>
             if StatementHandler.handles(request.path) then
               statements.handle(request)
+            else if QueryHttpApi.handles(request.path) then
+              queryApi.handle(request)
             else if ServerMetrics.isScrape(request) then
               Rx.single(ServerMetrics.response(scrape()))
             else
@@ -1263,7 +1282,11 @@ object WvletServer extends LogSupport:
         )
         httpServerConfig(
           port,
-          ServerMetrics.withHealth(CrossSiteRequests.refuse(handler, resolvedConf.allowedHosts)),
+          ServerMetrics.withHealth(
+            QueryHttpApi.withErrorShape(
+              CrossSiteRequests.refuse(handler, resolvedConf.allowedHosts)
+            )
+          ),
           resolvedConf.host,
           resolvedConf.allowedHosts
         ).start()

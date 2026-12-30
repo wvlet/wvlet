@@ -1022,7 +1022,8 @@ lazy val server = project
         "org.slf4j"  % "slf4j-jdk14" % "2.0.20",
         "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test
       ),
-    uniRestart / baseDirectory := (ThisBuild / baseDirectory).value
+    uniRestart / baseDirectory := (ThisBuild / baseDirectory).value,
+    OpenApiGenerator.settings
   )
   .dependsOn(api.jvm, client.jvm, runner.jvm, oltp.jvm, httpServer, testUtil % Test, jdbc % Test)
 

@@ -749,7 +749,7 @@ scrape_configs:
 
 ## Native query protocol
 
-Clients that read large results, such as drivers and SDKs, use the native query protocol instead of `getQueryInfo`. Results come as [Apache Arrow](https://arrow.apache.org/) record batches, so any Arrow library decodes them, and the client fetches several batches at once. A small result needs one request.
+To run queries from a program with plain JSON, use the [HTTP API](http-api.md). Clients that read large results, such as drivers and SDKs, use the native query protocol instead of `getQueryInfo`. Results come as [Apache Arrow](https://arrow.apache.org/) record batches, so any Arrow library decodes them, and the client fetches several batches at once. A small result needs one request.
 
 Every request is a `POST` with the same bearer token as the RPC API:
 

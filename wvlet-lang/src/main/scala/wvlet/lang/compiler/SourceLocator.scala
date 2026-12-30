@@ -15,13 +15,16 @@ package wvlet.lang.compiler
 
 import wvlet.lang.api.ErrorNode
 import wvlet.lang.api.SourceLocation
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.TracedError
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
   * Finds the file of a node. Inlining the bodies of models and defs mixes nodes of several files,
@@ -112,6 +115,32 @@ object SourceLocator:
         }
         .nextOption()
   end locate
+
+  /**
+    * The place of an error that recorded the nodes it passed through, by [[locate]]. An error is
+    * worth reporting without its place, so this never fails
+    */
+  def placeOf(
+      e: Throwable,
+      unit: CompilationUnit,
+      root: LogicalPlan,
+      units: => List[CompilationUnit]
+  ): Option[SourceLocation] =
+    try
+      TracedError.nodesOf(e) match
+        case Nil =>
+          None
+        case nodes =>
+          val columnNotFound =
+            e match
+              case w: WvletLangException =>
+                w.statusCode == StatusCode.COLUMN_NOT_FOUND
+              case _ =>
+                false
+          locate(nodes, unit, root, units, columnNotFound)
+    catch
+      case NonFatal(_) =>
+        None
 
   private case class Place(unit: CompilationUnit, definition: SyntaxTreeNode, node: SyntaxTreeNode)
 
