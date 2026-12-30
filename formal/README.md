@@ -570,15 +570,18 @@ The model proves today's behavior. These are left for follow-ups:
 - `filteredTemplate`, which inserts FILTER clauses into the SQL text of an inlined function, is not
   modeled. The fixture has functions with one aggregate call, with and without a clause of their
   own; `PivotAgreementTest` runs library functions with several calls on Trino and compares them
-  with the engine. A call with `within group` or `over` still reads NULL in place of the other
-  rows' columns, which is right only for an aggregate that skips NULLs.
+  with the engine. In a template that has a call with `within group` or `over`, every call still
+  reads NULL in place of the other rows' columns, which is right only for an aggregate of a column
+  that skips NULLs.
 - An aggregate is a function of its rows in the order of the input. Trino promises no order, so the
   theorem says nothing about which order an `array_agg` of a group has.
 - Items that read a column outside every aggregate call, and an unknown function that may be an
   aggregate, whose columns the rule replaces by `if(cond, k, null)`, are not modeled.
-- The names of the columns are compared for the fixture's cases, not proved. A column that only the
-  text of a function names, as `sql"count(*) filter (where u = 'x')"` does, stays an implied
-  grouping key, as the rule doesn't parse the text.
+- The names of the columns are compared for the fixture's cases, not proved.
+- A column that only the text of a function names, as `sql"count(*) filter (where u = 'x')"` does,
+  stays an implied grouping key on Trino, as the rule doesn't parse the text. The engine and DuckDB
+  read the clause and leave the column out, so the rows differ. Passing the column as an argument,
+  or a `group by`, avoids it.
 - Values are equal only when they are the same value: no collations, padding, NaN, or casts of a
   listed value to the type of its key.
 - A pivot that lists no values isn't rewritten, and Trino reports it.

@@ -33,9 +33,16 @@ open Wvlet.Algebra
 
 /-! ### Aggregates -/
 
+/-- How the fixture writes a call. No definition of the model reads it. -/
+inductive Label where
+  /-- The call up to its FILTER clause, and whether it has a clause before the rewrite. -/
+  | fn (sql : String) (hasOwn : Bool)
+  | countIf (w : Cond)
+
 /-- An aggregate call: any function of the rows it reads, the columns in its text, and the
 condition of its own FILTER clause. -/
 structure Call where
+  label : Label
   f : Rel → Value
   reads : List Col
   own : Option Cond
@@ -64,7 +71,7 @@ def Item.reads : Item → List Col
   | .bin _ a b => a.reads ++ b.reads
 
 /-- `count(*)`. -/
-def countRows : Item := .call ⟨fun rs => .int rs.length, [], none⟩
+def countRows : Item := .call ⟨.fn "count(*)" false, fun rs => .int rs.length, [], none⟩
 
 /-! ### What a pivot means -/
 
@@ -168,7 +175,8 @@ def Item.filtered (w : Cond) : Item → Item
   | .bin op a b => .bin op (a.filtered w) (b.filtered w)
 
 /-- `count_if(w)`, the column of a pivot without aggregates. -/
-def countIf (w : Cond) : Item := .call ⟨fun rs => .int (rs.countP w.holds), w.reads, none⟩
+def countIf (w : Cond) : Item := 
+  .call ⟨.countIf w, fun rs => .int (rs.countP w.holds), w.reads, none⟩
 
 /-- `pivotItems`. -/
 def pivotItems (p : Pivot) : List Item :=

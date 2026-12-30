@@ -9,8 +9,8 @@ inline table `t(id, s, u, k)` or `t(s, k)`, with NULLs in every column, and
 - `rows`: the rows of `pivot`, which `PivotAgreementTest` (wvlet-runner) compares with those of the
   Wvlet engine, DuckDB's own PIVOT, and Trino. `unsupported` lists the engines that refuse the form
 
-The SQL text comes from the same `combinations`, `eqLit`, and `rewriteKeys` as the rewrite that the
-theorem is about, but how a condition is written as text is not proved.
+The SQL text prints what `rewriteKeys` and `pivotItems` return, the definitions that `rewrite_eq` is
+about. That the printed text means what the model says is not proved, and neither are the names.
 -/
 import WvletFormal.Pivot.Rule
 
@@ -91,37 +91,45 @@ def Input.query (i : Input) : String :=
 
 /-! ### Aggregates -/
 
-/-- An aggregate call with its text: `sql` up to the FILTER clause, and the text of its own. -/
-structure SqlCall where
-  call : Call
-  sql : String
-  own : String := ""
+def termSql : Term → String
+  | .col c => colName c
+  | .lit v => lit v
 
-inductive SqlItem where
-  | call (c : SqlCall)
-  | minus (a b : SqlItem)
+/-- A condition as SQL, for the forms that the cases use. -/
+def condSql : Cond → String
+  | .eq a b => s!"{termSql a} = {termSql b}"
+  | .lt a b => s!"{termSql a} < {termSql b}"
+  | .isNull a => s!"{termSql a} is null"
+  | .inList a vs => s!"{termSql a} in ({", ".intercalate (vs.map lit)})"
+  | .not p => s!"not ({condSql p})"
+  | .and p q => s!"{condSql p} and {condSql q}"
+  | .or p q => s!"{condSql p} or {condSql q}"
+
+/-- A call with its FILTER clause. The rule puts parentheses around a clause that the call had
+before, and around the condition that it adds. -/
+def callSql (c : Call) : String :=
+  match c.label, c.own with
+  | .countIf w, _ => s!"count_if({condSql w})"
+  | .fn sql _, none => sql
+  | .fn sql true, some (.and o w) => s!"{sql} filter (where ({condSql o}) and ({condSql w}))"
+  | .fn sql _, some w => s!"{sql} filter (where {condSql w})"
+
+/-- An item as SQL. The only operation of the cases is `-`. -/
+def itemSql : Item → String
+  | .call c => callSql c
+  | .lit v => lit v
+  | .bin _ a b => s!"{itemSql a} - {itemSql b}"
 
 def subtract : Value → Value → Value
   | .int a, .int b => .int (a - b)
   | _, _ => .null
-
-def SqlItem.item : SqlItem → Item
-  | .call c => .call c.call
-  | .minus a b => .bin subtract a.item b.item
-
-/-- The text of `Item.filtered`: `w` in a FILTER clause, or `(<own>) and (<w>)`. -/
-def SqlItem.filteredSql (w : String) : SqlItem → String
-  | .call c =>
-    let cond := if c.own.isEmpty then w else s!"({c.own}) and ({w})"
-    s!"{c.sql} filter (where {cond})"
-  | .minus a b => s!"{a.filteredSql w} - {b.filteredSql w}"
 
 /-- An item of `agg`: its text in Wvlet, its name when it has one, and its name otherwise. -/
 structure AggItem where
   wv : String
   name : String := ""
   unnamed : String := ""
-  item : SqlItem
+  item : Item
 
 /-- The `agg` line, after definitions of the functions it calls. -/
 structure Aggs where
@@ -138,26 +146,28 @@ def onK (f : List Value → Value) : Rel → Value := fun rs => f (rs.map (· k)
 def arrayText (vs : List Value) : Value :=
   if vs.isEmpty then .null else .str (jarr (vs.map jval))
 
-def sumK : SqlItem := .call ⟨⟨onK fun vs => ofInt (Fusion.sumA vs), [k], none⟩, "sum(k)", ""⟩
-def maxK : SqlItem := .call ⟨⟨onK fun vs => ofInt (Fusion.maxA vs), [k], none⟩, "max(k)", ""⟩
-def countK : SqlItem := .call ⟨⟨onK fun vs => .int (Fusion.countA vs), [k], none⟩, "count(k)", ""⟩
-def countAll : SqlItem := .call ⟨⟨fun rs => .int rs.length, [], none⟩, "count(*)", ""⟩
-def arrayK : SqlItem := .call ⟨⟨onK arrayText, [k], none⟩, "array_agg(k)", ""⟩
+/-- `sql` over the values of k. -/
+def callK (sql : String) (f : List Value → Value) : Item :=
+  .call ⟨.fn sql false, onK f, [k], none⟩
+
+def sumK : Item := callK "sum(k)" fun vs => ofInt (Fusion.sumA vs)
+def maxK : Item := callK "max(k)" fun vs => ofInt (Fusion.maxA vs)
+def countK : Item := callK "count(k)" fun vs => .int (Fusion.countA vs)
+def arrayK : Item := callK "array_agg(k)" arrayText
 /-- `sum(k) filter (where u = 'x' or u = 'y')`: its own condition needs parentheses. -/
-def sumWhere : SqlItem := .call
-  ⟨⟨onK fun vs => ofInt (Fusion.sumA vs), [k],
-    some (.or (.eq (.col u) (.lit (.str "x"))) (.eq (.col u) (.lit (.str "y"))))⟩,
-   "sum(k)", "u = 'x' or u = 'y'"⟩
+def sumWhere : Item := .call
+  ⟨.fn "sum(k)" true, onK fun vs => ofInt (Fusion.sumA vs), [k],
+    some (.or (.eq (.col u) (.lit (.str "x"))) (.eq (.col u) (.lit (.str "y"))))⟩
 /-- `count(*) filter (where k is null)`: TRUE on a row whose k is masked. -/
-def countNulls : SqlItem := .call
-  ⟨⟨fun rs => .int rs.length, [], some (.isNull (.col k))⟩, "count(*)", "k is null"⟩
+def countNulls : Item := .call
+  ⟨.fn "count(*)" true, fun rs => .int rs.length, [], some (.isNull (.col k))⟩
 
 def noAgg : Aggs := ⟨"", []⟩
 
 /-- Aggregates over any input. -/
 def aggs : List Aggs :=
   [noAgg,
-   ⟨"", [⟨"_.count", "", "count_star()", countAll⟩]⟩,
+   ⟨"", [⟨"_.count", "", "count_star()", countRows⟩]⟩,
    ⟨"", [⟨"k.sum", "", "sum(k)", sumK⟩]⟩,
    ⟨"", [⟨"k.sum", "total", "", sumK⟩, ⟨"k.max", "top", "", maxK⟩]⟩,
    ⟨"", [⟨"k.sum", "", "sum(k)", sumK⟩, ⟨"k.count", "", "count(k)", countK⟩]⟩,
@@ -169,10 +179,10 @@ def aggs : List Aggs :=
 def aggsOfU : List Aggs :=
   [⟨"def sum_xy(x: long, y: string): long = " ++
       "sql\"sum(${x}) filter (where ${y} = 'x' or ${y} = 'y')\"\n",
-    [⟨"sum_xy(k, u)", "n", "", sumWhere⟩, ⟨"_.count", "c", "", countAll⟩]⟩]
+    [⟨"sum_xy(k, u)", "n", "", sumWhere⟩, ⟨"_.count", "c", "", countRows⟩]⟩]
 
 /-- An expression over two calls, which only Trino takes. -/
-def difference : Aggs := ⟨"", [⟨"k.sum - _.count", "", "", .minus sumK countAll⟩]⟩
+def difference : Aggs := ⟨"", [⟨"k.sum - _.count", "", "", .bin subtract sumK countRows⟩]⟩
 
 /-! ### Cases -/
 
@@ -189,7 +199,7 @@ structure Case where
   unsupported : List String := []
 
 def Case.pivot (c : Case) : Pivot :=
-  ⟨c.input.cols, c.on, c.groupBy.map fun g => fun r => r g.col, c.aggs.items.map (·.item.item)⟩
+  ⟨c.input.cols, c.on, c.groupBy.map fun g => fun r => r g.col, c.aggs.items.map (·.item)⟩
 
 def nameAs (name : String) : String := if name.isEmpty then "" else s!" as {name}"
 
@@ -202,24 +212,20 @@ def Case.query (c : Case) : String :=
     (if groupBy.isEmpty then "" else "\ngroup by " ++ ", ".intercalate groupBy) ++
     (if items.isEmpty then "" else "\nagg " ++ ", ".intercalate items)
 
-/-- The text of `condOf`. -/
-def condSql (c : List (Col × Value)) : String :=
-  " and ".intercalate (c.map fun (col, v) =>
-    match eqLit col v with
-    | .isNull _ => s!"{colName col} is null"
-    | _ => s!"{colName col} = {lit v}")
-
-/-- The select items of `pivotItems`: name and SQL. -/
-def Case.columns (c : Case) : List (String × String) :=
+/-- The names of the select items, in the order of `pivotItems`. -/
+def Case.names (c : Case) : List String :=
   let appendsName := c.aggs.items.length > 1 || c.aggs.items.any fun a => !a.name.isEmpty
   (combinations c.on).flatMap fun combination =>
     let values := "_".intercalate (combination.map fun x => text x.2)
     match c.aggs.items with
-    | [] => [(values, s!"count_if({condSql combination})")]
+    | [] => [values]
     | items => items.map fun a =>
       let name := if a.name.isEmpty then a.unnamed else a.name
-      (if appendsName then s!"{values}_{name}" else values,
-        a.item.filteredSql (condSql combination))
+      if appendsName then s!"{values}_{name}" else values
+
+/-- The select items: name and SQL. -/
+def Case.columns (c : Case) : List (String × String) :=
+  c.names.zip ((pivotItems c.pivot).map itemSql)
 
 /-- The grouping keys of `rewriteKeys`: name and SQL. A given key without a name has its column's. An
 implied key is the column that reads a row of column ids. -/
