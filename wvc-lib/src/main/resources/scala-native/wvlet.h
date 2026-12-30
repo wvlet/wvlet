@@ -10,7 +10,8 @@
  * Run API responses are JSON objects with a "success" field:
  *   {"success":true,"result":{"columns":[{"name":"n","type":"long"}],"rows":[[1]]}}
  *   {"success":false,"error":{"statusCode":"...","message":"...","location":{...}}}
- * Integers and doubles are JSON numbers; decimals, dates, and timestamps are
+ * Integers and doubles are JSON numbers, but NaN and infinities are the strings
+ * "NaN", "Infinity", and "-Infinity"; decimals, dates, and timestamps are
  * strings; NULL is null.
  */
 #ifndef WVLET_H

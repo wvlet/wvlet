@@ -63,7 +63,7 @@ A response is a JSON object with a `success` field:
 {"success":false,"error":{"statusCode":"TABLE_NOT_FOUND","message":"Table not found: no_such_table","location":null}}
 ```
 
-`location` gives the `line`, `column`, and `lineContent` of a compile error, and is `null` when the error has no source position. Rows are arrays by column position. Integers and doubles are JSON numbers; decimals, dates, and timestamps are strings, so no precision is lost; NULL is `null`. This is the same document as the [Java / Scala](jvm.md) result's `toJson`.
+`location` gives the `line`, `column`, and `lineContent` of a compile error, and is `null` when the error has no source position. Rows are arrays by column position. Integers and doubles are JSON numbers, but NaN and infinities are the strings `"NaN"`, `"Infinity"`, and `"-Infinity"`; decimals, dates, and timestamps are strings, so no precision is lost; NULL is `null`. This is the same document as the [Java / Scala](jvm.md) result's `toJson`.
 
 ## Open a database
 
