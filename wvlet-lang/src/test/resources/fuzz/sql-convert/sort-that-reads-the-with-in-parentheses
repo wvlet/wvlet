@@ -1,0 +1,1 @@
+(with t as (select 1 as a, 2 as i) select i from t limit 3) order by (select max(a) from t), i limit 1

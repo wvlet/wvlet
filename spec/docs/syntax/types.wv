@@ -1,0 +1,11 @@
+from [[1, 'paid']] as t(order_id, status)
+save to orders
+from [[now(), now(), 1, 'a']] as t(created_at, updated_at, id, label)
+save to events
+from [[now(), '10.0.0.1']] as t(time, client_ip)
+save to access_logs
+
+-- before: from sales.orders
+create database 'data/mydb' as mydb
+create schema mydb.sales
+from orders save to mydb.sales.orders

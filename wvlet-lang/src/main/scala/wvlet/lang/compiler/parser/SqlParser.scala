@@ -1910,6 +1910,13 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         undefinedWindow(name)
     name
 
+  private def isMapCall(e: Expression): Boolean =
+    e match
+      case FunctionApply(name: NameExpr, _, _, _, _, _) =>
+        name.fullName.equalsIgnoreCase("map")
+      case _ =>
+        false
+
   /** SQL prints map and trim in forms of their own, which can't be a table */
   private def refuseScalarFunction(name: NameExpr): Unit =
     if Set("map", "trim").contains(name.fullName.toLowerCase) then
@@ -2463,25 +2470,24 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   /**
     * The clauses ending a query: ORDER BY, LIMIT / OFFSET / FETCH, and Hive's CLUSTER / DISTRIBUTE
-    * / SORT BY, which come before LIMIT
+    * / SORT BY, which come before LIMIT. After `(with ... select ...)` they belong to that SELECT,
+    * as in DuckDB
     */
   private def queryTail(input: Relation): Relation =
-    val sorted  = orderBy(input)
-    val limited = limitAndOffset(sorted)
-    val hinted  = hivePartitionClauses(limited)
-    if limited eq sorted then
-      limitAndOffset(hinted)
-    else
-      hinted
+    input match
+      case w: WithQuery =>
+        w.copy(queryBody = queryTail(w.queryBody))
+      case _ =>
+        val sorted  = orderBy(input)
+        val limited = limitAndOffset(sorted)
+        val hinted  = hivePartitionClauses(limited)
+        if limited eq sorted then
+          limitAndOffset(hinted)
+        else
+          hinted
 
   /** The number of columns a SELECT returns, when it has no `*` or other item of many columns */
   private def outputColumns(r: Relation): Option[Int] =
-    def isMap(f: FunctionApply): Boolean =
-      f.base match
-        case n: NameExpr =>
-          n.fullName.equalsIgnoreCase("map")
-        case _ =>
-          false
     def single(a: Attribute): Boolean =
       a match
         case SingleColumn(_, e, _) =>
@@ -2490,7 +2496,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               false
             case n: NameExpr =>
               n.leafName != "*"
-            case f: FunctionApply if isMap(f) =>
+            case f: FunctionApply if isMapCall(f) =>
               true
             case _: FunctionApply =>
               // COLUMNS(*) and unnest can return many columns
@@ -3750,6 +3756,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           )
         case SqlToken.OVER if expr.isInstanceOf[Extract] =>
           unexpected(t, "EXTRACT isn't a window function")
+        case SqlToken.OVER if isMapCall(expr) =>
+          unexpected(t, "MAP isn't a window function")
         case SqlToken.OVER if hasWindow(expr) =>
           unexpected(t, "A call takes only one OVER clause")
         case SqlToken.OVER =>

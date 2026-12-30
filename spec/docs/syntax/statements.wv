@@ -1,0 +1,31 @@
+from tpch.tiny.nation save to nation
+from tpch.tiny.orders save to orders
+from tpch.tiny.orders save to 'orders.parquet'
+from tpch.tiny.customer save to 'customer.parquet'
+from [['Ann', 'ann@example.com', 30]] as t(name, email, age)
+save to customers
+for d in ['2026_09_01', '2026_09_02', '2026_09_03'] {
+  from [['ok', 1]] as t(status, user_id)
+  save to s`events_${d}`
+}
+from [['us', 1], ['eu', 2], ['jp', 3]] as t(region, amount)
+save to sales
+for n in range(1, 4) {
+  from [[n]] as t(id)
+  save to s`shard_${n}`
+}
+from [['a', true], ['b', false]] as t(tenant_id, active)
+save to tenants
+from [[1], [2]] as t(id)
+save to orders_a
+from [['2026_09_01', 'us']] as t(dt, region)
+save to partitions
+from [['2026_09_01', 'us', 1]] as t(dt, region, id)
+save to events
+from [[0, 1]] as t(pass, changed)
+save to passes
+
+-- before: run flow merge_pass
+flow merge_pass(pass: int) = {
+  stage done = from [[1]] as t(n) | add pass as pass, 0 as changed | select pass, changed append to passes
+}

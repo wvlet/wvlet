@@ -1,0 +1,19 @@
+from [[1, 'Ann', 'PAID', '2026-01-05 10:00:00', 10.5]] as t(id, customer, status, ordered_at, amount)
+save to 'data/orders.csv'
+create schema raw
+from [[1, 'a', 'paid', 7, now()]] as t(order_id, code, status, customer_id, updated_at)
+save to raw.orders
+from raw.orders save to raw_orders
+from [[7, 'Ann']] as t(customer_id, name)
+save to stg_customers
+from stg_customers save to customers
+from [[1, 7, 'paid', current_date(), 10, now()]] as t(order_id, customer_id, status, order_date, amount, ordered_at)
+save to orders
+from [[1, 'Ann', 'active', now()]] as t(id, name, status, last_login)
+save to users
+from [[7, 'Ann', 'JP', '2026-01-01'::timestamp]] as t(id, name, country, updated_at)
+save to raw_customers
+from [[7, 'JP', '2026-01-01'::timestamp, null::timestamp]] as t(id, country, valid_from, valid_to)
+save to customer_history
+from [[1, 45, 10.0], [1, 5, 2.0]] as t(ss_item_sk, ss_quantity, ss_net_paid)
+save to store_sales

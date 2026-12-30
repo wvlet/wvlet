@@ -1,0 +1,6 @@
+from [['a@example.com', 'Ann'], ['b@example.com', 'Ann B']] as t(email, name)
+save to accounts
+from [['a@example.com', 'b@example.com']] as t(id, other)
+save to links
+from [['a@example.com', 'd1'], ['b@example.com', 'd1']] as t(email, device_id)
+save to logins

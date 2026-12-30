@@ -1,0 +1,6 @@
+from [['ann', 'bob'], ['bob', 'eve']] as t(manager, employee)
+save to reports_to
+
+-- before: extend reports_to
+from [['ann', 'bob'], ['bob', 'eve']] as t(manager_id, employee_id)
+save to reports_to

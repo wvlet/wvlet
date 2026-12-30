@@ -1,0 +1,5 @@
+from [[1, 7, 10]] as t(id, customer_id, amount)
+save to 'orders.parquet'
+
+from [[7, 'Ann']] as t(id, name)
+save to 'customers.parquet'

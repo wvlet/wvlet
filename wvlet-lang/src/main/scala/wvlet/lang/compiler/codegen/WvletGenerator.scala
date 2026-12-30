@@ -2194,6 +2194,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
                     // Some SQL engines like Trino, DuckDB allow using double-quoted identifiers for function names, but
                     // Wvlet doesn't support double-quoted identifiers, so convert it to a backquoted identifier
                     expr(BackQuotedIdentifier(d.unquotedValue, d.dataType, d.span))
+                  case i: UnquotedIdentifier
+                      if Set("cast", "try_cast").contains(i.unquotedValue.toLowerCase) =>
+                    // Wvlet reads cast(...) as a cast in any case, and `cast`(...) as a function
+                    expr(BackQuotedIdentifier(i.unquotedValue, i.dataType, i.span))
                   case other =>
                     expr(other)
               val args = paren(cl(f.args.map(x => callArg(x))))

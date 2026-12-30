@@ -27,13 +27,12 @@ This page goes through them from the smallest scope to the largest.
 
 `val` names a value. Wvlet evaluates it once, before running the query:
 
-```wvlet
+```wvlet run
 -- Define a new variable
 val name = 'wvlet'
 
 -- Variable is evaluated once before running the query
 select s"Hello ${name}!" as msg
--- Returns [['Hello wvlet!']]
 ```
 
 Every use reads the same value, also in later statements and in models, even when the expression would return another value the next time, such as `random()`, `current_timestamp`, or a query in parentheses:
@@ -47,7 +46,7 @@ val last_id = (from orders | agg id.max as id)
 
 `val` with column names names a table of constant rows. Use it for tests, small lookup tables, and sample data:
 
-```wvlet
+```wvlet run
 -- Basic table value constant
 val products(id, name, price) = [
   [1, "Laptop", 999.99],
@@ -56,8 +55,7 @@ val products(id, name, price) = [
 ]
 
 from products
-where _.price > 50
--- Returns [[1, "Laptop", 999.99], [3, "Keyboard", 79.99]]
+where price > 50
 ```
 
 You can give the columns types:

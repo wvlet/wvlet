@@ -1,0 +1,3 @@
+from [['paid', 'east', 1, 10], ['open', 'west', 2, 20]] as t(status, region, customer_id, amount)
+save to 'data/orders.parquet'
+from 'data/orders.parquet' save to orders
