@@ -972,7 +972,15 @@ object JobStore extends LogSupport:
     launchPrefix(jobId) ++ Bytes(attemptId)
 
   // Newest first: the index key orders by the creation time, descending
-  private def descending(at: Instant): Long = Long.MaxValue - at.toEpochMilli.max(0L)
+  private def descending(at: Instant): Long =
+    // A client's filter may be further away than milliseconds can count
+    val latest = Instant.ofEpochMilli(Long.MaxValue)
+    if at.isAfter(latest) then
+      0L
+    else if at.isBefore(Instant.EPOCH) then
+      Long.MaxValue
+    else
+      Long.MaxValue - at.toEpochMilli
 
   private def indexKey(job: JobInfo): Bytes =
     IndexPrefix ++ Bytes.ofLong(descending(job.createdAt)) ++ Bytes(job.jobId)

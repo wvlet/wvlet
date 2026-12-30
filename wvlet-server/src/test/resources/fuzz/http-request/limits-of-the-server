@@ -1,0 +1,4 @@
+POST /wvlet.lang.api.v1.job.QueueApi/setLimits
+Authorization: Bearer root-key-0123456789
+
+{"request":{"request":{"path":"","weight":-1}}}

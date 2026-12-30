@@ -1,0 +1,4 @@
+POST /wvlet.lang.api.v1.frontend.FileApi/saveFile
+Authorization: Bearer root-key-0123456789
+
+{"request":{"request":{"relativePath":"a","content":"b"}}}

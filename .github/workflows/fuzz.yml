@@ -29,6 +29,8 @@ jobs:
             tests: engineJVM/testOnly *FuzzTest
           - name: oltp-and-results
             tests: oltpJVM/testOnly *FuzzTest;runnerJVM/testOnly *FuzzTest
+          - name: server
+            tests: server/testOnly *FuzzTest
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7

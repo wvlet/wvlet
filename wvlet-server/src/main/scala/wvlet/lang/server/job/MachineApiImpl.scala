@@ -14,8 +14,6 @@
 package wvlet.lang.server.job
 
 import wvlet.lang.access.Principal
-import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.job.*
 import wvlet.lang.server.auth.Authenticator.principalOf
 import wvlet.uni.http.RequestAttribute
@@ -33,7 +31,7 @@ class MachineApiImpl(tasks: MachineTasks) extends MachineApi:
   override def leaseTask(
       request: TaskLeaseRequest,
       attributes: RequestAttributes
-  ): TaskLeaseResponse = answer(tasks.lease(principalOf(attributes), request))
+  ): TaskLeaseResponse = tasks.lease(principalOf(attributes), request)
 
   override def claimLaunch(
       request: LaunchClaimRequest,
@@ -46,37 +44,37 @@ class MachineApiImpl(tasks: MachineTasks) extends MachineApi:
           .PERMISSION_DENIED_U14
           .newException("Only the code of a launch can claim it")
       )
-    answer(tasks.claim(code, request))
+    tasks.claim(code, request)
 
   override def fetchTask(
       request: TaskFetchRequest,
       attributes: RequestAttributes
-  ): TaskLeaseResponse = answer(tasks.fetch(callerOf(attributes), request))
+  ): TaskLeaseResponse = tasks.fetch(callerOf(attributes), request)
 
   override def startTask(
       request: TaskStartRequest,
       attributes: RequestAttributes
   ): TaskStartResponse = TaskStartResponse(
-    answer(tasks.started(callerOf(attributes), request.machine, request.attempt, request.runnerId))
+    tasks.started(callerOf(attributes), request.machine, request.attempt, request.runnerId)
   )
 
   override def heartbeat(
       request: TaskHeartbeatRequest,
       attributes: RequestAttributes
-  ): TaskHeartbeatResponse = answer(tasks.heartbeat(callerOf(attributes), request))
+  ): TaskHeartbeatResponse = tasks.heartbeat(callerOf(attributes), request)
 
   override def appendLog(request: TaskLogAppend, attributes: RequestAttributes): TaskLogAppended =
-    answer(tasks.appendLog(callerOf(attributes), request))
+    tasks.appendLog(callerOf(attributes), request)
 
   override def appendOutput(
       request: TaskLogAppend,
       attributes: RequestAttributes
-  ): TaskLogAppended = answer(tasks.appendOutput(callerOf(attributes), request))
+  ): TaskLogAppended = tasks.appendOutput(callerOf(attributes), request)
 
   override def finishTask(
       request: TaskFinishRequest,
       attributes: RequestAttributes
-  ): TaskFinishResponse = TaskFinishResponse(answer(tasks.finished(callerOf(attributes), request)))
+  ): TaskFinishResponse = TaskFinishResponse(tasks.finished(callerOf(attributes), request))
 
 end MachineApiImpl
 
@@ -102,27 +100,5 @@ object MachineApiImpl:
   private def callerOf(attributes: RequestAttributes): Principal | LaunchedQuerier = attributes
     .get(querier)
     .getOrElse(principalOf(attributes))
-
-  /**
-    * Reports a refusal as the caller's error: as an internal one, clients would send the call again
-    */
-  def answer[A](body: => A): A =
-    try
-      body
-    catch
-      case e: WvletLangException =>
-        val status =
-          e.statusCode match
-            case StatusCode.PERMISSION_DENIED =>
-              ServiceStatus.PERMISSION_DENIED_U14
-            case StatusCode.INVALID_ARGUMENT =>
-              ServiceStatus.INVALID_ARGUMENT_U2
-            case StatusCode.NOT_IMPLEMENTED =>
-              ServiceStatus.UNIMPLEMENTED_U8
-            case StatusCode.RESOURCE_EXHAUSTED =>
-              ServiceStatus.RESOURCE_EXHAUSTED_R0
-            case _ =>
-              throw e
-        throw status.newException(e.getMessage, e)
 
 end MachineApiImpl
