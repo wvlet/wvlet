@@ -48,7 +48,13 @@ object WvcEngineLib extends LogSupport:
       fromCString(s, StandardCharsets.UTF_8)
 
   private def open(configJson: CString): Long =
-    val engine = WvletEmbed.open(WvletEmbedConfig.fromJson(textOf(configJson)))
+    val config = WvletEmbedConfig.fromJson(textOf(configJson))
+    val engine = WvletEmbed.open(
+      if config.client == WvletEmbedConfig.DefaultClient then
+        config.withClient("c")
+      else
+        config
+    )
     val handle = nextHandle.getAndIncrement()
     engines.put(handle, engine)
     handle

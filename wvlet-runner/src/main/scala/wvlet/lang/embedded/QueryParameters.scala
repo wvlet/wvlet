@@ -91,12 +91,9 @@ private[lang] object QueryParameters:
         )
       )
     val literals = values.zipWithIndex.map((v, i) => literal(v, i + 1))
-    def boundIn(l: QueryLanguage, offsets: Seq[Int]): BoundQuery = BoundQuery.of(
-      text,
-      offsets,
-      literals,
-      l
-    )
+    def boundIn(l: QueryLanguage, offsets: Seq[Int]): BoundQuery = BoundQuery
+      .of(text, offsets, literals, l)
+      .copy(valueTexts = valueTexts(values) ++ literals.flatMap(textsInQuotes).distinct)
     if fits.size == 1 && fits.head._2.isValid then
       boundIn(fits.head._1, fits.head._2.offsets)
     else if fits.map(_._2.offsets).distinct.size == 1 then
@@ -285,6 +282,28 @@ private[lang] object QueryParameters:
 
   end literal
 
+  /** The texts of `values` as they were given */
+  def valueTexts(values: Seq[Any]): Seq[String] = values.flatMap {
+    case null | None =>
+      None
+    case Some(v) =>
+      valueTexts(Seq(v))
+    case p: TypedParameter =>
+      Some(p.value)
+    case v =>
+      Some(v.toString)
+  }
+
+  // A literal's text can differ from its value, as in 'O''Brien' or a timestamp
+  private def textsInQuotes(literal: String): Seq[String] =
+    val from = literal.indexOf('\'')
+    val to   = literal.lastIndexOf('\'')
+    if from < to then
+      val quoted = literal.substring(from + 1, to)
+      Seq(quoted, quoted.replace("''", "'"))
+    else
+      Seq(literal)
+
   private val MaxDecimalScale = 1000
 
   private def quote(s: String): String = s"'${s.replace("'", "''")}'"
@@ -312,12 +331,15 @@ end QueryParameters
   * @param edits
   *   the literals in ascending order: the start in `text`, the end in `text`, and the offset of the
   *   `?` in `original`
+  * @param valueTexts
+  *   the forms in which a message may quote the values of the parameters
   */
 private[lang] case class BoundQuery(
     text: String,
     original: String,
     language: QueryLanguage,
-    edits: Seq[(Int, Int, Int)]
+    edits: Seq[(Int, Int, Int)],
+    valueTexts: Seq[String] = Nil
 ):
   /**
     * Run `body`, which compiles and runs [[text]], so that its errors point at [[original]] and
@@ -327,7 +349,7 @@ private[lang] case class BoundQuery(
     try
       body
     catch
-      case e: WvletLangException =>
+      case e: WvletLangException if edits.nonEmpty =>
         throw originalLocationOf(e.sourceLocation).map(StatusCode.relocated(e, _)).getOrElse(e)
 
   private lazy val source         = SourceFile.fromWvletString(text)
@@ -356,6 +378,9 @@ private[lang] case class BoundQuery(
 end BoundQuery
 
 private[lang] object BoundQuery:
+  /** A text without parameters */
+  def of(text: String, language: QueryLanguage): BoundQuery = BoundQuery(text, text, language, Nil)
+
   def of(
       original: String,
       offsets: Seq[Int],

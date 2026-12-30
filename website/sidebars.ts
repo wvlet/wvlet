@@ -248,6 +248,7 @@ const sidebars: SidebarsConfig = {
             'bindings/rust',
             'bindings/c',
             'bindings/typescript',
+            'bindings/query-history',
           ],
         },
         {

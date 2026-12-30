@@ -40,7 +40,7 @@ private[jdbc] object SqlParameters:
       values.getOrElse(i, throw SQLException(s"No value is set for parameter ${i}", "07001"))
     )
     if params.isEmpty then
-      BoundQuery.of(text, Nil, Nil, language)
+      BoundQuery.of(text, language)
     else
       mappingErrors(QueryParameters.bind(text, params, language))
 

@@ -91,6 +91,10 @@ df = t.to_pandas()
 - Rows don't become Python objects, so prefer it to `conn.query()` for large results. The whole result is read into memory.
 - Install `pyarrow` with `pip install "wvlet[arrow]"`. Without it, `conn.query()` still works.
 
+## Query history
+
+Queries are recorded in `~/.wvlet/history` on your computer, with their duration, status, and error, but without the values of parameters. [Query history](query-history.md) shows how to read, delete, and turn it off. To turn it off, set the environment variable `WVLET_HISTORY=off`.
+
 ## User-defined functions
 
 Register a Python function on a connection, and later queries call it like a built-in function:

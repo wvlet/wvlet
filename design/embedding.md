@@ -26,6 +26,8 @@ This page owns the public API for running Wvlet queries in an application's proc
 | `baseDir` | open | The folder that relative paths resolve against. Default: the current folder |
 | `database` | open | An L-Store database, as a folder or an object-store URI: `create database '<path>' as <alias> if not exists`, then `use database <alias>`. The alias is the folder's name, or `db` (`db1`, …) when an alias can't have that name. Default: tables live in memory |
 | `profile` | open | The name of a profile in `~/.wvlet/profiles.json` ([Profiles](#profiles)) |
+| `history` | open | Whether calls are recorded in the user's [query history](#query-history). Default: `true` |
+| `client` | open | The name of the binding or program in the history. A binding sets its own, such as `python` |
 | `params` | query | The values of the text's `?`, in order |
 | `language` | query | `wvlet` (default), `sql`, or `auto` |
 
@@ -34,6 +36,18 @@ This page owns the public API for running Wvlet queries in an application's proc
 - A null parameter means what `null` means in the text: `= ?` finds nulls in Wvlet, and nothing in SQL.
 - A definition keeps the values it was given. Errors point at the text with its `?` and don't quote the values in its source line (`BoundQuery.locatingErrors`).
 - Gates: `./sbt "runnerJVM/testOnly *QueryParametersTest *WvletEmbedDatabaseTest"`.
+
+## Query history
+
+User docs: [`query-history.md`](../website/docs/bindings/query-history.md). Plan: [2026-12-30](../plans/2026-12-30-embed-query-history.md). The server's [jobs](jobs.md) are a separate history.
+
+- Every call of `query`, `openQuery`, and `queryArrow` adds one `QueryRecord` when it ends, a streamed one when its cursor ends. Table `queries` of the L-Store database `WvletHome.pathOf("history")` holds them; there is no setting for the place. `QueryHistoryStore.columns` is a stored format that every language documents: only add columns.
+- **It never fails or delays a query.** A call only adds its record to a bounded queue. `HistoryFlushCompat` writes it: a daemon thread on the JVM and Native, a second after the first record; on Scala.js the only thread, once per 100 records or 10 seconds. Closing an engine writes the rest, waiting 2 seconds at most. A failed write drops its records, and the next one opens the store again after a minute.
+- **No values and no secrets.** `BoundQuery` carries the text with its `?` and the texts of the values, so a caller that binds parameters itself, such as the JDBC driver, passes the `BoundQuery` and not its text. `valueTexts` has every form in which a message may quote a value; the engine keeps those of definitions, which later errors may quote. `UrlRedaction` and `StatementSecrets` hide secrets in the text, the error, and the database. The folder is `rwx------`.
+- **Bounds:** 16 KB of text, 90 days, and 100 MB, above which the older half goes. `cleanUpIfDue` runs at most once a day over all processes (table property `wvlet.history.cleaned_at`).
+- Queries that the API runs itself, such as opening `database`, or JDBC metadata, use `queryUnrecorded`.
+- **Tests must not write to a developer's history.** sbt's `wvlet.sbt.testing` turns it off; other test runners set `WVLET_HISTORY=off`.
+- Gates: `./sbt "runnerJVM/testOnly *QueryHistoryTest"`, and `test_history` of `wvc-lib/src/test/c/test_engine.c`.
 
 ## Profiles
 

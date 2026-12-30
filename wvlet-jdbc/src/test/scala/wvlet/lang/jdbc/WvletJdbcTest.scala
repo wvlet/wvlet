@@ -474,6 +474,12 @@ class WvletJdbcTest extends UniTest:
     intercept[SQLException](withConnection("stream_results" -> "yes")(_ => ()))
   }
 
+  test("should accept history=false and reject other text") {
+    withConnection("history" -> "false")(_.createStatement().execute("select 1")) shouldBe true
+    intercept[SQLException](withConnection("history" -> "no")(_ => ())).getMessage shouldContain
+      "Invalid history"
+  }
+
   test("should call a function registered through the connection") {
     WvletJdbcUdfUsage.shout() shouldBe "HELLO!"
   }

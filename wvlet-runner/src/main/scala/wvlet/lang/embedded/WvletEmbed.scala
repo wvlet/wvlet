@@ -79,9 +79,12 @@ import scala.util.control.NonFatal
   * @param baseDir
   *   the folder that relative file paths in queries (`from 'x.parquet'`) resolve against
   */
-class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends AutoCloseable:
-  private val workEnv = WorkEnv(baseDir, logLevel = LogLevel.WARN)
-  private val backend =
+class WvletEmbed private (config: WvletEmbedConfig, history: Option[QueryHistory])
+    extends AutoCloseable:
+  val baseDir: String                  = config.baseDir
+  private val profile: Option[Profile] = config.profile
+  private val workEnv                  = WorkEnv(baseDir, logLevel = LogLevel.WARN)
+  private val backend                  =
     profile match
       case Some(p) =>
         EmbedBackendCompat.forProfile(baseDir, workEnv, p)
@@ -201,8 +204,7 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
     */
   def query(text: String, language: QueryLanguage): WvletEmbedResult = query(
     text,
-    language,
-    () => false
+    WvletQueryOptions(language = language)
   )
 
   /**
@@ -213,9 +215,14 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
       text: String,
       language: QueryLanguage,
       cancelled: () => Boolean
-  ): WvletEmbedResult =
-    execute(text, language, PlanExecutor.FinalQueryOutput.Spooled(Long.MaxValue), cancelled)
-      .toResult
+  ): WvletEmbedResult = queryAll(BoundQuery.of(text, language), cancelled)
+
+  /** Run a query that the user didn't write, which the query history leaves out */
+  private[lang] def queryUnrecorded(q: BoundQuery, cancelled: () => Boolean): WvletEmbedResult = q
+    .locatingErrors(execute(q.text, q.language, WvletEmbed.allInMemory, cancelled).toResult)
+
+  private def queryAll(q: BoundQuery, cancelled: () => Boolean): WvletEmbedResult =
+    recorded(q)(execute(q.text, q.language, WvletEmbed.allInMemory, cancelled)).toResult
 
   /**
     * Compile and run Wvlet statements whose `?` parameters take the values of `params`, in order. A
@@ -246,17 +253,94 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
     if options.maxRows > 0 || options.stream then
       openQuery(text, options).toResult
     else
-      withParams(text, options)(query(_, _))
+      queryAll(bound(text, options), () => false)
 
-  /** Run `body` on the text with its parameters bound, and the language to run it in */
-  private def withParams[A](text: String, options: WvletQueryOptions)(
-      body: (String, QueryLanguage) => A
-  ): A =
+  private def bound(text: String, options: WvletQueryOptions): BoundQuery =
     if options.params.isEmpty then
-      body(text, options.language)
+      BoundQuery.of(text, options.language)
     else
-      val bound = QueryParameters.bind(text, options.params, options.language)
-      bound.locatingErrors(body(bound.text, bound.language))
+      val startedAt = System.currentTimeMillis()
+      try
+        QueryParameters.bind(text, options.params, options.language)
+      catch
+        case e: WvletLangException =>
+          val q = BoundQuery
+            .of(text, options.language)
+            .copy(valueTexts = QueryParameters.valueTexts(options.params))
+          history.foreach(record(_, q, startedAt, 0L, None, Some(e)))
+          throw e
+
+  /** Run `body`, the call for `q`, and add it to the query history when it ends */
+  private def recorded(q: BoundQuery)(body: => WvletEmbedCursor): WvletEmbedCursor =
+    history match
+      case None =>
+        q.locatingErrors(body)
+      case Some(h) =>
+        val startedAt                                                 = System.currentTimeMillis()
+        val startedNanos                                              = System.nanoTime()
+        def end(rows: Option[Long], failure: Option[Throwable]): Unit = record(
+          h,
+          q,
+          startedAt,
+          (System.nanoTime() - startedNanos) / 1000000L,
+          rows,
+          failure
+        )
+        try
+          val version = definitionVersion
+          val cursor  = q.locatingErrors(body)
+          if definitionVersion != version then
+            definitionValues.add(q.valueTexts)
+          if cursor.isStreaming then
+            cursor.onEnd(end)
+          else
+            end(cursor.rowCount, None)
+          cursor
+        catch
+          case e: Throwable =>
+            end(None, Some(e))
+            throw e
+
+  // Changes when a call keeps a definition
+  @volatile
+  private var definitionVersion = 0
+
+  // A definition keeps its parameters' values, which the errors of later calls may quote
+  private val definitionValues = RecentTexts(1000)
+
+  private def record(
+      h: QueryHistory,
+      q: BoundQuery,
+      startedAt: Long,
+      durationMillis: Long,
+      rows: Option[Long],
+      failure: Option[Throwable]
+  ): Unit =
+    try
+      h.record(
+        QueryRecord.of(
+          q.original,
+          (
+            q.valueTexts ++ (
+              if failure.isEmpty then
+                Nil
+              else
+                definitionValues.texts
+            )
+          ).distinct,
+          q.language,
+          config.client,
+          config.database,
+          startedAt,
+          durationMillis,
+          rows,
+          failure
+        )
+      )
+    catch
+      // Recording never fails a query
+      case NonFatal(_) =>
+        ()
 
   /**
     * Compile and run statements as [[query]] does, returning the rows of the last query as a
@@ -286,13 +370,24 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
     * @throws WvletLangException
     *   as [[query]] does
     */
-  def openQuery(text: String, options: WvletQueryOptions): WvletEmbedCursor =
-    withParams(text, options)(openQuery(_, _, options.maxRows, options.stream))
+  def openQuery(text: String, options: WvletQueryOptions): WvletEmbedCursor = openQuery(
+    bound(text, options),
+    options.maxRows,
+    options.stream,
+    () => false
+  )
 
   /** [[openQuery]] that fails before running when `cancelled` holds, as [[query]] does */
   private[lang] def openQuery(
       text: String,
       language: QueryLanguage,
+      maxRows: Int,
+      stream: Boolean,
+      cancelled: () => Boolean
+  ): WvletEmbedCursor = openQuery(BoundQuery.of(text, language), maxRows, stream, cancelled)
+
+  private[lang] def openQuery(
+      q: BoundQuery,
       maxRows: Int,
       stream: Boolean,
       cancelled: () => Boolean
@@ -304,7 +399,7 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
         PlanExecutor.FinalQueryOutput.Streamed
       else
         PlanExecutor.FinalQueryOutput.Spooled(resultMemoryBytes, resultSpillDirectory)
-    execute(text, language, output, cancelled)
+    recorded(q)(execute(q.text, q.language, output, cancelled))
 
   /**
     * Compile and run statements as [[query]] does, passing the rows of the last query to `emit` as
@@ -351,7 +446,8 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
         Iterator.from(1).map(i => s"db${i}")
     ).find(a => !taken.contains(a.toLowerCase) && session.canBeDatabaseAlias(a)).get
     try
-      query(s"create database ? as ${alias} if not exists\nuse database ${alias}", Seq(path))
+      val text = s"create database ? as ${alias} if not exists\nuse database ${alias}"
+      queryUnrecorded(QueryParameters.bind(text, Seq(path), QueryLanguage.Wvlet), () => false)
     catch
       case e: WvletLangException =>
         throw e
@@ -493,6 +589,7 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
           () =>
             newDefs.foreach((key, defText) =>
               definitions(key) = CompilationUnit.fromWvletString(defText)
+              definitionVersion += 1
             )
             updateViews(compileResult.typedPlans)
       )
@@ -583,7 +680,8 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
             openCursors.synchronized(openCursors -= cursor)
             closeStream(s)
           ,
-          () => s.cancel()
+          () => s.cancel(),
+          isStreaming = true
         )
         cursorRef = cursor
         openStreams += s
@@ -598,7 +696,8 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
             openCursors.synchronized(openCursors -= cursor)
             s.close()
           ,
-          arrowWriter = s.writeArrow(WvletEmbed.arrowBatchBytes, _)
+          arrowWriter = s.writeArrow(WvletEmbed.arrowBatchBytes, _),
+          rowCount = Some(s.rowCount)
         )
         openCursors.synchronized(openCursors += cursor)
         cursor
@@ -608,7 +707,8 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
           r.columns,
           r.rows.iterator,
           () => (),
-          arrowWriter = ResultArrow.encodeRows(t, WvletEmbed.arrowBatchBytes, _)
+          arrowWriter = ResultArrow.encodeRows(t, WvletEmbed.arrowBatchBytes, _),
+          rowCount = Some(r.rows.size.toLong)
         )
       case _ =>
         WvletEmbedCursor(
@@ -663,6 +763,7 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
     }
     cancel()
     closeEngine()
+    history.foreach(_.flush())
 
   private def closeEngine(): Unit = synchronized {
     if !closed then
@@ -688,6 +789,8 @@ object WvletEmbed:
 
   private[lang] val otherQueryRows = 100
 
+  private val allInMemory = PlanExecutor.FinalQueryOutput.Spooled(Long.MaxValue)
+
   /** The schema registered tables belong to */
   val schemaName: String = "main"
 
@@ -695,14 +798,16 @@ object WvletEmbed:
   def open(): WvletEmbed = open(".")
 
   /** Open an engine that resolves relative paths against `baseDir` */
-  def open(baseDir: String): WvletEmbed = WvletEmbed(baseDir, None)
+  def open(baseDir: String): WvletEmbed = open(WvletEmbedConfig(baseDir))
 
   /**
     * Open an engine that also reaches the connectors of `profile`, as `<connector>.<table>` and
     * with `use <connector>`: on the JVM, OLTP tables (`type: oltp`) and other connector types. The
     * in-process engine stays the default engine, unless the profile's default engine is one
     */
-  def open(baseDir: String, profile: Profile): WvletEmbed = WvletEmbed(baseDir, Some(profile))
+  def open(baseDir: String, profile: Profile): WvletEmbed = open(
+    WvletEmbedConfig(baseDir).withProfile(profile)
+  )
 
   /**
     * Open an engine with options, such as a database to keep tables in
@@ -716,8 +821,16 @@ object WvletEmbed:
     * @throws WvletLangException
     *   when the database can't be opened or created
     */
-  def open(config: WvletEmbedConfig): WvletEmbed =
-    val engine = WvletEmbed(config.baseDir, config.profile)
+  def open(config: WvletEmbedConfig): WvletEmbed = open(
+    config,
+    if config.history then
+      QueryHistory.ofUser
+    else
+      None
+  )
+
+  private[lang] def open(config: WvletEmbedConfig, history: Option[QueryHistory]): WvletEmbed =
+    val engine = new WvletEmbed(config, history)
     try
       config.database.foreach(engine.openDatabase)
       engine

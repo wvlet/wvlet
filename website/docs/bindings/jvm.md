@@ -127,6 +127,10 @@ Write `?` for each value in a query, and pass the values in order: `query(text, 
 - A value is a string, a number, a boolean, `null`, or a date or time of `java.time` or `java.sql`.
 - A `?` in a string, a quoted name, or a comment is not a parameter.
 
+## Query history
+
+Queries are recorded in `~/.wvlet/history` on your computer, with their duration, status, and error, but without the values of parameters. [Query history](query-history.md) shows how to read, delete, and turn it off. To turn it off for one engine, use `WvletEmbedConfig().withHistory(false)`. `withClient("myapp")` names your program in the history.
+
 ## Connectors
 
 `WvletEmbed.open(baseDir, profile)` also reaches the connectors of a profile ([connectors](../connectors/index.md)), as `<connector>.<table>` and with `use <connector>`. The in-process engine stays the default engine. Build the profile in code, or load one from `~/.wvlet/profiles.json` with `Profile.getProfile("name")`.

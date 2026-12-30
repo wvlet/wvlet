@@ -122,6 +122,55 @@ static int read_database(const char *dir) {
   return failures;
 }
 
+/* Runs this program again with `env` and returns whether it succeeded */
+static int run_again(const char *program, const char *mode, const char *dir, char **env) {
+  // Without a shell, which would lose DYLD_LIBRARY_PATH on macOS
+  char *args[] = {(char *)program, (char *)mode, (char *)dir, NULL};
+  pid_t pid = 0;
+  int status = -1;
+  fflush(stdout);
+  if (posix_spawn(&pid, program, NULL, NULL, args, env) == 0) waitpid(pid, &status, 0);
+  return status == 0;
+}
+
+/* Run as `test-c-engine record <folder>`, with WVLET_HOME=<folder> */
+static int record_queries(const char *dir) {
+  int64_t engine = wvlet_engine_open(NULL);
+  wvlet_free_string(wvlet_engine_query_json(engine, "select 1 as recorded"));
+  wvlet_engine_close(engine);
+  engine = wvlet_engine_open("{\"history\":false}");
+  wvlet_free_string(wvlet_engine_query_json(engine, "select 2 as not_recorded"));
+  char query[512];
+  snprintf(query, sizeof(query), "import database '%s/history' as history", dir);
+  wvlet_free_string(wvlet_engine_query_json(engine, query));
+  char *r = wvlet_engine_query_json(
+      engine, "from history.queries select query, status, client, row_count");
+  expect(contains(r, "[[\"select 1 as recorded\",\"succeeded\",\"c\",1]]"),
+         "read the query history", r);
+  wvlet_free_string(r);
+  wvlet_engine_close(engine);
+  return failures;
+}
+
+static void test_history(const char *program) {
+  char dir[] = "/tmp/wvlet-c-history-XXXXXX";
+  expect(mkdtemp(dir) != NULL, "make a home folder", NULL);
+  char home[256];
+  snprintf(home, sizeof(home), "WVLET_HOME=%s", dir);
+  // A new environment, since the library may keep a copy of this process's
+  char *env[1024];
+  int n = 0;
+  for (char **e = environ; *e != NULL && n < 1020; e++) {
+    if (strncmp(*e, "WVLET_H", 7) != 0) env[n++] = *e;
+  }
+  env[n++] = home;
+  env[n] = NULL;
+  expect(run_again(program, "record", dir, env), "record queries in a process", NULL);
+  char command[1024];
+  snprintf(command, sizeof(command), "rm -r '%s'", dir);
+  if (system(command) != 0) printf("could not remove %s\n", dir);
+}
+
 static void test_database(const char *program) {
   char dir[] = "/tmp/wvlet-c-engine-XXXXXX";
   expect(mkdtemp(dir) != NULL, "make a folder", NULL);
@@ -132,13 +181,7 @@ static void test_database(const char *program) {
   wvlet_free_string(r);
   wvlet_engine_close(engine);
 
-  // Without a shell, which would lose DYLD_LIBRARY_PATH on macOS
-  char *args[] = {(char *)program, "read", dir, NULL};
-  pid_t pid = 0;
-  int status = -1;
-  fflush(stdout);
-  if (posix_spawn(&pid, program, NULL, NULL, args, environ) == 0) waitpid(pid, &status, 0);
-  expect(status == 0, "run a second process", NULL);
+  expect(run_again(program, "read", dir, environ), "run a second process", NULL);
 
   char command[1024];
   snprintf(command, sizeof(command), "rm -r '%s'", dir);
@@ -152,6 +195,7 @@ static void test_database(const char *program) {
 
 int main(int argc, char **argv) {
   if (argc == 3 && strcmp(argv[1], "read") == 0) return read_database(argv[2]);
+  if (argc == 3 && strcmp(argv[1], "record") == 0) return record_queries(argv[2]);
   int64_t engine = wvlet_engine_open("{\"baseDir\":\"../spec/tpch/data\"}");
   expect(engine > 0, "open an engine", NULL);
 
@@ -195,6 +239,7 @@ int main(int argc, char **argv) {
   test_params(engine);
   test_cancel(engine);
   test_database(argv[0]);
+  test_history(argv[0]);
 
   expect(wvlet_engine_close(engine) == 0, "close the engine", NULL);
   expect(wvlet_engine_cancel(engine) == -1, "reject a cancel of a closed engine", NULL);
