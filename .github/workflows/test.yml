@@ -62,8 +62,11 @@ jobs:
               - 'website/docs/for-ai-agents.md'
               # FlowDocExamplesTest runs its examples
               - 'website/docs/syntax/flow.md'
-            # DocExamplesTest runs every ```wvlet run block of the docs and the blog on the browser engine
+            # DocExamplesTest runs every ```wvlet run block of the docs and the blog on the browser engine.
+            # CliReferenceTest reads the command lines of the docs and the READMEs
             docs:
+              - 'README.md'
+              - 'sdks/cli-node/README.md'
               - 'website/docs/**'
               - 'website/blog/**'
             lstore:
@@ -190,8 +193,8 @@ jobs:
       # The linked Scala.js code imports koffi
       - name: Install pnpm dependencies
         run: pnpm install --frozen-lockfile
-      - name: Run the docs' runnable examples
-        run: JVM_OPTS=-Xmx4g ./sbt "docsRunner/testOnly *DocExamplesTest"
+      - name: Run the docs' runnable examples, and compare the CLI reference with the CLI
+        run: JVM_OPTS=-Xmx4g ./sbt "docsRunner/testOnly *DocExamplesTest" "cli/testOnly *CliReferenceTest"
   test_js:
     name: Scala.js
     needs: changes

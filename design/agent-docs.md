@@ -25,5 +25,6 @@ This page owns the docs that teach AI agents to write Wvlet: the `for-ai-agents`
   - `` ```wvlet run `` compiles and runs on DuckDB, and its `test` lines must pass. Prefer this, with inline `val t(...) = [[...]]` tables.
     - Under `website/docs`, `run` also adds a Run button and is checked on the in-browser engine by `DocExamplesTest` (see [testing](testing.md#ratchets-and-gates)), so a `run` block in `for-ai-agents.md` must pass both.
   - `` ```wvlet skip `` marks fragments that are not complete statements.
+- `./sbt "cli/testOnly *CliReferenceTest"` fails when a `wvlet ...` command line in the skill, the website docs, or a README uses a command or option that doesn't exist; see [testing](testing.md#ratchets-and-gates).
 - `./sbt "langJVM/testOnly *SkillFreshnessTest"` fails when a keyword in `WvletToken` appears in no code example of the skill. Add an example, or list the keyword in `SkillFreshnessTest.notInSkill` with a reason.
 - The reserved-keyword list in `references/syntax.md` is generated: `./sbt "langJVM/Test/runMain wvlet.lang.compiler.parser.SkillKeywordGenerator"`.

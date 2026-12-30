@@ -10,6 +10,7 @@ A docs-only PR targets `main`, which deploys the site when it is merged. Docs of
 - **Guide or reference.** Guides carry the common path. Option lists, limits, and edge cases go on a reference page, linked from the guide. Give a niche feature its own page.
 - **Revise before adding.** A new feature changes the sentence or example that covers it; don't append a bullet per PR. If a page outgrows its topic, split it.
 - **Make examples runnable.** Mark a ```` ```wvlet run ```` block when it runs as is on the TPC-H tables (`nation`, `tpch.tiny.customer`) or inline `val` rows: the page gets a Run button, and CI runs it (`./sbt "docsRunner/testOnly *DocExamplesTest"`). Test it locally with `./sbt docsRunner/fullLinkJS && pnpm run build-runner` before `pnpm --filter website run start`.
+- **List every CLI command and option in `docs/usage/cli-reference.md`**, in a ```` ```bash title="Usage" ```` block and an option table. CI compares them with the CLI and checks the `wvlet ...` command lines of every page (`./sbt "cli/testOnly *CliReferenceTest"`).
 - **Set `sidebar_label` (and `title`, if a component comes before the `# ` heading).** Otherwise the sidebar and the browser tab show the file name.
 - **A new engine or way to run Wvlet** gets a row in the table of `docs/engines/index.md` and a page under "Run Wvlet Anywhere" in `sidebars.ts`.
 
