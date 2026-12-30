@@ -11,6 +11,8 @@ import wvlet.uni.test.UniTest
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters.*
 
 /**
@@ -179,9 +181,20 @@ class SmallReadsTest extends UniTest:
   }
 
   test("should fill the window at once with limit_first_parts off") {
-    val (rows, n) = reads(s"from '${file}' select id limit 10", Optimization.LimitFirstParts)
-    rows shouldBe (0L until 10L).map(Seq(_))
-    n > 1 shouldBe true
+    val q      = s"from '${file}' select id limit 10"
+    val engine = engineWith(Optimization.LimitFirstParts)
+    run(q, engine)
+    // The limit cancels the reads that haven't started when the first one's rows arrive
+    val two = CountDownLatch(2)
+    server.beforeGet =
+      _ =>
+        two.countDown()
+        two.await(30, TimeUnit.SECONDS)
+    try
+      run(q, engine) shouldBe (0L until 10L).map(Seq(_))
+      two.getCount shouldBe 0L
+    finally
+      server.beforeGet = _ => ()
   }
 
   test("should return the same rows from scans of no columns with and without row_count_scans") {
