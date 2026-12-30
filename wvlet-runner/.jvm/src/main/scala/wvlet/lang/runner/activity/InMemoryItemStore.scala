@@ -37,6 +37,10 @@ class InMemoryItemStore extends ItemStore:
     items.values.filter(r => r.runId == runId && r.stageName == stageName).toList
   }
 
+  private[activity] def listItemsOf(runId: String): List[ItemRecord] = synchronized {
+    items.values.filter(_.runId == runId).toList
+  }
+
   /** Apply `f` to the item when `cond` holds; returns whether it was applied */
   private def updateIf(
       itemId: String

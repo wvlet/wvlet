@@ -98,9 +98,9 @@ To replace the host, stop the server, and start one with the same [settings fold
 | --- | --- |
 | Privileges that users gave with `grant`, and names of [shared databases](#shared-databases) that they created | Files of the settings folder, such as `access.json` and `databases.json`: copy them yourself |
 | [API tokens](#api-tokens), and which are revoked | What users and orgs [read so far](#usage-and-limits), so daily limits start again at zero |
-| [Deployed projects](../syntax/model-pipelines.md#deploy) with all revisions, their schedules, and their flow runs | Tables that projects save on the Wvlet engine without a warehouse. Save them to [Iceberg tables](../engines/wvlet-engine-tables-reference.md) in a bucket |
-| The [job history](#job-history), and flow runs that were waiting | Work items of [activities](../syntax/flow.md), and logs and output files of [commands on machines](#commands-on-machines) |
-| The [audit log](#audit-log) | The query event log |
+| [Deployed projects](../syntax/model-pipelines.md#deploy) with all revisions, their schedules, and their flow runs | Tables that projects save on the Wvlet engine, unless [the profile keeps them in a bucket](#project-tables-in-a-bucket) |
+| The [job history](#job-history), and flow runs that were waiting | The query event log |
+| The [audit log](#audit-log), work items of [activities](../syntax/flow.md), and logs and outputs of [commands on machines](#commands-on-machines) | |
 
 - **Make the bucket private.** The folder holds statements of all users. Queries can't read it, and the server doesn't start when `allowRemote`, a [storage location](#storage-locations), or `clusterExchange` overlaps it, or with `duckdbExternalAccess`.
 - The server uses its default credentials for the bucket, and needs to read, list, create, and delete objects in the folder. Turn on versioning of the bucket, to be able to undo a deletion. Don't expire objects with a lifecycle rule, except under `audit/`: a missing one can make the state unreadable.
@@ -110,6 +110,40 @@ To replace the host, stop the server, and start one with the same [settings fold
 - With an [access policy](#access-control), `access.json` is only read, and can be read-only. `grant` and `revoke` change what is in the bucket. A privilege that `access.json` gives can't be revoked with a statement: remove it from the file.
 - The job history is in the folder too, so `jobLog` can't be set beside `stateStore`.
 - Nothing is copied from a server that kept its state on disk: deploy the projects and create the tokens again. The server logs what it doesn't read. If you remove `stateStore` again, the old state on the disk counts, with tokens that you may have replaced since. Delete `api-tokens.json` in `jobsDir` first if they must not work.
+
+#### Tables of projects {#project-tables-in-a-bucket}
+
+By default, tables that a project saves on the Wvlet engine are on the server's disk, also with `stateStore`. To keep them in a bucket, name a folder for them in the connector of the server's profile:
+
+```json title='~/.wvlet/profiles.json'
+{
+  "profiles": [
+    {
+      "name": "server",
+      "connectors": [
+        { "name": "wvlet", "type": "wvlet", "catalog": "wvlet", "schema": "main",
+          "properties": { "lstore": "s3://my-bucket/tables/main" } }
+      ]
+    }
+  ]
+}
+```
+
+Allow the server to read it with a [storage location](#storage-locations), and grant that location to nobody. Users then need a privilege on a table to read it, and can't read its files:
+
+```jsonc title='~/.wvlet/server/locations.jsonc'
+{ "locations": { "tables": { "path": "s3://my-bucket/tables/" } } }
+```
+
+A project's runs act as the user who deployed it or its `runAs`, without the admin role. With an access policy, let that user save tables. Runs call the catalog `memory`, while queries call it `wvlet`:
+
+```wvlet
+grant usage on catalog memory to user 'etl@example.com'
+grant usage on schema memory.main to user 'etl@example.com'
+grant create on schema memory.main to user 'etl@example.com'
+```
+
+All projects of the server share these tables, so give tables of two projects different names or schemas. The folder must be outside of the one of `stateStore`.
 
 ## Running queries remotely
 

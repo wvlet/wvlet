@@ -70,7 +70,8 @@ class MachineTasks(
     audit: AccessAudit,
     clock: () => Long = () => System.currentTimeMillis(),
     launchers: Map[String, QuerierLauncher] = Map.empty,
-    launchExecutor: Option[Executor] = None
+    launchExecutor: Option[Executor] = None,
+    archiveOf: String => Option[TaskLogArchive] = _ => None
 ) extends AutoCloseable
     with LogSupport:
   import MachineTasks.*
@@ -131,12 +132,17 @@ class MachineTasks(
   private var lastTick  = clock()
   private var closed    = false
 
-  private val logs = TaskLogs(s"${store.config.dir}/${LogFolder}", config.logs)
+  private val logs = TaskLogs(
+    s"${store.config.dir}/${LogFolder}",
+    config.logs,
+    archiveOf(LogFolder)
+  )
 
   // What tasks wrote to $WVLET_OUTPUT. Flows read it once the task has ended
   private val outputs = TaskLogs(
     s"${store.config.dir}/${OutputFolder}",
-    config.logs.copy(perTask = MaxOutputBytes)
+    config.logs.copy(perTask = MaxOutputBytes),
+    archiveOf(OutputFolder)
   )
 
   // Runners, and readers that follow a log, call every few seconds

@@ -14,6 +14,7 @@
 package wvlet.lang.server.job
 
 import wvlet.lang.api.v1.job.TaskLogPage
+import wvlet.uni.io.FileInfo
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.OpenOptions
@@ -21,6 +22,7 @@ import wvlet.uni.io.PermSet
 import wvlet.uni.log.LogSupport
 
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 import scala.util.Using
 import scala.util.control.NonFatal
 
@@ -42,12 +44,52 @@ object TaskLogLimits:
   * The output of tasks, a UTF-8 file per job in `dir`.
   *
   * Offsets are in bytes. A reader that continues from `nextOffset` never gets part of a character
+  *
+  * @param archive
+  *   gets everything before the file does, and gives a server on another host what it has
   */
-class TaskLogs(dir: String, val limits: TaskLogLimits = TaskLogLimits()) extends LogSupport:
+class TaskLogs(
+    dir: String,
+    val limits: TaskLogLimits = TaskLogLimits(),
+    archive: Option[TaskLogArchive] = None
+) extends LogSupport:
   private val root = IOPath.parse(dir)
 
   // Guards the files, and wakes up readers that wait for more
   private val lock = Object()
+
+  // Taken before `lock`, so that readers of other logs don't wait for the archive
+  private val jobLocks = Array.fill(64)(Object())
+
+  // The jobs whose files have all that the archive has
+  private val fetched = ConcurrentHashMap.newKeySet[String]()
+
+  private def withJob[A](jobId: String)(body: => A): A =
+    if archive.isEmpty then
+      lock.synchronized(body)
+    else
+      jobLocks(Math.floorMod(jobId.hashCode, jobLocks.length)).synchronized(body)
+
+  private def fetch(jobId: String): Unit = archive
+    .filterNot(_ => fetched.contains(jobId))
+    .foreach { a =>
+      withJob(jobId) {
+        if !fetched.contains(jobId) then
+          val size  = fileSizeOf(jobId)
+          val parts = a.readFrom(jobId, size)
+          lock.synchronized {
+            // Unless a sweep deleted the file meanwhile
+            if fileSizeOf(jobId) == size then
+              parts.foreach(write(jobId, _))
+              fetched.add(jobId)
+          }
+      }
+    }
+
+  private def write(jobId: String, bytes: Array[Byte]): Unit =
+    createFolder()
+    FileSystem.appendBytes(fileOf(jobId), bytes)
+    lock.notifyAll()
 
   private def fileOf(jobId: String): IOPath =
     require(jobId.matches("[A-Za-z0-9_-]+"), s"Invalid job id: ${jobId}")
@@ -65,6 +107,10 @@ class TaskLogs(dir: String, val limits: TaskLogLimits = TaskLogLimits()) extends
 
   /** The bytes of a job's log, 0 without one */
   def sizeOf(jobId: String): Long =
+    fetch(jobId)
+    fileSizeOf(jobId)
+
+  private def fileSizeOf(jobId: String): Long =
     val f = fileOf(jobId)
     if FileSystem.exists(f) then
       FileSystem.info(f).size
@@ -76,19 +122,24 @@ class TaskLogs(dir: String, val limits: TaskLogLimits = TaskLogLimits()) extends
     * the log has already isn't added again, so that a runner may resend a request whose answer was
     * lost. Nothing is added after a gap, or past the limit
     */
-  def append(jobId: String, offset: Long, text: String): Long = lock.synchronized {
-    val size  = sizeOf(jobId)
-    val bytes = text.getBytes(StandardCharsets.UTF_8)
-    val known = size - offset
-    if offset < 0 || known < 0 || known >= bytes.length || offset + bytes.length > limits.perTask
-    then
-      size
-    else
-      createFolder()
-      FileSystem.appendBytes(fileOf(jobId), bytes.drop(known.toInt))
-      lock.notifyAll()
-      offset + bytes.length
-  }
+  def append(jobId: String, offset: Long, text: String): Long =
+    withJob(jobId) {
+      val size  = sizeOf(jobId)
+      val bytes = text.getBytes(StandardCharsets.UTF_8)
+      val known = size - offset
+      if offset < 0 || known < 0 || known >= bytes.length || offset + bytes.length > limits.perTask
+      then
+        size
+      else
+        val added = bytes.drop(known.toInt)
+        if archive.forall(_.add(jobId, size, added)) then
+          lock.synchronized(write(jobId, added))
+          offset + bytes.length
+        else
+          // An earlier try arrived although it failed. The sender goes on after it
+          fetched.remove(jobId)
+          sizeOf(jobId)
+    }
 
   /**
     * Up to `maxBytes` of a log.
@@ -96,8 +147,12 @@ class TaskLogs(dir: String, val limits: TaskLogLimits = TaskLogLimits()) extends
     * @param offset
     *   where to begin; None for the end of the log
     */
-  def read(jobId: String, offset: Option[Long], maxBytes: Int): TaskLogPage = lock.synchronized {
-    val size = sizeOf(jobId)
+  def read(jobId: String, offset: Option[Long], maxBytes: Int): TaskLogPage =
+    fetch(jobId)
+    lock.synchronized(readFile(jobId, offset, maxBytes))
+
+  private def readFile(jobId: String, offset: Option[Long], maxBytes: Int): TaskLogPage =
+    val size = fileSizeOf(jobId)
     val from = offset.getOrElse(size - maxBytes).max(0L).min(size)
     if size == 0 then
       TaskLogPage()
@@ -122,16 +177,16 @@ class TaskLogs(dir: String, val limits: TaskLogLimits = TaskLogLimits()) extends
         from + end,
         size
       )
-  }
 
   /** All of a log, which must fit in memory */
   def readAll(jobId: String): String = read(jobId, Some(0L), limits.perTask.toInt).text
 
   /** Waits until a log has more than `offset` bytes, `isDone`, or `millis` passed */
   def await(jobId: String, offset: Long, millis: Long)(isDone: => Boolean): Unit =
+    fetch(jobId)
     val until = System.nanoTime() + millis * 1000000L
     lock.synchronized {
-      while sizeOf(jobId) <= offset && !isDone && System.nanoTime() < until do
+      while fileSizeOf(jobId) <= offset && !isDone && System.nanoTime() < until do
         lock.wait(((until - System.nanoTime()) / 1000000L).max(1L).min(1000L))
     }
 
@@ -143,6 +198,7 @@ class TaskLogs(dir: String, val limits: TaskLogLimits = TaskLogLimits()) extends
     * None for a job that is gone
     */
   def sweep(isActive: String => Option[Boolean]): Unit =
+    archive.foreach(_.sweep(isActive, limits.total))
     if FileSystem.isDirectory(root) then
       val logs = FileSystem
         .listInfo(root)
@@ -150,8 +206,11 @@ class TaskLogs(dir: String, val limits: TaskLogLimits = TaskLogLimits()) extends
         .map(f => f -> isActive(f.fileName.stripSuffix(".log")))
       // No reader has a file open while this holds the lock
       lock.synchronized {
-        logs.collect { case (f, None) =>
+        def delete(f: FileInfo): Unit =
           FileSystem.deleteIfExists(f.path)
+          fetched.remove(f.fileName.stripSuffix(".log"))
+        logs.collect { case (f, None) =>
+          delete(f)
         }
         val kept = logs.collect { case (f, Some(active)) =>
           (f, active)
@@ -163,7 +222,7 @@ class TaskLogs(dir: String, val limits: TaskLogLimits = TaskLogLimits()) extends
           .sortBy(_.lastModified.map(_.toEpochMilli).getOrElse(0L))
           .foreach { f =>
             if total > limits.total then
-              FileSystem.deleteIfExists(f.path)
+              delete(f)
               total -= f.size
           }
       }

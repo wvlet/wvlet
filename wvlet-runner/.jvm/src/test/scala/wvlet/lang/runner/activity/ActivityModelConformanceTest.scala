@@ -79,6 +79,7 @@ class ActivityModelConformanceTest extends UniTest:
 
   private def withStores(body: (String, ItemStore) => Unit): Unit =
     body("in-memory", InMemoryItemStore())
+    body("journaled", JournaledItemStore(MemoryItemJournal()))
     Using.resource(newSQLiteStore())(store => body("sqlite", store))
 
   private def item(itemId: String, state: String): ItemRecord = ItemRecord(
