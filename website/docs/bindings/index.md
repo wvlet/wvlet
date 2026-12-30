@@ -6,7 +6,7 @@ description: "Use Wvlet from Python, Java, Scala, C, Rust, TypeScript, or any JD
 
 # Language Bindings
 
-Use Wvlet from your own code. Some bindings run queries in your process on the [Wvlet engine](../engines/wvlet-engine.md), and all of them compile Wvlet queries to SQL for another engine. See [Embedding](../engines/wvlet-engine-embedding.md) for what the in-process engine gives your application.
+Use Wvlet from your own code. Some bindings run queries in your process on the [Wvlet engine](../engines/wvlet-engine.md), and most of them compile Wvlet queries to SQL for another engine. See [Embedding](../engines/wvlet-engine-embedding.md) for what the in-process engine gives your application.
 
 | Language | Run queries in-process | Compile to SQL |
 | --- | --- | --- |
@@ -44,7 +44,7 @@ Or compile a query to SQL for another engine:
 from wvlet import compile
 
 sql = compile("from users select name, age where age > 18")
-print(sql)  # SELECT name, age FROM users WHERE age > 18
+print(sql)  # select name, age from users where age > 18
 ```
 
 ### [TypeScript/JavaScript SDK](typescript.md)
@@ -71,7 +71,7 @@ Or compile a query to SQL for another engine:
 import { compile } from '@wvlet/wvlet';
 
 const sql = compile('from users select name, age where age > 18');
-console.log(sql);  // SELECT name, age FROM users WHERE age > 18
+console.log(sql);  // select name, age from users where age > 18
 ```
 
 It is pure JavaScript, compiled with Scala.js, so it needs no native library.

@@ -117,7 +117,7 @@ for i in range(1, 21) until (from passes where pass = i and changed = 0) {
 }
 ```
 
-`wvlet compile` can't check the condition without running the queries, so it generates every iteration of a loop over constant values and warns.
+`wvlet compile` can't check the condition without running the queries, so it generates every iteration of a loop over an array of constants and warns. For a computed array such as `range(1, 21)`, or a query, it generates no SQL for the loop.
 
 Iterations run one after another in order, and an error stops the loop. The body can contain any statements, including `test` assertions (checked on every iteration; expected values must be constants, not the loop variable) and nested `for` loops.
 
@@ -156,7 +156,7 @@ List the catalogs:
 show catalogs
 ```
 
-On a database connector, these commands list the database's tables, schemas, and catalogs. `show models` lists the models that the working folder defines.
+On a database connector, these commands list the database's tables, schemas, and catalogs. `show models` lists the models that the working folder defines, and the built-in `wv_schemas` and `wv_tables`.
 
 | Statement | Description | SQL equivalent |
 | --- | --- | --- |
@@ -193,7 +193,7 @@ where column_name like '%name%'
 explain from nation where n_regionkey = 1
 ```
 
-`debug { ... }` adds a side path at one line of a query. The operators inside the braces run on that line's rows, and their result is shown separately. The query then continues from the same rows, so its result doesn't change. In the [playground](../usage/playground.md), the **Debug** panel shows the rows of every `debug` block. A `test` inside a `debug` block checks that block's result; see [Test Syntax](./test-syntax.md).
+`debug { ... }` adds a side path at one line of a query. The operators inside the braces run on that line's rows. `wvlet run` writes their result to its log file, `target/wvlet-out.log` in a project folder. The query then continues from the same rows, so its result doesn't change. In the [playground](../usage/playground.md), the **Debug** panel shows the rows of every `debug` block. A `test` inside a `debug` block checks that block's result; see [Test Syntax](./test-syntax.md).
 
 ```wvlet
 from orders

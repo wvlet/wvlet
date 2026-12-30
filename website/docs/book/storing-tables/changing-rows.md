@@ -22,6 +22,7 @@ where item = 'ink'
 delete
 
 from sales
+order by item desc
 ```
 
 ```bash

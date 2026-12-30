@@ -5,7 +5,7 @@ sidebar_label: Coming from SQL
 
 # Coming from SQL
 
-Wvlet runs your SQL as it is, so you can keep your queries and move to flow style one query at a time. This page shows how to run `.sql` files, convert a query with `wvlet to_wvlet`, and read each SQL clause as a Wvlet operator.
+Wvlet runs most SQL queries as they are, so you can keep them and move to flow style one query at a time. It reports what it doesn't support, such as `||` (write `concat(a, b)`). This page shows how to run `.sql` files, convert a query with `wvlet to_wvlet`, and read each SQL clause as a Wvlet operator.
 
 ## Run your SQL as it is
 

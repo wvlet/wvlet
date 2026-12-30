@@ -18,7 +18,7 @@ Ctrl-C during a query cancels only that query on every CLI, and tables saved ear
 
 To stop long queries without watching them, set a timeout with `timeout 30s` (or `500ms`, `5m`, `1h`), or start the shell with `wvlet repl --timeout 30s`. A query that takes longer fails with `OPERATION_TIMED_OUT`, and the session stays usable. `timeout off` removes it, and `timeout` alone shows it. The time includes compiling the query, but not showing its result. On the npm `wvlet`, a DuckDB statement can't be stopped midway: the timeout is reported when it ends.
 
-Queries run on the in-process [wvlet engine](../engines/wvlet-engine.md) by default. Start the shell with `wvlet repl -t duckdb` to run on DuckDB instead (needed for `sql"..."` / `execute` statements and `.duckdb` files), or with `wvlet repl -p <name>` to use a [profile](cli-reference.md#profile-configuration).
+Queries run on the in-process [wvlet engine](../engines/wvlet-engine.md) by default. Start the shell with `wvlet repl -t duckdb` to run on DuckDB instead (needed for `execute` statements, `sql"..."` that uses DuckDB's own functions, and `.duckdb` files), or with `wvlet repl -p <name>` to use a [profile](cli-reference.md#profile-configuration).
 
 ## Commands
 
@@ -34,6 +34,7 @@ wv> help
  context    : Show current database context (catalog and schema)
  clip       : Clip the last query and result to the clipboard
  clip-result: Clip the last result to the clipboard in TSV format
+ clip-query : Clip the last query to the clipboard
  rows       : Set the maximum number of query result rows to display (default: 40)
  col-width  : Set the maximum column width to display (default: 150)
  timeout    : Stop queries that take longer, e.g., timeout 30s, or timeout off (default)

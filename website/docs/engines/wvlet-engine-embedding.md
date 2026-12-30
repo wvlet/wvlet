@@ -25,4 +25,4 @@ with wvlet.connect(base_dir="data") as conn:
 
 Every binding returns the same result: columns with names and Wvlet types, and rows by column position. A connection is one session, so models and tables that one query defines stay visible to the next.
 
-TypeScript can't run queries in-process yet: its [SDK](../bindings/typescript.md) compiles Wvlet to SQL. To run queries from Node.js, use the [npm CLI](../usage/install.md#npm).
+In Node.js, the [TypeScript SDK](../bindings/typescript.md) runs queries in your process. In browsers, it only compiles Wvlet to SQL.

@@ -53,7 +53,7 @@ To run the flow every night at 2:00 UTC, keep `wvlet flow scheduler` running in 
 
 The report works, and you can take it further on your own:
 
-- Add an order with one item that has no price. Change the expected number of rows to 7, and run the tests again. The second test fails. Then decide what the report should show for such an item.
+- Add an order with one item that has no price. Change the expected number of rows to 7, and run `wvlet build`. The second test fails. Then decide what the report should show for such an item.
 - Add a `category` to the price list, and report the revenue of each category.
 - Add a stage that runs when `lines` fails, so that you find out about a missing file.
 - Run the tests on DuckDB with `-t duckdb`.

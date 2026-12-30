@@ -30,7 +30,7 @@ Each row covers `[start, end)`: it includes its start and excludes its end. A jo
 
 - Rows with a NULL start or end are dropped.
 - Rows whose end is not after their start are empty and dropped.
-- `start` and `end` can be columns or expressions of a number, date, or timestamp type, the same type for both.
+- `start` and `end` can be columns or expressions of a number, date, timestamp, or string type, the same type for both.
 
 ## Count intervals over time
 

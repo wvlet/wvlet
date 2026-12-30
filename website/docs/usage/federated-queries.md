@@ -104,7 +104,7 @@ group by a.path
 agg o.amount.sum as revenue
 ```
 
-Every row a warehouse returns travels to your machine, so filter both sides. A query that would read more than 1,000,000 rows from a Trino or Snowflake connector fails before it runs (see [Keep remote reads small](#keep-remote-reads-small)).
+Every row a warehouse returns travels to your machine, so filter both sides. A query that would read more than 1,000,000 rows from a Trino, Snowflake, or Hive connector fails (see [Keep remote reads small](#keep-remote-reads-small)).
 
 ### Add Slack data
 
@@ -149,11 +149,11 @@ The body runs there also when another model reads the pinned one. A save on a co
 
 ### Move data between connectors in a flow
 
-In a [flow](../syntax/flow.md), each stage can run on a different connector with `stage <name> in <connector>`. A stage reads the earlier stages' results wherever they ran:
+In a [flow](../syntax/flow.md), each stage can run on a different connector with `stage <name> in <connector>`. A stage can read tables of any connector, but a stage that reads another stage must run on the same connector as that stage:
 
 ```wvlet
 flow daily_report = {
-  stage recent = from td.www_access | where time > 1700000000
+  stage recent in local = from td.www_access | where time > 1700000000
   stage summary in local = from recent | group by path | agg _.count as pv
 }
 ```
@@ -197,18 +197,18 @@ To estimate rows, `explain` asks Trino (`SHOW STATS`) and DuckDB (`EXPLAIN`) abo
 
 Rows that travel from a warehouse to the Wvlet engine cost transfer time, and on Trino and Snowflake also warehouse resources. Wvlet keeps them few by sending each connector its share of the query: filters, the columns used, `limit`, and joins and aggregations over that connector's tables. You help it by:
 
-- **Filtering on the warehouse table's columns.** `where a.time > 1700000000` runs in Trino. Filters comparing `float` or `double` values or calling functions run on the Wvlet engine after the rows arrive, so add a plain comparison next to them when you can (the [reference](federated-queries-reference.md#what-each-connector-runs) lists what stays local).
+- **Filtering on the warehouse table's columns.** `where a.time > 1700000000` runs in Trino. Filters comparing `float` or `double` values or calling functions run on the Wvlet engine after the rows arrive, and one such condition also keeps the other conditions on the same table there (the [reference](federated-queries-reference.md#what-each-connector-runs) lists what stays local).
 - **Aggregating early.** `group by` over one warehouse's tables runs in that warehouse, and the sums, counts, minimums, and maximums below a cross-connector join are partly computed there too.
 - **Letting a warehouse take small local inputs.** With `"acceptLocalRows": true` on its connector, a join input of up to 1,000 rows from your machine goes into the warehouse query, so the warehouse runs the join. See [The data boundary](#the-data-boundary) first.
 
-A statement reads at most 1,000,000 rows from each Trino or Snowflake connector. When a connector's estimate is over the limit, the query fails before it starts; without an estimate, it fails once that many rows have arrived:
+A statement reads at most 1,000,000 rows from each Trino, Snowflake, or Hive connector. When a connector's estimate is over the limit, the query fails before it starts; without an estimate, it fails once that many rows have arrived:
 
 ```text
 The statement would read about 3200000 rows from connector 'td', more than its limit of 1000000.
 Add a filter, or raise maxRemoteRows in the connector's profile entry
 ```
 
-Add a filter, or raise the limit for that connector with `"properties": { "maxRemoteRows": 5000000 }` (`0` turns it off). DuckDB and other connectors have no limit unless you set one.
+Add a filter, or raise the limit for that connector with `"properties": { "maxRemoteRows": 5000000 }` (`0` turns it off). DuckDB and the remaining connectors have no limit unless you set one.
 
 ## The data boundary
 

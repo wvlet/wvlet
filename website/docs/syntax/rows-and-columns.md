@@ -310,7 +310,7 @@ sample 30%;
 
 ### Reading file schemas
 
-Wvlet reads a file's column names and types when it compiles the query. It reads the footer of a Parquet file, scans the values of a CSV file, and reads the first 20,480 records of a JSON file. A JSON field that first appears after those records is not in the schema. Wvlet keeps the schema until the file changes, so compiling the query again doesn't read the file again.
+Wvlet reads a file's column names and types when it compiles the query. It reads the footer of a Parquet file, scans the values of a CSV file, and reads the first 20,480 records of a JSON file. A JSON field that first appears after those records gives a `Column not found` warning when you use it. The Wvlet engine still reads it; DuckDB doesn't. Wvlet keeps the schema until the file changes, so compiling the query again doesn't read the file again.
 
 :::note
 With the [DuckDB connector](../engines/duckdb.md), DuckDB reads the file, so DuckDB's formats and URLs apply. For example, it also reads zstd-compressed files such as `users.csv.zst`, and URLs with a query string, such as S3 presigned URLs. The Wvlet engine doesn't read those yet.

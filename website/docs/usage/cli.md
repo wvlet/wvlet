@@ -5,12 +5,13 @@ sidebar_label: SQL for Other Engines
 
 # Generate SQL Queries
 
-`wvlet compile` prints the SQL that a Wvlet query compiles to, without running it. Use it to read the SQL behind a query or to run the SQL with another tool. It is also how you use Wvlet with an engine that it has no connector for, such as Hive or BigQuery.
+`wvlet compile` prints the SQL that a Wvlet query compiles to, without running it. Use it to read the SQL behind a query or to run the SQL with another tool. It is also how you use Wvlet with an engine that it has no connector for, such as BigQuery.
 
 ```bash
 $ wvlet compile "from lineitem limit 10"
 -- wvlet version=2024.9.10, src=01JC1T63TKWNRQ1BF57P3AW7Z2.wv:1
-select * from lineitem
+select *
+from lineitem
 limit 10
 ```
 
@@ -51,8 +52,8 @@ $ wvlet compile -f query.wv
 -- wvlet version=2024.9.10, src=query.wv:1
 call dbgen(sf=0.01)
 ;
--- wvlet version=2024.9.10, src=query.wv:5
-select l_returnflag as l_returnflag, count(*) as cnt
+-- wvlet version=2024.9.10, src=query.wv:3
+select l_returnflag, count(*) as cnt
 from lineitem
 group by l_returnflag
 ;

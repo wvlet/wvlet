@@ -125,7 +125,7 @@ A profile in `~/.wvlet/profiles.json` names the engines you use and how to conne
 }
 ```
 
-- Select a profile with `-p <name>`. It works with `wvlet run`, the shell (`wvlet repl -p trino`), and `wvlet build`. `wvlet flow run` takes the long form, `--profile <name>`.
+- Select a profile with `-p <name>`. It works with `wvlet run`, the shell (`wvlet repl -p trino`), `wvlet build`, and `wvlet flow run`.
 - `${NAME}` reads an environment variable, so passwords stay out of the file.
 - One profile can also hold several engines. You can then switch with `use <connector>`, or join their tables in one query. See [Connect Data Sources](../connectors/index.md).
 

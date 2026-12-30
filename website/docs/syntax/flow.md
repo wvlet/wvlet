@@ -233,7 +233,7 @@ flow data_pipeline = {
 }
 ```
 
-A failed attempt retries after `retry_delay`, growing by the `backoff` strategy, until `retries` runs out. `timeout:` bounds each attempt and cancels a running SQL statement server-side on expiry. See [Stage configuration](#stage-configuration-keys) for every key.
+A failed attempt retries after `retry_delay`, growing by the `backoff` strategy, until `retries` runs out. A denied permission, or a feature that the engine doesn't support, fails the stage at once. Every other error is retried, such as a missing file. `timeout:` bounds each attempt and cancels a running SQL statement server-side on expiry. See [Stage configuration](#stage-configuration-keys) for every key.
 
 ### Run a stage when another fails or finishes {#stage-triggers}
 
@@ -634,8 +634,8 @@ Flows run on the in-process [wvlet engine](../engines/wvlet-engine.md) by defaul
 
 - On the engine, stages run as plans, with activations, notifications, and tables of other connectors. Stage tables persist in the L-Store databases in the project's `target/lstore` folder, one per schema (or in the storage the profile's `wvlet` connector sets), so a resumed run reads the tables of its successful stages, and `wvlet flow session clean` drops them.
 - Two processes writing one Iceberg `warehouse` at the same time are not coordinated, and a running scheduler doesn't see tables another process creates after it starts.
-- The engine keeps views only in memory, so `materialized: 'view'` models in a stored database need a SQL engine such as `-t duckdb`, and its statements can't be stopped mid-run (a timeout still fails the stage).
-- Stage materialization adapts to the engine automatically (e.g. Trino catalogs without `create or replace table` get an explicit drop-and-create), and stage timeouts and cancellation stop the running query server-side on both engines.
+- The engine keeps views only in memory, so `materialized: 'view'` models in a stored database need a SQL engine such as `-t duckdb`.
+- Stage materialization adapts to the engine automatically (e.g. Trino catalogs without `create or replace table` get an explicit drop-and-create), and stage timeouts and cancellation stop the running query on every engine. The npm `wvlet` can't always do so; see [Flows on the npm wvlet](#npm-and-native).
 - Run-scoped `__wv_flow_*` tables are created in the `catalog`/`schema` of the profile's default engine connector, which must exist and be writable (for example a `memory` catalog schema on Trino).
 
 ### Flows on the npm wvlet {#npm-and-native}
@@ -660,7 +660,7 @@ flow daily = {
   stage extract = from td.www_access | where time > current_date - '1 day':duration
 
   -- Runs on the local DuckDB connector
-  stage report in local = from extract | select count(*) as pv
+  stage report in local = from td.www_access | select count(*) as pv
 }
 ```
 
@@ -760,7 +760,7 @@ flow daily_etl with {
 | `timeout` | Duration | Total flow timeout |
 | `on_failure` | Activation | Notification hook fired when a run fails |
 | `on_success` | Activation | Notification hook fired when a run succeeds |
-| `on_finish` | Activation | Notification hook fired for both outcomes |
+| `on_finish` | Activation | Notification hook fired when a run ends: success, failed, or cancelled |
 | `keep_runs` | Int | Retention cap: only the N most recent finished runs are kept |
 
 ### Duration literals

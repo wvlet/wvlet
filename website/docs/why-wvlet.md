@@ -174,7 +174,7 @@ build (run: ...) in target/lstore:
 Built 1 model in 1.32s
 ```
 
-Scans, filters, projections, `concat`, inner joins, aggregations, and `distinct` are refreshed incrementally; other queries are rebuilt, and the build says why. See [Incremental models](./syntax/model-pipelines#incremental-models).
+Scans, filters, projections, `concat`, inner and left joins, aggregations, `distinct`, and window functions with `partition by` are refreshed incrementally; other queries are rebuilt, and the build says why. See [Incremental models](./syntax/model-pipelines#incremental-models).
 
 ### Orchestrate flows
 

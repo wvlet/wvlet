@@ -5,7 +5,7 @@ sidebar_label: Declaring Types
 
 # Declaring types
 
-Wvlet checks a query's column names and types when it compiles the query. For a file, it reads the types from the file. For a table in a database, it needs the table's columns. A declaration tells the compiler what those columns are, so a query fails at compile time, not halfway through a run, when it reads a column that doesn't exist.
+Wvlet checks a query's column names and types when it compiles the query. For a file, it reads the types from the file. For a table in a database, it needs the table's columns. A declaration tells the compiler what those columns are, so the compiler reports a column that doesn't exist: as a warning, or with `--strict` as an error before anything runs.
 
 ```wvlet
 table orders = {

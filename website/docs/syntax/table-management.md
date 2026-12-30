@@ -211,7 +211,7 @@ append to signups (id, email) {
 from signups
 ```
 
-The default becomes a `DEFAULT` clause in the `CREATE TABLE` of `create table` and of a table that `append to` creates. Another example, with an expression as the default:
+The default becomes a `DEFAULT` clause in the `CREATE TABLE` of `create table` and of a table that `append to` creates. Another example, with an expression as the default. The Wvlet engine takes only literals, so this one needs a connector such as DuckDB:
 
 ```wvlet
 table users = {
@@ -351,7 +351,7 @@ reshape users {
 }
 ```
 
-The operations run in order, one `ALTER TABLE` statement each. Existing rows keep their values. An added column is NULL in them, unless it has a default.
+The operations run in order, one `ALTER TABLE` statement each. Existing rows keep their values. An added column is NULL in them. `add` takes no default: set one for later rows with `set <column> = <value>`.
 
 You can run a `reshape` again safely: `add` does nothing when the column exists with that type, `exclude` when the column is gone, and `cast` when the column has the target type. A migration script can keep its `reshape` blocks and run them on every deploy.
 
@@ -374,6 +374,8 @@ When a `table` declaration and the database differ, [`wvlet catalog diff`](../us
 rename table users to customers
 rename schema staging to archive
 ```
+
+On the Wvlet engine, `rename schema` works only in an [L-Store](../engines/wvlet-engine-lstore.md) database. DuckDB doesn't support it.
 
 ## Schemas
 
@@ -465,7 +467,7 @@ import database 'archive.duckdb' as archive with read_only: true
 
 | Feature | Wvlet engine | Connectors |
 | --- | --- | --- |
-| Column defaults and constraints in `create table` | Yes, enforced on every write | Engines whose `CREATE TABLE` has no `DEFAULT` clause or column constraints, such as Trino, reject the create at compile time instead of dropping them |
+| Column defaults and constraints in `create table` | Yes, enforced on every write. A default must be a literal, not an expression such as `now()` | Engines whose `CREATE TABLE` has no `DEFAULT` clause or column constraints, such as Trino, reject the create at compile time instead of dropping them |
 | `update` | In-memory tables; for stored tables, use a merge with `when matched then update` | Yes, such as DuckDB |
 | `when missing` in a merge | Yes | DuckDB; not Trino or Snowflake |
 | Views | In memory, until the session ends | Yes, such as DuckDB and Trino |
@@ -492,7 +494,7 @@ import database 'archive.duckdb' as archive with read_only: true
 - `add` does nothing when the column exists with that type, `exclude` when the column is gone, and `cast` when the column has the target type.
 - `set c not null` fails when an existing row has a NULL in `c`.
 - On the Wvlet engine, a column in a key can't be excluded.
-- An added column is NULL in existing rows, unless it has a default.
+- An added column is NULL in existing rows, and `add` takes no default.
 
 ### Attaching databases
 
