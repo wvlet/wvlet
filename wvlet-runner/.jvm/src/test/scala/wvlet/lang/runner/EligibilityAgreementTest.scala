@@ -386,7 +386,11 @@ object EligibilityAgreementTest:
     private def chance(p: Double): Boolean = random.nextDouble() < p
 
     def next(): Generated =
-      if chance(0.35) then
+      if chance(0.08) then
+        selfJoin(chance(0.5))
+      else if chance(0.08) then
+        setOperation(chance(0.5))
+      else if chance(0.35) then
         sql()
       else
         flow()
@@ -499,6 +503,50 @@ object EligibilityAgreementTest:
 
     end condition
 
+    /** A condition with a subquery over another table, which often reads the row around it */
+    private def subQuery(cs: List[Column], isSQL: Boolean): String =
+      val (table, key, others) = pick(
+        ("u", "uid", List("m", "w", "e")),
+        ("u", "m", List("uid", "w", "e")),
+        ("z", "zid", List("zv")),
+        ("p", "pid", List("f"))
+      )
+      val x      = column(cs, "whole").getOrElse(pick(cs*).name)
+      val y      = pick(cs*).name
+      val other  = pick(others*)
+      val joined = s"${key} ${pick("=", "=", "=", "=", "<")} ${x}"
+      val nested =
+        if isSQL then
+          s" and ${key} in (select id from t)"
+        else
+          s" and ${key} in (from t select id)"
+      val residual = pick("", "", s" and ${other} != ${y}", s" and ${other} is not null", nested)
+      val where    = pick(s" where ${joined}${residual}", s" where ${joined}${residual}", "")
+      def query(item: String): String =
+        if isSQL then
+          s"(select ${item} from ${table}${where})"
+        else
+          s"{ from ${table}${where} select ${item} }"
+      def call(f: String): String =
+        if isSQL then
+          s"${f}(${other})"
+        else
+          s"${other}.${f}"
+      random.nextInt(4) match
+        case 0 =>
+          s"${pick("", "not ")}exists ${query("*")}"
+        case 1 =>
+          if isSQL then
+            s"${x} not in (select ${key} from ${table})"
+          else
+            s"${x}.not_in(from ${table} select ${key})"
+        case 2 =>
+          s"${y} ${pick("=", "!=", "=")} ${query(call(pick("min", "max")))}"
+        case _ =>
+          s"${x} ${pick("<", ">=")} ${query(call(pick("count", "min", "max", "sum")))}"
+
+    end subQuery
+
     /** An aggregate and the kind of its result. The input is a column or an expression */
     private def aggregate(cs: List[Column], isSQL: Boolean): (String, String) =
       val c      = pick(cs*)
@@ -548,6 +596,72 @@ object EligibilityAgreementTest:
         (s"t ${kind} u on ${on}", columnsOf("t") ++ columnsOf("u"))
       else
         (one, columnsOf(one))
+
+    /** A select over a table joined with itself, whose columns share their names */
+    private def selfJoin(isSQL: Boolean): Generated =
+      val table = pick("t", "u")
+      val cs    = columnsOf(table)
+      val all   = List("a", "b").flatMap(t => cs.map(c => Column(s"${t}.${c.name}", c.kind)))
+      val on    = cs.find(_.kind == "whole").get.name
+      val from  =
+        s"from ${table} as a ${pick("join", "left join")} ${table} as b on a.${on} = b.${on}"
+      val where =
+        if chance(0.5) then
+          s" where ${condition(all, 0, isSQL)}"
+        else
+          ""
+      val x = pick(all*).name
+      val y = pick(all*).name
+      if isSQL then
+        Generated(s"select ${x} as x, ${y} as y ${from}${where}", isSQL = true, isOrdered = false)
+      else if chance(0.5) then
+        Generated(s"${from}${where} select ${x} as x, ${y} as y", isSQL = false, isOrdered = false)
+      else
+        Generated(
+          s"${from}${where} group by ${x} agg ${y}.${pick("count", "min", "max")} as n",
+          isSQL = false,
+          isOrdered = false
+        )
+
+    end selfJoin
+
+    /** Both sides have the columns `x` and `y`, mostly of the same types */
+    private def setOperation(isSQL: Boolean): Generated =
+      val op    = pick("all", "all", "intersect", "except")
+      val kinds = List(pick("whole", "decimal", "string", "date"), pick("whole", "string"))
+      def side(table: String) =
+        val cs    = columnsOf(table)
+        val x     = column(cs, kinds.head).getOrElse(cs.head.name)
+        val y     = column(cs, kinds.last).getOrElse(cs.head.name)
+        val items = s"${x} as x, ${y} as y"
+        val where =
+          if chance(0.4) then
+            s" where ${condition(cs, 1, isSQL)}"
+          else
+            ""
+        if isSQL then
+          s"select ${items} from ${table}${where}"
+        else
+          s"from ${table}${where} select ${items}"
+      val left  = side("t")
+      val right = side(pick("t", "t", "u"))
+      if isSQL then
+        val word =
+          if op == "all" then
+            "union all"
+          else
+            op
+        Generated(s"${left} ${word} ${right}", isSQL = true, isOrdered = false)
+      else
+        val word =
+          if op == "all" then
+            "concat"
+          else
+            op
+        val rest = pick("", " group by x agg _.count as n", " where y is not null")
+        Generated(s"from { ${left} ${word} { ${right} } }${rest}", isSQL = false, isOrdered = false)
+
+    end setOperation
 
     private def flow(): Generated =
       val (from, columns) = source(false)
@@ -605,10 +719,18 @@ object EligibilityAgreementTest:
               q ++= s" agg ${call} as ${name}"
               cs = List(Column(name, kind))
             ordered = false
+            // The key alone orders the groups
+            if cs.size == 2 && chance(0.3) then
+              q ++= s" order by ${key.name}${pick("", " desc")} limit ${1 + random.nextInt(4)}"
+              ordered = true
+            else if cs.size == 1 && chance(0.2) then
+              q ++= pick(s" order by ${call} limit 1", " limit 1")
           case 7 =>
             if chance(0.5) then
               q ++= " dedup"
               ordered = false
+            else if chance(0.6) then
+              q ++= s" where ${subQuery(cs, false)}"
             else
               q ++= s" where ${pick(cs*).name} in (from u select ${pick("uid", "m", "w")})"
           case _ =>
@@ -626,7 +748,9 @@ object EligibilityAgreementTest:
     private def sql(): Generated =
       val (from, cs) = source(true)
       val where      =
-        if chance(0.5) then
+        if chance(0.2) then
+          s" where ${subQuery(cs, true)}"
+        else if chance(0.5) then
           s" where ${condition(cs, 1, true)}"
         else
           ""
@@ -637,11 +761,16 @@ object EligibilityAgreementTest:
             s" having ${pick("count(*) > 1", s"${key} is not null")}"
           else
             ""
+        val order =
+          if chance(0.4) then
+            s" order by ${pick(key, "x")}${pick("", " desc")} nulls last limit 2"
+          else
+            ""
         Generated(
           s"select ${key}, ${aggregate(cs, true)
-              ._1} as x from ${from}${where} group by ${key}${having}",
+              ._1} as x from ${from}${where} group by ${key}${having}${order}",
           isSQL = true,
-          isOrdered = false
+          isOrdered = order.nonEmpty
         )
       else
         val kept  = someColumns(cs).map(_.name)

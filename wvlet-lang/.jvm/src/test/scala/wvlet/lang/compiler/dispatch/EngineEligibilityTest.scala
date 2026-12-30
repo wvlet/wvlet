@@ -107,7 +107,8 @@ class EngineEligibilityTest extends UniTest:
       case other =>
         fail(s"one verdict expected: ${other}")
 
-  private def allowed(query: String): Unit = verdict(query).reasons shouldBe Nil
+  private def allowed(query: String): Unit =
+    (query -> verdict(query).reasons) shouldBe (query -> Nil)
 
   /** The query is refused for this reason only, so that nothing else hides a missing check */
   private def refused(query: String, reason: String): Unit =
@@ -210,6 +211,40 @@ class EngineEligibilityTest extends UniTest:
     allowed("from t select id, v order by id, v limit 10")
     refused("from t select id, v order by id limit 10", "has a limit")
     refused("from t select id, v limit 10", "has a limit")
+  }
+
+  test("should allow a limit after an order by every key of the groups") {
+    allowed("from t group by v agg amount.sum as s order by v limit 10")
+    allowed("from t group by v, d agg amount.sum as s order by s desc, d, v limit 10")
+    allowed("from t group by v agg amount.sum as s where s > 1 order by v limit 10")
+    allowed("from t group by v agg amount.sum as s select s, v order by v limit 10")
+    allowed("from t agg amount.sum as s, _.count as n order by s limit 10")
+    sql("select v, count(*) as n from t group by v order by v nulls last limit 3") shouldBe Nil
+    val refusals = List(
+      // Two groups may have the same sum
+      "from t group by v agg amount.sum as s order by s limit 10",
+      "from t group by v, d agg amount.sum as s order by s, v limit 10",
+      // The keys are gone, or another value has the name of one
+      "from t group by v, d agg amount.sum as s select v, s order by v limit 10",
+      "from t group by v, d agg amount.sum as s, _.count as n select v, s as d, n order by v, d limit 10",
+      "from t group by v agg amount.sum as s select s as v, v as w order by v limit 10",
+      // More rows per group
+      "from t group by v agg amount.sum as s join u on v = u.w order by v limit 10",
+      "from t where id in (from u agg uid.max as m) select v, id order by v limit 10"
+    )
+    refusals.filterNot(q => verdict(q).reasons.exists(_.contains("has a limit"))) shouldBe Nil
+    // `distinct` over groups isn't a single row
+    sql(
+      "select distinct count(*) as n, max(id) as m from t group by v order by n nulls last limit 3"
+    ).exists(_.contains("has a limit")) shouldBe true
+  }
+
+  test("should allow a limit of SQL whose order names what it returns") {
+    sql("select id, v from t order by id nulls last, v nulls last limit 3") shouldBe Nil
+    sql("select v, amount * 2 as x from t order by v nulls last, x nulls last limit 3") shouldBe Nil
+    // The order may be by the stored `amount`
+    sql("select v, amount * 2 as amount from t order by v nulls last, amount nulls last limit 3")
+      .exists(_.contains("has a limit")) shouldBe true
   }
 
   test("should refuse windows") {
@@ -373,6 +408,7 @@ class EngineEligibilityTest extends UniTest:
       "from k where (if n > 0 then 1 else a) = g select n",
       "from k where (if n > 0 then 1 else a) = (if n > 0 then 1 else g) select n",
       "from k where a * 1.50 = g select n",
+      "from k where a.not_in(from k select g) select n",
       "from k where s * 3000000000 = s select n",
       "from k where a = g and n in (from other select m) select n"
     )
@@ -510,8 +546,113 @@ class EngineEligibilityTest extends UniTest:
     verdict("from t where id in (from u where w = v select uid) select id").reasons shouldContain
       "has a subquery that may read the columns around it"
     refused("from t where exists { from u where uid = 1 } select id", "has a subquery")
+    allowed("from t where exists { from u where uid = id } select id")
     sql("select count(*) as n from (select * from u a join u b on a.uid = b.uid) x") shouldContain
       "joins relations that share a column name"
+  }
+
+  test("should allow a subquery that joins the rows around it by a column") {
+    allowed("from t where exists { from u where uid = id } select id")
+    allowed("from t where v = 'a' and not exists { from u where uid = id and w != v } select id")
+    allowed("from t as a where exists { from t as b where b.id = a.id and b.v != a.v } select a.id")
+    allowed("from t where exists { from u, t as b where uid = t.id and b.id = uid } select id")
+    allowed("from t where id.not_in(from u select uid) select id")
+    allowed("from t where d = { from t as b where b.id = t.id select b.d.max } select id")
+    val ofDecimals =
+      "from t where amount > { from t as b where b.id = t.id select b.amount.min } select id"
+    verdict(ofDecimals, connector("wvlet", "wvlet")).reasons shouldBe Nil
+    refused(ofDecimals, "compares decimals that Hive may hold in different forms")
+    allowed("from t where id > { from u select uid.max } select id")
+    allowed("from t where id in (from t as b where b.v = 'a' select id) select id")
+    allowed("from t where id in (from t where t.v = 'a' select id) select id")
+    allowed("from t where id > { from u select uid.count } select id")
+    allowed("from t where id in (from u where uid in (from t select id) select uid) select id")
+    sql("select id from t where exists (select * from u where uid = id)") shouldBe Nil
+    val refusals = List(
+      // Engines that join it lose the 0 of a row without a match
+      "from t where id > { from u where uid = id select w.count } select id",
+      // The Wvlet engine joins the row around a value by equalities only
+      "from t where id = { from u where uid = id and w != v select uid.max } select id",
+      "from t where id = { from u, t as b where uid = t.id and b.v != t.v select uid.max } select id",
+      // `t` is the table around the subquery, although the subquery reads it by another name
+      "from t where id in (from t as b where b.v != t.v select id) select id",
+      "from t as v where id in (from t as b where b.v = v.v select id) select id",
+      // The Wvlet engine looks for `t` only in the top filter of a select
+      "from t where exists { from u join t as b on b.id = u.uid and u.uid = t.id } select id",
+      "from t where exists { from u where uid = id where w = 'a' } select id",
+      "from t where id = { from u where uid = id agg uid.max } select id",
+      "from t where exists { from u where uid = id and v = 'a' } select id",
+      // `v` is a column of the table around it and of the nested one
+      "from t where id > { from u where uid in (from t select id) and v = 'a' select uid.max } select id",
+      "from t where id in (from u where uid in (from t select id) and v = 'a' select uid) select id",
+      // The inner select drops `v`, so it is the one of the table around it
+      "from t where id in (from { from t select id } where v = 'a' select id) select id",
+      // Without an equality, engines have no join for it
+      "from t where exists { from u where uid > id } select id",
+      "from t where exists { from u where uid = 1 or uid = id } select id",
+      // Both tables have the column
+      "from t where exists { from t as b where id = id } select id",
+      "from t as a where exists { from t as b where b.id = a.id and v = 'a' } select a.id",
+      // More than one row, or groups
+      "from t where id = { from u select uid } select id",
+      "from t where id = { from u where uid = id group by w agg uid.max as m select m } select id",
+      "from t where exists { from u where uid = id limit 1 } select id",
+      "from t where exists { from u where uid = id agg _.count as n } select id",
+      // Not a condition by itself
+      "from t where id = 1 or exists { from u where uid = id } select id",
+      "from t select exists { from u where uid = id } as x",
+      "from t left join u on t.id = u.uid where exists { from u as b where b.uid = t.id } select t.id"
+    )
+    refusals.filterNot(q => verdict(q).reasons.exists(_.contains("has a subquery"))) shouldBe Nil
+    refused(
+      "from t where v = { from t as b where b.id = t.id select b.d.max } select id",
+      "compares"
+    )
+  }
+
+  test("should allow set operations whose sides have the same columns") {
+    allowed(
+      "from { from t select id concat { from u select uid as id } } group by id agg _.count as n"
+    )
+    allowed("from t select id, v intersect { from t select id, v }")
+    allowed("from t select id, v except { from t where id > 1 select id, v }")
+    val refusals = List(
+      "from t select id concat { from u select uid }",
+      "from t select id concat { from t select v as id }",
+      "from t select id concat { from t select id order by id limit 1 }",
+      "from t select id intersect all { from t select id }",
+      "from t select id except all { from t select id }",
+      "from t group by id agg v.max as x concat { from t group by id agg d.max as x }",
+      "from t group by v agg id.max as x concat { from t group by v agg amount.max as x }"
+    )
+    refusals.filter(q => verdict(q).isEligible) shouldBe Nil
+  }
+
+  test("should allow a join of tables that share column names when each name has one table") {
+    allowed("from t as a join t as b on a.id = b.id select a.id as x, b.v as y")
+    allowed("from t as a join t as b on a.id = b.id where a.v = 'a' group by b.d agg _.count as n")
+    val shares   = "column name"
+    val refusals = List(
+      "from t as a join t as b on a.id = b.id",
+      "from t as a join t as b on a.id = b.id select a.id, v",
+      "from t as a join t as b on a.id = b.id where v = 'a' select a.id",
+      "from t as a join t as b on a.id = b.id select *",
+      "from { from t as a join t as b on a.id = b.id } select id",
+      // `b.id` isn't the key
+      "from t as a join t as b on a.v = b.v group by a.id agg b.id as x, _.count as n",
+      "from t as a join t as b on a.v = b.v group by a.id where b.id is not null agg _.count as n",
+      "from t as a join t as b on a.id = b.id group by a.v as id agg b.id as x, _.count as n"
+    )
+    refusals.filterNot(q => verdict(q).reasons.exists(_.contains(shares))) shouldBe Nil
+  }
+
+  test("should allow a single row to be sorted by its aggregate") {
+    allowed("from t select _.count as n order by count(*) limit 1")
+    allowed("from t select _.count as n limit 1")
+    refused("from t select id.max as m order by m.max", "outside agg and select")
+    refused("from t select id.max as max order by max.max", "outside agg and select")
+    refused("from t group by v agg _.count as n limit 1", "has a limit")
+    refused("from t group by v agg _.count as n order by count(*)", "outside agg and select")
   }
 
   test("should refuse a sort by an expression over an alias in SQL") {
@@ -741,7 +882,7 @@ class EngineEligibilityTest extends UniTest:
       }
     // TPCHAgreementTest: all but q1 and q14, whose averages and quotients of decimals are rounded
     eligible(connector("wvlet", "wvlet")) shouldBe Seq("q5", "q6", "q13", "q19")
-    eligible(hive) shouldBe Seq("q12", "q13")
+    eligible(hive) shouldBe Seq("q4", "q12", "q13", "q16", "q21")
   }
 
 end EngineEligibilityTest

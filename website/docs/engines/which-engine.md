@@ -54,7 +54,10 @@ Set `sharedTables` only if the connectors have the same tables under the same sc
 
 A query moves only if Wvlet knows that the other engine returns the same rows. These stay where they are:
 
-- Queries with window functions, floating-point columns, or a `limit` without a full order, and queries that call functions that aren't known to agree
+- Queries with window functions, floating-point columns, averages, or divisions, and queries that call functions that aren't known to agree
+- Queries with a `limit` whose order can leave ties. Order by every column, or by every key of a `group by`
+- Queries that sort text, when one of the two is the Wvlet engine, which orders some characters differently
+- With Hive, queries whose sum may have more than 38 digits
 - Queries that read a model, and scripts with more than one statement
 - Queries that write a table, tests, and flows
 

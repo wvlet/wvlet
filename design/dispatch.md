@@ -49,8 +49,9 @@ A repeated query is recognized by its template (`engine/dispatch/QueryTemplates`
 - `EngineEligibility.of` (wvlet-lang) tells for each other connector whether it returns the same rows, or every reason why it may not. It allows only what it lists, so a new plan node, expression, or type keeps a query where it is until it is added with a test.
 - A function may be called only if it is in `reviewedFunctions` and every example of it gave the Wvlet engine's result on both engines. `AgreedFunctions` is made from `spec/stdlib-agreement/`, and `AgreedFunctionsTest` fails when it is out of date. Examples alone aren't enough: they have few rows and valid values, so they don't show estimates, the order of a list, failed casts, or letters outside ASCII.
 - Every name in the text must be a column, a table, a model, or a function. A `val` or a `select as` of another statement is refused, since the text doesn't show what it computes.
-- Refused: floats, decimals that may pass 38 digits, comparisons of different types, a `limit` without an order of all columns, `concat`, `values`, and joins by column names. With Hive, so are whole numbers that may overflow, which wrap there, sums that may pass 38 digits, which are NULL there, and SQL that sorts without saying where NULLs go.
-- Calls are allowed by the form and types of their arguments, and a subquery only as `x in {...}` that is a condition of a filter by itself and reads nothing around it. Full joins, joins of relations that share a column name, system schemas such as `information_schema`, decimals compared past 38 digits, conditions that aren't booleans, column lists in an alias, and SQL that filters, groups, or sorts by an expression over an alias are refused.
+- Refused: floats, decimals that may pass 38 digits, comparisons of different types, a `limit` whose order may leave ties (it must name every column, or every key of the groups, or have a single row), `values`, and joins by column names. With Hive, so are whole numbers that may overflow, which wrap there, sums that may pass 38 digits, which are NULL there, and SQL that sorts without saying where NULLs go.
+- Calls are allowed by the form and types of their arguments, and a subquery only as a condition of a filter by itself: `in`, `not_in`, `exists`, or a comparison with one aggregate. `exists` and an aggregate may read the row around them if one condition is an equality of an inner and an outer column. For an aggregate, all such conditions must be, and it can't be a count, which is 0 without rows and not NULL. Full joins, joins of relations that share a column name unless a `select` or `agg` over them names each column so that only one table can have it, system schemas such as `information_schema`, decimals compared past 38 digits, conditions that aren't booleans, column lists in an alias, and SQL that filters, groups, or sorts by an expression over an alias are refused.
+- `concat`, `intersect`, and `except` need the same column names and types on both sides, and no order or limit in them. The checks look up a column by its name, so other names would hide what one side computes.
 - Outside an aggregate, only the keys of a group may be read. With the Wvlet engine, sorting text and its `min` and `max` are refused, since it orders by UTF-16 units and the others by bytes of UTF-8.
 - With Hive, also refused: comparisons and branches of two decimals, unless both are stored columns of one type, since Hive holds some decimals of up to 18 digits in another form and fails when the two forms meet; decimals of more than 6 fraction digits, whose small values it writes as `1E-7`; and an aggregate named like a column of its input, whose order by fails.
 - A whole number beside a decimal counts at least 10 digits, or 19 when it has more, since Hive takes the digits of its type and cuts the scale of a result past 38.
@@ -60,6 +61,16 @@ A repeated query is recognized by its template (`engine/dispatch/QueryTemplates`
 - A computed name, such as `x` in `select a * 2 as x`, has the kind and the most digits of every value that the query gives that name, in any scope, with the stored columns of that name. So a sum, `min`, or `max` of it can be judged, and a name computed from itself can't. A sum is judged by its own input: other `long` columns in the query don't matter.
 - Before allowing one more form, look for the case where the engines differ (NULLs, no rows, an empty string, a wrong type, the largest value), and add a test of it. Five reviews found 51 such cases in forms that agree on ordinary rows. Then run `EligibilityAgreementTest`, which compares the rows of generated queries on real engines, and make its generator write the new form.
 - Names of functions come from the plan before typing, since the typer replaces the calls. A column with the name of a function counts as a call.
+
+The benchmark queries that may move, as `spec/tpch` and `spec/tpcds` write them, with the column types of the built-in tables:
+
+| Pair | TPC-H (22) | TPC-DS (99) |
+| --- | --- | --- |
+| Trino, Wvlet | q5, q6, q13, q19 | q38, q87, q96 |
+| Trino, Hive | q4, q12, q13, q16, q21 | q25, q38, q69, q76, q87, q96 |
+| Wvlet, Hive | q13 | q38, q87, q96 |
+
+What keeps most others: the order of texts (with the Wvlet engine), sums that may pass 38 digits (with Hive), limits that leave ties, and `avg` and `/` of decimals.
 
 ## Moves between connectors
 
