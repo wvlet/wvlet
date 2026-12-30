@@ -26,4 +26,4 @@ The crate isn't on crates.io yet. See [the guide](https://wvlet.org/docs/binding
 
 ## Development
 
-`make -C wvc-lib rust-sdk` runs the tests against the library that `./sbt wvcLib/nativeLink` builds. To use another library, run `WVLET_LIBRARY_PATH=<file> cargo test`.
+`make -C wvc-lib rust-sdk` runs the tests against the library that `./sbt wvcLib/nativeLink` builds. To use another library, run `WVLET_HISTORY=off WVLET_LIBRARY_PATH=<file> cargo test`, which keeps test queries out of your query history.

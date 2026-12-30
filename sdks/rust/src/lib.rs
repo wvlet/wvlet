@@ -112,6 +112,7 @@ pub struct Config {
     base_dir: Option<PathBuf>,
     database: Option<PathBuf>,
     profile: Option<String>,
+    no_history: bool,
 }
 
 impl Config {
@@ -138,6 +139,12 @@ impl Config {
         self
     }
 
+    /// Whether queries are recorded in the query history, `~/.wvlet/history`. Default: `true`.
+    pub fn history(mut self, history: bool) -> Config {
+        self.no_history = !history;
+        self
+    }
+
     fn to_json(&self) -> Result<String> {
         let mut options = Map::new();
         for (name, path) in [("baseDir", &self.base_dir), ("database", &self.database)] {
@@ -151,6 +158,8 @@ impl Config {
         if let Some(profile) = &self.profile {
             options.insert("profile".into(), profile.as_str().into());
         }
+        options.insert("history".into(), (!self.no_history).into());
+        options.insert("client".into(), "rust".into());
         Ok(Value::Object(options).to_string())
     }
 }

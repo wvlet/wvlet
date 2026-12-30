@@ -111,3 +111,7 @@ A failed query returns `Error::Query`, with a `status_code` (such as `TABLE_NOT_
 ### Stop a query
 
 `db.cancel()` stops the query that another thread runs on the connection. That query fails with the status code `QUERY_CANCELLED`, and the connection stays usable.
+
+### Query history
+
+Queries are recorded in `~/.wvlet/history` on your computer, with their duration, status, and error, but without the values of parameters. [Query history](query-history.md) shows how to read, delete, and turn it off. To turn it off, pass `Config::new().history(false)`, or set the environment variable `WVLET_HISTORY=off`.

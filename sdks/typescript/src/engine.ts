@@ -34,6 +34,12 @@ export interface OpenOptions {
 
   /** The name of a profile in `~/.wvlet/profiles.json`, whose connectors queries can reach */
   profile?: string;
+
+  /**
+   * Whether queries are recorded in the query history, `~/.wvlet/history`
+   * @default true
+   */
+  history?: boolean;
 }
 
 /** A parameter whose type JavaScript has no value for, such as `{ type: 'date', value: '2026-01-31' }` */
@@ -230,7 +236,11 @@ export class WvletEngine {
     const engine = new WvletEngine();
     try {
       // The worker would resolve a relative path later, when the current folder may have changed
-      const config = JSON.stringify({ ...options, baseDir: resolve(options.baseDir ?? '.') });
+      const config = JSON.stringify({
+        client: 'node',
+        ...options,
+        baseDir: resolve(options.baseDir ?? '.'),
+      });
       const r = await engine.call({ type: 'open', config });
       engine.stopRunning = new Int32Array(r.cancelBuffer!);
       return engine;

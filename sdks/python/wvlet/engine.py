@@ -105,18 +105,18 @@ class Connection:
     """
 
     def __init__(self, base_dir: _Path = None, *, database: _Path = None,
-                 profile: Optional[str] = None):
+                 profile: Optional[str] = None, history: bool = True):
         self._lib = require_native_library()
-        config = _json_options(
-            baseDir=None if base_dir is None else os.fspath(base_dir),
-            database=None if database is None else os.fspath(database),
-            profile=profile)
+        base_dir = None if base_dir is None else os.fspath(base_dir)
         if self._has_options():
+            config = _json_options(
+                baseDir=base_dir, database=None if database is None else os.fspath(database),
+                profile=profile, history=history, client="python")
             handle = _check(take_string(self._lib.wvlet_engine_open_json(config)))["engine"]
         else:
             if database is not None or profile is not None:
                 raise _needs_newer_library("database or profile")
-            handle = self._lib.wvlet_engine_open(config)
+            handle = self._lib.wvlet_engine_open(_json_options(baseDir=base_dir))
             if handle <= 0:
                 raise QueryError("INTERNAL_ERROR",
                                  f"Failed to open a Wvlet engine (base_dir={base_dir!r})")
@@ -423,7 +423,7 @@ def _check(response: Optional[str]) -> Dict[str, Any]:
 
 
 def connect(base_dir: _Path = None, *, database: _Path = None,
-            profile: Optional[str] = None) -> Connection:
+            profile: Optional[str] = None, history: bool = True) -> Connection:
     """Opens a Wvlet engine session.
 
     Parameters
@@ -438,18 +438,21 @@ def connect(base_dir: _Path = None, *, database: _Path = None,
     profile : str, optional
         The name of a profile in ``~/.wvlet/profiles.json``, whose connectors
         queries can reach.
+    history : bool, optional
+        Whether queries are recorded in the query history,
+        ``~/.wvlet/history`` (default True).
 
     Raises
     ------
     QueryError
         If the engine can't open, such as for an unknown profile.
     """
-    return Connection(base_dir, database=database, profile=profile)
+    return Connection(base_dir, database=database, profile=profile, history=history)
 
 
 def query(query: str, base_dir: _Path = None, *, params: Optional[Sequence[Any]] = None,
           language: Optional[str] = None, database: _Path = None,
-          profile: Optional[str] = None) -> "pyarrow.Table":
+          profile: Optional[str] = None, history: bool = True) -> "pyarrow.Table":
     """Runs Wvlet statements in a session of their own and returns a ``pyarrow.Table``.
 
     >>> wvlet.query("from 'orders.parquet' | agg _.count as n").to_pandas()
@@ -458,5 +461,5 @@ def query(query: str, base_dir: _Path = None, *, params: Optional[Sequence[Any]]
     :func:`connect` to run several queries over the same definitions and
     tables. Needs ``pyarrow`` (``pip install wvlet[arrow]``).
     """
-    with connect(base_dir, database=database, profile=profile) as conn:
+    with connect(base_dir, database=database, profile=profile, history=history) as conn:
         return conn.query_arrow(query, params, language=language)

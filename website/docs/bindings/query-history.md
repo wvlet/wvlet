@@ -61,7 +61,7 @@ Only your user can read the folder on Linux and macOS.
 ## Turn It Off
 
 - **For your user or computer:** set the environment variable `WVLET_HISTORY=off`.
-- **For one engine:** pass `history = false` when you open it, such as `WvletEmbedConfig().withHistory(false)` in Scala and Java, `{"history":false}` in C, or `history=false` in a JDBC URL.
+- **For one engine:** pass `history = false` when you open it, such as `WvletEmbedConfig().withHistory(false)` in Scala and Java, `history=False` in Python, `history: false` in Node.js, `.history(false)` in Rust, `{"history":false}` in C, or `history=false` in a JDBC URL.
 
 ## Delete It
 

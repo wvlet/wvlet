@@ -24,6 +24,26 @@ const errorOf = (p: Promise<unknown>): Promise<QueryError> =>
     }
   );
 
+/** Run with other environment variables, which the engine's worker copies when it opens */
+async function withEnv(env: Record<string, string | undefined>, body: () => Promise<void>) {
+  const saved = { ...process.env };
+  const set = (values: Record<string, string | undefined>) => {
+    for (const key of Object.keys(env)) {
+      if (values[key] === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = values[key];
+      }
+    }
+  };
+  set(env);
+  try {
+    await body();
+  } finally {
+    set(saved);
+  }
+}
+
 describe('WvletEngine', () => {
   let dir: string;
   let db: WvletEngine;
@@ -242,9 +262,7 @@ describe('WvletEngine', () => {
   });
 
   it('should use a profile of WVLET_HOME', async () => {
-    const home = process.env.WVLET_HOME;
-    process.env.WVLET_HOME = dir;
-    try {
+    await withEnv({ WVLET_HOME: dir }, async () => {
       const connectors = [{ name: 'local', type: 'wvlet', default: true }];
       writeFileSync(
         join(dir, 'profiles.json'),
@@ -254,13 +272,29 @@ describe('WvletEngine', () => {
       expect((await e.query('select 1 as a')).rows).toEqual([{ a: 1 }]);
       await e.close();
       expect((await errorOf(open({ profile: 'prod' }))).message).toContain("No profile 'prod'");
-    } finally {
-      if (home === undefined) {
-        delete process.env.WVLET_HOME;
-      } else {
-        process.env.WVLET_HOME = home;
+    });
+  });
+
+  it('should record queries in the history, unless it is off', async () => {
+    await withEnv({ WVLET_HOME: dir, WVLET_HISTORY: undefined }, async () => {
+      const recorded = await open();
+      await recorded.query('select ? as a', { params: ['secret'] });
+      for await (const _ of recorded.query('from [[1], [2]] as t(a)')) {
+        // Read every row
       }
-    }
+      await recorded.close();
+      const e = await open({ history: false });
+      await e.query('select 2 as b');
+      await e.query(`import database '${join(dir, 'history')}' as history`);
+      const r = await e.query(
+        'from history.queries order by id select query, status, client, row_count'
+      );
+      await e.close();
+      expect(r.values).toEqual([
+        ['select ? as a', 'succeeded', 'node', 1],
+        ['from [[1], [2]] as t(a)', 'succeeded', 'node', 2],
+      ]);
+    });
   });
 
   it('should refuse an unknown option', async () => {
