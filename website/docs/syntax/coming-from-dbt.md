@@ -19,7 +19,7 @@ A Wvlet project has the same shape as a dbt project: a folder of models, built i
 | Materializations: view, table, ephemeral | `with { materialized: ... }` |
 | Incremental models | [`materialized: 'incremental'`](model-pipelines.md#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, inner and left join, aggregation, `distinct`, and partitioned window queries, with no `is_incremental()` filters to write. Rows deleted from a source leave the model too, which dbt needs a hook or `--full-refresh` for. Right and full joins, and joins with an aggregated CTE, are rebuilt for now: make such a CTE a model of its own to refresh them incrementally. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
 | `dbt build --select` | `wvlet build -s` |
-| `dbt ls --select state:modified+` with a saved manifest | [`wvlet build --dry-run`](model-pipelines.md#preview) compares with the built tables, column changes included, and `--rows` compares rows. Without `--rows`, an edit that keeps the columns shows only for incremental models |
+| `dbt ls --select state:modified+` with a saved manifest | [`wvlet build --dry-run`](model-pipelines.md#preview) compares with the built tables, column changes included, and `--rows` compares rows. On DuckDB and Trino, an edit that keeps the columns shows only with `--rows` |
 | Sources | [`table` declarations](types.md#declaring-table-schemas) bound to `catalog.schema`. [Check freshness](model-pipelines.md#source-freshness) with a test over the newest load time, in place of `freshness:` and `loaded_at_field` |
 | Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |
 | Snapshots (SCD2) | [`materialized: 'snapshot'`](model-pipelines.md#snapshots) on a model with a key: `updated_at:` is the timestamp strategy, `compare:` the check strategy, and `deleted_rows:` is `hard_deletes`, with `invalidate` as the default. On the wvlet engine and DuckDB |
@@ -88,4 +88,4 @@ exclude dbt_scd_id, dbt_updated_at
 save to customers_snapshot
 ```
 
-Save it under the model's name, with its `schema` when it has one. The copy must have the columns and types of the model's query, and `timestamp` columns without a time zone, in UTC, for the validity. Otherwise the build says what differs and changes nothing.
+Save it under the model's name, with its `schema` when it has one. The copy must have the columns and types of the model's query, and `timestamp` columns without a time zone, in UTC, for the validity. Otherwise the build says what differs and changes nothing. Run the copy and the build with the same profile, whose connector stores its tables (`lstore`, `lstoreSchemas`, or `warehouse` on the Wvlet engine, or a `path` on DuckDB): without one, the copy is gone when the command ends, and the build starts an empty history.

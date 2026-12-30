@@ -26,4 +26,4 @@ add price * shares as holding_value
 
 For each holding date, the query picks the latest stock price on or before that date and computes `holding_value`.
 
-AsOf joins run on the Wvlet engine, DuckDB, and Snowflake. Trino and Hive don't support them yet ([trinodb/trino#21759](https://github.com/trinodb/trino/issues/21759)).
+AsOf joins run on the Wvlet engine and DuckDB. Wvlet doesn't generate them for Snowflake yet. Trino and Hive don't support them yet ([trinodb/trino#21759](https://github.com/trinodb/trino/issues/21759)).

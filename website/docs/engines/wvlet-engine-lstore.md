@@ -100,7 +100,7 @@ After `save to orders`, an `append to orders`, and a `delete`:
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- `change` says what the version did to this table: `create`, `append`, `replace` (all rows replaced, as `save to` does), `update` (rows deleted, as `delete` does), `alter` (a schema change, as `reshape` makes), `rename`, or `properties`.
+- `change` says what the version did to this table: `create`, `append`, `replace` (all rows replaced, as `save to` does), `update` (rows deleted, as `delete` does), `alter` (a schema change, as `reshape` makes), `rename`, `properties`, `restore` (as `restore table` does), or `rewrite` (small files merged, with the same rows).
 - `row_count` is the table's row count at that version.
 - `expired` is true for a version that [retention](#retention-and-expiry) no longer keeps. Its `row_count` is null.
 - History follows the table across a rename. A dropped and re-created name starts a new history, and a clone's history starts at the clone.
@@ -585,7 +585,7 @@ The rule: `import` gives a name, `use` switches to a name that exists, and versi
 - `import` and `use` take no version. A database has no version of its own: read a table of it at a version with `from prod.main.orders at version 120`.
 - An alias can't be a connector name of the profile, a device (`gpu`, `cpu`), another catalog (`system`, `tpch`, `tpcds`, the connector's own catalog), or a schema of the connector. `import` and `create database` report an error, and you choose another alias with `as`. `create schema` likewise refuses the name of an imported database.
 - `show databases` (or `show catalogs`) lists the connector's catalog, the imported databases, and the built-in `tpch` and `tpcds` catalogs, `show schemas` the schemas of the connector's catalog and the imported databases (`show schemas in tpch` lists the [sample data](wvlet-engine-sample-data.md) sizes), and `show tables in prod` a database's tables. `show tables in prod.system` lists prod's catalog relations, and `show tables in system` those of the current database with `catalogs` and `branches`. After `use prod`, `show tables` lists prod's tables.
-- A write goes to one database: a single statement or `transaction` block never writes to two. Saving to an alias that isn't imported is an error.
+- A write goes to one database: a single statement or `transaction` block never writes to two. Saving to `<alias>.main.<table>` with an alias that isn't imported is an error. `save to <alias>.<table>` makes a schema of that name in the connector's own database instead.
 
 ### On S3, GCS, or Azure {#object-stores}
 
@@ -615,7 +615,7 @@ import database 'gs://my-bucket/warehouse/events' as events
 
 - While Trino or Snowflake is active, `import` and `create database` open the database on the profile's Wvlet engine (its `wvlet` connector, or a default one). A query that reads only `<alias>.main.<table>` runs there, and one that joins those tables with the active connector's tables runs as a [federated query](../usage/federated-queries.md).
 - `use database`, writes, and snapshots of an imported database need the Wvlet engine to be the active connector.
-- `wvlet run` runs `transaction` blocks only on the Wvlet engine.
+- `wvlet run` runs `transaction` blocks only on the Wvlet engine, except blocks that write only [OLTP tables](../connectors/oltp.md).
 
 ## Change columns {#columns}
 

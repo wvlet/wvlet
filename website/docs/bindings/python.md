@@ -144,14 +144,14 @@ from wvlet import compile
 # Compile a simple query
 sql = compile("from users select name, age where age > 18")
 print(sql)
-# Output: SELECT name, age FROM users WHERE age > 18
+# The SQL: select name, age from users where age > 18
 
 # Use model references
 sql = compile("""
 model UserStats = {
   from users
-  select user_id, count(*) as event_count
   group by user_id
+  agg _.count as event_count
 }
 
 from UserStats
@@ -176,8 +176,8 @@ sql = compile("from orders where status = 'completed' select order_id, total")
 
 # With joins
 sql = compile("""
-from orders o
-join customers c on o.customer_id = c.id
+from orders as o
+join customers as c on o.customer_id = c.id
 select o.order_id, c.name, o.total
 """)
 ```
@@ -218,8 +218,8 @@ model ActiveUsers = {
 }
 
 model UserOrders = {
-  from orders o
-  join ActiveUsers u on o.user_id = u.user_id
+  from orders as o
+  join ActiveUsers as u on o.user_id = u.user_id
   select o.*, u.email
 }
 
@@ -237,7 +237,7 @@ from sales
 select 
   date,
   amount,
-  sum(amount) over (order by date rows 7 preceding) as rolling_7day_sum,
+  sum(amount) over (order by date rows [-7,0]) as rolling_7day_sum,
   rank() over (partition by product_id order by amount desc) as rank_by_product
 """)
 ```
@@ -247,8 +247,9 @@ select
 ```python
 sql = compile("""
 from sales
+pivot on category in ('Electronics', 'Clothing', 'Food')
 group by date
-pivot sum(amount) for category in ('Electronics', 'Clothing', 'Food')
+agg amount.sum
 """)
 ```
 
@@ -315,12 +316,12 @@ from wvlet import compile
 engine = create_engine("postgresql://user:pass@localhost/db")
 
 wvlet_query = """
-from orders o
-join customers c on o.customer_id = c.id
+from orders as o
+join customers as c on o.customer_id = c.id
 where o.created_at > current_date - 7
 group by c.name
 agg sum(o.total) as weekly_total
-having sum(o.total) > 1000
+where weekly_total > 1000
 """
 
 sql = compile(wvlet_query)  # Uses default SQL dialect
@@ -341,10 +342,9 @@ try:
     sql = compile("invalid query syntax")
 except CompilationError as e:
     print(f"Compilation failed: {e}")
-    # Access detailed error information if available
-    if hasattr(e, 'line'):
-        print(f"Error at line {e.line}: {e.message}")
 ```
+
+The exception doesn't say what is wrong with the query. To see the message and its line, run `wvlet compile "<your query>"`.
 
 ## Performance Considerations
 
@@ -446,11 +446,6 @@ For query compilation errors:
 
 1. Check query syntax matches [Wvlet syntax guide](/docs/syntax/)
 2. Use the CLI to validate: `wvlet compile "your query"`
-3. Enable debug logging:
-   ```python
-   import logging
-   logging.basicConfig(level=logging.DEBUG)
-   ```
 
 ## Next Steps
 

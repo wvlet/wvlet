@@ -198,7 +198,7 @@ from customers
 join {
   from orders
   where status = 'completed'
-}
+} as orders
 on customers.id = orders.customer_id
 select
   customers.name,

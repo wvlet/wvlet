@@ -45,7 +45,7 @@ delete
 In the same session:
 
 ```wvlet
-show databases          -- the connector's catalog (wvlet) and mydb
+show databases          -- the connector's catalog (wvlet), mydb, and the sample catalogs tpch and tpcds
 show tables in mydb     -- products
 describe products       -- its columns and types
 ```

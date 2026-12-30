@@ -76,4 +76,4 @@ agg _.count as repairs
 ## Limitations
 
 - The TPC-H tables are generated, so query answers differ from the official TPC-H ones.
-- `sql"..."` blocks and DuckDB-only functions don't run in the playground. [Install Wvlet](./install.md) to run them on [DuckDB](../engines/duckdb.md).
+- `execute sql"..."` statements and DuckDB table functions such as `read_csv(...)` don't run in the playground. [Install Wvlet](./install.md) to run them on [DuckDB](../engines/duckdb.md).
