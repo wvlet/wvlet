@@ -257,6 +257,44 @@ class ServerReplacementTest extends UniTest:
     }
   }
 
+  test("count what an org read on another server, which took over or replaced its host") {
+    withS3 { s3 =>
+      def host(): Host = Host(
+        s3,
+        Map("server.jsonc" -> """{"stateStore": "s3://state/wvlet", "maxOrgInputPerDay": "10KB"}""")
+      )
+      val large                       = "from orders agg o_totalprice.sum as s"
+      def usageOn(h: Host)            = h.send("/v1/usage", root, Some("{}"))._2
+      def refusedBy(h: Host): Boolean =
+        val answer = h.query(root, "from [[1]] as t(x)")
+        answer.contains("RESOURCE_EXHAUSTED") && answer.contains("maxOrgInputPerDay")
+      withHost(host()) { a =>
+        // The control
+        a.query(root, "from [[1]] as t(x)") shouldContain finished
+        a.query(root, large) shouldContain "maxOrgInputPerDay"
+        refusedBy(a) shouldBe true
+        // The end of a query is recorded right after its answer
+        eventually("the end of both queries") {
+          a.rpc(_.JobApi.listJobs(JobListRequest())).jobs.count(_.state.isFinished) == 2
+        }
+        val used = usageOn(a)
+        used shouldContain "\"queries\":2"
+        used shouldContain "\"inputBytes\":"
+        withHost(host()) { b =>
+          refusedBy(b) shouldBe true
+          usageOn(b) shouldBe used
+          eventually("the first server to notice")(a.send("/ready")._1 == 503)
+          a.kill()
+          b.kill()
+        }
+        withHost(host()) { c =>
+          refusedBy(c) shouldBe true
+          usageOn(c) shouldBe used
+        }
+      }
+    }
+  }
+
   test("go on with the tables of projects when the profile keeps them in a bucket") {
     withS3 { s3 =>
       // A location that nobody has a grant on, so that only the server reads its files

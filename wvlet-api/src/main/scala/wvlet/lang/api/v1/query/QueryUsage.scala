@@ -143,3 +143,23 @@ case class QueryUsage(
       engines.headOption
     else
       None
+
+object QueryUsage:
+  /**
+    * What the runs of one query used together, in their order, such as one that ran out of memory
+    * and the next on another engine. It has no template, since its numbers aren't of one run
+    */
+  def total(runs: Seq[QueryUsage]): Option[QueryUsage] = runs
+    .lastOption
+    .map { last =>
+      // One that ran on no engine has nothing to report
+      val ran = runs.filter(_.engines.nonEmpty)
+      QueryUsage(
+        ran.flatMap(_.engines).distinct,
+        last.outcome,
+        last.queuedMillis,
+        Option.when(runs.forall(_.wallMillis.isDefined))(runs.flatMap(_.wallMillis).sum),
+        ran.map(_.resources).reduceOption(_ + _).getOrElse(ResourceUsage.unknown),
+        ran.flatMap(_.exchangedBytes).reduceOption(_ + _)
+      )
+    }

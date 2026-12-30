@@ -17,6 +17,7 @@ import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QueryDetail
+import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
@@ -96,7 +97,10 @@ class QueryInputLimitTest extends UniTest:
   }
 
   test("stop an org at its limit of the day, also after a restart") {
-    val c = config().copy(maxOrgInputPerDay = Some("10KB"))
+    val c = config().copy(
+      maxOrgInputPerDay = Some("10KB"),
+      jobsDir = Some(Files.createTempDirectory("wvlet-input-limit-jobs").toString)
+    )
     withServer(c) { service =>
       run(service, small, bob).errors shouldBe Nil
       errorOf(run(service, large)) shouldContain "maxOrgInputPerDay"
@@ -117,6 +121,29 @@ class QueryInputLimitTest extends UniTest:
           .groupMapReduce(_._2.user)(_._3.queries)(_ + _)
       // Without those that were refused
       used shouldBe Map("alice" -> 1L, "bob" -> 1L, "dave" -> 2L)
+    }
+    // The table for admins, with the query of the docs. A limit would count what this reads
+    withServer(c.copy(maxOrgInputPerDay = None)) { service =>
+      val root = Principal("root", isAdmin = true)
+      val d    = run(
+        service,
+        s"""import database '${c.resolvedJobsDir}/wvlet_server' as wvlet_server
+           |
+           |from wvlet_server.query_usage
+           |where ended_at >= current_date() - '30 days':duration
+           |group by org, user
+           |agg input_bytes.sum as input_bytes, _.count as queries
+           |order by input_bytes desc""".stripMargin,
+        root
+      )
+      d.errors shouldBe Nil
+      val page = service.fetchNext(QueryInfoRequest(d.summary.queryId, "0"), root)
+      val rows = page.result.toSeq.flatMap(_.rows).map(_.toSeq.map(String.valueOf))
+      rows.map(r => (r(0), r(1), r(3))).toSet shouldBe
+        Set(("acme", "alice", "1"), ("acme", "bob", "1"), ("globex", "dave", "2"))
+      // The most first
+      rows.head(1) shouldBe "alice"
+      rows.head(2).toLong > 10000 shouldBe true
     }
   }
 

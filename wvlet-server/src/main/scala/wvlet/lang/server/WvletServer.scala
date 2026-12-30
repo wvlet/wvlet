@@ -67,6 +67,7 @@ import wvlet.lang.server.job.QuerierLaunchers
 import wvlet.lang.api.v1.monitor.MonitorApi
 import wvlet.lang.server.monitor.MonitorApiImpl
 import wvlet.lang.server.job.JobStoreConfig
+import wvlet.lang.server.job.UsageHistory
 import wvlet.lang.server.job.QueueLimitStore
 import wvlet.lang.server.job.StageCluster
 import wvlet.lang.server.job.TaskLogArchive
@@ -338,10 +339,10 @@ case class WvletServerConfig(
   def queryEventLogFolder: String = s"${workEnv.targetFolder}/logs"
 
   /** Adds up what users read, and stops queries at the limits */
-  def newUsageTracker(): UsageTracker = UsageTracker(
+  def newUsageTracker(history: UsageHistory): UsageTracker = UsageTracker(
     maxQueryInput.map(QueryManagerConfig.parseBytes),
     maxOrgInputPerDay.map(QueryManagerConfig.parseBytes),
-    day => Some(java.io.File(queryEventLogFolder, s"query-events-${day}.jsonl"))
+    history
   )
 
   /**
@@ -1089,7 +1090,7 @@ object WvletServer extends LogSupport:
         val memoryPool = queryConfig.newMemoryPool()
         MemoryPool.setProcessPool(memoryPool)
         info(s"Engine memory: ${memoryPool}")
-        val usage   = resolvedConf.newUsageTracker()
+        val usage   = resolvedConf.newUsageTracker(jobs)
         val queries = QueryService(
           sessions,
           queryConfig,

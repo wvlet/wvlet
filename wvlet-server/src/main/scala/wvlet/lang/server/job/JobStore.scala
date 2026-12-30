@@ -209,6 +209,29 @@ case class TaskLaunch(
 /** The name of a task, under [[TaskLabels.NameKey]], or one of its labels, as in `job_labels` */
 case class JobLabel(jobId: String, key: String, value: String)
 
+/**
+  * What a query used that ended, over all its runs, and whose it was, as `query_usage` holds it. It
+  * is written once, with the end of its job
+  */
+case class JobUsage(
+    jobId: String,
+    user: String,
+    org: Option[String],
+    endedAt: Instant,
+    usage: QueryUsage
+)
+
+/** What ended queries used */
+trait UsageHistory:
+  /** Calls `f` for each query that ended from `from` until just before `until`, oldest first */
+  def foreachUsage(from: Instant, until: Instant)(f: JobUsage => Unit): Unit
+
+object UsageHistory:
+  /** Knows of no query */
+  val empty: UsageHistory =
+    new UsageHistory:
+      override def foreachUsage(from: Instant, until: Instant)(f: JobUsage => Unit): Unit = ()
+
 /** One state change of a job, as `job_events` holds it */
 case class JobEvent(
     jobId: String,
@@ -224,8 +247,8 @@ case class JobEvent(
   * The server's durable job store: an OLTP store in `<dir>/store`, mirrored into the L-Store
   * database `<dir>/wvlet_server` (tables `jobs`, the current row per job, `job_events`, its state
   * changes, `job_stages`, the cluster stages of finished jobs, `job_tasks`, what tasks asked for,
-  * `job_labels`, their names and labels, and `query_runs`, what the latest runs of repeated queries
-  * used).
+  * `job_labels`, their names and labels, `query_runs`, what the latest runs of repeated queries
+  * used, and `query_usage`, what each query used).
   *
   *   - Every state change is a fenced transaction: it applies only to the job's current attempt and
   *     only along QUEUED → RUNNING → finished, so a late or repeated report changes nothing.
@@ -247,6 +270,7 @@ class JobStore private (
     val movedAside: Option[String],
     ownsLog: () => Boolean = () => true
 ) extends AutoCloseable
+    with UsageHistory
     with LogSupport:
   import JobStore.*
 
@@ -416,6 +440,12 @@ class JobStore private (
             t <- u.template
           do
             putRun(tx, t, TemplateRun.of(jobId, t, u, at))
+          for
+            u <- QueryUsage.total(earlierUsage ++ usage)
+            j <- readJob(tx, jobId)
+          do
+            val row = JobUsage(jobId, j.ownerUser, j.ownerOrg, at, u)
+            tx.put(usageKey(at, jobId), Bytes(usageWeaver.toJson(row)))
         applied
       case JobWrite.Requeue(jobId, attemptId, newAttemptId, queue, target) =>
         update(tx, jobId, attemptId) { j =>
@@ -472,6 +502,14 @@ class JobStore private (
   def runOfJob(jobId: String): Option[TemplateRun] = reading { tx =>
     tx.get(runOfJobKey(jobId)).flatMap(tx.get).map(v => runWeaver.fromJson(v.utf8))
   }
+
+  override def foreachUsage(from: Instant, until: Instant)(f: JobUsage => Unit): Unit =
+    val end  = usageKey(until, "")
+    var next = Option(usageKey(from, ""))
+    while next.isDefined do
+      val page = reading(_.scan(next.get, Some(end), UsageScanBatch))
+      page.foreach((_, v) => f(usageWeaver.fromJson(v.utf8)))
+      next = page.lastOption.filter(_ => page.size == UsageScanBatch).map(l => successor(l._1))
 
   private def putLaunch(tx: Transaction, l: TaskLaunch): Unit = tx.put(
     launchKey(l.jobId, l.attemptId),
@@ -738,6 +776,11 @@ class JobStore private (
             tx.delete(k)
             tx.delete(rowKey(jobId))
             tx.delete(activeKey(jobId))
+            job
+              .flatMap(_.finishedAt)
+              .map(usageKey(_, jobId))
+              .filter(tx.get(_).isDefined)
+              .foreach(tx.delete)
             if job.exists(_.spec.task.isDefined) then
               tx.delete(taskKey(jobId))
               tx.scanPrefix(labelPrefix(jobId)).foreach((lk, _) => tx.delete(lk))
@@ -757,6 +800,7 @@ class JobStore private (
             tx.scanPrefix(eventPrefix(jobId)).foreach((ek, _) => tx.delete(ek))
             tx.scanPrefix(stagePrefix(jobId)).foreach((sk, _) => tx.delete(sk))
             n += 1
+          end if
         }
         (page, n)
       }
@@ -831,12 +875,13 @@ end JobStore
 
 object JobStore extends LogSupport:
   /** The version of the store's layout and row encoding; another version moves the store aside */
-  val FormatVersion: Int = 8
+  val FormatVersion: Int = 9
 
   // The versions before have the same mirrored columns, and lack only optional fields and the keys
   // of what they didn't hold: flow runs (2), tasks (2 and 3), the labels of tasks (2 to 4),
-  // history marks (2 to 5), launches (2 to 6), and the runs of templates. The mirror adds their tables with its next cut
-  private val ReadableVersions = Set(2, 3, 4, 5, 6, 7, FormatVersion)
+  // history marks (2 to 5), launches (2 to 6), the runs of templates (2 to 7), and the usage of
+  // each query. The mirror adds their tables with its next cut
+  private val ReadableVersions = Set(2, 3, 4, 5, 6, 7, 8, FormatVersion)
 
   private val FormatFile = "format.json"
 
@@ -868,7 +913,7 @@ object JobStore extends LogSupport:
   private def logContentOf(version: Int): String = s"wvlet-jobs/${version}"
 
   // Logs on an object store came with version 3
-  private val ReadableLogContents = Set(3, 4, 5, 6, 7).map(logContentOf)
+  private val ReadableLogContents = Set(3, 4, 5, 6, 7, 8).map(logContentOf)
 
   /** The OLTP source id of the mirror */
   val SourceId: String = "wvlet_server.jobs"
@@ -877,6 +922,7 @@ object JobStore extends LogSupport:
   private val ListScanBatch  = 256
   private val MaxListScan    = 10000
   private val SweepBatch     = 500
+  private val UsageScanBatch = 1000
   private val RowPrefix      = Bytes("j/")
   private val RunPrefix      = Bytes("r/")
   private val QueuePrefix    = Bytes("q/")
@@ -887,6 +933,7 @@ object JobStore extends LogSupport:
   private val LaunchPrefix   = Bytes("p/")
   private val TemplatePrefix = Bytes("u/")
   private val RunOfJobPrefix = Bytes("v/")
+  private val UsagePrefix    = Bytes("w/")
   private val IndexPrefix    = Bytes("c/")
   private val ActivePrefix   = Bytes("a/")
   private val jobWeaver      = Weaver.of[JobInfo]
@@ -896,6 +943,7 @@ object JobStore extends LogSupport:
   private val labelWeaver    = Weaver.of[JobLabel]
   private val launchWeaver   = Weaver.of[TaskLaunch]
   private val runWeaver      = Weaver.of[TemplateRun]
+  private val usageWeaver    = Weaver.of[JobUsage]
   private val limitsWeaver   = Weaver.of[StoredLimits]
   private val formatWeaver   = Weaver.of[StoreFormat]
   private val asideTimestamp = DateTimeFormatter
@@ -938,6 +986,10 @@ object JobStore extends LogSupport:
     templatePrefix(t) ++ Bytes.ofLong(Long.MaxValue - number)
 
   private def runOfJobKey(jobId: String): Bytes = RunOfJobPrefix ++ Bytes(jobId)
+
+  // Oldest first, so that a day is one range
+  private def usageKey(endedAt: Instant, jobId: String): Bytes =
+    UsagePrefix ++ Bytes.ofLong(endedAt.toEpochMilli.max(0L)) ++ Bytes(jobId)
 
   private def eventPrefix(jobId: String): Bytes = EventPrefix ++ Bytes(jobId) ++ Bytes("/")
 
@@ -1092,6 +1144,26 @@ object JobStore extends LogSupport:
       Field("project", PType.Str),
       Field("flow", PType.Str),
       Field("stage", PType.Str)
+    )
+  )
+
+  /** The `query_usage` table of `wvlet_server`: one row per query that ended */
+  val queryUsageSchema: Schema = Schema(
+    IndexedSeq(
+      Field("job_id", PType.Str),
+      Field("ended_at", PType.TimestampTz),
+      Field("user", PType.Str),
+      Field("org", PType.Str),
+      Field("engines", PType.Str),
+      Field("outcome", PType.Str),
+      Field("queued_millis", PType.Int64),
+      Field("wall_millis", PType.Int64),
+      Field("cpu_nanos", PType.Int64),
+      Field("peak_memory_bytes", PType.Int64),
+      Field("spilled_bytes", PType.Int64),
+      Field("input_rows", PType.Int64),
+      Field("input_bytes", PType.Int64),
+      Field("exchanged_bytes", PType.Int64)
     )
   )
 
@@ -1266,10 +1338,45 @@ object JobStore extends LogSupport:
       )
   )
 
+  private val queryUsageTable = MirrorTable(
+    "query_usage",
+    UsagePrefix,
+    queryUsageSchema,
+    "job_id",
+    // The primary key is the 8-byte time of the end and the job id
+    pk => pk.slice(8, pk.length).utf8,
+    (_, v) =>
+      val u = usageWeaver.fromJson(v.utf8)
+      IndexedSeq(
+        u.jobId,
+        micros(u.endedAt),
+        u.user,
+        orNull(u.org),
+        u.usage.engines.mkString(","),
+        u.usage.outcome.toString,
+        orNull(u.usage.queuedMillis),
+        orNull(u.usage.wallMillis),
+        orNull(u.usage.resources.cpuNanos),
+        orNull(u.usage.resources.peakMemoryBytes),
+        orNull(u.usage.resources.spilledBytes),
+        orNull(u.usage.resources.inputRows),
+        orNull(u.usage.resources.inputBytes),
+        orNull(u.usage.exchangedBytes)
+      )
+  )
+
   /** The mirror of the store's tables into `wvlet_server` */
   val mirrorConfig: MirrorConfig = MirrorConfig(
     SourceId,
-    Seq(jobsTable, jobEventsTable, jobStagesTable, jobTasksTable, jobLabelsTable, queryRunsTable)
+    Seq(
+      jobsTable,
+      jobEventsTable,
+      jobStagesTable,
+      jobTasksTable,
+      jobLabelsTable,
+      queryRunsTable,
+      queryUsageTable
+    )
   ).withAuthor("wvlet-server")
 
   /**

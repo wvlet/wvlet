@@ -17,20 +17,15 @@ import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QueryOutcome
+import wvlet.lang.api.v1.query.QueryUsage
 import wvlet.lang.compiler.query.InputMeter
-import wvlet.uni.log.LogSupport
-import wvlet.uni.weaver.Weaver
+import wvlet.lang.server.job.UsageHistory
 
-import java.io.File
-import java.nio.charset.CodingErrorAction
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
-import scala.io.Codec
-import scala.io.Source
-import scala.util.control.NonFatal
 
 /** Whose usage is added up. An org's name has no case, as [[Principal]] compares it */
 case class UsageOwner(org: Option[String], user: String)
@@ -60,31 +55,30 @@ case class UsageTotal(
     inputBytes: PartialSum = PartialSum(),
     cpuNanos: PartialSum = PartialSum()
 ):
-  def +(e: QueryEvent): UsageTotal =
-    val runs = (e.earlierUsage ++ e.usage).filter(_.engines.nonEmpty)
-    if runs.isEmpty then
-      // It ran on no engine, so it has nothing to report
-      copy(queries = queries + 1)
-    else
-      val used = runs.map(_.resources).reduce(_ + _)
-      UsageTotal(queries + 1, inputBytes + used.inputBytes, cpuNanos + used.cpuNanos)
+  /** Adds one query */
+  def +(usage: Option[QueryUsage]): UsageTotal =
+    usage.filter(_.engines.nonEmpty).map(_.resources) match
+      case Some(used) =>
+        UsageTotal(queries + 1, inputBytes + used.inputBytes, cpuNanos + used.cpuNanos)
+      case None =>
+        // It ran on no engine, so it has nothing to report
+        copy(queries = queries + 1)
 
 /**
   * Adds up what users read, from the events of queries that ended, and stops queries at the limits
   * of the input of one query and of an org's day (UTC). A user without an org counts alone.
   *
-  * It needs every event, also those that the event log leaves out.
+  * It needs every event, also those of queries that aren't recorded as jobs.
   *
-  * @param logFile
-  *   the query event log of a day, which has what ended before the server started
+  * @param history
+  *   what ended before the server started
   */
 class UsageTracker(
     val maxQueryInput: Option[Long] = None,
     val maxOrgInputPerDay: Option[Long] = None,
-    logFile: LocalDate => Option[File] = _ => None,
+    history: UsageHistory = UsageHistory.empty,
     now: () => Instant = () => Instant.now()
-) extends QueryEventListener
-    with LogSupport:
+) extends QueryEventListener:
   import UsageTracker.*
 
   private type Day = Map[UsageOwner, UsageTotal]
@@ -101,7 +95,9 @@ class UsageTracker(
       .toSeq
       .groupMapReduce((o, _) => limited(o))((_, t) => t.inputBytes.known.getOrElse(0L))(_ + _)
 
-  private def today: LocalDate = LocalDate.ofInstant(now(), ZoneOffset.UTC)
+  private def today: LocalDate = dayAt(now())
+
+  private def dayAt(at: Instant): LocalDate = LocalDate.ofInstant(at, ZoneOffset.UTC)
 
   // Members of an org share a limit
   private def limited(o: UsageOwner): UsageOwner =
@@ -112,8 +108,12 @@ class UsageTracker(
 
   override def onEvent(e: QueryEvent): Unit =
     if e.eventType == QueryEventType.COMPLETED then
+      // The day that the job store has it under
+      val day   = e.completedAt.fold(today)(dayAt)
+      val owner = UsageOwner.of(e.user.getOrElse(""), e.org)
+      val usage = QueryUsage.total(e.earlierUsage ++ e.usage)
       synchronized {
-        days = days.updated(today, added(days.getOrElse(today, Map.empty), e))
+        days = days.updated(day, added(days.getOrElse(day, Map.empty), owner, usage))
       }
 
   /** What each user used on each day that has any usage, for days from `from` to `to` */
@@ -128,7 +128,7 @@ class UsageTracker(
     synchronized(days.get(day)) match
       case Some(d) =>
         d
-      case None if day.isBefore(firstDay) && logFile(day).exists(_.isFile) =>
+      case None if day.isBefore(firstDay) =>
         // Not under the lock that running queries take. One day at a time, however many ask
         loading.synchronized {
           synchronized(days.get(day)).getOrElse {
@@ -144,38 +144,18 @@ class UsageTracker(
       case _ =>
         Map.empty
 
-  private def added(day: Day, e: QueryEvent): Day =
-    val owner = UsageOwner.of(e.user.getOrElse(""), e.org)
-    day.updated(owner, day.getOrElse(owner, UsageTotal()) + e)
+  private def added(day: Day, owner: UsageOwner, usage: Option[QueryUsage]): Day = day.updated(
+    owner,
+    day.getOrElse(owner, UsageTotal()) + usage
+  )
 
   private def readDay(day: LocalDate): Day =
-    logFile(day)
-      .filter(_.isFile)
-      .fold(Map.empty) { f =>
-        val weaver  = Weaver.of[QueryEvent]
-        var d: Day  = Map.empty
-        var skipped = 0
-        val source  =
-          Source.fromFile(f)(using Codec.UTF8.onMalformedInput(CodingErrorAction.REPLACE))
-        try source
-            .getLines()
-            // Most lines are of other events, and hold the text of a query
-            .filter(_.contains(QueryEventType.COMPLETED.toString))
-            .foreach { line =>
-              try
-                val e = weaver.fromJson(line)
-                if e.eventType == QueryEventType.COMPLETED then
-                  d = added(d, e)
-              catch
-                // Such as a line that a crash cut short
-                case NonFatal(_) =>
-                  skipped += 1
-            }
-        finally source.close()
-        if skipped > 0 then
-          warn(s"Left out ${skipped} unreadable events of ${f} from the usage")
-        d
-      }
+    var d: Day                = Map.empty
+    def startOf(x: LocalDate) = x.atStartOfDay(ZoneOffset.UTC).toInstant
+    history.foreachUsage(startOf(day), startOf(day.plusDays(1))) { u =>
+      d = added(d, UsageOwner.of(u.user, u.org), Some(u.usage))
+    }
+    d
 
   /** Fails if the user's org has read all that it may today */
   def checkOrg(principal: Principal): Unit = maxOrgInputPerDay.foreach { limit =>

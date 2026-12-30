@@ -76,7 +76,7 @@ end UsageHttpApi
 object UsageHttpApi:
   val BasePath: String = "/v1/usage"
 
-  /** Days that one request may ask for, since each reads a log */
+  /** Days that one request may ask for, which is about how long jobs are kept */
   val MaxDays: Int             = 92
   private val DefaultDays: Int = 7
 
@@ -87,7 +87,7 @@ object UsageHttpApi:
   private def dayOf(body: JsonHttpApi.Body, name: String): Option[LocalDate] = body
     .string(name)
     .map { s =>
-      // Other forms of a year could name a file elsewhere
+      // The time of a day in a year of more digits may not fit a Long
       if !s.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}") then
         throw JsonHttpApi.invalid(s"${name} must be a day such as 2027-01-31")
       try
