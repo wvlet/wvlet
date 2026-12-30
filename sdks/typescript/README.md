@@ -38,7 +38,7 @@ const compiler = new WvletCompiler();
 // Compile a Wvlet query to SQL
 const sql = compiler.compile('from users select name, email');
 console.log(sql);
-// select name, email from users
+// The SQL: select name, email from users
 ```
 
 ## Usage

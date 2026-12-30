@@ -26,7 +26,7 @@ This extension provides syntax highlighting and language support for the Wvlet q
   - Hover with type information for columns and expressions, and signatures for models and types
   - Go-to-definition for models and types
 
-  Definitions are found in all `.wv` files of the workspace.
+  Definitions are found in all `.wv` files of the workspace's first folder.
 
 ## Supported File Extensions
 

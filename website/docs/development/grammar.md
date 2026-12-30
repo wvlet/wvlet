@@ -100,7 +100,7 @@ createStatement: 'create' 'schema' qualifiedId ('in' stringLiteral)? ifNotExists
                | 'create' 'table' qualifiedId 'clone' qualifiedId tablePin?
                | 'create' 'snapshot' identifier
                | 'create' 'branch' identifier ('at' 'version' INTEGER_VALUE)?
-               | 'create' 'workspace' qualifiedId ifNotExists? saveOptions?
+               | 'create' 'workspace' qualifiedId ifNotExists? workspaceOptions?
                | 'create' 'subscription' identifier ('on' qualifiedId (',' qualifiedId)*)? saveOptions?
 
 dropStatement: 'drop' 'schema' qualifiedId ifExists? saveOptions?   # with cascade: true
@@ -130,18 +130,20 @@ restoreStatement: 'restore' 'table' qualifiedId tablePin? ('as' qualifiedId)?
 privilegeStatement: 'grant' privilege (',' privilege)* 'on' securable 'to' grantee
                   | 'revoke' privilege (',' privilege)* 'on' securable 'from' grantee
 privilege : 'all' 'privileges'? | identifier
-securable : ('catalog' | 'database' | 'schema' | 'table' | 'connection' | 'org' | 'project') qualifiedId
+securable : ('catalog' | 'database' | 'schema' | 'table' | 'connection' | 'org' | 'project'
+            | 'machine' | 'location') qualifiedId
 grantee   : ('user' | 'group' | 'org') (identifier | stringLiteral)
 
 // Files of a workspace, and merges of branches
-workspaceStatement: 'put' stringLiteral 'to' qualifiedId ('/' stringLiteral)? saveOptions?
-                  | 'remove' workspacePath (',' workspacePath)* saveOptions?
-                  | 'merge' 'branch' identifier ('into' identifier)? saveOptions?
-                  | 'resolve' workspacePath 'using' ('ours' | 'theirs' | 'base' | stringLiteral) saveOptions?
+workspaceStatement: 'put' stringLiteral 'to' qualifiedId ('/' stringLiteral)? workspaceOptions?
+                  | 'remove' workspacePath (',' workspacePath)* workspaceOptions?
+                  | 'merge' 'branch' identifier ('into' identifier)? workspaceOptions?
+                  | 'resolve' workspacePath 'using' ('ours' | 'theirs' | 'base' | stringLiteral) workspaceOptions?
                   | 'abort' 'merge' stringLiteral?
-                  | 'revert' 'changeset' changeset saveOptions?
-                  | 'cherry-pick' 'changeset' changeset ('from' 'branch' identifier)? saveOptions?
+                  | 'revert' 'changeset' changeset workspaceOptions?
+                  | 'cherry-pick' 'changeset' changeset ('from' 'branch' identifier)? workspaceOptions?
                   | 'rebase' 'branch' identifier 'onto' identifier ('as' identifier)?
+workspaceOptions  : 'with' saveOption (',' saveOption)*    # no trailing comma
 workspacePath     : qualifiedId '/' stringLiteral
 changeset         : INTEGER_VALUE ('.' INTEGER_VALUE)?    # a version, and a transaction in it
 
@@ -150,7 +152,7 @@ advanceStatement: 'advance' 'subscription' identifier 'to' 'version' INTEGER_VAL
 // Block forms of the save and append operators
 saveBlockStatement: 'save' 'to' updateTarget ifNotExists? saveOptions? '{' queryBody '}'
                   | 'save' 'as' 'view' qualifiedId '{' queryBody '}'
-                  | 'append' 'to' updateTarget appendColumns? appendKeys? '{' queryBody '}'
+                  | 'append' 'to' updateTarget (appendColumns? appendKeys? | appendKeys mergeClause+) '{' queryBody '}'
 
 // The loop runs over an array value or the first column of a query result.
 // The 'until' expression is a sub-query, e.g. (from ...)
@@ -212,7 +214,7 @@ funBody    : 'native' | expression
 funName    : identifier | symbol
 symbol     : '+' | '-' | '*' | '/' | '%' | '&' | '=' | '!=' | '<' | '<=' | '>' | '>='
 defParams  : '(' (defParam (',' defParam)*)? ')'
-defParam   : identifier ':' identifier '*'? ('=' expression)?   # '*' for variable-length arguments
+defParam   : identifier ':' dataType '*'? ('=' expression)?   # '*' for variable-length arguments
 
 // A top-level def whose body starts with a query operator
 // (where, select, group, order, limit, agg, add, exclude, shift, rename, pivot, unpivot, test)
@@ -221,7 +223,7 @@ defParam   : identifier ':' identifier '*'? ('=' expression)?   # '*' for variab
 defStatement: 'def' funName defParams? context? (':' (dataType | rowType))? ('=' defBody)?
             | 'def' funName defParams? context? '=' queryBlock+
 defBody     : 'native' stringLiteral? | expression
-rowType     : '(' defParam (',' defParam)* ')'
+rowType     : '(' identifier ':' dataType (',' identifier ':' dataType)* ')'
 
 valDef     : 'val' identifier (':' identifier)? '=' expression
            | 'val' identifier '(' namedType (',' namedType)* ')' '=' expression   # table value, e.g. val t(id, name) = [...]
@@ -297,16 +299,14 @@ tablePin: 'at' 'version' INTEGER_VALUE
 
 update       : 'save' 'to' updateTarget ifNotExists? saveOptions?
              | 'save' 'as' 'view' qualifiedId
-             | 'append' 'to' updateTarget appendColumns? (appendKeys mergeClause*)?
+             | 'append' 'to' updateTarget (appendColumns? appendKeys? | appendKeys mergeClause+)
              | 'delete'
              | 'update' assignment (',' assignment)*
 updateTarget : qualifiedId | stringLiteral
 appendColumns: '(' (identifier (',' identifier)*)? ')'
 appendKeys   : 'on' identifier (',' identifier)*
-mergeClause  : 'when' ('matched' | 'unmatched' | 'missing') ('and' expression)? 'then' mergeAction
-mergeAction  : 'update' assignment (',' assignment)*
-             | 'delete'
-             | 'insert' (assignment (',' assignment)*)?
+mergeClause  : 'when' ('matched' | 'missing') ('and' expression)? 'then' ('update' assignment (',' assignment)* | 'delete')
+             | 'when' 'unmatched' ('and' expression)? 'then' 'insert' (assignment (',' assignment)*)?
 assignment   : identifier '=' expression
 saveOptions  : 'with' saveOption (',' saveOption)* ','?
 saveOption   : identifier ':' expression
@@ -440,7 +440,7 @@ array             : '[' (expression (',' expression)* ','?)? ']'
 structField       : (stringLiteral | identifier) ':' expression
 mapEntry          : identifier ':' expression
 functionArg       : 'distinct'? (identifier ('=>' | ':=') expression   # named argument
-                                | identifier ':' expression             # named argument of a table function
+                                | identifier ':' expression             # named argument of a table function or flow
                                 | 'since' ':' 'subscription' stringLiteral   # of changes(...)
                                 | identifier '=' expression             # named argument of a table function, flow, or def parameter; otherwise a comparison
                                 | expression)

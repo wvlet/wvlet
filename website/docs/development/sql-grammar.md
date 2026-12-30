@@ -147,7 +147,7 @@ merge:
       USING tablePrimary [ [ AS ] alias ]
       ON booleanExpression  // equality of same-named columns of the two sides, joined by AND
       [ WHEN [ NOT ] MATCHED [ BY { SOURCE | TARGET } ] [ AND booleanExpression ] THEN mergeAction ]*
-      // BY follows NOT MATCHED only
+      // BY follows NOT MATCHED only. NOT MATCHED [ BY TARGET ] takes INSERT, the others UPDATE or DELETE
 
 mergeAction:
       UPDATE SET assign [, assign ]*
@@ -158,8 +158,15 @@ privilegeStatement:
       GRANT privilege [, privilege ]* ON [ objectKind ] qualifiedName TO grantee
   |   REVOKE privilege [, privilege ]* ON [ objectKind ] qualifiedName FROM grantee
 
+privilege:
+      ALL [ PRIVILEGES ]
+  |   name                  // e.g. SELECT, INSERT, USAGE
+
+objectKind:
+      CATALOG | DATABASE | SCHEMA | TABLE | CONNECTION | ORG | PROJECT | MACHINE | LOCATION
+
 grantee:
-      [ USER | GROUP | ORG ] name
+      [ USER | GROUP | ORG ] { name | stringLiteral }
 
 assign:
       identifier '=' expression
