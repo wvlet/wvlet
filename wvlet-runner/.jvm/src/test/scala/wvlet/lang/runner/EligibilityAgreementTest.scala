@@ -499,6 +499,45 @@ object EligibilityAgreementTest:
 
     end condition
 
+    /** A condition with a subquery over another table, which often reads the row around it */
+    private def subQuery(cs: List[Column], isSQL: Boolean): String =
+      val (table, key, others) = pick(
+        ("u", "uid", List("m", "w", "e")),
+        ("u", "m", List("uid", "w", "e")),
+        ("z", "zid", List("zv")),
+        ("p", "pid", List("f"))
+      )
+      val x        = column(cs, "whole").getOrElse(pick(cs*).name)
+      val y        = pick(cs*).name
+      val other    = pick(others*)
+      val joined   = s"${key} ${pick("=", "=", "=", "=", "<")} ${x}"
+      val residual = pick("", "", s" and ${other} != ${y}", s" and ${other} is not null")
+      val where    = pick(s" where ${joined}${residual}", s" where ${joined}${residual}", "")
+      def query(item: String): String =
+        if isSQL then
+          s"(select ${item} from ${table}${where})"
+        else
+          s"{ from ${table}${where} select ${item} }"
+      def call(f: String): String =
+        if isSQL then
+          s"${f}(${other})"
+        else
+          s"${other}.${f}"
+      random.nextInt(4) match
+        case 0 =>
+          s"${pick("", "not ")}exists ${query("*")}"
+        case 1 =>
+          if isSQL then
+            s"${x} not in (select ${key} from ${table})"
+          else
+            s"${x}.not_in(from ${table} select ${key})"
+        case 2 =>
+          s"${y} ${pick("=", "!=", "=")} ${query(call(pick("min", "max")))}"
+        case _ =>
+          s"${x} ${pick("<", ">=")} ${query(call(pick("count", "min", "max", "sum")))}"
+
+    end subQuery
+
     /** An aggregate and the kind of its result. The input is a column or an expression */
     private def aggregate(cs: List[Column], isSQL: Boolean): (String, String) =
       val c      = pick(cs*)
@@ -613,6 +652,8 @@ object EligibilityAgreementTest:
             if chance(0.5) then
               q ++= " dedup"
               ordered = false
+            else if chance(0.6) then
+              q ++= s" where ${subQuery(cs, false)}"
             else
               q ++= s" where ${pick(cs*).name} in (from u select ${pick("uid", "m", "w")})"
           case _ =>
@@ -630,7 +671,9 @@ object EligibilityAgreementTest:
     private def sql(): Generated =
       val (from, cs) = source(true)
       val where      =
-        if chance(0.5) then
+        if chance(0.2) then
+          s" where ${subQuery(cs, true)}"
+        else if chance(0.5) then
           s" where ${condition(cs, 1, true)}"
         else
           ""

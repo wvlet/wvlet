@@ -107,7 +107,8 @@ class EngineEligibilityTest extends UniTest:
       case other =>
         fail(s"one verdict expected: ${other}")
 
-  private def allowed(query: String): Unit = verdict(query).reasons shouldBe Nil
+  private def allowed(query: String): Unit =
+    (query -> verdict(query).reasons) shouldBe (query -> Nil)
 
   /** The query is refused for this reason only, so that nothing else hides a missing check */
   private def refused(query: String, reason: String): Unit =
@@ -407,6 +408,7 @@ class EngineEligibilityTest extends UniTest:
       "from k where (if n > 0 then 1 else a) = g select n",
       "from k where (if n > 0 then 1 else a) = (if n > 0 then 1 else g) select n",
       "from k where a * 1.50 = g select n",
+      "from k where a.not_in(from k select g) select n",
       "from k where s * 3000000000 = s select n",
       "from k where a = g and n in (from other select m) select n"
     )
@@ -544,8 +546,57 @@ class EngineEligibilityTest extends UniTest:
     verdict("from t where id in (from u where w = v select uid) select id").reasons shouldContain
       "has a subquery that may read the columns around it"
     refused("from t where exists { from u where uid = 1 } select id", "has a subquery")
+    allowed("from t where exists { from u where uid = id } select id")
     sql("select count(*) as n from (select * from u a join u b on a.uid = b.uid) x") shouldContain
       "joins relations that share a column name"
+  }
+
+  test("should allow a subquery that joins the rows around it by a column") {
+    allowed("from t where exists { from u where uid = id } select id")
+    allowed("from t where v = 'a' and not exists { from u where uid = id and w != v } select id")
+    allowed("from t as a where exists { from t as b where b.id = a.id and b.v != a.v } select a.id")
+    allowed("from t where exists { from u, t as b where uid = t.id and b.id = uid } select id")
+    allowed("from t where id.not_in(from u select uid) select id")
+    allowed("from t where d = { from t as b where b.id = t.id select b.d.max } select id")
+    val ofDecimals =
+      "from t where amount > { from t as b where b.id = t.id select b.amount.min } select id"
+    verdict(ofDecimals, connector("wvlet", "wvlet")).reasons shouldBe Nil
+    refused(ofDecimals, "compares decimals that Hive may hold in different forms")
+    allowed("from t where id > { from u select uid.max } select id")
+    allowed("from t where id in (from t as b where b.v = 'a' select id) select id")
+    allowed("from t where id in (from t where t.v = 'a' select id) select id")
+    allowed("from t where id > { from u select uid.count } select id")
+    sql("select id from t where exists (select * from u where uid = id)") shouldBe Nil
+    val refusals = List(
+      // Engines that join it lose the 0 of a row without a match
+      "from t where id > { from u where uid = id select w.count } select id",
+      // The Wvlet engine joins the row around a value by equalities only
+      "from t where id = { from u where uid = id and w != v select uid.max } select id",
+      "from t where id = { from u, t as b where uid = t.id and b.v != t.v select uid.max } select id",
+      // `t` is the table around the subquery, although the subquery reads it by another name
+      "from t where id in (from t as b where b.v != t.v select id) select id",
+      "from t as v where id in (from t as b where b.v = v.v select id) select id",
+      // Without an equality, engines have no join for it
+      "from t where exists { from u where uid > id } select id",
+      "from t where exists { from u where uid = 1 or uid = id } select id",
+      // Both tables have the column
+      "from t where exists { from t as b where id = id } select id",
+      "from t as a where exists { from t as b where b.id = a.id and v = 'a' } select a.id",
+      // More than one row, or groups
+      "from t where id = { from u select uid } select id",
+      "from t where id = { from u where uid = id group by w agg uid.max as m select m } select id",
+      "from t where exists { from u where uid = id limit 1 } select id",
+      "from t where exists { from u where uid = id agg _.count as n } select id",
+      // Not a condition by itself
+      "from t where id = 1 or exists { from u where uid = id } select id",
+      "from t select exists { from u where uid = id } as x",
+      "from t left join u on t.id = u.uid where exists { from u as b where b.uid = t.id } select t.id"
+    )
+    refusals.filterNot(q => verdict(q).reasons.exists(_.contains("has a subquery"))) shouldBe Nil
+    refused(
+      "from t where v = { from t as b where b.id = t.id select b.d.max } select id",
+      "compares"
+    )
   }
 
   test("should refuse a sort by an expression over an alias in SQL") {
@@ -775,7 +826,7 @@ class EngineEligibilityTest extends UniTest:
       }
     // TPCHAgreementTest: all but q1 and q14, whose averages and quotients of decimals are rounded
     eligible(connector("wvlet", "wvlet")) shouldBe Seq("q5", "q6", "q13", "q19")
-    eligible(hive) shouldBe Seq("q12", "q13")
+    eligible(hive) shouldBe Seq("q4", "q12", "q13", "q16", "q21")
   }
 
 end EngineEligibilityTest
