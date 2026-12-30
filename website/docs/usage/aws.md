@@ -157,6 +157,8 @@ To give teams folders and databases of their own, go on with [Run Wvlet for a Te
 
 Each org has a [queue](remote-server.md#queues) of its own, and so do the [flow runs](../syntax/flow.md) of each org. One org can't take all slots, so its long queries don't keep another org waiting. When several orgs fill the server, they share the slots. Within an org, users take turns: a colleague's first query goes before the rest of your batch.
 
+The template puts everyone in the org `main`. Until you [take the org from your identity provider](team-server.md), the columns for one org are the limits of the whole server, and only the turns between users apply, also between teams.
+
 This many run at the same time:
 
 | `ServerCpus` | Queries of one org | Queries of all orgs | Flow runs of one org | Flow runs of all orgs |
@@ -175,8 +177,10 @@ An admin can see the queues, and change a limit while the server runs:
 
 ```bash
 wvlet queue list --server https://wvlet.example.com
-wvlet queue set 'orgs/${org}' --max-running 1 --server https://wvlet.example.com
+wvlet queue set 'flows/${org}' --max-running 3 --server https://wvlet.example.com
 ```
+
+Let an org run at least 2 queries: with 1, its users don't take turns, and the oldest query goes first.
 
 The change is kept when the server is replaced, but not when you deploy a template with another limit for that queue, which another `ServerCpus` can also bring. To keep your limits in the template, edit `QUEUES` in `wvlet.yaml`, and deploy it again. `maxRunningQueries` in `SERVER` is the limit of all queues together, so raise it with them.
 

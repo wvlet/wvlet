@@ -245,7 +245,7 @@ def wait_until(what, test):
 
 def flood(has_queues):
     """One org submits queries that never end, more than the server has slots. Then another org's
-    query and a flow run start at once, or wait until a query of the first org is stopped"""
+    query and a flow run start at once. Without the queues file the query waits, and flow runs don't"""
     def submit(user, text, session):
         return post(user, "/v1/queries", {"query": text, "sessionId": session})["queryId"]
 
@@ -278,9 +278,9 @@ def flood(has_queues):
     def flow_state():
         return api("flow.FlowApi/getRun", {"runId": flow})["run"]["state"]
 
+    wait_until("the flow run ends", lambda: flow_state() == "success")
     if has_queues:
         wait_until("the other org's query ends", lambda: status("gina", other) == "FINISHED")
-        wait_until("the flow run ends", lambda: flow_state() == "success")
         assert len(running()) == held, "the flood still has its slots, and no other"
         assert queue("orgs/main")["queued"] == len(floods) - held
         # Within the org, the next slot is for a user who has none, not for the rest of the flood
