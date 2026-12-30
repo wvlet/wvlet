@@ -1,0 +1,587 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  A private Wvlet server on ECS Fargate, behind an internal load balancer with HTTPS. Users sign in
+  with your identity provider, workers start when queries need them, and all state is in S3.
+  https://wvlet.org/docs/usage/aws
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: Network }
+        Parameters: [VpcId, SubnetIds, ClientCidr]
+      - Label: { default: Address }
+        Parameters: [DomainName, CertificateArn, HostedZoneId]
+      - Label: { default: Sign-in }
+        Parameters: [OidcIssuer, OidcClientId, OidcCliClientId, OidcGroupsClaim, AdminUser]
+      - Label: { default: Size }
+        Parameters: [Image, Architecture, ServerCpus, WorkerCpus, MaxWorkers, WorkerCapacity]
+      - Label: { default: Data }
+        Parameters: [LocationRoleArns]
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: >-
+      Private subnets in two zones or more, with a way to the image, S3, Secrets Manager, CloudWatch
+      Logs, ECS, STS, and your identity provider
+  ClientCidr:
+    Type: String
+    AllowedPattern: '^\d+\.\d+\.\d+\.\d+/\d+$'
+    Description: Addresses that may connect to the load balancer, such as those of your VPN
+  DomainName:
+    Type: String
+    AllowedPattern: '^[a-z0-9.-]+$'
+    Description: Name of the server for its users, such as wvlet.example.com
+  CertificateArn:
+    Type: String
+    AllowedPattern: '^arn:.*'
+    Description: Certificate for DomainName in AWS Certificate Manager
+  HostedZoneId:
+    Type: String
+    Default: ''
+    Description: >-
+      Route 53 zone to add DomainName to. Without one, make it an alias or CNAME of the output
+      LoadBalancerName yourself
+  OidcIssuer:
+    Type: String
+    AllowedPattern: '^https://[^"\\\s]+$'
+    Description: Issuer URL of your identity provider, exactly as its tokens carry it
+  OidcClientId:
+    Type: String
+    AllowedPattern: '^[^"\\\s]+$'
+    Description: Id of a public client (without a secret) at the identity provider
+  OidcCliClientId:
+    Type: String
+    Default: ''
+    AllowedPattern: '^[^"\\\s]*$'
+    Description: Id of the client for "wvlet login", if it is another one
+  OidcGroupsClaim:
+    Type: String
+    Default: groups
+    AllowedPattern: '^[A-Za-z0-9_:./-]+$'
+    Description: Claim of the tokens with the user's groups
+  AdminUser:
+    Type: String
+    AllowedPattern: '^[^"\\\s]+$'
+    Description: Email address of the first admin, as the identity provider's tokens carry it
+  Image:
+    Type: String
+    Description: >-
+      Image with its version, such as ghcr.io/wvlet/wvlet:<version>, or a copy of it in Amazon ECR
+      of this account
+  Architecture:
+    Type: String
+    Default: ARM64
+    AllowedValues: [ARM64, X86_64]
+  ServerCpus:
+    Type: Number
+    Default: 4
+    AllowedValues: [2, 4, 8, 16]
+    Description: vCPUs of the server, with 4 GB of memory for each
+  WorkerCpus:
+    Type: Number
+    Default: 8
+    AllowedValues: [2, 4, 8, 16]
+    Description: vCPUs of a worker, with 4 GB of memory for each
+  MaxWorkers:
+    Type: Number
+    Default: 4
+    MinValue: 1
+    MaxValue: 100
+    Description: Most workers that run at the same time. None runs while no query needs one
+  WorkerCapacity:
+    Type: String
+    Default: FARGATE
+    AllowedValues: [FARGATE, FARGATE_SPOT]
+  LocationRoleArns:
+    Type: CommaDelimitedList
+    Default: ''
+    Description: Roles of the storage locations that you add, which the server may assume
+
+Mappings:
+  Size:
+    '2': { Cpu: '2048', Memory: '8192' }
+    '4': { Cpu: '4096', Memory: '16384' }
+    '8': { Cpu: '8192', Memory: '32768' }
+    '16': { Cpu: '16384', Memory: '65536' }
+
+Conditions:
+  HasZone: !Not [!Equals [!Ref HostedZoneId, '']]
+  HasCliClient: !Not [!Equals [!Ref OidcCliClientId, '']]
+  HasLocationRoles: !Not [!Equals [!Join ['', !Ref LocationRoleArns], '']]
+
+Resources:
+  # What the server can't lose: users' tokens, grants, projects, jobs, and the audit log. No query
+  # can read it
+  StateBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      VersioningConfiguration: { Status: Enabled }
+      LifecycleConfiguration:
+        Rules:
+          - Id: old-versions
+            Status: Enabled
+            NoncurrentVersionExpiration: { NoncurrentDays: 30 }
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
+  StateBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref StateBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: OnlyEncryptedConnections
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt StateBucket.Arn, !Sub '${StateBucket.Arn}/*']
+            Condition: { Bool: { 'aws:SecureTransport': 'false' } }
+
+  # tables/ holds the tables of the server, files/ the files of users
+  DataBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      LifecycleConfiguration:
+        Rules:
+          - Id: unfinished-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
+  DataBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DataBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: OnlyEncryptedConnections
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt DataBucket.Arn, !Sub '${DataBucket.Arn}/*']
+            Condition: { Bool: { 'aws:SecureTransport': 'false' } }
+
+  # AWS generates the value, so it is in no template, parameter, or output
+  ClusterToken:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: What the workers of the Wvlet server prove that they belong to it with
+      GenerateSecretString: { PasswordLength: 64, ExcludePunctuation: true }
+
+  # Kept, so that the reason of a failed start can be read after the stack is rolled back
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RetentionInDays: 30
+
+  # For ECS itself: pull the image, read the secret, and write the logs
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: start
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref ClusterToken
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt LogGroup.Arn
+              - Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+                Resource: !Sub 'arn:${AWS::Partition}:ecr:*:${AWS::AccountId}:repository/*'
+              # Has no resources to name
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+
+  WorkerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: data
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt DataBucket.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload]
+                Resource: !Sub '${DataBucket.Arn}/*'
+
+  ServerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: data
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt DataBucket.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload]
+                Resource: !Sub '${DataBucket.Arn}/*'
+        - PolicyName: state
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt StateBucket.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload]
+                Resource: !Sub '${StateBucket.Arn}/wvlet/*'
+        - PolicyName: workers
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecs:RunTask
+                Resource: !Sub
+                  - 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${Family}:*'
+                  - Family: !Select [0, !Split [':', !Select [1, !Split ['/', !Ref WorkerTask]]]]
+                Condition: { ArnEquals: { 'ecs:cluster': !GetAtt Cluster.Arn } }
+              - Effect: Allow
+                Action: [ecs:StopTask, ecs:DescribeTasks, ecs:ListTasks]
+                Resource: '*'
+                Condition: { ArnEquals: { 'ecs:cluster': !GetAtt Cluster.Arn } }
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: [!GetAtt WorkerRole.Arn, !GetAtt ExecutionRole.Arn]
+                Condition: { StringEquals: { 'iam:PassedToService': ecs-tasks.amazonaws.com } }
+  LocationPolicy:
+    Type: AWS::IAM::RolePolicy
+    Condition: HasLocationRoles
+    Properties:
+      RoleName: !Ref ServerRole
+      PolicyName: locations
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: [sts:AssumeRole, sts:TagSession]
+            Resource: !Ref LocationRoleArns
+
+  LoadBalancerGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: HTTPS from the users of Wvlet
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: !Ref ClientCidr, Description: Users }
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 9090, ToPort: 9090, CidrIp: 0.0.0.0/0, Description: Server }
+  ServerGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: The Wvlet server
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 9090
+          ToPort: 9090
+          SourceSecurityGroupId: !Ref LoadBalancerGroup
+          Description: Load balancer
+        - IpProtocol: tcp
+          FromPort: 9091
+          ToPort: 9091
+          SourceSecurityGroupId: !Ref WorkerGroup
+          Description: Workers
+  WorkerGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Workers of the Wvlet server
+      VpcId: !Ref VpcId
+  WorkerFromServer:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref WorkerGroup
+      IpProtocol: tcp
+      FromPort: 9092
+      ToPort: 9092
+      SourceSecurityGroupId: !Ref ServerGroup
+      Description: Server
+  WorkerFromWorker:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref WorkerGroup
+      IpProtocol: tcp
+      FromPort: 9092
+      ToPort: 9092
+      SourceSecurityGroupId: !Ref WorkerGroup
+      Description: Other workers
+
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Type: application
+      Scheme: internal
+      Subnets: !Ref SubnetIds
+      SecurityGroups: [!Ref LoadBalancerGroup]
+      LoadBalancerAttributes:
+        - { Key: idle_timeout.timeout_seconds, Value: '300' }
+        - { Key: routing.http.drop_invalid_header_fields.enabled, Value: 'true' }
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref VpcId
+      TargetType: ip
+      Protocol: HTTP
+      Port: 9090
+      # Not /ready: ECS replaces a server that fails this check, and the new one would take the
+      # state over again. There is one target, so nothing could answer in its place
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 10
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 6
+      TargetGroupAttributes:
+        - { Key: deregistration_delay.timeout_seconds, Value: '10' }
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 443
+      Protocol: HTTPS
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates: [{ CertificateArn: !Ref CertificateArn }]
+      DefaultActions: [{ Type: forward, TargetGroupArn: !Ref TargetGroup }]
+  Name:
+    Type: AWS::Route53::RecordSet
+    Condition: HasZone
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt LoadBalancer.DNSName
+        HostedZoneId: !GetAtt LoadBalancer.CanonicalHostedZoneID
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      CapacityProviders: [FARGATE, FARGATE_SPOT]
+
+  WorkerTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${AWS::StackName}-worker'
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform:
+        CpuArchitecture: !Ref Architecture
+        OperatingSystemFamily: LINUX
+      Cpu: !FindInMap [Size, !Ref WorkerCpus, Cpu]
+      Memory: !FindInMap [Size, !Ref WorkerCpus, Memory]
+      EphemeralStorage: { SizeInGiB: 100 }
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt WorkerRole.Arn
+      ContainerDefinitions:
+        - Name: wvlet
+          Image: !Ref Image
+          StopTimeout: 120
+          Secrets:
+            - { Name: WVLET_CLUSTER_TOKEN, ValueFrom: !Ref ClusterToken }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: worker
+
+  ServerTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${AWS::StackName}-server'
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform:
+        CpuArchitecture: !Ref Architecture
+        OperatingSystemFamily: LINUX
+      Cpu: !FindInMap [Size, !Ref ServerCpus, Cpu]
+      Memory: !FindInMap [Size, !Ref ServerCpus, Memory]
+      EphemeralStorage: { SizeInGiB: 100 }
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt ServerRole.Arn
+      ContainerDefinitions:
+        - Name: wvlet
+          Image: !Ref Image
+          StopTimeout: 120
+          PortMappings: [{ ContainerPort: 9090 }, { ContainerPort: 9091 }]
+          EntryPoint: [sh, -euc]
+          Command:
+            - |
+              umask 077
+              mkdir -p "$HOME/.wvlet/server"
+              cd "$HOME/.wvlet"
+              address=$(hostname -i)
+              printf '%s' "$PROFILES" > profiles.json
+              printf '%s' "$SERVER" > server/server.jsonc
+              printf '%s' "$ACCESS" > server/access.json
+              printf '%s' "$LOCATIONS" > server/locations.jsonc
+              printf '%s' "$WORKERS" | sed "s/SERVER_ADDRESS/${address%% *}/" > server/workers.jsonc
+              exec wvlet server -w /work --profile server
+          Secrets:
+            - { Name: WVLET_CLUSTER_TOKEN, ValueFrom: !Ref ClusterToken }
+          Environment:
+            - Name: PROFILES
+              Value: !Sub |
+                {
+                  "profiles": [{
+                    "name": "server",
+                    "connectors": [{
+                      "name": "wvlet", "type": "wvlet", "catalog": "wvlet", "schema": "main",
+                      "properties": { "lstore": "s3://${DataBucket}/tables/main" }
+                    }]
+                  }]
+                }
+            - Name: SERVER
+              Value: !Sub
+                - |
+                  {
+                    "host": "0.0.0.0",
+                    "stateStore": "s3://${StateBucket}/wvlet",
+                    "oidcIssuer": "${OidcIssuer}",
+                    "oidcClientId": "${OidcClientId}",${CliClient}
+                    "oidcGroupsClaim": "${OidcGroupsClaim}",
+                    "oidcOrg": "main",
+                    "clusterHost": "0.0.0.0",
+                    "clusterPort": 9091,
+                    "clusterWorkers": "0-${MaxWorkers}"
+                  }
+                - CliClient: !If
+                    - HasCliClient
+                    - !Sub ' "oidcCliClientId": "${OidcCliClientId}",'
+                    - ''
+            # Whoever signs in may run queries, and reads only what was granted
+            - Name: ACCESS
+              Value: !Sub |
+                {
+                  "admins": ["${AdminUser}"],
+                  "grants": [
+                    { "privilege": "run_job", "on": "org main", "to": "org main" },
+                    { "privilege": "usage", "on": "catalog wvlet", "to": "org main" },
+                    { "privilege": "usage", "on": "schema wvlet.main", "to": "org main" }
+                  ]
+                }
+            # Nobody has a grant on tables, so only the server reads the files of tables
+            - Name: LOCATIONS
+              Value: !Sub |
+                {
+                  "locations": {
+                    "tables": { "path": "s3://${DataBucket}/tables/" },
+                    "files": { "path": "s3://${DataBucket}/files/" }
+                  }
+                }
+            - Name: WORKERS
+              Value: !Sub
+                - |
+                  {
+                    "launcher": "ecs",
+                    "region": "${AWS::Region}",
+                    "cluster": "${Cluster}",
+                    "taskDefinition": "${WorkerTask}",
+                    "container": "wvlet",
+                    "cpus": ${WorkerCpus},
+                    "subnets": ["${Subnets}"],
+                    "securityGroups": ["${WorkerGroup.GroupId}"],
+                    "capacityProvider": "${WorkerCapacity}",
+                    "coordinator": "http://SERVER_ADDRESS:9091"
+                  }
+                - Subnets: !Join ['", "', !Ref SubnetIds]
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: server
+
+  Server:
+    Type: AWS::ECS::Service
+    DependsOn: [Listener, StateBucketPolicy, DataBucketPolicy]
+    Properties:
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref ServerTask
+      LaunchType: FARGATE
+      DesiredCount: 1
+      # One server at a time: a new one takes the state over from the one before
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 0
+        MaximumPercent: 100
+        DeploymentCircuitBreaker: { Enable: true, Rollback: true }
+      AvailabilityZoneRebalancing: DISABLED
+      HealthCheckGracePeriodSeconds: 300
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: !Ref SubnetIds
+          SecurityGroups: [!Ref ServerGroup]
+      LoadBalancers:
+        - { ContainerName: wvlet, ContainerPort: 9090, TargetGroupArn: !Ref TargetGroup }
+
+Outputs:
+  Url:
+    Value: !Sub 'https://${DomainName}'
+  LoadBalancerName:
+    Description: What DomainName has to point to
+    Value: !GetAtt LoadBalancer.DNSName
+  StateBucketName:
+    Value: !Ref StateBucket
+  DataBucketName:
+    Value: !Ref DataBucket
+  ServerRoleArn:
+    Description: Let the roles of storage locations trust it
+    Value: !GetAtt ServerRole.Arn
+  LogGroupName:
+    Value: !Ref LogGroup
