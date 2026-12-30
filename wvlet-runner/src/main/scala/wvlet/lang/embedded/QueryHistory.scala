@@ -115,8 +115,11 @@ private[lang] object QueryRecord:
 
   // A message may quote a value, such as one that a cast rejects
   private def withoutValues(message: String, text: String, valueTexts: Seq[String]): String =
-    val hidden =
-      valueTexts.filter(_.nonEmpty).distinct.sortBy(-_.length).foldLeft(message)(replaceWord)
+    val hidden = (valueTexts ++ valueTexts.filter(_.contains('\n')).flatMap(_.linesIterator))
+      .filter(_.nonEmpty)
+      .distinct
+      .sortBy(-_.length)
+      .foldLeft(message)(replaceWord)
     StatementSecrets.valuesIn(text).hide(UrlRedaction.redact(hidden))
 
   // Not inside a longer word or number, so that a value such as 1 leaves the rest readable

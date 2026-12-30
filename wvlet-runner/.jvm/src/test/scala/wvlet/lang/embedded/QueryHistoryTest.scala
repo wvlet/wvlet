@@ -122,13 +122,26 @@ class QueryHistoryTest extends UniTest:
       // The model keeps the value, and a later call without parameters fails with it
       e.query(s"model m = { ${t} select cast(? as int) as i }", Seq("my-private-value"))
       fails("from m")
+      fails(s"${t} select cast(? as int) as i, no_such_column", "first private\nsecond private")
+      val quoting = QueryRecord.of(
+        "from m",
+        Seq("first private\nsecond private"),
+        QueryLanguage.Wvlet,
+        "",
+        None,
+        0,
+        0,
+        None,
+        Some(Exception("no_such_column\nsecond private' and no_such_column = 1"))
+      )
+      quoting.error.get shouldBe "no_such_column\n***' and no_such_column = 1"
     }
     val errors = read(folder, all)
       .map(_.get("error"))
       .collect { case s: String =>
         s
       }
-    errors.size shouldBe 4
+    errors.size shouldBe 5
     val text = errors.mkString("\n")
     text shouldNotContain "rivate"
     text shouldNotContain "1990-01-02"

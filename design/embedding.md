@@ -55,6 +55,19 @@ User docs: [`query-history.md`](../website/docs/bindings/query-history.md). Plan
 - JVM: the statements run on `QueryExecutor`, the executor of the CLI and the server, so OLTP tables (keyed scans with `KeyFilters`, keyed writes, `transaction { … }`) and federation behave as there. The compiler registers the connectors as `WvletScriptRunner` does (`ConnectorCatalogs.register`), and the plan cache (`StatementPlans`, [OLTP](oltp.md#language-path)) serves Wvlet calls; the embed's own definition handling is unchanged, and registering a function empties the cache. Its final query spools on the wvlet engine (`QueryExecutor.executeFinalQuery`) but doesn't stream, since the tables a query stages are dropped when it returns, so `stream = true` spools. No recompiler is set: a recompiled unit would stay in the compiler and its definitions would shadow later ones.
 - Scala.js and Native: the profile's SQL engines run on `PlanExecutor`, with no plan cache. Connectors stay JVM-only, registered only through `ConnectorFactoryProvider`.
 
+## Shared cases
+
+[`spec/bindings/cases.json`](../spec/bindings/cases.json) has the queries that every binding runs in order on one connection with a new database, with the columns, rows, or error of each. Each runner then reads the query history and expects every case in it. A behavior that all languages share goes there, not in a test per language. NaN and infinities are written as in the C API's results, and a typed parameter as in its options, and a runner turns it into its language's own type.
+
+| Language | Runner | Command |
+| --- | --- | --- |
+| Scala, Java | `BindingCasesTest` | `./sbt "runnerJVM/testOnly *BindingCasesTest"` |
+| Node.js | `sdks/typescript/tests/binding-cases.test.ts` | `pnpm --filter @wvlet/wvlet run build`, then `test:ci` |
+| Python | `sdks/python/tests/test_binding_cases.py` | `make -C wvc-lib python` |
+| Rust | `sdks/rust/tests/binding_cases.rs` | `make -C wvc-lib rust-sdk` |
+
+An error that the engine finds while running a query gets its line and column from `SourceLocator.placeOf` in `WvletEmbed`. An error found while rows of a streamed result are read has none.
+
 ## Result contract
 
 - `WvletEmbedResult` holds columns (name, Wvlet type name from `DataType.wvExpr`) and rows by position. Values are the runner's external values (`ValueOps.toExternal`): decimals, dates, and timestamps as strings.

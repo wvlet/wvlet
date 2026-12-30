@@ -49,7 +49,7 @@ Good to know:
 - `query()` runs Wvlet statements and returns a `QueryResult` with the rows of the last query: `columns` (name and type pairs), `rows` (tuples), and `to_dicts()`.
 - Values are `int`, `float`, `bool`, `str`, and `None`. Decimals, dates, and timestamps are strings, so no precision is lost.
 - NaN and infinity inside a struct or a map are the strings `"NaN"`, `"Infinity"`, and `"-Infinity"`.
-- A failed query raises `wvlet.QueryError`, with `status_code` (such as `TABLE_NOT_FOUND`), `message`, and the `line` and `column` of a compile error.
+- A failed query raises `wvlet.QueryError`, with `status_code` (such as `TABLE_NOT_FOUND`), `message`, and the `line` and `column` of the mistake in the query, when they are known.
 - Pass `language="sql"` to `query()` to run SQL.
 - Threads can share a connection; its queries run one at a time. Open one connection per thread to run queries in parallel.
 

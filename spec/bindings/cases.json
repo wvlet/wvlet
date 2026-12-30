@@ -1,0 +1,161 @@
+[
+  {
+    "name": "integers",
+    "query": "select 1 as i, 9007199254740991 as safe, -9223372036854775807 as big, 1::int as small",
+    "columns": [["i", "int"], ["safe", "long"], ["big", "long"], ["small", "int"]],
+    "rows": [[1, 9007199254740991, -9223372036854775807, 1]]
+  },
+  {
+    "name": "numbers with fractions",
+    "query": "select 1.5::double as f, -0.1::double as g, 1e300::double as large, 1.50 as d, '12345678901234567890.123'::decimal[38,3] as exact",
+    "columns": [["f", "double"], ["g", "double"], ["large", "double"], ["d", "decimal[3,2]"], ["exact", "decimal[38,3]"]],
+    "rows": [[1.5, -0.1, 1e+300, "1.50", "12345678901234567890.123"]]
+  },
+  {
+    "name": "NaN and infinity",
+    "query": "select 'NaN'::double as a, 'Infinity'::double as b, '-Infinity'::double as c",
+    "columns": [["a", "double"], ["b", "double"], ["c", "double"]],
+    "rows": [["NaN", "Infinity", "-Infinity"]]
+  },
+  {
+    "name": "booleans and nulls",
+    "query": "select true as t, false as f, null as n, null::string as s",
+    "columns": [["t", "boolean"], ["f", "boolean"], ["n", "null"], ["s", "string"]],
+    "rows": [[true, false, null, null]]
+  },
+  {
+    "name": "text",
+    "query": "select '' as empty, 'it''s' as quote, 'a\\b \"c\"' as marks, '日本語 ✓ 🎉' as unicode",
+    "columns": [["empty", "string"], ["quote", "string"], ["marks", "string"], ["unicode", "string"]],
+    "rows": [["", "it's", "a\\b \"c\"", "日本語 ✓ 🎉"]]
+  },
+  {
+    "name": "dates and times",
+    "query": "select '2026-01-31'::date as d, '2026-01-31 10:30:00'::timestamp as t, '2026-01-31 10:30:00.123456'::timestamp as micros",
+    "columns": [["d", "date"], ["t", "timestamp"], ["micros", "timestamp"]],
+    "rows": [["2026-01-31", "2026-01-31 10:30:00", "2026-01-31 10:30:00.123456"]]
+  },
+  {
+    "name": "nested values",
+    "query": "select [1, 2, 3] as list, {x: 1, y: 'a'} as obj, [{x: 1}, {x: null}] as objs",
+    "columns": [["list", "array[int]"], ["obj", "record[int,string]"], ["objs", "array[record[int]]"]],
+    "rows": [[[1, 2, 3], {"x": 1, "y": "a"}, [{"x": 1}, {"x": null}]]]
+  },
+  {
+    "name": "no rows",
+    "query": "from [[1]] as t(a) where a > 1",
+    "columns": [["a", "int"]],
+    "rows": []
+  },
+  {
+    "name": "several rows in order",
+    "query": "from [[2, 'b'], [1, 'a'], [3, null]] as t(id, name) order by id",
+    "columns": [["id", "int"], ["name", "string"]],
+    "rows": [[1, "a"], [2, "b"], [3, null]]
+  },
+  {
+    "name": "parameters of each type",
+    "query": "select ? as s, ? as i, ? as f, ? as b, ? as n, ? as d, ? as day, ? as t",
+    "params": ["it's; -- 'x'", 42, 1.5, true, null, {"type": "decimal", "value": "1.20"}, {"type": "date", "value": "2026-01-31"}, {"type": "timestamp", "value": "2026-01-31 10:30:00"}],
+    "columns": [["s", "string"], ["i", "int"], ["f", "double"], ["b", "boolean"], ["n", "null"], ["d", "decimal[3,2]"], ["day", "date"], ["t", "timestamp"]],
+    "rows": [["it's; -- 'x'", 42, 1.5, true, null, "1.20", "2026-01-31", "2026-01-31 10:30:00"]]
+  },
+  {
+    "name": "a null parameter finds nulls in Wvlet",
+    "query": "from [[1, null], [2, 'b']] as t(id, name) where name = ? select id",
+    "params": [null],
+    "columns": [["id", "int"]],
+    "rows": [[1]]
+  },
+  {
+    "name": "a question mark in a string is not a parameter",
+    "query": "select '?' as q, ? as p -- why?",
+    "params": ["x"],
+    "columns": [["q", "string"], ["p", "string"]],
+    "rows": [["?", "x"]]
+  },
+  {
+    "name": "save a table",
+    "query": "from [[1, 'apple', 1.5], [2, 'pear', 2.25]] as t(id, name, price) save to items",
+    "columns": [],
+    "rows": []
+  },
+  {
+    "name": "read the saved table",
+    "query": "from items where price > ? select id, name",
+    "params": [2],
+    "columns": [["id", "int"], ["name", "string"]],
+    "rows": [[2, "pear"]]
+  },
+  {
+    "name": "SQL",
+    "query": "SELECT count(*) AS n FROM items WHERE name = ?",
+    "language": "sql",
+    "params": ["apple"],
+    "columns": [["n", "long"]],
+    "rows": [[1]]
+  },
+  {
+    "name": "detect the language",
+    "query": "SELECT name FROM items ORDER BY id DESC LIMIT 1",
+    "language": "auto",
+    "columns": [["name", "string"]],
+    "rows": [["pear"]]
+  },
+  {
+    "name": "define a model",
+    "query": "model cheap = { from items where price < 2 }",
+    "columns": [],
+    "rows": []
+  },
+  {
+    "name": "use the model in a later query",
+    "query": "from cheap select name",
+    "columns": [["name", "string"]],
+    "rows": [["apple"]]
+  },
+  {
+    "name": "a missing table",
+    "query": "from no_such_table",
+    "error": {"statusCode": "TABLE_NOT_FOUND", "line": 1, "column": 6}
+  },
+  {
+    "name": "a syntax error on the second line",
+    "query": "from items\nselect (",
+    "error": {"statusCode": "SYNTAX_ERROR", "line": 2, "column": 9}
+  },
+  {
+    "name": "an error points at the text with its parameters",
+    "query": "from items\nwhere name = ? and no_such_column = 1",
+    "params": ["a long value that moves the column"],
+    "error": {"statusCode": "COLUMN_NOT_FOUND", "line": 2, "column": 20}
+  },
+  {
+    "name": "define a broken model",
+    "query": "model broken = { from items where no_such_column = 1 }",
+    "columns": [],
+    "rows": []
+  },
+  {
+    "name": "an error in the model of an earlier query has no place in this query",
+    "query": "from broken",
+    "error": {"statusCode": "COLUMN_NOT_FOUND", "line": null}
+  },
+  {
+    "name": "too few parameters",
+    "query": "from items where id = ? and name = ?",
+    "params": [1],
+    "error": {"statusCode": "INVALID_ARGUMENT"}
+  },
+  {
+    "name": "a failed test",
+    "query": "from items\ntest _.size should be 5",
+    "error": {"statusCode": "TEST_FAILED", "line": 2, "column": 13}
+  },
+  {
+    "name": "queries run after errors",
+    "query": "from items agg _.count as n",
+    "columns": [["n", "long"]],
+    "rows": [[2]]
+  }
+]

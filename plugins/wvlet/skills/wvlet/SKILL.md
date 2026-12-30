@@ -148,4 +148,6 @@ follow [references/dbt-migration.md](references/dbt-migration.md).
 | `wvlet skill [syntax\|models\|testing\|cli]` | Print this skill as shipped with the installed CLI |
 | `wvlet repl` | Interactive REPL (`wv` is an alias on the JVM CLI); `wvlet repl -c "<query>"` runs one query |
 
-Engines, profiles, flows, and installation are in [references/cli.md](references/cli.md).
+Engines, profiles, flows, and installation are in [references/cli.md](references/cli.md). To run
+queries from a Python, Node.js, Java, Scala, Rust, or C program, and to read the history of the
+queries that programs ran, see [references/programs.md](references/programs.md).
