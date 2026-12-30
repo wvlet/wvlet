@@ -33,12 +33,16 @@ import wvlet.lang.engine.catalog.lstore.LogWarehouse
   * @param clientRole
   *   the role that clients which read the files by themselves get, narrowed to a table. The server
   *   doesn't use it
+  * @param namesWrites
+  *   whether the credentials of that role may name the files of a write by what their names start
+  *   with, for tables with too many files to name each
   */
 case class SharedDatabase(
     name: String,
     root: String,
     catalog: Either[String, LogCatalog],
-    clientRole: LocationIdentity = LocationIdentity()
+    clientRole: LocationIdentity = LocationIdentity(),
+    namesWrites: Boolean = false
 ):
   /** The database, for one reader */
   def open: Either[String, LogWarehouse] = catalog.map(c =>

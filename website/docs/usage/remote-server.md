@@ -830,7 +830,29 @@ With a `role`, the server gives a client credentials for the table that it loads
 - They last an hour. After a `revoke`, a client can still read the files that it loaded until then.
 - Clients get them when they ask for `vended-credentials`, as PyIceberg and DuckDB do by default. Leave out `access_delegation_mode 'none'` in DuckDB.
 - The role needs `s3:GetObject` on the folder, and `kms:Decrypt` if a KMS key of yours encrypts the files. Its trust policy lets the server's own identity call `sts:AssumeRole` and `sts:TagSession`. Add `externalId` if the trust policy asks for one. The server itself doesn't read or write with this role.
-- AWS limits how much one session can name, which is about 15 files. For a table with more, the client gets no credentials, and the property `wvlet.no-vended-credentials` of the loaded table says so. [`rewrite_files`](../engines/wvlet-engine-lstore.md#rewrite-files) merges small files. The same property has the reason in other cases, such as a database that isn't on S3.
+- AWS limits how much one session can name, which is about 15 files. For a table with more, the client gets no credentials, and the property `wvlet.no-vended-credentials` of the loaded table says so. [`rewrite_files`](../engines/wvlet-engine-lstore.md#rewrite-files) merges small files. For large tables, see [below](#credentials-for-tables-with-many-files). The same property has the reason in other cases, such as a database that isn't on S3.
+
+##### Credentials for tables with many files
+
+A large table has more files than AWS can name in one session, also after `rewrite_files`. Set `manyFiles` for its database:
+
+```json title='~/.wvlet/server/databases.json'
+{
+  "databases": {
+    "sales": {
+      "path": "s3://my-bucket/lake/sales",
+      "role": "arn:aws:iam::123456789012:role/wvlet-clients",
+      "manyFiles": true
+    }
+  }
+}
+```
+
+- It is off by default, takes effect without a restart, and changes nothing for tables whose files can be named.
+- The files that one write made start with the same id, such as `data/12.0.0/01kdq7r9…-`. For a larger table, the credentials name these ids instead of the files. So a table of thousands of files works if a few writes made it.
+- The credentials don't cover the folder of the table. It also has files of branches, of writes that failed, and of older versions, which the user may not be allowed to read.
+- Before the server names an id, it lists the bucket to check that the current version has every file of that write. After a `delete` or an `update`, some files of a write are no longer in the table, but stay in the bucket until [they expire](../engines/wvlet-engine-lstore.md#retention-and-expiry). The server then names the files of that write one by one, if they fit.
+- If the table still doesn't fit, `wvlet.no-vended-credentials` says so. Write the table again, which makes all of its files with one write: `from orders save to orders`.
 
 ## Webhooks
 

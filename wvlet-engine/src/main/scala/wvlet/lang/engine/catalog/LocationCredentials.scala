@@ -300,10 +300,18 @@ object LocationCredentials:
     val names = actions.map(quoted).mkString("[", ",", "]")
     s"""{"Effect":"Allow","Action":${names},"Resource":${quoted(resource)}${condition}}"""
 
-  /** The session policy to get these objects alone. No key has a `*` or a `?` */
-  private[catalog] def policyOfObjects(role: String, objects: Seq[ObjectUri]): String =
-    val arns = objects
-      .map(o => quoted(s"${bucketArn(role, o.bucket)}/${escaped(o.key)}"))
+  /**
+    * The session policy to get these objects alone, and those whose keys start with one of
+    * `prefixes`. No key has a `*` or a `?`
+    */
+  private[catalog] def policyOfObjects(
+      role: String,
+      objects: Seq[ObjectUri],
+      prefixes: Seq[ObjectUri] = Nil
+  ): String =
+    def arnOf(o: ObjectUri) = s"${bucketArn(role, o.bucket)}/${escaped(o.key)}"
+    val arns                = (objects.map(arnOf) ++ prefixes.map(p => s"${arnOf(p)}*"))
+      .map(quoted)
       .mkString("[", ",", "]")
     val gets = s"""{"Effect":"Allow","Action":["s3:GetObject"],"Resource":${arns}}"""
     s"""{"Version":"2012-10-17","Statement":[${gets},${kms("kms:Decrypt")}]}"""

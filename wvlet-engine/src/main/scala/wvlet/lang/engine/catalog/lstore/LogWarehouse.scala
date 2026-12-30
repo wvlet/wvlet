@@ -3217,6 +3217,9 @@ class LogWarehouse(
     checkExportable(view, id, key)
     IcebergExport.serve(c, root, id, view.seq, key)
 
+  /** The data files of this database, by the write that made them */
+  def writePrefixes: WritePrefixes = WritePrefixes(root, catalog.database)
+
   // An export can't hold delete files
   private def checkExportable(view: CatalogView, id: LogId, key: String): Unit =
     if view.deleteFiles(id).nonEmpty then

@@ -40,11 +40,20 @@ import java.util.concurrent.TimeUnit
 import scala.collection.immutable.ListMap
 import scala.util.control.NonFatal
 
-/** A shared database in `databases.json`: its folder, and the role that its clients get */
-case class DatabaseEntry(path: String, clientRole: LocationIdentity = LocationIdentity())
+/**
+  * A shared database in `databases.json`: its folder, the role that its clients get, and whether
+  * their credentials may name writes ([[SharedDatabase.namesWrites]])
+  */
+case class DatabaseEntry(
+    path: String,
+    clientRole: LocationIdentity = LocationIdentity(),
+    namesWrites: Boolean = false
+)
 
 /** Reads and writes the text of `databases.json`: the folder of each shared database by its name */
 object DatabaseConfig:
+  private val NamesWrites = "manyFiles"
+
   def parse(text: String, path: String = ServerFiles.Databases): ListMap[String, DatabaseEntry] =
     val reader = ConfigReader(s"databases file ${path}")
     val all    = reader
@@ -55,7 +64,7 @@ object DatabaseConfig:
       .map { (given_, body) =>
         val name   = given_.toLowerCase
         val what   = s"database '${given_}'"
-        val fields = reader.fields(body, what, Set("path", "role", "externalId"))
+        val fields = reader.fields(body, what, Set("path", "role", "externalId", NamesWrites))
         def text(key: String): Option[String] = fields
           .get(key)
           .map(reader.textOf(_, s"the ${key} of ${what}"))
@@ -64,6 +73,16 @@ object DatabaseConfig:
           .getOrElse(reader.fail(s"${what} needs a path"))
         val clientRole = LocationIdentity(text("role"), text("externalId"))
         LocationConfig.checkRole(reader, what, clientRole)
+        val namesWrites = fields
+          .get(NamesWrites)
+          .exists {
+            case JSON.JSONBoolean(b) =>
+              b
+            case _ =>
+              reader.fail(s"the ${NamesWrites} of ${what} must be true or false")
+          }
+        if namesWrites && clientRole.role.isEmpty then
+          reader.fail(s"${what} has ${NamesWrites}, which is for a role")
         if !SharedDatabases.isValidName(name) then
           reader.fail(
             s"${what} needs another name: one of letters, digits, and _ that Wvlet doesn't use itself"
@@ -75,7 +94,7 @@ object DatabaseConfig:
             folder
           else
             Path.of(folder).normalize.toString
-        name -> DatabaseEntry(path, clientRole)
+        name -> DatabaseEntry(path, clientRole, namesWrites)
       }
     all
       .groupBy(_._1)
@@ -106,7 +125,10 @@ object DatabaseConfig:
         val fields =
           Seq("path" -> e.path) ++ e.clientRole.role.map("role" -> _) ++
             e.clientRole.externalId.map("externalId" -> _)
-        fields.map((k, v) => s"${q(k)}: ${q(v)}").mkString(s"    ${q(name)}: {", ", ", "}")
+        (
+          fields.map((k, v) => s"${q(k)}: ${q(v)}") ++
+            Option.when(e.namesWrites)(s"${q(NamesWrites)}: true")
+        ).mkString(s"    ${q(name)}: {", ", ", "}")
       }
       .mkString("{\n  \"databases\": {\n", ",\n", "\n  }\n}\n")
 
@@ -205,9 +227,15 @@ class ServerDatabases(
         name,
         (_, now) =>
           if now == null then
-            SharedDatabase(name, e.path, Left("the server is opening it"), e.clientRole)
+            SharedDatabase(
+              name,
+              e.path,
+              Left("the server is opening it"),
+              e.clientRole,
+              e.namesWrites
+            )
           else if now.root == e.path then
-            now.copy(clientRole = e.clientRole)
+            now.copy(clientRole = e.clientRole, namesWrites = e.namesWrites)
           else
             now
       )

@@ -244,10 +244,11 @@ class IcebergHttpApi(
   // What a client needs to read the files of the table, or why it gets nothing
   private def credentialsOf(
       db: SharedDatabase,
+      w: LogWarehouse,
       table: ServedIcebergTable,
       user: Principal
   ): Either[Seq[(String, String)], Seq[(String, String)]] = FileCredentials
-    .readOnly(db.clientRole, user, table.files, s3)
+    .readOnly(db.clientRole, user, table.files, s3, Option.when(db.namesWrites)(w.writePrefixes))
     .left
     .map(why => Seq(NoCredentials -> s"No credentials for these files: ${why}"))
     .map { c =>
@@ -272,7 +273,7 @@ class IcebergHttpApi(
       .synchronized(w.serveIceberg(key))
     val config =
       if asksForCredentials(request) then
-        credentialsOf(db, t, user)
+        credentialsOf(db, w, t, user)
       else
         Right(Nil)
     val properties = JSONObject(config.merge.map((k, v) => k -> JSONString(v)))
