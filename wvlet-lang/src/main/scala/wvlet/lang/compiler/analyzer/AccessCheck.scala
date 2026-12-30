@@ -128,10 +128,15 @@ object AccessCheck extends Phase("access-check"):
   // The catalog to look for the target of a write in. A hidden database is one that the compiler can't
   // look into, like one that doesn't exist, so that no error tells them apart
   private def visibleDatabase(name: String)(using ctx: Context): Option[Catalog] =
-    if ctx.global.accessControl.isVisible(ctx.global.principal, SecurableObject.catalog(name)) then
+    if isVisibleCatalog(name) then
       databaseCatalog(name)
     else
       None
+
+  private def isVisibleCatalog(name: String)(using ctx: Context): Boolean = ctx
+    .global
+    .accessControl
+    .isVisible(ctx.global.principal, SecurableObject.catalog(name))
 
   private def isDatabase(name: String)(using ctx: Context): Boolean =
     databaseCatalog(name).isDefined
@@ -196,18 +201,25 @@ object AccessCheck extends Phase("access-check"):
     * Which tables of the in-process engine, by their names in its `information_schema`, its views
     * list for the principal: those that `show tables` lists, and in `columns` those that it may
     * read. None: all of them
+    *
+    * @param engineCatalog
+    *   the catalog of the engine that runs the query, which may not be the active one, and the
+    *   schema of its names without one. Nothing is listed for an engine that has none
     */
-  def listedTables(view: String)(using ctx: Context): Option[String => Boolean] =
+  def listedTables(view: String, engineCatalog: Option[(Catalog, String)])(using
+      ctx: Context
+  ): Option[String => Boolean] =
     val g = ctx.global
     if !isRestricted then
       None
     else
       val shown = mutable.Map.empty[(String, String), Set[String]]
+      val owner = engineCatalog.map((c, _) => g.visibleCatalog(c))
       Some { name =>
         val (database, schema, table) =
           name.split("\\.", -1).toList match
             case t :: Nil =>
-              (None, "main", t)
+              (None, engineCatalog.fold("main")(_._2), t)
             case s :: t :: Nil =>
               (None, s, t)
             case d :: rest =>
@@ -215,16 +227,19 @@ object AccessCheck extends Phase("access-check"):
         val catalog =
           database match
             case Some(d) =>
-              visibleDatabase(d)
+              owner.filter(_ => isVisibleCatalog(d)).flatMap(_.database(d))
             case None =>
-              Some(ctx.catalog)
+              owner
         catalog.exists { c =>
           val obj = SecurableObject.table(database.getOrElse(c.catalogName), schema, table)
           !isStatementTable(table) &&
           shown
             .getOrElseUpdate(
               (c.catalogName, schema),
-              c.listTableNames(schema).map(_.toLowerCase).toSet
+              if c.schemaExists(schema) then
+                c.listTableNames(schema).map(_.toLowerCase).toSet
+              else
+                Set.empty
             )
             .contains(table.toLowerCase) &&
           (view.toLowerCase != "columns" || g.accessControl.check(g.principal, obj, Privilege.read))
@@ -873,15 +888,25 @@ object AccessCheck extends Phase("access-check"):
 
     /**
       * Allow a read of an `information_schema` view that the engine filters ([[listedTables]]),
-      * without a grant. A hidden database before it is absent
+      * without a grant. A hidden database before it is absent. A model or stage that another
+      * connector runs needs a grant there, as that connector may not filter
       */
     private def readListing(name: TableName, span: Span): Boolean =
       val parts    = name.qName
-      val isShared = isSharedSchema(parts) || parts.size == 2 && isInformationSchema(parts.head)
-      ctx.catalog.dbType == DBType.Wvlet && !g.isAdmin && isShared && {
+      val isShared =
+        parts match
+          case s :: _ :: Nil =>
+            isInformationSchema(s)
+          case c :: s :: _ :: Nil =>
+            isInformationSchema(s) &&
+            (isDatabase(c) || c == ctx.catalog.catalogName && isVisibleCatalog(c))
+          case _ =>
+            false
+      ctx.catalog.dbType == DBType.Wvlet && pinnedConnection.forall(_ == defaultConnection) &&
+      !g.isAdmin && isShared && {
         val hidden = Option
           .when(parts.size == 3)(SecurableObject.table(parts.head, "information_schema", parts(2)))
-          .filter(_ => visibleDatabase(parts.head).isEmpty)
+          .filter(_ => !isVisibleCatalog(parts.head))
         hidden.foreach(readObject(_, name, span, Set.empty))
         val isListing = hidden.isEmpty && listingViews(parts.last.toLowerCase)
         if isListing then

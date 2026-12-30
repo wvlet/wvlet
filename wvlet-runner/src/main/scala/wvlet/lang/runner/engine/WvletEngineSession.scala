@@ -308,6 +308,8 @@ class WvletEngineSession private (
     Catalog.CreateMode.CREATE_IF_NOT_EXISTS
   )
 
+  engine.catalog.withOwnerCatalog(catalog, schemaName)
+
   /**
     * `keepSnapshots`: how many snapshots each warehouse table keeps; every commit expires older
     * ones and deletes the files only they reference. Unset keeps every snapshot

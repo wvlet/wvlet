@@ -118,7 +118,7 @@ class WvletEngine(
 
   private class DefaultResolver(using ctx: Context) extends SourceResolver:
     def tableSource(name: String, fullName: String): Option[TableSource] = catalog
-      .informationSchema(fullName, AccessCheck.listedTables)
+      .informationSchema(fullName, AccessCheck.listedTables(_, catalog.ownerCatalog))
 
     override def filteredView(fullName: String): Option[TableSource] =
       if AccessCheck.isRestricted then

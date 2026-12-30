@@ -36,11 +36,12 @@ import java.nio.file.Files
   * makes tables that hold the name of their catalog, so a row tells where it is from
   */
 trait SeveralConnectors extends UniTest:
-  protected val workEnv = WorkEnv(path = ".", logLevel = LogLevel.WARN)
-  protected val profile = Profile(
+  protected val workEnv                     = WorkEnv(path = ".", logLevel = LogLevel.WARN)
+  protected def firstSchema: Option[String] = None
+  protected val profile                     = Profile(
     "engines",
     Seq(
-      ConnectorConfig(name = "w1", `type` = "wvlet", default = true),
+      ConnectorConfig(name = "w1", `type` = "wvlet", schema = firstSchema, default = true),
       ConnectorConfig(name = "w2", `type` = "wvlet", catalog = Some("w2cat")),
       ConnectorConfig(
         name = "duck",
@@ -59,8 +60,14 @@ trait SeveralConnectors extends UniTest:
       CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
     )
     c.setDefaultCatalog(
-      ConnectorCatalogs.catalogOf(executor.getConnector(engine), engine, "wvlet", "main")
+      ConnectorCatalogs.catalogOf(
+        executor.getConnector(engine),
+        engine,
+        "wvlet",
+        engine.schema.getOrElse("main")
+      )
     )
+    engine.schema.foreach(c.setDefaultSchema)
     c.setDefaultConnectionName(engine.name)
     ConnectorCatalogs.register(c, profile, executor.getConnector, executor.isEngineConnector)
     c
@@ -223,6 +230,106 @@ class ConnectorDatabaseAccessTest extends SeveralConnectors:
   }
 
 end ConnectorDatabaseAccessTest
+
+/** `information_schema` of the connector that runs the query, with the grants on its own catalog */
+class ConnectorInformationSchemaTest extends SeveralConnectors:
+  private val mallory = Principal("mallory", org = Some("acme"))
+  // Reads one table, and has no grant on information_schema
+  private val trent = Principal("trent", org = Some("acme"))
+
+  private def listing(connector: String, view: String): String =
+    s"model m in ${connector} = { from information_schema.${view} }\nfrom m select table_name"
+
+  private def tryRun(user: Principal, text: String): Seq[String] =
+    try
+      run(user, text)
+    catch
+      case e: WvletLangException =>
+        Set(StatusCode.PERMISSION_DENIED, StatusCode.TABLE_NOT_FOUND) shouldContain e.statusCode
+        Nil
+
+  override def beforeAll: Unit =
+    createTables()
+    access.grantAll(
+      Seq(
+        Grant(Privilege.read, SecurableObject.catalog("wvlet"), Grantee.User("mallory")),
+        Grant(Privilege.usage, SecurableObject.catalog("wvlet"), Grantee.User("trent")),
+        Grant(Privilege.usage, SecurableObject.schema("wvlet", "main"), Grantee.User("trent")),
+        Grant(Privilege.read, SecurableObject.table("wvlet", "main", "t"), Grantee.User("trent"))
+      )
+    )
+
+  test("should filter the views of a pinned model by the grants on its connector's catalog") {
+    // Both connectors have a table `t`
+    for view <- Seq("tables", "columns") do
+      run(admin, listing("w2", view)) shouldContain "t"
+      tryRun(mallory, listing("w2", view)) shouldBe Nil
+      // Seeing the catalog isn't reading its tables
+      if view == "columns" then
+        tryRun(owner("wvlet"), listing("w2", view)) shouldBe Nil
+      run(owner("w2cat"), listing("w2", view)) shouldBe Seq("t")
+      run(mallory, s"from information_schema.${view} select table_name") shouldBe Seq("t")
+  }
+
+  test("should not list the tables of another engine in a flow's stage") {
+    for connector <- Seq("duck", "w2") do
+      access.grant(
+        Grant(Privilege.usage, SecurableObject.connection(connector), Grantee.User("trent"))
+      )
+      def result(user: Principal): String = run(
+        user,
+        s"""flow f = {
+           |  stage a in ${connector} = from information_schema.tables select table_name
+           |}
+           |run flow f""".stripMargin
+      ).mkString("\n")
+      result(trent) shouldContain "TABLE_NOT_FOUND"
+      result(admin) shouldContain "a,success"
+  }
+
+  test("should read the views by the name of the connector's own catalog") {
+    val query = "from wvlet.information_schema.columns select table_name"
+    run(trent, query) shouldBe Seq("t")
+    tryRun(Principal("nobody", org = Some("acme")), query) shouldBe Nil
+  }
+
+end ConnectorInformationSchemaTest
+
+/** A connector whose default schema isn't `main` */
+class DefaultSchemaInformationSchemaTest extends SeveralConnectors:
+  override protected def firstSchema: Option[String] = Some("analytics")
+
+  private def user(name: String, grants: (Privilege, SecurableObject)*): Principal =
+    val usage = Privilege.usage -> SecurableObject.catalog("wvlet")
+    access.grantAll((usage +: grants).map((p, o) => Grant(p, o, Grantee.User(name))))
+    Principal(name, org = Some("acme"))
+
+  private def listed(user: Principal, view: String): Seq[String] =
+    run(user, s"from information_schema.${view} select table_name").sorted
+
+  override def beforeAll: Unit =
+    run(admin, "from [[1]] as r(v) save to t")
+    run(admin, "from [[1]] as r(v) save to orders")
+
+  test("should list the tables of the default schema") {
+    val analyst = user("analyst", Privilege.read -> SecurableObject.schema("wvlet", "analytics"))
+    val reader  = user("reader", Privilege.read -> SecurableObject.catalog("wvlet"))
+    for
+      u    <- Seq(analyst, reader)
+      view <- Seq("tables", "columns")
+    do
+      (u.user, view, listed(u, view)) shouldBe (u.user, view, Seq("orders", "t"))
+  }
+
+  test("should not take a table of the default schema for one of main") {
+    run(admin, "create schema main if not exists")
+    run(admin, "from [[1]] as r(v) save to main.t")
+    val other = user("other", Privilege.read -> SecurableObject.schema("wvlet", "main"))
+    for view <- Seq("tables", "columns") do
+      (view, listed(other, view)) shouldBe (view, Seq("main.t"))
+  }
+
+end DefaultSchemaInformationSchemaTest
 
 /** `use <connector>` moves raw SQL's `usage` check to the connection it switched to */
 class ActiveConnectionTest extends UniTest:

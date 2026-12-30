@@ -122,7 +122,7 @@ private[runner] class RemoteStages(
     .orElse(Option.when(repeatedFlows.contains(flowName))(s"several flows are named ${flowName}"))
     .orElse(Option.when(needs.isAdmin)("it does something that only admins may"))
     .orElse(sources.left.toOption)
-    .orElse(whyNotQuery(GenSQL.expand(query, ctx), otherConnectors))
+    .orElse(whyNotQuery(GenSQL.expand(query, ctx), otherConnectors, ctx.global.isAccessControlled))
 
   // The other process finds the flow by its name alone
   private lazy val repeatedFlows: Set[String] =
@@ -282,10 +282,17 @@ private[runner] object RemoteStages:
     else
       pin(query).asInstanceOf[Relation]
 
+  private def isInformationSchema(name: String): Boolean = name
+    .split("\\.")
+    .dropRight(1)
+    .lastOption
+    .exists(AccessCheck.isInformationSchema)
+
   /** Why another process can't run the expanded `query` as this one does */
   private[runner] def whyNotQuery(
       query: LogicalPlan,
-      otherConnectors: Set[String]
+      otherConnectors: Set[String],
+      isAccessControlled: Boolean = false
   ): Option[String] =
     var why: Option[String]         = None
     def found(reason: String): Unit = why = why.orElse(Some(reason))
@@ -300,6 +307,11 @@ private[runner] object RemoteStages:
           file(f.filePath)
         case s: Save if otherConnectors.contains(s.targetName.takeWhile(_ != '.')) =>
           found(s"it writes ${s.targetName} of another connector")
+        // It lists what the user may see, and the other process has only the grants of the stage
+        case t: TableScan if isAccessControlled && isInformationSchema(t.name.fullName) =>
+          found(s"it reads ${t.name.fullName}")
+        case t: TableRef if isAccessControlled && isInformationSchema(t.name.fullName) =>
+          found(s"it reads ${t.name.fullName}")
         case t: TableScan if t.connectorName.exists(otherConnectors) =>
           found(s"it reads connector '${t.connectorName.get}'")
         // A name that the compiler couldn't look up in its connector
@@ -318,6 +330,7 @@ private[runner] object RemoteStages:
           p
         }
       }
+    end visit
     visit(query)
     if UdfCalls.inPlan(query) then
       found("it calls a user-defined function")
