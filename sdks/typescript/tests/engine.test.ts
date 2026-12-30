@@ -173,6 +173,37 @@ describe('WvletEngine', () => {
       expect(read).toEqual([{ a: 1 }]);
     });
 
+    it('should run a query with then() after the ones before it', async () => {
+      const saved = db.query('select 1 as a save to before_then');
+      const read = await db.query('from before_then').then((r) => r.rows);
+      await saved;
+      expect(read).toEqual([{ a: 1 }]);
+    });
+
+    it('should keep the remaining rows when a query in the loop is cancelled', async () => {
+      const many = `from ${range(1000)} as a(x) cross join ${range(1000)} as b(y) select x, y`;
+      let n = 0;
+      for await (const _ of db.query(many)) {
+        if (++n === 1) {
+          const e = await errorOf(db.query(slowQuery, { signal: AbortSignal.timeout(20) }));
+          expect(e.statusCode).toBe('QUERY_CANCELLED');
+        }
+      }
+      expect(n).toBe(1_000_000);
+    });
+
+    it('should leave the loop without an error when the engine closes meanwhile', async () => {
+      const e = await open({ baseDir: dir });
+      let running: Promise<unknown> | undefined;
+      for await (const _ of e.query(rows)) {
+        running = errorOf(e.query(slowQuery));
+        setTimeout(() => e.close(), 50);
+        break;
+      }
+      await running;
+      await e.close();
+    });
+
     it('should read a result again only when it was awaited', async () => {
       const q = db.query('select 1 as a');
       await q;
@@ -272,6 +303,7 @@ describe('WvletEngine', () => {
     const e = await open({ baseDir: dir });
     const running = errorOf(e.query(slowQuery));
     const waiting = errorOf(e.query('select 1'));
+    await new Promise((resolve) => setTimeout(resolve, 100));
     await Promise.all([e.close(), e.close()]);
     expect((await running).statusCode).toBe('QUERY_CANCELLED');
     expect((await waiting).statusCode).toBe('INVALID_ARGUMENT');

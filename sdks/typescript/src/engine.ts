@@ -107,27 +107,31 @@ export class Query<Row = Record<string, Value>>
   implements Promise<QueryResult<Row>>, AsyncIterable<Row>
 {
   readonly [Symbol.toStringTag] = 'Query';
-  private result?: Promise<QueryResult<Row>>;
-  private streamed = false;
+  private readonly result: Promise<QueryResult<Row>>;
+  private mode?: 'whole' | 'stream';
 
   /** @internal */
   constructor(
-    private readonly run: () => Promise<QueryResult<Row>>,
+    run: () => Promise<QueryResult<Row>>,
     private readonly stream: () => AsyncGenerator<Row, void, undefined>
   ) {
-    // `for await` asks for the iterator before this runs. Without it, the query runs even if nobody
-    // awaits it
-    queueMicrotask(() => {
-      if (!this.streamed) {
-        this.whole();
-      }
+    // `for await` asks for the iterator before this runs. Only this starts a query for its whole
+    // result, also one that nobody awaits, so that queries run in the order of their calls
+    this.result = new Promise((resolve) => {
+      queueMicrotask(() => {
+        this.mode ??= 'whole';
+        if (this.mode === 'whole') {
+          resolve(run());
+        }
+      });
     });
   }
 
   private whole(): Promise<QueryResult<Row>> {
-    return (this.result ??= this.streamed
-      ? Promise.reject(new QueryError('INVALID_ARGUMENT', 'The rows are read with for await'))
-      : this.run());
+    this.mode ??= 'whole';
+    return this.mode === 'whole'
+      ? this.result
+      : Promise.reject(new QueryError('INVALID_ARGUMENT', 'The rows are read with for await'));
   }
 
   then<A = QueryResult<Row>, B = never>(
@@ -149,10 +153,10 @@ export class Query<Row = Record<string, Value>>
 
   /** Leaving the loop early stops the query */
   [Symbol.asyncIterator](): AsyncGenerator<Row, void, undefined> {
-    if (this.result || this.streamed) {
+    if (this.mode) {
       return this.rowsOfResult();
     }
-    this.streamed = true;
+    this.mode = 'stream';
     return this.stream();
   }
 
@@ -249,7 +253,12 @@ export class WvletEngine {
       }
     } finally {
       if (r.cursor !== undefined && !this.closing && !this.failure) {
-        await this.call({ type: 'closeCursor', cursor: r.cursor });
+        await this.call({ type: 'closeCursor', cursor: r.cursor }).catch((e) => {
+          // Closing the engine meanwhile releases the cursor, too
+          if (!this.closing && !this.failure) {
+            throw e;
+          }
+        });
       }
     }
   }

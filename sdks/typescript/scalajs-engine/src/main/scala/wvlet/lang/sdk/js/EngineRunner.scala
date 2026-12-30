@@ -58,7 +58,7 @@ object EngineRunner:
     */
   @JSExport
   def query(text: String, language: String, isCancelled: js.Function0[Boolean]): js.Object =
-    cancellable {
+    startQuery {
       val r = engine.get.query(text, languageOf(language), () => isCancelled())
       resultOf(r.columns, r.rows)
     }
@@ -69,7 +69,7 @@ object EngineRunner:
     */
   @JSExport
   def openCursor(text: String, language: String, isCancelled: js.Function0[Boolean]): js.Object =
-    cancellable {
+    startQuery {
       val cursor = engine
         .get
         .openQuery(
@@ -141,6 +141,11 @@ object EngineRunner:
       case e: Throwable =>
         val error = Weaver.of[CompileError].toJson(CompileError.of(e))
         js.Dynamic.literal(error = js.JSON.parse(error))
+
+  private def startQuery(body: => js.Any): js.Object =
+    // Before the cancel flag is armed, so that cancelling this query doesn't stop the open streams
+    engine.foreach(_.spoolOpenStreams())
+    cancellable(body)
 
   private def cancellable(body: => js.Any): js.Object = respond {
     QueryCancel.arm()
