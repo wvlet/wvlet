@@ -1,14 +1,14 @@
 ---
-sidebar_label: C, C++, and Rust
+sidebar_label: C and C++
 ---
 
-# C / C++ / Rust (embedded engine)
+# C / C++ (embedded engine)
 
 :::info Preview
 The C API is new. Releases after v2026.12.0 include `libwvlet` packages; for an earlier version, build the library from a Wvlet checkout.
 :::
 
-Run Wvlet queries inside a native application on Wvlet's own columnar [engine](../engines/wvlet-engine.md), through `libwvlet`'s C API. Any language with a C foreign function interface can call it: C, C++, Rust, Go (cgo), Zig, and others. The engine runs in-process: no server, no database, and no SQL generation.
+Run Wvlet queries inside a native application on Wvlet's own columnar [engine](../engines/wvlet-engine.md), through `libwvlet`'s C API. Any language with a C foreign function interface can call it: C, C++, Go (cgo), Zig, and others. The engine runs in-process: no server, no database, and no SQL generation.
 
 ## Download the library
 

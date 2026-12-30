@@ -14,7 +14,7 @@
 
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use crate::{Error, Result};
 
@@ -34,13 +34,20 @@ const FILE_NAME: &str = "libwvlet.dylib";
 const FILE_NAME: &str = "libwvlet.so";
 
 impl Library {
-    /// The library of this process, loaded on the first call.
+    /// The library of this process, loaded on the first call. A failure isn't kept, so that a
+    /// program can install the library and try again.
     pub(crate) fn get() -> Result<&'static Library> {
-        static LIBRARY: OnceLock<std::result::Result<Library, String>> = OnceLock::new();
-        LIBRARY
-            .get_or_init(Library::load)
-            .as_ref()
-            .map_err(|e| Error::Library(e.clone()))
+        static LIBRARY: OnceLock<Library> = OnceLock::new();
+        static LOADING: Mutex<()> = Mutex::new(());
+        if let Some(library) = LIBRARY.get() {
+            return Ok(library);
+        }
+        let _guard = LOADING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(library) = LIBRARY.get() {
+            return Ok(library);
+        }
+        let library = Library::load().map_err(Error::Library)?;
+        Ok(LIBRARY.get_or_init(|| library))
     }
 
     fn load() -> std::result::Result<Library, String> {
@@ -128,7 +135,9 @@ unsafe fn open(
 
 fn find() -> std::result::Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("WVLET_LIBRARY_PATH").filter(|p| !p.is_empty()) {
-        return Ok(path.into());
+        // A bare file name would be searched in the system's library folders
+        let folder = std::env::current_dir().map_err(|e| e.to_string())?;
+        return Ok(folder.join(path));
     }
     let beside_program = std::env::current_exe()
         .ok()

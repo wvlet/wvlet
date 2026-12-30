@@ -10,6 +10,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use serde::de::value::MapDeserializer;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
@@ -56,17 +57,13 @@ impl QueryResult {
         }
     }
 
-    /// The rows as values of a type that derives `serde::Deserialize`, with a field per column.
+    /// The rows as values of a type that derives `serde::Deserialize`, with a field per column. It is an error when two columns have the name of a field.
     pub fn rows_as<T: DeserializeOwned>(&self) -> Result<Vec<T>> {
         self.rows()
             .map(|row| {
-                let fields = self
-                    .columns
-                    .iter()
-                    .map(|c| c.name.clone())
-                    .zip(row.values.iter().cloned());
-                serde_json::from_value(Value::Object(fields.collect()))
-                    .map_err(|e| Error::Decode(e.to_string()))
+                let names = self.columns.iter().map(|c| c.name.as_str());
+                T::deserialize(MapDeserializer::new(names.zip(row.values)))
+                    .map_err(|e: serde_json::Error| Error::Decode(e.to_string()))
             })
             .collect()
     }

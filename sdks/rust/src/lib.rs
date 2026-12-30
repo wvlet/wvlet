@@ -53,17 +53,26 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[non_exhaustive]
 pub enum Error {
     /// The engine refused or stopped a query, or couldn't open.
+    #[non_exhaustive]
     Query {
         /// The error code, such as `TABLE_NOT_FOUND` or `QUERY_CANCELLED`.
         status_code: String,
         message: String,
-        /// The line and column of a compile error in the query, from 1.
-        location: Option<(u32, u32)>,
+        /// The position of a compile error in the query.
+        location: Option<Location>,
     },
     /// libwvlet is missing or couldn't load.
     Library(String),
     /// A value doesn't have the type that was asked for.
     Decode(String),
+}
+
+/// A position in a query, from line 1 and column 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub struct Location {
+    pub line: u32,
+    pub column: u32,
 }
 
 impl Error {
@@ -237,12 +246,6 @@ struct ResponseError {
     location: Option<Location>,
 }
 
-#[derive(Deserialize)]
-struct Location {
-    line: u32,
-    column: u32,
-}
-
 impl Response {
     fn parse(json: &str) -> Result<Response> {
         let response: Response = serde_json::from_str(json)
@@ -251,7 +254,7 @@ impl Response {
             Some(e) => Err(Error::Query {
                 status_code: e.status_code,
                 message: e.message,
-                location: e.location.map(|l| (l.line, l.column)),
+                location: e.location,
             }),
             None if !response.success => Err(Error::Library(format!(
                 "libwvlet returned an unknown response: {json}"

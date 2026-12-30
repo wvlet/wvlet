@@ -34,7 +34,7 @@ The program loads the library when it opens the first connection, so building ne
 2. The folder of the program, which suits a program that you ship with the library.
 3. `~/.wvlet/lib/` (`$WVLET_HOME/lib/` if `WVLET_HOME` is set).
 
-See [C, C++, and Rust](c.md) for the platforms and what the library requires.
+See [C and C++](c.md) for the platforms and what the library requires.
 
 ## Run queries
 
@@ -88,6 +88,7 @@ for row in &result {
 ```
 
 - Read a column that can be null as an `Option`.
+- When a result repeats a column name, read the values by position with `row.get_at(index)`.
 - Decimals, dates, and timestamps are `String`s, so no digit is lost.
 
 ### Parameters
@@ -95,6 +96,8 @@ for row in &result {
 Write `?` in the query for each value, and pass the values with `params!`. A value is never read as query text, so it is safe to pass what a user typed:
 
 ```rust
+use wvlet::{params, Param};
+
 db.query("from orders where customer = ? and day > ?", params![name, Param::date("2026-01-31")])?;
 ```
 

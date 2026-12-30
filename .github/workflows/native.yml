@@ -189,6 +189,8 @@ jobs:
         run: nix develop .#python --command make python
         working-directory: wvc-lib
       - name: Test the Rust crate against this library
+        # The crate isn't released, so it must not hold up a release of the library
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         env:
           RUN: ${{ matrix.nix && 'nix develop .#ci --command' || '' }}
         run: $RUN make rust-sdk

@@ -71,7 +71,7 @@ This page owns the public API for running Wvlet queries in an application's proc
 
 ## Rust
 
-- `sdks/rust` loads `libwvlet` when the first connection opens (`library.rs`), and `build.rs` neither links nor downloads it: a build works offline and on docs.rs, and a program says what is missing instead of failing to start. The library is never unloaded, since its runtime keeps threads.
+- `sdks/rust` loads `libwvlet` when the first connection opens (`library.rs`). There is no build script that links or downloads it: a build works offline and on docs.rs, and a program says what is missing instead of failing to start. The library is never unloaded, since its runtime keeps threads.
 - The crate needs every symbol it uses, so an older library is an error. `query` passes its [options](#options) as JSON and reads `WvletEmbedResult.toJson` with serde.
 - `publish = false` stays until the crate is released.
 - Gate: `make -C wvc-lib rust-sdk` after `./sbt wvcLib/nativeLink`; `native.yml` runs it.

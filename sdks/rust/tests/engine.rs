@@ -98,6 +98,30 @@ fn read_rows_as_a_struct() {
 }
 
 #[test]
+fn read_repeated_columns_by_position() {
+    #[derive(Debug, Deserialize)]
+    struct Id {
+        #[allow(dead_code)]
+        id: i64,
+    }
+    let result = memory()
+        .query_sql("SELECT 1 AS id, 2 AS id", params![])
+        .unwrap();
+    assert_eq!(result.rows().next().unwrap().get_at::<i64>(1).unwrap(), 2);
+    let e = result.rows_as::<Id>().unwrap_err();
+    assert!(e.to_string().contains("duplicate field `id`"), "{e}");
+}
+
+#[test]
+fn keep_every_digit_of_a_double() {
+    let db = memory();
+    for v in [0.1 + 0.2, 5e-324, f64::MAX, 122.41629403378658, 1.0 / 3.0] {
+        let result = db.query("select ? as v", params![v]).unwrap();
+        assert_eq!(result.rows().next().unwrap().get::<f64>("v").unwrap(), v);
+    }
+}
+
+#[test]
 fn say_what_is_wrong_with_a_read() {
     let result = memory()
         .query("select 'x' as a, null as b", params![])
@@ -185,10 +209,10 @@ fn report_errors() {
     match db.query("select 1 as a\nselect (", params![]).unwrap_err() {
         Error::Query {
             status_code,
-            location: Some((2, _)),
+            location: Some(location),
             ..
         } => {
-            assert_eq!(status_code, "SYNTAX_ERROR")
+            assert_eq!((status_code.as_str(), location.line), ("SYNTAX_ERROR", 2))
         }
         e => panic!("{e:?}"),
     }
