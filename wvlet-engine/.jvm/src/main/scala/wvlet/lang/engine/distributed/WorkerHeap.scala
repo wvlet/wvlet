@@ -35,8 +35,8 @@ object WorkerHeap extends LogSupport:
       if vm != null && vm.getVMOption(Flag).getOrigin == VMOption.Origin.DEFAULT then
         vm.setVMOption(Flag, "100")
     catch
-      // Another JVM, or another collector: the worker runs without it
-      case NonFatal(e) =>
+      // A JVM without the flag, or without the module that sets it: the worker runs all the same
+      case e @ (NonFatal(_) | _: LinkageError) =>
         debug(s"Can't set ${Flag}: ${e.getMessage}")
 
 end WorkerHeap

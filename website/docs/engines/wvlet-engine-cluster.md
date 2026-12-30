@@ -208,7 +208,7 @@ Queries that run at the same time share the slots evenly: a free slot goes to th
 
 A query that holds more than 70% of a worker's heap there fails. It isn't a setting: to run such a query, give the workers more memory. Most queries write to disk well before that. Those that can't, such as `array_agg` over a whole large table, are the ones that reach it.
 
-A worker keeps the memory that its queries needed, up to its heap size (`-Xmx`), also between queries, since growing the heap again slows each query down. To give memory back to other programs on the machine instead, start the worker with `JAVA_OPTS="-XX:MaxHeapFreeRatio=70"`.
+A worker keeps the memory that its queries needed, up to its heap size, also between queries, since growing the heap again slows each query down. To have a worker that you start with `wvlet cluster worker` give memory back to other programs on its machine, add `-XX:MaxHeapFreeRatio=70` to its `JAVA_OPTS`. For workers that the server starts on its own machine, limit the heap with `clusterWorkerMemory`.
 
 Two server settings also protect the workers' memory:
 

@@ -16,10 +16,7 @@ package wvlet.lang.engine.distributed
 import com.sun.management.HotSpotDiagnosticMXBean
 import wvlet.uni.test.UniTest
 
-import java.io.File
 import java.lang.management.ManagementFactory
-import java.net.URLClassLoader
-import java.util.concurrent.TimeUnit
 
 /** Prints what [[WorkerHeap.keep]] leaves the flag at, in a JVM of its own */
 object WorkerHeapProbe:
@@ -29,25 +26,17 @@ object WorkerHeapProbe:
     println(s"ratio=${vm.getVMOption(WorkerHeap.Flag).getValue}")
 
 class WorkerHeapTest extends UniTest:
-  // sbt loads test classes through a URLClassLoader, so java.class.path alone misses them
-  private lazy val classpath: String =
-    val urls =
-      Iterator
-        .iterate[ClassLoader](getClass.getClassLoader)(_.getParent)
-        .takeWhile(_ != null)
-        .collect { case u: URLClassLoader =>
-          u.getURLs.map(x => File(x.toURI).getPath)
-        }
-        .flatten
-    (urls.toSeq :+ sys.props("java.class.path")).mkString(File.pathSeparator)
-
   private def ratio(jvmOptions: String*): String =
     val command =
       Seq(s"${sys.props("java.home")}/bin/java", "-Xmx64m") ++ jvmOptions ++
-        Seq("-cp", classpath, WorkerHeapProbe.getClass.getName.stripSuffix("$"))
+        Seq(
+          "-cp",
+          WorkerLauncher.LocalProcess.currentClasspath,
+          WorkerHeapProbe.getClass.getName.stripSuffix("$")
+        )
     val p   = ProcessBuilder(command*).redirectErrorStream(true).start()
     val out = String(p.getInputStream.readAllBytes())
-    p.waitFor(60, TimeUnit.SECONDS)
+    p.waitFor()
     out.linesIterator.find(_.startsWith("ratio=")).getOrElse(out)
 
   test("a worker's heap doesn't shrink by default") {
