@@ -15,6 +15,7 @@ package wvlet.lang.compiler.lsp
 
 import wvlet.lang.compiler.CompiledText
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.SmallStack
 import wvlet.lang.compiler.TextMutator
 import wvlet.uni.test.UniTest
 import wvlet.uni.test.check.Gen
@@ -31,7 +32,7 @@ class EditorFuzzTest extends UniTest:
   override protected def fuzzConfig = super
     .fuzzConfig
     .withSeed(1)
-    .withSlowInputMillis(2000)
+    .withSlowInputMillis(CompiledText.slowInputMillis)
     .withCorpusDir("wvlet-lang/src/test/resources/fuzz")
 
   // As in an editor, whose requests share a compiler
@@ -195,21 +196,9 @@ class EditorFuzzTest extends UniTest:
       n    <- List(200, 5000)
       text <- ofDepth(n)
     do
-      var error: Throwable = null
-      val run: Runnable    =
-        () =>
-          try
-            ask(text, text.length, Counts(), isDeepText = true)
-          catch
-            case e: Throwable =>
-              error = e
-      // As small as the stack of a server's thread
-      val thread = Thread(null, run, "deep-text", 1024 * 1024)
-      thread.setDaemon(true)
-      thread.start()
-      thread.join(20000)
-      if thread.isAlive || error != null then
-        fail(s"${n} levels of ${text.take(30)}...: ${Option(error).getOrElse("no answer")}")
+      val error = SmallStack.errorOf(text)(ask(text, text.length, Counts(), isDeepText = true))
+      if error != null then
+        fail(s"${n} levels of ${text.take(30)}...: ${error}")
   }
 
 end EditorFuzzTest

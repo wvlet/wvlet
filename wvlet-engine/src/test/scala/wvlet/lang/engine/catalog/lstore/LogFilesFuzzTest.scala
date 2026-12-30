@@ -20,29 +20,26 @@ import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.lang.lstore.index.TextSegment
 import wvlet.lang.lstore.index.VectorSegment
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.ListOptions
 import wvlet.uni.cloud.parquet.ParquetException
 
-import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.Paths
 import scala.collection.immutable.ArraySeq
-import scala.jdk.CollectionConverters.*
 
 /** The files of an L-Store database. The changed files are those of the golden databases */
 class LogFilesFuzzTest extends ReaderFuzzTest:
 
-  private val database = Paths.get("spec/lstore/1.0-vector-indexes/db")
+  private val database = IOPath.parse("spec/lstore/1.0-vector-indexes/db")
 
-  private lazy val files: Seq[(String, Array[Byte])] =
-    val s = Files.walk(database)
-    try s
-        .iterator()
-        .asScala
-        .filter(p => Files.isRegularFile(p) && Files.size(p) < 4000)
-        .map(p => database.relativize(p).toString -> Files.readAllBytes(p))
-        .toVector
-        .sortBy(_._1)
-    finally s.close()
+  private def filesUnder(folder: IOPath): Seq[IOPath] = FileSystem
+    .list(folder, ListOptions.default.withRecursive(true))
+    .filter(FileSystem.isFile)
+    .sortBy(_.path)
+
+  private lazy val files: Seq[(String, Array[Byte])] = filesUnder(database)
+    .map(p => p.path.stripPrefix(s"${database.path}/") -> FileSystem.readBytes(p))
+    .filter(_._2.length < 4000)
 
   /** Up to `n` files under `folder`, of different sizes */
   private def filesOf(folder: String, n: Int = 12): Seq[Array[Byte]] =
@@ -211,23 +208,16 @@ class LogFilesFuzzTest extends ReaderFuzzTest:
 
   // The parts of a real index, after a byte of their kind and one of their row groups
   private def footerParts: Seq[Array[Byte]] =
-    val data    = Files.walk(Path.of("spec/tpch/data"))
-    val footers =
-      try data
-          .iterator()
-          .asScala
-          .filter(_.toString.endsWith(".parquet"))
-          .toVector
-          .sorted
-          .map(Files.readAllBytes)
-          .filter(_.length < 1000000)
-          .take(3)
-          .flatMap { b =>
-            val n   = b.length
-            val len = (0 until 4).map(i => (b(n - 8 + i) & 0xff) << (8 * i)).reduce(_ | _)
-            FooterIndex.footerOf("data/t/x-0.parquet", n, b.slice(n - 8 - len, n - 8))
-          }
-      finally data.close()
+    val footers = filesUnder(IOPath.parse("spec/tpch/data"))
+      .filter(_.path.endsWith(".parquet"))
+      .map(FileSystem.readBytes)
+      .filter(_.length < 1000000)
+      .take(3)
+      .flatMap { b =>
+        val n   = b.length
+        val len = (0 until 4).map(i => (b(n - 8 + i) & 0xff) << (8 * i)).reduce(_ | _)
+        FooterIndex.footerOf("data/t/x-0.parquet", n, b.slice(n - 8 - len, n - 8))
+      }
     footers.nonEmpty shouldBe true
     footers.flatMap { f =>
       val n = f.rowGroups.size.toByte

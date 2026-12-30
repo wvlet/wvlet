@@ -214,16 +214,14 @@ case class CompilationUnit(
       case Some((p, names)) if p eq plan =>
         names
       case _ =>
-        val found                          = Set.newBuilder[Name]
-        def visit(n: SyntaxTreeNode): Unit =
-          n match
-            case r: TableRef =>
-              found += Name.termName(r.name.leafName)
-            case r: TableFunctionCall =>
-              found += Name.termName(r.name.leafName)
-            case _ =>
-          n.childNodes.foreach(visit)
-        visit(plan)
+        val found = Set.newBuilder[Name]
+        plan.foreachNode {
+          case r: TableRef =>
+            found += Name.termName(r.name.leafName)
+          case r: TableFunctionCall =>
+            found += Name.termName(r.name.leafName)
+          case _ =>
+        }
         val names = found.result()
         cachedReadRelations = Some((plan, names))
         names

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.lstore.index
 
+import wvlet.lang.lstore.CheckedBytes.byteAt
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Arrays
@@ -101,7 +102,7 @@ private[index] object ByteSink:
 /** Reads what a [[ByteSink]] wrote. Reading past the end throws IndexOutOfBoundsException */
 private[index] class ByteReader(val bytes: Array[Byte], var at: Int = 0):
   def varint(): Int =
-    var b = bytes(at)
+    var b = bytes.byteAt(at)
     at += 1
     if b >= 0 then
       b
@@ -109,7 +110,7 @@ private[index] class ByteReader(val bytes: Array[Byte], var at: Int = 0):
       var v     = b & 0x7f
       var shift = 7
       while
-        b = bytes(at)
+        b = bytes.byteAt(at)
         at += 1
         v |= (b & 0x7f) << shift
         shift += 7
@@ -123,7 +124,7 @@ private[index] class ByteReader(val bytes: Array[Byte], var at: Int = 0):
     var v = 0
     var i = 0
     while i < width do
-      v |= (bytes(at + i) & 0xff) << (8 * i)
+      v |= (bytes.byteAt(at + i) & 0xff) << (8 * i)
       i += 1
     at += width
     v
@@ -157,7 +158,7 @@ private[index] class ByteReader(val bytes: Array[Byte], var at: Int = 0):
 
   /** What [[ByteSink.packed]] wrote */
   def packed(out: Array[Int], count: Int): Unit =
-    val width = bytes(at)
+    val width = bytes.byteAt(at)
     at += 1
     if width == 0 then
       Arrays.fill(out, 0, count, 0)
@@ -171,7 +172,7 @@ private[index] class ByteReader(val bytes: Array[Byte], var at: Int = 0):
       var i    = 0
       while i < count do
         while bits < width do
-          acc |= (bytes(p) & 0xffL) << bits
+          acc |= (bytes.byteAt(p) & 0xffL) << bits
           p += 1
           bits += 8
         out(i) = (acc & mask).toInt

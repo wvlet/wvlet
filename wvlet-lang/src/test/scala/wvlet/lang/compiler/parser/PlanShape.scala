@@ -54,7 +54,7 @@ object PlanShape:
   private def interval(text: String): String =
     // `'01' day` prints as '1 day'
     val plain = text.toLowerCase.stripSuffix("s").trim.replaceAll("\\s+", " ")
-    s"interval '${plain.replaceFirst("^(-?)0+(?=\\d)", "$1")}'"
+    s"interval '${plain.replaceFirst("^(-?)0+(\\d)", "$1$2")}'"
 
   /** A join that takes no condition, or that has none */
   private object CrossJoined:

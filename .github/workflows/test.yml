@@ -233,8 +233,9 @@ jobs:
           sudo cp /tmp/libduckdb/libduckdb.so /usr/local/lib/
           sudo ldconfig
       - name: Scala.js test
-        # The engine is tested on the JVM here, and on JS and Native by daily-tests.yml
-        run: JVM_OPTS=-Xmx6g ./sbt "projectJS/testOnly -wvlet.lang.engine.*"
+        # The engine is tested on the JVM here, and on JS and Native by daily-tests.yml. The fuzz
+        # tests run there in fuzz.yml
+        run: JVM_OPTS=-Xmx6g ./sbt "projectJS/testOnly -wvlet.lang.engine.* -*FuzzTest"
       - name: Packaging wvlet-cli
         run: JVM_OPTS=-Xmx4g ./sbt "cli/packArchiveTgz"
       - name: Smoke-test wvlet-cli with its jlink'd runtime
@@ -307,7 +308,7 @@ jobs:
           # to the size of the machine, so together they can exhaust the runner's 16 GB
           GC_MAXIMUM_HEAP_SIZE: 2g
         # Leaves room for the test programs. Enough for one link at a time (build.sbt)
-        run: JVM_OPTS="-Xmx3g -Xss2m" ./sbt "projectNative/testOnly -wvlet.lang.engine.*"
+        run: JVM_OPTS="-Xmx3g -Xss2m" ./sbt "projectNative/testOnly -wvlet.lang.engine.* -*FuzzTest"
       - name: Publish Test Report
         uses: mikepenz/action-junit-report@v6
         if: always() # always run even if the previous step fails

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.lstore.index
 
+import wvlet.lang.lstore.CheckedBytes.byteAt
 import wvlet.lang.api.search.*
 import wvlet.lang.lstore.LogBatchCodec
 import wvlet.lang.lstore.LogFrame
@@ -434,8 +435,11 @@ private[index] class TextField(chunk: TextChunk, val info: TextFieldInfo):
     var at  = 0
     var i   = 0
     while i < n do
+      val width = lengths.byteAt(at)
+      if width < 1 || width > 4 then
+        throw corrupted(s"the length of a row in ${width} bytes")
       out(i) = at + 1
-      at += 1 + lengths(at) * math.min(LengthBlockRows, chunk.rowCount - i * LengthBlockRows)
+      at += 1 + width * math.min(LengthBlockRows, chunk.rowCount - i * LengthBlockRows)
       i += 1
     if at != lengths.length then
       throw corrupted("the lengths of rows don't fill their part")
@@ -564,7 +568,7 @@ private[index] class TextField(chunk: TextChunk, val info: TextFieldInfo):
         PostingsCursor.empty
       case 1 =>
         val t = terms.head
-        BlockCursor().open(
+        BlockCursor(chunk.rowCount).open(
           t.rows,
           chunk.read(t.offset, t.rowBytes),
           0,
@@ -580,7 +584,7 @@ private[index] class TextField(chunk: TextChunk, val info: TextFieldInfo):
 end TextField
 
 /** The rows of a term, decoded one block at a time. [[open]] starts it, also for another term */
-private[index] class BlockCursor extends PostingsCursor:
+private[index] class BlockCursor(chunkRows: Int) extends PostingsCursor:
   import TextSegment.BlockRows
 
   private var rowCount                             = 0
@@ -720,11 +724,16 @@ private[index] class BlockCursor extends PostingsCursor:
         -1
       else
         lastRows(b - 1)
-    var j = 0
+    if last < -1 || last >= chunkRows then
+      throw corrupted(s"row ${last} of ${chunkRows}")
+    // All bits of the gaps between rows
+    var gaps = 0
+    var j    = 0
     if size == BlockRows then
       in.packed(rows, size)
       in.packed(counts, size)
       while j < size do
+        gaps |= rows(j)
         last += rows(j) + 1
         rows(j) = last
         counts(j) += 1
@@ -732,6 +741,7 @@ private[index] class BlockCursor extends PostingsCursor:
     else
       while j < size do
         val n = in.varint()
+        gaps |= n >>> 1
         last += (n >>> 1) + 1
         rows(j) = last
         counts(j) =
@@ -740,6 +750,9 @@ private[index] class BlockCursor extends PostingsCursor:
           else
             in.varint() + 1
         j += 1
+    // The sum of a block's gaps can't overflow, so `last` is the largest row
+    if gaps < 0 || gaps >= TextSegment.MaxChunkRows || last >= chunkRows then
+      throw corrupted(s"a row outside of the ${chunkRows} rows of the chunk")
     block = b
     i = 0
 
@@ -760,9 +773,11 @@ private[index] class BlockCursor extends PostingsCursor:
     while j < size do
       firsts(j) = total
       total += counts(j)
+      if total <= firsts(j) then
+        throw corrupted(s"a term is ${counts(j)} times in a row")
       j += 1
     firsts(size) = total
-    if total < 0 || total > places.length - placesAt then
+    if total > places.length - placesAt then
       throw corrupted(s"${total} positions in ${places.length - placesAt} bytes")
     if positions.length < total then
       positions = new Array[Int](total * 2)
@@ -794,7 +809,7 @@ private[index] class MergedPostings(
 ) extends PostingsCursor:
   import PostingsCursor.End
 
-  private val cursor = BlockCursor()
+  private val cursor = BlockCursor(chunkRows)
 
   private inline def foreachRow(inline body: Unit): Unit = terms.foreach { t =>
     val at = t.offset - from

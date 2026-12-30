@@ -2167,7 +2167,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
           if g.name.isEmpty || g.name == g.child then
             item
           else
-            wl(item, "as", g.name.toWvletAttributeName)
+            wl(item, "as", aliasName(g.name))
         case f: FunctionApply if f.filter.nonEmpty =>
           unsupportedNode("FILTER of an aggregate", f.span)
         case f: FunctionApply if f.columnAliases.nonEmpty =>
@@ -2398,7 +2398,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
           else if s.expr.isInstanceOf[StringLiteral] ||
             leftStr != s.nameExpr.toWvletAttributeName
           then
-            group(left + wsOrNL + "as" + ws + s.nameExpr.toWvletAttributeName)
+            group(left + wsOrNL + "as" + ws + aliasName(s.nameExpr))
           else
             left
         case a: Attribute =>
@@ -2649,6 +2649,12 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
     if fromSQL && e.leafName.contains('`') then
       unsupportedNode(s"The name ${e.leafName}, which has a backquote,", e.span)
     text(name)
+
+  /** A name after `as`, where Wvlet also accepts double quotes */
+  private def aliasName(e: NameExpr): Doc =
+    if fromSQL && e.leafName.contains('`') && e.leafName.contains('"') then
+      unsupportedNode(s"The name ${e.leafName}, which has a backquote and a double quote,", e.span)
+    text(e.toWvletAttributeName)
 
   /** A name in a list of names only, where Wvlet also accepts double quotes */
   private def listedName(e: NameExpr)(using sc: SyntaxContext): Doc =

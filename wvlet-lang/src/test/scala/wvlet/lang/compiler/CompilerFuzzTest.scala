@@ -31,7 +31,7 @@ class CompilerFuzzTest extends UniTest:
   override protected def fuzzConfig = super
     .fuzzConfig
     .withSeed(1)
-    .withSlowInputMillis(2000)
+    .withSlowInputMillis(CompiledText.slowInputMillis)
     .withCorpusDir("wvlet-lang/src/test/resources/fuzz")
 
   private class Counts:
@@ -119,26 +119,8 @@ class CompilerFuzzTest extends UniTest:
     }
   }
 
-  /** Compiles on a stack as small as that of a server's thread. The result is an error, or null */
   private def errorOf(text: String, isSql: Boolean, dbType: DBType): Throwable =
-    var error: Throwable = null
-    val thread           = Thread(
-      null,
-      () =>
-        try
-          CompiledText.compile(text, isSql, dbType, _ => ())
-        catch
-          case e: Throwable =>
-            error = e,
-      "deep-text",
-      1024 * 1024
-    )
-    thread.setDaemon(true)
-    thread.start()
-    thread.join(20000)
-    if thread.isAlive then
-      fail(s"No result within 20 seconds for ${text.take(100)}...")
-    error
+    SmallStack.errorOf(text)(CompiledText.compile(text, isSql, dbType, _ => ()))
 
   // Hive has a rewrite of WITH that the others don't
   private def endsWell(text: String, isSql: Boolean): Unit = List(DBType.DuckDB, DBType.Hive)
@@ -243,7 +225,7 @@ class CompilerFuzzTest extends UniTest:
     def compiles(text: String, isSql: Boolean): Unit =
       endsWell(text, isSql)
       val e = errorOf(text, isSql, DBType.DuckDB)
-      if e != null then
+      if e != null && !CompiledText.needsMoreStack(e) then
         fail(s"${text.take(100)}...: ${e}")
     // A method call at the innermost level makes the typer resolve calls at each level
     flows.foreach(s => compiles(nestedQuery("from t select b.length.max as x", s), isSql = false))
@@ -306,7 +288,8 @@ class CompilerFuzzTest extends UniTest:
           .mkString}from t | c40"
     ).foreach { text =>
       errorOf(text, isSql = false, DBType.DuckDB) match
-        case w: WvletLangException =>
+        case w: WvletLangException if CompiledText.needsMoreStack(w) =>
+        case w: WvletLangException                                   =>
           w.statusCode.name shouldContain "EXPANSION_LIMIT_EXCEEDED"
           w.getMessage shouldContain "too large"
         case e =>

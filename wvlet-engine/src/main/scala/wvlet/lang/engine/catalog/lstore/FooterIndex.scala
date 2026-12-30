@@ -18,6 +18,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.ParquetFooterReader
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.lstore.CheckedBytes.byteAt
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.ObjectLogStorage
 import wvlet.lang.lstore.index.IndexFiles
@@ -524,7 +525,7 @@ object FooterIndex extends LogSupport:
   /** Reads what [[Output]] wrote. Reading past the end throws IndexOutOfBoundsException */
   private[lstore] class Input(in: Array[Byte], var at: Int = 0):
     private def byte(): Int =
-      val b = in(at) & 0xff
+      val b = in.byteAt(at) & 0xff
       at += 1
       b
 
@@ -672,7 +673,10 @@ object FooterIndex extends LogSupport:
       val lengths = WireInput.SharedText(in.size)
       val paths   =
         ArraySeq.fill(n) {
-          last = last.substring(0, in.varint().toInt) + in.string()
+          val shared = in.varint()
+          if shared < 0 || shared > last.length then
+            throw IndexOutOfBoundsException(s"${shared} characters of a path of ${last.length}")
+          last = last.substring(0, shared.toInt) + in.string()
           // A path that repeats most of the one before takes few bytes here
           lengths.add(last.length)
           last
@@ -759,8 +763,11 @@ object FooterIndex extends LogSupport:
       maxs: Binaries
   ):
     def chunk(i: Int): ColumnChunkMeta =
-      val f                 = flags(i)
-      val shape             = shapes(shapeOf(i).toInt)
+      val f       = flags(i)
+      val shapeAt = shapeOf(i)
+      if shapeAt < 0 || shapeAt >= shapes.size then
+        throw IndexOutOfBoundsException(s"shape ${shapeAt} of ${shapes.size}")
+      val shape             = shapes(shapeAt.toInt)
       def option(k: Int)    = Option.when((f & (1L << k)) != 0)(options(k)(i))
       def exact(shift: Int) = ((f >>> shift) & 3) match
         case 0 =>

@@ -90,7 +90,7 @@ object SourceLocator:
       val wanted = nodes.toSet
       val found  = mutable.Map.empty[ErrorNode, List[Place]]
       reachableFrom(unit, root, units).foreach { (u, definition) =>
-        visit(definition) { n =>
+        definition.foreachNode { n =>
           errorNode(n)
             .filter(wanted.contains)
             .foreach(k => found(k) = Place(u, definition, n) :: found.getOrElse(k, Nil))
@@ -208,11 +208,6 @@ object SourceLocator:
       case _ =>
         n.span.start
 
-  // childNodes covers all fields, unlike `children`, which leaves out the bodies of definitions
-  private def visit(n: SyntaxTreeNode)(f: SyntaxTreeNode => Unit): Unit =
-    f(n)
-    n.childNodes.foreach(visit(_)(f))
-
   /**
     * The statement and the definitions it can reach. Names are matched by their last part, so that
     * this has too many definitions rather than too few
@@ -240,15 +235,16 @@ object SourceLocator:
     while queue.nonEmpty do
       val x = queue.dequeue()
       result += x
-      visit(x._2) {
-        case n: NameExpr =>
-          defs.getOrElse(n.leafName, Nil).foreach(add)
-        case f: FileRef if f.filePath.endsWith(".wv") || f.filePath.endsWith(".sql") =>
-          all
-            .filter(u => f.filePath.endsWith(u.sourceFile.fileName))
-            .foreach(u => add(u -> u.unresolvedPlan))
-        case _ =>
-      }
+      x._2
+        .foreachNode {
+          case n: NameExpr =>
+            defs.getOrElse(n.leafName, Nil).foreach(add)
+          case f: FileRef if f.filePath.endsWith(".wv") || f.filePath.endsWith(".sql") =>
+            all
+              .filter(u => f.filePath.endsWith(u.sourceFile.fileName))
+              .foreach(u => add(u -> u.unresolvedPlan))
+          case _ =>
+        }
     result.toList
 
   end reachableFrom

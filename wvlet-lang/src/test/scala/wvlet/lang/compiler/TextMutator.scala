@@ -19,11 +19,11 @@ import wvlet.lang.compiler.parser.SqlScanner
 import wvlet.lang.compiler.parser.SqlToken
 import wvlet.lang.compiler.parser.WvletScanner
 import wvlet.lang.compiler.parser.WvletToken
-import java.nio.file.Files
-import java.nio.file.Path
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.ListOptions
 import wvlet.uni.test.check.Params
 
-import scala.jdk.CollectionConverters.*
 import scala.util.Random
 import scala.util.Try
 
@@ -193,17 +193,13 @@ object TextMutator:
   def specs(extension: String, folders: List[String], maxSize: Long = 3000): IndexedSeq[String] =
     folders
       .flatMap { folder =>
-        val files = Files.walk(Path.of(folder))
-        try
-          files
-            .iterator()
-            .asScala
-            .filter(p => p.toString.endsWith(extension) && Files.size(p) < maxSize)
-            .toList
-            .sorted
-        finally files.close()
+        FileSystem
+          .list(IOPath.parse(folder), ListOptions.default.withRecursive(true))
+          .filter(p => p.path.endsWith(extension))
+          .sortBy(_.path)
       }
-      .map(p => Files.readString(p))
+      .map(p => FileSystem.readString(p))
+      .filter(_.length < maxSize)
       .toIndexedSeq
 
 end TextMutator

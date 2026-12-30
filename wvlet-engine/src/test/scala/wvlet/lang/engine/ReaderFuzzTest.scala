@@ -17,7 +17,6 @@ import wvlet.lang.api.WvletLangException
 import wvlet.uni.io.CRC32
 import wvlet.uni.test.UniTest
 
-import java.lang.management.ManagementFactory
 import java.nio.ByteBuffer
 
 /**
@@ -31,14 +30,16 @@ trait ReaderFuzzTest extends UniTest:
   override protected def fuzzConfig = super
     .fuzzConfig
     .withSeed(1)
-    .withSlowInputMillis(2000)
+    .withSlowInputMillis(
+      // Scala Native is about 10 times slower in CI
+      if isScalaNative then
+        20000
+      else
+        2000
+    )
     .withCorpusDir(corpusDir)
     .withExpectedCases { case _: WvletLangException =>
     }
-
-  private val threads = ManagementFactory
-    .getThreadMXBean
-    .asInstanceOf[com.sun.management.ThreadMXBean]
 
   /** The memory a reader may allocate for each byte it reads, and for any input */
   protected val bytesPerByte: Long = 512
@@ -46,11 +47,11 @@ trait ReaderFuzzTest extends UniTest:
 
   /** Runs `read` of `bytes` and fails when it allocates too much, also when it fails */
   protected def bounded(bytes: Array[Byte], more: Long = 0)(read: => Any): Unit =
-    val before = threads.getCurrentThreadAllocatedBytes
+    val before = AllocatedBytes.ofThread
     try
       read
     finally
-      val used  = threads.getCurrentThreadAllocatedBytes - before
+      val used  = AllocatedBytes.ofThread - before
       val limit = freeBytes + more + bytes.length * bytesPerByte
       if used > limit then
         fail(s"Reading ${bytes.length} bytes allocated ${used} bytes, over the limit of ${limit}")

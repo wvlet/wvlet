@@ -9,8 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       seconds:
-        description: 'Seconds per target'
-        default: '300'
+        description: 'Seconds per target. Empty for 300, or 120 on Scala.js and Native'
 
 permissions:
   contents: read
@@ -33,6 +32,14 @@ jobs:
             tests: server/testOnly *FuzzTest
           - name: cli
             tests: cliCoreJVM/testOnly *FuzzTest
+          # Fewer seconds, since the JVM's jobs look for most crashes. These look for the ones of
+          # the platform
+          - name: scala-js
+            tests: langJS/testOnly *FuzzTest;engineJS/testOnly *FuzzTest
+            seconds: 120
+          - name: scala-native
+            tests: langNative/testOnly *FuzzTest;engineNative/testOnly *FuzzTest
+            seconds: 120
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
@@ -41,11 +48,23 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
       - uses: ./.github/actions/sbt-cache
+      - uses: actions/setup-node@v7
+        if: matrix.name == 'scala-js'
+        with:
+          node-version: '24'
+      - name: Install native dependencies
+        if: matrix.name == 'scala-native'
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
       - name: Fuzz
         run: ./sbt "$TESTS"
         env:
+          # As in test.yml
+          GC_MAXIMUM_HEAP_SIZE: 2g
+          # As releases are built. The stack frames of a debug build are up to 9 KB, so on Linux a deep
+          # query steps over the guard page of 4 KB, and the process ends
+          SCALANATIVE_MODE: release-fast
           TESTS: ${{ matrix.tests }}
-          UNI_FUZZ_SECONDS: ${{ inputs.seconds || '300' }}
+          UNI_FUZZ_SECONDS: ${{ inputs.seconds || matrix.seconds || '300' }}
           UNI_FUZZ_SEED: ${{ github.run_id }}
       - uses: actions/upload-artifact@v7
         if: always()
