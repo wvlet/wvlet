@@ -75,35 +75,7 @@ On a server with a [token or users](remote-server.md#authentication), the UI ask
 
 ## Usage
 
-```bash
-$ wvlet server --help
-usage: server
-  Start the wvlet server and its web UI
-
-[global options]
- -h, --help             Display help message
- --debug                Enable debug log
- -l [LOGLEVEL]          log level
- -L [LOGLEVELPATTERNS]  log level for a class pattern
-[options]
- --port:[PORT]        Server port. default:9090
- -w [WORKDIR]         Working directory
- -p, --profile:[PROFILE]  Profile to use
- --catalog:[CATALOG]  Context database catalog to use
- --schema:[SCHEMA]    Context database schema to use
- --open               Open the web UI in a browser (macOS)
- --quit-immediately   Quit the server immediately after starting. Only for boot testing
- --tpch               Load small demo TPC-H tables (scale factor 0.01, or tpchScaleFactor)
- --auth-token:[AUTHTOKEN]  Require this bearer token on RPC requests
- --max-running-queries:[MAXRUNNINGQUERIES]  Queries running at once; others wait in the queue. default: half the CPUs
- --max-query-memory:[MAXQUERYMEMORY]  Memory one wvlet-engine query may hold (e.g. 2GB) before it fails. default: the memory pool's size
- --memory-pool-size:[MEMORYPOOLSIZE]  Memory wvlet-engine queries may hold together (e.g. 8GB) before queued queries wait. default: 70% of the heap
- --allow-remote:[ALLOWREMOTE]  Let queries read remote files under this prefix (e.g. s3://bucket/sales/ or https://data.example.com/). Repeatable. default: none
- --duckdb-external-access       Let queries on DuckDB connectors open local and remote files, attach databases, and load extensions, with the server's access. default: off
- --allow-driver-install  Let queries install a missing JDBC driver (duckdb, snowflake, hive) on first use. default: off
-```
-
-`wvlet ui` was removed; use `wvlet server --open`.
+See [`wvlet server`](./cli-reference.md#wvlet-server) for every option, or run `wvlet server --help`.
 
 ## Shortcut Keys
 
