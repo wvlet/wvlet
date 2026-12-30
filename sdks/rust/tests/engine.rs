@@ -128,13 +128,11 @@ fn read_nan_and_infinity() {
         a: f64,
         b: Option<f64>,
         c: String,
+        d: Vec<Option<f64>>,
     }
-    let result = memory()
-        .query(
-            "select 'NaN'::double as a, '-Infinity'::double as b, 'NaN' as c",
-            params![],
-        )
-        .unwrap();
+    let text = "select 'NaN'::double as a, '-Infinity'::double as b, 'NaN' as c, \
+                ['Infinity'::double, 1.5, null] as d";
+    let result = memory().query(text, params![]).unwrap();
     let row = result.rows().next().unwrap();
     assert!(row.get::<f64>("a").unwrap().is_nan());
     assert_eq!(
@@ -144,6 +142,7 @@ fn read_nan_and_infinity() {
     let v = &result.rows_as::<Values>().unwrap()[0];
     assert!(v.a.is_nan());
     assert_eq!((v.b, v.c.as_str()), (Some(f64::NEG_INFINITY), "NaN"));
+    assert_eq!(v.d, [Some(f64::INFINITY), Some(1.5), None]);
 }
 
 #[test]

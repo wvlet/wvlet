@@ -48,6 +48,7 @@ Good to know:
 - A connection is one session, like a REPL. Definitions such as `model nation = { ... }`, tables written by `save to` or `create table`, and the database chosen by `use` stay visible to later queries. A later definition of the same name replaces the earlier one, and a query that fails keeps none of its definitions. Open another connection for a separate session.
 - `query()` runs Wvlet statements and returns a `QueryResult` with the rows of the last query: `columns` (name and type pairs), `rows` (tuples), and `to_dicts()`.
 - Values are `int`, `float`, `bool`, `str`, and `None`. Decimals, dates, and timestamps are strings, so no precision is lost.
+- NaN and infinity inside a struct or a map are the strings `"NaN"`, `"Infinity"`, and `"-Infinity"`.
 - A failed query raises `wvlet.QueryError`, with `status_code` (such as `TABLE_NOT_FOUND`), `message`, and the `line` and `column` of a compile error.
 - Pass `language="sql"` to `query()` to run SQL.
 - Threads can share a connection; its queries run one at a time. Open one connection per thread to run queries in parallel.

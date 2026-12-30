@@ -10,7 +10,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use serde::de::value::MapDeserializer;
+use serde::de::value::{MapDeserializer, SeqDeserializer};
 use serde::de::{DeserializeOwned, IntoDeserializer, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -138,7 +138,11 @@ impl<'a> Row<'a> {
                 self.columns.len()
             )));
         };
-        T::deserialize(Cell::of(column, value)).map_err(|e| {
+        T::deserialize(Cell {
+            type_name: &column.type_name,
+            value,
+        })
+        .map_err(|e| {
             Error::Decode(format!(
                 "Column {} of type {}: {e}",
                 column.name, column.type_name
@@ -147,10 +151,10 @@ impl<'a> Row<'a> {
     }
 
     fn cells(&self) -> impl Iterator<Item = Cell<'a>> {
-        self.columns
-            .iter()
-            .zip(self.values)
-            .map(|(c, v)| Cell::of(c, v))
+        self.columns.iter().zip(self.values).map(|(c, v)| Cell {
+            type_name: &c.type_name,
+            value: v,
+        })
     }
 
     /// The values as JSON, where NaN and infinity are strings.
@@ -159,21 +163,11 @@ impl<'a> Row<'a> {
     }
 }
 
-/// A value of a row. The engine writes the doubles that JSON lacks as strings.
-enum Cell<'a> {
-    Json(&'a Value),
-    NonFinite(f64),
-}
-
-impl<'a> Cell<'a> {
-    fn of(column: &Column, value: &'a Value) -> Cell<'a> {
-        match value {
-            Value::String(s) if column.type_name == "double" => {
-                s.parse().map_or(Cell::Json(value), Cell::NonFinite)
-            }
-            _ => Cell::Json(value),
-        }
-    }
+/// A value and its type. The engine writes the doubles that JSON lacks as strings, which are read
+/// back in columns of doubles and of arrays of doubles.
+struct Cell<'a> {
+    type_name: &'a str,
+    value: &'a Value,
 }
 
 impl<'a> IntoDeserializer<'a, serde_json::Error> for Cell<'a> {
@@ -188,28 +182,36 @@ impl<'de> Deserializer<'de> for Cell<'de> {
     type Error = serde_json::Error;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> serde_json::Result<V::Value> {
-        match self {
-            Cell::Json(value) => value.deserialize_any(visitor),
-            Cell::NonFinite(v) => visitor.visit_f64(v),
+        let element_type = || self.type_name.strip_prefix("array[")?.strip_suffix(']');
+        match self.value {
+            Value::String(s) if self.type_name == "double" => match s.parse() {
+                Ok(v) => visitor.visit_f64(v),
+                Err(_) => self.value.deserialize_any(visitor),
+            },
+            Value::Array(values) => match element_type() {
+                Some(type_name) => {
+                    let cells = values.iter().map(|value| Cell { type_name, value });
+                    visitor.visit_seq(SeqDeserializer::new(cells))
+                }
+                None => self.value.deserialize_any(visitor),
+            },
+            _ => self.value.deserialize_any(visitor),
         }
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> serde_json::Result<V::Value> {
-        match self {
-            Cell::Json(value) => value.deserialize_option(visitor),
-            Cell::NonFinite(_) => visitor.visit_some(self),
+        match self.value {
+            Value::Null => visitor.visit_none(),
+            _ => visitor.visit_some(self),
         }
     }
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(
         self,
-        name: &'static str,
+        _name: &'static str,
         visitor: V,
     ) -> serde_json::Result<V::Value> {
-        match self {
-            Cell::Json(value) => value.deserialize_newtype_struct(name, visitor),
-            Cell::NonFinite(_) => visitor.visit_newtype_struct(self),
-        }
+        visitor.visit_newtype_struct(self)
     }
 
     fn deserialize_enum<V: Visitor<'de>>(
@@ -218,10 +220,7 @@ impl<'de> Deserializer<'de> for Cell<'de> {
         variants: &'static [&'static str],
         visitor: V,
     ) -> serde_json::Result<V::Value> {
-        match self {
-            Cell::Json(value) => value.deserialize_enum(name, variants, visitor),
-            Cell::NonFinite(_) => self.deserialize_any(visitor),
-        }
+        self.value.deserialize_enum(name, variants, visitor)
     }
 
     serde::forward_to_deserialize_any! {

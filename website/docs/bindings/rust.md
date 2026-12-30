@@ -88,6 +88,7 @@ for row in &result {
 ```
 
 - Read a column that can be null as an `Option`.
+- NaN and infinity inside a struct or a map are the strings `"NaN"`, `"Infinity"`, and `"-Infinity"`.
 - When a result repeats a column name, read the values by position with `row.get_at(index)`.
 - Decimals, dates, and timestamps are `String`s, so no digit is lost.
 

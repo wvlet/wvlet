@@ -84,7 +84,8 @@ object WvletEmbedResult:
       case xs: Seq[?] =>
         xs.map(jsonValue)
       case m: Map[?, ?] =>
-        ListMap.from(m.iterator.map((k, x) => k -> jsonValue(x)))
+        // Keeps the class of the map: a ListMap of many keys is slow to build
+        m.map((k, x) => k -> jsonValue(x))
       case other =>
         other
 
