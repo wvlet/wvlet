@@ -126,6 +126,8 @@ object FlowStageAccess:
   *   What the stage may do; None without an access policy
   * @param remotePaths
   *   The prefixes of the remote files that the process may read; None for all of them
+  * @param locations
+  *   The prefixes of the named locations among them, which `access` has the grants on
   * @param wvletVersion
   *   The version of the owner. Another one may compile the project to another query
   */
@@ -143,6 +145,7 @@ case class FlowStageTask(
     request: Option[String] = None,
     access: Option[FlowStageAccess] = None,
     remotePaths: Option[Seq[String]] = None,
+    locations: Map[String, String] = Map.empty,
     wvletVersion: String = BuildInfo.version
 ):
   /** The text that [[FlowStageTask.fromJson]] reads */
@@ -169,7 +172,9 @@ object FlowStageTask:
           s"Stage ${task.stage} comes from Wvlet ${task.wvletVersion}, and this process is Wvlet " +
             s"${BuildInfo.version}: install the version of the server on its queriers"
         )
-    if RemoteStages.remotePathsOf(RemoteAccess.policy) != task.remotePaths then
+    if RemoteStages.remotePathsOf(RemoteAccess.policy) != task.remotePaths ||
+      RemoteStages.locationsOf(RemoteAccess.policy) != task.locations
+    then
       throw StatusCode
         .UNEXPECTED_STATE
         .newException("This process may read other remote paths than its stage")
@@ -282,7 +287,9 @@ object FlowStageTask:
   def runAlone(task: FlowStageTask, workFolder: String): FlowStageOutcome =
     task
       .remotePaths
-      .foreach(paths => RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(paths)))
+      .foreach(paths =>
+        RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(paths, task.locations))
+      )
     run(task, workFolder)
 
   /**

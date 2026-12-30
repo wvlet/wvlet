@@ -59,6 +59,7 @@ class ReachMapTest extends UniTest:
     ReachMap.privilegesFor("table") shouldBe List("ownership", "read", "append", "write")
     ReachMap.privilegesFor("org") shouldBe List("ownership", "create", "run_job")
     ReachMap.privilegesFor("project") shouldBe List("ownership", "usage", "deploy", "trigger")
+    ReachMap.privilegesFor("location") shouldBe List("ownership", "read", "write")
   }
 
   test("should say that usage on a project shows its runs") {

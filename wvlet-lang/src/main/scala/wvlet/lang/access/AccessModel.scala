@@ -72,7 +72,9 @@ enum Privilege:
     this match
       case Privilege.usage =>
         Set("catalog", "schema", "connection", "project")
-      case Privilege.read | Privilege.append | Privilege.write =>
+      case Privilege.read | Privilege.write =>
+        Set("catalog", "schema", "table", "location")
+      case Privilege.append =>
         Set("catalog", "schema", "table")
       case Privilege.create =>
         Set("org", "catalog", "schema")
@@ -122,6 +124,7 @@ enum SecurableObject:
   case Org(org: String)
   case Project(project: String)
   case Machine(machine: String)
+  case Location(location: String)
 
   /** The object kind, as written in `grant ... on <kind> <name>` */
   def kind: String =
@@ -140,6 +143,8 @@ enum SecurableObject:
         "project"
       case _: Machine =>
         "machine"
+      case _: Location =>
+        "location"
 
   def fullName: String = nameParts.mkString(".")
 
@@ -160,6 +165,8 @@ enum SecurableObject:
         List(p)
       case Machine(m) =>
         List(m)
+      case Location(l) =>
+        List(l)
 
   /** This object and the objects containing it, innermost first */
   def selfAndAncestors: List[SecurableObject] =
@@ -192,7 +199,8 @@ object SecurableObject:
     "connection",
     "org",
     "project",
-    "machine"
+    "machine",
+    "location"
   )
 
   def catalog(c: String): SecurableObject                     = Catalog(norm(c))
@@ -206,6 +214,9 @@ object SecurableObject:
   /** A machine that runs tasks for the server */
   def machine(name: String): SecurableObject = Machine(norm(name))
 
+  /** The remote files under a prefix that the operator of the server named */
+  def location(name: String): SecurableObject = Location(norm(name))
+
   /**
     * Parse `<kind> <name>`, e.g. `schema sales.analytics`. `database` is an alias of `catalog`, as
     * a DuckDB database is a catalog
@@ -215,7 +226,7 @@ object SecurableObject:
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          s"Invalid object: '${text}'. Use catalog <c>, schema <c>.<s>, table <c>.<s>.<t>, connection <name>, org <name>, project <name>, or machine <name>"
+          s"Invalid object: '${text}'. Use catalog <c>, schema <c>.<s>, table <c>.<s>.<t>, connection <name>, org <name>, project <name>, machine <name>, or location <name>"
         )
     text.trim.split("\\s+", 2).toList match
       case kind :: name :: Nil =>
@@ -240,6 +251,8 @@ object SecurableObject:
         Some(project(p))
       case ("machine", m :: Nil) =>
         Some(machine(m))
+      case ("location", l :: Nil) =>
+        Some(location(l))
       case _ =>
         None
 

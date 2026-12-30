@@ -97,8 +97,8 @@ import scala.util.control.NonFatal
   * [[WvletServerOptions]] of the command line over them
   *
   * @param apiKeys
-  *   the path of the API keys, as `accessPolicy`, `queues`, `machines`, and `clusterWorkerLauncher`
-  *   are the paths of their files
+  *   the path of the API keys, as `accessPolicy`, `queues`, `machines`, `locations`, and
+  *   `clusterWorkerLauncher` are the paths of their files
   * @param authenticationNone
   *   whether the settings say that everyone who reaches the server is its admin
   * @param settingsFolder
@@ -153,6 +153,7 @@ case class WvletServerConfig(
     clusterMaxQueryMemory: Option[String] = None,
     clusterExchange: Option[String] = None,
     machines: Option[String] = None,
+    locations: Option[String] = None,
     authenticationNone: Boolean = false,
     settingsFolder: Option[String] = None
 ):
@@ -264,7 +265,7 @@ case class WvletServerConfig(
         "clusterExchange",
         uri,
         "intermediate rows",
-        allowRemote,
+        remotePrefixes,
         duckdbExternalAccess
       )
       jobLog
@@ -272,8 +273,19 @@ case class WvletServerConfig(
         .foreach(log => bad(s"clusterExchange ${uri} overlaps jobLog ${log}. Use two folders"))
     }
 
-  /** What the server's queries may read remotely: only the paths under `--allow-remote` */
-  def remoteAccessPolicy: RemoteAccessPolicy = RemoteAccessPolicy.allowPrefixes(allowRemote)
+  /** The server's named locations; none without `locations.jsonc` */
+  lazy val locationConfig: LocationConfig = locations.fold(LocationConfig.none)(LocationConfig.load)
+
+  /**
+    * What the server's queries may read remotely: only the paths under `--allow-remote` and in the
+    * named locations. With an access policy, users need a grant on the location
+    */
+  def remoteAccessPolicy: RemoteAccessPolicy = RemoteAccessPolicy.allowPrefixes(
+    allowRemote,
+    locationConfig.paths
+  )
+
+  private def remotePrefixes: Seq[String] = allowRemote ++ locationConfig.paths.values
 
   /** Where the flows of the server may post rows: only to the URLs of `allowWebhooks` */
   def webhookTargets: WebhookTargets = WebhookTargets.listed(allowWebhooks)
@@ -310,7 +322,7 @@ case class WvletServerConfig(
     val c = JobStoreConfig(resolvedJobsDir)
     val r = jobRetention.fold(c)(r => c.withRetention(WvletServerConfig.parseRetention(r)))
     jobLog.fold(r) { uri =>
-      WvletServerConfig.checkJobLog(uri, allowRemote, duckdbExternalAccess)
+      WvletServerConfig.checkJobLog(uri, remotePrefixes, duckdbExternalAccess)
       r.withLog(uri)
     }
 
@@ -473,7 +485,7 @@ object WvletServerConfig:
         throw StatusCode
           .INVALID_ARGUMENT
           .newException(
-            s"${option} ${uri} overlaps --allow-remote ${p}: every user's queries could read the " +
+            s"${option} ${uri} overlaps ${p}, a prefix of --allow-remote or locations.jsonc: every user's queries could read the " +
               s"${data} of all users. Use another folder for one of them"
           )
       }
@@ -1180,7 +1192,7 @@ object WvletServer extends LogSupport:
     JdbcDriver.setAutoInstall(config.allowDriverInstall)
     // A server would hold a GPU memory pool for its life: offload only with a connector's `gpu: true`
     Accelerators.setEnabledByDefault(false)
-    if config.allowRemote.nonEmpty then
+    if config.allowRemote.nonEmpty || config.locationConfig.paths.nonEmpty then
       info(s"Queries may read remote files under: ${config.remoteAccessPolicy}")
     if config.allowWebhooks.nonEmpty then
       info(s"Flows may post webhooks to: ${config.webhookTargets}")

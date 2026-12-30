@@ -124,6 +124,7 @@ private[catalog] object RemoteHttp:
     def hop(l: RemoteLocation, redirects: Int): (Response, RemoteLocation) =
       RemoteAccess.check(l)
       RemoteAccess.check(l, within)
+      RemoteAccess.check(l, RemoteAccess.within(from))
       val req =
         headers.foldLeft(Request(method, l.url).setHeader("Accept-Encoding", "identity"))((r, h) =>
           r.setHeader(h._1, h._2)
@@ -142,6 +143,8 @@ private[catalog] object RemoteHttp:
         case _ =>
           (resp, l)
     hop(from, 0)
+
+  end follow
 
   def rangeHeader(offset: Long, length: Int): String = s"bytes=${offset}-${offset + length - 1}"
 

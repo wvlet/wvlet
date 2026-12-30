@@ -27,6 +27,8 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.parser.ParserPhase
+import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.model.DataType
 import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.Type
@@ -55,8 +57,17 @@ class AccessCheckAttackTest extends UniTest:
   private val compilerLogger = Logger("wvlet.lang.compiler")
   private val logLevel       = compilerLogger.getLogLevel
 
-  override def beforeAll: Unit = compilerLogger.setLogLevel(LogLevel.ERROR)
-  override def afterAll: Unit  = compilerLogger.setLogLevel(logLevel)
+  private val remotePolicy = RemoteAccess.policy
+
+  override def beforeAll: Unit =
+    compilerLogger.setLogLevel(LogLevel.ERROR)
+    RemoteAccess.setProcessPolicy(
+      RemoteAccessPolicy.allowPrefixes(Nil, Map("hidden" -> "s3://hidden/"))
+    )
+
+  override def afterAll: Unit =
+    compilerLogger.setLogLevel(logLevel)
+    RemoteAccess.setProcessPolicy(remotePolicy)
 
   private val Marker = "zz_secret"
 
@@ -214,7 +225,12 @@ class AccessCheckAttackTest extends UniTest:
 
   end placesOf
 
+  // A file in a location that mallory has no grant on. The process policy names it in beforeAll
+  private val hiddenFile = s"'s3://hidden/${Marker}/x.parquet'"
+
   private val wvletPayloads = Seq(
+    s"(from ${hiddenFile} select v)",
+    s"{ from ${hiddenFile} }",
     s"(from raw.${Marker} select v)",
     s"{ from raw.${Marker} }",
     s"exists { from raw.${Marker} }",
