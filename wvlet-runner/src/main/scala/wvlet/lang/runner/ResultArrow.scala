@@ -439,7 +439,14 @@ object ResultArrow:
   private def decodeStream(bytes: Array[Byte], from: Int, maxRows: Int): (DecodedRows, Int) =
     val reader = Arrow.openStream(ByteArrayInputStream(bytes))
     try
-      val fields  = reader.schema.fields
+      val fields = reader.schema.fields
+      fields
+        .find(f => !isResultType(f.tpe))
+        .foreach { f =>
+          throw StatusCode
+            .CORRUPTED_RESULT_BATCH
+            .newException(s"The result batch has a column '${f.name}' of type ${f.tpe}")
+        }
       val columns = fields.map(f =>
         ResultColumn(
           f.name,
@@ -473,6 +480,19 @@ object ResultArrow:
     end try
 
   end decodeStream
+
+  // The types that fieldOf writes. Rows of others, such as Null, take no bytes in a batch, so a
+  // few bytes could claim millions of them
+  private def isResultType(t: ArrowType): Boolean =
+    t match
+      case ArrowType.Bool | ArrowType.Utf8 | ArrowType.Date32 =>
+        true
+      case ArrowType.Int(32 | 64, true) | ArrowType.FloatingPoint(64) =>
+        true
+      case ArrowType.Decimal(_, _, 128) | ArrowType.Timestamp(ArrowTimeUnit.MICROSECOND, _) =>
+        true
+      case _ =>
+        false
 
   private def valueReader(field: ArrowField, col: ColumnVector): Int => Any =
     val json = field.metadata.get(JsonMetadataKey).contains("true")

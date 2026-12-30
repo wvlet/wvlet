@@ -17,8 +17,11 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.ReaderFuzzTest
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.arrow.Arrow
+import wvlet.uni.cloud.arrow.ArrowField
 import wvlet.uni.cloud.arrow.ArrowSchema
+import wvlet.uni.cloud.arrow.ArrowType
 import wvlet.uni.cloud.parquet.ColumnBatch
+import wvlet.uni.cloud.parquet.ColumnVector
 
 import java.io.ByteArrayOutputStream
 import scala.collection.mutable.ArrayBuffer
@@ -50,12 +53,27 @@ class ResultArrowFuzzTest extends ReaderFuzzTest:
     fuzz("result-batch")
       .withMaxLength(8192)
       .withSeedBytes(seeds*) { b =>
-        bounded(b, more = largestMetadata)(ResultArrow.decode(b))
+        bounded(b)(ResultArrow.decode(b))
       }
   }
 
-  // uni allocates as much as a message says that its metadata takes, up to this
-  private def largestMetadata = 65L << 20
+  test("should refuse columns whose rows take no bytes") {
+    val rows    = 1 << 25
+    val nothing = ArrowField("n", ArrowType.Null, nullable = true)
+    val schema  = ArrowSchema(IndexedSeq(nothing))
+    val nulls   = ColumnVector.IntColumn(
+      schema.toParquet.columns.head,
+      new Array[Int](rows),
+      Array.fill(rows)(true)
+    )
+    val out    = ByteArrayOutputStream()
+    val writer = Arrow.newStreamWriter(out, schema)
+    writer.write(ColumnBatch(rows, IndexedSeq(nulls)))
+    writer.close()
+    val bytes = out.toByteArray
+    (bytes.length < 1024) shouldBe true
+    bounded(bytes)(intercept[WvletLangException](ResultArrow.decode(bytes)))
+  }
 
   test("should not take memory for the rows of a batch without columns") {
     val out    = ByteArrayOutputStream()
