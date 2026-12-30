@@ -19,6 +19,7 @@ import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.LogCatalog
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
 
 /**
   * An L-Store database that a server gives all of its clients under one name
@@ -29,7 +30,11 @@ import wvlet.lang.engine.catalog.lstore.LogCatalog
   *   the open database, or why it can't be read now. Its name is taken all the same, so that it
   *   never leads to another table meanwhile
   */
-case class SharedDatabase(name: String, root: String, catalog: Either[String, LogCatalog])
+case class SharedDatabase(name: String, root: String, catalog: Either[String, LogCatalog]):
+  /** The database, for one reader */
+  def open: Either[String, LogWarehouse] = catalog.map(c =>
+    new LogWarehouse(root, c, alias = Some(name))
+  )
 
 /**
   * A `create database '<root>' as <name>` of a client, which `accessControl` has allowed

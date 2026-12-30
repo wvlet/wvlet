@@ -3191,6 +3191,34 @@ class LogWarehouse(
     val c       = catalog
     val view    = c.at(version.getOrElse(c.head))
     val (id, _) = require(view, key)
+    checkExportable(view, id, key)
+    IcebergExport.write(c, root, id, version.map(_ => view.seq))
+
+  /** The schemas of the latest version, `main` first, with the names of their tables */
+  def schemasNow: Seq[(String, Seq[String])] =
+    val view   = catalog.latest
+    val tables =
+      visibleTables(view)
+        .toSeq
+        .groupMap((_, row) => row.schema.flatMap(view.schemaName).getOrElse(defaultSchema))(
+          (_, row) => row.name
+        )
+    (defaultSchema +: view.schemaRows.map(_._2))
+      .distinct
+      .map(s => s -> tables.getOrElse(s, Nil).sorted)
+
+  /**
+    * Table `key` at the latest version as Iceberg metadata, for a REST catalog ([[IcebergExport]])
+    */
+  def serveIceberg(key: String): ServedIcebergTable =
+    val c       = catalog
+    val view    = c.latest
+    val (id, _) = require(view, key)
+    checkExportable(view, id, key)
+    IcebergExport.serve(c, root, id, view.seq, key)
+
+  // An export can't hold delete files
+  private def checkExportable(view: CatalogView, id: LogId, key: String): Unit =
     if view.deleteFiles(id).nonEmpty then
       throw StatusCode
         .NOT_IMPLEMENTED
@@ -3198,7 +3226,6 @@ class LogWarehouse(
           s"${key} has delete files at version ${view.seq}, which an Iceberg export can't hold " +
             "yet: compact it with rewrite_files first"
         )
-    IcebergExport.write(c, root, id, version.map(_ => view.seq))
 
   /**
     * Removes the Iceberg export in the folder of table `key`'s name on this branch; false when it

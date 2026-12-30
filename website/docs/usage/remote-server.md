@@ -714,6 +714,40 @@ grant write on location sales to group analysts
 
 The user owns the new database, and can grant others access to it. The folder must not hold a database yet. The server refuses a name that is taken, also when the user can't see what has it, or when a grant on that name exists.
 
+### Read tables from other engines
+
+Spark, Trino, DuckDB, PyIceberg, and other engines can read the [shared databases](#shared-databases) through the server's Iceberg REST catalog. It is at `/iceberg` of the server's address. The warehouse is the name of a database, and the namespaces are its schemas:
+
+```python
+from pyiceberg.catalog import load_catalog
+
+catalog = load_catalog(
+    "sales",
+    type="rest",
+    uri="https://wvlet.example.com/iceberg",
+    warehouse="sales",
+    token="<API key or token>",
+)
+catalog.load_table("main.orders").scan().to_pandas()
+```
+
+```sql
+-- DuckDB
+attach 'sales' as sales (
+  type iceberg,
+  endpoint 'https://wvlet.example.com/iceberg',
+  token '<API key or token>',
+  access_delegation_mode 'none'
+);
+select * from sales.main.orders;
+```
+
+- Users sign in with the same [keys and tokens](#users-and-sign-in) as for queries, and see only the tables that they have `read` on.
+- The catalog is read-only. Write the tables with Wvlet.
+- A table has the rows of the latest commit at the time when the client loads it. It has no older versions.
+- The client reads the files of the table with storage credentials of its own, so it needs access to the bucket.
+- A few tables can't be loaded, and the error says why. See [the limits of an Iceberg export](../engines/wvlet-engine-lstore.md#iceberg-export), which are the same. Rewriting such a table helps: `from orders save to orders`.
+
 ## Webhooks
 
 A flow on the server can send rows out with [`activate('webhook', ...)`](../syntax/flow.md#delivering-results-with-activate) and with `on_failure:`, `on_success:`, and `on_finish:` hooks. The server posts only to the URLs you list, and to none by default, for admins too:
