@@ -129,7 +129,7 @@ class JobApiImpl(
         flows.cancelRun(FlowRunRequest(FlowJobs.runIdOf(job.spec)), attributes)
     else if job.kind == JobKind.TASK then
       if !job.state.isFinished then
-        MachineApiImpl.answer(tasks.cancel(job, principalOf(attributes)))
+        tasks.cancel(job, principalOf(attributes))
     else if !stateOf(job).isFinished then
       queries.cancel(job.jobId, principalOf(attributes))
     JobActionResult(job.jobId, stateOf(store.get(job.jobId).getOrElse(job)))
@@ -155,13 +155,11 @@ class JobApiImpl(
   override def submitTask(
       request: TaskSubmitRequest,
       attributes: RequestAttributes
-  ): JobActionResult = MachineApiImpl.answer(
-    tasks.submit(request.task, principalOf(attributes), request.requestId)
-  )
+  ): JobActionResult = tasks.submit(request.task, principalOf(attributes), request.requestId)
 
   override def getTaskLog(request: TaskLogRequest, attributes: RequestAttributes): TaskLogPage =
     val job = getJob(JobRequest(request.jobId), attributes)
-    MachineApiImpl.answer(tasks.readLog(job, principalOf(attributes), request))
+    tasks.readLog(job, principalOf(attributes), request)
 
   private def retryFlowRun(
       job: JobInfo,

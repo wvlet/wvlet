@@ -665,8 +665,19 @@ object WvletServer extends LogSupport:
 
     private def handleRPC(request: Request, route: RPCRoute, instance: Any): Rx[Response] =
       try
-        val body   = NullRequestIds.drop(request.content.asString.getOrElse(""))
-        val args   = route.codec.decodeParams(body, attributes = request.attributes)
+        val body = NullRequestIds.drop(request.content.asString.getOrElse(""))
+        val args = route.codec.decodeParams(body, attributes = request.attributes)
+        // The codec refuses a null in the fields of a parameter, but not in place of one
+        route
+          .codec
+          .method
+          .args
+          .zip(args)
+          .collectFirst { case (p, null) =>
+            throw ServiceStatus
+              .INVALID_ARGUMENT_U2
+              .newException(s"Parameter '${p.name}' must not be null")
+          }
         val result = route.codec.method.call(instance, args*)
         result match
           case rx: Rx[?] =>
@@ -679,7 +690,9 @@ object WvletServer extends LogSupport:
       catch
         case NonFatal(e) =>
           val msg = s"RPC error on ${request.path}: ${UrlRedaction.redact(e.getMessage)}"
-          if UrlRedaction.quotesSecret(e) then
+          if RpcStatus.of(e).httpStatus.isClientError then
+            debug(msg)
+          else if UrlRedaction.quotesSecret(e) then
             warn(msg)
           else
             warn(msg, e)
@@ -695,7 +708,7 @@ object WvletServer extends LogSupport:
         case rpc: ServiceException =>
           rpc.toResponse
         case _ =>
-          ServiceStatus.INTERNAL_ERROR_I0.newException(e.getMessage, e).toResponse
+          RpcStatus.of(e).newException(e.getMessage, e).toResponse
 
     private def isAdmin(request: Request): Boolean = request
       .attribute(Authenticator.identity)

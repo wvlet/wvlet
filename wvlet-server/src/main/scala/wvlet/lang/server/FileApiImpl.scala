@@ -4,6 +4,7 @@ import wvlet.lang.api.v1.frontend.FileApi
 import wvlet.lang.api.v1.io.FileEntry
 import wvlet.lang.compiler.WorkEnv
 import wvlet.uni.control.IO
+import wvlet.uni.http.ServiceStatus
 import wvlet.uni.log.LogSupport
 
 class FileApiImpl(workEnv: WorkEnv) extends FileApi with LogSupport:
@@ -64,6 +65,7 @@ class FileApiImpl(workEnv: WorkEnv) extends FileApi with LogSupport:
         Some(IO.readAsString(f))
     )
 
-  override def saveFile(request: FileApi.SaveFileRequest): Unit = ???
+  override def saveFile(request: FileApi.SaveFileRequest): Unit =
+    throw ServiceStatus.UNIMPLEMENTED_U8.newException("The server doesn't save files")
 
 end FileApiImpl

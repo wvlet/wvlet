@@ -1,0 +1,4 @@
+POST /wvlet.lang.api.v1.frontend.FrontendApi/submitQuery
+Authorization: Bearer root-key-0123456789
+
+{"request":{"request":{"query":"select 1","queue":"x"}}}
