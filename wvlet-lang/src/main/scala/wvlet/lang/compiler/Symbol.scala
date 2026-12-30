@@ -103,6 +103,15 @@ class Symbol(val id: Int, val span: Span) extends LogSupport:
       case _ =>
         false
 
+  def isValDef: Boolean =
+    !_isCompleting && (
+      symbolInfo match
+        case _: ValSymbolInfo =>
+          true
+        case _ =>
+          false
+    )
+
   def isModelDef: Boolean =
     !_isCompleting && (
       symbolInfo match

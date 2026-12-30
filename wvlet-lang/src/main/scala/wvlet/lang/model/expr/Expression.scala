@@ -301,7 +301,16 @@ trait Expression extends SyntaxTreeNode with LogSupport:
     * `intoPlans` is false.
     */
   def mapChildExpressions(f: Expression => Expression, intoPlans: Boolean = true): Expression =
-    var changed                = false
+    var changed = false
+    // The plans nested in the expressions are left to f. Visiting them here too would double the
+    // work per level of nesting
+    def mapPlan(l: LogicalPlan): LogicalPlan = l
+      .transformChildren { case p =>
+        mapPlan(p)
+      }
+      .transformChildExpressions { case e: Expression =>
+        f(e)
+      }
     def iter(arg: Any): AnyRef =
       arg match
         case e: Expression =>
@@ -312,11 +321,7 @@ trait Expression extends SyntaxTreeNode with LogSupport:
         case l: LogicalPlan if !intoPlans =>
           l
         case l: LogicalPlan =>
-          val newPlan = l.transformUp { case n: LogicalPlan =>
-            n.transformChildExpressions { case e: Expression =>
-              f(e)
-            }
-          }
+          val newPlan = mapPlan(l)
           if !(newPlan eq l) then
             changed = true
           newPlan

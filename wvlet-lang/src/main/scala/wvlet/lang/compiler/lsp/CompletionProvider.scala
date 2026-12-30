@@ -202,7 +202,8 @@ object CompletionProvider:
           try
             enclosing.inputRelationType.fields ++ enclosing.relationType.fields
           catch
-            case _: Throwable =>
+            case e: Throwable =>
+              IgnoredErrors.ignore(e)
               Nil
         fields
           // A placeholder in parentheses has the name `<empty>`
@@ -273,7 +274,8 @@ object CompletionProvider:
           try
             MemberReceiver.at(content, dotOffset)
           catch
-            case _: Throwable =>
+            case e: Throwable =>
+              IgnoredErrors.ignore(e)
               None
         val qualified = dotContextAt(content, offset)
         // A name may refer to a relation, a schema, or `_`, which are not values
@@ -379,7 +381,7 @@ object CompletionProvider:
     val parseUnit = CompilationUnit.fromWvletString(content)
     var ownNames  = Set.empty[String]
     try
-      parseUnit.unresolvedPlan = ParserPhase.parseIntact(parseUnit).plan
+      parseUnit.unresolvedPlan = IgnoredErrors.parse(parseUnit)
       // Not the definition being written, which can't read itself
       ownNames =
         parseUnit
@@ -395,18 +397,20 @@ object CompletionProvider:
       items ++= definitionItems(parseUnit.unresolvedPlan, Some(offset))
       items ++= loopScopeItems(parseUnit.unresolvedPlan, offset)
     catch
-      case _: Throwable =>
+      case e: Throwable =>
+        IgnoredErrors.ignore(e)
       // Ignore parse errors — offer whatever we could extract
 
     // Tier 3: column names via a best-effort full typing pass
     val typedUnit = CompilationUnit.ofEditor(content)
     try
-      compiler.compileSingleUnit(typedUnit)
+      IgnoredErrors.compile(compiler, typedUnit)
       val plan = typedUnit.resolvedPlan
       if plan.nonEmpty then
         items ++= columnItems(plan, offset, from)
     catch
-      case _: Throwable =>
+      case e: Throwable =>
+        IgnoredErrors.ignore(e)
       // Ignore typing errors — column completion is opportunistic
     finally
       // Evict the transient snapshot so repeated requests on a long-lived compiler do not
@@ -441,7 +445,8 @@ object CompletionProvider:
         .filterNot(_.isPreset)
         .flatMap(unit => definitionItems(unit.unresolvedPlan))
     catch
-      case _: Throwable =>
+      case e: Throwable =>
+        IgnoredErrors.ignore(e)
         Nil
 
   /** Whether the text after the cursor continues with a value, as in `select | id` */
@@ -458,7 +463,8 @@ object CompletionProvider:
       ParserPhase.parseOnly(CompilationUnit.fromWvletString(content))
       true
     catch
-      case _: Throwable =>
+      case e: Throwable =>
+        IgnoredErrors.ignore(e)
         false
 
   private val placeholderName = "wv_completion_name"
@@ -474,7 +480,8 @@ object CompletionProvider:
         .map(name => CompletionItem(name, CompletionItemKind.Struct, "table"))
         .toList
     catch
-      case _: Throwable =>
+      case e: Throwable =>
+        IgnoredErrors.ignore(e)
         Nil
 
   private lazy val builtinFunctionItems: List[CompletionItem] = BuiltinFunctions
@@ -596,7 +603,7 @@ object CompletionProvider:
   ): List[CompletionItem] =
     val unit = CompilationUnit.fromWvletString(receiver.probeQuery(probeColumn))
     try
-      val result   = compiler.compileSingleUnit(unit)
+      val result   = IgnoredErrors.compile(compiler, unit)
       val relation = unit
         .resolvedPlan
         .collectAllNodes
@@ -651,7 +658,8 @@ object CompletionProvider:
           probed
       end match
     catch
-      case _: Throwable =>
+      case e: Throwable =>
+        IgnoredErrors.ignore(e)
         Nil
     finally
       // The context reads the symbols of the unit, so release it after `body`
@@ -724,7 +732,8 @@ object CompletionProvider:
         try
           r.inputRelationType.fields ++ r.relationType.fields
         catch
-          case _: Throwable =>
+          case e: Throwable =>
+            IgnoredErrors.ignore(e)
             Nil
       fields
         .find(f => f.name.name.equalsIgnoreCase(name))
@@ -862,7 +871,7 @@ object CompletionProvider:
 
     val typedUnit = CompilationUnit.ofEditor(cleaned)
     try
-      val result                      = compiler.compileSingleUnit(typedUnit)
+      val result                      = IgnoredErrors.compile(compiler, typedUnit)
       val plan                        = typedUnit.resolvedPlan
       val qualifier                   = dotCtx.qualifier.last
       val (columns, relationTypeName) =
@@ -904,7 +913,8 @@ object CompletionProvider:
               Nil
       end if
     catch
-      case _: Throwable =>
+      case e: Throwable =>
+        IgnoredErrors.ignore(e)
         Nil
     finally
       compiler.releaseUnit(typedUnit)
@@ -940,7 +950,14 @@ object CompletionProvider:
     ): Option[(Seq[NamedType], String)] = matches
       .sortBy((span, _) => distance(span))
       .iterator
-      .flatMap((_, fields) => scala.util.Try(fields()).toOption)
+      .flatMap((_, fields) =>
+        try
+          Some(fields())
+        catch
+          case e: Throwable =>
+            IgnoredErrors.ignore(e)
+            None
+      )
       .nextOption()
 
     // Search only the statement nearest the cursor: an alias or table of an unrelated
@@ -996,7 +1013,8 @@ object CompletionProvider:
       try
         declaredTypeName(r.inputRelationType.typeName.name)
       catch
-        case _: Throwable =>
+        case e: Throwable =>
+          IgnoredErrors.ignore(e)
           None
     }
 
@@ -1045,7 +1063,8 @@ object CompletionProvider:
               stdlibMemberItemsOf(owners, context)
           userItems ++ inheritedStdlibItems
         catch
-          case _: Throwable =>
+          case e: Throwable =>
+            IgnoredErrors.ignore(e)
             Nil
       }
       .distinct
@@ -1125,7 +1144,8 @@ object CompletionProvider:
         tableTypes(plan)
       }
     catch
-      case _: Throwable =>
+      case e: Throwable =>
+        IgnoredErrors.ignore(e)
         Nil
 
   end boundTableItems

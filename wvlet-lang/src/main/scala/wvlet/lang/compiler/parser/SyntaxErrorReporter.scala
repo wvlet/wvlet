@@ -3,6 +3,7 @@ package wvlet.lang.compiler.parser
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.Span
 import wvlet.lang.api.SyntaxError
+import wvlet.lang.compiler.StackOverflow
 import wvlet.lang.compiler.SourceFile
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.SourceCode
@@ -433,7 +434,7 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
           try
             readNext
           catch
-            case _: StackOverflowError =>
+            case StackOverflow() =>
               // The thread's stack can run out before maxNesting
               failTooDeep(
                 "Max expression depth limit exceeded: the expression is nested too deeply to parse"

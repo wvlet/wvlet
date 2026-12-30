@@ -13,13 +13,14 @@
  */
 package wvlet.lang.compiler
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompiledText.Reached
 import wvlet.uni.test.UniTest
 import wvlet.uni.test.check.Gen
 import wvlet.uni.test.check.Shrink
 
-import scala.util.Random
+import scala.collection.mutable
 
 /**
   * Any text must compile to SQL or end in an error for its author, in every phase, for each
@@ -34,15 +35,19 @@ class CompilerFuzzTest extends UniTest:
     .withCorpusDir("wvlet-lang/src/test/resources/fuzz")
 
   private class Counts:
+    val texts  = mutable.Set.empty[String]
     var inputs = 0
     var parsed = 0
     var typed  = 0
     var sql    = 0
 
-    override def toString = s"${inputs} inputs, ${parsed} parsed, ${typed} typed, ${sql} with SQL"
+    override def toString =
+      s"${inputs} inputs, ${texts
+          .size} different, ${parsed} parsed, ${typed} typed, ${sql} with SQL"
 
   private def compile(text: String, isSql: Boolean, dbType: DBType, counts: Counts): Unit =
     counts.inputs += 1
+    counts.texts += text
     if CompiledText.parses(text, isSql) then
       counts.parsed += 1
       var reached = Set.empty[Reached]
@@ -77,7 +82,7 @@ class CompilerFuzzTest extends UniTest:
     val counts  = Counts()
     // Most changes break the syntax, so some are thrown away
     val texts = Gen { p =>
-      val random = Random(p.rng.nextLong())
+      val random = TextMutator.randomOf(p)
       val tried  = LazyList.fill(5)(mutator.next(random))
       val db     = CompiledText.dialects(random.nextInt(CompiledText.dialects.size))
       db -> tried.find(CompiledText.parses(_, isSql)).getOrElse(tried.last)
@@ -190,6 +195,76 @@ class CompilerFuzzTest extends UniTest:
       endsWell(text(n), isSql = true)
   }
 
+  /** `step` with `query` in place of `@`, 24 times. Work that doubles per level never ends */
+  private def nestedQuery(query: String, step: String): String = (1 to 24).foldLeft(query) {
+    (inner, _) =>
+      step.replace("@", inner)
+  }
+
+  test("should compile queries nested in any place") {
+    val flows = List(
+      "from { @ } select x.abs as x",
+      "from { @ } concat { from t select a.abs as x }",
+      "with q as { @ } from q select x.abs as x",
+      "from [[(@)]] as v(x)",
+      "from t join { @ } as u on t.a = u.x select u.x.abs as x",
+      "from t join t as u on t.a = (@) select 1 as x",
+      "from t where exists { @ }",
+      "from t where a in (@)",
+      "from t where a = (@) select a",
+      "from t select (@).to_string.length as x",
+      "from t select abs((@)) as x",
+      "from t select [(@)] as x",
+      "from t select {a: (@)} as x",
+      "from t select if (@) > 1 then 1 else 2 as x",
+      "from t select case when (@) > 1 then 1 else 2 as x",
+      "from t select list_transform([1], z -> (@)) as x",
+      "from t select sum(a) over (partition by (@)) as x",
+      "from t group by a agg (@) as x",
+      "from t group by a agg _.count as c, (@) as x",
+      "from t group by a agg b.max as x where x = (@)",
+      "from t group by a select a, (@) as x",
+      "from t order by (@)",
+      "from t add (@) as x",
+      "from t dedup | add (@) as x",
+      "from t pivot on a agg (@) as x"
+    )
+    val queries = List(
+      "select x from (@) q",
+      "with q as (@) select abs(x) as x from q",
+      "select (@) as x from t",
+      "select a as x from t where a in (@)",
+      "select a as x from t where exists (@)",
+      "select sum((@)) as x from t group by a",
+      "select sum(a) over (order by (@)) as x from t",
+      "select t.a as x from t join (@) u on t.a = u.x",
+      "select x from (values ((@))) v(x)"
+    )
+    def compiles(text: String, isSql: Boolean): Unit =
+      endsWell(text, isSql)
+      val e = errorOf(text, isSql, DBType.DuckDB)
+      if e != null then
+        fail(s"${text.take(100)}...: ${e}")
+    // A method call at the innermost level makes the typer resolve calls at each level
+    flows.foreach(s => compiles(nestedQuery("from t select b.length.max as x", s), isSql = false))
+    queries.foreach(s => compiles(nestedQuery("select max(abs(a)) as x from t", s), isSql = true))
+  }
+
+  test("should reject keys of a group by whose queries repeat too many times") {
+    List("from t group by (@)", "from t group by (@) as g agg a.sum as x").foreach { step =>
+      errorOf(
+        nestedQuery("from t select b.length.max as x", step),
+        isSql = false,
+        DBType.DuckDB
+      ) match
+        case e: WvletLangException =>
+          e.statusCode shouldBe StatusCode.INLINE_EXPANSION_LIMIT_EXCEEDED
+          e.getMessage shouldContain "The key of a group by"
+        case other =>
+          fail(s"Expected an error for ${step}, but got ${other}")
+    }
+  }
+
   /** 40 definitions c1 ... c40, each made from the name of the one before it */
   private def chain(first: String)(define: (Int, String) => String): String = (1 to 40)
     .map { i =>
@@ -222,6 +297,9 @@ class CompilerFuzzTest extends UniTest:
           s"model c${i} = { from ${p} | concat { from c${math.max(0, i - 2)} } }"
         )}from c40",
       s"${vals}select c40 as z",
+      s"val c0(a, b) = [[1, 2]]\n${chain("c0")((i, p) =>
+          s"val c${i}(a, b) = [[(from ${p} select a), (from ${p} select b)]]"
+        )}from c40",
       s"${vals}select ${"c16 as z, " * 100}1",
       s"def c1 = where a = 1\n${(2 to 40)
           .map(i => s"def c${i} = where a = 1 | c${i - 1} | c${i - 1}\n")

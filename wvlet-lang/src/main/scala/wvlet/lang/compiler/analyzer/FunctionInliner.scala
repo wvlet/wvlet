@@ -670,13 +670,16 @@ object FunctionInliner extends ContextLogSupport:
       .map(m => inlineFunctionBody(id, m, Nil, activeFunctions))
 
   /** The error of a query that the definitions it uses make too large to compile */
-  def tooLarge(definition: String, at: SyntaxTreeNode)(using Context): WvletLangException =
-    StatusCode
-      .INLINE_EXPANSION_LIMIT_EXCEEDED
-      .newException(
-        s"${definition} makes the query too large: the definitions it uses are repeated too many times",
-        SourceLocator.locationOf(at)
-      )
+  def tooLarge(
+      definition: String,
+      at: SyntaxTreeNode,
+      repeated: String = "the definitions it uses are"
+  )(using Context): WvletLangException = StatusCode
+    .INLINE_EXPANSION_LIMIT_EXCEEDED
+    .newException(
+      s"${definition} makes the query too large: ${repeated} repeated too many times",
+      SourceLocator.locationOf(at)
+    )
 
   /**
     * Inline the body of the function definition, substituting `this` and function arguments.

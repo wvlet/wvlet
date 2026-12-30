@@ -102,10 +102,11 @@ object DefinitionProvider:
       // which skips statements with a syntax error
       val localDefinitions =
         try
-          unit.unresolvedPlan = ParserPhase.parseIntact(unit).plan
+          unit.unresolvedPlan = IgnoredErrors.parse(unit)
           collectDefinitions(unit.unresolvedPlan, unit)
         catch
-          case _: Throwable =>
+          case e: Throwable =>
+            IgnoredErrors.ignore(e)
             Nil
 
       // Best-effort full typing so that references carry resolved symbols. Compiling re-parses the
@@ -113,9 +114,10 @@ object DefinitionProvider:
       // spans index the same content. If typing fails, the unresolved (parse-only) plan below keeps
       // name-based resolution working.
       try
-        compiler.compileSingleUnit(unit)
+        IgnoredErrors.compile(compiler, unit)
       catch
-        case _: Throwable =>
+        case e: Throwable =>
+          IgnoredErrors.ignore(e)
         // Ignore compile errors — fall back to the parse-only plan
 
       // Current-document definitions come first so they shadow same-named workspace definitions,
@@ -145,12 +147,14 @@ object DefinitionProvider:
             try
               definitionFor(n, definitions, offset, unit).flatMap(t => toResult(t, unit))
             catch
-              case _: Throwable =>
+              case e: Throwable =>
+                IgnoredErrors.ignore(e)
                 None
           }
           .nextOption()
     catch
-      case _: Throwable =>
+      case e: Throwable =>
+        IgnoredErrors.ignore(e)
         // Go-to-definition is opportunistic: never surface a compile error to the editor
         None
     finally
@@ -204,11 +208,12 @@ object DefinitionProvider:
           else if u.unresolvedPlan.nonEmpty then
             u.unresolvedPlan
           else
-            u.unresolvedPlan = ParserPhase.parseIntact(u).plan
+            u.unresolvedPlan = IgnoredErrors.parse(u)
             u.unresolvedPlan
         collectDefinitions(plan, u)
       catch
-        case _: Throwable =>
+        case e: Throwable =>
+          IgnoredErrors.ignore(e)
           // Also a file that can't be read
           Nil
     }
@@ -253,7 +258,8 @@ object DefinitionProvider:
         else
           None
       catch
-        case _: Throwable =>
+        case e: Throwable =>
+          IgnoredErrors.ignore(e)
           None
 
     bySymbol

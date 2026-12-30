@@ -1,0 +1,4 @@
+def p = where id = 1
+val w(id, b) = [[1, 'a']]
+val v(id, b) = [[1, 'a'], [from w | p select id, 'b']]
+from v

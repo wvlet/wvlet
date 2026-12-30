@@ -116,7 +116,12 @@ object RelationRefResolver extends ContextLogSupport:
         case _ =>
           definition.span
 
-  private def lookupRelation(name: NameExpr, span: Span, context: Context): Option[Symbol] =
+  /** The definition that `from <name>` at `span` reads, if it isn't a table of a catalog */
+  private[compiler] def lookupRelation(
+      name: NameExpr,
+      span: Span,
+      context: Context
+  ): Option[Symbol] =
     val found = lookup(name, context).filterNot(_ => isParameter(name)(using context))
     found match
       case Some(sym) =>

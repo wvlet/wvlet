@@ -1,0 +1,2 @@
+model m = { from t }
+from m select s"${id.

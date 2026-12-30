@@ -1,0 +1,3 @@
+val v(id, b) = [[1, 'a'], [from w apply search('x', b) select id, 'b']]
+val w(id, b) = [[1, 'a'], [from v apply search('x', b) select id, 'b']]
+from v
