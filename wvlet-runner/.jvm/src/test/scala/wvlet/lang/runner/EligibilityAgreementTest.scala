@@ -42,7 +42,7 @@ class EligibilityAgreementTest extends UniTest:
   private val seed: Int  = sys.env.get("WVLET_ELIGIBILITY_SEED").map(_.toInt).getOrElse(1)
   private val count: Int = sys.env.get("WVLET_ELIGIBILITY_QUERIES").map(_.toInt).getOrElse(3000)
 
-  private val sessionCount: Int  = 6
+  private val sessionCount: Int = 6
 
   private def shared(c: ConnectorConfig) = c.withProperty(EngineEligibility.SharedTables, "test")
 
@@ -98,9 +98,10 @@ class EligibilityAgreementTest extends UniTest:
   /** Compares the rows of the queries that may move between the engines, in either direction */
   private def compare(a: ConnectorConfig, b: ConnectorConfig, queries: Int): Unit =
     // Hive takes a second or more for most queries, so several connections share them
-    val sessions = List.fill(sessionCount)(
-      List(a, b).map(c => c -> Engine(profileOf(c), path = "target/eligibility/work"))
-    )
+    val sessions =
+      List.fill(sessionCount)(
+        List(a, b).map(c => c -> Engine(profileOf(c), path = "target/eligibility/work"))
+      )
     val name     = s"${a.name}-${b.name}"
     val generate = QueryGenerator(seed)
     try
@@ -109,10 +110,11 @@ class EligibilityAgreementTest extends UniTest:
       sessions.tail.flatten.filter(_._1.`type` == "wvlet").foreach((c, e) => createTables(e, c))
       val all     = Iterator.continually(generate.next()).take(queries).toList.distinct
       val allowed = all.filter(q => isEligible(q, a, b) || isEligible(q, b, a))
-      val results = inParallel(allowed, sessions) { (q, engines) =>
-        val List(x, y) = engines.map((_, e) => e.run(q.text, q.isSQL)): @unchecked
-        (q, x, y)
-      }
+      val results =
+        inParallel(allowed, sessions) { (q, engines) =>
+          val List(x, y) = engines.map((_, e) => e.run(q.text, q.isSQL)): @unchecked
+          (q, x, y)
+        }
       val wrong = results.filter {
         case (_, Left(_), Left(_)) =>
           false
@@ -295,6 +297,30 @@ object EligibilityAgreementTest:
         Seq("5", "2147483647", "'\u00e9t\u00e9'", "date '1970-01-01'")
       )
     ),
+    // Digits that an engine may cut when a result has more than 38
+    Table(
+      "p",
+      Seq(
+        "pid" -> "int",
+        "g"   -> "decimal(27,2)",
+        "f"   -> "decimal(8,6)",
+        "h"   -> "decimal(32,3)",
+        "r"   -> "decimal(20,18)"
+      ),
+      Seq(
+        Seq("1", "1234567890123456789012345.67", "0.000001", "1.001", "0.123456789012345678"),
+        Seq(
+          "2",
+          "-0.01",
+          "-99.999999",
+          "12345678901234567890123456789.123",
+          "-0.000000000000000001"
+        ),
+        Seq("2", "0.00", "0.000000", "-0.001", "99.999999999999999999"),
+        Seq("null", "null", "null", "null", "null"),
+        Seq("0", "9999999999999999999999999.99", "1.500000", "0.500", "0.000000000000000000")
+      )
+    ),
     Table("z", Seq("zid" -> "long", "zv" -> "string"), Nil)
   )
 
@@ -376,7 +402,7 @@ object EligibilityAgreementTest:
             tpe match
               case "long" | "int" =>
                 "whole"
-              case "decimal(15,2)" =>
+              case d if d.startsWith("decimal") =>
                 "decimal"
               case other =>
                 other
@@ -515,7 +541,7 @@ object EligibilityAgreementTest:
       .take(1 + random.nextInt(3))
 
     private def source(isSQL: Boolean): (String, List[Column]) =
-      val one = pick("t", "t", "u", "z")
+      val one = pick("t", "t", "t", "u", "u", "p", "z")
       if chance(0.3) then
         val kind = pick("join", "left join", "right join", "full join")
         val on   = pick("t.id = u.uid", "t.v = u.w", "t.d = u.e", "t.id < u.uid", "t.n = u.uid")
@@ -612,10 +638,8 @@ object EligibilityAgreementTest:
           else
             ""
         Generated(
-          s"select ${key}, ${aggregate(
-              cs,
-              true
-            )._1} as x from ${from}${where} group by ${key}${having}",
+          s"select ${key}, ${aggregate(cs, true)
+              ._1} as x from ${from}${where} group by ${key}${having}",
           isSQL = true,
           isOrdered = false
         )

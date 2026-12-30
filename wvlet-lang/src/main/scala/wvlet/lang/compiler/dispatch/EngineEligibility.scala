@@ -270,30 +270,18 @@ object EngineEligibility:
 
     private val tableNames: Set[String] = scans.map(_.name.name.toLowerCase).toSet
 
-    /** The names that the query gives to values other than the column of that name */
-    private val computedNames: Set[String] =
-      parsed
-        .collect {
-          case c: SingleColumn if c.nameExpr.nonEmpty && !isColumn(c.expr, c.nameExpr.leafName) =>
-            c.nameExpr.leafName.toLowerCase
-          case k: UnresolvedGroupingKey if k.name.nonEmpty && !isColumn(k.child, k.name.leafName) =>
-            k.name.leafName.toLowerCase
-          case a: Alias =>
-            a.nameExpr.leafName.toLowerCase
-        }
-        .toSet
-
     /** The types of the stored columns by name */
-    private val storedTypes: Map[String, Set[DataType]] = scans
-      .flatMap(_.relationType.fields)
-      .groupMap(_.name.name.toLowerCase)(_.dataType)
-      .view
-      .mapValues(_.toSet)
-      .toMap
+    private val storedTypes: Map[String, Set[DataType]] =
+      scans
+        .flatMap(_.relationType.fields)
+        .groupMap(_.name.name.toLowerCase)(_.dataType)
+        .view
+        .mapValues(_.toSet)
+        .toMap
 
     /** The names given to other values than the column of that name, each with its expression */
-    private def definitionsIn(nodes: List[SyntaxTreeNode]): List[(String, Expression)] =
-      nodes.collect {
+    private def definitionsIn(nodes: List[SyntaxTreeNode]): List[(String, Expression)] = nodes
+      .collect {
         case c: SingleColumn if c.nameExpr.nonEmpty && !isColumn(c.expr, c.nameExpr.leafName) =>
           c.nameExpr.leafName.toLowerCase -> c.expr
         case k: UnresolvedGroupingKey if k.name.nonEmpty && !isColumn(k.child, k.name.leafName) =>
@@ -302,12 +290,15 @@ object EngineEligibility:
           a.nameExpr.leafName.toLowerCase -> a.expr
       }
 
+    /** The names that the query gives to values other than the column of that name */
+    private val computedNames: Set[String] = definitionsIn(parsed).map(_._1).toSet
+
     /**
       * Every value that the query gives a name, None when the typed plan lacks one of the text. A
       * scope isn't told apart from another, so a name stands for all of its values
       */
     private val definedValues: Map[String, Option[List[Expression]]] =
-      val inText = definitionsIn(parsed).groupMap(_._1)(_._2)
+      val inText      = definitionsIn(parsed).groupMap(_._1)(_._2)
       val typedValues = definitionsIn(typed).groupMap(_._1)(_._2)
       val renamed     = parsed.exists {
         case a: AliasedRelation =>
@@ -315,30 +306,42 @@ object EngineEligibility:
         case _ =>
           false
       }
-      (inText.keySet ++ typedValues.keySet ++ computedNames)
+      (inText.keySet ++ typedValues.keySet)
         .map { n =>
           val values = typedValues.getOrElse(n, Nil)
-          n -> Option.when(!renamed && values.size >= inText.get(n).fold(1)(_.size))(values)
+          n -> Option.when(!renamed && values.size >= inText.getOrElse(n, Nil).size)(values)
         }
         .toMap
 
     /**
-      * What holds for every value that a name may stand for: `stored` of the type of each stored
-      * column, and `computed` of each expression. None when one of them isn't known, or when a name
-      * is computed from itself
+      * What holds for each name: `stored` of the type of each stored column of that name, and
+      * `computed` of each expression that the query gives it. None when one of them isn't known, or
+      * when the name is computed from itself, which is a name of another scope
       */
-    private def meaningsOf[A](name: String, seen: Set[String])(
-        stored: DataType => Option[A],
-        computed: Expression => Option[A]
-    ): Option[List[A]] =
-      val n     = name.toLowerCase
-      val types = storedTypes.getOrElse(n, Set.empty).toList
-      definedValues.getOrElse(n, Some(Nil)) match
-        case Some(values) if !seen.contains(n) && (types.nonEmpty || values.nonEmpty) =>
-          val all = types.map(stored) ++ values.map(computed)
-          Option.when(all.forall(_.isDefined))(all.flatten)
-        case _ =>
-          None
+    private class Meanings[A](stored: DataType => Option[A], computed: Expression => Option[A]):
+      // None while the name is looked up, so a cycle finds nothing, and neither do the names on it
+      private val found = scala.collection.mutable.Map.empty[String, Option[List[A]]]
+
+      def of(name: String): Option[List[A]] =
+        val n = name.toLowerCase
+        found.getOrElse(
+          n, {
+            found(n) = None
+            val types  = storedTypes.getOrElse(n, Set.empty).toList
+            val result =
+              definedValues.getOrElse(n, Some(Nil)) match
+                case Some(values) if types.nonEmpty || values.nonEmpty =>
+                  val all = types.map(stored) ++ values.map(computed)
+                  Option.when(all.forall(_.isDefined))(all.flatten)
+                case _ =>
+                  None
+            found(n) = result
+            result
+          }
+        )
+
+    private val kindsOfNames  = Meanings[String](t => Some(kindOf(t)), e => Some(kindOf(e)))
+    private val digitsOfNames = Meanings[Digits](digitsOf(_), digitsOf(_))
 
     private def isColumn(e: Expression, name: String): Boolean =
       e match
@@ -568,7 +571,7 @@ object EngineEligibility:
         case q: SubQueryExpression =>
           firstTypeOf(q.query).exists(t => t == DataType.IntType || t == DataType.LongType)
         case _ =>
-          isWholeNumber(e) || digitsOf(e).exists(_.isWhole)
+          isWholeNumber(e)
 
     /** The Wvlet engine takes a number for a condition, and Trino refuses it */
     private def conditionReason(n: SyntaxTreeNode): Option[String] =
@@ -1056,48 +1059,32 @@ object EngineEligibility:
         case _ =>
           kindOf(typeOf(e)) match
             case "other" =>
-              kindOfValue(e, Set.empty)
+              kindOfOpen(e)
             case known =>
               known
 
     /** The kind of a value whose type the typer leaves open, such as a sum */
-    private def kindOfValue(e: Expression, seen: Set[String]): String =
-      def kind(x: Expression): String =
-        kindOf(typeOf(x)) match
-          case "other" =>
-            kindOfValue(x, seen)
-          case known =>
-            known
+    private def kindOfOpen(e: Expression): String =
+      val isOpen =
+        typeOf(e) match
+          case DataType.GenericType(a, Nil) =>
+            a.name == "A"
+          case t =>
+            !t.isResolved
       e match
-        case ParenthesizedExpression(c, _) =>
-          kind(c)
-        case n: NameExpr if !typeOf(e).isResolved || isGeneric(typeOf(e)) =>
-          kindOfName(n.leafName, seen)
-        case _ if digitsOf(e, seen).isDefined =>
+        case k: UnresolvedGroupingKey =>
+          kindOf(k.child)
+        case n: NameExpr if isOpen =>
+          kindOfName(n.leafName)
+        case _ if digitsOf(e).isDefined =>
           "number"
         case Extreme(x) =>
-          kind(x)
+          kindOf(x)
         case _ =>
           "other"
 
-    private def isGeneric(t: DataType): Boolean =
-      t match
-        case DataType.GenericType(a, Nil) =>
-          a.name == "A"
-        case _ =>
-          false
-
-    private def kindOfName(name: String, seen: Set[String] = Set.empty): String =
-      val inside = seen + name.toLowerCase
-      meaningsOf(name, seen)(
-        t => Some(kindOf(t)),
-        x =>
-          kindOf(typeOf(x)) match
-            case "other" =>
-              Some(kindOfValue(x, inside))
-            case known =>
-              Some(known)
-      ).map(_.distinct) match
+    private def kindOfName(name: String): String =
+      kindsOfNames.of(name).map(_.distinct) match
         case Some(List(k)) =>
           k
         case _ =>
@@ -1145,8 +1132,7 @@ object EngineEligibility:
     /** Past 38 digits an engine fails or drops digits of the scale */
     private def decimalReason(n: SyntaxTreeNode): Option[String] =
       n match
-        case a: ArithmeticBinaryExpr
-            if !isWholeNumber(a) && digitsOf(a).forall(_.precision > 38) =>
+        case a: ArithmeticBinaryExpr if !isWholeNumber(a) && digitsOf(a).forall(_.precision > 38) =>
           Some("computes a decimal that may have more than 38 digits")
         case _ =>
           None
@@ -1210,19 +1196,32 @@ object EngineEligibility:
       * @param isWhole
       *   whether it may be of a whole-number type, which wraps on Hive
       */
-    private case class Digits(precision: Int, scale: Int, isWhole: Boolean)
+    private case class Digits(precision: Int, scale: Int, isWhole: Boolean):
+      /** The digits of its type beside a decimal, where Hive cuts the scale of a wider type */
+      def asDecimal: Digits =
+        val whole = precision - scale
+        if !isWhole then
+          this
+        else if whole <= 10 then
+          copy(precision = 10 + scale)
+        else
+          copy(precision = whole.max(19) + scale)
 
-    private def widest(all: List[Digits]): Option[Digits] = Option.when(all.nonEmpty) {
-      val scale = all.map(_.scale).max
-      Digits(all.map(d => d.precision - d.scale).max + scale, scale, all.exists(_.isWhole))
-    }
+    private def widest(all: List[Digits]): Option[Digits] =
+      Option.when(all.nonEmpty) {
+        val scale = all.map(_.scale).max
+        Digits(all.map(d => d.precision - d.scale).max + scale, scale, all.exists(_.isWhole))
+      }
 
-    private def mostDigits(es: List[Expression], seen: Set[String] = Set.empty): Option[Digits] =
-      val digits = es.map(digitsOf(_, seen))
-      if digits.forall(_.isDefined) then
+    /** The digits of the type that the values are brought to */
+    private def mostDigits(es: List[Expression]): Option[Digits] =
+      val digits = es.map(digitsOf(_))
+      if digits.exists(_.isEmpty) then
+        None
+      else if digits.flatten.forall(_.isWhole) then
         widest(digits.flatten)
       else
-        None
+        widest(digits.flatten.map(_.asDecimal))
 
     private def digitsOf(t: DataType): Option[Digits] =
       t match
@@ -1239,16 +1238,16 @@ object EngineEligibility:
       * The most digits that an engine gives the value, if they are known. The typer gives a sum the
       * digits of its input, so its types count only for stored columns
       */
-    private def digitsOf(e: Expression, seen: Set[String] = Set.empty): Option[Digits] =
+    private def digitsOf(e: Expression): Option[Digits] =
       e match
         case ParenthesizedExpression(c, _) =>
-          digitsOf(c, seen)
+          digitsOf(c)
         case k: UnresolvedGroupingKey =>
-          digitsOf(k.child, seen)
+          digitsOf(k.child)
         case i: IfExpr =>
-          mostDigits(List(i.onTrue, i.onFalse).filterNot(isNull), seen)
+          mostDigits(List(i.onTrue, i.onFalse).filterNot(isNull))
         case c: CaseExpr =>
-          mostDigits((c.whenClauses.map(_.result) ++ c.elseClause).filterNot(isNull), seen)
+          mostDigits((c.whenClauses.map(_.result) ++ c.elseClause).filterNot(isNull))
         case l: LongLiteral =>
           Some(Digits(l.value.toString.length, 0, isWhole = true))
         case d: DecimalLiteral if literalDigits(d) <= 38 =>
@@ -1257,27 +1256,38 @@ object EngineEligibility:
           )
         case ArithmeticBinaryExpr(op, l, r, _) =>
           for
-            a      <- digitsOf(l, seen)
-            b      <- digitsOf(r, seen)
+            x <- digitsOf(l)
+            y <- digitsOf(r)
+            isWhole = x.isWhole && y.isWhole
+            a       =
+              if isWhole then
+                x
+              else
+                x.asDecimal
+            b =
+              if isWhole then
+                y
+              else
+                y.asDecimal
             digits <-
               op match
                 case BinaryExprType.Multiply =>
-                  Some((a.precision + b.precision + 1, a.scale + b.scale))
+                  Some(Digits(a.precision + b.precision + 1, a.scale + b.scale, isWhole))
                 case BinaryExprType.Add | BinaryExprType.Subtract =>
-                  val scale = a.scale.max(b.scale)
-                  Some(
-                    ((a.precision - a.scale).max(b.precision - b.scale) + scale + 1, scale)
+                  widest(List(a, b)).map(d =>
+                    d.copy(precision = d.precision + 1, isWhole = isWhole)
                   )
                 case _ =>
                   None
-          yield Digits(digits._1, digits._2, a.isWhole && b.isWhole)
+            // Products of products would pass the largest Int
+            if digits.precision <= 1000
+          yield digits
         case Extreme(x) =>
-          digitsOf(x, seen)
+          digitsOf(x)
         case Sum(x) =>
-          digitsOf(x, seen).map(d => d.copy(precision = d.precision + 10))
+          digitsOf(x).map(d => d.copy(precision = d.precision + 10))
         case n: NameExpr =>
-          val inside = seen + n.leafName.toLowerCase
-          meaningsOf(n.leafName, seen)(digitsOf(_), digitsOf(_, inside)).flatMap(widest)
+          digitsOfNames.of(n.leafName).flatMap(widest)
         case _ =>
           None
 
@@ -1311,11 +1321,12 @@ object EngineEligibility:
         case _ =>
           None
 
-    private def largeSumReasons: List[String] = Option
-      .when(summed.flatten.exists(d => d.isWhole && d.precision > 10))(
-        "sums whole numbers, whose sum may be too large for its type"
-      )
-      .toList
+    private def largeSumReasons: List[String] =
+      Option
+        .when(summed.flatten.exists(d => d.isWhole && d.precision > 10))(
+          "sums whole numbers, whose sum may be too large for its type"
+        )
+        .toList
 
     /** Trino fails to compare a part of a date with a number that no date has */
     private def datePartReasons: List[String] =
@@ -1355,6 +1366,89 @@ object EngineEligibility:
           "has a sum that may pass 38 digits, which is NULL on Hive and fails elsewhere"
         )
         .toList
+
+    /** The connector of Hive returns a small decimal of more than 6 fraction digits as 1E-7 */
+    private lazy val longFractions: List[String] =
+      val isLong =
+        readTypes.exists {
+          case (_, DataType.DecimalType(_, s: DataType.IntConstant)) =>
+            s.value > 6
+          case _ =>
+            false
+        } ||
+          typed.exists {
+            case e: (ArithmeticBinaryExpr | DecimalLiteral) =>
+              digitsOf(e).exists(_.scale > 6)
+            case _ =>
+              false
+          }
+      Option
+        .when(isLong)("has decimals of more than 6 fraction digits, which Hive writes differently")
+        .toList
+
+    /**
+      * Hive holds decimals of up to 18 digits in another form, and fails to compare one with a
+      * wider one
+      */
+    private lazy val mixedDecimals: List[String] =
+      def isLiteral(e: Expression): Boolean =
+        e match
+          case ParenthesizedExpression(c, _) =>
+            isLiteral(c)
+          case _ =>
+            e.isInstanceOf[Literal]
+      def mixes(es: Expression*): Boolean =
+        val digits = es.toList.flatMap(operandsOf).filterNot(isLiteral).flatMap(digitsOf(_))
+        !digits.forall(_.isWhole) && digits.map(_.asDecimal.precision > 18).distinct.size > 1
+      val found = typed.exists {
+        case Between(x, a, b, _) =>
+          mixes(x, a, b)
+        case NotBetween(x, a, b, _) =>
+          mixes(x, a, b)
+        case In(x, list, _) =>
+          mixes((x :: list)*)
+        case NotIn(x, list, _) =>
+          mixes((x :: list)*)
+        case i: IfExpr =>
+          mixes(i.onTrue, i.onFalse)
+        case c: CaseExpr =>
+          mixes((c.whenClauses.map(_.result) ++ c.elseClause)*)
+        case b: (Eq | NotEq | LessThan | LessThanOrEq | GreaterThan | GreaterThanOrEq) =>
+          mixes(b.left, b.right)
+        case InRelation(x, r, _) =>
+          (digitsOf(x).toList ++ r.relationType.fields.flatMap(f => digitsOf(f.dataType))).exists(
+            !_.isWhole
+          )
+        case _ =>
+          false
+      }
+      Option
+        .when(found)("compares a decimal of up to 18 digits with a wider one, which fails on Hive")
+        .toList
+
+    end mixedDecimals
+
+    /** An order by such a name reads the column of the input in the SQL for Hive, which fails */
+    private lazy val hiddenColumns: List[String] =
+      val hides = typed.exists {
+        case s: (Project | Agg) =>
+          groupsOf(s.child).exists { g =>
+            val input = g.child.relationType.fields.map(_.name.name.toLowerCase).toSet
+            definitionsIn(s.selectItems).exists((n, _) => input.contains(n))
+          }
+        case _ =>
+          false
+      }
+      Option.when(hides)("names a value of a group like a column of its input").toList
+
+    private def groupsOf(r: LogicalPlan): Option[GroupBy] =
+      r match
+        case g: GroupBy =>
+          Some(g)
+        case f: Filter =>
+          groupsOf(f.child)
+        case _ =>
+          None
 
     private lazy val readsSQL: Boolean = (
       unit ::
@@ -1423,7 +1517,7 @@ object EngineEligibility:
           .toList
       val hive =
         if List(origin, to).exists(_.dbType == DBType.Hive) then
-          wraps ++ sqlOrder
+          wraps ++ sqlOrder ++ longFractions ++ hiddenColumns ++ mixedDecimals
         else
           Nil
       val wvlet =
