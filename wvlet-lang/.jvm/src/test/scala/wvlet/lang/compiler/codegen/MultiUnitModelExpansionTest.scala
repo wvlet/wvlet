@@ -17,6 +17,8 @@ import wvlet.uni.test.UniTest
 import wvlet.lang.compiler.{CompilationUnit, Compiler, CompilerOptions, WorkEnv}
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.FileTime
 
 /**
   * Regression test for nested model expansion in a multi-unit compilation (the REPL scenario with a
@@ -42,6 +44,28 @@ class MultiUnitModelExpansionTest extends UniTest:
     sql shouldContain ") as person_filter"
     sql shouldNotContain "from person_filter"
     sql shouldNotContain "from person_with_age_group"
+  }
+
+  test("should read a changed file in the rows of a val of an unchanged file") {
+    val dir                                     = Files.createTempDirectory("wvlet-val-rows")
+    def write(name: String, text: String): Unit = Files.writeString(dir.resolve(name), text)
+    val compiler                                = Compiler(
+      CompilerOptions(sourceFolders = List(dir.toString), workEnv = WorkEnv(dir.toString))
+    )
+    def sql: String =
+      val unit   = CompilationUnit.fromWvletString("from counts")
+      val result = compiler.compileSingleUnit(unit)
+      result.failureReport.values.foreach(e => throw e)
+      GenSQL.generateSQL(unit)(using result.context)
+    write("base.wv", "val base(x) = [[111]]")
+    write("counts.wv", "val counts(n) = [[(from base select x)]]")
+    sql shouldContain "111"
+    write("base.wv", "val base(x) = [[22222]]")
+    Files.setLastModifiedTime(
+      dir.resolve("base.wv"),
+      FileTime.fromMillis(System.currentTimeMillis() + 5000)
+    )
+    sql shouldContain "22222"
   }
 
 end MultiUnitModelExpansionTest

@@ -1319,15 +1319,18 @@ object Typer extends Phase("typer") with LogSupport:
           throw StatusCode
             .CYCLIC_SYMBOL_REFERENCE
             .newException(s"val ${sym.name.name} reads itself in its rows", ref.sourceLocation)
-        ctx
-          .typerState
-          .resolvedRowsOf(rows, ctx.pinnedCatalog) {
-            val resolved =
-              prepareRelation(rows)(using ctx.newContext(sym).copy(importDefs = ctx.importDefs))
-            if QueryLimits.growthByDefinitions.isTooLarge(rows, resolved) then
-              throw FunctionInliner.tooLarge(s"val ${sym.name.name}", ref)
-            resolved
-          }
+        // Not the context of a model that reads the val: its parameters aren't those of the rows
+        val outside = ctx
+          .outersIterator
+          .find(_.owner.isValDef)
+          .getOrElse(ctx.outersIterator.toList.last)
+        val rowsCtx = ctx
+          .newContext(sym)
+          .copy(outer = outside, scope = outside.scope.newChildScope, importDefs = ctx.importDefs)
+        val resolved = prepareRelation(rows)(using rowsCtx)
+        if QueryLimits.growthByDefinitions.isTooLarge(rows, resolved) then
+          throw FunctionInliner.tooLarge(s"val ${sym.name.name}", ref)
+        resolved
       case None =>
         rows
 
