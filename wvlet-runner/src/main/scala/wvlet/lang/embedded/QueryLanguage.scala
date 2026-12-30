@@ -17,7 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.CompilationUnit
 
 /** The language of a query text given to [[WvletEmbed.query]] */
-enum QueryLanguage:
+enum QueryLanguage extends Enum[QueryLanguage]:
   /** Wvlet statements */
   case Wvlet
 

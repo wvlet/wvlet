@@ -465,7 +465,7 @@ object WvletResultSet:
 
   /** A result set of `columns` (name, Wvlet type name) and `rows`, for metadata calls */
   def of(columns: Seq[(String, String)], rows: Seq[Seq[Any]]): WvletResultSet = WvletResultSet(
-    WvletEmbedResult(
+    WvletEmbedResult.of(
       columns.map((n, t) => WvletEmbedColumn(n, t)).toIndexedSeq,
       rows.map(_.toIndexedSeq).toIndexedSeq
     ),
