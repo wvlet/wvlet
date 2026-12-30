@@ -90,9 +90,11 @@ class QueryManagerTest extends UniTest:
     private def gate(id: String) = gates.computeIfAbsent(id, _ => CountDownLatch(1))
 
     override def onEvent(e: QueryEvent): Unit =
+      // Made before the event shows, so that `releaseAll` opens the gate of every started query
+      val opened = gate(e.queryId)
       events.add(e)
       if e.eventType == QueryEventType.STARTED then
-        gate(e.queryId).await(30, TimeUnit.SECONDS)
+        opened.await(30, TimeUnit.SECONDS)
 
     def release(queryId: String): Unit = gate(queryId).countDown()
     def releaseAll(): Unit             = gates.values().asScala.foreach(_.countDown())
