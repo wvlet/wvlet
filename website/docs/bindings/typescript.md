@@ -149,7 +149,7 @@ const { rows } = await db.query('from orders limit 10');
 
 ### Query history
 
-Queries are recorded in `~/.wvlet/history` on your computer, with their duration, status, and error, but without the values of parameters. [Query history](query-history.md) shows how to read, delete, and turn it off. To turn it off, set the environment variable `WVLET_HISTORY=off`.
+Queries are recorded in `~/.wvlet/history` on your computer, with their duration, status, and error, but without the values of parameters. [Query history](query-history.md) shows how to read, delete, and turn it off. To turn it off, pass `open({ history: false })`, or set the environment variable `WVLET_HISTORY=off`.
 
 ## Compile queries to SQL
 

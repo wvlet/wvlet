@@ -93,7 +93,7 @@ df = t.to_pandas()
 
 ## Query history
 
-Queries are recorded in `~/.wvlet/history` on your computer, with their duration, status, and error, but without the values of parameters. [Query history](query-history.md) shows how to read, delete, and turn it off. To turn it off, set the environment variable `WVLET_HISTORY=off`.
+Queries are recorded in `~/.wvlet/history` on your computer, with their duration, status, and error, but without the values of parameters. [Query history](query-history.md) shows how to read, delete, and turn it off. To turn it off, pass `wvlet.connect(history=False)`, or set the environment variable `WVLET_HISTORY=off`.
 
 ## User-defined functions
 

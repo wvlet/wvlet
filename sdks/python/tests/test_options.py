@@ -80,6 +80,19 @@ def test_profile(tmp_path):
     assert "INVALID_ARGUMENT No profile 'prod'" in r.stdout
 
 
+def test_history(tmp_path):
+    code = ("import os, wvlet\n"
+            "with wvlet.connect() as c: c.query('select ? as a', ['secret'])\n"
+            "with wvlet.connect(history=False) as c:\n"
+            "    c.query('select 2 as b')\n"
+            "    c.query(\"import database '\" + os.environ['WVLET_HOME'] + \"/history' as history\")\n"
+            "    print(c.query('from history.queries select query, status, client').rows)")
+    env = {k: v for k, v in os.environ.items() if k != "WVLET_HISTORY"}
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                       env={**env, "WVLET_HOME": str(tmp_path)})
+    assert r.stdout.strip() == "[('select ? as a', 'succeeded', 'python')]", r.stderr
+
+
 def test_say_why_a_database_can_not_open(tmp_path):
     file = tmp_path / "file"
     file.write_text("x")
