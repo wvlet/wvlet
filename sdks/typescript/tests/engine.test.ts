@@ -103,6 +103,127 @@ describe('WvletEngine', () => {
     expect((await db.query('select 1 as a')).rows).toEqual([{ a: 1 }]);
   });
 
+  describe('for await', () => {
+    // 10,000 rows take several reads
+    const rows = `from ${range(100)} as a(x) cross join ${range(100)} as b(y) select x * 100 + y as id`;
+    const total = 10_000;
+    const ids = Array.from({ length: total }, (_, i) => i);
+    const byId = (a: number, b: number) => a - b;
+
+    it('should read every row', async () => {
+      const read: number[] = [];
+      for await (const row of db.query<{ id: number }>(rows)) {
+        read.push(row.id);
+      }
+      expect(read.sort(byId)).toEqual(ids);
+      for await (const _ of db.query('select 1 as a where false')) {
+        expect.fail('no rows expected');
+      }
+    });
+
+    it('should run other queries while rows are read, and keep the remaining rows', async () => {
+      const read: number[] = [];
+      for await (const row of db.query<{ id: number }>(rows)) {
+        if (read.push(row.id) === 1) {
+          expect((await db.query('select 1 as a')).rows).toEqual([{ a: 1 }]);
+        }
+      }
+      expect(read.sort(byId)).toEqual(ids);
+    });
+
+    it('should stop the query when the loop ends early', async () => {
+      const slowRows = slowQuery.replace(/agg .*/, 'select x, y, z, w');
+      let n = 0;
+      for await (const _ of db.query(slowRows)) {
+        if (++n === 5000) {
+          break;
+        }
+      }
+      expect((await db.query('select 1 as a')).rows).toEqual([{ a: 1 }]);
+    });
+
+    it('should reject when the query fails, is cancelled, or loses its engine', async () => {
+      const readAll = async (e: WvletEngine, text: string, signal?: AbortSignal, onRow = () => {}) => {
+        for await (const _ of e.query(text, { signal })) {
+          onRow();
+        }
+      };
+      expect((await errorOf(readAll(db, 'from nowhere'))).statusCode).toBe('TABLE_NOT_FOUND');
+      const running = await errorOf(readAll(db, slowQuery, AbortSignal.timeout(200)));
+      expect(running.statusCode).toBe('QUERY_CANCELLED');
+      const c = new AbortController();
+      const between = await errorOf(readAll(db, rows, c.signal, () => c.abort()));
+      expect(between.statusCode).toBe('QUERY_CANCELLED');
+      expect((await db.query('select 1 as a')).rows).toEqual([{ a: 1 }]);
+
+      const e = await open({ baseDir: dir });
+      let closed: Promise<void> | undefined;
+      const lost = await errorOf(readAll(e, rows, undefined, () => (closed ??= e.close())));
+      expect(lost.message).toBe('The engine is closed');
+      await closed;
+    });
+
+    it('should run queries in the order of their calls', async () => {
+      const saved = db.query('select 1 as a save to ordered');
+      const read = [];
+      for await (const row of db.query('from ordered')) {
+        read.push(row);
+      }
+      await saved;
+      expect(read).toEqual([{ a: 1 }]);
+    });
+
+    it('should run a query with then() after the ones before it', async () => {
+      const saved = db.query('select 1 as a save to before_then');
+      const read = await db.query('from before_then').then((r) => r.rows);
+      await saved;
+      expect(read).toEqual([{ a: 1 }]);
+    });
+
+    it('should keep the remaining rows when a query in the loop is cancelled', async () => {
+      const many = `from ${range(1000)} as a(x) cross join ${range(1000)} as b(y) select x, y`;
+      let n = 0;
+      for await (const _ of db.query(many)) {
+        if (++n === 1) {
+          const e = await errorOf(db.query(slowQuery, { signal: AbortSignal.timeout(20) }));
+          expect(e.statusCode).toBe('QUERY_CANCELLED');
+        }
+      }
+      expect(n).toBe(1_000_000);
+    });
+
+    it('should leave the loop without an error when the engine closes meanwhile', async () => {
+      const e = await open({ baseDir: dir });
+      let running: Promise<unknown> | undefined;
+      for await (const _ of e.query(rows)) {
+        running = errorOf(e.query(slowQuery));
+        setTimeout(() => e.close(), 50);
+        break;
+      }
+      await running;
+      await e.close();
+    });
+
+    it('should read a result again only when it was awaited', async () => {
+      const q = db.query('select 1 as a');
+      await q;
+      for await (const row of q) {
+        expect(row).toEqual({ a: 1 });
+      }
+      const streamed = db.query('select 1 as a');
+      for await (const _ of streamed) {
+        // read once
+      }
+      expect((await errorOf(Promise.resolve(streamed))).statusCode).toBe('INVALID_ARGUMENT');
+    });
+  });
+
+  it('should run a query that nobody awaits', async () => {
+    void db.query('select 1 as a save to unawaited');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect((await db.query('from unawaited')).rows).toEqual([{ a: 1 }]);
+  });
+
   it('should keep definitions and tables for later queries', async () => {
     await db.query('model m = { select 1 as a }');
     const saved = await db.query('from m save to t');
@@ -182,6 +303,7 @@ describe('WvletEngine', () => {
     const e = await open({ baseDir: dir });
     const running = errorOf(e.query(slowQuery));
     const waiting = errorOf(e.query('select 1'));
+    await new Promise((resolve) => setTimeout(resolve, 100));
     await Promise.all([e.close(), e.close()]);
     expect((await running).statusCode).toBe('QUERY_CANCELLED');
     expect((await waiting).statusCode).toBe('INVALID_ARGUMENT');

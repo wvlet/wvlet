@@ -53,7 +53,15 @@ The table stays in the folder `data/mydb`. Another program reads it after the sa
 - `columns`: the name and the Wvlet type of each column, such as `{ name: 'id', type: 'long' }`.
 - `values`: the rows as arrays. Use it when two columns have the same name, since `rows` keeps only the last one.
 
-The whole result is read into memory.
+`await` reads the whole result into memory. For a large result, loop over the query instead. The rows arrive while the query runs, and only some of them are in memory at a time:
+
+```typescript
+for await (const row of db.query<{ id: number; name: string }>("from 'events.parquet'")) {
+  console.log(row.id, row.name);
+}
+```
+
+Leaving the loop early stops the query. You can run other queries on the engine inside the loop, but the first one moves the remaining rows into memory. Open a second engine to avoid that.
 
 | Wvlet type | JavaScript value |
 | --- | --- |

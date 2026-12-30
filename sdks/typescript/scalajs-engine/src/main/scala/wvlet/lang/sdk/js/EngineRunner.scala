@@ -17,6 +17,8 @@ import wvlet.lang.api.v1.compile.CompileError
 import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.embedded.WvletEmbed
+import wvlet.lang.embedded.WvletEmbedColumn
+import wvlet.lang.embedded.WvletEmbedCursor
 import wvlet.lang.embedded.WvletEmbedResult
 import wvlet.uni.weaver.Weaver
 
@@ -32,6 +34,11 @@ import scala.scalajs.js.annotation.JSExportTopLevel
 @JSExportTopLevel("EngineRunner")
 object EngineRunner:
   private var engine: Option[WvletEmbed] = None
+  private var cursors                    = Map.empty[Int, WvletEmbedCursor]
+  private var lastCursorId               = 0
+
+  // The rows sent at a time from a cursor
+  private val rowsPerRead = 4096
 
   /** The cancel flag: another thread stores 1 in Int32 slot 0 to ask the running query to stop */
   @JSExport
@@ -51,11 +58,66 @@ object EngineRunner:
     */
   @JSExport
   def query(text: String, language: String, isCancelled: js.Function0[Boolean]): js.Object =
-    respond {
-      QueryCancel.arm()
-      try resultOf(engine.get.query(text, languageOf(language), () => isCancelled()))
-      finally QueryCancel.disarm()
+    startQuery {
+      val r = engine.get.query(text, languageOf(language), () => isCancelled())
+      resultOf(r.columns, r.rows)
     }
+
+  /**
+    * Run `text`, and respond with its first rows as `{result: {columns, values, cursor}}`. `cursor`
+    * is the id for [[read]], and absent when there are no more rows
+    */
+  @JSExport
+  def openCursor(text: String, language: String, isCancelled: js.Function0[Boolean]): js.Object =
+    startQuery {
+      val cursor = engine
+        .get
+        .openQuery(
+          text,
+          languageOf(language),
+          maxRows = 0,
+          stream = true,
+          cancelled = () => isCancelled()
+        )
+      lastCursorId += 1
+      cursors += lastCursorId -> cursor
+      nextRows(lastCursorId, cursor)
+    }
+
+  /** Respond with the next rows of a cursor, as [[openCursor]] does */
+  @JSExport
+  def read(id: Int, isCancelled: js.Function0[Boolean]): js.Object = cancellable {
+    if isCancelled() then
+      closeCursorOf(id)
+      throw QueryCancel.cancelled()
+    nextRows(id, cursors(id))
+  }
+
+  /** Release a cursor, stopping its query. Does nothing if it has ended */
+  @JSExport
+  def closeCursor(id: Int): js.Object = respond {
+    closeCursorOf(id)
+    js.undefined
+  }
+
+  private def closeCursorOf(id: Int): Unit =
+    val cursor = cursors.get(id)
+    cursors -= id
+    cursor.foreach(_.close())
+
+  private def nextRows(id: Int, cursor: WvletEmbedCursor): js.Any =
+    try
+      val rows   = cursor.take(rowsPerRead).toIndexedSeq
+      val result = resultOf(cursor.columns, rows)
+      if cursor.hasNext then
+        result.updateDynamic("cursor")(id)
+      else
+        closeCursorOf(id)
+      result
+    catch
+      case e: Throwable =>
+        closeCursorOf(id)
+        throw e
 
   @JSExport
   def close(): js.Object = respond {
@@ -80,12 +142,25 @@ object EngineRunner:
         val error = Weaver.of[CompileError].toJson(CompileError.of(e))
         js.Dynamic.literal(error = js.JSON.parse(error))
 
-  private def resultOf(r: WvletEmbedResult): js.Any = js
+  private def startQuery(body: => js.Any): js.Object =
+    // Before the cancel flag is armed, so that cancelling this query doesn't stop the open streams
+    engine.foreach(_.spoolOpenStreams())
+    cancellable(body)
+
+  private def cancellable(body: => js.Any): js.Object = respond {
+    QueryCancel.arm()
+    try body
+    finally QueryCancel.disarm()
+  }
+
+  private def resultOf(
+      columns: IndexedSeq[WvletEmbedColumn],
+      rows: IndexedSeq[IndexedSeq[Any]]
+  ): js.Dynamic = js
     .Dynamic
     .literal(
-      columns =
-        r.columns.map(c => js.Dynamic.literal(name = c.name, `type` = c.typeName)).toJSArray,
-      values = r.rows.map(_.map(JSValues.toJS).toJSArray).toJSArray
+      columns = columns.map(c => js.Dynamic.literal(name = c.name, `type` = c.typeName)).toJSArray,
+      values = rows.map(_.map(JSValues.toJS).toJSArray).toJSArray
     )
 
 end EngineRunner
