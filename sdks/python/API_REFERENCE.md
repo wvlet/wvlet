@@ -31,7 +31,7 @@ Compile a Wvlet query to SQL.
 from wvlet import compile
 
 sql = compile("from users select name, age where age > 18")
-print(sql)  # SELECT name, age FROM users WHERE age > 18
+print(sql)  # select name, age from users where age > 18
 
 # With specific target
 sql = compile("from logs select count(*)", target="trino")
@@ -184,12 +184,12 @@ group by category
 agg sum(amount) as total
 """)
 
-# HAVING
+# Filter groups (SQL's HAVING)
 compile("""
 from sales
 group by category
 agg sum(amount) as total
-having sum(amount) > 1000
+where total > 1000
 """)
 ```
 
@@ -198,15 +198,15 @@ having sum(amount) > 1000
 ```python
 # INNER JOIN
 compile("""
-from orders o
-join customers c on o.customer_id = c.id
+from orders as o
+join customers as c on o.customer_id = c.id
 select *
 """)
 
 # LEFT JOIN
 compile("""
-from orders o
-left join customers c on o.customer_id = c.id
+from orders as o
+left join customers as c on o.customer_id = c.id
 select *
 """)
 ```
@@ -287,8 +287,7 @@ Wvlet supports the following SQL data types:
 
 ## Limitations
 
-- Native library currently supports Linux (x86_64, ARM64) and macOS (ARM64)
-- Windows support is planned for future releases
+- The native library supports Linux and Windows (x86_64, ARM64) and macOS (ARM64)
 - Some advanced Wvlet features may not be available in all SQL targets
 
 ## Troubleshooting

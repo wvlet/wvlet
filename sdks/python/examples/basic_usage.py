@@ -47,15 +47,15 @@ def aggregation_examples():
     print(f"SQL: {sql}")
     print()
     
-    # Aggregation with HAVING
+    # Filter groups after the aggregation (SQL's HAVING)
     query = """
     from orders
     group by customer_id
     agg count(*) as order_count
-    having count(*) > 10
+    where order_count > 10
     """
     sql = compile(query)
-    print(f"With HAVING clause:")
+    print(f"With a filter on groups:")
     print(f"SQL: {sql}")
     print()
 
@@ -66,8 +66,8 @@ def join_examples():
     
     # Inner join
     query = """
-    from orders o
-    join customers c on o.customer_id = c.id
+    from orders as o
+    join customers as c on o.customer_id = c.id
     select o.order_id, c.name, o.total_amount
     """
     sql = compile(query)
@@ -77,9 +77,9 @@ def join_examples():
     
     # Multiple joins
     query = """
-    from orders o
-    join customers c on o.customer_id = c.id
-    join products p on o.product_id = p.id
+    from orders as o
+    join customers as c on o.customer_id = c.id
+    join products as p on o.product_id = p.id
     select 
         o.order_id,
         c.name as customer_name,
@@ -161,7 +161,7 @@ def window_function_examples():
         date,
         amount,
         sum(amount) over (order by date) as running_total,
-        avg(amount) over (order by date rows between 6 preceding and current row) as avg_7days
+        avg(amount) over (order by date rows [-6, 0]) as avg_7days
     """
     sql = compile(query)
     print(f"Running calculations:")

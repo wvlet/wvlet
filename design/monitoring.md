@@ -114,7 +114,7 @@ Gate: `./sbt "server/testOnly *MonitorApiTest *PeriodicAuditTest"`, over HTTP on
 
 - **Never change the columns or indexes of a table that has data.** The store reads rows by column position and doesn't check the schema file against them. Add a table, or export the rows and start a new store folder.
 - `flock <file> <command>` gives exact times: it starts when the wait begins, and its child when the wait ends. A script that locks a file it opened itself gets the time of the first sample that saw the state, and so does a task's end. Tasks shorter than the interval can be missed, and so can a process that polls for the lock without blocking.
-- Command lines can hold secrets, so the sampler redacts them before they leave the machine. Don't read a process's environment, and don't store text that `redact` didn't see.
+- Command lines can hold secrets, so the sampler redacts them before they leave the machine. Of a process's environment, read only whether `WVLET_TASK_LOCK` is set (`Machine.is_queued`), and store nothing of it. Don't store text that `redact` didn't see.
 - The sampler must cost less than 1% of a core, or it disturbs the benchmarks it watches. The collector prints the CPU time it used at the end.
 - The server refuses a request over 64 KB, which limits the tasks per sample (`MAX_TASKS`) and the length of a command.
 - `scripts/remote/host.py` writes `status.json` beside each run's logs, and the sampler reads it. Keep the two in step. A run that is a task of the [job queue](jobs.md#tasks-on-machines) writes none, or the Machines page would show it twice.

@@ -75,15 +75,15 @@ Changing which way a conjunct moves, or when a partial aggregation is pushed, up
 | Construct | Pushed to |
 | --- | --- |
 | Column references; `null`, boolean, integer, decimal, and string literals (no backslash in Snowflake strings) | all |
-| `=`, `!=` over numbers, strings, booleans, and dates of one kind | all |
-| `<`, `<=`, `>`, `>=`, `between` over numbers and dates | all |
+| `=`, `!=` over numbers, strings, booleans, dates, and timestamps without a time zone, of one kind | all |
+| `<`, `<=`, `>`, `>=`, `between` over numbers, dates, and timestamps without a time zone | all |
 | The same over strings | DuckDB, Trino (byte collation) |
 | `and`, `or`, `not`, `is null`, `is not null` | all |
 | `in` over literals; `not in` over literals without NULL | all |
 | `like` and `not like` with a constant pattern without backslashes, over strings | all |
 | `+`, `-`, `*` over integers and decimals | all |
 | A string literal cast to `date` (`'1995-03-15'::date`) | all |
-| `count(*)`, `count(x)`, `count(distinct x)` (no floats), `sum` of integers and decimals, `min`/`max` of numbers and dates | all |
+| `count(*)`, `count(x)`, `count(distinct x)` (no floats), `sum` of integers and decimals, `min`/`max` of numbers, dates, and timestamps without a time zone | all |
 | `min`/`max` of strings | DuckDB, Trino |
 
 Everything else stays on the engine: floating-point comparisons (NaN), `char` columns (padding), `timestamp with time zone`, `/` and `%`, other casts (`long` has no Trino or Snowflake spelling, and narrowing casts may round differently), `avg` (its result type differs between dialects), `order by`, and every stdlib function call.
@@ -166,7 +166,7 @@ Between connectors that an admin declared to share their tables, a query that re
 
 ## Limits and cancellation
 
-- Rows read into the engine from a connector count against its `maxRemoteRows` property (default 1,000,000 for Trino and Snowflake, off for others; 0 turns it off). Every part of a statement on that connector shares the budget, and reading past it fails with `RESOURCE_EXHAUSTED` naming the connector and the part's SQL.
+- Rows read into the engine from a connector count against its `maxRemoteRows` property (default 1,000,000 for Trino, Snowflake, and Hive, off for others; 0 turns it off). Every part of a statement on that connector shares the budget, and reading past it fails with `RESOURCE_EXHAUSTED` naming the connector and the part's SQL.
 - The guard checks estimates first: when the estimated rows of a connector's parts sum past its budget, the statement fails with `RESOURCE_EXHAUSTED` (naming the connector and each estimated part's SQL) before any remote query starts. Parts without an estimate pass this check and are still counted at run time.
 - A remote scan registers with the statement's `QueryToken` (`onCancel`): cancelling the statement cancels the JDBC statement or closes the Trino query, so the engine isn't left waiting on a blocked read.
 - `explain` prints where a statement runs, and for a federated one each part's connector, estimate, and SQL, then the engine's physical plan over the parts (`WvletEngineSession.explain`), which shows the build side of each join.
