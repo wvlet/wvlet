@@ -167,35 +167,7 @@ int main() {
 
 ## Rust
 
-Declare the functions and link `wvlet` (for example with `println!("cargo:rustc-link-lib=wvlet")` in `build.rs`):
-
-```rust
-use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_int};
-
-extern "C" {
-    fn wvlet_engine_open(config_json: *const c_char) -> i64;
-    fn wvlet_engine_query_json(engine: i64, query: *const c_char) -> *mut c_char;
-    fn wvlet_engine_close(engine: i64) -> c_int;
-    fn wvlet_free_string(s: *mut c_char);
-}
-
-fn take(s: *mut c_char) -> String {
-    let text = unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned();
-    unsafe { wvlet_free_string(s) };
-    text
-}
-
-fn main() {
-    let config = CString::new(r#"{"baseDir":"data"}"#).unwrap();
-    let engine = unsafe { wvlet_engine_open(config.as_ptr()) };
-    let query = CString::new("from 'nation.parquet' | agg _.count as n").unwrap();
-    println!("{}", take(unsafe { wvlet_engine_query_json(engine, query.as_ptr()) }));
-    unsafe { wvlet_engine_close(engine) };
-}
-```
-
-Parse the response with any JSON library, such as `serde_json`.
+Use the [`wvlet` crate](rust.md), which wraps this API with parameters, typed rows, and `Result` errors.
 
 ## Compile to SQL
 

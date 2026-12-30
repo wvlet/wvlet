@@ -1,0 +1,21 @@
+[package]
+name = "wvlet"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.78"
+description = "Run Wvlet queries in your process, with tables in memory or in a database folder"
+license = "Apache-2.0"
+homepage = "https://wvlet.org/"
+documentation = "https://docs.rs/wvlet"
+repository = "https://github.com/wvlet/wvlet"
+readme = "README.md"
+keywords = ["wvlet", "query", "database", "analytics", "parquet"]
+categories = ["database"]
+include = ["src/**", "examples/**", "README.md"]
+# Not released yet: remove this line to publish
+publish = false
+
+[dependencies]
+libloading = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

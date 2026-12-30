@@ -13,7 +13,8 @@ Use Wvlet from your own code. Some bindings run queries in your process on the [
 | [Java / Scala](jvm.md) | ✅ | ✅ |
 | [JDBC](jdbc.md): DBeaver, DataGrip, Spark, Java apps | ✅ preview | |
 | [Python](python.md) | ✅ preview | ✅ |
-| [C / C++ / Rust](c.md) (and other languages with a C FFI) | ✅ preview | ✅ |
+| [Rust](rust.md) | ✅ preview | ❌ |
+| [C / C++](c.md) (and other languages with a C FFI) | ✅ preview | ✅ |
 | [TypeScript / JavaScript](typescript.md) | ✅ preview (Node.js) | ✅ |
 
 ## Available SDKs
@@ -94,7 +95,16 @@ engine.close()
 
 It works from Scala and Java, reads Parquet, Iceberg, JSON, and CSV data, and returns rows as JVM values or JSON.
 
-### [C / C++ / Rust (embedded engine)](c.md)
+### [Rust](rust.md)
+
+Run a query on the engine in your Rust program, with rows as your own types:
+
+```rust
+let db = Connection::open(Config::new().database("data/mydb"))?;
+let fruits: Vec<Fruit> = db.query("from fruits where name = ?", params!["banana"])?.rows_as()?;
+```
+
+### [C / C++ (embedded engine)](c.md)
 
 Run queries in-process from any language with a C foreign function interface, through `libwvlet`'s C API:
 
@@ -108,13 +118,12 @@ wvlet_engine_close(engine);
 
 ## Planned SDKs
 
-- **Rust:** a Cargo crate with a safe wrapper over the C API.
 - **Go:** a Go module over the C API with cgo.
 - **Ruby:** a gem with native extensions.
 
 ## Native Library
 
-The Python SDK and the C API use the same native library (`libwvlet`), built with Scala Native. The Python wheels bundle it for each platform below. Its C API is declared in [`wvlet.h`](https://github.com/wvlet/wvlet/blob/main/wvc-lib/src/main/resources/scala-native/wvlet.h).
+The Python SDK, the Rust crate, and the C API use the same native library (`libwvlet`), built with Scala Native. The Python wheels bundle it for each platform below. Its C API is declared in [`wvlet.h`](https://github.com/wvlet/wvlet/blob/main/wvc-lib/src/main/resources/scala-native/wvlet.h).
 
 ### Supported Platforms
 

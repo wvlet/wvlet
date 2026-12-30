@@ -66,6 +66,7 @@ jobs:
               - 'wvc/**'
               - 'wvc-lib/**'
               - 'sdks/python/**'
+              - 'sdks/rust/**'
               - 'project/**'
               - '**.sbt'
               - 'flake.nix'
@@ -186,6 +187,11 @@ jobs:
       - name: Test the Python SDK against this library
         if: ${{ matrix.nix }}
         run: nix develop .#python --command make python
+        working-directory: wvc-lib
+      - name: Test the Rust crate against this library
+        env:
+          RUN: ${{ matrix.nix && 'nix develop .#ci --command' || '' }}
+        run: $RUN make rust-sdk
         working-directory: wvc-lib
       - name: Package libwvlet
         if: ${{ needs.changes.outputs.full == 'true' }}
