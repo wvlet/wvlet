@@ -135,7 +135,8 @@ case class GlobalContext(compilerOptions: CompilerOptions):
     * The relation to read in place of a model's query, for a model that `wvlet build` persisted.
     * None inlines the query. Set only while a statement runs that may read built tables
     */
-  var builtModelOf: (ModelScan, Symbol) => Option[Relation] = (_, _) => None
+  // The last argument is the connector that reads it, when known
+  var builtModelOf: (ModelScan, Symbol, Option[String]) => Option[Relation] = (_, _, _) => None
 
   // Globally available definitions (Name and Symbols)
   var defs: GlobalDefinitions = scala.compiletime.uninitialized
@@ -507,7 +508,8 @@ case class Context(
     // Where the queries must run, whatever the session chose: the target of a server's queue
     requiredPlacement: Option[QueryPlacement] = None,
     // Print the paths of data files relative to the work folder, in SQL that is compared, not run
-    printsProjectPaths: Boolean = false
+    printsProjectPaths: Boolean = false,
+    pinnedModels: PinnedModels = PinnedModels.Inlined
 ) extends LogSupport:
   def isGlobalContext: Boolean = compilationUnit.isPreset || owner.isNoSymbol
 
@@ -603,6 +605,8 @@ case class Context(
     requiredPlacement = placement
   )
 
+  def withPinnedModels(pinnedModels: PinnedModels): Context = this.copy(pinnedModels = pinnedModels)
+
   // Typer-specific methods (following Scala 3 pattern)
 
   /**
@@ -658,6 +662,7 @@ case class Context(
     // Propagate the same query progress monitor
     .withQueryProgressMonitor(queryProgressMonitor)
     .withRequiredPlacement(requiredPlacement)
+    .withPinnedModels(pinnedModels)
 
   def enter(sym: Symbol): Unit = scope.enter(sym)(using this)
 
@@ -682,7 +687,8 @@ case class Context(
     typerState = typerState,
     pinnedCatalog = pinnedCatalog,
     requiredPlacement = requiredPlacement,
-    printsProjectPaths = printsProjectPaths
+    printsProjectPaths = printsProjectPaths,
+    pinnedModels = pinnedModels
   )
 
   def findTermSymbolByName(name: String): Option[Symbol] = findSymbolByName(Name.termName(name))

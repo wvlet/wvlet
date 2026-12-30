@@ -377,7 +377,8 @@ object EngineEligibility:
           Some(s"reads ${t.name.fullName}, which isn't a known table")
         case m: ModelScan if m.connector.isDefined =>
           Some(s"reads model ${m.name.name}, which is pinned to a connector")
-        case m: ModelScan if ctx.findModelOf(m).exists(ctx.global.builtModelOf(m, _).isDefined) =>
+        case m: ModelScan
+            if ctx.findModelOf(m).exists(ctx.global.builtModelOf(m, _, None).isDefined) =>
           Some(s"reads the stored rows of model ${m.name.name}")
         case r: Relation if r.relationType.hasUnknownColumns =>
           Some("reads columns that aren't known")

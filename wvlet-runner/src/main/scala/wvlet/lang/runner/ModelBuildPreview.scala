@@ -20,6 +20,7 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.PinnedModels
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.pipeline.BuildModel
@@ -331,7 +332,8 @@ object ModelBuildPreview:
           failedUpstreams = upstreams(m)(_.errors.nonEmpty)
         )
         try
-          val engine = engines.of(ModelBuildPlan.engineOf(profile, m))
+          val config = ModelBuildPlan.engineOf(profile, m)
+          val engine = engines.of(config)
           engine.columnsOf(m.targetName) match
             case None =>
               base.copy(state = BuiltModelState.NotBuilt)
@@ -346,7 +348,8 @@ object ModelBuildPreview:
                 known
               else
                 try
-                  val (q, ctx) = query.of(m)
+                  val (q, planned) = query.of(m)
+                  val ctx      = planned.withPinnedModels(PinnedModels.OnlyOf(() => config.name))
                   val after    = engine.columnsOf(q)(using ctx)
                   val snapshot = m.spec.isSnapshot
                   val changes  = ColumnChanges.between(

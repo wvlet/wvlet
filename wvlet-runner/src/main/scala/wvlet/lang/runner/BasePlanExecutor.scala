@@ -96,7 +96,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
               plan match
                 case r: Relation if unknownModel =>
                   AccessCheck.checkAtRun(r)
-                  GenSQL.expand(r, context)
+                  GenSQL.expand(r, context.withPinnedModels(PinnedModels.Kept()))
                 case other =>
                   other
             val typed = Typer.retype(inlined).asInstanceOf[P]
@@ -120,6 +120,9 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
 
   /** Whether the active profile defines a connector named `name` */
   protected def isProfileConnector(name: String): Boolean
+
+  /** The name of the connector that statements run on now */
+  protected def activeConnectorName: String
 
   /** The connector names of the active profile */
   protected def profileConnectorNames: Seq[String]
@@ -445,15 +448,15 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           activeEngineSession.map(_.catalog)
         )
         global.builtModelOf =
-          (scan, symbol) =>
-            if activeDefaultEngine.isDefined then
+          (scan, symbol, connector) =>
+            if activeDefaultEngine.isDefined && connector.forall(_ == config.name) then
               reader.relationFor(scan, symbol)
             else
               None
         try
           body
         finally
-          global.builtModelOf = (_, _) => None
+          global.builtModelOf = (_, _, _) => None
           try
             reader.notice(System.currentTimeMillis()).foreach(Console.err.println)
           catch
@@ -601,7 +604,11 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       }
     do
       try
-        val (template, features) = QueryTemplates.of(GenSQL.expand(q, ctx), scope, write)
+        val (template, features) = QueryTemplates.of(
+          GenSQL.expand(q, ctx.withPinnedModels(PinnedModels.Inlined)),
+          scope,
+          write
+        )
         monitor.templateFound(template, features, isRun)
       catch
         // The query runs, or fails, without it
@@ -755,9 +762,11 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
 
   private def executePlan(
       executionPlan: ExecutionPlan,
-      context: Context,
+      callerContext: Context,
       nested: Boolean
   ): QueryResult =
+    // Read when a query runs, as a `use` statement may switch the connector
+    val context = callerContext.withPinnedModels(PinnedModels.OnlyOf(() => activeConnectorName))
     var lastResult: QueryResult = QueryResult.empty
     val results                 = scala.collection.mutable.ListBuffer.empty[QueryResult]
     // Failed tests so far, which make a transaction block discard its writes
@@ -960,7 +969,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         case ExecuteFlow(flow) =>
           // A flow builds its own tables, from the queries of the models it reads
           val built = context.global.builtModelOf
-          context.global.builtModelOf = (_, _) => None
+          context.global.builtModelOf = (_, _, _) => None
           try report(executeFlow(flow))
           finally context.global.builtModelOf = built
         case ExecuteValDef(v) =>

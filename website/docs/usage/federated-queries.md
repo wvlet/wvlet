@@ -143,6 +143,8 @@ from daily_pv as d
 join 'data/holidays.csv' as h on d.day = h.day
 ```
 
+The body runs there also when another model reads the pinned one. A save on a connector other than a Wvlet engine, or a flow stage, reads only models that are pinned to its own connector or to none.
+
 `wvlet build` creates a pinned model's table on its connector. If the model reads tables from elsewhere and [the data boundary](#the-data-boundary) allows it, Wvlet sends them into the model's query; see [Temporary copies for pinned models](federated-queries-reference.md#temporary-copies-for-pinned-models) for large inputs. A stored table already runs on its own connector, so `from sf.orders in td` is an error. See [Run a Model on a Connector](../syntax/data-models.md#run-a-model-on-a-connector).
 
 ### Move data between connectors in a flow

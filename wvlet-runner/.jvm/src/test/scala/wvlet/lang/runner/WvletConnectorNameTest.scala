@@ -192,7 +192,7 @@ class WvletConnectorNameTest extends UniTest:
       s.run("use connector other")
       s.run("from [[2]] as t(id) save to src")
       s.run("from other.main.src") shouldBe Seq("2")
-      intercept[WvletLangException](s.run("from local.main.src"))
+      s.run("from local.main.src") shouldBe Seq("1")
     }
   }
 

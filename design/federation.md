@@ -5,6 +5,7 @@ A statement may read tables of several connectors of the active profile: the in-
 ## Where a statement runs
 
 - Every leaf gets a site (`FederationSplit.leafSite`): a table resolved through a profile connector (`TableScan.connectorName`) that connector, other tables, raw SQL, and table functions the active connector, and `values` and files the engine. The in-process engine connector, source connectors, and databases imported on the engine (`Context.isEngineDatabase`, which carry no connector name) are the engine's site.
+- Each in-process `wvlet` connector has a session with tables of its own, so the engine's site is one of them per statement: the one whose tables it reads (`QueryExecutor.enginesReadBy`), else the active one, else the profile's first. A statement reading the tables of two is refused, as is a save on one of rows from another.
 - Model scans are inlined (`GenSQL.expand`) before placement and the cut, so each table a model reads has its own site rather than the active connector's.
 - `QueryExecutor.placementOf` decides from the leaves' sites, ignoring `values`:
   - One site that is the active connector: run as before federation, including the auto-switch to the engine for statements reading only local files.
@@ -27,7 +28,7 @@ A statement may read tables of several connectors of the active profile: the in-
 - Copies are statement-scoped: `executeQuery` drops every copy created during the statement in a `finally`, with the thread's interrupt cleared, so a statement that succeeds, fails, or is cancelled leaves none (a failed drop is logged). Loading checks for cancellation (the thread's interrupt, the current `QueryToken`, `QueryCancel`) between inserts. A copy is registered for dropping before its `create` runs. `FederationShippingTest` covers the success, failure, and cancel paths on DuckDB; `TrinoPinnedCopyTest` the hint error and a copy into a Trino staging schema.
 - Only raw SQL and models are pinned: the parser rejects `in` after a stored table (it already has a site) and after an inline `{ … }` query. Flow stages use the same keyword (`stage s in <connector>`), and `stage s on` is a syntax error.
 - `wvlet build` builds a pinned model on its connector (`ModelBuildSpec.engine`); an `engine:` config naming another connector is an error.
-- Limitation: a pinned model referenced only inside another model's body is inlined with that body and isn't checked or cut separately.
+- **Inlining a pinned model loses its connector**, as the names in its body don't carry it. `Context.pinnedModels` says what `GenSQL.expand` does with one: `withModelsInlined` keeps its scan as a leaf, also inside other models, and a context that runs queries (`PinnedModels.OnlyOf`) refuses a model of another connector. Every new place that runs a query sets `OnlyOf`, or the model silently reads the tables of whatever runs it. `PinnedModelAccessTest` compares the rows for each active connector, pin, and user.
 
 ## The cut
 

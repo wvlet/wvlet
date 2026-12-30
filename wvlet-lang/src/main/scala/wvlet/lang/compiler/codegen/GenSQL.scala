@@ -31,11 +31,13 @@ import wvlet.lang.compiler.typer.Typer
 import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.compiler.transform.HiveHoistCTEs
 import wvlet.lang.compiler.transform.PreprocessLocalExpr
+import wvlet.lang.compiler.CatalogSite
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Phase
+import wvlet.lang.compiler.PinnedModels
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.Symbol
@@ -1290,9 +1292,31 @@ object GenSQL extends Phase("generate-sql"):
     */
   def expand(relation: Relation, ctx: Context): Relation =
     val expanded = expandRelation(relation)(using ctx)
+    checkRawSQL(expanded)(using ctx)
     // Every scan that reaches a backend must have passed the access check
     AccessCheck.assertScansChecked(expanded)(using ctx)
     expanded
+
+  // The SQL of `sql"..." in <connector>` is printed as it is, so it would run on any connector
+  private def checkRawSQL(expanded: Relation)(using ctx: Context): Unit =
+    ctx.pinnedModels match
+      case PinnedModels.OnlyOf(connector) =>
+        expanded.traverse {
+          case r: RawSQL if r.connector.exists(_ != connector()) =>
+            throw runsElsewhere("sql\"...\"", r.connector.get, connector(), r)
+        }
+      case _ =>
+
+  private def runsElsewhere(part: String, pinned: String, running: String, at: Relation)(using
+      Context
+  ): Throwable = StatusCode
+    .NOT_IMPLEMENTED
+    .newException(
+      s"${part} runs on ${pinned}, but this query runs on ${running}, which can't read its rows " +
+        s"here. Run the query on ${pinned}, such as after `use connector ${pinned}`, or as " +
+        s"`stage <name> in ${pinned}` in a flow",
+      SourceLocator.locationOf(at)
+    )
 
   /**
     * Expand model references in the given relation. The chain of enclosing contexts
@@ -1418,13 +1442,44 @@ object GenSQL extends Phase("generate-sql"):
 
   end repeatedModelScans
 
+  private def connectorOf(model: Symbol): Option[String] =
+    // Force a pending lazy completion so that the tree is the typed definition
+    model.symbolInfo
+    model.tree match
+      case md: ModelDef =>
+        md.connector.map(_.fullName)
+      case _ =>
+        None
+
+  /** The context that names in the body of a model are looked up in */
+  private def bodyContextOf(model: Symbol)(using ctx: Context): Context =
+    connectorOf(model)
+      .flatMap(ctx.connectorCatalog)
+      .filter(_.site == CatalogSite.Connector)
+      .fold(ctx)(ctx.withPinnedCatalog)
+
+  /** Whether the scan of a pinned model stays, see [[PinnedModels]] */
+  private def keepsPinned(m: ModelScan, model: Symbol)(using ctx: Context): Boolean =
+    ctx.pinnedModels match
+      case PinnedModels.Inlined =>
+        false
+      case PinnedModels.Kept(inlined) =>
+        m.connector.exists(c => !inlined.contains(c))
+      case PinnedModels.OnlyOf(connector) =>
+        connectorOf(model)
+          .filter(_ != connector())
+          .foreach(c => throw runsElsewhere(s"model ${m.name.name}", c, connector(), m))
+        false
+
   /** The typed body of the referenced model, or None when the model can't be inlined */
   private def inlineModel(m: ModelScan)(using ctx: Context): Option[Relation] =
     ctx.findModelOf(m) match
+      case Some(sym) if keepsPinned(m, sym) =>
+        None
       case Some(sym) =>
         ctx
           .global
-          .builtModelOf(m, sym)
+          .builtModelOf(m, sym, ctx.pinnedModels.target)
           .orElse {
             expandModelScan(m, sym) match
               case same if same eq m =>
@@ -1433,7 +1488,7 @@ object GenSQL extends Phase("generate-sql"):
               case rel =>
                 // Finally resolve types again. A parameter that stands for a model (from tbl) names
                 // the model only now, so expand the models it reads
-                val typed   = Typer.resolveRelation(rel)
+                val typed   = Typer.resolveRelation(rel)(using bodyContextOf(sym))
                 var hasScan = false
                 typed.traverse { case _: ModelScan =>
                   hasScan = true
@@ -1829,7 +1884,9 @@ object GenSQL extends Phase("generate-sql"):
             )
         // The body reads its own parameters and what is bound around the models, but not the
         // parameters of the models that read it. The outer contexts stay, as the expansion stack
-        val newCtx = ctx.newContext(sym).copy(scope = contextOutsideModels.scope.newChildScope)
+        val newCtx = bodyContextOf(sym)
+          .newContext(sym)
+          .copy(scope = contextOutsideModels.scope.newChildScope)
         m.modelArgs
           .zipWithIndex
           .foreach { (arg, index) =>

@@ -29,6 +29,7 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.PinnedModels
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.WvletProject
@@ -229,7 +230,7 @@ object FlowStageTask:
     Control.withResource(ConnectorProvider(workEnv)) { provider =>
       provider.getConnector(config) match
         case w: WvletEngineConnector =>
-          given Context = stageContext
+          given Context = stageContext.withPinnedModels(PinnedModels.OnlyOf(() => config.name))
           val target    =
             query match
               case save: Save =>
