@@ -17,7 +17,6 @@ import wvlet.lang.api.LinePosition
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.TracedError
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
@@ -304,22 +303,7 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
 
   // Where an error of the engine is, which can be in another file's definition
   private def placeOf(e: Throwable, c: Compiled, s: Selected): Option[SourceLocation] =
-    try
-      SourceLocator.locate(
-        TracedError.nodesOf(e),
-        c.unit,
-        s.parsed,
-        c.context.global.getAllCompilationUnits,
-        columnNotFound =
-          e match
-            case w: WvletLangException =>
-              w.statusCode == StatusCode.COLUMN_NOT_FOUND
-            case _ =>
-              false
-      )
-    catch
-      case NonFatal(_) =>
-        None
+    SourceLocator.placeOf(e, c.unit, s.parsed, c.context.global.getAllCompilationUnits)
 
   // Whether the error is of the query at the position: in its text, or in no known place or another
   // file, as the text had no other queries when it was compiled

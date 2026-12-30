@@ -75,6 +75,11 @@ enum StatusCode(statusType: StatusType):
   // A user-defined function failed: it threw, or returned a value of another type or row count
   case UDF_ERROR extends StatusCode(StatusType.UserError)
 
+  // A query that the server doesn't know, or that belongs to someone else
+  case QUERY_NOT_FOUND extends StatusCode(StatusType.UserError)
+  // The rows of a query are gone: nobody read them for a while, or its result was closed
+  case RESULT_EXPIRED extends StatusCode(StatusType.UserError)
+
   case NOT_IMPLEMENTED              extends StatusCode(StatusType.UserError)
   case NON_RETRYABLE_INTERNAL_ERROR extends StatusCode(StatusType.UserError)
   case COMPILATION_FAILURE          extends StatusCode(StatusType.UserError)

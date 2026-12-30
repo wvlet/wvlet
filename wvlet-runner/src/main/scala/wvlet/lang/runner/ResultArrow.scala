@@ -422,9 +422,12 @@ object ResultArrow:
     * Decode an Arrow IPC stream of a result into rows of the runner's external values: integers as
     * `Long`, decimals, dates, and timestamps as text, JSON columns as `Seq`s and `Map`s
     */
-  def decode(bytes: Array[Byte]): DecodedRows =
+  def decode(bytes: Array[Byte]): DecodedRows = decodeSlice(bytes, 0, Int.MaxValue)._1
+
+  /** At most `maxRows` rows of a result batch after its first `from`, and how many it has */
+  def decodeSlice(bytes: Array[Byte], from: Int, maxRows: Int): (DecodedRows, Int) =
     try
-      decodeStream(bytes)
+      decodeStream(bytes, from, maxRows)
     catch
       case e: WvletLangException =>
         throw e
@@ -433,7 +436,7 @@ object ResultArrow:
           .CORRUPTED_RESULT_BATCH
           .newException(s"The result batch can't be read: ${e.getMessage}", e)
 
-  private def decodeStream(bytes: Array[Byte]): DecodedRows =
+  private def decodeStream(bytes: Array[Byte], from: Int, maxRows: Int): (DecodedRows, Int) =
     val reader = Arrow.openStream(ByteArrayInputStream(bytes))
     try
       val fields  = reader.schema.fields
@@ -443,7 +446,9 @@ object ResultArrow:
           f.metadata.getOrElse(StatementProtocol.WvletTypeMetadataKey, f.tpe.toString)
         )
       )
-      val rows = IndexedSeq.newBuilder[IndexedSeq[Any]]
+      val rows  = IndexedSeq.newBuilder[IndexedSeq[Any]]
+      val until = from.toLong + maxRows
+      var size  = 0
       reader
         .readBatches()
         .foreach { b =>
@@ -452,17 +457,20 @@ object ResultArrow:
               .CORRUPTED_RESULT_BATCH
               .newException(s"The result batch has ${b.numRows} rows without columns")
           val readers = fields.indices.map(c => valueReader(fields(c), b.columns(c)))
-          var i       = 0
-          while i < b.numRows do
+          var i       = (from - size).max(0)
+          val end     = (until - size).min(b.numRows)
+          while i < end do
             val r = i
             rows += readers.map(_(r))
             i += 1
+          size += b.numRows
         }
       if !reader.sawEndOfStream then
         throw StatusCode.CORRUPTED_RESULT_BATCH.newException("The result batch ended early")
-      DecodedRows(columns, rows.result())
+      (DecodedRows(columns, rows.result()), size)
     finally
       reader.close()
+    end try
 
   end decodeStream
 

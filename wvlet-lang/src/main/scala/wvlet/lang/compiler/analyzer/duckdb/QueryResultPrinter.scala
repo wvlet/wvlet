@@ -81,7 +81,8 @@ object QueryResultPrinter:
 
   end toBox
 
-  private def csvEscape(s: String): String =
+  /** A CSV field, in quotes when it needs them */
+  def csvEscape(s: String): String =
     if s.exists(c => c == ',' || c == '"' || c == '\n' || c == '\r') then
       val doubled = s.replace("\"", "\"\"")
       s"\"${doubled}\""

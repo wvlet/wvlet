@@ -269,14 +269,26 @@ class WvletScriptRunner(
             .withQueryProgressMonitor(queryProgressMonitor)
             .withRequiredPlacement(placement)
 
-          queryExecutor
-            // A request-level maxRows (e.g. remote clients fetching structured results)
-            // overrides the runner's interactive row limit
-            .setRowLimit(request.maxRows.getOrElse(resultRowLimits))
-            .setGroupPreview(previewsGroups || request.groupPreview)
-            .executeSelectedStatement(newUnit, request.querySelection, request.linePosition, ctx)
+          val result =
+            try
+              queryExecutor
+                // A request-level maxRows (e.g. remote clients fetching structured results)
+                // overrides the runner's interactive row limit
+                .setRowLimit(request.maxRows.getOrElse(resultRowLimits))
+                .setGroupPreview(previewsGroups || request.groupPreview)
+                .executeSelectedStatement(
+                  newUnit,
+                  request.querySelection,
+                  request.linePosition,
+                  ctx
+                )
+            catch
+              case NonFatal(e) =>
+                ErrorResult(e)
+          withErrorPlaces(result, newUnit, ctx)
         case Left(e) =>
           ErrorResult(e)
+      end match
     catch
       case NonFatal(e) =>
         ErrorResult(e)
@@ -286,6 +298,25 @@ class WvletScriptRunner(
     end try
 
   end runStatement
+
+  // The engine finds some mistakes only when it plans the query, and records the nodes, not the
+  // place. The message stays as it is
+  private def withErrorPlaces(r: QueryResult, unit: CompilationUnit, ctx: Context): QueryResult =
+    r match
+      case ErrorResult(e: WvletLangException) if e.sourceLocation.position.isEmpty =>
+        SourceLocator
+          .placeOf(e, unit, unit.unresolvedPlan, ctx.global.getAllCompilationUnits)
+          .fold(r) { place =>
+            val located = e.copy(sourceLocation = place)
+            located.setStackTrace(e.getStackTrace)
+            ErrorResult(located)
+          }
+      case l: QueryResultList =>
+        QueryResultList(l.list.map(withErrorPlaces(_, unit, ctx)))
+      case p: PlanResult =>
+        p.copy(result = withErrorPlaces(p.result, unit, ctx))
+      case _ =>
+        r
 
   // A session can run statements for months, so it keeps only those that later ones may refer to
   private def releaseCompiled(statement: CompilationUnit): Unit =

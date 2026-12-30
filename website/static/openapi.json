@@ -1,0 +1,778 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Wvlet Server Query API",
+    "version": "1",
+    "description": "Run Wvlet and SQL queries on a [Wvlet server](https://wvlet.org/wvlet/docs/usage/http-api) with JSON over HTTP. Every call is a POST.",
+    "license": {
+      "name": "Apache 2.0",
+      "url": "https://www.apache.org/licenses/LICENSE-2.0.html"
+    }
+  },
+  "servers": [
+    {
+      "url": "http://localhost:9090",
+      "description": "A server on this machine"
+    }
+  ],
+  "security": [
+    {
+      "bearerToken": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "Queries"
+    }
+  ],
+  "paths": {
+    "/v1/queries": {
+      "post": {
+        "tags": [
+          "Queries"
+        ],
+        "operationId": "submitQuery",
+        "summary": "Start a query",
+        "description": "Answers at once, or after `waitMillis`, with the query's status and the token of the first page of its rows. A query that fails later is still a 200 here: read `status` and `error`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The query was accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmitResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request isn't valid. For `results`, also a query that failed or was cancelled: the error is the query's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user may not do this, or a web page of another site sent the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is larger than 64 KB. This answer has no `error` object"
+          },
+          "429": {
+            "description": "Too many queries wait. Try again after some have finished",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed. For `results`, also a query that failed for a reason inside the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/queries/{queryId}/status": {
+      "post": {
+        "tags": [
+          "Queries"
+        ],
+        "operationId": "getQueryStatus",
+        "summary": "Ask how a query is doing",
+        "description": "Also answers for queries of the past, from the server's job history.",
+        "parameters": [
+          {
+            "name": "queryId",
+            "in": "path",
+            "required": true,
+            "description": "The `queryId` of the submit",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StatusRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The state of the query, also if it failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueryState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request isn't valid. For `results`, also a query that failed or was cancelled: the error is the query's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user may not do this, or a web page of another site sent the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such query, or it belongs to someone else, or the `pageToken` isn't one of its own",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is larger than 64 KB. This answer has no `error` object"
+          },
+          "500": {
+            "description": "The server failed. For `results`, also a query that failed for a reason inside the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/queries/{queryId}/results": {
+      "post": {
+        "tags": [
+          "Queries"
+        ],
+        "operationId": "getQueryResults",
+        "summary": "Read a page of rows",
+        "description": "Waits up to `waitMillis` for rows. Ask again with the `nextPageToken` of each answer until one has none: only then is the result complete, since a query can fail after its first rows.",
+        "parameters": [
+          {
+            "name": "queryId",
+            "in": "path",
+            "required": true,
+            "description": "The `queryId` of the submit",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResultsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A page, which can have no rows yet",
+            "headers": {
+              "X-Wvlet-Query-Status": {
+                "description": "CSV only: the `status` of the JSON answer",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Wvlet-Next-Page-Token": {
+                "description": "CSV only: the `nextPageToken` of the JSON answer",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Wvlet-Row-Count": {
+                "description": "CSV only: the `rowCount` of the JSON answer",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Wvlet-Truncated": {
+                "description": "CSV only: the `truncated` of the JSON answer",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultPage"
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request isn't valid. For `results`, also a query that failed or was cancelled: the error is the query's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user may not do this, or a web page of another site sent the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such query, or it belongs to someone else, or the `pageToken` isn't one of its own",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The rows are gone, because nobody read them for 10 minutes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is larger than 64 KB. This answer has no `error` object"
+          },
+          "429": {
+            "description": "The query was stopped at a limit of the server, such as its memory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed. For `results`, also a query that failed for a reason inside the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/queries/{queryId}/cancel": {
+      "post": {
+        "tags": [
+          "Queries"
+        ],
+        "operationId": "cancelQuery",
+        "summary": "Stop a query",
+        "description": "A query that has ended stays as it is.",
+        "parameters": [
+          {
+            "name": "queryId",
+            "in": "path",
+            "required": true,
+            "description": "The `queryId` of the submit",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The state after the cancel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueryState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request isn't valid. For `results`, also a query that failed or was cancelled: the error is the query's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user may not do this, or a web page of another site sent the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such query, or it belongs to someone else, or the `pageToken` isn't one of its own",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is larger than 64 KB. This answer has no `error` object"
+          },
+          "500": {
+            "description": "The server failed. For `results`, also a query that failed for a reason inside the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "An API key, or an ID token of the server's identity provider. A server without users needs none"
+      }
+    },
+    "schemas": {
+      "SubmitRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "One or more statements. The rows are those of the last query"
+          },
+          "language": {
+            "type": "string",
+            "enum": [
+              "wvlet",
+              "sql",
+              "auto"
+            ],
+            "default": "wvlet",
+            "description": "`auto` tells SQL from Wvlet by the text"
+          },
+          "sessionId": {
+            "type": "string",
+            "description": "Statements of a session run one at a time, in order, and share what `use` chose. Requests of a user without an id share one session, so send different ids to run queries side by side"
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Any text of your own, such as a UUID. The same request sent again with it gives the query that it started, instead of running it twice. The server remembers it for at least 10 minutes after the query, but not across a restart"
+          },
+          "waitMillis": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 60000,
+            "default": 0,
+            "description": "How long to wait for the end of the query before answering"
+          },
+          "queue": {
+            "type": "string",
+            "description": "The server's queue to wait in, if its rules allow it"
+          },
+          "clientTag": {
+            "type": "string",
+            "description": "Any label, which the server's queue rules can match"
+          },
+          "source": {
+            "type": "string",
+            "description": "The name of your program, which the server's queue rules can match"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Server admins only: the profile of the server to run with"
+          }
+        }
+      },
+      "StatusRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "waitMillis": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 60000,
+            "default": 0,
+            "description": "How long to wait for the end of the query before answering"
+          }
+        }
+      },
+      "ResultsRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "pageToken"
+        ],
+        "properties": {
+          "pageToken": {
+            "type": "string",
+            "description": "The `nextPageToken` of the submit or of the page before. Whoever has it, as the same user, can read the rows"
+          },
+          "maxRows": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "maximum": 100000,
+            "default": 10000,
+            "description": "The most rows of the page. It may have fewer"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "json",
+              "csv"
+            ],
+            "default": "json"
+          },
+          "waitMillis": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 60000,
+            "default": 10000,
+            "description": "How long to wait for rows before answering without any"
+          }
+        }
+      },
+      "QueryStatus": {
+        "type": "string",
+        "enum": [
+          "QUEUED",
+          "RUNNING",
+          "FINISHED",
+          "FAILED",
+          "CANCELED"
+        ]
+      },
+      "QueryState": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queryId",
+          "status",
+          "createdAt"
+        ],
+        "properties": {
+          "queryId": {
+            "type": "string",
+            "description": "The id of the query, such as `20261230_101500_00042_x7k2p`"
+          },
+          "status": {
+            "$ref": "#/components/schemas/QueryStatus"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the query left its queue"
+          },
+          "completedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "runMillis": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The run time, without the time in the queue"
+          },
+          "rowCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The rows of the result, once the query finished"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "`true` if the result lacks rows, since another engine returned more than the server takes"
+          },
+          "error": {
+            "$ref": "#/components/schemas/Error"
+          }
+        }
+      },
+      "SubmitResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queryId",
+          "status",
+          "createdAt",
+          "nextPageToken"
+        ],
+        "properties": {
+          "queryId": {
+            "type": "string",
+            "description": "The id of the query, such as `20261230_101500_00042_x7k2p`"
+          },
+          "status": {
+            "$ref": "#/components/schemas/QueryStatus"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the query left its queue"
+          },
+          "completedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "runMillis": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The run time, without the time in the queue"
+          },
+          "rowCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The rows of the result, once the query finished"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "`true` if the result lacks rows, since another engine returned more than the server takes"
+          },
+          "error": {
+            "$ref": "#/components/schemas/Error"
+          },
+          "nextPageToken": {
+            "type": "string",
+            "description": "The `pageToken` of the first page of rows"
+          }
+        }
+      },
+      "ResultPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queryId",
+          "status",
+          "rows"
+        ],
+        "properties": {
+          "queryId": {
+            "type": "string",
+            "description": "The id of the query, such as `20261230_101500_00042_x7k2p`"
+          },
+          "status": {
+            "$ref": "#/components/schemas/QueryStatus"
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Column"
+            },
+            "description": "Present on every page that comes from the result, also if it has no rows"
+          },
+          "rows": {
+            "type": "array",
+            "description": "Each row has one value per column. Integers are numbers with all their digits, beyond the 2^53 that JavaScript reads exactly. Decimals, dates, and times are strings, and so are `NaN` and the infinities",
+            "items": {
+              "type": "array",
+              "items": {
+                "nullable": true
+              }
+            }
+          },
+          "rowCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The rows of the result, once the query finished"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "`true` if the result lacks rows, since another engine returned more than the server takes"
+          },
+          "nextPageToken": {
+            "type": "string",
+            "description": "The `pageToken` of the next request. Absent on the last page"
+          }
+        }
+      },
+      "Column": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "type"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "The Wvlet type, such as `long` or `decimal(15,2)`"
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "A stable name, such as `SYNTAX_ERROR`, `TABLE_NOT_FOUND`, or `RESOURCE_EXHAUSTED`"
+          },
+          "message": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The line of the query text, from 1, if known"
+          },
+          "column": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The column in the line, from 1"
+          }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/Error"
+          }
+        }
+      }
+    }
+  }
+}

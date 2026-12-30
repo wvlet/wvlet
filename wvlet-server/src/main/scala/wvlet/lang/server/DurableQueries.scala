@@ -52,6 +52,8 @@ case class AllowedAccess(kind: String, name: List[String], privilege: String)
   *   of the result of a query of the native protocol
   * @param writeId
   *   of a statement that writes the rows: it runs again and goes on with this write
+  * @param isDetached
+  *   whether it goes on without a reader ([[NativeResult.isDetached]])
   */
 case class DurableQuery(
     build: String,
@@ -69,7 +71,8 @@ case class DurableQuery(
     target: Option[String],
     createdAt: Instant,
     startedAt: Instant,
-    writeId: Option[String] = None
+    writeId: Option[String] = None,
+    isDetached: Boolean = false
 ):
   def principal: Principal = Principal(user, groups.toSet, org, adminPrincipal)
 

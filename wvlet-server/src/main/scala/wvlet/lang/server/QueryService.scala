@@ -7,6 +7,7 @@ import wvlet.lang.api.v1.frontend.WorkerCluster
 import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.UrlRedaction
+import wvlet.lang.api.LinePosition
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -117,6 +118,7 @@ class QueryService(
     runsOf: TemplateRun.Lookup = _ => Nil
 ) extends LogSupport
     with AutoCloseable:
+  import QueryService.ResultStore
 
   /** The default limits, with events dropped */
   def this(sessions: ScriptRunnerSessions) = this(
@@ -372,14 +374,22 @@ class QueryService(
     *   it may, and PERMISSION_DENIED if no queue rule allows the queue it asks for
     */
   def enqueue(request: QueryRequest, principal: Principal = Principal.admin): QueryResponse =
-    admit(request, principal, native = false)._1
+    admit(request, principal, ResultStore.Rows)._1
 
   /**
     * Admit a query of the native protocol: its last query's rows go to a [[NativeResult]], read
     * with [[nativeResult]]. A resubmitted request id returns the query and result it started
     */
-  def enqueueNative(request: QueryRequest, principal: Principal): (String, NativeResult) =
-    val (response, native) = admit(request, principal, native = true)
+  def enqueueNative(request: QueryRequest, principal: Principal): (String, NativeResult) = nativeOf(
+    request,
+    admit(request, principal, ResultStore.Batches)
+  )
+
+  private def nativeOf(
+      request: QueryRequest,
+      admitted: (QueryResponse, Option[NativeResult])
+  ): (String, NativeResult) =
+    val (response, native) = admitted
     native match
       case Some(n) =>
         (response.queryId, n)
@@ -388,11 +398,31 @@ class QueryService(
           .INVALID_ARGUMENT
           .newException(s"Request ${request.requestId} was submitted without the native protocol")
 
+  /**
+    * Admit a query of the HTTP query API: as [[enqueueNative]], but it goes on without a reader
+    * until it has rows
+    *
+    * @throws WvletLangException
+    *   as [[enqueueNative]] does, and INVALID_ARGUMENT if the request id belongs to another request
+    */
+  def enqueueDetached(request: QueryRequest, principal: Principal): (String, NativeResult) =
+    val (queryId, result) = nativeOf(request, admit(request, principal, ResultStore.Detached))
+    // None once the query was evicted in between
+    if Option(submittedMap.get(queryId)).exists(_.request != request) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "The requestId was used for another request. Send a new one with a new query, and the " +
+            "same request with an old one"
+        )
+    (queryId, result)
+
   private def admit(
       request: QueryRequest,
       principal: Principal,
-      native: Boolean
+      store: ResultStore
   ): (QueryResponse, Option[NativeResult]) =
+    val native     = store != ResultStore.Rows
     val now        = Instant.now()
     val requestKey = (principal, request.requestId)
     // Reads the profile file, so not under the lock
@@ -453,7 +483,8 @@ class QueryService(
                 NativeResult.newSlug(),
                 resultFolder / queryId,
                 config.resultMemoryPerQuery,
-                memoryPool
+                memoryPool,
+                isDetached = store == ResultStore.Detached
               )
             )
           )
@@ -517,7 +548,8 @@ class QueryService(
             s.target,
             s.createdAt,
             info.startedAt.getOrElse(Instant.now()),
-            writeId
+            writeId,
+            isDetached = s.native.exists(_.isDetached)
           ),
           clusterQuery
         )
@@ -557,7 +589,15 @@ class QueryService(
     val id     = q.queryId
     val native = q
       .slug
-      .map(NativeResult(_, resultFolder / id, config.resultMemoryPerQuery, memoryPool))
+      .map(
+        NativeResult(
+          _,
+          resultFolder / id,
+          config.resultMemoryPerQuery,
+          memoryPool,
+          isDetached = q.isDetached
+        )
+      )
     val running = QueryInfo(
       queryId = id,
       pageToken = "1",
@@ -644,6 +684,43 @@ class QueryService(
     .flatMap(_.native)
     .filter(n => java.security.MessageDigest.isEqual(n.slug.getBytes(UTF_8), slug.getBytes(UTF_8)))
 
+  /** The state of a query `viewer` may see. None alike for an unknown query and one of others */
+  def visibleInfo(queryId: String, viewer: Principal): Option[QueryInfo] = Option(
+    submittedMap.get(queryId)
+  ).filter(s => canSee(viewer, s.principal)).flatMap(_ => Option(queryMap.get(queryId)))
+
+  /**
+    * The rows that a query `viewer` may see has for its reader, and whether that is only a part.
+    * None for a query of the RPC
+    */
+  def rowsStored(queryId: String, viewer: Principal): Option[(Long, Boolean)] = visibleResult(
+    queryId,
+    viewer
+  ).map(n => (n.rowCount, n.isTruncated))
+
+  /**
+    * Where `error` is in the text of a kept query. None if it has no place, or is in another file,
+    * such as that of a model
+    */
+  def positionInQuery(queryId: String, error: QueryError): Option[LinePosition] =
+    val at = error.sourceLocation
+    Option(submittedMap.get(queryId))
+      .filter(_ => at.position.nonEmpty)
+      .flatMap(s =>
+        s.request.query.linesIterator.drop(at.position.line - 1).nextOption().map(s.recorder.shown)
+      )
+      .filter(_ == at.codeLineAt.stripLineEnd)
+      .map(_ => at.position)
+
+  /** Keep the result of a query `viewer` may see for another idle timeout */
+  def touchResult(queryId: String, viewer: Principal): Unit = visibleResult(queryId, viewer)
+    .filter(_.isDetached)
+    .foreach(_.touch())
+
+  private def visibleResult(queryId: String, viewer: Principal): Option[NativeResult] = Option(
+    submittedMap.get(queryId)
+  ).filter(s => canSee(viewer, s.principal)).flatMap(_.native)
+
   /** The status of a kept query */
   def statusOf(queryId: String): QueryStatus = infoOf(queryId).status
 
@@ -664,6 +741,7 @@ class QueryService(
       .forEach { s =>
         s.native
           .filter(n => !n.isDropped && n.isIdle(nowMillis, timeout))
+          .filterNot(n => n.runsUnread && !queryMap.get(s.queryId).status.isFinished)
           .foreach { n =>
             debug(s"Dropping the idle result of query ${s.queryId}")
             if !queryMap.get(s.queryId).status.isFinished then
@@ -722,6 +800,8 @@ class QueryService(
       }
     Option(submittedMap.get(queryId))
       .flatMap(_.native)
+      // A client of the native protocol also cancels to say that it has read enough
+      .filter(!_.isDetached || canceled.status == QueryStatus.CANCELED)
       .foreach(_.drop(Some(StatusCode.QUERY_CANCELLED -> s"Query ${queryId} was cancelled")))
     dropped match
       case Some(s) =>
@@ -733,6 +813,8 @@ class QueryService(
         // sees CANCELED when it starts, and its worker still releases the slot
         stopRunning(queryId)
     canceled
+
+  end cancel
 
   /**
     * The kept queries matching `request`'s filters, newest first, one page at a time. The page
@@ -1367,8 +1449,21 @@ object QueryService:
       (viewer.user == owner.user && viewer.org == owner.org && viewer.isAdmin == owner.isAdmin) ||
       (viewer.org.isDefined && viewer.org == owner.org && access.isOrgAdmin(viewer))
 
+  /** How a query keeps its result */
+  private enum ResultStore:
+    /** Rows, for the RPC */
+    case Rows
+
+    /** Batches, for the holder of the slug */
+    case Batches
+
+    /** Batches of a query that goes on without a reader until it has rows */
+    case Detached
+
   /** How often the low-memory killer's timer checks the pool */
   val KillerCheckMillis: Long = 500L
 
   /** How often jobs waiting for memory or CPUs are looked at while nothing else starts them */
   private val ResourceCheckMillis: Long = 1000L
+
+end QueryService
