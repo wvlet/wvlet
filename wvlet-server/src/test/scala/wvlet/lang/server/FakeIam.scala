@@ -13,7 +13,12 @@ import scala.jdk.CollectionConverters.*
   * session of it only what its session policy allows. The key of the server itself
   * ([[FakeIam.ServerKey]]) may assume the role, and read nothing
   */
-class FakeIam(val role: String, externalId: Option[String] = None, lifeSeconds: Long = 3600):
+class FakeIam(
+    val role: String,
+    externalId: Option[String] = None,
+    lifeSeconds: Long = 3600,
+    serverIsAnonymous: Boolean = false
+):
   import FakeIam.*
 
   private val sessions = ConcurrentHashMap[String, Session]()
@@ -62,28 +67,31 @@ class FakeIam(val role: String, externalId: Option[String] = None, lifeSeconds: 
       conditions: Map[String, String]
   ): Boolean =
     val session = Option(sessions.get(key)).filter(s => token.contains(s.token))
-    val allowed = session.exists(
-      _.policy
-        .forall { text =>
-          val statements =
-            fieldsOf(JSON.parse(text))("Statement") match
-              case JSONArray(ss) =>
-                ss.map(fieldsOf)
-              case s =>
-                Seq(fieldsOf(s))
-          val matching = statements.filter { s =>
-            textsOf(s("Action")).exists(like(_, action)) && like(textOf(s("Resource")), resource) &&
-            s.get("Condition")
-              .forall(c =>
-                fieldsOf(fieldsOf(c)("StringLike")).forall((k, pattern) =>
-                  // A key that the request doesn't have never matches
-                  conditions.get(k).exists(like(textOf(pattern), _))
-                )
-              )
-          }
-          matching.nonEmpty && matching.forall(s => textOf(s("Effect")) == "Allow")
-        }
-    )
+    val allowed =
+      (serverIsAnonymous && key.isEmpty) ||
+        session.exists(
+          _.policy
+            .forall { text =>
+              val statements =
+                fieldsOf(JSON.parse(text))("Statement") match
+                  case JSONArray(ss) =>
+                    ss.map(fieldsOf)
+                  case s =>
+                    Seq(fieldsOf(s))
+              val matching = statements.filter { s =>
+                textsOf(s("Action")).exists(like(_, action)) &&
+                textsOf(s("Resource")).exists(like(_, resource)) &&
+                s.get("Condition")
+                  .forall(c =>
+                    fieldsOf(fieldsOf(c)("StringLike")).forall((k, pattern) =>
+                      // A key that the request doesn't have never matches
+                      conditions.get(k).exists(like(textOf(pattern), _))
+                    )
+                  )
+              }
+              matching.nonEmpty && matching.forall(s => textOf(s("Effect")) == "Allow")
+            }
+        )
     requests.add(Asked(session.fold(key)(_.name), action, resource, allowed))
     allowed
 

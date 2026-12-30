@@ -68,8 +68,10 @@ case class IcebergExportResult(
   *   the URI of the metadata file
   * @param metadata
   *   the contents of that file
+  * @param files
+  *   the URIs of everything that a reader of this version opens: the metadata and the data files
   */
-case class ServedIcebergTable(location: String, metadata: JSONObject)
+case class ServedIcebergTable(location: String, metadata: JSONObject, files: Seq[String])
 
 /**
   * A read-only Iceberg v2 view of an L-Store table at a version, under `iceberg/<table>/` of the
@@ -265,15 +267,23 @@ object IcebergExport:
     val storage = c.database
     val folder  = folderOf(scope, name)
 
-    def load(file: String): Option[ServedIcebergTable] = storage
-      .read(file)
-      .map(b => JSON.parse(String(b, StandardCharsets.UTF_8)))
-      .collect { case o: JSONObject =>
-        ServedIcebergTable(uriOf(absolute(root), file), o)
-      }
+    val files                                          = view.files(id).map(_._2.file.path)
+    def load(version: Int): Option[ServedIcebergTable] =
+      val file = s"${folder}${MetadataDir}v${version}.metadata.json"
+      storage
+        .read(file)
+        .map(b => JSON.parse(String(b, StandardCharsets.UTF_8)))
+        .collect { case o: JSONObject =>
+          val lists = manifestListsOf(o)
+          val own   = Seq(file, s"${folder}${MetadataDir}${version}-m0.avro")
+          ServedIcebergTable(
+            uriOf(absolute(root), file),
+            o,
+            (own ++ files).distinct.map(uriOf(absolute(root), _)) ++ lists
+          )
+        }
     // The metadata itself tells what it covers. The export.json of an unfinished export names the
     // older metadata, but the new files
-    val files                                     = view.files(id).map(_._2.file.path)
     def isCurrent(t: ServedIcebergTable): Boolean =
       t.metadata.get("current-schema-id").contains(JSONLong(row.schemaVersion)) &&
         t.metadata
@@ -285,19 +295,41 @@ object IcebergExport:
           .contains(true)
 
     read(storage, scope, name)
-      .flatMap(e => load(s"${folder}${MetadataDir}v${e.metadataVersion}.metadata.json"))
+      .flatMap(e => load(e.metadataVersion))
       .filter(isCurrent)
       .getOrElse {
         val written = write(c, root, id, Some(seq), into = Some(name), keepsReplaced = true)
         // Another server may have made its own export current since
-        load(written.metadata.stripPrefix(s"${absolute(root)}/")).getOrElse(
-          throw StatusCode
-            .COMMIT_CONFLICT
-            .newException(s"The Iceberg metadata of ${dbName} was replaced meanwhile: retry")
-        )
+        versionOf(written.metadata)
+          .flatMap(load)
+          .getOrElse(
+            throw StatusCode
+              .COMMIT_CONFLICT
+              .newException(s"The Iceberg metadata of ${dbName} was replaced meanwhile: retry")
+          )
       }
 
   end serve
+
+  private def versionOf(metadata: String): Option[Int] =
+    metadata.drop(metadata.lastIndexOf('/') + 1) match
+      case MetadataName(n) =>
+        n.toIntOption
+      case _ =>
+        None
+
+  private def manifestListsOf(metadata: JSONObject): Seq[String] =
+    metadata.get("snapshots") match
+      case Some(JSONArray(snapshots)) =>
+        snapshots
+          .collect { case s: JSONObject =>
+            s.get("manifest-list")
+          }
+          .collect { case Some(JSONString(uri)) =>
+            uri
+          }
+      case _ =>
+        Nil
 
   private val TableProperty = "wvlet.lstore.table"
   private val FilesProperty = "wvlet.lstore.files"

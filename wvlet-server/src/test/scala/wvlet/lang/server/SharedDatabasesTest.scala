@@ -282,7 +282,7 @@ class SharedDatabasesTest extends SharedDatabasesFixture:
       LogWarehouse.create("s3://lake/ops/o2", s3 = S3Settings.of(engine))
       Files.writeString(
         file,
-        DatabaseConfig.render(Seq("o1" -> "s3://lake/ops/o1", "o2" -> "s3://lake/ops/o2"))
+        DatabaseConfig.render(Seq("o1", "o2").map(n => n -> DatabaseEntry(s"s3://lake/ops/${n}")))
       )
       s.databases
         .get

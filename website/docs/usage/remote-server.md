@@ -35,7 +35,7 @@ Then `wvlet server` needs no options, and it logs the folder it read. The [refer
 
 The other files are beside it: `api-keys.json` for [users](#users-and-sign-in), `access.json` for [access control](#access-control), `queues.jsonc` for [queues](#queues), `machines.jsonc` for [commands on machines](#commands-on-machines), `locations.jsonc` for [storage locations](#storage-locations), `databases.json` for [shared databases](#shared-databases), and `workers.jsonc` for [cluster workers on AWS](../engines/wvlet-engine-cluster-deploy.md#aws-ecs). The names are fixed, so nothing has to say where they are.
 
-- The server reads the files when it starts, and doesn't start if one has a mistake or can't be read. Only changes of `access.json`, and new entries of `databases.json`, apply without a restart.
+- The server reads the files when it starts, and doesn't start if one has a mistake or can't be read. Only changes of `access.json`, and new entries and roles of `databases.json`, apply without a restart.
 - An option on the command line replaces its setting for that start.
 - `server.jsonc` holds no secrets. Give the server its token in `WVLET_SERVER_TOKEN`, and its cluster token in `WVLET_CLUSTER_TOKEN` or `WVLET_CLUSTER_TOKEN_FILE`.
 - Folders in it, such as `jobsDir`, are absolute paths.
@@ -745,8 +745,29 @@ select * from sales.main.orders;
 - Users sign in with the same [keys and tokens](#users-and-sign-in) as for queries, and see only the tables that they have `read` on.
 - The catalog is read-only. Write the tables with Wvlet.
 - A table has the rows of the latest commit at the time when the client loads it. It has no older versions.
-- The client reads the files of the table with storage credentials of its own, so it needs access to the bucket.
+- The client reads the files of the table with storage credentials of its own, unless the server [gives it some](#credentials-for-other-engines).
 - A few tables can't be loaded, and the error says why. See [the limits of an Iceberg export](../engines/wvlet-engine-lstore.md#iceberg-export), which are the same. Rewriting such a table helps: `from orders save to orders`.
+
+#### Credentials for other engines
+
+With a `role`, the server gives a client credentials for the table that it loads, so the client needs no access to the bucket:
+
+```json title='~/.wvlet/server/databases.json'
+{
+  "databases": {
+    "sales": {
+      "path": "s3://my-bucket/lake/sales",
+      "role": "arn:aws:iam::123456789012:role/wvlet-clients"
+    }
+  }
+}
+```
+
+- The credentials can read the files of the table's current version, and nothing else. They can't list the bucket or write.
+- They last an hour. After a `revoke`, a client can still read the files that it loaded until then.
+- Clients get them when they ask for `vended-credentials`, as PyIceberg and DuckDB do by default. Leave out `access_delegation_mode 'none'` in DuckDB.
+- The role needs `s3:GetObject` on the folder, and `kms:Decrypt` if a KMS key of yours encrypts the files. Its trust policy lets the server's own identity call `sts:AssumeRole` and `sts:TagSession`. Add `externalId` if the trust policy asks for one. The server itself doesn't read or write with this role.
+- AWS limits how much one session can name, which is about 15 files. For a table with more, the client gets no credentials, and the property `wvlet.no-vended-credentials` of the loaded table says so. [`rewrite_files`](../engines/wvlet-engine-lstore.md#rewrite-files) merges small files. The same property has the reason in other cases, such as a database that isn't on S3.
 
 ## Webhooks
 

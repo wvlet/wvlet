@@ -50,7 +50,10 @@ class SharedDatabasesDuckDBTest extends SharedDatabasesFixture:
       s.codeOf(root, "import database ':memory:' as sales") shouldBe StatusCode.INVALID_ARGUMENT
       s.run(eva, "create database 's3://lake/eu/d_free' as free")
       // An edit can't take the name of a connector
-      Files.writeString(file, DatabaseConfig.render(Seq("duck" -> "s3://lake/ops/duck")))
+      Files.writeString(
+        file,
+        DatabaseConfig.render(Seq("duck" -> DatabaseEntry("s3://lake/ops/duck")))
+      )
       s.run(root, "from [['duck row']] as r(v) save to in_duck", "other")
       s.run(root, "from duck.main.in_duck", "other") shouldBe Seq("duck row")
     }
