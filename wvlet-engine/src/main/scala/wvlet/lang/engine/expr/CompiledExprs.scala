@@ -67,11 +67,12 @@ case class CompiledExpr(tree: VExpr) extends VExpr:
         v
 
   /**
-    * The positions of the rows of `b` for which this BOOLEAN expression is TRUE, ascending, or null
-    * when every row is, as `b.maskPositions` of its TRUE rows
+    * The positions of the rows of `b` for which this expression is TRUE, ascending, or null when
+    * every row is, as `b.maskPositions` of its TRUE rows
     */
   def positions(b: Batch): Array[Int] =
-    if disabled || b.size == 0 then
+    // The program gives positions of BOOLEAN values only; a condition may be of another type
+    if disabled || b.size == 0 || ptype != PType.Bool then
       b.maskPositions(Kernels.trueMask(tree.eval(b)))
     else
       val p = program.positions(b)

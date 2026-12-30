@@ -1118,6 +1118,18 @@ class Planner(
         case other =>
           List(other)
       }
+    items
+      .zipWithIndex
+      .find((r, _) => r.size != items.head.size)
+      .foreach { (r, i) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Every row must have the same number of values: row 1 has ${items
+                .head
+                .size}, but row ${i + 1} has ${r.size}"
+          )
+      }
     val rows: List[List[VExpr]] = items.map(_.map(binder.bind))
     // Without rows, the columns are the declared ones
     val declared =
@@ -1689,7 +1701,9 @@ class Planner(
         bindAll(Binder(this, BindScope(schema)))
         val frozen = collector.frozen
         windowCollector = Some(frozen)
-        (Some(frozen), bindAll(Binder(this, BindScope(frozen.schema))))
+        val bound = bindAll(Binder(this, BindScope(frozen.schema)))
+        // A call in an argument that its function ignores isn't collected
+        (Option.when(frozen.windowCalls.nonEmpty)(frozen), bound)
       finally
         windowCollector = saved
     else

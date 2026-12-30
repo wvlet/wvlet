@@ -158,6 +158,8 @@ object ValueOps:
         JBigDecimal.valueOf(i.toLong)
       case l: Long =>
         JBigDecimal.valueOf(l)
+      case d: Double if d.isNaN || d.isInfinite =>
+        throw castError(d, "decimal")
       case d: Double =>
         JBigDecimal(java.lang.Double.toString(d))
       case s: String =>

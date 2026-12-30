@@ -152,7 +152,10 @@ case class RowFn private[expr] (
           fixed(j) = true
           consts(j) = vs(j).get(0)
         j += 1
-    var i = 0
+    // The size of the texts and lists of this batch
+    val grows = TextSize.growing.contains(name)
+    var made  = 0L
+    var i     = 0
     while i < b.size do
       var hasNull = false
       var j       = 0
@@ -169,7 +172,11 @@ case class RowFn private[expr] (
       if hasNull && !nullSafe then
         out.addNull()
       else
-        out.add(f(row))
+        val v = f(row)
+        if grows then
+          made += TextSize.of(v)
+          TextSize.checkBatch(name, made)
+        out.add(v)
       i += 1
     out.result()
 

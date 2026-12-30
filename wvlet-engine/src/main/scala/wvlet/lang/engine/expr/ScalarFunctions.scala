@@ -492,7 +492,7 @@ object ScalarFunctions:
         case PType.Date =>
           v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay
         case _ =>
-          v.asInstanceOf[Long]
+          DateTimeFunctions.untypedTimestamp("date_trunc", v)
     val day                       = Math.floorDiv(micros, ValueOps.MicrosPerDay).toInt
     val (y, m, _)                 = ValueOps.civilFromDays(day)
     val truncatedDay: Option[Int] =
@@ -561,7 +561,7 @@ object ScalarFunctions:
       case PType.Date =>
         ValueOps.addMonths(v.asInstanceOf[Int], months)
       case _ =>
-        ValueOps.addMonthsToTimestamp(v.asInstanceOf[Long], months)
+        ValueOps.addMonthsToTimestamp(DateTimeFunctions.untypedTimestamp("date_add", v), months)
 
   private def addMicros(ptype: PType, v: Any, micros: Long): Any =
     ptype match
@@ -570,7 +570,7 @@ object ScalarFunctions:
       case PType.Date =>
         v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay + micros
       case _ =>
-        v.asInstanceOf[Long] + micros
+        DateTimeFunctions.untypedTimestamp("date_add", v) + micros
 
   private def dateDiff(unit: String, from: Long, to: Long): Long =
     unit.toLowerCase.stripSuffix("s") match
@@ -709,22 +709,6 @@ object ScalarFunctions:
       cur = t
       i += 1
     prev(b.length)
-
-  /**
-    * How many times repeat copies a value of `size` elements or characters: none for n <= 0, and an
-    * error past what a list or string holds, as DuckDB's "the result is too large"
-    */
-  private def repeatCount(size: Int, n: Long, what: String): Int =
-    if n <= 0 || size == 0 then
-      0
-    else if n > Int.MaxValue / size then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(
-          s"Cannot create a ${what} of size: '${size}' * '${n}', " + "the result is too large"
-        )
-    else
-      n.toInt
 
   private def outOfRange(name: String) = StatusCode
     .INVALID_ARGUMENT
@@ -1110,15 +1094,15 @@ object ScalarFunctions:
           val n = a(1).asInstanceOf[Long]
           if isList(a(0)) then
             val xs = listOf(a(0))
-            Seq.fill(repeatCount(xs.size, n, "list"))(xs).flatten
+            TextFunctions.repeated(xs, n)
           else
             val s = ValueOps.untypedText(a(0))
-            s * repeatCount(s.length, n, "string")
+            TextFunctions.repeated(s, n)
         }
       else
         fn("repeat", Seq(str(args(0)), toLong(args(1))), PType.Str) { a =>
           val s = a(0).asInstanceOf[String]
-          s * repeatCount(s.length, a(1).asInstanceOf[Long], "string")
+          TextFunctions.repeated(s, a(1).asInstanceOf[Long])
         }
     }
     // As DuckDB, a NULL separator leaves the string whole
@@ -1227,16 +1211,15 @@ object ScalarFunctions:
         PType.Str,
         nullGroup
       ) { (a, p, _) =>
-        val m     = p.matcher(a(0).asInstanceOf[String])
         val group =
           if a.length > 2 then
-            a(2).asInstanceOf[Long].toInt
+            a(2).asInstanceOf[Long]
           else
-            0
-        if !nullGroup && m.find() then
-          Option(m.group(group)).getOrElse("")
-        else
+            0L
+        if nullGroup then
           ""
+        else
+          TextFunctions.regexpExtract(a(0).asInstanceOf[String], p, group)
       }
     }
     // DuckDB's strlen counts UTF-8 bytes, unlike length
@@ -1291,9 +1274,9 @@ object ScalarFunctions:
       regexFn("regexp_extract_all", in, args.lift(3), PType.ListT(PType.Str)) { (a, p, _) =>
         val group =
           if a.length > 2 then
-            a(2).asInstanceOf[Long].toInt
+            a(2).asInstanceOf[Long]
           else
-            0
+            0L
         TextFunctions.regexpExtractAll(a(0).asInstanceOf[String], p, group)
       }
     }
@@ -1349,9 +1332,7 @@ object ScalarFunctions:
       )
     }
     reg("chr")(exactly(1)) { args =>
-      fn("chr", Seq(toLong(args.head)), PType.Str)(a =>
-        String(Character.toChars(a(0).asInstanceOf[Long].toInt))
-      )
+      fn("chr", Seq(toLong(args.head)), PType.Str)(a => TextFunctions.chr(a(0).asInstanceOf[Long]))
     }
 
     // ---- numbers ----
@@ -1610,14 +1591,11 @@ object ScalarFunctions:
       else
         fn("epoch", args, PType.Float64)(a => toMicros(t, a(0)).toDouble / ValueOps.MicrosPerSecond)
     reg("date_part", "datepart")(exactly(2)) { args =>
-      val part =
-        args.head match
-          case Const(v, _) =>
-            v.toString
-          case _ =>
-            throw StatusCode
-              .INVALID_ARGUMENT
-              .newException("date_part requires a constant part name")
+      val part = Const
+        .textOf(args.head)
+        .getOrElse(
+          throw StatusCode.INVALID_ARGUMENT.newException("date_part requires a constant part name")
+        )
       val t = args(1).ptype
       part.toLowerCase match
         case "epoch" =>
@@ -1807,22 +1785,23 @@ object ScalarFunctions:
       Const(QueryClock.micros(), PType.TimestampTz)
     }
     reg("date_trunc", "datetrunc")(exactly(2)) { args =>
-      val unit =
-        args.head match
-          case Const(v, _) =>
-            v.toString
-          case _ =>
-            throw StatusCode.INVALID_ARGUMENT.newException("date_trunc requires a constant unit")
+      val unit = Const
+        .textOf(args.head)
+        .getOrElse(
+          throw StatusCode.INVALID_ARGUMENT.newException("date_trunc requires a constant unit")
+        )
       val t =
         args(1).ptype match
           case PType.Str =>
             PType.Timestamp
-          case PType.TimeT =>
+          case t @ (PType.Date | PType.Null | PType.AnyT) =>
+            t
+          case t if t.isTimestamp =>
+            t
+          case other =>
             throw StatusCode
               .INVALID_ARGUMENT
-              .newException("No function matches date_trunc(VARCHAR, TIME)")
-          case other =>
-            other
+              .newException(s"No function matches date_trunc(VARCHAR, ${sqlTypeName(other)})")
       val in =
         if args(1).ptype == PType.Str then
           CastExpr(args(1), PType.Timestamp)
@@ -1832,12 +1811,11 @@ object ScalarFunctions:
       fn("date_trunc", Seq(in), t)(DateBucket(unit)(a => dateTrunc(unit, t, a(0))))
     }
     reg("date_diff", "datediff")(exactly(3)) { args =>
-      val unit =
-        args.head match
-          case Const(v, _) =>
-            v.toString
-          case _ =>
-            throw StatusCode.INVALID_ARGUMENT.newException("date_diff requires a constant unit")
+      val unit = Const
+        .textOf(args.head)
+        .getOrElse(
+          throw StatusCode.INVALID_ARGUMENT.newException("date_diff requires a constant unit")
+        )
       val t1 = args(1).ptype
       val t2 = args(2).ptype
       fn("date_diff", Seq(args(1), args(2)), PType.Int64)(a =>

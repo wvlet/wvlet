@@ -124,6 +124,16 @@ class WindowCollector(
       !Set("first", "last").contains(name)
     then
       unsupported("RESPECT NULLS")
+    if (b.receiver(f) ++ f.args ++ window.partitionBy ++ window.orderBy).exists(
+        Binder.containsWindow
+      )
+    then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"The window function ${name} can't take the result of another window function: compute " +
+            "the inner one in a query below"
+        )
     val bound = (b.receiver(f) ++ Binder.callArgs(f)).map(b.bind)
     WindowCall.checkArgCount(name, bound.size)
     val args  = ArgumentRules.check(name, bound)
