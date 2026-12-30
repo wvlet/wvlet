@@ -11,7 +11,8 @@ An application can open the Wvlet engine in its own process, run Wvlet queries o
 | --- | --- | --- |
 | [Java and Scala](../bindings/jvm.md) | `WvletEmbed` | JVM values or JSON |
 | [Python](../bindings/python.md) (preview) | `wvlet.connect()` | Tuples or dicts of Python values |
-| [Rust](../bindings/rust.md) (preview) | The `wvlet` crate over `libwvlet` |
+| [Rust](../bindings/rust.md) (preview) | The `wvlet` crate over `libwvlet` | Your own types, or values by column |
+| [Node.js](../bindings/typescript.md) (preview) | `open()` of `@wvlet/wvlet/engine` | Objects of JavaScript values |
 | [C, C++, and other languages](../bindings/c.md) (preview) | `libwvlet`'s C API, through a C foreign function interface | JSON |
 
 ```python
