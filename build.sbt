@@ -60,6 +60,8 @@ ThisBuild / versionScheme := Some("pvp")
 // repo.wvlet.org (see design/releasing.md)
 ThisBuild / publishTo := localStaging.value
 
+val uniTestFramework = new TestFramework("wvlet.uni.test.Framework")
+
 val buildSettings = Seq[Setting[?]](
   organization      := "org.wvlet.lang",
   description       := "wvlet: A flow-style query language",
@@ -87,6 +89,9 @@ val buildSettings = Seq[Setting[?]](
   // Tell the runtime that we are running tests in SBT
   Test / testOptions += Tests.Setup(() => sys.props("wvlet.sbt.testing") = "true"),
   Test / javaOptions += "-Dwvlet.sbt.testing=true",
+  // Under CI, uni would write a suite's logs to sbt's connection to the forked tests. A log of an
+  // interrupted thread closes it, and all later results are lost (sbt/sbt#10225)
+  Test / testOptions += Tests.Argument(uniTestFramework, "--no-log-capture"),
   Test / parallelExecution := false,
   Test / logBuffered       := false,
   libraryDependencies +=
@@ -94,7 +99,7 @@ val buildSettings = Seq[Setting[?]](
     // Scala.js workaround in the linked thread only applies to JS/JVM, so keep it out of the
     // shared cross-project deps.
     "org.wvlet.uni" %% "uni-test" % UNI_VERSION % Test,
-  testFrameworks += new TestFramework("wvlet.uni.test.Framework"),
+  testFrameworks += uniTestFramework,
   // Don't use pipelining as it tends to slowdown the build
   usePipelining := false
 )
