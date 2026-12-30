@@ -21,7 +21,12 @@ import java.nio.ByteBuffer
 
 /** The log records, messages, checkpoints, runs, and rows of the OLTP engine */
 class OltpCodecsFuzzTest extends ReaderFuzzTest:
-  override protected def corpusDir: String = "../src/test/resources/fuzz"
+  // The tests of the JVM run in wvlet-oltp/.jvm
+  override protected def corpusDir: String =
+    if isScalaNative then
+      "wvlet-oltp/src/test/resources/fuzz"
+    else
+      "../src/test/resources/fuzz"
 
   private val records = (1 to 3).map(v =>
     TxnRecord(

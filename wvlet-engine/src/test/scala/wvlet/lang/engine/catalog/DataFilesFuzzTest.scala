@@ -17,12 +17,10 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.ReaderFuzzTest
 import wvlet.uni.cloud.parquet.ByteSource
 import wvlet.uni.cloud.parquet.ParquetException
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.ListOptions
 import wvlet.uni.json.JSONParseException
-
-import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.Paths
-import scala.jdk.CollectionConverters.*
 
 /** JSON, CSV, and Parquet files that a query reads */
 class DataFilesFuzzTest extends ReaderFuzzTest:
@@ -35,10 +33,19 @@ class DataFilesFuzzTest extends ReaderFuzzTest:
 
   // The file is on disk, so that it is read in parts
   private def withFile(name: String, bytes: Array[Byte])(body: String => Unit): Unit =
-    val f = Files.write(folder.resolve(s"${Thread.currentThread().threadId}-${name}"), bytes)
-    body(f.toString)
+    // Readers may keep a file by its name
+    written += 1
+    val path = folder.resolve(s"${written}-${name}")
+    FileSystem.writeBytes(path, bytes)
+    try body(path.path)
+    finally FileSystem.delete(path)
 
-  private lazy val folder = Files.createDirectories(Paths.get("target/fuzz-files"))
+  private var written = 0
+
+  private lazy val folder =
+    val dir = IOPath.parse("target/fuzz-files")
+    FileSystem.createDirectoryIfNotExists(dir)
+    dir
 
   test("should end any JSON file in rows or an error") {
     val seeds = Seq(
@@ -72,17 +79,16 @@ class DataFilesFuzzTest extends ReaderFuzzTest:
   }
 
   test("should end any Parquet footer in a file or an error") {
-    val folder = Files.walk(Path.of("spec/lstore/1.0-vector-indexes/db"))
-    val files  =
-      try folder
-          .iterator()
-          .asScala
-          .filter(p => p.toString.endsWith(".parquet") && Files.size(p) < 4000)
-          .toVector
-          .sorted
-          .take(6)
-          .map(Files.readAllBytes)
-      finally folder.close()
+    val files = FileSystem
+      .list(
+        IOPath.parse("spec/lstore/1.0-vector-indexes/db"),
+        ListOptions.default.withRecursive(true)
+      )
+      .filter(_.fileName.endsWith(".parquet"))
+      .sortBy(_.path)
+      .map(FileSystem.readBytes)
+      .filter(_.length < 4000)
+      .take(6)
     files.nonEmpty shouldBe true
     files.foreach(f => ParquetFooterReader.open(ByteSource.ofBytes(f)))
     fuzz("parquet-footer")

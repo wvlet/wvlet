@@ -16,9 +16,7 @@ package wvlet.lang.engine.exec
 import wvlet.lang.engine.vector.Interval
 
 import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.io.ByteArrayInputStream
 import java.math.BigDecimal as JBigDecimal
 import scala.collection.AbstractMapView
 import scala.collection.immutable.ListMap
@@ -59,7 +57,7 @@ object SpillValues:
 
   /** `n` values from the `length` bytes of `bytes` at `offset`, written by [[encode]] */
   def decode(bytes: Array[Byte], offset: Int, length: Int, n: Int): Array[AnyRef] =
-    val in = DataInputStream(ByteArrayInputStream(bytes, offset, length))
+    val in = WireInput.Message(bytes, offset, length)
     WireInput.checkCount(n, 1, in.available())
     val out = new Array[AnyRef](n)
     var i   = 0
@@ -135,7 +133,7 @@ object SpillValues:
       out.writeChar(s.charAt(i))
       i += 1
 
-  private def get(in: DataInputStream): Any =
+  private def get(in: WireInput.Message): Any =
     in.readByte().toInt match
       case VNull =>
         null
@@ -163,13 +161,13 @@ object SpillValues:
       case VBytes =>
         WireInput.bytes(in)
       case VMap =>
-        ListMap.from(Entries(in, WireInput.count(in, 2)))
+        in.nested(ListMap.from(Entries(in, WireInput.count(in, 2))))
       case VList =>
         val n = WireInput.count(in)
         val b = List.newBuilder[Any]
         var i = 0
         while i < n do
-          b += get(in)
+          b += in.nested(get(in))
           i += 1
         b.result()
       case other =>
@@ -179,7 +177,7 @@ object SpillValues:
     * The `n` entries of a map that follow, read as they are iterated, once. `ListMap.from` takes
     * the keys of a map view as distinct, where its builder compares each key with all before it
     */
-  private class Entries(in: DataInputStream, n: Int) extends AbstractMapView[Any, Any]:
+  private class Entries(in: WireInput.Message, n: Int) extends AbstractMapView[Any, Any]:
     def get(key: Any): Option[Any]     = throw UnsupportedOperationException("get")
     def iterator: Iterator[(Any, Any)] =
       Iterator.fill(n)(SpillValues.get(in) -> SpillValues.get(in))

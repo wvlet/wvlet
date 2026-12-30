@@ -37,10 +37,13 @@ jobs:
           # Fewer seconds, since the JVM's jobs look for most crashes. These look for the ones of
           # the platform
           - name: scala-js
-            tests: langJS/testOnly *FuzzTest;engineJS/testOnly *FuzzTest
+            tests: langJS/testOnly *FuzzTest;engineJS/testOnly *FuzzTest;runnerJS/testOnly *FuzzTest
             seconds: 120
           - name: scala-native
             tests: langNative/testOnly *FuzzTest;engineNative/testOnly *FuzzTest
+            seconds: 120
+          - name: scala-native-oltp
+            tests: oltpNative/testOnly *FuzzTest;runnerNative/testOnly *FuzzTest
             seconds: 120
     timeout-minutes: 120
     steps:
@@ -55,7 +58,7 @@ jobs:
         with:
           node-version: '24'
       - name: Install native dependencies
-        if: matrix.name == 'scala-native'
+        if: startsWith(matrix.name, 'scala-native')
         run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
       - name: Fuzz
         run: ./sbt "$TESTS"
