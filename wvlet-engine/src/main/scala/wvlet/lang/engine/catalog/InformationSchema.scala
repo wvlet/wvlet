@@ -28,8 +28,17 @@ import scala.util.control.NonFatal
   */
 object InformationSchema:
 
-  /** The information_schema view `name` names (qualified by any catalog), if it is one */
-  def find(catalog: EngineCatalog, name: String): Option[TableSource] =
+  /**
+    * The information_schema view `name` names (qualified by any catalog), if it is one
+    *
+    * @param listed
+    *   the tables that a view lists, by its name; None for all
+    */
+  def find(
+      catalog: EngineCatalog,
+      name: String,
+      listed: String => Option[String => Boolean]
+  ): Option[TableSource] =
     name.toLowerCase.split("\\.").takeRight(2) match
       case Array("information_schema", "schemata") =>
         Some(
@@ -40,9 +49,11 @@ object InformationSchema:
           )
         )
       case Array("information_schema", "tables") =>
-        val rows =
+        val isListed = listed("tables").getOrElse(_ => true)
+        val rows     =
           catalog
             .registeredTables
+            .filter(t => isListed(t.name))
             .map { t =>
               qualified(t.name) :+ (
                 if t.isInstanceOf[ViewSource] then
@@ -50,7 +61,13 @@ object InformationSchema:
                 else
                   "BASE TABLE"
               )
-            } ++ catalog.views.map((v, _) => qualified(v) :+ "VIEW")
+            } ++
+            catalog
+              .views
+              .collect {
+                case (v, _) if isListed(v) =>
+                  qualified(v) :+ "VIEW"
+              }
         Some(
           table(
             "tables",
@@ -64,7 +81,13 @@ object InformationSchema:
           )
         )
       case Array("information_schema", "columns") =>
-        Some(table("columns", columnFields, columnRows(catalog)))
+        Some(
+          table(
+            "columns",
+            columnFields,
+            columnRows(catalog, listed("columns").getOrElse(_ => true))
+          )
+        )
       case _ =>
         None
 
@@ -84,9 +107,10 @@ object InformationSchema:
     "data_type"        -> PType.Str
   )
 
-  private def columnRows(catalog: EngineCatalog): Seq[Seq[Any]] =
+  private def columnRows(catalog: EngineCatalog, isListed: String => Boolean): Seq[Seq[Any]] =
     val tableColumns = catalog
       .registeredTables
+      .filter(t => isListed(t.name))
       .flatMap { src =>
         // A table whose schema can't be read (e.g. a deleted file) is listed without columns
         try
@@ -95,7 +119,7 @@ object InformationSchema:
           case NonFatal(_) =>
             None
       }
-    (tableColumns ++ catalog.views).flatMap { (t, cols) =>
+    (tableColumns ++ catalog.views.filter((v, _) => isListed(v))).flatMap { (t, cols) =>
       cols
         .zipWithIndex
         .map { case ((c, tpe), i) =>

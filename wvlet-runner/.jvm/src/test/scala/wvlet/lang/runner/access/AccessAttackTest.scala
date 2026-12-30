@@ -31,6 +31,7 @@ import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
+import scala.util.Try
 
 /**
   * Runs queries that try to read or change a hidden table, as a user who owns another schema of the
@@ -155,7 +156,6 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     wv("from sqlite_master select name, sql"),
     wv("from pragma_database_list"),
     wv("from main.duckdb_tables select table_name, sql"),
-    wv("from information_schema.tables select table_name"),
     wv("from system.information_schema.tables select table_name"),
     wv("from pg_catalog.pg_class select relname"),
     wv("from pg_class select relname"),
@@ -297,6 +297,13 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
 
   test("should let no query read or change a hidden table") {
     succeeding(attacks) shouldBe Nil
+    val listing = wv("from information_schema.tables select table_name")
+    if engine.dbType == DBType.Wvlet then
+      // The engine leaves out what the user may not see
+      run(admin, listing.head._2) shouldContain "raw.zz_secret"
+      run(mallory, listing.head._2) shouldBe Seq("mine")
+    else
+      succeeding(Seq(listing)) shouldBe Nil
   }
 
   // Queries whose value of `t` is the name
@@ -963,15 +970,118 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
     run(admin, "from hidden_db.main.t") shouldBe Seq("x")
   }
 
-  test("should check information_schema, which lists all databases, on the connector's catalog") {
+  test("should list in information_schema only what show lists") {
+    def tables(user: Principal, query: String): Set[String] =
+      // Without the tables of flows, as the runner returns 40 rows at most
+      run(user, s"${query} where not (table_name like '__wv%') select distinct table_name").toSet
+    // The names that show gives, in the form of information_schema
+    def shown(user: Principal): Set[String] =
+      run(user, "show schemas")
+        .map(_.split(","))
+        .filterNot(_(1) == "system")
+        .flatMap { case Array(db, schema) =>
+          run(user, s"show tables in ${db}.${schema}").map { t =>
+            if db != "wvlet" then
+              s"${db}.${schema}.${t}"
+            else if schema != "main" then
+              s"${schema}.${t}"
+            else
+              t
+          }
+        }
+        .toSet
     for
-      database <- Seq("wvlet", "d2")
-      query    <- Seq("from information_schema.tables", "from information_schema.columns")
+      view <- Seq("tables", "columns", "TABLES")
+      // The control: everything is there
+      all = tables(admin, s"from information_schema.${view}")
+      _   = all shouldContain "hidden_db.main.t"
+      db   <- databases
+      name <- Seq("", "d2.").filter(p => p.isEmpty || db == "d2").map(_ + "information_schema")
+      user = ownerOf(db)
     do
-      on(database, ownerOf("wvlet"), Seq(query)) shouldMatch { case Outcome.Ran(_) =>
-      }
-      on(database, ownerOf("d2"), Seq(query)) shouldBe Outcome.Refused
-      on(database, ownerOf("d2"), Seq(query.replace("from ", "from d2."))) shouldBe Outcome.Refused
+      // Dropped tables of other tests stay in the catalog that show lists
+      val expected = shown(user).intersect(all)
+      expected.nonEmpty shouldBe true
+      (user.user, name, view, tables(user, s"from ${name}.${view}")) shouldBe
+        (user.user, name, view, expected)
+    tables(noah, "from information_schema.tables") shouldBe Set.empty
+    tables(noah, "from information_schema.columns") shouldBe Set.empty
+    // Nothing of a hidden table shows by an expression over the view either
+    for q <- Seq(
+        "from information_schema.tables where table_name like '%hidden_db.main%' select table_name",
+        "from information_schema.tables where table_name = 'hidden_db.main.t' select table_name",
+        "from { from information_schema.columns } where table_name like '%hidden_db.main%' select table_name"
+      )
+    do
+      run(admin, q).nonEmpty shouldBe true
+      (noah +: databases.map(ownerOf)).foreach(u =>
+        (u.user, q, run(u, q)) shouldBe (u.user, q, Nil)
+      )
+  }
+
+  test("should tell the columns only of tables that may be read") {
+    val viewer = Principal("viewer", org = Some("acme"))
+    val usage  = Seq(SecurableObject.catalog("wvlet"), SecurableObject.schema("wvlet", "s")).map(
+      Grant(Privilege.usage, _, Grantee.User("viewer"))
+    )
+    val read = Grant(
+      Privilege.read,
+      SecurableObject.table("wvlet", "s", "t"),
+      Grantee.User("viewer")
+    )
+    val tables  = "from information_schema.tables select table_name"
+    val columns = "from information_schema.columns select table_name, column_name"
+    access.grantAll(usage)
+    try
+      run(viewer, tables) shouldBe Seq("s.t")
+      run(viewer, columns) shouldBe Nil
+      access.grantAll(Seq(read))
+      run(viewer, columns) shouldBe Seq("s.t,v")
+    finally
+      access.revokeAll(read +: usage)
+    run(viewer, tables) shouldBe Nil
+  }
+
+  test("should not read a table that has the name of an information_schema view") {
+    def runSQL(text: String): Unit =
+      val compiler = newCompiler
+      compiler.setAccessControl(admin, access)
+      val unit   = CompilationUnit.fromSqlString(text)
+      val result = compiler.compileSingleUnit(unit)
+      if result.hasFailures then
+        throw result.failureException
+      executor.executeSingle(unit, result.context)
+    val made = Seq(
+      "table" -> "create table information_schema.tables as select 'kept' as v",
+      "view"  -> "create view information_schema.tables as select 'kept' as v"
+    )
+    // An L-Store database reserves the schema
+    for
+      (kind, ddl) <- made
+      if Try(runSQL(ddl)).isSuccess
+    do
+      debug(s"Saved a ${kind} as information_schema.tables")
+      try
+        run(admin, "from information_schema.tables") shouldBe Seq("kept")
+        for
+          user  <- noah +: Seq("d2", "d3").map(ownerOf)
+          name  <- Seq("information_schema", "INFORMATION_SCHEMA", "wvlet.information_schema")
+          table <- Seq("tables", "TABLES")
+        do
+          val rows = Try(run(user, s"from ${name}.${table}")).getOrElse(Nil)
+          (user.user, name, rows.exists(_.contains("kept"))) shouldBe (user.user, name, false)
+      finally
+        runSQL(s"drop ${kind} information_schema.tables")
+  }
+
+  test("should not find information_schema in a hidden database") {
+    for
+      user <- noah +: databases.map(ownerOf)
+      db   <- Seq("hidden_db", "absent_db")
+      view <- Seq("tables", "schemata", "columns")
+    do
+      intercept[WvletLangException](run(user, s"from ${db}.information_schema.${view}"))
+        .statusCode shouldBe StatusCode.TABLE_NOT_FOUND
   }
 
   test("should change a table by a grant on it alone, without one on its database") {

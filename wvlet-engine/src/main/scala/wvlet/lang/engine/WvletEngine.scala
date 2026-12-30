@@ -24,6 +24,7 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
+import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.parser.SqlParser
@@ -117,11 +118,21 @@ class WvletEngine(
 
   private class DefaultResolver(using ctx: Context) extends SourceResolver:
     def tableSource(name: String, fullName: String): Option[TableSource] = catalog
-      .informationSchema(fullName)
+      .informationSchema(fullName, AccessCheck.listedTables)
+
+    override def filteredView(fullName: String): Option[TableSource] =
+      if AccessCheck.isRestricted then
+        tableSource(fullName, fullName)
+      else
+        None
 
     def fileSource(path: String): Option[TableSource] = engineFileSource(path)
 
-    def parseSql(r: RawSQL): Relation = ViewSource.expand(parseRawSql(r), catalog)
+    def parseSql(r: RawSQL): Relation = ViewSource.expand(
+      parseRawSql(r),
+      catalog,
+      filteredView(_).isDefined
+    )
 
   end DefaultResolver
 
@@ -284,7 +295,8 @@ class WvletEngine(
   // The query with its models and views in place
   private def expanded(r: Relation)(using ctx: Context): Relation = ViewSource.expand(
     GenSQL.expand(r, ctx),
-    catalog
+    catalog,
+    DefaultResolver().filteredView(_).isDefined
   )
 
   /**
@@ -296,7 +308,14 @@ class WvletEngine(
   )(using ctx: Context): ViewSource = asQuery {
     val body   = ViewSource.viewBody(GenSQL.expand(query, ctx), fullNameOf, parseRawSql(_))
     val schema = withPlanningMemory(
-      physicalPlan(ViewSource.expand(body, catalog, List(name.toLowerCase))).schema
+      physicalPlan(
+        ViewSource.expand(
+          body,
+          catalog,
+          DefaultResolver().filteredView(_).isDefined,
+          List(name.toLowerCase)
+        )
+      ).schema
     )
     ViewSource(name, schema.mapFields(_.noQualifier), body)
   }

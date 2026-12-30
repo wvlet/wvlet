@@ -170,10 +170,17 @@ class ConnectorDatabaseAccessTest extends SeveralConnectors:
   test("should not list all databases to the owner of one") {
     for connector <- Seq("w1", "w2", "duck") do
       run(admin, s"use connector ${connector}")
-      val e = intercept[WvletLangException](
-        run(Principal("d2_owner", org = Some("acme")), "from d2.information_schema.tables")
-      )
-      Set(StatusCode.PERMISSION_DENIED, StatusCode.TABLE_NOT_FOUND) shouldContain e.statusCode
+      try
+        val rows = run(
+          Principal("d2_owner", org = Some("acme")),
+          "from d2.information_schema.tables select table_name"
+        )
+        // Only a Wvlet engine leaves out what the user may not see
+        (connector, connector != "duck") shouldBe (connector, true)
+        (connector, rows.filterNot(_.startsWith("d2."))) shouldBe (connector, Nil)
+      catch
+        case e: WvletLangException =>
+          Set(StatusCode.PERMISSION_DENIED, StatusCode.TABLE_NOT_FOUND) shouldContain e.statusCode
   }
 
   test("should check the names of a flow's stages where their connector reads them") {

@@ -3234,8 +3234,14 @@ class EngineCatalog private (
   /**
     * information_schema views of this catalog (`schemata`, `tables`, `columns`); see
     * [[InformationSchema]]
+    *
+    * @param listed
+    *   the tables that a view lists, by its name; None for all
     */
-  def informationSchema(name: String): Option[TableSource] = InformationSchema.find(this, name)
+  def informationSchema(
+      name: String,
+      listed: String => Option[String => Boolean]
+  ): Option[TableSource] = InformationSchema.find(this, name, listed)
 
   // Relations the engine's owner defines outside this catalog (e.g. an embedded engine's models),
   // listed in information_schema as views: (name, (column name, Wvlet type name))
