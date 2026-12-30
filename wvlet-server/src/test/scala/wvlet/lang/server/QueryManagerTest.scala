@@ -589,12 +589,13 @@ class QueryManagerTest extends UniTest:
     withService(QueryManagerConfig().withMaxFinishedQueries(1)) { (service, listener) =>
       val first = service.enqueue(QueryRequest(query = "select 1"))
       listener.release(first.queryId)
-      awaitFinished(service, first.queryId)
+      eventually(service.stats.finished == 1)
 
       val second = service.enqueue(QueryRequest(query = "select 2"))
       listener.release(second.queryId)
-      awaitFinished(service, second.queryId)
-      eventually(service.stats.finished == 1)
+      eventually(service.liveStatusOf(first.queryId).isEmpty)
+      service.stats.finished shouldBe 1
+      statusOf(service, second.queryId) shouldBe QueryStatus.FINISHED
 
       intercept[WvletLangException] {
         statusOf(service, first.queryId)
@@ -606,7 +607,8 @@ class QueryManagerTest extends UniTest:
     withService(QueryManagerConfig().withFinishedQueryRetention(1.millis)) { (service, listener) =>
       val q = service.enqueue(QueryRequest(query = "select 1"))
       listener.release(q.queryId)
-      eventually(service.stats.running == 0 && listener.eventsOf(q.queryId).size == 3)
+      eventually(service.stats.finished == 1)
+      // Past the retention
       Thread.sleep(10)
       // Eviction runs on the next submission
       val next = service.enqueue(QueryRequest(query = "select 2"))
