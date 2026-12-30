@@ -33,11 +33,15 @@ p.add_argument("--trino", required=True)
 p.add_argument("--spec", required=True, help="spec folder of the repository")
 p.add_argument("--hive-image", default="apache/hive:4.2.1")
 p.add_argument("--memory", type=int, default=64, help="GB for the engine on each host")
+p.add_argument("--server-memory", type=int, help="GB for the server instead (default: --memory where it runs queries, or 16)")
+p.add_argument("--worker-java", default="", help="more JVM options for the workers")
+p.add_argument("--server-java", default="", help="more JVM options for the server")
+p.add_argument("--list", help="run the lines of this file in the form of list-<engine>.tsv, such as the sequence of another run")
 p.add_argument("--rounds", type=int, default=3)
 p.add_argument("--limit", type=int, default=600, help="seconds per query")
 p.add_argument("--no-warm-up", action="store_true", help="for data larger than the memory")
 p.add_argument("--out", default="runs.jsonl")
-p.add_argument("--parameters", choices=["old", "new"], default="old", help="which parameter sets of the queries")
+p.add_argument("--parameters", choices=["old", "new", "newest"], default="old", help="which parameter sets of the queries")
 o = p.parse_args()
 
 D = os.path.abspath(o.dir)
@@ -51,7 +55,7 @@ CORES = os.cpu_count()
 
 # TPC-H 2.4: the values that the specification lets vary, as (text in spec/tpch, other values)
 # The parameters of each query: those of the spec folder, then other sets, which replace them. The
-# sets `old` were used to develop the policy, and `new` only to confirm it
+# sets `old` were used to develop the policy, and `new` and `newest` (TPC-DS only) to confirm it
 TPCH = {
     "q1": [("1998-09-02", "1998-08-15", "1998-09-28", "1998-09-10", "1998-08-28")],
     "q2": [("p_size = 15", "p_size = 38", "p_size = 7", "p_size = 24", "p_size = 41"), ("BRASS", "TIN", "STEEL", "COPPER", "NICKEL"), ("EUROPE", "ASIA", "AMERICA", "AFRICA", "MIDDLE EAST")],
@@ -79,17 +83,17 @@ TPCH = {
 
 # Of the TPC-DS queries without a year or month
 TPCDS = {
-    "q03": [("i_manufact_id = 128", "i_manufact_id = 436", "i_manufact_id = 77")],
-    "q09": [("between 1 and 20", "between 2 and 19", "between 1 and 18")],
-    "q24": [("'peach'", "'pale'", "'chiffon'")],
-    "q28": [("between 0 and 5", "between 1 and 5", "between 0 and 4")],
-    "q41": [("738", "700", "850")],
-    "q44": [("ss_store_sk = 4", "ss_store_sk = 7", "ss_store_sk = 10")],
-    "q84": [("'Edgewood'", "'Fairview'", "'Midway'"), ("38128", "30128", "50128")],
-    "q88": [("hd_dep_count = 4", "hd_dep_count = 3", "hd_dep_count = 1")],
-    "q90": [("hd_dep_count = 6", "hd_dep_count = 3", "hd_dep_count = 8")],
-    "q93": [("'reason 28'", "'reason 30'", "'reason 12'")],
-    "q96": [("t_hour = 20", "t_hour = 8", "t_hour = 16")],
+    "q03": [("i_manufact_id = 128", "i_manufact_id = 436", "i_manufact_id = 77", "i_manufact_id = 212", "i_manufact_id = 350")],
+    "q09": [("between 1 and 20", "between 2 and 19", "between 1 and 18", "between 3 and 20", "between 1 and 19")],
+    "q24": [("'peach'", "'pale'", "'chiffon'", "'orchid'", "'saddle'")],
+    "q28": [("between 0 and 5", "between 1 and 5", "between 0 and 4", "between 1 and 4", "between 0 and 3")],
+    "q41": [("738", "700", "850", "780", "660")],
+    "q44": [("ss_store_sk = 4", "ss_store_sk = 7", "ss_store_sk = 10", "ss_store_sk = 2", "ss_store_sk = 8")],
+    "q84": [("'Edgewood'", "'Fairview'", "'Midway'", "'Oakland'", "'Riverside'"), ("38128", "30128", "50128", "20128", "44128")],
+    "q88": [("hd_dep_count = 4", "hd_dep_count = 3", "hd_dep_count = 1", "hd_dep_count = 5", "hd_dep_count = 7")],
+    "q90": [("hd_dep_count = 6", "hd_dep_count = 3", "hd_dep_count = 8", "hd_dep_count = 2", "hd_dep_count = 5")],
+    "q93": [("'reason 28'", "'reason 30'", "'reason 12'", "'reason 21'", "'reason 7'")],
+    "q96": [("t_hour = 20", "t_hour = 8", "t_hour = 16", "t_hour = 11", "t_hour = 14")],
 }
 
 
@@ -128,12 +132,29 @@ def tables(data):
     return sorted(os.listdir(f"{D}/tables/{data}"))
 
 
+YEAR = r"(?<![\d.])(199[89]|200[0-3])(?=['\-Q\s,)+]|$)"
+MONTHS = r"(?<![\d.])(11[789]\d|12[012]\d)(?![\d.])"
+
+
+def moved(text, years):
+    text = re.sub(YEAR, lambda m: str(int(m[1]) + years), text)
+    return re.sub(MONTHS, lambda m: str(int(m[1]) + 12 * years), text) if "month_seq" in text else text
+
+
 def other_months(text, i):
-    """The query for the next year (1) or the one before (2), within the five years of the sales"""
-    year = r"(?<![\d.])(199[89]|200[0-3])(?=['\-Q\s,)+]|$)"
-    years = [int(y) for y in re.findall(year, text)]
+    """The query for the next year (1) or the one before (2), within the five years of the sales, or
+    for years that neither of these reads (3 and 4)"""
+    years = [int(y) for y in re.findall(YEAR, text)]
     # Those that the query computes, such as 1999 + 1
     years += [int(y) + int(sign + n) for y, sign, n in re.findall(r"(?<![\d.])(199[89]|200[0-3]) *([+-]) *(1)\b", text)]
+    if i > 2:
+        # The months count from 1900
+        months = [int(m) for m in re.findall(MONTHS, text)] if "month_seq" in text else []
+        read = years + [1900 + m // 12 for m in months] + [1901 + m // 12 for m in months if "+ 23" in text]
+        used = {text, other_months(text, 1), other_months(text, 2)}
+        steps = [s for s in (2, -2, 3, -3, 1, -1, 4, -4) if read and 1998 <= min(read) + s and max(read) + s <= 2002]
+        found = [t for t in (moved(text, s) for s in steps) if t not in used]
+        return found[i - 3] if len(found) > i - 3 else text
     step = {1: 1, 2: -1}[i]
     if "+ 23" in text and not years:
         # Two years of months, of which the later ones would be after the sales
@@ -143,8 +164,7 @@ def other_months(text, i):
         step *= -2
         if not (1998 <= min(years) + step and max(years) + step <= 2002):
             return text
-    text = re.sub(year, lambda m: str(int(m[1]) + step), text)
-    return re.sub(r"(?<![\d.])(11[789]\d|12[012]\d)(?![\d.])", lambda m: str(int(m[1]) + 12 * step), text) if "month_seq" in text else text
+    return moved(text, step)
 
 
 def queries(data):
@@ -156,7 +176,7 @@ def queries(data):
     for q in names:
         text = open(f"{o.spec}/{suite}/{q}.wv").read()
         tpch = suite == "tpch"
-        for i in {"old": (0, 1, 2) if tpch else (0,), "new": (3, 4) if tpch else (1, 2)}[o.parameters]:
+        for i in {"old": (0, 1, 2) if tpch else (0,), "new": (3, 4) if tpch else (1, 2), "newest": () if tpch else (3, 4)}[o.parameters]:
             t = text
             for old, *new in (TPCH[q] if tpch else TPCDS.get(q, [])):
                 if old not in t:
@@ -444,7 +464,7 @@ def stop_hive():
 
 def start_workers():
     for i in (0, 1):
-        cmd = (f"mkdir -p {D}/worker; cd {D}/worker; WVLET_CLUSTER_TOKEN={TOKEN} setsid nohup {JAVA} -Xmx{o.memory}g -Dwvlet.engine.optimizer.disabled=distributed_local_versions -cp '{CP}' "
+        cmd = (f"mkdir -p {D}/worker; cd {D}/worker; WVLET_CLUSTER_TOKEN={TOKEN} setsid nohup {JAVA} -Xmx{o.memory}g {o.worker_java} -Dwvlet.engine.optimizer.disabled=distributed_local_versions -cp '{CP}' "
                f"wvlet.lang.engine.distributed.ClusterWorkerMain --coordinator http://{MASTER}:{CLUSTER} --host {HOSTS[i]} --advertise {HOSTS[i]} "
                f"--slots {CORES // 2} --spool-dir {D}/worker/spool > {D}/worker/worker{i}.log 2>&1 < /dev/null & echo $! > {D}/worker/pid")
         (sh if i == 0 else other)(cmd)
@@ -476,7 +496,7 @@ def run(engine, wanted):
         lines += [f"{t}\t{ps}\t{engine}\t{r}\t{profile}\t{f}" for r in range(1 if o.no_warm_up else 0, o.rounds + 1) for t, ps, f in (qs if r else warm)]
     listed = f"{D}/list-{engine}.tsv"
     os.makedirs(f"{D}/work", exist_ok=True)
-    write(listed, "\n".join(lines) + "\n")
+    write(listed, open(o.list).read() if o.list else "\n".join(lines) + "\n")
     try:
         if engine == "trino":
             start_trino(datas)
@@ -488,7 +508,7 @@ def run(engine, wanted):
             sys.exit(f"No engine {engine}")
         env = {**os.environ, "JAVA_HOME": o.jdk, "WVLET_HOME": f"{D}/home/.wvlet", "WVLET_CLUSTER_TOKEN": TOKEN, "BENCH_CLUSTER_HOST": MASTER}
         out = open(f"{D}/server-{engine}.log", "a")
-        r = subprocess.run([JAVA, f"-Xmx{o.memory if engine in ('local', 'auto') else 16}g", f"-Duser.home={D}/home", 
+        r = subprocess.run([JAVA, f"-Xmx{o.server_memory or (o.memory if engine in ('local', 'auto') else 16)}g", *o.server_java.split(), f"-Duser.home={D}/home",
                             # The copies of a file on two hosts may have other times
                             "-Dwvlet.engine.optimizer.disabled=distributed_local_versions", "-cp",
                             f"{CP}:{os.path.abspath(o.bench_jar)}", "wvlet.lang.server.DispatchBench", D, listed, f"{D}/{o.out}", str(o.limit),
