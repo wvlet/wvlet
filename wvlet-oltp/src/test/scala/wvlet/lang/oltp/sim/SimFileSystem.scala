@@ -50,6 +50,8 @@ class SimCrash(msg: String) extends RuntimeException(msg)
   * the middle of a write, which then lands as unsynced bytes. Only the calls the OLTP log tier uses
   * are implemented.
   *
+  * Threads may share it, as a store's log, flush, and compaction do: each call runs under one lock.
+  *
   * @param crashRate
   *   the chance that a change crashes the caller, while armed
   * @param keepUnsynced
@@ -81,17 +83,19 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
   var forgetFailedSyncs: Boolean = false
 
   /** The number of file handles opened and not yet closed */
-  var openHandles: Int = 0
+  def openHandles: Int = synchronized(handles)
+  private var handles  = 0
 
   private def segs(p: IOPath): Seq[String] = p.normalize.segments
 
-  private def lookup(p: IOPath): Option[Entry] =
+  private def lookup(p: IOPath): Option[Entry] = synchronized {
     segs(p).foldLeft(Option[Entry](root)) {
       case (Some(d: Dir), name) =>
         d.entries.get(name)
       case _ =>
         None
     }
+  }
 
   private def dirOf(p: IOPath): Dir =
     lookup(p) match
@@ -139,7 +143,7 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
     * Leaves what a power loss would: the durable state, with each unsynced change kept at random.
     * The caller reopens its files afterwards.
     */
-  def crash(): Unit =
+  def crash(): Unit = synchronized {
     val copies              = scala.collection.mutable.HashMap.empty[File, File]
     def file(f: File): File = copies.getOrElseUpdate(
       f,
@@ -180,11 +184,14 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
     dead = false
     // What survived is now durable
     copies.values.foreach(f => f.synced = f.data)
+  }
 
   end crash
 
   /** Lets a new process go on after an injected crash that the OS survived, with all its changes */
-  def restart(): Unit = dead = false
+  def restart(): Unit = synchronized {
+    dead = false
+  }
 
   private def survivingBytes(f: File): Array[Byte] =
     if java.util.Arrays.equals(f.data, f.synced) || rng.nextDouble() >= keepUnsynced then
@@ -218,7 +225,7 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
   override def isFile(path: IOPath): Boolean      = lookup(path).exists(_.isInstanceOf[File])
   override def isDirectory(path: IOPath): Boolean = lookup(path).exists(_.isInstanceOf[Dir])
 
-  override def info(path: IOPath): FileInfo =
+  override def info(path: IOPath): FileInfo = synchronized {
     lookup(path) match
       case Some(f: File) =>
         FileInfo(path, FileType.File, f.data.length, None)
@@ -226,8 +233,9 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
         FileInfo(path, FileType.Directory, 0, None)
       case None =>
         FileInfo.notFound(path)
+  }
 
-  override def readBytes(path: IOPath): Array[Byte] = fileOf(path).data.clone()
+  override def readBytes(path: IOPath): Array[Byte] = synchronized(fileOf(path).data.clone())
   override def readString(path: IOPath): String     = String(readBytes(path), "UTF-8")
   override def readLines(path: IOPath): Seq[String] = readString(path).linesIterator.toSeq
 
@@ -244,50 +252,55 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
   )
 
   override def writeBytes(path: IOPath, content: Array[Byte], options: WriteOptions): Unit =
-    val parent = parentOf(path)
-    val name   = path.fileName
-    val f      =
-      parent.entries.get(name) match
-        case Some(f: File) =>
-          if options.mode == WriteMode.CreateNew then
-            throw FileAlreadyExistsException(s"${path} exists")
-          f
-        case Some(_: Dir) =>
-          throw FileAlreadyExistsException(s"${path} is a directory")
-        case None =>
-          null
-    crashPoint(s"write ${path}") match
-      case Some(CrashAt.Before) =>
-        throw SimCrash(s"crash before writing ${path}")
-      case crash =>
-        val target =
-          if f == null then
-            val nf = File(Array.emptyByteArray, Array.emptyByteArray)
-            parent.entries = parent.entries.updated(name, nf)
-            nf
-          else
+    synchronized {
+      val parent = parentOf(path)
+      val name   = path.fileName
+      val f      =
+        parent.entries.get(name) match
+          case Some(f: File) =>
+            if options.mode == WriteMode.CreateNew then
+              throw FileAlreadyExistsException(s"${path} exists")
             f
-        val next =
-          if options.mode == WriteMode.Append then
-            target.data ++ content
-          else
-            content.clone()
-        crash match
-          case Some(CrashAt.Middle) =>
-            // Part of the write reached the device, unsynced
-            target.data = next.take(next.length - content.length + rng.nextInt(content.length + 1))
-            throw SimCrash(s"crash while writing ${path}")
-          case _ =>
-            target.data = next
-            target.forgotten = Set.empty
-            if options.sync then
-              target.synced = next
-            if crash.nonEmpty then
-              throw SimCrash(s"crash after writing ${path}")
+          case Some(_: Dir) =>
+            throw FileAlreadyExistsException(s"${path} is a directory")
+          case None =>
+            null
+      crashPoint(s"write ${path}") match
+        case Some(CrashAt.Before) =>
+          throw SimCrash(s"crash before writing ${path}")
+        case crash =>
+          val target =
+            if f == null then
+              val nf = File(Array.emptyByteArray, Array.emptyByteArray)
+              parent.entries = parent.entries.updated(name, nf)
+              nf
+            else
+              f
+          val next =
+            if options.mode == WriteMode.Append then
+              target.data ++ content
+            else
+              content.clone()
+          crash match
+            case Some(CrashAt.Middle) =>
+              // Part of the write reached the device, unsynced
+              target.data = next.take(
+                next.length - content.length + rng.nextInt(content.length + 1)
+              )
+              throw SimCrash(s"crash while writing ${path}")
+            case _ =>
+              target.data = next
+              target.forgotten = Set.empty
+              if options.sync then
+                target.synced = next
+              if crash.nonEmpty then
+                throw SimCrash(s"crash after writing ${path}")
+      end match
+    }
 
   end writeBytes
 
-  override def openFile(path: IOPath, options: OpenOptions): FileHandle =
+  override def openFile(path: IOPath, options: OpenOptions): FileHandle = synchronized {
     val parent = parentOf(path)
     val name   = path.fileName
     val f      =
@@ -310,8 +323,9 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
             parent.entries = parent.entries.updated(name, nf)
             nf
           }
-    openHandles += 1
+    handles += 1
     SimFileHandle(path, f, options.mode != OpenMode.Read)
+  }
 
   /**
     * A handle on one [[File]]: writes are unsynced until [[sync]] or [[datasync]]. After a
@@ -320,22 +334,26 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
   private class SimFileHandle(val path: IOPath, f: File, writable: Boolean) extends FileHandle:
     private var closed = false
 
+    private def locked[A](body: => A): A = SimFileSystem.this.synchronized(body)
+
     private def check(write: Boolean): Unit =
       if closed then
         throw wvlet.uni.io.IOOperationException(s"${path}: the file handle is closed")
       if write && !writable then
         throw wvlet.uni.io.IOOperationException(s"${path}: the file handle is open read-only")
 
-    override def size: Long =
+    override def size: Long = locked {
       check(false)
       f.data.length
+    }
 
-    override def append(data: Array[Byte], offset: Int, length: Int): Long =
+    override def append(data: Array[Byte], offset: Int, length: Int): Long = locked {
       val position = size
       write(position, data, offset, length)
       position
+    }
 
-    override def write(position: Long, data: Array[Byte], offset: Int, length: Int): Unit =
+    override def write(position: Long, data: Array[Byte], offset: Int, length: Int): Unit = locked {
       check(true)
       if failWrites then
         throw wvlet.uni.io.IOOperationException(s"${path}: injected write failure")
@@ -358,8 +376,9 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
         case None =>
           f.data = next
           f.forgotten --= pagesOf(position.toInt, end)
+    }
 
-    override def read(position: Long, buffer: Array[Byte], offset: Int, length: Int): Int =
+    override def read(position: Long, buffer: Array[Byte], offset: Int, length: Int): Int = locked {
       check(false)
       if position >= f.data.length then
         -1
@@ -367,23 +386,26 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
         val n = (f.data.length - position.toInt).min(length)
         System.arraycopy(f.data, position.toInt, buffer, offset, n)
         n
+    }
 
-    override def truncate(size: Long): Unit =
+    override def truncate(size: Long): Unit = locked {
       check(true)
       if size < f.data.length then
         mutate(s"truncate ${path}")(f.data = f.data.take(size.toInt))
+    }
 
-    override def preallocate(size: Long): Unit =
+    override def preallocate(size: Long): Unit = locked {
       check(true)
       if size > f.data.length then
         mutate(s"preallocate ${path}") {
           f.forgotten --= pagesOf(f.data.length, size.toInt)
           f.data = java.util.Arrays.copyOf(f.data, size.toInt)
         }
+    }
 
     override def sync(): Unit = datasync()
 
-    override def datasync(): Unit =
+    override def datasync(): Unit = locked {
       check(false)
       if failSyncs then
         if forgetFailedSyncs then
@@ -391,24 +413,27 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
         throw wvlet.uni.io.IOOperationException(s"${path}: injected sync failure")
       if writable then
         mutate(s"sync ${path}")(f.synced = f.syncable)
+    }
 
-    override def close(): Unit =
+    override def close(): Unit = locked {
       if !closed then
         closed = true
-        openHandles -= 1
+        handles -= 1
+    }
 
   end SimFileHandle
 
-  override def list(path: IOPath, options: ListOptions): Seq[IOPath] =
+  override def list(path: IOPath, options: ListOptions): Seq[IOPath] = synchronized {
     lookup(path) match
       case Some(d: Dir) =>
         d.entries.keys.toSeq.map(path / _)
       case _ =>
         Seq.empty
+  }
 
   override def listInfo(path: IOPath): Seq[FileInfo] = list(path, ListOptions()).map(info)
 
-  override def createDirectory(path: IOPath): Unit =
+  override def createDirectory(path: IOPath): Unit = synchronized {
     var d = root
     segs(path).foreach { n =>
       d.entries.get(n) match
@@ -423,8 +448,9 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
             d = sub
           }
     }
+  }
 
-  override def delete(path: IOPath): Boolean =
+  override def delete(path: IOPath): Boolean = synchronized {
     lookup(path) match
       case Some(d: Dir) if d.entries.nonEmpty =>
         throw wvlet.uni.io.IOOperationException(s"${path} is not empty")
@@ -436,8 +462,9 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
         true
       case None =>
         false
+  }
 
-  override def deleteRecursively(path: IOPath): Boolean =
+  override def deleteRecursively(path: IOPath): Boolean = synchronized {
     if exists(path) then
       mutate(s"delete ${path}") {
         val p = parentOf(path)
@@ -446,8 +473,9 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
       true
     else
       false
+  }
 
-  override def atomicReplace(source: IOPath, target: IOPath): Unit =
+  override def atomicReplace(source: IOPath, target: IOPath): Unit = synchronized {
     val f  = fileOf(source)
     val sp = parentOf(source)
     val tp = parentOf(target)
@@ -455,24 +483,28 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
       sp.entries = sp.entries.removed(source.fileName)
       tp.entries = tp.entries.updated(target.fileName, f)
     }
+  }
 
-  override def moveIfAbsent(source: IOPath, target: IOPath): Boolean =
+  override def moveIfAbsent(source: IOPath, target: IOPath): Boolean = synchronized {
     if exists(target) then
       false
     else
       atomicReplace(source, target)
       true
+  }
 
-  override def move(source: IOPath, target: IOPath, overwrite: Boolean): Unit =
+  override def move(source: IOPath, target: IOPath, overwrite: Boolean): Unit = synchronized {
     if !overwrite && exists(target) then
       throw FileAlreadyExistsException(s"${target} exists")
     atomicReplace(source, target)
+  }
 
-  override def syncDirectory(path: IOPath): Unit =
+  override def syncDirectory(path: IOPath): Unit = synchronized {
     val d = dirOf(path)
     mutate(s"sync ${path}") {
       d.synced = d.entries
     }
+  }
 
   private def unsupported(what: String): Nothing =
     throw UnsupportedOperationException(s"SimFileSystem does not support ${what}")

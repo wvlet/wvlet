@@ -101,4 +101,34 @@ class SimFileSystemTest extends UniTest:
     fs.injectedCrashes shouldBe 1
   }
 
+  test("should keep every change of threads that use it at the same time") {
+    val fs      = withDir(0.0)
+    val threads = 4
+    val rounds  = 5000
+    val start   = java.util.concurrent.CountDownLatch(1)
+    val failure = java.util.concurrent.atomic.AtomicReference[Throwable]()
+    val workers = (0 until threads).map { t =>
+      Thread(() =>
+        try
+          start.await()
+          (0 until rounds).foreach { i =>
+            val path = dir / s"${t}-${i}"
+            fs.openFile(path, OpenOptions().withMode(OpenMode.CreateNew)).close()
+            // Every tenth file stays
+            if i % 10 != 0 then
+              fs.delete(path) shouldBe true
+          }
+        catch
+          case e: Throwable =>
+            failure.set(e)
+      )
+    }
+    workers.foreach(_.start())
+    start.countDown()
+    workers.foreach(_.join())
+    Option(failure.get()) shouldBe None
+    fs.openHandles shouldBe 0
+    fs.list(dir).size shouldBe threads * rounds / 10
+  }
+
 end SimFileSystemTest
