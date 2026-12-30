@@ -181,7 +181,7 @@ class WvletEngine(
     val resolved = resolvePath(path)
     val file     = RemoteFiles.withoutQuery(path)
     val lower    = file.toLowerCase
-    val name     = file.split("[/\\\\]").last.takeWhile(_ != '.')
+    val name     = file.split("[/\\\\]").lastOption.getOrElse("").takeWhile(_ != '.')
     if lower.endsWith(".parquet") || lower.contains("*.parquet") ||
       lower.endsWith(".metadata.json") || HeldFiles.isHeldTable(path) ||
       IcebergUrls.isTableUrl(path) || IcebergUrls.isS3Folder(path) || SourceIO.isDirectory(resolved)

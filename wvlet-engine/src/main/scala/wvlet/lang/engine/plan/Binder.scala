@@ -1100,9 +1100,16 @@ class Binder(
 
   /** Bind an aggregate function call (arguments over the aggregation input) */
   def aggCall(f: FunctionApply): AggCall =
-    val name     = functionName(f)
-    val input    = inputBinder
-    val args0    = Binder.callArgs(f)
+    val name  = functionName(f)
+    val input = inputBinder
+    val args0 = Binder.callArgs(f)
+    if (receiver(f) ++ f.args ++ f.filter).exists(Binder.containsWindow) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"The aggregate function ${name} can't take the result of a window function: compute " +
+            "the window function in a query below the aggregation"
+        )
     val distinct = f.args.exists(_.isDistinct)
     val bound    = (receiver(f) ++ args0).map(input.bindExpr)
     Aggregates.checkArgCount(name, bound.size)
@@ -2839,35 +2846,42 @@ class Binder(
         error("count(*) is only allowed in aggregations", f)
       case "date_sub" if args.size == 3 =>
         // DuckDB's date_sub(part, start, end): the number of complete parts between the two
-        val part =
-          args.head match
-            case Const(v, _) =>
-              v.toString
-            case _ =>
-              error("date_sub requires a constant part", f)
+        val part = Const.textOf(args.head).getOrElse(error("date_sub requires a constant part", f))
         RowFns("date_sub", Seq(args(1), args(2)), PType.Int64)(
           "date_sub",
           part,
           args(1).ptype,
           args(2).ptype
         )
+      case "date_add"
+          if args.size == 3 && args(2).ptype == PType.TimeT &&
+            Const.textOf(args.head).exists(!DateTimeFunctions.isDateUnit(_)) =>
+        // As Trino, a TIME starts again at midnight
+        val amount =
+          RowFns("interval", Seq(castTo(args(1), PType.Float64)), PType.IntervalT)(
+            "interval_of",
+            Const.textOf(args.head).get
+          )
+        bindArith(BinaryExprType.Add, args(2), amount)
       case "date_add" if args.size == 3 =>
         // Trino-style date_add(unit, n, date)
-        val unit =
-          args.head match
-            case Const(v, _) =>
-              v.toString
-            case _ =>
-              error("date_add requires a constant unit", f)
-        val t = args(2).ptype
-        RowFns("date_add", Seq(args(1), args(2)), t)("date_add_unit", unit, t)
+        val unit = Const.textOf(args.head).getOrElse(error("date_add requires a constant unit", f))
+        // As Trino, whole days keep a DATE; other units give a TIMESTAMP
+        val t =
+          args(2).ptype match
+            case PType.Date if DateTimeFunctions.isDateUnit(unit) =>
+              PType.Date
+            case t @ (PType.Date | PType.Str | PType.Null | PType.AnyT) =>
+              intervalBaseType(t)
+            case t if t.isTimestamp =>
+              t
+            case other =>
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(s"date_add needs a date or timestamp, but got a ${other.name}")
+        RowFns("date_add", Seq(args(1), castTo(args(2), t)), t)("date_add_unit", unit, t)
       case IntervalFunction =>
-        val unit =
-          args(1) match
-            case Const(v, _) =>
-              v.toString
-            case _ =>
-              error("interval requires a constant unit", f)
+        val unit = Const.textOf(args(1)).getOrElse(error("interval requires a constant unit", f))
         // Validate the unit at bind time, also for per-row amounts
         intervalOf(unit, 0)
         args(0) match

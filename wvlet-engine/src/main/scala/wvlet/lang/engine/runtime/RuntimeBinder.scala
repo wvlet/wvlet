@@ -1831,10 +1831,10 @@ class RuntimeBinder(planner: Planner):
       // over a grouping): evaluate it as a hidden select item
       val hidden = orderBy
         .zip(outKeys)
-        .collect { case (k, Left(_)) =>
-          k -> planner.hiddenName("sort")
+        .collect { case (k, Left(e)) =>
+          (k, planner.hiddenName("sort"), e)
         }
-      def hiddenItems(key: SortItem => Expression): List[Attribute] = hidden.map((k, name) =>
+      def hiddenItems(key: SortItem => Expression): List[Attribute] = hidden.map((k, name, _) =>
         SingleColumn(NameExpr.fromString(name), key(k), NoSpan)
       )
       val extended: Option[Relation] =
@@ -1864,8 +1864,9 @@ class RuntimeBinder(planner: Planner):
           val out        = proj.output
           val hiddenRefs =
             hidden
-              .map { (k, name) =>
-                val c  = out.find(_.name == name).get
+              .map { (k, name, e) =>
+                // A pivot has no column for the hidden item
+                val c  = out.find(_.name == name).getOrElse(throw e)
                 val sk = planner.sortKey(k, ColRef(c.id.value, c.ptype, name))
                 OrderKey(BExpr(sk.expr), sk.ascending, sk.nullsFirst)
               }

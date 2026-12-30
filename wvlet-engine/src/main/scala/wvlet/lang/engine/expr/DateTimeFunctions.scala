@@ -19,6 +19,24 @@ import wvlet.lang.engine.vector.ValueOps
 
 /** Date and time kernels matching DuckDB 2.0.1 (timestamps as microseconds since the epoch) */
 object DateTimeFunctions:
+  /** The timestamp `v`, a value of a list or map whose type isn't known before the query runs */
+  def untypedTimestamp(function: String, v: Any): Long =
+    v match
+      case micros: Long =>
+        micros
+      case other =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"${function} needs a date or timestamp, but got ${other}")
+
+  /** Whether `unit` is of whole days, so that adding it to a DATE gives a DATE */
+  def isDateUnit(unit: String): Boolean =
+    unit.toLowerCase.stripSuffix("s") match
+      case "year" | "quarter" | "month" | "week" | "day" =>
+        true
+      case _ =>
+        false
+
   private val MicrosPerDay    = ValueOps.MicrosPerDay
   private val MicrosPerSecond = ValueOps.MicrosPerSecond
 

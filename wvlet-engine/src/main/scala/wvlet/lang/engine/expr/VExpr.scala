@@ -129,6 +129,15 @@ case class Const(value: Any, ptype: PType) extends VExpr:
 
 end Const
 
+object Const:
+  /** The text of a constant argument, such as the unit of date_trunc: None for NULL and columns */
+  def textOf(e: VExpr): Option[String] =
+    e match
+      case Const(v, _) if v != null =>
+        Some(v.toString)
+      case _ =>
+        None
+
 /**
   * A cast to `ptype`. `checked` marks an explicit CAST, whose value must fit a DECIMAL's precision
   * ([[Kernels.cast]]); the binder's implicit casts to a common type are unchecked. With `textBytes`

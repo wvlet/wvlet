@@ -233,8 +233,59 @@ object TextFunctions extends TextCompatImpl:
         prefix += 1
       sim + prefix * 0.1 * (1.0 - sim)
 
+  /**
+    * How many times repeat copies a value of `size` elements or characters: none for n <= 0, and an
+    * error past what a list or string holds, as DuckDB's "the result is too large"
+    */
+  def repeatCount(size: Int, n: Long, what: String): Int =
+    if n <= 0 || size == 0 then
+      0
+    else if n > Int.MaxValue / size then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Cannot create a ${what} of size: '${size}' * '${n}', " + "the result is too large"
+        )
+    else
+      n.toInt
+
+  /** The elements of `xs` repeated `n` times, or an error when the list is too large */
+  def repeated(xs: Seq[Any], n: Long): Seq[Any] =
+    val count = repeatCount(xs.size, n, "list")
+    TextSize.checkList("repeat", xs.size.toLong * count)
+    Seq.fill(count)(xs).flatten
+
+  /** `s` repeated `n` times, or an error when the text is too large */
+  def repeated(s: String, n: Long): String =
+    val count = repeatCount(s.length, n, "string")
+    TextSize.checkOne("repeat", s.length.toLong * count)
+    s * count
+
+  /** The character of a Unicode code point */
+  def chr(code: Long): String =
+    if code < 0 || code > Character.MAX_CODE_POINT then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Not a Unicode code point: ${code}")
+    String(Character.toChars(code.toInt))
+
+  /**
+    * The first match of the pattern, or the given group of it, empty without one. As DuckDB, only a
+    * negative group and a missing one past 9 are errors
+    */
+  def regexpExtract(s: String, p: Pattern, group: Long): String =
+    val m = p.matcher(s)
+    if !m.find() then
+      ""
+    else if group < 0 || (group > 9 && group > m.groupCount()) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"regexp_extract: pattern has no group ${group}")
+    else if group > m.groupCount() then
+      ""
+    else
+      Option(m.group(group.toInt)).getOrElse("")
+
   /** All matches of the pattern: the whole match or the given group, NULL for a missing group */
-  def regexpExtractAll(s: String, p: Pattern, group: Int): Seq[String] =
+  def regexpExtractAll(s: String, p: Pattern, group: Long): Seq[String] =
     val m = p.matcher(s)
     if group < 0 || group > m.groupCount() then
       throw StatusCode
@@ -243,7 +294,7 @@ object TextFunctions extends TextCompatImpl:
     val out  = Seq.newBuilder[String]
     var more = m.find()
     while more do
-      out += m.group(group)
+      out += m.group(group.toInt)
       more = RegexSyntax.findNext(m, s)
     out.result()
 
@@ -260,6 +311,7 @@ object TextFunctions extends TextCompatImpl:
     else if pad.isEmpty then
       throw StatusCode.INVALID_ARGUMENT.newException(s"Insufficient padding in ${name.toUpperCase}")
     else
+      TextSize.checkOne(name, n)
       val sb      = StringBuilder()
       val padLen  = pad.codePointCount(0, pad.length)
       var missing = n - len

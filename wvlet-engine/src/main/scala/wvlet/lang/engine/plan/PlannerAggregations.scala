@@ -464,7 +464,12 @@ trait PlannerAggregations:
     collector match
       case Some(c) =>
         val rebased = c.rebase(builder.op(filtered).schema).frozen
-        val win     = builder.window(filtered, rebased.windowCalls, rebased.schema)
+        // A call in an argument that its function ignores isn't collected
+        val win =
+          if rebased.windowCalls.isEmpty then
+            filtered
+          else
+            builder.window(filtered, rebased.windowCalls, rebased.schema)
         windowCollector = Some(rebased)
         val items2 =
           try bindSelectItems() ++ extraItems
