@@ -230,6 +230,12 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
     WvletQueryOptions(params = params)
   )
 
+  /** [[query]] with parameters, for Java. Use `Arrays.asList` for a list with a null */
+  def query(text: String, params: java.util.List[?]): WvletEmbedResult = query(
+    text,
+    WvletQueryOptions().withParams(params)
+  )
+
   /**
     * [[query]] with options
     *

@@ -4,60 +4,104 @@ sidebar_label: Java and Scala
 
 # Java / Scala (embedded engine)
 
-Run Wvlet queries inside a JVM application on Wvlet's own columnar [engine](../engines/wvlet-engine.md), the way you would embed DuckDB or SQLite. The engine runs in-process: no server, no database, and no SQL generation. Register tables from files, run a query, and read the rows.
+Run Wvlet queries inside a JVM application on Wvlet's own columnar [engine](../engines/wvlet-engine.md), the way you would embed DuckDB or SQLite. The engine runs in-process, with no server and no other database. Query files, keep tables in a database folder, and read typed rows.
 
 ## Installation
 
-The JVM artifacts are not published to Maven Central yet. Build them from a Wvlet checkout and publish them to your local repository:
+Add `wvlet-runner` from the Wvlet Maven repository. It needs JDK 24 or later; the engine runs in your process, so there is nothing else to install. The [releases](https://github.com/wvlet/wvlet/releases) list the versions.
 
-```bash
-git clone https://github.com/wvlet/wvlet.git
-cd wvlet
-./sbt runnerJVM/publishLocal
-```
-
-Then depend on `wvlet-runner` (Scala 3) with the version that `publishLocal` printed:
+With sbt (Scala 3):
 
 ```scala
-libraryDependencies += "wvlet.lang" %% "wvlet-runner" % "<version>"
+resolvers += "wvlet" at "https://repo.wvlet.org/maven2"
+libraryDependencies += "org.wvlet.lang" %% "wvlet-runner" % "<version>"
+```
+
+With Gradle:
+
+```kotlin
+repositories {
+    mavenCentral()
+    maven("https://repo.wvlet.org/maven2")
+}
+dependencies {
+    implementation("org.wvlet.lang:wvlet-runner_3:<version>")
+}
+```
+
+With Maven:
+
+```xml
+<repositories>
+  <repository>
+    <id>wvlet</id>
+    <url>https://repo.wvlet.org/maven2</url>
+  </repository>
+</repositories>
+<dependencies>
+  <dependency>
+    <groupId>org.wvlet.lang</groupId>
+    <artifactId>wvlet-runner_3</artifactId>
+    <version>VERSION</version>
+  </dependency>
+</dependencies>
 ```
 
 ## Scala
 
-```scala
-import wvlet.lang.embedded.WvletEmbed
+Open a database, save a table, and query it with a parameter:
 
-val engine = WvletEmbed.open("data") // relative paths resolve against data/
-try
-  engine.query("model orders = { from 'orders.parquet' }")
-  val result = engine.query("""
-    from orders
-    group by o_orderstatus
-    agg _.count as n
-    order by o_orderstatus
-  """)
-  result.columns.foreach(c => println(s"${c.name}: ${c.typeName}"))
-  result.rows.foreach(println)
-  println(result.toJson)
-finally engine.close()
+```scala
+import wvlet.lang.embedded.{WvletEmbed, WvletEmbedConfig}
+import scala.util.Using
+
+Using.resource(WvletEmbed.open(WvletEmbedConfig().withDatabase("data/mydb"))) { engine =>
+  engine.query("from [[1, 'apple', 1.5], [2, 'pear', 2.25]] as t(id, name, price) save to items")
+  val result = engine.query("from items where price > ?", Seq(2))
+  for row <- result.rows do
+    println(s"${row.getLong("id")} ${row.getString("name")} ${row.getBigDecimal("price")}")
+}
 ```
 
 ## Java
 
-`WvletEmbed` is `AutoCloseable`, and the result has index-based accessors:
+The same program in Java, where parameters are a `java.util.List`:
 
 ```java
-import wvlet.lang.embedded.WvletEmbed;
-import wvlet.lang.embedded.WvletEmbedResult;
+import java.util.List;
+import wvlet.lang.embedded.*;
 
-try (WvletEmbed engine = WvletEmbed.open("data")) {
-  WvletEmbedResult result = engine.query("from 'region.parquet' agg _.count as n");
-  for (int i = 0; i < result.columnCount(); i++) {
-    System.out.println(result.columnName(i) + ": " + result.columnType(i));
+var config = WvletEmbedConfig.defaults().withDatabase("data/mydb");
+try (WvletEmbed engine = WvletEmbed.open(config)) {
+  engine.query("from [[1, 'apple', 1.5], [2, 'pear', 2.25]] as t(id, name, price) save to items");
+  WvletEmbedResult result = engine.query("from items where price > ?", List.of(2));
+  for (WvletEmbedRow row : result.rowList()) {
+    System.out.println(row.getLong("id") + " " + row.getString("name") + " " + row.getBigDecimal("price"));
   }
-  long n = (Long) result.get(0, 0);
 }
 ```
+
+Set the other options with `WvletQueryOptions.defaults().withParams(...).withLanguage(QueryLanguage.Sql)`. `List.of` rejects `null`, so pass a list with a NULL as `Arrays.asList("a", null)`.
+
+## Read rows
+
+A row has a getter per type, by column name:
+
+| Getter | Columns | Returns |
+| --- | --- | --- |
+| `getInt`, `getLong` | integers, and decimals that are whole numbers | `Int`, `Long` |
+| `getDouble` | floating-point numbers, integers, decimals | the nearest `Double` |
+| `getBigDecimal` | decimals, integers | `java.math.BigDecimal` |
+| `getBoolean` | `boolean` | `Boolean` |
+| `getString` | any but arrays and maps | `String` |
+| `getDate` | `date` | `java.time.LocalDate` |
+| `getTimestamp` | timestamps; those of the Wvlet engine with a time zone are in UTC | `java.time.LocalDateTime` |
+| `get` | any | the value as [described below](#queries-and-results) |
+
+- A getter fails when the column has another type or the value doesn't fit, such as `getInt` of 3 billion, instead of changing it. An unknown name fails with the names of the columns.
+- `getString`, `getBigDecimal`, `getDate`, and `getTimestamp` return `null` for NULL. The getters of numbers and booleans fail, so check `isNull("name")` first.
+- A row is also an indexed sequence: `row(0)` in Scala, and `row.get(0)` in Java.
+- The rows of a cursor (`openQuery`) have the same getters.
 
 ## Data and definitions
 
@@ -70,15 +114,7 @@ Manage data with Wvlet statements; the API only opens, queries, and closes an en
 
 ## Open a database
 
-`database` keeps tables on disk, in an [L-Store database](../engines/wvlet-engine-lstore.md). The folder is created if it is missing, and other processes can open it too:
-
-```scala
-import wvlet.lang.embedded.{WvletEmbed, WvletEmbedConfig}
-
-val engine = WvletEmbed.open(WvletEmbedConfig().withDatabase("data/mydb"))
-engine.query("from [[1, 'apple'], [2, 'pear']] as t(id, name) save to items")
-engine.query("from items where name = ?", Seq("pear")).rows
-```
+The `database` option keeps tables on disk, in an [L-Store database](../engines/wvlet-engine-lstore.md). The folder is created if it is missing, and other processes can open it too. A relative path resolves against `baseDir`, as file paths in queries do: `WvletEmbedConfig().withBaseDir("data").withDatabase("mydb")`.
 
 Without `database`, saved tables live in memory until the engine closes. The path can also be an `s3://`, `gs://`, or `az://` URI.
 

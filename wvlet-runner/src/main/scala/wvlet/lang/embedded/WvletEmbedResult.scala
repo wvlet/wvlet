@@ -17,6 +17,7 @@ import wvlet.lang.runner.TableRows
 import wvlet.uni.weaver.Weaver
 
 import scala.collection.immutable.ListMap
+import scala.jdk.CollectionConverters.*
 
 /**
   * A result column
@@ -32,10 +33,10 @@ case class WvletEmbedColumn(name: String, typeName: String)
   * decimals, dates, and timestamps are strings, so no precision is lost; arrays are `Seq`s and maps
   * `Map`s; NULL is `null`.
   */
-case class WvletEmbedResult(
-    columns: IndexedSeq[WvletEmbedColumn],
-    rows: IndexedSeq[IndexedSeq[Any]]
-):
+case class WvletEmbedResult(columns: IndexedSeq[WvletEmbedColumn], rows: IndexedSeq[WvletEmbedRow]):
+  /** The rows as a Java list */
+  def rowList: java.util.List[WvletEmbedRow] = rows.asJava
+
   /** The number of rows */
   def rowCount: Int = rows.size
 
@@ -63,7 +64,7 @@ case class WvletEmbedResult(
     .toJson(
       ListMap(
         "columns" -> columns.map(c => ListMap("name" -> c.name, "type" -> c.typeName)),
-        "rows"    -> rows
+        "rows"    -> rows.map(_.values)
       )
     )
 
@@ -75,7 +76,23 @@ object WvletEmbedResult:
   /** A result with no columns and no rows */
   val empty: WvletEmbedResult = WvletEmbedResult(IndexedSeq.empty, IndexedSeq.empty)
 
-  private[embedded] def fromTableRows(t: TableRows): WvletEmbedResult = WvletEmbedResult(
+  /** A result of `rows`, whose values are in the order of `columns` */
+  def of(
+      columns: IndexedSeq[WvletEmbedColumn],
+      rows: IndexedSeq[IndexedSeq[Any]]
+  ): WvletEmbedResult =
+    lazy val positions = ColumnPositions(columns)
+    WvletEmbedResult(
+      columns,
+      rows.map {
+        case r: WvletEmbedRow =>
+          r
+        case values =>
+          WvletEmbedRow(positions, values)
+      }
+    )
+
+  private[embedded] def fromTableRows(t: TableRows): WvletEmbedResult = of(
     WvletEmbed.columnsOf(t.schema),
     t.valueRows.toIndexedSeq
   )

@@ -19,6 +19,8 @@ import wvlet.lang.catalog.Profile
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.*
 
+import scala.jdk.CollectionConverters.*
+
 /**
   * Options of [[WvletEmbed.open]]
   *
@@ -51,6 +53,9 @@ case class WvletEmbedConfig(
   def noProfile(): WvletEmbedConfig               = copy(profile = None)
 
 object WvletEmbedConfig:
+  /** The default options, to change with the `with` methods, e.g. from Java */
+  def defaults(): WvletEmbedConfig = WvletEmbedConfig()
+
   /**
     * The options in a JSON object such as `{"baseDir":"data","database":"mydb","profile":"prod"}`,
     * where `profile` is a name; blank text gives the defaults. The bindings pass this
@@ -92,12 +97,16 @@ case class WvletQueryOptions(
     stream: Boolean = false
 ):
   def withParams(params: Seq[Any]): WvletQueryOptions          = copy(params = params)
+  def withParams(params: java.util.List[?]): WvletQueryOptions = withParams(params.asScala.toSeq)
   def noParams(): WvletQueryOptions                            = copy(params = Nil)
   def withLanguage(language: QueryLanguage): WvletQueryOptions = copy(language = language)
   def withMaxRows(maxRows: Int): WvletQueryOptions             = copy(maxRows = maxRows)
   def withStream(stream: Boolean): WvletQueryOptions           = copy(stream = stream)
 
 object WvletQueryOptions:
+  /** The default options, to change with the `with` methods, e.g. from Java */
+  def defaults(): WvletQueryOptions = WvletQueryOptions()
+
   /**
     * The options in a JSON object such as `{"params":[1,"a",null],"language":"sql"}`; blank text
     * gives the defaults. A date, a time, a timestamp, or a decimal is an object such as

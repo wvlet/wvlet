@@ -34,7 +34,7 @@ class WvletEmbedCursor private[lang] (
     onClose: () => Unit,
     onCancel: () => Unit = () => (),
     arrowWriter: ((Array[Byte], Long) => Unit) => Unit = _ => ()
-) extends Iterator[IndexedSeq[Any]]
+) extends Iterator[WvletEmbedRow]
     with AutoCloseable:
   @volatile
   private var closed = false
@@ -66,12 +66,18 @@ class WvletEmbedCursor private[lang] (
 
   override def hasNext: Boolean = read(source.hasNext)
 
-  /** The next row by column position */
-  override def next(): IndexedSeq[Any] = read(source.next())
+  private lazy val positions = ColumnPositions(columns)
+
+  override def next(): WvletEmbedRow =
+    read(source.next()) match
+      case r: WvletEmbedRow =>
+        r
+      case values =>
+        WvletEmbedRow(positions, values)
 
   /** Read the remaining rows into a [[WvletEmbedResult]], and close the cursor */
   def toResult: WvletEmbedResult =
-    try WvletEmbedResult(columns, read(source.toIndexedSeq))
+    try WvletEmbedResult.of(columns, read(source.toIndexedSeq))
     finally close()
 
   /** Pass every row of an unread cursor to `emit` as Arrow IPC streams with their row counts */
