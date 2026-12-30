@@ -16,7 +16,7 @@ Lane: Standard, approved by the user as an option per database that is off by de
 
 - An operator sets `"manyFiles": true` beside the `role` of a database in `databases.json`.
 - Files that fit are named, as before. Otherwise the policy names the writes that made them, by the id that their file names start with.
-- A committed write adds no files. The server lists each id, and uses it only if the loaded version has every file there. So the credentials reach the same files as names would.
+- A committed write adds no files. On a cluster that holds for a task's committed attempt, so there the policy names attempts. The server lists each id, and uses it only if the loaded version has every file there. So the credentials reach the same files as names would.
 - A table that still doesn't fit is refused, with what to do: write it again, which makes all files with one write.
 
 ## Alternatives and Why Not?

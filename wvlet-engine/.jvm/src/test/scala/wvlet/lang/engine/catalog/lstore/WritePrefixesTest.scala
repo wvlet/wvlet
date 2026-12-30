@@ -168,8 +168,13 @@ class WritePrefixesTest extends UniTest:
     def f(name: String): String = s"s3://lake/sales/data/1.0.0/${name}"
     w.of(Seq(f(s"${id}-0-0.parquet"), f(s"${id}-0-1.parquet"))).map(_.uri) shouldBe
       Seq(f(s"${id}-"))
+    // Tasks of a cluster: another attempt may still put files after the commit
+    val tasks = Seq("3-5-0", "3-5-1", "4-6-0", "4-6-1", "7-8-0").map(n => f(s"${id}-${n}.parquet"))
+    w.of(tasks).map(_.uri) shouldBe Seq(f(s"${id}-3-5-"), f(s"${id}-4-6-"))
     for files <- Seq(
         Seq(f(s"${id}-0-0.parquet")),
+        Seq(f(s"${id}-0.parquet"), f(s"${id}-1.parquet")),
+        Seq(f(s"${id}-1-2-3-4.parquet"), f(s"${id}-1-2-3-5.parquet")),
         Seq(f("part-0.parquet"), f("part-1.parquet")),
         // Not the whole id, so other writes may share it
         Seq(f("01kdq7r9t3-0-0.parquet"), f("01kdq7r9t3-0-1.parquet")),

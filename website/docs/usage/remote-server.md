@@ -849,10 +849,10 @@ A large table has more files than AWS can name in one session, also after `rewri
 ```
 
 - It is off by default, takes effect without a restart, and changes nothing for tables whose files can be named.
-- The files that one write made start with the same id, such as `data/12.0.0/01kdq7r9…-`. For a larger table, the credentials name these ids instead of the files. So a table of thousands of files works if a few writes made it.
+- The files that one write made start with the same id, such as `data/12.0.0/01kdq7r9…-`. For a larger table, the credentials name these ids instead of the files. So a table of thousands of files works if a few writes made it. A write that ran on a [cluster](../engines/wvlet-engine-cluster.md) has one id per task.
 - The credentials don't cover the folder of the table. It also has files of branches, of writes that failed, and of older versions, which the user may not be allowed to read.
 - Before the server names an id, it lists the bucket to check that the current version has every file of that write. After a `delete` or an `update`, some files of a write are no longer in the table, but stay in the bucket until [they expire](../engines/wvlet-engine-lstore.md#retention-and-expiry). The server then names the files of that write one by one, if they fit.
-- If the table still doesn't fit, `wvlet.no-vended-credentials` says so. Write the table again, which makes all of its files with one write: `from orders save to orders`.
+- If the table still doesn't fit, `wvlet.no-vended-credentials` says so. Write the table again, which makes all of its files with one write: `from orders save to orders`. On a server with a cluster, run `use device local` first.
 
 ## Webhooks
 

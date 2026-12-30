@@ -22,7 +22,9 @@ case class WritePrefix(uri: String, files: Seq[String])
   * The data files of the database at `root`, by the write that made them. A table's folder isn't
   * enough to tell what a file belongs to: it also has uncommitted files, those of the table on
   * other branches, and even those of another table that a branch created at the same version. But a
-  * write puts all of its files before it commits, so what a committed one made never grows
+  * write puts all of its files before it commits, so what a committed one made never grows. On a
+  * cluster this holds for the attempt of a task whose files were committed, not for the write:
+  * another attempt may still put files after the commit
   */
 class WritePrefixes(root: String, storage: LogStorage):
   import WritePrefixes.*
@@ -33,7 +35,7 @@ class WritePrefixes(root: String, storage: LogStorage):
   def of(files: Seq[String]): Seq[WritePrefix] = files
     .distinct
     .filter(_.startsWith(base))
-    .groupBy(f => WrittenName.findPrefixOf(f.drop(base.length)))
+    .groupBy(f => closedPrefixOf(f.drop(base.length)))
     .collect {
       case (Some(name), fs) if fs.size > 1 =>
         WritePrefix(base + name, fs)
@@ -54,5 +56,19 @@ class WritePrefixes(root: String, storage: LogStorage):
 end WritePrefixes
 
 object WritePrefixes:
-  // `data/<table>/<attempt id>-` (design/lstore-format.md). A name without a whole ULID may be of several writes
-  private val WrittenName = "data/[^/]+/[0-9A-Za-z]{26}-".r
+  // `<attempt id>-<operation>-<n>`, written by the process that commits (`LogWarehouse`)
+  private val OfProcess = "(data/[^/]+/[0-9A-Za-z]{26}-)[0-9]+-[0-9]+\\.parquet".r
+  // `<write id>-<task>-<attempt>-<n>` (`WriteFiles.prefix`)
+  private val OfTask = "(data/[^/]+/[0-9A-Za-z]{26}-[0-9]+-[0-9]+-)[0-9]+\\.parquet".r
+
+  // What only files start with that were put before the one at `path` was committed
+  private def closedPrefixOf(path: String): Option[String] =
+    path match
+      case OfProcess(p) =>
+        Some(p)
+      case OfTask(p) =>
+        Some(p)
+      case _ =>
+        None
+
+end WritePrefixes
