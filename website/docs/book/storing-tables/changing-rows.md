@@ -34,8 +34,8 @@ wvlet run -f change.wv
 │  item  │ amount │
 │ string │  int   │
 ├────────┼────────┤
-│ pad    │      5 │
 │ pen    │     10 │
+│ pad    │      5 │
 ├────────┴────────┤
 │ 2 rows          │
 └─────────────────┘
