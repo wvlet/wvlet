@@ -174,15 +174,17 @@ object ApiKeyAuthenticator:
     val p = IOPath.parse(path)
     if !FileSystem.exists(p) then
       throw StatusCode.FILE_NOT_FOUND.newException(s"API key file not found: ${path}")
-    val file =
-      try
-        Weaver.of[ApiKeyFile].fromJSONValue(JSON.parse(FileSystem.readString(p)))
-      catch
-        case NonFatal(e) =>
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(s"Invalid API key file ${path}: ${e.getMessage}", e)
-    ApiKeyAuthenticator(file.keys)
+    try
+      val file = Weaver.of[ApiKeyFile].fromJSONValue(JSON.parse(FileSystem.readString(p)))
+      // JSON's null is read as a null key
+      if file.keys.contains(null) then
+        throw StatusCode.INVALID_ARGUMENT.newException("keys has a null instead of a key")
+      ApiKeyAuthenticator(file.keys)
+    catch
+      case NonFatal(e) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Invalid API key file ${path}: ${e.getMessage}", e)
 
 /**
   * How the claims of an identity provider's token map to a principal

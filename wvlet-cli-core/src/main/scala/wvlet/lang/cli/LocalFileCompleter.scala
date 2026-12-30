@@ -63,7 +63,14 @@ case class LocalFileCompleter(workEnv: WorkEnv) extends Completer:
         else
           IO.path(workEnv.path, dir)
 
-      if !IO.isDirectory(baseDir) then
+      val isFolder =
+        try
+          IO.isDirectory(baseDir)
+        catch
+          // Text that can't be a path, such as with a NUL
+          case _: IllegalArgumentException =>
+            false
+      if !isFolder then
         noCompletion
       else
         def escapeQuotes(s: String, quoteChar: Char): String =

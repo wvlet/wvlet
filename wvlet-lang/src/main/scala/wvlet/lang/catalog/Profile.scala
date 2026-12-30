@@ -15,15 +15,18 @@ package wvlet.lang.catalog
 
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
+import wvlet.uni.json.JSON.JSONNumber
 import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.weaver.Weaver
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WvletHome
 import wvlet.uni.log.LogSupport
 import wvlet.uni.io.IO
+import scala.util.control.NonFatal
 
 /**
   * A single named connection inside a [[Profile]]. The `name` is user-chosen and referenced from
@@ -452,11 +455,10 @@ object Profile extends LogSupport:
           .find(nameOf(_).contains(profile))
           .map { entry =>
             // Only this profile's variables: another profile may need ones that aren't set here
-            Weaver
-              .of[Profile]
-              .fromJSONValue(expandEnvVarsInStrings(entry, configPath))
-              .withHostedCatalogs()
-              .checkConnectorNames()
+            val expanded = expandEnvVarsInStrings(entry, configPath)
+            readingConfig(configPath, s"profile '${profile}' isn't valid") {
+              Weaver.of[Profile].fromJSONValue(expanded)
+            }.withHostedCatalogs().checkConnectorNames()
           }
       case None =>
         None
@@ -494,10 +496,26 @@ object Profile extends LogSupport:
       name
     }
 
+  // Without the cause: its message may have a value of the file, such as a password
+  private def readingConfig[A](configPath: String, problem: String)(body: => A): A =
+    try
+      body
+    catch
+      case NonFatal(e) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Invalid ${configPath}: ${problem} (${withoutValues(e.getMessage)})")
+
+  // "Cannot convert string '…' to Int", "Unknown enum value '…' for …", and "Too large integer …: 123456"
+  private def withoutValues(message: String): String = String
+    .valueOf(message)
+    .replaceAll("(?s)(string|double|value) ('.*'|\\S+) (to|for) ", "$1 $3 ")
+    .replaceAll("\\d{6,}", "...")
+
   /** The objects in `profiles` of the file as written, with no variable replaced */
   private def readProfileEntries(configPath: String): Seq[JSONObject] =
     val rawText = IO.readString(configPath)
-    val parsed  = JSON.parse(rawText)
+    val parsed  = readingConfig(configPath, "malformed JSON")(JSON.parse(rawText))
     // Detect the pre-2026.2.0 flat shape BEFORE env-var expansion so the converted
     // JSON in the error message preserves ${VAR} placeholders instead of leaking secrets.
     failOnLegacyProfiles(parsed, configPath)
@@ -553,9 +571,37 @@ object Profile extends LogSupport:
       }
       .getOrElse("generic")
     val connector = JSONObject(
-      ("name" -> JSONString(connectorName)) +: profile.v.filterNot(_._1 == "name")
+      ("name" -> JSONString(connectorName)) +:
+        profile
+          .v
+          .collect {
+            case (key, v) if key != "name" =>
+              key -> (
+                v match
+                  case JSONString(s) if shownLegacyKeys.contains(key) =>
+                    JSONString(UrlRedaction.redact(s))
+                  case _ =>
+                    hidingValues(v)
+              )
+          }
     )
     JSONObject(Seq("name" -> profileName, "connectors" -> JSONArray(IndexedSeq(connector))))
+
+  private val shownLegacyKeys = Set("type", "host", "port", "user", "catalog", "schema", "default")
+
+  // Any other field may hold a password. Variables such as ${TD_API_KEY} are shown as written
+  private def hidingValues(v: JSONValue): JSONValue =
+    v match
+      case JSONString(s) if !s.matches("\\$(\\{\\w+\\}|\\w+)") =>
+        JSONString("<your value>")
+      case _: JSONNumber =>
+        JSONString("<your value>")
+      case JSONArray(vs) =>
+        JSONArray(vs.map(hidingValues))
+      case JSONObject(fields) =>
+        JSONObject(fields.map((k, x) => k -> hidingValues(x)))
+      case other =>
+        other
 
   // Walk the parsed JSON and replace $VAR / ${VAR} occurrences inside string
   // values with values from the process env. Operating on the parsed tree (not

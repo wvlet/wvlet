@@ -41,6 +41,14 @@ class UnknownOptionTest extends UniTest:
     error("build", "stg_orders") shouldContain "Unexpected argument of wvlet build: stg_orders"
   }
 
+  test("should name the option whose value is missing or not a number") {
+    error("run", "from t", "-p") shouldContain
+      "Option -p requires a value. `wvlet run --help` lists the options"
+    error("job", "list", "--limit", "ten") shouldContain
+      "--limit must be a whole number, but is ten"
+    accept("job", "list", "--limit", "10")
+  }
+
   test("should accept valid command lines") {
     accept()
     accept("--version")

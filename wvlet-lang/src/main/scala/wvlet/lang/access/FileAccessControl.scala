@@ -14,7 +14,6 @@
 package wvlet.lang.access
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.WriteMode
@@ -40,13 +39,21 @@ case class AccessPolicyFile(
     orgAdmins: Map[String, Seq[String]] = Map.empty
 ):
   def toPolicy: AccessPolicy = AccessPolicy(
-    admins = admins.toSet,
-    groups = groups.map((g, members) => g -> members.toSet),
+    admins = AccessPolicyFile.names("admins", admins),
+    groups = groups.map((g, members) => g -> AccessPolicyFile.names(s"group ${g}", members)),
     grants = AccessPolicyFile.validGrants(grants.map(_.toGrant)),
-    orgAdmins = orgAdmins.map((o, users) => o -> users.toSet)
+    orgAdmins = orgAdmins.map((o, users) =>
+      o -> AccessPolicyFile.names(s"orgAdmins of ${o}", users)
+    )
   )
 
 object AccessPolicyFile extends LogSupport:
+  // JSON's null is read as a null name
+  private def names(what: String, names: Seq[String]): Set[String] =
+    if names.contains(null) then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"${what} has a null instead of a name")
+    names.toSet
+
   /**
     * Drop grants of a privilege on a kind it doesn't apply to (e.g. `usage` on a table), which
     * grant nothing, with a warning rather than refusing a policy that loaded before such checks
@@ -135,8 +142,6 @@ class FileAccessControl(val path: String) extends AccessControl with LogSupport:
     try
       (AccessPolicyFile.parse(FileSystem.readString(ioPath)), mtime)
     catch
-      case e: WvletLangException =>
-        throw e
       case NonFatal(e) =>
         throw StatusCode
           .INVALID_ARGUMENT

@@ -289,6 +289,41 @@ class ProfileTest extends UniTest:
     }
   }
 
+  test("should not print a password written in the flat profile format") {
+    val profileContent =
+      """{"profiles": [{"name": "td", "type": "trino", "host": "h", "password": "hunter2",
+        |  "properties": {"extra": "hunter2"}}]}""".stripMargin
+    withConfigDir("profiles.json", profileContent) { dir =>
+      val message = intercept[WvletLangException](Profile.getProfile("td", dir)).message
+      message shouldContain "\"host\":\"h\""
+      message shouldContain "\"password\":\"<your value>\""
+      message shouldNotContain "hunter2"
+    }
+  }
+
+  test("should not print a value that has the wrong type") {
+    // A mixed-up variable, and a number that JSON can't hold
+    val home = sys.env("HOME")
+    for (field, hidden) <- Seq(
+        """"port": "${HOME}""""                -> home,
+        """"useHttps": "it's hunter2""""       -> "hunter2",
+        """"password": 12345678901234567890""" -> "12345678901234567890"
+      )
+    do
+      val content =
+        s"""{"profiles": [{"name": "td", "connectors": [{"name": "t", "type": "trino", ${field}}]}]}"""
+      withConfigDir("profiles.json", content) { dir =>
+        val message = intercept[WvletLangException](Profile.getProfile("td", dir)).message
+        message shouldContain "profiles.json"
+        message.replace(dir, "") shouldNotContain hidden
+      }
+    val flat = """{"profiles": [{"name": "td", "type": "trino", "password": 12345678}]}"""
+    withConfigDir("profiles.json", flat) { dir =>
+      intercept[WvletLangException](Profile.getProfile("td", dir)).message shouldNotContain
+        "12345678"
+    }
+  }
+
   test("should select the connector marked default: true as the default engine") {
     val profileContent =
       """{

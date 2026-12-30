@@ -32,6 +32,7 @@ import wvlet.uni.json.JSON
 import wvlet.uni.log.LogSupport
 
 import java.nio.file.Files
+import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
 import java.util.concurrent.ConcurrentHashMap
@@ -89,13 +90,19 @@ object DatabaseConfig:
           reader.fail(
             s"${what} needs another name: one of letters, digits, and _ that Wvlet doesn't use itself"
           )
-        if !RemoteAccess.isRemote(folder) && !Path.of(folder).isAbsolute then
-          reader.fail(s"the path of ${what} must be absolute, but is ${folder}")
         val path =
           if RemoteAccess.isRemote(folder) then
             folder
           else
-            Path.of(folder).normalize.toString
+            val local =
+              try
+                Path.of(folder)
+              catch
+                case e: InvalidPathException =>
+                  reader.fail(s"the path of ${what} isn't a path: ${e.getReason}")
+            if !local.isAbsolute then
+              reader.fail(s"the path of ${what} must be absolute, but is ${folder}")
+            local.normalize.toString
         name -> DatabaseEntry(path, clientRole, namesWrites)
       }
     all

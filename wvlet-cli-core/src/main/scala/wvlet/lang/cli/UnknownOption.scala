@@ -7,6 +7,8 @@ import wvlet.uni.cli.launcher.HelpPrinter
 import wvlet.uni.cli.launcher.Launcher
 import wvlet.uni.cli.launcher.OptionParser
 import wvlet.uni.cli.launcher.OptionSchema
+import wvlet.uni.cli.launcher.ParseResult
+import wvlet.uni.surface.Primitive
 
 import java.io.ByteArrayOutputStream
 
@@ -54,12 +56,23 @@ object UnknownOption:
       path: Seq[String],
       args: Seq[String]
   ): Unit =
-    val spec   = CommandSpec.of(launcher, path)
-    val parsed = OptionParser(spec).parse(
-      args.toArray,
-      helpPrefixes,
-      deferHelpAfterCommand = spec.commands.nonEmpty
-    )
+    val spec    = CommandSpec.of(launcher, path)
+    val command = (program +: path).mkString(" ")
+    val parsed  =
+      try
+        OptionParser(spec).parse(
+          args.toArray,
+          helpPrefixes,
+          deferHelpAfterCommand = spec.commands.nonEmpty
+        )
+      catch
+        // An option at the end without its value
+        case e: IllegalArgumentException =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"${e.getMessage}. `${command} --help` lists the options")
+    if !parsed.showHelp then
+      checkValues(spec, parsed)
     // `--` separates options from arguments by convention
     val unused = parsed.unusedArguments.filter(_ != "--")
     if !parsed.showHelp && !unused.exists(helpPrefixes.contains) then
@@ -69,11 +82,45 @@ object UnknownOption:
         // The launcher reports an unknown command
         case Some(name) if spec.commands.nonEmpty && !name.startsWith("-") =>
         case Some(first)                                                   =>
-          val command = (program +: path).mkString(" ")
           throw StatusCode
             .INVALID_ARGUMENT
             .newException(message(command, spec, unused.find(_.startsWith("-")).getOrElse(first)))
         case None =>
+
+  end check
+
+  // The launcher would fail with the exception of the conversion, which doesn't name the option
+  private def checkValues(spec: CommandSpec, parsed: ParseResult): Unit =
+    val params =
+      spec.options.flatMap(o => o.param.map(o.prefixes.last -> _)) ++
+        spec.arguments.flatMap(a => a.param.map(a.name -> _))
+    for
+      (name, param) <- params
+      value         <- parsed.optionValues.getOrElse(param.name, Nil)
+    do
+      val surface = param.surface
+      val single  =
+        if surface.isOption || surface.isSeq then
+          surface.typeArgs.headOption.getOrElse(surface)
+        else
+          surface
+      val expected =
+        single match
+          case Primitive.Int if value.toIntOption.isEmpty =>
+            Some("a whole number")
+          case Primitive.Long if value.toLongOption.isEmpty =>
+            Some("a whole number")
+          case Primitive.Double if value.toDoubleOption.isEmpty =>
+            Some("a number")
+          case Primitive.Boolean if value.toBooleanOption.isEmpty =>
+            Some("true or false")
+          case _ =>
+            None
+      expected.foreach { what =>
+        throw StatusCode.INVALID_ARGUMENT.newException(s"${name} must be ${what}, but is ${value}")
+      }
+
+  end checkValues
 
   private def message(command: String, spec: CommandSpec, arg: String): String =
     if arg.startsWith("-") then
