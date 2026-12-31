@@ -18,6 +18,8 @@ pnpm add @wvlet/wvlet
 
 ## Run queries
 
+*Not released yet: newer than 2026.12.3.*
+
 :::info Preview
 The engine API is new and may change. It needs Node.js 22 or later, and doesn't run in browsers.
 :::

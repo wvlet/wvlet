@@ -5,6 +5,8 @@ description: "Run Wvlet and SQL queries from any language with JSON over HTTP: s
 
 # HTTP API
 
+*Not released yet: newer than 2026.12.3.*
+
 Any program that can send HTTP requests can run queries on a [Wvlet server](remote-server.md). It needs no SDK, driver, or database credentials, only the server's URL and a [token](remote-server.md#authentication). Queries run as the user of the token, with that user's [grants](remote-server.md#access-control) and [queues](remote-server.md#queues).
 
 ## Run a query with curl {#walkthrough}

@@ -14,6 +14,8 @@ Install `wvlet` to run queries from a terminal. Choose an option:
 
 To try Wvlet without installing anything, use the [playground](playground.md) in your browser.
 
+These docs describe the newest code, which can be ahead of the newest release. A note that starts with *Not released yet* names the release that doesn't have a feature. It covers the page or section that it opens, or else the sentence, list item, or table row that it ends. `wvlet version` shows which release you have.
+
 The Homebrew `wvlet` is the full command-line tool: the [REPL](repl.md), `run`, `build`, [flows](../syntax/flow.md), the [Web UI](ui.md), and the JDBC connectors.
 
 ## Homebrew (recommended)

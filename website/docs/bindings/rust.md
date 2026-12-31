@@ -1,8 +1,11 @@
 ---
 sidebar_label: Rust
+description: "Run Wvlet queries in a Rust program with the wvlet crate: open a database, pass parameters, and read rows as your own types."
 ---
 
 # Rust
+
+*Not released yet: newer than 2026.12.3.*
 
 The `wvlet` crate runs Wvlet queries in your Rust program on Wvlet's own [engine](../engines/wvlet-engine.md). No server is needed.
 

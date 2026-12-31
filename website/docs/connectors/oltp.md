@@ -56,9 +56,9 @@ The connector takes these keys under `properties`:
 | `path` | The folder that stores the data (default: none, the tables live in memory until the process exits) |
 | `isolation` | `ssi` (serializable, the default) or `si` (snapshot isolation). Under `si`, a transaction fails only when a row it writes changed after it began; under `ssi`, also when a row it read changed. |
 | `buffer` | The memory for data read from the `path` folder, such as `512MB` or `4GB`. The default is a quarter of the JVM's maximum heap. The data can be larger than this: Wvlet reads the rest from disk when a query needs it. |
-| `mirror` | The L-Store database to copy the tables into (default: none): a folder, or an object store URL such as `s3://bucket/lake`. A relative folder is under the work folder, as for `lstore` of the `wvlet` connector. See [Copy the tables into L-Store](#copy-the-tables-into-l-store). Needs `path`. |
-| `mirrorInterval` | How long to wait between two copies of the changes, such as `500ms`, `5s` (the default), or `1m` |
-| `s3Region`, `s3Endpoint`, `s3PathStyle`, `s3Anonymous` | How to reach a `mirror` on S3, with the same values and defaults as for the `wvlet` connector |
+| `mirror` | The L-Store database to copy the tables into (default: none): a folder, or an object store URL such as `s3://bucket/lake`. A relative folder is under the work folder, as for `lstore` of the `wvlet` connector. See [Copy the tables into L-Store](#copy-the-tables-into-l-store). Needs `path`. *Not released yet: newer than 2026.12.3.* |
+| `mirrorInterval` | How long to wait between two copies of the changes, such as `500ms`, `5s` (the default), or `1m` *Not released yet: newer than 2026.12.3.* |
+| `s3Region`, `s3Endpoint`, `s3PathStyle`, `s3Anonymous` | How to reach a `mirror` on S3, with the same values and defaults as for the `wvlet` connector *Not released yet: newer than 2026.12.3.* |
 
 Tables are named `<connector>.<table>`, such as `app.accounts`. Wvlet can't create or drop them yet: change the schema file instead.
 
@@ -162,6 +162,8 @@ transaction {
 - A single statement outside a block fails with `COMMIT_CONFLICT` on a conflict, on a server too. Put it in a block to have the server run it again.
 
 ## Copy the tables into L-Store
+
+*Not released yet: newer than 2026.12.3.*
 
 Set `mirror` to keep a columnar copy of the tables in an [L-Store](../engines/wvlet-engine-lstore.md) database. Queries that read much of a table then run on the copy, while the application goes on writing rows. Give the `wvlet` connector the same database if you also want to query the copy itself:
 

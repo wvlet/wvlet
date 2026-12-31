@@ -5,6 +5,8 @@ description: "Run a private wvlet server in your own AWS account from a CloudFor
 
 # Run Wvlet on AWS
 
+*Not released yet: newer than 2026.12.3.*
+
 Two CloudFormation templates set up a private wvlet server for your organization, in your own AWS account. People sign in with your identity provider, and read only what you grant them. Tables and all state are in S3, so you can replace the server at any time. This page starts at an empty account and ends with a second user's first query.
 
 The template creates:

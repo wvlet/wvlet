@@ -33,7 +33,7 @@ A server that is more than your own keeps its settings in files, in the folder `
 
 Then `wvlet server` needs no options, and it logs the folder it read. The [reference](cli-reference.md#server-files) lists all settings.
 
-The other files are beside it: `api-keys.json` for [users](#users-and-sign-in), `access.json` for [access control](#access-control), `queues.jsonc` for [queues](#queues), `machines.jsonc` for [commands on machines](#commands-on-machines), `locations.jsonc` for [storage locations](#storage-locations), `databases.json` for [shared databases](#shared-databases), and `workers.jsonc` for [cluster workers on AWS](../engines/wvlet-engine-cluster-deploy.md#aws-ecs). The names are fixed, so nothing has to say where they are.
+The other files are beside it: `api-keys.json` for [users](#users-and-sign-in), `access.json` for [access control](#access-control), `queues.jsonc` for [queues](#queues), `machines.jsonc` for [commands on machines](#commands-on-machines), `locations.jsonc` for [storage locations](#storage-locations), `databases.json` for [shared databases](#shared-databases), and `workers.jsonc` for [cluster workers on AWS](../engines/wvlet-engine-cluster-deploy.md#aws-ecs). The names are fixed, so nothing has to say where they are. *Not released yet: newer than 2026.12.3 (`locations.jsonc` and `databases.json`).*
 
 - The server reads the files when it starts, and doesn't start if one has a mistake or can't be read. Only changes of `access.json`, and new entries and roles of `databases.json`, apply without a restart.
 - An option on the command line replaces its setting for that start.
@@ -72,6 +72,8 @@ This server reads `/srv/wvlet-staging/config/server/`, and its profiles from `/s
 
 ### Where the server keeps its state {#server-state}
 
+*Not released yet: newer than 2026.12.3.*
+
 [Deployed projects](../syntax/model-pipelines.md#deploy), with their runs and tables, and the [job history](#job-history) are in `~/.wvlet/server-state/` (or `server-state/` in `WVLET_HOME`), in a folder for each work folder: `<name>-<hash of its path>/projects` and `<name>-<hash of its path>/jobs`. The server logs the two folders when it starts.
 
 - A start runs only what is there: the schedules of the deployed projects, and the flow runs, tasks, and activities that were waiting. The server reads no projects or jobs from the work folder.
@@ -85,6 +87,8 @@ This server reads `/srv/wvlet-staging/config/server/`, and its profiles from `/s
 - Runs of the work folder's own flows are still recorded in its `target/flow-runs`, which `wvlet flow` shares. A start of the server doesn't act on these records.
 
 ### Keep the state in a bucket {#state-store}
+
+*Not released yet: newer than 2026.12.3.*
 
 By default, the state is lost with the server's disk. To let a server on another host go on with it, give the server a private folder on S3, Google Cloud Storage, or Azure Blob Storage:
 
@@ -215,7 +219,7 @@ These are settings of [`server.jsonc`](#server-settings). Those that are an [opt
 - `memoryPoolSize` (e.g. `8GB`) is how much memory the in-process engine's queries may hold together (default: 70% of the JVM heap). While they hold more, queued queries wait for running ones to finish instead of starting. Sizes take `KB`, `MB`, `GB`, or `TB` (powers of 1024); memory is estimated from the engine's vectors, so leave headroom below the heap. Other engines (DuckDB, Trino) are not counted.
 - `lowMemoryKillerDelay` (e.g. `10s`, default `5s`) protects the server when running queries keep growing past the pool: once they stay over `memoryPoolSize` that long with more than one running, the query holding the most memory fails with `RESOURCE_EXHAUSTED` ("Query was killed to free memory"), so the others can finish. Its client sees the error and can retry later. `off` never kills; a query running alone is never killed: it fails at `maxQueryMemory`.
 - `maxQueryRunTime` (e.g. `12h`, default `2d`) stops a query that runs longer, on any engine, and fails it with `OPERATION_TIMED_OUT`. Waiting in the queue doesn't count. For a [long query that goes on after a restart](../engines/wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost), the time before the restart and the restart itself count. `off` sets no limit. It also stops a flow that a query runs with `run flow`. In scheduled flows and those started on the Flows page, it limits each statement of a stage, such as its query or one check of a `wait until`, and the stage then fails and retries as set. Such a flow may wait for data for longer: set [`timeout:`](../syntax/flow.md#stage-configuration-keys) to limit a stage or the whole flow.
-- `maxQueryInput` and `maxOrgInputPerDay` limit what queries read. See [Usage and limits](#usage-and-limits).
+- `maxQueryInput` and `maxOrgInputPerDay` limit what queries read. See [Usage and limits](#usage-and-limits). *Not released yet: newer than 2026.12.3.*
 - Each query gets an id like `20261127_155437_00042_x7k2p`: the UTC creation time, a per-server sequence number, and a server instance id, so ids sort by time and neighboring queries differ in the sequence.
 - Finished queries stay readable by id for an hour (at most 1000 are kept).
 - Query events (`CREATED`, `STARTED`, `COMPLETED`, with status, times, row counts, errors, and the stages that ran on a cluster) are appended as JSON lines to `query-events-yyyy-MM-dd.jsonl` in the `logs` folder next to the server log; the server prints the folder at startup.
@@ -331,11 +335,11 @@ Every query, native-protocol statement, and flow run the server runs is a job, r
 - When the server restarts, the queries and statements it was running or had queued are marked `FAILED` with `SERVER_RESTARTED`. They are not run again: clients submit them again. Only [long queries on a cluster](../engines/wvlet-engine-cluster.md#restart-the-server) can go on. Flow runs that were waiting keep waiting and run after the restart. One that was running is marked `LOST`; resume it to go on from the stages that succeeded. Tasks on machines are not affected.
 - [`wvlet job`](./cli-reference.md#wvlet-job) lists, shows, cancels, and retries jobs from the command line.
 - `JobApi.getJob` and `JobApi.listJobs` read the history, and `JobApi.getJobStages` what a finished job ran on the [cluster](../engines/wvlet-engine-cluster.md) (stages, retries, and task times), with the same visibility as the query list: your own jobs, your org's as an org admin, and all as a server admin.
-- The query list, the history, and the logs show a statement such as `create secret` or `alter user ... set password = '...'` with `***` in place of the secret. So do the errors of a flow run's stages. Retrying such a job is refused, as its full text isn't kept: submit it again. The server finds secrets by the names before them, such as `password`, `token`, or `secret_key`, so it can miss one with another name.
-- An argument of a flow run whose name marks a secret, such as `daily(token = '...')`, is shown as `token = ***` too, but the server's storage keeps its value, so that the run can wait, start after a restart, and be resumed. It is in the run records and in the files of `jobsDir`, though not in the tables of `wvlet_server` below. It is safer to pass no secret: a stage that reads or writes another system can use a [connector](./connectors.md) whose credentials are `${ENV_VAR}` in the server's profile, and an [`sh"..."` stage](../syntax/flow.md#shell-commands-with-sh) can read a file on its machine.
+- The query list, the history, and the logs show a statement such as `create secret` or `alter user ... set password = '...'` with `***` in place of the secret. So do the errors of a flow run's stages. Retrying such a job is refused, as its full text isn't kept: submit it again. The server finds secrets by the names before them, such as `password`, `token`, or `secret_key`, so it can miss one with another name. *Not released yet: newer than 2026.12.3 (in 2026.12.3, the secret is shown).*
+- An argument of a flow run whose name marks a secret, such as `daily(token = '...')`, is shown as `token = ***` too, but the server's storage keeps its value, so that the run can wait, start after a restart, and be resumed. It is in the run records and in the files of `jobsDir`, though not in the tables of `wvlet_server` below. It is safer to pass no secret: a stage that reads or writes another system can use a [connector](./connectors.md) whose credentials are `${ENV_VAR}` in the server's profile, and an [`sh"..."` stage](../syntax/flow.md#shell-commands-with-sh) can read a file on its machine. *Not released yet: newer than 2026.12.3 (in 2026.12.3, the secret is shown).*
 - Finished jobs are deleted after `jobRetention` (default: `90d`). The history database frees their space about 7 days later.
 - A program that writes every few seconds can fill the history. Give it a user of its own, and list it in `unrecordedUsers`: its queries and statements are then recorded only when they fail or are canceled, in the history and in the query event log, and only once they end. The query list shows them while they wait and run, and can cancel them; `wvlet job` can't. The access audit log still has them.
-- The history is also an L-Store database at `<jobs-dir>/wvlet_server`, with tables `jobs` (one row per job), `job_events` (one row per state change), `job_stages` (one row per cluster stage of a finished job), `job_tasks` (what each task asked for, its machine, and its exit code), `job_labels` (the [names and labels](#names-and-labels) of tasks), `query_runs` (the engine, time, CPU time, memory, and bytes of the latest runs of each repeated query, without its text), and `query_usage` (the [usage](#usage-and-limits) of every query, with its user and org), updated every few seconds. A server admin can query it: `import database '<jobs-dir>/wvlet_server' as wvlet_server`, then `from wvlet_server.jobs where state = 'FAILED'`. It holds every user's jobs, so don't grant it to others unless they may see them all.
+- The history is also an L-Store database at `<jobs-dir>/wvlet_server`, with tables `jobs` (one row per job), `job_events` (one row per state change), `job_stages` (one row per cluster stage of a finished job), `job_tasks` (what each task asked for, its machine, and its exit code), `job_labels` (the [names and labels](#names-and-labels) of tasks), `query_runs` (the engine, time, CPU time, memory, and bytes of the latest runs of each repeated query, without its text), and `query_usage` (the [usage](#usage-and-limits) of every query, with its user and org), updated every few seconds. A server admin can query it: `import database '<jobs-dir>/wvlet_server' as wvlet_server`, then `from wvlet_server.jobs where state = 'FAILED'`. It holds every user's jobs, so don't grant it to others unless they may see them all. *Not released yet: newer than 2026.12.3 (`query_runs` and `query_usage`).*
 - Back up `jobsDir` with the server's other state. If its files are damaged, or written by a release with another store format, the server moves the store to `<jobs-dir>/unreadable-<time>/` and starts an empty one. On any other error, such as a failing disk or a missing permission, the server doesn't start, and names the folder and the cause. The history stays in place, so start the server again once the cause is fixed.
 
 A newer release upgrades the store when it opens it. An older release can't read it afterwards, so keep a copy of `jobsDir` if you may go back.
@@ -360,7 +364,7 @@ A server started on another host with the same `jobLog` has the whole job histor
 - The server doesn't start when it can't reach the object store, or when a release with another job format wrote the log. If a write fails and the server can't tell whether it arrived, it stops recording jobs until you restart it.
 - `<jobs-dir>/object-log-v1/<log id>/wvlet_server` is the [history database](#job-history) in this case. The server makes it again from the log when it is missing.
 
-To keep the rest of the server's state there too, use [`stateStore`](#state-store) instead.
+To keep the rest of the server's state there too, use [`stateStore`](#state-store) instead. *Not released yet: newer than 2026.12.3.*
 
 ## Commands on machines
 
@@ -723,9 +727,11 @@ wvlet server --allow-remote s3://bucket/sales/ --allow-remote https://data.examp
 - A DuckDB connector on a server opens no files, local or remote, even under an allowed prefix: `read_csv(...)`, `copy ... to`, `attach`, installing extensions, and changing DuckDB settings fail with `PERMISSION_DENIED`. Its in-memory tables work as usual, but a query that needs more memory than DuckDB has fails instead of using the disk. Read files with the wvlet engine, the server's default.
 - `--duckdb-external-access` lifts this for every user of the server, who can then open any file and URL that the server can. Copying tables of a source connector (such as Slack) into DuckDB and writing files from flow stages on DuckDB need it.
 - Trino and Snowflake read files with their own access, not the server's, so these options don't apply to what raw SQL and table functions name there. Restrict it in that engine, and grant `usage` on the connection (see [Access control](#access-control)) only to users who may use it. A server shared by users you don't trust needs an access policy.
-- With an access policy, these prefixes are for admins only. Other users read the [storage locations](#storage-locations) that they have a grant on.
+- With an access policy, these prefixes are for admins only. Other users read the [storage locations](#storage-locations) that they have a grant on. *Not released yet: newer than 2026.12.3 (in 2026.12.3, every user can read them).*
 
 ### Storage locations
+
+*Not released yet: newer than 2026.12.3.*
 
 To share the folders of a bucket between users or teams, name each folder in `locations.jsonc`, and grant it like a table. A location is a prefix that ends with `/`, on S3, another object store, or https:
 
@@ -805,6 +811,8 @@ For an S3-compatible store without STS, set `"profile"` to the name of an AWS pr
 
 ### Shared databases
 
+*Not released yet: newer than 2026.12.3.*
+
 On a server with an access policy, a database made with `create database` is there for everyone with a grant, by its name and without an `import`. It works in queries, the web UI, the CLI, JDBC, and flows, and is still there after a restart:
 
 ```wvlet
@@ -864,6 +872,8 @@ grant write on location sales to group analysts
 The user owns the new database, and can grant others access to it. The folder must not hold a database yet. The server refuses a name that is taken, also when the user can't see what has it, or when a grant on that name exists.
 
 ### Read tables from other engines
+
+*Not released yet: newer than 2026.12.3.*
 
 Spark, Trino, DuckDB, PyIceberg, and other engines can read the [shared databases](#shared-databases) through the server's Iceberg REST catalog. It is at `/iceberg` of the server's address. The warehouse is the name of a database, and the namespaces are its schemas:
 
@@ -993,7 +1003,7 @@ With an `access.json` in its [settings folder](#server-settings), the server che
 | `grants` | The grants, each with a `privilege`, the object it is `on`, and whom it is `to`, all required (default: none) |
 
 - Privileges: `usage` shows a catalog, schema, or connection; `read` reads rows; `append` adds rows; `write` also updates, deletes, and replaces them, as keyed appends (`append to t on k`) do; `create` makes schemas and tables under a catalog or schema; `ownership` allows everything, including drops. `select` and `insert` are accepted as `read` and `append`, and `database` as `catalog`.
-- On the Wvlet engine, `information_schema` needs no grant: its `tables` view lists what `show tables` shows the user, and `columns` the columns of tables that they may read. It does need a grant in the flows of a deployed project, and in a model or stage that runs on another connector (`in <connector>`). BI tools and the JDBC driver find tables with it.
+- On the Wvlet engine, `information_schema` needs no grant: its `tables` view lists what `show tables` shows the user, and `columns` the columns of tables that they may read. It does need a grant in the flows of a deployed project, and in a model or stage that runs on another connector (`in <connector>`). BI tools and the JDBC driver find tables with it. *Not released yet: newer than 2026.12.3.*
 - Running a query needs `run_job` on the user's org, apart from data grants, since every query uses the server's compute. Without it, a user can still `show`, `describe`, and `use` what `usage` shows. A user without an org runs queries only as an admin. An org admin (`orgAdmins`) owns the org: it has `run_job` and `create` there and grants them.
 - [Projects](../syntax/model-pipelines.md#deploy) have their own privileges. `create` on an org lets a user deploy a new project, and the first deployer owns it. `deploy` on a project pushes new revisions and rolls back, so it lets a user run code as the project's `runAs`: grant it only to users you trust with that identity; `trigger` starts, resumes, and cancels its flows' runs (`deploy` implies it); `usage` on a project lists it, its revisions, and its runs without starting or cancelling them. Runs and flow graphs of a project are shown to users with any grant on it, to the admins of the org that deployed it, and to server admins; others get not found. The admins of that org may also start, resume, and cancel its runs, which still execute as the project's `runAs`. Changing a project's `runAs` needs `ownership`, and setting it to another user than yourself needs an admin of your org. An org admin can name only users that the server knows to be in that org and no other: those with an [API key](#users-and-sign-in) of the org, and its `orgAdmins`. Only a server admin can name anyone else, such as a user who signs in through an identity provider. A project's flows run as its `runAs` (else the user who deployed the active revision), checked against that user's grants as each stage runs ([details](../syntax/flow.md#flows-of-deployed-projects)).
 - [Machines](#commands-on-machines) have their own privileges, which no other grant includes: `run_task` runs commands on a machine, and `serve` takes its tasks as its runner.
@@ -1016,7 +1026,7 @@ show grants to group analysts
 show grants
 ```
 
-- Objects are `catalog` (or `database`), `schema`, `table`, `connection`, `org`, `project`, `machine`, and `location`. Unqualified names use the current catalog and schema. Grantees are `user`, `group`, and `org`; quote names such as email addresses.
+- Objects are `catalog` (or `database`), `schema`, `table`, `connection`, `org`, `project`, `machine`, and `location`. Unqualified names use the current catalog and schema. Grantees are `user`, `group`, and `org`; quote names such as email addresses. *Not released yet: newer than 2026.12.3 (`location`).*
 - `grant`, `revoke`, and `show grants on` need `ownership` on the object, or an admin. `show grants to` a group or org needs membership in it.
 - SQL files take `GRANT SELECT ON orders TO alice` too: the object kind defaults to `table` and the grantee to `user`.
 - Writing grants rewrites the file, so its comments are dropped.
@@ -1229,6 +1239,8 @@ Signed in to https://wvlet.example.com as alice@example.com (org acme, groups an
 
 ### API tokens
 
+*Not released yet: newer than 2026.12.3.*
+
 On a server that tells users apart, each user can make tokens for their own programs. A token acts as its user and has an end. You need no admin for it:
 
 ```bash
@@ -1250,6 +1262,8 @@ Send the token as the bearer token, like an API key: in `WVLET_SERVER_TOKEN`, in
 The server stores only a hash of each token, in `api-tokens.json` in [`jobsDir`](#job-history). If it can't read that file, it doesn't start, since it would forget which tokens were revoked. Deleting the file ends all tokens.
 
 ### Usage and limits
+
+*Not released yet: newer than 2026.12.3.*
 
 `wvlet usage` shows what each user's queries read on each day (UTC). You see your own usage, an org admin that of the org, and a server admin everyone's:
 
