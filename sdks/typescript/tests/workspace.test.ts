@@ -144,6 +144,18 @@ describe('WvletJS.setWorkspacePath', () => {
       WvletJS.analyzeDiagnostics('from sales.orders where\n')
     );
     expect(diagnostics.length).toBeGreaterThan(0);
+
+    // An error in another file isn't
+    const broken = mkdtempSync(join(tmpdir(), 'wvlet-broken-'));
+    try {
+      writeFileSync(join(broken, 'model.wv'), 'model numbers = { from [[1]] as t(a) }\n');
+      writeFileSync(join(broken, 'broken.wv'), 'from numbers where\n');
+      WvletJS.setWorkspacePath(broken);
+      expect(JSON.parse(WvletJS.analyzeDiagnostics('from numbers select a\n'))).toEqual([]);
+    } finally {
+      WvletJS.setWorkspacePath(projectDir);
+      rmSync(broken, { recursive: true, force: true });
+    }
   });
 
   it('marks the text of a syntax error', () => {

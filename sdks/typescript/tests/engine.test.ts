@@ -427,9 +427,9 @@ describe('WvletEngine', () => {
     const waiting = errorOf(e.query('select 1'));
     // @ts-expect-error: private
     await e.worker.terminate();
-    await running;
-    await waiting;
-    await errorOf(e.query('select 1'));
+    for (const error of [await running, await waiting, await errorOf(e.query('select 1'))]) {
+      expect(error.message).toBe('The engine is closed');
+    }
     await e.close();
   });
 
@@ -439,7 +439,7 @@ describe('WvletEngine', () => {
     const closed = e.close();
     // @ts-expect-error: private
     await e.worker.terminate();
-    await running;
+    expect((await running).message).toBe('The engine is closed');
     await closed;
   });
 
