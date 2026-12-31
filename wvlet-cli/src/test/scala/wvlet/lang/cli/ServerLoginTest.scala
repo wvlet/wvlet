@@ -68,6 +68,18 @@ class ServerLoginTest extends UniTest:
           login.whoAmI(url, login.savedToken(url)).user shouldBe "alice@example.com"
           idp.refreshes.get() shouldBe before + 1
 
+          // Another process refreshes the ID token between this one's read and its refresh
+          val tokenFile = s"${dir}/credentials/${ServerLogin.credentialKey(url)}.json"
+          idp.idTokenLifetimeSeconds = Some(30)
+          login.login(url, _ => ())
+          val old = FileSystem.readString(IOPath.parse(tokenFile))
+          idp.idTokenLifetimeSeconds = None
+          val byOther = login.savedToken(url)
+          val renewed = FileSystem.readString(IOPath.parse(tokenFile))
+          FileSystem.writeString(IOPath.parse(tokenFile), old)
+          idp.onRefresh = () => FileSystem.writeString(IOPath.parse(tokenFile), renewed)
+          login.savedToken(url) shouldBe byOther
+
           login.logout(url) shouldBe true
           login.savedToken(url) shouldBe None
           login.logout(url) shouldBe false

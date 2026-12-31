@@ -143,6 +143,16 @@ class WvletChangesCommandTest extends UniTest:
         WvletMain.main(Array("changes", sub, "orders", "--subscription", "etl", "--sink", hook))
       )
       bodies.isEmpty shouldBe true
+      // Messages name the status and the host, but not the parts that may hold a secret
+      val at                              = s"127.0.0.1:${server.getAddress.getPort}"
+      def messageOf(sink: String): String =
+        intercept[WvletLangException](
+          WvletMain.main(Array("changes", sub, "orders", "--subscription", "etl", "--sink", sink))
+        ).getMessage
+      status = 503
+      val refused = messageOf(s"http://user:pw@${at}/hook?key=secret")
+      refused shouldContain s"http://${at} failed with status 503"
+      Seq("pw", "secret", "/hook").foreach(refused shouldNotContain _)
       status = 200
       output("changes", sub, "orders", "--subscription", "etl", "--sink", hook).trim shouldBe ""
       val posts = bodies.toArray.toSeq.map(_.toString)
@@ -154,6 +164,7 @@ class WvletChangesCommandTest extends UniTest:
       bodies.size shouldBe 2
     finally
       server.stop(0)
+    end try
   }
 
   test("should refuse a sink URI it can't send to") {

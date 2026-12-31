@@ -660,4 +660,26 @@ class WvletJdbcTest extends UniTest:
     broken.getMessage shouldContain "needs `schema`"
   }
 
+  test("should close a statement with its result when asked to") {
+    Using.resource(DriverManager.getConnection("jdbc:wvlet:")) { c =>
+      val s = c.createStatement()
+      s.executeQuery("select 1 as x").close()
+      s.isClosed shouldBe false
+      s.closeOnCompletion()
+      s.executeQuery("select 1 as x")
+      // Another run replaces the open result, and the statement stays usable
+      val rs = s.executeQuery("select 2 as x")
+      s.isClosed shouldBe false
+      rs.next() shouldBe true
+      rs.getInt(1) shouldBe 2
+      rs.close()
+      s.isClosed shouldBe true
+
+      val noColumns = c.createStatement()
+      noColumns.closeOnCompletion()
+      noColumns.executeQuery("from [[1]] as t(x) save to closed_with_result").close()
+      noColumns.isClosed shouldBe true
+    }
+  }
+
 end WvletJdbcTest

@@ -19,6 +19,7 @@ import org.apache.kafka.clients.producer.ProducerConfig
 import org.apache.kafka.clients.producer.ProducerRecord
 import org.apache.kafka.common.KafkaException
 import org.apache.kafka.common.serialization.StringSerializer
+import wvlet.lang.engine.catalog.lstore.git.GitHubHttp
 import wvlet.lang.api.StatusCode
 import wvlet.lang.cli.WvletChangeFormat
 import wvlet.lang.cli.WvletChangeSink
@@ -91,7 +92,8 @@ object KafkaChangeSink:
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          s"A Kafka sink is kafka://<host:port>[,<host:port>...]/<topic>[?<property>=<value>]: ${uri}"
+          s"A Kafka sink is kafka://<host:port>[,<host:port>...]/<topic>[?<property>=<value>]: ${GitHubHttp
+              .shown(uri)}"
         )
     def decode(s: String) = URLDecoder.decode(s, "UTF-8")
     val props             =

@@ -20,6 +20,7 @@ import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.*
 
+import java.io.IOException
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -28,6 +29,9 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters.*
+import scala.util.Failure
+import scala.util.Success
+import scala.util.Try
 
 /**
   * The HTTP query API of a server with users, as programs meet it: its OpenAPI file against real
@@ -234,7 +238,18 @@ class WvletServerQueryApiTest extends WvletDITest:
   test("refuse a request over the limit, as the docs say") {
     def sized(n: Int) = post("/v1/queries", s"""{"query":"select 1 -- ${"x" * n}"}""")
     sized(60 * 1024).statusCode() shouldBe 200
-    val tooLarge = sized(70 * 1024)
+    // The server answers and closes the connection before it read the whole body, so a client that
+    // still writes can lose the answer
+    val tooLarge = Iterator
+      .continually(Try(sized(70 * 1024)))
+      .take(10)
+      .collectFirst {
+        case Success(r) =>
+          r
+        case Failure(e) if !e.isInstanceOf[IOException] =>
+          throw e
+      }
+      .getOrElse(fail("The server never answered"))
     tooLarge.statusCode() shouldBe 413
     tooLarge.body().contains("\"error\"") shouldBe false
     spec.paths.foreach(p => spec.statusesOf(p) shouldContain 413)

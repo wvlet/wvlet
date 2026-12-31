@@ -14,6 +14,7 @@
 package wvlet.lang.jdbc
 
 import wvlet.lang.embedded.BoundQuery
+import wvlet.lang.embedded.WvletEmbedCursor
 import wvlet.lang.embedded.WvletEmbedResult
 
 import java.sql.Connection
@@ -53,7 +54,7 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
     closeResult()
     val rows = connection.run(q, this, queryTimeout, maxRows)
     if rows.columns.nonEmpty then
-      currentResult = new WvletResultSet(rows, this, maxRows)
+      currentResult = resultOf(rows)
       updateCount = -1
       true
     else
@@ -63,10 +64,19 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
 
   end run
 
+  private def resultOf(rows: WvletEmbedCursor): ResultSet =
+    new WvletResultSet(rows, this, maxRows):
+      override def close(): Unit =
+        super.close()
+        // Not when the statement itself replaces its result
+        if closeWhenDone && (currentResult eq this) then
+          WvletStatement.this.close()
+
   private def closeResult(): Unit =
-    if currentResult != null then
-      currentResult.close()
-      currentResult = null
+    val r = currentResult
+    currentResult = null
+    if r != null then
+      r.close()
 
   override def executeQuery(sql: String): ResultSet =
     run(sql)
@@ -74,7 +84,7 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
 
   protected def resultSet: ResultSet =
     if currentResult == null then
-      currentResult = WvletResultSet(WvletEmbedResult.empty, this)
+      currentResult = resultOf(WvletEmbedResult.empty.cursor)
     currentResult
 
   override def executeUpdate(sql: String): Int =

@@ -277,8 +277,12 @@ class WvletConnection(
       closed = true
       backend.close()
 
-  override def isClosed: Boolean                                      = closed
-  override def isValid(timeout: Int): Boolean                         = !closed
+  override def isClosed: Boolean              = closed
+  override def isValid(timeout: Int): Boolean =
+    if timeout < 0 then
+      throw SQLException(s"Invalid timeout: ${timeout}")
+    !closed && backend.isAlive(timeout)
+
   override def setReadOnly(ro: Boolean): Unit                         = readOnly = ro
   override def isReadOnly: Boolean                                    = readOnly
   override def setCatalog(catalog: String): Unit                      = ()

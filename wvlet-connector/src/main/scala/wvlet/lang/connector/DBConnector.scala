@@ -324,13 +324,24 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
       }
     Catalog.TableDef(TableName(Some(catalog), Some(schema), table), columns = fields)
 
-  def listTableDefs(catalog: String, schema: String): List[Catalog.TableDef] =
-    val columns = List.newBuilder[JDBCColumn]
+  def listTableDefs(catalog: String, schema: String): List[Catalog.TableDef] = tableDefsOf(
+    catalog,
+    schema,
+    None
+  )
+
+  private def tableDefsOf(
+      catalog: String,
+      schema: String,
+      table: Option[String]
+  ): List[Catalog.TableDef] =
+    val tableFilter = table.fold("")(t => s" and table_name = ${dbType.stringLiteral(t)}")
+    val columns     = List.newBuilder[JDBCColumn]
     runQuery(
       s"""select table_catalog, table_schema, table_name, column_name, ordinal_position, column_default, is_nullable, data_type
              |from information_schema.columns
              |where table_catalog = ${dbType.stringLiteral(catalog)} and table_schema = ${dbType
-          .stringLiteral(schema)}""".stripMargin
+          .stringLiteral(schema)}${tableFilter}""".stripMargin
     ): rs =>
       while rs.next() do
         columns +=
@@ -353,39 +364,10 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
 
     schemas.toList
 
-  end listTableDefs
+  end tableDefsOf
 
   def getTableDef(catalog: String, schema: String, table: String): Option[Catalog.TableDef] =
-    val columns = List.newBuilder[JDBCColumn]
-    runQuery(
-      s"""select table_catalog, table_schema, table_name, column_name, ordinal_position, column_default, is_nullable, data_type
-             |from information_schema.columns
-             |where table_catalog = ${dbType.stringLiteral(catalog)} and table_schema = ${dbType
-          .stringLiteral(schema)} and table_name = ${dbType.stringLiteral(table)}
-             |""".stripMargin
-    ): rs =>
-      while rs.next() do
-        columns +=
-          JDBCColumn(
-            table_catalog = rs.getString("table_catalog"),
-            table_schema = rs.getString("table_schema"),
-            table_name = rs.getString("table_name"),
-            column_name = rs.getString("column_name"),
-            ordinal_position = rs.getInt("ordinal_position"),
-            is_nullable = rs.getString("is_nullable"),
-            data_type = rs.getString("data_type").toLowerCase
-          )
-
-    val schemas = columns
-      .result()
-      .groupBy(c => (c.table_catalog, c.table_schema, c.table_name))
-      .map { case ((catalog, schema, table), cols) =>
-        toTableDef(catalog, schema, table, cols)
-      }
-
-    schemas.headOption
-
-  end getTableDef
+    tableDefsOf(catalog, schema, Some(table)).headOption
 
   def listTables(catalog: String, schema: String): List[TableName] =
     val foundTables = List.newBuilder[TableName]

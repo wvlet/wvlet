@@ -6,6 +6,7 @@ import wvlet.uni.cli.Completer
 import wvlet.uni.cli.Completion
 import wvlet.uni.io.IO
 
+import scala.annotation.tailrec
 import scala.util.control.NonFatal
 
 /**
@@ -16,37 +17,82 @@ import scala.util.control.NonFatal
   */
 case class LocalFileCompleter(workEnv: WorkEnv) extends Completer:
 
+  // The position and the character of the quote that is open at the cursor. Quotes in comments, in
+  // backquoted names, and in triple-quoted strings open nothing
+  private def openQuote(input: String, cursor: Int): Option[(Int, Char)] =
+    val text = input.take(cursor)
+
+    // The position after `close`, or the end of the text
+    def after(close: String, from: Int): Int =
+      text.indexOf(close, from) match
+        case -1 =>
+          text.length
+        case i =>
+          i + close.length
+
+    // The position after the string that opens at `start`; None when it is still open
+    def endOfString(start: Int): Option[Int] =
+      val quote  = text(start)
+      var i      = start + 1
+      var closed = false
+      while !closed && i < text.length do
+        if (quote == '"' && text(i) == '\\') || (quote == '\'' && text.startsWith("''", i)) then
+          i += 2
+        else
+          closed = text(i) == quote
+          i += 1
+      Option.when(closed)(i)
+
+    @tailrec
+    def scan(i: Int): Option[(Int, Char)] =
+      if i >= text.length then
+        None
+      else if text.startsWith("---", i) then
+        scan(after("---", i + 3))
+      else if text.startsWith("--", i) then
+        scan(after("\n", i))
+      else if text.startsWith("/*", i) then
+        scan(after("*/", i + 2))
+      else if text.startsWith("\"\"\"", i) then
+        scan(after("\"\"\"", i + 3))
+      else if text(i) == '`' then
+        scan(after("`", i + 1))
+      else if text(i) == '\'' || text(i) == '"' then
+        endOfString(i) match
+          case Some(end) =>
+            scan(end)
+          case None =>
+            Some((i, text(i)))
+      else
+        scan(i + 1)
+
+    scan(0)
+
+  end openQuote
+
+  private def unescapeQuotes(s: String, quoteChar: Char): String =
+    if quoteChar == '\'' then
+      s.replace("''", "'")
+    else
+      s.replace("\\\"", "\"")
+
   override def complete(input: String, cursor: Int): Completion =
     val noCompletion = Completion(cursor, Seq.empty)
 
-    // Find the most recent quote (either single or double) before cursor
-    // (a closing quote at or after the cursor is not a start)
-    val singleQuoteStart = input.lastIndexOf('\'', cursor - 1)
-    val doubleQuoteStart = input.lastIndexOf('"', cursor - 1)
-
-    // Determine which type of quote we're in (if any)
-    val (quoteStart, quoteChar) =
-      if singleQuoteStart > doubleQuoteStart then
-        (singleQuoteStart, '\'')
-      else if doubleQuoteStart >= 0 then
-        (doubleQuoteStart, '"')
-      else
-        (-1, ' ')
-
-    // Check if cursor is inside the quoted string
+    val (quoteStart, quoteChar) = openQuote(input, cursor).getOrElse((-1, ' '))
+    // An existing closing quote is kept
     val closingQuote =
       if quoteStart >= 0 then
-        input.indexOf(quoteChar, quoteStart + 1)
+        input.indexOf(quoteChar, cursor)
       else
         -1
-    val insideQuotes = quoteStart >= 0 && (closingQuote == -1 || cursor <= closingQuote)
 
-    if !insideQuotes then
+    if quoteStart < 0 then
       noCompletion
     else
       // Extract the in-quote prefix up to the cursor
       val afterQuote   = quoteStart + 1
-      val prefixInWord = input.substring(afterQuote, cursor)
+      val prefixInWord = unescapeQuotes(input.substring(afterQuote, cursor), quoteChar)
 
       // Resolve the typed directory (relative to the work folder) and the leaf prefix
       val (dir, leafPrefix) =
