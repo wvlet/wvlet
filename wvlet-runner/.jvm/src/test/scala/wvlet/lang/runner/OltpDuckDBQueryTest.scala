@@ -109,16 +109,8 @@ class OltpDuckDBQueryTest extends UniTest:
     val result = compiler.compileSingleUnit(unit)
     if result.hasFailures then
       throw result.failureException
-    def flatten(q: QueryResult): Seq[QueryResult] =
-      q match
-        case l: QueryResultList =>
-          l.list.flatMap(flatten)
-        case p: PlanResult =>
-          flatten(p.result)
-        case other =>
-          Seq(other)
     // A debug run evaluates `test` lines, as `wvlet run` does
-    val all = flatten(executor.executeSingle(unit, result.context.withDebugRun(true)))
+    val all = executor.executeSingle(unit, result.context.withDebugRun(true)).flatten
     all.flatMap(_.getError).headOption.foreach(throw _)
     all.lastOption.map(_.toTSV.linesIterator.drop(1).filter(_.nonEmpty).toList).getOrElse(Nil)
 

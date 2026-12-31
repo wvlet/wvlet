@@ -55,22 +55,8 @@ abstract class EngineRunFlowCases(warehouseProperty: String) extends UniTest:
     val unit   = CompilationUnit.fromWvletString(text)
     val result = compiler.compileSingleUnit(unit)
     val r      = executor.executeSingle(unit, result.context.withDebugRun(true))
-    def flatten(q: QueryResult): Seq[QueryResult] =
-      q match
-        case l: QueryResultList =>
-          l.list.flatMap(flatten)
-        case p: PlanResult =>
-          flatten(p.result)
-        case other =>
-          Seq(other)
-    val all = flatten(r)
-    all.flatMap(_.getError).headOption.foreach(throw _)
-    all
-      .collect { case t: TableRows =>
-        t.rows.map(_.values.toSeq)
-      }
-      .lastOption
-      .getOrElse(Nil)
+    r.getError.foreach(throw _)
+    r.lastTableRows.map(_.rows.map(_.values.toSeq)).getOrElse(Nil)
 
   test("bind new arguments on every run of a flow") {
     run("""flow Recorded(x: int) = {

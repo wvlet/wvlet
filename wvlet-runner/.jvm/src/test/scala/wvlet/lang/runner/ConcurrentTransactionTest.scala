@@ -138,15 +138,7 @@ class ConcurrentTransactionTest extends UniTest:
       val result = compiler.compileSingleUnit(unit)
       if result.hasFailures then
         throw result.failureException
-      def flatten(q: QueryResult): Seq[QueryResult] =
-        q match
-          case l: QueryResultList =>
-            l.list.flatMap(flatten)
-          case p: PlanResult =>
-            flatten(p.result)
-          case other =>
-            Seq(other)
-      val all = flatten(executor.executeSingle(unit, result.context.withDebugRun(true)))
+      val all = executor.executeSingle(unit, result.context.withDebugRun(true)).flatten
       all.flatMap(_.getError).headOption.foreach(throw _)
       all
 

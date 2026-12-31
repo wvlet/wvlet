@@ -36,17 +36,12 @@ class ExactTestFormsTest extends UniTest:
     val provider = ConnectorProvider(workEnv)
     val executor = QueryExecutor(provider, profile, workEnv)
     try
-      def collect(r: QueryResult): List[QueryResult] =
-        r match
-          case l: QueryResultList =>
-            l.list.toList.flatMap(collect)
-          case p: PlanResult =>
-            collect(p.result)
-          case other =>
-            List(other)
-      val tests = collect(executor.executeSingle(unit, compiled.context.withDebugRun(true))).filter(
-        _.isTest
-      )
+      val tests =
+        executor
+          .executeSingle(unit, compiled.context.withDebugRun(true))
+          .flatten
+          .filter(_.isTest)
+          .toList
       tests.size shouldBe 1
       tests.collect { case f: TestFailure =>
         f.msg

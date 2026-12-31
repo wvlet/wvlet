@@ -19,26 +19,34 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
-/**
-  * Lowers flow operators inside stage bodies into a plain SQL-expressible body plus orchestration
-  * metadata, keeping the flow executor engine-agnostic:
-  *
-  *   - `fork { stage ... }` — nested stages are flattened into top-level scheduler stages; the fork
-  *     node itself becomes a pass-through of its input
-  *   - `route { case cond -> target; else -> other }` — the route stage materializes its input
-  *     unchanged; each *target* stage's read of the route stage is filtered with the case predicate
-  *     (percentage cases become deterministic bucket predicates over the `by` expression)
-  *   - `wait('30 minutes')` — recorded as a pre-materialization delay
-  *   - `activate('target', param: value, ...)` — recorded as an activation of the materialized
-  *     stage output, delivered by the executor to the matching [[ActivationSink]]
-  *   - `end()` — pass-through terminal marker
-  *   - `-> OtherFlow` (jump) — recorded as a control-only jump target; the executor triggers the
-  *     target flow as a new run after the jumping stage's flow completes
-  */
 /** An activation target with its named parameters */
 case class ActivationSpec(target: String, params: Map[String, String] = Map.empty)
 
 object ActivationSpec:
+  /** The spec of `activate(target, name: value, ...)` */
+  def of(target: Expression, args: Seq[Expression]): ActivationSpec =
+    val name =
+      target match
+        case s: StringLiteral =>
+          s.unquotedValue
+        case other =>
+          other.toString
+    val params =
+      for
+        case arg: FunctionArg <- args
+        param <- arg.name
+      yield
+        val value =
+          arg.value match
+            case s: StringLiteral =>
+              s.unquotedValue
+            case l: Literal =>
+              l.stringValue
+            case other =>
+              other.toString
+        param.name -> value
+    ActivationSpec(name, params.toMap)
+
   /**
     * Extract an activation spec from an `activate('target', name: value, ...)` expression used as a
     * flow config value (e.g. `on_failure: activate('webhook', url = '...')`)
@@ -46,44 +54,11 @@ object ActivationSpec:
   def fromExpression(e: Expression): Option[ActivationSpec] =
     e match
       case f: FunctionApply =>
-        val isActivate =
-          f.base match
-            case n: NameExpr =>
-              n.fullName == "activate"
-            case _ =>
-              false
-        val target = f
-          .args
-          .collectFirst {
-            case arg: FunctionArg if arg.name.isEmpty =>
-              arg.value match
-                case s: StringLiteral =>
-                  s.unquotedValue
-                case other =>
-                  other.toString
-          }
-        if isActivate then
-          val params =
-            f.args
-              .flatMap { arg =>
-                arg
-                  .name
-                  .map { name =>
-                    val value =
-                      arg.value match
-                        case s: StringLiteral =>
-                          s.unquotedValue
-                        case l: Literal =>
-                          l.stringValue
-                        case other =>
-                          other.toString
-                    name.name -> value
-                  }
-              }
-              .toMap
-          target.map(ActivationSpec(_, params))
-        else
-          None
+        f.base match
+          case n: NameExpr if n.fullName == "activate" =>
+            f.args.find(_.name.isEmpty).map(target => of(target.value, f.args))
+          case _ =>
+            None
       case _ =>
         None
 
@@ -130,6 +105,22 @@ object FlowNotifyConfig:
             c
       }
 
+/**
+  * Lowers flow operators inside stage bodies into a plain SQL-expressible body plus orchestration
+  * metadata, keeping the flow executor engine-agnostic:
+  *
+  *   - `fork { stage ... }` — nested stages are flattened into top-level scheduler stages; the fork
+  *     node itself becomes a pass-through of its input
+  *   - `route { case cond -> target; else -> other }` — the route stage materializes its input
+  *     unchanged; each *target* stage's read of the route stage is filtered with the case predicate
+  *     (percentage cases become deterministic bucket predicates over the `by` expression)
+  *   - `wait('30 minutes')` — recorded as a pre-materialization delay
+  *   - `activate('target', param: value, ...)` — recorded as an activation of the materialized
+  *     stage output, delivered by the executor to the matching [[ActivationSink]]
+  *   - `end()` — pass-through terminal marker
+  *   - `-> OtherFlow` (jump) — recorded as a control-only jump target; the executor triggers the
+  *     target flow as a new run after the jumping stage's flow completes
+  */
 object FlowLowering:
 
   /**
@@ -260,7 +251,7 @@ object FlowLowering:
                 sensors += SensorSpec(w.child, resolveContextRefs(w.condition))
                 w.child
               case a: FlowActivate =>
-                activations += activationSpecOf(a)
+                activations += ActivationSpec.of(a.target, a.params)
                 a.child
               case e: FlowEnd =>
                 e.child
@@ -442,37 +433,6 @@ object FlowLowering:
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(s"Activity type must be a string literal: ${other}")
-
-  /** The activation target and its named parameters, e.g. activate('file', path: 'out.csv') */
-  private def activationSpecOf(a: FlowActivate): ActivationSpec =
-    val target =
-      a.target match
-        case s: StringLiteral =>
-          s.unquotedValue
-        case other =>
-          other.toString
-    val params =
-      a.params
-        .flatMap {
-          case arg: FunctionArg =>
-            arg
-              .name
-              .map { name =>
-                val value =
-                  arg.value match
-                    case s: StringLiteral =>
-                      s.unquotedValue
-                    case l: Literal =>
-                      l.stringValue
-                    case other =>
-                      other.toString
-                name.name -> value
-              }
-          case _ =>
-            None
-        }
-        .toMap
-    ActivationSpec(target, params)
 
   /**
     * Rewrite stage references inside a stage's relation to their run-scoped tables (applying route

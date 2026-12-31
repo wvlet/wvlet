@@ -14,9 +14,7 @@ import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.runner.ModelBuildPreview
 import wvlet.lang.runner.ModelBuildReport
-import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
-import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.StageResult
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.ErrorResult
@@ -338,8 +336,8 @@ trait WvletCliCommands extends LogSupport:
       val query  = WvletCliCommands.changesQuery(database, table, start, end, profile)
       val result = runLocally(WvletCliCompileOption().withQuery(query), defaultRunProfile, true)
       WvletCliCommands.throwFirstError(result)
-      WvletCliCommands
-        .lastTableRows(result)
+      result
+        .lastTableRows
         .foreach { t =>
           // One transaction at a time, so a sink acknowledges whole transactions
           WvletChangeFormat
@@ -406,7 +404,7 @@ trait WvletCliCommands extends LogSupport:
     val output =
       if isCsv then
         // CSV covers the final tabular result; test/command outcomes have no tabular shape
-        val table = WvletCliCommands.lastTableRows(result)
+        val table = result.lastTableRows
         // A remote server returns at most its client's row limit
         table
           .filter(_.isTruncated)
@@ -628,19 +626,6 @@ object WvletCliCommands:
     s"${scheme}://${host}:${port}"
 
   /**
-    * The first error in a (possibly nested) query result. `PlanResult.getError` doesn't look into
-    * its result, so a test failure under a plan would otherwise exit successfully
-    */
-  def firstError(r: QueryResult): Option[Throwable] =
-    r match
-      case l: QueryResultList =>
-        l.list.iterator.flatMap(firstError).nextOption()
-      case p: PlanResult =>
-        firstError(p.result)
-      case other =>
-        other.getError
-
-  /**
     * The query `wvlet changes` runs: import the database at `database` (with the AWS `profile`) and
     * read `changes(table, from: from[, to: to])`
     */
@@ -664,24 +649,14 @@ object WvletCliCommands:
       s"from changes(changes_db.${name}, ${range})"
 
   /** Throws the first error of a result, as a [[wvlet.lang.api.WvletLangException]] */
-  def throwFirstError(r: QueryResult): Unit = firstError(r).foreach {
-    case e: wvlet.lang.api.WvletLangException =>
-      throw e
-    case e =>
-      throw StatusCode.QUERY_EXECUTION_FAILURE.newException(e.getMessage, e)
-  }
-
-  /** The last table in a (possibly nested) query result */
-  def lastTableRows(r: QueryResult): Option[TableRows] =
-    r match
-      case t: TableRows =>
-        Some(t)
-      case l: QueryResultList =>
-        l.list.reverseIterator.flatMap(x => lastTableRows(x)).nextOption()
-      case p: PlanResult =>
-        lastTableRows(p.result)
-      case _ =>
-        None
+  def throwFirstError(r: QueryResult): Unit = r
+    .getError
+    .foreach {
+      case e: wvlet.lang.api.WvletLangException =>
+        throw e
+      case e =>
+        throw StatusCode.QUERY_EXECUTION_FAILURE.newException(e.getMessage, e)
+    }
 
   /** Render a table as CSV with a header line. Lists, maps, and structs are JSON */
   def toCsv(t: TableRows): String =

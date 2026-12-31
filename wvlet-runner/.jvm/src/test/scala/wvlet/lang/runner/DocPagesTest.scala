@@ -166,8 +166,6 @@ class DocPagesTest extends UniTest:
   /** `run flow` returns a row for each stage, and a failed stage is no error of the query */
   private def failedStage(result: QueryResult): Option[String] =
     result match
-      case PlanResult(_, r) =>
-        failedStage(r)
       case QueryResultList(list) =>
         list.flatMap(failedStage).headOption
       case t: TableRows =>

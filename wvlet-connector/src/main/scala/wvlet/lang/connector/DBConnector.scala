@@ -59,11 +59,6 @@ object DBConnector:
       data_type: String
   )
 
-enum QueryScope:
-  case Global,
-    InQuery,
-    InExpr
-
 /**
   * A JDBC connection of a connector. `prepare` runs on each statement it creates, before the
   * statement runs (Snowflake tags it with the query's [[wvlet.lang.compiler.query.QueryAudit]])
@@ -82,8 +77,6 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
     extends Connector
     with SqlEngine
     with LogSupport:
-  private var queryScope: QueryScope = QueryScope.Global
-
   private var connectorName: String = dbType.toString.toLowerCase
 
   private val catalogs = new ConcurrentHashMap[String, ConnectorCatalog]().asScala
@@ -130,10 +123,6 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
     * warehouse
     */
   def isHostedElsewhere: Boolean = true
-
-  def withQueryScope(scope: QueryScope): this.type =
-    queryScope = scope
-    this
 
   private[connector] def newConnection: DBConnection
 

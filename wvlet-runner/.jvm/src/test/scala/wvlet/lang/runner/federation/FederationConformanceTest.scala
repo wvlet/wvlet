@@ -21,10 +21,8 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryResult
-import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.WvletScriptRunner
@@ -132,18 +130,8 @@ abstract class FederationConformanceSuite(
 
   /** The rows of a statement's last query, failing on its error */
   private def rowsOf(q: String): TableRows =
-    def last(r: QueryResult): Option[TableRows] =
-      r match
-        case t: TableRows =>
-          Some(t)
-        case PlanResult(_, inner) =>
-          last(inner)
-        case QueryResultList(list) =>
-          list.reverseIterator.flatMap(last).nextOption()
-        case _ =>
-          None
     val r = run(q)
-    last(r).getOrElse(throw AssertionError(s"No rows from:\n${q}\nresult: ${r}"))
+    r.lastTableRows.getOrElse(throw AssertionError(s"No rows from:\n${q}\nresult: ${r}"))
 
   private def explain(q: String): String =
     val out = ByteArrayOutputStream()

@@ -61,7 +61,7 @@ class ProjectVariablesTest extends UniTest:
     val opt    = option(dir, query, variables*)
     val result = WvletCli(WvletCliGlobalOption()).runAllRows(opt, opt.resolveProfile(???))
     WvletCliCommands.throwFirstError(result)
-    WvletCliCommands.lastTableRows(result).get.rows.map(_.values.toList).toList
+    result.lastTableRows.get.rows.map(_.values.toList).toList
 
   test("read the defaults of a manifest with their types") {
     val m = WvletProject.parseManifest(manifest, "wvlet.json")

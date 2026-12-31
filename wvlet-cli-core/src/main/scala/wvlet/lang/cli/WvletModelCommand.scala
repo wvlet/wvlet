@@ -100,8 +100,7 @@ object WvletModelCommand:
   /** The rows of the last table of a result, as sorted text */
   private def rowsOf(r: wvlet.lang.runner.QueryResult): List[String] =
     WvletCliCommands.throwFirstError(r)
-    WvletCliCommands
-      .lastTableRows(r)
+    r.lastTableRows
       .map { t =>
         t.valueRows.map(_.map(v => String.valueOf(v)).mkString("\u0001")).toList.sorted
       }

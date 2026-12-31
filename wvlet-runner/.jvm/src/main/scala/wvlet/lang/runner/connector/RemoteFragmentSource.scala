@@ -62,6 +62,12 @@ trait RemoteFragmentSource extends TableSource with AutoCloseable:
 
 object RemoteFragmentSource:
 
+  // None when the connector's result tells the schema
+  private def declaredSchema(fields: Seq[NamedType]): Option[Schema] =
+    Option.when(fields.nonEmpty)(
+      Schema(fields.map(f => Field(f.name.name, StringRows.ptypeOf(f.dataType))).toIndexedSeq)
+    )
+
   /**
     * A source reading every row of a connector's table. Columns follow `schemaFields` (the
     * compile-time table schema) when given; otherwise they come from the connector's result
@@ -72,13 +78,8 @@ object RemoteFragmentSource:
       qualifiedName: List[String],
       schemaFields: Seq[NamedType]
   ): RemoteFragmentSource =
-    val declared =
-      Option.when(schemaFields.nonEmpty)(
-        Schema(
-          schemaFields.map(f => Field(f.name.name, StringRows.ptypeOf(f.dataType))).toIndexedSeq
-        )
-      )
-    val strings = stringColumns(schemaFields)
+    val declared = declaredSchema(schemaFields)
+    val strings  = stringColumns(schemaFields)
     source match
       case db: DBConnector =>
         val sql = SourceTableStaging.selectAll(db, qualifiedName)
@@ -130,12 +131,7 @@ object RemoteFragmentSource:
           .TABLE_NOT_FOUND
           .newException(s"Table '${table}' is not found in ${source.name}")
       )
-    val declared =
-      Option.when(schemaFields.nonEmpty)(
-        Schema(
-          schemaFields.map(f => Field(f.name.name, StringRows.ptypeOf(f.dataType))).toIndexedSeq
-        )
-      )
+    val declared = declaredSchema(schemaFields)
     KeyedFragmentSource(
       name,
       source.name,
@@ -165,13 +161,8 @@ object RemoteFragmentSource:
       parquet: Boolean = false,
       sendsKeys: Boolean = false
   ): RemoteFragmentSource =
-    val declared =
-      Option.when(schemaFields.nonEmpty)(
-        Schema(
-          schemaFields.map(f => Field(f.name.name, StringRows.ptypeOf(f.dataType))).toIndexedSeq
-        )
-      )
-    val strings = stringColumns(schemaFields)
+    val declared = declaredSchema(schemaFields)
+    val strings  = stringColumns(schemaFields)
     source.sqlConnector match
       case Some(sc) =>
         TrinoFragmentSource(

@@ -75,19 +75,11 @@ object EngineAgreement:
               language = Option.when(isSQL)("sql")
             )
           )(using monitor)
-        def rowsOf(q: QueryResult): Option[TableRows] =
-          q match
-            case t: TableRows =>
-              Some(t)
-            case QueryResultList(list) =>
-              list.reverseIterator.flatMap(rowsOf).nextOption()
-            case _ =>
-              None
         r.getError match
           case Some(e) =>
             Left(message(e))
           case None =>
-            rowsOf(r)
+            r.lastTableRows
               .map(t => t.positionalRows.getOrElse(t.rows.map(_.values.toIndexedSeq)))
               .toRight("no rows")
       catch

@@ -83,29 +83,13 @@ class RawSQLAccessTest extends UniTest:
     compiler.setDefaultConnectionName(engine.name)
     ConnectorCatalogs.register(compiler, profile, executor.getConnector, executor.isEngineConnector)
 
-    def flatten(q: QueryResult): Seq[QueryResult] =
-      q match
-        case l: QueryResultList =>
-          l.list.flatMap(flatten)
-        case p: PlanResult =>
-          flatten(p.result)
-        case other =>
-          Seq(other)
-
     def run(principal: Principal, text: String): Seq[Seq[Any]] =
       compiler.setAccessControl(principal, access)
       val unit   = CompilationUnit.fromWvletString(text)
       val result = compiler.compileSingleUnit(unit)
       if result.hasFailures then
         throw result.failureException
-      val all = flatten(executor.executeSingle(unit, result.context))
-      all.flatMap(_.getError).headOption.foreach(throw _)
-      all
-        .collect { case t: TableRows =>
-          t.rows.map(_.values.toSeq)
-        }
-        .lastOption
-        .getOrElse(Nil)
+      lastRowsOf(executor.executeSingle(unit, result.context))
 
     try
       run(

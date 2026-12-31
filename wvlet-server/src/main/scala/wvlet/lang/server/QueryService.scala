@@ -37,9 +37,7 @@ import wvlet.lang.api.v1.query.QueryStatus.QUEUED
 import wvlet.lang.api.v1.query.QuerySummary
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.runner.ConsumedRows
-import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
-import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
 import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.server.job.JobStore
@@ -1350,7 +1348,7 @@ class QueryService(
     val preview = queryResult.toPrettyBox()
     // The final tabular result (row count already bounded by the runner's row limit /
     // request.maxRows); test and command outcomes have no tabular shape
-    val result = QueryService.lastTableRows(queryResult).map(toApiResult)
+    val result = queryResult.lastTableRows.map(toApiResult)
     complete(queryId)(
       _.copy(
         pageToken = "2",
@@ -1513,18 +1511,12 @@ class QueryService(
         warn(s"Query event listener failed on ${e.eventType} of ${e.queryId}: ${ex.getMessage}")
 
   // The last tabular result: rows, or rows a sink took
-  private def lastResultOf(r: QueryResult): Option[TableRows | ConsumedRows] =
-    r match
-      case t: TableRows =>
-        Some(t)
-      case c: ConsumedRows =>
-        Some(c)
-      case l: QueryResultList =>
-        l.list.reverseIterator.flatMap(x => lastResultOf(x)).nextOption()
-      case p: PlanResult =>
-        lastResultOf(p.result)
-      case _ =>
-        None
+  private def lastResultOf(r: QueryResult): Option[TableRows | ConsumedRows] = r
+    .flatten
+    .reverseIterator
+    .collectFirst { case t: (TableRows | ConsumedRows) =>
+      t
+    }
 
   private def toApiResult(t: TableRows): ApiQueryResult = ApiQueryResult(
     schema = t.schema.fields.map(f => Column(f.name.name, f.dataType.typeDescription)).toSeq,
@@ -1538,18 +1530,6 @@ end QueryService
 object QueryService:
   /** The most rows that a query keeps for clients that page through it with `fetchNext` */
   val MaxRows: Int = 100000
-
-  /** The rows of the last statement that returned rows */
-  private[server] def lastTableRows(r: QueryResult): Option[TableRows] =
-    r match
-      case t: TableRows =>
-        Some(t)
-      case l: QueryResultList =>
-        l.list.reverseIterator.flatMap(x => lastTableRows(x)).nextOption()
-      case p: PlanResult =>
-        lastTableRows(p.result)
-      case _ =>
-        None
 
   /**
     * Whether `viewer` may see queries and jobs of `owner` under `access`: their own, their org's

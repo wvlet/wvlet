@@ -82,13 +82,11 @@ class ConnectorActivationSink(connectorName: String, connector: () => Connector)
         val rows = request.jsonRows(ConnectorActivationSink.MaxAttachedRows)
         explicitArgs :+ ("text" -> JSONString(rows.mkString("\n")))
     target.invoke(toolName, JSONObject(args))
-    logDelivered(request)
+    info(
+      s"Delivered the output of stage ${request.stageName} to '${connectorName}' with ${toolName}"
+    )
 
   end activate
-
-  private def logDelivered(request: ActivationRequest): Unit = info(
-    s"Delivered stage ${request.stageName} output of run to '${connectorName}' via tool"
-  )
 
 end ConnectorActivationSink
 

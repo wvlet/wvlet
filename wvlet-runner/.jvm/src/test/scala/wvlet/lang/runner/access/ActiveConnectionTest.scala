@@ -90,18 +90,6 @@ trait SeveralConnectors extends UniTest:
     executor.close()
     provider.close()
 
-  protected def rowsOf(q: QueryResult): Seq[String] =
-    q match
-      case l: QueryResultList =>
-        l.list.flatMap(rowsOf)
-      case p: PlanResult =>
-        rowsOf(p.result)
-      case t: TableRows =>
-        t.rows.map(_.values.mkString(","))
-      case other =>
-        other.getError.foreach(throw _)
-        Nil
-
   protected def run(principal: Principal, text: String): Seq[String] =
     compiler.setAccessControl(principal, access)
     val unit   = CompilationUnit.fromWvletString(text)

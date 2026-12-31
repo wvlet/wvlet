@@ -86,18 +86,6 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     executor.close()
     provider.close()
 
-  private def rowsOf(q: QueryResult): Seq[String] =
-    q match
-      case l: QueryResultList =>
-        l.list.flatMap(rowsOf)
-      case p: PlanResult =>
-        rowsOf(p.result)
-      case t: TableRows =>
-        t.rows.map(_.values.mkString(","))
-      case other =>
-        other.getError.foreach(throw _)
-        Nil
-
   private def run(
       principal: Principal,
       text: String,
@@ -552,18 +540,6 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
   override def afterAll: Unit =
     executor.close()
     provider.close()
-
-  private def rowsOf(q: QueryResult): Seq[String] =
-    q match
-      case l: QueryResultList =>
-        l.list.flatMap(rowsOf)
-      case p: PlanResult =>
-        rowsOf(p.result)
-      case t: TableRows =>
-        t.rows.map(_.values.mkString(","))
-      case other =>
-        other.getError.foreach(throw _)
-        Nil
 
   private def run(
       principal: Principal,

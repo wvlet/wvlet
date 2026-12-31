@@ -27,11 +27,9 @@ import wvlet.lang.compiler.pipeline.RefreshAction
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.runner.FlowExecutor
 import wvlet.lang.runner.FlowRunStore
-import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryExecutorConfig
 import wvlet.lang.runner.QueryResult
-import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
@@ -944,7 +942,7 @@ class CdpBenchArm(
     val t1     = System.nanoTime()
     val result = executor.executeSingle(unit, res.context.withDebugRun(true))
     val t2     = System.nanoTime()
-    val flat   = flatten(result)
+    val flat   = result.flatten
     flat.flatMap(_.getError).headOption.foreach(throw _)
     (flat, (t1 - t0) / 1e6, (t2 - t1) / 1e6)
 
@@ -2568,15 +2566,6 @@ object CdpBenchArm:
     s"""run flow ${call}
        |  | where state != 'success'
        |  test _.size should be 0""".stripMargin
-
-  private def flatten(r: QueryResult): Seq[QueryResult] =
-    r match
-      case l: QueryResultList =>
-        l.list.flatMap(flatten)
-      case p: PlanResult =>
-        flatten(p.result)
-      case other =>
-        Seq(other)
 
   /** The number of files under a folder; 0 when it doesn't exist */
   def folderFiles(dir: Path): Long =

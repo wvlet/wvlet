@@ -20,7 +20,6 @@ import wvlet.lang.oltp.bench.O1Txn
 import wvlet.lang.oltp.bench.O1Workload
 import wvlet.lang.oltp.bench.PgTpcc
 import wvlet.lang.oltp.bench.PostgresTarget
-import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
@@ -181,8 +180,6 @@ object WvletHtapSession:
         if t.isTruncated then
           throw IllegalStateException(s"The result was cut at ${t.rows.size} rows")
         t.valueRows
-      case PlanResult(_, inner) =>
-        rowsOf(inner)
       case QueryResultList(list) if list.nonEmpty =>
         rowsOf(list.last)
       case other =>
