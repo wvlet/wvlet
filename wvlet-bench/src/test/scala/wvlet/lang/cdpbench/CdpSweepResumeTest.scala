@@ -174,6 +174,8 @@ class CdpSweepResumeTest extends UniTest:
         info(_)
       )
       chunks += 1
+      // Every process finishes a unit, or this would never end
+      (chunks <= CdpSweepUnit.all(strategies.map(_.name), run.epochs).size) shouldBe true
       // As a killed process would, leave databases that are ahead of the stored units
       if cell.isEmpty then
         strategies.foreach { s =>
@@ -293,6 +295,13 @@ class CdpSweepResumeTest extends UniTest:
     checkSameCell(CdpBenchArm.tinyRun.withEpochs(1), Seq(CdpStrategy.L0))
   }
 
+  test("keep the lazy statistics of an epoch whose check was the last unit of its process") {
+    checkSameCell(
+      CdpBenchArm.tinyRun.withEpochs(2),
+      CdpStrategy.selectable.filter(s => s == CdpStrategy.reference || s.lazyStats)
+    )
+  }
+
   test("continue every strategy with rule churn and concurrent probes") {
     CdpBenchArm.requireFullTests(ignore)
     val dir: Path = Paths.get("target", "cdp-bench-gen-test", s"resume-${System.nanoTime()}")
@@ -306,10 +315,7 @@ class CdpSweepResumeTest extends UniTest:
       .withRuleChurn(CdpRuleChurn.agent)
       .withProbes(true)
       .withProbeTarget("concurrent")
-    checkSameCell(
-      run,
-      Seq(CdpStrategy.L0, CdpStrategy.L1, CdpStrategy.L2Auto, CdpStrategy.baseline)
-    )
+    checkSameCell(run, CdpStrategy.selectable)
   }
 
 end CdpSweepResumeTest

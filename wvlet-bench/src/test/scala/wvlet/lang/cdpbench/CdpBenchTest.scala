@@ -490,10 +490,10 @@ class CdpBenchTest extends UniTest:
     sustains(twoSec, 10.0, 6.0) shouldBe false
     speedup(twoSec, 10.0).map(math.round) shouldBe Some(5L)
     speedup(IndexedSeq.empty, 10.0) shouldBe None
-    // A backlog that keeps growing isn't sustained even when p95 fits: 19 short epochs and a long
-    // last one leave the last epoch waiting
-    val tail = IndexedSeq.fill(19)(1.0) :+ 30.0
-    speedup(tail, 10.0).forall(k => queueDelays(tail, 10.0 / k).last <= 10.0 / k) shouldBe true
+    // A backlog at the end isn't sustained even when p95 fits: the last epoch waits for a long one,
+    // 30 - period seconds, which has to be at most the period
+    val tail = IndexedSeq.fill(18)(1.0) ++ Seq(30.0, 1.0)
+    speedup(tail, 10.0).map(k => math.round(k * 1000)) shouldBe Some(667L)
 
     crossover(Seq(0.01 -> 0.2, 0.1 -> 0.5, 1.0 -> 1.5)).get shouldBe "32%"
     crossover(Seq(0.01 -> 0.2, 0.1 -> 0.5)) shouldBe Some("> 10%")
@@ -525,7 +525,7 @@ class CdpBenchTest extends UniTest:
         ,
         fr
       )
-    val md = CdpBenchSweep.capacityMarkdown(rows, withRatios = true)
+    val md = CdpBenchSweep.capacityMarkdown(Seq(rows), withRatios = true)
     md shouldContain
       "| sf0.0001, 300 events/day | 1h | L1 | 120 | 30.0 | 120 | 60.0 | yes | events (30.0 s) |"
     md shouldContain "| sf0.001, 300 events/day | L1 | events | 1.00%–20% | 0.30–1.50 | 5.74% |"
@@ -533,8 +533,7 @@ class CdpBenchTest extends UniTest:
     // Rows read back from sweep.tsv as written
     val tsv = Files.createTempFile("sweep", ".tsv")
     Files.writeString(tsv, (CdpSweepRow.header +: rows.map(_.toTsv)).mkString("", "\n", "\n"))
-    CdpSweepRow.read(tsv).map(r => (r.fixtureId, r.intervalSec, r.strategy, r.application)) shouldBe
-      rows.map(r => (r.fixtureId, r.intervalSec, r.strategy, r.application))
+    CdpSweepRow.read(tsv).map(_.toTsv) shouldBe rows.map(_.toTsv)
   }
 
   test(

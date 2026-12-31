@@ -195,7 +195,13 @@ class CdpCellStore(dir: Path, identity: CdpCellIdentity):
     val to = armFolder(arm.arm, epoch)
     deleteTree(to)
     copyParts(arm.dbPath, to.resolve("db").toString)
-    write(to.resolve("state.bin"), arm.state)
+    saveState(arm, epoch)
+
+  /** Store the state of `arm` again, whose database after `epoch` is already stored */
+  def saveState(arm: CdpBenchArm, epoch: Int): Unit = write(
+    armFolder(arm.arm, epoch).resolve("state.bin"),
+    arm.state
+  )
 
   /** Record the finished units, and drop the copies of `strategy` they supersede */
   def saveProgress(progress: CdpCellProgress): Unit =

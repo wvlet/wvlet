@@ -107,6 +107,14 @@ object CdpSweepCellRun:
             s  <- unit.strategy
           do
             st.saveArm(byName(s), unit.epoch)
+          // The check reads the statistics of a lazy strategy, which is a measured step of its epoch
+          if unit.strategy.isEmpty then
+            for
+              st <- store
+              a  <- arms
+              if a.strategy.lazyStats
+            do
+              st.saveState(a, unit.epoch)
           progress = progress.add(unit, (System.nanoTime() - t0) / 1e9)
           store.foreach(_.saveProgress(progress))
           budget.finishedUnit()

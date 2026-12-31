@@ -62,7 +62,7 @@ What the benchmark asks is how cheaply and how freshly each strategy keeps these
 | `L2-uf` | `L0` with identity resolved by one `connected_components` step. Must equal `L0`. |
 | `L2-auto` | `L0`'s queries as incremental models: the engine derives every delta itself. Must equal `L0`. Runs when named in `--strategies`. |
 | `B` | Baseline in the shape of a production CDP (capped unification passes, one query per segment, a journey tick over journey definitions). Differences from `L0` are reported as findings. |
-| `L1-tick` | `L1` plus `B`'s journey tick evaluated only for customers that can move. |
+| `L1-tick` | `L1` plus `B`'s journey tick evaluated only for customers that can move. Only the tests run it; `--strategies` doesn't take it. |
 
 An independent oracle (Wvlet queries compiled to DuckDB SQL, written from the policies, not from the Flows) checks the reference. Details: [Strategies](REFERENCE.md#strategies), [Oracle](REFERENCE.md#oracle).
 
@@ -319,7 +319,7 @@ The driver is `CdpBenchArm` in [`CdpBenchHarness.scala`](../../wvlet-bench/src/m
 
    A failed Flow or audit publishes nothing, and the epoch can't be prepared twice. The flow lists of every strategy are `CdpStrategy` in the same file.
 
-4. **Journey**, one transaction on top of the prep version: `cdp_journey` and `cdp_recovery` (`B`: `cdp_journey_tick` and its integrity checks), `cdp_stats`, `cdp_insert_statistics`, and their audits.
+4. **Journey**, one transaction on top of the prep version: `cdp_journey` and `cdp_recovery` (`B`: `cdp_journey_tick` and its integrity checks), `cdp_stats`, and their audits. `cdp_insert_statistics` follows as a step and a transaction of its own.
 
 5. **Check and measure**: after each epoch the test compares every output table with `L0` (and on the tiny fixture with the oracle and `tiny/expected/`), and records step times, CPU, heap, table maintenance, and freshness on the replay clock.
 
@@ -335,13 +335,16 @@ The `wvlet-bench` module (sbt project `bench`), under [`wvlet-bench/src/main/sca
 | `CdpBenchRun.scala` | `cdp-bench run` and its `summary.md` |
 | `CdpBenchHarness.scala` | `CdpRun` (run parameters and clock), `CdpStrategy` (the flows of each strategy), `CdpBenchArm` (the driver), metrics output |
 | `CdpBenchTest.scala`, `CdpChecks.scala` | The tiny-fixture tests and policy tests; the agreement checks they and the sweep share |
-| `CdpGen.scala`, `CdpDataset.scala`, `CdpBenchGenerate.scala` | The data generator, the Parquet dataset and manifest, and its entry point |
+| `CdpGen.scala`, `CdpGenReference.scala`, `CdpDataset.scala`, `CdpBenchGenerate.scala` | The data generator, its products and campaigns, the Parquet dataset and manifest, and its entry point |
 | `CdpGenTest.scala`, `CdpGenStats.scala` | Generator determinism, calibration targets, and a generated run through every strategy |
 | `CdpBenchSweep.scala`, `CdpCapacity.scala` | The interval sweep and its reports |
+| `CdpSegmentScaling.scala`, `CdpChurnReport.scala` | The reports over audience counts, and over rule churn and probes |
+| `CdpMetrics.scala` | Percentiles, freshness, and maintenance of a run |
+| `CdpAutoModels.scala` | The incremental models of `L2-auto` |
 | `CdpJobReport.scala`, `CdpJobCells.scala` | The cost of each job in a run, and over the cells of sweeps |
 | `CdpSweepCellRun.scala`, `CdpSweepCheckpoint.scala` | One cell of a sweep, and its stored progress |
 | `wvlet-bench/scripts/cdp-bench-chunks` | Runs a named sweep in chunks under a host's bench lock |
-| `CdpGraphBench.scala`, `CdpUnifyReport.scala` | The unification benchmarks (`cdp-bench graph`, `cdp-bench unify-report`) |
+| `CdpGraphBench.scala`, `CdpIdentityGraph.scala`, `CdpUnifyReport.scala`, `CdpUnifyModel.scala` | The unification benchmarks (`cdp-bench graph`, `cdp-bench unify-report`), with their graphs and the passes in memory |
 | `CdpOracle.scala` | The DuckDB oracle over [`oracle/`](oracle) |
 | `CdpAudienceRules.scala`, `CdpComputedAttributes.scala`, `CdpJourneyDefs.scala` | Audience rules, computed attributes, and journey definitions as data |
 | `CdpRuleStream.scala` | The rule-change stream (see [Rule churn](REFERENCE.md#rule-churn)) |

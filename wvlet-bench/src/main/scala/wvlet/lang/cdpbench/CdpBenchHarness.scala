@@ -62,8 +62,8 @@ case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
   * journeys' wait, and the frequency cap (at most `capCount` intents per customer in `capSec`).
   * `attributeDefs` gives the computed attributes (default: the base ones over the cart window).
   * `targetLagSec` bounds how stale a stage's output may get on the replay clock; the run reports
-  * how often each strategy meets it. `audiences` is the number of audiences: the eight base ones
-  * plus audiences curated from the dataset's statistics, unless `audienceRules` gives the rules.
+  * how often each strategy meets it. `audiences` is the number of audiences: the base ones plus
+  * audiences curated from the dataset's statistics, unless `audienceRules` gives the rules.
   * `mergePolicy` picks an attribute's value across sources and merged customers: `event_time`
   * (latest by event time), `arrival` (latest by arrival), or `source_priority` (attribute updates
   * over the CRM, then by event time). `retentionVersions` sets the database's retention to that
@@ -635,13 +635,6 @@ object CdpStrategy:
 end CdpStrategy
 
 /**
-  * One measured step of a cdp-bench run. `status` is `executed`, `failed`, or `rejected` (a
-  * transaction that published nothing); `dbVersion` is the database's head version after the step
-  * on branch `main`; `cpuSec` and `peakHeapBytes` are the process CPU and peak heap of the step.
-  * `afterRestart` marks the steps of the epoch that a restarted process of a sweep began with:
-  * their times include JIT compilation
-  */
-/**
   * The cost of one segment's queries in strategy `B` after one epoch: the segment query's text
   * length, plan nodes (subqueries included), and compile time, the same for its insert-statistics
   * count query, and with `--segment-probe`, the count query's execute time when run alone
@@ -659,6 +652,13 @@ case class CdpSegmentCost(
     probeMs: Option[Double]
 )
 
+/**
+  * One measured step of a cdp-bench run. `status` is `executed` or `rejected` (it published
+  * nothing); `dbVersion` is the database's head version after the step on branch `main`; `cpuSec`
+  * and `peakHeapBytes` are the process CPU and peak heap of the step. `afterRestart` marks the
+  * steps of the epoch that a restarted process of a sweep began with: their times include JIT
+  * compilation
+  */
 case class CdpStepMetric(
     strategy: String,
     epoch: Int,
@@ -1638,7 +1638,6 @@ class CdpBenchArm(
           .map(a => s"[${e.epoch}, '${a}']")
           .mkString(s"from [", ", ", "] as t(epoch, audience)\nsave to cdp.main.audience_rebuilt")
       )
-    audienceRules = applied.rules
     step(e.epoch, "rules")(
       (Seq(CdpAudienceRules.saveStatement(applied.rules), changes) ++ rebuilt ++ jobs).mkString(
         "transaction {\n",
@@ -1646,6 +1645,7 @@ class CdpBenchArm(
         "\n}"
       )
     )
+    audienceRules = applied.rules
     lastCommitSec = math.max(e.cutoff.toDouble, lastCommitSec) + metrics.last.durationSec
     ruleEpochs(e.epoch) = applied
     applied
@@ -1676,7 +1676,16 @@ class CdpBenchArm(
       s"from cdp.main.${table}\nwhere arrival_sec > ${e.prevCutoff} and arrival_sec <= ${e
           .cutoff}\nagg _.count"
     )
-    lastSealed = landed("landing") + landed("attribute_landing")
+    lastSealed =
+      Seq(
+        "landing",
+        "attribute_landing",
+        "deletion_landing",
+        "order_line_landing",
+        "order_update_landing",
+        "product_landing",
+        "campaign_landing"
+      ).map(landed).sum
 
   // A capped baseline publishes its unconverged edges; the others must converge
   private def convergenceAudit: String =
@@ -2065,7 +2074,6 @@ class CdpBenchArm(
       .find(_.epoch == lastJourneyEpoch)
       .map(_.cutoff)
       .getOrElse(initEpoch.cutoff)
-    audienceRules = rules
     val jobs = changed.map(a =>
       CdpInsertStatistics.ruleChangeStatement(
         a,
@@ -2080,6 +2088,7 @@ class CdpBenchArm(
     step(lastJourneyEpoch, "rule_change")(
       s"transaction {\n${(CdpAudienceRules.saveStatement(rules) +: jobs).mkString("\n")}\n}"
     )
+    audienceRules = rules
 
   end changeRules
 

@@ -20,6 +20,7 @@ import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -29,6 +30,7 @@ import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import scala.concurrent.Await
 import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
@@ -434,13 +436,16 @@ object CdpDataset:
         checksum(results.map(_._1) :+ referenceDigest(gen)),
         stats.observed
       )
-      // A dataset without updates or deletion requests still has the table, as one file with no
-      // rows
+      // A table without rows, such as the deletion requests of a small dataset, is one empty file
       Seq(
+        "customers"         -> customerSchema,
         "attribute_updates" -> attributeUpdateSchema,
         "deletion_requests" -> deletionSchema,
+        "snapshot_events"   -> eventSchema,
+        "stream_events"     -> eventSchema,
         "order_lines"       -> orderLineSchema,
-        "order_updates"     -> orderUpdateSchema
+        "order_updates"     -> orderUpdateSchema,
+        "truth/identities"  -> identitySchema
       ).foreach { (table, s) =>
         val folder = tmp.resolve(table)
         if !Files.exists(folder) then
@@ -453,7 +458,14 @@ object CdpDataset:
       manifest
     catch
       case e: Throwable =>
-        deleteTree(tmp)
+        // The other blocks still write into the folder
+        pool.shutdownNow()
+        pool.awaitTermination(1, TimeUnit.MINUTES)
+        try
+          deleteTree(tmp)
+        catch
+          case d: IOException =>
+            e.addSuppressed(d)
         throw e
     finally
       pool.shutdown()

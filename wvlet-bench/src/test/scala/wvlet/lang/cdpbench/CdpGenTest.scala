@@ -332,6 +332,11 @@ class CdpGenTest extends UniTest:
       Files.isDirectory(ds.resolve(t)) shouldBe true
     m.rows shouldBe CdpGenTest.ciRows
     m.checksum shouldBe CdpGenTest.ciChecksum
+    // One person makes no customer record here, and every table still has a file
+    val one = dir.resolve("one-person")
+    CdpDataset.write(CdpGenParams(scaleFactor = 0.000001), one)
+    for t <- CdpDataset.allTables do
+      one.resolve(t).toFile.list().toSeq.exists(_.endsWith(".parquet")) shouldBe true
     // A second run writes the same values; an existing folder is never overwritten
     CdpDataset.write(ciParams, dir.resolve("again")).checksum shouldBe m.checksum
     intercept[WvletLangException] {
@@ -498,7 +503,7 @@ class CdpGenTest extends UniTest:
     requireFullTests(ignore)
     val dir      = tmpDir("arms")
     val manifest = CdpDataset.write(ciParams, dir)
-    // Curated audiences beyond the base seven, so L1 maintains generated rules too; the oracle
+    // Curated audiences beyond the base ones, so L1 maintains generated rules too; the oracle
     // checks the base ones. A small activity cap, so merges and erasures change ranks at the cap
     val run = generatedRun(dir, 12 * 3600L, 12 * 3600L, 12 * 3600L)
       .withAudiences(24)
@@ -573,10 +578,12 @@ class CdpGenTest extends UniTest:
         a.freshness.forall(f => f.endToEndLag.zip(f.pipelineLag).forall(_ >= _)) shouldBe true
       }
       (ref.freshness.map(_.pipelineLag.size).sum > 0) shouldBe true
-      arms(1)
-        .maintenance
+      val rewrites = arms
+        .filter(_.strategy == CdpStrategy.L1)
+        .flatMap(_.maintenance)
         .filter(m => m.table == "events" && m.refreshAction == "incremental")
-        .forall(m => m.rowsCarried == 0 && m.rowsInserted == m.rowsTotal) shouldBe true
+      rewrites.isEmpty shouldBe false
+      rewrites.forall(m => m.rowsCarried == 0 && m.rowsInserted == m.rowsTotal) shouldBe true
       // A recategorization puts in L1's scope the profiles that touched the product, beyond those
       // with events in the epoch; the reference change counts are the same in every strategy
       val references = arms.map(a => a.strategy -> a.stateMetrics.map(_.reference)).toMap
