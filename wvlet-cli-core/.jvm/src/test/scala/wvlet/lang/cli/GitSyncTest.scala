@@ -638,6 +638,36 @@ class GitSyncTest extends UniTest:
     a.show("b.md") shouldBe "two"
   }
 
+  test("should keep in a merge commit what a git commit has and a workspace can't hold") {
+    val a = Repo("links-merged")
+    a.write("a.md", "one\n")
+    a.write("b.md", "one\n")
+    a.write("to-link.md", "a file\n")
+    a.push(a.commit("Start"))
+    val db = Db()
+    db.sync(a)
+    db.agent("Agent edit", "a.md" -> "two\n")
+    Files.createSymbolicLink(File(a.work, "link.md").toPath, java.nio.file.Paths.get("a.md"))
+    File(a.work, "to-link.md").delete()
+    Files.createSymbolicLink(File(a.work, "to-link.md").toPath, java.nio.file.Paths.get("a.md"))
+    a.write("b.md", "two\n")
+    git(a.work, "add", "-A")
+    git(a.work, "update-index", "--add", "--cacheinfo", s"160000,${"2" * 40},vendor/lib")
+    git(a.work, "commit", "-q", "-m", "Human links")
+    a.push()
+    val r = db.sync(a)
+    r.imported.size shouldBe 1
+    r.conflicts shouldBe None
+    db.files() shouldBe Map("a.md" -> "two\n", "b.md" -> "two\n")
+    a.show("a.md") shouldBe "two"
+    a.show("b.md") shouldBe "two"
+    def entry(p: String) = git(a.bare, "ls-tree", "main", p).split("\\s+").take(3).toSeq
+    entry("link.md").head shouldBe "120000"
+    entry("to-link.md").head shouldBe "120000"
+    entry("vendor/lib") shouldBe Seq("160000", "commit", "2" * 40)
+    db.sync(a).exported shouldBe Nil
+  }
+
   test("should refuse unrelated histories unless allowed") {
     val a = Repo("unrelated")
     a.write("a.md", "git\n")

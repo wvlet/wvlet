@@ -26,6 +26,7 @@ import wvlet.lang.engine.catalog.lstore.LogId
 import wvlet.lang.engine.catalog.lstore.LogMerges
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces
+import wvlet.lang.engine.catalog.lstore.LogWorkspaces.keyOf
 import wvlet.lang.engine.catalog.lstore.StagedMerges
 import wvlet.lang.engine.catalog.lstore.WorkspaceEntry
 import wvlet.lang.engine.expr.Encoding
@@ -611,12 +612,12 @@ class GitSync(
     val imp                   = Option.when(hasImportBranch)(openImportBranch())
     val impId                 = imp.map(_.catalog.branchId)
     lazy val importsByVersion = imp.map(importsOf).getOrElse(Nil)
-    // The last import that a merge at `at` of the import branch's version `seq` brought to main
-    def importedBy(at: Long, seq: Long): Option[GitSha] = importsByVersion
-      .takeWhile(_._1 <= seq)
-      .lastOption
-      .filter(_._1 > mergedBefore(c, at, impId.get))
-      .map(_._2)
+    // The first and last import that a merge at `at` of the import branch's version `seq` brought
+    // to main
+    def importedBy(at: Long, seq: Long): Option[(GitSha, GitSha)] =
+      val before = mergedBefore(c, at, impId.get)
+      val shas   = importsByVersion.filter((v, _) => v > before && v <= seq).map(_._2)
+      shas.headOption.map(_ -> shas.last)
     val start      = (cursor._1 - 1).max(0L)
     val all        = LogChangesets.read(c, start, head)
     val changesets = all.filter(x =>
@@ -632,7 +633,36 @@ class GitSync(
     var from: Option[GitCommitRef] = parent.map(GitCommitRef.Object(_))
     var mark                       = 0
     val skipped                    = Seq.newBuilder[String]
-    def emit(group: Vector[Changeset], second: Option[GitSha], title: Option[String]): Unit =
+    // The files that the commits from `first` to `sha` changed and of which main's `view` holds
+    // what the import branch had at `seq`, with what `sha` has at each: a commit also has what a
+    // workspace can't hold, such as symlinks, or holds in another form, such as LFS pointers
+    def filesOf(
+        first: GitSha,
+        sha: GitSha,
+        seq: Long,
+        view: CatalogView
+    ): Map[String, Option[(GitMode, GitSha)]] =
+      val before =
+        remote
+          .firstParents(first)
+          .next()
+          .parents
+          .headOption
+          .fold(Map.empty[String, (GitMode, GitSha)])(remote.files)
+      val after  = remote.files(sha)
+      val theirs = imp.get.catalog.at(seq)
+      (before.keySet ++ after.keySet)
+        .iterator
+        .filter(p => before.get(p) != after.get(p))
+        .filter(p => view.entry(wsId, p).map(keyOf) == theirs.entry(wsId, p).map(keyOf))
+        .map(p => p -> after.get(p))
+        .toMap
+    // `second` is the merged commit, with the files that the commit takes from it
+    def emit(
+        group: Vector[Changeset],
+        second: Option[(GitSha, Map[String, Option[(GitMode, GitSha)]])],
+        title: Option[String]
+    ): Unit =
       val last = group.last
       val net  = mutable.TreeMap.empty[String, Option[WorkspaceEntry]]
       group.foreach(g =>
@@ -642,9 +672,11 @@ class GitSync(
       def attributes(p: String): Option[String] = view
         .entry(wsId, p)
         .map(e => Encoding.utf8(main.readEntry(e)))
-      val uploads     = Seq.newBuilder[(GitLfsPointer, () => Array[Byte])]
-      val fileChanges = net
+      val uploads = Seq.newBuilder[(GitLfsPointer, () => Array[Byte])]
+      val taken   = second.fold(Map.empty)(_._2)
+      val own     = net
         .toSeq
+        .filterNot((p, _) => taken.contains(p))
         .flatMap {
           case (p, Some(e)) =>
             exportAs(
@@ -667,6 +699,22 @@ class GitSync(
           case (p, None) =>
             Some(GitFileChange.Delete(p))
         }
+      val theirs = taken
+        .toSeq
+        .sortBy(_._1)
+        .map {
+          case (p, Some((mode, sha))) =>
+            GitFileChange.Modify(mode, GitDataRef.Object(sha), p)
+          case (p, None) =>
+            GitFileChange.Delete(p)
+        }
+      // A delete of a path also deletes the files under it, so deletes come first
+      val (deletes, puts) = (own ++ theirs).partition {
+        case _: GitFileChange.Delete =>
+          true
+        case _ =>
+          false
+      }
       lfs.foreach(_.upload(uploads.result()))
       val (author, committer, message) = exportFields(group, title, databaseId, mainId, options)
       mark += 1
@@ -679,8 +727,8 @@ class GitSync(
           committer,
           message,
           from,
-          second.map(GitCommitRef.Object(_)).toSeq,
-          fileChanges
+          second.map((sha, _) => GitCommitRef.Object(sha)).toSeq,
+          deletes ++ puts
         )
       emitted +=
         ((mark, (group.head.seq, group.head.ordinal), (last.seq, last.ordinal), author, committer))
@@ -695,7 +743,7 @@ class GitSync(
         .filter(m => impId.contains(m.branch))
         .flatMap(m => importedBy(cs.seq, m.seq).map(m -> _))
       x match
-        case Some((m, sha)) if !from.contains(GitCommitRef.Object(sha)) =>
+        case Some((m, (first, sha))) if !from.contains(GitCommitRef.Object(sha)) =>
           if emitted.isEmpty && pending.isEmpty && sameState(c.at(cs.seq), wsId, imp.get, m.seq)
           then
             // main holds the imported commit's tree: the commit is its export
@@ -716,7 +764,12 @@ class GitSync(
             from = Some(GitCommitRef.Object(sha))
             parent = Some(sha)
           else
-            emit(pending :+ cs, Some(sha), Some(cs.message.getOrElse(s"Merge ${options.branch}")))
+            val files = filesOf(first, sha, m.seq, c.at(cs.seq))
+            emit(
+              pending :+ cs,
+              Some(sha -> files),
+              Some(cs.message.getOrElse(s"Merge ${options.branch}"))
+            )
             pending = Vector.empty
         case _ if changed =>
           pending :+= cs
@@ -779,7 +832,7 @@ class GitSync(
   // Whether workspace `id` at `view` of main holds what the import branch held at `seq`
   private def sameState(view: CatalogView, id: LogId, imp: LogWarehouse, seq: Long): Boolean =
     val theirs               = imp.catalog.at(seq)
-    def keys(v: CatalogView) = v.entries(id).map((p, e) => p -> LogWorkspaces.keyOf(e)).toSeq
+    def keys(v: CatalogView) = v.entries(id).map((p, e) => p -> keyOf(e)).toSeq
     keys(view) == keys(theirs)
 
 end GitSync
@@ -991,6 +1044,11 @@ object GitSync:
           )
         case GitDataRef.Object(sha) =>
           readBlob(sha)
+    // The workspace can't hold what the commit has at `path`, so it holds nothing there
+    def skip(path: String, what: String): Unit =
+      skips += s"${path}: ${what}"
+      if current(path).isDefined then
+        state(path) = None
     def valid(path: String): Boolean =
       try
         LogWorkspaces.checkPath(path)
@@ -1006,11 +1064,11 @@ object GitSync:
         case GitFileChange.Modify(mode, data, path) =>
           mode match
             case GitMode.Symlink =>
-              skips += s"${path}: a symlink"
+              skip(path, "a symlink")
             case GitMode.Gitlink =>
-              skips += s"${path}: a submodule"
+              skip(path, "a submodule")
             case GitMode.Tree =>
-              skips += s"${path}: a tree"
+              skip(path, "a tree")
             case _ if !valid(path) =>
               skips += s"${path}: not a workspace path"
             case _ =>

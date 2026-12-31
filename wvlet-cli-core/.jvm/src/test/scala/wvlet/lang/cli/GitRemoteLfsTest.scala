@@ -182,6 +182,26 @@ class GitRemoteLfsTest extends UniTest:
       main.readFile("src", "raw.dat", head)._2 shouldBe other
       git(root, (lfsConfig ++ Seq("clone", "-q", url, "c2"))*)
       git(File(root, "c2"), "rev-parse", "HEAD") shouldBe pushed
+
+      // A merge commit keeps the pointer that the git commit has, in sync and in a clone
+      def sync() = GitSync(main, "src", remote, GitSync.Options().withLfsThreshold(1024), lfs)
+        .round()
+      sync()
+      git(root, "clone", "-q", bare.getPath, "work")
+      val work = File(root, "work")
+      val more = bytes("another small file in LFS\n")
+      server.lfs.put(Encoding.sha256(more), more)
+      Files.write(File(work, "more.bin").toPath, GitLfsPointer.of(more).toBytes)
+      git(work, "add", "-A")
+      git(work, "commit", "-q", "-m", "Human adds a pointer")
+      git(work, "push", "-q", "origin", "main")
+      main.putFiles("src", Seq(Upload("note.md", bytes("note\n"))), Some("Note"))
+      sync().imported.size shouldBe 1
+      git(bare, "rev-list", "--merges", "main").linesIterator.size shouldBe 1
+      GitLfsPointer.parse(bytes(git(bare, "show", "main:more.bin") + "\n")) shouldBe
+        Some(GitLfsPointer.of(more))
+      git(root, (lfsConfig ++ Seq("clone", "-q", url, "c3"))*)
+      git(File(root, "c3"), "rev-parse", "HEAD") shouldBe git(bare, "rev-parse", "main")
     }
   }
 
