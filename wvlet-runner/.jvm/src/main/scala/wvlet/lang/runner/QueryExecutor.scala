@@ -890,15 +890,11 @@ class QueryExecutor(
   override protected def executeSave(save: Save)(using context: Context): QueryResult =
     trace(s"Executing save:\n${context.hideSecrets(save.pp)}")
     workEnv.trace(s"Executing save: ${context.hideSecrets(save.pp)}")
-    try
-      keyedTargetOf(save) match
-        case Some((connector, store, table)) =>
-          shippingForSave(executeKeyedSave(save, connector, store, table))
-        case None =>
-          executeSaveOnActive(save)
-    finally
-      if UdfCalls.inPlan(save) then
-        stopScriptFunctions()
+    keyedTargetOf(save) match
+      case Some((connector, store, table)) =>
+        shippingForSave(executeKeyedSave(save, connector, store, table))
+      case None =>
+        executeSaveOnActive(save)
 
   private def executeSaveOnActive(save0: Save)(using context: Context): QueryResult =
     checkOnlyKeyedWrites(s"a write to ${save0.targetName}")
@@ -2515,14 +2511,9 @@ class QueryExecutor(
       )
     }
 
-  // Script functions run on the active engine, or on the profile's engine when placed there
-  private def stopScriptFunctions(): Unit =
-    try
-      activeEngineSession.foreach(_.stopScriptFunctions())
-      engineSession.stopScriptFunctions()
-    catch
-      case scala.util.control.NonFatal(e) =>
-        debug(s"Failed to stop script functions: ${e.getMessage}")
+  override protected def stopScriptFunctions(): Unit = dbConnectorProvider
+    .openEngines
+    .foreach(_.session.stopScriptFunctions())
 
   // The session of the coordinator
   private def engineSession: WvletEngineSession =
@@ -2820,11 +2811,7 @@ class QueryExecutor(
   override protected def executeCommand(cmd: Command)(using context: Context): QueryResult =
     cmd match
       case e: ExplainPlan =>
-        val result =
-          try super.executeCommand(cmd)
-          finally
-            if UdfCalls.inPlan(e.child) then
-              stopScriptFunctions()
+        val result = super.executeCommand(cmd)
         explainFederation(e.child).foreach(printOutput)
         result
       case other =>
@@ -2840,8 +2827,6 @@ class QueryExecutor(
     finally
       dropCopies(mark)
       pinnedInputOwners.takeInPlace(owners)
-      if UdfCalls.inPlan(plan0) then
-        stopScriptFunctions()
 
   // Whether the query that starts next may run on another connector as a whole
   private var isSoleQuery = false

@@ -118,4 +118,15 @@ class WvletEmbedCursorTest extends UniTest:
     }
   }
 
+  test("should return at most maxRows rows of a query with a test, which reads every row") {
+    Using.resource(WvletEmbed.open()) { engine =>
+      val cursor = engine.openQuery(
+        "from [[1], [2], [3], [4], [5]] as t(x)\ntest _.size should be 5",
+        maxRows = 3
+      )
+      cursor.toIndexedSeq.size shouldBe 3
+      cursor.close()
+    }
+  }
+
 end WvletEmbedCursorTest

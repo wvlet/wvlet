@@ -171,18 +171,29 @@ private[udf] class ScriptProcessPool extends ScriptFunctions with LogSupport:
     finally
       lock.unlock()
 
-  override def close(): Unit =
+  override def stopIdle(): Unit = stop(busyToo = false)
+
+  override def close(): Unit = stop(busyToo = true)
+
+  private def stop(busyToo: Boolean): Unit =
     lock.lock()
-    val all =
+    val stopped =
       try
-        val ps = idle.values.flatten.toList ++ busy.toList
+        val ps = idle.values.flatten.toList
         idle.clear()
-        busy.clear()
-        live = 0
+        val all =
+          if busyToo then
+            val used = busy.toList
+            busy.clear()
+            live = 0
+            ps ++ used
+          else
+            live -= ps.size
+            ps
         changed.signalAll()
-        ps
+        all
       finally
         lock.unlock()
-    all.foreach(_.kill())
+    stopped.foreach(_.kill())
 
 end ScriptProcessPool

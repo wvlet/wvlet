@@ -3367,7 +3367,7 @@ class EngineCatalog private (
 
   /**
     * The script functions (`= native '<path>'`) of this session, whose processes the host stops
-    * with `scriptFunctions.close()` when a statement ends
+    * with `scriptFunctions.stopIdle()` when a statement ends
     */
   lazy val scriptFunctions: ScriptFunctions = scripts()
 

@@ -141,6 +141,10 @@ class PlanExecutor(
     engineSessions.values.foreach(_.close())
     engineSessions.clear()
 
+  override protected def stopScriptFunctions(): Unit = engineSessions
+    .values
+    .foreach(_.stopScriptFunctions())
+
   override protected def executeQuery(plan: LogicalPlan)(using context: Context): QueryResult =
     executeQuery(plan, currentRowLimit)
 
