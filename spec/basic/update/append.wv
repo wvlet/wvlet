@@ -13,6 +13,7 @@ from [
 append to person_tmp
 
 from person_tmp
+order by id
 test _.rows should be [
   [1, "alice", 10],
   [2, "bob", 20],
