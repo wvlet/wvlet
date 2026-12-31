@@ -789,9 +789,13 @@ object ScalarFunctions:
     import ArgCount.*
 
     // ---- strings ----
-    reg("length", "char_length", "character_length", "len")(exactly(1)) { args =>
+    reg("length", "char_length", "character_length")(exactly(1)) { args =>
       args.head.ptype match
-        case PType.AnyT | _: PType.ListT | _: PType.StructT | _: PType.MapT =>
+        case t @ (_: PType.StructT | _: PType.MapT) =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"length takes a string or a list, not a value of type ${t.name}")
+        case PType.AnyT | _: PType.ListT =>
           fn("length", args, PType.Int64) { a =>
             a(0) match
               case s: Seq[?] =>
@@ -1819,7 +1823,7 @@ object ScalarFunctions:
           case m: Map[?, ?] =>
             m.size.toLong
           case s: String =>
-            s.length.toLong
+            s.codePointCount(0, s.length).toLong
           case other =>
             throw StatusCode.INVALID_ARGUMENT.newException(s"Not a list: ${other}")
       }

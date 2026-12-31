@@ -40,6 +40,9 @@ class EngineListEdgeCasesTest extends UniTest:
       "SELECT list_transform([[1], NULL], lambda x: list_concat(x, x))",
       "SELECT cardinality([1, 2])",
       "SELECT len('abc')",
+      "SELECT len('😀a')",
+      "SELECT len(s) FROM (VALUES ('😀a'), (''), (NULL)) t(s)",
+      "SELECT length([1, 2])",
       "SELECT list_value()"
     ).foreach { q =>
       val (d, e) = results(q)
@@ -50,9 +53,11 @@ class EngineListEdgeCasesTest extends UniTest:
 
   test("should fail as DuckDB does") {
     Seq(
-      "SELECT cardinality('abc')"  -> "cardinality takes a list or a map",
-      "SELECT array_length('abc')" -> "array_length takes a list or a map",
-      "SELECT array_value()"       -> "array_value"
+      "SELECT cardinality('abc')"          -> "cardinality takes a list or a map",
+      "SELECT array_length('abc')"         -> "array_length takes a list or a map",
+      "SELECT array_value()"               -> "array_value",
+      "SELECT length(MAP {'a': 1})"        -> "length takes a string or a list",
+      "SELECT length(struct_pack(a := 1))" -> "length takes a string or a list"
     ).foreach { (q, message) =>
       val (_, e) = results(q)
       e shouldContain message
