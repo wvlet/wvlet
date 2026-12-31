@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner.connector
 
+import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
@@ -25,15 +26,22 @@ import wvlet.lang.connector.duckdb.DuckDBConnector
 import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.JsonRows
+import wvlet.lang.engine.catalog.KeyFilter
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.vector.Blob
+import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.PType
+import wvlet.lang.engine.vector.Schema
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
+import wvlet.lang.model.DataType.SchemaType
+import wvlet.lang.api.Span
 import wvlet.lang.model.plan.ExecuteQuery
 import wvlet.lang.model.plan.ExecuteTasks
 import wvlet.lang.model.plan.ExecutionPlan
 import wvlet.lang.model.plan.Relation
+import wvlet.lang.model.plan.TableScan
+import wvlet.lang.runner.federation.FederationPart
 import wvlet.uni.test.UniTest
 
 /**
@@ -156,6 +164,51 @@ class RemoteFragmentSourceTest extends UniTest:
   test("should sum a decimal(38,10) column exactly on the engine") {
     val rows = runOn(amounts, "from amounts_t | agg amount.sum as total").rows.toSeq
     amountText(rows.head(0)) shouldBe exact
+  }
+
+  // A part whose scans keep their query instead of running it
+  private class RecordedPart(val fragment: String, val dialect: DBType, part: FederationPart)
+      extends SqlFragmentSource(
+        declared = Some(Schema(part.fields.map(f => Field(f.name.name, PType.Int64)).toIndexedSeq)),
+        budget = None,
+        estimate = () => RemoteEstimate.unknown,
+        sendsKeys = true,
+        aliases = part.aliases
+      ):
+    val name                                      = "recorded"
+    val site                                      = part.site
+    val queries                                   = List.newBuilder[String]
+    override protected def resultSchema(): Schema = schema
+    override protected def open(query: String, schema: Schema): OpenedFragment =
+      queries += query
+      OpenedFragment(Iterator.empty, () => (), () => ())
+
+  test("should ask Snowflake for the columns a part names by the names it stores") {
+    def column(name: String) = NamedType(Name.termName(name), DataType.LongType)
+    val orders               = TableScan(
+      TableName(Some("db"), Some("public"), "orders"),
+      SchemaType(None, Name.typeName("orders"), List("A", "lower").map(column)),
+      Nil,
+      Span.NoSpan,
+      connectorName = Some("sf")
+    )
+    val part = FederationPart(
+      "sf",
+      orders,
+      // Named by the table, by the part, and by the part in quotes
+      List("A", "lower", "b1", "_wv_agg1_0", "unit price", "order").map(column)
+    )
+    def queryOn(dialect: DBType): String =
+      val source = RecordedPart("...", dialect, part)
+      source.scan(ScanSpec(keyFilters = Seq(KeyFilter("b1", 1, 9, None)))).hasNext shouldBe false
+      source.queries.result().head
+    queryOn(DBType.Snowflake) shouldBe
+      """select "A", "lower", "B1", "_WV_AGG1_0", "unit price", "order" """ +
+      """from (...) as wv_fragment where "B1" between 1 and 9"""
+    // Names match in any case there
+    queryOn(DBType.DuckDB) shouldBe
+      """select "A", "lower", "b1", "_wv_agg1_0", "unit price", "order" """ +
+      """from (...) as wv_fragment where "b1" between 1 and 9"""
   }
 
   test("should end a query whose limit stops the scan early") {

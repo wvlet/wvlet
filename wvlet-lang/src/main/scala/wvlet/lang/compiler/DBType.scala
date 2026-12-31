@@ -58,7 +58,9 @@ enum DBType(
     val stringQuote: StringQuote = StringQuote.Standard,
     // Table names have a catalog: catalog.schema.table. Hive reads such a name as schema.table and
     // the name of a metadata table
-    val supportCatalogNames: Boolean = true
+    val supportCatalogNames: Boolean = true,
+    // A name written without quotes is stored in upper case, and a quoted name must match that
+    val storesNamesInUpperCase: Boolean = false
 ):
 
   /**
@@ -223,7 +225,8 @@ enum DBType(
         supportQualify = true,
         supportStarRename = true,
         supportStarReplace = true,
-        stringQuote = StringQuote.DoubledBackslash
+        stringQuote = StringQuote.DoubledBackslash,
+        storesNamesInUpperCase = true
       )
 
   case ClickHouse

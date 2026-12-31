@@ -2591,7 +2591,8 @@ class QueryExecutor(
             budget,
             estimate,
             parquet = federationOptions.isEnabled(FederationOption.ParquetTransport),
-            sendsKeys = sendsKeys.getOrElseUpdate(p.site, mayShip(p.site, plan))
+            sendsKeys = sendsKeys.getOrElseUpdate(p.site, mayShip(p.site, plan)),
+            aliases = fp.aliases
           )
           session.registerTemporary(source)
           registered += name

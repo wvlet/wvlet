@@ -36,8 +36,10 @@ import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
+import wvlet.lang.model.expr.NameExpr
 import wvlet.uni.log.LogSupport
 
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import scala.jdk.CollectionConverters.*
@@ -153,7 +155,8 @@ object RemoteFragmentSource:
     * against `budget` when given. `estimate` gives the connector's estimate of the result, read
     * when the engine plans a scan of it. With `parquet`, DuckDB parts are read through temporary
     * Parquet files. `sendsKeys` lets scans write the build keys of joins above into the query, so
-    * only when the data boundary lets the rows behind them go to this connector
+    * only when the data boundary lets the rows behind them go to this connector. `aliases` are the
+    * columns that `sql` names itself, unlike those named by the tables it reads
     */
   def ofSQL(
       source: DBConnector,
@@ -163,7 +166,8 @@ object RemoteFragmentSource:
       budget: Option[RemoteRowBudget],
       estimate: () => RemoteEstimate = () => RemoteEstimate.unknown,
       parquet: Boolean = false,
-      sendsKeys: Boolean = false
+      sendsKeys: Boolean = false,
+      aliases: Set[String] = Set.empty
   ): RemoteFragmentSource =
     val declared =
       Option.when(schemaFields.nonEmpty)(
@@ -208,7 +212,8 @@ object RemoteFragmentSource:
           budget,
           estimate,
           strings,
-          sendsKeys = sendsKeys
+          sendsKeys = sendsKeys,
+          aliases = aliases
         )
     end match
 
@@ -284,14 +289,15 @@ case class OpenedFragment(batches: Iterator[Batch], handle: AutoCloseable, cance
   * condition of the scan's query ([[KeyFilterSQL]]), so the connector returns only rows that may
   * match. So do string build keys ([[ScanSpec.stringKeyFilters]]) over `stringColumns`, the columns
   * declared as strings. Keys are rows of the join's other inputs, so a scan takes them only with
-  * `sendsKeys`
+  * `sendsKeys`. `aliases` are the columns that the fragment names itself
   */
 abstract class SqlFragmentSource(
     declared: Option[Schema],
     budget: Option[RemoteRowBudget],
     estimate: () => RemoteEstimate,
     stringColumns: Set[String] = Set.empty,
-    sendsKeys: Boolean = false
+    sendsKeys: Boolean = false,
+    aliases: Set[String] = Set.empty
 ) extends RemoteFragmentSource
     with LogSupport:
 
@@ -330,6 +336,15 @@ abstract class SqlFragmentSource(
           case _ =>
             None
 
+  /** The name of an output column of the fragment as the connector stores it, to be quoted */
+  private def storedName(column: String): String =
+    if dialect.storesNamesInUpperCase && aliases.contains(column) &&
+      NameExpr.fromString(column).toSQLAttributeName(dialect.identifierQuote) == column
+    then
+      column.toUpperCase(Locale.ROOT)
+    else
+      column
+
   /** The query of a scan selecting `selected` from the fragment, with the scan's key filters */
   private[connector] def scanQuery(selected: String, spec: ScanSpec): String =
     val keys =
@@ -337,13 +352,13 @@ abstract class SqlFragmentSource(
         .keyFilters
         .flatMap { k =>
           keyTypeOf(k.column).flatMap(t =>
-            KeyFilterSQL.condition(k.column, t, k.min, k.max, k.keys, dialect)
+            KeyFilterSQL.condition(storedName(k.column), t, k.min, k.max, k.keys, dialect)
           )
         } ++
         spec
           .stringKeyFilters
           .filter(k => takesStringKeys(k.column))
-          .flatMap(k => KeyFilterSQL.stringCondition(k.column, k.keys, dialect))
+          .flatMap(k => KeyFilterSQL.stringCondition(storedName(k.column), k.keys, dialect))
     val where =
       if keys.isEmpty then
         ""
@@ -375,7 +390,7 @@ abstract class SqlFragmentSource(
       if columns.isEmpty then
         "1"
       else
-        columns.map(dialect.identifierQuote(_)).mkString(", ")
+        columns.map(c => dialect.identifierQuote(storedName(c))).mkString(", ")
     val query = scanQuery(selected, spec)
     new Iterator[Batch]:
       private var opened: Option[OpenedFragment]  = None
@@ -451,8 +466,9 @@ class JdbcFragmentSource(
     estimate: () => RemoteEstimate = () => RemoteEstimate.unknown,
     stringColumns: Set[String] = Set.empty,
     parquetColumns: Set[String] = Set.empty,
-    sendsKeys: Boolean = false
-) extends SqlFragmentSource(declared, budget, estimate, stringColumns, sendsKeys):
+    sendsKeys: Boolean = false,
+    aliases: Set[String] = Set.empty
+) extends SqlFragmentSource(declared, budget, estimate, stringColumns, sendsKeys, aliases):
 
   override protected def dialect: DBType = db.dbType
 

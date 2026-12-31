@@ -41,6 +41,7 @@ import wvlet.lang.model.plan.Limit
 import wvlet.lang.model.plan.ModelScan
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.Project
+import wvlet.lang.model.plan.RawSQL
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.Sort
 import wvlet.lang.model.plan.TableScan
@@ -53,7 +54,14 @@ import scala.jdk.CollectionConverters.*
   * One remote part of a federated statement: the connector it runs on, the plan it runs there, and
   * the columns it returns
   */
-case class FederationPart(site: String, body: Relation, fields: Seq[NamedType])
+case class FederationPart(site: String, body: Relation, fields: Seq[NamedType]):
+  /** The columns that the part's SQL names itself, unlike those of the tables it reads */
+  def aliases: Set[String] =
+    val ofTables = Set.newBuilder[String]
+    body.traverse { case t: (TableScan | RawSQL) =>
+      ofTables ++= t.relationType.fields.map(_.name.name)
+    }
+    fields.map(_.name.name).toSet -- ofTables.result()
 
 /**
   * Splits a federated statement into remote parts and the plan the wvlet engine runs over them:
