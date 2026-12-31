@@ -25,6 +25,7 @@ import wvlet.lang.connector.ConnectorFactoryRegistry
 import wvlet.lang.connector.DBConnector
 import wvlet.lang.engine.catalog.LocationCredentials
 import wvlet.lang.engine.runtime.PlanAccelerator
+import wvlet.lang.runner.CloseAll
 import wvlet.lang.runner.engine.SharedDatabases
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.uni.log.LogSupport
@@ -67,7 +68,7 @@ class ConnectorProvider(
   // connectors may share a name across ad-hoc profiles).
   private val connectorCache = ConcurrentHashMap[ConnectorConfig, Connector]()
 
-  override def close(): Unit = connectorCache.values().asScala.foreach(_.close())
+  override def close(): Unit = CloseAll(connectorCache.values().asScala.toSeq*)
 
   // computeIfAbsent (not the Scala wrapper's getOrElseUpdate) so a race on first use cannot
   // create two live connectors and silently leak the losing one

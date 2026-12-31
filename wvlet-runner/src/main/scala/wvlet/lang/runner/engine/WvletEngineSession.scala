@@ -852,9 +852,9 @@ class WvletEngineSession private (
   )
 
   /** Close the clients of the hosted catalogs, and stop the processes of script functions */
-  def close(): Unit =
-    try hosted.values.foreach(_.close())
-    finally engine.catalog.scriptFunctions.close()
+  override def close(): Unit = CloseAll(
+    (hosted.values.toSeq :+ engine.catalog.scriptFunctions)*
+  )
 
   /** Resolve a relative path against `baseDir` */
   def resolvePath(path: String): String =
