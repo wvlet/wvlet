@@ -1,5 +1,6 @@
 package wvlet.lang.cli.terminal
 
+import wvlet.uni.cli.Completer
 import wvlet.uni.cli.LineAction
 import wvlet.uni.cli.LineResult
 import wvlet.uni.rx.Cancelable
@@ -43,6 +44,8 @@ class HeadlessTerminal extends REPLTerminal:
   override def addHistory(line: String): Unit = ()
 
   override def bindKeys(bindings: Seq[(String, LineAction)]): Unit = ()
+
+  override def completeNamesWith(completer: Completer): Unit = ()
 
   override def close(): Unit = ()
 

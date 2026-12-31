@@ -4,6 +4,8 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Profile
 import wvlet.lang.cli.terminal.UniTerminal
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.lsp.CompletionItem
+import wvlet.lang.compiler.lsp.CompletionProvider
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.compiler.query.QueryProgressMonitor
@@ -72,6 +74,8 @@ class REPLFuzzTest extends UniTest:
         sink: ResultSink,
         placement: Option[QueryPlacement]
     )(using QueryProgressMonitor): QueryResult = QueryResult.empty
+
+    override def complete(statement: String, offset: Int): List[CompletionItem] = Nil
 
     override def displayOutput(q: String, r: QueryResult, width: Int): LastOutput = output(
       q,
@@ -165,7 +169,11 @@ class REPLFuzzTest extends UniTest:
   }
 
   test("should color, complete, and end any input") {
-    val completer = LocalFileCompleter(workEnv)
+    val items     = CompletionProvider.keywordItems
+    val completer = InputCompleter(
+      LocalFileCompleter(workEnv),
+      NameCompleter((_, _) => items, Set("help", "clip-result"))
+    )
     fuzzString("repl-input").withSeeds(words*) { text =>
       WvletREPL.isInputComplete(text)
       val colored = WvletREPL.highlight(text)
@@ -173,7 +181,8 @@ class REPLFuzzTest extends UniTest:
       if !text.contains('\u001b') then
         DisplayWidth.stripAnsi(colored) shouldBe text
       for cursor <- Seq(0, text.length / 2, text.length) do
-        completer.complete(text, cursor)
+        val start = completer.complete(text, cursor).start
+        (0 <= start && start <= cursor) shouldBe true
     }
   }
 

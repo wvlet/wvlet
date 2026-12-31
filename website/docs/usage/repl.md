@@ -76,7 +76,23 @@ Wvlet shell basically uses [GNU readline](https://readline.kablamo.org/emacs.htm
 | ctrl-b | Left                                                                             |
 | ctrl-r | Search the history. Type ctrl+r again to continue to search the previous history | 
 | ctrl-k | Delete until the end of line from the cursor position                            | 
-| tab | Complete a file path inside a quoted string, e.g., `from 'data/<tab>`            |
+| tab | Complete a keyword, table, model, column, or function name, or a file path inside a quoted string. See [Completion](#completion) |
+
+### Completion
+
+*Not released yet: newer than 2026.12.3 (names and keywords).*
+
+Press tab to complete the word before the cursor. When several names match, tab lists them, with the likeliest ones first. For example, after `from`, tables and models come first, and after `where` or `select`, the columns of the query do:
+
+```
+wv> from 'sales.csv'
+  │ where re<tab>          -- region, regexp_like, replace, ...
+```
+
+- Names defined in the `.wv` files of the work folder and in earlier statements of the session are included.
+- After a dot, tab lists the columns of a table or alias (`o.<tab>`), the tables of a schema (`from sales.<tab>`), or the functions of a value (`name.<tab>`).
+- Inside a quoted string, tab completes a local file path, e.g., `from 'data/<tab>`.
+- To find the columns, tab reads the schemas of the tables and files in the query, but never runs the query. Ctrl-c stops a slow lookup.
 
 ### Running Queries
 

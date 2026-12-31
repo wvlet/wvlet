@@ -307,6 +307,12 @@ class WvletREPL(
           "^J^T" -> subqueryRun
         )
       )
+      terminal.completeNamesWith(
+        NameCompleter(
+          (text, offset) => runFromKeyBinding(runner.complete(text, offset)).getOrElse(Nil),
+          knownCommands
+        )
+      )
       readLoop()
 
   /**

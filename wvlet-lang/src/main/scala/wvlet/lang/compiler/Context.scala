@@ -468,6 +468,11 @@ case class GlobalContext(compilerOptions: CompilerOptions):
     .map(_.compilationUnit)
     .filter(!_.isEmpty)
 
+  /** The statements of the session that later ones may refer to by a name */
+  private[compiler] def statementsWithNames: List[CompilationUnit] = getAllCompilationUnits.filter(
+    u => u.sessionOrder.isDefined && u.leavesNames
+  )
+
   // Secrets that no compiled text has, such as those in the arguments of the flows that run
   @volatile
   private var addedSecrets = List.empty[StatementSecrets.Values]

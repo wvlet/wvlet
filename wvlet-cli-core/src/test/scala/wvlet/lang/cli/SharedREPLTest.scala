@@ -1,8 +1,11 @@
 package wvlet.lang.cli
 
+import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.api.v1.query.QuerySelection.All
 import wvlet.lang.catalog.Profile
 import wvlet.lang.cli.terminal.UniTerminal
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.runner.PlanScriptRunner
 import wvlet.uni.cli.DisplayWidth
 import wvlet.uni.cli.InMemoryTerminalIO
@@ -61,6 +64,63 @@ class SharedREPLTest extends UniTest:
     // Ctrl-P, Ctrl-A, Ctrl-K: rewrite the first line, then Ctrl-N, Ctrl-E: go back to the end
     runRepl("select 1 as x,\r2 as y;\u0010\u0001\u000bselect 7 as x,\u000e\u0005\r").map { r =>
       r.screen.replace("\r", "") shouldContain "wv> select 7 as x,\n  │ 2 as y;"
+    }
+  }
+
+  test("complete a column of the query with Tab") {
+    runRepl("from [[1, 'x']] as t(customer_id, name)\rwhere custo\t", "\u0003").map { r =>
+      r.screen shouldContain "where customer_id"
+    }
+  }
+
+  test("complete a keyword and add a space") {
+    runRepl("from [[1]] as t(id)\rlimi\t3;\r").map { r =>
+      r.screen shouldContain "limit 3;"
+    }
+  }
+
+  test("list the candidates when several match") {
+    runRepl("from [[1, 2]] as t(price_a, price_b)\rwhere pri\t\t", "\u0003").map { r =>
+      r.screen shouldContain "where price_"
+      r.screen shouldContain "price_a  price_b"
+    }
+  }
+
+  private def withRunner[A](body: PlanScriptRunner => A): A =
+    val workEnv = WorkEnv(path = IO.createTempDirectory(prefix = "shared-repl-test").path)
+    val runner  = PlanScriptRunner(workEnv, Profile.defaultWvletProfile, interactive = true)
+    try body(runner)
+    finally runner.close()
+
+  private def run(runner: PlanScriptRunner, statement: String): String =
+    given QueryProgressMonitor = QueryProgressMonitor.noOp
+    val result = runner.runStatement(QueryRequest(query = statement, querySelection = All))
+    result.getError.foreach(throw _)
+    result.toPrettyBox()
+
+  test("complete the names and columns of an earlier statement") {
+    withRunner { runner =>
+      run(runner, "model my_sales = { from [[1]] as t(sales_id) }")
+      runner.complete("from my_", 8).map(_.label) shouldContain "my_sales"
+      runner.complete("from my_sales\nwhere ", 20).head.label shouldBe "sales_id"
+    }
+  }
+
+  test("leave the definitions of the session as they are when completing") {
+    withRunner { runner =>
+      run(runner, "model kept = { from [[1]] as t(first_def) }")
+      val draft = "model kept = { from [[1]] as t(second_def) }\nfrom kept\nwhere "
+      runner.complete(draft, draft.length)
+      run(runner, "from kept") shouldContain "first_def"
+      runner.complete("from kept\nwhere ", 16).map(_.label) shouldNotContain "second_def"
+    }
+  }
+
+  test("complete nothing worse than keywords for text that doesn't compile") {
+    withRunner { runner =>
+      val text = "from no_such_table\nwhere missing + "
+      runner.complete(text, text.length).map(_.label) shouldContain "not"
+      run(runner, "select 1 as answer") shouldContain "answer"
     }
   }
 

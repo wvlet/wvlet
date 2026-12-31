@@ -15,6 +15,7 @@ package wvlet.lang.runner
 
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.compiler.QueryPlacement
+import wvlet.lang.compiler.lsp.CompletionItem
 import wvlet.lang.compiler.query.QueryProgressMonitor
 
 /**
@@ -56,6 +57,12 @@ trait ScriptRunner extends AutoCloseable:
       sink: ResultSink,
       placement: Option[QueryPlacement] = None
   )(using queryProgressMonitor: QueryProgressMonitor): QueryResult
+
+  /**
+    * The names and keywords that can be at the offset of a statement being written, the likeliest
+    * first. They aren't limited to those that start with the word before the offset
+    */
+  def complete(statement: String, offset: Int): List[CompletionItem]
 
   /**
     * Print the query result to stdout, paging results wider than the terminal in interactive mode
