@@ -605,7 +605,7 @@ class FlowExecutor(
         }
 
     def withStageSlot[A](key: (String, Int), stage: FlowLowering.LoweredStage)(body: => A): A =
-      val wait = slotWaits.computeIfAbsent(key, _ => StageSlots.Wait())
+      val wait = slotWaits.get(key)
       wait.begin()
       val slot =
         try
@@ -618,7 +618,7 @@ class FlowExecutor(
 
     // Where the wait for a process is one like the wait for a slot
     def progressOf(key: (String, Int), limit: RunTimeLimit): FlowStageProgress =
-      val launch = slotWaits.computeIfAbsent(key, _ => StageSlots.Wait())
+      val launch = slotWaits.get(key)
       new FlowStageProgress:
         override def isWaiting(): Unit =
           limit.pause()
