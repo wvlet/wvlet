@@ -681,7 +681,11 @@ trait PlannerAggregations:
         case NonFatal(_) =>
           -1
     lazy val tType = baseKeys(t).ptype
-    if t < 0 || !calls.forall(SharedGroups.mergeable) || tType == PType.Float64 then
+    // The groups are computed with the rows that the IN condition excludes, which must not fail
+    def isSafe =
+      baseKeys.forall(Selection.isSafe) &&
+        calls.forall(c => c.args.forall(Selection.isSafe) && c.filter.forall(Selection.isSafe))
+    if t < 0 || !calls.forall(SharedGroups.mergeable) || tType == PType.Float64 || !isSafe then
       None
     else
       looseInputKey(s.rest, schema).flatMap { (key, ids) =>
