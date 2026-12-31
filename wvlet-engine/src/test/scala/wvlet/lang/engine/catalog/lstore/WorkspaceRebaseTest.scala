@@ -277,9 +277,15 @@ class WorkspaceRebaseTest extends UniTest:
       dev  -> dev.head,
       Some(LogBranches.Main -> dev.branchInfo.get.forkSeq)
     )
+    val reused = CatalogCondition.ReusesObjects(
+      LogBranches.Main,
+      main.head,
+      System.currentTimeMillis(),
+      Seq(a.objectPath)
+    )
     val results = dev.commitAll(
       Seq(
-        dev.transaction(Seq(CatalogOp.PutFiles(id, Seq("a.md" -> a)), merge), txId = "m"),
+        dev.transaction(Seq(CatalogOp.PutFiles(id, Seq("a.md" -> a)), merge), Seq(reused), "m"),
         dev.transaction(Seq(putB("p", "b"), CatalogOp.CommitMessage("Add b")), txId = "p")
       )
     )
@@ -302,7 +308,7 @@ class WorkspaceRebaseTest extends UniTest:
     }
     on("dev").createSyncTable("docs$git", Schema(IndexedSeq(Field("sha", PType.Str))))
     put("dev", "c.md" -> "c")
-    rebase("dev", Some("dev2")) shouldMatch { case Outcome.Rebased("dev2", _) =>
+    rebase("dev", Some("dev2")) shouldMatch { case Outcome.Rebased("dev2", 2) =>
     }
     files("dev2") shouldBe Map("a.md" -> lines, "b.md" -> "b", "c.md" -> "c")
   }
@@ -310,7 +316,7 @@ class WorkspaceRebaseTest extends UniTest:
   test("should name the branch that holds the result when the store fails after the drop") {
     val e = intercept[WvletLangException] {
       inPlaceDuring(p => p.startsWith("branches/dev/") && !branches.contains("dev")) {
-        throw java.io.IOException("Connection reset")
+        throw IllegalStateException("Connection pool shut down")
       }
     }
     val temp = branches.find(_.startsWith("dev_rebase_")).get

@@ -2,6 +2,7 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.lstore.LogChangesets.Changeset
 import wvlet.lang.lstore.LogBranches
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
@@ -77,7 +78,6 @@ object WorkspaceRebase extends LogSupport:
   private def versionsAfter(source: LogCatalog, from: Long, covered: Map[String, Long]): Seq[Long] =
     (from + 1 to source.head).filter { seq =>
       val txs = LogChangesets.read(source, seq - 1, seq)
-      txs.isEmpty ||
       !txs.forall(t =>
         t.merge.exists(m => covered.get(m.branch).exists(_ >= m.seq)) || isHorizon(t)
       )
