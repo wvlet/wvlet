@@ -327,6 +327,9 @@ object WorkspaceMerge:
           }
           .sum
 
+    /** Whether a pick's plan changes the target, or conflicts */
+    def changesTarget: Boolean = conflicts.nonEmpty || changedPaths > 0
+
   enum RelationChange:
     case Drop(id: LogId)
     case Rename(id: LogId, name: String, schema: Option[String])
@@ -930,8 +933,12 @@ object WorkspaceMerge:
       resolutions: Resolutions = Map.empty
   ): Result =
     runPlan(s"the ${p.op.label} of ${p.label}", target, mergeId, message, author)(head =>
-      Some(planPick(p, head, resolutions)).filter(x => x.conflicts.nonEmpty || x.changedPaths > 0)
+      Some(planPick(p, head, resolutions)).filter(_.changesTarget)
     )
+
+  /** Whether pick `p` with `resolutions` changes `target`, or conflicts */
+  def changes(p: Pick, target: Side, resolutions: Resolutions): Boolean =
+    planPick(p, target, resolutions).changesTarget
 
   // Commits the plan `planAt` makes at the head, None when there is nothing to change
   private def runPlan(

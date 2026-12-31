@@ -142,6 +142,35 @@ class WorkspaceRebaseTest extends UniTest:
     files("dev2") shouldBe Map("a.md" -> lines.replace("1\n", "uno\n"), "b.md" -> "b")
   }
 
+  test("should go on when the new branch changed after its first conflict was settled") {
+    Seq(true, false).foreach { settled =>
+      stoppedAtConflict()
+      if settled then
+        on("dev2").resolveConflict("docs", "a.md", ResolveUsing.Ours)
+      else
+        on("dev2").abortMerge()
+      put("dev2", "c.md" -> "c")
+      if !settled then
+        rebaseConflicts()
+        on("dev2").resolveConflict("docs", "a.md", ResolveUsing.Ours)
+      rebase("dev", Some("dev2")) shouldBe Outcome.Rebased("dev2", 1)
+      files("dev2") shouldBe
+        Map("a.md" -> lines.replace("1\n", "one\n"), "b.md" -> "b", "c.md" -> "c")
+    }
+  }
+
+  test("should go on past records that this build can't read") {
+    stoppedAtConflict()
+    val c      = on("dev2").catalog
+    val staged = StagedMerges.of(c).head
+    on("dev2").abortMerge()
+    c.database
+      .put(StagedMerges.path(c.branchId, staged.id, 3), """{"kind":"newer"}""".getBytes("UTF-8"))
+    rebaseConflicts()
+    on("dev2").resolveConflict("docs", "a.md", ResolveUsing.Theirs)
+    rebase("dev", Some("dev2")) shouldBe Outcome.Rebased("dev2", 1)
+  }
+
   test("should rebase a branch in place, and leave it as it was on a conflict") {
     fresh()
     put("dev", "b.md"  -> "b")
