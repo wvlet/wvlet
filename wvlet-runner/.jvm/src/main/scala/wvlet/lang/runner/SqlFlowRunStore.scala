@@ -52,18 +52,22 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
     try
       val result = body
       conn.commit()
-      conn.setAutoCommit(true)
       result
     catch
       case e: Throwable =>
-        // Changing the mode commits, so only after the rollback
+        // Changing the mode commits, so the rollback comes first. It fails too on a lost connection
         try
           conn.rollback()
-          conn.setAutoCommit(true)
         catch
-          case NonFatal(e2) =>
-            e.addSuppressed(e2)
+          case NonFatal(r) =>
+            e.addSuppressed(r)
         throw e
+    finally
+      try
+        conn.setAutoCommit(true)
+      catch
+        case NonFatal(e) =>
+          warn(s"Failed to end a transaction of the run store: ${e.getMessage}")
 
   override def save(record: FlowRunRecord): Boolean = synchronized {
     inTransaction {

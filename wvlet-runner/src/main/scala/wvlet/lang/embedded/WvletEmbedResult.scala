@@ -74,9 +74,9 @@ end WvletEmbedResult
 object WvletEmbedResult:
   private val jsonCodec = summon[Weaver[ListMap[String, Any]]]
 
-  private def jsonValue(v: Any): Any =
+  /** The value with NaN and infinities as text, for which the JSON codec would write null */
+  private[lang] def jsonValue(v: Any): Any =
     v match
-      // The codec would write null
       case d: Double if d.isNaN || d.isInfinite =>
         d.toString
       case f: Float if f.isNaN || f.isInfinite =>
@@ -85,7 +85,7 @@ object WvletEmbedResult:
         xs.map(jsonValue)
       case m: Map[?, ?] =>
         // Keeps the class of the map: a ListMap of many keys is slow to build
-        m.map((k, x) => k -> jsonValue(x))
+        m.map((k, x) => jsonValue(k) -> jsonValue(x))
       case other =>
         other
 

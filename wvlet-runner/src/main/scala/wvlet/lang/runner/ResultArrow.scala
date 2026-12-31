@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.embedded.WvletEmbedResult
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.StatementProtocol
@@ -340,7 +341,7 @@ object ResultArrow:
             val value = ValueOps.toExternal(v.get(i), ptype)
             jsonOf(
               if hasDoubles then
-                withTextOfNonFinite(value)
+                WvletEmbedResult.jsonValue(value)
               else
                 value
             )
@@ -363,19 +364,6 @@ object ResultArrow:
         fields.exists((_, f) => mayHaveDoubles(f))
       case _ =>
         false
-
-  private def withTextOfNonFinite(v: Any): Any =
-    v match
-      case d: Double if d.isNaN || d.isInfinite =>
-        d.toString
-      case f: Float if f.isNaN || f.isInfinite =>
-        f.toString
-      case xs: Seq[?] =>
-        xs.map(withTextOfNonFinite)
-      case m: Map[?, ?] =>
-        m.map((k, x) => withTextOfNonFinite(k) -> withTextOfNonFinite(x))
-      case _ =>
-        v
 
   /** The numbers of an array of doubles, or of arrays of them, whose NaN and infinities are text */
   private def withDoubles(v: Any): Any =
