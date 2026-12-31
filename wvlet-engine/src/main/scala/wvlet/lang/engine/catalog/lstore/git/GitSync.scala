@@ -138,17 +138,11 @@ class GitSync(
         if stop.isEmpty then
           // A workspace that is younger than the import branch starts there empty, too
           if imp.workspaceIdAt(workspace, imp.catalog.head).isEmpty then
-            imp.mergeBranch(LogBranches.Main, None, None, Some(wsId.seq))
+            mergeMain(imp, Some(wsId.seq))
         else
           // The import branch takes main's state first, so a merge that changes nothing on main
           // since the export maps to the imported commit
-          imp.mergeBranch(LogBranches.Main) match
-            case c: StagedMerges.Outcome.Conflicts =>
-              imp.abortMerge(Some(c.id))
-              throw StatusCode
-                .UNEXPECTED_STATE
-                .newException(s"Branch ${importBranch} doesn't take main's changes cleanly")
-            case _ =>
+          mergeMain(imp, None)
         val (imported, skipped) = importCommits(imp, stop.map(_.sha), tip.get, chain.reverse.toSeq)
         result = result.copy(imported = imported, skipped = skipped)
         mergeImports(imp) match
@@ -195,6 +189,16 @@ class GitSync(
   private def hasFiles(view: CatalogView, id: LogId): Boolean = view.entries(id).hasNext
 
   // ---- Import ----
+
+  // Merges version `at` of main (its head without one) into the import branch
+  private def mergeMain(imp: LogWarehouse, at: Option[Long]): Unit =
+    imp.mergeBranch(LogBranches.Main, None, None, at) match
+      case c: StagedMerges.Outcome.Conflicts =>
+        imp.abortMerge(Some(c.id))
+        throw StatusCode
+          .UNEXPECTED_STATE
+          .newException(s"Branch ${importBranch} doesn't take main's changes cleanly")
+      case _ =>
 
   // Whether the import branch has imports of this workspace that main hasn't merged
   private def unmergedImports(imp: LogWarehouse): Boolean =
