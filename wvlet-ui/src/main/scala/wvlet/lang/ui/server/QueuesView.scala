@@ -14,7 +14,6 @@
 package wvlet.lang.ui.server
 
 import org.scalajs.dom
-import wvlet.lang.api.v1.job.JobActionResult
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.api.v1.job.JobListRequest
@@ -57,9 +56,17 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
   private val job      = Rx.variable(Option.empty[JobInfo])
   private val jobError = Rx.variable(Option.empty[String])
   private val stages   = Rx.variable(Option.empty[JobStages])
-  private val busy     = Rx.variable(false)
   private val rerunOf  = Rx.variable(Option.empty[JobInfo])
-  private val outcome  = Rx.variable(Option.empty[Either[String, String]])
+
+  // The actions of the open drawer
+  private val action =
+    ViewAction(selection, () => isMounted, conn.errorMessage) {
+      refresh()
+      loadFinished()
+    }
+
+  import action.busy
+  import action.outcome
 
   private val timeline = QueueTimeline(
     conn,
@@ -252,30 +259,8 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
       job := Some(j)
       loadJob()
 
-  /** Runs an action of the open drawer. Its outcome shows only there, not in one opened since */
-  private def act[A](call: Rx[A])(done: A => Unit): Unit =
-    if !busy.get then
-      val from = selection.get
-      busy    := true
-      outcome := None
-      call
-        .map { r =>
-          busy := false
-          // The user may have opened another page, which must stay
-          if isMounted && selection.get == from then
-            done(r)
-          refresh()
-          loadFinished()
-        }
-        .recover { case e: Throwable =>
-          busy := false
-          if selection.get == from then
-            outcome := Some(Left(conn.errorMessage(e)))
-        }
-        .run()
-
   private def cancel(id: String): Unit =
-    act(conn.rpc.JobApi.cancelJob(JobRequest(id))) { r =>
+    action.run(conn.rpc.JobApi.cancelJob(JobRequest(id))) { r =>
       outcome :=
         Some(
           if r.state == JobState.CANCELED then
@@ -286,7 +271,7 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
     }
 
   private def retry(old: JobInfo): Unit =
-    act(conn.rpc.JobApi.retryJob(JobRetryRequest(old.jobId))) { r =>
+    action.run(conn.rpc.JobApi.retryJob(JobRetryRequest(old.jobId))) { r =>
       select(Some(QueueSelection.Job(r.jobId)))
       rerunOf := Some(old)
     }
@@ -861,7 +846,7 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
       val weight                                          = Rx.variable(start.weight)
       val priority                                        = Rx.variable(start.priority)
       def send(r: QueueLimitsRequest, text: String): Unit =
-        act(conn.rpc.QueueApi.setLimits(r)) { changed =>
+        action.run(conn.rpc.QueueApi.setLimits(r)) { changed =>
           val f = QueueBoard.LimitFields.of(changed)
           filled = changed
           running  := f.maxRunning
@@ -938,30 +923,10 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
         timeline.load()
         job.get.foreach(timeline.reveal)
 
-  private def modes: RxElement = div(
-    cls       -> "wv-segment",
-    role      -> "group",
-    ariaLabel -> "What to show",
-    Seq(false -> "Now", true -> "History").map { (history, label) =>
-      button(
-        tpe -> "button",
-        cls ->
-          live
-            .jobHistory
-            .map(on =>
-              if on == history then
-                "wv-segment__item wv-segment__item--on"
-              else
-                "wv-segment__item"
-            ),
-        aria("pressed") -> live.jobHistory.map(on => (on == history).toString),
-        onclick         -> { (_: dom.MouseEvent) =>
-          showHistory(history)
-        },
-        label
-      )
-    }
-  )
+  private def modes: RxElement =
+    Widgets.segments("What to show", Seq(false -> "Now", true -> "History"), live.jobHistory)(
+      showHistory
+    )
 
   private def lede: RxElement = Rx
     .join(live.jobHistory, conn.identity)

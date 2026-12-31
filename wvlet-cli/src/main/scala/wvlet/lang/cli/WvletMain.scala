@@ -23,32 +23,16 @@ import wvlet.lang.server.WvletServerOptions
 import java.nio.file.Files
 
 object WvletMain:
-  private[cli] def launcher: Launcher = Launcher
-    .of[WvletMain]
-    .addModule[WvletFlowCommand]("flow", "Manage and run flows")
-    .addModule[WvletClusterCommand]("cluster", "Run a worker of a distributed query cluster")
-    .addModule[WvletCatalogCommand](
-      "catalog",
-      "Import database table schemas as Wvlet type definitions, or compact L-Store databases"
-    )
-    .addModule[WvletWorkspaceCommand](
-      "workspace",
-      "List, read, and change the files of an L-Store workspace"
-    )
-    .addModule[WvletModelCommand](
-      "model",
-      "Propose shared models for the work that several queries repeat"
-    )
-    .addModule[WvletProjectCommand](
-      "project",
-      "List deployed projects and their revisions, or roll back"
-    )
-    .addModule[WvletJobCommand](
-      "job",
-      "List, show, cancel, and retry the jobs of a wvlet server, and run commands on its machines"
-    )
-    .addModule[WvletQueueCommand]("queue", "Show the job queues of a wvlet server")
-    .addModule[WvletTokenCommand]("token", "Make, list, and revoke API tokens of a wvlet server")
+  private[cli] def launcher: Launcher = WvletCli.addSharedCommands(
+    Launcher
+      .of[WvletMain]
+      .addModule[WvletFlowCommand]("flow", "Manage and run flows")
+      .addModule[WvletClusterCommand]("cluster", "Run a worker of a distributed query cluster")
+      .addModule[WvletCatalogCommand](
+        "catalog",
+        "Import database table schemas as Wvlet type definitions, or compact L-Store databases"
+      )
+  )
 
   private[cli] def wrap(body: => Unit): Unit =
     try

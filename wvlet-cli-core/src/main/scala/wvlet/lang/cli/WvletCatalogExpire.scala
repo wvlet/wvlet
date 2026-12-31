@@ -13,18 +13,13 @@
  */
 package wvlet.lang.cli
 
-import wvlet.lang.compiler.Name
 import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.Orphans
 import wvlet.lang.model.DataType
-import wvlet.lang.model.DataType.NamedType
-import wvlet.lang.runner.TableRows
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.cli.launcher.option
-
-import scala.collection.immutable.ListMap
 
 /**
   * `wvlet catalog expire <database path>` and `wvlet catalog remove-orphans <database path>`,
@@ -81,21 +76,8 @@ object WvletCatalogExpireCommand:
         "files"    -> DataType.LongType,
         "bytes"    -> DataType.LongType
       )
-      val rows =
-        result
-          .tables
-          .map(t =>
-            ListMap.from(
-              columns.map(_._1).zip(Seq(t.table, t.versions.toLong, t.files.toLong, t.bytes))
-            )
-          )
-          .toList
-      val relationType = DataType.SchemaType(
-        None,
-        Name.NoTypeName,
-        columns.map((n, t) => NamedType(Name.termName(n), t))
-      )
-      header + TableRows(relationType, rows, rows.size).toPrettyBox() + "\n"
+      val rows = result.tables.map(t => List(t.table, t.versions.toLong, t.files.toLong, t.bytes))
+      header + WvletCatalogCompactCommand.reportTable(columns, rows)
 
   end expire
 

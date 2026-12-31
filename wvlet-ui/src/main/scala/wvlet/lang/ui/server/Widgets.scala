@@ -77,6 +77,32 @@ object Widgets:
 
   end sparkline
 
+  /** Buttons side by side, of which the one of `current` is pressed */
+  def segments[A](label: String, options: Seq[(A, String)], current: Rx[A])(
+      choose: A => Unit
+  ): RxElement = div(
+    cls       -> "wv-segment",
+    role      -> "group",
+    ariaLabel -> label,
+    options.map { (option, text) =>
+      button(
+        tpe -> "button",
+        cls ->
+          current.map(c =>
+            if c == option then
+              "wv-segment__item wv-segment__item--on"
+            else
+              "wv-segment__item"
+          ),
+        aria("pressed") -> current.map(c => (c == option).toString),
+        onclick         -> { (_: dom.MouseEvent) =>
+          choose(option)
+        },
+        text
+      )
+    }
+  )
+
   /** A link to another page of the UI */
   def link(r: Page, content: DomNode*): RxElement = a(
     href    -> r.hash,
