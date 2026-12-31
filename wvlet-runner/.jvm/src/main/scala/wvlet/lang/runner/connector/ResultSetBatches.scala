@@ -92,7 +92,7 @@ object ResultSetBatches:
       else
         rs.getString(i)
     val isBinary = schema.types.map(_ == PType.BinaryT)
-    val columns = 1 to schema.size
+    val columns  = 1 to schema.size
     Iterator
       .continually {
         val rows = IndexedSeq.newBuilder[Seq[Option[String | Blob]]]
@@ -110,6 +110,8 @@ object ResultSetBatches:
       }
       .takeWhile(_.nonEmpty)
       .map(rows => StringRows.toBatch(schema, rows))
+
+  end batchesOf
 
   private def bytesOf(rs: ResultSet, i: Int): Option[Blob] =
     rs.getObject(i) match
