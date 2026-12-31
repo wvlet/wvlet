@@ -32,6 +32,13 @@ describe('WvletCompiler', () => {
     expect(() => compiler.compile('invalid query syntax')).toThrow(CompilationError);
   });
 
+  it('should compile a text with only definitions to no SQL', () => {
+    const compiler = new WvletCompiler();
+
+    expect(compiler.compile('model m = { from [[1]] as t(a) }')).toBe('');
+    expect(compiler.compile('')).toBe('');
+  });
+
   it('should get compiler version', () => {
     const version = WvletCompiler.getVersion();
     expect(version).toBeTruthy();

@@ -14,7 +14,6 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.v1.compile.CompileResponse
 import wvlet.lang.api.v1.compile.CompileError
-import wvlet.lang.BuildInfo
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.lsp.CompletionItem
 import wvlet.lang.compiler.lsp.CompletionProvider

@@ -14,7 +14,7 @@ This page owns the public API for running Wvlet queries in an application's proc
 - An engine is one session, like a REPL. It keeps each definition (`model`, `type`, `table`, `extend`, `val`, `def`, `flow`, with its `package`) of a successful call as a unit of its own, keyed by kind and name (an `extend` also by its type class), and releases the call's unit, so earlier queries and `save to` don't run or compile again. An `import` applies to its own call only. A call releases the units it redefines before compiling, so name lookup finds one definition of each name. The variants of a `def` for several engines (`in trino`) and its overloads share a unit, where a later call replaces those for the same engines. The other definitions are typed again, as they may use the new ones. A failed call restores them and keeps none of its definitions. Only the call's own compile errors fail it (`reportErrorsInContextUnit`), so a broken earlier definition fails only the queries that use it.
 - `registerFunction` adds a user-defined function to the session, as a declaration unit kept beside the definitions and an entry of the engine's catalog ([UDFs](udf.md)).
 - `open(baseDir, profile)` adds a profile's connectors; see [Profiles](#profiles).
-- Every binding has the options below under these names, in its language's own style. A new option is added here first.
+- Every binding has the options below under these names, in its language's own style. A new option is added here first. The Rust crate has a function per language instead of `language`, `query` and `query_sql`, and none for `auto`.
 - Calls on one engine are serialized. User docs: [`website/docs/bindings/jvm.md`](../website/docs/bindings/jvm.md).
 
 ## Options
