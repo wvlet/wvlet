@@ -47,6 +47,7 @@ jobs:
               - SCALA_VERSION
             scripts:
               - '.github/workflows/develop.yml'
+              - '.github/workflows/flaky-tests.yml'
               - 'scripts/**'
               - 'project/release.rb'
       - name: Test the scripts

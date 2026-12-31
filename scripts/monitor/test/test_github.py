@@ -101,8 +101,7 @@ class JobPagesTest(unittest.TestCase):
         clock, server = Clock(self, 99), FakeServer()
         api = mock.Mock(json=lambda path, again: {"total_count": len(jobs),
                                                   "jobs": jobs[100:] if path.endswith("&page=2") else jobs[:100]})
-        ci = github.GitHub({"repository": "o/r"}, server, clock)
-        ci.api = api
+        ci = github.GitHub({"repository": "o/r"}, server, clock, api)
         row = {"run_id": 3, "workflow": "CI", "state": "ended", "conclusion": "failure", "updated_at": NOW}
         ci.record_jobs_of(row)
         text = "\n".join(server.statements)
