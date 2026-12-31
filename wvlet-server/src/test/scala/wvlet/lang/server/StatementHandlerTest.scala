@@ -14,6 +14,7 @@
 package wvlet.lang.server
 
 import wvlet.lang.access.Principal
+import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.api.v1.query.StatementProtocol as P
 import wvlet.lang.api.v1.query.StatementRequest
 import wvlet.lang.catalog.ConnectorConfig
@@ -53,7 +54,8 @@ class StatementHandlerTest extends UniTest:
       engine: ConnectorConfig,
       config: QueryManagerConfig,
       others: Seq[ConnectorConfig] = Nil,
-      folder: IOPath = resultFolder
+      folder: IOPath = resultFolder,
+      listener: QueryEventListener = QueryEventListener.noOp
   ): QueryService =
     val profile  = Profile(name = "test", connectors = engine +: others)
     val sessions = ScriptRunnerSessions(
@@ -69,13 +71,7 @@ class StatementHandlerTest extends UniTest:
       TaskQueue(InMemoryItemStore()),
       ScriptRunnerSessions.DefaultIdleTimeout
     )
-    QueryService(
-      sessions,
-      config,
-      QueryEventListener.noOp,
-      QueryIdGenerator(),
-      resultFolder = folder
-    )
+    QueryService(sessions, config, listener, QueryIdGenerator(), resultFolder = folder)
 
   private val small = QueryManagerConfig()
     .withResultBatchBytes(4096)
@@ -242,6 +238,62 @@ class StatementHandlerTest extends UniTest:
       Thread.sleep(2000)
       ask(Request.post(P.batchPath(id, slug, 1))).statusCode shouldBe 410
     finally
+      service.close()
+  }
+
+  private def submitWith(service: QueryService, query: String): Response = StatementHandler(service)
+    .answer(
+      Request
+        .post(P.BasePath)
+        .withJsonContent(requestCodec.toJson(StatementRequest(query, waitMillis = Some(10000L))))
+        .withAttribute(Authenticator.identity, alice)
+    )
+
+  test("should fail a query that ends with a fatal error") {
+    val service = newService(
+      ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true),
+      small,
+      folder = IOPath.parse(s"${workDir}/results-fatal"),
+      listener =
+        (e: QueryEvent) =>
+          if e.eventType == QueryEventType.STARTED then
+            throw NoClassDefFoundError("no driver")
+    )
+    try
+      val r = submitWith(service, "from [[1]] as t(a)")
+      r.header(P.ErrorCodeHeader).isDefined shouldBe true
+      r.contentAsString.get shouldContain "no driver"
+      // The reader gets the error just before the status changes
+      val id       = r.header(P.QueryIdHeader).get
+      val deadline = System.currentTimeMillis() + 30000
+      while !service.statusOf(id).isFinished && System.currentTimeMillis() < deadline do
+        Thread.sleep(20)
+      service.statusOf(id) shouldBe QueryStatus.FAILED
+    finally
+      service.close()
+  }
+
+  test("should take a query although the result of an old one can't be deleted") {
+    val folder  = IOPath.parse(s"${workDir}/results-undeletable")
+    val service = newService(
+      ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true),
+      small.withResultMemoryPerQuery(0).withFinishedQueryRetention(1.millis),
+      folder = folder
+    )
+    val (id, slug) = idAndSlug(submitWith(service, "from unnest(range(0, 20000)) as t(i)"))
+    val spilled    = java.io.File((folder / id).path)
+    try
+      val deadline = System.currentTimeMillis() + 30000
+      while !service.statusOf(id).isFinished && System.currentTimeMillis() < deadline do
+        Thread.sleep(20)
+      spilled.list().nonEmpty shouldBe true
+      // No effect for root, for whom this test proves nothing
+      spilled.setWritable(false)
+      Thread.sleep(20)
+      submitWith(service, "from [[1]] as t(a)").statusCode shouldBe 200
+      service.nativeResult(id, slug, alice) shouldBe None
+    finally
+      spilled.setWritable(true)
       service.close()
   }
 
