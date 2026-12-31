@@ -96,9 +96,16 @@ object QuerySelector:
     * itself when it has no query
     */
   def selectPart(statement: LogicalPlan, offset: Int, selection: QuerySelection): LogicalPlan =
-    def query: Option[Relation] = subQueryAt(statement, offset).orElse {
+    // A save is a relation as well, but not one that can be read
+    val source =
+      statement match
+        case s: Save =>
+          s.child
+        case other =>
+          other
+    def query: Option[Relation] = subQueryAt(source, offset).orElse {
       var whole: Option[Relation] = None
-      statement.traverse {
+      source.traverse {
         case r: Relation if whole.isEmpty =>
           whole = Some(r)
       }
