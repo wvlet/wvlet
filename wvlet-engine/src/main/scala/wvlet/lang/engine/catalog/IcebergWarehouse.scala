@@ -115,21 +115,20 @@ private[engine] class DataFilePart(
   override def supportsFilter: Boolean = true
 
   // The scans that weren't read to their end yet
-  private val opened = scala.collection.mutable.Set.empty[ParquetDataset]
+  private val opened = scala.collection.mutable.Set.empty[AutoCloseable]
 
   override def close(): Unit =
-    val datasets = synchronized {
+    val scans = synchronized {
       val o = opened.toList
       opened.clear()
       o
     }
-    datasets.foreach(_.close())
+    scans.foreach(_.close())
 
   def scan(spec: ScanSpec): Iterator[Batch] =
     val (cols, types, options) = ParquetSource.readOptions(schema, spec, binaryAsString = false)
     val one                    = dataset.withFiles(Seq(file))
-    synchronized(opened += one)
-    ParquetSource.closing(
+    lazy val rows: ParquetSource.ClosingIterator[Batch] = ParquetSource.closing(
       one
         .readBatches(options)
         .map(b =>
@@ -142,9 +141,11 @@ private[engine] class DataFilePart(
           )
         ),
       () =>
-        synchronized(opened -= one)
+        synchronized(opened -= rows)
         one.close()
     )
+    synchronized(opened += rows)
+    rows
 
   end scan
 
