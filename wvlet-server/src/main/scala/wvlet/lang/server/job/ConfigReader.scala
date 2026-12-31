@@ -87,8 +87,23 @@ end ConfigReader
 private[server] object ConfigReader:
   /** Whether `text` holds a URL with a user name or parameters, which a message must not quote */
   def mayHoldSecret(text: String): Boolean =
-    // Also without the characters that end a URL in a text: `https://us er:password@host`
-    Seq(text, text.filterNot(UrlRedaction.endsToken)).exists(t => UrlRedaction.redact(t) != t)
+    // Also with typos that hide a URL: `https://us er:password@host`, `https:/user:password@host`
+    val ends   = UrlRedaction.endsToken
+    val joined = Seq(
+      text,
+      text.filterNot(ends),
+      text.map(c =>
+        if ends(c) then
+          '_'
+        else
+          c
+      )
+    )
+    (joined ++ joined.map(HttpScheme.replaceFirstIn(_, "http://"))).exists(t =>
+      UrlRedaction.redact(t) != t
+    )
+
+  private val HttpScheme = "^(?i)https?:/*".r
 
   /**
     * `text` with its control and formatting characters as `\uXXXX`. The author of a file may use
@@ -100,3 +115,5 @@ private[server] object ConfigReader:
     else
       c.toString
   }
+
+end ConfigReader

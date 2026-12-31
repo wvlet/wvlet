@@ -274,9 +274,15 @@ class ServerFilesTest extends UniTest:
       """{"clusterMode": "https://u\r:p@h/x"}"""  -> "may hold a secret",
       """{"clusterMode": "https://u :p@h/x"}"""   -> "may hold a secret",
       """{"clusterMode": "https://u':p@h/x"}"""   -> "may hold a secret",
-      """{"https://u:p@h/x": 1}"""                -> "unknown key '***' in the file",
-      """["port"]"""                              -> "must be an object",
-      """{"port": """                             -> "malformed JSON"
+      """{"clusterMode": "https:///u:p@h/x"}"""   -> "may hold a secret",
+      """{"clusterMode": "HTTPS:/u:p@h/x"}"""     -> "may hold a secret",
+      """{"clusterMode": "https: //u:p@h/x"}"""   -> "may hold a secret",
+      """{"clusterMode": "https://u r:p/http:x/q@h"}""" -> "may hold a secret",
+      """{"clusterMode": "/data/http:/a@b"}"""          -> "Invalid clusterMode: /data/http:/a@b",
+      """{"clusterMode": "https://h/a@b"}"""            -> "Invalid clusterMode: https://h/a@b",
+      """{"https://u:p@h/x": 1}"""                      -> "unknown key '***' in the file",
+      """["port"]"""                                    -> "must be an object",
+      """{"port": """                                   -> "malformed JSON"
     ).foreach { (text, expected) =>
       env.settings(text)
       val e = env.errorOf(env.load())
