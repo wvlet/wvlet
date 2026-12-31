@@ -33,7 +33,7 @@ Each claim has one owner.
 | How a build stages, stops, and publishes its models (`FlowExecutor` with `forBuild`, `FlowRunLauncher`, `LogWarehouse.stagingOnly`) | `Build.qnt` | none |
 | Launching, claiming, starting, or giving up tasks of pools (`MachineTasks`, `TaskPlacement`, a `QuerierLauncher`, `Querier` in `runner.py`) | `JobPools.qnt` | `JobQueue/Launch.lean`, `JobQueue/Placement.lean` |
 | When commits are checked, appended, published, or answered, and how a writer takes over the replicated log (`OltpStore`, `LogWriter`, `ReplicatedCommitLog`, `EpochWriter`, `LogNode`) | `OltpFailover.qnt` | `Oltp/Commit.lean`, `Oltp/Epoch.lean`, and `Oltp/ReadLease.lean` for until when a writer answers reads |
-| How an OLTP store names, publishes, and deletes its checkpoints, claims, and archived log on shared storage (`OwnClaims`, `LogArchive.claim`, `ClaimedCheckpoints`) | `OltpSharedStore.qnt` | `Oltp/SharedCheckpoints.lean`, `Oltp/SharedLog.lean` |
+| How an OLTP store names, publishes, and deletes its checkpoints, claims, and archived log on shared storage (`OwnClaims`, `LogArchive.claim`, `ClaimedCheckpoints`) | `OltpSharedStore.qnt` | `Oltp/SharedCheckpoints.lean`, `Oltp/SharedTxnFiles.lean`, `Oltp/SharedLog.lean` |
 | Nothing yet: a log split by key range, for writes on several machines ([plan](../plans/2026-12-31-oltp-writes-on-several-machines.md)) | `OltpSplitLog.qnt` | `Oltp/SplitLog.lean`, `Oltp/Epoch.lean` |
 
 ## When changing X, update the model first

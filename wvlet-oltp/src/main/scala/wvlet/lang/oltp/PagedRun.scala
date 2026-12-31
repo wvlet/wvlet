@@ -208,19 +208,26 @@ class RemoteRun(val ref: RunRef, store: ObjectStore, uri: ObjectUri, cache: Bloc
           .VERSION_EXPIRED
           .newException(s"Run ${ref.name} was collected; move to a newer checkpoint")
 
+  // The entries of a large transaction don't have their version inside
+  private val committedAt = Option.when(ref.isTxn)(ref.maxVersion)
+
   override def get(key: Bytes, v: Long): Option[Versioned] =
-    if key < ref.firstKey || key > ref.lastKey then
+    if key < ref.firstKey || key > ref.lastKey || committedAt.exists(_ > v) then
       None
     else
-      super.get(key, v)
+      super.get(key, v).map(versioned)
+
+  private def versioned(e: Versioned): Versioned = committedAt.fold(e)(c => e.copy(version = c))
 
   override def readsToScan(from: Bytes, until: Option[Bytes]): Boolean =
     ref.overlaps(from, until) && super.readsToScan(from, until)
 
   override def scan(from: Bytes, until: Option[Bytes], v: Long): Iterator[Versioned] =
-    if !ref.overlaps(from, until) then
+    if !ref.overlaps(from, until) || committedAt.exists(_ > v) then
       Iterator.empty
     else
-      super.scan(from, until, v)
+      super.scan(from, until, v).map(versioned)
+
+  override def entries: Iterator[Versioned] = super.entries.map(versioned)
 
 end RemoteRun

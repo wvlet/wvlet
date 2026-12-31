@@ -53,7 +53,7 @@ case class TxnRecord(
   *
   * A large transaction has -1 for the write count, then the number of its files (4), and per file
   * its name, first key, and last key, each after its length. Older builds take such a record for a
-  * torn write, so a log that may hold one keeps them out ([[CommitLog.allowFiles]]).
+  * torn write, so a log folder that may hold one keeps them out ([[SegmentCommitLog]]).
   */
 object TxnRecordCodec:
   val headerSize = 8

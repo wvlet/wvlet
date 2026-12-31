@@ -307,8 +307,18 @@ final class FileRun(override val files: Vector[RunFile], newestVersion: Long)
   def hasKeyIn(range: KeyRange): Boolean =
     range.until.forall(_ > range.from) && scan(range.from, range.until, Long.MaxValue).hasNext
 
+  // The names of the files' objects on shared storage, once a commit uploaded them
+  @volatile
+  private var sharedNames = Vector.empty[String]
+
+  private[oltp] def uploadedAs(names: Vector[String]): Unit = sharedNames = names
+
   /** The files as a log record names them */
-  def asTxnFiles: Vector[TxnFile] = files.map(f => TxnFile(f.path.fileName, f.firstKey, f.lastKey))
+  def asTxnFiles: Vector[TxnFile] =
+    val shared = sharedNames
+    files
+      .zipWithIndex
+      .map((f, i) => TxnFile(shared.applyOrElse(i, _ => f.name), f.firstKey, f.lastKey))
 
   private def versioned(it: Iterator[Versioned]): Iterator[Versioned] =
     committedAt.fold(it)(v => it.map(_.copy(version = v)))

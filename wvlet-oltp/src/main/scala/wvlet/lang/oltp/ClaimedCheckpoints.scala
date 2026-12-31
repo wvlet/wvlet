@@ -47,11 +47,18 @@ class ClaimedCheckpoints(store: ObjectStore, root: ObjectUri, claims: OwnClaims)
 
   override protected def newRunName(): String = own(super.newRunName())
 
+  override protected def txnFileName(f: RunFile): String = own(f.name)
+
+  // A file has the name of its object once it was copied from there
+  override protected def isFile(name: String, f: RunFile): Boolean =
+    name == f.name || fileNameOf(name) == f.name
+
   /**
     * Uploads a run's file, unless a kept checkpoint has it, which an older writer may have uploaded
     */
   override def publishFile(f: RunFile): RunRef = keptRuns()
-    .find(r => r.name == f.name || fileNameOf(r.name) == f.name)
+    .find(r => isFile(r.name, f))
+    .orElse(uploadedByTxn(f))
     .getOrElse {
       val name = own(f.name)
       if store.head(runUri(name)).isEmpty then
@@ -98,7 +105,7 @@ class ClaimedCheckpoints(store: ObjectStore, root: ObjectUri, claims: OwnClaims)
       .map(_.uri.key.split('/').last)
       .filter(n => mayDelete(n) && !kept.contains(n))
       .foreach(n => store.delete(checkpointUri(n)))
-    val dropped = runNames.filter(n => mayDelete(n) && !runs.contains(n))
+    val dropped = unusedRuns(runs, versions.lastOption.getOrElse(0L)).filter(mayDelete)
     dropped.foreach(n => store.delete(runUri(n)))
     // The log goes on from the oldest kept checkpoint
     kept.headOption.foreach(c => claims.deleteOld(versionOf(c)))
