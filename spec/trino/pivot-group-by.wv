@@ -1,3 +1,5 @@
 from sql"select * from (values (1, 'apple', 'A'), (2, 'apple', 'A'), (3, 'banana', 'B')) as t(id, name, tpe)"
 pivot on tpe in ('A', 'B')
 group by name
+order by name
+test _.rows should be [['apple', 2, 0], ['banana', 0, 1]]

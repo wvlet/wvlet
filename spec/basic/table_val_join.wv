@@ -11,3 +11,4 @@ val quotes(timestamp, symbol, bid_price, ask_price) = [
 
 from trades
 join quotes on trades.symbol = quotes.symbol
+test _.size should be 4

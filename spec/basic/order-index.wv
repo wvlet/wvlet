@@ -1,3 +1,4 @@
-from 'person.json'
+from [[24, 1], [10, 2], [24, 3]] as t(age, id)
 select age, id
 order by 1, 2 desc
+test _.rows should be [[10, 2], [24, 3], [24, 1]]

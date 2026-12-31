@@ -44,7 +44,7 @@ select id
 test _.rows should be [[1]]
 ;
 
--- Scores count the rows of the input, so a filter before the search changes them
+-- A filter before the search limits the rows that it searches
 from sr_articles
 where id > 1
 apply search('engine', body)

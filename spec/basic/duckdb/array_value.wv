@@ -1,1 +1,2 @@
 from sql"select [1, 2, 3]"
+test _.rows should be [[[1, 2, 3]]]

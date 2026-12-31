@@ -12,7 +12,8 @@ where (id, name) in (
   ] as s(sid, sname)
   select sid, sname
 )
-test _.size should be 2
+test _.rows should be {[1, 'a', 10], [2, 'b', 20]}
 test _.columns should contain 'id'
 test _.columns should contain 'name'
 test _.columns should contain 'value'
+

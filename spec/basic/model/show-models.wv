@@ -1,3 +1,4 @@
+-- Reads a model of model1.wv, which is in the same source folder
 show models
 where name = 'person_filter'
 exclude package_name

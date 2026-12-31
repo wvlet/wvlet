@@ -1,3 +1,2 @@
 import example.*
-import example.person_t
 import example.person_t2 as p2

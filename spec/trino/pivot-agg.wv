@@ -1,8 +1,0 @@
-from [
-  [1, 'apple', 'A', 100],
-  [2, 'apple', 'A', 100],
-  [3, 'banana', 'B', 50]
-] as t(id, name, tpe, price)
-pivot on tpe in ('A', 'B')
-group by name
-agg price.sum

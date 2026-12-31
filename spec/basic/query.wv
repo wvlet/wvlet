@@ -19,6 +19,8 @@ order by id asc
 from person_q
 order by id desc
 limit 2
+select id
+test _.rows should be [[3], [2]]
 
 
 -- limit & sort
@@ -37,3 +39,4 @@ from person_q
 select
   person_id = id,
   person_name = name
+test _.columns should be ['person_id', 'person_name']

@@ -1,11 +1,14 @@
 from 'person.json'
 sample 2
+test _.size should be 2
 
 from 'person.json'
 sample reservoir(2)
+test _.size should be 2
 
 from 'person.json'
 sample reservoir(1)
+test _.size should be 1
 
 from 'person.json'
 sample reservoir(50%)
@@ -15,9 +18,6 @@ sample reservoir(50.0%)
 
 from 'person.json'
 sample 50%
-
-from 'person.json'
-sample reservoir(50%)
 
 from 'person.json'
 sample system(50%)

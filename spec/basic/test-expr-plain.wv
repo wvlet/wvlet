@@ -11,5 +11,4 @@ test 1 < 2
 test 2 >= 1
 test 2 > 1
 
--- TODO: Parse this expression correctly
--- test _.size > 1
+test _.size > 1

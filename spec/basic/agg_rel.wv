@@ -1,2 +1,0 @@
-from 'books.json'
-group by author

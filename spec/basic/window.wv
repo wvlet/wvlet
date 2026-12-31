@@ -3,4 +3,4 @@ select
   title,
   year,
   rank() over (partition by year order by id) as rank_in_year
-order by year
+order by year, rank_in_year

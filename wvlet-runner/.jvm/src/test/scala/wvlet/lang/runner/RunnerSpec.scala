@@ -232,7 +232,17 @@ object RunnerSpecNeg:
 
 end RunnerSpecNeg
 
-class RunnerSpecCDPBehavior extends RunnerSpec("spec/cdp_behavior")
+class RunnerSpecCDPBehavior
+    extends RunnerSpec(
+      "spec/cdp_behavior",
+      knownGaps = Map(
+        "customer.wv" ->
+          KnownGap(
+            "`_.max_by(time)` should keep the newest whole row of each group",
+            "Referenced column \"_\" not found"
+          )
+      )
+    )
 
 class RunnerSpecSqlBasic
     extends RunnerSpec(

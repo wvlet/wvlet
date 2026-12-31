@@ -20,10 +20,10 @@ model m = {
   from weblog_users
   -- override only a subset of the columns and report the rest as is
   add
-    td_client_id = td_client_id.or_else('dummy-' + hex(floor(rand() * 4294966016))),
-    naid = naid.or_else('dummy-' + hex(floor(rand() * 4294966016))),
+    td_client_id = td_client_id.or_else('dummy-' + hex(floor(random() * 4294966016))),
+    naid = naid.or_else('dummy-' + hex(floor(random() * 4294966016))),
   group by
-    cdp_customer_id = sha1([td_client_id.or_else(''), naid.or_else('')].join('.'))
+    cdp_customer_id = sha1(td_client_id.or_else('') + '.' + naid.or_else(''))
   select
     _.max_by(time)
 }
@@ -72,3 +72,22 @@ model cdp_customers = {
     a1.td_os,
     a2.first_purchased_at,
 }
+
+from m
+test _.size should be 29214
+;
+
+from a0
+test _.size should be 14
+;
+
+from a1
+test _.size should be 14
+;
+
+from a2
+test _.size should be 8845
+;
+
+from cdp_customers
+test _.size should be 29214

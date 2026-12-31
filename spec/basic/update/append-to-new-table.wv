@@ -6,6 +6,7 @@ from [
 append to person_new
 
 from person_new
+order by id
 test _.rows should be [
   [1, "alice", 10],
   [2, "bob", 20],

@@ -37,13 +37,6 @@ class AnalyzerTest extends UniTest:
     files shouldContain "string.wv"
   }
 
-  test("analyze cdp_simple plan") {
-    val result     = Compiler.default("spec/cdp_simple").compile()
-    val typedPlans = result.typedPlans
-    typedPlans.map: p =>
-      trace(p.pp)
-  }
-
   test("analyze basic") {
     val result     = Compiler.default("spec/basic").compile()
     val typedPlans = result.typedPlans

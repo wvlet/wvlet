@@ -19,6 +19,6 @@ save to trm_users
 
 from trm_users
 select id, _.secret_masked as m, secret.masked as m2
-test _.size should be 2
+test _.rows should be {[1, '***', '***'], [2, '***', '***']}
 test _.columns should contain 'm'
 test _.columns should contain 'm2'

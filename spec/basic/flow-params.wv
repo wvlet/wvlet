@@ -1,5 +1,5 @@
--- Spec-driven tests for runtime flow parameters: `run flow F(param = value)` binds the
--- declared flow parameters, and unbound parameters take their declared defaults
+-- Flows with parameters run with named and positional arguments and with defaults. The values
+-- that reach the stages are checked by FlowExecutorTest
 
 flow ParamPipeline(target_name: string, min_id: int = 1) = {
   stage src = from [[1, 'a'], [2, 'b'], [3, 'a']] as t(id, name)

@@ -13,6 +13,7 @@ from [
 append to 'target/person_append_to_file.parquet'
 
 from 'target/person_append_to_file.parquet'
+order by id
 test _.rows should be [
   [1, "alice", 10],
   [2, "bob", 20],

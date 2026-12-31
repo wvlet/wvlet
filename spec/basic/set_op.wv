@@ -1,27 +1,28 @@
 -- set semantics
-from 'person.json'
+from [[1], [1], [1], [2]] as l(x)
 intersect {
-  from 'person.json'
-  where id = 1
+  from [[1], [1]] as r(x)
 }
+test _.rows should be [[1]]
 
 -- bag semantics
-from 'person.json'
+from [[1], [1], [1], [2]] as l(x)
 intersect all {
-  from 'person.json'
-  where id = 1
+  from [[1], [1]] as r(x)
 }
+test _.rows should be [[1], [1]]
 
 -- set semantics
-from 'person.json'
+from [[1], [1], [1], [2]] as l(x)
 except {
-  from 'person.json'
-  where id = 1
+  from [[1], [1]] as r(x)
 }
+test _.rows should be [[2]]
 
 -- bag semantics
-from 'person.json'
+from [[1], [1], [1], [2]] as l(x)
 except all {
-  from 'person.json'
-  where id = 1
+  from [[1], [1]] as r(x)
 }
+order by x
+test _.rows should be [[1], [2]]

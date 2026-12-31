@@ -1,6 +1,6 @@
 -- Operators that SqlGenerator must not fold into one SELECT block, since SQL would evaluate the
--- later operator's clause first (formal/WvletFormal/SqlFold). Each query returns a different row
--- count when folded.
+-- later operator's clause first (formal/WvletFormal/SqlFold). Most queries
+-- return a different row count when folded; the last two check that the SQL stays valid.
 val t(x, g) = [
   [1, "a"],
   [2, "a"],

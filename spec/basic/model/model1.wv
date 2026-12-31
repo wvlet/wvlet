@@ -22,6 +22,8 @@ model person_filter(bound:int) = {
 }
 
 from person_filter(bound = 2)
+select name
+test _.rows should be {['bob'], ['clark']}
 
 from person_with_age_group
 group by age_group

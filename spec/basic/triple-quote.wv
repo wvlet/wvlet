@@ -6,7 +6,7 @@ test _.columns should be ["id"]
 test _.rows should be [[1]]
 
 
--- New histogram function in DuckDB 1.1.0
+-- A character outside the basic plane
 from sql"""select hash('🦆')"""
 ;
 

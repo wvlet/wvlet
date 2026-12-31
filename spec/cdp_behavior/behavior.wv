@@ -12,10 +12,10 @@ model weblog_fluentd_ja: td_sdk_log = {
 }
 
 -- CDP behavior table ETL example
+--@config(watermark_column:time, window_size:'1h')
 model behavior_weblogs = {
   from weblogs
--- TODO Resolve _ as td_sdk_log type
---  where _.is_valid_behavior
+  where _.is_valid_behavior
 }
 
 model behavior_weblog_fluentd_ja = {
@@ -24,3 +24,8 @@ model behavior_weblog_fluentd_ja = {
 }
 
 from behavior_weblogs
+test _.size should be 10253
+;
+
+from behavior_weblog_fluentd_ja
+test _.size should be 2032

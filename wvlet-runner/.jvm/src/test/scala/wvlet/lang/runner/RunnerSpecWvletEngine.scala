@@ -27,10 +27,6 @@ object WvletEngineProfiles:
 class RunnerSpecWvletEngineTPCH
     extends RunnerSpec(
       "spec/tpch",
-      ignoredSpec = Map(
-        "q1-test.wv" ->
-          "avg(double) differs from DuckDB in the last digits (floating-point summation order)"
-      ),
       engineProfile = Some(WvletEngineProfiles.of(Map("dataDir" -> "data")))
     )
 

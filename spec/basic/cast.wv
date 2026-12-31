@@ -1,5 +1,8 @@
 select
   0.to_string,
-  1.23f.to_string,
-  -- TODO Support decimal type
-  -- 1.01.to_string
+  1.01.to_string,
+test _.rows should be [['0', '1.01']]
+;
+
+select 1.23f.to_string
+test _.size should be 1

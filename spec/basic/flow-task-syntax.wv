@@ -1,4 +1,4 @@
--- Test task-oriented flow syntax (Phase 1)
+-- Test task-oriented flow syntax
 
 -- Table types referenced by the flows below, so that stage bodies type-check
 table users = {

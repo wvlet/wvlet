@@ -5,6 +5,6 @@ from [
 save to 'target/out.parquet'
 
 from 'target/out.parquet'
-
-test _.size should be 2
+order by id
+test _.rows should be [[1, 'a'], [2, 'b']]
 
