@@ -24,8 +24,10 @@ jobs:
         include:
           - name: parsers
             tests: langJVM/testOnly *FuzzTest
-          - name: engine
-            tests: engineJVM/testOnly *FuzzTest
+          - name: queries-and-scans
+            tests: engineJVM/testOnly *.engine.fuzz.*
+          - name: engine-files
+            tests: engineJVM/testOnly *FuzzTest -*.engine.fuzz.*
           - name: oltp-and-results
             tests: oltpJVM/testOnly *FuzzTest;runnerJVM/testOnly *FuzzTest
           - name: server

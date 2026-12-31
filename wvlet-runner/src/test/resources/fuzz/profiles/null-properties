@@ -1,0 +1,1 @@
+{"profiles":[{"name":"p","connectors":[{"name":"t","type":"trino","properties":{"catalogs":null}},{"name":"o","type":"oltp","properties":{"schema":null}}]}]}
