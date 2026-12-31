@@ -49,6 +49,10 @@ jobs:
           check-latest: true
           cache: pnpm
           cache-dependency-path: ./pnpm-lock.yaml
+      - name: Check the format of the marks of unreleased features
+        run: |
+          node --test website/scripts/*.test.mjs
+          node website/scripts/unreleased-marks.mjs --format
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Typecheck website

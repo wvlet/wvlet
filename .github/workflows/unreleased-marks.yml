@@ -1,0 +1,29 @@
+name: Unreleased marks
+
+# Lists the "Not released yet" marks of the docs that a new release made old, by failing. It is a
+# workflow of its own, so that no job of the release waits for it. See design/releasing.md
+on:
+  push:
+    tags:
+      - v*
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Find old marks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The pages that the site shows, with all tags
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Find old marks
+        run: node website/scripts/unreleased-marks.mjs
