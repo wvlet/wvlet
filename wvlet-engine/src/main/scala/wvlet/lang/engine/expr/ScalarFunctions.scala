@@ -335,6 +335,13 @@ object ScalarFunctions:
     s"${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h
         .substring(20)}"
 
+  private def elementType(list: PType): PType =
+    list match
+      case PType.ListT(e) =>
+        e
+      case _ =>
+        PType.AnyT
+
   private[expr] def toLong(e: VExpr): VExpr =
     if e.ptype == PType.Int64 then
       e
@@ -892,27 +899,31 @@ object ScalarFunctions:
               else
                 str(a)
             )
+      val types = values.map(_.ptype)
       nullSafeFn("concat_ws", values, PType.Str) { a =>
         if a(0) == null then
           null
         else
           a.iterator
+            .zip(types)
             .drop(1)
             .flatMap {
-              case xs if isList(xs) =>
-                listOf(xs).map {
-                  case e if isList(e) =>
-                    throw StatusCode
-                      .INVALID_ARGUMENT
-                      .newException("concat_ws() does not support nested lists")
-                  case e =>
-                    e
-                }
-              case x =>
-                Seq(x)
+              case (xs, t) if isList(xs) =>
+                listOf(xs)
+                  .filter(_ != null)
+                  .map {
+                    case e if isList(e) =>
+                      throw StatusCode
+                        .INVALID_ARGUMENT
+                        .newException("concat_ws() does not support nested lists")
+                    case e =>
+                      ValueOps.joinedText(e, elementType(t))
+                  }
+              case (null, _) =>
+                Nil
+              case (x, t) =>
+                Seq(ValueOps.joinedText(x, t))
             }
-            .filter(_ != null)
-            .map(ValueOps.untypedText)
             .mkString(a(0).toString)
       }
     }
@@ -1782,8 +1793,15 @@ object ScalarFunctions:
         Math.rint(a(0).asInstanceOf[Double] * ValueOps.MicrosPerSecond).toLong
       )
     }
+    // Milliseconds to a timestamp, or a date or timestamp to its milliseconds
     reg("epoch_ms")(exactly(1)) { args =>
-      fn("epoch_ms", Seq(toLong(args.head)), PType.Timestamp)(a => a(0).asInstanceOf[Long] * 1000L)
+      args.head.ptype match
+        case t @ (PType.Date | PType.Timestamp | PType.TimestampTz) =>
+          fn("epoch_ms", args, PType.Int64)(a => Math.floorDiv(toMicros(t, a(0)), 1000L))
+        case _ =>
+          fn("epoch_ms", Seq(toLong(args.head)), PType.Timestamp)(a =>
+            a(0).asInstanceOf[Long] * 1000L
+          )
     }
 
     // ---- lists ----
@@ -1878,6 +1896,7 @@ object ScalarFunctions:
       }
     }
     reg("array_to_string", "list_aggr_string", "array_join")(exactly(2)) { args =>
+      val element = elementType(args.head.ptype)
       // A NULL separator joins with ',', as DuckDB's string_agg does
       nullSafeFn("array_to_string", Seq(args(0), str(args(1))), PType.Str)(a =>
         if a(0) == null then
@@ -1886,7 +1905,7 @@ object ScalarFunctions:
           CollectionArguments
             .list("array_to_string", args.head, a(0))
             .filter(_ != null)
-            .map(ValueOps.toStr)
+            .map(ValueOps.joinedText(_, element))
             .mkString(Option(a(1)).fold(",")(_.asInstanceOf[String]))
       )
     }
