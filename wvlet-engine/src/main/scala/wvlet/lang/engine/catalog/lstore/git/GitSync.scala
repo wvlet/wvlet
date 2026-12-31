@@ -446,15 +446,14 @@ class GitSync(
             view
               .entries(id)
               .map(_._1)
-              .filter(p => wanted(p) && !inGit.contains(p))
+              .filter(p => wanted(p) && !inGit.get(p).exists((mode, _) => isFile(mode)))
               .map(GitFileChange.Delete(_))
               .toSeq
           val puts = inGit
             .toSeq
             .sortBy(_._1)
             .collect {
-              case (p, (mode @ (GitMode.File | GitMode.Executable), sha))
-                  if wanted(p) && !isSame(p, mode, sha) =>
+              case (p, (mode, sha)) if wanted(p) && isFile(mode) && !isSame(p, mode, sha) =>
                 GitFileChange.Modify(mode, GitDataRef.Object(sha), p)
             }
           deletes ++ puts
@@ -635,7 +634,8 @@ class GitSync(
     val skipped                    = Seq.newBuilder[String]
     // The files that the commits from `first` to `sha` changed and of which main's `view` holds
     // what the import branch had at `seq`, with what `sha` has at each: a commit also has what a
-    // workspace can't hold, such as symlinks, or holds in another form, such as LFS pointers
+    // workspace can't hold, such as symlinks, or holds in another form, such as LFS pointers. Files
+    // of main stay when git has a symlink or submodule at the name of their folder
     def filesOf(
         first: GitSha,
         sha: GitSha,
@@ -656,6 +656,7 @@ class GitSync(
         .filter(p => before.get(p) != after.get(p))
         .filter(p => view.entry(wsId, p).map(keyOf) == theirs.entry(wsId, p).map(keyOf))
         .map(p => p -> after.get(p))
+        .filterNot((p, now) => now.isDefined && view.entriesUnder(wsId, s"${p}/").nonEmpty)
         .toMap
     // `second` is the merged commit, with the files that the commit takes from it
     def emit(
@@ -1162,6 +1163,9 @@ object GitSync:
       ExportAs.Skipped(s"${path}: ${e.bytes} bytes, tracked by Git LFS, and ${noLfs}")
     else
       ExportAs.Pointer(GitLfsPointer(e.sha256, e.bytes))
+
+  // Whether a workspace holds what git has with mode `mode`
+  private def isFile(mode: GitMode): Boolean = mode == GitMode.File || mode == GitMode.Executable
 
   /** The git mode of workspace file `e` */
   def modeOf(e: WorkspaceEntry): GitMode =

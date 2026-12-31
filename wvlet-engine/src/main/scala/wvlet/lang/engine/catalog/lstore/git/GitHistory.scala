@@ -262,7 +262,10 @@ class GitHistory(
         from,
         second.map(_.mark),
         // What sync takes from the merged commit as it is
-        p => second.exists(x => x.paths(p) && isSame(live.get(p), states(x.mark).get(p)))
+        p =>
+          second
+            .filter(x => x.paths(p) && isSame(live.get(p), states(x.mark).get(p)))
+            .map(x => states(x.mark))
       )
       from = Some(m)
       m
@@ -285,14 +288,15 @@ class GitHistory(
         originalMessage(cs.message.getOrElse(""), sha),
         parent,
         None,
-        _ => true
+        _ => Some(tree)
       )
       shaMarks(sha) = m
       m
 
     /**
       * Writes a commit of `tree` on `parent` (and `second`), unless git has it: returns its mark.
-      * `imported` tells the paths that have the form a git commit gave them
+      * `imported` gives the tree of the git commit whose form a path has, None for the workspace's
+      * own files
       */
     private def write(
         identity: String,
@@ -303,7 +307,7 @@ class GitHistory(
         message: String,
         parent: Option[Int],
         second: Option[Int],
-        imported: String => Boolean
+        imported: String => Option[Map[String, WorkspaceEntry]]
     ): Int =
       val m =
         known.get(identity) match
@@ -340,7 +344,7 @@ class GitHistory(
         base: Option[Map[String, WorkspaceEntry]],
         tree: Map[String, WorkspaceEntry],
         root: Boolean,
-        imported: String => Boolean
+        imported: String => Option[Map[String, WorkspaceEntry]]
     ): Seq[GitFileChange] =
       val old     = base.getOrElse(Map.empty)
       val deletes =
@@ -356,7 +360,8 @@ class GitHistory(
             (p, e)
         }
         .flatMap { (p, e) =>
-          exportAs(p, e, tree, imported(p)) match
+          val from = imported(p)
+          exportAs(p, e, from.getOrElse(tree), from.isDefined) match
             case GitSync.ExportAs.Content =>
               Some(GitFileChange.Modify(GitSync.modeOf(e), GitDataRef.Inline(w.readEntry(e)), p))
             case GitSync.ExportAs.Pointer(ptr) =>

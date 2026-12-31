@@ -668,6 +668,27 @@ class GitSyncTest extends UniTest:
     db.sync(a).exported shouldBe Nil
   }
 
+  test("should keep a file of main at the name of a link that git changed") {
+    val a = Repo("links-taken")
+    a.write("a.md", "one\n")
+    a.write("dir/old.md", "old\n")
+    Files.createSymbolicLink(File(a.work, "link.md").toPath, java.nio.file.Paths.get("a.md"))
+    a.push(a.commit("Start"))
+    val db = Db()
+    db.sync(a)
+    db.agent("Agent files", "link.md" -> "agent\n", "dir/new.md" -> "new\n")
+    File(a.work, "link.md").delete()
+    Files.createSymbolicLink(File(a.work, "link.md").toPath, java.nio.file.Paths.get("dir"))
+    File(a.work, "dir/old.md").delete()
+    File(a.work, "dir").delete()
+    Files.createSymbolicLink(File(a.work, "dir").toPath, java.nio.file.Paths.get("a.md"))
+    a.push(a.commit("Human links"))
+    db.sync(a).conflicts shouldBe None
+    db.files() shouldBe Map("a.md" -> "one\n", "link.md" -> "agent\n", "dir/new.md" -> "new\n")
+    a.show("link.md") shouldBe "agent"
+    a.show("dir/new.md") shouldBe "new"
+  }
+
   test("should refuse unrelated histories unless allowed") {
     val a = Repo("unrelated")
     a.write("a.md", "git\n")
