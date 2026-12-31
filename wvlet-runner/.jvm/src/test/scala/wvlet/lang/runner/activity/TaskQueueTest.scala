@@ -164,4 +164,122 @@ class TaskQueueTest extends UniTest:
     q.activeCount shouldBe 5
   }
 
+  /** A store whose next write of a result or a claim fails as if its disk were full */
+  private class FailingStore extends InMemoryItemStore:
+    @volatile
+    var failures = 0
+
+    var onFailure: () => Unit = () => ()
+
+    private def failOnce(): Unit =
+      if failures > 0 then
+        failures -= 1
+        onFailure()
+        throw IllegalStateException("disk is full")
+
+    override def saveItem(record: ItemRecord): Unit =
+      failOnce()
+      super.saveItem(record)
+
+    override def claimItem(
+        itemId: String,
+        attemptId: String,
+        workerId: String,
+        startedAtMillis: Long,
+        leaseExpiresAtMillis: Long
+    ): Boolean =
+      failOnce()
+      super.claimItem(itemId, attemptId, workerId, startedAtMillis, leaseExpiresAtMillis)
+
+    override def reportResult(
+        itemId: String,
+        attemptId: String,
+        state: String,
+        output: Option[String],
+        error: Option[String],
+        finishedAtMillis: Long
+    ): Boolean =
+      failOnce()
+      super.reportResult(itemId, attemptId, state, output, error, finishedAtMillis)
+
+  end FailingStore
+
+  private def taskOf(n: Int): PendingTask = PendingTask(
+    activityType = "agent.test",
+    invocationId = s"inv-${n}",
+    attemptId = s"attempt-${n}",
+    input = Map.empty,
+    config = ActivityConfig(),
+    enqueuedAtMillis = 0L
+  )
+
+  private def poll(q: TaskQueue): Option[String] = q
+    .poll(List("agent.test"), "worker-1", timeoutMillis = 0)
+    .map(_.attemptId)
+
+  test("keep a task and its attempt when the store fails once") {
+    val store = FailingStore()
+    val q     = TaskQueue(store)
+    store.failures = 1
+    intercept[IllegalStateException](q.dispatch(taskOf(1), () => ()))
+    val result = q.dispatch(taskOf(1), () => ())
+    q.enqueue(taskOf(2))
+
+    store.failures = 1
+    intercept[IllegalStateException](poll(q))
+    // In the same order as before
+    poll(q) shouldBe Some("attempt-1")
+
+    store.failures = 1
+    intercept[IllegalStateException](q.reportResult("attempt-1", "completed", None, None))
+    result.isDone shouldBe false
+    q.heartbeat("attempt-1") shouldBe "continue"
+    q.reportResult("attempt-1", "completed", None, None) shouldBe true
+    result.getNow(null) shouldBe ActivityResult.Completed(Map.empty)
+  }
+
+  test("expire each lost attempt although the store fails for one") {
+    val store   = FailingStore()
+    var now     = 0L
+    val q       = TaskQueue(store, defaultLeaseMillis = 1000L, clock = () => now)
+    val results = (1 to 3).map(n => q.dispatch(taskOf(n), () => ()))
+    (1 to 3).foreach(_ => poll(q).isDefined shouldBe true)
+    now = 2000L
+    store.failures = 1
+    q.expireLeases().size shouldBe 2
+    q.activeCount shouldBe 1
+    q.expireLeases().size shouldBe 1
+    results.forall(_.isDone) shouldBe true
+
+    // A late result still counts, but not forever
+    q.reportResult("attempt-1", "completed", None, None) shouldBe true
+    now += 25 * 60 * 60 * 1000L
+    q.expireLeases() shouldBe Nil
+    q.reportResult("attempt-2", "completed", None, None) shouldBe false
+  }
+
+  test("keep a cancel request that arrives while the store fails to write a report") {
+    val store = FailingStore()
+    val q     = TaskQueue(store)
+    q.enqueue(taskOf(1))
+    poll(q) shouldBe Some("attempt-1")
+    store.failures = 1
+    store.onFailure = () => q.requestCancel("attempt-1")
+    intercept[IllegalStateException](q.reportResult("attempt-1", "completed", None, None))
+    q.heartbeat("attempt-1") shouldBe "cancel"
+  }
+
+  test("never run a cancelled task, also when the store can't record it") {
+    val store  = FailingStore()
+    val q      = TaskQueue(store)
+    val result = q.dispatch(taskOf(1), () => ())
+    store.failures = 1
+    q.requestCancel("attempt-1") shouldBe true
+    result.getNow(null) shouldBe ActivityResult.Cancelled
+    poll(q) shouldBe None
+    store.getItem("inv-1").map(_.state) shouldBe Some("queued")
+    q.expireLeases() shouldBe Nil
+    store.getItem("inv-1").map(_.state) shouldBe Some("cancelled")
+  }
+
 end TaskQueueTest

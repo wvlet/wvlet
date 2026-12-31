@@ -15,11 +15,13 @@ package wvlet.lang.runner.activity
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.WorkEnv
+import wvlet.uni.log.LogSupport
 
 import java.nio.file.Path
+import scala.util.control.NonFatal
 
 /** Factory of the [[ItemStore]] backing a work environment's task queue */
-object ItemStores:
+object ItemStores extends LogSupport:
   val STORE_TYPE_SQLITE = "sqlite"
   val STORE_TYPE_MEMORY = "memory"
 
@@ -52,7 +54,13 @@ object ItemStores:
   def ofType(storeType: String, dir: Path): ItemStore =
     storeType match
       case STORE_TYPE_SQLITE =>
-        SQLiteItemStore(dir.resolve("items.db"))
+        val store = SQLiteItemStore(dir.resolve("items.db"))
+        try
+          store.deleteEndedRuns(System.currentTimeMillis() - ItemStore.RetentionMillis)
+        catch
+          case NonFatal(e) =>
+            warn(s"Failed to delete old activity items: ${e.getMessage}")
+        store
       case STORE_TYPE_MEMORY =>
         InMemoryItemStore()
       case other =>
