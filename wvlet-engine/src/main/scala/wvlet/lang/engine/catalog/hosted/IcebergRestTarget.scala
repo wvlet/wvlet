@@ -314,6 +314,8 @@ private[hosted] class IcebergRestTarget(
       // An earlier process may have created the table with these files, and a drop deleted them
       if !IcebergWriteId.hasAll(files(), added) then
         throw conflict("was dropped")
+      // The query may have read the table before it was dropped
+      own.check()
       send(p.commit, added)
     else
       // A drop may have deleted the files of this write too, even if there is a new table by now
@@ -336,6 +338,8 @@ private[hosted] class IcebergRestTarget(
           throw conflict("was replaced or its columns changed")
         send(now, added)
       }
+
+  end commitNow
 
   private def conflict(what: String): WvletLangException = StatusCode
     .COMMIT_CONFLICT

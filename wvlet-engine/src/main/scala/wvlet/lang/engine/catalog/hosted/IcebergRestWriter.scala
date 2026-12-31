@@ -233,7 +233,14 @@ private[hosted] class IcebergRestWriter(
       // The writer creates a missing table, in a folder that nobody checked. It looked the table
       // up when it opened, so it has the checked one if that is there before and after
       files.foreach { f =>
-        if before.isEmpty || f.load(schema, table).flatMap(IcebergRestFiles.uuidOf) != before then
+        val now =
+          try
+            f.load(schema, table).flatMap(IcebergRestFiles.uuidOf)
+          catch
+            case e: Throwable =>
+              writer.abort()
+              throw e
+        if before.isEmpty || now != before then
           writer.abort()
           throw StatusCode
             .COMMIT_CONFLICT

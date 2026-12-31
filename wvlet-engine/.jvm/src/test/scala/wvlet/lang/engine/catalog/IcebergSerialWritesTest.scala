@@ -469,6 +469,17 @@ class IcebergSerialWritesTest extends UniTest:
     w.exists("t") shouldBe false
   }
 
+  test("a save by workers of a table to itself fails when the table is dropped after its read") {
+    val root = newTable(declared = false, partitioned = false)
+    val w    = IcebergWarehouse(root)
+    val read = IcebergRead("t", IcebergRead.stateOf(pathOf(w)))
+    w.drop("t")
+    val target = IcebergTableTarget(w, "t", "01TESTSELF", append = false, reads = () => Seq(read))
+    failureOf(publish(target, "01TESTSELF", batches(5L -> 50L))) shouldBe
+      Some(StatusCode.COMMIT_CONFLICT)
+    w.exists("t") shouldBe false
+  }
+
   // Runs `write` once for each of its steps, with `other` committing at that step
   private def atEachStep(
       write: (IcebergWarehouse, TableWriter) => Any,
