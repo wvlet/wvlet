@@ -106,8 +106,16 @@ class FlowJobs(
     @volatile
     var cancelRequested = false
 
-  // The runs of this process that haven't ended, by run id
+    // Set just before its job is stored as finished
+    @volatile
+    var isEnding = false
+
+  // The runs of this process, by run id. One stays for a moment after its job ended: see `isLive`
   private val runs = ConcurrentHashMap[String, Run]()
+
+  // Who sees the job as finished must not see its run as live, nor be refused to resume it
+  private def isLive(r: Run): Boolean =
+    !r.isEnding || !store.get(r.job.jobId).exists(_.state.isFinished)
 
   private def isQueued: Boolean = admission.config.isConfigured
 
@@ -193,12 +201,13 @@ class FlowJobs(
   }
 
   /** The run `runId`, while it waits or runs, and whether it has started */
-  def liveJob(runId: String): Option[(JobInfo, Boolean)] = Option(runs.get(runId)).map(r =>
-    (r.job, r.started)
-  )
+  def liveJob(runId: String): Option[(JobInfo, Boolean)] = Option(runs.get(runId))
+    .filter(isLive)
+    .map(r => (r.job, r.started))
 
   /** The runs that wait or run now, and whether each has started */
-  def liveJobs: Seq[(JobInfo, Boolean)] = runs.values.asScala.map(r => (r.job, r.started)).toSeq
+  def liveJobs: Seq[(JobInfo, Boolean)] =
+    runs.values.asScala.filter(isLive).map(r => (r.job, r.started)).toSeq
 
   /** The newest job of run `runId` */
   def jobOf(runId: String): Option[JobInfo] = liveJob(runId)
@@ -236,9 +245,17 @@ class FlowJobs(
 
   // `record` writes the waiting job to the store once the run has its place in the queue
   private def admit(job: JobInfo, body: Body)(record: => Unit): Unit =
-    val runId = runIdOf(job.spec)
-    val run   = Run(job, body)
-    if runs.putIfAbsent(runId, run) != null then
+    val runId   = runIdOf(job.spec)
+    val run     = Run(job, body)
+    val current = runs.compute(
+      runId,
+      (_, r) =>
+        if r == null || !isLive(r) then
+          run
+        else
+          r
+    )
+    if current ne run then
       throw ServiceStatus
         .INVALID_REQUEST_U1
         .newException(s"Run ${runId} is already waiting or running")
@@ -354,6 +371,7 @@ class FlowJobs(
             case e: Throwable =>
               warn(s"Run ${runId} of flow '${flowOf(job.spec)}' failed: ${messageOf(e)}")
               failureOf(e)
+        run.isEnding = true
         store.write(Seq(finish(job, end)))
     catch
       case e: InterruptedException =>
