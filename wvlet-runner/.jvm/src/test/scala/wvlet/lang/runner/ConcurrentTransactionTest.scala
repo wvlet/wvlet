@@ -440,12 +440,15 @@ class ConcurrentTransactionTest extends UniTest:
   test("should send only the rows of a loop's last iteration, also in a block") {
     withCounter(retries = 0) { (a, _) =>
       val loop = s"for i in [1, 2, 3] {\n  ${oltpIncrement}\n  from app.kv where k = 1 select n\n}"
-      a.runInto(loop)._2 shouldBe Seq(3L)
-      a.runInto(s"transaction {\n  ${loop}\n}")._2 shouldBe Seq(6L)
-      a.runInto(
-          s"for i in [1, 2] {\n  transaction {\n    ${oltpIncrement}\n    from app.kv where k = 1 select n\n  }\n}"
-        )
-        ._2 shouldBe Seq(8L)
+      def sentBy(statement: String): Seq[Any] =
+        val sent = ListBuffer.empty[Any]
+        a.runInto(statement, sent)
+        sent.toSeq
+      sentBy(loop) shouldBe Seq(3L)
+      sentBy(s"transaction {\n  ${loop}\n}") shouldBe Seq(6L)
+      sentBy(
+        s"for i in [1, 2] {\n  transaction {\n    ${oltpIncrement}\n    from app.kv where k = 1 select n\n  }\n}"
+      ) shouldBe Seq(8L)
     }
   }
 
