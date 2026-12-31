@@ -103,23 +103,7 @@ class EngineAccessControlTest extends UniTest:
     val result = compiler.compileSingleUnit(unit)
     if result.hasFailures then
       throw result.failureException
-    val r                                         = executor.executeSingle(unit, result.context)
-    def flatten(q: QueryResult): Seq[QueryResult] =
-      q match
-        case l: QueryResultList =>
-          l.list.flatMap(flatten)
-        case p: PlanResult =>
-          flatten(p.result)
-        case other =>
-          Seq(other)
-    val all = flatten(r)
-    all.flatMap(_.getError).headOption.foreach(throw _)
-    all
-      .collect { case t: TableRows =>
-        t.rows.map(_.values.toSeq)
-      }
-      .lastOption
-      .getOrElse(Nil)
+    lastRowsOf(executor.executeSingle(unit, result.context))
 
   private val alice = Principal("alice", groups = Set("staff"), org = Some("acme"))
   private val carol = Principal("carol", groups = Set("staff"), org = Some("acme"))

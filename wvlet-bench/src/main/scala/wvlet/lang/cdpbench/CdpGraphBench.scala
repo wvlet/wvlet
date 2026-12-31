@@ -31,11 +31,9 @@ import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.plan.*
-import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryExecutorConfig
 import wvlet.lang.runner.QueryResult
-import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
@@ -399,18 +397,9 @@ object CdpGraphBench:
       val res  = c.compileSingleUnit(unit)
       if res.hasFailures then
         throw res.failureException
-      val flat = flatten(executor.executeSingle(unit, res.context))
+      val flat = executor.executeSingle(unit, res.context).flatten
       flat.flatMap(_.getError).headOption.foreach(throw _)
       flat
-
-    private def flatten(r: QueryResult): Seq[QueryResult] =
-      r match
-        case l: QueryResultList =>
-          l.list.flatMap(flatten)
-        case p: PlanResult =>
-          flatten(p.result)
-        case other =>
-          Seq(other)
 
     private def rows(statements: String): Seq[Seq[Any]] = execute(statements)
       .collect { case t: TableRows =>

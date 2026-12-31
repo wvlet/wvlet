@@ -21,7 +21,6 @@ import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.server.QueryService
 import wvlet.lang.server.ScriptRunnerSessions
 import wvlet.uni.log.LogSupport
 
@@ -111,8 +110,8 @@ private[monitor] class MonitorReader(
       case Some(e) =>
         throw e
       case None =>
-        val rows = QueryService
-          .lastTableRows(result)
+        val rows = result
+          .lastTableRows
           .toSeq
           .flatMap { t =>
             val names = t.schema.fields.map(_.name.name)

@@ -166,8 +166,6 @@ object QueryResultPrinter extends LogSupport:
         ""
       case QueryResultList(list) =>
         list.map(x => print(x, format)).filter(_.nonEmpty).mkString("\n")
-      case PlanResult(plan, result) =>
-        print(result, format)
       case t: TableRows =>
         s"${format.printTableRows(t)}\n"
       case s: SpooledRows =>

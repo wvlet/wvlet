@@ -1086,14 +1086,11 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     workEnv.info(result)
     result
 
-  private def testFailures(r: QueryResult): Seq[TestFailure] =
-    r match
-      case t: TestFailure =>
-        Seq(t)
-      case l: QueryResultList =>
-        l.list.flatMap(testFailures)
-      case _ =>
-        Nil
+  private def testFailures(r: QueryResult): Seq[TestFailure] = r
+    .flatten
+    .collect { case t: TestFailure =>
+      t
+    }
 
   /**
     * Evaluate the iterable of a for-loop to the literal values to bind, in iteration order: the

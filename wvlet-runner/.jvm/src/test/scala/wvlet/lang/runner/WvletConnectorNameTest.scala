@@ -219,15 +219,7 @@ class WvletConnectorNameTest extends UniTest:
         val result = compiler.compileSingleUnit(unit)
         if result.hasFailures then
           throw result.failureException
-        def flatten(r: QueryResult): Seq[QueryResult] =
-          r match
-            case l: QueryResultList =>
-              l.list.flatMap(flatten)
-            case p: PlanResult =>
-              flatten(p.result)
-            case other =>
-              Seq(other)
-        val all = flatten(s.executor.executeSingle(unit, result.context))
+        val all = s.executor.executeSingle(unit, result.context).flatten
         all.flatMap(_.getError).headOption.foreach(throw _)
         all
           .collect { case t: TableRows =>

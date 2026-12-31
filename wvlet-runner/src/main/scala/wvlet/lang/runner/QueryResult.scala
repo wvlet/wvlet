@@ -21,7 +21,6 @@ import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.compiler.Name
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
-import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.engine.EngineQueryStream
 import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.vector.Batch
@@ -48,6 +47,16 @@ sealed trait QueryResult:
   def isSuccessfulQueryResult: Boolean = isSuccess && !isTest && !isWarning
 
   def getAllErrors: Seq[Throwable] = Seq.empty
+
+  /** The results of the statements in order, without the lists around them */
+  def flatten: Seq[QueryResult] = Seq(this)
+
+  /** The rows of the last statement that returned rows */
+  def lastTableRows: Option[TableRows] = flatten
+    .reverseIterator
+    .collectFirst { case t: TableRows =>
+      t
+    }
 
 object QueryResult:
   object empty extends QueryResult
@@ -76,8 +85,7 @@ case class QueryResultList(list: Seq[QueryResult]) extends QueryResult:
       Some(warnings.mkString("\n"))
 
   override def getAllErrors: Seq[Throwable] = list.flatMap(_.getAllErrors)
-
-case class PlanResult(plan: LogicalPlan, result: QueryResult) extends QueryResult
+  override def flatten: Seq[QueryResult]    = list.flatMap(_.flatten)
 
 /** Where the values of a result come from, which decides what an exact test can compare */
 enum ValueSource:

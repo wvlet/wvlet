@@ -21,7 +21,6 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
@@ -136,8 +135,6 @@ abstract class FederationConformanceSuite(
       r match
         case t: TableRows =>
           Some(t)
-        case PlanResult(_, inner) =>
-          last(inner)
         case QueryResultList(list) =>
           list.reverseIterator.flatMap(last).nextOption()
         case _ =>

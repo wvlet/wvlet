@@ -324,8 +324,6 @@ class WvletScriptRunner(
           }
       case l: QueryResultList =>
         QueryResultList(l.list.map(withErrorPlaces(_, unit, ctx)))
-      case p: PlanResult =>
-        p.copy(result = withErrorPlaces(p.result, unit, ctx))
       case _ =>
         r
 

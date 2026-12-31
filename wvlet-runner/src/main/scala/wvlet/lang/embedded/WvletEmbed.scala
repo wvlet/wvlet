@@ -47,9 +47,7 @@ import wvlet.lang.model.plan.TypeDef
 import wvlet.lang.model.plan.ValDef
 import wvlet.lang.runner.CloseAll
 import wvlet.lang.runner.PlanExecutor
-import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
-import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.ResultArrow
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.SpooledRows
@@ -975,19 +973,8 @@ object WvletEmbed:
 
   end parse
 
-  // Statement results nest in lists and plan results; walk them in statement order
-  private def flatten(r: QueryResult): Seq[QueryResult] =
-    r match
-      case l: QueryResultList =>
-        l.list.flatMap(flatten)
-      case p: PlanResult =>
-        flatten(p.result)
-      case other =>
-        Seq(other)
-
-  private def firstError(r: QueryResult): Option[Throwable] = flatten(r)
-    .flatMap(_.getError)
-    .headOption
+  private def firstError(r: QueryResult): Option[Throwable] = r
+    .getError
     .map {
       case e: WvletLangException =>
         e
@@ -1082,7 +1069,7 @@ object WvletEmbed:
   end definitionsOf
 
   private def lastTable(r: QueryResult): Option[QueryResult] =
-    flatten(r)
+    r.flatten
       .collect {
         case t: TableRows =>
           t
