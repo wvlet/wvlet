@@ -26,8 +26,12 @@ object SourceIO extends SourceIOCompat with LogSupport:
 
   private val windowsDrivePath = "[A-Za-z]:[\\\\/].*".r
 
-  /** True for absolute local paths: `/...` or a Windows drive path such as `C:\...` */
-  def isAbsolutePath(path: String): Boolean = path.startsWith("/") || windowsDrivePath.matches(path)
+  /**
+    * True for absolute local paths: `/...`, `\...`, which [[IO.path]] reads as `/...`, or a Windows
+    * drive path such as `C:\...`
+    */
+  def isAbsolutePath(path: String): Boolean =
+    path.startsWith("/") || path.startsWith("\\") || windowsDrivePath.matches(path)
 
   /** The absolute, normalized form of a local path, resolved against the current directory */
   def absolutePath(path: String): String =

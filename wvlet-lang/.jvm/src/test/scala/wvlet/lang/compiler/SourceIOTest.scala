@@ -187,4 +187,14 @@ class SourceIOTest extends UniTest:
     names shouldBe Set("a.wv", "b.wv")
   }
 
+  test("should take a path as absolute when it is read as one") {
+    Seq("/", "/a/b.csv", "\\", "\\a\\b.csv", "C:\\a", "C:/a").foreach(p =>
+      (p, SourceIO.isAbsolutePath(p)) shouldBe (p, true)
+    )
+    Seq("", "a", "a/b.csv", "a\\b.csv", "../a", "c:a").foreach(p =>
+      (p, SourceIO.isAbsolutePath(p)) shouldBe (p, false)
+    )
+    Seq("/", "\\").foreach(p => wvlet.uni.io.IOPath.parse(p).isAbsolute shouldBe true)
+  }
+
 end SourceIOTest

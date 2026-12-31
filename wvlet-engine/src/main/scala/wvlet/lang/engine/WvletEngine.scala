@@ -163,7 +163,7 @@ class WvletEngine(
         s3
 
   /** The source that reads the file, folder, or glob `path` of a query */
-  private def engineFileSource(path: String): Option[TableSource] =
+  private[engine] def engineFileSource(path: String): Option[TableSource] =
     if RemoteAccess.isRemote(path) then
       RemoteFiles.validate(path)
       HeldFiles
